@@ -144,7 +144,11 @@ describe('GrokUpdatesCollector', () => {
     const file = await sessionFile('sess-1', [turn({ prompt: 'p1', timestamp: 1_000 }), turn({ prompt: 'p2', timestamp: 2_000 })]);
     const ledger = new FakeLedger();
     await ledger.importFile(collector, file);
-    await fs.writeFile(file, [turn({ prompt: 'p0', timestamp: 500 }), turn({ prompt: 'p1', timestamp: 1_000 }), turn({ prompt: 'p2', timestamp: 2_000 })].map((line) => `${line}\n`).join(''));
+    const rewritten = [turn({ prompt: 'p0', timestamp: 500 }), turn({ prompt: 'p1', timestamp: 1_000 }), turn({ prompt: 'p2', timestamp: 2_000 })].map((line) => `${line}\n`).join('');
+    await fs.writeFile(file, rewritten);
+    // The reset re-reads the whole file, so the pass budget is charged its full size.
+    const reset = await collector.collect(file, ledger.cursors.get(file) ?? null, 1024 * 1024);
+    expect(reset.consumedBytes).toBe(Buffer.byteLength(rewritten));
     await ledger.importFile(collector, file);
     expect([...ledger.rows.values()].map((row) => row.eventKey).sort()).toEqual(['grok:sess-1:p0:grok-4', 'grok:sess-1:p1:grok-4', 'grok:sess-1:p2:grok-4']);
   });

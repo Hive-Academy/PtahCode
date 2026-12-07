@@ -1,4 +1,4 @@
-import type { UsageImportState, UsageImportStatus, UsageImportStatusPatch } from '@ptah-extension/persistence-sqlite';
+import type { UsageImportStatus, UsageImportStatusPatch } from '@ptah-extension/persistence-sqlite';
 import type { SessionUsageContribution } from '@ptah-extension/platform-core';
 
 /**
@@ -22,9 +22,11 @@ export interface CollectResult {
   next: ReconciliationCursor;
   more: boolean;
   /**
-   * Work this chunk cost against the pass byte budget. Collectors whose cursor
-   * is not a byte offset (e.g. a SQLite rowid) report it; JSONL collectors omit
-   * it and are charged the cursor delta.
+   * Work this chunk cost against the pass byte budget. The import collectors
+   * report it: the JSONL ones (Grok, Kimi, Antigravity) as the bytes read, which
+   * covers a reset re-read from offset 0, and OpenCode as rows read times a
+   * per-row cost. A collector that omits it (Claude, Codex) is charged the bytes
+   * between its chunk start and `next.byteOffset`.
    */
   consumedBytes?: number;
   /** Records in this chunk that could not be parsed. */
@@ -43,11 +45,6 @@ export interface ImportCollector extends ReconciliationCollector {
   listRoots(): Promise<readonly string[]>;
   listFiles(root: string, startAfter?: string): AsyncIterable<string>;
 }
-
-/** The persisted `usage_import_status` contract, owned by persistence-sqlite. */
-export type ReconciliationImportState = UsageImportState;
-export type ReconciliationImportStatus = UsageImportStatus;
-export type ReconciliationImportStatusPatch = UsageImportStatusPatch;
 
 export interface ReconciliationCursorStore {
   load(sourceId: string, sourcePath: string): Promise<ReconciliationCursor | null>;

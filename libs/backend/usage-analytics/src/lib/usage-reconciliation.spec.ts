@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { ZodError } from 'zod';
+import type { UsageImportStatus, UsageImportStatusPatch } from '@ptah-extension/persistence-sqlite';
 import {
   UsageReconciliationService,
   type CollectResult,
@@ -7,8 +8,6 @@ import {
   type ReconciliationCollector,
   type ReconciliationCursor,
   type ReconciliationCursorStore,
-  type ReconciliationImportStatus,
-  type ReconciliationImportStatusPatch,
   type ReconciliationSources,
 } from './usage-reconciliation.service';
 
@@ -48,6 +47,12 @@ async function flush(): Promise<void> {
     await jest.advanceTimersByTimeAsync(0);
     await new Promise<void>((resolve) => realImmediate(resolve));
   }
+}
+
+/** A saved discovery key at `position`, with whatever cycle start the service recorded. */
+function savedKey(position: object) {
+  const fields = JSON.stringify(position).slice(0, -1).replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+  return expect.stringMatching(new RegExp(`^${fields},"cycleStartedAtMs":\\d+\\}$`));
 }
 
 describe('usage reconciliation', () => {
@@ -155,7 +160,7 @@ describe('usage reconciliation', () => {
     await flush();
     await flush();
     expect(collector.collect).toHaveBeenCalledTimes(16);
-    expect(store.saveDiscoveryKey).toHaveBeenCalledWith(JSON.stringify({ source: 0, root: '/synthetic', file: '/synthetic/04.jsonl' }));
+    expect(store.saveDiscoveryKey).toHaveBeenCalledWith(savedKey({ source: 0, root: '/synthetic', file: '/synthetic/04.jsonl' }));
     await jest.advanceTimersByTimeAsync(2_001);
     await flush();
     await flush();
@@ -196,11 +201,28 @@ describe('usage reconciliation', () => {
     service.start();
     await flush();
     expect(collector.collect).toHaveBeenCalledTimes(4);
-    expect(store.saveDiscoveryKey).toHaveBeenCalledWith(JSON.stringify({ source: 0, root: '/synthetic', file: cursor.sourcePath, pending: true, pendingPasses: 1 }));
+    expect(store.saveDiscoveryKey).toHaveBeenCalledWith(savedKey({ source: 0, root: '/synthetic', file: cursor.sourcePath, pending: true, pendingPasses: 1 }));
     await jest.advanceTimersByTimeAsync(2_001);
     await flush();
     expect(collector.collect).toHaveBeenCalledTimes(5);
     expect(jest.mocked(collector.collect).mock.calls[4][0]).toBe(cursor.sourcePath);
+    service.stop();
+  });
+
+  it('charges a reset re-read from offset 0 against the pass budget', async () => {
+    const { service, collector, store } = fixture();
+    store.saveDiscoveryKey = jest.fn().mockResolvedValue(undefined);
+    // The stored cursor is 8 MiB into the old file; the rewritten file restarts at 0.
+    store.load = jest.fn().mockResolvedValue({ ...cursor, fingerprint: 'old', byteOffset: 8 * 1_048_576 });
+    jest.mocked(collector.collect).mockImplementation(async (_file, previous) => ({
+      events: [],
+      next: { ...cursor, fingerprint: 'new', byteOffset: previous?.fingerprint === 'old' ? 1_048_576 : (previous?.byteOffset ?? 0) + 1_048_576 },
+      more: true,
+    }));
+    service.start();
+    await flush();
+    // 4 MiB per pass: the first (reset) chunk costs 1 MiB like the others.
+    expect(collector.collect).toHaveBeenCalledTimes(4);
     service.stop();
   });
 
@@ -241,17 +263,17 @@ describe('usage reconciliation', () => {
     service.stop();
   });
 
-  it('loads a legacy pending key without a pass counter', async () => {
+  it('loads a pending key without a pass counter', async () => {
     const { service, collector, store } = fixture();
     store.loadDiscoveryKey = jest.fn().mockResolvedValue(JSON.stringify({
-      source: 0, root: '/synthetic', file: cursor.sourcePath, pending: true,
+      source: 0, root: '/synthetic', file: cursor.sourcePath, pending: true, cycleStartedAtMs: 1_000,
     }));
     store.saveDiscoveryKey = jest.fn().mockResolvedValue(undefined);
     service.start();
     await flush();
     expect(collector.collect).toHaveBeenCalledWith(cursor.sourcePath, null, 1_048_576);
     expect(store.saveDiscoveryKey).toHaveBeenCalledWith(JSON.stringify({
-      source: 0, root: '/synthetic', file: cursor.sourcePath,
+      source: 0, root: '/synthetic', file: cursor.sourcePath, cycleStartedAtMs: 1_000,
     }));
     service.stop();
   });
@@ -259,7 +281,7 @@ describe('usage reconciliation', () => {
   it('continues discovery soon after a pending file completes', async () => {
     const { service, collector, sources, store } = fixture();
     store.loadDiscoveryKey = jest.fn().mockResolvedValue(JSON.stringify({
-      source: 0, root: '/synthetic', file: cursor.sourcePath, pending: true, pendingPasses: 1,
+      source: 0, root: '/synthetic', file: cursor.sourcePath, pending: true, pendingPasses: 1, cycleStartedAtMs: 1_000,
     }));
     store.saveDiscoveryKey = jest.fn().mockResolvedValue(undefined);
     sources.listClaudeFiles = async function* (_root, startAfter) {
@@ -278,7 +300,7 @@ describe('usage reconciliation', () => {
   it('clears a deleted pending file and continues after its path', async () => {
     const { service, collector, sources, store } = fixture();
     store.loadDiscoveryKey = jest.fn().mockResolvedValue(JSON.stringify({
-      source: 0, root: '/synthetic', file: '/synthetic/missing.jsonl', pending: true, pendingPasses: 2,
+      source: 0, root: '/synthetic', file: '/synthetic/missing.jsonl', pending: true, pendingPasses: 2, cycleStartedAtMs: 1_000,
     }));
     store.saveDiscoveryKey = jest.fn().mockResolvedValue(undefined);
     sources.realpath = jest.fn().mockImplementation(async (file: string) => {
@@ -292,7 +314,7 @@ describe('usage reconciliation', () => {
     service.start();
     await flush();
     expect(store.saveDiscoveryKey).toHaveBeenCalledWith(JSON.stringify({
-      source: 0, root: '/synthetic', file: '/synthetic/missing.jsonl',
+      source: 0, root: '/synthetic', file: '/synthetic/missing.jsonl', cycleStartedAtMs: 1_000,
     }));
     await jest.advanceTimersByTimeAsync(2_001);
     await flush();
@@ -325,7 +347,7 @@ describe('usage reconciliation', () => {
 
   it('passes the continuation into discovery and limits yielded entries', async () => {
     const { service, sources, store } = fixture();
-    const key = { source: 0, root: '/synthetic', file: '/synthetic/0500.jsonl' };
+    const key = { source: 0, root: '/synthetic', file: '/synthetic/0500.jsonl', cycleStartedAtMs: 1_000 };
     store.loadDiscoveryKey = jest.fn().mockResolvedValue(JSON.stringify(key));
     store.saveDiscoveryKey = jest.fn().mockResolvedValue(undefined);
     let yielded = 0;
@@ -363,7 +385,7 @@ const DAY_MS = 24 * 60 * 60_000;
 const T0 = Date.UTC(2026, 10, 1);
 
 /** In-memory cursor store with the repository's import status patch semantics. */
-function memoryStore(initial: { discoveryKey?: string | null; statuses?: ReconciliationImportStatus[] } = {}) {
+function memoryStore(initial: { discoveryKey?: string | null; statuses?: UsageImportStatus[] } = {}) {
   const cursors = new Map<string, ReconciliationCursor>();
   const statuses = new Map((initial.statuses ?? []).map((status) => [status.sourceId, status]));
   let discovery = initial.discoveryKey ?? null;
@@ -379,7 +401,7 @@ function memoryStore(initial: { discoveryKey?: string | null; statuses?: Reconci
       discovery = key;
     }),
     loadImportStatus: jest.fn(async (sourceId: string) => statuses.get(sourceId) ?? null),
-    saveImportStatus: jest.fn(async (sourceId: string, patch: ReconciliationImportStatusPatch) => {
+    saveImportStatus: jest.fn(async (sourceId: string, patch: UsageImportStatusPatch) => {
       const previous = statuses.get(sourceId);
       statuses.set(sourceId, {
         sourceId,
@@ -453,7 +475,7 @@ describe('usage reconciliation import collectors', () => {
   afterEach(() => jest.useRealTimers());
 
   it('loads a persisted Codex discovery key and runs appended collectors after Codex', async () => {
-    const { store } = memoryStore({ discoveryKey: JSON.stringify({ source: 1, root: '/codex', file: '/codex/b.jsonl' }) });
+    const { store } = memoryStore({ discoveryKey: JSON.stringify({ source: 1, root: '/codex', file: '/codex/b.jsonl', cycleStartedAtMs: T0 - 60_000 }) });
     const grok = importCollector('grok-updates', { '/grok': ['/grok/s1.jsonl'] });
     const { service, order } = importFixture([grok], store, { claude: ['/claude/a.jsonl'], codex: ['/codex/a.jsonl', '/codex/b.jsonl'] });
     service.start();
@@ -474,7 +496,7 @@ describe('usage reconciliation import collectors', () => {
     await flush();
     expect(db.collect).toHaveBeenCalledTimes(4);
     expect(store.saveDiscoveryKey).toHaveBeenLastCalledWith(JSON.stringify({
-      source: 2, root: '/opencode', file: '/opencode/opencode.db', pending: true, pendingPasses: 1,
+      source: 2, root: '/opencode', file: '/opencode/opencode.db', pending: true, pendingPasses: 1, cycleStartedAtMs: T0,
     }));
     expect(statuses.get('opencode-db')?.state).toBe('importing');
     service.stop();
@@ -487,15 +509,17 @@ describe('usage reconciliation import collectors', () => {
     expect(statuses.has('grok-updates')).toBe(false);
     service.start();
     await flush();
-    expect(store.saveImportStatus).toHaveBeenNthCalledWith(1, 'grok-updates', { state: 'importing', firstPassStartedAtMs: T0, lastPassAtMs: T0 });
+    expect(store.saveImportStatus).toHaveBeenNthCalledWith(1, 'grok-updates', { state: 'importing', firstPassStartedAtMs: T0 });
     expect(statuses.get('grok-updates')).toMatchObject({
-      state: 'caught-up', firstPassStartedAtMs: T0, windowStartMs: T0 - 90 * DAY_MS, caughtUpAtMs: T0, lastError: null,
+      state: 'caught-up', firstPassStartedAtMs: T0, windowStartMs: T0 - 90 * DAY_MS, caughtUpAtMs: T0, lastPassAtMs: T0, lastError: null,
     });
     await jest.advanceTimersByTimeAsync(15 * 60_000);
     await flush();
     expect(grok.collect).toHaveBeenCalledTimes(2);
     expect(statuses.get('grok-updates')).toMatchObject({
       state: 'caught-up', windowStartMs: T0 - 90 * DAY_MS, caughtUpAtMs: T0 + 15 * 60_000,
+      // A healthy one-pass cycle leaves the live tail about TAIL_OVERLAP_MS (10 min) wide.
+      lastPassAtMs: T0 + 15 * 60_000,
     });
     service.stop();
   });
@@ -558,7 +582,7 @@ describe('usage reconciliation import collectors', () => {
 
   it('does not clear an earlier error when a resumed cycle completes', async () => {
     const { store, statuses } = memoryStore({
-      discoveryKey: JSON.stringify({ source: 3, root: '/kimi', file: '/kimi/b.jsonl' }),
+      discoveryKey: JSON.stringify({ source: 3, root: '/kimi', file: '/kimi/b.jsonl', cycleStartedAtMs: T0 - 5_000 }),
       statuses: [{
         sourceId: 'grok-updates', state: 'error', windowStartMs: null, firstPassStartedAtMs: T0 - 60_000,
         caughtUpAtMs: null, lastPassAtMs: T0 - 1_000, lastError: 'Root scan failed (EACCES)',
@@ -595,7 +619,7 @@ describe('usage reconciliation import collectors', () => {
     service.stop();
   });
 
-  it('accumulates malformed and skipped records into absolute counts', async () => {
+  it('writes malformed and skipped records per cycle as absolutes, so a re-read does not inflate them', async () => {
     const { store, statuses } = memoryStore();
     const grok = importCollector('grok-updates', { '/grok': ['/grok/s1.jsonl'] }, async (path) => ({
       events: [], more: false, malformed: 2, skipped: 1,
@@ -607,7 +631,137 @@ describe('usage reconciliation import collectors', () => {
     expect(statuses.get('grok-updates')).toMatchObject({ state: 'caught-up', malformedRecords: 2, skippedRecords: 1 });
     await jest.advanceTimersByTimeAsync(15 * 60_000);
     await flush();
-    expect(statuses.get('grok-updates')).toMatchObject({ state: 'caught-up', malformedRecords: 4, skippedRecords: 2 });
+    expect(statuses.get('grok-updates')).toMatchObject({ state: 'caught-up', malformedRecords: 2, skippedRecords: 1 });
+    service.stop();
+  });
+
+  it.each([
+    ['corrupt', '{not json'],
+    ['out-of-range', JSON.stringify({ source: 9, root: '/grok', file: '/grok/s1.jsonl', cycleStartedAtMs: T0 - 60_000 })],
+    ['pre-watermark', JSON.stringify({ source: 2, root: '/grok', file: '/grok/s2.jsonl' })],
+  ])('drops a %s discovery key and starts a fresh cycle', async (_kind, key) => {
+    const { store, statuses } = memoryStore({ discoveryKey: key });
+    const grok = importCollector('grok-updates', { '/grok': ['/grok/s1.jsonl', '/grok/s2.jsonl'] });
+    const { service, order, logger } = importFixture([grok], store, { claude: ['/claude/a.jsonl'] });
+    service.start();
+    await flush();
+    expect(logger.warn).toHaveBeenCalledWith(
+      'Usage reconciliation discarded an unreadable discovery key; starting a new cycle', expect.anything());
+    expect(store.saveDiscoveryKey).toHaveBeenNthCalledWith(1, null);
+    expect(order).toEqual(['claude-jsonl:/claude/a.jsonl', 'grok-updates:/grok/s2.jsonl', 'grok-updates:/grok/s1.jsonl']);
+    expect(statuses.get('grok-updates')).toMatchObject({ state: 'caught-up', lastPassAtMs: T0 });
+    service.stop();
+  });
+
+  it('clears an error when a later pass of the same cycle reads the collector cleanly', async () => {
+    const { store, statuses } = memoryStore();
+    const grok = importCollector('grok-updates', { '/grok': ['/grok/s1.jsonl'] });
+    grok.listRoots.mockRejectedValueOnce(Object.assign(new Error('locked'), { code: 'EBUSY' }));
+    // 20 Claude files exceed the 16-file pass budget, so the cycle takes two passes.
+    const claude = Array.from({ length: 20 }, (_, index) => `/claude/${String(index).padStart(2, '0')}.jsonl`);
+    const { service } = importFixture([grok], store, { claude });
+    service.start();
+    await flush();
+    await flush();
+    expect(statuses.get('grok-updates')).toMatchObject({ state: 'error', lastError: 'Root listing failed (EBUSY)' });
+    expect(store.saveDiscoveryKey).toHaveBeenLastCalledWith(expect.stringContaining('"source":0'));
+    await jest.advanceTimersByTimeAsync(2_001);
+    await flush();
+    await flush();
+    expect(store.saveImportStatus).toHaveBeenCalledWith('grok-updates', { state: 'importing', lastError: null });
+    expect(statuses.get('grok-updates')).toMatchObject({ state: 'caught-up', lastError: null, lastPassAtMs: T0 });
+    service.stop();
+  });
+
+  it('clears a stored error on the first clean read of a resumed cycle', async () => {
+    const { store, statuses } = memoryStore({
+      discoveryKey: JSON.stringify({ source: 0, root: '/claude', file: '/claude/b.jsonl', cycleStartedAtMs: T0 - 60_000 }),
+      statuses: [{
+        sourceId: 'grok-updates', state: 'error', windowStartMs: T0 - 90 * DAY_MS, firstPassStartedAtMs: T0 - DAY_MS,
+        caughtUpAtMs: T0 - DAY_MS, lastPassAtMs: T0 - DAY_MS, lastError: 'File read failed (EBUSY)',
+        malformedRecords: 0, skippedRecords: 0, updatedAtMs: T0 - DAY_MS,
+      }],
+    });
+    const grok = importCollector('grok-updates', { '/grok': ['/grok/s1.jsonl'] });
+    const { service, order } = importFixture([grok], store, { claude: ['/claude/a.jsonl', '/claude/b.jsonl'] });
+    service.start();
+    await flush();
+    expect(order).toEqual(['claude-jsonl:/claude/a.jsonl', 'grok-updates:/grok/s1.jsonl']);
+    expect(store.saveImportStatus).toHaveBeenCalledWith('grok-updates', { state: 'importing', lastError: null });
+    // The resumed cycle keeps its persisted start as the watermark.
+    expect(statuses.get('grok-updates')).toMatchObject({ state: 'caught-up', lastError: null, lastPassAtMs: T0 - 60_000, caughtUpAtMs: T0 });
+    service.stop();
+  });
+
+  it('keeps caughtUpAtMs and lastPassAtMs when a caught-up collector errors', async () => {
+    const { store, statuses } = memoryStore({
+      statuses: [{
+        sourceId: 'grok-updates', state: 'caught-up', windowStartMs: T0 - 90 * DAY_MS, firstPassStartedAtMs: T0 - DAY_MS,
+        caughtUpAtMs: T0 - DAY_MS, lastPassAtMs: T0 - 2 * 60_000, lastError: null,
+        malformedRecords: 0, skippedRecords: 0, updatedAtMs: T0 - 60_000,
+      }],
+    });
+    const grok = importCollector('grok-updates', { '/grok': ['/grok/s1.jsonl'] }, async () => {
+      throw Object.assign(new Error('read /home/user/.grok/secret failed'), { code: 'EIO' });
+    });
+    const { service } = importFixture([grok], store);
+    service.start();
+    await flush();
+    expect(store.saveImportStatus).toHaveBeenCalledWith('grok-updates', { state: 'error', lastError: 'File read failed (EIO)' });
+    expect(statuses.get('grok-updates')).toMatchObject({
+      state: 'error', caughtUpAtMs: T0 - DAY_MS, lastPassAtMs: T0 - 2 * 60_000, lastError: 'File read failed (EIO)',
+    });
+    service.stop();
+  });
+
+  it('counts a turn appended during a multi-pass cycle exactly once, by the tail and then the ledger', async () => {
+    const TAIL_OVERLAP_MS = 10 * 60_000;
+    const TURN_BYTES = 100;
+    const P = T0 - DAY_MS;
+    const { store, statuses, cursors } = memoryStore({
+      statuses: [{
+        sourceId: 'grok-updates', state: 'caught-up', windowStartMs: T0 - 90 * DAY_MS, firstPassStartedAtMs: P,
+        caughtUpAtMs: P, lastPassAtMs: P, lastError: null, malformedRecords: 0, skippedRecords: 0, updatedAtMs: P,
+      }],
+    });
+    // Each file is a list of turn times; a turn is TURN_BYTES long.
+    const files = new Map<string, number[]>([['/grok/a.jsonl', []], ['/grok/b.jsonl', []]]);
+    const grok = importCollector('grok-updates', { '/grok': [...files.keys()] }, async (path) => ({
+      events: [], more: false,
+      next: { ...cursor, sourceId: 'grok-updates', sourcePath: path, byteOffset: (files.get(path) ?? []).length * TURN_BYTES },
+    }));
+    /** The summary rule: a turn in the ledger counts once; otherwise the live tail counts it if it is in the window. */
+    const timesCounted = (path: string, turnIndex: number): number => {
+      const inLedger = (cursors.get(`grok-updates|${path}`)?.byteOffset ?? 0) > turnIndex * TURN_BYTES;
+      if (inLedger) return 1;
+      const lastPassAtMs = statuses.get('grok-updates')?.lastPassAtMs ?? null;
+      const at = files.get(path)?.[turnIndex] ?? Number.NaN;
+      return lastPassAtMs === null || at >= lastPassAtMs - TAIL_OVERLAP_MS ? 1 : 0;
+    };
+    // 15 Claude files plus b.jsonl fill the 16-file budget; a.jsonl is read on the next pass.
+    const claude = Array.from({ length: 15 }, (_, index) => `/claude/${String(index).padStart(2, '0')}.jsonl`);
+    const { service, order } = importFixture([grok], store, { claude });
+    service.start();
+    await flush();
+    await flush();
+    expect(order.filter((entry) => entry.startsWith('grok'))).toEqual(['grok-updates:/grok/b.jsonl']);
+    // During the cycle: one turn in the not-yet-visited a.jsonl, one in the already-visited b.jsonl.
+    jest.setSystemTime(T0 + 60_000);
+    files.get('/grok/a.jsonl')?.push(Date.now());
+    files.get('/grok/b.jsonl')?.push(Date.now());
+    expect(statuses.get('grok-updates')?.lastPassAtMs).toBe(P);
+    expect(timesCounted('/grok/a.jsonl', 0)).toBe(1);
+    expect(timesCounted('/grok/b.jsonl', 0)).toBe(1);
+    // The cycle runs long; it completes on the next pass, more than TAIL_OVERLAP_MS after it began.
+    jest.setSystemTime(T0 + 12 * 60_000);
+    await jest.advanceTimersByTimeAsync(2_001);
+    await flush();
+    await flush();
+    expect(order.filter((entry) => entry.startsWith('grok'))).toEqual(['grok-updates:/grok/b.jsonl', 'grok-updates:/grok/a.jsonl']);
+    expect(store.saveDiscoveryKey).toHaveBeenLastCalledWith(null);
+    expect(statuses.get('grok-updates')).toMatchObject({ state: 'caught-up', lastPassAtMs: T0 });
+    expect(timesCounted('/grok/a.jsonl', 0)).toBe(1);
+    expect(timesCounted('/grok/b.jsonl', 0)).toBe(1);
     service.stop();
   });
 });

@@ -71,6 +71,7 @@ export class GrokUpdatesCollector implements ImportCollector {
         lastEventKey: events.at(-1)?.eventKey ?? (chunk.startOffset === cursor?.byteOffset ? cursor.lastEventKey : null),
       },
       more: chunk.more,
+      consumedBytes: chunk.readBytes,
       malformed,
       skipped,
     };
