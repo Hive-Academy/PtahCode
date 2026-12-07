@@ -27,10 +27,14 @@ export type {
   UsageReconciliationRefresh,
 } from './usage-reconciliation.types';
 
-const BYTE_BUDGET = 1024 * 1024;
+/**
+ * Bytes per collector chunk, and so per ledger commit. Each commit holds the
+ * SQLite write lock, so it stays small (A3, usage-import-commit.perf.spec.ts).
+ */
+const BYTE_BUDGET = 256 * 1024;
 const PASS_FILE_BUDGET = 16;
 const PASS_DISCOVERY_BUDGET = 64;
-const PASS_BYTE_BUDGET = 4 * BYTE_BUDGET;
+const PASS_BYTE_BUDGET = 4 * 1024 * 1024;
 const MAX_PENDING_PASSES = 4;
 const CONTINUATION_MS = 2_001;
 const ACTIVE_IDLE_MS = 15 * 60_000;

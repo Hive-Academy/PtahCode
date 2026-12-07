@@ -295,7 +295,7 @@ describe('usage reconciliation', () => {
     store.saveDiscoveryKey = jest.fn().mockResolvedValue(undefined);
     service.start();
     await flush();
-    expect(collector.collect).toHaveBeenCalledWith(cursor.sourcePath, null, 1_048_576);
+    expect(collector.collect).toHaveBeenCalledWith(cursor.sourcePath, null, 262_144);
     expect(store.saveDiscoveryKey).toHaveBeenCalledWith(JSON.stringify({
       source: 0, root: '/synthetic', file: cursor.sourcePath, cycleStartedAtMs: 1_000,
     }));
@@ -314,10 +314,10 @@ describe('usage reconciliation', () => {
     };
     service.start();
     await flush();
-    expect(collector.collect).not.toHaveBeenCalledWith('/synthetic/next.jsonl', null, 1_048_576);
+    expect(collector.collect).not.toHaveBeenCalledWith('/synthetic/next.jsonl', null, 262_144);
     await jest.advanceTimersByTimeAsync(2_001);
     await flush();
-    expect(collector.collect).toHaveBeenCalledWith('/synthetic/next.jsonl', null, 1_048_576);
+    expect(collector.collect).toHaveBeenCalledWith('/synthetic/next.jsonl', null, 262_144);
     service.stop();
   });
 
@@ -342,7 +342,7 @@ describe('usage reconciliation', () => {
     }));
     await jest.advanceTimersByTimeAsync(2_001);
     await flush();
-    expect(collector.collect).toHaveBeenCalledWith('/synthetic/other.jsonl', null, 1_048_576);
+    expect(collector.collect).toHaveBeenCalledWith('/synthetic/other.jsonl', null, 262_144);
     service.stop();
   });
 

@@ -15,6 +15,9 @@ function fixture(): { raw: DatabaseSync; repository: SessionStatsRepository } {
       native_thread_id TEXT, coverage_start_ms INTEGER, coverage_end_ms INTEGER,
        revision INTEGER DEFAULT 0, cost_authority TEXT DEFAULT 'unpriced');
     CREATE INDEX idx_session_usage_backfill_rowid ON session_usage_turns (repository_id);
+    CREATE INDEX idx_session_usage_live_session ON session_usage_turns (session_id, native_thread_id);
+    CREATE INDEX idx_session_usage_live_thread ON session_usage_turns (native_thread_id);
+    CREATE INDEX idx_session_usage_live_codex_run ON session_usage_turns (run_id, native_thread_id);
     CREATE TABLE session_usage_coverage (workspace_key TEXT PRIMARY KEY, first_captured_at_ms INTEGER,
       last_captured_at_ms INTEGER, live_first_captured_at_ms INTEGER, live_last_captured_at_ms INTEGER);
     CREATE TABLE usage_import_status (source_id TEXT PRIMARY KEY, state TEXT NOT NULL,
