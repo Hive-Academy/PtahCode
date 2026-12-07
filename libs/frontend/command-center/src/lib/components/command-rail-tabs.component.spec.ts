@@ -96,4 +96,50 @@ describe('CommandRailTabsComponent', () => {
     fixture.detectChanges();
     expect(tabs()[3].getAttribute('aria-label')).toBe('Display, 2 new');
   });
+
+  it('tints the Live count warn while a request waits and counts Work agents', () => {
+    const count = (key: string) =>
+      fixture.nativeElement.querySelector(`[data-test="rail-tab-count-${key}"]`);
+    expect(count('live')).toBeNull();
+    expect(count('work')).toBeNull();
+    fixture.componentRef.setInput('waitingCount', 1);
+    fixture.componentRef.setInput('workCount', 4);
+    fixture.detectChanges();
+    expect(count('live').textContent.trim()).toBe('1');
+    expect(count('live').getAttribute('data-tone')).toBe('warn');
+    expect(count('live').hasAttribute('data-ptah-badge')).toBe(true);
+    expect(count('work').textContent.trim()).toBe('4');
+    expect(count('work').getAttribute('data-tone')).toBe('neutral');
+    expect(tabs()[0].getAttribute('aria-label')).toBe(
+      'Live, 1 request waiting for you',
+    );
+    expect(tabs()[1].getAttribute('aria-label')).toBe('Work, 4 agents');
+    expect(tabs()[2].getAttribute('aria-label')).toBeNull();
+  });
+
+  it('leads every tab with a decorative icon', () => {
+    for (const tab of tabs())
+      expect(
+        tab.querySelector('lucide-angular')?.getAttribute('aria-hidden'),
+      ).toBe('true');
+  });
+
+  it('marks the selected tab with the underline, not the spilling glow (DQ-03)', () => {
+    for (const tab of tabs()) {
+      expect(tab.classList.contains('glass-glow')).toBe(false);
+      expect(tab.classList.contains('text-ptah-label')).toBe(true);
+      expect(tab.className).not.toContain('text-xs');
+    }
+    expect(tabs()[0].getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('never truncates a label: tabs keep their content width beside the badge (VR-02)', () => {
+    for (const tab of tabs()) {
+      expect(tab.classList).toContain('min-w-max');
+      expect(tab.classList).not.toContain('min-w-0');
+      const label = tab.querySelector('.tab-label') as HTMLElement;
+      expect(label.classList).toContain('whitespace-nowrap');
+      expect(label.classList).not.toContain('truncate');
+    }
+  });
 });

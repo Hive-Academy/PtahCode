@@ -1,237 +1,162 @@
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
-import { CommandDraftComposerComponent } from './command-draft-composer.component';
 import type { CommandMicState } from '../model/command-center.store';
-import type { DraftSegment, NarrationDraftSnapshot } from '../model/narration-draft';
+import { NarrationDraft } from '../model/narration-draft';
+import { CommandDraftComposerComponent } from './command-draft-composer.component';
 
-function snapshot(
-  text: string,
-  extra: { segments?: DraftSegment[]; pendingClips?: number; failedClip?: boolean } = {},
-): NarrationDraftSnapshot {
-  return {
-    generation: 1,
-    revision: 1,
-    segments: extra.segments ?? (text ? [{ kind: 'user', text }] : []),
-    text,
-    pendingClips: extra.pendingClips ?? 0,
-    failedClip: extra.failedClip ?? false,
-    source: 'text',
-  };
-}
-
-describe('CommandDraftComposerComponent', () => {
+describe('CommandDraftComposerComponent (typing zone)', () => {
   let fixture: ComponentFixture<CommandDraftComposerComponent>;
-  let composer: CommandDraftComposerComponent;
-  let submit: jest.Mock;
-  let edit: jest.Mock;
-
-  function render(draft: NarrationDraftSnapshot, micState: CommandMicState = 'idle'): void {
-    fixture.componentRef.setInput('draft', draft);
-    fixture.componentRef.setInput('micState', micState);
-    fixture.detectChanges();
-  }
+  let events: string[];
   const el = (): HTMLElement => fixture.nativeElement as HTMLElement;
-  const textarea = (): HTMLTextAreaElement => el().querySelector('textarea') as HTMLTextAreaElement;
-  const sendButton = (): HTMLButtonElement =>
-    el().querySelector('[data-testid="draft-send"]') as HTMLButtonElement;
-  function pressEnter(init: KeyboardEventInit & { keyCode?: number } = {}): KeyboardEvent {
-    const event = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...init });
-    if (init.keyCode !== undefined) Object.defineProperty(event, 'keyCode', { value: init.keyCode });
-    textarea().dispatchEvent(event);
-    return event;
+  const q = <T extends HTMLElement = HTMLElement>(selector: string) => el().querySelector(selector) as T | null;
+  const textarea = () => q<HTMLTextAreaElement>('textarea') as HTMLTextAreaElement;
+
+  function snapshot(text: string, failedClip = false) {
+    const draft = new NarrationDraft();
+    if (text) draft.edit(text);
+    if (failedClip) {
+      const id = draft.reserveClip();
+      draft.settleClip(id, { state: 'failed' });
+    }
+    return draft.snapshot();
   }
 
-  beforeEach(() => {
+  function render(inputs: { text?: string; open?: boolean; micState?: CommandMicState; followUp?: boolean; answersQuestion?: boolean; failedClip?: boolean } = {}): void {
     TestBed.configureTestingModule({ imports: [CommandDraftComposerComponent] });
     fixture = TestBed.createComponent(CommandDraftComposerComponent);
-    composer = fixture.componentInstance;
-    submit = jest.fn();
-    edit = jest.fn();
-    composer.submitDraft.subscribe(submit);
-    composer.draftEdit.subscribe(edit);
-    document.body.appendChild(fixture.nativeElement);
+    events = [];
+    const c = fixture.componentInstance;
+    c.draftEdit.subscribe((text) => events.push(`edit:${text}`));
+    for (const name of ['submitDraft', 'openField', 'closeField', 'discard'] as const)
+      c[name].subscribe(() => events.push(name));
+    c.retryClip.subscribe(() => events.push('retryClip'));
+    fixture.componentRef.setInput('draft', snapshot(inputs.text ?? '', inputs.failedClip));
+    fixture.componentRef.setInput('micState', inputs.micState ?? 'idle');
+    fixture.componentRef.setInput('open', inputs.open ?? false);
+    fixture.componentRef.setInput('followUp', inputs.followUp ?? false);
+    fixture.componentRef.setInput('answersQuestion', inputs.answersQuestion ?? false);
+    fixture.detectChanges();
+  }
+
+  afterEach(() => fixture?.destroy());
+
+  it('starts collapsed: the field is hidden and an empty draft shows no row', () => {
+    render();
+    expect(q('[data-testid="draft-composer"]')?.hidden).toBe(true);
+    expect(q('[data-testid="draft-row"]')).toBeNull();
   });
 
-  afterEach(() => {
-    fixture.destroy();
-    (fixture.nativeElement as HTMLElement).remove();
-    jest.useRealTimers();
+  it('collapsed: the zone takes no space, with no display class to beat the hidden attribute (VR-01)', () => {
+    render();
+    const zone = q('[data-testid="draft-composer"]') as HTMLElement;
+    expect(zone.classList.contains('flex')).toBe(false);
+    expect(zone.classList.contains('hidden')).toBe(true);
+    expect(getComputedStyle(zone).display).toBe('none');
+    fixture.componentRef.setInput('open', true);
+    fixture.detectChanges();
+    expect(zone.classList.contains('flex')).toBe(true);
+    expect(zone.classList.contains('hidden')).toBe(false);
+    expect(getComputedStyle(zone).display).not.toBe('none');
+    fixture.componentRef.setInput('open', false);
+    fixture.detectChanges();
+    expect(zone.classList.contains('flex')).toBe(false);
+    expect(getComputedStyle(zone).display).toBe('none');
   });
 
-  it('renders the store draft with a labelled textarea and reports every edit as full text', () => {
-    render(snapshot('Compare Grok'));
-    const input = textarea();
-    expect(input.value).toBe('Compare Grok');
-    expect(input.placeholder).toBe('Type or narrate a message for Ptah');
-    const label = el().querySelector(`label[for="${input.id}"]`);
-    expect(label?.textContent?.trim()).toBe('Message draft');
-    input.value = 'Compare Grok and Kimi';
-    input.dispatchEvent(new Event('input'));
-    expect(edit).toHaveBeenCalledWith('Compare Grok and Kimi');
+  it('collapsed with text: Draft row with preview, Send, Edit and Discard', () => {
+    render({ text: 'Compare the providers' });
+    expect(q('[data-testid="draft-preview"]')?.textContent).toBe('Compare the providers');
+    q('[data-testid="draft-row-send"]')?.click();
+    q('[data-testid="draft-edit"]')?.click();
+    q('[data-testid="draft-discard"]')?.click();
+    expect(events).toEqual(['submitDraft', 'openField', 'discard']);
   });
 
-  it('sends once on Enter, keeps Shift+Enter as a newline and ignores IME composition', () => {
-    render(snapshot('Ship it'));
-    const shift = pressEnter({ shiftKey: true });
-    expect(shift.defaultPrevented).toBe(false);
-    pressEnter({ isComposing: true });
-    pressEnter({ keyCode: 229 });
-    expect(submit).not.toHaveBeenCalled();
-    const enter = pressEnter();
-    expect(enter.defaultPrevented).toBe(true);
-    expect(submit).toHaveBeenCalledTimes(1);
+  it('open: field and Send are the only filled button; the row hides', () => {
+    render({ text: 'hi', open: true });
+    expect(q('[data-testid="draft-composer"]')?.hidden).toBe(false);
+    expect(q('[data-testid="draft-row"]')).toBeNull();
+    expect(el().querySelectorAll('.btn-primary').length).toBe(1);
+    expect(q('[data-testid="draft-send"]')?.textContent?.trim()).toBe('Send');
   });
 
-  it('sends nothing for a blank idle draft, but Enter while narrating finishes (empty outcome upstream)', () => {
-    render(snapshot('   '));
-    expect(sendButton().disabled).toBe(true);
-    sendButton().click();
-    pressEnter();
-    expect(submit).not.toHaveBeenCalled();
-    render(snapshot(''), 'narrating');
-    pressEnter();
-    expect(submit).toHaveBeenCalledTimes(1);
+  it('while work runs, the field reads as a follow-up and says work keeps running', () => {
+    render({ text: 'more', open: true, followUp: true });
+    expect(textarea().getAttribute('placeholder')).toBe('Add a follow-up. It never interrupts the work.');
+    expect(q('[data-testid="draft-send"]')?.textContent?.trim()).toBe('Send follow-up');
+    expect(q('[data-testid="draft-hint"]')?.textContent).toBe('Sent as a follow-up. Your work keeps running.');
   });
 
-  it('is read-only while sending and never sends twice', () => {
-    render(snapshot('Pause the Kimi investigator'), 'sending');
-    expect(textarea().readOnly).toBe(true);
-    expect(sendButton().disabled).toBe(true);
-    pressEnter();
+  it('marks a draft that answers a pending question', () => {
+    render({ text: 'yes', open: true, answersQuestion: true });
+    expect(q('[data-testid="draft-badge"]')?.textContent).toContain("Answers Ptah's question");
+  });
+
+  it('reports edits, sends on Enter, keeps Shift+Enter and IME composition', () => {
+    render({ text: 'hello', open: true });
+    textarea().value = 'hello there';
     textarea().dispatchEvent(new Event('input'));
-    expect(submit).not.toHaveBeenCalled();
-    expect(edit).not.toHaveBeenCalled();
-    expect(el().textContent).toContain('Sending');
+    textarea().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true }));
+    textarea().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true }));
+    textarea().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    expect(events).toEqual(['edit:hello there', 'submitDraft']);
   });
 
-  it('keeps a failed send draft editable and lets the user send it again', () => {
-    render(snapshot('Retry this'), 'sending');
-    render(snapshot('Retry this'), 'idle');
-    expect(textarea().value).toBe('Retry this');
-    expect(textarea().readOnly).toBe(false);
-    expect(sendButton().disabled).toBe(false);
-    sendButton().click();
-    expect(submit).toHaveBeenCalledTimes(1);
-    composer.focusDraft();
+  it('does not send an empty draft or while sending', () => {
+    render({ open: true });
+    textarea().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    expect(q<HTMLButtonElement>('[data-testid="draft-send"]')?.disabled).toBe(true);
+    fixture.destroy(); TestBed.resetTestingModule();
+    render({ text: 'x', open: true, micState: 'sending' });
+    textarea().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    expect(textarea().readOnly).toBe(true);
+    expect(events).toEqual([]);
+  });
+
+  it('Esc collapses when idle (consumed) but stays the page cancel while capturing', () => {
+    render({ text: 'x', open: true });
+    const outer = jest.fn();
+    el().addEventListener('keydown', outer);
+    textarea().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(events).toEqual(['closeField']);
+    expect(outer).not.toHaveBeenCalled();
+    fixture.destroy(); TestBed.resetTestingModule();
+    render({ text: 'x', open: true, micState: 'narrating' });
+    textarea().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(events).toEqual([]);
+  });
+
+  it('hands-free listening: Esc collapses an empty field and cancels only with a draft', () => {
+    render({ open: true, micState: 'hands-free-listening' });
+    textarea().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(events).toEqual(['closeField']);
+    fixture.destroy(); TestBed.resetTestingModule();
+    render({ text: 'x', open: true, micState: 'hands-free-listening' });
+    textarea().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(events).toEqual([]);
+  });
+
+  it('Esc during IME composition (isComposing or keyCode 229) does not collapse', () => {
+    render({ text: 'x', open: true });
+    textarea().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true }));
+    const ime = new KeyboardEvent('keydown', { key: 'Escape' });
+    Object.defineProperty(ime, 'keyCode', { value: 229 });
+    textarea().dispatchEvent(ime);
+    expect(events).toEqual([]);
+  });
+
+  it('keeps failed clips as Retry/Remove chips', () => {
+    render({ text: 'x', failedClip: true });
+    const chip = q('[data-testid="draft-failed-clip"]') as HTMLElement;
+    expect(chip.getAttribute('role')).toBe('alert');
+    (chip.querySelector('button') as HTMLButtonElement).click();
+    expect(events).toEqual(['retryClip']);
+  });
+
+  it('focusDraft focuses the field', () => {
+    render({ open: true });
+    document.body.appendChild(el());
+    fixture.componentInstance.focusDraft();
     expect(document.activeElement).toBe(textarea());
-  });
-
-  it('expands while narrating with state word, hint and pending clip placeholder', () => {
-    render(
-      snapshot('Compare the results', {
-        segments: [
-          { kind: 'user', text: 'Compare the results' },
-          { kind: 'clip', id: { generation: 1, seq: 2 }, state: 'pending', text: '' },
-        ],
-        pendingClips: 1,
-      }),
-      'narrating',
-    );
-    const box = el().querySelector('[data-testid="draft-composer"]') as HTMLElement;
-    expect(box.hasAttribute('data-live')).toBe(true);
-    expect(el().textContent).toContain('Narrating');
-    expect(el().querySelector('[data-testid="draft-pending"]')?.textContent).toContain('Transcribing…');
-    expect(el().querySelector('[data-testid="draft-hint"]')?.textContent).toBe(
-      'Press Enter or say "that\'s all" to send. Shift+Enter adds a line. Esc cancels.',
-    );
-    expect(textarea().placeholder).toBe('Start talking. Your words appear here.');
-    render(snapshot('x'), 'ptt-held');
-    expect(el().textContent).toContain('Talking');
-    expect(el().querySelector('[data-testid="draft-hint"]')?.textContent).toBe('Release to send. Esc cancels.');
-  });
-
-  it('stays collapsed in hands-free until speech arrives', () => {
-    render(snapshot(''), 'hands-free-listening');
-    expect(el().querySelector('[data-live]')).toBeNull();
-    render(snapshot('Status please'), 'hands-free-listening');
-    expect(el().querySelector('[data-live]')).not.toBeNull();
-    expect(el().querySelector('[data-testid="draft-hint"]')?.textContent).toBe(
-      'A pause sends. Enter sends now. Esc cancels.',
-    );
-  });
-
-  it('offers Retry and Remove for a failed clip as an alert', () => {
-    const retry = jest.fn();
-    const remove = jest.fn();
-    composer.retryClip.subscribe(retry);
-    composer.removeClip.subscribe(remove);
-    const id = { generation: 1, seq: 3 };
-    render(
-      snapshot('Keep this', {
-        segments: [
-          { kind: 'user', text: 'Keep this' },
-          { kind: 'clip', id, state: 'failed', text: '' },
-        ],
-        failedClip: true,
-      }),
-    );
-    const row = el().querySelector('[data-testid="draft-failed-clip"]') as HTMLElement;
-    expect(row.getAttribute('role')).toBe('alert');
-    expect(row.textContent).toContain("Couldn't transcribe the last part.");
-    const [retryButton, removeButton] = [...row.querySelectorAll('button')];
-    retryButton.click();
-    removeButton.click();
-    expect(retry).toHaveBeenCalledWith(id);
-    expect(remove).toHaveBeenCalledWith(id);
-    expect(sendButton().disabled).toBe(false);
-  });
-
-  it('disables Retry and Remove while the draft is sending (CCV-02)', () => {
-    const retry = jest.fn();
-    const remove = jest.fn();
-    composer.retryClip.subscribe(retry);
-    composer.removeClip.subscribe(remove);
-    const id = { generation: 1, seq: 4 };
-    render(
-      snapshot('Sent text', {
-        segments: [
-          { kind: 'user', text: 'Sent text' },
-          { kind: 'clip', id, state: 'failed', text: '' },
-        ],
-        failedClip: true,
-      }),
-      'sending',
-    );
-    const row = el().querySelector('[data-testid="draft-failed-clip"]') as HTMLElement;
-    const buttons = [...row.querySelectorAll('button')];
-    expect(buttons.map((button) => button.disabled)).toEqual([true, true]);
-    buttons.forEach((button) => button.click());
-    expect(retry).not.toHaveBeenCalled();
-    expect(remove).not.toHaveBeenCalled();
-  });
-
-  it('shows the follow-up badge only for follow-ups and the question badge instead when answering', () => {
-    render(snapshot('More detail'));
-    expect(el().querySelector('[data-testid="draft-badge"]')).toBeNull();
-    fixture.componentRef.setInput('followUp', true);
-    fixture.detectChanges();
-    expect(el().querySelector('[data-testid="draft-badge"]')?.textContent).toBe('Sends as a follow-up');
-    expect(sendButton().getAttribute('aria-label')).toBe('Send as a follow-up (Enter)');
-    fixture.componentRef.setInput('answersQuestion', true);
-    fixture.detectChanges();
-    const badges = el().querySelectorAll('[data-testid="draft-badge"]');
-    expect(badges).toHaveLength(1);
-    expect(badges[0].textContent).toBe("Answers Ptah's question");
-  });
-
-  it('describes the draft with the dock status line', () => {
-    fixture.componentRef.setInput('describedBy', 'dock-status');
-    render(snapshot(''));
-    expect(textarea().getAttribute('aria-describedby')).toBe('dock-status');
-  });
-
-  it('runs one elapsed clock while live and releases it when the draft collapses', () => {
-    jest.useFakeTimers();
-    const setSpy = jest.spyOn(globalThis, 'setInterval');
-    const clearSpy = jest.spyOn(globalThis, 'clearInterval');
-    render(snapshot(''), 'narrating');
-    jest.advanceTimersByTime(14_000);
-    fixture.detectChanges();
-    expect(el().querySelector('[data-testid="draft-elapsed"]')?.textContent).toBe('0:14');
-    expect(setSpy).toHaveBeenCalledTimes(1);
-    const timer = setSpy.mock.results[0].value;
-    render(snapshot(''), 'idle');
-    expect(clearSpy).toHaveBeenCalledWith(timer);
-    setSpy.mockRestore();
-    clearSpy.mockRestore();
+    el().remove();
   });
 });

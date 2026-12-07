@@ -199,6 +199,11 @@ export function projectOwnedWork(input: ProjectionInput): ProjectionResult {
       ...startField(agent.startedAt),
       updatedAt: agent.updatedAt,
       task: agent.task,
+      // Stable lookup keys so consumers never parse `id`.
+      agentId: agent.agentId,
+      ...(agent.kind === 'sdk'
+        ? { parentSessionId: agent.parentSessionId }
+        : {}),
     });
   }
   const unique = [...new Map(nodes.map((node) => [node.id, node])).values()];

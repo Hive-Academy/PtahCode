@@ -97,7 +97,10 @@ import {
   SESSION_START_GUARD,
   SESSION_FOCUSED,
 } from '../../tokens/session-context.token';
-import { SESSION_EMBED_CHROME } from '../../tokens/session-embed-chrome.token';
+import {
+  SESSION_EMBED_CHROME,
+  isBareChrome,
+} from '../../tokens/session-embed-chrome.token';
 import {
   ClaudeRpcService,
   AppStateManager,
@@ -558,7 +561,10 @@ export class ChatViewComponent implements OnDestroy {
   protected readonly showInstallMigrationNotice = computed(() => {
     if (this._installNoticeReadOnly) return false;
     if (!this._sessionContext) return true;
-    return this._embedChrome !== 'bare' && (this._sessionFocused?.() ?? true);
+    return (
+      !isBareChrome(this._embedChrome ?? 'full') &&
+      (this._sessionFocused?.() ?? true)
+    );
   });
 
   /**

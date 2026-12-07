@@ -125,7 +125,7 @@ it('harvests a requeued merge and resumes a learning wait from the next scan wit
       for (const [taskId, prNumber] of [[READY_TASK, 11], [WAITING_TASK, 12]] as const) {
         const { record } = store.getOrCreateCloseOut({
           repoId, taskId, prNumber, prUrl: `https://github.com/example/repo/pull/${prNumber}`,
-          mainRoot: main, worktreePath: linked, branch: `task-${prNumber}`,
+          mainRoot: main, worktreePath: linked, branch: `task-${prNumber}`, linked: true,
         });
         store.startCloseOutStep(record.runId, 'learning');
         store.finishCloseOutStep(record.runId, 'learning', 'failed', 'no-carrier');

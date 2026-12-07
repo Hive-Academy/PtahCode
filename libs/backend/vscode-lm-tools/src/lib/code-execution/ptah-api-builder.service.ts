@@ -21,6 +21,7 @@
  * - ast: tree-sitter based code analysis
  */
 
+import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { parentLanePermission } from './parent-lane-permission';
@@ -46,6 +47,7 @@ import { CODE_SYMBOL_INDEXER } from '@ptah-extension/workspace-intelligence';
 import {
   PLATFORM_TOKENS,
   isPathWithinRoots,
+  normalizeWorkspaceRoot,
   type LiveChatSessionResolver,
 } from '@ptah-extension/platform-core';
 import type {
@@ -1038,6 +1040,7 @@ export class PtahAPIBuilder {
         buildTasksNamespace({
           getWriter: () => this.taskWriter,
           onStatusTransition: (event) => this.taskTransitions?.notify(event),
+          onTaskCreated: (event) => this.linkTaskForCaller(event),
           getIndex: () => this.taskIndex,
           getWorkspaceRoot: () => this.getWorkspaceRoot(),
           getEndHookReader: () => this.taskEndRunReader,
@@ -1399,6 +1402,73 @@ export class PtahAPIBuilder {
    * contract is never-throw, and a faulty recorder is logged here so the git
    * namespace can keep reporting the add as the success it was.
    */
+  /**
+   * Link a newly created task to the session that created it
+   * (TASK_2026_2415). Resolves the caller's own canonical session id and
+   * workspace root rather than trusting the raw event fields, which can be a
+   * worktree path (`ptah_task_create({ worktreePath })`) or a webview tab
+   * id that `SessionOrganizationStore` does not key rows by. When an
+   * explicit `worktreePath` was requested, only link if it matches the
+   * caller's own registered worktree — otherwise a session in one worktree
+   * could link a task created inside a different one. Never throws: a link
+   * failure must not turn an already-committed task creation into an error.
+   */
+  private linkTaskForCaller(event: {
+    taskId: string;
+    worktreePath?: string;
+  }): void {
+    try {
+      const liveSessionId = this.resolveCallerLiveSessionId();
+      if (!liveSessionId) return;
+      const sessionRoot = this.resolveSessionWorkspaceRoot();
+      if (!sessionRoot) return;
+      const callerWorktreePath = this.taskSessionStore?.getOrganization(
+        normalizeWorkspaceRoot(sessionRoot),
+        liveSessionId,
+      )?.worktreePath;
+      if (!callerWorktreePath) return;
+      if (
+        event.worktreePath &&
+        this.canonicalWorktreePath(callerWorktreePath) !==
+          this.canonicalWorktreePath(event.worktreePath)
+      ) {
+        return;
+      }
+      this.sessionOrganizationRecorder?.linkTask({
+        sessionId: liveSessionId,
+        workspaceRootHint: sessionRoot,
+        taskId: event.taskId,
+        role: 'primary',
+        source: 'agent',
+      });
+    } catch (error: unknown) {
+      this.logger.debug(
+        `[PtahAPIBuilder] Task-creation session link failed for task ${event.taskId}`,
+        error,
+      );
+    }
+  }
+
+  /**
+   * Canonicalize a worktree path for the `linkTaskForCaller` identity check.
+   * `normalizeWorkspaceRoot` only lower-cases the drive letter, so on Windows
+   * a worktree path differing from the registered one purely in
+   * directory-name case (or via a symlink/junction) would wrongly compare as
+   * different and the task would be created unlinked. `realpathSync.native`
+   * resolves both; `path.resolve` is the fallback when the path does not
+   * exist on disk yet (same shape as `tasks.ready`'s own canonicalization).
+   */
+  private canonicalWorktreePath(value: string): string {
+    let resolved: string;
+    try {
+      resolved = fs.realpathSync.native(value);
+    } catch {
+      resolved = path.resolve(value);
+    }
+    resolved = resolved.replace(/[\\/]+$/, '');
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  }
+
   private recordWorktreeForCaller(record: CallerWorktreeRecord): void {
     const recorder = this.sessionOrganizationRecorder;
     if (!recorder) {

@@ -191,7 +191,7 @@ describe('startTaskEndHook', () => {
     list.mockResolvedValue({ tasks: [] });
     const stored: CloseOutRunRecord = {
       repoId: 'repo-1', taskId, prNumber: 42, prUrl: 'https://example.com/repo/pull/42',
-      mainRoot: '/main', worktreePath: '/stored-tree', branch: 'feat/stored',
+      mainRoot: '/main', worktreePath: '/stored-tree', branch: 'feat/stored', linked: true,
       runId: 'stored-run', identityConflict: null,
       steps: [{ step: 'learning', state: 'pending', reason: 'awaiting-main-update', attempts: 0, waits: 1, detail: null }],
     };
@@ -202,7 +202,7 @@ describe('startTaskEndHook', () => {
 
     const request = {
       repoId: 'repo-1', taskId, prNumber: 42, prUrl: stored.prUrl,
-      mainRoot: '/main', worktreePath: '/stored-tree', branch: 'feat/stored',
+      mainRoot: '/main', worktreePath: '/stored-tree', branch: 'feat/stored', linked: true,
       merged: true, sessionIds: ['s1'], autoRemoveMergedWorktreeAndBranch: false, bypassBackoff: true,
     };
     expect(run).toHaveBeenCalledTimes(1);

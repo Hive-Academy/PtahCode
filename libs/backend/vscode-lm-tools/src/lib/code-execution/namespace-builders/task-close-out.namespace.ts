@@ -39,6 +39,8 @@ export interface TaskCloseOutServiceLike {
     branch: string;
     merged: true;
     sessionIds: string[];
+    /** `false` for the evidence-only path: no live link, confirmed by branch only. */
+    linked: boolean;
     autoRemoveMergedWorktreeAndBranch: boolean;
   }, manual?: boolean): CloseOutStartLike;
   status(runId: string): CloseOutRunLike | null;
@@ -66,7 +68,18 @@ export interface TaskCloseOutDeps {
 }
 
 export interface TaskCloseOutNamespace {
-  closeOut(input: { taskId: string; workspaceRoot: string }): Promise<object>;
+  closeOut(input: {
+    taskId: string;
+    workspaceRoot: string;
+    /**
+     * Evidence-only close-out when no live session link exists: the task
+     * carrier must be `status: done`, and this branch's PR must verify as
+     * merged. Ignored when a live link's own branch is found.
+     */
+    branch?: string;
+    /** Optional cross-check against the resolved PR's own number. */
+    prNumber?: number;
+  }): Promise<object>;
   closeOutStatus(input: { runId: string }): Promise<object>;
   cleanupCompleted(input: {
     runId: string;
@@ -116,8 +129,11 @@ export function buildTaskCloseOutNamespace(
     status: 'retryable-failure',
     reason: 'Task close-out is temporarily unavailable.',
   };
+  // Not a real worktree: used only as the stored worktreePath for an
+  // evidence-only (unlinked) run, which dispose skips before ever probing it.
+  const UNLINKED_WORKTREE_PATH = '(no linked worktree)';
   return {
-    async closeOut({ taskId, workspaceRoot }) {
+    async closeOut({ taskId, workspaceRoot, branch: explicitBranch, prNumber: expectedPrNumber }) {
       const service = deps.getCloseOutService?.();
       if (!service) return unavailable;
       if (!rootAllowed(workspaceRoot))
@@ -142,28 +158,40 @@ export function buildTaskCloseOutNamespace(
         const candidate = links.find(
           (link) => link.worktreePath && link.branch,
         );
-        if (!candidate?.worktreePath || !candidate.branch)
+        const liveLink = candidate?.worktreePath && candidate.branch
+          ? { worktreePath: candidate.worktreePath, branch: candidate.branch }
+          : null;
+        const linked = liveLink !== null;
+        // No live session link: fall back to the caller's explicit branch
+        // evidence. Never guess a worktree path or probe disk for this case.
+        const branch = liveLink ? liveLink.branch : explicitBranch?.trim();
+        if (!branch)
           return {
             status: 'refused',
             reason: 'No linked task worktree and branch.',
           };
-        const pr = await deps.getPrStatus?.(workspaceRoot, candidate.branch);
+        const pr = await deps.getPrStatus?.(workspaceRoot, branch);
         if (pr?.kind !== 'merged' || !pr.number || !pr.url)
           return {
             status: 'refused',
             reason: 'A merged PR could not be confirmed.',
           };
+        if (expectedPrNumber !== undefined && pr.number !== expectedPrNumber)
+          return { status: 'refused', reason: 'pr-number-mismatch' };
         const result = service.start({
           repoId,
           taskId,
           prNumber: pr.number,
           prUrl: pr.url,
           mainRoot: workspaceRoot,
-          worktreePath: candidate.worktreePath,
-          branch: candidate.branch,
+          worktreePath: liveLink ? liveLink.worktreePath : UNLINKED_WORKTREE_PATH,
+          branch,
           merged: true,
           sessionIds: links.map((link) => link.sessionId),
-          autoRemoveMergedWorktreeAndBranch: deps.allowRemoval?.() === true,
+          linked,
+          // Nothing to remove on the evidence-only path; never honor the
+          // user's auto-remove setting there regardless of its value.
+          autoRemoveMergedWorktreeAndBranch: linked && deps.allowRemoval?.() === true,
         }, true);
         const runId = result.record.runId;
         if (result.kind === 'conflict') {
