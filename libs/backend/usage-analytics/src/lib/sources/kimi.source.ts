@@ -15,6 +15,34 @@ const nonempty = z.string().refine((value) => value.trim().length > 0);
 const absolutePath = nonempty.refine(path.isAbsolute);
 const stateRecord = z.object({ version: z.literal(2), cwd: absolutePath, id: nonempty });
 const indexRecord = z.object({ sessionId: nonempty, sessionDir: absolutePath, workDir: absolutePath });
+const indexLocation = z.object({ sessionDir: absolutePath });
+
+/** Kimi Code's session index, relative to its home directory. */
+export const KIMI_SESSION_INDEX_FILE = 'session_index.jsonl';
+
+/** The main agent's wire log, relative to a session directory. */
+export const KIMI_MAIN_WIRE_PATH = path.join('agents', 'main', 'wire.jsonl');
+
+export type KimiSessionIndexEntry = z.infer<typeof indexRecord>;
+
+export interface KimiSessionIndex {
+  /** Valid entries by resolved session directory; `null` marks conflicting entries. Absent when unreadable. */
+  byDirectory?: Map<string, KimiSessionIndexEntry | null>;
+  /** Every resolved session directory named by a line, including lines without a usable `workDir`. */
+  sessionDirs?: Set<string>;
+  partial: boolean;
+}
+
+export interface KimiSessionIdentity {
+  id: string;
+  cwd: string;
+}
+
+export interface KimiSessionResolution {
+  session?: KimiSessionIdentity;
+  malformed: number;
+  partial: boolean;
+}
 
 function parseJson(text: string): unknown {
   // degradation-audit: reported - undefined fails the caller's schema parse, which counts the
@@ -22,9 +50,14 @@ function parseJson(text: string): unknown {
   try { return JSON.parse(text); } catch { return undefined; }
 }
 
-async function readSessionIndex(home: string, signal?: AbortSignal) {
-  const file = path.join(home, 'session_index.jsonl');
-  const byDirectory = new Map<string, z.infer<typeof indexRecord> | null>();
+function isMissing(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT';
+}
+
+export async function readKimiSessionIndex(home: string, signal?: AbortSignal): Promise<KimiSessionIndex> {
+  const file = path.join(home, KIMI_SESSION_INDEX_FILE);
+  const byDirectory = new Map<string, KimiSessionIndexEntry | null>();
+  const sessionDirs = new Set<string>();
   if (signal?.aborted) return { partial: true };
   let partial = false;
   try {
@@ -35,7 +68,10 @@ async function readSessionIndex(home: string, signal?: AbortSignal) {
     try {
       for await (const line of reader) {
         if (signal?.aborted) break;
-        const parsed = indexRecord.safeParse(parseJson(line));
+        const value = parseJson(line);
+        const location = indexLocation.safeParse(value);
+        if (location.success) sessionDirs.add(path.resolve(location.data.sessionDir));
+        const parsed = indexRecord.safeParse(value);
         if (!parsed.success) {
           partial = true;
           continue;
@@ -57,7 +93,60 @@ async function readSessionIndex(home: string, signal?: AbortSignal) {
     // degradation-audit: reported - an unreadable index marks the source partial; validated state files still contribute.
     return { partial: true };
   }
-  return { byDirectory, partial };
+  return { byDirectory, sessionDirs, partial };
+}
+
+/**
+ * Resolves a session directory to its Kimi session id and workspace: a version 2
+ * `state.json` whose id names the directory wins, else the session index entry
+ * for the directory. An unsupported state version is malformed and unresolved.
+ */
+export async function resolveKimiSession(
+  sessionDir: string, loadIndex: () => Promise<KimiSessionIndex>, signal?: AbortSignal,
+): Promise<KimiSessionResolution> {
+  const directoryId = path.basename(sessionDir);
+  let state: unknown;
+  let hasState = false;
+  let malformed = 0;
+  let partial = false;
+  try {
+    const statePath = path.join(sessionDir, 'state.json');
+    const stat = await fs.stat(statePath);
+    if (stat.size > MAX_METADATA_BYTES) {
+      partial = true;
+    } else {
+      const chunks: Buffer[] = [];
+      // Limit the actual read even if the file grows after stat.
+      const stream = createReadStream(statePath, { end: MAX_METADATA_BYTES, signal });
+      for await (const chunk of stream) chunks.push(chunk);
+      const content = Buffer.concat(chunks);
+      if (content.length > MAX_METADATA_BYTES) {
+        partial = true;
+      } else {
+        hasState = true;
+        state = parseJson(content.toString('utf8'));
+      }
+    }
+  } catch (error: unknown) {
+    // degradation-audit: reported - read errors mark the source partial; missing state uses the index fallback.
+    if (!isMissing(error)) partial = true;
+  }
+  if (typeof state === 'object' && state !== null && 'version' in state && state.version !== 2) {
+    return { malformed: 1, partial: true };
+  }
+  const parsedState = stateRecord.safeParse(state);
+  let session: KimiSessionIdentity | undefined = parsedState.success && parsedState.data.id === directoryId
+    ? { id: parsedState.data.id, cwd: parsedState.data.cwd }
+    : undefined;
+  if (!session) {
+    if (hasState) malformed++;
+    const entry = (await loadIndex()).byDirectory?.get(sessionDir);
+    if (entry?.sessionId === directoryId) {
+      session = { id: entry.sessionId, cwd: entry.workDir };
+    }
+  }
+  if (!session) partial = true;
+  return { ...(session ? { session } : {}), malformed, partial };
 }
 
 export class KimiSource implements UsageSource {
@@ -79,7 +168,8 @@ export class KimiSource implements UsageSource {
     }
 
     const contributions: UsageContribution[] = [];
-    let sessionIndex: Awaited<ReturnType<typeof readSessionIndex>> | undefined;
+    let sessionIndex: KimiSessionIndex | undefined;
+    const loadIndex = async () => (sessionIndex ??= await readKimiSessionIndex(this.home, signal));
     let malformedRecords = 0;
     let scannedFiles = 0;
     let visitedSessions = 0;
@@ -106,55 +196,14 @@ export class KimiSource implements UsageSource {
           break workspacesLoop;
         }
         visitedSessions++;
-        const directoryId = sessionEntry.name;
-        const sessionDir = path.resolve(workspaceDir, directoryId);
-        const file = path.join(sessionDir, 'agents', 'main', 'wire.jsonl');
+        const sessionDir = path.resolve(workspaceDir, sessionEntry.name);
+        const file = path.join(sessionDir, KIMI_MAIN_WIRE_PATH);
 
-        let state: unknown;
-        let hasState = false;
-        try {
-          const statePath = path.join(sessionDir, 'state.json');
-          const stat = await fs.stat(statePath);
-          if (stat.size > MAX_METADATA_BYTES) {
-            partial = true;
-          } else {
-            const chunks: Buffer[] = [];
-            // Limit the actual read even if the file grows after stat.
-            const stream = createReadStream(statePath, { end: MAX_METADATA_BYTES, signal });
-            for await (const chunk of stream) chunks.push(chunk);
-            const content = Buffer.concat(chunks);
-            if (content.length > MAX_METADATA_BYTES) {
-              partial = true;
-            } else {
-              hasState = true;
-              state = parseJson(content.toString('utf8'));
-            }
-          }
-        } catch (error) {
-          // degradation-audit: reported - read errors mark the source partial; missing state uses the index fallback.
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') partial = true;
-        }
-        const parsedState = stateRecord.safeParse(state);
-        if (typeof state === 'object' && state !== null && 'version' in state && state.version !== 2) {
-          partial = true;
-          malformedRecords++;
-          continue;
-        }
-        let session = parsedState.success && parsedState.data.id === directoryId
-          ? { id: parsedState.data.id, cwd: parsedState.data.cwd }
-          : undefined;
-        if (!session) {
-          if (hasState) malformedRecords++;
-          sessionIndex ??= await readSessionIndex(this.home, signal);
-          const entry = sessionIndex.byDirectory?.get(sessionDir);
-          if (entry?.sessionId === directoryId) {
-            session = { id: entry.sessionId, cwd: entry.workDir };
-          }
-        }
-        if (!session) {
-          partial = true;
-          continue;
-        }
+        const resolved = await resolveKimiSession(sessionDir, loadIndex, signal);
+        malformedRecords += resolved.malformed;
+        partial ||= resolved.partial;
+        const session = resolved.session;
+        if (!session) continue;
         if (!workspaceMatches(session.cwd, workspacePath)) continue;
 
         try {
