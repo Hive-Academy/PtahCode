@@ -55,6 +55,7 @@ import {
 } from '@ptah-extension/vscode-core';
 import { parseWorktreeList } from '@ptah-extension/shared';
 import { normalizeWorkspaceRoot } from './normalize-workspace-root';
+import { canonicalPath, pathIdentity } from './canonical-path';
 import type {
   DescribeWorktreesOptions,
   ITaskFolderVisibility,
@@ -222,6 +223,32 @@ function branchOrNull(branch: string): string | null {
 }
 
 /**
+ * A checkout's identity: its realpath when it resolves, else its normalised
+ * spelling (a listed worktree that was deleted from disk still compares).
+ */
+async function pathKey(value: string): Promise<string> {
+  return (await canonicalPath(value)) ?? pathIdentity(value);
+}
+
+/**
+ * Confirmed absence of a directory: Node's `ENOENT`/`ENOTDIR` and
+ * `vscode.workspace.fs`'s `FileNotFound`/`FileNotADirectory`. Any other
+ * failure (`EACCES`, `EPERM`, an uncoded error) is a read that did not happen.
+ */
+function isMissingDirectoryError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null || !('code' in error)) {
+    return false;
+  }
+  const code = (error as { code?: unknown }).code;
+  return (
+    code === 'ENOENT' ||
+    code === 'ENOTDIR' ||
+    code === 'FileNotFound' ||
+    code === 'FileNotADirectory'
+  );
+}
+
+/**
  * `git ls-tree --name-only -z origin/main .ptah/specs/` → the task folder names.
  *
  * `-z` is NUL-separated, not newline-separated, so a path is safe to split on
@@ -360,13 +387,17 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
       return value;
     }
 
-    const own = path.resolve(root);
-    const others = parseWorktreeList(stdout).filter(
-      (worktree) =>
-        worktree.path !== '' &&
-        !worktree.isBare &&
-        path.relative(path.resolve(worktree.path), own) !== '',
+    // The open checkout is excluded by canonical identity (realpath), not by
+    // spelling: opened through a symlink or junction, git still lists its
+    // real path, which must not be reported as another worktree (PR #1703).
+    const ownKey = await pathKey(root);
+    const listed = parseWorktreeList(stdout).filter(
+      (worktree) => worktree.path !== '' && !worktree.isBare,
     );
+    const listedKeys = await Promise.all(
+      listed.map((worktree) => pathKey(worktree.path)),
+    );
+    const others = listed.filter((_, i) => listedKeys[i] !== ownKey);
     const worktrees = await mapWithConcurrency(
       others,
       SCAN_CONCURRENCY,
@@ -706,21 +737,19 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
   }
 
   /**
-   * One worktree's `.ptah/specs` folder names; `[]` when the directory does
-   * not exist and `null` when it could not be read (reported as
-   * `task-visibility.worktree-scan-failed`).
+   * One worktree's `.ptah/specs` folder names; `[]` only when the read
+   * confirms the directory is absent, and `null` when it could not be read
+   * (reported as `task-visibility.worktree-scan-failed`).
+   *
+   * No `exists()` pre-check: the Electron and CLI providers answer `false`
+   * for an access failure too (an ancestor that denies traversal), which
+   * would turn an unreadable worktree into "no folders" (PR #1703 review).
    */
   private async readSpecsDir(
     specsDir: string,
     options?: TaskVisibilityCreateOptions,
   ): Promise<string[] | null> {
     try {
-      const present = await withinVisibilityDeadline(
-        options,
-        'siblingScan',
-        () => this.fs.exists(specsDir),
-      );
-      if (!present) return [];
       const entries = await withinVisibilityDeadline(
         options,
         'siblingScan',
@@ -734,6 +763,9 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
       // listed-but-deleted worktree or an unreadable directory contributes
       // nothing while every other worktree in the list is unaffected.
       if (isVisibilityTimeout(error)) throw error;
+      // A worktree with no `.ptah/specs` (or a listed worktree deleted from
+      // disk) has no task folders; that is an answer, not a failure.
+      if (isMissingDirectoryError(error)) return [];
       this.degrade(
         'task-visibility.worktree-scan-failed',
         'Could not read a sibling worktree\u2019s task folders.',

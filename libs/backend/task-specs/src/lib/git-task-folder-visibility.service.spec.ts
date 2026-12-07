@@ -16,6 +16,8 @@
  * each asserts a RESOLVED value.
  */
 import 'reflect-metadata';
+import * as realFs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { container as rootContainer } from 'tsyringe';
 import {
@@ -850,14 +852,88 @@ describe('GitTaskFolderVisibility.describeWorktrees', () => {
     );
   });
 
-  it('marks nothing unreadable when a worktree has no specs directory', async () => {
-    const { service, fs } = makeService({ worktree: { stdout: WORKTREE_LIST } });
-    fs.exists.mockResolvedValue(false);
+  it.each(['ENOENT', 'ENOTDIR', 'FileNotFound', 'FileNotADirectory'])(
+    'marks nothing unreadable when the specs directory is confirmed absent (%s)',
+    async (code) => {
+      const { service, fs, degradation } = makeService({ worktree: { stdout: WORKTREE_LIST } });
+      fs.readDirectory.mockRejectedValue(Object.assign(new Error('absent'), { code }));
 
-    const result = await service.describeWorktrees(ROOT);
+      const result = await service.describeWorktrees(ROOT);
 
-    expect(result.worktrees[0].folderNames).toEqual([]);
-    expect(result.worktrees[0].unreadable).toBeUndefined();
+      expect(result.worktrees[0].folderNames).toEqual([]);
+      expect(result.worktrees[0].unreadable).toBeUndefined();
+      expect(degradation.report).not.toHaveBeenCalled();
+    },
+  );
+
+  // PR #1703 review: `exists()` answers `false` for an access failure too, so
+  // an ancestor that denies traversal must surface as unreadable, not empty.
+  it.each(['EACCES', 'EPERM'])(
+    'keeps an access failure (%s) as unreadable evidence without consulting exists()',
+    async (code) => {
+      const { service, fs, degradation } = makeService({ worktree: { stdout: WORKTREE_LIST } });
+      fs.exists.mockResolvedValue(false);
+      fs.readDirectory.mockRejectedValue(Object.assign(new Error('denied'), { code }));
+
+      const result = await service.describeWorktrees(ROOT);
+
+      expect(result.worktrees[0]).toEqual(
+        expect.objectContaining({ path: SIBLING, folderNames: [], unreadable: true }),
+      );
+      expect(fs.exists).not.toHaveBeenCalled();
+      expect(degradation.report).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'task-visibility.worktree-scan-failed' }),
+      );
+    },
+  );
+
+  it('keeps the allocation path best-effort: an access failure contributes no names', async () => {
+    const { service, fs } = makeService({
+      worktree: { stdout: WORKTREE_LIST },
+      'ls-tree': { stdout: '' },
+    });
+    fs.readDirectory.mockRejectedValue(Object.assign(new Error('denied'), { code: 'EACCES' }));
+
+    await expect(service.listBeyondWorkspace(ROOT)).resolves.toEqual([]);
+  });
+
+  // PR #1703 review: the open checkout is excluded by canonical identity. Opened
+  // through a junction/symlink, git lists the real path, which is not another
+  // worktree.
+  describe('with an aliased open checkout', () => {
+    let tmp: string;
+    let real: string;
+    let alias: string;
+    beforeEach(() => {
+      tmp = realFs.mkdtempSync(path.join(os.tmpdir(), 'ptah-visibility-'));
+      real = path.join(tmp, 'repo');
+      alias = path.join(tmp, 'alias');
+      realFs.mkdirSync(real);
+      realFs.symlinkSync(real, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    });
+    afterEach(() => {
+      // Unlink the alias first so the recursive removal never follows it.
+      realFs.unlinkSync(alias);
+      realFs.rmSync(tmp, { recursive: true, force: true });
+    });
+
+    it('does not report the open checkout as another worktree', async () => {
+      const listing = [
+        `worktree ${real.split(path.sep).join('/')}`,
+        'HEAD 1111111111111111111111111111111111111111',
+        'branch refs/heads/main',
+        '',
+        `worktree ${SIBLING}`,
+        'HEAD 2222222222222222222222222222222222222222',
+        'branch refs/heads/feature',
+        '',
+      ].join('\n');
+      const { service } = makeService({ worktree: { stdout: listing } });
+
+      const result = await service.describeWorktrees(alias);
+
+      expect(result.worktrees.map((w) => w.path)).toEqual([SIBLING]);
+    });
   });
 
   // PR #1697 review: an older scan that finishes last must not replace the

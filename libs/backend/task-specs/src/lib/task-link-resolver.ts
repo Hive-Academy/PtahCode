@@ -16,7 +16,8 @@
  *
  * Cost per call, whatever the number of links: one `index.list(workspaceRoot)`
  * (as before), one `describeWorktrees(workspaceRoot)` (local, 60 s cache), a
- * second, refreshed listing only when a link would otherwise be missing, and
+ * second, refreshed listing only when a link would otherwise be missing or
+ * answered from main because its session worktree is not listed, and
  * at most one `realpath` per distinct path.
  * A worktree "has" a task when its `.ptah/specs` folder names, from that same
  * scan, contain the id. No worktree root is ever indexed or started.
@@ -87,17 +88,21 @@ export class TaskLinkResolver {
     ]);
     const results = await this.decide(workspaceRoot, links, mainIds, cached, keyOf);
 
-    // The worktree list is cached (60 s), so a folder created inside that
-    // window reads as missing. Before claiming it, ask git once more — once
-    // per call, not per link, so a page costs at most two listings. A fresh
-    // list that fails says nothing, so the cached answer stands.
-    const missing = links.filter(
-      (link) => results.get(linkKey(link.taskId, link.sessionWorktreePath)) === 'missing',
-    );
-    if (missing.length > 0) {
+    // The worktree list is cached (60 s), so a folder or a worktree created
+    // inside that window is invisible to it: the link reads as missing, or
+    // its session worktree reads as removed and main answers in its place
+    // (PR #1703 review). Before accepting either, ask git once more — once per
+    // call, not per link, so a page costs at most two listings. A fresh list
+    // that fails says nothing, so the cached answer stands; a fresh list that
+    // still omits the worktree confirms the removal and keeps main first.
+    const unsettled = links.filter((link) => {
+      const result = results.get(linkKey(link.taskId, link.sessionWorktreePath));
+      return result === 'missing' || result?.resolvedFrom === 'main-worktree-removed';
+    });
+    if (unsettled.length > 0) {
       const fresh = await this.visibility.describeWorktrees(workspaceRoot, { refresh: true });
       if (fresh.listed) {
-        const retried = await this.decide(workspaceRoot, missing, mainIds, fresh, keyOf);
+        const retried = await this.decide(workspaceRoot, unsettled, mainIds, fresh, keyOf);
         for (const [key, value] of retried) results.set(key, value);
       }
     }

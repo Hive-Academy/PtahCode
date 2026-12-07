@@ -241,6 +241,69 @@ describe('TaskLinkResolver', () => {
     });
   });
 
+  // PR #1703 review: a session worktree created after the cached listing is
+  // not "removed"; one refresh finds it and its own copy answers.
+  it('refreshes once before accepting main-worktree-removed for an unlisted session worktree', async () => {
+    const { resolver, describeWorktrees } = makeResolver({ mainIds: ['TASK_5', 'TASK_6'] });
+    describeWorktrees
+      .mockResolvedValueOnce({ listed: true, worktrees: [worktree(WT_B, 'feat/b', [])] })
+      .mockResolvedValueOnce({
+        listed: true,
+        worktrees: [worktree(WT_B, 'feat/b', []), worktree(WT_A, 'feat/a', ['TASK_5', 'TASK_6'])],
+      });
+
+    const lookup = await resolver.resolve(MAIN, [
+      { taskId: 'TASK_5', sessionWorktreePath: WT_A },
+      { taskId: 'TASK_6', sessionWorktreePath: WT_A },
+    ]);
+
+    expect(describeWorktrees).toHaveBeenCalledTimes(2);
+    expect(describeWorktrees).toHaveBeenNthCalledWith(2, MAIN, { refresh: true });
+    expect(lookup('TASK_5', WT_A)).toEqual({
+      resolvedFrom: 'worktree',
+      root: WT_A,
+      branch: 'feat/a',
+      searchedWorktrees: 2,
+    });
+    expect(lookup('TASK_6', WT_A)).toEqual(
+      expect.objectContaining({ resolvedFrom: 'worktree', root: WT_A }),
+    );
+  });
+
+  it('keeps main first when the refreshed listing confirms the removal', async () => {
+    const { resolver, describeWorktrees } = makeResolver({ mainIds: ['TASK_5'] });
+    describeWorktrees
+      .mockResolvedValueOnce({ listed: true, worktrees: [worktree(WT_B, 'feat/b', ['TASK_5'])] })
+      .mockResolvedValueOnce({ listed: true, worktrees: [worktree(WT_B, 'feat/b', ['TASK_5'])] });
+
+    const lookup = await resolver.resolve(MAIN, [
+      { taskId: 'TASK_5', sessionWorktreePath: WT_A },
+    ]);
+
+    expect(describeWorktrees).toHaveBeenCalledTimes(2);
+    expect(lookup('TASK_5', WT_A)).toEqual({
+      resolvedFrom: 'main-worktree-removed',
+      root: MAIN,
+      branch: null,
+      searchedWorktrees: 1,
+    });
+  });
+
+  it('keeps main-worktree-removed when the refreshed listing fails', async () => {
+    const { resolver, describeWorktrees } = makeResolver({ mainIds: ['TASK_5'] });
+    describeWorktrees
+      .mockResolvedValueOnce({ listed: true, worktrees: [worktree(WT_B, 'feat/b', [])] })
+      .mockResolvedValueOnce({ listed: false, worktrees: [] });
+
+    const lookup = await resolver.resolve(MAIN, [
+      { taskId: 'TASK_5', sessionWorktreePath: WT_A },
+    ]);
+
+    expect(lookup('TASK_5', WT_A)).toEqual(
+      expect.objectContaining({ resolvedFrom: 'main-worktree-removed', root: MAIN }),
+    );
+  });
+
   it('S1.6: a failed worktree list falls back to main and never marks missing for it', async () => {
     const { resolver } = makeResolver({
       mainIds: ['TASK_6'],
