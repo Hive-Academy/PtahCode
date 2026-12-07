@@ -1,17 +1,18 @@
-import { InjectionToken, computed, inject, type Signal } from '@angular/core';
+import { InjectionToken, computed, type Signal } from '@angular/core';
 import {
-  AuthStateService,
-  CLAUDE_CODE_INSTALL_COMMANDS,
-  CLAUDE_CODE_SETUP_DOCS_URL,
-  CODEX_INSTALL_COMMANDS,
-  CODEX_SETUP_DOCS_URL,
-  type ClaudeCodeInstallCommand,
-} from '@ptah-extension/core';
-import type {
-  ProviderSessionAuthStatus,
-  ProviderSessionProfileId,
+  CLI_SETUP_PROVIDER_IDS,
+  cliSetupEntry,
+  type CliManualCommand,
+  type CliSetupProviderId,
 } from '@ptah-extension/shared';
-import { Code, Orbit, Terminal, type LucideIconData } from 'lucide-angular';
+import {
+  Bot,
+  Code,
+  Github,
+  Orbit,
+  Terminal,
+  type LucideIconData,
+} from 'lucide-angular';
 import type { ProviderKind } from './provider-readiness.derive';
 
 /** One copyable install command inside an install guide. */
@@ -40,8 +41,9 @@ export interface ConnectionInstallGuide {
 
 /**
  * One main-connection choice on the Get ready step. The radio cards and the
- * detail cards are both built from {@link CONNECTION_OPTIONS}, so adding a
- * provider means adding one descriptor here.
+ * detail cards are both built from {@link CONNECTION_OPTIONS}, which follows
+ * the shared CLI setup catalog (`CLI_SETUP_PROVIDER_IDS`), so adding a
+ * provider there and a presentation row here adds its card.
  */
 export interface ConnectionOption {
   readonly id: ProviderKind;
@@ -54,163 +56,171 @@ export interface ConnectionOption {
   /** `data-testid` of the detail card. */
   readonly panelTestId: string;
   readonly install: ConnectionInstallGuide;
-  /**
-   * The provider-session profile behind this option. Such an option is listed
-   * only while the host reports a status row for the profile.
-   */
-  readonly providerSession?: ProviderSessionProfileId;
 }
 
 /** Whether a card is the saved main connection, another option, or neither is known. */
 export type ConnectionRole = 'main' | 'information' | 'neutral';
 
-const CLAUDE_COPY_LABELS: Record<ClaudeCodeInstallCommand['id'], string> = {
+/** What the catalog does not hold: the card's look and the dialog's wording. */
+interface OptionPresentation {
+  readonly description: string;
+  readonly icon: LucideIconData;
+  readonly panelTestId: string;
+  readonly intro: string;
+  readonly tablistLabel: string;
+  readonly docsLabel: string;
+  /** Adds a "Sign in" tab that shows the start command. */
+  readonly signInTab?: true;
+}
+
+const PRESENTATION: Record<CliSetupProviderId, OptionPresentation> = {
+  'claude-cli': {
+    description: "Anthropic's coding agent",
+    icon: Terminal,
+    panelTestId: 'ready-claude-panel',
+    intro:
+      'Open a terminal, paste the command for your system, press Enter. The installer prints nothing while it downloads. When the prompt returns, press Re-check.',
+    tablistLabel: 'Operating system',
+    docsLabel: 'Open the official install guide',
+  },
+  'openai-codex': {
+    description: "OpenAI's coding agent",
+    icon: Code,
+    panelTestId: 'ready-codex-panel',
+    intro:
+      'Open a terminal, paste the command for your system or the tool you use, press Enter. When the prompt returns, press Re-check.',
+    tablistLabel: 'Install method for Codex',
+    docsLabel: 'Open the official Codex install guide',
+  },
+  'antigravity-cli': {
+    description: "Google's coding agent",
+    icon: Orbit,
+    panelTestId: 'ready-antigravity-panel',
+    intro:
+      'Open a terminal, paste the command for your system, press Enter. Then run agy once to sign in with your Google account. When the prompt returns, press Re-check.',
+    tablistLabel: 'Install steps for Antigravity',
+    docsLabel: 'Open the official Antigravity install guide',
+    signInTab: true,
+  },
+  'copilot-cli': {
+    description: "GitHub's coding agent",
+    icon: Github,
+    panelTestId: 'ready-copilot-panel',
+    intro:
+      'Open a terminal, paste the command for your system or the tool you use, press Enter. Then run copilot once and type /login to sign in. When the prompt returns, press Re-check.',
+    tablistLabel: 'Install method for GitHub Copilot',
+    docsLabel: 'Open the official GitHub Copilot install guide',
+    signInTab: true,
+  },
+  'kimi-cli': {
+    description: "Moonshot AI's coding agent",
+    icon: Bot,
+    panelTestId: 'ready-kimi-panel',
+    intro:
+      'Open a terminal, paste the command for your system, press Enter. Then run kimi once and type /login to sign in. When the prompt returns, press Re-check.',
+    tablistLabel: 'Install method for Kimi Code',
+    docsLabel: 'Open the official Kimi Code install guide',
+    signInTab: true,
+  },
+};
+
+const TAB_LABELS: Record<string, string> = {
+  unix: 'macOS / Linux',
+  windows: 'Windows',
+  npm: 'npm',
+  brew: 'Homebrew',
+  'sign-in': 'Sign in',
+};
+
+const COPY_LABELS: Record<string, string> = {
   unix: 'Copy macOS and Linux install command',
   powershell: 'Copy Windows PowerShell install command',
   cmd: 'Copy Windows CMD install command',
+  winget: 'Copy Windows winget install command',
   npm: 'Copy npm install command',
+  brew: 'Copy Homebrew install command',
 };
 
-/** The main-connection choices, in display order. */
-export const CONNECTION_OPTIONS: readonly ConnectionOption[] = [
-  {
-    id: 'claude-cli',
-    name: 'Claude Code',
-    description: "Anthropic's coding agent",
-    commandName: 'claude',
-    icon: Terminal,
-    panelTestId: 'ready-claude-panel',
-    install: {
-      title: 'Install Claude Code',
-      intro:
-        'Open a terminal, paste the command for your system, press Enter. The installer prints nothing while it downloads. When the prompt returns, press Re-check.',
-      tablistLabel: 'Operating system',
-      tabs: [
-        { id: 'unix', label: 'macOS / Linux' },
-        { id: 'windows', label: 'Windows' },
-        { id: 'npm', label: 'npm' },
-      ],
-      commands: CLAUDE_CODE_INSTALL_COMMANDS.map((row) => ({
-        ...row,
-        copyLabel: CLAUDE_COPY_LABELS[row.id],
-      })),
-      docsUrl: CLAUDE_CODE_SETUP_DOCS_URL,
-      docsLabel: 'Open the official install guide',
-    },
-  },
-  {
-    id: 'openai-codex',
-    name: 'Codex',
-    description: "OpenAI's coding agent",
-    commandName: 'codex',
-    icon: Code,
-    panelTestId: 'ready-codex-panel',
-    install: {
-      title: 'Install Codex',
-      intro:
-        'Open a terminal, paste the command for the tool you use, press Enter. When the prompt returns, press Re-check.',
-      tablistLabel: 'Install method for Codex',
-      tabs: [
-        { id: 'npm', label: 'npm' },
-        { id: 'brew', label: 'Homebrew' },
-      ],
-      commands: CODEX_INSTALL_COMMANDS.map((row) => ({
-        ...row,
-        copyLabel: `Copy ${row.label} install command`,
-      })),
-      docsUrl: CODEX_SETUP_DOCS_URL,
-      docsLabel: 'Open the official Codex install guide',
-    },
-  },
-];
-
-/** Antigravity CLI installers, from https://antigravity.google/docs/install/. */
-export const ANTIGRAVITY_INSTALL_COMMANDS: readonly ConnectionInstallCommand[] = [
-  {
-    id: 'unix',
-    tab: 'unix',
-    label: 'macOS and Linux',
-    command: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
-    copyLabel: 'Copy macOS and Linux install command',
-  },
-  {
-    id: 'powershell',
-    tab: 'windows',
-    label: 'Windows PowerShell',
-    command: 'irm https://antigravity.google/cli/install.ps1 | iex',
-    copyLabel: 'Copy Windows PowerShell install command',
-  },
-  {
-    id: 'sign-in',
-    tab: 'sign-in',
-    label: 'Run once in a terminal and follow the prompts',
-    command: 'agy',
-    copyLabel: 'Copy Antigravity sign-in command',
-  },
-];
-
-export const ANTIGRAVITY_SETUP_DOCS_URL = 'https://antigravity.google/docs/install/';
+function installCommand(row: CliManualCommand): ConnectionInstallCommand {
+  return {
+    ...row,
+    copyLabel: COPY_LABELS[row.id] ?? `Copy ${row.label} install command`,
+  };
+}
 
 /**
- * Provider-session choices, each listed only while the host reports its
- * profile (`auth:getAuthStatus` `providerSessionStatus`).
+ * The copyable rows of one provider's install dialog: the catalog's manual
+ * commands, then (for CLIs that sign in on first start) the start command.
  */
-export const PROVIDER_SESSION_CONNECTION_OPTIONS: readonly ConnectionOption[] = [
-  {
-    id: 'antigravity-cli',
-    name: 'Antigravity',
-    description: "Google's coding agent",
-    commandName: 'agy',
-    icon: Orbit,
-    panelTestId: 'ready-antigravity-panel',
-    providerSession: 'antigravity',
-    install: {
-      title: 'Install Antigravity',
-      intro:
-        'Open a terminal, paste the command for your system, press Enter. Then run agy once to sign in with your Google account. When the prompt returns, press Re-check.',
-      tablistLabel: 'Install steps for Antigravity',
-      tabs: [
-        { id: 'unix', label: 'macOS / Linux' },
-        { id: 'windows', label: 'Windows' },
-        { id: 'sign-in', label: 'Sign in' },
-      ],
-      commands: ANTIGRAVITY_INSTALL_COMMANDS,
-      docsUrl: ANTIGRAVITY_SETUP_DOCS_URL,
-      docsLabel: 'Open the official Antigravity install guide',
+export function installCommandsFor(
+  id: CliSetupProviderId,
+): readonly ConnectionInstallCommand[] {
+  const entry = cliSetupEntry(id);
+  const rows = entry.manualCommands.map(installCommand);
+  if (!PRESENTATION[id].signInTab) return rows;
+  return [
+    ...rows,
+    {
+      id: 'sign-in',
+      tab: 'sign-in',
+      label: 'Run once in a terminal and follow the prompts',
+      command: entry.startCommand,
+      copyLabel: `Copy ${entry.displayName} sign-in command`,
     },
-  },
-];
+  ];
+}
 
-const ALL_CONNECTION_OPTIONS: readonly ConnectionOption[] = [
-  ...CONNECTION_OPTIONS,
-  ...PROVIDER_SESSION_CONNECTION_OPTIONS,
-];
+/** One tab per command group, in the order the catalog lists them. */
+function tabsFor(
+  commands: readonly ConnectionInstallCommand[],
+): ConnectionInstallGuide['tabs'] {
+  const ids = [...new Set(commands.map((row) => row.tab))];
+  return ids.map((id) => ({ id, label: TAB_LABELS[id] ?? id }));
+}
+
+function buildOption(id: CliSetupProviderId): ConnectionOption {
+  const entry = cliSetupEntry(id);
+  const look = PRESENTATION[id];
+  const commands = installCommandsFor(id);
+  return {
+    id,
+    name: entry.displayName,
+    description: look.description,
+    commandName: entry.startCommand,
+    icon: look.icon,
+    panelTestId: look.panelTestId,
+    install: {
+      title: `Install ${entry.displayName}`,
+      intro: look.intro,
+      tablistLabel: look.tablistLabel,
+      tabs: tabsFor(commands),
+      commands,
+      docsUrl: entry.docsUrl,
+      docsLabel: look.docsLabel,
+    },
+  };
+}
+
+/** The main-connection choices, in catalog order. */
+export const CONNECTION_OPTIONS: readonly ConnectionOption[] =
+  CLI_SETUP_PROVIDER_IDS.map(buildOption);
+
+/** Antigravity's install dialog rows, from the shared catalog. */
+export const ANTIGRAVITY_INSTALL_COMMANDS: readonly ConnectionInstallCommand[] =
+  installCommandsFor('antigravity-cli');
+
+export const ANTIGRAVITY_SETUP_DOCS_URL = cliSetupEntry('antigravity-cli').docsUrl;
 
 /** The descriptor for a provider; every {@link ProviderKind} has one. */
 export function connectionOption(id: ProviderKind): ConnectionOption {
-  const option = ALL_CONNECTION_OPTIONS.find((entry) => entry.id === id);
+  const option = CONNECTION_OPTIONS.find((entry) => entry.id === id);
   if (!option) throw new Error(`No connection option for ${id}`);
   return option;
 }
 
 /** True when `kind` names one of the options. */
 export function isConnectionOptionId(kind: string): kind is ProviderKind {
-  return ALL_CONNECTION_OPTIONS.some((entry) => entry.id === kind);
-}
-
-/**
- * The options this host offers: every fixed option, then each
- * provider-session option whose profile has a status row.
- */
-export function offeredConnectionOptions(
-  rows: Partial<Record<ProviderSessionProfileId, ProviderSessionAuthStatus>>,
-): readonly ConnectionOption[] {
-  return [
-    ...CONNECTION_OPTIONS,
-    ...PROVIDER_SESSION_CONNECTION_OPTIONS.filter(
-      (option) => option.providerSession && rows[option.providerSession],
-    ),
-  ];
+  return CONNECTION_OPTIONS.some((entry) => entry.id === kind);
 }
 
 /** The card role of `id` given the provider of the saved main connection. */
@@ -227,20 +237,16 @@ export function connectionRole(
 
 /**
  * The option list the Get ready step renders. Components inject it rather
- * than importing the constant, so a spec can render a longer list. It follows
- * the host's provider-session rows, so a profile the host does not report has
- * no card.
+ * than importing the constant, so a spec can render a different list. The
+ * step runs only in Electron (`onboardingReadyHostGuard`), where every CLI
+ * provider in the catalog gets a card, installed or not, so the user can
+ * install it from here.
  */
 export const CONNECTION_OPTION_LIST = new InjectionToken<
   Signal<readonly ConnectionOption[]>
 >('CONNECTION_OPTION_LIST', {
   providedIn: 'root',
-  factory: () => {
-    const auth = inject(AuthStateService);
-    return computed(() =>
-      offeredConnectionOptions(auth.providerSessionStatus()),
-    );
-  },
+  factory: () => computed(() => CONNECTION_OPTIONS),
 });
 
 /** The most connection cards shown side by side. */

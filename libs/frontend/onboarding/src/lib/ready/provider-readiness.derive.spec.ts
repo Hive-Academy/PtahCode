@@ -1,8 +1,8 @@
 import type { ClaudeAmbientStatusView, CodexReadinessView, ProvidersSettingsSection } from '@ptah-extension/core';
-import type { CliDetectionResult } from '@ptah-extension/shared';
+import { CLI_SETUP_PROVIDER_IDS, type CliDetectionResult } from '@ptah-extension/shared';
 import {
   deriveClaudeReadiness, deriveCodexReadiness, deriveSelection, deriveChosen,
-  deriveProviderSessionReadiness,
+  deriveProviderSessionReadiness, isProviderSessionKind, PROVIDER_SESSION_KINDS,
 } from './provider-readiness.derive';
 
 const row: CliDetectionResult = {
@@ -144,6 +144,29 @@ describe('provider readiness derivation', () => {
         { 'antigravity-cli': ready });
       expect(chosen).toMatchObject({ provider: 'antigravity-cli', name: 'Antigravity' });
       expect(chosen.readiness?.state).toBe('ready');
+    });
+
+    it.each([
+      ['copilot-cli', 'GitHub Copilot'],
+      ['kimi-cli', 'Kimi Code'],
+    ] as const)('maps %s from its status row and selects it as the main connection (A1)', (provider, name) => {
+      expect(deriveProviderSessionReadiness({ ...base, provider, row: row(false, false) }).state).toBe('missing');
+      const signedOut = deriveProviderSessionReadiness({ ...base, provider, row: row(true, false) });
+      expect(signedOut).toMatchObject({ provider, state: 'signed-out', source: 'installed' });
+      const selection = deriveSelection({ isLoading: false, isLoaded: true, authMethod: 'thirdParty',
+        providerId: provider, availableProviders: [] });
+      expect(selection).toEqual({ kind: provider });
+      const chosen = deriveChosen(selection,
+        deriveClaudeReadiness({ detection, ambient: ambient(null, { localFailure: true }) }),
+        deriveCodexReadiness(codex(response('signed-out'))),
+        { [provider]: signedOut });
+      expect(chosen).toMatchObject({ provider, name });
+      expect(chosen.readiness?.state).toBe('signed-out');
+    });
+
+    it('treats every non-native catalog CLI as a provider session', () => {
+      expect(PROVIDER_SESSION_KINDS).toEqual(['antigravity-cli', 'copilot-cli', 'kimi-cli']);
+      expect(CLI_SETUP_PROVIDER_IDS.filter(isProviderSessionKind)).toEqual([...PROVIDER_SESSION_KINDS]);
     });
   });
 });

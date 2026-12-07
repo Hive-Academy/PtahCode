@@ -2,14 +2,29 @@ import { OverlayContainer } from '@angular/cdk/overlay';
 import { signal, type WritableSignal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
-import { AuthStateService, CodexSignInService, ProvidersSettingsStateService, VSCodeService } from '@ptah-extension/core';
+import { AuthStateService, CliSetupService, CodexSignInService, ProvidersSettingsStateService, VSCodeService } from '@ptah-extension/core';
 import { OnboardingFlagService, type OnboardingFlag } from '../first-run/onboarding-flag.service';
 import { OnboardingAnnouncerService } from '../shell/onboarding-announcer.service';
-import type { ChosenConnectionView, ProviderReadinessState, ProviderReadinessView, SelectionView } from './provider-readiness.derive';
+import type { ChosenConnectionView, ProviderKind, ProviderReadinessState, ProviderReadinessView, SelectionView } from './provider-readiness.derive';
 import { ProviderReadinessStore } from './provider-readiness.store';
 import { ReadyConnectionStepPage } from './ready-connection-step.page';
 import { CONNECTION_OPTIONS } from './connection-options';
 import type { ProviderSessionAuthStatus } from '@ptah-extension/shared';
+
+/** The guide's host service: no install runs and no sign-in watch in these page specs. */
+function cliSetupStub() {
+  return {
+    available: true,
+    installState: () => signal(null),
+    signInWatch: () => signal('idle'),
+    refreshState: jest.fn().mockResolvedValue(undefined),
+    install: jest.fn().mockResolvedValue({ ok: false, reason: 'unavailable' }),
+    cancel: jest.fn().mockResolvedValue(false),
+    openSignIn: jest.fn().mockResolvedValue({ ok: true }),
+    watchSignIn: jest.fn(),
+    stopWatch: jest.fn(),
+  };
+}
 
 function overlay(): HTMLElement {
   return TestBed.inject(OverlayContainer).getContainerElement();
@@ -35,9 +50,19 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
   let navigate: jest.SpyInstance;
 
   let antigravity: WritableSignal<ProviderReadinessView>;
+  let copilot: WritableSignal<ProviderReadinessView>;
+  let kimi: WritableSignal<ProviderReadinessView>;
+  let recheckProvider: jest.Mock<Promise<boolean>, [ProviderKind]>;
   let sessionRows: WritableSignal<{ antigravity?: ProviderSessionAuthStatus }>;
   function render(claudeState: ProviderReadinessState = 'checking', codexState: ProviderReadinessState = 'checking', chosen: SelectionView = { kind: 'claude-cli' }, rows: { antigravity?: ProviderSessionAuthStatus } = {}): HTMLElement {
     antigravity = signal({ ...view('antigravity-cli', 'signed-out'), path: null });
+    copilot = signal({ ...view('copilot-cli', 'ready'), path: null });
+    kimi = signal({ ...view('kimi-cli', 'ready'), path: null });
+    recheckProvider = jest.fn<Promise<boolean>, [ProviderKind]>().mockResolvedValue(false);
+    const views: Record<ProviderKind, () => ProviderReadinessView> = {
+      'claude-cli': () => claude(), 'openai-codex': () => codex(), 'antigravity-cli': () => antigravity(),
+      'copilot-cli': () => copilot(), 'kimi-cli': () => kimi(),
+    };
     sessionRows = signal(rows);
     claude = signal(view('claude-cli', claudeState));
     codex = signal(view('openai-codex', codexState));
@@ -56,7 +81,8 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
     };
     TestBed.configureTestingModule({ imports: [ReadyConnectionStepPage], providers: [
       provideRouter([]),
-      { provide: ProviderReadinessStore, useValue: { claude, codex, antigravity, selection, chosen: chosenView, rechecking, refresh, recheckCodex, available: true } },
+      { provide: ProviderReadinessStore, useValue: { claude, codex, antigravity, copilot, kimi, readiness: (kind: ProviderKind) => views[kind](), recheckProvider, selection, chosen: chosenView, rechecking, refresh, recheckCodex, available: true } },
+      { provide: CliSetupService, useValue: cliSetupStub() },
       { provide: OnboardingFlagService, useValue: { flag: signal<OnboardingFlag>({}), markReady } },
       { provide: OnboardingAnnouncerService, useValue: { announce } },
       { provide: CodexSignInService, useValue: { state: signIn, nothingSeen: signal(false), refreshFailed: signal(false) } },
@@ -77,7 +103,7 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
 
   it('row 20: mount reads host cache once for both providers', () => { render(); expect(refresh).toHaveBeenCalledTimes(1); expect(refresh).toHaveBeenCalledWith('mount'); });
   it('row 21: route heading is one focusable h1 for both providers', () => { const el = render(); expect(el.querySelectorAll('h1')).toHaveLength(1); expect(el.querySelector('h1')?.textContent?.trim()).toBe('Main connection'); expect(el.querySelector('h1')?.tabIndex).toBe(-1); });
-  it('row 22: provider-neutral lead explains the main connection and later fix', () => { const el = render(); const intro = el.querySelector('[data-testid="ready-connection-intro"]')?.textContent?.replace(/\s+/g, ' '); expect(intro).toContain('Ptah uses your main connection for chat and agents'); expect(intro).toContain('Pick Claude Code or Codex'); expect(intro).toContain('change this later in Providers'); expect(intro).toContain('fix it later'); });
+  it('row 22: provider-neutral lead explains the main connection and later fix', () => { const el = render(); const intro = el.querySelector('[data-testid="ready-connection-intro"]')?.textContent?.replace(/\s+/g, ' '); expect(intro).toContain('Ptah uses your main connection for chat and agents'); expect(intro).toContain('Pick Claude Code, Codex, Antigravity, GitHub Copilot or Kimi Code'); expect(intro).toContain('change this later in Providers'); expect(intro).toContain('fix it later'); });
   it('the intro carries the former subtitle, so the choice repeats no heading', () => { const el = render(); expect(el.querySelector('[data-testid="connection-choice-cards"]')).not.toBeNull(); expect(el.querySelector('#connection-choice-help')).toBeNull(); expect(el.querySelector('legend')?.classList.contains('sr-only')).toBe(true); });
   it('row 23: each provider has a status chip', () => { const el = render('ready', 'missing'); expect(panel(el, 'claude')?.textContent).toContain('Ready'); expect(panel(el, 'codex')?.textContent).toContain('Not installed'); });
   it('row 24: each provider keeps installed, version and signed-in facts', () => { const el = render('ready', 'ready'); for (const name of ['claude', 'codex'] as const) { expect(panel(el, name)?.textContent).toContain('Installed'); expect(panel(el, name)?.textContent).toContain('Version'); expect(panel(el, name)?.textContent).toContain('Signed in'); } });
@@ -97,7 +123,7 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
   it('row 37: Continue writes connectionAt and opens settings', () => { const el = render('ready'); button(el, 'Continue')?.click(); expect(markReady).toHaveBeenCalledWith('connectionAt'); expect(navigate).toHaveBeenCalled(); });
   it('row 38: Continue anyway writes skippedAt and opens settings', () => { const el = render('missing'); button(el, 'Continue anyway')?.click(); expect(markReady).toHaveBeenCalledWith('skippedAt'); expect(navigate).toHaveBeenCalled(); });
 
-  it('Re-check announces Claude then Codex and refreshes both', async () => { const el = render('missing', 'ready'); button(el, 'Re-check')?.click(); await fixture.whenStable(); expect(refresh).toHaveBeenCalledWith('recheck'); expect(announce.mock.calls.map(([message]) => message)).toEqual(['Claude Code is still not installed.', 'Codex is ready.']); });
+  it('Re-check announces Claude then Codex and refreshes both', async () => { const el = render('missing', 'ready'); button(el, 'Re-check')?.click(); await fixture.whenStable(); expect(refresh).toHaveBeenCalledWith('recheck'); expect(announce.mock.calls.map(([message]) => message)).toEqual(['Claude Code is still not installed.', 'Codex is ready.', 'Antigravity is still not signed in.', 'GitHub Copilot is ready.', 'Kimi Code is ready.']); });
   it.each([
     ['Claude', 'claude-cli'],
     ['Codex', 'openai-codex'],
@@ -135,13 +161,36 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
     expect(document.activeElement).toBe(recheckButton);
   });
   it('Codex sign-in success starts a Codex recheck', async () => { render('missing', 'signed-out', { kind: 'openai-codex' }); signIn.set({ status: 'succeeded' }); fixture.detectChanges(); await fixture.whenStable(); expect(recheckCodex).toHaveBeenCalledTimes(1); });
-  it('detail cards share the column count and stretch to equal height', () => { const el = render('ready', 'missing'); const grid = el.querySelector<HTMLElement>('[data-testid="ready-provider-panels"]'); expect(grid?.style.getPropertyValue('--connection-cols')).toBe(String(CONNECTION_OPTIONS.length)); expect(grid?.classList.contains('items-stretch')).toBe(true); expect(el.querySelector('ptah-provider-panel')?.classList.contains('h-full')).toBe(true); expect(panel(el, 'claude')?.classList.contains('h-full')).toBe(true); });
+  it('detail cards share the column count and stretch to equal height', () => { const el = render('ready', 'missing'); const grid = el.querySelector<HTMLElement>('[data-testid="ready-provider-panels"]'); expect(grid?.style.getPropertyValue('--connection-cols')).toBe('3'); expect(grid?.classList.contains('items-stretch')).toBe(true); expect(el.querySelector('ptah-provider-panel')?.classList.contains('h-full')).toBe(true); expect(panel(el, 'claude')?.classList.contains('h-full')).toBe(true); });
   it('builds one detail card per option, in list order', () => { const el = render('ready', 'missing'); expect([...el.querySelectorAll('[data-testid="ready-provider-panels"] [data-testid$="-panel"]')].map(node => node.getAttribute('data-testid'))).toEqual(CONNECTION_OPTIONS.map((option) => option.panelTestId)); });
   it('radio cards and detail cards share each option name and description', () => { const el = render('ready', 'ready'); const texts = (root: Element | null) => [...(root?.querySelectorAll('[data-testid="connection-option-name"], [data-testid="connection-option-description"]') ?? [])].map((node) => node.textContent?.trim()); const expected = CONNECTION_OPTIONS.flatMap((option) => [option.name, option.description]); expect(texts(el.querySelector('[data-testid="connection-choice-cards"]'))).toEqual(expected); expect(texts(el.querySelector('[data-testid="ready-provider-panels"]'))).toEqual(expected); });
-  it('offers no Antigravity card when the host reports no Antigravity row', () => {
+  it('offers a card and a radio for every catalog CLI provider, with or without a host row', () => {
     const el = render('ready', 'ready');
-    expect(el.querySelector('[data-testid="ready-antigravity-panel"]')).toBeNull();
-    expect(el.querySelector('input[value="antigravity-cli"]')).toBeNull();
+    for (const id of ['antigravity', 'copilot', 'kimi']) {
+      expect(el.querySelector(`[data-testid="ready-${id}-panel"]`)).not.toBeNull();
+      expect(el.querySelector(`input[value="${id}-cli"]`)).not.toBeNull();
+    }
+  });
+  it('a missing Copilot card offers Install for me and its manual commands', () => {
+    const el = render('ready', 'ready');
+    copilot.set({ ...view('copilot-cli', 'missing'), path: null, source: null });
+    fixture.detectChanges();
+    const card = el.querySelector<HTMLElement>('[data-testid="ready-copilot-panel"]');
+    expect(card?.querySelector('[data-testid="cli-setup-install"]')?.textContent).toContain('Install for me');
+    expect(card?.querySelector('[data-testid="cli-setup-manual"]')?.textContent).toContain('curl -fsSL https://gh.io/copilot-install | bash');
+    expect(card?.querySelector('[data-testid="ready-install-open"]')).not.toBeNull();
+  });
+  it('the guide re-check of a signed-out Kimi card polls only Kimi', async () => {
+    const el = render('ready', 'ready');
+    kimi.set({ ...view('kimi-cli', 'signed-out'), path: null });
+    fixture.detectChanges();
+    const service = TestBed.inject(CliSetupService) as unknown as ReturnType<typeof cliSetupStub>;
+    el.querySelector<HTMLElement>('[data-testid="ready-kimi-panel"] [data-testid="cli-setup-sign-in"]')?.click();
+    await fixture.whenStable();
+    expect(service.openSignIn).toHaveBeenCalledWith('kimi-cli');
+    const check = service.watchSignIn.mock.calls[0]?.[1] as () => Promise<boolean>;
+    await check();
+    expect(recheckProvider).toHaveBeenCalledWith('kimi-cli');
   });
   it('adds an Antigravity card, radio and sign-in help when the host reports the profile', () => {
     const el = render('ready', 'ready', { kind: 'claude-cli' }, {
@@ -150,8 +199,7 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
     const card = el.querySelector<HTMLElement>('[data-testid="ready-antigravity-panel"]');
     expect(card).not.toBeNull();
     expect(el.querySelector('input[value="antigravity-cli"]')).not.toBeNull();
-    expect(el.querySelector('[data-testid="ready-connection-intro"]')?.textContent?.replace(/\s+/g, ' ')).toContain('Pick Claude Code, Codex or Antigravity');
-    expect(el.querySelector<HTMLElement>('[data-testid="ready-provider-panels"]')?.style.getPropertyValue('--connection-cols')).toBe('3');
+        expect(el.querySelector<HTMLElement>('[data-testid="ready-provider-panels"]')?.style.getPropertyValue('--connection-cols')).toBe('3');
     expect(card?.textContent).toContain('agy');
   });
   it('shows Antigravity as unverified when sign-in is deferred to ACP', () => {

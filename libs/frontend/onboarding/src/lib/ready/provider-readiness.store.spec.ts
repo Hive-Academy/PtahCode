@@ -41,6 +41,7 @@ describe('ProviderReadinessStore', () => {
   let codexRead: jest.Mock;
   let refreshAuthStatus: jest.Mock;
   const sessionRow = signal<{ installed: boolean; authenticated: boolean; signInHint: string } | null>(null);
+  const otherRows = signal<Record<string, { installed: boolean; authenticated: boolean; signInHint: string }>>({});
 
   function create(isElectron = true): ProviderReadinessStore {
     ambientView.set(connected);
@@ -62,7 +63,7 @@ describe('ProviderReadinessStore', () => {
           persistedAuthMethod: signal('thirdParty'), persistedProviderId: signal('openai-codex'),
           availableProviders: signal([]), refreshAuthStatus,
           providerSessionRow: (id: string | null) =>
-            id === 'antigravity-cli' ? sessionRow() : null,
+            id === 'antigravity-cli' ? sessionRow() : (id && otherRows()[id]) || null,
         } },
       ],
     });
@@ -98,6 +99,49 @@ describe('ProviderReadinessStore', () => {
     expect(store.antigravity().state).toBe('ready');
     expect(store.rechecking()).toBe(false);
     sessionRow.set(null);
+  });
+
+  it('derives Copilot and Kimi from their own status rows (A1)', () => {
+    const store = create();
+    otherRows.set({
+      'copilot-cli': { installed: false, authenticated: false, signInHint: 'run copilot' },
+      'kimi-cli': { installed: true, authenticated: true, signInHint: 'run kimi' },
+    });
+    expect(store.copilot().state).toBe('missing');
+    expect(store.kimi().state).toBe('ready');
+    expect(store.readiness('copilot-cli')).toBe(store.copilot());
+    expect(store.readiness('claude-cli')).toBe(store.claude());
+    otherRows.set({});
+  });
+
+  it('recheckProvider re-reads only the auth status for a provider session and reports sign-in', async () => {
+    const store = create();
+    otherRows.set({ 'kimi-cli': { installed: true, authenticated: false, signInHint: 'run kimi' } });
+    refreshAuthStatus.mockImplementation(async () => {
+      otherRows.set({ 'kimi-cli': { installed: true, authenticated: true, signInHint: 'run kimi' } });
+      return true;
+    });
+    await expect(store.recheckProvider('kimi-cli')).resolves.toBe(true);
+    expect(refreshAuthStatus).toHaveBeenCalledTimes(1);
+    expect(redetectClis).not.toHaveBeenCalled();
+    expect(codexRead).not.toHaveBeenCalled();
+    otherRows.set({});
+  });
+
+  it('recheckProvider re-reads only Claude for Claude and resolves false while signed out', async () => {
+    const store = create();
+    ambientView.set({ ...connected, result: { state: 'signed-out', checkedAt: null } } as ClaudeAmbientStatusView);
+    await expect(store.recheckProvider('claude-cli')).resolves.toBe(false);
+    expect(claudeRead).toHaveBeenCalledWith(true, 'recheck');
+    expect(codexRead).not.toHaveBeenCalled();
+    expect(refreshAuthStatus).not.toHaveBeenCalled();
+  });
+
+  it('recheckProvider resolves true once Codex is signed in, and false off Electron', async () => {
+    await expect(create().recheckProvider('openai-codex')).resolves.toBe(true);
+    expect(codexRead).toHaveBeenCalledWith(true, 'recheck');
+    TestBed.resetTestingModule();
+    await expect(create(false).recheckProvider('openai-codex')).resolves.toBe(false);
   });
 
   it('marks Antigravity "could not check" when the Re-check read fails', async () => {

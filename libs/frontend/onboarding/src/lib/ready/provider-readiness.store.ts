@@ -1,4 +1,4 @@
-import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, computed, inject, signal, type Signal } from '@angular/core';
 import {
   AuthStateService,
   ClaudeAmbientStatusService,
@@ -12,7 +12,10 @@ import {
   deriveCodexReadiness,
   deriveProviderSessionReadiness,
   deriveSelection,
+  isProviderSessionKind,
   type ProviderKind,
+  type ProviderReadinessView,
+  type ProviderSessionKind,
 } from './provider-readiness.derive';
 
 const FOLLOW_UP_DELAY_MS = 5_000;
@@ -55,13 +58,16 @@ export class ProviderReadinessStore {
     failedFact: 'sign-in' as const, path: null, version: null, source: null,
   } : deriveCodexReadiness(this.codexService.view(), this.codexRetrying()));
   /** Antigravity's readiness, from the host's `antigravity` provider-session row. */
-  readonly antigravity = computed(() => deriveProviderSessionReadiness({
-    provider: 'antigravity-cli',
-    row: this.auth.providerSessionRow('antigravity-cli'),
-    authLoaded: this.auth.isLoaded(),
-    reading: this.sessionReading(),
-    readFailed: this.sessionReadFailed(),
-  }));
+  readonly antigravity = this.sessionReadiness('antigravity-cli');
+  /** GitHub Copilot's readiness, from the host's `copilot` provider-session row. */
+  readonly copilot = this.sessionReadiness('copilot-cli');
+  /** Kimi Code's readiness, from the host's `kimi` provider-session row. */
+  readonly kimi = this.sessionReadiness('kimi-cli');
+  private readonly sessions: Record<ProviderSessionKind, Signal<ProviderReadinessView>> = {
+    'antigravity-cli': this.antigravity,
+    'copilot-cli': this.copilot,
+    'kimi-cli': this.kimi,
+  };
   readonly selection = computed(() => this.notConfirmed() ? { kind: 'not-confirmed' as const } :
     deriveSelection({
       isLoading: this.auth.isLoading(),
@@ -70,8 +76,11 @@ export class ProviderReadinessStore {
       providerId: this.auth.persistedProviderId(),
       availableProviders: this.auth.availableProviders(),
     }));
-  readonly chosen = computed(() => deriveChosen(this.selection(), this.claude(), this.codex(),
-    { 'antigravity-cli': this.antigravity() }));
+  readonly chosen = computed(() => deriveChosen(this.selection(), this.claude(), this.codex(), {
+    'antigravity-cli': this.antigravity(),
+    'copilot-cli': this.copilot(),
+    'kimi-cli': this.kimi(),
+  }));
   readonly rechecking = computed(() => this.activeRechecks() > 0);
   readonly slowStarted = this._slowStarted.asReadonly();
 
@@ -120,6 +129,35 @@ export class ProviderReadinessStore {
   recheckCodex(): Promise<void> {
     if (!this.available || this.destroyed) return Promise.resolve();
     return this.start('openai-codex', 'recheck', ++this.mountId);
+  }
+
+  /** The readiness view of one provider card. */
+  readiness(kind: ProviderKind): ProviderReadinessView {
+    if (kind === 'claude-cli') return this.claude();
+    if (kind === 'openai-codex') return this.codex();
+    return this.sessions[kind]();
+  }
+
+  /**
+   * Re-reads one provider and resolves true when it is signed in. The CLI
+   * setup guide uses it as its sign-in watch check (every 5 s while the user
+   * signs in in a terminal), so it re-reads only that provider.
+   */
+  async recheckProvider(kind: ProviderKind): Promise<boolean> {
+    if (!this.available || this.destroyed) return false;
+    if (isProviderSessionKind(kind)) await this.recheckProviderSessions();
+    else await this.start(kind, 'recheck', ++this.mountId);
+    return this.readiness(kind).state === 'ready';
+  }
+
+  private sessionReadiness(provider: ProviderSessionKind): Signal<ProviderReadinessView> {
+    return computed(() => deriveProviderSessionReadiness({
+      provider,
+      row: this.auth.providerSessionRow(provider),
+      authLoaded: this.auth.isLoaded(),
+      reading: this.sessionReading(),
+      readFailed: this.sessionReadFailed(),
+    }));
   }
 
   private async recheckBoth(): Promise<void> {

@@ -1,7 +1,7 @@
 import { OverlayContainer } from '@angular/cdk/overlay';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { CodexSignInService } from '@ptah-extension/core';
+import { CliSetupService, CodexSignInService } from '@ptah-extension/core';
 import { OnboardingAnnouncerService } from '../shell/onboarding-announcer.service';
 import { signal } from '@angular/core';
 import { CONNECTION_OPTIONS, connectionOption } from './connection-options';
@@ -13,9 +13,23 @@ const base: ProviderReadinessView = { provider: 'openai-codex', state: 'signed-o
 const missing = (provider: ProviderKind): ProviderReadinessView =>
   ({ ...base, provider, state: 'missing', path: null, version: null, source: null });
 
-function create(view: ProviderReadinessView, role: 'main' | 'information' | 'neutral' = 'main'): ComponentFixture<ProviderPanelComponent> {
+/** The guide's host service; the guide's own spec covers install and watch behaviour. */
+const cliSetup = () => ({
+  available: true,
+  installState: () => signal(null),
+  signInWatch: () => signal('idle'),
+  refreshState: jest.fn().mockResolvedValue(undefined),
+  install: jest.fn().mockResolvedValue({ ok: false, reason: 'unavailable' }),
+  cancel: jest.fn().mockResolvedValue(false),
+  openSignIn: jest.fn().mockResolvedValue({ ok: true }),
+  watchSignIn: jest.fn(),
+  stopWatch: jest.fn(),
+});
+
+function create(view: ProviderReadinessView, role: 'main' | 'information' | 'neutral' = 'main', signInCheck?: () => Promise<boolean>): ComponentFixture<ProviderPanelComponent> {
   const fixture = TestBed.configureTestingModule({ imports: [ProviderPanelComponent], providers: [
     provideRouter([]),
+    { provide: CliSetupService, useValue: cliSetup() },
     { provide: CodexSignInService, useValue: { state: signal(null), nothingSeen: signal(false) } },
     { provide: OnboardingAnnouncerService, useValue: { announce: jest.fn() } },
   ] }).createComponent(ProviderPanelComponent);
@@ -23,6 +37,7 @@ function create(view: ProviderReadinessView, role: 'main' | 'information' | 'neu
   fixture.componentRef.setInput('view', view);
   fixture.componentRef.setInput('role', role);
   fixture.componentRef.setInput('platform', 'linux');
+  if (signInCheck) fixture.componentRef.setInput('signInCheck', signInCheck);
   fixture.detectChanges();
   return fixture;
 }
@@ -193,5 +208,59 @@ describe('ProviderPanelComponent', () => {
   it('hides Codex sign-in for unreadable home data', () => {
     const element: HTMLElement = create({ ...base, state: 'error', errorCause: 'home', failedFact: 'sign-in' }).nativeElement;
     expect(element.querySelector('ptah-codex-sign-in-block')).toBeNull();
+  });
+
+  describe('guided setup (TASK_2026_2421)', () => {
+    const guide = (element: HTMLElement) => element.querySelector('ptah-cli-setup-guide');
+    const service = () => TestBed.inject(CliSetupService) as unknown as ReturnType<typeof cliSetup>;
+
+    it.each(CONNECTION_OPTIONS.map((option) => [option.name, option.id] as const))(
+      '%s missing embeds the guide with Install for me, the manual commands and keeps How to install',
+      (_name, provider) => {
+        const element: HTMLElement = create(missing(provider)).nativeElement;
+        const block = element.querySelector('[data-testid="ready-install-guide"]');
+        expect(guide(element)).not.toBeNull();
+        expect(block?.querySelector('[data-testid="cli-setup-install"]')?.textContent).toContain('Install for me');
+        expect(block?.querySelector('[data-testid="cli-setup-manual"] ptah-copy-text-button')).not.toBeNull();
+        expect(element.querySelector('[data-testid="ready-install-open"]')).not.toBeNull();
+      },
+    );
+
+    it('bundled Codex shows no install guide', () => {
+      const element: HTMLElement = create({ ...missing('openai-codex'), source: 'bundled' }).nativeElement;
+      expect(guide(element)).toBeNull();
+    });
+
+    it.each(['claude-cli', 'antigravity-cli', 'copilot-cli', 'kimi-cli'] as const)(
+      '%s signed-out shows Sign in, the next steps and keeps the copyable start command',
+      async (provider) => {
+        const check = jest.fn().mockResolvedValue(true);
+        const fixture = create({ ...base, provider, path: null }, 'main', check);
+        const element: HTMLElement = fixture.nativeElement;
+        const block = element.querySelector<HTMLElement>('[data-testid="ready-sign-in-block"]');
+        expect(block?.querySelector('[data-testid="cli-setup-next-steps"]')?.textContent).toContain('close the terminal');
+        expect(block?.querySelector('ptah-command-copy-row')).not.toBeNull();
+        block?.querySelector<HTMLButtonElement>('[data-testid="cli-setup-sign-in"]')?.click();
+        await fixture.whenStable();
+        expect(service().openSignIn).toHaveBeenCalledWith(provider);
+        expect(service().watchSignIn).toHaveBeenCalledWith(provider, check);
+      },
+    );
+
+    it('Codex signed-out keeps the in-app sign-in primary and offers the terminal as secondary', () => {
+      const element: HTMLElement = create(base).nativeElement;
+      const block = element.querySelector('[data-testid="ready-sign-in-block"]');
+      expect(block?.querySelector('ptah-codex-sign-in-block')).not.toBeNull();
+      expect(block?.querySelector('[data-testid="cli-setup-sign-in"]')?.textContent?.trim()).toBe('Use a terminal instead');
+    });
+
+    it('a guide recheck asks the page to re-check', () => {
+      const fixture = create(missing('kimi-cli'));
+      const emitted = jest.fn();
+      fixture.componentInstance.recheck.subscribe(emitted);
+      service().install.mockResolvedValue({ ok: false, reason: 'already-installed' });
+      (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('[data-testid="cli-setup-install"]')?.click();
+      return fixture.whenStable().then(() => expect(emitted).toHaveBeenCalledTimes(1));
+    });
   });
 });
