@@ -1,6 +1,6 @@
 ---
 title: Context Management
-description: Control prompt caching, lane guards, routing suggestions, context budgets, background query limits, and the Claude Code built-ins.
+description: Control prompt caching, routing suggestions, context budgets, background query limits, and the Claude Code built-ins.
 ---
 
 The **Context Management** tab of **Settings** controls how much context the agents use and how PtahCode routes work to executors.
@@ -14,10 +14,9 @@ The tab shows these sections, from top to bottom:
 
 1. **Subagent prompt-cache TTL**
 2. Session budget
-3. **Lane guards**
-4. **Routing suggestions**, **Rotate close executors**, and **Capability matrix**
-5. **Context budgets**
-6. **Background query limits**
+3. **Routing suggestions**, **Rotate close executors**, and **Capability matrix**
+4. **Context budgets**
+5. **Background query limits**
 
 ## Subagent prompt-cache TTL
 
@@ -34,16 +33,6 @@ When the environment variable `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL` is set, a 
 ## Session budget
 
 The session budget section sets the cost limits of a session. See [Session Budget](/sessions/cost-summary/#settings).
-
-## Lane guards
-
-**Lane guards** ask background lanes that are stuck in a loop to hand off. Lanes have no limit on tool calls. PtahCode asks a lane to hand off when it repeats the same tool call many times. If the lane keeps repeating it, PtahCode pauses the new tool calls of the lane. A paused lane stays alive, and you decide how it continues.
-
-| Field | Default | What it does |
-| ----- | ------- | ------------ |
-| **Repeat-call handoff at** | `20` calls | Asks a lane that repeats the same tool call this many times to hand off. PtahCode pauses new tool calls at twice this count. The minimum is `2` |
-
-PtahCode judges a lane that returned by the files that it delivered.
 
 ## Routing suggestions
 

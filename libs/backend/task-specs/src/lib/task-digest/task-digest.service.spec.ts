@@ -5,6 +5,7 @@ import { normalizeWorkspaceRoot } from '../normalize-workspace-root';
 import { TaskIndexService } from '../task-index.service';
 import type { ITaskIndexStore } from '../task-index.store';
 import type { TaskScannerService } from '../task-scanner.service';
+import type { GitTaskEvidence } from '../git-evidence/git-evidence-classifier';
 import { TaskDigestService } from './task-digest.service';
 
 const ROOT = normalizeWorkspaceRoot(path.resolve('/workspace'));
@@ -28,6 +29,7 @@ function setup() {
   const listFailure = new Set<string>();
   const readFailure = new Set<string>();
   const merged = new Set<string>();
+  const git = new Map<string, GitTaskEvidence>();
   let bytesReturned = 0;
   let probeBytes = 0;
 
@@ -82,10 +84,10 @@ function setup() {
   };
   const index = new TaskIndexService(
     {} as Logger, fs as unknown as IFileSystemProvider, {} as TaskScannerService, {} as ITaskIndexStore,
-    undefined, { mergedTaskIds: () => merged },
+    undefined, { mergedTaskIds: () => merged, gitEvidence: () => git },
   );
   return {
-    fs, write, links, listFailure, readFailure, merged,
+    fs, write, links, listFailure, readFailure, merged, git,
     service: new TaskDigestService(index),
     mkdir: (name: string) => addDirectory(path.join(taskFolder(), name)),
     bytes: () => bytesReturned,
@@ -248,6 +250,22 @@ describe('TaskDigestService', () => {
     expect(merged?.task).not.toHaveProperty('branch');
     expect(merged?.task).not.toHaveProperty('pr');
     expect(f.bytes()).toBe(bytes);
+  });
+
+  it('misses the cache when the deciding git commit moves while the verdict stays git', async () => {
+    const f = setup();
+    f.write('task.md', carrier());
+    const strong = (sha: string, prNumber: number): GitTaskEvidence => {
+      const commit = { shortSha: sha, date: '2026-12-01', subject: `feat: ${ID} (#${prNumber})`, prNumber, kind: 'implementation' as const };
+      return { taskId: ID, verdict: 'merged', strength: 'strong', commits: [commit], mergedBy: commit };
+    };
+    f.git.set(ID.toUpperCase(), strong('aaaaaaa', 1));
+    const first = await f.service.getDigest(ROOT, ID);
+    expect(first?.task).toMatchObject({ status: 'done', mergedEvidence: { sha: 'aaaaaaa', prNumber: 1 } });
+
+    f.git.set(ID.toUpperCase(), strong('bbbbbbb', 2));
+    const second = await f.service.getDigest(ROOT, ID);
+    expect(second?.task).toMatchObject({ status: 'done', mergedEvidence: { sha: 'bbbbbbb', prNumber: 2 } });
   });
 
   it('isolates canonical workspaces even when file names, sizes and mtimes match', async () => {

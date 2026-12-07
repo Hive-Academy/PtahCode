@@ -644,69 +644,20 @@ describe('Codex web search setting', () => {
   });
 });
 
-describe('lane repeat-call guard setting (TASK_2026_597 Wave D)', () => {
-  it('getConfig returns the file-settings default when nothing is stored', async () => {
+describe('removed lane repeat-call guard setting (TASK_2026_2423)', () => {
+  it('getConfig reports no repeat-call, tool-call steer or stop setting', async () => {
     const h = makeHarness();
+    h.settings.set('ptah.agentOrchestration.laneRepeatCallStopAt', 5);
     const result = await h.getConfig();
-    expect(result.laneRepeatCallStopAt).toBe(
-      FILE_BASED_SETTINGS_DEFAULTS['agentOrchestration.laneRepeatCallStopAt'],
-    );
-    expect(result.laneRepeatCallStopAt).toBe(20);
-  });
-
-  it('getConfig no longer reports a tool-call steer or stop', async () => {
-    const h = makeHarness();
-    const result = await h.getConfig();
+    expect(result).not.toHaveProperty('laneRepeatCallStopAt');
     expect(result).not.toHaveProperty('laneToolCallSteerAt');
     expect(result).not.toHaveProperty('laneToolCallStopAt');
   });
 
-  it('round-trips a valid value at its minimum', async () => {
+  it('setConfig ignores a legacy laneRepeatCallStopAt and writes nothing for it', async () => {
     const h = makeHarness();
-    expect(await h.setConfig({ laneRepeatCallStopAt: 2 })).toEqual({
-      success: true,
-    });
-    expect(h.settings.get('ptah.agentOrchestration.laneRepeatCallStopAt')).toBe(
-      2,
-    );
-    expect((await h.getConfig()).laneRepeatCallStopAt).toBe(2);
-  });
-
-  it.each([
-    1,
-    0,
-    -0,
-    -1,
-    2.5,
-    '20',
-    null,
-    true,
-    Number.NaN,
-    Number.POSITIVE_INFINITY,
-    Number.MAX_SAFE_INTEGER + 1,
-  ])(
-    'rejects laneRepeatCallStopAt = %p with its own message and writes nothing (never clamped)',
-    async (value) => {
-      const h = makeHarness();
-      const result = await h.setConfig({
-        laneRepeatCallStopAt: value,
-        piModel: 'openai/gpt-4o',
-      });
-      expect(result).toEqual({
-        success: false,
-        error: 'Unsupported laneRepeatCallStopAt value',
-      });
-      expect(h.workspace.setConfiguration).not.toHaveBeenCalled();
-      expect(h.settings.size).toBe(0);
-    },
-  );
-
-  it('getConfig reports a hand-edited invalid file value as the default', async () => {
-    const h = makeHarness();
-    h.settings.set('ptah.agentOrchestration.laneRepeatCallStopAt', 1);
-    expect((await h.getConfig()).laneRepeatCallStopAt).toBe(20);
-    h.settings.set('ptah.agentOrchestration.laneRepeatCallStopAt', 'many');
-    expect((await h.getConfig()).laneRepeatCallStopAt).toBe(20);
+    expect(await h.setConfig({ laneRepeatCallStopAt: 1 })).toEqual({ success: true });
+    expect(h.settings.has('ptah.agentOrchestration.laneRepeatCallStopAt')).toBe(false);
   });
 });
 

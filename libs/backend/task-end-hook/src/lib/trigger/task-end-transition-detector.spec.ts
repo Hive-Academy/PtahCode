@@ -125,6 +125,13 @@ class FakeIndex implements TaskEndIndexSource {
     rows.set(id, summary(id, status, valid));
   }
 
+  /** A row the host overlay shows as `done` while the carrier says `carrier`. */
+  setOverlaid(root: string, id: string, carrier: TaskStatus): void {
+    this.set(root, id, 'done');
+    const row = this.rows.get(normalizeWorkspaceRoot(root))?.get(id);
+    if (row) row.carrierStatus = carrier;
+  }
+
   fire(
     root: string,
     folderNames: string[],
@@ -569,6 +576,37 @@ describe('TaskEndTransitionDetector', () => {
 
       expect(h.index.listCalls).toHaveLength(lists);
       expect(h.git.calls).toHaveLength(gitCalls);
+    });
+  });
+
+  // TASK_2026_2412 D4/D21: the journal is carrier-only; overlay events are ignored.
+  describe('merge overlay', () => {
+    it('journals the raw carrier for an overlay-only done row and creates no run', async () => {
+      const root = gitRepo(h);
+      const detector = await start(root, { [TASK_1]: 'in_review' });
+
+      h.index.setOverlaid(root, TASK_1, 'in_review');
+      h.index.fire(root, [TASK_1], 'watcher');
+      await commit(detector);
+
+      expect(h.count('task_end_runs')).toBe(0);
+      expect(
+        h.db.prepare('SELECT last_status FROM task_end_journal WHERE task_id = ?').get(TASK_1),
+      ).toEqual({ last_status: 'in_review' });
+    });
+
+    it("an 'overlay' event arms no commit and lists nothing", async () => {
+      const root = gitRepo(h);
+      const detector = await start(root, { [TASK_1]: 'in_review' });
+      h.index.set(root, TASK_1, 'done');
+      const listsBefore = h.index.listCalls.length;
+
+      h.index.fire(root, [TASK_1], 'overlay');
+      h.index.fire(root, [], 'overlay');
+      await commit(detector);
+
+      expect(h.index.listCalls.length).toBe(listsBefore);
+      expect(h.count('task_end_runs')).toBe(0);
     });
   });
 

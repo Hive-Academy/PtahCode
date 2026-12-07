@@ -165,6 +165,9 @@ export * from './rpc/rpc-skill-clone.types';
 
 export * from './rpc/rpc-tasks.types';
 
+export * from './rpc/rpc-tasks-hygiene.types';
+export * from './rpc/rpc-tasks-evidence.types';
+
 export * from './rpc/rpc-output-style.types';
 
 export * from './rpc/rpc-plugin-marketplace.types';
@@ -942,6 +945,20 @@ import type {
   TasksSaveViewsParams,
   TasksSaveViewsResult,
 } from './rpc/rpc-tasks.types';
+import type {
+  TasksHygienePlanParams,
+  TasksHygienePlanResult,
+  TasksHygieneApplyParams,
+  TasksHygieneApplyResult,
+  TasksHygieneUndoParams,
+  TasksHygieneUndoResult,
+  TasksHygieneDiffParams,
+  TasksHygieneDiffResult,
+} from './rpc/rpc-tasks-hygiene.types';
+import type {
+  TasksGitReconcileReportParams,
+  TasksGitReconcileReportResult,
+} from './rpc/rpc-tasks-evidence.types';
 import type {
   OutputStyleListParams,
   OutputStyleListResult,
@@ -2981,6 +2998,22 @@ export interface RpcMethodRegistry
     params: TasksSweepParams;
     result: TasksSweepResult;
   };
+  'tasks:hygienePlan': {
+    params: TasksHygienePlanParams;
+    result: TasksHygienePlanResult;
+  };
+  'tasks:hygieneApply': {
+    params: TasksHygieneApplyParams;
+    result: TasksHygieneApplyResult;
+  };
+  'tasks:hygieneUndo': {
+    params: TasksHygieneUndoParams;
+    result: TasksHygieneUndoResult;
+  };
+  'tasks:hygieneDiff': {
+    params: TasksHygieneDiffParams;
+    result: TasksHygieneDiffResult;
+  };
   'tasks:updateStatus': {
     params: TasksUpdateStatusParams;
     result: TasksUpdateStatusResult;
@@ -3007,6 +3040,11 @@ export interface RpcMethodRegistry
   'tasks:doctorPlan': {
     params: TasksDoctorPlanParams;
     result: TasksDoctorPlanResult;
+  };
+  /** Read-only git merged-evidence report (TASK_2026_2412 0b). No writes, no `gh`. */
+  'tasks:gitReconcileReport': {
+    params: TasksGitReconcileReportParams;
+    result: TasksGitReconcileReportResult;
   };
   'tasks:getViews': {
     params: TasksGetViewsParams;
@@ -4274,6 +4312,10 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'tasks:listFolderEntries': true,
   'tasks:create': true,
   'tasks:sweepFinished': true,
+  'tasks:hygienePlan': true,
+  'tasks:hygieneApply': true,
+  'tasks:hygieneUndo': true,
+  'tasks:hygieneDiff': true,
   'tasks:updateStatus': true,
   'tasks:updateMetadata': true,
   'tasks:bulkUpdateStatus': true,
@@ -4283,6 +4325,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'tasks:reindex': true,
   'tasks:adopt': true,
   'tasks:doctorPlan': true,
+  'tasks:gitReconcileReport': true,
   'tasks:getViews': true,
   'tasks:saveViews': true,
   'tasks:rows': true,

@@ -567,7 +567,7 @@ describe('TaskCloseOutService', () => {
     service.start(input);
     service.start(input);
     expect(index.notifyStatusOverlayChanged).toHaveBeenCalledTimes(1);
-    expect(index.notifyStatusOverlayChanged).toHaveBeenCalledWith('/repo', 'TASK_2026_001');
+    expect(index.notifyStatusOverlayChanged).toHaveBeenCalledWith('/repo', ['TASK_2026_001']);
     await service.run(input);
   });
 });

@@ -174,67 +174,6 @@ describe('AgentSpawnEnvironment', () => {
     mockedRealpath.mockImplementation(async (p) => String(p));
   });
 
-  describe('resolveLaneGuardThresholds()', () => {
-    it('defaults to a repeat stop at 20 when nothing is set, with no call budget', () => {
-      expect(
-        makeEnvironment().environment.resolveLaneGuardThresholds(),
-      ).toEqual({ repeatAt: 20 });
-    });
-
-    it('uses a valid file value', () => {
-      const { environment } = makeEnvironment({
-        config: { laneRepeatCallStopAt: 5 },
-      });
-      expect(environment.resolveLaneGuardThresholds()).toEqual({
-        repeatAt: 5,
-      });
-    });
-
-    it('ignores the removed steer/stop keys', () => {
-      const { environment, logger } = makeEnvironment({
-        config: { laneToolCallSteerAt: 1, laneToolCallStopAt: 2 },
-      });
-      expect(environment.resolveLaneGuardThresholds()).toEqual({
-        repeatAt: 20,
-      });
-      expect(logger.warn).not.toHaveBeenCalled();
-    });
-
-    it('logs the provided value (numbers as-is, others as typeof) next to the default', () => {
-      const { environment, logger } = makeEnvironment({
-        config: { laneRepeatCallStopAt: '60' },
-      });
-      environment.resolveLaneGuardThresholds();
-      expect(logger.warn).toHaveBeenCalledTimes(1);
-      expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('Invalid lane repeat-call guard value'),
-        expect.objectContaining({
-          provided: { repeat: 'string' },
-          defaults: { repeatAt: 20 },
-        }),
-      );
-    });
-
-    it('warns once for repeated spawns with the same invalid values', () => {
-      const { environment, logger } = makeEnvironment({
-        config: { laneRepeatCallStopAt: 1 },
-      });
-      environment.resolveLaneGuardThresholds();
-      environment.resolveLaneGuardThresholds();
-      expect(logger.warn).toHaveBeenCalledTimes(1);
-    });
-
-    it('falls back to the repeat default when it is below 2 or not an integer', () => {
-      for (const bad of [1, 0, 2.5, 'x']) {
-        expect(
-          makeEnvironment({
-            config: { laneRepeatCallStopAt: bad },
-          }).environment.resolveLaneGuardThresholds().repeatAt,
-        ).toBe(20);
-      }
-    });
-  });
-
   describe('resolveReasoningEffort()', () => {
     it('checks configured effort against the native list before applying fallback precedence', () => {
       const { environment } = makeEnvironment({

@@ -27,6 +27,7 @@ export type AgentActionReason =
   | 'successor-start-failed'
   | 'session-budget'
   | 'handoff-complete'
+  /** Legacy: written only by builds before TASK_2026_2423 removed the repeat-call guard. */
   | 'repeat-call'
   | 'lane-inactive'
   | 'tool-gate-unavailable'
@@ -138,8 +139,8 @@ export function formatAgentActionReason(notice: AgentActionNotice): string {
     case 'repeat-call': {
       const measured = count(notice.measured);
       return measured === undefined
-        ? 'the same tool call repeated within one turn'
-        : `the same tool call repeated ${measured} times in one turn`;
+        ? 'the same tool call repeated'
+        : `the same tool call repeated ${measured} times`;
     }
     case 'lane-inactive': {
       const measured = minutes(notice.measured, notice.unit);

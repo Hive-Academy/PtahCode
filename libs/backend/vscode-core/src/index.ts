@@ -103,7 +103,10 @@ export {
   removeManagedWorktree,
   unlinkWorktreeNodeModules,
 } from './utils/worktree-node-modules';
-export type { WorktreeNodeModulesState } from './utils/worktree-node-modules';
+export type {
+  AddManagedWorktreeOptions,
+  WorktreeNodeModulesState,
+} from './utils/worktree-node-modules';
 export {
   clearPendingWorktreeCheckout,
   isManagedCheckoutComplete,

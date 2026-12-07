@@ -205,24 +205,6 @@ function invalidCodexBudget(params: AgentSetConfigParams): string | null {
   return webSearch !== undefined && typeof webSearch !== 'boolean' ? 'codexWebSearch' : null;
 }
 
-/**
- * Lane repeat-call guard: stop a lane at N identical calls. Lanes have no
- * tool-call budget. The read-side default mirrors `FILE_BASED_SETTINGS_DEFAULTS`
- * in `platform-core`; the set-config spec pins the two against each other.
- */
-const LANE_REPEAT_CALL_STOP_AT_DEFAULT = 20;
-
-/** Two identical calls is the smallest repeat that can be a loop. */
-const LANE_REPEAT_CALL_STOP_AT_MIN = 2;
-
-function isLaneRepeatCallStopAt(value: unknown): value is number {
-  return (
-    typeof value === 'number' &&
-    Number.isSafeInteger(value) &&
-    value >= LANE_REPEAT_CALL_STOP_AT_MIN
-  );
-}
-
 /** Host env var that overrides the subagent prompt-cache TTL inside the SDK. */
 const SUBAGENT_PROMPT_CACHE_TTL_ENV = 'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL';
 
@@ -473,7 +455,6 @@ export class AgentRpcHandlers {
               '',
             ),
             codexWebSearch: this.getCodexWebSearch(),
-            laneRepeatCallStopAt: this.getLaneRepeatCallStopAt(),
             ...this.getSubagentPromptCacheTtl(),
             copilotReasoningEffort: this.getAgentCfg<string>(
               'copilotReasoningEffort',
@@ -981,16 +962,6 @@ export class AgentRpcHandlers {
           error: `Unsupported ${invalidBudget} value`,
         };
       }
-      // Host-boundary check, rejected with the field name and never clamped.
-      if (
-        params.laneRepeatCallStopAt !== undefined &&
-        !isLaneRepeatCallStopAt(params.laneRepeatCallStopAt)
-      ) {
-        return {
-          success: false,
-          error: 'Unsupported laneRepeatCallStopAt value',
-        };
-      }
       const invalidOptIns = invalidClaudeBuiltinOptIns(params);
       if (invalidOptIns) {
         return { success: false, error: `Unsupported ${invalidOptIns} value` };
@@ -1045,12 +1016,6 @@ export class AgentRpcHandlers {
         await this.setAgentCfg(
           'codexReasoningEffort',
           params.codexReasoningEffort,
-        );
-      }
-      if (params.laneRepeatCallStopAt !== undefined) {
-        await this.setAgentCfg(
-          'laneRepeatCallStopAt',
-          params.laneRepeatCallStopAt,
         );
       }
       if (params.codexWebSearch !== undefined) {
@@ -1838,16 +1803,6 @@ export class AgentRpcHandlers {
         defaultValue,
       ) ?? defaultValue
     );
-  }
-
-  /**
-   * Read the lane repeat-call guard. A hand-edited value below the minimum or
-   * not an integer is reported as the default.
-   */
-  private getLaneRepeatCallStopAt(): number {
-    const fallback = LANE_REPEAT_CALL_STOP_AT_DEFAULT;
-    const value = this.getAgentCfg<unknown>('laneRepeatCallStopAt', fallback);
-    return isLaneRepeatCallStopAt(value) ? value : fallback;
   }
 
   /** Read the Codex sandbox mode; only an absent key reads as the default, null is invalid. */

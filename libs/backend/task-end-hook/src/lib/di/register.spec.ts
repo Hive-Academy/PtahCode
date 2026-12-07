@@ -8,7 +8,7 @@ import {
 } from '@ptah-extension/persistence-sqlite';
 import { createEvent, PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
-import { TASK_SPECS_TOKENS } from '@ptah-extension/task-specs';
+import { TASK_SPECS_TOKENS, type TaskStatusOverlay } from '@ptah-extension/task-specs';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import { SqliteTaskEndStore } from '../persistence/sqlite-task-end.store';
 import { TaskEndRunReader } from '../read/task-end-run.reader';
@@ -114,6 +114,29 @@ describe('registerTaskEndHook', () => {
     expect(c.resolve(Symbol.for('PtahTaskEndRunReader'))).toBe(
       c.resolve(TASK_END_TOKENS.RUN_READER),
     );
+  });
+
+  // TASK_2026_2412 0d: the overlay unions strong git evidence; absent → empty.
+  describe('status overlay gitEvidence', () => {
+    it('reads peekStrong from the evidence service, and an empty map when it has none', () => {
+      const c = hostContainer(db);
+      registerTaskEndHook(c);
+      const strong = new Map([['TASK_2026_001', {}]]);
+      const peekStrong = jest.fn().mockReturnValueOnce(strong).mockReturnValueOnce(null);
+      c.registerInstance(TASK_SPECS_TOKENS.GIT_MERGED_EVIDENCE, { peekStrong });
+      const overlay = c.resolve<TaskStatusOverlay>(TASK_SPECS_TOKENS.TASK_STATUS_OVERLAY);
+
+      expect(overlay.gitEvidence?.('/repo')).toBe(strong);
+      expect(overlay.gitEvidence?.('/repo')?.size).toBe(0);
+      expect(peekStrong).toHaveBeenCalledWith('/repo');
+    });
+
+    it('returns an empty map when no evidence service is bound', () => {
+      const c = hostContainer(db);
+      registerTaskEndHook(c);
+      const overlay = c.resolve<TaskStatusOverlay>(TASK_SPECS_TOKENS.TASK_STATUS_OVERLAY);
+      expect(overlay.gitEvidence?.('/repo')?.size).toBe(0);
+    });
   });
 });
 

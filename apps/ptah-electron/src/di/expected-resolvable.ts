@@ -49,7 +49,7 @@ import {
   REVIEW_LANE_TOKENS,
 } from '@ptah-extension/review-core';
 import { REVIEW_GITHUB_TOKENS } from '@ptah-extension/review-github';
-import { TASK_SPECS_TOKENS } from '@ptah-extension/task-specs';
+import { TASK_HYGIENE_GIT_PORT, TASK_SPECS_TOKENS } from '@ptah-extension/task-specs';
 import { TASK_END_TOKENS } from '@ptah-extension/task-end-hook';
 import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
 import { CODEX_SIGN_IN_QUIT_HANDLE } from './codex-login-composition';
@@ -95,6 +95,10 @@ export const EXPECTED_RESOLVABLE_TOKENS = [
   ['BOT_RETENTION_PARTICIPANT', BOTS_TOKENS.RETENTION_PARTICIPANT],
   ['TASK_DIGEST', TASK_SPECS_TOKENS.TASK_DIGEST],
   ['TASK_LINK_RESOLVER', TASK_SPECS_TOKENS.TASK_LINK_RESOLVER],
+  // Doctor batch (TASK_2026_2412 0c). The git port is the Electron adapter when
+  // the task-end hook composition ran (SQLite present), else the null object.
+  ['TASK_HYGIENE_BATCH', TASK_SPECS_TOKENS.TASK_HYGIENE_BATCH],
+  ['TASK_HYGIENE_GIT_PORT', TASK_HYGIENE_GIT_PORT],
   ['TASK_STATUS_TRANSITION_REGISTRY', TASK_SPECS_TOKENS.TASK_STATUS_TRANSITION_REGISTRY],
   ['SDK_PLAN_APPROVED_CALLBACK_REGISTRY', SDK_TOKENS.SDK_PLAN_APPROVED_CALLBACK_REGISTRY],
   ['SDK_BACKGROUND_MODEL_RUNNER', SDK_TOKENS.SDK_BACKGROUND_MODEL_RUNNER],

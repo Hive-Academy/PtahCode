@@ -1,6 +1,7 @@
 /**
- * The git-backed implementation of {@link ITaskFolderVisibility} — the ONLY
- * place in the task-spec subsystem that talks to git (TASK_2026_403).
+ * The git-backed implementation of {@link ITaskFolderVisibility} — one of the
+ * two places in the task-spec subsystem that talk to git (TASK_2026_403); the
+ * other is the read-only `GitMergedEvidenceService` (TASK_2026_2412 0b/0d).
  *
  * It answers "which `TASK_*` folder names exist outside this checkout?" from
  * two independent sources:

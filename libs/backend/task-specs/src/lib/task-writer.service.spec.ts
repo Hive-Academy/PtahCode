@@ -531,3 +531,102 @@ describe('TaskWriterService.updateStatus', () => {
     );
   });
 });
+
+describe('TaskWriterService carrier writes with notify: false (P3 hygiene batch)', () => {
+  function makeNotifyingWriter() {
+    const fs = createMockFileSystemProvider();
+    const applyFolderChange = jest.fn(async () => undefined);
+    const writer = new TaskWriterService(
+      fs,
+      makeLogger(),
+      { applyFolderChange },
+      new NoOpTaskFolderVisibility(),
+    );
+    return { fs, writer, applyFolderChange };
+  }
+
+  const BROKEN = '# Task: Broken carrier\n\n**Status:** in_progress\n\nBody stays.\n';
+  const FIXED =
+    '---\nstatus: in_progress\ntitle: Broken carrier\n---\n# Task: Broken carrier\n\nBody stays.\n';
+
+  async function seed(fs: ReturnType<typeof createMockFileSystemProvider>, raw: string) {
+    const folder = path.join(specsDir(), 'TASK_2026_900');
+    await fs.createDirectory(folder);
+    await fs.writeFile(path.join(folder, 'task.md'), raw);
+    return path.join(folder, 'task.md');
+  }
+
+  it('replaceCarrier writes the replacement and skips the index notify when notify is false', async () => {
+    const { fs, writer, applyFolderChange } = makeNotifyingWriter();
+    const carrier = await seed(fs, BROKEN);
+
+    const result = await writer.replaceCarrier(ROOT, 'TASK_2026_900', BROKEN, FIXED, { notify: false });
+
+    expect(result.success).toBe(true);
+    expect(await fs.readFile(carrier)).toBe(FIXED);
+    expect(applyFolderChange).not.toHaveBeenCalled();
+    expect(parseTaskFile('TASK_2026_900', FIXED).kind).toBe('task');
+  });
+
+  it('replaceCarrier notifies by default', async () => {
+    const { fs, writer, applyFolderChange } = makeNotifyingWriter();
+    await seed(fs, BROKEN);
+
+    const result = await writer.replaceCarrier(ROOT, 'TASK_2026_900', BROKEN, FIXED);
+
+    expect(result.success).toBe(true);
+    expect(applyFolderChange).toHaveBeenCalledWith(normalizeWorkspaceRoot(ROOT), 'TASK_2026_900');
+  });
+
+  it('replaceCarrier refuses with TASK_CONFLICT when the carrier changed since preview', async () => {
+    const { fs, writer } = makeNotifyingWriter();
+    const carrier = await seed(fs, BROKEN + 'edited by hand\n');
+
+    const result = await writer.replaceCarrier(ROOT, 'TASK_2026_900', BROKEN, FIXED, { notify: false });
+
+    expect(result).toMatchObject({ success: false, error: { code: 'TASK_CONFLICT' } });
+    expect(await fs.readFile(carrier)).toBe(BROKEN + 'edited by hand\n');
+  });
+
+  it('replaceCarrier refuses a replacement that would not parse, before any write', async () => {
+    const { fs, writer } = makeNotifyingWriter();
+    const carrier = await seed(fs, BROKEN);
+
+    const result = await writer.replaceCarrier(ROOT, 'TASK_2026_900', BROKEN, BROKEN + 'x', { notify: false });
+
+    expect(result).toMatchObject({ success: false, error: { code: 'INVALID_CARRIER' } });
+    expect(await fs.readFile(carrier)).toBe(BROKEN);
+  });
+
+  it('replaceCarrier refuses a folder name that is not a single path segment', async () => {
+    const { writer } = makeNotifyingWriter();
+
+    const result = await writer.replaceCarrier(ROOT, '../escape', BROKEN, FIXED);
+
+    expect(result).toMatchObject({ success: false, error: { code: 'INVALID_PARAMS' } });
+  });
+
+  it('replaceCarrier reports TASK_NOT_FOUND when the folder has no carrier', async () => {
+    const { fs, writer } = makeNotifyingWriter();
+    await fs.createDirectory(path.join(specsDir(), 'TASK_2026_901'));
+
+    const result = await writer.replaceCarrier(ROOT, 'TASK_2026_901', BROKEN, FIXED);
+
+    expect(result).toMatchObject({ success: false, error: { code: 'TASK_NOT_FOUND' } });
+  });
+
+  it('adoptFolder with notify: false writes the carrier without an index notify', async () => {
+    const { fs, writer, applyFolderChange } = makeNotifyingWriter();
+    await fs.createDirectory(path.join(specsDir(), 'TASK_2026_902'));
+
+    const result = await writer.adoptFolder(
+      ROOT,
+      'TASK_2026_902',
+      { title: 'Adopted quietly', type: 'FEATURE', status: 'backlog', statusInferred: true },
+      { notify: false },
+    );
+
+    expect(result.success).toBe(true);
+    expect(applyFolderChange).not.toHaveBeenCalled();
+  });
+});

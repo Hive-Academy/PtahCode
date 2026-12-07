@@ -260,9 +260,6 @@
     "gap-1": 1,
     "mt-1": 1
   },
-  "libs/frontend/chat/src/lib/settings/ptah-ai/lane-guards-settings.component.ts": {
-    "space-y-1.5": 1
-  },
   "libs/frontend/chat/src/lib/settings/ptah-ai/local-stt-panel.component.ts": {
     "gap-1": 4,
     "gap-2": 2,

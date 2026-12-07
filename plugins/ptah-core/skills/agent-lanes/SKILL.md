@@ -49,7 +49,7 @@ That sample is one machine's output at one moment — yours will differ.
 | `taskKind`            | Gate 0.1 chosen row's `taskKind`: `plan`, `implement`, `review`, `research`, `tests` or `docs`.                                                                                                                                                                       |
 | `routingSource`       | Gate 0.1 chosen row's `source`: `model`, `ranking` or `pin`.                                                                                                                                                                                                          |
 | `deliverables`        | The files the lane MUST write. Relative to `taskFolder` when set, else to `workingDirectory`. Pass it whenever the lane owes you a file — it is what makes the completion signal (§4) able to say the work was actually done.                                         |
-| `timeout`             | Inactivity window in milliseconds: the lane is stopped after this long with no output. Default one hour, no maximum; `0` disables it. Pass a value well under an hour (20 min, `1200000`, is a good default); a lane that needs more than that is too big — split it. |
+| `timeout`             | Inactivity window in milliseconds: after this long with no output the lane is asked for a handoff, and at twice it its new tool calls are paused; it is not killed. Default one hour, no maximum; `0` disables it. Pass a value well under an hour (20 min, `1200000`, is a good default); a lane that needs more than that is too big — split it. |
 | `resume_session_id`   | Only per §5.                                                                                                                                                                                                                                                          |
 | `accountSelection`    | Claude CLI only: omitted uses stored/login, `ambient` uses login, `named` + `profileId` requires a fresh `cli: "claude"` lane; named selection is refused with `ptahCliId`, other CLIs or resume. |
 | `effort`              | One of `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; overrides the CLI effort setting.                                                                                                           |
@@ -160,9 +160,9 @@ Act on its `verdict`, never on the exit code alone:
 | `failed`         | Terminal status `failed` or `timeout`, or a `stopped` lane you stopped                | Recover per §5                                                                                                              |
 | `unverified`     | Completed (or stopped by Ptah), but nothing was declared, so nothing was checked      | Read the output and verify it. Declare `deliverables` next time                                                             |
 
-A lane Ptah stopped carries `stopReason` (today only `repeat-call`: it repeated one identical tool
-call `laneRepeatCallStopAt` times, default 20) and the envelope says so, with the lane's tool-call
-count and any queued messages the stop dropped. It is judged by its deliverables like a completed
+A lane Ptah stopped carries `stopReason` and the envelope says so, with the lane's tool-call count
+and any queued messages the stop dropped. Ptah no longer stops or pauses a lane for repeated tool
+calls; `stopReason: repeat-call` appears only on lanes from older builds. It is judged by its deliverables like a completed
 lane, so a skeleton-first deliverable (§3) still counts.
 
 **The pushed `<agent-lane-completed>` signal is the wake.** After it arrives, read status and
@@ -297,7 +297,7 @@ them polling, and 1.23 billion input tokens in total.
 
 - CLI lanes have a lifetime weighted-token budget (`agentBudget.stopWeightedTokens`, default 3,000,000); verified cached reads count at 10% in the floor.
 - The budget is advisory. At `agentBudget.warnRatio` (default 0.85) of the token budget or of `agentBudget.maxDurationMin`, the lane is advised to hand off at its next milestone. Ptah never pauses, gates or stops a lane for a budget, duration or missing-telemetry reason.
-- The repeat-call loop guard (§4) and the inactivity `timeout` still stop a lane.
+- The inactivity `timeout` asks a silent lane for a handoff, then pauses its new tool calls at twice the window; it never kills the lane. Ptah no longer acts on repeated tool calls.
 - Size each batch by context weight: `ptah_count_tokens` for its read set plus write set, then
   add 10% for framing. Target 4,000–12,000 tokens; hard ceiling 16,000. Keep at most six write
   files and two Nx projects as secondary limits. A coherent batch may fall below 4,000 tokens;
