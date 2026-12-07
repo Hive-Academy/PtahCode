@@ -219,8 +219,10 @@ export class CliInstallRunner {
       const pid = run.handle.pid;
       // A rejection is reported like a kill error, never left unhandled.
       if (pid !== undefined) {
+        // degradation-audit: reported - onError logs the quit kill failure at warn.
         this.killTree(pid, 'SIGKILL', onError).catch(onError);
       } else {
+        // degradation-audit: reported - onError logs the quit kill failure at warn.
         run.handle.whenSpawned
           .then((spawnedPid) =>
             spawnedPid === null

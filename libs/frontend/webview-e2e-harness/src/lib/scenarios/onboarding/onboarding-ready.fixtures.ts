@@ -223,8 +223,9 @@ export function onboardingReadyFixtures(
       anthropicProviderId: chosen,
       codexAuthenticated: codex === 'ready',
       codexTokenStale: false,
-      // The Get ready captures show the two fixed connections; a provider-session card has unit specs.
-      providerSessionStatus: undefined,
+      // Keeps the settings fixture's provider-session rows: the Electron host always answers
+      // with rows, and an answer without any is read as "host still probing" (the store
+      // follows it up for ~10 s), which would keep the session cards busy past the capture.
     },
     'auth:getCodexReadiness': CODEX_READINESS_FIXTURES[codex],
     'auth:codexLogin': { success: true, state: { attemptId: 'visual-21', mode: 'browser', status: 'starting' } },
