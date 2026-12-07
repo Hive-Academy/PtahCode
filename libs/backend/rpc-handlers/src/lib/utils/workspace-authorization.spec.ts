@@ -11,8 +11,8 @@
  *   6. Case-insensitive comparison (Windows paths).
  *   7. Trailing-slash normalization — `/foo/bar/` is accepted when `/foo/bar`
  *      is the registered folder.
- *   8. Backslash paths (Windows) are normalized to forward slashes before
- *      comparison.
+ *   8. Backslash paths are separators on win32; on POSIX containment needs the
+ *      legacy and host readings to agree (TASK_2026_2424).
  *
  * Mocking posture: explicit IWorkspaceProvider mock with a concrete folder
  * list — the gate logic is actually exercised, never trivially bypassed.
@@ -65,15 +65,27 @@ describe('sameWorkspaceRoot', () => {
       });
     }
   });
-  it.each([null, undefined])('returns no root when the folder list is %p', (folders) => {
-    const provider = { ...makeProvider([]), getWorkspaceFolders: jest.fn().mockReturnValue(folders) };
-    expect(findOpenWorkspaceRoot(FOLDER, provider)).toBeUndefined();
-  });
+  it.each([null, undefined])(
+    'returns no root when the folder list is %p',
+    (folders) => {
+      const provider = {
+        ...makeProvider([]),
+        getWorkspaceFolders: jest.fn().mockReturnValue(folders),
+      };
+      expect(findOpenWorkspaceRoot(FOLDER, provider)).toBeUndefined();
+    },
+  );
 
   it('keeps case significant on non-Windows hosts', () => {
     expect(
       sameWorkspaceRoot('/Users/Ann/MyApp', '/users/ann/myapp', 'linux'),
     ).toBe(false);
+  });
+
+  it('keeps tolerating a trailing backslash (equality only; callers return the open folder spelling)', () => {
+    expect(sameWorkspaceRoot('/ws/a\\', '/ws/a', 'linux')).toBe(true);
+    expect(sameWorkspaceRoot('/ws/a/', '/ws/a', 'linux')).toBe(true);
+    expect(sameWorkspaceRoot('C:\\ws\\a\\', 'c:/ws/a', 'win32')).toBe(true);
   });
 });
 
@@ -178,12 +190,48 @@ describe('isAuthorizedWorkspace', () => {
   });
 
   describe('backslash normalization', () => {
-    it('accepts a Windows-style backslash path', () => {
+    it('accepts a Windows-style backslash path on win32 only', () => {
       const provider = makeProvider(['C:\\projects\\my-repo']);
-      // Forward-slash equivalent should also be accepted
+      // On POSIX `\` is a file-name character, so the whole string is one
+      // relative segment, never a child of the folder (TASK_2026_2424).
       expect(
         isAuthorizedWorkspace('C:\\projects\\my-repo\\src', provider),
+      ).toBe(process.platform === 'win32');
+    });
+  });
+
+  // TASK_2026_2424: separators follow the platform exactly as `fs` does.
+  describe('separator rules driven by the platform argument', () => {
+    it('refuses a POSIX backslash traversal out of the open folder', () => {
+      const provider = makeProvider(['/ws']);
+      expect(
+        isAuthorizedWorkspace('/ws/a\\b/../../private', provider, 'linux'),
+      ).toBe(false);
+    });
+
+    it('allows a POSIX file name containing a literal backslash inside the folder (both readings inside)', () => {
+      const provider = makeProvider(['/ws']);
+      expect(
+        isAuthorizedWorkspace('/ws/odd\\name/file.ts', provider, 'linux'),
       ).toBe(true);
+    });
+
+    it('accepts both separators and mixed case on win32 as before', () => {
+      const provider = makeProvider(['C:\\Projects\\My-Repo']);
+      expect(
+        isAuthorizedWorkspace(
+          'c:/projects/my-repo\\src/A.ts',
+          provider,
+          'win32',
+        ),
+      ).toBe(true);
+      expect(
+        isAuthorizedWorkspace(
+          'C:\\projects\\my-repo\\..\\other',
+          provider,
+          'win32',
+        ),
+      ).toBe(false);
     });
   });
 

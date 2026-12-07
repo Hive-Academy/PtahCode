@@ -686,7 +686,14 @@ describe('SessionRpcHandlers', () => {
       h.handlers.register();
 
       // Replace forward slashes with backslashes to simulate Windows serialization drift
-      const mixedPath = WORKSPACE.replace(/\//g, '\\');
+      // On POSIX a fully backslashed absolute path is a different relative
+      // path under the host reading, so containment refuses it by design
+      // (TASK_2026_2424, both readings must agree); drift that stays inside
+      // under both readings is still admitted.
+      const mixedPath =
+        process.platform === 'win32'
+          ? WORKSPACE.replace(/\//g, '\\')
+          : `${WORKSPACE}/sub\\dir`;
       const response = await callRaw(h, 'session:list', {
         workspacePath: mixedPath,
         limit: 10,

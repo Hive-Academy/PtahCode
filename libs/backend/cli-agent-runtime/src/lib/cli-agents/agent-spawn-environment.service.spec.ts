@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { homedir } from 'os';
+import * as path from 'path';
 import { promises as fsPromises } from 'fs';
 import type {
   ICallerWorkspaceResolver,
@@ -533,11 +534,13 @@ describe('AgentSpawnEnvironment', () => {
     });
   });
 
+  // Fixtures join with the host separator: a hard-coded `\` is a file-name
+  // character on POSIX, where the containment gate (TASK_2026_2424) refuses it.
   describe('validateWorkingDirectory() — no resolver registered', () => {
     it('accepts the workspace and an injected trusted root, but rejects other directories', async () => {
       const { environment } = makeEnvironment({ trustedRoots: [ROOT_B] });
-      await expect(environment.validateWorkingDirectory(`${ROOT_A}\\src`)).resolves.toBeUndefined();
-      await expect(environment.validateWorkingDirectory(`${ROOT_B}\\attempt-1`)).resolves.toBeUndefined();
+      await expect(environment.validateWorkingDirectory(path.join(ROOT_A, 'src'))).resolves.toBeUndefined();
+      await expect(environment.validateWorkingDirectory(path.join(ROOT_B, 'attempt-1'))).resolves.toBeUndefined();
       await expect(environment.validateWorkingDirectory('D:\\outside\\attempt-1')).rejects.toThrow(/within workspace root/);
     });
 
@@ -547,7 +550,7 @@ describe('AgentSpawnEnvironment', () => {
         if (String(input) === ROOT_B) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
         return String(input);
       });
-      await expect(environment.validateWorkingDirectory(`${ROOT_A}\\src`)).resolves.toBeUndefined();
+      await expect(environment.validateWorkingDirectory(path.join(ROOT_A, 'src'))).resolves.toBeUndefined();
       await expect(environment.validateWorkingDirectory('D:\\outside\\src')).rejects.toThrow(/within workspace root/);
       expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Skipping unresolved trusted root'), expect.any(Object));
     });
@@ -555,14 +558,14 @@ describe('AgentSpawnEnvironment', () => {
     it('rejects a symlink from a trusted root to a directory outside it', async () => {
       const { environment } = makeEnvironment({ trustedRoots: [ROOT_B] });
       mockedRealpath.mockImplementation(async (input) =>
-        String(input) === `${ROOT_B}\\linked` ? 'D:\\outside\\payload' : String(input));
-      await expect(environment.validateWorkingDirectory(`${ROOT_B}\\linked`)).rejects.toThrow(/within workspace root/);
+        String(input) === path.join(ROOT_B, 'linked') ? 'D:\\outside\\payload' : String(input));
+      await expect(environment.validateWorkingDirectory(path.join(ROOT_B, 'linked'))).rejects.toThrow(/within workspace root/);
     });
 
     it('validates the working directory against the platform provider root, as before', async () => {
       const { environment } = makeEnvironment({ providerRoot: ROOT_A });
       await expect(
-        environment.validateWorkingDirectory(`${ROOT_A}\\sub`),
+        environment.validateWorkingDirectory(path.join(ROOT_A, 'sub')),
       ).resolves.toBeUndefined();
       await expect(
         environment.validateWorkingDirectory(ROOT_B),
@@ -573,12 +576,12 @@ describe('AgentSpawnEnvironment', () => {
       const { environment } = makeEnvironment({ providerRoot: ROOT_A });
       mockedRealpath.mockImplementation(async (input) => {
         const value = String(input);
-        if (value === `${ROOT_A}\\linked-out`) return 'D:\\outside\\payload';
+        if (value === path.join(ROOT_A, 'linked-out')) return 'D:\\outside\\payload';
         return value;
       });
 
       await expect(
-        environment.validateWorkingDirectory(`${ROOT_A}\\linked-out`),
+        environment.validateWorkingDirectory(path.join(ROOT_A, 'linked-out')),
       ).rejects.toThrow(/within workspace root/);
     });
 
@@ -587,14 +590,14 @@ describe('AgentSpawnEnvironment', () => {
       mockedRealpath.mockRejectedValueOnce(new Error('ENOENT'));
 
       await expect(
-        environment.validateWorkingDirectory(`${ROOT_A}\\missing`),
+        environment.validateWorkingDirectory(path.join(ROOT_A, 'missing')),
       ).rejects.toThrow(/Cannot resolve working directory scope: ENOENT/);
     });
 
     it('rejects a Windows sibling whose path only shares the workspace prefix', async () => {
       const { environment } = makeEnvironment({ providerRoot: ROOT_A });
       await expect(
-        environment.validateWorkingDirectory(`${ROOT_A}-evil\\sub`),
+        environment.validateWorkingDirectory(path.join(`${ROOT_A}-evil`, 'sub')),
       ).rejects.toThrow(/within workspace root/);
     });
 
@@ -614,7 +617,7 @@ describe('AgentSpawnEnvironment', () => {
       });
       await expect(
         environment.validateWorkingDirectory(
-          `${ROOT_A}\\.claude-worktrees\\native-loop`,
+          path.join(ROOT_A, '.claude-worktrees', 'native-loop'),
         ),
       ).resolves.toBeUndefined();
     });
@@ -625,7 +628,7 @@ describe('AgentSpawnEnvironment', () => {
         resolver: { resolveCallerWorkspaceRoot: () => undefined },
       });
       await expect(
-        environment.validateWorkingDirectory(`${ROOT_A}\\sub`),
+        environment.validateWorkingDirectory(path.join(ROOT_A, 'sub')),
       ).resolves.toBeUndefined();
     });
 
@@ -641,7 +644,7 @@ describe('AgentSpawnEnvironment', () => {
         },
       });
       await expect(
-        environment.validateWorkingDirectory(`${ROOT_B}\\sub`),
+        environment.validateWorkingDirectory(path.join(ROOT_B, 'sub')),
       ).rejects.toThrow(/declared workspace/);
     });
   });

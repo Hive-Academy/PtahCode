@@ -14,6 +14,7 @@
  *   behaviour they had before that refusal existed.
  */
 import 'reflect-metadata';
+import * as path from 'path';
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
 import { McpCallerWorkspaceResolver } from './mcp-caller-workspace-resolver';
 import { runWithMcpRequestContext } from './mcp-core/mcp-request-context';
@@ -83,7 +84,9 @@ describe('McpCallerWorkspaceResolver', () => {
   });
 
   it('accepts a declared root INSIDE an open folder — the worktree case', () => {
-    const worktree = `${OPEN_A}\\.claude-worktrees\\native-loop`;
+    // Host-native join: a hard-coded `\` is a file-name character on POSIX,
+    // where the containment gate (TASK_2026_2424) rightly refuses it.
+    const worktree = path.join(OPEN_A, '.claude-worktrees', 'native-loop');
     const resolver = makeResolver([OPEN_A]);
     const result = runWithMcpRequestContext(
       { callerWorkspaceRoot: worktree },
