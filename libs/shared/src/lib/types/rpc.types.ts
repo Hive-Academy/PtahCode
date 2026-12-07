@@ -133,6 +133,7 @@ import type { CliLaneDefaults } from './cli-lane-defaults.types';
 import type { CodexSandboxMode } from './advanced-settings.types';
 export * from './rpc/rpc-config.types';
 export * from './rpc/rpc-auth.types';
+export * from './rpc/rpc-cli-setup.types';
 export * from './rpc/rpc-providers.types';
 
 export interface ProviderGetBackgroundEligibilityParams {
@@ -1934,6 +1935,24 @@ export interface RpcMethodRegistry
   'agent:detectClis': {
     params: void;
     result: { clis: import('./agent-process.types').CliDetectionResult[] };
+  };
+  /** Run a CLI's official native installer (TASK_2026_2421). Electron only. */
+  'agent:installCli': {
+    params: import('./rpc/rpc-cli-setup.types').CliSetupProviderParams;
+    result: import('./rpc/rpc-cli-setup.types').CliInstallStartResult;
+  };
+  'agent:cancelCliInstall': {
+    params: import('./rpc/rpc-cli-setup.types').CliSetupProviderParams;
+    result: import('./rpc/rpc-cli-setup.types').CliInstallCancelResult;
+  };
+  'agent:getCliInstallState': {
+    params: import('./rpc/rpc-cli-setup.types').CliSetupProviderParams;
+    result: import('./rpc/rpc-cli-setup.types').CliInstallStateResult;
+  };
+  /** Open a terminal running the CLI's start command (TASK_2026_2421). */
+  'agent:openCliSignIn': {
+    params: import('./rpc/rpc-cli-setup.types').CliSetupProviderParams;
+    result: import('./rpc/rpc-cli-setup.types').CliSignInOpenResult;
   };
   'agent:previewMessage': {
     params: import('./agent-process.types').AgentMessagePreviewRequest;
@@ -3974,6 +3993,10 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'agent:getClaudeBuiltins': true,
   'agent:setClaudeBuiltin': true,
   'agent:detectClis': true,
+  'agent:installCli': true,
+  'agent:cancelCliInstall': true,
+  'agent:getCliInstallState': true,
+  'agent:openCliSignIn': true,
   'agent:previewMessage': true,
   'agent:sendMessage': true,
   'agent:listMessageReceipts': true,

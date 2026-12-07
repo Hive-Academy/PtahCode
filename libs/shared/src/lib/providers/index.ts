@@ -50,6 +50,7 @@ export {
   COPILOT_CLI_PROVIDER_ENTRY,
   KIMI_CLI_PROVIDER_ENTRY,
 } from './entries/provider-session-provider-entries';
+export * from './cli-setup-catalog';
 export {
   retiredProviderSuccessor,
   unknownSetupProviderDetail,

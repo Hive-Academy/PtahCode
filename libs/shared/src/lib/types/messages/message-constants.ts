@@ -367,6 +367,8 @@ export const MESSAGE_TYPES = {
   AUTH_LOGIN_OUTPUT: 'auth:loginOutput',
   /** Backend → Frontend: current in-app Codex sign-in snapshot. */
   AUTH_CODEX_LOGIN_STATUS: 'auth:codexLoginStatus',
+  /** Backend → Frontend: snapshot of a guided CLI install run (TASK_2026_2421). */
+  CLI_INSTALL_PROGRESS: 'agent:cliInstallProgress',
   /**
    * Backend → Frontend: git status changed for a workspace root.
    *

@@ -11,6 +11,7 @@ import type { PermissionPromptCancelledPayload } from '../session-runtime.types'
 import type { SetupGenerationWorkflow } from '../rpc/rpc-setup.types';
 import type { ChatQueuedMessageStateEvent } from '../rpc/rpc-chat.types';
 import type { CodexLoginState } from '../rpc/rpc-auth.types';
+import type { CliInstallState } from '../rpc/rpc-cli-setup.types';
 
 import type {
   ChatAgentActivityPayload,
@@ -485,6 +486,7 @@ export interface MessagePayloadMap {
   'auth:deviceCode': AuthDeviceCodePayload;
   'auth:loginOutput': AuthLoginOutputPayload;
   'auth:codexLoginStatus': AuthCodexLoginStatusPayload;
+  'agent:cliInstallProgress': CliInstallState;
   'harness:open-workflow': HarnessOpenWorkflowPayload;
   'setup-generation:open': SetupGenerationOpenPayload;
   'harness:config-proposed': HarnessConfigProposedPayload;
