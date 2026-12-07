@@ -1,3 +1,4 @@
+import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { EditorTarget } from '../interfaces/editor-launcher.interface';
@@ -5,6 +6,7 @@ import type {
   IProcessSpawner,
   ProcessErrorListener,
   ProcessExitListener,
+  ProcessSpawnRequest,
   SpawnedProcessHandle,
 } from '../interfaces/process-spawner.interface';
 
@@ -335,4 +337,135 @@ function exitsInsideProbeWindow(
       finish(handle.exitCode !== 0);
     }
   });
+}
+
+/** How a "run this program in a terminal window" launch ended. */
+export type ProgramTerminalLaunchResult =
+  | 'launched'
+  | 'no-terminal'
+  | 'launch-failed';
+
+/** macOS: Terminal.app runs `item 1 of argv`, quoted by AppleScript itself. */
+const MAC_OSASCRIPT = '/usr/bin/osascript';
+
+/**
+ * The argv that opens `terminalPath` with `program` running inside it
+ * (TASK_2026_2421: the guided CLI sign-in).
+ *
+ * `program` is ONE argv element on every emulator — never a shell string.
+ * Linux flags are pinned per emulator (A8): gnome-terminal takes the command
+ * after `--` (`-e` is deprecated since 3.26), xfce4-terminal after `-x`, and
+ * konsole, xterm and the Debian `x-terminal-emulator` link after `-e`. macOS
+ * goes through `osascript`, which receives the path as a script argument and
+ * quotes it with `quoted form of`, so the path is never AppleScript source.
+ */
+export function prepareProgramTerminalLaunch(
+  terminalPath: string,
+  program: string,
+): { readonly command: string; readonly args: readonly string[] } {
+  if (!isAbsoluteOnEitherPlatform(terminalPath))
+    throw new Error('Terminal executable must be absolute');
+  if (!isAbsoluteOnEitherPlatform(program))
+    throw new Error('Program must be absolute');
+
+  switch (launcherName(terminalPath)) {
+    case 'osascript':
+      return {
+        command: terminalPath,
+        args: [
+          '-e',
+          'on run argv',
+          '-e',
+          'tell application "Terminal" to do script (quoted form of item 1 of argv)',
+          '-e',
+          'tell application "Terminal" to activate',
+          '-e',
+          'end run',
+          program,
+        ],
+      };
+    case 'gnome-terminal':
+      return { command: terminalPath, args: ['--', program] };
+    case 'xfce4-terminal':
+      return { command: terminalPath, args: ['-x', program] };
+    case 'konsole':
+    case 'xterm':
+    case 'x-terminal-emulator':
+      return { command: terminalPath, args: ['-e', program] };
+    default:
+      throw new Error(`Unsupported terminal: ${launcherName(terminalPath)}`);
+  }
+}
+
+/**
+ * Open a visible terminal window running `program` (an absolute path) in
+ * `cwd`. Ptah never reads the window's input or output.
+ *
+ * - Windows: the program itself in a new visible console
+ *   (`ProcessSpawnRequest.userConsole`), so no quoting layer exists at all.
+ * - macOS: Terminal.app through `osascript`. A non-zero exit (typically a
+ *   denied Automation permission) is `launch-failed` (A4).
+ * - Linux: the first installed emulator of {@link terminalExecutableCandidates}
+ *   that stays up through {@link TERMINAL_EXIT_PROBE_MS}; none installed is
+ *   `no-terminal`, every one failing is `launch-failed`.
+ *
+ * Every launch is watched for the same early death as {@link spawnTerminalProcess}.
+ */
+export async function spawnProgramInTerminal(
+  spawner: IProcessSpawner,
+  program: string,
+  cwd: string,
+  platform: NodeJS.Platform = process.platform,
+  exists: (candidate: string) => boolean = (candidate) =>
+    fs.existsSync(candidate),
+): Promise<ProgramTerminalLaunchResult> {
+  if (!isAbsoluteOnEitherPlatform(program))
+    throw new Error('Program must be absolute');
+
+  if (platform === 'win32') {
+    return startAndProbe(spawner, {
+      command: program,
+      args: [],
+      cwd,
+      env: process.env,
+      userConsole: true,
+    });
+  }
+
+  const terminals =
+    platform === 'darwin'
+      ? [MAC_OSASCRIPT]
+      : terminalExecutableCandidates(platform, process.env, os.homedir()).filter(
+          exists,
+        );
+  if (terminals.length === 0) return 'no-terminal';
+
+  for (const terminal of terminals) {
+    const launch = prepareProgramTerminalLaunch(terminal, program);
+    const result = await startAndProbe(spawner, {
+      command: launch.command,
+      args: launch.args,
+      cwd,
+      env: process.env,
+      detached: true,
+    });
+    if (result === 'launched') return result;
+  }
+  return 'launch-failed';
+}
+
+async function startAndProbe(
+  spawner: IProcessSpawner,
+  request: ProcessSpawnRequest,
+): Promise<'launched' | 'launch-failed'> {
+  try {
+    const handle = spawner.spawnProcess(request);
+    const pid = await handle.whenSpawned;
+    if (pid === null) return 'launch-failed';
+    return (await exitsInsideProbeWindow(handle)) ? 'launch-failed' : 'launched';
+  } catch {
+    // degradation-audit: reported — a spawn that throws is a failed launch;
+    // the caller maps it to `launch-failed` and the user keeps the manual steps.
+    return 'launch-failed';
+  }
 }

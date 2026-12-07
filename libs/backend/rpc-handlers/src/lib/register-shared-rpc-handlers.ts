@@ -53,6 +53,7 @@ import {
 } from '@ptah-extension/platform-core';
 import { HARNESS_SYNC_TOKENS } from '@ptah-extension/harness-sync';
 import { ProviderAccountRpcHandlers } from './handlers/provider-account-rpc.handlers';
+import { CliSetupRpcHandlers } from './handlers/cli-setup-rpc.handlers';
 import { RoutingEvidenceRpcHandlers } from './handlers/routing-evidence-rpc.handlers';
 import { LocalItemApprovals } from './handlers/marketplace/local-item-approvals';
 import { InstallLocalItemsService } from './handlers/marketplace/install-local-items.service';
@@ -175,6 +176,9 @@ export function registerSharedRpcHandlers(
   // a repeated requestId. Registration is lazy: only hosts whose profile
   // enables `providerAccounts` (Electron) resolve it through the manifest.
   container.registerSingleton(ProviderAccountRpcHandlers);
+  // Guided CLI install and sign-in (TASK_2026_2421). Resolved through the
+  // manifest only when the profile enables `cliSetup` (Electron).
+  container.registerSingleton(CliSetupRpcHandlers);
   // Install-scope migration (TASK_2026_853 D-6). One instance: it serialises
   // every ledger read-modify-write (a run, a dismissal) on one promise chain,
   // so a second instance could interleave them. Every host resolves it for

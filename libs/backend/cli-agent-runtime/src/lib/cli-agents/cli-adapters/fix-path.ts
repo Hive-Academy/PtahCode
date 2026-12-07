@@ -182,6 +182,53 @@ export function fixPath(): string {
 }
 
 /**
+ * Append the given directories to `process.env.PATH`, on every platform.
+ *
+ * Used for the folders a CLI installer writes its binary into (TASK_2026_2421):
+ * an installer updates the user's PATH for NEW shells only, so without this the
+ * running app would not see a CLI it just installed until a restart.
+ *
+ * Only directories that exist are added, and a directory already on PATH is
+ * skipped. The comparison ignores a trailing separator and, on Windows, letter
+ * case — {@link mergePath} compares exactly and uses the host delimiter, which
+ * would add `C:\Users\A\.local\bin` beside an existing `c:\users\a\.local\bin`.
+ * Appended, never prepended, so a binary the user already relies on keeps
+ * winning.
+ *
+ * @returns `true` when PATH changed.
+ */
+export function addPathDirectories(dirs: readonly string[]): boolean {
+  const win32 = process.platform === 'win32';
+  const delimiter = win32 ? ';' : ':';
+  const keyOf = (dir: string): string => {
+    const trimmed = dir.replace(/[\\/]+$/, '');
+    return win32 ? trimmed.toLowerCase() : trimmed;
+  };
+  const current = (process.env['PATH'] || '').split(delimiter).filter(Boolean);
+  const seen = new Set(current.map(keyOf));
+  const added: string[] = [];
+  for (const dir of dirs) {
+    const key = keyOf(dir);
+    if (!key || seen.has(key) || !isExistingDirectory(dir)) continue;
+    seen.add(key);
+    added.push(dir);
+  }
+  if (added.length === 0) return false;
+  process.env['PATH'] = [...current, ...added].join(delimiter);
+  return true;
+}
+
+function isExistingDirectory(dir: string): boolean {
+  try {
+    return fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory() === true;
+  } catch {
+    // degradation-audit: optional-capability — an unreadable folder (EACCES,
+    // a broken junction) cannot hold a CLI Ptah can run, so it is not added.
+    return false;
+  }
+}
+
+/**
  * Resolves once the login-shell PATH has been merged (or the probe gave up).
  * Never starts the repair itself: only the host that called {@link fixPath}
  * (Electron boot) opted into rewriting PATH. Without that call it resolves

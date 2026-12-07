@@ -1816,6 +1816,8 @@ export function sanitizeScenario(
       type === 'rpc:response' ||
       type === 'rpc:call' ||
       type === 'auth:codexLoginStatus' ||
+      // Installer output lines can carry user paths and account names.
+      type === 'agent:cliInstallProgress' ||
       !allowedPush.has(type)
     ) {
       if (strict) {

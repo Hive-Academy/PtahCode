@@ -170,3 +170,71 @@ describe('fixPath', () => {
     expect(mockExecFile).not.toHaveBeenCalled();
   });
 });
+
+describe('addPathDirectories', () => {
+  const realFs = jest.requireActual('fs') as typeof import('fs');
+  const os = require('os') as typeof import('os');
+  const originalPlatform = process.platform;
+  const originalPath = process.env['PATH'];
+  let root: string;
+
+  beforeEach(() => {
+    root = realFs.mkdtempSync(path.join(os.tmpdir(), 'ptah-add-path-'));
+  });
+
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', { value: originalPlatform });
+    process.env['PATH'] = originalPath;
+    realFs.rmSync(root, { recursive: true, force: true });
+  });
+
+  // These two run on the host's own platform: a real temp folder on Windows
+  // is `C:\…`, which a POSIX ':' split would cut in two.
+  it('appends only directories that exist', () => {
+    const present = path.join(root, 'bin');
+    realFs.mkdirSync(present);
+    process.env['PATH'] = path.join(root, 'first');
+    const { addPathDirectories } = loadModule();
+
+    expect(addPathDirectories([path.join(root, 'missing'), present])).toBe(true);
+    expect(process.env['PATH']).toBe(
+      `${path.join(root, 'first')}${path.delimiter}${present}`,
+    );
+  });
+
+  it('returns false and leaves PATH alone when nothing new exists', () => {
+    const present = path.join(root, 'bin');
+    realFs.mkdirSync(present);
+    const before = `${path.join(root, 'first')}${path.delimiter}${present}${path.sep}`;
+    process.env['PATH'] = before;
+    const { addPathDirectories } = loadModule();
+
+    expect(addPathDirectories([present, path.join(root, 'missing')])).toBe(false);
+    expect(process.env['PATH']).toBe(before);
+  });
+
+  it('dedupes case-insensitively and uses ";" on win32', () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const mixed = path.join(root, 'Local', 'Bin');
+    const other = path.join(root, 'agy');
+    realFs.mkdirSync(mixed, { recursive: true });
+    realFs.mkdirSync(other);
+    process.env['PATH'] = `C:\\Windows;${mixed.toLowerCase()}`;
+    const { addPathDirectories } = loadModule();
+
+    expect(addPathDirectories([mixed, other, other])).toBe(true);
+    expect(process.env['PATH']).toBe(
+      `C:\\Windows;${mixed.toLowerCase()};${other}`,
+    );
+  });
+
+  it('skips a path that is a file, not a directory', () => {
+    const file = path.join(root, 'claude');
+    realFs.writeFileSync(file, '');
+    process.env['PATH'] = path.join(root, 'first');
+    const { addPathDirectories } = loadModule();
+
+    expect(addPathDirectories([file])).toBe(false);
+    expect(process.env['PATH']).toBe(path.join(root, 'first'));
+  });
+});

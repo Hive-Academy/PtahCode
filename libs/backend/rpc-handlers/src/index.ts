@@ -81,6 +81,7 @@ export {
   SessionOrganizationRpcHandlers,
   SessionHandoffChainRpcHandlers,
   LanePlanLimitsRpcHandlers,
+  CliSetupRpcHandlers,
   asAuthCommandRunner,
   ElectronFileOpenRpcHandlers,
   EditorRpcHandlers,
