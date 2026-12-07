@@ -193,14 +193,15 @@ export class ProviderReadinessStore {
    * (user) raises both, and `silent` (background poll) raises neither and
    * keeps the last verdict when a read fails while a row is known.
    *
-   * On mount, a read that returns no rows at all is followed up (the host
-   * omits the rows while its first provider probe is still slow), so a
-   * cold start shows "checking" rather than "could not check".
+   * A mount or Re-check read that returns no rows at all is followed up
+   * (the host omits the rows while its first provider probe is still slow),
+   * so a cold start shows "checking" rather than "could not check".
    */
   private async recheckProviderSessions(mode: 'mount' | 'recheck' | 'silent'): Promise<void> {
     const silent = mode === 'silent';
     const counted = mode === 'recheck';
-    const seq = ++this.sessionReadSeq;
+    // A silent poll never supersedes a mount or Re-check in progress.
+    const seq = silent ? this.sessionReadSeq : ++this.sessionReadSeq;
     if (counted) this.activeRechecks.update((count) => count + 1);
     if (mode === 'mount') {
       // Each mount is a fresh first read: an old verdict must not outlive it.
@@ -213,7 +214,7 @@ export class ProviderReadinessStore {
       for (let attempt = 0; ; attempt++) {
         ok = await this.auth.refreshAuthStatus();
         if (this.destroyed || seq !== this.sessionReadSeq) return;
-        const followUp = mode === 'mount' && ok && !this.hasSessionRow() && attempt < MAX_FOLLOW_UPS;
+        const followUp = !silent && ok && !this.hasSessionRow() && attempt < MAX_FOLLOW_UPS;
         if (!followUp || !(await this.sessionDelay())) break;
         if (seq !== this.sessionReadSeq) return;
       }
@@ -227,6 +228,7 @@ export class ProviderReadinessStore {
     }
     // The newest read decides; a slower older read writes nothing.
     if (this.destroyed || seq !== this.sessionReadSeq) return;
+    if (silent && this.sessionReads() > 0) return;
     // A failed silent poll keeps the last verdict while a row is known;
     // with none known it must report, or the cards stay on checking.
     if (silent && !ok && this.hasSessionRow()) return;

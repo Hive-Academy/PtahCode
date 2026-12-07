@@ -34,11 +34,16 @@ function cache(rows: Array<ProviderSessionAuthStatusRows | undefined>, bound = t
 }
 
 describe('AuthStatusCache provider-session rows', () => {
-  it('does not cache a payload whose provider-session probe timed out', async () => {
+  afterEach(() => jest.useRealTimers());
+
+  it('caches a payload whose provider-session probe timed out for 2 s only', async () => {
+    jest.useFakeTimers();
     const { subject, probeProviderSessions } = cache([undefined, kimi]);
     const key = subject.cacheKey({});
     const first = await subject.compute(key, {});
     expect(first.providerSessionStatus).toBeUndefined();
+    expect(subject.getFresh(key)).toBeDefined();
+    jest.advanceTimersByTime(2_001);
     expect(subject.getFresh(key)).toBeUndefined();
 
     const second = await subject.compute(key, {});

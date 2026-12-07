@@ -147,6 +147,35 @@ describe('ProviderReadinessStore', () => {
     otherRows.set({});
   });
 
+  it('follows up a cold-start Re-check without rows too', async () => {
+    const store = create();
+    otherRows.set({});
+    refreshAuthStatus
+      .mockResolvedValueOnce(true)
+      .mockImplementationOnce(async () => {
+        otherRows.set({ 'kimi-cli': { installed: true, authenticated: true, signInHint: 'run kimi' } });
+        return true;
+      });
+    const recheck = store.recheckProvider('kimi-cli');
+    await jest.advanceTimersByTimeAsync(0);
+    expect(store.kimi().state).toBe('checking');
+    await jest.advanceTimersByTimeAsync(5_000);
+    await expect(recheck).resolves.toBe(true);
+    otherRows.set({});
+  });
+
+  it('a silent poll does not cut a mount follow-up short', async () => {
+    const store = create();
+    otherRows.set({});
+    const mount = store.refresh('mount');
+    await jest.advanceTimersByTimeAsync(0);
+    await store.recheckProvider('kimi-cli', { silent: true });
+    expect(store.kimi().state).toBe('checking');
+    await jest.advanceTimersByTimeAsync(10_000);
+    await mount;
+    expect(store.kimi().state).toBe('error');
+  });
+
   it('reports a failed silent poll when no session row is known', async () => {
     const store = create();
     otherRows.set({});

@@ -45,6 +45,12 @@ export interface AuthStatusProbesDeps {
 export class AuthStatusProbes {
   /** The last completed provider-session rows; answers a probe that times out. */
   private lastProviderSessions: ProviderSessionAuthStatusRows | undefined;
+  /**
+   * The first provider-session probe while it runs. Until one completes,
+   * callers share it instead of starting a new probe (and new CLI
+   * detections) each time the slow first one times out.
+   */
+  private firstProviderSessions: Promise<ProviderSessionAuthStatusRows> | null = null;
 
   constructor(private readonly deps: AuthStatusProbesDeps) {}
 
@@ -143,10 +149,22 @@ export class AuthStatusProbes {
   > {
     const probe = this.deps.providerSessions;
     if (!probe) return undefined;
-    const rows = probe.probe().then((value) => {
-      this.lastProviderSessions = value;
-      return value;
-    });
+    let rows: Promise<ProviderSessionAuthStatusRows>;
+    if (this.lastProviderSessions === undefined && this.firstProviderSessions) {
+      rows = this.firstProviderSessions;
+    } else {
+      rows = probe.probe().then((value) => {
+        this.lastProviderSessions = value;
+        return value;
+      });
+      if (this.lastProviderSessions === undefined) {
+        const first = rows.finally(() => {
+          if (this.firstProviderSessions === first) this.firstProviderSessions = null;
+        });
+        this.firstProviderSessions = first;
+        rows = first;
+      }
+    }
     return withProbeTimeout(
       this.deps.logger,
       'Provider session',

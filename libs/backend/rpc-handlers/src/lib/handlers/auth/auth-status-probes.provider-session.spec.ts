@@ -34,6 +34,25 @@ describe('AuthStatusProbes provider sessions', () => {
     await expect(slow).resolves.toEqual(grok);
   });
 
+  it('shares the slow first probe instead of starting a new one per caller', async () => {
+    let finish!: (rows: ProviderSessionAuthStatusRows) => void;
+    const probe = jest.fn(
+      () => new Promise<ProviderSessionAuthStatusRows>((resolve) => (finish = resolve)),
+    );
+    const subject = probes(probe);
+    const a = subject.probeProviderSessions();
+    await jest.advanceTimersByTimeAsync(AUTH_PROBE_TIMEOUT_MS);
+    await expect(a).resolves.toBeUndefined();
+    const b = subject.probeProviderSessions();
+    expect(probe).toHaveBeenCalledTimes(1);
+    finish(grok);
+    await expect(b).resolves.toEqual(grok);
+    // Once rows exist, each caller probes afresh.
+    probe.mockImplementationOnce(async () => grok);
+    await subject.probeProviderSessions();
+    expect(probe).toHaveBeenCalledTimes(2);
+  });
+
   it('omits the rows (unknown) when the first probe times out', async () => {
     const subject = probes(jest.fn(() => new Promise(() => undefined)));
     const slow = subject.probeProviderSessions();
