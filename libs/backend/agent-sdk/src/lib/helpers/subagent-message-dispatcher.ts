@@ -302,9 +302,21 @@ export class SubagentMessageDispatcher {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const push = query.streamInput(single());
-        // The race below settles on `accepted` first in the normal case; keep
-        // a later transport failure from surfacing as an unhandled rejection.
-        void push.catch(() => undefined);
+        // The race below settles on `accepted` first in the normal case, so a
+        // transport failure arriving afterwards has no waiter left and would
+        // surface as an unhandled rejection. It is logged rather than dropped:
+        // the push has already been reported as accepted by then, so this is
+        // the only record that the run later failed.
+        void push.catch((error: unknown) => {
+          this.logger.warn(
+            '[SubagentMessageDispatcher] streamInput failed after the message was accepted',
+            {
+              sessionId,
+              uuid,
+              error: error instanceof Error ? error.message : String(error),
+            },
+          );
+        });
         await Promise.race([
           accepted,
           push,
