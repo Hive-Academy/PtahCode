@@ -25,6 +25,7 @@ import {
 } from '@ptah-extension/shared';
 import {
   BULK_CONFIRM_THRESHOLD,
+  DELTA_REFRESH_MAX,
   TasksStore,
   TASKS_CHANGED_MESSAGE_TYPE,
   normalizeRootKey,
@@ -1712,6 +1713,62 @@ describe('TasksStore — workspace awareness', () => {
       workspaceRoot: 'D:/ws-b',
     });
     expect(store.columns().done).toHaveLength(1);
+  });
+
+  it('re-asks for the PR scan status on switch while it is watched', async () => {
+    configure();
+    TestBed.tick();
+    const statusB = { lastScanAt: 2_000, skipped: null };
+    rpcCall.mockImplementation((method: string, params: unknown) =>
+      Promise.resolve(
+        method === 'tasks:prScanStatus'
+          ? ok(
+              (params as { workspaceRoot?: string }).workspaceRoot === 'D:/ws-b'
+                ? statusB
+                : { lastScanAt: 1_000, skipped: null },
+            )
+          : ok(makeBoard({})),
+      ),
+    );
+    await store.loadPrScanStatus();
+    expect(store.prScanStatus()?.lastScanAt).toBe(1_000);
+
+    rpcCall.mockClear();
+    workspaceInfo.set(wsB);
+    TestBed.tick();
+    expect(store.prScanPending()).toBe(true);
+    await flush();
+
+    expect(rpcCall).toHaveBeenCalledWith('tasks:prScanStatus', {
+      workspaceRoot: 'D:/ws-b',
+    });
+    expect(store.prScanStatus()).toEqual(statusB);
+    expect(store.prScanPending()).toBe(false);
+  });
+
+  it('does not re-ask for the PR scan status on switch once released', async () => {
+    configure();
+    TestBed.tick();
+    rpcCall.mockImplementation((method: string) =>
+      Promise.resolve(
+        method === 'tasks:prScanStatus'
+          ? ok({ lastScanAt: 1_000, skipped: null })
+          : ok(makeBoard({})),
+      ),
+    );
+    await store.loadPrScanStatus();
+    store.releasePrScanStatus();
+
+    rpcCall.mockClear();
+    workspaceInfo.set(wsB);
+    TestBed.tick();
+    await flush();
+
+    expect(
+      rpcCall.mock.calls.filter((call) => call[0] === 'tasks:prScanStatus'),
+    ).toHaveLength(0);
+    expect(store.prScanStatus()).toBeNull();
+    expect(store.prScanPending()).toBe(false);
   });
 
   it('paints the cached board instantly on switch-back, before the refetch resolves', async () => {
@@ -3759,5 +3816,417 @@ describe('TasksStore — folder reader facade', () => {
     expect(open).toHaveBeenCalledWith({
       path: `D:/ws/.ptah/specs/${TASK}/decisions.md`,
     });
+  });
+});
+
+describe('TasksStore — delta row refresh (0a.1-0a.4)', () => {
+  let store: TasksStore;
+  let rpcCall: jest.Mock;
+
+  const callsOf = (method: string): unknown[][] =>
+    rpcCall.mock.calls.filter((call) => call[0] === method);
+
+  async function flush(): Promise<void> {
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+  }
+
+  function push(folderNames?: string[]): void {
+    store.handleMessage({
+      type: TASKS_CHANGED_MESSAGE_TYPE,
+      payload: { workspaceRoot: '', reason: 'watcher', folderNames },
+    });
+  }
+
+  /** Answer `tasks:board` with `board` and `tasks:rows` with `rows`. */
+  function install(
+    board: TasksBoardResult,
+    rows: (names: string[]) => unknown = () => ok({ rows: [], missing: [] }),
+  ): void {
+    rpcCall.mockImplementation(
+      (method: string, params: { folderNames?: string[] }) =>
+        Promise.resolve(
+          method === 'tasks:rows' ? rows(params.folderNames ?? []) : ok(board),
+        ),
+    );
+  }
+
+  beforeEach(async () => {
+    rpcCall = jest.fn();
+    TestBed.configureTestingModule({
+      providers: [
+        TasksStore,
+        {
+          provide: ClaudeRpcService,
+          useValue: { call: rpcCall as unknown as ClaudeRpcService['call'] },
+        },
+        { provide: FILE_LINK_OPENER, useValue: fileLinkOpener },
+      ],
+    });
+    store = TestBed.inject(TasksStore);
+    store.attachSurface();
+    install(
+      makeBoard({
+        backlog: [makeTask('TASK_A', 'backlog'), makeTask('TASK_B', 'backlog')],
+        in_progress: [makeTask('TASK_C', 'in_progress')],
+      }),
+    );
+    await store.loadBoard();
+    rpcCall.mockClear();
+  });
+
+  it('answers a named push with tasks:rows only and upserts the row', async () => {
+    install(makeBoard({}), () =>
+      ok({
+        rows: [makeTask('TASK_A', 'in_review', { title: 'Moved' })],
+        missing: [],
+      }),
+    );
+
+    push(['TASK_A']);
+    await flush();
+
+    expect(callsOf('tasks:board')).toHaveLength(0);
+    expect(callsOf('tasks:rows')).toEqual([
+      ['tasks:rows', { folderNames: ['TASK_A'] }],
+    ]);
+    expect(store.columns().backlog.map((t) => t.id)).toEqual(['TASK_B']);
+    expect(store.columns().in_review.map((t) => t.title)).toEqual(['Moved']);
+    expect(store.columns().in_progress.map((t) => t.id)).toEqual(['TASK_C']);
+  });
+
+  it('keeps an updated row at its position in the same column', async () => {
+    install(makeBoard({}), () =>
+      ok({
+        rows: [makeTask('TASK_A', 'backlog', { title: 'Renamed' })],
+        missing: [],
+      }),
+    );
+
+    push(['TASK_A']);
+    await flush();
+
+    expect(store.columns().backlog.map((t) => t.title)).toEqual([
+      'Renamed',
+      'Title TASK_B',
+    ]);
+  });
+
+  it('removes rows named in missing and adds new folders', async () => {
+    install(makeBoard({}), () =>
+      ok({ rows: [makeTask('TASK_NEW', 'backlog')], missing: ['TASK_C'] }),
+    );
+
+    push(['TASK_C', 'TASK_NEW']);
+    await flush();
+
+    expect(callsOf('tasks:board')).toHaveLength(0);
+    expect(store.columns().in_progress).toEqual([]);
+    expect(store.columns().backlog.map((t) => t.id)).toEqual([
+      'TASK_A',
+      'TASK_B',
+      'TASK_NEW',
+    ]);
+  });
+
+  it('drops a removed row from the selection', async () => {
+    store.toggleSelection('TASK_C');
+    install(makeBoard({}), () => ok({ rows: [], missing: ['TASK_C'] }));
+
+    push(['TASK_C']);
+    await flush();
+
+    expect(store.selection().has('TASK_C')).toBe(false);
+  });
+
+  it(`falls back to tasks:board above ${DELTA_REFRESH_MAX} names`, async () => {
+    install(makeBoard({}));
+    const names = Array.from(
+      { length: DELTA_REFRESH_MAX + 1 },
+      (_, i) => `TASK_${i}`,
+    );
+
+    push(names);
+    await flush();
+
+    expect(callsOf('tasks:rows')).toHaveLength(0);
+    expect(callsOf('tasks:board')).toHaveLength(1);
+  });
+
+  it(`uses the delta at exactly ${DELTA_REFRESH_MAX} names`, async () => {
+    install(makeBoard({}));
+    const names = Array.from(
+      { length: DELTA_REFRESH_MAX },
+      (_, i) => `TASK_${i}`,
+    );
+
+    push(names);
+    await flush();
+
+    expect(callsOf('tasks:rows')).toHaveLength(1);
+    expect(callsOf('tasks:board')).toHaveLength(0);
+  });
+
+  it('falls back to tasks:board without names or with an empty list', async () => {
+    install(makeBoard({}));
+
+    push();
+    await flush();
+    push([]);
+    await flush();
+
+    expect(callsOf('tasks:rows')).toHaveLength(0);
+    expect(callsOf('tasks:board')).toHaveLength(2);
+  });
+
+  it('falls back to one tasks:board when tasks:rows fails', async () => {
+    install(makeBoard({ done: [makeTask('TASK_A', 'done')] }), () =>
+      err('boom'),
+    );
+
+    push(['TASK_A']);
+    await flush();
+
+    expect(callsOf('tasks:rows')).toHaveLength(1);
+    expect(callsOf('tasks:board')).toHaveLength(1);
+    expect(store.columns().done.map((t) => t.id)).toEqual(['TASK_A']);
+  });
+
+  it('falls back to one tasks:board when tasks:rows throws', async () => {
+    rpcCall.mockImplementation((method: string) =>
+      method === 'tasks:rows'
+        ? Promise.reject(new Error('transport'))
+        : Promise.resolve(ok(makeBoard({}))),
+    );
+
+    push(['TASK_A']);
+    await flush();
+
+    expect(callsOf('tasks:board')).toHaveLength(1);
+    expect(store.error()).toBeNull();
+  });
+
+  it('drops a delta answer when a full board fetch was issued after it', async () => {
+    let answerRows: (value: unknown) => void = () => undefined;
+    rpcCall.mockImplementation((method: string) =>
+      method === 'tasks:rows'
+        ? new Promise((resolve) => (answerRows = resolve))
+        : Promise.resolve(
+            ok(makeBoard({ done: [makeTask('TASK_A', 'done')] })),
+          ),
+    );
+
+    push(['TASK_A']);
+    await flush();
+    await store.loadBoard();
+    answerRows(ok({ rows: [makeTask('TASK_A', 'blocked')], missing: [] }));
+    await flush();
+
+    expect(store.columns().done.map((t) => t.id)).toEqual(['TASK_A']);
+    expect(store.columns().blocked).toEqual([]);
+  });
+
+  it('lets the newer of two overlapping deltas win for the same folder', async () => {
+    const answers: ((value: unknown) => void)[] = [];
+    rpcCall.mockImplementation(
+      () => new Promise((resolve) => answers.push(resolve)),
+    );
+
+    push(['TASK_A']);
+    await flush();
+    push(['TASK_A']);
+    await flush();
+    expect(answers).toHaveLength(2);
+
+    answers[1](ok({ rows: [makeTask('TASK_A', 'done')], missing: [] }));
+    await flush();
+    answers[0](ok({ rows: [makeTask('TASK_A', 'blocked')], missing: [] }));
+    await flush();
+
+    expect(store.columns().done.map((t) => t.id)).toEqual(['TASK_A']);
+    expect(store.columns().blocked).toEqual([]);
+  });
+
+  it('does not fall back to tasks:board when a failed delta owns no folder', async () => {
+    const answers: ((value: unknown) => void)[] = [];
+    rpcCall.mockImplementation((method: string) =>
+      method === 'tasks:rows'
+        ? new Promise((resolve) => answers.push(resolve))
+        : Promise.resolve(ok(makeBoard({}))),
+    );
+
+    push(['TASK_A']);
+    await flush();
+    push(['TASK_A']);
+    await flush();
+    expect(answers).toHaveLength(2);
+
+    answers[1](ok({ rows: [makeTask('TASK_A', 'done')], missing: [] }));
+    await flush();
+    answers[0](err('boom'));
+    await flush();
+
+    expect(callsOf('tasks:board')).toHaveLength(0);
+    expect(store.columns().done.map((t) => t.id)).toEqual(['TASK_A']);
+  });
+
+  it('re-reads the open task after a delta, as after a full refresh', async () => {
+    const detail = {
+      task: { ...makeTask('TASK_A', 'backlog'), body: '', artifacts: [] },
+    };
+    rpcCall.mockImplementation((method: string) =>
+      Promise.resolve(
+        method === 'tasks:rows'
+          ? ok({ rows: [makeTask('TASK_A', 'backlog')], missing: [] })
+          : ok(detail),
+      ),
+    );
+    await store.openTask('TASK_A');
+    rpcCall.mockClear();
+
+    push(['TASK_B']);
+    await flush();
+
+    expect(callsOf('tasks:board')).toHaveLength(0);
+    expect(callsOf('tasks:get')).toHaveLength(1);
+  });
+
+  it('fetches nothing for a named push during a bulk run (0a.4 guard)', async () => {
+    const board = makeBoard({
+      backlog: [makeTask('TASK_A', 'backlog'), makeTask('TASK_B', 'backlog')],
+    });
+    let callsDuringRun = -1;
+    rpcCall.mockImplementation(
+      async (method: string, params: { taskIds?: string[] }) => {
+        if (method === 'tasks:bulkUpdateStatus') {
+          push(['TASK_A']);
+          await flush();
+          callsDuringRun =
+            callsOf('tasks:rows').length + callsOf('tasks:board').length;
+          return ok({
+            results: (params.taskIds ?? []).map((taskId) => ({
+              taskId,
+              ok: true,
+            })),
+          });
+        }
+        return ok(board);
+      },
+    );
+    await store.loadBoard();
+    store.selectAllMatching();
+    rpcCall.mockClear();
+
+    await store.runBulk({ kind: 'status', status: 'done' });
+
+    expect(callsDuringRun).toBe(0);
+    expect(callsOf('tasks:rows')).toHaveLength(0);
+    expect(callsOf('tasks:board')).toHaveLength(1);
+  });
+});
+
+describe('TasksStore — PR scan status (0a.7)', () => {
+  let store: TasksStore;
+  let rpcCall: jest.Mock;
+
+  beforeEach(() => {
+    rpcCall = jest.fn();
+    TestBed.configureTestingModule({
+      providers: [
+        TasksStore,
+        {
+          provide: ClaudeRpcService,
+          useValue: { call: rpcCall as unknown as ClaudeRpcService['call'] },
+        },
+        { provide: FILE_LINK_OPENER, useValue: fileLinkOpener },
+      ],
+    });
+    store = TestBed.inject(TasksStore);
+  });
+
+  it('stores the scan status answer', async () => {
+    const answer = {
+      lastScanAt: 1_000,
+      skipped: {
+        'no-session-link': 2,
+        'no-branch': 0,
+        'invalid-frontmatter': 1,
+        'ineligible-status': 0,
+      },
+    };
+    rpcCall.mockResolvedValue(ok(answer));
+
+    await store.loadPrScanStatus();
+
+    expect(rpcCall).toHaveBeenCalledWith('tasks:prScanStatus', {});
+    expect(store.prScanStatus()).toEqual(answer);
+    expect(store.prScanError()).toBeNull();
+  });
+
+  it('keeps a failure apart from "never scanned"', async () => {
+    rpcCall.mockResolvedValue(err('host gone'));
+
+    await store.loadPrScanStatus();
+
+    expect(store.prScanStatus()).toBeNull();
+    expect(store.prScanError()).toBe('host gone');
+  });
+
+  it('applies only the newest answer', async () => {
+    const answers: ((value: unknown) => void)[] = [];
+    rpcCall.mockImplementation(
+      () => new Promise((resolve) => answers.push(resolve)),
+    );
+
+    const first = store.loadPrScanStatus();
+    const second = store.loadPrScanStatus();
+    answers[1](ok({ lastScanAt: null, skipped: null }));
+    answers[0](err('late'));
+    await Promise.all([first, second]);
+
+    expect(store.prScanStatus()).toEqual({ lastScanAt: null, skipped: null });
+    expect(store.prScanError()).toBeNull();
+  });
+
+  it('is pending until the newest call answers', async () => {
+    const answers: ((value: unknown) => void)[] = [];
+    rpcCall.mockImplementation(
+      () => new Promise((resolve) => answers.push(resolve)),
+    );
+    expect(store.prScanPending()).toBe(false);
+
+    const first = store.loadPrScanStatus();
+    const second = store.loadPrScanStatus();
+    expect(store.prScanPending()).toBe(true);
+    answers[0](ok({ lastScanAt: 1, skipped: null }));
+    await first;
+    expect(store.prScanPending()).toBe(true);
+    answers[1](ok({ lastScanAt: 2, skipped: null }));
+    await second;
+
+    expect(store.prScanPending()).toBe(false);
+  });
+
+  it('clears pending on a failed answer', async () => {
+    rpcCall.mockRejectedValue(new Error('transport'));
+
+    await store.loadPrScanStatus();
+
+    expect(store.prScanPending()).toBe(false);
+    expect(store.prScanError()).toBe('transport');
+  });
+
+  it('clears pending and drops the late answer when released', async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    rpcCall.mockImplementation(
+      () => new Promise((resolve) => (answer = resolve)),
+    );
+
+    const call = store.loadPrScanStatus();
+    store.releasePrScanStatus();
+    expect(store.prScanPending()).toBe(false);
+    answer(ok({ lastScanAt: 5, skipped: null }));
+    await call;
+
+    expect(store.prScanStatus()).toBeNull();
   });
 });

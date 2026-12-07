@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { setImmediate } from 'node:timers';
 import { container } from 'tsyringe';
-import { TASK_END_TOKENS, type CloseOutRunRecord } from '@ptah-extension/task-end-hook';
+import { PrReconcileScanStatusHolder, TASK_END_TOKENS, type CloseOutRunRecord } from '@ptah-extension/task-end-hook';
 import { TASK_SPECS_TOKENS } from '@ptah-extension/task-specs';
 import { PLATFORM_TOKENS, normalizeWorkspaceRoot } from '@ptah-extension/platform-core';
 import { SESSION_ORGANIZATION_TOKENS } from '@ptah-extension/session-organization';
@@ -94,6 +94,29 @@ function scopeWithPrScan(roots = ['/repo']) {
 }
 
 describe('startTaskEndHook', () => {
+  it('records the scan skip counts in the PR scan status holder (0a.7)', async () => {
+    const { scope, logger, listTaskLinks } = scopeWithPrScan();
+    const holder = new PrReconcileScanStatusHolder();
+    scope.register(TASK_END_TOKENS.PR_SCAN_STATUS, { useValue: holder });
+    listTaskLinks.mockReturnValue([]);
+    const before = Date.now();
+    const handle = await startTaskEndHook(scope, new AbortController().signal, logger);
+    await flushScans();
+
+    const status = holder.get('/repo');
+    expect(status?.skipped).toEqual({ 'no-session-link': 1 });
+    expect(status?.at).toBeGreaterThanOrEqual(before);
+    handle?.dispose();
+  });
+
+  it('still scans when no PR scan status holder is registered', async () => {
+    const { scope, logger, list } = scopeWithPrScan();
+    const handle = await startTaskEndHook(scope, new AbortController().signal, logger);
+    await flushScans();
+    expect(list).toHaveBeenCalledTimes(1);
+    handle?.dispose();
+  });
+
   it('logs one scan summary for skipped tasks', async () => {
     const { scope, logger, reconcile, listTaskLinks } = scopeWithPrScan();
     listTaskLinks.mockReturnValue([]);
@@ -168,7 +191,7 @@ describe('startTaskEndHook', () => {
     list.mockResolvedValue({ tasks: [] });
     const stored: CloseOutRunRecord = {
       repoId: 'repo-1', taskId, prNumber: 42, prUrl: 'https://example.com/repo/pull/42',
-      mainRoot: '/main', worktreePath: '/stored-tree', branch: 'feat/stored',
+      mainRoot: '/main', worktreePath: '/stored-tree', branch: 'feat/stored', linked: true,
       runId: 'stored-run', identityConflict: null,
       steps: [{ step: 'learning', state: 'pending', reason: 'awaiting-main-update', attempts: 0, waits: 1, detail: null }],
     };
@@ -179,7 +202,7 @@ describe('startTaskEndHook', () => {
 
     const request = {
       repoId: 'repo-1', taskId, prNumber: 42, prUrl: stored.prUrl,
-      mainRoot: '/main', worktreePath: '/stored-tree', branch: 'feat/stored',
+      mainRoot: '/main', worktreePath: '/stored-tree', branch: 'feat/stored', linked: true,
       merged: true, sessionIds: ['s1'], autoRemoveMergedWorktreeAndBranch: false, bypassBackoff: true,
     };
     expect(run).toHaveBeenCalledTimes(1);

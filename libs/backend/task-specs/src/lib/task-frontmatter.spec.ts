@@ -565,3 +565,39 @@ describe('updateFrontmatter (byte-preservation, R1.5)', () => {
     expect(updateFrontmatter(raw, { status: 'done' })).toBe(raw);
   });
 });
+
+describe('parseTaskFile claim lift (TASK_2026_2416, 0a.5)', () => {
+  const file = (claimYaml: string): string =>
+    `---\nstatus: in_progress\ntitle: Claimed\n${claimYaml}---\nbody\n`;
+
+  it('lifts a string claim verbatim', () => {
+    const result = parseTaskFile('TASK_2026_050', file('claim: session-abc\n'));
+    if (result.kind !== 'task') throw new Error('expected a task');
+    expect(result.task.claim).toBe('session-abc');
+    expect(result.task.frontmatterValid).toBe(true);
+  });
+
+  it('lifts a mapping claim as a record', () => {
+    const result = parseTaskFile(
+      'TASK_2026_051',
+      file('claim:\n  session: s1\n  pid: 42\n'),
+    );
+    if (result.kind !== 'task') throw new Error('expected a task');
+    expect(result.task.claim).toEqual({ session: 's1', pid: 42 });
+  });
+
+  it('omits the key when there is no claim', () => {
+    const result = parseTaskFile('TASK_2026_052', file(''));
+    if (result.kind !== 'task') throw new Error('expected a task');
+    expect(result.task).not.toHaveProperty('claim');
+  });
+
+  it('warns and drops a claim of the wrong shape, keeping the task', () => {
+    const result = parseTaskFile('TASK_2026_053', file('claim:\n  - a\n  - b\n'));
+    if (result.kind !== 'task') throw new Error('expected a task');
+    expect(result.task).not.toHaveProperty('claim');
+    expect(result.task.validationIssues).toEqual([
+      expect.objectContaining({ field: 'claim', code: 'schema_issue' }),
+    ]);
+  });
+});

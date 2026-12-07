@@ -868,7 +868,7 @@ export class TaskIndexService implements ITaskIndexNotifier {
    * and it is what `ensureStarted` latches on.
    * Folder results equal a full scan when every change was observed by the watcher
    * or preceded by a written full scan.
-   * Earlier-session meta can enable folder mode before this session's first full write; the in-process excluded map stays empty until the re-warm full scan repairs it.
+   * Earlier-session meta can enable folder mode before this session's first full write; its excluded rows come from the persisted `excluded_json` (migration 0091).
    */
   private async rebuild(
     root: string,
@@ -905,8 +905,8 @@ export class TaskIndexService implements ITaskIndexNotifier {
     const canScanFolders = !forceFull && reason !== 'reindex' && folderNames.length > 0 && folderNames.length <= MAX_FOLDER_REBUILD &&
       folderNames.every(isSingleTaskPathSegment) && this.store.isReady();
     const metaRead = canScanFolders ? this.safeGetMeta(root) : null;
-    // The SQLite store persists only the excluded COUNT. After a restart its
-    // in-memory excluded rows are empty, so a folder update would overwrite the
+    // The SQLite store persists the excluded rows (migration 0091). Meta written
+    // before 0091 has a count but no rows, so a folder update would overwrite the
     // count from an empty baseline. Use a full scan until the rows match it.
     const priorMeta = metaRead !== null && metaRead.excluded.length === metaRead.excludedCount ? metaRead : null;
     if (metaRead !== null && priorMeta === null) {

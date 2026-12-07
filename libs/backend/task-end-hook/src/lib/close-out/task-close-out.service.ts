@@ -34,6 +34,13 @@ const requestSchema = z.object({
   worktreePath: z.string().min(1),
   branch: z.string().min(1),
   merged: z.literal(true),
+  /**
+   * `false` only for the evidence-only manual close-out path (no live
+   * session link). Dispose then skips its worktree/branch probe and
+   * removal as a clean no-op; `worktreePath`/`branch` are not real in that
+   * case. Every other caller sets this `true`.
+   */
+  linked: z.boolean(),
   sessionIds: z.array(z.string().min(1)),
   autoRemoveMergedWorktreeAndBranch: z.boolean(),
   bypassBackoff: z.boolean().optional(),
@@ -236,11 +243,14 @@ export class TaskCloseOutService {
     allowRemoval: boolean,
     manual: boolean,
   ): Promise<void> {
-    const { runId, mainRoot, worktreePath, branch } = record;
+    const { runId, mainRoot, worktreePath, branch, linked } = record;
     const learning = record.steps.find((step) => step.step === 'learning');
     const learningTerminal = learning?.state === 'ok' || learning?.state === 'skipped' ||
       (learning?.state === 'failed' && !this.canStartStep(learning, false, false));
     await this.step(runId, 'worktree', async () => {
+      // Evidence-only close-out (no live session link): worktreePath/branch
+      // are not real, so never probe or touch disk — report a clean no-op.
+      if (!linked) return { state: 'skipped', reason: 'worktree-already-gone' };
       if (!learningTerminal)
         return { state: 'refused', reason: 'learning-pending' };
       if (!allowRemoval)
@@ -269,6 +279,7 @@ export class TaskCloseOutService {
       );
     }, allowRemoval, manual, learningTerminal);
     await this.step(runId, 'branch', async () => {
+      if (!linked) return { state: 'skipped', reason: 'worktree-already-gone' };
       const current = this.store.getCloseOut(runId);
       const worktree = current?.steps.find((step) => step.step === 'worktree');
       if (worktree?.state !== 'ok')

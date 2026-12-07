@@ -6,7 +6,10 @@ import {
   computed,
   signal,
   ChangeDetectionStrategy,
+  ElementRef,
+  effect,
   inject,
+  viewChild,
 } from '@angular/core';
 import { MarkdownModule } from 'ngx-markdown';
 import { SurfaceMarkdownPipe } from '@ptah-extension/markdown';
@@ -59,6 +62,19 @@ import {
 import { toUserMessageMarkdown } from '../../utils/user-message-markdown.utils';
 import { TurnDisclosureRowComponent } from '../molecules/turn/turn-disclosure-row.component';
 import { TurnActivityPanelComponent } from '../molecules/turn/turn-activity-panel.component';
+import { SESSION_EMBED_CHROME } from '../../tokens/session-embed-chrome.token';
+
+/** Rail clamp height for assistant prose (design-spec §1: 16 lines, 20 rem). */
+const RAIL_CLAMP_REM = 20;
+
+/** 20 rem in CSS px at the document's root font size (16 px when unknown). */
+function railClampPx(): number {
+  const root =
+    typeof document === 'undefined'
+      ? NaN
+      : parseFloat(getComputedStyle(document.documentElement).fontSize);
+  return RAIL_CLAMP_REM * (Number.isFinite(root) && root > 0 ? root : 16);
+}
 
 import { PtahIconButtonDirective, PtahBadgeDirective } from '@ptah-extension/ui';
 /** The disclosure toggle of a turn, emitted for the transcript's per-turn flag. */
@@ -269,6 +285,68 @@ export class MessageBubbleComponent {
 
   /** Local, per bubble: the activity panel is closed by default (§3.11). */
   protected readonly activityOpen = signal(false);
+
+  /**
+   * Command Center rail density (session chrome `'rail'`): assistant prose
+   * taller than 20 rem is clamped with a fade and a Show more / Show less
+   * button. Read once; the embed fixes its chrome for the view's lifetime.
+   */
+  protected readonly railChrome =
+    (inject(SESSION_EMBED_CHROME, { optional: true }) ?? 'full') === 'rail';
+
+  private readonly answerBody =
+    viewChild<ElementRef<HTMLElement>>('answerBody');
+
+  /** The answer's full content height exceeds the rail clamp. */
+  protected readonly answerOverflows = signal(false);
+
+  /** Rail expand choice per message id; the embed stays mounted across tab switches. */
+  private readonly answerExpandedById = signal<ReadonlyMap<string, boolean>>(
+    new Map(),
+  );
+
+  protected readonly answerExpanded = computed(
+    () => this.answerExpandedById().get(this.message().id) ?? false,
+  );
+
+  protected readonly answerClamped = computed(
+    () => this.railChrome && this.answerOverflows() && !this.answerExpanded(),
+  );
+
+  protected readonly answerDomId = computed(
+    () => `turn-answer-${this.message().id}`,
+  );
+
+  constructor() {
+    // Rail only: measure the answer's content height. One observer per
+    // mounted rail answer (the transcript window bounds them), released
+    // when the answer unmounts or the bubble is destroyed.
+    if (!this.railChrome) return;
+    effect((onCleanup) => {
+      const el = this.answerBody()?.nativeElement;
+      if (!el) {
+        this.answerOverflows.set(false);
+        return;
+      }
+      const measure = () =>
+        this.answerOverflows.set(el.scrollHeight > railClampPx());
+      measure();
+      if (typeof ResizeObserver === 'undefined') return;
+      const observer = new ResizeObserver(measure);
+      observer.observe(el);
+      onCleanup(() => observer.disconnect());
+    });
+  }
+
+  /** Rail Show more / Show less for this message's answer. */
+  protected toggleAnswerClamp(): void {
+    const id = this.message().id;
+    this.answerExpandedById.update((current) => {
+      const next = new Map(current);
+      next.set(id, !(current.get(id) ?? false));
+      return next;
+    });
+  }
 
   /** Without a turn the message stands alone, so it is its turn's last. */
   protected readonly isLastOfTurn = computed(
