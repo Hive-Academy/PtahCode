@@ -169,6 +169,20 @@ export interface TaskEndRunReaderLike {
 
 export interface TasksNamespaceDependencies extends TaskCloseOutDeps {
   onStatusTransition?: (event: TaskStatusTransition) => void;
+  /**
+   * Fired after a successful `ptah_task_create` when the call carried a
+   * caller session id (TASK_2026_2415). Lets the composition root link the
+   * new task to the calling session's own worktree/branch, mirroring what
+   * `recordAgentStartedSession` already does when a session is spawned with
+   * an explicit `taskId`.
+   */
+  onTaskCreated?: (event: {
+    sessionId: string;
+    workspaceRoot: string;
+    taskId: string;
+    /** The caller's explicit `worktreePath` arg, when given (TASK_2026_2415). */
+    worktreePath?: string;
+  }) => void;
   getWriter: () => TaskSpecWriterLike | undefined;
   getIndex: () => TaskSpecIndexLike | undefined;
   getWorkspaceRoot: () => string;
@@ -495,7 +509,7 @@ export interface TaskListOptions {
 }
 
 export interface TasksNamespace extends TaskCloseOutNamespace {
-  create(args: unknown): Promise<TaskMutationResult>;
+  create(args: unknown, callerSessionId?: string): Promise<TaskMutationResult>;
   update(args: unknown, callerSessionId?: string): Promise<TaskMutationResult>;
   get(args: unknown): Promise<TaskGetResult>;
   list(args?: unknown, options?: TaskListOptions): Promise<TaskListResult>;
@@ -1099,7 +1113,10 @@ export function buildTasksNamespace(
 
   return {
     ...buildTaskCloseOutNamespace(deps),
-    async create(args: unknown): Promise<TaskMutationResult> {
+    async create(
+      args: unknown,
+      callerSessionId?: string,
+    ): Promise<TaskMutationResult> {
       const parsed = TaskCreateArgsSchema.safeParse(args ?? {});
       if (!parsed.success) {
         return {
@@ -1158,6 +1175,21 @@ export function buildTasksNamespace(
             deadlineMs: result.error.deadlineMs,
             outcome: result.error.outcome,
           };
+        }
+        if (callerSessionId) {
+          try {
+            deps.onTaskCreated?.({
+              sessionId: callerSessionId,
+              workspaceRoot: context.root,
+              taskId: result.task.id,
+              worktreePath: parsed.data.worktreePath,
+            });
+          } catch {
+            // degradation-audit: optional-capability - session linking is an
+            // enrichment of a committed task creation; a failing hook must
+            // not turn this already-successful create into an error
+            // (TASK_2026_2415).
+          }
         }
         return {
           ok: true,

@@ -42,6 +42,8 @@ import {
   type TasksChangedNotification,
   type TasksCreateParams,
   type TasksCreateResult,
+  type TasksPrScanStatusResult,
+  type TasksRowsResult,
   type TasksUpdateMetadataResult,
 } from '@ptah-extension/shared';
 import { isTaskExclusionReason } from '../task-presentation';
@@ -109,6 +111,80 @@ interface BoardSlice {
   excluded: readonly ExcludedTaskFolder[];
   excludedCount: number;
   specsDirExists: boolean;
+}
+
+/**
+ * Most folder names a `tasks:changed` push may carry and still be answered by a
+ * `tasks:rows` delta. A larger push (a reindex, a bulk write, a branch switch)
+ * touches enough of the board that one full `tasks:board` fetch is cheaper
+ * than merging, and it also refreshes the excluded-folders list, which the
+ * delta does not. Plan Component 1; below the host's `TASKS_ROWS_MAX_FOLDERS`.
+ */
+export const DELTA_REFRESH_MAX = 20;
+
+/**
+ * The folder names a push asks to refresh as a delta, or `null` when the push
+ * must be answered by a full board fetch: no names, an empty list, or more
+ * than {@link DELTA_REFRESH_MAX}. Non-string and empty entries are dropped and
+ * duplicates folded, since the payload crosses the host boundary untyped.
+ */
+export function deltaFolderNames(
+  payload: TasksChangedNotification | undefined,
+): readonly string[] | null {
+  const raw: unknown = payload?.folderNames;
+  if (!Array.isArray(raw)) return null;
+  const names = new Set<string>();
+  for (const name of raw) {
+    if (typeof name === 'string' && name !== '') names.add(name);
+  }
+  if (names.size === 0 || names.size > DELTA_REFRESH_MAX) return null;
+  return [...names];
+}
+
+/**
+ * Merge a `tasks:rows` answer into a board's columns. Every row whose folder is
+ * in `owned` is removed; each returned row for an owned folder is put back in
+ * its (effective) status column, at its old position when it stayed in the
+ * same column and at the end of the column otherwise. A folder named in
+ * `missing` therefore just disappears. Columns that did not change keep their
+ * array identity.
+ */
+function mergeRows(
+  columns: Record<TaskStatus, TaskSpecSummary[]>,
+  rows: readonly TaskSpecSummary[],
+  owned: ReadonlySet<string>,
+): Record<TaskStatus, TaskSpecSummary[]> {
+  const incoming = new Map<string, TaskSpecSummary>();
+  for (const row of rows) {
+    if (owned.has(row.folderName) && TASK_STATUSES.includes(row.status)) {
+      incoming.set(row.folderName, withRelationArrays(row));
+    }
+  }
+  const placed = new Set<string>();
+  const next = emptyColumns();
+  for (const status of TASK_STATUSES) {
+    const column = columns[status];
+    if (!column.some((task) => owned.has(task.folderName))) {
+      next[status] = column;
+      continue;
+    }
+    next[status] = column.flatMap((task) => {
+      if (!owned.has(task.folderName)) return [task];
+      const row = incoming.get(task.folderName);
+      if (row === undefined || row.status !== status) return [];
+      placed.add(task.folderName);
+      return [row];
+    });
+  }
+  // New rows and rows whose status moved are appended at the END of their
+  // column. This deviates from the host's canonical order (`orderSummaries`:
+  // newest `created` first) until the next full `tasks:board` fetch replaces
+  // the columns; accepted delta semantics, it self-heals.
+  for (const [folderName, row] of incoming) {
+    if (placed.has(folderName)) continue;
+    next[row.status] = [...next[row.status], row];
+  }
+  return next;
 }
 
 /**
@@ -639,6 +715,31 @@ export class TasksStore {
   private readonly boardInFlight = new Map<string, Promise<void>>();
 
   /**
+   * Stamp of the newest {@link refreshRows} call, shared by all workspaces.
+   * With {@link rowsOwner} it lets two overlapping delta refreshes naming the
+   * same folder resolve in any order: only the newer call writes that row.
+   */
+  private rowsReqSeq = 0;
+
+  /** Per workspace key: folder name → stamp of the delta call that owns it. */
+  private readonly rowsOwner = new Map<string, Map<string, number>>();
+
+  /** Last `tasks:prScanStatus` answer for the active workspace, or `null`. */
+  private readonly _prScanStatus = signal<TasksPrScanStatusResult | null>(null);
+  /** Why the last `tasks:prScanStatus` call failed, or `null`. */
+  private readonly _prScanError = signal<string | null>(null);
+  /** True while the newest {@link loadPrScanStatus} call has not answered. */
+  private readonly _prScanPending = signal(false);
+  /** Monotonic stamp of {@link loadPrScanStatus}; only the newest call writes. */
+  private prScanSeq = 0;
+  /**
+   * True between {@link loadPrScanStatus} and {@link releasePrScanStatus}:
+   * someone (the excluded-folders drawer) is showing the scan status, so a
+   * workspace switch re-asks for the new workspace instead of leaving it blank.
+   */
+  private prScanWatched = false;
+
+  /**
    * How many {@link TasksViewComponent} instances are currently mounted.
    *
    * This store is root-provided, so once the Tasks surface has been opened it
@@ -716,6 +817,18 @@ export class TasksStore {
    */
   public readonly excludedFolders = this._excludedFolders.asReadonly();
   public readonly excludedCount = this._excludedCount.asReadonly();
+  /**
+   * The last PR reconcile scan for the active workspace (0a.7). `null` until
+   * {@link loadPrScanStatus} answers; an answer with `lastScanAt: null` means
+   * the host has not scanned since it started.
+   */
+  public readonly prScanStatus = this._prScanStatus.asReadonly();
+  public readonly prScanError = this._prScanError.asReadonly();
+  /**
+   * True while a {@link loadPrScanStatus} answer is outstanding, so the drawer
+   * shows a neutral loading line instead of reading `null` as "never scanned".
+   */
+  public readonly prScanPending = this._prScanPending.asReadonly();
   public readonly specsDirExists = this._specsDirExists.asReadonly();
   public readonly loading = this._loading.asReadonly();
   /**
@@ -1194,21 +1307,163 @@ export class TasksStore {
 
     const payload = message.payload as TasksChangedNotification | undefined;
     const changedRoot = payload?.workspaceRoot;
+    // A short list of named folders is answered by `tasks:rows`; anything
+    // else by one full board fetch (0a.1, 0a.2).
+    const names = deltaFolderNames(payload);
 
     // No root in the push → refresh the active workspace only (best effort).
     if (changedRoot === undefined || changedRoot === '') {
-      void this.refreshActiveFromPush();
+      void this.refreshActiveFromPush(names);
       return;
     }
 
     const changedKey = normalizeRootKey(changedRoot);
     if (changedKey === this.activeKey()) {
-      void this.refreshActiveFromPush();
+      void this.refreshActiveFromPush(names);
     } else if (this.boardCache.has(changedKey)) {
       // A background (visited-but-not-visible) workspace changed on disk —
       // silently refresh just its cached slice so a later switch-back is fresh.
-      void this.refreshBoard(changedKey, changedRoot);
+      void this.refreshChanged(changedKey, changedRoot, names);
     }
+  }
+
+  /**
+   * Refresh what a push says changed: the named rows through
+   * {@link refreshRows}, or the whole board through {@link refreshBoard}.
+   *
+   * The delta needs a cached slice to merge into, and it must not race a full
+   * fetch that is already on the wire — that fetch may have been issued before
+   * the change and would land after the delta, so the push joins it instead,
+   * exactly as the full-refresh path always has.
+   */
+  private refreshChanged(
+    key: string,
+    root: string | undefined,
+    names: readonly string[] | null,
+  ): Promise<void> {
+    if (
+      names === null ||
+      this.boardInFlight.has(key) ||
+      !this.boardCache.has(key)
+    ) {
+      return this.refreshBoard(key, root);
+    }
+    return this.refreshRows(key, root, names);
+  }
+
+  /**
+   * One `tasks:rows` round trip for the named folders, merged into the cached
+   * slice (and the visible board when the workspace is active): returned rows
+   * are upserted into their status column, `missing` folders are removed
+   * (0a.3). The excluded-folders list is not touched; a full fetch refreshes it.
+   *
+   * Falls back to one full board fetch when the call fails or the slice has
+   * gone, but only while this call is still current and owns a folder. The answer is dropped when a full board fetch was issued after this
+   * call started (it is at least as fresh), and per folder when a newer delta
+   * call named the same folder.
+   */
+  private async refreshRows(
+    key: string,
+    root: string | undefined,
+    names: readonly string[],
+  ): Promise<void> {
+    const boardSeq = this.boardReqSeq.get(key) ?? 0;
+    const stamp = ++this.rowsReqSeq;
+    let owners = this.rowsOwner.get(key);
+    if (owners === undefined) {
+      owners = new Map();
+      this.rowsOwner.set(key, owners);
+    }
+    for (const name of names) owners.set(name, stamp);
+
+    let data: TasksRowsResult | null = null;
+    try {
+      const result = await this.rpc.call('tasks:rows', {
+        ...(root !== undefined ? { workspaceRoot: root } : {}),
+        folderNames: [...names],
+      });
+      if (result.isSuccess() && result.data) data = result.data;
+    } catch {
+      // Transport failure: the full fetch below is the recovery and reports
+      // its own error if the host is really gone.
+      data = null;
+    }
+
+    const owned = new Set<string>();
+    for (const name of names) {
+      if (owners.get(name) === stamp) {
+        owned.add(name);
+        owners.delete(name);
+      }
+    }
+    if (owners.size === 0) this.rowsOwner.delete(key);
+
+    // Staleness and ownership first: a newer full fetch or a newer delta for
+    // every folder already covers this call, so even a failure here needs no
+    // full board fetch of its own.
+    if ((this.boardReqSeq.get(key) ?? 0) !== boardSeq) return;
+    if (owned.size === 0) return;
+    if (data === null) return this.refreshBoard(key, root);
+    const slice = this.boardCache.get(key);
+    if (slice === undefined) return this.refreshBoard(key, root);
+
+    const rows = Array.isArray(data.rows) ? data.rows : [];
+    const next: BoardSlice = {
+      ...slice,
+      columns: mergeRows(slice.columns, rows, owned),
+    };
+    this.cacheBoard(key, next);
+    if (key === this.activeKey()) this.applySlice(next);
+  }
+
+  /**
+   * Ask the host for the last PR reconcile scan's skip counts (0a.7). Called
+   * when the excluded-folders drawer opens. A failure is kept on
+   * {@link prScanError} so the drawer does not claim "never scanned" when it
+   * simply could not ask. {@link prScanPending} is true until the newest call
+   * answers; a workspace switch while the status is watched asks again for the
+   * new workspace (see {@link releasePrScanStatus}).
+   */
+  public async loadPrScanStatus(): Promise<void> {
+    const seq = ++this.prScanSeq;
+    this.prScanWatched = true;
+    this._prScanPending.set(true);
+    const key = this.activeKey();
+    const root = this.activeRoot();
+    const isCurrent = (): boolean =>
+      seq === this.prScanSeq && key === this.activeKey();
+    try {
+      const result = await this.rpc.call(
+        'tasks:prScanStatus',
+        root !== undefined ? { workspaceRoot: root } : {},
+      );
+      if (!isCurrent()) return;
+      this._prScanPending.set(false);
+      if (result.isSuccess() && result.data) {
+        this._prScanStatus.set(result.data);
+        this._prScanError.set(null);
+      } else {
+        this._prScanStatus.set(null);
+        this._prScanError.set(result.error ?? 'request failed');
+      }
+    } catch (error: unknown) {
+      if (!isCurrent()) return;
+      this._prScanPending.set(false);
+      this._prScanStatus.set(null);
+      this._prScanError.set(
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+  }
+
+  /**
+   * The scan status is no longer shown (the drawer closed): stop re-asking on
+   * workspace switches and drop any answer still in flight.
+   */
+  public releasePrScanStatus(): void {
+    this.prScanWatched = false;
+    this.prScanSeq++;
+    this._prScanPending.set(false);
   }
 
   /**
@@ -2455,6 +2710,14 @@ export class TasksStore {
     this.clearSelection();
     this._bulkSummary.set(null);
     this._bulkRequest.set(null);
+    // The scan status belongs to the workspace just left; a late answer for it
+    // is dropped by the stamp bump. When the drawer is showing it, ask again
+    // for the new workspace so the block does not sit on "never scanned".
+    this.prScanSeq++;
+    this._prScanPending.set(false);
+    this._prScanStatus.set(null);
+    this._prScanError.set(null);
+    if (this.prScanWatched) void this.loadPrScanStatus();
 
     const cached = this.boardCache.get(key);
     if (cached) {
@@ -2619,11 +2882,13 @@ export class TasksStore {
     });
   }
 
-  private async refreshActiveFromPush(): Promise<void> {
+  private async refreshActiveFromPush(
+    names: readonly string[] | null = null,
+  ): Promise<void> {
     const seq = ++this.pushRefreshSeq;
     const isNewest = (): boolean => seq === this.pushRefreshSeq;
     try {
-      await this.refreshBoard(this.activeKey(), this.activeRoot());
+      await this.refreshChanged(this.activeKey(), this.activeRoot(), names);
       const selected = this._selectedTaskId();
       if (selected === null) return;
       // Re-reading the task resets the reader and the browser. Remember what

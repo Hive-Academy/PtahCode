@@ -19,6 +19,10 @@ import {
 } from '../../../services/vitals/chat-vitals.store';
 import { ChatEmptyStateComponent } from './chat-empty-state.component';
 import { ChatEmptyStateViewComponent } from './chat-empty-state-screen.component';
+import {
+  SESSION_EMBED_CHROME,
+  type SessionEmbedChrome,
+} from '../../../tokens/session-embed-chrome.token';
 
 describe('empty chat', () => {
   const ready = signal(false);
@@ -211,5 +215,49 @@ describe('empty chat', () => {
     expect(
       fixture.debugElement.query(By.css('img')).attributes['aria-hidden'],
     ).toBe('true');
+  });
+  describe('session embed chrome', () => {
+    const mountShell = (chrome: SessionEmbedChrome) => {
+      TestBed.overrideProvider(SESSION_EMBED_CHROME, { useValue: chrome });
+      const fixture = TestBed.createComponent(ChatEmptyStateComponent);
+      fixture.detectChanges();
+      return fixture;
+    };
+
+    it('renders one compact state panel in the rail, not the chat hero', async () => {
+      const fixture = mountShell('rail');
+      const host: HTMLElement = fixture.nativeElement;
+      const panel = host.querySelector('ptah-state-panel[state="empty"]');
+      expect(panel?.textContent?.trim()).toBe(
+        'Start a command to see live agent output.',
+      );
+      expect(
+        host.querySelector('[data-testid="rail-empty-state"] lucide-angular')
+          ?.getAttribute('aria-hidden'),
+      ).toBe('true');
+      expect(await fixture.getDeferBlocks()).toHaveLength(0);
+      expect(host.querySelector('ptah-chat-empty-state-view')).toBeNull();
+      expect(host.querySelector('h1')).toBeNull();
+      expect(host.textContent).not.toContain('Orchestrator ready');
+      expect(host.textContent).not.toContain('Spend 7d');
+      expect(bind).not.toHaveBeenCalled();
+    });
+
+    it.each<SessionEmbedChrome>(['full', 'bare'])(
+      'keeps the chat hero for %s chrome',
+      async (chrome) => {
+        const fixture = mountShell(chrome);
+        const host: HTMLElement = fixture.nativeElement;
+        expect(host.querySelector('ptah-state-panel')).toBeNull();
+        const [block] = await fixture.getDeferBlocks();
+        await block.render(DeferBlockState.Complete);
+        fixture.detectChanges();
+        expect(host.textContent).toContain('Orchestrator ready');
+        expect(
+          fixture.debugElement.queryAll(By.css('[data-launcher]')),
+        ).toHaveLength(4);
+        expect(bind).toHaveBeenCalledTimes(1);
+      },
+    );
   });
 });

@@ -17,6 +17,8 @@
  */
 import 'reflect-metadata';
 import * as path from 'path';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 
 import type {
   Logger,
@@ -60,6 +62,8 @@ import {
   type RegistryGeneratorService,
   type TaskIndexChangeEvent,
   type TaskSweepService,
+  type ITaskFolderVisibility,
+  type WorktreeTaskFolders,
 } from '@ptah-extension/task-specs';
 import type { TasksSettings } from '@ptah-extension/settings-core';
 import {
@@ -347,7 +351,7 @@ function getHandler(
 }
 
 describe('TasksRpcHandlers.METHODS', () => {
-  it('owns exactly the 19 tasks:* methods', () => {
+  it('owns exactly the 21 tasks:* methods', () => {
     expect([...TasksRpcHandlers.METHODS]).toEqual([
       'tasks:list',
       'tasks:get',
@@ -368,6 +372,8 @@ describe('TasksRpcHandlers.METHODS', () => {
       'tasks:doctorPlan',
       'tasks:getViews',
       'tasks:saveViews',
+      'tasks:rows',
+      'tasks:prScanStatus',
     ]);
   });
 });
@@ -514,6 +520,99 @@ describe('tasks:getArtifact', () => {
       'TASK_2026_401',
       'context.md',
     );
+  });
+});
+
+describe('tasks:rows (TASK_2026_2416, 0a.1)', () => {
+  const row = (id: string): TaskSpecSummary =>
+    ({ id, folderName: id, status: 'in_progress' }) as TaskSpecSummary;
+
+  it('returns only the named rows and reports names with no row as missing', async () => {
+    const { rpc, index } = buildSuite();
+    index.list.mockResolvedValue({
+      tasks: [row('TASK_2026_001'), row('TASK_2026_002'), row('TASK_2026_003')],
+      excluded: [],
+      excludedCount: 0,
+      specsDirExists: true,
+    });
+    const result = await getHandler(rpc, 'tasks:rows')({
+      folderNames: ['TASK_2026_003', 'TASK_2026_001', 'TASK_2026_009', 'TASK_2026_009'],
+    });
+    expect(index.ensureStarted).toHaveBeenCalledWith(normalizeWorkspaceRoot('D:\\workspace'));
+    expect(index.list).toHaveBeenCalledWith(normalizeWorkspaceRoot('D:\\workspace'));
+    expect(result).toEqual({
+      rows: [row('TASK_2026_001'), row('TASK_2026_003')],
+      missing: ['TASK_2026_009'],
+    });
+  });
+
+  it.each([
+    ['empty', []],
+    ['more than 50 names', Array.from({ length: 51 }, (_v, i) => `TASK_2026_${i}`)],
+    ['a path, not a folder name', ['../TASK_2026_001']],
+  ])('rejects %s folderNames with INVALID_PARAMS', async (_label, folderNames) => {
+    const { rpc, index } = buildSuite();
+    await expect(getHandler(rpc, 'tasks:rows')({ folderNames })).rejects.toMatchObject({
+      errorCode: 'INVALID_PARAMS',
+    });
+    expect(index.list).not.toHaveBeenCalled();
+  });
+});
+
+describe('tasks:prScanStatus (TASK_2026_2416, 0a.7)', () => {
+  function suiteWithHolder(holder: unknown): MockRpcHandler {
+    const base = buildSuite();
+    const rpc = createMockRpcHandler();
+    new TasksRpcHandlers(
+      createMockLogger() as unknown as Logger,
+      rpc as unknown as RpcHandler,
+      base.webviewManager as unknown as WebviewManager,
+      base.workspace as unknown as IWorkspaceProvider,
+      base.index as unknown as TaskIndexService,
+      base.writer as unknown as TaskWriterService,
+      base.registry as unknown as RegistryGeneratorService,
+      base.doctor as unknown as TaskDoctorService,
+      base.sweep as unknown as TaskSweepService,
+      base.tasksSettings as unknown as TasksSettings,
+      base.digest as unknown as TaskDigestService,
+      null,
+      holder as never,
+    ).register();
+    return rpc;
+  }
+
+  it('answers null/null when the holder is unbound', async () => {
+    const { rpc } = buildSuite();
+    await expect(getHandler(rpc, 'tasks:prScanStatus')({})).resolves.toEqual({
+      lastScanAt: null,
+      skipped: null,
+    });
+  });
+
+  it('answers null/null before the first scan finishes', async () => {
+    const rpc = suiteWithHolder({ get: () => null });
+    await expect(getHandler(rpc, 'tasks:prScanStatus')({})).resolves.toEqual({
+      lastScanAt: null,
+      skipped: null,
+    });
+  });
+
+  it('zero-fills the four reasons and drops close-out-recorded', async () => {
+    const get = jest.fn(() => ({
+      at: 1234,
+      skipped: { 'no-branch': 2, 'close-out-recorded': 5 },
+    }));
+    const rpc = suiteWithHolder({ get });
+    await expect(getHandler(rpc, 'tasks:prScanStatus')({})).resolves.toEqual({
+      lastScanAt: 1234,
+      skipped: {
+        'no-session-link': 0,
+        'no-branch': 2,
+        'invalid-frontmatter': 0,
+        'ineligible-status': 0,
+      },
+    });
+    expect(get).toHaveBeenCalledWith(normalizeWorkspaceRoot('D:\\workspace'));
   });
 });
 
@@ -771,7 +870,7 @@ describe('tasks:board exclusions â€” SqliteTaskIndexStore', () => {
       // invisible because this block self-skips whenever the native addon's ABI
       // does not match the runner. Same fix, same reason, as
       // `task-index.store.spec.ts`.
-      for (const version of [29, 31]) {
+      for (const version of [29, 31, 91]) {
         db.exec(MIGRATIONS.find((m) => m.version === version)?.sql ?? '');
       }
       return new SqliteTaskIndexStore(
@@ -1925,7 +2024,7 @@ describe('tasks:list filter parity (FR-C1.5) â€” SqliteTaskIndexStore', () 
       const db = new (Database as BetterSqlite3Ctor)(':memory:');
       // 0031 adds the five metadata columns the parity fixture exercises, so
       // both are applied â€” 0029 alone cannot hold `labels` or `estimate`.
-      for (const version of [29, 31]) {
+      for (const version of [29, 31, 91]) {
         db.exec(MIGRATIONS.find((m) => m.version === version)?.sql ?? '');
       }
       return new SqliteTaskIndexStore(
@@ -3959,6 +4058,8 @@ describe('tasks:* workspace authorization', () => {
     'tasks:doctorPlan': {},
     'tasks:getViews': {},
     'tasks:saveViews': { views: [] },
+    'tasks:rows': { folderNames: ['TASK_2026_401'] },
+    'tasks:prScanStatus': {},
   };
 
   it('has sweep params for every method in METHODS', () => {
@@ -4036,5 +4137,269 @@ describe('tasks:* workspace authorization', () => {
     await expect(
       getHandler(rpc, 'tasks:board')({ workspaceRoot: 'D:\\workspace-evil' }),
     ).rejects.toMatchObject({ errorCode: 'UNAUTHORIZED_WORKSPACE' });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Read-only sibling worktree admission (TASK_2026_2412 Comp 16A, 0f.3)
+// ---------------------------------------------------------------------------
+
+describe('tasks: per-task reads admit a registered sibling worktree', () => {
+  const taskId = 'TASK_2026_401';
+  let base: string;
+  let openRoot: string;
+  let sibling: string;
+  let hygiene: string;
+  let unregistered: string;
+
+  beforeAll(() => {
+    base = mkdtempSync(path.join(tmpdir(), 'ptah-sibling-'));
+    openRoot = path.join(base, 'main');
+    sibling = path.join(base, 'wt-feature');
+    hygiene = path.join(base, 'wt-hygiene');
+    unregistered = path.join(base, 'elsewhere');
+    for (const dir of [openRoot, sibling, hygiene, unregistered]) {
+      mkdirSync(dir, { recursive: true });
+    }
+    mkdirSync(path.join(sibling, 'sub'), { recursive: true });
+  });
+
+  afterAll(() => {
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  function registered(): WorktreeTaskFolders {
+    return {
+      listed: true,
+      worktrees: [
+        { path: sibling, branch: 'feat/x', isMain: false, folderNames: [taskId] },
+        {
+          path: hygiene,
+          branch: 'chore/task-hygiene-2026-12-01',
+          isMain: false,
+          folderNames: [taskId],
+        },
+      ],
+    };
+  }
+
+  /**
+   * `buildSuite`'s collaborators, wired into a second handler that also has
+   * the trailing visibility port. The positional suites above stay unchanged.
+   */
+  function buildSiblingSuite(
+    describeWorktrees: jest.Mock = jest.fn().mockResolvedValue(registered()),
+  ) {
+    const suite = buildSuite(openRoot);
+    const index = Object.assign(suite.index, {
+      readFolderMarkdown: jest.fn().mockResolvedValue({ state: 'missing', content: null }),
+      listFolderEntries: jest.fn().mockResolvedValue({ state: 'ready', entries: [] }),
+    });
+    const visibility: ITaskFolderVisibility = {
+      listBeyondWorkspace: jest.fn().mockResolvedValue([]),
+      describeWorktrees,
+    };
+    const rpc = createMockRpcHandler();
+    new TasksRpcHandlers(
+      suite.logger as unknown as Logger,
+      rpc as unknown as RpcHandler,
+      suite.webviewManager as unknown as WebviewManager,
+      suite.workspace as unknown as IWorkspaceProvider,
+      index as unknown as TaskIndexService,
+      suite.writer as unknown as TaskWriterService,
+      suite.registry as unknown as RegistryGeneratorService,
+      suite.doctor as unknown as TaskDoctorService,
+      suite.sweep as unknown as TaskSweepService,
+      suite.tasksSettings as unknown as TasksSettings,
+      suite.digest as unknown as TaskDigestService,
+      visibility,
+    ).register();
+    return { ...suite, rpc, index, describeWorktrees };
+  }
+
+  it('get and getDigest read the registered path and never start the sibling index', async () => {
+    const { rpc, index, digest, describeWorktrees } = buildSiblingSuite();
+
+    await expect(
+      getHandler(rpc, 'tasks:get')({ taskId, workspaceRoot: sibling }),
+    ).resolves.toEqual({ task: null });
+    await expect(
+      getHandler(rpc, 'tasks:getDigest')({ taskId, workspaceRoot: sibling }),
+    ).resolves.toEqual({ digest: null });
+
+    const root = normalizeWorkspaceRoot(sibling);
+    expect(index.getDetail).toHaveBeenCalledWith(root, taskId);
+    expect(digest.getDigest).toHaveBeenCalledWith(root, taskId);
+    // `ensureStarted` is the only path that starts a watcher or writes the
+    // specs README, so no README lands in the sibling either.
+    expect(index.ensureStarted).not.toHaveBeenCalled();
+    expect(describeWorktrees).toHaveBeenCalledWith(openRoot, undefined);
+  });
+
+  it('getArtifact, readFolderMarkdown and listFolderEntries read the registered path', async () => {
+    const { rpc, index } = buildSiblingSuite();
+    const root = normalizeWorkspaceRoot(sibling);
+
+    await getHandler(rpc, 'tasks:getArtifact')({
+      taskId,
+      file: 'implementation-plan.md',
+      workspaceRoot: sibling,
+    });
+    await getHandler(rpc, 'tasks:readFolderMarkdown')({
+      taskId,
+      file: 'decisions.md',
+      workspaceRoot: sibling,
+    });
+    await getHandler(rpc, 'tasks:listFolderEntries')({
+      taskId,
+      directory: '',
+      workspaceRoot: sibling,
+    });
+
+    expect(index.readArtifact).toHaveBeenCalledWith(root, taskId, 'implementation-plan.md');
+    expect(index.readFolderMarkdown).toHaveBeenCalledWith(root, taskId, 'decisions.md');
+    expect(index.listFolderEntries).toHaveBeenCalledWith(root, taskId, '');
+    expect(index.ensureStarted).not.toHaveBeenCalled();
+  });
+
+  it('keeps warming the index for the open folder', async () => {
+    const { rpc, index, describeWorktrees } = buildSiblingSuite();
+
+    await getHandler(rpc, 'tasks:getDigest')({ taskId, workspaceRoot: openRoot });
+
+    expect(index.ensureStarted).toHaveBeenCalledWith(normalizeWorkspaceRoot(openRoot));
+    expect(describeWorktrees).not.toHaveBeenCalled();
+  });
+
+  // PR #1697 review: the default `.claude-worktrees/` layout nests a worktree
+  // inside the open folder, where the lexical check alone would admit it as
+  // `open` and warm an index (watcher + README) in that worktree.
+  it('reads a registered worktree nested inside the open folder index-free', async () => {
+    const nested = path.join(openRoot, '.claude-worktrees', 'topic');
+    mkdirSync(nested, { recursive: true });
+    const describeWorktrees = jest.fn().mockResolvedValue({
+      listed: true,
+      worktrees: [{ path: nested, branch: 'fix/topic', isMain: false, folderNames: [taskId] }],
+    } satisfies WorktreeTaskFolders);
+    const { rpc, index, digest } = buildSiblingSuite(describeWorktrees);
+
+    await getHandler(rpc, 'tasks:getDigest')({ taskId, workspaceRoot: nested });
+    await getHandler(rpc, 'tasks:get')({ taskId, workspaceRoot: nested });
+
+    expect(digest.getDigest).toHaveBeenCalledWith(normalizeWorkspaceRoot(nested), taskId);
+    expect(index.getDetail).toHaveBeenCalledWith(normalizeWorkspaceRoot(nested), taskId);
+    expect(index.ensureStarted).not.toHaveBeenCalled();
+    // A nested path is checked against the cached list only.
+    expect(describeWorktrees).not.toHaveBeenCalledWith(openRoot, { refresh: true });
+  });
+
+  it('keeps an ordinary subdirectory of the open folder on the open path', async () => {
+    const sub = path.join(openRoot, 'packages', 'app');
+    mkdirSync(sub, { recursive: true });
+    const { rpc, index, describeWorktrees } = buildSiblingSuite();
+
+    await getHandler(rpc, 'tasks:getDigest')({ taskId, workspaceRoot: sub });
+
+    expect(index.ensureStarted).toHaveBeenCalledWith(normalizeWorkspaceRoot(sub));
+    expect(describeWorktrees).toHaveBeenCalledTimes(1);
+    expect(describeWorktrees).toHaveBeenCalledWith(openRoot, undefined);
+  });
+
+  it.each([
+    ['tasks:board', {}],
+    ['tasks:sweepFinished', { olderThanDays: 7, apply: false }],
+    ['tasks:bulkUpdateStatus', { taskIds: [taskId], status: 'done' }],
+    ['tasks:create', { title: 'T', type: 'BUGFIX' }],
+    ['tasks:reindex', {}],
+  ])('%s refuses the sibling worktree (open folder only)', async (method, params) => {
+    const { rpc, index, writer, sweep } = buildSiblingSuite();
+
+    await expect(
+      getHandler(rpc, method)({ ...params, workspaceRoot: sibling }),
+    ).rejects.toMatchObject({ errorCode: 'UNAUTHORIZED_WORKSPACE' });
+    expect(index.ensureStarted).not.toHaveBeenCalled();
+    expect(writer.create).not.toHaveBeenCalled();
+    expect(sweep.sweep).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a subdirectory of the sibling', () => path.join(sibling, 'sub')],
+    ['an unregistered directory', () => unregistered],
+    ['a path that does not exist', () => path.join(base, 'gone')],
+    ['a task-hygiene worktree', () => hygiene],
+  ])('refuses %s', async (_label, requested) => {
+    const { rpc, index, digest } = buildSiblingSuite();
+
+    await expect(
+      getHandler(rpc, 'tasks:getDigest')({ taskId, workspaceRoot: requested() }),
+    ).rejects.toMatchObject({ errorCode: 'UNAUTHORIZED_WORKSPACE' });
+    expect(digest.getDigest).not.toHaveBeenCalled();
+    expect(index.ensureStarted).not.toHaveBeenCalled();
+  });
+
+  it('admits a worktree created after the cached list through one refresh retry', async () => {
+    const describeWorktrees = jest
+      .fn()
+      .mockResolvedValueOnce({ listed: true, worktrees: [] })
+      .mockResolvedValueOnce(registered());
+    const { rpc, digest } = buildSiblingSuite(describeWorktrees);
+
+    await getHandler(rpc, 'tasks:getDigest')({ taskId, workspaceRoot: sibling });
+
+    expect(describeWorktrees).toHaveBeenNthCalledWith(1, openRoot, undefined);
+    expect(describeWorktrees).toHaveBeenNthCalledWith(2, openRoot, { refresh: true });
+    expect(digest.getDigest).toHaveBeenCalledWith(normalizeWorkspaceRoot(sibling), taskId);
+  });
+
+  // Windows paths are case-insensitive: a case variant of a registered
+  // worktree names the same directory, so `canonicalPath` lower-cases both
+  // sides. A case-sensitive file system has no such variant to admit.
+  (process.platform === 'win32' ? it : it.skip)(
+    'admits a case variant of a registered worktree on win32 with the registered spelling',
+    async () => {
+      const { rpc, digest } = buildSiblingSuite();
+      const variant = sibling.toUpperCase().replace(/\\/g, '/');
+
+      await getHandler(rpc, 'tasks:getDigest')({ taskId, workspaceRoot: variant });
+
+      expect(digest.getDigest).toHaveBeenCalledWith(normalizeWorkspaceRoot(sibling), taskId);
+    },
+  );
+
+  it('admits a junction or symlink to a registered worktree with the registered spelling', async () => {
+    const alias = path.join(base, 'alias-to-sibling');
+    try {
+      // 'junction' on Windows needs no admin rights; a dir symlink elsewhere.
+      symlinkSync(sibling, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch {
+      // This host cannot create a directory link, so there is nothing to admit.
+      return;
+    }
+    const { rpc, digest } = buildSiblingSuite();
+
+    await getHandler(rpc, 'tasks:getDigest')({ taskId, workspaceRoot: alias });
+
+    // The caller's link spelling never becomes the read root.
+    expect(digest.getDigest).toHaveBeenCalledWith(normalizeWorkspaceRoot(sibling), taskId);
+    expect(digest.getDigest).not.toHaveBeenCalledWith(normalizeWorkspaceRoot(alias), taskId);
+  });
+
+  it('falls back to the open-folder rule when git cannot list worktrees', async () => {
+    const describeWorktrees = jest.fn().mockResolvedValue({ listed: false, worktrees: [] });
+    const { rpc, digest } = buildSiblingSuite(describeWorktrees);
+
+    await expect(
+      getHandler(rpc, 'tasks:getDigest')({ taskId, workspaceRoot: sibling }),
+    ).rejects.toMatchObject({ errorCode: 'UNAUTHORIZED_WORKSPACE' });
+    expect(digest.getDigest).not.toHaveBeenCalled();
+  });
+
+  it('without the visibility port keeps the open-folder rule only', async () => {
+    const { rpc, digest } = buildSuite(openRoot);
+
+    await expect(
+      getHandler(rpc, 'tasks:getDigest')({ taskId, workspaceRoot: sibling }),
+    ).rejects.toMatchObject({ errorCode: 'UNAUTHORIZED_WORKSPACE' });
+    expect(digest.getDigest).not.toHaveBeenCalled();
   });
 });

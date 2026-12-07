@@ -17,13 +17,13 @@ const task: TaskPrReconcileTask = {
 const merged = { kind: 'merged', number: 7, url: 'https://github.com/a/b/pull/7' } as const;
 const waiting: CloseOutRunRecord = {
   runId: 'run', repoId: task.repoId, taskId: task.taskId, mainRoot: '/main',
-  worktreePath: '/stored', branch: 'stored', prNumber: 8,
+  worktreePath: '/stored', branch: 'stored', prNumber: 8, linked: true,
   prUrl: 'https://github.com/a/b/pull/8', identityConflict: null,
   steps: [{ step: 'learning', state: 'pending', reason: 'awaiting-main-update', attempts: 0, waits: 1, detail: null }],
 };
 const storedRequest: TaskCloseOutRequest = {
   repoId: waiting.repoId, taskId: waiting.taskId, mainRoot: waiting.mainRoot,
-  worktreePath: waiting.worktreePath, branch: waiting.branch,
+  worktreePath: waiting.worktreePath, branch: waiting.branch, linked: true,
   prNumber: waiting.prNumber, prUrl: waiting.prUrl, merged: true,
   sessionIds: task.sessionIds, autoRemoveMergedWorktreeAndBranch: false,
 };
@@ -91,6 +91,23 @@ describe('TaskPrReconcilerService', () => {
     setOptIn(true);
     await jest.advanceTimersByTimeAsync(10 * 60_000);
     expect(run).toHaveBeenNthCalledWith(2, originalRequest);
+    reconciler.dispose();
+  });
+
+  it('never auto-removes an unlinked learning-wait retry regardless of the cleanup opt-in (M1/M4)', async () => {
+    const { reconciler, run, settings } = setup(merged);
+    const unlinkedWaiting = { ...waiting, linked: false };
+    settings.read.mockReturnValue({
+      taskCloseOut: { autoRemoveMergedWorktreeAndBranch: true },
+    } as TaskEndHookSettings);
+    run.mockResolvedValueOnce({ ...unlinkedWaiting, steps: [] });
+    reconciler.watchLearningWait(unlinkedWaiting, { sessionIds: task.sessionIds });
+
+    await jest.advanceTimersByTimeAsync(5 * 60_000);
+
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({
+      linked: false, autoRemoveMergedWorktreeAndBranch: false,
+    }));
     reconciler.dispose();
   });
 

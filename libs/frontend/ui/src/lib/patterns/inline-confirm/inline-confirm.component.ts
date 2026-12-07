@@ -36,8 +36,8 @@ import { PtahButtonDirective } from '../../button/button.directive';
       @if (detail(); as detailText) {
         <span class="text-base-content-muted">{{ detailText }}</span>
       }
-      <button ptahButton type="button" size="xs" [variant]="tone() === 'danger' ? 'danger' : 'secondary'" [busy]="busy()" [attr.data-testid]="confirmTestId()" (click)="onConfirm()">{{ confirmLabel() }}</button>
-      <button #cancelButton ptahButton type="button" size="xs" variant="ghost" [attr.data-testid]="cancelTestId()" (click)="onCancel()">{{ cancelLabel() }}</button>
+      <button ptahButton type="button" [size]="buttonSize()" [variant]="tone() === 'danger' ? 'danger' : 'secondary'" [busy]="busy()" [attr.data-testid]="confirmTestId()" (click)="onConfirm()">{{ confirmLabel() }}</button>
+      <button #cancelButton ptahButton type="button" [size]="buttonSize()" variant="ghost" [attr.data-testid]="cancelTestId()" (click)="onCancel()">{{ cancelLabel() }}</button>
     </span>
   `,
 })
@@ -47,6 +47,8 @@ export class PtahInlineConfirmComponent implements OnDestroy {
   readonly confirmLabel = input('Confirm');
   readonly cancelLabel = input('Cancel');
   readonly tone = input<'default' | 'danger'>('default');
+  /** Size of both buttons; `sm` matches neighbouring 32px controls. */
+  readonly buttonSize = input<'xs' | 'sm'>('xs');
   readonly busy = input(false, { transform: booleanAttribute });
   readonly ariaLabel = input<string | null>(null);
   readonly confirmTestId = input<string | null>(null);

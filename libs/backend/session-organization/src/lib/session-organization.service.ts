@@ -61,6 +61,7 @@ import type {
   SessionOrganizationSummary,
   SessionPrLinkSource,
   SessionPrState,
+  TaskLinkLookup,
   SessionRemovePrLinkParams,
   SessionSetOrganizationParams,
   SessionTaskLinkSource,
@@ -169,31 +170,38 @@ const DROP_REASONS: Record<'no-metadata' | 'no-root', string> = {
 
 /**
  * Map a stored record (or none: defaults, lane L12) to the wire summary.
- * `missingTaskIds` marks linked tasks whose folder is gone from the task
- * index; the service has no task index and passes an empty set.
+ * `taskLinks` (TASK_2026_2412 S1) answers where each linked task folder lives:
+ * `'missing'` sets `missing: true`, a resolution is passed through, and an
+ * absent lookup or an `undefined` answer leaves `missing: false` with no
+ * resolution. The service has no task index and passes no lookup.
  */
 export function toSessionOrganizationSummary(
   stored: StoredOrganization | undefined,
   childCount: number,
-  missingTaskIds: ReadonlySet<string>,
+  taskLinks?: TaskLinkLookup,
 ): SessionOrganizationSummary {
+  const worktreePath = stored?.worktreePath ?? null;
   return {
     priority: stored?.priority ?? SESSION_ORGANIZATION_DEFAULTS.priority,
     status: stored?.status ?? SESSION_ORGANIZATION_DEFAULTS.status,
     pinned: stored?.pinned ?? SESSION_ORGANIZATION_DEFAULTS.pinned,
-    worktreePath: stored?.worktreePath ?? null,
+    worktreePath,
     branch: stored?.branch ?? null,
     parentSessionId: stored?.parentSessionId ?? null,
     forkOfSessionId: stored?.forkOfSessionId ?? null,
     startedBy: stored?.startedBy ?? SESSION_ORGANIZATION_DEFAULTS.startedBy,
     // Explicit fields: the stored rule columns never reach the wire.
-    tasks: (stored?.tasks ?? []).map((task) => ({
-      taskId: task.taskId,
-      role: task.role,
-      source: task.source,
-      createdAt: task.createdAt,
-      missing: missingTaskIds.has(task.taskId),
-    })),
+    tasks: (stored?.tasks ?? []).map((task) => {
+      const link = taskLinks?.(task.taskId, worktreePath);
+      return {
+        taskId: task.taskId,
+        role: task.role,
+        source: task.source,
+        createdAt: task.createdAt,
+        missing: link === 'missing',
+        ...(link !== undefined && link !== 'missing' ? { resolution: link } : {}),
+      };
+    }),
     prLinks: (stored?.prLinks ?? []).map((pr) => ({ ...pr })),
     childCount,
     updatedAt: stored?.updatedAt ?? null,
@@ -883,11 +891,7 @@ export class SessionOrganizationService
       const childCount = this.store.countChildren(root).get(sessionId) ?? 0;
       return {
         ok: true,
-        organization: toSessionOrganizationSummary(
-          stored,
-          childCount,
-          new Set(),
-        ),
+        organization: toSessionOrganizationSummary(stored, childCount),
       };
     } catch (error: unknown) {
       if (!this.isAvailable()) return this.unavailable(call, sessionId);

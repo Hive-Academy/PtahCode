@@ -23,6 +23,7 @@ export {
 export { allocateTaskId } from './lib/id-allocator';
 export { randomIdSuffix, TASK_ID_SUFFIX_RE } from './lib/id-suffix';
 export { normalizeWorkspaceRoot } from './lib/normalize-workspace-root';
+export { canonicalPath, pathIdentity } from './lib/canonical-path';
 export { effectiveTaskStatus, type TaskStatusOverlay } from './lib/task-status-overlay';
 
 // Services.
@@ -94,8 +95,17 @@ export {
   TASK_FOLDER_VISIBILITY_TOKEN,
   NoOpTaskFolderVisibility,
   type ITaskFolderVisibility,
+  type DescribeWorktreesOptions,
+  type WorktreeTaskFolderEntry,
+  type WorktreeTaskFolders,
 } from './lib/task-folder-visibility.port';
 export { GitTaskFolderVisibility } from './lib/git-task-folder-visibility.service';
+
+// Session task link resolution (TASK_2026_2412 S1).
+export {
+  TaskLinkResolver,
+  type TaskLinkRequest,
+} from './lib/task-link-resolver';
 
 // DI.
 export { TASK_SPECS_TOKENS, type TaskSpecsDIToken } from './lib/di/tokens';

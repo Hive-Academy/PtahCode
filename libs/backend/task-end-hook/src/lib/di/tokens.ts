@@ -57,6 +57,12 @@ export const TASK_END_TOKENS = {
   SETTINGS_READER: Symbol.for('PtahTaskEndSettingsReader'),
   CLOSE_OUT_SERVICE: Symbol.for('PtahTaskEndCloseOutService'),
   PR_RECONCILER: Symbol.for('PtahTaskEndPrReconciler'),
+  /**
+   * PrReconcileScanStatusHolder — last PR reconcile scan skip counts per root.
+   * Mirrored as a `Symbol.for('PtahTaskEndPrScanStatus')` literal in
+   * rpc-handlers `tasks-rpc.handlers.ts`; the two strings must stay identical.
+   */
+  PR_SCAN_STATUS: Symbol.for('PtahTaskEndPrScanStatus'),
 } as const;
 
 export type TaskEndDIToken = keyof typeof TASK_END_TOKENS;

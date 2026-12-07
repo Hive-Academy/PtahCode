@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import type { CommandWorkNode } from '../model/command-center.store';
+import { stateLabel } from './command-state-icon';
 import { CommandWorkListComponent } from './command-work-list.component';
 
 const nodes: CommandWorkNode[] = Array.from({ length: 30 }, (_, index) => ({
@@ -24,21 +25,24 @@ describe('CommandWorkListComponent', () => {
   it('lists 29 delegated nodes with identity, compact state and an end icon', () => {
     const fixture = setup();
     expect(fixture.nativeElement.querySelectorAll('li').length).toBe(29);
-    expect(fixture.nativeElement.textContent).toContain('Delegated work · 29');
+    expect(fixture.nativeElement.querySelector('h2').textContent).toContain('Delegated work');
+    expect(
+      fixture.nativeElement.querySelector('[data-test="work-count"]').textContent.trim(),
+    ).toBe('29');
     expect(fixture.nativeElement.textContent).not.toContain('Work 0');
     expect(fixture.nativeElement.textContent).toContain('Work 29');
     expect(fixture.nativeElement.textContent).toMatch(
-      /Unlisted Provider\s*·\s*unknown/,
+      /Unlisted Provider · Unknown/,
     );
     expect(fixture.nativeElement.textContent).not.toContain('Provider:');
     expect(
       fixture.nativeElement.querySelectorAll(
-        'li button [data-test="work-state-icon"]',
+        'li [ptahListRow] [data-test="work-state-icon"]',
       ),
     ).toHaveLength(29);
   });
 
-  it('shows clock-driven freshness and scene overflow counts with a visible state edge', () => {
+  it('shows clock-driven freshness, scene overflow counts and the selected bar', () => {
     const fixture = setup();
     fixture.componentRef.setInput('projection', {
       nodes: [nodes[0], { ...nodes[1], updatedAt: 820_000 }],
@@ -50,19 +54,20 @@ describe('CommandWorkListComponent', () => {
     fixture.componentRef.setInput('selectedId', nodes[1].id);
     fixture.detectChanges();
     const row = fixture.nativeElement.querySelector(
-      'li button',
-    ) as HTMLButtonElement;
-    expect(row.textContent).toContain('Updated 3m ago');
-    expect(row.classList.contains('border-l-state-idle')).toBe(true);
-    expect(row.classList.contains('ring-warning')).toBe(true);
-    expect(row.classList.contains('outline')).toBe(true);
-    expect(row.getAttribute('aria-current')).toBe('true');
+      'li [ptahListRow]',
+    ) as HTMLElement;
+    expect(row.textContent).toContain('Codex · Queued · 3m ago');
+    // The shared row draws the selected bar (gold inline-start border) and tint.
+    expect(row.getAttribute('aria-current')).toBe('page');
+    expect(row.className).toContain('border-l-[var(--ptah-gold)]');
+    expect(row.className).toContain('bg-[var(--surface-2)]');
+    expect(row.className).not.toMatch(/ring-|outline-warning/);
     expect(fixture.nativeElement.textContent).toMatch(
       /Off canvas:\s*2 completed\s*·\s*3 other/,
     );
     fixture.componentRef.setInput('now', 1_060_000);
     fixture.detectChanges();
-    expect(row.textContent).toContain('Updated 4m ago');
+    expect(row.textContent).toContain('4m ago');
   });
 
   it('omits invalid freshness and zero overflow', () => {
@@ -72,8 +77,10 @@ describe('CommandWorkListComponent', () => {
       edges: [],
     });
     fixture.detectChanges();
-    expect(fixture.nativeElement.textContent).not.toContain('Updated');
-    expect(fixture.nativeElement.textContent).not.toContain('completed ·');
+    const row = fixture.nativeElement.querySelector('li [ptahListRow]') as HTMLElement;
+    expect(row.textContent).toContain('Codex · Queued');
+    expect(row.textContent).not.toContain('ago');
+    expect(fixture.nativeElement.textContent).not.toContain('Off canvas');
   });
 
   it('selects using arrow keys and Enter', () => {
@@ -81,8 +88,8 @@ describe('CommandWorkListComponent', () => {
     const selection = jest.fn();
     fixture.componentInstance.selection.subscribe(selection);
     const buttons = fixture.nativeElement.querySelectorAll(
-      'button',
-    ) as NodeListOf<HTMLButtonElement>;
+      'ul [role="button"]',
+    ) as NodeListOf<HTMLElement>;
     buttons[0].focus();
     buttons[0].dispatchEvent(
       new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }),
@@ -92,18 +99,20 @@ describe('CommandWorkListComponent', () => {
       new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
     );
     expect(selection).toHaveBeenCalledWith('node:2');
+    buttons[0].dispatchEvent(
+      new KeyboardEvent('keydown', { key: ' ', bubbles: true }),
+    );
+    expect(selection).toHaveBeenLastCalledWith('node:1');
   });
 
   it('focuses a delegated row from its full projection index', () => {
     const fixture = setup();
     fixture.componentInstance.focusRow(2);
     const buttons = fixture.nativeElement.querySelectorAll(
-      'ul button',
-    ) as NodeListOf<HTMLButtonElement>;
+      'ul [role="button"]',
+    ) as NodeListOf<HTMLElement>;
     expect(document.activeElement).toBe(buttons[1]);
-    expect(buttons[1].className).toContain(
-      'focus-visible:outline-base-content',
-    );
+    expect(buttons[1].className).toContain('focus-visible:outline');
   });
 
   it('announces a changed state through the one polite live region', () => {
@@ -140,8 +149,8 @@ describe('CommandWorkListComponent', () => {
     });
     fixture.detectChanges();
     const buttons = fixture.nativeElement.querySelectorAll(
-      'button',
-    ) as NodeListOf<HTMLButtonElement>;
+      'ul [role="button"]',
+    ) as NodeListOf<HTMLElement>;
     expect(buttons.length).toBe(2);
     expect(buttons[0].getAttribute('tabindex')).toBe('0');
     buttons[0].dispatchEvent(
@@ -160,7 +169,7 @@ describe('CommandWorkListComponent', () => {
       edges: [],
     });
     fixture.detectChanges();
-    const buttons = fixture.nativeElement.querySelectorAll('ul button') as NodeListOf<HTMLButtonElement>;
+    const buttons = fixture.nativeElement.querySelectorAll('ul [role="button"]') as NodeListOf<HTMLElement>;
     expect(buttons[0].textContent).toContain('Work 2');
     expect(buttons[0].getAttribute('tabindex')).toBe('0');
     expect(buttons[1].getAttribute('tabindex')).toBe('-1');
@@ -175,13 +184,24 @@ describe('CommandWorkListComponent', () => {
       edges: [],
     });
     fixture.detectChanges();
-    expect(fixture.nativeElement.textContent).toContain('Delegated work · 0');
+    expect(
+      fixture.nativeElement.querySelector('[data-test="work-count"]').textContent.trim(),
+    ).toBe('0');
     expect(fixture.nativeElement.textContent).toContain(
       'No delegated work yet.',
     );
     expect(fixture.nativeElement.textContent).toContain(
       'review the release plan',
     );
+    // One empty-state pattern across the rail tabs (DQ-02).
+    const empty = fixture.nativeElement.querySelector('[data-test="work-empty"]') as HTMLElement;
+    expect(empty.querySelector('ptah-state-panel')).not.toBeNull();
+    expect(empty.querySelector('ptah-state-panel [data-density="compact"] [data-testid="state-panel-icon"]')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('ul')).toBeNull();
+    // The count is the shared count badge (DQ-04).
+    const count = fixture.nativeElement.querySelector('[data-test="work-count"]') as HTMLElement;
+    expect(count.hasAttribute('data-ptah-badge')).toBe(true);
+    expect(count.hasAttribute('data-count')).toBe(true);
   });
 
   it('omits an unknown provider from secondary text', () => {
@@ -192,9 +212,9 @@ describe('CommandWorkListComponent', () => {
     });
     fixture.detectChanges();
     const row = fixture.nativeElement.querySelector(
-      'li button',
-    ) as HTMLButtonElement;
-    expect(row.textContent).toContain('completed');
+      'li [ptahListRow]',
+    ) as HTMLElement;
+    expect(row.textContent).toContain('Completed');
     expect(row.querySelector('[data-test="work-state-icon"]')).not.toBeNull();
     expect(row.textContent).not.toContain('Unknown');
   });
@@ -220,20 +240,10 @@ describe('CommandWorkListComponent', () => {
       });
       fixture.detectChanges();
       const row = fixture.nativeElement.querySelector(
-        'li button',
-      ) as HTMLButtonElement;
-      expect(row.textContent).toContain(state);
-      const edge =
-        state === 'completed'
-          ? 'done'
-          : state === 'failed'
-            ? 'err'
-            : state === 'awaiting input'
-              ? 'need'
-              : state === 'running' || state === 'starting'
-                ? 'run'
-                : 'idle';
-      expect(row.classList.contains(`border-l-state-${edge}`)).toBe(true);
+        'li [ptahListRow]',
+      ) as HTMLElement;
+      expect(row.textContent).toContain(stateLabel(state));
+      expect(row.className).not.toContain('border-l-state-');
       const icon = row.querySelector(
         '[data-test="work-state-icon"] svg',
       ) as SVGElement;
@@ -290,16 +300,16 @@ describe('CommandWorkListComponent', () => {
       edges: [],
     });
     fixture.detectChanges();
-    const buttons = fixture.nativeElement.querySelectorAll('ul button') as NodeListOf<HTMLButtonElement>;
+    const buttons = fixture.nativeElement.querySelectorAll('ul [role="button"]') as NodeListOf<HTMLElement>;
     expect(Array.from(buttons, (button) => button.textContent?.trim())).toEqual([
       expect.stringContaining('Work 1'),
       expect.stringContaining('Work 3'),
       expect.stringContaining('Work 4'),
       expect.stringContaining('Work 2'),
     ]);
-    expect(buttons[0].style.paddingInlineStart).toBe('8px');
+    expect(buttons[0].style.paddingInlineStart).toBe('12px');
     expect(buttons[1].style.paddingInlineStart).toBe('24px');
-    expect(buttons[2].style.paddingInlineStart).toBe('40px');
+    expect(buttons[2].style.paddingInlineStart).toBe('36px');
     fixture.componentInstance.focusRow(2);
     expect(document.activeElement).toBe(buttons[3]);
   });
@@ -311,9 +321,9 @@ describe('CommandWorkListComponent', () => {
       edges: [],
     });
     fixture.detectChanges();
-    const buttons = fixture.nativeElement.querySelectorAll('ul button') as NodeListOf<HTMLButtonElement>;
+    const buttons = fixture.nativeElement.querySelectorAll('ul [role="button"]') as NodeListOf<HTMLElement>;
     expect(buttons).toHaveLength(1);
-    expect(buttons[0].style.paddingInlineStart).toBe('8px');
+    expect(buttons[0].style.paddingInlineStart).toBe('12px');
   });
 
   it('renders both sides of a mutual parent cycle exactly once', () => {
@@ -327,7 +337,7 @@ describe('CommandWorkListComponent', () => {
       edges: [],
     });
     fixture.detectChanges();
-    const buttons = fixture.nativeElement.querySelectorAll('ul button') as NodeListOf<HTMLButtonElement>;
+    const buttons = fixture.nativeElement.querySelectorAll('ul [role="button"]') as NodeListOf<HTMLElement>;
     expect(buttons).toHaveLength(2);
     expect(Array.from(buttons, (button) => button.textContent?.trim())).toEqual([
       expect.stringContaining('Work 1'),
@@ -345,9 +355,9 @@ describe('CommandWorkListComponent', () => {
       edges: [],
     });
     fixture.detectChanges();
-    const buttons = fixture.nativeElement.querySelectorAll('ul button') as NodeListOf<HTMLButtonElement>;
+    const buttons = fixture.nativeElement.querySelectorAll('ul [role="button"]') as NodeListOf<HTMLElement>;
     expect(Array.from(buttons, (button) => button.style.paddingInlineStart)).toEqual([
-      '8px', '24px', '40px', '56px', '56px',
+      '12px', '24px', '36px', '48px', '48px',
     ]);
   });
 
@@ -358,16 +368,16 @@ describe('CommandWorkListComponent', () => {
       edges: [],
     });
     fixture.detectChanges();
-    const row = fixture.nativeElement.querySelector('ul button') as HTMLButtonElement;
+    const row = fixture.nativeElement.querySelector('ul [role="button"]') as HTMLElement;
     expect(row.querySelector('[data-test="child-kind-icon"] svg')).not.toBeNull();
     expect(row.textContent).toContain('Child session');
-    expect(row.textContent).toContain('unknown');
-    expect(row.className).not.toContain('opacity-');
+    expect(row.textContent).toContain('Unknown');
+    expect(row.className).not.toMatch(/(^|\s)opacity-/);
   });
 
   it('wraps the flat keyboard index in both directions', () => {
     const fixture = setup();
-    const buttons = fixture.nativeElement.querySelectorAll('ul button') as NodeListOf<HTMLButtonElement>;
+    const buttons = fixture.nativeElement.querySelectorAll('ul [role="button"]') as NodeListOf<HTMLElement>;
     buttons[0].focus();
     buttons[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
     expect(document.activeElement).toBe(buttons[28]);
@@ -375,58 +385,27 @@ describe('CommandWorkListComponent', () => {
     expect(document.activeElement).toBe(buttons[0]);
   });
 
-  it('measures clipping when rows change but not on clock-only renders', () => {
+  it('renders one flat list with no frame, own scroller, fade or scroll cue', () => {
     const fixture = setup();
-    const list = fixture.nativeElement.querySelector('ul') as HTMLUListElement;
-    const scrollHeight = jest.fn(() => 200);
-    const clientHeight = jest.fn(() => 100);
-    Object.defineProperty(list, 'scrollHeight', { configurable: true, get: scrollHeight });
-    Object.defineProperty(list, 'clientHeight', { configurable: true, get: clientHeight });
-    fixture.componentRef.setInput('projection', {
-      nodes: nodes.slice(0, 3),
-      edges: [],
-    });
-    fixture.detectChanges();
-    expect(scrollHeight).toHaveBeenCalled();
-    expect(clientHeight).toHaveBeenCalled();
-    scrollHeight.mockClear();
-    clientHeight.mockClear();
-    fixture.componentRef.setInput('now', Date.now() + 60_000);
-    fixture.detectChanges();
-    expect(scrollHeight).not.toHaveBeenCalled();
-    expect(clientHeight).not.toHaveBeenCalled();
-  });
-
-  it('observes one scroll container and shows the cue only while clipped', () => {
-    const original = globalThis.ResizeObserver;
-    const observe = jest.fn();
-    const disconnect = jest.fn();
-    class FakeResizeObserver implements ResizeObserver {
-      public constructor(_callback: ResizeObserverCallback) { /* one container callback */ }
-      public observe = observe;
-      public unobserve = jest.fn();
-      public disconnect = disconnect;
+    const host = fixture.nativeElement as HTMLElement;
+    const section = host.querySelector('section') as HTMLElement;
+    const list = host.querySelector('ul') as HTMLUListElement;
+    expect(section.getAttribute('aria-label')).toBe('Delegated work');
+    expect(host.querySelectorAll('ul')).toHaveLength(1);
+    expect(list.parentElement).toBe(section);
+    expect(section.querySelector('ptah-section-header h2')?.textContent).toContain('Delegated work');
+    for (const el of [section, list]) {
+      expect(el.className).not.toMatch(
+        /(^|\s)(border|rounded-xl|bg-base-200|overflow-y-auto|overflow-auto)(\s|$)/,
+      );
     }
-    globalThis.ResizeObserver = FakeResizeObserver;
-    try {
-      const fixture = setup();
-      const list = fixture.nativeElement.querySelector('ul') as HTMLUListElement;
-      expect(observe).toHaveBeenCalledTimes(1);
-      expect(observe).toHaveBeenCalledWith(list);
-      Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 200 });
-      Object.defineProperty(list, 'clientHeight', { configurable: true, value: 100 });
-      fixture.componentInstance.updateClipping();
-      fixture.detectChanges();
-      expect(fixture.nativeElement.querySelector('[data-test="work-list-scroll-cue"]')).not.toBeNull();
-      expect(fixture.nativeElement.querySelector('[data-test="work-list-fade"]')).not.toBeNull();
-      Object.defineProperty(list, 'clientHeight', { configurable: true, value: 200 });
-      fixture.componentInstance.updateClipping();
-      fixture.detectChanges();
-      expect(fixture.nativeElement.querySelector('[data-test="work-list-scroll-cue"]')).toBeNull();
-      fixture.destroy();
-      expect(disconnect).toHaveBeenCalledTimes(1);
-    } finally {
-      globalThis.ResizeObserver = original;
-    }
+    expect(host.querySelector('[data-test="work-list-fade"]')).toBeNull();
+    expect(host.querySelector('[data-test="work-list-scroll-cue"]')).toBeNull();
+    expect(host.textContent).not.toContain('Scroll list');
+    const row = host.querySelector('ul [role="button"]') as HTMLElement;
+    expect(row.hasAttribute('ptahListRow')).toBe(true);
+    expect(row.classList.contains('min-h-11')).toBe(true);
+    expect(row.className).toContain('border-l-transparent');
+    expect(row.getAttribute('aria-current')).toBeNull();
   });
 });

@@ -284,6 +284,27 @@ describe('FileLinkRouterService', () => {
       expect(dock.tab('tab-1').files).toHaveLength(1);
       expect(bindSource).not.toHaveBeenCalled();
     });
+
+    it('uses a caller-resolved root over the tab root (task read from a worktree)', async () => {
+      findTabByIdAcrossWorkspaces.mockReturnValue({
+        tab: { id: 'tab-1' },
+        workspacePath: 'D:/main',
+      });
+      const router = configure();
+      const dock = registerDock('tab-1');
+      const button = renderAgentSurface({ 'data-ptah-tab-id': 'tab-1' });
+
+      await router.open({
+        path: 'D:/wt/feature/.ptah/specs/TASK_A/context.md',
+        workspaceRoot: 'D:/wt/feature',
+        origin: button,
+      });
+
+      expect(dock.tab('tab-1').files[0]).toMatchObject({
+        path: 'D:/wt/feature/.ptah/specs/TASK_A/context.md',
+        workspaceRoot: 'D:/wt/feature',
+      });
+    });
   });
 
   describe('VS Code branch', () => {
@@ -370,6 +391,27 @@ describe('FileLinkRouterService', () => {
     });
   });
 
+  describe('VS Code branch with a caller-resolved root', () => {
+    it('sends the caller root to file:open instead of the tab root', async () => {
+      isElectron = false;
+      findTabByIdAcrossWorkspaces.mockReturnValue({
+        tab: { id: 'tab-1' },
+        workspacePath: 'D:/main',
+      });
+      const router = configure();
+      const anchor = renderAgentSurface({ 'data-ptah-tab-id': 'tab-1' });
+
+      await router.open({ path: 'D:/wt/a.md', workspaceRoot: 'D:/wt', origin: anchor });
+
+      expect(mockRpcCall).toHaveBeenCalledWith(expect.anything(), 'file:open', {
+        path: 'D:/wt/a.md',
+        line: undefined,
+        column: undefined,
+        workspaceRoot: 'D:/wt',
+      });
+    });
+  });
+
   describe('MarkdownFileLinkHandler', () => {
     it('forwards the anchor as the origin', async () => {
       findTabByIdAcrossWorkspaces.mockReturnValue({
@@ -389,6 +431,21 @@ describe('FileLinkRouterService', () => {
         workspaceRoot: 'D:/ws-2',
         documentPath: undefined,
       });
+    });
+
+    it('never lets a markdown link target choose the root', async () => {
+      findTabByIdAcrossWorkspaces.mockReturnValue({
+        tab: { id: 'tab-2' },
+        workspacePath: 'D:/ws-2',
+      });
+      const router = configure();
+      const dock = registerDock('tab-2');
+      const anchor = renderAgentSurface({ 'data-ptah-tab-id': 'tab-2' });
+      const forged = { path: 'src/a.ts', workspaceRoot: 'C:/elsewhere' };
+
+      await router.handleMarkdownFileLink(forged, anchor);
+
+      expect(dock.tab('tab-2').files[0]).toMatchObject({ workspaceRoot: 'D:/ws-2' });
     });
   });
 });

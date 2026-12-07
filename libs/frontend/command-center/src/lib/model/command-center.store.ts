@@ -65,6 +65,10 @@ export interface CommandWorkNode {
   readonly updatedAt?: number;
   readonly task?: string;
   readonly tabId?: string;
+  /** Agent nodes only. SDK: `agentId ?? parentToolUseId`; CLI: the monitored agent id. */
+  readonly agentId?: string;
+  /** SDK agent nodes only: the session that spawned the subagent. */
+  readonly parentSessionId?: string;
 }
 
 export interface CommandWorkEdge {

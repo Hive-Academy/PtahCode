@@ -75,11 +75,22 @@ Mic/Text ─► Intake gate ─► Understand ─► Speaker reply (≤2s) ─�
 - **P4 — Polish**: node-selection conversation binding, cheaper investigator tiers, voice steering
   of running work.
 
+### Phase table
+
+| Phase | Task ID | Pull request | State |
+|---|---|---|---|
+| P1 + P1b | TASK_2026_2403_92eb | #1682 | merged 2026-12-06 |
+| P1c (rail) | TASK_2026_2403_92eb | #1699 (branch `feat/command-center-rail`) | in review |
+| P2 | — | — | specified only |
+| P3 | — | — | specified only |
+| P4 | — | — | specified only |
+
 ## Lane limits observed this run
 
 | Lane | Family | Cause | Reset |
 |---|---|---|---|
 | grok | grok | HTTP 402 "Grok Build usage balance exhausted" (rail design review lane d67c3bd1, 2026-12-05 17:50Z) | reset unknown — skip for the rest of this run |
+| kimi | kimi | rail code review lane exited after 2m without deliverable; resume exited in 5s with no output (2026-12-06 ~15:55Z, 5h window was 76%) | fell back to antigravity-Gemini for the PR 2 review |
 
 ## Lane rules (repeat in every lane brief)
 

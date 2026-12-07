@@ -61,6 +61,7 @@ import {
 import {
   TASK_SPECS_TOKENS,
   type TaskIndexService,
+  type TaskLinkResolver,
 } from '@ptah-extension/task-specs';
 import {
   MESSAGE_TYPES,
@@ -72,6 +73,7 @@ import {
   type SessionOrganizationMutationResult,
   type SessionOrganizationSummary,
   type TaskLinkedSession,
+  type TaskLinkLookup,
 } from '@ptah-extension/shared';
 import {
   SessionAddPrLinkParamsSchema,
@@ -139,6 +141,13 @@ export class SessionOrganizationRpcHandlers {
     /** Absent in some harnesses; without it changes are not pushed. */
     @inject(TOKENS.WEBVIEW_MANAGER, { isOptional: true })
     private readonly webviewManager?: WebviewManager,
+    /**
+     * Resolves where each linked task folder lives — the session's worktree,
+     * another registered worktree, or the open root (TASK_2026_2412 S1).
+     * Absent: the open root's index alone decides `missing`, as before.
+     */
+    @inject(TASK_SPECS_TOKENS.TASK_LINK_RESOLVER, { isOptional: true })
+    private readonly taskLinkResolver?: TaskLinkResolver,
   ) {
     if (this.organization) {
       this.organization.onDidChange((change) => {
@@ -310,7 +319,6 @@ export class SessionOrganizationRpcHandlers {
         const summary = toSessionOrganizationSummary(
           stored.get(parsed.sessionId),
           childCounts.get(parsed.sessionId) ?? 0,
-          new Set(),
         );
         return {
           ok: true,
@@ -374,14 +382,52 @@ export class SessionOrganizationRpcHandlers {
   }
 
   /**
-   * Replace the service's `missing: false` with the real value: one
-   * `taskIndex.list(root)` read, and only when the summary has task links.
+   * Replace the service's `missing: false` with the real value, and attach
+   * where each linked folder was found (TASK_2026_2412 S1). One resolver call,
+   * and only when the summary has task links. Without a resolver: one
+   * `taskIndex.list(root)` read decides `missing`, as before.
    */
   private async withMissingTasks(
     workspaceRoot: string,
     summary: SessionOrganizationSummary,
   ): Promise<SessionOrganizationSummary> {
-    if (summary.tasks.length === 0 || !this.taskIndex) return summary;
+    if (summary.tasks.length === 0) return summary;
+    if (this.taskLinkResolver) {
+      const sessionWorktreePath = summary.worktreePath;
+      let lookup: TaskLinkLookup;
+      try {
+        lookup = await this.taskLinkResolver.resolve(
+          workspaceRoot,
+          summary.tasks.map((task) => ({
+            taskId: task.taskId,
+            sessionWorktreePath,
+          })),
+        );
+      } catch (error: unknown) {
+        // degradation-audit: optional-capability - the resolver promises never
+        // to throw; if it does, the links stay unresolved and none is claimed
+        // missing, rather than failing a mutation that is already committed.
+        this.logger.warn(`${LOG_PREFIX} could not resolve linked task folders`, {
+          workspaceRoot,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        lookup = () => undefined;
+      }
+      return {
+        ...summary,
+        tasks: summary.tasks.map(({ resolution: _stale, ...task }) => {
+          const link = lookup(task.taskId, sessionWorktreePath);
+          return {
+            ...task,
+            missing: link === 'missing',
+            ...(link !== undefined && link !== 'missing'
+              ? { resolution: link }
+              : {}),
+          };
+        }),
+      };
+    }
+    if (!this.taskIndex) return summary;
     let known: ReadonlySet<string>;
     try {
       const index = await this.taskIndex.list(workspaceRoot);

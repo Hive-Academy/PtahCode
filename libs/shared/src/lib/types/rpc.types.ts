@@ -927,6 +927,10 @@ import type {
   TasksGenerateRegistryResult,
   TasksBoardParams,
   TasksBoardResult,
+  TasksRowsParams,
+  TasksRowsResult,
+  TasksPrScanStatusParams,
+  TasksPrScanStatusResult,
   TasksReindexParams,
   TasksReindexResult,
   TasksAdoptParams,
@@ -3012,6 +3016,11 @@ export interface RpcMethodRegistry
     params: TasksSaveViewsParams;
     result: TasksSaveViewsResult;
   };
+  'tasks:rows': { params: TasksRowsParams; result: TasksRowsResult };
+  'tasks:prScanStatus': {
+    params: TasksPrScanStatusParams;
+    result: TasksPrScanStatusResult;
+  };
   'outputStyle:list': {
     params: OutputStyleListParams;
     result: OutputStyleListResult;
@@ -4276,6 +4285,8 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'tasks:doctorPlan': true,
   'tasks:getViews': true,
   'tasks:saveViews': true,
+  'tasks:rows': true,
+  'tasks:prScanStatus': true,
 
   'outputStyle:list': true,
   'outputStyle:get': true,

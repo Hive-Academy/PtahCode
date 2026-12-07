@@ -43,14 +43,23 @@ describe('CommandCaptionStripComponent', () => {
     expect(announcer().getAttribute('aria-live')).toBe('polite');
   });
 
-  it('shows an aria-hidden plate with no focusable content', () => {
+  it('shows an aria-hidden in-flow caption with no focusable content', () => {
     set(caption('agent', 'Three agents are working.', 1));
     const plate = strip();
     expect(plate?.getAttribute('aria-hidden')).toBe('true');
-    expect(plate?.getAttribute('data-glass-surface')).toBe('plate');
+    expect(plate?.hasAttribute('data-glass-surface')).toBe(false);
     expect(plate?.querySelector('button, a, [tabindex]')).toBeNull();
     expect(plate?.textContent).toContain('Three agents are working.');
-    expect(plate?.classList).toContain('single');
+    expect(plate?.querySelector('.eyebrow')).toBeNull();
+  });
+
+  it('flows in the dock column instead of overlaying the stage', () => {
+    const host = fixture.nativeElement as HTMLElement;
+    set(caption('agent', 'Three agents are working.', 1));
+    expect(getComputedStyle(host).position).not.toBe('absolute');
+    expect(getComputedStyle(host).display).toBe('block');
+    // jsdom drops -webkit-line-clamp; the two-line clamp sits on .caption-text (status: one line).
+    expect(strip()?.querySelector('.caption-text:not(.status)')).not.toBeNull();
   });
 
   it('announces a finished agent sentence once, after the debounce', () => {
@@ -207,10 +216,9 @@ describe('CommandCaptionStripComponent', () => {
     expect(heard).toEqual(['Ptah: First.', 'Ptah: Second.']);
   });
 
-  it('drops the pill and adds a speaker eyebrow for a long sentence', () => {
+  it('adds a speaker eyebrow for a long sentence', () => {
     set(caption('agent', 'word '.repeat(30).trim(), 3));
-    expect(strip()?.classList).not.toContain('single');
-    expect(strip()?.textContent).toContain('Ptah');
+    expect(strip()?.querySelector('.eyebrow')?.textContent?.trim()).toBe('Ptah');
   });
 });
 

@@ -3,7 +3,10 @@ import {
   LaneOutcomeRowSchema,
 } from './lane-outcome.schema';
 import { outcomeRow } from './store/store.test-support';
-import { OUTCOME_TASK_KIND_SOURCES } from '@ptah-extension/shared';
+import {
+  LANE_LIMIT_WINDOW_KINDS,
+  OUTCOME_TASK_KIND_SOURCES,
+} from '@ptah-extension/shared';
 
 describe('outcome schemas', () => {
   it('accepts only exact report targets and bounded paths', () => {
@@ -72,6 +75,36 @@ describe('outcome schemas', () => {
         taskKindSource: 'guessed',
       }).success,
     ).toBe(false);
+  });
+
+  it.each(LANE_LIMIT_WINDOW_KINDS)('round-trips the %s limit window kind', (kind) => {
+    const parsed = LaneOutcomeRowSchema.parse({
+      ...outcomeRow('limit-row'),
+      limitWindowKind: kind,
+      limitResetAt: 1_800_000_000_000,
+    });
+    expect(parsed).toMatchObject({ limitWindowKind: kind, limitResetAt: 1_800_000_000_000 });
+  });
+
+  it('decodes missing limit fields as null', () => {
+    expect(LaneOutcomeRowSchema.parse(outcomeRow('legacy-limit'))).toMatchObject({
+      limitWindowKind: null,
+      limitResetAt: null,
+    });
+  });
+
+  it.each([
+    ['an unknown kind', { limitWindowKind: 'fortnightly' }],
+    ['a non-string kind', { limitWindowKind: 5 }],
+    ['a negative reset', { limitResetAt: -1 }],
+    ['a zero reset', { limitResetAt: 0 }],
+    ['a fractional reset', { limitResetAt: 1.5 }],
+    ['an infinite reset', { limitResetAt: Number.POSITIVE_INFINITY }],
+    ['a string reset', { limitResetAt: '1800000000000' }],
+  ])('coerces %s to null without rejecting the row', (_label, corrupt) => {
+    const result = LaneOutcomeRowSchema.safeParse({ ...outcomeRow('corrupt-limit'), ...corrupt });
+    expect(result.success).toBe(true);
+    expect(result.data).toMatchObject({ limitWindowKind: null, limitResetAt: null });
   });
 
   it('accepts a bounded reviewer run only on review reports', () => {

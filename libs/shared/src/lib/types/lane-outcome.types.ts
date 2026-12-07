@@ -16,6 +16,7 @@
 import type { AgentStatus, LaneCompletionVerdict } from './agent-process.types';
 import type { EffortDisposition, ValueProvenance } from './lane-native-values.types';
 import type { PhaseKind } from './phase-contract.types';
+import type { PlanWindowKind } from './plan-limit.types';
 
 /**
  * The verdict an outcome row stores. A caller stop (`stopped` completion
@@ -175,7 +176,39 @@ export interface LaneOutcomeRecord {
   readonly proposalDepth?: string | null;
   /** Confidence of the pre-flight calibration proposal. */
   readonly calibrationProposalConfidence?: number | null;
+  /**
+   * Limit window a usage-limit failure named (migration 0089, TASK_2026_2408). Null or absent
+   * for an older row, a non-usage-limit run, or a provider whose error text named no window.
+   * Never set from a ledger-only reset (write-edge rule: only a parsed, error-derived reset is
+   * persisted here).
+   */
+  readonly limitWindowKind?: PlanWindowKind | null;
+  /**
+   * Parsed provider reset time, Unix ms (migration 0089, TASK_2026_2408). Null or absent for an
+   * older row, a non-usage-limit run, or a reset that only a plan-limit ledger snapshot
+   * supplied. Holds a timestamp only, never provider text (privacy rule above).
+   */
+  readonly limitResetAt?: number | null;
 }
+
+/**
+ * Every {@link PlanWindowKind} member, as a runtime list for Zod (`plan-limit.types.ts` is
+ * owned by TASK_2026_2402_3d80 and keeps no runtime list of its own). `satisfies` blocks a
+ * member that is not a `PlanWindowKind`; {@link AssertNoMissingLaneLimitWindowKind} blocks the
+ * other direction, so this list fails to typecheck if `PlanWindowKind` gains or loses a member.
+ */
+export const LANE_LIMIT_WINDOW_KINDS = [
+  'five_hour',
+  'weekly',
+  'weekly_model',
+  'monthly',
+  'overage',
+  'other',
+] as const satisfies readonly PlanWindowKind[];
+export type LaneLimitWindowKind = (typeof LANE_LIMIT_WINDOW_KINDS)[number];
+type AssertNoMissingLaneLimitWindowKind = PlanWindowKind extends LaneLimitWindowKind ? true : never;
+const _assertNoMissingLaneLimitWindowKind: AssertNoMissingLaneLimitWindowKind = true;
+void _assertNoMissingLaneLimitWindowKind;
 
 /** What routing reads. Holds no text. */
 export type LaneOutcomeSummary = Pick<
@@ -209,6 +242,8 @@ export type LaneOutcomeSummary = Pick<
   | 'routedEffort'
   | 'decisionModel'
   | 'proposalConfidence'
+  | 'limitWindowKind'
+  | 'limitResetAt'
 >;
 
 export interface OutcomeRatio {

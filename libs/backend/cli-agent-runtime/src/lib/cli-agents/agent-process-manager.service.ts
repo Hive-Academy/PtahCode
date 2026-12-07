@@ -200,6 +200,7 @@ import {
   classifyAntigravityQuotaNotice,
   laneLimitEvidence,
   laneLimitWording,
+  laneWindowDescriptor,
   type LaneLimitClassification,
 } from './limits/lane-limit-classifier';
 import {
@@ -3588,6 +3589,8 @@ export class AgentProcessManager {
       exitCode: undefined,
       stopReason: undefined,
       stopResetAt: undefined,
+      stopWindowKind: undefined,
+      stopResetSource: undefined,
       failureKind: undefined,
     };
     // Every turn started here carries a caller's message, so the new task
@@ -4366,6 +4369,27 @@ export class AgentProcessManager {
       ].filter(
         (value): value is number => value !== undefined && value > observedAt,
       );
+      const rawParsedResetAt = copilotLimit?.resetsAt ?? limit?.resetsAt;
+      const parsedResetAt =
+        rawParsedResetAt !== undefined && Number.isFinite(rawParsedResetAt)
+          ? Math.round(rawParsedResetAt)
+          : undefined;
+      const ledgerResetAt = registeredResets.length > 0
+        ? Math.min(...registeredResets)
+        : undefined;
+      const usageLimitStop = stopReason === 'usage-limit';
+      // Provenance and window kind belong to a usage-limit stop only: a
+      // session-mismatch exit that also matched a limit carries neither.
+      const stopResetSource = !usageLimitStop
+        ? undefined
+        : parsedResetAt !== undefined
+          ? 'error-derived'
+          : ledgerResetAt !== undefined
+            ? 'ledger'
+            : undefined;
+      const stopWindowKind = usageLimitStop && limit?.windowKey
+        ? laneWindowDescriptor(limit.windowKey, limit.modelScope).kind
+        : undefined;
       tracked.info = {
         ...tracked.info,
         status,
@@ -4374,11 +4398,9 @@ export class AgentProcessManager {
         lastActivityAt: new Date(observedAt).toISOString(),
         failureKind: copilotLimit?.kind === 'quota' ? 'quota' : limit?.failureKind,
         stopReason,
-        stopResetAt:
-          copilotLimit?.resetsAt ?? limit?.resetsAt ??
-          (registeredResets.length > 0
-            ? Math.min(...registeredResets)
-            : undefined),
+        stopResetAt: parsedResetAt ?? ledgerResetAt,
+        stopWindowKind,
+        stopResetSource,
       };
       if (status === 'failed') {
         tracked.authMatched = authMatched;

@@ -9,7 +9,7 @@ import { PtahInlineConfirmComponent } from './inline-confirm.component';
   template: `
     <button id="trigger" type="button" (click)="open.set(true)">Open</button>
     @if (open()) {
-      <ptah-inline-confirm message="Remove this item?" detail="This cannot be undone" [tone]="tone()" [busy]="busy()" confirmTestId="confirm-action" cancelTestId="cancel-action" data-testid="confirm-group" (confirm)="confirmed()" (cancelled)="cancelled(); open.set(false)" />
+      <ptah-inline-confirm message="Remove this item?" detail="This cannot be undone" [tone]="tone()" [busy]="busy()" [buttonSize]="buttonSize()" confirmTestId="confirm-action" cancelTestId="cancel-action" data-testid="confirm-group" (confirm)="confirmed()" (cancelled)="cancelled(); open.set(false)" />
     }
   `,
 })
@@ -17,6 +17,7 @@ class HostComponent {
   readonly open = signal(false);
   readonly tone = signal<'default' | 'danger'>('default');
   readonly busy = signal(false);
+  readonly buttonSize = signal<'xs' | 'sm'>('xs');
   closeOnConfirm = true;
   confirms = 0;
   cancellations = 0;
@@ -99,6 +100,20 @@ describe('PtahInlineConfirmComponent', () => {
     expect(confirm.className).toContain('btn-error');
     confirm.click();
     expect(host.confirms).toBe(0);
+  });
+
+  it('sizes both buttons xs by default and sm when asked', () => {
+    open();
+    for (const id of ['confirm-action', 'cancel-action']) {
+      expect(find(`[data-testid="${id}"]`).classList).toContain('btn-xs');
+    }
+    host.buttonSize.set('sm');
+    fixture.detectChanges();
+    for (const id of ['confirm-action', 'cancel-action']) {
+      const button = find(`[data-testid="${id}"]`);
+      expect(button.classList).toContain('btn-sm');
+      expect(button.classList).not.toContain('btn-xs');
+    }
   });
 
   it('does not take focus back on destroy when the user moved focus elsewhere', () => {

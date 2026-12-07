@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2410_3af1
-status: in_review
+status: done
 type: BUGFIX
 title: Fix route_decide child-session card model for named-account parents
 depends_on: []

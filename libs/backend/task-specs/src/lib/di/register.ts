@@ -36,6 +36,7 @@ import {
   VISIBILITY_EXEC_GIT_TOKEN,
   type ExecGitFn,
 } from '../git-task-folder-visibility.service';
+import { TaskLinkResolver } from '../task-link-resolver';
 import { TASK_SPECS_TOKENS } from './tokens';
 
 export function registerTaskSpecsServices(
@@ -130,6 +131,10 @@ export function registerTaskSpecsServices(
   container.register(TASK_FOLDER_VISIBILITY_TOKEN, {
     useToken: GitTaskFolderVisibility,
   });
+
+  // Session task links (TASK_2026_2412 S1): one resolver for `session:list` and
+  // `session:getOrganization`, so the sidebar and the inspector agree.
+  container.registerSingleton(TASK_SPECS_TOKENS.TASK_LINK_RESOLVER, TaskLinkResolver);
 
   logger.info('[task-specs] services registered', {
     tokens: Object.keys(TASK_SPECS_TOKENS),

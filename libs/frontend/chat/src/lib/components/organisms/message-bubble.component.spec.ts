@@ -55,6 +55,10 @@ import { buildTurnContexts } from '../../utils/turn-facts.utils';
 import { ExecutionNodeComponent } from './execution/execution-node.component';
 import { VSCodeService } from '@ptah-extension/core';
 import { ChatStore } from '../../services/chat.store';
+import {
+  SESSION_EMBED_CHROME,
+  type SessionEmbedChrome,
+} from '../../tokens/session-embed-chrome.token';
 
 describe('MessageBubbleComponent — branch/rewind action buttons', () => {
   let fixture: ComponentFixture<MessageBubbleComponent>;
@@ -715,4 +719,103 @@ describe('chat markdown bidi styles', () => {
     expect(css).toMatch(/\.code-block-container \{\s*direction: ltr;\s*unicode-bidi: isolate;/);
     expect(html).toContain('[attr.dir]="mermaidFallbackText() ? null : \'auto\'"');
   });
+});
+
+describe('MessageBubbleComponent — rail chrome answer clamp', () => {
+  let answerHeight = 0;
+  let current: ComponentFixture<MessageBubbleComponent>;
+
+  beforeAll(() => {
+    // jsdom has no layout: report the answer's content height from the test.
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList.contains('cs-answer') ? answerHeight : 0;
+      },
+    });
+  });
+
+  afterAll(() => {
+    delete (HTMLElement.prototype as unknown as Record<string, unknown>)[
+      'scrollHeight'
+    ];
+  });
+
+  function render(
+    chrome: SessionEmbedChrome | null,
+    height: number,
+  ): HTMLElement {
+    answerHeight = height;
+    TestBed.configureTestingModule({
+      imports: [MessageBubbleComponent],
+      providers: [
+        provideSurfaceActiveTesting(),
+        { provide: VSCodeService, useValue: { isElectron: false } },
+        {
+          provide: ChatStore,
+          useValue: { getPermissionForTool: () => null },
+        },
+        ...(chrome ? [{ provide: SESSION_EMBED_CHROME, useValue: chrome }] : []),
+      ],
+    });
+    const fixture = TestBed.createComponent(MessageBubbleComponent);
+    fixture.componentRef.setInput(
+      'message',
+      createExecutionChatMessage({
+        id: 'rail-answer',
+        role: 'assistant',
+        rawContent: 'A long answer',
+      }),
+    );
+    fixture.detectChanges();
+    fixture.detectChanges();
+    current = fixture;
+    return fixture.nativeElement as HTMLElement;
+  }
+
+  const toggle = (root: HTMLElement) =>
+    root.querySelector<HTMLButtonElement>(
+      '[data-testid="rail-answer-clamp-toggle"]',
+    );
+
+  it('clamps an answer taller than 20 rem and toggles Show more / Show less', () => {
+    const root = render('rail', 900);
+    const answer = root.querySelector('.cs-answer') as HTMLElement;
+    const button = toggle(root);
+    expect(answer.classList).toContain('cs-rail-clamped');
+    expect(button?.textContent?.trim()).toBe('Show more');
+    expect(button?.getAttribute('aria-expanded')).toBe('false');
+    expect(button?.getAttribute('aria-controls')).toBe(answer.id);
+    expect(answer.id).toBe('turn-answer-rail-answer');
+
+    button?.click();
+    current.detectChanges();
+    expect(answer.classList).not.toContain('cs-rail-clamped');
+    expect(button?.textContent?.trim()).toBe('Show less');
+    expect(button?.getAttribute('aria-expanded')).toBe('true');
+
+    button?.click();
+    current.detectChanges();
+    expect(answer.classList).toContain('cs-rail-clamped');
+    expect(button?.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('does not clamp a rail answer at or below 20 rem', () => {
+    const root = render('rail', 320);
+    expect(root.querySelector('.cs-answer')?.classList).not.toContain(
+      'cs-rail-clamped',
+    );
+    expect(toggle(root)).toBeNull();
+  });
+
+  it.each([null, 'full', 'bare'] as const)(
+    'keeps the default answer markup for chrome %s',
+    (chrome) => {
+      const root = render(chrome, 900);
+      const answer = root.querySelector('.cs-answer') as HTMLElement;
+      expect(answer.classList).not.toContain('cs-rail-clamped');
+      expect(answer.hasAttribute('id')).toBe(false);
+      expect(toggle(root)).toBeNull();
+    },
+  );
 });

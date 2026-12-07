@@ -143,7 +143,7 @@ describe('Command Center delegation and status integration', () => {
     const { nodes, edges } = page.projection();
     const rows: HTMLElement[] = Array.from(
       fixture.nativeElement.querySelectorAll(
-        'ptah-command-work-list ul button',
+        'ptah-command-work-list ul [role="button"]',
       ),
     );
     expect(rows).toHaveLength(expected.length);

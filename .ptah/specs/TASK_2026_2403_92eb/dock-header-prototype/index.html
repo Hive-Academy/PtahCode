@@ -1,0 +1,559 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Command dock (voice-first) and rail header, prototype v2 (TASK_2026_2403_92eb)</title>
+<style>
+/* Tokens copied from the rail prototype (daisyUI ptah-glass dark / anubis-light, sRGB hex) and ptah-tokens.css spacing.
+   Prototype chrome (.proto-*) is not part of the design. */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --b1: #17191d; --b2: #202329; --b3: #2a2e35; --bc: #f2f2f1; --bcm: #dcdee3;
+  --run: #93bdff; --done: #5fe0a0; --need: #ffb066; --err: #ff9696; --idle: #dcdee3;
+  --you: #efd48c;            /* "you" ink: listening, transcribing (secondary) */
+  --tint: 16%;               /* state ink on its own tint: 16% dark, 8% light (spec section 6) */
+  --p: #e4b94a; --pc: #1b1403;
+  --hover: rgb(242 242 241 / 0.08);
+}
+:root[data-theme='light'] {
+  color-scheme: light;
+  --b1: #faf7f5; --b2: #efeae6; --b3: #e7e2df; --bc: #291334; --bcm: #745665;
+  --run: #2a56c6; --done: #13713a; --need: #8f5200; --err: #b4232a; --idle: #745665;
+  --you: #75570a;
+  --tint: 8%;
+  --p: #7be4d6; --pc: #0d3a35;
+  --hover: rgb(41 19 52 / 0.06);
+}
+:root {
+  --s1: 0.25rem; --s2: 0.5rem; --s3: 0.75rem; --s4: 1rem; --s6: 1.5rem;
+  --radius-card: 14px; --radius-pill: 9999px; --radius-ctl: 8px;
+  font-family: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--b1); color: var(--bc); font-size: 14px; line-height: 20px; }
+button, textarea { font: inherit; color: inherit; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+:focus-visible { outline: 2px solid var(--bc); outline-offset: 2px; }
+svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+svg.i.s { width: 14px; height: 14px; } svg.i.xs { width: 12px; height: 12px; }
+.num { font-variant-numeric: tabular-nums; }
+.c-run { --ink: var(--run); } .c-done { --ink: var(--done); } .c-need { --ink: var(--need); } .c-err { --ink: var(--err); } .c-idle { --ink: var(--idle); } .c-you { --ink: var(--you); }
+
+/* ---- prototype chrome ---- */
+.proto-bar { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; padding: 10px 16px; background: var(--b2); border-bottom: 1px solid var(--b3); font-size: 12px; position: sticky; top: 0; z-index: 30; }
+.proto-bar fieldset { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; border: 0; padding: 0; margin: 0; }
+.proto-bar legend { float: left; margin-right: 6px; color: var(--bcm); font-weight: 600; }
+.proto-bar button { border: 1px solid var(--b3); background: var(--b1); border-radius: 6px; padding: 3px 8px; cursor: pointer; }
+.proto-bar button[aria-pressed='true'] { border-color: var(--bc); font-weight: 600; }
+.stage { display: flex; gap: 16px; padding: 16px; align-items: flex-start; }
+.col-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.stage-fake { height: 190px; border-radius: 16px; background: radial-gradient(120% 120% at 50% 40%, var(--b2), var(--b1)); border: 1px solid var(--b3); display: grid; place-items: center; color: var(--bcm); font-size: 12px; position: relative; }
+.stage-fake .mini { position: absolute; top: 12px; left: 12px; display: flex; align-items: center; gap: 8px; }
+.narrow .col-main { max-width: 420px; }
+.note { font-size: 12px; color: var(--bcm); margin: 0; }
+
+/* ---- dock ---- */
+.dock { container: dock / inline-size; }
+.dock-card { position: relative; background: var(--b2); border: 1px solid var(--b3); border-radius: var(--radius-card); padding: var(--s3); display: flex; flex-direction: column; gap: var(--s2); }
+.dock-main { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: var(--s4); align-items: center; min-height: 128px; padding: 0 44px; }
+.side { min-width: 0; display: flex; flex-direction: column; gap: var(--s2); }
+.side.l { align-items: flex-end; text-align: right; }
+.side.r { align-items: flex-start; }
+.center { display: flex; flex-direction: column; align-items: center; gap: var(--s2); }
+.corner { position: absolute; top: var(--s2); }
+.corner.l { left: var(--s2); } .corner.r { right: var(--s2); }
+
+/* buttons: ghost / outline / danger / primary, 32 px small, 40 px md; icon buttons square */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--s1); min-height: 32px; min-width: 32px; padding: 0 var(--s3); border-radius: var(--radius-ctl); border: 1px solid transparent; background: none; font-size: 0.75rem; line-height: 1rem; font-weight: 600; cursor: pointer; white-space: nowrap; position: relative; }
+.btn.icon { padding: 0; width: 36px; height: 36px; }
+.btn.ghost:hover { background: var(--hover); }
+.btn.outline { border-color: var(--b3); }
+.btn.outline:hover { background: var(--hover); }
+.btn.danger-o { border-color: var(--err); color: var(--err); }
+.btn.danger { background: var(--err); color: #1a0505; border-color: var(--err); }
+:root[data-theme='light'] .btn.danger { color: #fff; }
+.btn.primary { background: var(--p); color: var(--pc); border-color: var(--p); }
+.btn[aria-pressed='true'] { background: var(--hover); }
+.btn .dot { position: absolute; top: 5px; right: 5px; width: 8px; height: 8px; border-radius: 50%; background: var(--you); border: 2px solid var(--b2); }
+[data-tip]:hover::after, [data-tip]:focus-visible::after { content: attr(data-tip); position: absolute; z-index: 40; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); background: var(--bc); color: var(--b1); padding: 4px 8px; border-radius: 6px; font-size: 0.6875rem; line-height: 1rem; font-weight: 500; white-space: nowrap; pointer-events: none; }
+.corner [data-tip]:hover::after, .corner [data-tip]:focus-visible::after { bottom: auto; top: calc(100% + 6px); }
+.corner.l [data-tip]:hover::after { left: 0; transform: none; } .corner.r [data-tip]:hover::after { left: auto; right: 0; transform: none; }
+
+/* ---- the orb: one control, one set of states (also drives the stage orb) ---- */
+.orb { --ink: var(--idle); --sz: 76px; position: relative; width: calc(var(--sz) + 36px); height: calc(var(--sz) + 36px); display: grid; place-items: center; --lvl: 0; }
+.orb.sm { --sz: 22px; width: 38px; height: 38px; }
+.orb .core { width: var(--sz); height: var(--sz); border-radius: 50%; border: 2px solid var(--ink); background: color-mix(in srgb, var(--ink) var(--tint), var(--b2)); color: var(--bc); display: grid; place-items: center; cursor: pointer; padding: 0; position: relative; z-index: 2; transition: transform .15s; }
+.orb .core:hover { transform: scale(1.04); }
+.orb .core:active { transform: scale(.97); }
+.orb .core .i { width: 28px; height: 28px; stroke-width: 1.75; color: var(--ink); }
+.orb.sm .core { cursor: default; } .orb.sm .core .i { width: 12px; height: 12px; }
+.orb .ring { position: absolute; inset: 50% auto auto 50%; width: var(--sz); height: var(--sz); margin: calc(var(--sz) / -2) 0 0 calc(var(--sz) / -2); border-radius: 50%; border: 2px solid var(--ink); opacity: 0; pointer-events: none; }
+.orb .arc, .orb .sats, .orb .bars { position: absolute; display: none; pointer-events: none; }
+.orb .arc { inset: 0; width: 100%; height: 100%; }
+.orb .arc circle { fill: none; stroke: var(--ink); stroke-width: 3; stroke-linecap: round; }
+.orb .sats { inset: 0; }
+.orb .sats i { position: absolute; left: 50%; top: 50%; width: 10px; height: 10px; margin: -5px; border-radius: 50%; background: var(--ink); border: 2px solid var(--b2); }
+.orb .bars { z-index: 3; display: none; align-items: center; gap: 3px; height: 28px; }
+.orb .bars b { width: 4px; border-radius: 2px; background: var(--ink); height: 8px; }
+.orb .glyph { display: contents; }
+.orb .glyph[hidden] { display: none; }
+/* idle: static hairline ring + slow breathing halo */
+.orb[data-state='idle'] .ring.a { opacity: .35; transform: scale(1.18); border-width: 1px; animation: breathe 4s ease-in-out infinite; }
+/* listening: two ripples whose reach follows the input level */
+.orb[data-state='listening'] .ring { animation: ripple 1.6s ease-out infinite; }
+.orb[data-state='listening'] .ring.b { animation-delay: .8s; }
+.orb[data-state='listening'] .ring.a, .orb[data-state='listening'] .ring.b { --reach: calc(1.25 + var(--lvl) * .5); }
+.orb[data-state='listening'] .core { box-shadow: 0 0 0 calc(2px + var(--lvl) * 6px) color-mix(in srgb, var(--ink) 30%, transparent); }
+/* transcribing: rotating arc (dashed, so it still reads static) */
+.orb[data-state='transcribing'] .arc { display: block; animation: spin 1.1s linear infinite; }
+.orb[data-state='transcribing'] .arc circle { stroke-dasharray: 52 200; }
+/* speaking: equaliser bars in the core + slow outward rings */
+.orb[data-state='speaking'] .bars { display: flex; }
+.orb[data-state='speaking'] .bars b { animation: eq 1s ease-in-out infinite; }
+.orb[data-state='speaking'] .bars b:nth-child(2) { animation-delay: .15s; } .orb[data-state='speaking'] .bars b:nth-child(3) { animation-delay: .3s; } .orb[data-state='speaking'] .bars b:nth-child(4) { animation-delay: .45s; } .orb[data-state='speaking'] .bars b:nth-child(5) { animation-delay: .6s; }
+.orb[data-state='speaking'] .glyph { display: none; }
+.orb[data-state='speaking'] .ring { animation: ripple 2.4s ease-out infinite; --reach: 1.35; }
+.orb[data-state='speaking'] .ring.b { animation-delay: 1.2s; }
+.orb[data-state='speaking'][data-held] .bars b, .orb[data-state='speaking'][data-held] .ring { animation-play-state: paused; }
+/* working: orbiting dots, one per agent (max 4), on a dashed track */
+.orb[data-state='working'] .ring.a { opacity: .5; border-style: dashed; border-width: 1px; transform: scale(1.3); }
+.orb[data-state='working'] .sats { display: block; animation: spin 6s linear infinite; }
+/* needs input: solid outer ring + attention dot */
+.orb[data-state='needs'] .ring.a { opacity: .9; transform: scale(1.22); border-width: 3px; animation: nudge 2s ease-in-out infinite; }
+/* error / no voice: dashed ring, no motion */
+.orb[data-state='error'] .ring.a, .orb[data-state='setup'] .ring.a { opacity: .9; transform: scale(1.2); border-style: dashed; border-width: 2px; }
+.orb[data-state='setup'] { --ink: var(--need); }
+@keyframes ripple { 0% { opacity: .6; transform: scale(1); } 100% { opacity: 0; transform: scale(var(--reach, 1.4)); } }
+@keyframes breathe { 50% { transform: scale(1.26); opacity: .15; } }
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes eq { 0%,100% { height: 6px; } 50% { height: 24px; } }
+@keyframes nudge { 50% { transform: scale(1.3); opacity: .5; } }
+.reduce *, .reduce *::before, .reduce *::after { animation: none !important; transition: none !important; }
+@media (prefers-reduced-motion: reduce) { .orb *, .orb { animation: none !important; transition: none !important; } }
+.reduce .orb[data-state='listening'] .ring.a { opacity: .6; transform: scale(1.3); }
+.reduce .orb[data-state='speaking'] .ring.a { opacity: .5; transform: scale(1.3); } .reduce .orb[data-state='speaking'] .ring.b { opacity: .3; transform: scale(1.5); }
+.reduce .orb[data-state='speaking'] .bars b:nth-child(odd) { height: 20px; }
+.reduce .orb[data-state='transcribing'] .arc circle { stroke-dasharray: 6 8; }
+
+/* one status line */
+.status { display: inline-flex; align-items: center; gap: var(--s2); min-height: 20px; max-width: 100%; }
+.status .w { display: inline-flex; align-items: center; gap: var(--s1); font-size: 0.875rem; line-height: 1.25rem; font-weight: 600; color: var(--ink); }
+.status .d { font-size: 0.75rem; line-height: 1rem; color: var(--bcm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.status .w, .center { --ink: var(--idle); }
+[data-c='run'] { --ink: var(--run); } [data-c='you'] { --ink: var(--you); } [data-c='need'] { --ink: var(--need); } [data-c='err'] { --ink: var(--err); } [data-c='idle'] { --ink: var(--idle); } [data-c='done'] { --ink: var(--done); }
+.orb[data-c], .status[data-c] { }
+.caption { font-size: 0.875rem; line-height: 1.25rem; color: var(--bc); max-width: 100%; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.caption .q { color: var(--bcm); font-size: 0.75rem; }
+.caption.live { color: var(--bcm); }
+.spk { display: flex; gap: var(--s1); }
+.hidden { display: none !important; }
+
+/* draft / typing zone (collapsed by default) */
+.zone { display: flex; flex-direction: column; gap: var(--s2); border-top: 1px solid var(--b3); padding-top: var(--s2); }
+.draft-row { display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.draft-row .txt { flex: 1; min-width: 0; font-size: 0.875rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.draft-row .tag { font-size: 0.6875rem; font-weight: 600; color: var(--you); display: inline-flex; gap: 4px; align-items: center; white-space: nowrap; }
+.field { display: flex; gap: var(--s2); align-items: flex-end; }
+.field textarea { flex: 1; min-height: 36px; max-height: 96px; resize: none; background: var(--b1); border: 1px solid var(--b3); border-radius: var(--radius-ctl); padding: 7px 10px; font-size: 0.875rem; line-height: 1.25rem; color: var(--bc); }
+.field textarea::placeholder { color: var(--bcm); }
+.hint { font-size: 0.75rem; line-height: 1rem; color: var(--bcm); margin: 0; }
+
+/* stop confirm + alert */
+.confirm { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--s2) var(--s3); padding: var(--s2) var(--s3); border: 1px solid var(--err); border-radius: var(--radius-ctl); background: color-mix(in srgb, var(--err) var(--tint), var(--b2)); font-size: 0.8125rem; }
+.confirm b { font-weight: 600; }
+.alert { display: flex; align-items: center; gap: var(--s2); padding: var(--s2) var(--s3); border-radius: var(--radius-ctl); border: 1px solid color-mix(in srgb, var(--err) 50%, transparent); background: color-mix(in srgb, var(--err) var(--tint), var(--b2)); font-size: 0.8125rem; }
+.alert.warn { border-color: color-mix(in srgb, var(--need) 50%, transparent); background: color-mix(in srgb, var(--need) var(--tint), var(--b2)); }
+.alert .msg { flex: 1; min-width: 0; }
+
+/* menu */
+.menu { position: absolute; z-index: 20; top: 44px; right: var(--s2); width: 248px; background: var(--b1); border: 1px solid var(--b3); border-radius: var(--radius-card); padding: var(--s1); box-shadow: 0 12px 32px rgb(0 0 0 / .35); }
+.menu h3 { margin: 6px 10px 2px; font-size: 0.6875rem; line-height: 1rem; font-weight: 600; color: var(--bcm); }
+.menu [role^='menuitem'] { width: 100%; display: flex; align-items: center; gap: var(--s2); min-height: 36px; padding: 0 10px; border: 0; border-radius: 8px; background: none; text-align: left; font-size: 0.8125rem; cursor: pointer; }
+.menu [role^='menuitem']:hover, .menu [role^='menuitem']:focus-visible { background: var(--hover); outline-offset: -2px; }
+.menu [aria-checked='true'] .chk { visibility: visible; } .menu .chk { visibility: hidden; margin-left: auto; }
+.menu [aria-disabled='true'] { opacity: .55; cursor: not-allowed; }
+.menu .k { margin-left: auto; font-size: 0.6875rem; color: var(--bcm); }
+.menu hr { border: 0; border-top: 1px solid var(--b3); margin: 4px 0; }
+
+/* groups overlay (prototype aid) */
+.show-groups .g { outline: 1px dashed var(--bcm); outline-offset: 3px; position: relative; }
+.show-groups .g::before { content: attr(data-g); position: absolute; top: -9px; left: 4px; font-size: 10px; background: var(--b2); color: var(--bcm); padding: 0 4px; z-index: 5; }
+
+/* narrow dock (container <= 560 px): single column, orb on top */
+@container dock (max-width: 560px) {
+  .dock-main { grid-template-columns: minmax(0, 1fr); justify-items: center; padding: 0 44px; gap: var(--s2); }
+  .side.l, .side.r { align-items: center; text-align: center; }
+  .dock-main .center { order: -1; }
+  .spk .lbl { display: none; }
+}
+
+/* ---- rail header (7.5rem) + tabs ---- */
+.rail { width: 380px; flex: none; height: 640px; display: flex; flex-direction: column; overflow: hidden; background: var(--b2); border: 1px solid var(--b3); border-radius: 0.75rem; container: rail / inline-size; }
+.rhead { flex: none; block-size: 7.5rem; padding: var(--s3); display: flex; flex-direction: column; gap: var(--s2); }
+.rid { block-size: 1.5rem; display: flex; align-items: center; gap: var(--s2); min-width: 0; }
+.mark { width: 20px; height: 20px; border-radius: 6px; flex: none; display: grid; place-items: center; font-size: 11px; font-weight: 700; background: var(--b3); }
+.rid h2 { margin: 0; flex: 1; min-width: 0; font-size: 1rem; line-height: 1.5rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pill { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px; border-radius: var(--radius-pill); font-size: 0.6875rem; font-weight: 500; border: 1px solid var(--b3); color: var(--bcm); white-space: nowrap; }
+.rtiles { flex: 1; min-height: 0; display: grid; grid-template-columns: 2fr repeat(var(--nb, 3), 1fr); gap: var(--s2); }
+.hero { --ink: var(--idle); min-width: 0; display: flex; align-items: center; gap: var(--s2); padding: 0 var(--s2); border-radius: var(--radius-card); border: 1px solid color-mix(in srgb, var(--ink) 45%, transparent); background: color-mix(in srgb, var(--ink) var(--tint), var(--b2)); }
+.hero .ic { width: 32px; height: 32px; border-radius: 10px; flex: none; display: grid; place-items: center; color: var(--ink); background: color-mix(in srgb, var(--ink) 18%, transparent); }
+.hero .ic .i { width: 18px; height: 18px; }
+.hero .ic.spin .i { animation: spin 1.4s linear infinite; }
+.hero .t { min-width: 0; display: flex; flex-direction: column; }
+.hero .t b { font-size: 0.9375rem; line-height: 1.25rem; font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hero .t span { font-size: 0.6875rem; line-height: 1rem; color: var(--bc); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stat { min-width: 0; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 2px; padding: 0 var(--s2); border-radius: var(--radius-card); background: color-mix(in srgb, var(--bc) 6%, var(--b2)); border: 1px solid var(--b3); }
+.stat.on { --ink: var(--run); background: color-mix(in srgb, var(--run) var(--tint), var(--b2)); border-color: color-mix(in srgb, var(--run) 40%, transparent); }
+.stat .n { font-size: 1rem; line-height: 1.25rem; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.stat .n small { font-size: 0.6875rem; font-weight: 500; color: var(--bcm); }
+.stat .l { display: inline-flex; align-items: center; gap: 3px; font-size: 0.6875rem; line-height: 1rem; font-weight: 500; color: var(--bcm); }
+@container rail (max-width: 350px) { .stat .l .i { display: none; } }
+.rtabs { flex: none; block-size: 2.5rem; padding: 0 var(--s3); display: flex; gap: var(--s1); border-bottom: 1px solid var(--b3); }
+.rtabs [role='tab'] { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px; border: 0; border-bottom: 2px solid transparent; background: none; font-size: 0.75rem; font-weight: 600; color: var(--bcm); cursor: pointer; }
+.rtabs [role='tab'][aria-selected='true'] { color: var(--bc); border-bottom-color: var(--you); }
+.rtabs [role='tab']:hover { color: var(--bc); }
+.cnt { min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; font-size: 0.6875rem; line-height: 16px; font-weight: 600; background: var(--b3); color: var(--bc); }
+.cnt.need { background: color-mix(in srgb, var(--need) var(--tint), var(--b2)); color: var(--need); border: 1px solid color-mix(in srgb, var(--need) 40%, transparent); line-height: 14px; }
+.rbody { flex: 1; padding: var(--s3); color: var(--bcm); font-size: 0.8125rem; }
+</style>
+</head>
+<body>
+<div class="proto-bar" role="toolbar" aria-label="Prototype controls (not part of the design)">
+  <fieldset><legend>Theme</legend><button data-theme-btn="dark" aria-pressed="true">Dark</button><button data-theme-btn="light" aria-pressed="false">Light</button></fieldset>
+  <fieldset><legend>Width</legend><button data-width="wide" aria-pressed="true">Wide dock</button><button data-width="narrow" aria-pressed="false">Narrow dock (400px)</button></fieldset>
+  <fieldset id="states"><legend>Dock state</legend></fieldset>
+  <fieldset><legend>Overlays</legend>
+    <button id="t-typing" aria-pressed="false">Typing open</button>
+    <button id="t-menu" aria-pressed="false">Menu open</button>
+    <button id="t-confirm" aria-pressed="false">Stop confirm</button>
+    <button id="t-draft" aria-pressed="false">Draft ready</button>
+    <button id="t-groups" aria-pressed="false">Show groups</button>
+    <button id="t-reduce" aria-pressed="false">Reduced motion</button>
+  </fieldset>
+  <fieldset id="hstates"><legend>Header</legend></fieldset>
+  <span class="note">Tap the orb or press Ctrl+Shift+Space (here: Ctrl+Shift+Space or Space on the orb).</span>
+</div>
+
+<div class="stage" id="stage">
+  <div class="col-main">
+    <div class="stage-fake" aria-hidden="true">
+      <div class="mini"><div class="orb sm" id="stageorb" data-state="idle"><span class="ring a"></span><span class="ring b"></span><button class="core" tabindex="-1"><span class="glyph"></span></button></div><span>Stage orb mirrors the dock orb (same state)</span></div>
+      3D stage (unchanged)
+    </div>
+    <section class="dock" aria-label="Command dock">
+      <div class="dock-card" role="group" aria-label="Command dock" id="dock">
+        <!-- corners: Type (secondary, collapsed) and More -->
+        <div class="corner l g" data-g="Mic">
+          <button class="btn ghost icon" id="typeBtn" aria-expanded="false" aria-controls="zone" aria-label="Type a message" data-tip="Type a message  Ctrl+Shift+T"><span id="typeIc"></span><span class="dot hidden" id="typeDot"></span></button>
+        </div>
+        <div class="corner r">
+          <button class="btn ghost icon" id="moreBtn" aria-haspopup="menu" aria-expanded="false" aria-controls="menu" aria-label="More: status, new session, microphone mode" data-tip="More"><span id="moreIc"></span></button>
+        </div>
+        <div class="menu hidden" id="menu" role="menu" aria-label="Dock menu">
+          <h3 id="mh1">Session</h3>
+          <button role="menuitem" id="mi-status"><span data-ic="activity" class="s"></span>Ask Ptah for status<span class="k">Ctrl+Shift+I</span></button>
+          <button role="menuitem" id="mi-new"><span data-ic="plus" class="s"></span>New session</button>
+          <hr />
+          <h3 id="mh2">Microphone mode</h3>
+          <div role="group" aria-labelledby="mh2" id="modes">
+            <button role="menuitemradio" aria-checked="true" data-mode="tap"><span data-ic="mic" class="s"></span>Tap to narrate<span class="chk" data-ic="check"></span></button>
+            <button role="menuitemradio" aria-checked="false" data-mode="ptt"><span data-ic="hand" class="s"></span>Push to talk<span class="chk" data-ic="check"></span></button>
+            <button role="menuitemradio" aria-checked="false" data-mode="free"><span data-ic="audio-lines" class="s"></span>Hands-free<span class="chk" data-ic="check"></span></button>
+          </div>
+          <p class="hint" id="modeNote" style="padding:2px 10px 6px" hidden>Finish or cancel the current narration to change the mode.</p>
+        </div>
+
+        <div class="dock-main">
+          <div class="side l g" data-g="Voice output" id="left">
+            <p class="caption" id="caption" aria-hidden="false"></p>
+          </div>
+          <div class="center g" data-g="Mic">
+            <div class="orb" id="orb" data-state="idle">
+              <span class="ring a"></span><span class="ring b"></span>
+              <svg class="arc" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="46"/></svg>
+              <div class="sats" id="sats" aria-hidden="true"></div>
+              <button class="core" id="orbBtn" aria-keyshortcuts="Control+Shift+Space" data-tip="">
+                <span class="glyph" id="orbGlyph"></span>
+                <span class="bars" aria-hidden="true"><b></b><b></b><b></b><b></b><b></b></span>
+              </button>
+            </div>
+            <div class="status" id="statusBox" role="status" aria-live="polite" data-c="idle"><span class="w" id="stW"></span><span class="d" id="stD"></span></div>
+          </div>
+          <div class="side r" id="right">
+            <div class="spk g hidden" data-g="Voice output" id="spk">
+              <button class="btn ghost" id="pauseBtn" data-tip="Pause Ptah's voice  Ctrl+Shift+."><span id="pauseIc"></span><span class="lbl" id="pauseLbl">Pause</span></button>
+              <button class="btn ghost" data-tip="Skip this reply  Ctrl+Shift+S" id="skipBtn"><span data-ic="skip-forward" class="s"></span><span class="lbl">Skip</span></button>
+              <button class="btn ghost" id="muteBtn" aria-pressed="false" data-tip="Mute Ptah's voice  Ctrl+Shift+M"><span id="muteIc"></span><span class="lbl">Mute</span></button>
+            </div>
+            <div class="g hidden" data-g="Work" id="stopWrap">
+              <button class="btn outline danger-o" id="stopBtn" data-tip="Stop all work (asks first)"><span data-ic="square" class="s"></span>Stop work</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="alert hidden" id="alert" role="alert"><span id="alIc"></span><span class="msg" id="alMsg"></span><button class="btn ghost" id="alBtn"></button></div>
+        <div class="confirm hidden" id="confirm" role="alertdialog" aria-labelledby="cfT" aria-describedby="cfD">
+          <span><b id="cfT">Stop all work?</b> <span id="cfD">3 agents stop now. Your last message stays in the chat.</span></span>
+          <span style="display:flex;gap:8px"><button class="btn outline" id="cfKeep">Keep working</button><button class="btn danger" id="cfStop">Stop work</button></span>
+        </div>
+
+        <div class="zone hidden" id="zone">
+          <div class="draft-row hidden" id="draftRow">
+            <span class="tag"><span data-ic="pencil-line" class="xs"></span>Draft</span>
+            <span class="txt" id="draftTxt"></span>
+            <button class="btn primary" id="draftSend"><span data-ic="send" class="s"></span>Send</button>
+            <button class="btn ghost icon" id="draftEdit" aria-label="Edit draft" data-tip="Edit draft"><span data-ic="pencil-line"></span></button>
+            <button class="btn ghost icon" id="draftDel" aria-label="Discard draft" data-tip="Discard draft"><span data-ic="x"></span></button>
+          </div>
+          <div class="field hidden" id="field">
+            <textarea id="ta" rows="1" aria-label="Type a message for Ptah" placeholder="Type a message for Ptah"></textarea>
+            <button class="btn primary" id="sendBtn" data-tip="Send  Enter"><span data-ic="send" class="s"></span>Send</button>
+          </div>
+          <p class="hint hidden" id="fuHint"><span data-ic="reply" class="xs"></span> Sent as a follow-up. Your work keeps running.</p>
+        </div>
+      </div>
+    </section>
+    <p class="note" id="stateNote"></p>
+  </div>
+
+  <aside class="rail" aria-label="Rail">
+    <header class="rhead" id="rhead"></header>
+    <div class="rtabs" role="tablist" aria-label="Rail views" id="rtabs"></div>
+    <div class="rbody">Panel content unchanged (approved rail design).</div>
+  </aside>
+</div>
+
+<script>
+const P = {
+ 'mic':'<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/>',
+ 'mic-off':'<line x1="2" x2="22" y1="2" y2="22"/><path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2"/><path d="M5 10v2a7 7 0 0 0 12 5"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/><line x1="12" x2="12" y1="19" y2="22"/>',
+ 'keyboard':'<rect width="20" height="16" x="2" y="4" rx="2"/><path d="M6 8h.001M10 8h.001M14 8h.001M18 8h.001M8 12h.001M12 12h.001M16 12h.001M7 16h10"/>',
+ 'chevron-down':'<path d="m6 9 6 6 6-6"/>',
+ 'ellipsis':'<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
+ 'square':'<rect width="14" height="14" x="5" y="5" rx="2"/>',
+ 'pause':'<rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/>',
+ 'play':'<polygon points="6 3 20 12 6 21 6 3"/>',
+ 'skip-forward':'<polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/>',
+ 'volume-2':'<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>',
+ 'volume-x':'<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/>',
+ 'send':'<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+ 'x':'<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+ 'audio-lines':'<path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/>',
+ 'loader':'<path d="M21 12a9 9 0 1 1-6.219-8.56"/>',
+ 'circle-alert':'<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>',
+ 'question':'<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
+ 'bot':'<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>',
+ 'clock':'<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+ 'hash':'<line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/>',
+ 'activity':'<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>',
+ 'check':'<path d="M20 6 9 17l-5-5"/>',
+ 'check-circle':'<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="m9 11 3 3L22 4"/>',
+ 'plus':'<path d="M5 12h14"/><path d="M12 5v14"/>',
+ 'hand':'<path d="M18 11V6a2 2 0 0 0-4 0v5"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/>',
+ 'cursor-input':'<path d="M5 4h1a3 3 0 0 1 3 3 3 3 0 0 1 3-3h1"/><path d="M13 20h-1a3 3 0 0 1-3-3 3 3 0 0 1-3 3H5"/><path d="M5 16H4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h1"/><path d="M13 8h7a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-7"/><path d="M9 7v10"/>',
+ 'pencil-line':'<path d="M12 20h9"/><path d="M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z"/>',
+ 'reply':'<polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/>',
+ 'circle':'<circle cx="12" cy="12" r="10"/>',
+ 'users':'<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+ 'sparkle':'<path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/>',
+ 'rotate':'<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>'
+};
+const ic = (n, c = '') => `<svg class="i ${c}" viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
+document.querySelectorAll('[data-ic]').forEach(e => { e.innerHTML = ic(e.dataset.ic, e.classList.contains('xs') ? 'xs' : e.classList.contains('s') ? 's' : ''); });
+const $ = id => document.getElementById(id);
+$('typeIc').innerHTML = ic('keyboard'); $('moreIc').innerHTML = ic('ellipsis');
+
+/* ---- model ---- */
+const S = {
+  state: 'idle', mode: 'tap', typing: false, menu: false, confirm: false, draft: '', muted: false, held: false, agents: 3, followUp: false,
+};
+const STATES = [
+  ['idle','Idle'],['listening','Listening'],['transcribing','Transcribing'],['speaking','Speaking'],['working','Working'],['needs','Needs you'],['error','Error'],['setup','No voice'],
+];
+const ORB = {
+  idle:         { c:'idle', g:'mic',        w:'Ready',        d:'Tap or Ctrl+Shift+Space to talk', tip:'Start talking  Ctrl+Shift+Space' },
+  listening:    { c:'you',  g:'mic',        w:'Listening',    d:'Tap again when you are done',      tip:'Finish  Ctrl+Shift+Space' },
+  transcribing: { c:'you',  g:'cursor-input',w:'Transcribing',d:'Turning your words into text',     tip:'Transcribing, please wait' },
+  speaking:     { c:'run',  g:'audio-lines',w:'Ptah is speaking', d:'Tap to talk, Ptah pauses',     tip:'Talk over Ptah  Ctrl+Shift+Space' },
+  working:      { c:'run',  g:'activity',   w:'Working',      d:'3 agents. Tap to add a follow-up', tip:'Add a follow-up  Ctrl+Shift+Space' },
+  needs:        { c:'need', g:'question',   w:'Ptah needs you', d:'1 question waiting. Tap to answer', tip:'Go to the question' },
+  error:        { c:'err',  g:'mic-off',    w:'Microphone blocked', d:'Tap to retry',                tip:'Retry the microphone' },
+  setup:        { c:'need', g:'mic-off',    w:'Voice not set up', d:'Tap to open Voice settings',    tip:'Open Voice settings' },
+};
+const CAP = {
+  listening: 'Compare the three providers on cost and latency, and then',
+  transcribing: 'Compare the three providers on cost and latency, and then summarise…',
+  speaking: 'The cheapest is the local model, but it is about twice as slow on long prompts. The hosted option…',
+};
+const SAMPLE = 'Compare the three providers on cost and latency, and then summarise the trade-offs.';
+
+/* ---- render ---- */
+function render() {
+  const s = S.state, o = ORB[s];
+  const orb = $('orb'), stage = $('stageorb');
+  [orb, stage].forEach(e => { e.dataset.state = s; e.style.setProperty('--ink', `var(--${o.c === 'you' ? 'you' : o.c})`); });
+  if (s === 'speaking' && S.held) orb.dataset.held = ''; else delete orb.dataset.held;
+  $('orbGlyph').innerHTML = ic(o.g); stage.querySelector('.glyph').innerHTML = ic(o.g, 'xs');
+  // satellites: one per agent, max 4
+  const n = s === 'working' ? Math.min(S.agents, 4) : 0;
+  $('sats').innerHTML = Array.from({length:n}, (_, i) => `<i style="transform:rotate(${i * 360 / n}deg) translateY(-50px)"></i>`).join('');
+  const orbLabel = `${o.w}. ${o.d}`;
+  $('orbBtn').setAttribute('aria-label', orbLabel);
+  $('orbBtn').dataset.tip = o.tip;
+  $('orbBtn').setAttribute('aria-busy', s === 'transcribing');
+  // single status line
+  let w = o.w, d = o.d;
+  if (s === 'speaking') { w = S.held ? 'Voice paused' : 'Ptah is speaking'; d = S.agents && S.followUp ? '3 agents still working' : '2 more sentences queued'; }
+  if (S.draft && (s === 'idle')) { w = 'Draft ready'; d = 'Send it, or tap to add more'; }
+  if (S.muted && s === 'idle') d = 'Ptah’s voice is muted';
+  $('stW').innerHTML = (s === 'transcribing' ? ic('loader','s') : '') + w; $('stD').textContent = d;
+  $('statusBox').dataset.c = (S.draft && s === 'idle') ? 'you' : o.c;
+  // caption (left of the orb)
+  const cap = $('caption');
+  const capText = (s === 'listening' || s === 'transcribing' || s === 'speaking') ? CAP[s] : '';
+  cap.className = 'caption' + (s === 'listening' ? ' live' : '');
+  cap.innerHTML = capText ? capText + (s === 'speaking' ? ' <span class="q">+2</span>' : '') : '';
+  // right: voice output controls only while Ptah speaks; Mute only then (D35)
+  const speaking = s === 'speaking';
+  $('spk').classList.toggle('hidden', !speaking);
+  $('pauseIc').innerHTML = ic(S.held ? 'play' : 'pause', 's'); $('pauseLbl').textContent = S.held ? 'Resume' : 'Pause';
+  $('muteIc').innerHTML = ic(S.muted ? 'volume-x' : 'volume-2', 's'); $('muteBtn').setAttribute('aria-pressed', S.muted);
+  // work: Stop only while work runs (D9)
+  const running = s === 'working' || (s === 'speaking' && S.followUp);
+  $('stopWrap').classList.toggle('hidden', !running || S.confirm);
+  $('confirm').classList.toggle('hidden', !(running && S.confirm));
+  // alert
+  const al = $('alert');
+  if (s === 'error') { al.className = 'alert'; $('alIc').innerHTML = ic('circle-alert','s'); $('alMsg').textContent = 'Microphone access is blocked. Allow it in system settings, then retry.'; $('alBtn').textContent = 'Voice settings'; }
+  else if (s === 'setup') { al.className = 'alert warn'; $('alIc').innerHTML = ic('mic-off','s'); $('alMsg').textContent = 'Add a speech provider to talk to Ptah. You can still type.'; $('alBtn').textContent = 'Open Voice settings'; }
+  else al.className = 'alert hidden';
+  // zone: collapsed unless typing or a draft exists
+  const showDraftRow = !!S.draft && !S.typing;
+  $('zone').classList.toggle('hidden', !(S.typing || showDraftRow));
+  $('draftRow').classList.toggle('hidden', !showDraftRow);
+  $('field').classList.toggle('hidden', !S.typing);
+  const fu = s === 'working' || S.followUp;
+  $('fuHint').classList.toggle('hidden', !(S.typing && fu));
+  $('ta').placeholder = fu ? 'Add a follow-up. It never interrupts the work.' : 'Type a message for Ptah';
+  $('draftTxt').textContent = S.draft;
+  $('typeBtn').setAttribute('aria-expanded', S.typing);
+  $('typeDot').classList.toggle('hidden', !(S.draft && !S.typing && false));
+  $('sendBtn').innerHTML = ic('send','s') + (fu ? 'Send follow-up' : 'Send');
+  $('sendBtn').dataset.tip = (fu ? 'Sends as a follow-up' : 'Send') + '  Enter';
+  // menu
+  $('menu').classList.toggle('hidden', !S.menu); $('moreBtn').setAttribute('aria-expanded', S.menu);
+  const locked = ['listening','transcribing'].includes(s);
+  document.querySelectorAll('#modes [role=menuitemradio]').forEach(b => { b.setAttribute('aria-checked', b.dataset.mode === S.mode); locked ? b.setAttribute('aria-disabled','true') : b.removeAttribute('aria-disabled'); });
+  $('modeNote').hidden = !locked;
+  // buttons pressed
+  $('states').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b.dataset.s === s));
+  $('t-typing').setAttribute('aria-pressed', S.typing); $('t-menu').setAttribute('aria-pressed', S.menu); $('t-confirm').setAttribute('aria-pressed', S.confirm); $('t-draft').setAttribute('aria-pressed', !!S.draft);
+  $('stateNote').textContent = NOTES[s];
+}
+const NOTES = {
+  idle: 'Idle: hairline ring breathes slowly. One status line. No Stop, no Pause/Skip/Mute. The keyboard icon (top left) opens typing; the three dots (top right) open the menu.',
+  listening: 'Listening: gold ripples that reach farther as you speak louder; your live words appear left of the orb. Tap again to finish. The mode in the menu is locked.',
+  transcribing: 'Transcribing: rotating dashed arc. Orb not actionable (aria-busy). Words stay editable in the draft afterwards.',
+  speaking: 'Speaking (Ptah TTS): blue equaliser inside the orb and slow outward rings; sentence left, Pause / Skip / Mute right (Mute exists only now). Tapping the orb to talk holds Ptah’s voice (D3).',
+  working: 'Working: dots orbit the orb, one per agent (max 4). Stop work appears right, with confirmation. Tap the orb to dictate a follow-up; the typing field also sends follow-ups. Never aborts.',
+  needs: 'Needs input: solid pulsing orange ring and a question glyph. Tapping the orb jumps to the pending card in the rail.',
+  error: 'Error: dashed red ring, mic-off glyph, alert row with a settings link. Tap retries.',
+  setup: 'No voice provider: dashed orange ring. Tap opens Voice settings. Typing still works.',
+};
+
+/* ---- actions ---- */
+function orbAct() {
+  const s = S.state;
+  if (S.menu) { S.menu = false; }
+  if (s === 'idle') { S.state = 'listening'; S.followUp = false; }
+  else if (s === 'listening') { S.state = 'transcribing'; render(); setTimeout(() => { S.draft = SAMPLE; S.state = S.followUp ? 'working' : 'idle'; render(); }, 1300); return; }
+  else if (s === 'speaking') { S.followUp = S.followUp; S.prev = 'speaking'; S.state = 'listening'; }
+  else if (s === 'working') { S.followUp = true; S.state = 'listening'; }
+  else if (s === 'needs') { $('stateNote').textContent = 'Jumped to the pending question card in the rail.'; return; }
+  else if (s === 'error') S.state = 'idle';
+  else if (s === 'setup') { $('stateNote').textContent = 'Opens Voice settings.'; return; }
+  render();
+}
+$('orbBtn').onclick = orbAct;
+document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === 'Space') { e.preventDefault(); orbAct(); }
+  else if (e.key === 'Escape') {
+    if (S.menu) { S.menu = false; render(); $('moreBtn').focus(); }
+    else if (S.confirm) { S.confirm = false; render(); $('stopBtn').focus(); }
+    else if (S.state === 'listening') { S.state = 'idle'; render(); }
+    else if (S.typing) { S.typing = false; render(); $('typeBtn').focus(); }
+  }
+});
+$('orbBtn').addEventListener('keydown', e => { if (e.key === ' ' && !e.ctrlKey) { e.preventDefault(); orbAct(); } });
+$('typeBtn').onclick = () => { S.typing = !S.typing; if (S.typing && S.draft) { $('ta').value = S.draft; } render(); if (S.typing) $('ta').focus(); };
+$('moreBtn').onclick = () => { S.menu = !S.menu; render(); if (S.menu) $('mi-status').focus(); };
+$('menu').addEventListener('keydown', e => {
+  const items = [...$('menu').querySelectorAll('[role^=menuitem]')]; const i = items.indexOf(document.activeElement);
+  if (e.key === 'ArrowDown') { e.preventDefault(); items[(i + 1) % items.length].focus(); }
+  if (e.key === 'ArrowUp') { e.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
+});
+$('modes').addEventListener('click', e => { const b = e.target.closest('[data-mode]'); if (b && !b.hasAttribute('aria-disabled')) { S.mode = b.dataset.mode; render(); } });
+$('mi-new').onclick = $('mi-status').onclick = () => { S.menu = false; render(); $('moreBtn').focus(); };
+$('pauseBtn').onclick = () => { S.held = !S.held; render(); };
+$('muteBtn').onclick = () => { S.muted = !S.muted; render(); };
+$('skipBtn').onclick = () => { S.state = S.followUp ? 'working' : 'idle'; S.held = false; render(); };
+$('stopBtn').onclick = () => { S.confirm = true; render(); $('cfKeep').focus(); };
+$('cfKeep').onclick = () => { S.confirm = false; render(); $('stopBtn').focus(); };
+$('cfStop').onclick = () => { S.confirm = false; S.state = 'idle'; S.followUp = false; render(); $('orbBtn').focus(); };
+$('draftSend').onclick = () => { S.draft = ''; render(); };
+$('draftDel').onclick = () => { S.draft = ''; render(); };
+$('draftEdit').onclick = () => { S.typing = true; render(); $('ta').value = S.draft; $('ta').focus(); };
+$('sendBtn').onclick = send;
+$('ta').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
+function send() { $('ta').value = ''; S.draft = ''; S.typing = false; render(); $('typeBtn').focus(); }
+$('alBtn').onclick = () => { $('stateNote').textContent = 'Opens Voice settings.'; };
+
+/* ---- switchers ---- */
+$('states').insertAdjacentHTML('beforeend', STATES.map(([k, l]) => `<button data-s="${k}" aria-pressed="false">${l}</button>`).join(''));
+$('states').addEventListener('click', e => {
+  const b = e.target.closest('[data-s]'); if (!b) return;
+  S.state = b.dataset.s; S.confirm = false; S.menu = false; S.held = false; S.followUp = b.dataset.s === 'working'; render();
+});
+$('t-typing').onclick = () => { S.typing = !S.typing; render(); };
+$('t-menu').onclick = () => { S.menu = !S.menu; render(); };
+$('t-confirm').onclick = () => { if (!S.confirm) { S.state = 'working'; S.followUp = true; } S.confirm = !S.confirm; render(); };
+$('t-draft').onclick = () => { S.draft = S.draft ? '' : SAMPLE; if (S.state === 'listening') S.state = 'idle'; render(); };
+$('t-groups').onclick = e => { const on = document.body.classList.toggle('show-groups'); e.currentTarget.setAttribute('aria-pressed', on); };
+$('t-reduce').onclick = e => { const on = document.body.classList.toggle('reduce'); e.currentTarget.setAttribute('aria-pressed', on); };
+document.querySelectorAll('[data-theme-btn]').forEach(b => b.onclick = () => { document.documentElement.dataset.theme = b.dataset.themeBtn; document.querySelectorAll('[data-theme-btn]').forEach(x => x.setAttribute('aria-pressed', x === b)); });
+document.querySelectorAll('[data-width]').forEach(b => b.onclick = () => { $('stage').classList.toggle('narrow', b.dataset.width === 'narrow'); document.querySelectorAll('[data-width]').forEach(x => x.setAttribute('aria-pressed', x === b)); });
+
+/* mock mic level while listening */
+setInterval(() => { const o = $('orb'); o.style.setProperty('--lvl', S.state === 'listening' ? (0.3 + 0.7 * Math.abs(Math.sin(Date.now() / 260))).toFixed(2) : 0); }, 120);
+
+/* ---- rail header ---- */
+const H = {
+  idle:   { name:'Ptah', kind:'Orchestrator', mark:'A', c:'idle', ic:'circle', word:'Idle', sub:'4m ago', stats:[['users','Agents','0','',false],['clock','Elapsed','—','',false,true]] },
+  working:{ name:'Ptah', kind:'Orchestrator', mark:'A', c:'run', ic:'loader', spin:true, word:'Working', sub:'3 agents', stats:[['users','Agents','3','/5',true],['clock','Elapsed','12m 4s','',false],['hash','Tokens','48.2k','',false]] },
+  needs:  { name:'Ptah', kind:'Orchestrator', mark:'A', c:'need', ic:'question', word:'Needs you', sub:'1 question', stats:[['users','Agents','0','/5',false],['clock','Elapsed','12m 4s','',false],['hash','Tokens','48.2k','',false]], tabNeed:1 },
+  done:   { name:'Refactor settings page', kind:'Child session', mark:'A', c:'done', ic:'check-circle', word:'Done', sub:'Ran 6m 8s', stats:[['clock','Ran','6m 8s','',false],['hash','Tokens','92.4k','',false],['activity','Cost','$0.31','',false]] },
+  err:    { name:'Run migration tests', kind:'CLI lane', mark:'C', c:'err', ic:'circle-alert', word:'Failed', sub:'Exit 1, 2m ago', stats:[['clock','Ran','3m 2s','',false],['hash','Tokens','12.1k','',false]] },
+};
+let hk = 'working';
+$('hstates').insertAdjacentHTML('beforeend', Object.keys(H).map(k => `<button data-h="${k}" aria-pressed="${k === hk}">${k === 'needs' ? 'Needs you' : k[0].toUpperCase() + k.slice(1)}</button>`).join(''));
+$('hstates').addEventListener('click', e => { const b = e.target.closest('[data-h]'); if (b) { hk = b.dataset.h; renderHeader(); } });
+function renderHeader() {
+  const h = H[hk]; const stats = h.stats.filter(x => !x[5]);
+  $('hstates').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b.dataset.h === hk));
+  $('rhead').innerHTML = `
+    <div class="rid"><span class="mark" role="img" aria-label="Provider: Anthropic">${h.mark}</span><h2 title="${h.name}">${h.name}</h2><span class="pill">${h.kind}</span></div>
+    <div class="rtiles" style="--nb:${stats.length}" role="group" aria-label="Status and statistics">
+      <div class="hero" style="--ink:var(--${h.c})" role="status" aria-label="${h.word}, ${h.sub}"><span class="ic ${h.spin ? 'spin' : ''}">${ic(h.ic)}</span><div class="t"><b>${h.word}</b><span>${h.sub}</span></div></div>
+      ${stats.map(([i, l, v, sm, on]) => `<div class="stat ${on ? 'on' : ''}" role="group" aria-label="${l}: ${v}${sm}"><span class="n">${v}${sm ? `<small>${sm}</small>` : ''}</span><span class="l">${ic(i, 'xs')}${l}</span></div>`).join('')}
+    </div>`;
+  $('rtabs').innerHTML = [['Live', 'activity', h.tabNeed], ['Work', 'users', 4], ['Stats', 'hash'], ['Display', 'sparkle', 2]].map(([t, i, c], x) => `<button role="tab" aria-selected="${x === 0}" tabindex="${x === 0 ? 0 : -1}">${ic(i, 's')}${t}${c ? `<span class="cnt ${t === 'Live' && c ? 'need' : ''}">${c}</span>` : ''}</button>`).join('');
+}
+/* deep link for screenshots: #state=speaking&theme=light&typing=1&menu=1&confirm=1&draft=1&narrow=1&h=needs */
+(() => { const q = new URLSearchParams(location.hash.slice(1)); if (q.get('theme')) document.documentElement.dataset.theme = q.get('theme');
+  if (q.get('state')) S.state = q.get('state'); S.followUp = S.state === 'working'; if (q.get('typing')) S.typing = true; if (q.get('menu')) S.menu = true;
+  if (q.get('confirm')) { S.confirm = true; } if (q.get('draft')) S.draft = SAMPLE; if (q.get('narrow')) $('stage').classList.add('narrow'); if (q.get('h')) hk = q.get('h'); })();
+render(); renderHeader();
+</script>
+</body>
+</html>

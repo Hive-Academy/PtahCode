@@ -18,6 +18,7 @@ import {
   type DocFile,
   type ExcludedTaskFolder,
   type TaskEstimate,
+  type TaskPrSkipReason,
   type TaskStatus,
   type TaskType,
   type TaskValidationIssue,
@@ -444,4 +445,46 @@ export function isTaskExclusionReason(
 /** Explanation sentence for a typed exclusion reason. Never empty. */
 export function taskExclusionReasonLabel(reason: TaskExclusionReason): string {
   return TASK_EXCLUSION_REASON_LABELS[reason];
+}
+
+/** Label and explanation for one reason the pull-request check skipped a task. */
+interface TaskPrSkipReasonCopy {
+  readonly label: string;
+  readonly sentence: string;
+}
+
+/**
+ * Copy for the excluded-folders drawer's pull-request check block (0a.7). Keys
+ * follow `TASK_PR_SKIP_REASONS`; the carrier filename comes from `CARRIER_FILE`.
+ */
+export const TASK_PR_SKIP_REASON_COPY: Record<
+  TaskPrSkipReason,
+  TaskPrSkipReasonCopy
+> = {
+  'no-session-link': {
+    label: 'No session link',
+    sentence: 'No chat session is linked, so there is no branch to look up.',
+  },
+  'no-branch': {
+    label: 'No branch',
+    sentence: 'The linked session has no branch name.',
+  },
+  'invalid-frontmatter': {
+    label: 'Invalid task file',
+    sentence: `${CARRIER_FILE} has no valid frontmatter, so its status cannot be read.`,
+  },
+  'ineligible-status': {
+    label: 'Not in progress or review',
+    sentence: 'Only in-progress, in-review and done tasks are checked.',
+  },
+};
+
+/** Short label for a pull-request check skip reason. Never empty. */
+export function taskPrSkipReasonLabel(reason: TaskPrSkipReason): string {
+  return TASK_PR_SKIP_REASON_COPY[reason].label;
+}
+
+/** Explanation sentence for a pull-request check skip reason. Never empty. */
+export function taskPrSkipReasonSentence(reason: TaskPrSkipReason): string {
+  return TASK_PR_SKIP_REASON_COPY[reason].sentence;
 }

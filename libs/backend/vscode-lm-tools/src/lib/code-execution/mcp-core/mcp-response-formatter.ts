@@ -1783,6 +1783,11 @@ function agentListRow(agent: CliDetectionResult): Record<string, string> {
 /**
  * Format ptah_agent_list result as a markdown table.
  *
+ * `now` only matters with `limits` attached; it defaults to the real clock
+ * so production rendering is unaffected, and lets a caller (a test) pin the
+ * clock instead of leaving the plan-limits/alternatives sections to silently
+ * drift against a fixed evidence fixture as real time passes.
+ *
  * Without `limits` the output is the pre-plan-limits text, byte for byte.
  * With `limits` a `Limit state` column is appended last, and the
  * `### Plan limits` and `### Alternatives by limit state` sections follow the
@@ -1793,6 +1798,7 @@ export function formatAgentList(
   agents: CliDetectionResult[],
   roles?: readonly string[],
   limits?: readonly AgentLimit[],
+  now = Date.now(),
 ): string {
   try {
     const rolesBlock =
@@ -1810,7 +1816,7 @@ export function formatAgentList(
         const row = agentListRow(agent);
         if (limits === undefined) return [row];
         const limit = findAgentLimit(limits, agent);
-        const states = limit ? formatLimitStatusLines(limit) : ['unknown (limit lookup failed)'];
+        const states = limit ? formatLimitStatusLines(limit, now) : ['unknown (limit lookup failed)'];
         return states.map((state) => ({ ...row, 'Limit state': state }));
       });
       listed = json2md([
@@ -1830,9 +1836,9 @@ export function formatAgentList(
     // An empty roster has no lanes to tabulate: §5.1 lists only the
     // alternatives section after the roles line.
     if (agents.length === 0) {
-      return `${listed}\n\n${formatAlternatives(limits)}`;
+      return `${listed}\n\n${formatAlternatives(limits, { now })}`;
     }
-    return `${listed}\n\n${formatPlanLimitsSection(limits)}\n\n${formatAlternatives(limits)}`;
+    return `${listed}\n\n${formatPlanLimitsSection(limits, now)}\n\n${formatAlternatives(limits, { now })}`;
   } catch {
     return fallbackJson(agents);
   }

@@ -74,6 +74,15 @@ export function enqueueLaneCompletionOutcome(
       MAX_OUTCOME_MODEL_LENGTH,
     );
     const resolvedEffort = normalizeOutcomeValue(reportedSession?.effort, MAX_OUTCOME_EFFORT_LENGTH);
+    const failureClass = classifyLaneFailureClass({
+      verdict: signal.verdict,
+      status: info.status,
+      failureKind: info.failureKind,
+      authMatched,
+      rateLimited,
+    });
+    const usageLimitStop =
+      failureClass === 'usage-limit' && info.stopReason === 'usage-limit';
     recorder.recordLaneCompletion({
       runId,
       executorKind: info.cli === 'ptah-cli' ? 'ptah-cli' : 'cli',
@@ -118,13 +127,18 @@ export function enqueueLaneCompletionOutcome(
       // Outcome rows predate the `stopped` verdict: a caller stop stays a
       // `failed` row whose status is `stopped`.
       verdict: signal.verdict === 'stopped' ? 'failed' : signal.verdict,
-      failureClass: classifyLaneFailureClass({
-        verdict: signal.verdict,
-        status: info.status,
-        failureKind: info.failureKind,
-        authMatched,
-        rateLimited,
-      }),
+      failureClass,
+      // Only a reset the lane's own error text gave is persisted: a reset the
+      // plan-limit ledger supplied is not a parsed reset and stays null here.
+      limitWindowKind: usageLimitStop ? info.stopWindowKind ?? null : null,
+      limitResetAt:
+        usageLimitStop &&
+        info.stopResetSource === 'error-derived' &&
+        typeof info.stopResetAt === 'number' &&
+        Number.isFinite(info.stopResetAt) &&
+        info.stopResetAt > 0
+          ? Math.round(info.stopResetAt)
+          : null,
       startedAt: Number.isFinite(startedAt) ? startedAt : null,
       endedAt: Number.isFinite(endedAt) ? endedAt : Date.now(),
       durationMs: signal.durationMs,

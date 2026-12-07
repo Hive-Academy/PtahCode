@@ -393,6 +393,10 @@ import {
       [excludedCount]="store.excludedCount()"
       [excludedFolders]="store.excludedFolders()"
       [namesUnavailable]="store.excludedNamesUnavailable()"
+      [prSkipCounts]="store.prScanStatus()?.skipped ?? null"
+      [prLastScanAt]="store.prScanStatus()?.lastScanAt ?? null"
+      [prScanError]="store.prScanError()"
+      [prScanPending]="store.prScanPending()"
       (sweepClosed)="store.clearSweep()"
       (sweepConfirmed)="confirmSweep()"
       (exclusionsClosed)="closeExclusions()"
@@ -547,10 +551,12 @@ export class TasksViewComponent {
 
   protected openExclusions(): void {
     this.exclusionsOpen.set(true);
+    void this.store.loadPrScanStatus();
   }
 
   protected closeExclusions(): void {
     this.exclusionsOpen.set(false);
+    this.store.releasePrScanStatus();
   }
 
   protected openPalette(): void {

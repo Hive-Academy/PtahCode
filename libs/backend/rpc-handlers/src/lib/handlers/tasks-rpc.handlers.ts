@@ -22,7 +22,9 @@
  *   1. Zod-parses params (tasks-rpc.schema.ts) → RpcUserError('INVALID_PARAMS').
  *   2. Resolves + normalizes the workspace root (param ?? active workspace) and
  *      gates a caller-SUPPLIED root through `isAuthorizedWorkspace` →
- *      RpcUserError('UNAUTHORIZED_WORKSPACE'). See `resolveRoot`.
+ *      RpcUserError('UNAUTHORIZED_WORKSPACE'). See `resolveRoot`. The five
+ *      per-task reads also admit a registered sibling worktree, read-only and
+ *      index-free. See `resolveTaskRoot`.
  *   3. Warms the index lazily when the method relies on the derived index.
  *   4. Delegates to the owning task service.
  *   5. Sanitizes failures — never forwards raw fs error messages (which carry
@@ -41,8 +43,12 @@ import type {
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
 import {
+  TASK_FOLDER_VISIBILITY_TOKEN,
   TASK_SPECS_TOKENS,
+  canonicalPath,
   normalizeWorkspaceRoot,
+  pathIdentity,
+  type ITaskFolderVisibility,
   type TaskIndexService,
   type TaskDigestService,
   type TaskIndexChangeEvent,
@@ -62,6 +68,7 @@ import {
 } from '@ptah-extension/shared/schemas';
 import {
   MAX_SAVED_TASK_VIEWS,
+  TASK_PR_SKIP_REASONS,
   TASK_STATUSES,
   labelKey,
   type RpcMethodName,
@@ -109,6 +116,11 @@ import {
   type TasksGetViewsResult,
   type TasksSaveViewsParams,
   type TasksSaveViewsResult,
+  type TasksRowsParams,
+  type TasksRowsResult,
+  type TasksPrScanStatusParams,
+  type TasksPrScanStatusResult,
+  type TaskPrSkipReason,
 } from '@ptah-extension/shared';
 import {
   TasksListParamsSchema,
@@ -130,8 +142,36 @@ import {
   TasksDoctorPlanParamsSchema,
   TasksGetViewsParamsSchema,
   TasksSaveViewsParamsSchema,
+  TasksRowsParamsSchema,
+  TasksPrScanStatusParamsSchema,
 } from './tasks-rpc.schema';
 import { isAuthorizedWorkspace } from '../utils/workspace-authorization';
+
+/**
+ * `TASK_END_TOKENS.PR_SCAN_STATUS` from `@ptah-extension/task-end-hook`,
+ * mirrored as the same `Symbol.for` key so this library does not import that
+ * one. The two strings must stay identical.
+ */
+const PR_SCAN_STATUS_TOKEN = Symbol.for('PtahTaskEndPrScanStatus');
+
+/** The part of `PrReconcileScanStatusHolder` that `tasks:prScanStatus` reads. */
+interface PrScanStatusReader {
+  get(workspaceRoot: string): {
+    readonly at: number;
+    readonly skipped: Readonly<Record<string, number>>;
+  } | null;
+}
+
+/** Which checkout a per-task read was admitted for (see `resolveTaskRoot`). */
+interface TaskRootAdmission {
+  readonly root: string;
+  readonly scope: 'open' | 'sibling';
+  /** The open workspace folder that admitted the request. */
+  readonly openRoot: string;
+}
+
+/** Branch prefix of task-hygiene batch worktrees; never admitted as a root. */
+const HYGIENE_BRANCH_PREFIX = 'chore/task-hygiene-';
 
 /**
  * Last path segment, for either separator.
@@ -288,6 +328,8 @@ export class TasksRpcHandlers {
     'tasks:doctorPlan',
     'tasks:getViews',
     'tasks:saveViews',
+    'tasks:rows',
+    'tasks:prScanStatus',
   ] as const satisfies readonly RpcMethodName[];
 
   constructor(
@@ -311,6 +353,19 @@ export class TasksRpcHandlers {
     private readonly tasksSettings: TasksSettings,
     @inject(TASK_SPECS_TOKENS.TASK_DIGEST)
     private readonly digest: TaskDigestService,
+    /**
+     * Lists the repository's registered worktrees so the per-task reads can
+     * admit a sibling worktree (TASK_2026_2412 0f.3). Optional and trailing:
+     * unbound, only the open folder is admitted, as before.
+     */
+    @inject(TASK_FOLDER_VISIBILITY_TOKEN, { isOptional: true })
+    private readonly visibility: ITaskFolderVisibility | null = null,
+    /**
+     * Last PR reconcile scan per root (TASK_2026_2416, 0a.7). Optional and
+     * trailing: hosts without the task-end hook answer "not scanned".
+     */
+    @inject(PR_SCAN_STATUS_TOKEN, { isOptional: true })
+    private readonly prScanStatus: PrScanStatusReader | null = null,
   ) {
     // Push every derived-index change to all webviews.
     this.index.onDidChangeIndex((event) => {
@@ -338,6 +393,61 @@ export class TasksRpcHandlers {
     this.registerDoctorPlan();
     this.registerGetViews();
     this.registerSaveViews();
+    this.registerRows();
+    this.registerPrScanStatus();
+  }
+
+  /**
+   * `tasks:rows` — the index rows for the named folders only (0a.1-0a.3).
+   *
+   * Reads the same `index.list` as `tasks:list`, so each row carries the same
+   * effective status. A named folder with no row (deleted, or now excluded)
+   * is reported in `missing` so the board can drop it.
+   */
+  private registerRows(): void {
+    this.rpcHandler.registerMethod<TasksRowsParams, TasksRowsResult>(
+      'tasks:rows',
+      async (params) => {
+        const parsed = this.parse(TasksRowsParamsSchema, params);
+        const root = this.resolveRoot(parsed.workspaceRoot);
+        const wanted = [...new Set(parsed.folderNames)];
+        try {
+          await this.index.ensureStarted(root);
+          const { tasks } = await this.index.list(root);
+          const requested = new Set(wanted);
+          const rows = tasks.filter((task) => requested.has(task.folderName));
+          const found = new Set(rows.map((task) => task.folderName));
+          return {
+            rows,
+            missing: wanted.filter((name) => !found.has(name)),
+          };
+        } catch (error: unknown) {
+          throw this.sanitize(error, 'tasks:rows', 'Failed to read task rows.');
+        }
+      },
+    );
+  }
+
+  /**
+   * `tasks:prScanStatus` — the last PR reconcile scan's skip counts (0a.7),
+   * zero-filled over the four reasons the drawer shows. Unbound holder or no
+   * finished scan → `{ lastScanAt: null, skipped: null }`.
+   */
+  private registerPrScanStatus(): void {
+    this.rpcHandler.registerMethod<
+      TasksPrScanStatusParams,
+      TasksPrScanStatusResult
+    >('tasks:prScanStatus', async (params) => {
+      const parsed = this.parse(TasksPrScanStatusParamsSchema, params);
+      const root = this.resolveRoot(parsed.workspaceRoot);
+      const status = this.prScanStatus?.get(root) ?? null;
+      if (!status) return { lastScanAt: null, skipped: null };
+      const skipped = {} as Record<TaskPrSkipReason, number>;
+      for (const reason of TASK_PR_SKIP_REASONS) {
+        skipped[reason] = status.skipped[reason] ?? 0;
+      }
+      return { lastScanAt: status.at, skipped };
+    });
   }
 
   /**
@@ -661,9 +771,11 @@ export class TasksRpcHandlers {
       'tasks:get',
       async (params) => {
         const parsed = this.parse(TasksGetParamsSchema, params);
-        const root = this.resolveRoot(parsed.workspaceRoot);
+        const { root, scope } = await this.resolveTaskRoot(parsed.workspaceRoot);
         try {
-          await this.index.ensureStarted(root);
+          // A sibling worktree is read from disk only: starting its index
+          // would watch it and write a README into a checkout we only read.
+          if (scope === 'open') await this.index.ensureStarted(root);
           const task = await this.index.getDetail(root, parsed.taskId);
           return { task };
         } catch (error: unknown) {
@@ -678,9 +790,9 @@ export class TasksRpcHandlers {
       'tasks:getDigest',
       async (params) => {
         const parsed = this.parse(TasksGetDigestParamsSchema, params);
-        const root = this.resolveRoot(parsed.workspaceRoot);
+        const { root, scope } = await this.resolveTaskRoot(parsed.workspaceRoot);
         try {
-          await this.index.ensureStarted(root);
+          if (scope === 'open') await this.index.ensureStarted(root);
           const digest = await this.digest.getDigest(root, parsed.taskId);
           return { digest };
         } catch (error: unknown) {
@@ -708,9 +820,9 @@ export class TasksRpcHandlers {
       TasksGetArtifactResult
     >('tasks:getArtifact', async (params) => {
       const parsed = this.parse(TasksGetArtifactParamsSchema, params);
-      const root = this.resolveRoot(parsed.workspaceRoot);
+      const { root, scope } = await this.resolveTaskRoot(parsed.workspaceRoot);
       try {
-        await this.index.ensureStarted(root);
+        if (scope === 'open') await this.index.ensureStarted(root);
         const content = await this.index.readArtifact(
           root,
           parsed.taskId,
@@ -731,7 +843,7 @@ export class TasksRpcHandlers {
     this.rpcHandler.registerMethod<TasksReadFolderMarkdownParams, TasksReadFolderMarkdownResult>(
       'tasks:readFolderMarkdown', async (params) => {
         const parsed = this.parse(TasksReadFolderMarkdownParamsSchema, params);
-        const root = this.resolveRoot(parsed.workspaceRoot);
+        const { root } = await this.resolveTaskRoot(parsed.workspaceRoot);
         return this.index.readFolderMarkdown(root, parsed.taskId, parsed.file);
       },
     );
@@ -741,7 +853,7 @@ export class TasksRpcHandlers {
     this.rpcHandler.registerMethod<TasksListFolderEntriesParams, TasksListFolderEntriesResult>(
       'tasks:listFolderEntries', async (params) => {
         const parsed = this.parse(TasksListFolderEntriesParamsSchema, params);
-        const root = this.resolveRoot(parsed.workspaceRoot);
+        const { root } = await this.resolveTaskRoot(parsed.workspaceRoot);
         return this.index.listFolderEntries(root, parsed.taskId, parsed.directory);
       },
     );
@@ -1478,6 +1590,98 @@ export class TasksRpcHandlers {
       );
     }
     return normalizeWorkspaceRoot(root);
+  }
+
+  /**
+   * Root admission for the five per-task READS only (`get`, `getDigest`,
+   * `getArtifact`, `readFolderMarkdown`, `listFolderEntries`; TASK_2026_2412
+   * Comp 16A, D17). A task lives only in its worktree until it merges, so the
+   * session inspector must be able to read it there.
+   *
+   * An open folder itself is `scope: 'open'`, exactly as {@link resolveRoot}.
+   * Otherwise the request is matched against the registered worktrees of the
+   * open folders' repositories: both sides are `realpath`ed and compared for
+   * equality (lower-cased on Windows), so a subdirectory of a sibling, an
+   * unregistered path or a path that does not exist never matches.
+   * Task-hygiene worktrees are batch deliveries, not tasks, and never match.
+   *
+   * A match is `scope: 'sibling'` with the REGISTERED path as `root` (never
+   * the caller's spelling) and the admitting open folder as `openRoot`.
+   * Callers must keep sibling reads index-free (D18). This also holds for a
+   * worktree nested INSIDE an open folder (the default `.claude-worktrees/`
+   * layout): it is classified before the lexical "inside an open folder"
+   * fallback, so reading it never starts an index, a watcher or a README
+   * write there.
+   *
+   * Any other path inside an open folder keeps `scope: 'open'`, as before.
+   * Only a path outside every open folder is retried against a fresh worktree
+   * list, for a worktree created after the cached list; a nested path uses the
+   * cached list, which the link resolver refreshes before it names a worktree.
+   * Everything else is refused.
+   *
+   * Every workspace-level, bulk or write method keeps {@link resolveRoot}.
+   */
+  private async resolveTaskRoot(
+    requested: string | undefined,
+  ): Promise<TaskRootAdmission> {
+    if (
+      requested === undefined ||
+      this.visibility === null ||
+      this.isOpenFolder(requested)
+    ) {
+      const root = this.resolveRoot(requested);
+      return { root, scope: 'open', openRoot: root };
+    }
+
+    const inside = isAuthorizedWorkspace(requested, this.workspace);
+    const target = await canonicalPath(requested);
+    if (target !== null) {
+      const match =
+        (await this.findSiblingWorktree(target, false)) ??
+        (inside ? null : await this.findSiblingWorktree(target, true));
+      if (match) return match;
+    }
+    if (inside) {
+      const root = this.resolveRoot(requested);
+      return { root, scope: 'open', openRoot: root };
+    }
+    throw new RpcUserError(
+      'Access denied: workspace path is not an open folder.',
+      'UNAUTHORIZED_WORKSPACE',
+    );
+  }
+
+  /** Whether `requested` names an open folder itself (not a path inside one). */
+  private isOpenFolder(requested: string): boolean {
+    const identity = pathIdentity(requested);
+    return this.workspace
+      .getWorkspaceFolders()
+      .some((folder) => pathIdentity(folder) === identity);
+  }
+
+  /** One pass over every open folder's registered worktrees. */
+  private async findSiblingWorktree(
+    target: string,
+    refresh: boolean,
+  ): Promise<TaskRootAdmission | null> {
+    if (this.visibility === null) return null;
+    for (const folder of this.workspace.getWorkspaceFolders()) {
+      const described = await this.visibility.describeWorktrees(
+        folder,
+        refresh ? { refresh: true } : undefined,
+      );
+      if (!described.listed) continue;
+      for (const worktree of described.worktrees) {
+        if ((worktree.branch ?? '').startsWith(HYGIENE_BRANCH_PREFIX)) continue;
+        if ((await canonicalPath(worktree.path)) !== target) continue;
+        return {
+          root: normalizeWorkspaceRoot(worktree.path),
+          scope: 'sibling',
+          openRoot: normalizeWorkspaceRoot(folder),
+        };
+      }
+    }
+    return null;
   }
 
   /** Zod-parse or throw a structured INVALID_PARAMS user error. */

@@ -8,6 +8,7 @@ import {
 import {
   SessionOrganizationInputError,
   SessionOrganizationService,
+  toSessionOrganizationSummary,
   type SessionOrganizationChange,
   type SessionOrganizationMetadataReader,
 } from './session-organization.service';
@@ -1134,5 +1135,63 @@ describe('SessionOrganizationService', () => {
       expect(h.store.deleteSession).toHaveBeenCalledWith(KEY, SESSION);
       expect(h.store.onDidOpen).not.toHaveBeenCalled();
     });
+  });
+});
+
+// ── toSessionOrganizationSummary task link lookup (TASK_2026_2412 S1) ────────
+
+describe('toSessionOrganizationSummary task links', () => {
+  const stored: StoredOrganization = {
+    sessionId: 's-1',
+    priority: 'normal',
+    status: 'active',
+    pinned: false,
+    worktreePath: '/repo/worktrees/a',
+    branch: 'feat/a',
+    parentSessionId: null,
+    forkOfSessionId: null,
+    startedBy: 'user',
+    updatedAt: 1,
+    tasks: [
+      { taskId: 'TASK_WT', role: 'primary', source: 'user', createdAt: 1, autoRule: null, autoEvidence: null },
+      { taskId: 'TASK_GONE', role: 'primary', source: 'user', createdAt: 2, autoRule: null, autoEvidence: null },
+      { taskId: 'TASK_UNKNOWN', role: 'primary', source: 'user', createdAt: 3, autoRule: null, autoEvidence: null },
+    ],
+    prLinks: [],
+    todos: null,
+  };
+
+  it('passes a resolution through, marks missing, and leaves unknown links unresolved', () => {
+    const resolution = {
+      resolvedFrom: 'worktree' as const,
+      root: '/repo/worktrees/a',
+      branch: 'feat/a',
+      searchedWorktrees: 1,
+    };
+    const lookup = jest.fn((taskId: string) =>
+      taskId === 'TASK_WT' ? resolution : taskId === 'TASK_GONE' ? ('missing' as const) : undefined,
+    );
+
+    const summary = toSessionOrganizationSummary(stored, 0, lookup);
+
+    expect(lookup).toHaveBeenCalledWith('TASK_WT', '/repo/worktrees/a');
+    expect(summary.tasks[0]).toEqual(
+      expect.objectContaining({ taskId: 'TASK_WT', missing: false, resolution }),
+    );
+    expect(summary.tasks[1]).toEqual(
+      expect.objectContaining({ taskId: 'TASK_GONE', missing: true }),
+    );
+    expect(summary.tasks[1]).not.toHaveProperty('resolution');
+    expect(summary.tasks[2]).toEqual(
+      expect.objectContaining({ taskId: 'TASK_UNKNOWN', missing: false }),
+    );
+    expect(summary.tasks[2]).not.toHaveProperty('resolution');
+  });
+
+  it('without a lookup marks nothing missing and adds no resolution', () => {
+    const summary = toSessionOrganizationSummary(stored, 0);
+
+    expect(summary.tasks.map((t) => t.missing)).toEqual([false, false, false]);
+    expect(summary.tasks.some((t) => 'resolution' in t)).toBe(false);
   });
 });

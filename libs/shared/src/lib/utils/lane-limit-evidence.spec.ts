@@ -12,6 +12,7 @@ import {
   type LaneLimitVerdict,
   type LaneStopSignal,
 } from './lane-limit-evidence';
+import type { PlanWindowKind } from '../types/plan-limit.types';
 import type { LaneLimitState } from './plan-limits';
 
 const NOW = Date.UTC(2026, 11, 5, 12, 0, 0);
@@ -37,6 +38,29 @@ const usageLimitStop = (at: number, stopResetAt?: number): LaneStopSignal => ({
   stopReason: 'usage-limit',
   at,
   ...(stopResetAt !== undefined && { stopResetAt }),
+});
+
+const parsedStop = (
+  at: number,
+  stopResetAt: number,
+  stopWindowKind?: PlanWindowKind,
+): LaneStopSignal => ({
+  ...usageLimitStop(at, stopResetAt),
+  stopResetSource: 'error-derived',
+  ...(stopWindowKind !== undefined && { stopWindowKind }),
+});
+const ledgerStop = (at: number, stopResetAt: number): LaneStopSignal => ({
+  ...usageLimitStop(at, stopResetAt),
+  stopResetSource: 'ledger',
+});
+const parsedOutcome = (
+  endedAt: number,
+  limitResetAt: number,
+  limitWindowKind: PlanWindowKind | null = null,
+): Outcome => ({
+  ...usageLimitOutcome(endedAt),
+  limitResetAt,
+  limitWindowKind,
 });
 
 function derive(
@@ -319,6 +343,292 @@ describe('deriveLaneLimitVerdict', () => {
       });
     });
   });
+
+  describe('R21.1: a parsed reset overrides a known engine state', () => {
+    it('R1: confirmed-room + an error-derived stop reset is at-limit until that reset', () => {
+      const verdict = derive({
+        engine: { state: 'confirmed-room', basis: 'windows' },
+        stops: [parsedStop(NOW - 5 * MIN, NOW + 3 * HOUR)],
+      });
+      expect(verdict).toEqual({
+        verdict: 'at-limit',
+        basis: 'recent-failure',
+        provenance: 'error-derived',
+        resetsAt: NOW + 3 * HOUR,
+        usageLimitFailures: 1,
+        lastUsageLimitAt: NOW - 5 * MIN,
+      });
+    });
+
+    it('R1: near-limit + an outcome limitResetAt is at-limit until that reset', () => {
+      const verdict = derive({
+        engine: { state: 'near-limit', basis: 'windows', resetsAt: NOW + HOUR },
+        outcomes: [parsedOutcome(NOW - 5 * MIN, NOW + 2 * HOUR)],
+      });
+      expect(verdict).toEqual({
+        verdict: 'at-limit',
+        basis: 'recent-failure',
+        provenance: 'error-derived',
+        resetsAt: NOW + 2 * HOUR,
+        usageLimitFailures: 1,
+        lastUsageLimitAt: NOW - 5 * MIN,
+      });
+    });
+
+    it('D1 (PR #1680 regression): confirmed-room + a ledger or unsourced stop reset: the engine stands', () => {
+      for (const stop of [
+        ledgerStop(NOW - 5 * MIN, NOW + 3 * HOUR),
+        usageLimitStop(NOW - 5 * MIN, NOW + 3 * HOUR),
+      ]) {
+        const verdict = derive({
+          engine: { state: 'confirmed-room', basis: 'windows' },
+          stops: [stop],
+        });
+        expect(verdict).toEqual({
+          verdict: 'confirmed-room',
+          basis: 'windows',
+          usageLimitFailures: 1,
+          lastUsageLimitAt: NOW - 5 * MIN,
+        });
+      }
+    });
+
+    it('R1 has no freshness gate: a days-old stop with a future weekly reset overrides', () => {
+      const verdict = derive({
+        engine: { state: 'confirmed-room', basis: 'windows' },
+        stops: [parsedStop(NOW - 3 * DAY, NOW + 2 * DAY, 'weekly')],
+      });
+      expect(verdict).toEqual({
+        verdict: 'at-limit',
+        basis: 'recent-failure',
+        provenance: 'error-derived',
+        resetsAt: NOW + 2 * DAY,
+        windowKind: 'weekly',
+        usageLimitFailures: 0,
+      });
+    });
+
+    it('R3: engine at-limit with a later engine reset reports the earlier local reset and keeps its basis', () => {
+      const verdict = derive({
+        engine: { state: 'at-limit', basis: 'windows', resetsAt: NOW + 5 * HOUR },
+        stops: [parsedStop(NOW - 5 * MIN, NOW + 2 * HOUR, 'five_hour')],
+      });
+      expect(verdict).toEqual({
+        verdict: 'at-limit',
+        basis: 'windows',
+        resetsAt: NOW + 2 * HOUR,
+        windowKind: 'five_hour',
+        usageLimitFailures: 1,
+        lastUsageLimitAt: NOW - 5 * MIN,
+      });
+      expect(verdict.provenance).toBeUndefined();
+    });
+
+    it('R3: engine at-limit with an earlier engine reset keeps the engine reset', () => {
+      const verdict = derive({
+        engine: { state: 'at-limit', basis: 'owner-evidence', resetsAt: NOW + HOUR },
+        stops: [parsedStop(NOW - 5 * MIN, NOW + 2 * HOUR, 'weekly')],
+      });
+      expect(verdict).toEqual({
+        verdict: 'at-limit',
+        basis: 'owner-evidence',
+        resetsAt: NOW + HOUR,
+        usageLimitFailures: 1,
+        lastUsageLimitAt: NOW - 5 * MIN,
+      });
+    });
+
+    it('R3 boundary: equal resets report the engine reset with no windowKind', () => {
+      const verdict = derive({
+        engine: { state: 'at-limit', basis: 'windows', resetsAt: NOW + HOUR },
+        stops: [parsedStop(NOW - 5 * MIN, NOW + HOUR, 'weekly')],
+      });
+      expect(verdict.resetsAt).toBe(NOW + HOUR);
+      expect(verdict.windowKind).toBeUndefined();
+    });
+
+    it('R3: an elapsed engine reset yields to a future local reset', () => {
+      const verdict = derive({
+        engine: { state: 'at-limit', basis: 'windows', resetsAt: NOW - MIN },
+        stops: [parsedStop(NOW - 5 * MIN, NOW + 2 * HOUR, 'weekly')],
+      });
+      expect(verdict).toMatchObject({
+        verdict: 'at-limit',
+        basis: 'windows',
+        resetsAt: NOW + 2 * HOUR,
+        windowKind: 'weekly',
+      });
+    });
+
+    it('R3: engine at-limit with no reset adopts the local reset', () => {
+      const verdict = derive({
+        engine: { state: 'at-limit', basis: 'cooldown' },
+        outcomes: [parsedOutcome(NOW - 5 * MIN, NOW + 2 * HOUR, 'five_hour')],
+      });
+      expect(verdict).toEqual({
+        verdict: 'at-limit',
+        basis: 'cooldown',
+        resetsAt: NOW + 2 * HOUR,
+        windowKind: 'five_hour',
+        usageLimitFailures: 1,
+        lastUsageLimitAt: NOW - 5 * MIN,
+      });
+    });
+
+    it('R4: engine at-limit with only a ledger reset is the engine verdict', () => {
+      const verdict = derive({
+        engine: { state: 'at-limit', basis: 'windows', resetsAt: NOW + 5 * HOUR },
+        stops: [ledgerStop(NOW - 5 * MIN, NOW + 2 * HOUR)],
+      });
+      expect(verdict.resetsAt).toBe(NOW + 5 * HOUR);
+      expect(verdict.basis).toBe('windows');
+    });
+
+    it('a passed parsed reset does not override a known engine state', () => {
+      const verdict = derive({
+        engine: { state: 'confirmed-room', basis: 'windows' },
+        stops: [parsedStop(NOW - 2 * HOUR, NOW - HOUR)],
+      });
+      expect(verdict.verdict).toBe('confirmed-room');
+    });
+  });
+
+  describe('R5: outcome resets with an unknown engine', () => {
+    it('an outcome with a passed limitResetAt is the cutoff: reset-passed, no estimated re-block', () => {
+      const verdict = derive({
+        outcomes: [parsedOutcome(NOW - 30 * MIN, NOW - 10 * MIN)],
+      });
+      expect(verdict).toEqual({
+        verdict: 'unknown',
+        basis: 'none',
+        usageLimitFailures: 1,
+        lastUsageLimitAt: NOW - 30 * MIN,
+        expired: 'reset-passed',
+      });
+    });
+
+    it('a stop signal before an outcome-passed reset is cleared too', () => {
+      const verdict = derive({
+        outcomes: [parsedOutcome(NOW - 30 * MIN, NOW - 10 * MIN)],
+        stops: [usageLimitStop(NOW - 20 * MIN)],
+      });
+      expect(verdict.verdict).toBe('unknown');
+      expect(verdict.expired).toBe('reset-passed');
+    });
+
+    it('an outcome with a future limitResetAt gives at-limit until that reset', () => {
+      const verdict = derive({
+        outcomes: [parsedOutcome(NOW - 30 * MIN, NOW + 4 * HOUR, 'five_hour')],
+      });
+      expect(verdict).toEqual({
+        verdict: 'at-limit',
+        basis: 'recent-failure',
+        provenance: 'error-derived',
+        resetsAt: NOW + 4 * HOUR,
+        windowKind: 'five_hour',
+        usageLimitFailures: 1,
+        lastUsageLimitAt: NOW - 30 * MIN,
+      });
+    });
+
+    it('a ledger stop reset still blocks an unknown engine (any source)', () => {
+      const verdict = derive({ stops: [ledgerStop(NOW - 5 * MIN, NOW + HOUR)] });
+      expect(verdict).toMatchObject({ verdict: 'at-limit', resetsAt: NOW + HOUR });
+    });
+
+    it('Requirement 6: an outcome row older than the window that still blocks is not counted', () => {
+      const verdict = derive({
+        outcomes: [
+          {
+            ...parsedOutcome(NOW - 2 * DAY, NOW + 3 * DAY, 'weekly'),
+            verdict: 'unverified',
+          },
+        ],
+        windowMs: DAY,
+      });
+      expect(verdict).toEqual({
+        verdict: 'at-limit',
+        basis: 'recent-failure',
+        provenance: 'error-derived',
+        resetsAt: NOW + 3 * DAY,
+        windowKind: 'weekly',
+        usageLimitFailures: 0,
+      });
+      // lastSuccessAt comes from in-window rows only.
+      expect(verdict.lastSuccessAt).toBeUndefined();
+    });
+
+    it('one run that left an outcome and a stop, both with the reset, counts once', () => {
+      const verdict = derive({
+        outcomes: [parsedOutcome(NOW - 5 * MIN, NOW + HOUR, 'five_hour')],
+        stops: [parsedStop(NOW - 5 * MIN, NOW + HOUR)],
+      });
+      expect(verdict.usageLimitFailures).toBe(1);
+    });
+  });
+
+  describe('windowKind propagation', () => {
+    it('on a reset tie, the record that names a window wins (a restored stop has none)', () => {
+      for (const engine of [
+        { state: 'unknown', basis: 'none' },
+        { state: 'confirmed-room', basis: 'windows' },
+      ] as const) {
+        const verdict = derive({
+          engine,
+          stops: [parsedStop(NOW - 5 * MIN, NOW + HOUR)],
+          outcomes: [parsedOutcome(NOW - 5 * MIN, NOW + HOUR, 'weekly_model')],
+        });
+        expect(verdict.windowKind).toBe('weekly_model');
+        // The other way round: the stop names the window, the row does not.
+        expect(
+          derive({
+            engine,
+            outcomes: [parsedOutcome(NOW - 5 * MIN, NOW + HOUR)],
+            stops: [parsedStop(NOW - 5 * MIN, NOW + HOUR, 'weekly_model')],
+          }).windowKind,
+        ).toBe('weekly_model');
+      }
+    });
+
+    it('the latest reset supplies the windowKind', () => {
+      const verdict = derive({
+        stops: [
+          parsedStop(NOW - 5 * MIN, NOW + HOUR, 'five_hour'),
+          parsedStop(NOW - 10 * MIN, NOW + 3 * DAY, 'weekly'),
+        ],
+      });
+      expect(verdict).toMatchObject({ resetsAt: NOW + 3 * DAY, windowKind: 'weekly' });
+    });
+
+    it('the estimated branch takes windowKind from the newest active signal', () => {
+      const verdict = derive({
+        stops: [
+          { ...usageLimitStop(NOW - 20 * MIN), stopWindowKind: 'monthly' },
+          { ...usageLimitStop(NOW - 5 * MIN), stopWindowKind: 'overage' },
+        ],
+      });
+      expect(verdict).toMatchObject({
+        verdict: 'at-limit',
+        resetEstimated: true,
+        windowKind: 'overage',
+      });
+    });
+
+    it('no windowKind when the record names none', () => {
+      expect(derive({ stops: [usageLimitStop(NOW - 5 * MIN)] }).windowKind).toBeUndefined();
+      expect(
+        derive({ outcomes: [parsedOutcome(NOW - 5 * MIN, NOW + HOUR)] }).windowKind,
+      ).toBeUndefined();
+    });
+
+    it('an engine verdict that stands carries no windowKind', () => {
+      const verdict = derive({
+        engine: { state: 'near-limit', basis: 'windows' },
+        stops: [{ ...usageLimitStop(NOW - 5 * MIN), stopWindowKind: 'weekly' }],
+      });
+      expect(verdict.windowKind).toBeUndefined();
+    });
+  });
 });
 
 describe('currentLaneLimitVerdict (PR #1680 review)', () => {
@@ -339,7 +649,9 @@ describe('currentLaneLimitVerdict (PR #1680 review)', () => {
     expect(currentLaneLimitVerdict(known, NOW + 500)).toBe(known);
     const estimated = derive({ outcomes: [usageLimitOutcome(NOW - MIN)] });
     expect(estimated.resetEstimated).toBe(true);
-    expect(currentLaneLimitVerdict(estimated, NOW + DAY)).toBe(estimated);
+    // D5: an estimated reset still ahead is left alone (it used to be left
+    // alone at any `now`; past the block it now expires, see below).
+    expect(currentLaneLimitVerdict(estimated, NOW + MIN)).toBe(estimated);
     const engine: LaneLimitVerdict = {
       verdict: 'at-limit',
       basis: 'windows',
@@ -347,6 +659,63 @@ describe('currentLaneLimitVerdict (PR #1680 review)', () => {
       usageLimitFailures: 0,
     };
     expect(currentLaneLimitVerdict(engine, NOW + DAY)).toBe(engine);
+  });
+
+  describe('D5: an estimated verdict re-read later', () => {
+    // Derived from a failure 10 minutes before NOW: estimated reset at +5 min.
+    const estimated = derive({
+      stops: [{ ...usageLimitStop(NOW - 10 * MIN), stopWindowKind: 'five_hour' }],
+    });
+
+    it('inside the block with the estimate behind now: still at-limit, resetsAt clamped to now', () => {
+      expect(estimated.resetsAt).toBe(NOW + 5 * MIN);
+      const later = NOW + 30 * MIN; // 40 minutes after the failure
+      expect(currentLaneLimitVerdict(estimated, later)).toEqual({
+        ...estimated,
+        resetsAt: later,
+      });
+    });
+
+    it('once the block has elapsed: unknown / block-elapsed with every reset field stripped', () => {
+      const later = NOW + 51 * MIN; // 61 minutes after the failure
+      expect(currentLaneLimitVerdict(estimated, later)).toEqual({
+        verdict: 'unknown',
+        basis: 'none',
+        usageLimitFailures: 1,
+        lastUsageLimitAt: NOW - 10 * MIN,
+        expired: 'block-elapsed',
+      });
+      // The same answer deriveLaneLimitVerdict gives at that time.
+      expect(
+        derive({
+          stops: [{ ...usageLimitStop(NOW - 10 * MIN), stopWindowKind: 'five_hour' }],
+          now: later,
+        }),
+      ).toMatchObject({ verdict: 'unknown', expired: 'block-elapsed' });
+    });
+
+    it('the block boundary is inclusive (<=)', () => {
+      const atBoundary = NOW - 10 * MIN + RECENT_FAILURE_BLOCK_MS;
+      expect(currentLaneLimitVerdict(estimated, atBoundary).expired).toBe('block-elapsed');
+      expect(currentLaneLimitVerdict(estimated, atBoundary - 1).verdict).toBe('at-limit');
+    });
+  });
+
+  it('a passed known reset strips windowKind as well', () => {
+    const weekly = derive({
+      engine: { state: 'confirmed-room', basis: 'windows' },
+      stops: [parsedStop(NOW - MIN, NOW + 1_000, 'weekly')],
+    });
+    expect(weekly.windowKind).toBe('weekly');
+    const re = currentLaneLimitVerdict(weekly, NOW + 1_500);
+    expect(re).toEqual({
+      verdict: 'unknown',
+      basis: 'none',
+      usageLimitFailures: 1,
+      lastUsageLimitAt: NOW - MIN,
+      expired: 'reset-passed',
+    });
+    expect('windowKind' in re).toBe(false);
   });
 });
 

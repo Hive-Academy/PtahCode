@@ -78,7 +78,11 @@ export async function reconcileScanPass(
         worktreePath: stored.worktreePath, branch: stored.branch,
         prNumber: stored.prNumber, prUrl: stored.prUrl, merged: true,
         sessionIds: deps.listTaskLinks(root, taskId).map((link) => link.sessionId),
-        autoRemoveMergedWorktreeAndBranch, bypassBackoff: true,
+        autoRemoveMergedWorktreeAndBranch: stored.linked && autoRemoveMergedWorktreeAndBranch,
+        bypassBackoff: true,
+        // Carry forward the stored run's own linked flag: a resumed run may
+        // be either an automatic (linked) or evidence-only (unlinked) run.
+        linked: stored.linked,
       } satisfies TaskCloseOutRequest;
       const record = await deps.resumeStored(stored, request);
       resumed++;

@@ -22,6 +22,56 @@ export interface ITaskFolderVisibility {
    * hint that keeps it from being contended.
    */
   listBeyondWorkspace(workspaceRoot: string): Promise<readonly string[]>;
+
+  /**
+   * The repository's OTHER registered worktrees and the task folder names each
+   * one holds on disk (TASK_2026_2412 Comp 15A).
+   *
+   * Local only: it reads `git worktree list` and each worktree's `.ptah/specs`
+   * directory, and never touches the network. `workspaceRoot`'s own worktree
+   * is left out; the main worktree stays in the list with `isMain: true` when
+   * `workspaceRoot` is a linked worktree.
+   *
+   * NEVER THROWS: when git cannot list the worktrees the result is
+   * `{ listed: false, worktrees: [] }`, so a caller can tell "no other
+   * worktree" apart from "could not check". `refresh: true` skips the cache
+   * once, for a worktree created after the cache filled.
+   */
+  describeWorktrees(
+    workspaceRoot: string,
+    options?: DescribeWorktreesOptions,
+  ): Promise<WorktreeTaskFolders>;
+}
+
+/** Options for {@link ITaskFolderVisibility.describeWorktrees}. */
+export interface DescribeWorktreesOptions {
+  /** Read git and the disk again even when a cached answer is still fresh. */
+  readonly refresh?: boolean;
+}
+
+/** One registered worktree and the task folders on its disk. */
+export interface WorktreeTaskFolderEntry {
+  /** The path git registered for the worktree, as `git worktree list` prints it. */
+  readonly path: string;
+  /** Checked-out branch; `null` for a detached or unknown HEAD. */
+  readonly branch: string | null;
+  /** `true` for the repository's main worktree (the first entry git lists). */
+  readonly isMain: boolean;
+  /** Directory names under the worktree's `.ptah/specs`; empty when absent or unreadable. */
+  readonly folderNames: readonly string[];
+  /**
+   * `true` when the worktree's `.ptah/specs` could not be read, so an empty
+   * `folderNames` proves nothing about it. Absent when the read succeeded or
+   * the directory does not exist.
+   */
+  readonly unreadable?: true;
+}
+
+/** Result of {@link ITaskFolderVisibility.describeWorktrees}. */
+export interface WorktreeTaskFolders {
+  /** `false` when `git worktree list` failed, so `worktrees` says nothing. */
+  readonly listed: boolean;
+  readonly worktrees: readonly WorktreeTaskFolderEntry[];
 }
 
 /** DI token — defined beside the port (the `TASK_INDEX_NOTIFIER_TOKEN` pattern). */
@@ -39,5 +89,9 @@ export const TASK_FOLDER_VISIBILITY_TOKEN = Symbol.for(
 export class NoOpTaskFolderVisibility implements ITaskFolderVisibility {
   async listBeyondWorkspace(): Promise<readonly string[]> {
     return [];
+  }
+
+  async describeWorktrees(): Promise<WorktreeTaskFolders> {
+    return { listed: false, worktrees: [] };
   }
 }

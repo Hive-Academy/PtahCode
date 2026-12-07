@@ -5466,6 +5466,155 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       });
     });
 
+    describe('stop window kind and reset provenance', () => {
+      const stopFields = (agentId: string) => {
+        const info = manager.findAgentInfo(agentId);
+        return {
+          stopReason: info?.stopReason,
+          stopResetAt: info?.stopResetAt,
+          stopWindowKind: info?.stopWindowKind,
+          stopResetSource: info?.stopResetSource,
+        };
+      };
+
+      it('marks a Codex "try again at" reset as parsed, with no window kind', async () => {
+        laneOwners.ownerForLane.mockReturnValue(codexAccount);
+        const agentId = await spawnLane('codex');
+
+        sdkControls.emitOutput(
+          "You've hit your usage limit. Upgrade to Pro or try again at 5:05 PM.\n",
+        );
+        sdkControls.resolve(1);
+        await settle();
+
+        expect(stopFields(agentId)).toEqual({
+          stopReason: 'usage-limit',
+          stopResetAt: expect.any(Number),
+          stopWindowKind: undefined,
+          stopResetSource: 'error-derived',
+        });
+      });
+
+      it('rounds a fractional-second parsed reset to integer milliseconds', async () => {
+        laneOwners.ownerForLane.mockReturnValue(antigravityAccount);
+        const agentId = await spawnLane('antigravity', 'claude-opus-5-5-medium');
+
+        sdkControls.emitOutput(
+          '\n⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 1h2m3.1234s.\n',
+        );
+        sdkControls.resolve(1);
+        await settle();
+
+        const fields = stopFields(agentId);
+        expect(fields.stopReason).toBe('usage-limit');
+        expect(fields.stopResetSource).toBe('error-derived');
+        expect(typeof fields.stopResetAt).toBe('number');
+        expect(Number.isInteger(fields.stopResetAt)).toBe(true);
+      });
+
+      it('marks a reset that only the ledger supplied as ledger-sourced', async () => {
+        const reset = Date.now() + 60_000;
+        laneOwners.ownerForLane.mockReturnValue(codexAccount);
+        planLimits.snapshotFor.mockReturnValue({
+          owner: codexAccount,
+          windows: [],
+          ownerEvidence: [],
+          cooldown: { until: reset, observedAt: Date.now() },
+        });
+        const agentId = await spawnLane('codex');
+
+        sdkControls.emitOutput('HTTP 429 Too Many Requests\n');
+        sdkControls.resolve(1);
+        await settle();
+
+        expect(stopFields(agentId)).toEqual({
+          stopReason: 'usage-limit',
+          stopResetAt: reset,
+          stopWindowKind: undefined,
+          stopResetSource: 'ledger',
+        });
+      });
+
+      it.each([
+        ['opencode', 'Error: Free usage exceeded for this model\n'],
+        [
+          'grok',
+          'You’ve reached your free Grok Build usage limit for now. Get SuperGrok for much higher limits, or try again later: https://grok.com/supergrok?referrer=grok-build\n',
+        ],
+      ] as const)('stamps neither field on a %s quota hit', async (cli, text) => {
+        laneOwners.ownerForLane.mockReturnValue(owner(cli, 'cli-store'));
+        const agentId = await spawnLane(cli);
+
+        sdkControls.emitOutput(text);
+        sdkControls.resolve(1);
+        await settle();
+
+        expect(stopFields(agentId)).toEqual({
+          stopReason: 'usage-limit',
+          stopResetAt: undefined,
+          stopWindowKind: undefined,
+          stopResetSource: undefined,
+        });
+        expect(manager.getStatus(agentId)).toHaveProperty('failureKind', 'quota');
+      });
+
+      it('stamps no provenance on a session-mismatch exit that also matched a limit', async () => {
+        const callbacks: Array<(segment: CliOutputSegment) => void> = [];
+        Object.assign(sdkControls.handle, {
+          onSegment: (cb: (segment: CliOutputSegment) => void) => {
+            callbacks.push(cb);
+          },
+        });
+        laneOwners.ownerForLane.mockReturnValue(owner('anthropic', 'account'));
+        const agentId = await spawnLane('ptah-cli');
+
+        for (const cb of callbacks) {
+          cb({
+            type: 'error',
+            content: 'session-mismatch: OpenCode resumed a different session',
+          });
+        }
+        sdkControls.emitOutput('Weekly limit reached ∙ resets 5pm\n');
+        sdkControls.resolve(1);
+        await settle();
+
+        const fields = stopFields(agentId);
+        expect(fields.stopReason).toBe('session-mismatch');
+        expect(fields.stopResetSource).toBeUndefined();
+        expect(fields.stopWindowKind).toBeUndefined();
+      });
+
+      it('clears both fields when the conversation continues', async () => {
+        const continuable = createMockSdkHandle({ supportsContinuation: true });
+        const { agentId } = await manager.spawnFromSdkHandle(continuable.handle, {
+          task: 'Task',
+          cli: 'ptah-cli',
+          workingDirectory: '/workspace/root',
+          ptahCliName: 'Lane',
+          ptahCliId: 'ptah-cli-1',
+          expectsMcp: false,
+        });
+        manager.recordQuotaOwner(agentId, owner('anthropic', 'account'));
+        continuable.emitOutput('Weekly limit reached ∙ resets 5pm\n');
+        continuable.resolve(1);
+        await settle();
+        expect(stopFields(agentId)).toMatchObject({
+          stopReason: 'usage-limit',
+          stopResetSource: 'error-derived',
+          stopWindowKind: 'weekly',
+        });
+
+        await manager.continueConversation(agentId, 'second turn');
+
+        expect(stopFields(agentId)).toEqual({
+          stopReason: undefined,
+          stopResetAt: undefined,
+          stopWindowKind: undefined,
+          stopResetSource: undefined,
+        });
+      });
+    });
+
     describe('ptah-cli lanes are classified by their owner provider', () => {
       const spawnPtahCliLane = async (
         laneOwner?: QuotaOwnerRef,
@@ -5548,6 +5697,22 @@ describe('AgentProcessManager - SDK Execution Path', () => {
           anthropic,
           expect.objectContaining({ key: 'five_hour' }),
         );
+      });
+
+      it('stamps the weekly window kind and a parsed reset on a Claude weekly stop', async () => {
+        const anthropic = owner('anthropic', 'account');
+        const agentId = await spawnPtahCliLane(anthropic);
+
+        sdkControls.emitOutput('Weekly limit reached ∙ resets 5pm\n');
+        sdkControls.resolve(1);
+        await settle();
+
+        expect(manager.getStatus(agentId)).toMatchObject({
+          stopReason: 'usage-limit',
+          stopResetAt: expect.any(Number),
+          stopWindowKind: 'weekly',
+          stopResetSource: 'error-derived',
+        });
       });
     });
 

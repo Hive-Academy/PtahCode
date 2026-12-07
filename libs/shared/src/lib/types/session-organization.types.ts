@@ -105,9 +105,53 @@ export interface SessionTaskLinkSummary {
   source: SessionTaskLinkSource;
   /** Epoch ms the link was created. */
   createdAt: number;
-  /** True when the linked task folder no longer exists in the task index. */
+  /**
+   * True when the linked task folder exists in none of: the session's
+   * worktree, any other registered worktree of the repository, or the main
+   * checkout (TASK_2026_2412 0f-S1.4).
+   */
   missing: boolean;
+  /**
+   * Where the folder was found. Absent when the host did not resolve links
+   * (no resolver bound) or when `missing` is true.
+   */
+  resolution?: SessionTaskLinkResolution;
 }
+
+/** Which checkout a linked task folder was read from. */
+export type SessionTaskLinkResolvedFrom =
+  /** A registered worktree of the repository (the session's own first). */
+  | 'worktree'
+  /** The open (main) workspace root. */
+  | 'main'
+  /** The session's worktree is no longer registered; found in the main root. */
+  | 'main-worktree-removed'
+  /** `git worktree list` failed, so only the main root was checked. */
+  | 'main-worktrees-unchecked';
+
+/** How the host resolved one session task link (TASK_2026_2412 Comp 18). */
+export interface SessionTaskLinkResolution {
+  resolvedFrom: SessionTaskLinkResolvedFrom;
+  /** The root that holds the task folder; read the task's documents from here. */
+  root: string;
+  /** Branch checked out at `root`; null when unknown or detached. */
+  branch: string | null;
+  /** Number of registered worktrees, other than the main root, that were searched. */
+  searchedWorktrees: number;
+}
+
+/**
+ * Lookup a host builds once per page of sessions and passes to
+ * `toSessionOrganizationSummary`. Keyed by the pair, because two sessions can
+ * link one task from different worktrees.
+ *
+ * Returns `'missing'` when the folder exists nowhere, a resolution when it was
+ * found, and `undefined` for a pair the host did not resolve.
+ */
+export type TaskLinkLookup = (
+  taskId: string,
+  sessionWorktreePath: string | null,
+) => SessionTaskLinkResolution | 'missing' | undefined;
 
 /** One pull request linked to a session. */
 export interface SessionPrLinkSummary {
