@@ -130,13 +130,39 @@ export function formatTokenCount(value: number): string {
 /**
  * Short repository name: the last segment of a path or remote id without a
  * trailing ".git" ("/work/ptah-extension.git" → "ptah-extension",
- * "git@host:org/repo.git" → "repo"). Falls back to the id itself.
+ * "git@host:org/repo.git" → "repo"). A git common dir names its parent
+ * folder ("C:\projects\PtahCode\.git" → "PtahCode"). Falls back to the id
+ * itself.
  */
 export function repositoryDisplayName(repositoryId: string): string {
   const segments = repositoryId.split(/[\\/:]/).filter((part) => part.length > 0);
   const last = segments.at(-1) ?? '';
+  const parent = segments.at(-2);
+  if (last.toLowerCase() === '.git' && parent !== undefined) return parent;
   const name = last.replace(/\.git$/i, '');
   return name.length > 0 ? name : repositoryId;
+}
+
+/** A drive-letter (`C:`) or UNC (`\\host`) prefix marks a Windows path. */
+const WINDOWS_PATH_PREFIX = /^(?:[A-Za-z]:|\\\\)/;
+
+/**
+ * Identity of a worktree path, the same rule the session store groups by:
+ * a Windows path folds `\` to `/` and case to lower case; every path loses
+ * its trailing `/`. POSIX paths keep their case, so `/a/Repo` and `/a/repo`
+ * stay distinct.
+ */
+export function worktreePathKey(path: string): string {
+  const folded = WINDOWS_PATH_PREFIX.test(path)
+    ? path.replace(/\\/g, '/').toLowerCase()
+    : path;
+  const trimmed = folded.replace(/\/+$/, '');
+  return trimmed.length > 0 ? trimmed : folded;
+}
+
+/** Worktree folder name ("C:\work\repo-wt\" → "repo-wt"); the path itself when it has none. */
+export function worktreeLabel(path: string): string {
+  return path.split(/[\\/]/).filter((part) => part.length > 0).at(-1) ?? path;
 }
 
 /**

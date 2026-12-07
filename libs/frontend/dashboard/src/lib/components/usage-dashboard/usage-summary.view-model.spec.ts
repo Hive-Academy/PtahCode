@@ -6,8 +6,14 @@
  * unknown ("—") when no fact reports them and a lower bound ("≥") when
  * only some do.
  */
-import { UsageSummarySchema, type UsageFact } from '@ptah-extension/shared';
-import { buildUsageViewModel } from './usage-summary.view-model';
+import {
+  UsageSummarySchema,
+  type UsageFact,
+  type UsageRepositoryTotals,
+  type UsageSourceStatus,
+  type UsageWorktreeTotals,
+} from '@ptah-extension/shared';
+import { buildUsageViewModel, reasonText, sourceSeverity } from './usage-summary.view-model';
 import { buildCostSlices } from './usage-cost-donut.geometry';
 import {
   daySpanLabel,
@@ -373,7 +379,9 @@ describe('buildUsageViewModel', () => {
     expect(vm.dayRows[0]!.unpricedFactCount).toBe(1);
     expect(vm.kpis.savingsMultiple).toBeNull();
     expect(vm.coverageStartDay).toBe('2026-10-18');
-    expect(vm.isPartial).toBe(true);
+    // The backfill caveat alone, with the range inside coverage, is info only (AC 3.6).
+    expect(vm.isPartial).toBe(false);
+    expect(vm.infoSources).toHaveLength(1);
   });
 
   it('keeps a known zero total distinct from an unknown total', () => {
@@ -636,6 +644,185 @@ describe('repository usage view model', () => {
       pricing: { source: 'unavailable', asOf: null },
     });
     expect(buildUsageViewModel(summary)?.repositories).toEqual([]);
+  });
+
+  const repository = (over: Partial<UsageRepositoryTotals>): UsageRepositoryTotals => ({
+    repositoryId: 'C:\\projects\\PtahCode\\.git',
+    worktreePaths: [],
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    knownCostMicroUsd: null,
+    hasUnknownTokens: false,
+    ...over,
+  });
+  const worktree = (path: string, tokens: number, micro: number | null): UsageWorktreeTotals => ({
+    path,
+    inputTokens: tokens,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    knownCostMicroUsd: micro,
+    hasUnknownTokens: micro === null,
+  });
+
+  it('names a git common dir by its folder and sorts merged worktree totals by cost', () => {
+    const vm = buildUsageViewModel({
+      ...usageSummary([]),
+      repositories: [repository({
+        worktreePaths: ['C:/a/main', 'C:\\A\\Main\\', 'C:\\a\\wt-zero', 'C:\\a\\wt-unpriced'],
+        worktreeCount: 3,
+        worktrees: [
+          worktree('C:\\a\\wt-unpriced', 900, null),
+          worktree('C:\\a\\wt-zero', 50, 0),
+          worktree('C:/a/main', 10, 1_000_000),
+          worktree('C:\\A\\Main\\', 5, 500_000),
+        ],
+      })],
+    })!;
+    const [row] = vm.repositories;
+    expect(row!.displayName).toBe('PtahCode');
+    expect(row!.worktreeCount).toBe(3);
+    expect(row!.worktreeCapped).toBe(false);
+    expect(row!.worktreeUnavailableReason).toBeUndefined();
+    expect(row!.worktreeRows.map((w) => [w.label, w.tokens, w.knownCostUsd])).toEqual([
+      // Merged rows show the smaller stored path, as the store's MIN() does.
+      ['main', 15, 1.5],
+      ['wt-zero', 50, 0],
+      ['wt-unpriced', 900, null],
+    ]);
+    expect(row!.worktreeRows[0]!.path).toBe('C:/a/main');
+    expect(row!.worktreeRows[0]!.key).toBe('c:/a/main');
+  });
+
+  it('falls back to de-duplicated paths without numbers and keeps POSIX case', () => {
+    const vm = buildUsageViewModel({
+      ...usageSummary([]),
+      repositories: [repository({
+        repositoryId: '/home/u/repo/.git',
+        worktreePaths: ['/w/b', '/w/a/', '/w/a', '/w/A'],
+        worktreeCount: 1200,
+        worktreeTotalsUnavailableReason: 'worktree totals stopped after their time budget',
+      })],
+    })!;
+    const [row] = vm.repositories;
+    expect(row!.displayName).toBe('repo');
+    expect(row!.worktreeRows.map((w) => [w.path, w.tokens, w.knownCostUsd])).toEqual([
+      ['/w/a', null, null],
+      ['/w/A', null, null],
+      ['/w/b', null, null],
+    ]);
+    expect(row!.worktreeCount).toBe(1200);
+    expect(row!.worktreeCapped).toBe(true);
+    expect(row!.worktreeUnavailableReason).toBe('worktree totals stopped after their time budget');
+  });
+
+  it('counts de-duplicated paths when an older summary has no worktree count', () => {
+    const vm = buildUsageViewModel({
+      ...usageSummary([]),
+      repositories: [repository({ worktreePaths: ['C:/x/wt', 'c:\\X\\WT'] })],
+    })!;
+    expect(vm.repositories[0]!.worktreeCount).toBe(1);
+    expect(vm.repositories[0]!.worktreeCapped).toBe(false);
+    expect(vm.repositories[0]!.worktreeRows).toHaveLength(1);
+  });
+});
+
+describe('usage source classification and coverage markers', () => {
+  // Default summary window: 2026-10-18 .. 2026-10-20.
+  const build = (sources: UsageSourceStatus[]) =>
+    buildUsageViewModel(usageSummary([factSonnetDay18], { sources }))!;
+
+  it('keeps a healthy Claude-only state free of notes and markers (AC 3.6)', () => {
+    const vm = build([{
+      sourceId: 'claude-ledger', status: 'complete', coverageStart: '2026-10-01',
+      reason: 'subagent counts unavailable', reasonCode: 'permanent-caveat', severity: 'info',
+    }]);
+    expect(vm.isPartial).toBe(false);
+    expect(vm.actionableSources).toEqual([]);
+    expect(vm.infoSources.map((n) => n.text)).toEqual(['subagent counts unavailable']);
+    expect(vm.notRecordedDays).toEqual(['none', 'none', 'none']);
+    expect(vm.notRecordedProviders).toEqual([[], [], []]);
+    expect(vm.emptyPartialMessage).toBe('');
+  });
+
+  it('uses the backend severity and reason code for readable text', () => {
+    const vm = build([
+      { sourceId: 'grok', status: 'partial', reasonCode: 'time-budget', severity: 'actionable' },
+      { sourceId: 'kimi-cli', status: 'partial', reasonCode: 'malformed-records', malformedRecords: 3, severity: 'actionable' },
+      { sourceId: 'opencode', status: 'unavailable', reasonCode: 'no-local-history', severity: 'info' },
+    ]);
+    expect(vm.isPartial).toBe(true);
+    expect(vm.actionableSources).toEqual([
+      { sourceId: 'grok', displayName: 'Grok', text: 'stopped after its 10 s time budget; totals may be low' },
+      { sourceId: 'kimi-cli', displayName: 'Kimi', text: 'skipped 3 unreadable records; totals may be low' },
+    ]);
+    expect(vm.infoSources).toEqual([
+      { sourceId: 'opencode', displayName: 'OpenCode', text: 'no local history found' },
+    ]);
+  });
+
+  it('classifies an older summary with the legacy heuristic', () => {
+    const sources: UsageSourceStatus[] = [
+      { sourceId: 'claude-ledger', status: 'partial', reason: 'fact-limit' },
+      { sourceId: 'ollama-cloud', status: 'unavailable', reason: 'No dated local model usage history is available' },
+      { sourceId: 'codex', status: 'unavailable', reason: 'Codex session store missing' },
+      { sourceId: 'grok', status: 'partial', reason: 'one malformed line' },
+      { sourceId: 'antigravity', status: 'complete' },
+    ];
+    expect(sources.map(sourceSeverity)).toEqual(['actionable', 'info', 'info', 'actionable', null]);
+    expect(reasonText(sources[0]!)).toBe('reached the usage row limit; totals may be low');
+    expect(reasonText({ sourceId: 'x', status: 'partial', reason: 'time-budget' }))
+      .toBe('stopped after its 10 s time budget; totals may be low');
+    const vm = build(sources);
+    expect(vm.actionableSources.map((n) => n.sourceId)).toEqual(['claude-ledger', 'grok']);
+    expect(vm.infoSources.map((n) => n.sourceId)).toEqual(['ollama-cloud', 'codex']);
+  });
+
+  it('marks days before a source starts recording as full or partial', () => {
+    const vm = build([
+      { sourceId: 'claude-ledger', status: 'complete', coverageStart: '2026-10-19', severity: 'info', reasonCode: 'permanent-caveat' },
+      { sourceId: 'grok', status: 'complete', coverageStart: '2026-10-20' },
+      { sourceId: 'ollama-cloud', status: 'unavailable', reasonCode: 'no-dated-source', severity: 'info' },
+    ]);
+    expect(vm.notRecordedDays).toEqual(['full', 'partial', 'none']);
+    expect(vm.notRecordedProviders).toEqual([['Claude Ledger', 'Grok'], ['Grok'], []]);
+    expect(vm.isPartial).toBe(true);
+    expect(vm.actionableSources).toEqual([
+      { sourceId: 'claude-ledger', displayName: 'Claude Ledger', text: 'recorded since Oct 19' },
+      { sourceId: 'grok', displayName: 'Grok', text: 'recorded since Oct 20' },
+    ]);
+    expect(vm.emptyPartialMessage).toBe(
+      'Usage before 2026-10-19 was not captured. Some usage sources are unavailable for this range, so totals may be incomplete.',
+    );
+  });
+
+  it('treats a source without a coverage start as covering every day', () => {
+    const vm = build([
+      { sourceId: 'claude-ledger', status: 'complete', coverageStart: '2026-10-20' },
+      { sourceId: 'codex', status: 'complete' },
+    ]);
+    expect(vm.notRecordedDays).toEqual(['partial', 'partial', 'none']);
+  });
+
+  it('joins an actionable status and its coverage gap into one entry', () => {
+    const vm = build([
+      { sourceId: 'grok', status: 'partial', coverageStart: '2026-10-19', reasonCode: 'importing', severity: 'actionable' },
+    ]);
+    expect(vm.actionableSources).toEqual([{
+      sourceId: 'grok',
+      displayName: 'Grok',
+      text: 'still importing history; earlier days may be incomplete; recorded since Oct 19',
+    }]);
+  });
+
+  it('renders an older summary without coverage as before: no markers', () => {
+    const vm = build([]);
+    expect(vm.notRecordedDays).toEqual(['none', 'none', 'none']);
+    expect(vm.actionableSources).toEqual([]);
+    expect(vm.infoSources).toEqual([]);
+    expect(vm.isPartial).toBe(false);
   });
 });
 

@@ -1,8 +1,14 @@
 /** Dashboard view-model shapes and top-level summary builder. */
-import type { UsageRangeDays, UsageRepositoryTotals, UsageSourceStatus, UsageSummary, UsageTopSession } from '@ptah-extension/shared';
+import type {
+  UsageRangeDays, UsageRepositoryTotals, UsageSourceSeverity, UsageSourceStatus, UsageSummary,
+  UsageTopSession, UsageWorktreeTotals,
+} from '@ptah-extension/shared';
 import { canonicalUsageProviderId } from '@ptah-extension/shared';
 import { providerAccent } from '../provider-account-card/provider-accent';
-import { daySpanLabel, enumerateDays, formatTableUsd, providerDisplayName, repositoryDisplayName, usageModelDisplayName } from './usage-formatting';
+import {
+  daySpanLabel, enumerateDays, formatCount, formatDayShort, formatTableUsd, providerDisplayName,
+  repositoryDisplayName, usageModelDisplayName, worktreeLabel, worktreePathKey,
+} from './usage-formatting';
 import {
   KEY_SEPARATOR, buildDayRows, finalizeCost, finalizeSavings,
   foldUsageSummary, shareOf,
@@ -120,16 +126,52 @@ export interface UsageSessionRow extends UsageTopSession {
   readonly modelDisplayName: string;
 }
 
+/** One worktree of a repository card, keyed by {@link worktreePathKey}. */
+export interface WorktreeRow {
+  readonly key: string;
+  /** Full stored path, for the row's title. */
+  readonly path: string;
+  /** Worktree folder name. */
+  readonly label: string;
+  /** All four token classes; `null` when the summary carries no per-worktree totals. */
+  readonly tokens: number | null;
+  /** Known priced cost; `null` when nothing is priced or totals are absent. */
+  readonly knownCostUsd: number | null;
+  /** True when some of the worktree's tokens are unpriced. */
+  readonly hasUnknownTokens: boolean;
+}
+
+export interface UsageRepositoryRow extends UsageRepositoryTotals {
+  /** Folder name of the repository; `repositoryId` stays the identity. */
+  readonly displayName: string;
+  readonly recordedTokens: number;
+  /** Known priced cost of the repository; `null` when nothing is priced. */
+  readonly knownCostUsd: number | null;
+  readonly knownCostLabel: string;
+  /** True count of distinct worktrees, also when the row list is capped. */
+  readonly worktreeCount: number;
+  /**
+   * Per-worktree totals sorted by known cost (unpriced last), tokens, path;
+   * without totals, the de-duplicated paths sorted by path.
+   */
+  readonly worktreeRows: readonly WorktreeRow[];
+  /** True when the count exceeds the rows the summary carries. */
+  readonly worktreeCapped: boolean;
+  readonly worktreeUnavailableReason: string | undefined;
+}
+
+/** One source line of the status area: provider name and a plain reason. */
+export interface UsageSourceNote {
+  readonly sourceId: string;
+  readonly displayName: string;
+  readonly text: string;
+}
+
+/** Per chart day: whether no, some or every recording source had started. */
+export type NotRecordedMarker = 'none' | 'partial' | 'full';
+
 export interface UsageViewModel {
-  readonly repositories: readonly (UsageRepositoryTotals & {
-    /** Last path segment without ".git"; `repositoryId` stays the identity. */
-    readonly displayName: string;
-    readonly recordedTokens: number;
-    /** Known priced cost of the repository; `null` when nothing is priced. */
-    readonly knownCostUsd: number | null;
-    /** Share of the total known cost (at most 1); `null` when either is unknown. */
-    readonly knownCostLabel: string;
-  })[];
+  readonly repositories: readonly UsageRepositoryRow[];
   readonly topSessions: readonly UsageSessionRow[];
   readonly range: UsageRangeDays | null;
   readonly days: readonly string[];
@@ -146,12 +188,20 @@ export interface UsageViewModel {
   readonly totalCostUnpricedTokens: number;
   /** Per day: true when the day has at least one unpriced fact. */
   readonly dayCostUnknown: readonly boolean[];
-  /** True when any source did not report complete coverage. */
+  /** True when any source has an actionable degradation. */
   readonly isPartial: boolean;
   /** First day with live ledger capture, when known. */
   readonly coverageStartDay: string | null;
   readonly emptyPartialMessage: string;
   readonly sources: readonly UsageSourceStatus[];
+  /** Sources that need attention, with a readable reason (visible list). */
+  readonly actionableSources: readonly UsageSourceNote[];
+  /** Informational caveats (collapsed "Info" area); never a warning. */
+  readonly infoSources: readonly UsageSourceNote[];
+  /** Per chart day: how many recording sources had not started yet. */
+  readonly notRecordedDays: readonly NotRecordedMarker[];
+  /** Per chart day: display names of the sources not yet recording. */
+  readonly notRecordedProviders: readonly (readonly string[])[];
   readonly providers: readonly ProviderUsageRow[];
   readonly kpis: UsageKpis;
   readonly quality: UsageCostQuality;
@@ -295,20 +345,11 @@ export function buildUsageViewModel(
     days, dayModels, dayUnpricedCount, models, totalCostUsd, availableModels,
   );
 
+  const sourceNotes = classifySources(summary.sources, summary.fromDay);
+  const notRecorded = notRecordedByDay(summary.sources, days);
+
   return {
-    repositories: (summary.repositories ?? []).map((repository) => {
-      const knownCostUsd = repository.knownCostMicroUsd === null
-        ? null
-        : repository.knownCostMicroUsd / 1_000_000;
-      return {
-        ...repository,
-        displayName: repositoryDisplayName(repository.repositoryId),
-        recordedTokens: (repository.inputTokens ?? 0) + (repository.outputTokens ?? 0) +
-          (repository.cacheReadTokens ?? 0) + (repository.cacheWriteTokens ?? 0),
-        knownCostUsd,
-        knownCostLabel: knownCostUsd === null ? 'No priced cost recorded' : formatTableUsd(knownCostUsd),
-      };
-    }),
+    repositories: (summary.repositories ?? []).map(buildRepositoryRow),
     topSessions: (summary.topSessions ?? []).map((session) => ({
       ...session,
       providerId: canonicalUsageProviderId(session.providerId, session.modelId),
@@ -325,19 +366,14 @@ export function buildUsageViewModel(
     totalCostUnpricedFactCount: totalUnpricedFactCount,
     totalCostUnpricedTokens: totalUnpricedTokens,
     dayCostUnknown: days.map((day) => (dayUnpricedCount.get(day) ?? 0) > 0),
-    isPartial: summary.sources.some((source) => source.status !== 'complete'),
+    isPartial: sourceNotes.actionable.length > 0,
     coverageStartDay: summary.sources.find((source) => source.sourceId === 'claude-ledger')?.coverageStart ?? null,
-    emptyPartialMessage: [
-      ...summary.sources.filter((source) => source.sourceId === 'claude-ledger' &&
-        source.coverageStart !== undefined && source.coverageStart > summary.fromDay)
-        .map((source) => `Usage before ${source.coverageStart} was not captured`),
-      ...(summary.sources.some((source) => source.status !== 'complete' &&
-        !(source.sourceId === 'claude-ledger' && source.coverageStart !== undefined &&
-          source.coverageStart > summary.fromDay &&
-          source.reason?.startsWith('Historical sessions were not backfilled')))
-        ? ['Some usage sources are unavailable for this range, so totals may be incomplete'] : []),
-    ].join('. ') + '.',
+    emptyPartialMessage: emptyPartialMessage(summary.sources, summary.fromDay),
     sources: summary.sources,
+    actionableSources: sourceNotes.actionable,
+    infoSources: sourceNotes.info,
+    notRecordedDays: notRecorded.markers,
+    notRecordedProviders: notRecorded.providers,
     providers: providerRows,
     kpis,
     quality,
@@ -347,4 +383,246 @@ export function buildUsageViewModel(
     hasUsage,
     outOfWindowFactCount,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Repository worktrees
+// ---------------------------------------------------------------------------
+
+function buildRepositoryRow(repository: UsageRepositoryTotals): UsageRepositoryRow {
+  const knownCostUsd = repository.knownCostMicroUsd === null
+    ? null
+    : repository.knownCostMicroUsd / 1_000_000;
+  const pathRows = dedupeWorktreePaths(repository.worktreePaths);
+  const worktreeRows = repository.worktrees === undefined
+    ? pathRows
+    : mergeWorktreeTotals(repository.worktrees);
+  const worktreeCount = repository.worktreeCount ?? pathRows.length;
+  return {
+    ...repository,
+    displayName: repositoryDisplayName(repository.repositoryId),
+    recordedTokens: (repository.inputTokens ?? 0) + (repository.outputTokens ?? 0) +
+      (repository.cacheReadTokens ?? 0) + (repository.cacheWriteTokens ?? 0),
+    knownCostUsd,
+    knownCostLabel: knownCostUsd === null ? 'No priced cost recorded' : formatTableUsd(knownCostUsd),
+    worktreeCount,
+    worktreeRows,
+    worktreeCapped: worktreeCount > worktreeRows.length,
+    worktreeUnavailableReason: repository.worktreeTotalsUnavailableReason,
+  };
+}
+
+/** Smaller of two paths in code-unit order, as the store's `MIN(worktree_path)`. */
+function minPath(a: string, b: string): string {
+  return b < a ? b : a;
+}
+
+/** Paths without totals: one row per key, sorted by path. */
+function dedupeWorktreePaths(paths: readonly string[]): WorktreeRow[] {
+  const byKey = new Map<string, string>();
+  for (const path of paths) {
+    const key = worktreePathKey(path);
+    const seen = byKey.get(key);
+    byKey.set(key, seen === undefined ? path : minPath(seen, path));
+  }
+  return Array.from(byKey, ([key, path]) => ({
+    key,
+    path,
+    label: worktreeLabel(path),
+    tokens: null,
+    knownCostUsd: null,
+    hasUnknownTokens: false,
+  })).sort((a, b) => a.path.localeCompare(b.path) || compareKeys(a.key, b.key));
+}
+
+interface WorktreeAccumulator {
+  path: string;
+  tokens: number;
+  knownCostMicroUsd: number | null;
+  hasUnknownTokens: boolean;
+}
+
+/**
+ * Per-worktree totals merged by key (the store already groups; an older or
+ * mixed store may not), sorted by known cost with unpriced rows last, then
+ * tokens, then key.
+ */
+function mergeWorktreeTotals(worktrees: readonly UsageWorktreeTotals[]): WorktreeRow[] {
+  const byKey = new Map<string, WorktreeAccumulator>();
+  for (const worktree of worktrees) {
+    const key = worktreePathKey(worktree.path);
+    const tokens = worktree.inputTokens + worktree.outputTokens +
+      worktree.cacheReadTokens + worktree.cacheWriteTokens;
+    const seen = byKey.get(key);
+    if (seen === undefined) {
+      byKey.set(key, {
+        path: worktree.path,
+        tokens,
+        knownCostMicroUsd: worktree.knownCostMicroUsd,
+        hasUnknownTokens: worktree.hasUnknownTokens,
+      });
+      continue;
+    }
+    seen.path = minPath(seen.path, worktree.path);
+    seen.tokens += tokens;
+    seen.knownCostMicroUsd = seen.knownCostMicroUsd === null && worktree.knownCostMicroUsd === null
+      ? null
+      : (seen.knownCostMicroUsd ?? 0) + (worktree.knownCostMicroUsd ?? 0);
+    seen.hasUnknownTokens ||= worktree.hasUnknownTokens;
+  }
+  return Array.from(byKey, ([key, acc]): WorktreeRow => ({
+    key,
+    path: acc.path,
+    label: worktreeLabel(acc.path),
+    tokens: acc.tokens,
+    knownCostUsd: acc.knownCostMicroUsd === null ? null : acc.knownCostMicroUsd / 1_000_000,
+    hasUnknownTokens: acc.hasUnknownTokens,
+  })).sort((a, b) =>
+    Number(a.knownCostUsd === null) - Number(b.knownCostUsd === null) ||
+    (b.knownCostUsd ?? 0) - (a.knownCostUsd ?? 0) ||
+    (b.tokens ?? 0) - (a.tokens ?? 0) ||
+    compareKeys(a.key, b.key),
+  );
+}
+
+function compareKeys(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+// ---------------------------------------------------------------------------
+// Source status and coverage
+// ---------------------------------------------------------------------------
+
+/** Reasons of `claude-ledger` that are permanent caveats, not a degradation. */
+const LEDGER_CAVEAT_PREFIXES = [
+  'Historical sessions were not backfilled',
+  'Historical replay included',
+] as const;
+
+/**
+ * How a source's status reads: `null` when it needs no note. Uses the
+ * backend's `severity`; an older summary without it is classified from its
+ * status, source id and reason text.
+ */
+export function sourceSeverity(source: UsageSourceStatus): UsageSourceSeverity | null {
+  if (source.severity !== undefined) return source.severity;
+  if (source.status === 'complete') return null;
+  const reason = source.reason ?? '';
+  if (legacyReasonCode(reason) !== undefined) return 'actionable';
+  if (source.sourceId === 'ollama-cloud') return 'info';
+  if (/missing/i.test(reason) || reason.includes('No dated local')) return 'info';
+  if (source.sourceId === 'claude-ledger' &&
+    LEDGER_CAVEAT_PREFIXES.some((prefix) => reason.startsWith(prefix))) {
+    return 'info';
+  }
+  return 'actionable';
+}
+
+/** Raw reason strings an older backend sends in place of a reason code. */
+function legacyReasonCode(reason: string | undefined): 'time-budget' | 'fact-limit' | undefined {
+  return reason === 'time-budget' || reason === 'fact-limit' ? reason : undefined;
+}
+
+/** Plain-language reason of a source status, never a raw machine code. */
+export function reasonText(source: UsageSourceStatus): string {
+  const code = source.reasonCode ?? legacyReasonCode(source.reason);
+  switch (code) {
+    case 'time-budget':
+      return 'stopped after its 10 s time budget; totals may be low';
+    case 'fact-limit':
+      return 'reached the usage row limit; totals may be low';
+    case 'importing':
+      return 'still importing history; earlier days may be incomplete';
+    case 'malformed-records': {
+      const skipped = source.malformedRecords;
+      return skipped !== undefined && skipped > 0
+        ? `skipped ${formatCount(skipped)} unreadable ${skipped === 1 ? 'record' : 'records'}; totals may be low`
+        : 'skipped unreadable records; totals may be low';
+    }
+    case 'source-unreadable':
+      return 'its local usage data could not be read; totals may be incomplete';
+    case 'no-local-history':
+      return 'no local history found';
+    case 'no-dated-source':
+      return 'no dated local usage history is available';
+    case 'source-failed':
+      return 'could not be loaded; totals may be incomplete';
+    case 'valuation-partial':
+      return source.reason ?? 'some stored usage could not be valued; costs may be low';
+    case 'permanent-caveat':
+      return source.reason ?? 'some usage details are not recorded';
+    default:
+      return source.reason ?? (source.status === 'unavailable' ? 'unavailable' : 'partially available');
+  }
+}
+
+/**
+ * First recorded day of a source whose coverage starts inside the range;
+ * `null` when it covers the whole range, carries no coverage, or recorded
+ * nothing at all.
+ */
+function coverageGapStart(source: UsageSourceStatus, fromDay: string): string | null {
+  if (source.status === 'unavailable' || source.coverageStart === undefined) return null;
+  return source.coverageStart > fromDay ? source.coverageStart : null;
+}
+
+function classifySources(
+  sources: readonly UsageSourceStatus[],
+  fromDay: string,
+): { actionable: UsageSourceNote[]; info: UsageSourceNote[] } {
+  const actionable: UsageSourceNote[] = [];
+  const info: UsageSourceNote[] = [];
+  for (const source of sources) {
+    const severity = sourceSeverity(source);
+    const gapStart = coverageGapStart(source, fromDay);
+    const note = { sourceId: source.sourceId, displayName: providerDisplayName(source.sourceId) };
+    const parts: string[] = [];
+    if (severity === 'actionable') parts.push(reasonText(source));
+    if (gapStart !== null) parts.push(`recorded since ${formatDayShort(gapStart)}`);
+    if (parts.length > 0) actionable.push({ ...note, text: parts.join('; ') });
+    if (severity === 'info') info.push({ ...note, text: reasonText(source) });
+  }
+  return { actionable, info };
+}
+
+/**
+ * Empty-state explanation: the ledger's capture start, then a general note
+ * when any other source is degraded or starts inside the range. Empty when
+ * nothing is.
+ */
+function emptyPartialMessage(sources: readonly UsageSourceStatus[], fromDay: string): string {
+  const parts = sources
+    .filter((source) => source.sourceId === 'claude-ledger' &&
+      source.coverageStart !== undefined && source.coverageStart > fromDay)
+    .map((source) => `Usage before ${source.coverageStart} was not captured`);
+  const othersDegraded = sources.some((source) =>
+    sourceSeverity(source) === 'actionable' ||
+    (source.sourceId !== 'claude-ledger' && coverageGapStart(source, fromDay) !== null));
+  if (othersDegraded) {
+    parts.push('Some usage sources are unavailable for this range, so totals may be incomplete');
+  }
+  return parts.length > 0 ? `${parts.join('. ')}.` : '';
+}
+
+/**
+ * Chart markers per day. Every source that recorded anything counts; one
+ * without a coverage start covers every day. A day is `full` when no such
+ * source had started, `partial` when some had not.
+ */
+function notRecordedByDay(
+  sources: readonly UsageSourceStatus[],
+  days: readonly string[],
+): { markers: NotRecordedMarker[]; providers: string[][] } {
+  const recording = sources.filter((source) => source.status !== 'unavailable');
+  const markers: NotRecordedMarker[] = [];
+  const providers: string[][] = [];
+  for (const day of days) {
+    const notStarted = recording.filter((source) =>
+      source.coverageStart !== undefined && source.coverageStart > day);
+    markers.push(notStarted.length === 0
+      ? 'none'
+      : notStarted.length === recording.length ? 'full' : 'partial');
+    providers.push([...new Set(notStarted.map((source) => providerDisplayName(source.sourceId)))]);
+  }
+  return { markers, providers };
 }

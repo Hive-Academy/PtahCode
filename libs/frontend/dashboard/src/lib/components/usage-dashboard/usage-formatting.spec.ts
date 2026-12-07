@@ -12,6 +12,8 @@ import {
   formatTableUsd,
   formatTokenCount,
   repositoryDisplayName,
+  worktreeLabel,
+  worktreePathKey,
 } from './usage-formatting';
 
 describe('usage table formatting', () => {
@@ -54,6 +56,30 @@ describe('usage table formatting', () => {
     expect(repositoryDisplayName('repo-a')).toBe('repo-a');
     // Nothing usable left: keep the id so the tile never renders blank.
     expect(repositoryDisplayName('.git')).toBe('.git');
+  });
+
+  it('names a git common dir by its parent folder (AC 2.1)', () => {
+    expect(repositoryDisplayName('C:\\projects\\PtahCode\\.git')).toBe('PtahCode');
+    expect(repositoryDisplayName('/home/u/repo/.git')).toBe('repo');
+    expect(repositoryDisplayName('/home/u/repo/.GIT/')).toBe('repo');
+  });
+
+  it('keys Windows worktree paths case- and separator-insensitively', () => {
+    expect(worktreePathKey('C:\\A\\Main\\')).toBe('c:/a/main');
+    expect(worktreePathKey('c:/a/main')).toBe('c:/a/main');
+    expect(worktreePathKey('\\\\Server\\Share\\Wt')).toBe('//server/share/wt');
+  });
+
+  it('keeps POSIX worktree path case and trims only the trailing slash', () => {
+    expect(worktreePathKey('/w/Repo/')).toBe('/w/Repo');
+    expect(worktreePathKey('/w/repo')).not.toBe(worktreePathKey('/w/Repo'));
+    expect(worktreePathKey('/')).toBe('/');
+  });
+
+  it('labels a worktree by its folder name', () => {
+    expect(worktreeLabel('C:\\work\\repo-wt\\')).toBe('repo-wt');
+    expect(worktreeLabel('/w/feature')).toBe('feature');
+    expect(worktreeLabel('wt')).toBe('wt');
   });
 
   it('formats a short relative age against the summary time', () => {
