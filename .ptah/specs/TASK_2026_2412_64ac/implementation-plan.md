@@ -450,7 +450,10 @@ Each finding was re-checked against source in this worktree; verdicts are in `de
   body value into frontmatter; missing → `backlog` + `status_inferred: true`; title from first `# ` heading else
   folder name; body bytes otherwise preserved. Adoption rows come from the existing `plan()` `adopt` actions
   (read-only; the hygiene service writes them with `writer.adoptFolder(..., { notify: false })`). Folder names
-  never change (0c.5).
+  never change (0c.5). Known gap (PR #1698 review, not fixed by P3 as shipped in #1704):
+  `TaskDoctorService.listTaskFolders` keeps only `/^TASK_/` names (`task-doctor.service.ts:75,709`), so a
+  non-`TASK_` §1.3 folder such as `mcp-handshake-fixes` gets no repair or adoption row. Follow-up: list every
+  non-dot directory except residue (`isResidue`), matching `TaskScannerService`, with a fixture for that folder.
 - Writer: `replaceCarrier(root, folderName, expectedRaw, nextRaw, { notify: false })` — conflict refusal like
   `patchCarrier`; `notify:false` keeps the hygiene root out of the index and detector. `adoptFolder` and
   `updateMetadata` gain the same `notify` option (internal `deferNotify` already exists, `:1227,1243`).
@@ -652,8 +655,15 @@ Each finding was re-checked against source in this worktree; verdicts are in `de
   board rows; `tasks:board` keeps calling `index.list(root)` without filters, so archived rows still reach the
   renderer. Spec vectors: empty filter hides archived; `showArchived` alone shows them and is "active"; text
   facet + archived row hidden unless `showArchived`.
+- Store counts (design §3.3, PR #1698 review): while `showArchived` is off, `totalIndexed`, `totalCount`,
+  `board().total` and `filteredEmpty` count only non-archived rows, so an all-archived workspace shows the
+  empty board (with the "N archived" toggle), not an unclearable "no tasks match" state. `archivedCount`
+  alone reads the unfiltered rows.
+- Saved views: `task-views.service.ts` `FilterFieldComparators` maps every `keyof TaskFilterSpec`, so it gains
+  a `showArchived` comparator (strict boolean equality) or the renderer does not compile.
 - Files: MODIFY `filter/task-filter-bar.component.ts`, `board/task-card.component.ts`,
-  `task-maintenance-dialog.component.ts`, `tasks-store.service.ts`, `libs/shared/src/lib/types/task-filter.ts`,
+  `task-maintenance-dialog.component.ts`, `tasks-store.service.ts`, `services/task-views.service.ts`,
+  `libs/shared/src/lib/types/task-filter.ts`,
   `libs/shared/src/lib/types/task-filter.schemas.ts` (+ specs). `TaskFilterSpecSchema` carries a compile-time
   proof against `TaskFilterSpec` and parses saved views and RPC filters, so `showArchived` is
   `z.boolean().default(false)` there: saved views and callers without the field stay valid.

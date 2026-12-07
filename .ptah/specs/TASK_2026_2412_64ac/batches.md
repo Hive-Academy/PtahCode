@@ -554,7 +554,8 @@ makes this safe, but memory does not.
 
 - Shape: logic (UI) | Write set: `libs/frontend/tasks-ui/src/lib/components/filter/task-filter-bar.component.ts`
   (+ spec), `board/task-card.component.ts` (+ spec), `task-maintenance-dialog.component.ts` (+ spec),
-  `services/tasks-store.service.ts` (+ spec).
+  `services/tasks-store.service.ts` (+ spec; counts and `filteredEmpty` exclude archived while
+  `showArchived` is off), `services/task-views.service.ts` (+ spec; `showArchived` comparator).
 - Projects: `@ptah-extension/tasks-ui` (+ templates). Acceptance: 0e.8, 0e.9 UI, 0e.12; filter vectors (F10).
 - Executor: frontend-developer subagent; visual-reviewer. Depends on: P4.B1, P4.B2.
 

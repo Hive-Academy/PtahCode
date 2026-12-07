@@ -114,10 +114,10 @@ function repairBlock(){
     <span class="xs muted num">${n} of ${repairs.length} selected</span>
   </div>
   ${repairs.map(r=>`<div class="cand">
-    <input type="checkbox" class="checkbox checkbox-sm" data-id="${r.id}" ${selected.has(r.id)?'checked':''} aria-label="Fix ${r.id}">
+    <input type="checkbox" class="checkbox checkbox-sm" data-id="${r.id}" ${selected.has(r.id)?'checked':''} aria-label="Fix ${r.id}" aria-describedby="d-${r.id}">
     <div class="col" style="gap:4px">
       <div class="row wrap"><span class="mono xs">${r.id}</span>${r.evidence?badge('new task.md',{tone:'neutral'}):''}</div>
-      <p class="xs" style="margin:0">${r.defect}${r.evidence?` <span class="muted">· ${r.evidence}</span>`:''}</p>
+      <p class="xs" style="margin:0" id="d-${r.id}">${r.defect}${r.evidence?` <span class="muted">· ${r.evidence}</span>`:''}</p>
       ${diffLine(r.change)}
       <details class="pv"><summary class="xs">Preview task.md</summary><pre class="t11 mono">${r.preview}</pre></details>
     </div></div>`).join('')}
@@ -166,7 +166,7 @@ function doctor(){
 function footer({busy}){
   if(busy) return `<div class="row" style="justify-content:flex-end;margin-top:16px"><button class="btn btn-sm btn-ghost" data-ptah-button>Cancel</button><button class="btn btn-sm btn-primary" data-ptah-button disabled>Apply changes</button></div>`;
   const c=counts();
-  return `<div class="notice" style="margin-top:12px" id="x1"><span>${I.pause}</span><div><p class="xs semi" style="margin:0" class="num">${c.term} task(s) move to a finished status. Close-out runs this starts: 0.</p><p class="xs muted" style="margin:2px 0 0">Close-out stays paused for these tasks when the branch merges, and merged worktrees are not removed. Until you merge, Undo this batch discards the commit.</p></div></div>
+  return `<div class="notice" style="margin-top:12px" id="x1"><span>${I.pause}</span><div><p class="xs semi num" style="margin:0">${c.term} task(s) move to a finished status. Close-out runs this starts: 0.</p><p class="xs muted" style="margin:2px 0 0">Close-out stays paused for these tasks when the branch merges, and merged worktrees are not removed. Until you merge, Undo this batch discards the commit.</p></div></div>
   <div class="row wrap" style="justify-content:flex-end;margin-top:16px"><span class="xs muted num grow">${c.total} of ${allIds().length} selected</span><button class="btn btn-sm btn-ghost" data-ptah-button>Cancel</button><button class="btn btn-sm btn-primary" data-ptah-button ${c.total?'':'disabled'} aria-describedby="x1">Apply ${c.total} change(s)</button></div>`;
 }
 

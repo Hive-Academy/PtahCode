@@ -61,6 +61,8 @@ fields (phases 1–4).
 | 0 / P3.B4 doctor dialog (unblocked by P1) | – | – | not started |
 | 0 / P5a follow-up: removed worktree cache | TASK_2026_2420_ca52 | – | backlog |
 | 0 / P5a follow-up: nested hygiene worktree admitted as `scope: 'open'` (#1698 review) | – | – | not started (fold into P5b) |
+| 0 / P3 follow-up: doctor lists only `TASK_*` folders (#1698 review) | – | – | not started |
+| Side: path containment treats `\` per host OS (#1703 review) | TASK_2026_2424_9350 | – | in_progress |
 | 0 / P5b, P4 | – | – | not started |
 | 1 TaskSource port + overlay store | – | – | not started |
 | 2 GitHub Issues | – | – | not started |
