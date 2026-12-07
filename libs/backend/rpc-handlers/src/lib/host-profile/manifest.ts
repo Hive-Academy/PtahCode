@@ -86,6 +86,7 @@ import {
   SkillsSynthesisRpcHandlers,
   SubagentRpcHandlers,
   TasksRpcHandlers,
+  TasksHygieneRpcHandlers,
   UpdateRpcHandlers,
   GitWatchRpcHandlers,
   VoiceRpcHandlers,
@@ -450,6 +451,14 @@ export const RPC_HANDLER_MANIFEST = [
     methods: TasksRpcHandlers.METHODS,
     requires: [],
     handler: TasksRpcHandlers,
+  },
+  {
+    // Doctor batch (TASK_2026_2412 0c). Hosts without a hygiene git adapter
+    // resolve the null port and answer HYGIENE_UNAVAILABLE.
+    key: 'tasksHygiene',
+    methods: TasksHygieneRpcHandlers.METHODS,
+    requires: [],
+    handler: TasksHygieneRpcHandlers,
   },
   {
     key: 'webSearch',

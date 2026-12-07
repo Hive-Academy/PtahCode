@@ -58,6 +58,9 @@ export {
   type DoctorErrorCode,
   type DoctorJournal,
   type DoctorJournalEntry,
+  type CarrierDefect,
+  type CarrierRepairProposal,
+  proposeCarrierRepair,
 } from './lib/task-doctor.service';
 export {
   RegistryGeneratorService,
@@ -106,6 +109,36 @@ export {
   TaskLinkResolver,
   type TaskLinkRequest,
 } from './lib/task-link-resolver';
+
+// Doctor batch / task hygiene (TASK_2026_2412 0c, X1).
+export {
+  TASK_HYGIENE_GIT_PORT,
+  UnavailableTaskHygieneGitPort,
+  HygieneError,
+  isHygieneError,
+  HYGIENE_STAMP_RE,
+  HYGIENE_BRANCH_PREFIX,
+  HYGIENE_WORKTREE_PREFIX,
+  HYGIENE_TRAILER_KEY,
+  hygieneBranchName,
+  hygieneCommitSubject,
+  hygieneWorktreePath,
+  type TaskHygieneGitPort,
+  type PreparedHygieneWorktree,
+  type HygieneBaseTarget,
+  type HygieneBatchTarget,
+  type HygieneBatchDescription,
+  type HygieneCommitPatch,
+  type HygieneCloseOutPolicy,
+  type HygieneErrorCode,
+} from './lib/hygiene/task-hygiene-git.port';
+export {
+  TaskHygieneBatchService,
+  HYGIENE_PLAN_TTL_MS,
+  hygieneStamp,
+  type HygieneOutcome,
+  type HygieneProgressListener,
+} from './lib/hygiene/task-hygiene-batch.service';
 
 // DI.
 export { TASK_SPECS_TOKENS, type TaskSpecsDIToken } from './lib/di/tokens';

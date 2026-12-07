@@ -38,6 +38,11 @@ import {
 } from '../git-task-folder-visibility.service';
 import { TaskLinkResolver } from '../task-link-resolver';
 import { TASK_SPECS_TOKENS } from './tokens';
+import {
+  TASK_HYGIENE_GIT_PORT,
+  UnavailableTaskHygieneGitPort,
+} from '../hygiene/task-hygiene-git.port';
+import { TaskHygieneBatchService } from '../hygiene/task-hygiene-batch.service';
 
 export function registerTaskSpecsServices(
   container: DependencyContainer,
@@ -135,6 +140,14 @@ export function registerTaskSpecsServices(
   // Session task links (TASK_2026_2412 S1): one resolver for `session:list` and
   // `session:getOrganization`, so the sidebar and the inspector agree.
   container.registerSingleton(TASK_SPECS_TOKENS.TASK_LINK_RESOLVER, TaskLinkResolver);
+
+  // Doctor batch (TASK_2026_2412 0c). The git port defaults to the null object
+  // that refuses every step; the Electron composition root rebinds it. Like the
+  // doctor, the batch service only runs when a user applies a previewed batch.
+  if (!container.isRegistered(TASK_HYGIENE_GIT_PORT)) {
+    container.registerSingleton(TASK_HYGIENE_GIT_PORT, UnavailableTaskHygieneGitPort);
+  }
+  container.registerSingleton(TASK_SPECS_TOKENS.TASK_HYGIENE_BATCH, TaskHygieneBatchService);
 
   logger.info('[task-specs] services registered', {
     tokens: Object.keys(TASK_SPECS_TOKENS),

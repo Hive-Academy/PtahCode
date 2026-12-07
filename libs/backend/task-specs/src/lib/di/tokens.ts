@@ -30,6 +30,8 @@ export const TASK_SPECS_TOKENS = {
   TASK_DIGEST: Symbol.for('TaskSpecsDigest'),
   /** TaskLinkResolver — where a session's linked task folder lives (S1). */
   TASK_LINK_RESOLVER: Symbol.for('TaskSpecsTaskLinkResolver'),
+  /** TaskHygieneBatchService — doctor batch plan/apply/undo (TASK_2026_2412 0c). Never automatic. */
+  TASK_HYGIENE_BATCH: Symbol.for('TaskSpecsHygieneBatch'),
 } as const;
 
 export type TaskSpecsDIToken = keyof typeof TASK_SPECS_TOKENS;

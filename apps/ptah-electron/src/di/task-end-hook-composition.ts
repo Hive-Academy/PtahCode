@@ -79,6 +79,11 @@ import {
   type TaskEndTransitionDetector,
 } from '@ptah-extension/task-end-hook';
 import {
+  TASK_HYGIENE_GIT_PORT,
+  type TaskHygieneGitPort,
+} from '@ptah-extension/task-specs';
+import { TaskHygieneGitAdapter } from './task-hygiene-git.adapter';
+import {
   TOKENS,
   execGit,
   type GitInfoService,
@@ -642,5 +647,31 @@ export function registerTaskEndHookComposition(
   container.register<TaskCompletionLedger>(SKILL_SYNTHESIS_TOKENS.TASK_COMPLETION_LEDGER, {
     useValue: createCompletionLedger(container),
   });
+  // Doctor batch git port (TASK_2026_2412 Comp 7): overrides the null object
+  // `registerTaskSpecsServices` bound. One instance, so its prepare tokens
+  // survive between calls. Its close-out policy reads the hook settings.
+  container.register<TaskHygieneGitPort>(TASK_HYGIENE_GIT_PORT, {
+    useValue: createTaskHygieneGitPort(container, logger),
+  });
   registerTaskEndHook(container);
+}
+
+/** `execGit` through the off-thread spawner when this host bound one. */
+function createTaskHygieneGitPort(
+  container: DependencyContainer,
+  logger: Logger,
+): TaskHygieneGitPort {
+  return new TaskHygieneGitAdapter({
+    run: (args, cwd, options) => {
+      const spawner = container.isRegistered(SDK_TOKENS.SDK_PROCESS_SPAWNER, true)
+        ? container.resolve<IProcessSpawner>(SDK_TOKENS.SDK_PROCESS_SPAWNER)
+        : undefined;
+      return execGit(args, cwd, { ...options, ...(spawner ? { spawner } : {}) });
+    },
+    readSettings: () =>
+      container
+        .resolve<{ read(): { enabled: boolean; queueCap: number } }>(TASK_END_TOKENS.SETTINGS_READER)
+        .read(),
+    logger,
+  });
 }
