@@ -1,6 +1,4 @@
 import {
-  afterEveryRender,
-  AfterViewInit,
   ChangeDetectionStrategy,
   Component,
   computed,
@@ -8,7 +6,6 @@ import {
   ElementRef,
   inject,
   input,
-  OnDestroy,
   output,
   signal,
 } from '@angular/core';
@@ -17,112 +14,117 @@ import {
   ProviderMarkComponent,
   PROVIDER_BRAND_SLUGS,
   PROVIDER_MARKS,
+  PtahBadgeDirective,
+  PtahListRowComponent,
+  PtahSectionHeaderComponent,
+  PtahStatePanelComponent,
 } from '@ptah-extension/ui';
-import { GitBranch, LucideAngularModule } from 'lucide-angular';
+import { GitBranch, ListTodo, LucideAngularModule } from 'lucide-angular';
 import type { CommandWorkNode } from '../model/command-center.store';
 import type { ProjectionResult } from '../model/work-projection';
 import { relativeTime } from './command-relative-time';
-import { stateBorder, stateColor, stateIcon } from './command-state-icon';
+import { stateColor, stateIcon, stateLabel } from './command-state-icon';
 
+/** Inline-start padding of a depth-0 row, and the indent added per depth level (cap 3). */
+const ROW_PADDING_PX = 12;
+const DEPTH_INDENT_PX = 12;
+/** Each row is a `div[ptahListRow]` acting as a button (the shared row is a div by contract). */
+const ROW_SELECTOR = 'ul [role="button"]';
+
+/**
+ * Flat list of every delegated node of the session. It has no frame and no scroller of its
+ * own: the rail panel is the frame and `.rail-scroll` is the one scroll region. Rows are the
+ * shared `ptahListRow` (title, meta, gold selected bar); the heading is `ptah-section-header`.
+ */
 @Component({
   selector: 'ptah-command-work-list',
   standalone: true,
-  imports: [ProviderMarkComponent, MonogramTileComponent, LucideAngularModule],
+  imports: [
+    ProviderMarkComponent,
+    MonogramTileComponent,
+    LucideAngularModule,
+    PtahBadgeDirective,
+    PtahListRowComponent,
+    PtahSectionHeaderComponent,
+    PtahStatePanelComponent,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <section
-      class="flex min-h-0 flex-1 flex-col rounded-xl border border-base-300 bg-base-200 p-2"
-      aria-label="Delegated work"
-    >
-      <h2 class="mb-1 text-sm font-semibold">
-        Delegated work · {{ delegatedNodes().length }}
-      </h2>
+    <section class="flex flex-col gap-2" aria-label="Delegated work">
+      <ptah-section-header heading="Delegated work" [level]="2" size="group">
+        <span ptahBadge count status data-test="work-count">{{
+          delegatedNodes().length
+        }}</span>
+      </ptah-section-header>
       <p class="sr-only" aria-live="polite" aria-atomic="true">
         {{ announcement() }}
       </p>
-      <div class="relative min-h-0 flex-1">
-      <ul class="h-full overflow-y-auto" aria-label="Delegated work items" (scroll)="updateScrollPosition()">
-        @for (row of rows(); track row.node.id; let index = $index) {
-          @let node = row.node;
-          <li>
-            <button
-              type="button"
-              class="flex min-h-10 w-full items-center gap-2 rounded-lg border border-transparent border-l-4 px-2 py-1 text-left hover:bg-base-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
-              [class]="stateBorder(node.state)"
-              [class.border-warning]="selectedId() === node.id"
-              [class.ring-2]="selectedId() === node.id"
-              [class.ring-warning]="selectedId() === node.id"
-              [class.outline]="selectedId() === node.id"
-              [class.outline-2]="selectedId() === node.id"
-              [class.outline-warning]="selectedId() === node.id"
-              [attr.aria-current]="selectedId() === node.id ? 'true' : null"
-              [attr.tabindex]="index === clampedActiveIndex() ? 0 : -1"
-              [style.padding-inline-start.px]="8 + row.depth * 16"
-              (click)="select(node)"
-              (keydown)="onKeydown($event, node)"
-            >
-              @if (knownProvider(node.providerId)) {
-                <ptah-provider-mark
-                  [providerId]="node.providerId ?? ''"
-                  size="sm"
-                />
-              } @else {
-                <ptah-monogram-tile
-                  [label]="node.providerId || node.label"
-                  size="sm"
-                />
-              }
-              @if (node.kind === 'child') {
-                <lucide-angular [img]="GitBranch" class="h-3.5 w-3.5 shrink-0 text-base-content" aria-hidden="true" data-test="child-kind-icon" />
-              }
-              <span class="min-w-0 flex-1">
-                <span class="block truncate text-xs font-semibold">{{
-                  node.label
-                }}</span>
-                <span class="block text-[11px] text-base-content-muted">
-                  @if (providerName(node.providerId); as provider) {
-                    {{ provider }} ·
-                  }
-                  <span
-                    class="inline-flex items-center gap-1"
-                    [class]="stateColor(node.state)"
-                  >
-                    <lucide-angular
-                      [img]="stateIcon(node.state)"
-                      class="h-3 w-3"
-                      aria-hidden="true"
-                      data-test="work-state-icon"
-                      [class.animate-spin]="
-                        (node.state === 'running' ||
-                          node.state === 'starting') &&
-                        !reducedMotion()
-                      "
+      @if (rows().length) {
+        <ul class="flex flex-col gap-0.5" aria-label="Delegated work items">
+          @for (row of rows(); track row.node.id; let index = $index) {
+            @let node = row.node;
+            <li>
+              <div
+                ptahListRow
+                role="button"
+                class="min-h-11 cursor-pointer"
+                [title]="node.label"
+                [meta]="meta(node)"
+                [current]="selectedId() === node.id"
+                [attr.tabindex]="index === clampedActiveIndex() ? 0 : -1"
+                [style.padding-inline-start.px]="rowPadding(row.depth)"
+                (click)="select(node)"
+                (keydown)="onKeydown($event, node)"
+              >
+                <span leading class="flex items-center gap-1">
+                  @if (knownProvider(node.providerId)) {
+                    <ptah-provider-mark
+                      [providerId]="node.providerId ?? ''"
+                      size="sm"
                     />
-                    {{ node.state }}
-                  </span>
+                  } @else {
+                    <ptah-monogram-tile
+                      [label]="node.providerId || node.label"
+                      size="sm"
+                    />
+                  }
+                  @if (node.kind === 'child') {
+                    <lucide-angular
+                      [img]="GitBranch"
+                      class="h-3.5 w-3.5 shrink-0 text-base-content"
+                      aria-hidden="true"
+                      data-test="child-kind-icon"
+                    />
+                  }
                 </span>
-                @if (freshness(node.updatedAt); as age) {
-                  <span class="block text-[11px] text-base-content-muted"
-                    >Updated {{ age }}</span
-                  >
-                }
-              </span>
-            </button>
-          </li>
-        } @empty {
-          <li class="p-2 text-xs">
-            No delegated work yet. Try “Ptah, review the release plan” or “run a
-            Crucible on this change.”
-          </li>
-        }
-      </ul>
-      @if (isClipped() && !atEnd()) {
-        <div class="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-base-200 to-transparent" aria-hidden="true" data-test="work-list-fade"></div>
-        <span class="pointer-events-none absolute bottom-0 right-2 rounded bg-base-200 px-1 font-mono text-[11px] text-base-content-muted" aria-hidden="true" data-test="work-list-scroll-cue">Scroll list ↓</span>
+                <lucide-angular
+                  trailing
+                  [img]="stateIcon(node.state)"
+                  class="h-3.5 w-3.5 shrink-0"
+                  [class]="stateColor(node.state)"
+                  aria-hidden="true"
+                  data-test="work-state-icon"
+                  [class.animate-spin]="
+                    (node.state === 'running' || node.state === 'starting') &&
+                    !reducedMotion()
+                  "
+                />
+              </div>
+            </li>
+          }
+        </ul>
+      } @else {
+        <div class="py-[var(--ptah-space-6)]" data-test="work-empty">
+          <ptah-state-panel
+            state="empty"
+            density="compact"
+            [icon]="ListTodo"
+            body="No delegated work yet. Try “Ptah, review the release plan” or “run a Crucible on this change.”"
+          />
+        </div>
       }
-      </div>
       @if (overflowCompleted() || overflowOther()) {
-        <p class="mt-1 text-[11px] text-base-content-muted">
+        <p class="text-ptah-caption text-base-content-muted">
           Off canvas:
           @if (overflowCompleted()) {
             {{ overflowCompleted() }} completed
@@ -138,10 +140,11 @@ import { stateBorder, stateColor, stateIcon } from './command-state-icon';
     </section>
   `,
 })
-export class CommandWorkListComponent implements AfterViewInit, OnDestroy {
+export class CommandWorkListComponent {
   private readonly element: ElementRef<HTMLElement> = inject(ElementRef);
   public readonly projection = input.required<ProjectionResult>();
   public readonly GitBranch = GitBranch;
+  public readonly ListTodo = ListTodo;
   public readonly rows = computed(() => {
     const nodes = this.projection().nodes.filter((node) => node.kind !== 'root');
     const byParent = new Map<string, CommandWorkNode[]>();
@@ -165,10 +168,6 @@ export class CommandWorkListComponent implements AfterViewInit, OnDestroy {
     return rows;
   });
   public readonly delegatedNodes = computed(() => this.rows().map((row) => row.node));
-  public readonly isClipped = signal(false);
-  public readonly atEnd = signal(false);
-  private scrollObserver: ResizeObserver | null = null;
-  private lastClippingRows: ReturnType<CommandWorkListComponent['rows']> | null = null;
   public readonly selectedId = input<string | null>(null);
   public readonly reducedMotion = input(false);
   public readonly now = input.required<number>();
@@ -176,10 +175,6 @@ export class CommandWorkListComponent implements AfterViewInit, OnDestroy {
   public readonly overflowOther = input(0);
   public readonly stateIcon = stateIcon;
   public readonly stateColor = stateColor;
-  public readonly stateBorder = stateBorder;
-  public freshness(timestamp: number | undefined): string | null {
-    return relativeTime(timestamp, this.now());
-  }
   public readonly selection = output<string>();
   public readonly announcement = signal('');
   public readonly activeId = signal<string | null>(null);
@@ -190,9 +185,7 @@ export class CommandWorkListComponent implements AfterViewInit, OnDestroy {
     if (rowIndex < 0) return;
     this.activeId.set(id ?? null);
     const rows =
-      this.element.nativeElement.querySelectorAll<HTMLButtonElement>(
-        'ul button',
-      );
+      this.element.nativeElement.querySelectorAll<HTMLElement>(ROW_SELECTOR);
     rows[rowIndex]?.focus();
   }
   public readonly clampedActiveIndex = computed(() => {
@@ -203,37 +196,7 @@ export class CommandWorkListComponent implements AfterViewInit, OnDestroy {
   });
   private previousStates = new Map<string, string>();
 
-  public ngAfterViewInit(): void {
-    const list = this.element.nativeElement.querySelector('ul');
-    if (!list || typeof ResizeObserver === 'undefined') return;
-    this.scrollObserver = new ResizeObserver(() => this.updateClipping());
-    this.scrollObserver.observe(list);
-  }
-
-  public ngOnDestroy(): void {
-    this.scrollObserver?.disconnect();
-  }
-
-  public updateClipping(): void {
-    const list = this.element.nativeElement.querySelector('ul');
-    if (!list) return;
-    this.isClipped.set(list.scrollHeight > list.clientHeight);
-    this.atEnd.set(list.scrollTop + list.clientHeight >= list.scrollHeight - 1);
-  }
-
-  public updateScrollPosition(): void {
-    const list = this.element.nativeElement.querySelector('ul');
-    if (!list) return;
-    this.atEnd.set(list.scrollTop + list.clientHeight >= list.scrollHeight - 1);
-  }
-
   public constructor() {
-    afterEveryRender(() => {
-      const rows = this.rows();
-      if (rows === this.lastClippingRows) return;
-      this.lastClippingRows = rows;
-      this.updateClipping();
-    });
     effect(() => {
       const nodes = this.delegatedNodes();
       const changed = nodes.filter(
@@ -247,6 +210,21 @@ export class CommandWorkListComponent implements AfterViewInit, OnDestroy {
         );
       this.previousStates = new Map(nodes.map((node) => [node.id, node.state]));
     });
+  }
+
+  public rowPadding(depth: number): number {
+    return ROW_PADDING_PX + depth * DEPTH_INDENT_PX;
+  }
+
+  /** Line 2: provider · state · updated, omitting the parts that are unknown. */
+  public meta(node: CommandWorkNode): string {
+    return [
+      this.providerName(node.providerId),
+      stateLabel(node.state),
+      relativeTime(node.updatedAt, this.now()),
+    ]
+      .filter((part): part is string => !!part)
+      .join(' · ');
   }
 
   public knownProvider(id: string | null): boolean {
@@ -274,7 +252,7 @@ export class CommandWorkListComponent implements AfterViewInit, OnDestroy {
     node: CommandWorkNode,
   ): void {
     const count = this.delegatedNodes().length;
-    if (event.key === 'Enter') {
+    if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       this.select(node);
       return;
@@ -288,7 +266,8 @@ export class CommandWorkListComponent implements AfterViewInit, OnDestroy {
         count) %
       count;
     this.activeId.set(this.rows()[next].node.id);
-    const list = (event.currentTarget as HTMLElement).closest('ul');
-    list?.querySelectorAll<HTMLButtonElement>('button')[next]?.focus();
+    const rowEls =
+      this.element.nativeElement.querySelectorAll<HTMLElement>(ROW_SELECTOR);
+    rowEls[next]?.focus();
   }
 }

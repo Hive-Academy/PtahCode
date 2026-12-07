@@ -413,3 +413,12 @@
 :host ::ng-deep markdown img:not([height]) {
   aspect-ratio: 16 / 9;
 }
+
+/* Rail density (chrome 'rail', design-spec §1): assistant prose taller than
+   20 rem is clamped with a bottom fade until the reader expands it. */
+.cs-rail-clamped {
+  max-height: 20rem;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 3rem), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 3rem), transparent);
+}

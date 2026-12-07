@@ -45,6 +45,23 @@ export function stateColor(state: CommandWorkState): string {
   }
 }
 
+const STATE_LABELS: Readonly<Record<CommandWorkState, string>> = {
+  idle: 'Idle',
+  unknown: 'Unknown',
+  queued: 'Queued',
+  starting: 'Starting',
+  running: 'Running',
+  'awaiting input': 'Waiting for input',
+  completed: 'Completed',
+  failed: 'Failed',
+  cancelled: 'Cancelled',
+};
+
+/** Sentence-case word shown beside the state icon. */
+export function stateLabel(state: CommandWorkState): string {
+  return STATE_LABELS[state] ?? 'Unknown';
+}
+
 export function stateBorder(state: CommandWorkState): string {
   switch (state) {
     case 'completed': return 'border-l-state-done';

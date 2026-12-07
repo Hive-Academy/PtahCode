@@ -55,6 +55,7 @@ import type {
 } from '@ptah-extension/shared';
 import { hasPtahUiFenceLine } from './ptah-ui-fence-line';
 import { hasMermaidFenceLine } from './mermaid-fence-line';
+import { SESSION_EMBED_CHROME } from '../../../tokens/session-embed-chrome.token';
 
 /**
  * What a top-level assistant text node needs to render `ptah-ui` fences
@@ -316,6 +317,7 @@ function scheduleFrame(cb: () => void): FrameHandle {
                   @for (child of node().children; track child.id) {
                     <ptah-execution-node
                       [node]="child"
+                      [depth]="depth() + 1"
                       [isStreaming]="isStreaming()"
                       [isFinalizing]="isFinalizing()"
                       [getPermissionForTool]="getPermissionForTool()"
@@ -346,6 +348,7 @@ function scheduleFrame(cb: () => void): FrameHandle {
                 @for (child of node().children; track child.id) {
                   <ptah-execution-node
                     [node]="child"
+                    [depth]="depth() + 1"
                     [isStreaming]="isStreaming()"
                     [isFinalizing]="isFinalizing()"
                     [getPermissionForTool]="getPermissionForTool()"
@@ -394,6 +397,7 @@ function scheduleFrame(cb: () => void): FrameHandle {
           <ng-template #bubbleChildTemplate let-child>
             <ptah-execution-node
               [node]="child"
+              [depth]="depth() + 1"
               [isStreaming]="isStreaming()"
               [isFinalizing]="isFinalizing()"
               [getPermissionForTool]="getPermissionForTool()"
@@ -415,6 +419,7 @@ function scheduleFrame(cb: () => void): FrameHandle {
           @for (child of node().children; track child.id) {
             <ptah-execution-node
               [node]="child"
+              [depth]="depth() + 1"
               [isStreaming]="isStreaming()"
               [textClosed]="!$last && child.type === 'text'"
               [isFinalizing]="isFinalizing()"
@@ -473,6 +478,23 @@ function scheduleFrame(cb: () => void): FrameHandle {
         flex-direction: column;
       }
 
+      /* Rail density (session chrome 'rail', depth > 1): one bordered
+         container per message. This node drops its card's frame and fill
+         and draws a 2 px base-300 left rule instead. Scoped to the card
+         root this node renders itself (child combinators only), so deeper
+         nodes decide for themselves. */
+      :host(.exec-rail-flat) {
+        border-left: 2px solid oklch(var(--b3));
+        padding-left: 0.5rem;
+      }
+
+      :host(.exec-rail-flat) ::ng-deep > div > :is(ptah-inline-agent-bubble, ptah-subagent-tile, ptah-workflow-card, ptah-task-card, ptah-monitor-card, ptah-send-message-chip, ptah-schedule-wakeup-chip) > :first-child {
+        border-width: 0;
+        border-radius: 0;
+        background: transparent;
+        box-shadow: none;
+      }
+
       @keyframes execFadeIn {
         from {
           opacity: 0;
@@ -504,7 +526,10 @@ function scheduleFrame(cb: () => void): FrameHandle {
     `,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { '[class.fill-height]': 'fillHeight()' },
+  host: {
+    '[class.fill-height]': 'fillHeight()',
+    '[class.exec-rail-flat]': 'railFlat()',
+  },
 })
 export class ExecutionNodeComponent {
   private readonly displayDock = inject(DisplayDockState, { optional: true });
@@ -560,6 +585,25 @@ export class ExecutionNodeComponent {
    * (the default, and always in VS Code) keeps today's markdown path.
    */
   readonly ptahUi = input<PtahUiNodeContext | null>(null);
+
+  /**
+   * Nesting depth in this execution tree. Each recursive child renders at
+   * `depth + 1`; the message bubble renders the root message's children at 1.
+   * Other hosts start at 0, so their subtrees restart the count.
+   */
+  readonly depth = input(0);
+
+  private readonly embedChrome =
+    inject(SESSION_EMBED_CHROME, { optional: true }) ?? 'full';
+
+  /**
+   * Rail density: in the Command Center rail a node past depth 1 drops its
+   * card frame and renders a left rule. Tool output keeps the tool card's
+   * default collapsed state there.
+   */
+  protected readonly railFlat = computed(
+    () => this.embedChrome === 'rail' && this.depth() > 1,
+  );
   readonly InfoIcon = Info;
 
   private readonly destroyRef = inject(DestroyRef);

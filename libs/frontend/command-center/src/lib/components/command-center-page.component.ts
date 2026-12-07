@@ -9,6 +9,7 @@ import {
   effect,
   inject,
   Injector,
+  linkedSignal,
   signal,
   untracked,
   viewChild,
@@ -19,12 +20,10 @@ import {
   sessionContextCue,
   SessionStatsSummaryComponent,
 } from '@ptah-extension/chat-ui';
-import type { SessionStatsEntry } from '@ptah-extension/shared';
+import { AgentMonitorStore } from '@ptah-extension/chat-streaming';
 import {
   CommandCenterStore,
-  type CommandCaption,
   type CommandMicMode,
-  type CommandWorkNode,
 } from '../model/command-center.store';
 import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
 import { CommandSceneComponent } from '../scene/command-scene.component';
@@ -42,12 +41,29 @@ import { CommandWorkListComponent } from './command-work-list.component';
 import { CommandCenterPageController } from './command-center-page.controller';
 import { CommandCenterProjectionSource } from './command-center-projection.source';
 import { CommandCenterStartComponent } from './command-center-start.component';
+import type { CommandChildStats } from './command-node-detail.component';
+import { CommandRailHeaderComponent } from './command-rail-header.component';
 import {
-  CommandNodeDetailComponent,
-  type CommandChildStats,
-} from './command-node-detail.component';
+  CommandNodeStatsComponent,
+  type CommandNodeStatsVm,
+} from './command-node-stats.component';
+import {
+  childStatsOf,
+  childStatsRows,
+  laneStatsRows,
+  railHeaderMetrics,
+  subagentStatsRows,
+} from './command-rail-stats-rows';
+import { RailSeenDisplays } from './rail-seen-displays';
 import { CommandSessionStatsComponent } from './command-session-stats.component';
-import { PtahButtonDirective, PtahIconButtonDirective } from '@ptah-extension/ui';
+import {
+  PtahAlertComponent,
+  PtahButtonDirective,
+  PtahIconButtonDirective,
+  PtahSectionHeaderComponent,
+  PtahStatePanelComponent,
+} from '@ptah-extension/ui';
+import { ChartColumn } from 'lucide-angular';
 import { CommandCaptionStripComponent } from './command-caption-strip.component';
 import {
   CommandRailTabsComponent,
@@ -57,16 +73,21 @@ import {
 } from './command-rail-tabs.component';
 import {
   CommandLivePanelComponent,
-  type CommandLiveTarget,
+  type CommandRailBinding,
 } from './command-live-panel.component';
-import { CommandRailDisplayComponent } from './command-rail-display.component';
+import {
+  railPanelTabindex,
+  resolveRailBinding,
+  resolveWindowDockTabId,
+} from './command-rail-binding';
+import {
+  CommandRailDisplayComponent,
+  railDisplayKeys,
+} from './command-rail-display.component';
 import {
   isUserDisplayOpen,
   type DisplayDockView,
 } from './command-rail-display-cue';
-
-/** Scene space kept clear for a one-line stage caption (spec section 4). */
-const CAPTION_RESERVE_PX = 72;
 
 @Component({
   selector: 'ptah-command-center-page',
@@ -89,7 +110,8 @@ const CAPTION_RESERVE_PX = 72;
     CommandCenterHeaderComponent,
     CommandWorkListComponent,
     CommandCenterStartComponent,
-    CommandNodeDetailComponent,
+    CommandRailHeaderComponent,
+    CommandNodeStatsComponent,
     CommandSessionStatsComponent,
     CommandCaptionStripComponent,
     CommandRailTabsComponent,
@@ -99,6 +121,9 @@ const CAPTION_RESERVE_PX = 72;
     ResizeHandleComponent,
     PtahButtonDirective,
     PtahIconButtonDirective,
+    PtahAlertComponent,
+    PtahSectionHeaderComponent,
+    PtahStatePanelComponent,
   ],
   providers: [
     CommandCenterStore,
@@ -115,7 +140,7 @@ export class CommandCenterPageComponent {
   public readonly panelResize = inject(PanelResizeService);
   private readonly displayFocusVersion = signal(0);
 
-  activateDisplaySource(): void {
+  public activateDisplaySource(): void {
     this.displayFocusVersion.update(value => value + 1);
   }
   public readonly page = inject(CommandCenterPageController);
@@ -134,24 +159,8 @@ export class CommandCenterPageComponent {
       const result: Record<string, CommandChildStats> = {};
       for (const node of this.page.projection().nodes) {
         if (!node.tabId || node.kind === 'root') continue;
-        const snapshot: SessionStatsEntry | null =
-          this.tabById(node.tabId)?.sessionStats ?? null;
-        if (!snapshot) continue;
-        const stats: CommandChildStats = {
-          ...(!snapshot.provisional || snapshot.messageCount > 0
-            ? { messages: snapshot.messageCount }
-            : {}),
-          provisional: snapshot.provisional,
-          ...(typeof snapshot.tokenCount === 'number' &&
-          Number.isFinite(snapshot.tokenCount)
-            ? { tokens: snapshot.tokenCount }
-            : {}),
-          ...(typeof snapshot.totalCost === 'number' &&
-          Number.isFinite(snapshot.totalCost)
-            ? { costUsd: snapshot.totalCost }
-            : {}),
-        };
-        result[node.id] = stats;
+        const snapshot = this.tabById(node.tabId)?.sessionStats ?? null;
+        if (snapshot) result[node.id] = childStatsOf(snapshot);
       }
       return result;
     },
@@ -164,11 +173,14 @@ export class CommandCenterPageComponent {
   public readonly contextWarning = computed(
     () => this.contextCue().known && (this.contextCue().percent ?? 0) >= 70,
   );
+  /** Every node the orchestrator delegated (one walk shared by the header and the stage counts). */
+  public readonly delegatedNodes = computed(() =>
+    this.page.projection().nodes.filter((node) => node.kind !== 'root'),
+  );
   public readonly stageCounts = computed(() => {
     let running = 0;
     let waiting = 0;
-    for (const node of this.page.projection().nodes) {
-      if (node.kind === 'root') continue;
+    for (const node of this.delegatedNodes()) {
       if (node.state === 'running') running++;
       if (node.state === 'awaiting input') waiting++;
     }
@@ -204,7 +216,6 @@ export class CommandCenterPageComponent {
     );
   });
 
-  public readonly captionReserve = CAPTION_RESERVE_PX;
   public readonly activeTab = signal<CommandRailTab>('live');
   protected readonly tabId = railTabId;
   protected readonly panelId = railPanelId;
@@ -222,53 +233,96 @@ export class CommandCenterPageComponent {
     ? inject(DisplayWindowSync)
     : null;
 
+  private readonly monitor = inject(AgentMonitorStore);
+
   /**
-   * The Live tab follows the selection up to the nearest node with its own
-   * chat tab: a live child streams its tab, everything else (root, SDK and
-   * CLI agents) streams the root tab, where their cards and
-   * inline bubbles appear. A target whose tab is not open in the
-   * `TabManagerService` (a persisted or finished child) has no live tab.
+   * What the rail is bound to (rail spec §3): the selected node's own view,
+   * never a parent's transcript. Root and open child tabs stream their tab;
+   * SDK subagents and CLI lanes their own monitor record, matched by the
+   * node's stable keys; anything else is an explicit empty state.
    */
-  public readonly liveTarget = computed<CommandLiveTarget>(() => {
-    const openTabIds = new Set<string>(
-      this.page.tabs.tabs().map((tab) => tab.id),
-    );
-    const openTab = (id: string | null | undefined): string | null =>
-      id && openTabIds.has(id) ? id : null;
-    const rootTabId = openTab(this.page.store.markedTabId());
-    const nodes = this.page.projection().nodes;
-    const byId = new Map(nodes.map((node) => [node.id, node]));
-    const selected = byId.get(this.page.store.selectedId() ?? '') ?? null;
-    const root = nodes.find((node) => node.kind === 'root') ?? null;
-    let current: CommandWorkNode | null = selected;
-    const seen = new Set<string>();
-    while (current && current.kind !== 'root' && !seen.has(current.id)) {
-      seen.add(current.id);
-      if (current.kind === 'child') {
-        const tabId = openTab(current.tabId);
-        return {
-          tabId,
-          state: current.state,
-          summary: tabId ? null : (current.task ?? null),
-        };
-      }
-      current = current.parentId ? (byId.get(current.parentId) ?? null) : null;
-    }
-    return {
-      tabId: rootTabId,
-      state: rootTabId ? (root?.state ?? null) : null,
-      summary: null,
-    };
+  /** Chat tabs open in the active workspace. */
+  private readonly openTabIds = computed<ReadonlySet<string>>(
+    () => new Set(this.page.tabs.tabs().map((tab) => tab.id)),
+  );
+  public readonly railBinding = computed<CommandRailBinding>(() =>
+    resolveRailBinding(this.selectedNode(), {
+      openTabIds: this.openTabIds(),
+      rootTabId: this.page.store.markedTabId(),
+      agents: this.monitor.agents(),
+      subagents: this.monitor.subagents(),
+    }),
+  );
+
+  /** The tab whose dock the Display tab lists and counts; null while a worker is bound. */
+  public readonly railDockTabId = computed<string | null>(() => {
+    const binding = this.railBinding();
+    return binding.kind === 'tab' ? binding.tabId : null;
+  });
+
+  /**
+   * The detached Display window's tab: the last bound tab while it is still
+   * open, so selecting a worker never blanks a window showing the
+   * orchestrator's displays; a closed tab falls back to the open root tab.
+   */
+  public readonly windowDockTabId = linkedSignal({
+    source: () => ({
+      dockTabId: this.railDockTabId(),
+      openTabIds: this.openTabIds(),
+      rootTabId: this.page.store.markedTabId(),
+    }),
+    computation: (next, previous?: { value: string | null }) =>
+      resolveWindowDockTabId(next, previous?.value ?? null),
   });
 
   public readonly liveTab = computed(() => {
-    const id = this.liveTarget().tabId;
+    const id = this.railDockTabId();
     return id
       ? (this.page.tabs.tabs().find((tab) => tab.id === id) ?? null)
       : null;
   });
 
-  /**
+  /** The Stats tab "This node" grid for the bound node (rail spec §4 Stats). */
+  public readonly nodeStats = computed<CommandNodeStatsVm>(() => {
+    const binding = this.railBinding();
+    const node = this.selectedNode();
+    switch (binding.kind) {
+      case 'subagent':
+        return { kind: 'subagent', rows: subagentStatsRows(binding.record) };
+      case 'lane':
+        return {
+          kind: 'lane',
+          rows: laneStatsRows(binding.agent, this.page.now()),
+        };
+      case 'tab':
+        return {
+          kind: 'child',
+          rows: childStatsRows(this.childStats()[binding.nodeId] ?? null),
+        };
+      case 'none':
+        if (binding.reason === 'no-session') return { kind: 'empty', rows: [] };
+        if (node?.kind === 'child')
+          return {
+            kind: 'child',
+            rows: childStatsRows(this.childStats()[node.id] ?? null),
+          };
+        return {
+          kind: node?.agentKind === 'cli' ? 'lane' : 'subagent',
+          rows: [],
+        };
+    }
+  });
+
+  /** The rail header's stat badges (dock/header spec §2.2) for the selected node. */
+  public readonly headerMetrics = computed(() => railHeaderMetrics(this));
+
+  /** Root and child tabs show the session summary; a child also gets its own grid above it. */
+  public readonly showNodeStats = computed(() => {
+    const binding = this.railBinding();
+    return binding.kind !== 'tab' || this.selectedNode()?.kind === 'child';
+  });
+
+    /**
    * The Live embed stays content-visible under the Display tab: its
    * transcript is what feeds the dock that tab shows. The panel itself is
    * still hidden there.
@@ -277,40 +331,76 @@ export class CommandCenterPageComponent {
     () => this.activeTab() === 'live' || this.activeTab() === 'display',
   );
 
-  /** Surfaces and artifacts published for the target since Display was last shown. */
-  private readonly unseenDisplays = signal(0);
+  /** Per-tab seen display keys and unseen counts (rail spec §3 inv. 5). */
+  private readonly seenDisplays = new RailSeenDisplays();
+  public readonly railSeenKeys = computed<ReadonlySet<string>>(
+    () =>
+      this.seenDisplays.shown().get(this.railDockTabId() ?? '') ??
+      new Set<string>(),
+  );
+  /** How many cards the bound tab's Display index lists (for the panel tab stop). */
+  private readonly railDisplayKeyList = computed<readonly string[]>(() => {
+    const tabId = this.railDockTabId();
+    if (!tabId) return [];
+    return railDisplayKeys(
+      this.displayDock?.tab(tabId) ?? { surfaces: [], files: [] },
+      this.artifactStore.records()[tabId] ?? [],
+    );
+  });
   /**
-   * The Display tab's badge. With a dock: the target's unseen displays.
-   * Without one (VS Code): the target's artifact count.
+   * The Display tab's badge. With a dock: the bound tab's unseen displays.
+   * Without one (VS Code): the bound tab's artifact count.
    */
   public readonly displayCount = computed(() => {
-    if (this.displayDock) return this.unseenDisplays();
-    const id = this.liveTarget().tabId;
-    return id ? (this.artifactStore.records()[id]?.length ?? 0) : 0;
+    const id = this.railDockTabId();
+    if (!id) return 0;
+    if (this.displayDock) return this.seenDisplays.unseen().get(id) ?? 0;
+    return this.artifactStore.records()[id]?.length ?? 0;
   });
   public readonly displayCountUnit = this.displayDock ? 'new' : 'items';
-  private seenDisplays: { tabId: string | null; total: number } = {
-    tabId: null,
-    total: 0,
-  };
   private lastDockView: DisplayDockView | null = null;
   private knownTabIds: ReadonlySet<string> = new Set();
 
-  /** Spoken or heard words first; otherwise a muted hint for the hovered or selected sphere. */
-  public readonly stageCaption = computed<CommandCaption | null>(() => {
-    const caption = this.page.store.caption();
-    if (caption) return caption;
-    const id = this.page.hoveredNodeId() ?? this.page.store.selectedId();
-    const node = id
-      ? this.page.projection().nodes.find((item) => item.id === id)
-      : undefined;
-    if (!node) return null;
-    return {
-      role: 'status',
-      text: `Selected: ${node.label} · ${node.state}`,
-      seq: 0,
-    };
+  /** Icon of the Stats empty state; each rail tab's empty state is icon + `ptah-state-panel`. */
+  protected readonly statsEmptyIcon = ChartColumn;
+
+  /** Each panel's `tabindex` (rail spec §6), from `railPanelTabindex`. */
+  public readonly panelTabindex = computed(() =>
+    railPanelTabindex(
+      this.railBinding(),
+      this.delegatedNodes().length > 0,
+      this.railDisplayKeyList().length > 0,
+    ),
+  );
+
+  public readonly noneReason = computed(() => {
+    const binding = this.railBinding();
+    return binding.kind === 'none' ? binding.reason : null;
   });
+
+  /** The Live scroller fills the region; an empty state scrolls like any panel. */
+  public readonly liveScroll = computed(
+    () => this.activeTab() === 'live' && this.railBinding().kind !== 'none',
+  );
+
+  public readonly hasNotice = computed(
+    () => !!this.page.recordWriteFailure() || !!this.page.store.pendingInput(),
+  );
+
+  /** "Show orchestrator": bind the root, then put focus on the Live tab (rail spec §6). */
+  public showOrchestrator(): void {
+    const root =
+      this.page.projection().nodes.find((node) => node.kind === 'root') ?? null;
+    this.page.store.select(root?.id ?? null);
+    this.activeTab.set('live');
+    afterNextRender(
+      () =>
+        this.host.nativeElement
+          .querySelector<HTMLElement>(`[id="${railTabId('live')}"]`)
+          ?.focus(),
+      { injector: this.injector },
+    );
+  }
 
   /** A session card asked for an agent: select the sphere whose id or tab carries that key. */
   public openLane(key: string): void {
@@ -373,6 +463,7 @@ export class CommandCenterPageComponent {
   );
   private readonly overlay = viewChild(CommandOverlayComponent);
   private readonly workList = viewChild(CommandWorkListComponent);
+  private readonly railScroll = viewChild<ElementRef<HTMLElement>>('railScroll');
   private readonly pendingCard = viewChild<string, ElementRef<HTMLElement>>(
     'pendingCard',
     { read: ElementRef },
@@ -437,7 +528,7 @@ export class CommandCenterPageComponent {
   public goToRequest(): void {
     const card = this.pendingCard()?.nativeElement;
     if (!card) return;
-    card.scrollIntoView?.({ block: 'start' });
+    this.revealPendingCard('start');
     card
       .querySelector<HTMLElement>(
         'textarea, input, select, button:not([disabled]), [tabindex]:not([tabindex="-1"])',
@@ -452,6 +543,7 @@ export class CommandCenterPageComponent {
       micState: this.page.store.micState(),
       voiceOutputState: this.page.store.voiceOutputState(),
       hasDraft: this.hasDraft(),
+      orbAction: this.dock()?.orb().action ?? null,
       host: this.host.nativeElement,
     };
     const action = resolveDockKeydown(event, ctx);
@@ -493,15 +585,16 @@ export class CommandCenterPageComponent {
   private runKeyAction(action: DockKeyAction): void {
     const voice = this.page.voice;
     switch (action) {
-      case 'start': return this.startMic();
-      case 'finish': void this.finishDraft(); return;
       case 'cancelDraft': return this.cancelDraft();
       case 'pttStart': return this.startTalk();
       case 'pttEnd': return this.releaseTalk();
-      case 'pauseListening': void voice.pauseListening(); return;
       case 'togglePause': return voice.toggleOutputPause();
       case 'skip': return voice.interruptSpeech();
       case 'toggleMute': return voice.toggleOutputMute();
+      case 'openTyping': return this.dock()?.openTyping();
+      case 'requestStatus': void this.requestStatus(); return;
+      // Orb tap actions: the dock emits them exactly as a tap would.
+      default: return this.dock()?.runOrbAction(action);
     }
   }
 
@@ -561,7 +654,7 @@ export class CommandCenterPageComponent {
     if (this.displayDock) {
       this.wireDisplayDock(this.displayDock);
       const unbind = this.displayWindow?.bindSource({
-        tabId: computed(() => this.liveTarget().tabId),
+        tabId: this.windowDockTabId,
         dock: this.displayDock,
         focusVersion: this.displayFocusVersion,
       });
@@ -571,12 +664,14 @@ export class CommandCenterPageComponent {
 
   /**
    * The rail's side of the shared dock: a user open in the Live transcript
-   * shows the Display tab; the Display tab keeps the target's dock open (the
-   * rail never closes it); a closed chat tab's dock state is released.
+   * shows the Display tab (only while a tab is bound), unseen displays are
+   * counted per tab, and a closed chat tab's dock state is released. On
+   * Electron the Display tab never opens the window by itself (D15): a card
+   * or "Open Display window" does.
    */
   private wireDisplayDock(dock: DisplayDockState): void {
     effect(() => {
-      const tabId = this.liveTarget().tabId;
+      const tabId = this.windowDockTabId();
       const next: DisplayDockView | null = tabId
         ? {
             tabId,
@@ -586,30 +681,21 @@ export class CommandCenterPageComponent {
         : null;
       const previous = this.lastDockView;
       this.lastDockView = next;
-      if (previous && next && isUserDisplayOpen(previous, next)) {
+      if (
+        previous &&
+        next &&
+        isUserDisplayOpen(previous, next) &&
+        this.railDockTabId() !== null
+      ) {
         untracked(() => this.activeTab.set('display'));
       }
     });
+    // Runs with a null tab too, so a Display visit ended by selecting a worker is flushed.
     effect(() => {
-      const tabId = this.liveTarget().tabId;
-      if (!tabId || this.activeTab() !== 'display') return;
-      const state = dock.tab(tabId);
-      if (!state.open || state.newCount > 0) untracked(() => dock.open(tabId));
-    });
-    effect(() => {
-      const tabId = this.liveTarget().tabId;
-      // Each published surface advances surfaceRevision once; artifacts are counted directly.
-      const total = tabId
-        ? dock.tab(tabId).surfaceRevision +
-          (this.artifactStore.records()[tabId]?.length ?? 0)
-        : 0;
-      const seen = this.seenDisplays;
-      this.seenDisplays = { tabId, total };
-      if (this.activeTab() === 'display' || seen.tabId !== tabId) {
-        untracked(() => this.unseenDisplays.set(0));
-      } else if (total > seen.total) {
-        untracked(() => this.unseenDisplays.update((n) => n + total - seen.total));
-      }
+      const tabId = this.railDockTabId();
+      const keys = this.railDisplayKeyList();
+      const viewing = this.activeTab() === 'display';
+      untracked(() => this.seenDisplays.sync(tabId, keys, viewing));
     });
     effect(() => {
       const ids = new Set<string>(
@@ -618,11 +704,13 @@ export class CommandCenterPageComponent {
       const closed = [...this.knownTabIds].filter((id) => !ids.has(id));
       this.knownTabIds = ids;
       // tabs() lists only the active workspace; a tab open elsewhere keeps its state.
-      untracked(() =>
-        closed
-          .filter((id) => !this.page.tabs.findTabByIdAcrossWorkspaces(id))
-          .forEach((id) => dock.forgetTab(id)),
-      );
+      untracked(() => {
+        const gone = closed.filter(
+          (id) => !this.page.tabs.findTabByIdAcrossWorkspaces(id),
+        );
+        gone.forEach((id) => dock.forgetTab(id));
+        if (gone.length > 0) this.seenDisplays.forget(gone);
+      });
     });
   }
 
@@ -647,12 +735,24 @@ export class CommandCenterPageComponent {
     const key = this.page.store.pendingInput()?.id ?? null;
     if (key === this.lastPendingKey) return;
     this.lastPendingKey = key;
-    if (key)
-      this.pendingCard()?.nativeElement.scrollIntoView?.({ block: 'nearest' });
+    if (key) this.revealPendingCard('nearest');
   }
 
   public jumpToPendingCard(): void {
-    this.pendingCard()?.nativeElement.scrollIntoView?.({ block: 'start' });
+    this.revealPendingCard('start');
+  }
+
+  /**
+   * The pending card sits in `.rail-notices` at the top of `.rail-scroll`:
+   * the region goes back to its top (Live scrolls too on a short rail), then
+   * the card is scrolled into view inside its own bounded slot.
+   */
+  private revealPendingCard(block: ScrollLogicalPosition): void {
+    const card = this.pendingCard()?.nativeElement;
+    if (!card) return;
+    const region = this.railScroll()?.nativeElement;
+    if (region) region.scrollTop = 0;
+    card.scrollIntoView?.({ block });
   }
 
   private measureOverlay(): void {

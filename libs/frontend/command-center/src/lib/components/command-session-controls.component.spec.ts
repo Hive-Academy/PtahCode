@@ -4,16 +4,11 @@ import { CommandSessionControlsComponent } from './command-session-controls.comp
 describe('CommandSessionControlsComponent (Work)', () => {
   let fixture: ComponentFixture<CommandSessionControlsComponent>;
   let stop: jest.Mock;
-  let status: jest.Mock;
-  let startNew: jest.Mock;
+  let stopped: jest.Mock;
 
   const el = (): HTMLElement => fixture.nativeElement as HTMLElement;
   const byTestId = (id: string): HTMLButtonElement | null =>
     el().querySelector(`[data-testid="${id}"]`);
-  const button = (text: string): HTMLButtonElement | undefined =>
-    ([...el().querySelectorAll('button')] as HTMLButtonElement[]).find(
-      (candidate) => candidate.textContent?.trim() === text,
-    );
 
   async function render(turnAbortable: boolean, runningAgents = 0): Promise<void> {
     fixture.componentRef.setInput('turnAbortable', turnAbortable);
@@ -32,11 +27,9 @@ describe('CommandSessionControlsComponent (Work)', () => {
     TestBed.configureTestingModule({ imports: [CommandSessionControlsComponent] });
     fixture = TestBed.createComponent(CommandSessionControlsComponent);
     stop = jest.fn();
-    status = jest.fn();
-    startNew = jest.fn();
+    stopped = jest.fn();
     fixture.componentInstance.stopWork.subscribe(stop);
-    fixture.componentInstance.requestStatus.subscribe(status);
-    fixture.componentInstance.newSession.subscribe(startNew);
+    fixture.componentInstance.stopped.subscribe(stopped);
     document.body.appendChild(fixture.nativeElement);
   });
 
@@ -45,47 +38,50 @@ describe('CommandSessionControlsComponent (Work)', () => {
     (fixture.nativeElement as HTMLElement).remove();
   });
 
-  it('is a Work group that keeps Status and Start new', async () => {
+  it('renders nothing while no work runs, and a Work group with Stop work while it does', async () => {
     await render(false);
-    const group = el().querySelector('[role="group"][aria-label="Work"]');
-    expect(group).not.toBeNull();
-    button('Status')?.click();
-    button('Start new')?.click();
-    expect(status).toHaveBeenCalledTimes(1);
-    expect(startNew).toHaveBeenCalledTimes(1);
-    expect(el().querySelector('textarea, input')).toBeNull();
-  });
-
-  it('disables Stop work while nothing is running', async () => {
-    await render(false);
-    const stopButton = byTestId('work-stop') as HTMLButtonElement;
-    expect(stopButton.disabled).toBe(true);
+    expect(el().querySelector('[role="group"]')).toBeNull();
+    expect(byTestId('work-stop')).toBeNull();
     fixture.componentInstance.openConfirm();
     fixture.detectChanges();
     expect(el().querySelector('ptah-inline-confirm')).toBeNull();
-    expect(stop).not.toHaveBeenCalled();
+    await render(true);
+    expect(el().querySelector('[role="group"][aria-label="Work"]')).not.toBeNull();
+    expect(byTestId('work-stop')?.className).toContain('btn-outline');
+    expect(el().querySelector('textarea, input')).toBeNull();
+  });
+
+  it('closes an open confirmation when work ends', async () => {
+    await render(true, 1);
+    await openConfirm();
+    await render(false, 0);
+    await render(true, 0);
+    expect(el().querySelector('ptah-inline-confirm')).toBeNull();
   });
 
   it('opens the confirm with focus on Keep running and the consequence described', async () => {
     await render(true, 2);
     await openConfirm();
     const confirm = el().querySelector('ptah-inline-confirm') as HTMLElement;
-    expect(confirm.textContent).toContain('Stop all running work?');
-    expect(confirm.textContent).toContain('Ptah and 2 agents stop. Your draft stays.');
+    expect(confirm.textContent).toContain('Stop all work?');
+    expect(confirm.textContent).toContain('2 agents stop now. Your last message stays in the chat.');
     const describedBy = confirm.getAttribute('aria-describedby') as string;
-    expect(document.getElementById(describedBy)?.textContent).toBe('Ptah and 2 agents stop. Your draft stays.');
+    expect(document.getElementById(describedBy)?.textContent).toBe('2 agents stop now. Your last message stays in the chat.');
     expect(document.activeElement).toBe(byTestId('work-stop-keep'));
     expect(stop).not.toHaveBeenCalled();
+    // 32px confirm buttons, like the dock's other controls (VR-10).
+    expect(byTestId('work-stop-keep')?.classList).toContain('btn-sm');
+    expect(byTestId('work-stop-confirm')?.classList).toContain('btn-sm');
   });
 
   it('describes a lone Ptah and a single agent in plain words', async () => {
     await render(true, 0);
-    expect(fixture.componentInstance.detail()).toBe('Ptah stops. Your draft stays.');
+    expect(fixture.componentInstance.detail()).toBe('Ptah stops now. Your last message stays in the chat.');
     await render(true, 1);
-    expect(fixture.componentInstance.detail()).toBe('Ptah and 1 agent stop. Your draft stays.');
+    expect(fixture.componentInstance.detail()).toBe('1 agent stops now. Your last message stays in the chat.');
   });
 
-  it('Keep running emits nothing and returns focus to Stop work', async () => {
+  it('Keep working emits nothing and returns focus to Stop work', async () => {
     await render(true, 2);
     await openConfirm();
     byTestId('work-stop-keep')?.click();
@@ -111,18 +107,17 @@ describe('CommandSessionControlsComponent (Work)', () => {
     expect(el().querySelector('ptah-inline-confirm')).toBeNull();
   });
 
-  it('a confirmed stop emits exactly once and moves focus to Status', async () => {
+  it('a confirmed stop emits exactly once and tells the dock to place focus', async () => {
     await render(true, 2);
     await openConfirm();
     const confirmButton = byTestId('work-stop-confirm') as HTMLButtonElement;
     confirmButton.click();
-    expect(document.activeElement).toBe(button('Status'));
     confirmButton.click();
     fixture.detectChanges();
     await fixture.whenStable();
     expect(stop).toHaveBeenCalledTimes(1);
+    expect(stopped).toHaveBeenCalledTimes(1);
     expect(el().querySelector('ptah-inline-confirm')).toBeNull();
-    expect(document.activeElement).toBe(button('Status'));
   });
 
   it('has no keyboard shortcut for Stop work', async () => {
