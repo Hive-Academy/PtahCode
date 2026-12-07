@@ -188,6 +188,8 @@ function makeHarness(
   opts: {
     credentialsSeed?: { apiKey?: string };
     providerKeysSeed?: Record<string, string>;
+    /** Leave the optional invalidator port unbound, as a host may (#1715). */
+    withoutAmbientCredentials?: boolean;
   } = {},
 ): Harness {
   const logger = createMockLogger();
@@ -227,7 +229,7 @@ function makeHarness(
     scopeResolver as unknown as WorkspaceScopeResolver,
     {} as unknown as import('@ptah-extension/auth-providers').DraftVerificationService,
     new ConnectionCheckRecorder(),
-    ambientCredentials,
+    opts.withoutAmbientCredentials ? undefined : ambientCredentials,
   );
 
   return {
@@ -346,6 +348,29 @@ describe('AuthRpcHandlers — auth:deleteStoredKey', () => {
       correlationId: 'del-ambient-invalid',
     });
 
+    expect(h.ambientCredentials.forgetAmbientCredential).not.toHaveBeenCalled();
+  });
+
+  it('still deletes the key when no host bound the invalidator port', async () => {
+    // The port is injected optionally so a shared handler library never
+    // forces a host to bind it (#1715). The delete must not throw there.
+    const h = makeHarness({
+      credentialsSeed: { apiKey: 'sk-ant-to-delete' },
+      withoutAmbientCredentials: true,
+    });
+    h.handlers.register();
+
+    const response = await h.rpcHandler.handleMessage({
+      method: 'auth:deleteStoredKey',
+      params: { providerId: 'anthropic' } as AuthDeleteStoredKeyParams,
+      correlationId: 'del-ambient-unbound',
+    });
+
+    expect(response.success).toBe(true);
+    expect(response.data).toEqual({
+      success: true,
+    } as AuthDeleteStoredKeyResult);
+    expect(h.authSecrets.setCredential).toHaveBeenCalledWith('apiKey', '');
     expect(h.ambientCredentials.forgetAmbientCredential).not.toHaveBeenCalled();
   });
 

@@ -38,8 +38,8 @@ import {
   DraftVerificationService,
   AUTH_PROVIDERS_TOKENS,
 } from '@ptah-extension/auth-providers';
+import type { AmbientCredentialInvalidatorPort } from '@ptah-extension/auth-providers-tokens';
 import type {
-  IAmbientCredentialForgetter,
   ICodexAuthService,
   ICodexLoginService,
   ICodexReadinessReader,
@@ -135,12 +135,19 @@ export class AuthRpcHandlers {
     @inject(ConnectionCheckRecorder)
     private readonly connectionChecks: ConnectionCheckRecorder,
     /**
-     * AuthManager, narrowed to its ambient-capture invalidation. Deleting a
-     * stored key must also drop the matching shell credential from that
-     * capture, or the next configuration re-authenticates from it (#1715).
+     * The ambient-capture invalidation port. Deleting a stored key must also
+     * drop the matching shell credential from AuthManager's capture, or the
+     * next configuration re-authenticates from it (#1715).
+     *
+     * Optional on purpose: this is a shared handler library, so a host that
+     * has not bound the port must still resolve the handler. Where it is
+     * absent the only loss is that invalidation, which is the behaviour that
+     * preceded the port.
      */
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER)
-    private readonly ambientCredentials: IAmbientCredentialForgetter,
+    @inject(AUTH_PROVIDERS_TOKENS.AMBIENT_CREDENTIAL_INVALIDATOR, {
+      isOptional: true,
+    })
+    private readonly ambientCredentials?: AmbientCredentialInvalidatorPort,
     /**
      * Optional: absent in unit harnesses and in any host that has not wired a
      * webview manager. Used only to broadcast interactive-login progress

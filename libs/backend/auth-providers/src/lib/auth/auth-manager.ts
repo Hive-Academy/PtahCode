@@ -41,6 +41,7 @@ import {
   nativeRuntimeOwnedDetail,
 } from './codex-native-runtime-refusal';
 import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
+import type { AmbientCredentialInvalidatorPort } from '@ptah-extension/auth-providers-tokens';
 import type { ProviderModelsService } from '../provider-models.service';
 import type { IAuthEnvProvider } from '@ptah-extension/agent-sdk';
 import {
@@ -77,21 +78,14 @@ const AUTH_ENV_VARS = [
 type AmbientAuthEnv = NonNullable<AuthConfigureContext['envSnapshot']>;
 
 /**
- * The ambient-capture invalidation surface that credential-removal paths
- * call. Narrow on purpose, so an RPC handler depends on this instead of the
- * whole {@link AuthManager}.
- */
-export interface IAmbientCredentialForgetter {
-  forgetAmbientCredential(names: readonly ProviderAuthEnvVar[]): void;
-}
-
-/**
  * Manages SDK authentication setup and validation.
  *
  * Delegates all provider-specific logic to IAuthStrategy implementations.
  */
 @injectable()
-export class AuthManager implements IAuthEnvProvider {
+export class AuthManager
+  implements IAuthEnvProvider, AmbientCredentialInvalidatorPort
+{
   private readonly authFlights = new Map<string, Promise<AuthResult>>();
   private configInProgress: Promise<AuthResult> | null = null;
   private activeStrategy: IAuthStrategy | null = null;

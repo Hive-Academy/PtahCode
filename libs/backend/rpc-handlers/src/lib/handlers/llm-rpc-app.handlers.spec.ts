@@ -146,6 +146,8 @@ function makeHarness(
     secretSeed?: Record<string, string>;
     authCredentials?: Partial<Record<'apiKey', string>>;
     authProviderKeys?: Record<string, string>;
+    /** Leave the optional invalidator port unbound, as a host may (#1715). */
+    withoutAmbientCredentials?: boolean;
   } = {},
 ): Harness {
   const logger = createMockLogger();
@@ -178,7 +180,7 @@ function makeHarness(
     configManager as unknown as ConstructorParameters<typeof LlmRpcHandlers>[5],
     authSecrets as unknown as ConstructorParameters<typeof LlmRpcHandlers>[6],
     makeActiveProviderResolver(opts.configSeed ?? {}),
-    ambientCredentials,
+    opts.withoutAmbientCredentials ? undefined : ambientCredentials,
   );
 
   return {
@@ -582,6 +584,29 @@ describe('LlmRpcHandlers', () => {
       expect(h.ambientCredentials.forgetAmbientCredential).toHaveBeenCalledWith(
         ['ANTHROPIC_AUTH_TOKEN'],
       );
+    });
+
+    it('still removes the key when no host bound the invalidator port', async () => {
+      // The port is injected optionally so a shared handler library never
+      // forces a host to bind it (#1715). Removal must not throw there.
+      const h = makeHarness({
+        secretSeed: { 'ptah.apiKey.anthropic': 'sk-ant-old' },
+        withoutAmbientCredentials: true,
+      });
+      h.handlers.register();
+
+      const result = await call<{ success: boolean }>(h, 'llm:removeApiKey', {
+        provider: 'anthropic',
+      });
+
+      expect(result.success).toBe(true);
+      expect(h.secretStorage.delete).toHaveBeenCalledWith(
+        'ptah.apiKey.anthropic',
+      );
+      expect(h.sentry.captureException).not.toHaveBeenCalled();
+      expect(
+        h.ambientCredentials.forgetAmbientCredential,
+      ).not.toHaveBeenCalled();
     });
 
     it('captures storage failures to Sentry and returns structured error', async () => {

@@ -45,8 +45,8 @@ import {
 import {
   ActiveProviderResolver,
   AUTH_PROVIDERS_TOKENS,
-  type IAmbientCredentialForgetter,
 } from '@ptah-extension/auth-providers';
+import type { AmbientCredentialInvalidatorPort } from '@ptah-extension/auth-providers-tokens';
 import { getProviderAuthEnvVar } from '@ptah-extension/shared';
 
 /** Secret storage key prefix for provider API keys */
@@ -232,8 +232,17 @@ export class LlmRpcHandlers {
     private readonly authSecrets: IAuthSecretsService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_PROVIDER_RESOLVER)
     private readonly activeProviderResolver: ActiveProviderResolver,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER)
-    private readonly ambientCredentials: IAmbientCredentialForgetter,
+    /**
+     * Ambient-capture invalidation (#1715). Optional on purpose: this is a
+     * shared handler library, and a host that has not bound the port must
+     * still resolve the handler. Where it is absent the only loss is that a
+     * shell-supplied credential survives a key removal, which is the
+     * behaviour that preceded the port.
+     */
+    @inject(AUTH_PROVIDERS_TOKENS.AMBIENT_CREDENTIAL_INVALIDATOR, {
+      isOptional: true,
+    })
+    private readonly ambientCredentials?: AmbientCredentialInvalidatorPort,
   ) {}
 
   /**
@@ -507,7 +516,7 @@ export class LlmRpcHandlers {
         // captured copy of the ambient credentials that survives the
         // clean-slate wipe, so without this the next configuration would
         // authenticate from the key the user just removed (#1715).
-        this.ambientCredentials.forgetAmbientCredential([
+        this.ambientCredentials?.forgetAmbientCredential([
           params.provider === ANTHROPIC_DIRECT_PROVIDER_ID
             ? 'ANTHROPIC_API_KEY'
             : getProviderAuthEnvVar(params.provider),

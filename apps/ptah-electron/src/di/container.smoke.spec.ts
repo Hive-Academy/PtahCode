@@ -433,12 +433,6 @@ function buildMinimalContainer({ sharedHandlers = true } = {}): DependencyContai
       resolveThirdPartyProviderId: jest.fn(() => 'anthropic'),
     },
   });
-  // AuthManager, narrowed: the credential-removal RPC methods inject it to
-  // drop a removed key from its ambient capture (#1715). Production binds the
-  // real singleton in registerAuthProvidersServices.
-  c.register(AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER, {
-    useValue: { forgetAmbientCredential: jest.fn() },
-  });
 
   // ConfigScopeRpcHandlers is in EXPECTED_RESOLVABLE. Its peer's full auth
   // graph is covered by auth-providers' registration regression test.

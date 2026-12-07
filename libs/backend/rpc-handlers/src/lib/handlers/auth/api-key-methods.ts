@@ -12,10 +12,10 @@ import {
 import type { SdkAgentAdapter } from '@ptah-extension/agent-sdk';
 import type { WorkspaceScopeResolver } from '@ptah-extension/settings-core';
 import type {
-  IAmbientCredentialForgetter,
   ICodexLoginService,
   ProviderModelsService,
 } from '@ptah-extension/auth-providers';
+import type { AmbientCredentialInvalidatorPort } from '@ptah-extension/auth-providers-tokens';
 import { resolveCodexHome } from '@ptah-extension/codex-runtime';
 import type {
   AuthApiKeyStatusEntry,
@@ -53,9 +53,11 @@ export interface ApiKeyMethodsDeps {
   readonly invalidateAuthStatusCache: () => void;
   /**
    * Drops a removed credential from AuthManager's ambient capture, so the
-   * next configuration cannot authenticate from it (#1715).
+   * next configuration cannot authenticate from it (#1715). Absent in a host
+   * that has not bound the port; the removal then only loses that
+   * invalidation, which is the behaviour that preceded it.
    */
-  readonly ambientCredentials: IAmbientCredentialForgetter;
+  readonly ambientCredentials?: AmbientCredentialInvalidatorPort;
   /** Absent in a host that has not wired Codex login (e.g. unit harnesses). */
   readonly codexLogin?: ICodexLoginService;
 }
@@ -285,7 +287,7 @@ export class ApiKeyMethods {
           // AuthManager's ambient capture survives the clean-slate wipe, so
           // without this the next configuration would authenticate from the
           // shell credential the user just removed (#1715).
-          this.deps.ambientCredentials.forgetAmbientCredential([
+          this.deps.ambientCredentials?.forgetAmbientCredential([
             providerId === 'anthropic'
               ? 'ANTHROPIC_API_KEY'
               : getProviderAuthEnvVar(providerId),

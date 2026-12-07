@@ -158,6 +158,11 @@ export function registerAuthProvidersServices(
     { useClass: AuthManager },
     { lifecycle: Lifecycle.Singleton },
   );
+  // The ambient-capture invalidation port (#1715). An alias, so a
+  // credential-removal handler never has to depend on `AuthManager` itself.
+  container.register(AUTH_PROVIDERS_TOKENS.AMBIENT_CREDENTIAL_INVALIDATOR, {
+    useToken: AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER,
+  });
   container.register(
     AUTH_PROVIDERS_TOKENS.SDK_DRAFT_VERIFICATION,
     { useClass: DraftVerificationService },
