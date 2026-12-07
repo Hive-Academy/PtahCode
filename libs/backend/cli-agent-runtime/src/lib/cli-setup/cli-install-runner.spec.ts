@@ -267,6 +267,16 @@ describe('CliInstallRunner', () => {
       expect(t.logger.warn).toHaveBeenCalledWith('[cli-setup] install kimi-cli tree kill failed', expect.any(Error));
     });
 
+    it('cancel does not signal a pid whose installer closed meanwhile', async () => {
+      const t = setup();
+      await t.runner.start('kimi-cli', t.onState);
+      const cancelled = t.runner.cancel('kimi-cli');
+      t.handles[0].emit('close', 0, null);
+      await expect(cancelled).resolves.toBe(true);
+      expect(t.killTree).not.toHaveBeenCalled();
+      expect(t.runner.getState('kimi-cli')?.status).toBe('cancelled');
+    });
+
     it('cancel with nothing running is false', async () => {
       await expect(setup().runner.cancel('kimi-cli')).resolves.toBe(false);
     });
@@ -333,7 +343,31 @@ describe('CliInstallRunner', () => {
       expect(t.killTree).not.toHaveBeenCalled();
       releaseRefresh?.([row('kimi')]);
       await settle();
-      expect(t.runner.getState('kimi-cli')?.status).toBe('running');
+      expect(t.runner.getState('kimi-cli')?.status).toBe('cancelled');
+    });
+
+    it('leaves no running state behind, so a vetoed quit frees the provider', async () => {
+      const t = setup();
+      await t.runner.start('kimi-cli', t.onState);
+      const published = t.states.length;
+      t.runner.terminateAll();
+      expect(t.runner.getState('kimi-cli')).toMatchObject({ status: 'cancelled', endedAt: 1000 });
+      expect(t.states).toHaveLength(published);
+      await expect(t.runner.start('kimi-cli', t.onState)).resolves.toMatchObject({ ok: true });
+    });
+
+    it('a start whose pre-checks span the quit does not spawn', async () => {
+      const t = setup();
+      let releaseDetection: ((row: CliDetectionResult | undefined) => void) | undefined;
+      t.cliDetection.getDetection.mockImplementationOnce(
+        () => new Promise((resolve) => { releaseDetection = resolve; }),
+      );
+      const started = t.runner.start('kimi-cli', t.onState);
+      await settle();
+      t.runner.terminateAll();
+      releaseDetection?.(undefined);
+      await expect(started).resolves.toEqual({ ok: false, reason: 'unavailable' });
+      expect(t.spawner.spawnProcess).not.toHaveBeenCalled();
     });
   });
 

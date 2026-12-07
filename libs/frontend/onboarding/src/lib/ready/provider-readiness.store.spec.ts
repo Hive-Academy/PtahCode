@@ -217,13 +217,21 @@ describe('ProviderReadinessStore', () => {
     await expect(create(false).recheckProvider('openai-codex')).resolves.toBe(false);
   });
 
-  it('marks Antigravity "could not check" when the Re-check read fails', async () => {
+  it('keeps the last Antigravity row when the Re-check read fails', async () => {
     const store = create();
     sessionRow.set({ installed: true, authenticated: true, signInHint: 'run agy' });
     refreshAuthStatus.mockResolvedValue(false);
     await store.refresh('recheck');
-    expect(store.antigravity().state).toBe('error');
+    expect(store.antigravity().state).toBe('ready');
     sessionRow.set(null);
+  });
+
+  it('marks Antigravity "could not check" when the Re-check read fails with no row', async () => {
+    const store = create();
+    sessionRow.set(null);
+    refreshAuthStatus.mockResolvedValue(false);
+    await store.refresh('recheck');
+    expect(store.antigravity().state).toBe('error');
   });
 
   it('keeps selection unconfirmed when refresh returns false after an earlier load', async () => {

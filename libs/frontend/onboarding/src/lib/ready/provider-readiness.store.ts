@@ -192,6 +192,11 @@ export class ProviderReadinessStore {
     const silent = mode === 'silent';
     const counted = mode === 'recheck';
     if (counted) this.activeRechecks.update((count) => count + 1);
+    if (mode === 'mount') {
+      // Each mount is a fresh first read: an old verdict must not outlive it.
+      this.sessionReadSettled.set(false);
+      this.sessionReadFailed.set(false);
+    }
     if (!silent) this.sessionReads.update((count) => count + 1);
     try {
       const ok = await this.auth.refreshAuthStatus();

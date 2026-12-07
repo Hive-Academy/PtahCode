@@ -165,7 +165,8 @@ export function deriveProviderSessionReadiness(
   if (!row && (input.reading || (!input.readSettled && !input.readFailed))) {
     return view(provider, 'checking');
   }
-  if (input.readFailed || !row) return view(provider, 'error', null, null, null, 'local', 'binary');
+  // A failed re-read keeps the last known row; error only when there is none.
+  if (!row) return view(provider, 'error', null, null, null, 'local', 'binary');
   const version = row.version ?? null;
   if (!row.installed) return view(provider, 'missing');
   if (row.authenticationCheckedOnOpen) return {

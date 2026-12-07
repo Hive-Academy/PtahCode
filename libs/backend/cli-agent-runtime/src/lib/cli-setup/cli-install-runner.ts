@@ -116,6 +116,11 @@ export class CliInstallRunner {
   /** Providers between the start call and the spawn (pre-checks running). */
   private readonly starting = new Set<CliSetupProviderId>();
   private killPreloaded = false;
+  /**
+   * Bumped by `terminateAll()`. A start whose pre-checks span a quit sees a
+   * new generation and does not spawn; a vetoed quit leaves later starts free.
+   */
+  private generation = 0;
 
   constructor(private readonly deps: CliInstallRunnerDeps) {
     this.platform = deps.platform ?? process.platform;
@@ -149,6 +154,7 @@ export class CliInstallRunner {
     }
 
     this.starting.add(providerId);
+    const generation = this.generation;
     let command: InstallerCommand | null;
     try {
       if (await this.isAlreadyInstalled(providerId)) {
@@ -159,6 +165,12 @@ export class CliInstallRunner {
       this.starting.delete(providerId);
     }
     if (!command) return { ok: false, reason: 'no-installer' };
+    if (generation !== this.generation) {
+      // The app began to quit during the pre-checks: spawning now would leave
+      // an installer that terminateAll() never saw.
+      this.deps.logger.info(`[cli-setup] install ${providerId} skipped at quit`);
+      return { ok: false, reason: 'unavailable' };
+    }
     return { ok: true, state: this.spawn(providerId, command, onState) };
   }
 
@@ -181,12 +193,17 @@ export class CliInstallRunner {
    * timers cleared, nothing published to a renderer that is going away.
    */
   terminateAll(): void {
+    this.generation += 1;
     for (const [providerId, run] of [...this.active]) {
       if (run.finished) continue;
       run.stopping = true;
       run.finished = true;
       this.clearTimers(run);
       this.active.delete(providerId);
+      // Not published, but kept: if a will-quit listener vetoes the quit, a
+      // later getState() must not report a run that no longer exists.
+      run.state = { ...run.state, status: 'cancelled', endedAt: this.now() };
+      this.states.set(providerId, run.state);
       this.deps.logger.info(`[cli-setup] install ${providerId} abandoned at quit`);
       // Closed and only re-detecting: nothing left to kill.
       if (run.closed) continue;
@@ -473,7 +490,8 @@ export class CliInstallRunner {
     let killError: unknown = null;
     try {
       const pid = await run.handle.whenSpawned;
-      if (pid !== null) {
+      // Closed already: the pid may belong to another process by now.
+      if (pid !== null && !run.closed) {
         await this.killTree(pid, 'SIGKILL', (error: unknown) => {
           killError ??= error;
         });
