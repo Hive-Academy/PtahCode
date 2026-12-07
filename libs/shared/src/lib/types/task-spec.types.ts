@@ -185,6 +185,12 @@ export interface TaskSpecSummary {
    * sync, and therefore no way for the two sides to disagree on disk.
    */
   relatesTo: string[];
+  /**
+   * Frontmatter `claim`, AS DECLARED: a string or a plain object. Absent when
+   * the carrier has none or the value has the wrong shape (warning, not
+   * exclusion). Optional so existing summary literals stay valid.
+   */
+  claim?: string | Record<string, unknown> | null;
   /** ISO 8601; null when unparseable (warning). */
   created: string | null;
   updated: string | null;
