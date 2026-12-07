@@ -198,8 +198,9 @@ export function taskSourceLine(
         worktree: false,
         text: 'Worktree removed · read from the main checkout',
         branch: null,
-        title: "The session's worktree was removed after merge.",
-        detail: "The session's worktree was removed after merge.",
+        // Removal alone does not prove a merge (PR #1703 review).
+        title: "The session's worktree was removed.",
+        detail: "The session's worktree was removed.",
       };
     case 'main-worktrees-unchecked':
       return {
