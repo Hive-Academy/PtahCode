@@ -351,7 +351,7 @@ function getHandler(
 }
 
 describe('TasksRpcHandlers.METHODS', () => {
-  it('owns exactly the 19 tasks:* methods', () => {
+  it('owns exactly the 21 tasks:* methods', () => {
     expect([...TasksRpcHandlers.METHODS]).toEqual([
       'tasks:list',
       'tasks:get',
@@ -372,6 +372,8 @@ describe('TasksRpcHandlers.METHODS', () => {
       'tasks:doctorPlan',
       'tasks:getViews',
       'tasks:saveViews',
+      'tasks:rows',
+      'tasks:prScanStatus',
     ]);
   });
 });
@@ -518,6 +520,99 @@ describe('tasks:getArtifact', () => {
       'TASK_2026_401',
       'context.md',
     );
+  });
+});
+
+describe('tasks:rows (TASK_2026_2416, 0a.1)', () => {
+  const row = (id: string): TaskSpecSummary =>
+    ({ id, folderName: id, status: 'in_progress' }) as TaskSpecSummary;
+
+  it('returns only the named rows and reports names with no row as missing', async () => {
+    const { rpc, index } = buildSuite();
+    index.list.mockResolvedValue({
+      tasks: [row('TASK_2026_001'), row('TASK_2026_002'), row('TASK_2026_003')],
+      excluded: [],
+      excludedCount: 0,
+      specsDirExists: true,
+    });
+    const result = await getHandler(rpc, 'tasks:rows')({
+      folderNames: ['TASK_2026_003', 'TASK_2026_001', 'TASK_2026_009', 'TASK_2026_009'],
+    });
+    expect(index.ensureStarted).toHaveBeenCalledWith(normalizeWorkspaceRoot('D:\\workspace'));
+    expect(index.list).toHaveBeenCalledWith(normalizeWorkspaceRoot('D:\\workspace'));
+    expect(result).toEqual({
+      rows: [row('TASK_2026_001'), row('TASK_2026_003')],
+      missing: ['TASK_2026_009'],
+    });
+  });
+
+  it.each([
+    ['empty', []],
+    ['more than 50 names', Array.from({ length: 51 }, (_v, i) => `TASK_2026_${i}`)],
+    ['a path, not a folder name', ['../TASK_2026_001']],
+  ])('rejects %s folderNames with INVALID_PARAMS', async (_label, folderNames) => {
+    const { rpc, index } = buildSuite();
+    await expect(getHandler(rpc, 'tasks:rows')({ folderNames })).rejects.toMatchObject({
+      errorCode: 'INVALID_PARAMS',
+    });
+    expect(index.list).not.toHaveBeenCalled();
+  });
+});
+
+describe('tasks:prScanStatus (TASK_2026_2416, 0a.7)', () => {
+  function suiteWithHolder(holder: unknown): MockRpcHandler {
+    const base = buildSuite();
+    const rpc = createMockRpcHandler();
+    new TasksRpcHandlers(
+      createMockLogger() as unknown as Logger,
+      rpc as unknown as RpcHandler,
+      base.webviewManager as unknown as WebviewManager,
+      base.workspace as unknown as IWorkspaceProvider,
+      base.index as unknown as TaskIndexService,
+      base.writer as unknown as TaskWriterService,
+      base.registry as unknown as RegistryGeneratorService,
+      base.doctor as unknown as TaskDoctorService,
+      base.sweep as unknown as TaskSweepService,
+      base.tasksSettings as unknown as TasksSettings,
+      base.digest as unknown as TaskDigestService,
+      null,
+      holder as never,
+    ).register();
+    return rpc;
+  }
+
+  it('answers null/null when the holder is unbound', async () => {
+    const { rpc } = buildSuite();
+    await expect(getHandler(rpc, 'tasks:prScanStatus')({})).resolves.toEqual({
+      lastScanAt: null,
+      skipped: null,
+    });
+  });
+
+  it('answers null/null before the first scan finishes', async () => {
+    const rpc = suiteWithHolder({ get: () => null });
+    await expect(getHandler(rpc, 'tasks:prScanStatus')({})).resolves.toEqual({
+      lastScanAt: null,
+      skipped: null,
+    });
+  });
+
+  it('zero-fills the four reasons and drops close-out-recorded', async () => {
+    const get = jest.fn(() => ({
+      at: 1234,
+      skipped: { 'no-branch': 2, 'close-out-recorded': 5 },
+    }));
+    const rpc = suiteWithHolder({ get });
+    await expect(getHandler(rpc, 'tasks:prScanStatus')({})).resolves.toEqual({
+      lastScanAt: 1234,
+      skipped: {
+        'no-session-link': 0,
+        'no-branch': 2,
+        'invalid-frontmatter': 0,
+        'ineligible-status': 0,
+      },
+    });
+    expect(get).toHaveBeenCalledWith(normalizeWorkspaceRoot('D:\\workspace'));
   });
 });
 
@@ -775,7 +870,7 @@ describe('tasks:board exclusions â€” SqliteTaskIndexStore', () => {
       // invisible because this block self-skips whenever the native addon's ABI
       // does not match the runner. Same fix, same reason, as
       // `task-index.store.spec.ts`.
-      for (const version of [29, 31]) {
+      for (const version of [29, 31, 91]) {
         db.exec(MIGRATIONS.find((m) => m.version === version)?.sql ?? '');
       }
       return new SqliteTaskIndexStore(
@@ -1929,7 +2024,7 @@ describe('tasks:list filter parity (FR-C1.5) â€” SqliteTaskIndexStore', () 
       const db = new (Database as BetterSqlite3Ctor)(':memory:');
       // 0031 adds the five metadata columns the parity fixture exercises, so
       // both are applied â€” 0029 alone cannot hold `labels` or `estimate`.
-      for (const version of [29, 31]) {
+      for (const version of [29, 31, 91]) {
         db.exec(MIGRATIONS.find((m) => m.version === version)?.sql ?? '');
       }
       return new SqliteTaskIndexStore(
@@ -3963,6 +4058,8 @@ describe('tasks:* workspace authorization', () => {
     'tasks:doctorPlan': {},
     'tasks:getViews': {},
     'tasks:saveViews': { views: [] },
+    'tasks:rows': { folderNames: ['TASK_2026_401'] },
+    'tasks:prScanStatus': {},
   };
 
   it('has sweep params for every method in METHODS', () => {

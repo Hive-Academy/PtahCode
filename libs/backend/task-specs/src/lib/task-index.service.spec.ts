@@ -9,6 +9,7 @@
  */
 import 'reflect-metadata';
 import * as path from 'path';
+import { DatabaseSync } from 'node:sqlite';
 import { container } from 'tsyringe';
 import {
   FileType,
@@ -31,8 +32,13 @@ import { TaskScannerService } from './task-scanner.service';
 import { TASK_SPECS_TOKENS } from './di/tokens';
 import {
   InMemoryTaskIndexStore,
+  SqliteTaskIndexStore,
   type ITaskIndexStore,
 } from './task-index.store';
+import {
+  MIGRATIONS,
+  type SqliteConnectionService,
+} from '@ptah-extension/persistence-sqlite';
 import {
   TaskIndexService,
   type TaskIndexChangeEvent,
@@ -2302,5 +2308,59 @@ describe('task folder read and listing', () => {
     const service = buildService(fs);
     expect((await service.readFolderMarkdown(ROOT, 'TASK_2026_001', 'task.md')).state).toBe('unreadable');
     service.dispose();
+  });
+});
+
+describe('TaskIndexService restart without a full scan (TASK_2026_2416, 0a.6)', () => {
+  /** better-sqlite3-shaped connection over node:sqlite, open from the start. */
+  function connectionOver(db: DatabaseSync): SqliteConnectionService {
+    return {
+      isOpen: true,
+      db: {
+        prepare: (sql: string) => db.prepare(sql),
+        transaction: (fn: () => unknown) => () => {
+          db.exec('BEGIN');
+          try {
+            const result = fn();
+            db.exec('COMMIT');
+            return result;
+          } catch (error) {
+            db.exec('ROLLBACK');
+            throw error;
+          }
+        },
+      },
+    } as unknown as SqliteConnectionService;
+  }
+
+  it('lists the excluded folders the previous session wrote', async () => {
+    const db = new DatabaseSync(':memory:');
+    for (const version of [29, 31, 91]) {
+      db.exec(MIGRATIONS.find((m) => m.version === version)?.sql ?? '');
+    }
+    const root = normalizeWorkspaceRoot(ROOT);
+    const excluded = [
+      { folderName: 'TASK_2026_003', reason: 'no_carrier' as const },
+      { folderName: 'TASK_2026_004', reason: 'yaml_unparseable' as const },
+    ];
+    // Previous session: a full scan wrote rows and excluded folders.
+    new SqliteTaskIndexStore(makeLogger(), connectionOver(db)).replaceWorkspace(root, [], excluded);
+
+    // This session: a fresh store over the same database whose first full
+    // scan cannot write (store not ready), so the board reads persisted meta.
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const logger = makeLogger();
+    const store = new SqliteTaskIndexStore(logger, connectionOver(db));
+    jest.spyOn(store, 'isReady').mockReturnValue(false);
+    const replace = jest.spyOn(store, 'replaceWorkspace');
+    const service = buildServiceWith(fs, logger, store);
+
+    const result = await service.list(ROOT);
+    expect(replace).not.toHaveBeenCalled();
+    expect(result.excluded).toEqual(excluded);
+    expect(result.excludedCount).toBe(2);
+    service.dispose();
+    db.close();
   });
 });
