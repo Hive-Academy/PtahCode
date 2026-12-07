@@ -173,3 +173,34 @@ merge origin/main into this branch (no rebase, no force push) and re-check that
 - After the merges: `--related` for task-specs, task-end-hook, rpc-handlers, chat,
   persistence-sqlite: 4 of 5; `task-end-hook` shows only the same 15 local-only failures.
   `lint,typecheck` for task-specs, task-end-hook, rpc-handlers, ptah-electron: 8 of 8.
+
+## PR #1703 review round (CodeRabbit, 2026-12-07)
+
+| Comment | Verdict | Change | Spec |
+| --- | --- | --- | --- |
+| 4825649756 | Valid | `tasks:gitReconcileReport` no longer reads the index; it always scans carriers read-only, so the warm-up latch cannot hand it an empty store read. | `tasks-evidence-rpc.handlers.spec.ts` "always scans the carriers read-only" |
+| 4825649824 | Valid | An `unreadable` excluded carrier returns `{ ok: false, error: { code: 'CARRIERS_UNREADABLE' } }`; malformed carriers (`missing_title` etc.) stay a complete report. Dropping the index path also removes the hidden store-read failure. New shared code `CARRIERS_UNREADABLE` in `rpc-tasks-evidence.types.ts`. | handler spec "returns CARRIERS_UNREADABLE ... carrier", "reports a malformed ... without failing" |
+| 4825649829 | Valid | `TaskScanResult.specsDirUnreadable` (additive) is set when `.ptah/specs` stat or enumeration throws; the report turns it into `CARRIERS_UNREADABLE`. An absent folder stays a successful empty report. | `task-scanner.service.spec.ts` "flags an existing .ptah/specs ..."; handler spec "specs folder cannot be enumerated", "absent specs folder" |
+| 4825649837 | Valid | `TASK_TOKEN_RE` ends with `\b`; `TASK_2026_2412__draft` no longer matches `TASK_2026_2412`. | `git-evidence-classifier.spec.ts` "rejects a prefix of a longer word token" |
+| 4825649850 | Valid | `retryAfter` per root: a failed background refresh blocks further git attempts for `EVIDENCE_REFRESH_MS`; the last good strong set stays; a success clears it. Explicit `read()` is not throttled. | `git-merged-evidence.service.spec.ts` "throttles background retries ...", "throttles a never-read root ..." |
+| 4825649865 | Valid | `baseBranch` verifies each candidate (`origin/HEAD` target, `main`, `master`) with `rev-parse --verify <ref>^{commit}` and returns the first that resolves, with its sha. `revParse` removed. | evidence spec "skips an origin/HEAD that names a deleted remote branch" |
+| 4825649899 | Valid | New `TaskIndexService.mergeObservation()` returns merge source + git map from one read; the digest uses it for both the cache signature (adds `decidingCommit`) and `withEffectiveTaskStatus(task, observation)`. | `task-digest.service.spec.ts` "misses the cache when the deciding git commit moves" |
+| 4825649939 | Valid | `TasksChangedFeed` accepts `'overlay'`. Consumer sweep: `TasksStore` uses the raw relay (refreshes on any reason); chat inspector filters `folderNames` exactly, and git evidence notifies upper-cased IDs, so `notifyStatusOverlayChanged` now maps IDs to listed folder names (unknown IDs pass through; a store failure widens to `[]`, the whole root). Backend: `session-auto-link`, `task-end-transition-detector`, Electron reconcile subscription already ignore `'overlay'` by design (carrier-only readers); `tasks-rpc` broadcasts every reason. | `tasks-changed-feed.service.spec.ts` "publishes an overlay push"; `task-index.service.spec.ts` "maps upper-cased overlay IDs ...", "widens to the whole root ..." |
+| 4825649878 | Not P2 | P2's only change to `git-task-folder-visibility.service.ts` is the header comment; line 368 (worktree candidate filter) is P5a code. | — |
+| 4825649885, 4825649904, 4825649917, 4825649927 | Not P2 | P5a-owned (`git-task-folder-visibility.service.ts` readSpecsDir, `task-link-resolver.ts`, inspector section, `session-task-reader.ts`). | — |
+
+Decision: the report reads carriers through the scanner only. Options were re-checking the latch after
+`list()` (fixes 756 only) or adding a degraded flag to `IndexListResult` (wider change to a shared
+index API). Scanning is read-only, already the cold path, and the report is on demand; reversible.
+
+Known limit: the Electron/CLI `exists()` returns `false` on an access failure, so a `.ptah` that
+denies traversal still reads as absent (same platform behaviour as finding 4825649885, P5a).
+
+Focused checks (NODE_OPTIONS=--max-old-space-size=6144, `--runInBand`): jest
+`git-merged-evidence.service.spec` 16/16, `git-merged-evidence.integration.spec` 4/4,
+`git-evidence-classifier.spec` 25/25, `task-digest.service.spec` 26/26, `task-scanner.service.spec`
+18/18, `task-index.service.spec` 104/104, `task-status-overlay.spec` 24/24,
+`tasks-evidence-rpc.handlers.spec` 10/10, `tasks-changed-feed.service.spec` 4/4. `tsc --noEmit`
+clean for task-specs lib+spec, rpc-handlers lib+spec, shared lib; tasks-ui spec config shows the
+same 12 pre-existing errors with and without this change. ESLint on changed files: 0 errors,
+4 pre-existing warnings.

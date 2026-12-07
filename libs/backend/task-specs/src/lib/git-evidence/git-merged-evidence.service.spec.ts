@@ -83,6 +83,14 @@ describe('GitMergedEvidenceService', () => {
     expect(result.ok && result.snapshot.base).toBe('master');
   });
 
+  it('skips an origin/HEAD that names a deleted remote branch and uses local main', async () => {
+    const repo = baseRepo();
+    repo.originHead = 'origin/gone';
+    repo.branches = { main: 'sha1' };
+    const result = await new GitMergedEvidenceService(logger(), null, null, fakeGit(repo)).read(ROOT);
+    expect(result).toMatchObject({ ok: true, snapshot: { base: 'main', baseSha: 'sha1' } });
+  });
+
   it.each([
     ['NOT_A_REPOSITORY', (r: Repo) => { r.isRepo = false; }],
     ['NO_BASE_BRANCH', (r: Repo) => { r.originHead = null; r.branches = {}; }],
@@ -186,6 +194,48 @@ describe('GitMergedEvidenceService', () => {
       await service.read(ROOT);
       expect(service.peekStrong(ROOT)?.size).toBe(1);
       expect(log.warn).toHaveBeenCalledTimes(1);
+    });
+
+    it('throttles background retries after a failure and keeps the last good snapshot', async () => {
+      jest.useFakeTimers({ now: 1_000_000, doNotFake: ['setImmediate'] });
+      const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+      const repo = baseRepo();
+      const exec = fakeGit(repo);
+      const service = new GitMergedEvidenceService(logger(), null, null, exec);
+      await service.read(ROOT);
+      repo.isRepo = false;
+      jest.setSystemTime(1_000_000 + EVIDENCE_REFRESH_MS);
+      const attempts = () => exec.mock.calls.filter(([args]) => args[1] === '--git-common-dir').length;
+      const before = attempts();
+
+      expect(service.peekStrong(ROOT)?.size).toBe(1);
+      await flush();
+      expect(attempts()).toBe(before + 1);
+      // Within the retry delay: no new git process, the old strong set stays.
+      for (let i = 0; i < 5; i++) expect(service.peekStrong(ROOT)?.size).toBe(1);
+      await flush();
+      expect(attempts()).toBe(before + 1);
+
+      // After the delay one more attempt runs; a success clears the throttle.
+      repo.isRepo = true;
+      jest.setSystemTime(1_000_000 + 2 * EVIDENCE_REFRESH_MS);
+      service.peekStrong(ROOT);
+      await flush();
+      expect(attempts()).toBe(before + 2);
+    });
+
+    it('throttles a never-read root that is not a repository', async () => {
+      jest.useFakeTimers({ now: 1_000_000, doNotFake: ['setImmediate'] });
+      const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+      const repo = baseRepo();
+      repo.isRepo = false;
+      const exec = fakeGit(repo);
+      const service = new GitMergedEvidenceService(logger(), null, null, exec);
+      for (let i = 0; i < 4; i++) {
+        expect(service.peekStrong(ROOT)).toBeNull();
+        await flush();
+      }
+      expect(exec).toHaveBeenCalledTimes(1);
     });
 
     it('refreshes only when the snapshot is older than the refresh interval', async () => {

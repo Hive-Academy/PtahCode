@@ -28,6 +28,7 @@ export {
   effectiveTaskStatus,
   mergeKnowledgeOf,
   type MergeKnowledge,
+  type MergeObservation,
   type TaskStatusOverlay,
 } from './lib/task-status-overlay';
 

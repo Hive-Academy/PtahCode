@@ -1,6 +1,11 @@
 import 'reflect-metadata';
 import * as path from 'path';
-import { RPC_METHOD_NAMES, type TaskSpecSummary, type TaskStatus } from '@ptah-extension/shared';
+import {
+  RPC_METHOD_NAMES,
+  type ExcludedTaskFolder,
+  type TaskSpecSummary,
+  type TaskStatus,
+} from '@ptah-extension/shared';
 import {
   normalizeWorkspaceRoot,
   type GitEvidenceReadResult,
@@ -33,7 +38,15 @@ function snapshot(entries: Record<string, Partial<GitTaskEvidence>>): GitEvidenc
   return { ok: true, snapshot: { base: 'origin/main', baseSha: 'sha1', commitsRead: 42, byTask } };
 }
 
-function setup(options: { started?: boolean; read?: GitEvidenceReadResult; rows?: TaskSpecSummary[] } = {}) {
+interface SetupOptions {
+  read?: GitEvidenceReadResult;
+  rows?: TaskSpecSummary[];
+  excluded?: ExcludedTaskFolder[];
+  specsDirExists?: boolean;
+  specsDirUnreadable?: true;
+}
+
+function setup(options: SetupOptions = {}) {
   const registered = new Map<string, (params: unknown) => Promise<unknown>>();
   const rpcHandler = Object.assign(Object.create(RpcHandler.prototype) as RpcHandler, {
     registerMethod: jest.fn((method: string, handler: (params: unknown) => Promise<unknown>) => {
@@ -48,20 +61,22 @@ function setup(options: { started?: boolean; read?: GitEvidenceReadResult; rows?
     getWorkspaceFolders: () => [ROOT],
   } as unknown as IWorkspaceProvider;
   const rows = options.rows ?? [];
-  const index = {
-    isStarted: jest.fn(() => options.started ?? false),
-    list: jest.fn(async () => ({ tasks: rows, excluded: [], excludedCount: 0, specsDirExists: true })),
-    ensureStarted: jest.fn(),
+  const scanner = {
+    scan: jest.fn(async () => ({
+      tasks: rows.map((r) => ({ ...r, body: '' })),
+      excluded: options.excluded ?? [],
+      specsDirExists: options.specsDirExists ?? true,
+      ...(options.specsDirUnreadable ? { specsDirUnreadable: options.specsDirUnreadable } : {}),
+    })),
   };
-  const scanner = { scan: jest.fn(async () => ({ tasks: rows.map((r) => ({ ...r, body: '' })), excluded: [], specsDirExists: true })) };
   const evidence = { read: jest.fn(async () => options.read ?? snapshot({})) };
-  new TasksEvidenceRpcHandlers(logger, rpcHandler, workspace, index, scanner, evidence).register();
+  new TasksEvidenceRpcHandlers(logger, rpcHandler, workspace, scanner, evidence).register();
   const call = (params: unknown) => {
     const handler = registered.get(METHOD);
     if (!handler) throw new Error(`${METHOD} was not registered`);
     return handler(params);
   };
-  return { call, index, scanner, evidence, logger };
+  return { call, scanner, evidence, logger };
 }
 
 describe('TasksEvidenceRpcHandlers', () => {
@@ -97,20 +112,43 @@ describe('TasksEvidenceRpcHandlers', () => {
     });
   });
 
-  it('scans read-only when the index is not started and never starts it', async () => {
-    const h = setup({ started: false, rows: [row('TASK_2026_001', 'in_review')] });
-    await h.call({});
+  it('always scans the carriers read-only and uses the raw carrier status', async () => {
+    const h = setup({ rows: [row('TASK_2026_001', 'done', 'in_review')] });
+    const result = await h.call({}) as { ok: true; entries: Array<{ carrierStatus: string }> };
     expect(h.scanner.scan).toHaveBeenCalledWith(normalizeWorkspaceRoot(ROOT));
-    expect(h.index.list).not.toHaveBeenCalled();
-    expect(h.index.ensureStarted).not.toHaveBeenCalled();
+    expect(result.entries).toEqual([expect.objectContaining({ carrierStatus: 'in_review', verdict: 'no-evidence' })]);
   });
 
-  it('reads the started index and uses the raw carrier, not the overlay status', async () => {
-    const h = setup({ started: true, rows: [row('TASK_2026_001', 'done', 'in_review')] });
-    const result = await h.call({}) as { ok: true; entries: Array<{ carrierStatus: string }> };
-    expect(h.index.list).toHaveBeenCalledWith(normalizeWorkspaceRoot(ROOT));
-    expect(h.scanner.scan).not.toHaveBeenCalled();
-    expect(result.entries).toEqual([expect.objectContaining({ carrierStatus: 'in_review', verdict: 'no-evidence' })]);
+  it('returns CARRIERS_UNREADABLE, not a partial report, when a carrier cannot be read', async () => {
+    const h = setup({
+      rows: [row('TASK_2026_001', 'in_review')],
+      excluded: [
+        { folderName: 'TASK_2026_002', reason: 'unreadable' },
+        { folderName: 'TASK_2026_003', reason: 'missing_title' },
+      ],
+    });
+    await expect(h.call({})).resolves.toEqual({
+      ok: false, error: { code: 'CARRIERS_UNREADABLE', message: '1 task carrier(s) could not be read.' },
+    });
+  });
+
+  it('returns CARRIERS_UNREADABLE when the specs folder cannot be enumerated', async () => {
+    const h = setup({ specsDirUnreadable: true });
+    await expect(h.call({})).resolves.toEqual({
+      ok: false, error: { code: 'CARRIERS_UNREADABLE', message: 'The task folder could not be read.' },
+    });
+  });
+
+  it('keeps a successful empty report for an absent specs folder', async () => {
+    const h = setup({ specsDirExists: false });
+    await expect(h.call({})).resolves.toMatchObject({
+      ok: true, entries: [], counts: { merged: 0, indeterminate: 0, 'no-evidence': 0 },
+    });
+  });
+
+  it('reports a malformed (not unreadable) carrier folder without failing', async () => {
+    const h = setup({ excluded: [{ folderName: 'TASK_2026_003', reason: 'missing_title' }] });
+    await expect(h.call({})).resolves.toMatchObject({ ok: true, entries: [] });
   });
 
   it('returns the typed evidence error with no partial entries (0b.6)', async () => {

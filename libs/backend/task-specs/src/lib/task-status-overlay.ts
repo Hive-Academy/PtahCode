@@ -1,6 +1,7 @@
 import type { TaskMergedEvidence, TaskStatus } from '@ptah-extension/shared';
 import {
   evidenceForTask,
+  type GitEvidenceCommit,
   type GitTaskEvidence,
 } from './git-evidence/git-evidence-classifier';
 
@@ -46,6 +47,23 @@ export function mergeKnowledgeOf(
   if (closeOut.has(taskId)) return 'close-out';
   const evidence = git ? evidenceForTask(git, taskId) : undefined;
   return evidence?.verdict === 'merged' && evidence.strength === 'strong' ? 'git' : 'none';
+}
+
+/**
+ * One overlay read for one task: the merge source and the git strong set it
+ * was decided from. A caller that both caches and projects uses the same
+ * observation for both, so a cached digest cannot pair one commit's metadata
+ * with another commit's verdict.
+ */
+export interface MergeObservation {
+  readonly merge: MergeKnowledge;
+  readonly git?: ReadonlyMap<string, GitTaskEvidence>;
+}
+
+/** The commit that decided a `git` merge, else `null`: a cache-signature input. */
+export function decidingCommit(observation: MergeObservation, taskId: string): GitEvidenceCommit | null {
+  if (observation.merge !== 'git' || !observation.git) return null;
+  return evidenceForTask(observation.git, taskId)?.mergedBy ?? null;
 }
 
 /** The `mergedEvidence` row field: set only when git evidence caused `done`. */

@@ -3,9 +3,11 @@
  * (TASK_2026_2412 Comp 6, acceptance 0b.1-0b.7).
  *
  * Writes nothing and starts nothing: it never calls `index.ensureStarted`
- * (which writes `.ptah/specs/README.md`) and never touches the writer. When
- * the index is already started it reads the listed rows; otherwise it scans
- * the folders read-only, like `tasks:doctorPlan`. Kept out of
+ * (which writes `.ptah/specs/README.md`) and never touches the writer. It
+ * always scans the carriers read-only, like `tasks:doctorPlan`. The index is
+ * not consulted: a started latch can still be mid warm-up, and `index.list()`
+ * turns a store-read failure into an empty list, so neither can tell an empty
+ * workspace from an unread one (PR #1703 review). Kept out of
  * `tasks-rpc.handlers.ts` so P2 does not edit that file.
  */
 import { inject, injectable } from 'tsyringe';
@@ -18,7 +20,6 @@ import type {
   RpcMethodName,
   TaskGitEvidenceVerdict,
   TaskGitReconcileEntry,
-  TaskSpecSummary,
   TaskStatus,
   TasksGitReconcileReportParams,
   TasksGitReconcileReportResult,
@@ -28,7 +29,6 @@ import {
   evidenceForTask,
   normalizeWorkspaceRoot,
   type GitMergedEvidenceService,
-  type TaskIndexService,
   type TaskScannerService,
 } from '@ptah-extension/task-specs';
 import {
@@ -57,8 +57,6 @@ export class TasksEvidenceRpcHandlers {
     @inject(TOKENS.RPC_HANDLER) private readonly rpcHandler: RpcHandler,
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
     private readonly workspace: IWorkspaceProvider,
-    @inject(TASK_SPECS_TOKENS.TASK_INDEX_SERVICE)
-    private readonly index: Pick<TaskIndexService, 'isStarted' | 'list'>,
     @inject(TASK_SPECS_TOKENS.TASK_SCANNER)
     private readonly scanner: Pick<TaskScannerService, 'scan'>,
     @inject(TASK_SPECS_TOKENS.GIT_MERGED_EVIDENCE)
@@ -84,11 +82,27 @@ export class TasksEvidenceRpcHandlers {
       // 0b.6: a typed error, never a partial result shown as complete.
       if (!read.ok) return { ok: false, error: read.error };
 
+      const scan = await this.scanner.scan(root);
+      // An absent or empty `.ptah/specs/` is a complete empty report; an
+      // unreadable folder or carrier is an incomplete one and never `ok`.
+      const unreadable = scan.excluded.filter((folder) => folder.reason === 'unreadable').length;
+      if (scan.specsDirUnreadable || unreadable > 0) {
+        return {
+          ok: false,
+          error: {
+            code: 'CARRIERS_UNREADABLE',
+            message: scan.specsDirUnreadable
+              ? 'The task folder could not be read.'
+              : `${unreadable} task carrier(s) could not be read.`,
+          },
+        };
+      }
+
       const counts: Record<TaskGitEvidenceVerdict, number> = {
         merged: 0, indeterminate: 0, 'no-evidence': 0,
       };
       const entries: TaskGitReconcileEntry[] = [];
-      for (const task of await this.carrierRows(root)) {
+      for (const task of scan.tasks) {
         const carrierStatus = task.carrierStatus ?? task.status;
         if (!REPORTED_STATUSES.has(carrierStatus)) continue;
         const found = evidenceForTask(read.snapshot, task.id);
@@ -121,12 +135,6 @@ export class TasksEvidenceRpcHandlers {
       );
       throw new Error('Git reconcile report failed.');
     }
-  }
-
-  /** Index rows when already started; otherwise a read-only folder scan. */
-  private async carrierRows(root: string): Promise<readonly TaskSpecSummary[]> {
-    if (this.index.isStarted(root)) return (await this.index.list(root)).tasks;
-    return (await this.scanner.scan(root)).tasks;
   }
 
   /** Same rule as `TasksRpcHandlers.resolveRoot`: an open folder or a path inside one. */

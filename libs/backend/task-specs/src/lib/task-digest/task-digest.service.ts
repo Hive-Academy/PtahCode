@@ -18,6 +18,7 @@ import { TASK_SPECS_TOKENS } from '../di/tokens';
 import { normalizeWorkspaceRoot } from '../normalize-workspace-root';
 import { parseTaskFile } from '../task-frontmatter';
 import type { TaskIndexService } from '../task-index.service';
+import { decidingCommit } from '../task-status-overlay';
 import {
   countTaskOpenQuestions,
   describeTaskDocumentName,
@@ -223,8 +224,12 @@ export class TaskDigestService {
     }
     const { directories, stable: nestedStable } = await summarizeDirectories(folder, prefix, reasons);
     stable = stable && nestedStable;
-    const merged = this.index.mergeKnowledge(root, taskId);
-    const signature = JSON.stringify([signatureEntries, directories, entryCount, [...reasons], merged]);
+    // One overlay read feeds both the signature and the projection below, so a
+    // move of the deciding commit (A -> B, still `git`) is a cache miss.
+    const merged = this.index.mergeObservation(root, taskId);
+    const signature = JSON.stringify([
+      signatureEntries, directories, entryCount, [...reasons], merged.merge, decidingCommit(merged, taskId),
+    ]);
     const cached = this.digests.get(folder.cacheKey);
     if (stable && cached?.signature === signature) {
       recent(this.digests, folder.cacheKey, cached, 32);
@@ -308,7 +313,7 @@ export class TaskDigestService {
     const decisions = extracted.get(DECISIONS_FILE);
     const questionSources = documents.filter((doc) => isTaskDigestQuestionSource(doc.name, doc.latest) && extracted.has(doc.name));
     const digest: TaskDigest = {
-      task: this.index.withEffectiveTaskStatus(carrier.fragment.task, merged, root),
+      task: this.index.withEffectiveTaskStatus(carrier.fragment.task, merged),
       truncated: reasons.size > 0,
       truncatedReasons: [...reasons],
       entryCount,

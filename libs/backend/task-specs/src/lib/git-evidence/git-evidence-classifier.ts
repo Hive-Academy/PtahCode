@@ -67,7 +67,8 @@ export const EVIDENCE_LOG_FORMAT = '--format=%x1e%h%x1f%ad%x1f%P%x1f%s%x1f%b';
 
 const RECORD_SEP = '\x1e';
 const FIELD_SEP = '\x1f';
-const TASK_TOKEN_RE = /\bTASK_[A-Z0-9]+(?:_[A-Z0-9]+)*/gi;
+/** The closing `\b` stops `TASK_1__draft` from matching as `TASK_1`. */
+const TASK_TOKEN_RE = /\bTASK_[A-Z0-9]+(?:_[A-Z0-9]+)*\b/gi;
 const MERGE_PR_RE = /^Merge pull request #(\d+)/;
 
 /** research-stale-audit.md §2.1, copied into implementation-plan.md Comp 4. */

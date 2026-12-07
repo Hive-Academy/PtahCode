@@ -57,6 +57,7 @@ import {
   mergeKnowledgeOf,
   mergedEvidenceField,
   type MergeKnowledge,
+  type MergeObservation,
   type TaskStatusOverlay,
 } from './task-status-overlay';
 import type { ITaskIndexStore } from './task-index.store';
@@ -249,9 +250,32 @@ export class TaskIndexService implements ITaskIndexNotifier {
     if (!this.states.has(root)) return;
     this.fireChange({
       workspaceRoot: root,
-      folderNames: taskIds ? [...taskIds] : [],
+      folderNames: taskIds ? this.overlayFolderNames(root, taskIds) : [],
       reason: 'overlay',
     });
+  }
+
+  /**
+   * Overlay task IDs as listed folder names. Git evidence upper-cases IDs
+   * (`TASK_2026_1_9EFB`), while subscribers such as the chat inspector match
+   * the folder name (`TASK_2026_1_9efb`) exactly. An ID the store does not
+   * list passes through. A failed store read returns `[]` ("unknown"), which
+   * subscribers treat as the whole root, so no view misses the change.
+   */
+  private overlayFolderNames(root: string, taskIds: readonly string[]): string[] {
+    try {
+      const byId = new Map(
+        this.store.listByWorkspace(root).map((row) => [row.id.toUpperCase(), row.folderName]),
+      );
+      return taskIds.map((id) => byId.get(id.toUpperCase()) ?? id);
+    } catch (error: unknown) {
+      // degradation-audit: reported — logged at warn; an empty list widens the
+      // notification to the whole root instead of dropping it.
+      this.logger.warn('[task-specs] overlay folder lookup failed', {
+        error: error instanceof Error ? error : new Error(String(error)),
+      });
+      return [];
+    }
   }
 
   /**
@@ -500,7 +524,7 @@ export class TaskIndexService implements ITaskIndexNotifier {
       const entries = listing.entries.slice().sort((a, b) => a.name.localeCompare(b.name));
       const artifacts = entries.map((entry) => entry.name);
       return {
-        ...this.withEffectiveTaskStatus(parsed.task, this.mergeKnowledge(root, parsed.task.id), root),
+        ...this.withEffectiveTaskStatus(parsed.task, this.mergeObservation(root, parsed.task.id)),
         body: parsed.body, artifacts, entries,
       };
     } catch (error: unknown) {
@@ -539,19 +563,24 @@ export class TaskIndexService implements ITaskIndexNotifier {
 
   /** Which overlay source, if any, says this task merged (close-out first). */
   mergeKnowledge(workspaceRoot: string, taskId: string): MergeKnowledge {
-    if (!this.statusOverlay) return 'none';
-    const root = normalizeWorkspaceRoot(workspaceRoot);
-    return mergeKnowledgeOf(this.statusOverlay.mergedTaskIds(root), this.gitEvidence(root), taskId);
+    return this.mergeObservation(workspaceRoot, taskId).merge;
   }
 
   /**
-   * Project the effective status. Pass `workspaceRoot` with `merge === 'git'`
-   * to also attach `mergedEvidence`.
+   * One overlay read for one task. Pass the same observation to
+   * {@link withEffectiveTaskStatus} (and to any cache signature) so both see
+   * one git snapshot.
    */
-  withEffectiveTaskStatus(task: TaskSpecSummary, merge: MergeKnowledge, workspaceRoot?: string): TaskSpecSummary {
-    const git = merge === 'git' && workspaceRoot !== undefined
-      ? this.gitEvidence(normalizeWorkspaceRoot(workspaceRoot))
-      : undefined;
+  mergeObservation(workspaceRoot: string, taskId: string): MergeObservation {
+    if (!this.statusOverlay) return { merge: 'none' };
+    const root = normalizeWorkspaceRoot(workspaceRoot);
+    const git = this.gitEvidence(root);
+    return { merge: mergeKnowledgeOf(this.statusOverlay.mergedTaskIds(root), git, taskId), git };
+  }
+
+  /** Project the effective status; a `git` observation also attaches `mergedEvidence`. */
+  withEffectiveTaskStatus(task: TaskSpecSummary, observation: MergeObservation): TaskSpecSummary {
+    const { merge, git } = observation;
     return this.project(task, merge, mergedEvidenceField(task.status, merge, git, task.id));
   }
 

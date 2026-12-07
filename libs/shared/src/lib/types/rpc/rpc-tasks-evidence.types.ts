@@ -23,7 +23,12 @@ export type TaskGitEvidenceErrorCode =
   | 'NOT_A_REPOSITORY'
   | 'GIT_UNAVAILABLE'
   | 'NO_BASE_BRANCH'
-  | 'GIT_FAILED';
+  | 'GIT_FAILED'
+  /**
+   * Report only: `.ptah/specs/` or a carrier could not be read, so the entry
+   * list would be incomplete. An absent or empty specs folder is not this error.
+   */
+  | 'CARRIERS_UNREADABLE';
 
 export interface TaskGitEvidenceError {
   code: TaskGitEvidenceErrorCode;

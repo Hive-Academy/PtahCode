@@ -419,6 +419,41 @@ describe('TaskIndexService.notifyStatusOverlayChanged start gate', () => {
     service.dispose();
   });
 
+  // PR #1703 review: git evidence notifies upper-cased IDs; the chat inspector
+  // matches `folderNames` against the folder name exactly.
+  it('maps upper-cased overlay IDs to listed folder names and passes unknown IDs through', async () => {
+    const fs = new FakeFs();
+    fs.setFile(carrier('TASK_2026_001_9efb'), validTask('TASK_2026_001_9efb'));
+    const service = buildService(fs);
+    await service.ensureStarted(ROOT);
+    const events: TaskIndexChangeEvent[] = [];
+    service.onDidChangeIndex((e) => events.push(e));
+
+    service.notifyStatusOverlayChanged(ROOT, ['TASK_2026_001_9EFB', 'TASK_2026_404']);
+
+    expect(events).toEqual([
+      expect.objectContaining({ folderNames: ['TASK_2026_001_9efb', 'TASK_2026_404'], reason: 'overlay' }),
+    ]);
+    service.dispose();
+  });
+
+  it('widens to the whole root when the folder lookup fails', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const { service, store } = buildServiceWithParts(fs);
+    await service.ensureStarted(ROOT);
+    jest.spyOn(store, 'listByWorkspace').mockImplementation(() => {
+      throw new Error('store closed');
+    });
+    const events: TaskIndexChangeEvent[] = [];
+    service.onDidChangeIndex((e) => events.push(e));
+
+    service.notifyStatusOverlayChanged(ROOT, ['TASK_2026_001']);
+
+    expect(events).toEqual([expect.objectContaining({ folderNames: [], reason: 'overlay' })]);
+    service.dispose();
+  });
+
   // PR #1697 review: a failed warm-up un-latches `started`, but a view that
   // listed the root in that window must still hear that the overlay moved.
   it('still fires for a root whose warm-up failed to write the index', async () => {

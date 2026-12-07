@@ -74,6 +74,12 @@ export class GitMergedEvidenceService {
   /** Last good strong set per workspace root (0d.8 fallback). */
   private readonly peeks = new Map<string, RootPeek>();
   private readonly refreshing = new Set<string>();
+  /**
+   * Earliest next background attempt per root after a failed refresh. Kept
+   * apart from `peeks`, so a failure throttles retries without dropping the
+   * last good strong set (0d.8).
+   */
+  private readonly retryAfter = new Map<string, number>();
   /** One warning per root per base sha (or per error code when no sha). */
   private readonly warned = new Map<string, string>();
 
@@ -116,7 +122,9 @@ export class GitMergedEvidenceService {
   peekStrong(workspaceRoot: string): ReadonlyMap<string, GitTaskEvidence> | null {
     const root = normalizeWorkspaceRoot(workspaceRoot);
     const peek = this.peeks.get(root);
-    if (!peek || Date.now() - peek.at >= EVIDENCE_REFRESH_MS) this.refreshInBackground(root);
+    const now = Date.now();
+    const due = !peek || now - peek.at >= EVIDENCE_REFRESH_MS;
+    if (due && now >= (this.retryAfter.get(root) ?? 0)) this.refreshInBackground(root);
     return peek?.strong ?? null;
   }
 
@@ -124,7 +132,13 @@ export class GitMergedEvidenceService {
     if (this.refreshing.has(root)) return;
     this.refreshing.add(root);
     void this.read(root)
+      .then((result) => {
+        // `read` already warned once for this failure; throttle the next attempt.
+        // A success clears the throttle in `recordPeek`.
+        if (!result.ok) this.retryAfter.set(root, Date.now() + EVIDENCE_REFRESH_MS);
+      })
       .catch((error: unknown) => {
+        this.retryAfter.set(root, Date.now() + EVIDENCE_REFRESH_MS);
         // degradation-audit: reported — logged at warn; `read` maps every git
         // failure to a typed result, so this catches only an unexpected throw.
         // The last good strong set stays in place (0d.8).
@@ -139,6 +153,7 @@ export class GitMergedEvidenceService {
     const previous = this.peeks.get(root);
     const strong = strongEvidence(snapshot.byTask);
     this.peeks.set(root, { at: Date.now(), strong });
+    this.retryAfter.delete(root);
     const changed = symmetricDifference(previous?.strong, strong);
     if (changed.length > 0) this.index?.notifyStatusOverlayChanged(root, changed);
   }
@@ -146,8 +161,7 @@ export class GitMergedEvidenceService {
   private async readFresh(root: string): Promise<GitEvidenceReadResult> {
     try {
       const commonDir = await this.commonDir(root);
-      const base = await this.baseBranch(root);
-      const baseSha = await this.revParse(root, base);
+      const { base, baseSha } = await this.baseBranch(root);
       const key = `${commonDir}\0${base}`;
       const cached = this.history.get(key);
       if (cached?.baseSha === baseSha) return { ok: true, snapshot: cached.snapshot };
@@ -184,33 +198,29 @@ export class GitMergedEvidenceService {
     return path.resolve(root, result.stdout.trim());
   }
 
-  /** Configured default branch (0b.4), else `main`, else `master`. */
-  private async baseBranch(root: string): Promise<string> {
+  /**
+   * Configured default branch (0b.4), else `main`, else `master`: the first
+   * that resolves to a commit. `origin/HEAD` can name a deleted remote branch
+   * and still resolve as a symbolic ref, so each candidate is verified.
+   */
+  private async baseBranch(root: string): Promise<{ base: string; baseSha: string }> {
     const head = await this.run(
       ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'],
       root,
       SHORT_GIT_TIMEOUT_MS,
     );
-    const configured = head.stdout.trim();
-    if (head.exitCode === 0 && configured !== '') return configured;
-    for (const candidate of ['main', 'master']) {
+    const configured = head.exitCode === 0 ? head.stdout.trim() : '';
+    const candidates = configured === '' ? ['main', 'master'] : [configured, 'main', 'master'];
+    for (const candidate of candidates) {
       const probe = await this.run(
         ['rev-parse', '--verify', '--quiet', `${candidate}^{commit}`],
         root,
         SHORT_GIT_TIMEOUT_MS,
       );
-      if (probe.exitCode === 0) return candidate;
+      const sha = probe.stdout.trim();
+      if (probe.exitCode === 0 && sha !== '') return { base: candidate, baseSha: sha };
     }
     throw new EvidenceFailure('NO_BASE_BRANCH', 'No default branch found (origin/HEAD, main or master).');
-  }
-
-  private async revParse(root: string, ref: string): Promise<string> {
-    const result = await this.run(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], root, SHORT_GIT_TIMEOUT_MS);
-    const sha = result.stdout.trim();
-    if (result.exitCode !== 0 || sha === '') {
-      throw new EvidenceFailure('NO_BASE_BRANCH', `Base branch ${ref} does not resolve to a commit.`);
-    }
-    return sha;
   }
 
   private async isAncestor(root: string, older: string, newer: string): Promise<boolean> {

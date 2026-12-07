@@ -38,6 +38,15 @@ describe('taskTokens (0b.2 right boundary)', () => {
     expect([...tokens.keys()]).toEqual(['TASK_2026_1161_9EFB', 'TASK_2026_7']);
     expect(tokens.has('TASK_2026_1161')).toBe(false);
   });
+
+  it('rejects a prefix of a longer word token and keeps ids before punctuation', () => {
+    expect([...taskTokens('feat: TASK_2026_2412__draft and TASK_2026_9x').keys()]).toEqual([
+      'TASK_2026_9X',
+    ]);
+    expect([...taskTokens('(TASK_2026_1), TASK_2026_2. TASK_2026_3-wip TASK_2026_4\n').keys()]).toEqual([
+      'TASK_2026_1', 'TASK_2026_2', 'TASK_2026_3', 'TASK_2026_4',
+    ]);
+  });
 });
 
 describe('isStatusSyncSubject (research-stale-audit §2.1)', () => {

@@ -10,8 +10,13 @@ export interface TasksChangedEvent {
   readonly change: TasksChangedNotification;
 }
 
+/**
+ * Every reason in the shared union. `'overlay'` (TASK_2026_2412 D21) carries a
+ * close-out or git-evidence status change with no carrier edit; a consumer
+ * that shows the effective status must still refresh on it.
+ */
 const CHANGE_REASONS: ReadonlySet<TasksChangedNotification['reason']> = new Set(
-  ['watcher', 'write', 'reindex'],
+  ['watcher', 'write', 'reindex', 'overlay'],
 );
 
 /**
