@@ -19,6 +19,7 @@ import {
 import {
   isDocFile,
   isReadableTaskFolderMarkdownName,
+  type SessionTaskLinkResolution,
   type SessionTaskLinkSummary,
   type TaskDigest,
   type TasksGetArtifactResult,
@@ -35,8 +36,17 @@ import { SessionOrganizationCache } from '../../../services/session-organization
 import type { SectionState } from '../../../services/session-inspector';
 import { normalizeWorkspaceRoot } from '../../../services/workspace-root';
 
+/** The lead task as the host resolved it (TASK_2026_2412 0f-S1). */
+export interface TaskSectionLead {
+  readonly taskId: string;
+  /** True only when the host searched every checkout and found no folder. */
+  readonly missing: boolean;
+  /** Where the host found the folder; null when it is missing or unresolved. */
+  readonly resolution: SessionTaskLinkResolution | null;
+}
+
 export interface TaskSectionData {
-  readonly lead: { readonly taskId: string; readonly missing: boolean };
+  readonly lead: TaskSectionLead;
   readonly digest: TaskDigest | null;
   readonly task: TaskDigest['task'] | null;
   /** File names from the digest or an independent folder listing when the digest fails. */
@@ -68,17 +78,28 @@ export interface TaskDocumentOpenError {
 /** Trailing debounce of `tasks:changed` refreshes. */
 const REFRESH_DEBOUNCE_MS = 300;
 
+/**
+ * Re-read period while the lead was read from a sibling worktree. The host
+ * does not watch sibling worktrees (design D18), so no `tasks:changed` event
+ * arrives for them.
+ */
+export const WORKTREE_REFRESH_MS = 30_000;
+
 /** The session's resolved task link; `null` = unknown (section not rendered). */
 interface TaskLink {
   readonly lead: SessionTaskLinkSummary;
   readonly related: readonly SessionTaskLinkSummary[];
+  /**
+   * The root every task read uses: the checkout the host resolved the lead
+   * folder from (a worktree, 0f-S1.1-S1.3), else the tab's workspace.
+   */
   readonly workspaceRoot: string | null;
 }
 
 /** Lead = the `primary` link, else the most recent `createdAt` (req 17, PM-12). */
 function resolveLink(
   tasks: readonly SessionTaskLinkSummary[],
-  workspaceRoot: string | null,
+  tabWorkspaceRoot: string | null,
 ): TaskLink | null {
   if (tasks.length === 0) return null;
   const byNewest = [...tasks].sort((a, b) => b.createdAt - a.createdAt);
@@ -86,8 +107,23 @@ function resolveLink(
   return {
     lead,
     related: byNewest.filter((task) => task !== lead),
-    workspaceRoot,
+    workspaceRoot: lead.resolution?.root ?? tabWorkspaceRoot,
   };
+}
+
+function sameResolution(
+  a: SessionTaskLinkResolution | undefined,
+  b: SessionTaskLinkResolution | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.resolvedFrom === b.resolvedFrom &&
+    a.branch === b.branch &&
+    // `searchedWorktrees` is not compared: it is not shown and does not change
+    // what is read, so a change in it alone must not re-read the digest.
+    normalizeWorkspaceRoot(a.root) === normalizeWorkspaceRoot(b.root)
+  );
 }
 
 function sameLink(a: TaskLink | null, b: TaskLink | null): boolean {
@@ -98,6 +134,7 @@ function sameLink(a: TaskLink | null, b: TaskLink | null): boolean {
       normalizeWorkspaceRoot(b.workspaceRoot ?? '') &&
     a.lead.taskId === b.lead.taskId &&
     a.lead.missing === b.lead.missing &&
+    sameResolution(a.lead.resolution, b.lead.resolution) &&
     a.related.length === b.related.length &&
     a.related.every((task, i) => task.taskId === b.related[i].taskId)
   );
@@ -105,6 +142,21 @@ function sameLink(a: TaskLink | null, b: TaskLink | null): boolean {
 
 function linkKey(link: TaskLink): string {
   return `${normalizeWorkspaceRoot(link.workspaceRoot ?? '')}\0${link.lead.taskId}`;
+}
+
+/** Whether the lead was read from a sibling worktree, which the host does not watch. */
+function isWorktreeRead(link: TaskLink | null): boolean {
+  return link?.lead.resolution?.resolvedFrom === 'worktree';
+}
+
+/**
+ * The document path under `root`, written with the root's own separator so a
+ * Windows backslash root does not get mixed separators.
+ */
+export function taskDocumentPath(root: string, taskId: string, file: string): string {
+  const separator = root.includes('\\') && !root.includes('/') ? '\\' : '/';
+  const base = root.replace(/[\\/]+$/, '');
+  return [base, '.ptah', 'specs', taskId, file].join(separator);
 }
 
 export function documentExcerpt(content: string): string {
@@ -189,9 +241,15 @@ export class SessionTaskReader {
     const held = this.result();
     if (held && held.key === linkKey(link)) {
       if (!held.state.data) return held.state;
+      // Lead and related come from the link, so a resolution change that
+      // keeps the root (main -> main-worktree-removed) still shows.
       return {
         ...held.state,
-        data: { ...held.state.data, related: this.relatedOf(link) },
+        data: {
+          ...held.state.data,
+          lead: this.leadOf(link),
+          related: this.relatedOf(link),
+        },
       };
     }
     return { status: 'loading', data: this.sectionData(link, null) };
@@ -244,8 +302,40 @@ export class SessionTaskReader {
       });
     });
 
+    // A worktree read gets no `tasks:changed` (D18), so it is re-read while
+    // shown: on a modest period, and when the session is selected again or
+    // the window becomes visible. Main-checkout reads rely on the event.
+    effect((onCleanup) => {
+      if (!isWorktreeRead(this.link())) return;
+      const timer = setInterval(() => {
+        if (document.visibilityState !== 'hidden') this.refreshWorktreeRead();
+      }, WORKTREE_REFRESH_MS);
+      onCleanup(() => clearInterval(timer));
+    });
+
+    let selected: { readonly tabId: string; readonly active: boolean } | null = null;
+    effect(() => {
+      const tabId = this.tabIdSource()?.();
+      if (!tabId || !isWorktreeRead(this.link())) {
+        selected = null;
+        return;
+      }
+      const active = this.tabs.activeTabId() === tabId;
+      const reselected = selected?.tabId === tabId && !selected.active && active;
+      selected = { tabId, active };
+      if (reselected) untracked(() => this.refreshWorktreeRead());
+    });
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && isWorktreeRead(untracked(this.link))) {
+        this.refreshWorktreeRead();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
     inject(DestroyRef).onDestroy(() => {
       this.destroyed = true;
+      document.removeEventListener('visibilitychange', onVisibility);
       if (this.refreshTimer !== null) clearTimeout(this.refreshTimer);
     });
   }
@@ -265,7 +355,15 @@ export class SessionTaskReader {
     this._preview.set(null);
   }
 
-  async previewDocument(file: string): Promise<void> {
+  previewDocument(file: string): Promise<void> {
+    return this.loadPreview(file, false);
+  }
+
+  /**
+   * Load a preview. A `background` reload (a worktree refresh) keeps the shown
+   * excerpt on screen until the new one arrives instead of flashing loading.
+   */
+  private async loadPreview(file: string, background: boolean): Promise<void> {
     const link = this.link();
     const sequence = ++this.previewSequence;
     if (this.destroyed) return;
@@ -283,7 +381,10 @@ export class SessionTaskReader {
       return;
     }
 
-    this._preview.set({ file, status: 'loading', content: '' });
+    const shown = this._preview();
+    if (!(background && shown?.file === file && shown.status === 'ready')) {
+      this._preview.set({ file, status: 'loading', content: '' });
+    }
     const params = { workspaceRoot: link.workspaceRoot ?? undefined, taskId, file };
     try {
       const result = isDocFile(file)
@@ -352,9 +453,10 @@ export class SessionTaskReader {
       }
 
       // The editor reopens this path for reading. The file can change between
-      // the contained backend check and the editor's own path open.
-      const path = `${root.replace(/[\\/]+$/, '')}/.ptah/specs/${taskId}/${file}`;
-      await this.opener.open({ path, origin });
+      // the contained backend check and the editor's own path open. The
+      // root goes along so the opener does not fall back to the tab root.
+      const path = taskDocumentPath(root, taskId, file);
+      await this.opener.open({ path, workspaceRoot: root, origin });
     } catch (error: unknown) {
       if (this.destroyed) return;
       this.logger.error('SessionTaskReader', 'Could not open a task document', error instanceof Error ? error : new Error(String(error)));
@@ -374,12 +476,20 @@ export class SessionTaskReader {
 
   private sectionData(link: TaskLink, digest: TaskDigest | null): TaskSectionData {
     return {
-      lead: { taskId: link.lead.taskId, missing: link.lead.missing },
+      lead: this.leadOf(link),
       digest,
       task: digest?.task ?? null,
       documents: digest?.documents.map(document => document.name) ?? [],
       stage: null,
       related: this.relatedOf(link),
+    };
+  }
+
+  private leadOf(link: TaskLink): TaskSectionLead {
+    return {
+      taskId: link.lead.taskId,
+      missing: link.lead.missing,
+      resolution: link.lead.resolution ?? null,
     };
   }
 
@@ -391,6 +501,24 @@ export class SessionTaskReader {
     }));
   }
 
+  /**
+   * The worktree stand-in for a `tasks:changed` event (D18 sends none): drop
+   * this task's cached previews, reload the open preview in place, and re-read
+   * the digest in the background.
+   */
+  private refreshWorktreeRead(): void {
+    const link = untracked(this.link);
+    if (link) {
+      const prefix = `${linkKey(link)}\0`;
+      for (const cacheKey of [...this.previewCache.keys()]) {
+        if (cacheKey.startsWith(prefix)) this.previewCache.delete(cacheKey);
+      }
+      const shown = untracked(this._preview);
+      if (shown && shown.status !== 'loading') void this.loadPreview(shown.file, true);
+    }
+    void this.read(true);
+  }
+
   private scheduleRefresh(): void {
     if (this.refreshTimer !== null) clearTimeout(this.refreshTimer);
     this.refreshTimer = setTimeout(() => {
@@ -399,7 +527,12 @@ export class SessionTaskReader {
     }, REFRESH_DEBOUNCE_MS);
   }
 
-  private async read(): Promise<void> {
+  /**
+   * Read the lead's digest. A `background` refresh (the worktree period,
+   * re-selection, visibility) keeps the held state on screen instead of
+   * showing it as loading.
+   */
+  private async read(background = false): Promise<void> {
     if (this.destroyed) return;
     if (this.inFlight) {
       this.dirty = true;
@@ -414,7 +547,9 @@ export class SessionTaskReader {
       ? held.state.data
       : this.sectionData(link, null);
     this.inFlight = true;
-    this.result.set({ key, state: { status: 'loading', data } });
+    if (!(background && held?.key === key && held.state.status !== 'loading')) {
+      this.result.set({ key, state: { status: 'loading', data } });
+    }
     try {
       const params = {
         workspaceRoot: link.workspaceRoot ?? undefined,
@@ -429,12 +564,13 @@ export class SessionTaskReader {
         return;
       }
 
+      // A null digest means the folder is not at this root. Only the host's
+      // link resolution may call it missing everywhere (0f-S1.4), so `lead`
+      // keeps the host's answer and the section words the gap from it.
       const next = this.sectionData(link, digest);
       this.result.set({
         key,
-        state: digest
-          ? { status: 'ready', data: next }
-          : { status: 'unknown', data: { ...next, lead: { taskId, missing: true } } },
+        state: { status: digest ? 'ready' : 'unknown', data: next },
       });
       const previewFile = this._preview()?.file;
       if (previewFile && !this.openableTaskId(previewFile)) {

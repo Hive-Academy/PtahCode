@@ -44,6 +44,9 @@ function fakeVisibility(names: readonly string[]) {
       calls.push(workspaceRoot);
       return names;
     },
+    async describeWorktrees() {
+      return { listed: false, worktrees: [] };
+    },
   };
   return { port, calls: () => calls.length };
 }

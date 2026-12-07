@@ -372,6 +372,78 @@ describe('TaskIndexService.ensureStarted', () => {
 });
 
 /**
+ * TASK_2026_2412 D18/N1 — the overlay notify is a no-op for a root this index
+ * never started, so a read of a sibling worktree cannot start a watcher or
+ * write a README through a subscriber that lists the notified root.
+ */
+describe('TaskIndexService.notifyStatusOverlayChanged start gate', () => {
+  it('fires nothing and starts nothing for a root that was never started', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const service = buildService(fs);
+    const ensureStarted = jest.spyOn(service, 'ensureStarted');
+    const watcher = jest.spyOn(fs, 'createFileWatcher');
+    const events: TaskIndexChangeEvent[] = [];
+    service.onDidChangeIndex((e) => events.push(e));
+
+    service.notifyStatusOverlayChanged(ROOT, 'TASK_2026_001');
+    await flush();
+
+    expect(service.isStarted(ROOT)).toBe(false);
+    expect(events).toHaveLength(0);
+    expect(ensureStarted).not.toHaveBeenCalled();
+    expect(watcher).not.toHaveBeenCalled();
+    expect(fs.writes).toEqual([]);
+    service.dispose();
+  });
+
+  it('fires exactly once for a started root', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const service = buildService(fs);
+    await service.ensureStarted(ROOT);
+    const events: TaskIndexChangeEvent[] = [];
+    service.onDidChangeIndex((e) => events.push(e));
+
+    service.notifyStatusOverlayChanged(ROOT, 'TASK_2026_001');
+
+    expect(service.isStarted(ROOT)).toBe(true);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toEqual(
+      expect.objectContaining({
+        workspaceRoot: normalizeWorkspaceRoot(ROOT),
+        folderNames: ['TASK_2026_001'],
+      }),
+    );
+    service.dispose();
+  });
+
+  // PR #1697 review: a failed warm-up un-latches `started`, but a view that
+  // listed the root in that window must still hear that the overlay moved.
+  it('still fires for a root whose warm-up failed to write the index', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const { service, store } = buildServiceWithParts(fs);
+    jest.spyOn(store, 'isReady').mockReturnValue(false);
+    await service.ensureStarted(ROOT);
+    expect(service.isStarted(ROOT)).toBe(false);
+    const events: TaskIndexChangeEvent[] = [];
+    service.onDidChangeIndex((e) => events.push(e));
+
+    service.notifyStatusOverlayChanged(ROOT, 'TASK_2026_001');
+
+    expect(events).toHaveLength(1);
+    expect(events[0]).toEqual(
+      expect.objectContaining({
+        workspaceRoot: normalizeWorkspaceRoot(ROOT),
+        folderNames: ['TASK_2026_001'],
+      }),
+    );
+    service.dispose();
+  });
+});
+
+/**
  * TASK_2026_306 task 4.4 — the offline-store guard.
  *
  * Electron and the CLI both register the store in the same DI pass as the

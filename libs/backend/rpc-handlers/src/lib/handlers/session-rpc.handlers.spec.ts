@@ -150,7 +150,11 @@ import type {
   SessionOrganizationService,
   StoredOrganization,
 } from '@ptah-extension/session-organization';
-import type { TaskIndexService } from '@ptah-extension/task-specs';
+import {
+  TaskLinkResolver,
+  type ITaskFolderVisibility,
+  type TaskIndexService,
+} from '@ptah-extension/task-specs';
 import type {
   ParentSessionPurge,
   ParentSessionPurgeOutcome,
@@ -419,6 +423,7 @@ function makeHarness(
     transcriptLines?: string[];
     webviewManager?: { broadcastMessage: jest.Mock };
     providerSessionRelease?: { release: jest.Mock };
+    taskLinkResolver?: TaskLinkResolver;
   } = {},
 ): Harness {
   const logger = createMockLogger();
@@ -471,6 +476,7 @@ function makeHarness(
     null,
     null,
     (opts.providerSessionRelease ?? null) as never,
+    opts.taskLinkResolver ?? null,
   );
 
   return {
@@ -1605,6 +1611,64 @@ describe('SessionRpcHandlers', () => {
         ]);
       });
 
+      it('S1: a task that lives only in the session worktree is not missing and resolves there', async () => {
+        const worktree = '/repos/ptah-worktrees/feat-s1';
+        const { organization } = fakeOrganization();
+        const stored = organization.queryWorkspace(WORKSPACE as never) as Map<
+          string,
+          StoredOrganization
+        >;
+        stored.set(LINKED, { ...stored.get(LINKED)!, worktreePath: worktree });
+        const taskIndex = fakeTaskIndex();
+        const describeWorktrees = jest.fn().mockResolvedValue({
+          listed: true,
+          worktrees: [
+            {
+              path: worktree,
+              branch: 'feat/s1',
+              isMain: false,
+              folderNames: ['TASK_2026_GONE'],
+            },
+          ],
+        });
+        const visibility: ITaskFolderVisibility = {
+          listBeyondWorkspace: jest.fn().mockResolvedValue([]),
+          describeWorktrees,
+        };
+        const taskLinkResolver = new TaskLinkResolver(
+          taskIndex as unknown as TaskIndexService,
+          visibility,
+          createMockLogger() as unknown as Logger,
+        );
+        const h = makeHarness({ organization, taskIndex, taskLinkResolver });
+        seedRows(h);
+        h.handlers.register();
+
+        const result = await call<ListResult>(h, 'session:list', {
+          workspacePath: WORKSPACE,
+        });
+
+        expect(taskIndex.list).toHaveBeenCalledTimes(1);
+        expect(describeWorktrees).toHaveBeenCalledTimes(1);
+        expect(result.sessions[0].organization?.tasks).toEqual([
+          expect.objectContaining({
+            taskId: 'TASK_2026_001',
+            missing: false,
+            resolution: expect.objectContaining({ resolvedFrom: 'main' }),
+          }),
+          expect.objectContaining({
+            taskId: 'TASK_2026_GONE',
+            missing: false,
+            resolution: {
+              resolvedFrom: 'worktree',
+              root: worktree,
+              branch: 'feat/s1',
+              searchedWorktrees: 1,
+            },
+          }),
+        ]);
+      });
+
       it('does not read the task index when no page row has links', async () => {
         const { organization } = fakeOrganization();
         const taskIndex = fakeTaskIndex();
@@ -1636,6 +1700,29 @@ describe('SessionRpcHandlers', () => {
         expect(
           result.sessions[0].organization?.tasks.every((t) => !t.missing),
         ).toBe(true);
+      });
+
+      it('a throwing task link resolver leaves links unresolved instead of failing the list', async () => {
+        const { organization } = fakeOrganization();
+        const taskIndex = fakeTaskIndex();
+        const resolve = jest.fn().mockRejectedValue(new Error('resolver broke'));
+        const taskLinkResolver = { resolve } as unknown as TaskLinkResolver;
+        const h = makeHarness({ organization, taskIndex, taskLinkResolver });
+        seedRows(h);
+        h.handlers.register();
+
+        const result = await call<ListResult>(h, 'session:list', {
+          workspacePath: WORKSPACE,
+        });
+
+        expect(resolve).toHaveBeenCalledTimes(1);
+        const tasks = result.sessions[0].organization?.tasks ?? [];
+        expect(tasks.length).toBeGreaterThan(0);
+        expect(tasks.every((t) => !t.missing && !('resolution' in t))).toBe(true);
+        expect(h.logger.warn).toHaveBeenCalledWith(
+          'RPC: session:list could not resolve linked task folders',
+          expect.objectContaining({ error: 'resolver broke' }),
+        );
       });
 
       it('a failing organization read degrades to today’s list with the flag false', async () => {
