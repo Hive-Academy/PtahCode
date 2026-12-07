@@ -182,7 +182,8 @@ describe('SqliteUsageCursorRepository', () => {
       expect(await cursors.load(cursor.sourceId, cursor.sourcePath)).toEqual(cursor);
       expect(raw.prepare('SELECT COUNT(*) AS count FROM session_usage_turns').get()).toMatchObject({ count: 1 });
       expect((await stats.getSessionStats('session-a', '/synthetic'))?.input_tokens).toBe(10);
-      expect((await stats.getWorkspaceCoverage('/synthetic'))?.first_captured_at_ms).toBe(100);
+      // Replay rows never open a live capture window.
+      await expect(stats.getWorkspaceCoverage('/synthetic')).resolves.toBeNull();
     } finally { raw.close(); }
   });
 

@@ -35,10 +35,22 @@ function canonicalProviderSql(alias: string): string {
   END`;
 }
 
+/**
+ * Canonical providers whose replay rows carry the provider's native session id
+ * (`sessionId = runId = nativeThreadId`). A live CLI lane or provider session
+ * owns those rows through its native thread id, or through its own session id
+ * when the lane never observed a native id. Antigravity has no workspace or
+ * time-window fallback: its native id is the brain conversation id.
+ */
+const NATIVE_ID_REPLAY_PROVIDERS: ReadonlySet<string> = new Set(['grok', 'kimi-cli', 'opencode', 'antigravity']);
+const NATIVE_ID_REPLAY_PROVIDERS_SQL = [...NATIVE_ID_REPLAY_PROVIDERS].map(sqlLiteral).join(', ');
+const NATIVE_ID_LIVE_PRODUCERS: ReadonlySet<string> = new Set(['cli-lane', 'provider-session']);
+
 function overlappingLiveUsageSql(replay: string): string {
   const liveProvider = canonicalProviderSql('live');
+  const replayProvider = canonicalProviderSql(replay);
   return `EXISTS (SELECT 1 FROM session_usage_turns AS live
-    WHERE ${liveProvider} = ${canonicalProviderSql(replay)}
+    WHERE ${liveProvider} = ${replayProvider}
       AND live.source = 'live' AND live.billable = 1
       AND (live.input_tokens IS NOT NULL OR live.output_tokens IS NOT NULL
         OR live.cache_read_tokens IS NOT NULL OR live.cache_write_tokens IS NOT NULL)
@@ -51,6 +63,10 @@ function overlappingLiveUsageSql(replay: string): string {
           AND (live.native_thread_id IS ${replay}.native_thread_id OR live.native_thread_id IS NULL)
           AND (live.producer NOT IN ('codex-checkpoint', 'cli-lane')
             OR (live.producer = 'cli-lane' AND ${liveProvider} <> 'openai-codex')))
+        OR (${replayProvider} IN (${NATIVE_ID_REPLAY_PROVIDERS_SQL})
+          AND live.producer IN ('cli-lane', 'provider-session')
+          AND (live.native_thread_id = ${replay}.native_thread_id
+            OR (live.native_thread_id IS NULL AND live.session_id = ${replay}.native_thread_id)))
       )
       AND (live.coverage_start_ms IS NULL OR ${replay}.occurred_at_ms >= live.coverage_start_ms)
       AND (live.coverage_end_ms IS NULL OR ${replay}.occurred_at_ms <= live.coverage_end_ms))`;
@@ -462,7 +478,8 @@ export class SessionStatsRepository {
           WHERE session_id = ? AND producer = ? AND run_id = ?`)
           .run(first.sessionId, first.producer, first.runId);
       }
-      const isCodex = canonicalUsageProviderId(first.providerId, first.modelId) === 'openai-codex';
+      const canonicalProvider = canonicalUsageProviderId(first.providerId, first.modelId);
+      const isCodex = canonicalProvider === 'openai-codex';
       const priorCodexThreads = first.source === 'live' && isCodex
         && ['codex-checkpoint', 'cli-lane'].includes(first.producer)
         ? db.prepare(`SELECT DISTINCT COALESCE(native_thread_id, CASE WHEN producer = 'codex-checkpoint' THEN run_id END) AS thread
@@ -590,12 +607,21 @@ export class SessionStatsRepository {
           ? first.nativeThreadId ?? first.runId
           : first.producer === 'cli-lane' && isCodex
             ? first.nativeThreadId ?? null : null;
-        const ownership = codexThread === null
-          ? `session_id = ? AND (native_thread_id IS ? OR ? IS NULL)`
-          : `native_thread_id = ?`;
-        const args = codexThread === null
-          ? [first.sessionId, first.nativeThreadId ?? null, first.nativeThreadId ?? null]
-          : [codexThread];
+        // Mirrors the native-id clause of overlappingLiveUsageSql, so the
+        // replay-first and live-first orders demote the same replay rows.
+        const nativeOwner = codexThread === null && NATIVE_ID_REPLAY_PROVIDERS.has(canonicalProvider)
+          && NATIVE_ID_LIVE_PRODUCERS.has(first.producer)
+          ? first.nativeThreadId ?? first.sessionId : null;
+        const sessionOwnership = `session_id = ? AND (native_thread_id IS ? OR ? IS NULL)`;
+        const ownership = codexThread !== null
+          ? `native_thread_id = ?`
+          : nativeOwner !== null
+            ? `((${sessionOwnership}) OR native_thread_id = ?)`
+            : sessionOwnership;
+        const sessionArgs = [first.sessionId, first.nativeThreadId ?? null, first.nativeThreadId ?? null];
+        const args = codexThread !== null
+          ? [codexThread]
+          : nativeOwner !== null ? [...sessionArgs, nativeOwner] : sessionArgs;
         const overlap = `source = 'replay' AND billable = 1 AND ${ownership}
           AND (? IS NULL OR occurred_at_ms >= ?)
           AND (? IS NULL OR occurred_at_ms <= ?)
@@ -671,15 +697,29 @@ export class SessionStatsRepository {
       const stats = db.prepare('SELECT * FROM session_stats WHERE session_id = ?').get(first.sessionId);
       if (stats !== undefined) statsRowSchema.parse(stats);
       const workspaceKey = db.prepare(`SELECT COALESCE(s.ledger_workspace_key, MAX(t.workspace_key)) AS workspace_key,
-        MIN(t.occurred_at_ms) AS first_at, MAX(t.occurred_at_ms) AS last_at
+        MIN(t.occurred_at_ms) AS first_at, MAX(t.occurred_at_ms) AS last_at,
+        MIN(CASE WHEN t.source = 'live' THEN t.occurred_at_ms END) AS live_first_at,
+        MAX(CASE WHEN t.source = 'live' THEN t.occurred_at_ms END) AS live_last_at
         FROM session_usage_turns t LEFT JOIN sessions s ON s.session_id = t.session_id
-        WHERE t.session_id = ? AND t.billable = 1`).get(first.sessionId) as { workspace_key: string | null; first_at: number | null; last_at: number | null };
+        WHERE t.session_id = ? AND t.billable = 1`).get(first.sessionId) as {
+          workspace_key: string | null; first_at: number | null; last_at: number | null;
+          live_first_at: number | null; live_last_at: number | null;
+        };
       if (workspaceKey.workspace_key !== null && workspaceKey.first_at !== null && workspaceKey.last_at !== null) {
-        db.prepare(`INSERT INTO session_usage_coverage (workspace_key, first_captured_at_ms, last_captured_at_ms)
-          VALUES (?, ?, ?) ON CONFLICT (workspace_key) DO UPDATE SET
+        // The live bounds widen only from live rows; replay leaves them as they
+        // were. Multi-argument MIN/MAX return NULL on any NULL argument, so each
+        // side falls back to the other before comparing.
+        db.prepare(`INSERT INTO session_usage_coverage (workspace_key, first_captured_at_ms, last_captured_at_ms,
+          live_first_captured_at_ms, live_last_captured_at_ms)
+          VALUES (?, ?, ?, ?, ?) ON CONFLICT (workspace_key) DO UPDATE SET
           first_captured_at_ms = MIN(first_captured_at_ms, excluded.first_captured_at_ms),
-          last_captured_at_ms = MAX(last_captured_at_ms, excluded.last_captured_at_ms)`)
-          .run(workspaceKey.workspace_key, workspaceKey.first_at, workspaceKey.last_at);
+          last_captured_at_ms = MAX(last_captured_at_ms, excluded.last_captured_at_ms),
+          live_first_captured_at_ms = MIN(COALESCE(live_first_captured_at_ms, excluded.live_first_captured_at_ms),
+            COALESCE(excluded.live_first_captured_at_ms, live_first_captured_at_ms)),
+          live_last_captured_at_ms = MAX(COALESCE(live_last_captured_at_ms, excluded.live_last_captured_at_ms),
+            COALESCE(excluded.live_last_captured_at_ms, live_last_captured_at_ms))`)
+          .run(workspaceKey.workspace_key, workspaceKey.first_at, workspaceKey.last_at,
+            workspaceKey.live_first_at, workspaceKey.live_last_at);
       }
   }
 
@@ -1062,11 +1102,18 @@ export class SessionStatsRepository {
     return { byPhaseKind: totals('phase_kind'), byExecutorType: totals('executor_type') };
   }
 
-  /** Live capture alone cannot prove complete historical coverage. */
+  /**
+   * The live capture window of a workspace. Live capture alone cannot prove
+   * complete historical coverage, and replay rows never widen it: a workspace
+   * with replay usage only has no live window and reads as `null`.
+   */
   async getWorkspaceCoverage(workspaceKey: string): Promise<SessionUsageCoverage | null> {
     const db = await this.store.ready();
-    const row: unknown = db.prepare(`SELECT first_captured_at_ms, last_captured_at_ms
-      FROM session_usage_coverage WHERE workspace_key = ?`).get(workspaceKeyInput.parse(workspaceKey));
+    const row: unknown = db.prepare(`SELECT live_first_captured_at_ms AS first_captured_at_ms,
+      live_last_captured_at_ms AS last_captured_at_ms
+      FROM session_usage_coverage WHERE workspace_key = ?
+        AND live_first_captured_at_ms IS NOT NULL AND live_last_captured_at_ms IS NOT NULL`)
+      .get(workspaceKeyInput.parse(workspaceKey));
     return row === undefined ? null : coverageRowSchema.parse(row);
   }
 
