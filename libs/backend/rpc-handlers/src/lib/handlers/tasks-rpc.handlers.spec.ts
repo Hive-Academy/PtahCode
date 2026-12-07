@@ -538,8 +538,8 @@ describe('tasks:rows (TASK_2026_2416, 0a.1)', () => {
     const result = await getHandler(rpc, 'tasks:rows')({
       folderNames: ['TASK_2026_003', 'TASK_2026_001', 'TASK_2026_009', 'TASK_2026_009'],
     });
-    expect(index.ensureStarted).toHaveBeenCalledWith('d:\\workspace');
-    expect(index.list).toHaveBeenCalledWith('d:\\workspace');
+    expect(index.ensureStarted).toHaveBeenCalledWith(normalizeWorkspaceRoot('D:\\workspace'));
+    expect(index.list).toHaveBeenCalledWith(normalizeWorkspaceRoot('D:\\workspace'));
     expect(result).toEqual({
       rows: [row('TASK_2026_001'), row('TASK_2026_003')],
       missing: ['TASK_2026_009'],
@@ -612,7 +612,7 @@ describe('tasks:prScanStatus (TASK_2026_2416, 0a.7)', () => {
         'ineligible-status': 0,
       },
     });
-    expect(get).toHaveBeenCalledWith('d:\\workspace');
+    expect(get).toHaveBeenCalledWith(normalizeWorkspaceRoot('D:\\workspace'));
   });
 });
 
