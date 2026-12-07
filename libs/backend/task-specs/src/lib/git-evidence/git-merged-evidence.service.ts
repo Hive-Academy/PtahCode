@@ -138,10 +138,10 @@ export class GitMergedEvidenceService {
         if (!result.ok) this.retryAfter.set(root, Date.now() + EVIDENCE_REFRESH_MS);
       })
       .catch((error: unknown) => {
-        this.retryAfter.set(root, Date.now() + EVIDENCE_REFRESH_MS);
         // degradation-audit: reported — logged at warn; `read` maps every git
         // failure to a typed result, so this catches only an unexpected throw.
         // The last good strong set stays in place (0d.8).
+        this.retryAfter.set(root, Date.now() + EVIDENCE_REFRESH_MS);
         this.logger.warn('[task-specs] git evidence refresh failed', {
           error: error instanceof Error ? error : new Error(String(error)),
         });
