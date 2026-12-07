@@ -172,13 +172,75 @@ ANUBIS MYSTICAL EFFECTS - Glass Morphism & Divine Gradients
 }
 
 /* ============================================================================
+   DAISYUI CHANNEL FALLBACKS — THE "TRANSPARENT POPOVER" FLOOR (TASK_2026_popover_transparent_bg)
+   ============================================================================
+   Every surface in this sheet is `oklch(var(--bN))` or a `color-mix()` over
+   it. CSS resolves `background: var(--surface-3)` where `--surface-3`
+   substitutes to an INVALID value to `unset` — "invalid at computed-value
+   time" — which is `transparent`. It does NOT fall back to an earlier
+   declaration in the same rule. So a document where `--b1/--b2/--b3` are
+   undefined paints EVERY popover, dropdown, menu and tooltip fully
+   see-through, with the page content showing through.
+
+   That document is reachable:
+     * `tailwind.config.js` sets `themeRoot: '[data-theme=ptah-glass]'`, so
+       styles.css emits channel variables for the four EAGER themes only
+       (`ptah-glass`, `ptah-glass-light`, `anubis`, `anubis-light`) and no
+       longer carries daisyUI's bare-`:root` copy.
+     * The other 32 picker themes live in the deferred `theme-extra.css`.
+       `ThemeService.loadDeferredThemeSheet` resolves its promise on `error`
+       as well as `load` (deliberately — a missing sheet must not strand the
+       picker), and `index.html`'s pre-paint loader can likewise miss. The
+       comment there still promises ":root (anubis) variables instead"; since
+       `themeRoot` moved, that fallback no longer exists.
+     * A child window / fallback HTML that never links the deferred sheet.
+
+   This block is that fallback, restored at a specificity that cannot do harm.
+   `:where(:root)` is (0,0,0), so EVERY `[data-theme=x]` block — in this sheet
+   or in `theme-extra.css`, loaded before or after — outranks it regardless of
+   sheet order. That is the whole point: a bare `:root` block here would be
+   (0,1,0), tie with `[data-theme=winter]`, and win on sheet order, repainting
+   all 32 deferred themes as `light`. See the `themeRoot` comment in
+   `tailwind.config.js` for the incident that trap caused.
+
+   Values are daisyUI v4's `light` theme, i.e. the same values as the `:root`
+   block that opens `theme-extra.css`. An unthemed document therefore degrades
+   to a legible light theme, never to invisible chrome.
+
+   Pinned by `apps/ptah-extension-webview/src/app/surface-opacity.spec.ts`.
+   ============================================================================ */
+:where(:root) {
+  --p: 49.12% 0.3096 275.75;
+  --pc: 89.824% 0.06192 275.75;
+  --s: 69.71% 0.329 342.55;
+  --sc: 98.71% 0.0106 342.55;
+  --a: 76.76% 0.184 183.61;
+  --ac: 15.352% 0.0368 183.61;
+  --n: 32.1785% 0.02476 255.701624;
+  --nc: 89.4994% 0.011585 252.096176;
+  --b1: 100% 0 0;
+  --b2: 96.1151% 0 0;
+  --b3: 92.4169% 0.00108 197.137559;
+  --bc: 27.8078% 0.029596 256.847952;
+  --in: 72.06% 0.191 231.6;
+  --inc: 0% 0 0;
+  --su: 64.8% 0.15 160;
+  --suc: 0% 0 0;
+  --wa: 84.71% 0.199 83.87;
+  --wac: 0% 0 0;
+  --er: 71.76% 0.221 22.18;
+  --erc: 0% 0 0;
+}
+
+/* ============================================================================
    SEMANTIC SURFACES + ELEVATION (design-elevation Batch 0)
    ============================================================================
    Structural containers use these rather than composing `bg-base-*` and an
    arbitrary shadow. They deliberately derive from daisyUI's b1/b2/b3/bc so
    every picker theme works, including deferred themes. `data-theme-mode` is
    the ThemeService marker for every dark theme; do not replace it with a
-   hand-maintained theme-name list.
+   hand-maintained theme-name list. The channel floor above is what makes
+   "every picker theme works" true even when a theme's own block is missing.
    ============================================================================ */
 :root,
 [data-theme] {
@@ -418,20 +480,26 @@ ANUBIS MYSTICAL EFFECTS - Glass Morphism & Divine Gradients
     border: 1px solid var(--surface-border);
   }
 
+  /* No `background: oklch(var(--bN))` line before the token here.
+     A duplicate declaration is NOT a fallback for `var()`: when
+     `var(--surface-3)` substitutes to an invalid value the property becomes
+     "invalid at computed-value time", which resolves to `unset`
+     (= transparent), and the earlier declaration in the same rule is never
+     consulted. The three lines that used to sit here were dead code and hid
+     the real failure — a popover with no background at all. The guarantee
+     lives in the `:where(:root)` channel floor near the top of this file;
+     these tokens can no longer be invalid. */
   .surface-1 {
-    background: oklch(var(--b2)); /* Electron fallback before color-mix. */
     background: var(--surface-1);
     box-shadow: inset 0 1px 0 var(--surface-highlight);
   }
 
   .surface-2 {
-    background: oklch(var(--b2));
     background: var(--surface-2);
     box-shadow: inset 0 1px 0 var(--surface-highlight), var(--elev-shadow);
   }
 
   .surface-3 {
-    background: oklch(var(--b3));
     background: var(--surface-3);
     border-color: var(--surface-border-strong);
     box-shadow: inset 0 1px 0 var(--surface-highlight), var(--elev-shadow-raised);
@@ -2211,9 +2279,19 @@ SIDEBAR-OPTIMIZED DAISYUI COMPONENT OVERRIDES
   line-height: 1.5;
 }
 
-/* Compact dropdown menus */
+/* Compact dropdown menus.
+
+   `background` is a floating-surface floor, not decoration: daisyUI ships
+   `.dropdown-content` with NO fill of its own, so a call site that forgets
+   `bg-base-100` renders a see-through menu. Only `[data-theme=anubis-light]`
+   used to paper over that (further down this file), and only `data-glass=on`
+   paints it through `::after` — leaving every other theme with glass off
+   transparent. This is the theme-agnostic floor. It is intentionally the
+   lowest-priority fill: `bg-base-*` utilities and the glass `::after` recipe
+   are emitted later in this sheet and still win. See TASK_2026_popover_transparent_bg. */
 .dropdown-content {
   font-size: var(--sidebar-font-size);
+  background: var(--surface-3);
 }
 
 .menu {
