@@ -15,6 +15,7 @@ import {
 } from './navigation-policy';
 import {
   isAllowedArtifactFrameUrl,
+  isAllowedPdfViewerFrameUrl,
   isAllowedRendererBlobFrameUrl,
 } from './artifact-frame-guard';
 
@@ -80,7 +81,8 @@ export function installNavigationGuard(window: BrowserWindow): void {
     if (
       !event.isMainFrame &&
       !isAllowedArtifactFrameUrl(event.url) &&
-      !isAllowedRendererBlobFrameUrl(event.url)
+      !isAllowedRendererBlobFrameUrl(event.url) &&
+      !isAllowedPdfViewerFrameUrl(event.url)
     ) {
       event.preventDefault();
     }
