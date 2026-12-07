@@ -39,14 +39,37 @@ export const UsageTopSessionSchema = z.object({
 }).strict();
 export type UsageTopSession = z.infer<typeof UsageTopSessionSchema>;
 
+/** Whether a non-complete source needs user action or is an informational caveat. */
+export const UsageSourceSeveritySchema = z.enum(['actionable', 'info']);
+export type UsageSourceSeverity = z.infer<typeof UsageSourceSeveritySchema>;
+
+/** Machine-readable cause of a partial or unavailable source status. */
+export const UsageSourceReasonCodeSchema = z.enum([
+  'time-budget', 'fact-limit', 'importing', 'malformed-records',
+  'source-unreadable', 'no-local-history', 'no-dated-source',
+  'permanent-caveat', 'valuation-partial', 'source-failed',
+]);
+export type UsageSourceReasonCode = z.infer<typeof UsageSourceReasonCodeSchema>;
+
 export const UsageSourceStatusSchema = z.object({
   sourceId: id,
   status: z.enum(['complete', 'partial', 'unavailable']),
   reason: z.string().max(500).optional(),
   scannedFiles: count.optional(), malformedRecords: count.optional(),
   coverageStart: day.optional(),
+  severity: UsageSourceSeveritySchema.optional(),
+  reasonCode: UsageSourceReasonCodeSchema.optional(),
 }).strict();
 export type UsageSourceStatus = z.infer<typeof UsageSourceStatusSchema>;
+
+export const UsageWorktreeTotalsSchema = z.object({
+  path: z.string().min(1).max(4096),
+  inputTokens: count, outputTokens: count,
+  cacheReadTokens: count, cacheWriteTokens: count,
+  knownCostMicroUsd: count.nullable(),
+  hasUnknownTokens: z.boolean(),
+}).strict();
+export type UsageWorktreeTotals = z.infer<typeof UsageWorktreeTotalsSchema>;
 
 export const UsageRepositoryTotalsSchema = z.object({
   repositoryId: z.string().min(1).max(4096),
@@ -56,6 +79,9 @@ export const UsageRepositoryTotalsSchema = z.object({
   knownCostMicroUsd: count.nullable(),
   hasUnknownTokens: z.boolean(),
   valuationPartialReason: z.string().max(500).optional(),
+  worktrees: z.array(UsageWorktreeTotalsSchema).max(1000).optional(),
+  worktreeCount: count.optional(),
+  worktreeTotalsUnavailableReason: z.string().max(500).optional(),
 }).strict();
 export type UsageRepositoryTotals = z.infer<typeof UsageRepositoryTotalsSchema>;
 
