@@ -64,6 +64,7 @@ import {
   IndexingRpcHandlers,
   SkillsShRpcHandlers,
   TasksRpcHandlers,
+  TasksHygieneRpcHandlers,
   AgentRpcHandlers,
   CommandRpcHandlers,
   FileSystemRpcHandlers,
@@ -169,6 +170,7 @@ export function registerPhase4Handlers(
   container.registerSingleton(VoiceRpcHandlers);
   container.registerSingleton(IndexingRpcHandlers);
   container.registerSingleton(TasksRpcHandlers);
+  container.registerSingleton(TasksHygieneRpcHandlers);
   container.registerSingleton(AgentRpcHandlers);
   container.registerSingleton(FileSystemRpcHandlers);
   container.registerSingleton(FilePickerRpcHandlers);
@@ -215,6 +217,7 @@ export function registerPhase4Handlers(
       'VoiceRpcHandlers',
       'IndexingRpcHandlers',
       'TasksRpcHandlers',
+      'TasksHygieneRpcHandlers',
       'AgentRpcHandlers',
       'FileSystemRpcHandlers',
       'FilePickerRpcHandlers',

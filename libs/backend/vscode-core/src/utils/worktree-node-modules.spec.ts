@@ -210,3 +210,35 @@ it.each([
   expect(remoteRunner.mock.calls.some(([args]) => args[1] === 'add'))
     .toBe(Boolean(selected));
 });
+
+it.each([
+  { label: 'default HEAD', startPoint: undefined, verified: 'HEAD' },
+  { label: 'explicit start point', startPoint: 'b'.repeat(40), verified: 'b'.repeat(40) },
+])('creates a new branch from the $label', async ({ startPoint, verified }) => {
+  const target = path.join(root, 'hygiene');
+  const sha = startPoint ?? 'c'.repeat(40);
+  const ok = (stdout: string) => ({ stdout, stderr: '', exitCode: 0 });
+  const verifiedRefs: string[] = [];
+  const branchRunner = jest.fn<ReturnType<GitWriteRunner>, Parameters<GitWriteRunner>>(async (args) => {
+    if (args[1] === '--git-common-dir') return ok(root);
+    if (args[1] === '--verify') {
+      verifiedRefs.push(args[3]);
+      return ok(sha);
+    }
+    if (args[1] === 'add') {
+      expect(args).toEqual([
+        'worktree', 'add', '-b', 'chore/x', '--end-of-options', target, sha,
+      ]);
+      await expect(readPendingWorktreeCheckout(root, target))
+        .resolves.toMatchObject({ baseSha: sha, branch: 'chore/x' });
+      return { stdout: '', stderr: 'stop after recording checkout', exitCode: 1 };
+    }
+    return run(args, root);
+  });
+  await expect(
+    startPoint === undefined
+      ? addManagedWorktree(root, target, 'chore/x', true, branchRunner)
+      : addManagedWorktree(root, target, 'chore/x', true, branchRunner, { startPoint }),
+  ).rejects.toThrow('stop after recording checkout');
+  expect(verifiedRefs).toEqual([verified]);
+});

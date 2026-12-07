@@ -1,0 +1,660 @@
+/**
+ * `TaskHygieneBatchService` — plan, apply, undo and diff one doctor batch
+ * (TASK_2026_2412 0c + X1, plan Comp 9).
+ *
+ * Host-neutral: it reads the OPEN root to plan, and every git step goes
+ * through {@link TaskHygieneGitPort}. It never writes into the open root:
+ * apply writes carriers only inside the worktree `prepare` created, with the
+ * writer's `notify: false`, so that throwaway root never starts an index,
+ * a watcher or a transition-detector pass.
+ *
+ * Safety rules this file keeps:
+ *  - Nothing is written before the user confirms (0c.3): `plan()` reads only.
+ *  - Only selected rows change (0c.4); every row's bytes are compared with
+ *    the previewed `currentText` first (`changed-since-preview`).
+ *  - One failing item never aborts the batch silently (X1.4).
+ *  - Internal rollback is `abortPrepared` only. `discardCommitted` runs only
+ *    from a user's Undo, after `describeBatch` proves the commit is the
+ *    host's own and unpublished (D6).
+ *  - X1: at most `queueCap` rows that become terminal are applied per batch
+ *    while the close-out hook is enabled; the rest are skipped `queue-cap`.
+ */
+import { inject, injectable } from 'tsyringe';
+import { randomUUID } from 'node:crypto';
+import * as path from 'path';
+import {
+  PLATFORM_TOKENS,
+  FileType,
+  type IFileSystemProvider,
+} from '@ptah-extension/platform-core';
+import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
+import {
+  CARRIER_FILE,
+  type DoctorBatchItemOutcome,
+  type DoctorBatchPlan,
+  type DoctorBatchResult,
+  type DoctorBatchRow,
+  type TaskStatus,
+  type TasksHygieneError,
+  type TasksHygieneErrorCode,
+} from '@ptah-extension/shared';
+import { normalizeWorkspaceRoot } from '../normalize-workspace-root';
+import {
+  TaskDoctorService,
+  type AdoptAction,
+  type CarrierRepairProposal,
+} from '../task-doctor.service';
+import { TaskWriterService } from '../task-writer.service';
+import { TASK_SPECS_TOKENS } from '../di/tokens';
+import {
+  HYGIENE_STAMP_RE,
+  HYGIENE_TRAILER_KEY,
+  TASK_HYGIENE_GIT_PORT,
+  hygieneBranchName,
+  hygieneCommitSubject,
+  hygieneWorktreePath,
+  isHygieneError,
+  type PreparedHygieneWorktree,
+  type TaskHygieneGitPort,
+} from './task-hygiene-git.port';
+
+/** Plans expire so a stale preview can never be applied (plan Comp 9). */
+export const HYGIENE_PLAN_TTL_MS = 15 * 60_000;
+const MAX_HELD_PLANS = 8;
+const DAY_MS = 86_400_000;
+const TERMINAL: ReadonlySet<TaskStatus> = new Set<TaskStatus>(['done', 'cancelled']);
+/** `Ptah-Hygiene: <taskId> <kind> from=<status>` — the value part. */
+const TRAILER_VALUE_RE = /^\S+ (repair|adopt|merged|superseded|artifacts) from=\S+$/;
+
+/** A planned row plus the bytes apply needs; never leaves this service. */
+interface HeldRow {
+  row: DoctorBatchRow;
+  folderName: string;
+  /** Status before the change, for the trailer; `none` when undeclared. */
+  fromStatus: string;
+  repair?: CarrierRepairProposal;
+  adopt?: AdoptAction;
+}
+
+interface HeldPlan {
+  planId: string;
+  openRoot: string;
+  mainRoot: string;
+  stamp: string;
+  expiresAt: number;
+  rows: Map<string, HeldRow>;
+}
+
+export type HygieneOutcome<T> = { ok: true; value: T } | { ok: false; error: TasksHygieneError };
+
+export type HygieneProgressListener = (progress: {
+  batchId: string;
+  done: number;
+  total: number;
+}) => void;
+
+/** UTC `yyyyMMdd-HHmmss`. */
+export function hygieneStamp(epochMs: number): string {
+  const d = new Date(epochMs);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return (
+    `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}-` +
+    `${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}`
+  );
+}
+
+function fail<T>(code: TasksHygieneErrorCode, message: string, guard?: string): HygieneOutcome<T> {
+  return { ok: false, error: guard ? { code, message, guard } : { code, message } };
+}
+
+function outcome(held: HeldRow, reason?: string, message?: string): DoctorBatchItemOutcome {
+  return {
+    rowId: held.row.id,
+    taskId: held.row.taskId,
+    kind: held.row.kind,
+    ...(reason ? { reason } : {}),
+    ...(message ? { message } : {}),
+  };
+}
+
+function repairChanges(proposal: CarrierRepairProposal): string[] {
+  const changes: string[] = [];
+  if (proposal.defects.includes('bom')) changes.push('strip BOM');
+  if (proposal.defects.includes('no-frontmatter')) changes.push('+ frontmatter');
+  if (proposal.statusInferred) {
+    changes.push(`status: ${proposal.proposedStatus} (inferred)`);
+  } else if (proposal.declaredStatus !== proposal.proposedStatus) {
+    changes.push(`status: ${proposal.declaredStatus ?? 'none'} → ${proposal.proposedStatus}`);
+  }
+  if (proposal.defects.includes('title-missing')) changes.push(`+ title: ${proposal.title}`);
+  return changes;
+}
+
+@injectable()
+export class TaskHygieneBatchService {
+  private readonly plans = new Map<string, HeldPlan>();
+  /** stamps handed out by this process, so two plans never share a branch name. */
+  private readonly reservedStamps = new Set<string>();
+  /** batchId → delivery, for Undo/diff in this process. */
+  private readonly batches = new Map<string, { mainRoot: string; commitSha: string }>();
+
+  constructor(
+    @inject(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER)
+    private readonly fs: IFileSystemProvider,
+    @inject(TOKENS.LOGGER)
+    private readonly logger: Logger,
+    @inject(TASK_SPECS_TOKENS.TASK_DOCTOR)
+    private readonly doctor: TaskDoctorService,
+    @inject(TASK_SPECS_TOKENS.TASK_WRITER)
+    private readonly writer: TaskWriterService,
+    @inject(TASK_HYGIENE_GIT_PORT)
+    private readonly git: TaskHygieneGitPort,
+  ) {}
+
+  // -------------------------------------------------------------------------
+  // plan — reads only (0c.3)
+  // -------------------------------------------------------------------------
+
+  async plan(workspaceRoot: string): Promise<HygieneOutcome<DoctorBatchPlan>> {
+    const openRoot = normalizeWorkspaceRoot(workspaceRoot);
+    let base: Awaited<ReturnType<TaskHygieneGitPort['resolveBase']>>;
+    try {
+      base = await this.git.resolveBase(openRoot);
+    } catch (error: unknown) {
+      return this.gitFailure(error, 'GIT_HISTORY_UNREADABLE', 'Could not read git history.');
+    }
+
+    const held = new Map<string, HeldRow>();
+    let openTasksChecked: number;
+    try {
+      const specsDir = path.join(openRoot, '.ptah', 'specs');
+      openTasksChecked = await this.countTaskFolders(specsDir);
+      for (const proposal of await this.doctor.planCarrierRepairs(openRoot)) {
+        const row: DoctorBatchRow = {
+          id: `repair:${proposal.folderName}`,
+          kind: 'repair',
+          taskId: proposal.folderName,
+          title: proposal.title,
+          evidence: {
+            kind: 'carrier-defects',
+            defects: [...proposal.defects],
+            declaredStatus: proposal.declaredStatus,
+          },
+          changes: repairChanges(proposal),
+          // A carrier that failed to parse was off the board; after the repair
+          // it appears with its status, so any terminal status counts (X1
+          // errs on the side of counting). That includes a `title-missing`
+          // repair of a carrier whose status was already valid. A BOM-only
+          // fix changes no status.
+          becomesTerminal:
+            TERMINAL.has(proposal.proposedStatus) &&
+            proposal.defects.some((d) => d !== 'bom'),
+          defaultSelected: true,
+          proposedText: proposal.proposedText,
+          ageDays: await this.ageDays(path.join(specsDir, proposal.folderName, CARRIER_FILE)),
+        };
+        held.set(row.id, {
+          row,
+          folderName: proposal.folderName,
+          fromStatus: proposal.declaredStatus?.replace(/\s+/g, '_') || 'none',
+          repair: proposal,
+        });
+      }
+      const doctorPlan = await this.doctor.plan(openRoot);
+      if (!doctorPlan.ok) {
+        return fail('SCAN_FAILED', doctorPlan.error.message);
+      }
+      for (const action of doctorPlan.plan.actions) {
+        if (action.kind !== 'adopt') continue;
+        const row: DoctorBatchRow = {
+          id: `adopt:${action.folderName}`,
+          kind: 'adopt',
+          taskId: action.folderName,
+          title: action.title,
+          evidence: {
+            kind: 'adoption',
+            inferredStatus: action.status,
+            inferredFrom: [...action.inferredFrom],
+          },
+          changes: ['+ task.md', `status: ${action.status} (inferred)`],
+          becomesTerminal: TERMINAL.has(action.status),
+          defaultSelected: true,
+          proposedText: null,
+          ageDays: await this.ageDays(path.join(specsDir, action.folderName)),
+        };
+        held.set(row.id, { row, folderName: action.folderName, fromStatus: 'none', adopt: action });
+      }
+    } catch (error: unknown) {
+      this.logger.error(
+        '[task-specs] hygiene plan scan failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      return fail('SCAN_FAILED', 'Could not read the task folders.');
+    }
+
+    const policy = this.git.closeOutPolicy();
+    const stamp = this.reserveStamp();
+    const planId = randomUUID();
+    const now = Date.now();
+    this.prunePlans(now);
+    this.plans.set(planId, {
+      planId,
+      openRoot,
+      mainRoot: base.mainRoot,
+      stamp,
+      expiresAt: now + HYGIENE_PLAN_TTL_MS,
+      rows: held,
+    });
+
+    const rows = [...held.values()]
+      .map((h) => h.row)
+      .sort((a, b) => b.ageDays - a.ageDays || a.taskId.localeCompare(b.taskId));
+    const terminalDefaults = rows.filter((r) => r.defaultSelected && r.becomesTerminal).length;
+    const targetWorktree = hygieneWorktreePath(base.mainRoot, stamp);
+    return {
+      ok: true,
+      value: {
+        planId,
+        base: base.base,
+        baseSha: base.baseSha,
+        commitsRead: 0,
+        openTasksChecked,
+        rows,
+        targetRoot: path.join(targetWorktree, '.ptah', 'specs'),
+        targetBranch: hygieneBranchName(stamp),
+        targetWorktree,
+        plannedCloseOutRuns: policy.hookEnabled ? Math.min(terminalDefaults, policy.queueCap) : 0,
+        queueCap: policy.queueCap,
+        closeOutHookEnabled: policy.hookEnabled,
+      },
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // apply — the only write path, and it writes only in the hygiene worktree
+  // -------------------------------------------------------------------------
+
+  async apply(
+    workspaceRoot: string,
+    planId: string,
+    rowIds: readonly string[],
+    onProgress?: HygieneProgressListener,
+  ): Promise<HygieneOutcome<DoctorBatchResult>> {
+    const openRoot = normalizeWorkspaceRoot(workspaceRoot);
+    this.prunePlans(Date.now());
+    const plan = this.plans.get(planId);
+    if (!plan || plan.openRoot !== openRoot) {
+      return fail('PLAN_NOT_FOUND', 'This preview expired. Scan again before applying.');
+    }
+    // One apply per plan: the stamp names one branch.
+    this.plans.delete(planId);
+
+    const skipped: DoctorBatchItemOutcome[] = [];
+    const selected: HeldRow[] = [];
+    const seen = new Set<string>();
+    for (const id of rowIds) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const held = plan.rows.get(id);
+      if (!held) {
+        skipped.push({ rowId: id, taskId: '', kind: 'repair', reason: 'unknown-row' });
+        continue;
+      }
+      selected.push(held);
+    }
+
+    // X1.2: chunk under queueCap, oldest first; the rest wait for a later batch.
+    const policy = this.git.closeOutPolicy();
+    let toApply = selected;
+    if (policy.hookEnabled) {
+      const terminal = selected
+        .filter((h) => h.row.becomesTerminal)
+        .sort((a, b) => b.row.ageDays - a.row.ageDays || a.folderName.localeCompare(b.folderName));
+      const overCap = new Set(terminal.slice(Math.max(0, policy.queueCap)));
+      for (const held of overCap) {
+        skipped.push(
+          outcome(held, 'queue-cap', `More than ${policy.queueCap} tasks would start close-out; apply it in a later batch.`),
+        );
+      }
+      toApply = selected.filter((h) => !overCap.has(h));
+    }
+
+    const branch = hygieneBranchName(plan.stamp);
+    const worktree = hygieneWorktreePath(plan.mainRoot, plan.stamp);
+    const result: DoctorBatchResult = {
+      batchId: plan.stamp,
+      applied: [],
+      skipped,
+      failed: [],
+      deliveredAs: 'commit',
+      commitSha: null,
+      prNumber: null,
+      prUrl: null,
+      targetBranch: branch,
+      targetWorktree: worktree,
+      closeOutRunsStarted: 0,
+    };
+    if (toApply.length === 0) {
+      this.reservedStamps.delete(plan.stamp);
+      return { ok: true, value: result };
+    }
+
+    let prepared: PreparedHygieneWorktree;
+    try {
+      prepared = await this.git.prepare(openRoot, plan.stamp);
+    } catch (error: unknown) {
+      this.reservedStamps.delete(plan.stamp);
+      return this.gitFailure(error, 'PREPARE_FAILED', 'Could not create the hygiene worktree.');
+    }
+    result.targetBranch = prepared.branch;
+    result.targetWorktree = prepared.worktreePath;
+
+    const appliedRows: HeldRow[] = [];
+    let done = 0;
+    for (const held of toApply) {
+      const item = await this.applyRow(prepared.worktreePath, held);
+      if (item.status === 'applied') {
+        appliedRows.push(held);
+        result.applied.push(outcome(held));
+      } else if (item.status === 'skipped') {
+        result.skipped.push(outcome(held, item.reason, item.message));
+      } else {
+        result.failed.push(outcome(held, item.reason, item.message));
+      }
+      done += 1;
+      this.emitProgress(onProgress, plan.stamp, done, toApply.length);
+    }
+
+    if (appliedRows.length === 0) {
+      await this.rollback(prepared, result);
+      return { ok: true, value: result };
+    }
+
+    const paths = appliedRows.map((h) =>
+      ['.ptah', 'specs', h.folderName, CARRIER_FILE].join('/'),
+    );
+    const trailers = appliedRows.map(
+      (h) => `${HYGIENE_TRAILER_KEY}: ${h.folderName} ${h.row.kind} from=${h.fromStatus}`,
+    );
+    const message = `${hygieneCommitSubject(plan.stamp)}\n\n${trailers.join('\n')}\n`;
+    try {
+      const { commitSha } = await this.git.commit(prepared, paths, message);
+      result.commitSha = commitSha;
+      this.batches.set(plan.stamp, { mainRoot: prepared.mainRoot, commitSha });
+      this.logger.info('[task-specs] hygiene batch committed', {
+        batchId: plan.stamp,
+        branch: prepared.branch,
+        commitSha,
+        applied: appliedRows.length,
+      });
+    } catch (error: unknown) {
+      this.logger.error(
+        '[task-specs] hygiene batch commit failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      const reason = isHygieneError(error) ? error.message : 'The commit failed.';
+      for (const item of result.applied.splice(0)) {
+        result.failed.push({ ...item, reason: 'commit-failed', message: reason });
+      }
+      await this.rollback(prepared, result);
+    }
+    return { ok: true, value: result };
+  }
+
+  // -------------------------------------------------------------------------
+  // undo / diff — after `describeBatch` proves the batch is the host's own
+  // -------------------------------------------------------------------------
+
+  async undo(
+    workspaceRoot: string,
+    batchId: string,
+  ): Promise<HygieneOutcome<{ batchId: string; commitSha: string }>> {
+    const verified = await this.verifyBatch(workspaceRoot, batchId, true);
+    if (!verified.ok) return verified;
+    const target = verified.value;
+    try {
+      await this.git.discardCommitted(target);
+    } catch (error: unknown) {
+      return this.gitFailure(error, 'DISCARD_REFUSED', 'The batch could not be undone.');
+    }
+    this.batches.delete(batchId);
+    this.reservedStamps.delete(batchId);
+    this.logger.info('[task-specs] hygiene batch discarded by user Undo', {
+      batchId,
+      commitSha: target.commitSha,
+    });
+    return { ok: true, value: { batchId, commitSha: target.commitSha } };
+  }
+
+  async diff(
+    workspaceRoot: string,
+    batchId: string,
+  ): Promise<HygieneOutcome<{ files: Array<{ path: string; patch: string }>; truncated: boolean }>> {
+    const verified = await this.verifyBatch(workspaceRoot, batchId, false);
+    if (!verified.ok) return verified;
+    try {
+      return { ok: true, value: await this.git.showCommit(verified.value) };
+    } catch (error: unknown) {
+      return this.gitFailure(error, 'DIFF_FAILED', 'Could not read the batch commit.');
+    }
+  }
+
+  /**
+   * Re-derive a batch from its stamp (works after a restart, F16). The commit
+   * must carry the host subject for that stamp and well-formed trailers; for
+   * Undo it must also be unpublished.
+   */
+  private async verifyBatch(
+    workspaceRoot: string,
+    batchId: string,
+    forUndo: boolean,
+  ): Promise<HygieneOutcome<{ mainRoot: string; stamp: string; commitSha: string }>> {
+    if (!HYGIENE_STAMP_RE.test(batchId)) {
+      return fail('BATCH_NOT_FOUND', 'Unknown batch.');
+    }
+    const known = this.batches.get(batchId);
+    let mainRoot = known?.mainRoot;
+    if (mainRoot === undefined) {
+      try {
+        mainRoot = (await this.git.resolveBase(normalizeWorkspaceRoot(workspaceRoot))).mainRoot;
+      } catch (error: unknown) {
+        return this.gitFailure(error, 'GIT_HISTORY_UNREADABLE', 'Could not read git history.');
+      }
+    }
+    let description: Awaited<ReturnType<TaskHygieneGitPort['describeBatch']>>;
+    try {
+      description = await this.git.describeBatch(mainRoot, batchId);
+    } catch (error: unknown) {
+      return this.gitFailure(error, 'GIT_HISTORY_UNREADABLE', 'Could not read the batch branch.');
+    }
+    if (description === null) {
+      return fail('BATCH_NOT_FOUND', 'The batch branch no longer exists.');
+    }
+    if (known !== undefined && known.commitSha !== description.commitSha) {
+      return fail('UNDO_UNAVAILABLE', 'The batch branch has moved since it was committed.');
+    }
+    const wellFormed =
+      description.subject === hygieneCommitSubject(batchId) &&
+      description.trailers.length > 0 &&
+      description.trailers.every((t) => TRAILER_VALUE_RE.test(t));
+    if (!wellFormed) {
+      return fail('UNDO_UNAVAILABLE', 'The batch branch does not hold a host-made hygiene commit.');
+    }
+    if (forUndo && description.published) {
+      return fail(
+        'UNDO_UNAVAILABLE',
+        'The batch was pushed or merged; restore single tasks instead of undoing the batch.',
+      );
+    }
+    return { ok: true, value: { mainRoot, stamp: batchId, commitSha: description.commitSha } };
+  }
+
+  // -------------------------------------------------------------------------
+  // helpers
+  // -------------------------------------------------------------------------
+
+  private async applyRow(
+    worktreeRoot: string,
+    held: HeldRow,
+  ): Promise<{ status: 'applied' | 'skipped' | 'failed'; reason?: string; message?: string }> {
+    try {
+      if (held.repair) {
+        const written = await this.writer.replaceCarrier(
+          worktreeRoot,
+          held.folderName,
+          held.repair.currentText,
+          held.repair.proposedText,
+          { notify: false },
+        );
+        if (written.success) return { status: 'applied' };
+        switch (written.error.code) {
+          case 'TASK_CONFLICT':
+            return { status: 'skipped', reason: 'changed-since-preview', message: 'task.md on the base branch differs from the preview.' };
+          case 'TASK_NOT_FOUND':
+            return { status: 'skipped', reason: 'not-on-base', message: 'task.md is not on the base branch.' };
+          default:
+            return { status: 'failed', reason: 'write-failed', message: written.error.message };
+        }
+      }
+      if (held.adopt) {
+        const adopted = await this.writer.adoptFolder(
+          worktreeRoot,
+          held.folderName,
+          {
+            title: held.adopt.title,
+            type: held.adopt.type,
+            status: held.adopt.status,
+            description: held.adopt.description,
+            statusInferred: true,
+          },
+          { notify: false },
+        );
+        if (adopted.success) return { status: 'applied' };
+        switch (adopted.error.code) {
+          case 'CARRIER_EXISTS':
+            return { status: 'skipped', reason: 'changed-since-preview', message: 'The folder already has a task.md on the base branch.' };
+          case 'FOLDER_NOT_FOUND':
+            return { status: 'skipped', reason: 'not-on-base', message: 'The folder is not on the base branch.' };
+          default:
+            return { status: 'failed', reason: 'write-failed', message: adopted.error.message };
+        }
+      }
+      return { status: 'failed', reason: 'write-failed', message: 'Nothing to write for this row.' };
+    } catch (error: unknown) {
+      this.logger.error(
+        '[task-specs] hygiene row write failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      return { status: 'failed', reason: 'write-failed', message: 'Could not write task.md.' };
+    }
+  }
+
+  /** Internal rollback: `abortPrepared` only, never `discardCommitted` (F4.2). */
+  private async rollback(prepared: PreparedHygieneWorktree, result: DoctorBatchResult): Promise<void> {
+    try {
+      await this.git.abortPrepared(prepared);
+      this.reservedStamps.delete(prepared.stamp);
+    } catch (error: unknown) {
+      // The worktree stays for the user; it is never force-removed outside
+      // the guarded path. Reported as a failed item, not swallowed.
+      this.logger.error(
+        '[task-specs] hygiene rollback refused; worktree left in place',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      result.failed.push({
+        rowId: `rollback:${prepared.stamp}`,
+        taskId: '',
+        kind: 'repair',
+        reason: 'rollback-refused',
+        // The guard can refuse after the worktree is gone (branch moved), so
+        // the message does not claim which of the two is left.
+        message: `The hygiene worktree ${prepared.worktreePath} or its branch could not be fully removed; finish by hand.`,
+      });
+    }
+  }
+
+  private emitProgress(
+    listener: HygieneProgressListener | undefined,
+    batchId: string,
+    done: number,
+    total: number,
+  ): void {
+    if (!listener) return;
+    try {
+      listener({ batchId, done, total });
+    } catch (error: unknown) {
+      // degradation-audit: reported - a failing progress sink must not stop
+      // the batch; logged and the batch continues.
+      this.logger.warn('[task-specs] hygiene progress listener failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  private gitFailure<T>(
+    error: unknown,
+    fallback: TasksHygieneErrorCode,
+    message: string,
+  ): HygieneOutcome<T> {
+    // Typed refusals carry a user-facing message; pass them through.
+    if (isHygieneError(error) && error.code === 'HYGIENE_UNAVAILABLE') {
+      return fail(error.code, error.message);
+    }
+    if (isHygieneError(error) && error.code === 'DISCARD_REFUSED') {
+      this.logger.warn('[task-specs] hygiene discard refused', {
+        guard: error.guard,
+        message: error.message,
+      });
+      return fail(error.code, error.message, error.guard);
+    }
+    this.logger.error(
+      `[task-specs] hygiene git step failed (${fallback})`,
+      error instanceof Error ? error : new Error(String(error)),
+    );
+    return fail(fallback, message);
+  }
+
+  private reserveStamp(): string {
+    let at = Date.now();
+    let stamp = hygieneStamp(at);
+    while (this.reservedStamps.has(stamp)) {
+      at += 1000;
+      stamp = hygieneStamp(at);
+    }
+    this.reservedStamps.add(stamp);
+    return stamp;
+  }
+
+  private prunePlans(now: number): void {
+    for (const [id, plan] of this.plans) {
+      if (plan.expiresAt <= now) {
+        this.plans.delete(id);
+        this.reservedStamps.delete(plan.stamp);
+      }
+    }
+    while (this.plans.size >= MAX_HELD_PLANS) {
+      const oldest = this.plans.keys().next().value;
+      if (oldest === undefined) break;
+      const plan = this.plans.get(oldest);
+      this.plans.delete(oldest);
+      if (plan) this.reservedStamps.delete(plan.stamp);
+    }
+  }
+
+  private async countTaskFolders(specsDir: string): Promise<number> {
+    if (!(await this.fs.exists(specsDir))) return 0;
+    const entries = await this.fs.readDirectory(specsDir);
+    return entries.filter((e) => e.type === FileType.Directory && !e.name.startsWith('.')).length;
+  }
+
+  private async ageDays(target: string): Promise<number> {
+    try {
+      const stat = await this.fs.stat(target);
+      return Math.max(0, Math.floor((Date.now() - stat.mtime) / DAY_MS));
+    } catch {
+      // degradation-audit: optional-capability - age only orders rows and
+      // chunks X1; an unreadable mtime sorts the row as newest (0 days).
+      return 0;
+    }
+  }
+}

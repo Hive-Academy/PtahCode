@@ -27,8 +27,14 @@ import {
   type CloseOutPrStatusPort,
   type SessionLinkPort,
 } from '@ptah-extension/task-end-hook';
+import {
+  TASK_HYGIENE_GIT_PORT,
+  UnavailableTaskHygieneGitPort,
+  type TaskHygieneGitPort,
+} from '@ptah-extension/task-specs';
 import { TOKENS, execGit, type Logger } from '@ptah-extension/vscode-core';
 import { CODE_SYMBOL_INDEXER } from '@ptah-extension/workspace-intelligence';
+import { TaskHygieneGitAdapter } from './task-hygiene-git.adapter';
 import {
   CURATOR_REASON_TO_TASK_END,
   TASK_END_REASONS_ALL_FROM_CURATOR,
@@ -230,6 +236,20 @@ describe('registerTaskEndHookComposition', () => {
       expect(c.isRegistered(token, true)).toBe(true);
     }
     expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it('rebinds the hygiene git port to the Electron adapter, whose policy reads the hook settings', () => {
+    const c = rootContainer.createChildContainer();
+    c.registerSingleton(TASK_HYGIENE_GIT_PORT, UnavailableTaskHygieneGitPort);
+    registerTaskEndHookComposition(c, makeLogger());
+    c.registerInstance(TASK_END_TOKENS.SETTINGS_READER, {
+      read: () => ({ enabled: false, queueCap: 3 }),
+    });
+
+    const port = c.resolve<TaskHygieneGitPort>(TASK_HYGIENE_GIT_PORT);
+    expect(port).toBeInstanceOf(TaskHygieneGitAdapter);
+    expect(c.resolve(TASK_HYGIENE_GIT_PORT)).toBe(port);
+    expect(port.closeOutPolicy()).toEqual({ queueCap: 3, hookEnabled: false });
   });
 });
 

@@ -90,6 +90,7 @@ export type {
 export { EmbedderRpcHandlers } from './embedder-rpc.handlers';
 export { AnalyticsRpcHandlers } from './analytics-rpc.handlers';
 export { TasksRpcHandlers } from './tasks-rpc.handlers';
+export { TasksHygieneRpcHandlers } from './tasks-hygiene-rpc.handlers';
 export { TasksEvidenceRpcHandlers } from './tasks-evidence-rpc.handlers';
 export { SessionOrganizationRpcHandlers } from './session-organization-rpc.handlers';
 export { SessionHandoffChainRpcHandlers } from './session-handoff-rpc.handlers';

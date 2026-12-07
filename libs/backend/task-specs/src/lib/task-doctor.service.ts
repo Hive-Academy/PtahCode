@@ -61,8 +61,8 @@ import {
   type TaskValidationIssue,
 } from '@ptah-extension/shared';
 import { normalizeWorkspaceRoot } from './normalize-workspace-root';
-import { toTaskType } from './task-enum-narrowing';
-import { parseTaskFile } from './task-frontmatter';
+import { parseTaskFile, updateFrontmatter } from './task-frontmatter';
+import { toTaskStatus, toTaskType } from './task-enum-narrowing';
 import { isResidueFolder } from './task-folder-residue';
 import { TaskWriterService } from './task-writer.service';
 import { TASK_SPECS_TOKENS } from './di/tokens';
@@ -108,6 +108,42 @@ export interface RenameBatchesAction {
 }
 
 export type DoctorAction = AdoptAction | RenameBatchesAction;
+
+/**
+ * One defect a carrier repair fixes (0c.1). A proposal lists every defect it
+ * found; the order is stable so a preview reads the same on every scan.
+ */
+export type CarrierDefect =
+  | 'bom'
+  | 'no-frontmatter'
+  | 'status-alias'
+  | 'status-in-body'
+  | 'status-missing'
+  | 'title-missing';
+
+/**
+ * A read-only repair proposal for one existing `task.md` (D22).
+ *
+ * Deliberately NOT a {@link DoctorAction}: `apply()` journals and executes
+ * actions against the OPEN root, and a doctor batch writes only inside its own
+ * hygiene worktree (decision 15). The hygiene batch service turns proposals
+ * into `replaceCarrier` writes there.
+ */
+export interface CarrierRepairProposal {
+  folderName: string;
+  defects: CarrierDefect[];
+  /** The carrier bytes the proposal was computed from (BOM included). */
+  currentText: string;
+  /** Exact replacement bytes; always parses as a task. */
+  proposedText: string;
+  proposedStatus: TaskStatus;
+  /** The status as declared before the repair, verbatim; null when none was declared. */
+  declaredStatus: string | null;
+  /** True when `proposedStatus` is the `backlog` default, written with `status_inferred`. */
+  statusInferred: boolean;
+  /** Title the repaired carrier carries. */
+  title: string;
+}
 
 /**
  * Something worth SAYING that the doctor will not change on its own.
@@ -341,6 +377,165 @@ type StampState =
   | { state: 'present'; version: number }
   | { state: 'unreadable'; reason: string };
 
+// ---------------------------------------------------------------------------
+// Carrier repair (0c) — pure helpers
+// ---------------------------------------------------------------------------
+
+const BOM = '\uFEFF';
+const FRONTMATTER_BLOCK_RE = /^---\r?\n[\s\S]*?\r?\n---(\r?\n|$)/;
+const FRONTMATTER_STATUS_RE = /^status:[ \t]*["']?([^"'\r\n#]*)/m;
+/** `**Status:** x`, `- status: x`, `status: x` at the start of a body line. */
+const BODY_STATUS_LINE_RE = /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?status(?:\*\*:|:(?:\*\*)?)[ \t]*(.+)$/im;
+/** `## Status` heading followed by its value on the next non-blank line. */
+const BODY_STATUS_HEADING_RE = /^#{1,6}[ \t]+status[ \t]*\r?\n(?:[ \t]*\r?\n)*[ \t]*(.+)$/im;
+const FIRST_HEADING_RE = /^#[ \t]+(.+?)[ \t]*$/m;
+
+/**
+ * Narrow a declared status, folding the aliases audit §1.3 found
+ * (`in-review`, `completed`). Returns whether an alias was folded.
+ */
+function narrowDeclaredStatus(
+  value: string,
+): { status: TaskStatus; alias: boolean } | null {
+  const whole = value.replace(/^[*_`]+|[*_`]+$/g, '').trim();
+  const firstWord = whole.split(/[\s(]/)[0]?.trim() ?? '';
+  for (const candidate of [whole, firstWord]) {
+    if (!candidate) continue;
+    const exact = toTaskStatus(candidate);
+    if (exact !== undefined) return { status: exact, alias: false };
+    const folded = candidate.toLowerCase().replace(/[-\s]+/g, '_');
+    const aliased =
+      folded === 'completed' || folded === 'complete'
+        ? 'done'
+        : folded === 'review'
+          ? 'in_review'
+          : folded;
+    const status = toTaskStatus(aliased);
+    if (status !== undefined) return { status, alias: true };
+  }
+  return null;
+}
+
+function bodyStatus(body: string): string | null {
+  const heading = BODY_STATUS_HEADING_RE.exec(body);
+  if (heading) return heading[1];
+  const line = BODY_STATUS_LINE_RE.exec(body);
+  return line ? line[1] : null;
+}
+
+/** Quote a YAML scalar; a JSON string is a valid YAML double-quoted scalar. */
+function yamlString(value: string): string {
+  return JSON.stringify(value);
+}
+
+/**
+ * Compute the repair for one carrier, or null when it is canonical or not
+ * repairable without losing information (unparseable YAML).
+ */
+export function proposeCarrierRepair(
+  folderName: string,
+  raw: string,
+): CarrierRepairProposal | null {
+  const hasBom = raw.startsWith(BOM);
+  const source = hasBom ? raw.slice(BOM.length) : raw;
+  const defects: CarrierDefect[] = hasBom ? ['bom'] : [];
+  const eol = source.includes('\r\n') ? '\r\n' : '\n';
+  const headingTitle = FIRST_HEADING_RE.exec(source)?.[1]?.trim();
+
+  const block = FRONTMATTER_BLOCK_RE.exec(source)?.[0];
+  if (block !== undefined) {
+    const parsed = parseTaskFile(folderName, source);
+    if (parsed.kind === 'task') {
+      if (!hasBom) return null;
+      return {
+        folderName,
+        defects,
+        currentText: raw,
+        proposedText: source,
+        proposedStatus: parsed.task.status,
+        declaredStatus: parsed.task.status,
+        statusInferred: false,
+        title: parsed.task.title,
+      };
+    }
+    if (parsed.excluded.reason === 'yaml_unparseable') return null;
+
+    const declared = FRONTMATTER_STATUS_RE.exec(block)?.[1]?.trim() || null;
+    const body = source.slice(block.length);
+    let narrowed = declared === null ? null : narrowDeclaredStatus(declared);
+    if (narrowed?.alias) defects.push('status-alias');
+    let declaredStatus = declared;
+    if (narrowed === null) {
+      const lifted = bodyStatus(body);
+      narrowed = lifted === null ? null : narrowDeclaredStatus(lifted);
+      if (narrowed !== null) {
+        declaredStatus = lifted?.trim() ?? null;
+        defects.push('status-in-body');
+        if (narrowed.alias) defects.push('status-alias');
+      }
+    }
+    const statusInferred = narrowed === null;
+    if (statusInferred) defects.push('status-missing');
+    const status = narrowed?.status ?? 'backlog';
+    const statusPatch = { status, ...(statusInferred ? { status_inferred: true } : {}) };
+    // Re-parse with the status fixed: the parser checks status before title,
+    // so only now is it known whether the declared title is usable. A usable
+    // one is kept (and is the proposal's title); a missing or invalid one is
+    // a defect of its own and is written from the heading or folder name.
+    let proposedText = updateFrontmatter(source, statusPatch);
+    const statusFixed = parseTaskFile(folderName, proposedText);
+    let title = headingTitle || folderName;
+    if (statusFixed.kind === 'task') {
+      title = statusFixed.task.title;
+    } else if (statusFixed.excluded.reason === 'missing_title') {
+      defects.push('title-missing');
+      proposedText = updateFrontmatter(source, { ...statusPatch, title });
+    }
+    return {
+      folderName,
+      defects,
+      currentText: raw,
+      proposedText,
+      proposedStatus: status,
+      declaredStatus,
+      statusInferred,
+      title,
+    };
+  }
+
+  defects.push('no-frontmatter');
+  const lifted = bodyStatus(source);
+  const narrowed = lifted === null ? null : narrowDeclaredStatus(lifted);
+  if (narrowed !== null) {
+    defects.push('status-in-body');
+    if (narrowed.alias) defects.push('status-alias');
+  } else {
+    defects.push('status-missing');
+  }
+  const status = narrowed?.status ?? 'backlog';
+  const statusInferred = narrowed === null;
+  const title = headingTitle || folderName;
+  const lines = [
+    '---',
+    `id: ${yamlString(folderName)}`,
+    `status: ${status}`,
+    ...(statusInferred ? ['status_inferred: true'] : []),
+    `title: ${yamlString(title)}`,
+    '---',
+  ];
+  return {
+    folderName,
+    defects,
+    currentText: raw,
+    // The body follows the new block byte for byte (BOM excepted).
+    proposedText: lines.join(eol) + eol + source,
+    proposedStatus: status,
+    declaredStatus: narrowed === null ? null : (lifted?.trim() ?? null),
+    statusInferred,
+    title,
+  };
+}
+
 @injectable()
 export class TaskDoctorService {
   constructor(
@@ -446,6 +641,59 @@ export class TaskDoctorService {
         warnings,
       },
     };
+  }
+
+  // -------------------------------------------------------------------------
+  // planCarrierRepairs — read-only repair proposals for existing carriers
+  // -------------------------------------------------------------------------
+
+  /**
+   * Propose exact replacement text for every non-canonical `task.md` (0c.1).
+   *
+   * Reads only. Every non-dot folder is considered, not just `TASK_*` ones,
+   * because the scanner indexes every folder too (`mcp-handshake-fixes` is a
+   * board row). Folder names are never part of a proposal (0c.5). A carrier
+   * whose YAML is unparseable is left to the existing warning path: there is
+   * no byte-preserving repair for it.
+   */
+  async planCarrierRepairs(workspaceRoot: string): Promise<CarrierRepairProposal[]> {
+    const specsDir = path.join(normalizeWorkspaceRoot(workspaceRoot), '.ptah', 'specs');
+    if (!(await this.fs.exists(specsDir))) return [];
+    const entries = await this.fs.readDirectory(specsDir);
+    const folders = entries
+      .filter((e) => e.type === FileType.Directory && !e.name.startsWith('.'))
+      .map((e) => e.name)
+      .sort();
+
+    const proposals: CarrierRepairProposal[] = [];
+    for (const folderName of folders) {
+      const carrier = path.join(specsDir, folderName, CARRIER_FILE);
+      let raw: string;
+      try {
+        if (!(await this.fs.exists(carrier))) continue;
+        raw = await this.fs.readFile(carrier);
+      } catch (error: unknown) {
+        // degradation-audit: reported - an unreadable carrier gets no repair
+        // proposal; the warn names the folder and plan() still reports it as
+        // `unparseable_carrier`.
+        this.logger.warn('[task-specs] doctor could not read a carrier for repair', {
+          folderName,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        continue;
+      }
+      const proposal = proposeCarrierRepair(folderName, raw);
+      if (proposal === null) continue;
+      if (parseTaskFile(folderName, proposal.proposedText).kind !== 'task') {
+        this.logger.warn('[task-specs] doctor repair proposal does not parse; dropped', {
+          folderName,
+          defects: proposal.defects,
+        });
+        continue;
+      }
+      proposals.push(proposal);
+    }
+    return proposals;
   }
 
   // -------------------------------------------------------------------------
