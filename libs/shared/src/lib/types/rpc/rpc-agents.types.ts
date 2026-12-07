@@ -511,8 +511,6 @@ export interface AgentOrchestrationConfig {
   claudeReasoningEffort?: string;
   /** @deprecated Codex always runs in full-auto headless mode. Kept for backward compat. */
   codexAutoApprove: boolean;
-  /** Count of identical lane tool calls at which the lane is asked to hand off (paused at twice the count). Default: `FILE_BASED_SETTINGS_DEFAULTS`. */
-  laneRepeatCallStopAt?: number;
   /** Codex lane web search (`web_search` "live" when true, "disabled" when false; default true). */
   codexWebSearch?: boolean;
   /** Subagent prompt-cache TTL setting (default 'auto'). */
@@ -756,8 +754,6 @@ export interface AgentSetConfigParams {
   codexAutoApprove?: boolean;
   /** Codex reasoning effort override */
   codexReasoningEffort?: string;
-  /** Count of identical lane tool calls at which the lane is asked to hand off (paused at twice the count). Rejected, never clamped, when invalid. */
-  laneRepeatCallStopAt?: number;
   /** Codex lane web search on/off. */
   codexWebSearch?: boolean;
   /** Subagent prompt-cache TTL setting. Rejected when outside `SUBAGENT_PROMPT_CACHE_TTL_SETTINGS`. */

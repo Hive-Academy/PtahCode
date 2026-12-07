@@ -150,7 +150,7 @@ import {
   snapshotLaneAccountReference,
   resolveLaneAccountResume,
 } from './lane-resume-gate';
-import { LaneBudgetGuard } from './lane-budget-guard';
+import { LaneToolCallCounter } from './lane-tool-call-counter';
 import { createLaneBudget } from './lane-budget-deadline';
 import {
   deliverLaneBudgetWarning,
@@ -472,11 +472,11 @@ export class AgentProcessManager {
     { readonly previousParent: string; completions: Array<(parentSessionId?: string) => void> }
   >();
   /**
-   * One repeat-call guard per running lane (TASK_2026_597, component 16),
+   * One tool-call counter per running lane (TASK_2026_597, component 16),
    * keyed by agent id. Added in {@link trackSdkHandle}, dropped by
-   * {@link releaseLaneGuard} on whichever path ends the lane.
+   * {@link releaseLaneCounter} on whichever path ends the lane.
    */
-  private readonly laneGuards = new Map<string, LaneBudgetGuard>();
+  private readonly laneCounters = new Map<string, LaneToolCallCounter>();
   private readonly completionClaims = new Set<string>();
   private readonly budgetTelemetry: LaneBudgetTelemetry;
   private disposing = false;
@@ -759,7 +759,7 @@ export class AgentProcessManager {
     tracked: TrackedAgent,
     notice: AgentActionNotice,
   ): string {
-    if (notice.actor === 'ptah-budget' && notice.action === 'asked-handoff' && notice.reason !== 'repeat-call')
+    if (notice.actor === 'ptah-budget' && notice.action === 'asked-handoff')
       return formatBudgetAskNotice(notice, agentId);
     if (notice.action !== 'paused')
       return formatAgentActionNotice(notice, { id: agentId });
@@ -2188,11 +2188,8 @@ export class AgentProcessManager {
     });
     if (sdkHandle.onSegment) {
       // Only a handle that streams segments can show its tool calls, so only
-      // such a lane gets a guard.
-      this.laneGuards.set(
-        agentId,
-        new LaneBudgetGuard(this.spawnEnvironment.resolveLaneGuardThresholds()),
-      );
+      // such a lane gets a counter.
+      this.laneCounters.set(agentId, new LaneToolCallCounter());
       sdkHandle.onSegment((segment: CliOutputSegment) => {
         if (this.agents.get(agentId) !== tracked) return;
         this.recordInactivityActivity(agentId, tracked);
@@ -2226,7 +2223,7 @@ export class AgentProcessManager {
         );
         // Request context reads the provider's own figure, not the increment.
         this.recordRequestContext(tracked, segment);
-        this.applyLaneGuard(agentId, segment);
+        this.countLaneToolCall(agentId, segment);
       });
     }
     if (sdkHandle.onStreamEvent) {
@@ -2326,44 +2323,25 @@ export class AgentProcessManager {
   }
 
   /**
-   * Feed one segment to the lane's guard and carry out what it asks
-   * for. A lane that is no longer running is left alone: its ending already
-   * happened on another path.
+   * Count one segment's tool call for the completion signal. A lane that is
+   * no longer running is left alone: its ending already happened on another path.
    */
-  private applyLaneGuard(agentId: string, segment: CliOutputSegment): void {
-    const guard = this.laneGuards.get(agentId);
-    if (!guard) return;
-    if (this.agents.get(agentId)?.info.status !== 'running') return;
-
-    const tracked = this.agents.get(agentId);
-    const action = guard.observe(segment);
-    if (!tracked || action.kind === 'none') return;
-    tracked.repeatedCalls = action.repeats;
-    const paused = action.kind === 'pause';
-    const notice: AgentActionNotice = {
-      actor: 'ptah-budget',
-      action: paused ? 'paused' : 'asked-handoff',
-      reason: 'repeat-call',
-      nextStep: paused ? 'review-live-agent' : 'return-report',
-      measured: action.repeats,
-      limit: action.limit,
-      unit: 'calls',
-    };
-    // Queued messages stay queued: the dispatch hold keeps them for review.
-    this.publishLaneNotice(agentId, 'repeat', notice);
-    if (!paused) this.askLaneForHandoff(agentId, tracked, notice);
+  private countLaneToolCall(agentId: string, segment: CliOutputSegment): void {
+    const counter = this.laneCounters.get(agentId);
+    if (!counter || this.agents.get(agentId)?.info.status !== 'running') return;
+    counter.observe(segment);
   }
 
   /**
-   * Drop a lane's guard, keeping its call count for the completion signal.
+   * Drop a lane's counter, keeping its call count for the completion signal.
    * Idempotent; every lane-ending path calls it.
    */
-  private releaseLaneGuard(agentId: string): void {
-    const guard = this.laneGuards.get(agentId);
-    if (!guard) return;
+  private releaseLaneCounter(agentId: string): void {
+    const counter = this.laneCounters.get(agentId);
+    if (!counter) return;
     const tracked = this.agents.get(agentId);
-    if (tracked) tracked.guardToolCalls = guard.toolCallCount;
-    this.laneGuards.delete(agentId);
+    if (tracked) tracked.guardToolCalls = counter.toolCallCount;
+    this.laneCounters.delete(agentId);
   }
 
   /**
@@ -3594,11 +3572,9 @@ export class AgentProcessManager {
       failureKind: undefined,
     };
     // Every turn started here carries a caller's message, so the new task
-    // gets a fresh call count and repeat history.
-    this.laneGuards.get(agentId)?.reset();
-    clearLaneAdmission(tracked, 'repeat');
+    // gets a fresh call count.
+    this.laneCounters.get(agentId)?.reset();
     tracked.guardToolCalls = undefined;
-    tracked.repeatedCalls = undefined;
     tracked.queuedMessagesDropped = undefined;
     if (tracked.budget)
       this.budgetTelemetry.armDeadline(
@@ -3757,7 +3733,7 @@ export class AgentProcessManager {
         reason: 'agent_stopped',
       })),
     });
-    this.releaseLaneGuard(agentId);
+    this.releaseLaneCounter(agentId);
     this.signalLaneCompletion(tracked);
     await this.killProcess(tracked);
     tracked.subprocessReleased = true;
@@ -3848,7 +3824,7 @@ export class AgentProcessManager {
 
     this.agents.clear();
     this.resolvedParentSessions.clear();
-    this.laneGuards.clear();
+    this.laneCounters.clear();
     this.logger.info(`[AgentProcessManager] ${entries.length} agents disposed`);
   }
 
@@ -4211,7 +4187,7 @@ export class AgentProcessManager {
     tracked.subprocessReleased = true;
     this.clearInactivityTimers(tracked);
     this.mcpCredentials?.revokeSubject(agentId);
-    this.releaseLaneGuard(agentId);
+    this.releaseLaneCounter(agentId);
     // Nothing can deliver a queued message once the process is gone. Say so in
     // the log rather than leaving entries that look pending forever.
     const droppedIds = tracked.pendingMessages.map((entry) => entry.messageId);
@@ -4280,10 +4256,10 @@ export class AgentProcessManager {
     this.flushDelta(agentId);
     this.clearInactivityTimers(tracked);
     // A continuation-capable lane can start another caller turn on this
-    // record, so its guard is kept (and reset by `continueConversation`) until
+    // record, so its counter is kept (and reset by `continueConversation`) until
     // the subprocess is released, stopped or timed out.
     if (tracked.sdkHandle?.supportsContinuation?.() !== true) {
-      this.releaseLaneGuard(agentId);
+      this.releaseLaneCounter(agentId);
     }
     if (tracked.info.status === 'running') {
       let status: AgentStatus = code === 0 ? 'completed' : 'failed';
@@ -4445,7 +4421,6 @@ export class AgentProcessManager {
       turnSeq: tracked.info.turnSeq,
     });
     this.signalLaneCompletion(tracked);
-    clearLaneAdmission(tracked, 'repeat');
     clearLaneAdmission(tracked, 'inactivity');
     this.outputBuffer.discard(agentId);
 
@@ -4799,10 +4774,10 @@ export class AgentProcessManager {
     const info = { ...tracked.info };
     const reportsDelivered = tracked.reportsDelivered;
     const reportClaimsCompletion = this.completionClaims.delete(info.agentId);
-    // A continuation-capable lane keeps its guard past a turn's exit, so read
+    // A continuation-capable lane keeps its counter past a turn's exit, so read
     // the live count first and fall back to the one saved on release.
     const toolCalls =
-      this.laneGuards.get(info.agentId)?.toolCallCount ??
+      this.laneCounters.get(info.agentId)?.toolCallCount ??
       tracked.guardToolCalls;
     {
       // Durable usage capture (TASK_2026_870 Phase 1): the same turn total
@@ -4835,7 +4810,6 @@ export class AgentProcessManager {
       ...(tracked.queuedMessagesDropped
         ? { queuedMessagesDropped: tracked.queuedMessagesDropped }
         : {}),
-      ...(tracked.repeatedCalls ? { repeatedCalls: tracked.repeatedCalls } : {}),
     };
     // A completed raw user `/command` turn (`/context`, `/compact`) is not
     // work the parent assigned: no completion envelope, no outcome row. Its

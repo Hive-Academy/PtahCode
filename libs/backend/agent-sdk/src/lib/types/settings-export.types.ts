@@ -84,7 +84,6 @@ export const KNOWN_CONFIG_KEYS = [
   'agentOrchestration.codexAutoApprove',
   'agentOrchestration.codexWebSearch',
   'agentOrchestration.codexSandboxMode',
-  'agentOrchestration.laneRepeatCallStopAt',
   'agentOrchestration.subagentPromptCacheTtl',
   'agentOrchestration.decisionModelPrefillTokensPerSecond',
   'agentOrchestration.hostRouting',

@@ -56,6 +56,13 @@ describe('lane completion envelope budget stops', () => {
     expect(envelope)
        .toMatchSnapshot();
   });
+  it.each(['usage-limit', 'auth', 'session-mismatch', 'host-restart'] as const)(
+    'keeps the tool-call line for a %s stop and never claims a repeated call', (stopReason) => {
+      const text = buildLaneCompletionEnvelope({ ...base, stopReason, toolCalls: 7 });
+      expect(text).toContain('Tool calls: 7.');
+      expect(text).not.toContain('repeated the same call');
+    },
+  );
   it('includes a concrete progress file and the true CLI session on budget stop', () => {
     const text = buildLaneCompletionEnvelope({ ...base, stopReason: 'budget', progressPointer: '/work/.ptah/progress.md' });
     expect(text).toContain('Progress pointer: /work/.ptah/progress.md');
@@ -78,11 +85,11 @@ describe('lane completion envelope action notice', () => {
     expect(text).toContain('pass it as resume_session_id');
   });
 
-  it('tells the parent a repeat pause ended with the lane, with the trigger and actor', () => {
+  it('tells the parent a legacy repeat pause ended with the lane, with the trigger and actor', () => {
     const repeat = { actor: 'ptah-budget', action: 'paused', reason: 'repeat-call',
       nextStep: 'review-live-agent', measured: 7, limit: 6, unit: 'calls' } as const;
     const text = buildLaneCompletionEnvelope({ ...base, status: 'completed', actionNotice: repeat });
-    expect(text).toContain('Ptah notice: Ptah budget monitor paused new work for agent-1 because the same tool call repeated 7 times in one turn. The lane has since returned. Review its report before you resume it.');
+    expect(text).toContain('Ptah notice: Ptah budget monitor paused new work for agent-1 because the same tool call repeated 7 times. The lane has since returned. Review its report before you resume it.');
     expect(text).not.toContain('remains live');
   });
 

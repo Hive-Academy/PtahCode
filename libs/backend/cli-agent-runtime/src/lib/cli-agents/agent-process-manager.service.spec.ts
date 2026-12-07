@@ -632,9 +632,9 @@ describe('AgentProcessManager - SDK Execution Path', () => {
   describe('lane admission seams (P4)', () => {
     const SESSION_ID = 'budget-session';
     const PAUSE_NOTICE: AgentActionNotice = {
-      actor: 'ptah-budget',
+      actor: 'ptah-watchdog',
       action: 'paused',
-      reason: 'repeat-call',
+      reason: 'lane-inactive',
       nextStep: 'review-live-agent',
     };
     type ManagerInternals = {
@@ -642,7 +642,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
       publishLaneNotice(
         agentId: string,
-        source: 'repeat',
+        source: 'inactivity',
         notice: AgentActionNotice,
       ): boolean;
       budgetTelemetry: {
@@ -765,13 +765,13 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(manager.laneToolGateFor(agentId)()).toBeUndefined();
     });
 
-    it.each(['repeat', 'inactivity'] as const)(
+    it.each(['budget', 'inactivity'] as const)(
       'refuses adapter and registry resume while the matching live owner is paused by %s',
       async (source) => {
         const tracked = restoreBudgetLane(0);
         tracked.info = { ...tracked.info, status: 'running' };
-        const notice: AgentActionNotice = source === 'repeat'
-          ? { actor: 'ptah-budget', action: 'paused', reason: 'repeat-call', unit: 'calls',
+        const notice: AgentActionNotice = source === 'budget'
+          ? { actor: 'ptah-budget', action: 'paused', reason: 'weighted-budget', unit: 'tokens',
             nextStep: 'review-live-agent', measured: 6, limit: 3 }
           : { actor: 'ptah-watchdog', action: 'paused', reason: 'lane-inactive', unit: 'milliseconds',
             nextStep: 'review-live-agent', measured: 2_000, limit: 2_000 };
@@ -882,7 +882,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         task: 'Continue', cli: 'ptah-cli', resumeSessionId: SESSION_ID,
       });
       expect(prepared.resumeSessionId).toBeUndefined();
-      announceLaneNotice(tracked, 'repeat', PAUSE_NOTICE);
+      announceLaneNotice(tracked, 'inactivity', PAUSE_NOTICE);
       expect(prepared.checkResumeOwner).toThrow(/Ptah .*Resume is refused/);
     });
 
@@ -893,7 +893,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       manager.events.on('agent:action-notice', announced);
       laneCompletion.notifyActionNotice.mockResolvedValueOnce('failed').mockResolvedValueOnce('queued');
 
-      internals().publishLaneNotice('budget-lane', 'repeat', PAUSE_NOTICE);
+      internals().publishLaneNotice('budget-lane', 'inactivity', PAUSE_NOTICE);
       await jest.advanceTimersByTimeAsync(4999);
       expect(laneCompletion.notifyActionNotice).toHaveBeenCalledTimes(1);
       await jest.advanceTimersByTimeAsync(1);
@@ -907,7 +907,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     it('cancels pending parent retries on dispose', async () => {
       restoreBudgetLane(0);
       laneCompletion.notifyActionNotice.mockResolvedValueOnce('failed');
-      internals().publishLaneNotice('budget-lane', 'repeat', PAUSE_NOTICE);
+      internals().publishLaneNotice('budget-lane', 'inactivity', PAUSE_NOTICE);
       await Promise.resolve();
 
       await manager.disposeAll();
@@ -919,17 +919,17 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       const tracked = restoreBudgetLane(0);
       const gate = manager.laneToolGateFor('budget-lane');
       expect(gate()).toBeUndefined();
-      announceLaneNotice(tracked, 'repeat', PAUSE_NOTICE);
+      announceLaneNotice(tracked, 'inactivity', PAUSE_NOTICE);
       expect(gate()).toEqual(PAUSE_NOTICE);
-      clearLaneAdmission(tracked, 'repeat');
+      clearLaneAdmission(tracked, 'inactivity');
       expect(gate()).toBeUndefined();
       expect(manager.laneToolGateFor('unknown-lane')()).toBeUndefined();
     });
 
     it('notifies the parent once per notice', () => {
       const tracked = restoreBudgetLane(0);
-      internals().publishLaneNotice('budget-lane', 'repeat', PAUSE_NOTICE);
-      internals().publishLaneNotice('budget-lane', 'repeat', PAUSE_NOTICE);
+      internals().publishLaneNotice('budget-lane', 'inactivity', PAUSE_NOTICE);
+      internals().publishLaneNotice('budget-lane', 'inactivity', PAUSE_NOTICE);
       expect(laneCompletion.notifyActionNotice).toHaveBeenCalledTimes(1);
       expect(laneCompletion.notifyActionNotice).toHaveBeenCalledWith(
         tracked.info,
@@ -971,15 +971,15 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
     it('keeps the monitor and trigger in the pause text of a lane without a tool gate', () => {
       restoreBudgetLane(0);
-      internals().publishLaneNotice('budget-lane', 'repeat', {
+      internals().publishLaneNotice('budget-lane', 'inactivity', {
         ...PAUSE_NOTICE,
-        measured: 7,
-        limit: 6,
-        unit: 'calls',
+        measured: 7_200_000,
+        limit: 7_200_000,
+        unit: 'milliseconds',
       });
       const text = laneCompletion.notifyActionNotice.mock.calls[0][2] as string;
       expect(text).toContain(
-        'Ptah budget monitor paused new work for budget-lane because the same tool call repeated 7 times in one turn.',
+        'Ptah watchdog paused new work for budget-lane because the lane produced no output for 120 minutes.',
       );
       expect(text).toContain('This CLI has no verified tool gate');
       expect(text).not.toContain('no verified tool gate is available');
@@ -991,7 +991,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         new Error('parent gone'),
       );
       expect(() =>
-        internals().publishLaneNotice('budget-lane', 'repeat', PAUSE_NOTICE),
+        internals().publishLaneNotice('budget-lane', 'inactivity', PAUSE_NOTICE),
       ).not.toThrow();
       await Promise.resolve();
       await Promise.resolve();

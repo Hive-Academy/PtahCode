@@ -1,5 +1,5 @@
 /**
- * Field info gate (Context Management session budget + lane guards, Search & Voice drawers).
+ * Field info gate (Context Management session budget, Search & Voice drawers).
  * Run from repository root:
  * npm run verify -- --exec --task shots -- npx playwright test --config apps/ptah-electron-e2e/design-preview.config.ts settings-field-info.shot
  * Env: PTAH_SHOT_DIR (default .ptah/tmp/field-info-shots), PTAH_SHOT_PHASE (before | after).
@@ -272,15 +272,13 @@ test('captures field info hints on Context Management and the voice drawers', as
   const nav = page.getByRole('navigation', { name: 'Settings sections' });
   const cdp = await page.context().newCDPSession(page);
   try {
-    // Context Management: session budget + lane guards.
+    // Context Management: session budget.
     await ui.mockRpc({ ...advanced.staticMocks, ...advanced.dynamicMocks, ...contextMocks });
     await ui.prepare({ initialView: 'settings', workspaceRoot: advanced.WORKSPACE, workspaceName: 'demo-workspace' });
     await ui.goto('settings');
     await nav.getByRole('button', { name: /context management/i }).click();
     const budget = page.getByTestId('settings-section-session-budget');
-    const guards = page.getByTestId('settings-section-lane-guards');
     await expect(page.getByTestId('session-budget-tokens')).toBeVisible();
-    await expect(page.getByTestId('lane-guards-repeat')).toBeVisible();
     for (const theme of THEMES) {
       await setTheme(page, theme);
       for (const width of WIDTHS) {
@@ -295,23 +293,22 @@ test('captures field info hints on Context Management and the voice drawers', as
             expect(columns, 'Session budget grid columns at 1168').toBe(2);
           }
         }
-        await capture(page, `context-fields-${theme}-${width}-${PHASE}.jpg`, await clipAround(page, [budget, guards]));
+        await capture(page, `context-fields-${theme}-${width}-${PHASE}.jpg`, await clipAround(page, [budget]));
         if (width === 1168 && theme === 'dark') {
           metrics['autoHandoffHintLines1168'] = await lineCount(page.locator('#session-budget-autoHandoffAtLimit-hint'));
         }
       }
     }
-    // Open info popovers (after only): a session budget field and the lane guard field.
+    // Open info popovers (after only): a session budget field.
     const fieldOf = (testId: string): Locator =>
       page.locator('ptah-field').filter({ has: page.getByTestId(testId) });
     const tokensField = fieldOf('session-budget-handoffAfterCompactions');
-    const guardField = fieldOf('lane-guards-repeat');
     metrics['budgetLongHelpInfo'] = (await tokensField.getByRole('button', { name: /^More about / }).count()) > 0;
     if (metrics['budgetLongHelpInfo']) {
       await setTheme(page, 'dark');
       for (const width of WIDTHS) {
         await fit(page, cdp, width);
-        for (const [name, field, section] of [['budget', tokensField, budget], ['guards', guardField, guards]] as const) {
+        for (const [name, field, section] of [['budget', tokensField, budget]] as const) {
           const panel = await openInfo(page, field);
           await capture(page, `context-info-${name}-open-dark-${width}-${PHASE}.jpg`, await clipAround(page, [section, panel]));
           await page.keyboard.press('Escape');
