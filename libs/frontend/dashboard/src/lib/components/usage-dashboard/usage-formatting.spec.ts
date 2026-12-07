@@ -11,6 +11,9 @@ import {
   formatShare,
   formatTableUsd,
   formatTokenCount,
+  nameDisambiguators,
+  pathSegments,
+  providerDisplayName,
   repositoryDisplayName,
   worktreeLabel,
   worktreePathKey,
@@ -105,5 +108,32 @@ describe('usage table formatting', () => {
     expect(barWidthPercent(-1, 10)).toBe(0);
     expect(barWidthPercent(5, 0)).toBe(0);
     expect(barWidthPercent(Number.NaN, 10)).toBe(0);
+  });
+});
+
+describe('names that collide', () => {
+  it('shows the shortest parent-folder run that tells same-named items apart', () => {
+    expect(nameDisambiguators([
+      { name: 'PtahCode', parents: pathSegments('C:\\projects') },
+      { name: 'ptahcode', parents: pathSegments('D:\\clones') },
+      { name: 'other', parents: ['x'] },
+    ])).toEqual(['projects', 'clones', null]);
+    expect(nameDisambiguators([
+      { name: 'fix', parents: ['work', 'one', 'wt'] },
+      { name: 'fix', parents: ['work', 'two', 'wt'] },
+    ])).toEqual(['one/wt', 'two/wt']);
+  });
+
+  it('gives no detail to an item without parents', () => {
+    expect(nameDisambiguators([
+      { name: 'repo', parents: [] },
+      { name: 'repo', parents: ['a'] },
+    ])).toEqual([null, 'a']);
+  });
+});
+
+describe('provider display names', () => {
+  it('names the internal ledger source after the provider it records', () => {
+    expect(providerDisplayName('claude-ledger')).toBe('Claude');
   });
 });

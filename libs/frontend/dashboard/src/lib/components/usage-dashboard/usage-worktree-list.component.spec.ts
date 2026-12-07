@@ -6,6 +6,7 @@ const row = (index: number, overrides: Partial<WorktreeRow> = {}): WorktreeRow =
   key: `c:/work/wt-${index}`,
   path: `C:\\work\\wt-${index}`,
   label: `wt-${index}`,
+  detail: null,
   tokens: 1000 * index,
   knownCostUsd: index,
   hasUnknownTokens: false,
@@ -41,9 +42,14 @@ describe('UsageWorktreeListComponent', () => {
     fixture.detectChanges();
   };
   const labels = (host: HTMLElement): string[] =>
-    Array.from(host.querySelectorAll('[data-testid="usage-worktree-row"] span[title]'))
-      .filter((el) => el.classList.contains('font-mono'))
+    Array.from(host.querySelectorAll('[data-testid="usage-worktree-name"]'))
       .map((el) => el.textContent?.trim() ?? '');
+  const range = (host: HTMLElement): string | undefined =>
+    q(host, 'usage-worktrees-range')?.textContent?.trim();
+
+  afterEach(() => {
+    fixture?.nativeElement.remove();
+  });
 
   it('starts collapsed with only the count and an expand control', () => {
     const host = render(rowsOf(25));
@@ -81,7 +87,7 @@ describe('UsageWorktreeListComponent', () => {
     expect(first).not.toBe(second);
   });
 
-  it('shows label, full path title, tokens and cost per row', () => {
+  it('shows label, a keyboard-reachable full path, tokens and cost per row', () => {
     const host = render([
       row(1, { knownCostUsd: 2.5, tokens: 12_345 }),
       row(2, { knownCostUsd: 1, hasUnknownTokens: true }),
@@ -89,15 +95,31 @@ describe('UsageWorktreeListComponent', () => {
     ]);
     click(toggle(host));
     const items = Array.from(host.querySelectorAll('[data-testid="usage-worktree-row"]'));
-    const label = items[0]?.querySelector('span.font-mono');
+    const label = items[0]?.querySelector<HTMLElement>('[data-testid="usage-worktree-name"]');
     expect(label?.textContent?.trim()).toBe('wt-1');
-    expect(label?.getAttribute('title')).toBe('C:\\work\\wt-1');
+    // Focusable, so the path tooltip opens from the keyboard; the path is also
+    // screen-reader text in the row, not only a mouse-only title.
+    expect(label?.tabIndex).toBe(0);
+    expect(items[0]?.querySelector('[data-testid="usage-worktree-path"]')?.textContent?.trim())
+      .toBe(', C:\\work\\wt-1');
+    expect(items[0]?.querySelector('[data-testid="usage-worktree-path"]')?.classList).toContain('sr-only');
+    expect(items[0]?.querySelector('[data-testid="usage-worktree-detail"]')).toBeNull();
     expect(items[0]?.textContent).toContain('12.3K');
     expect(items[0]?.querySelector('[title="12,345 tokens"]')).not.toBeNull();
     expect(items[0]?.querySelector('[data-testid="usage-worktree-cost"]')?.textContent?.trim()).toBe('$2.50');
     expect(items[1]?.querySelector('[data-testid="usage-worktree-cost"]')?.textContent).toContain('≥ $1.00');
     expect(items[1]?.textContent).toContain('partial');
     expect(items[2]?.querySelector('[data-testid="usage-worktree-cost"]')?.textContent?.trim()).toBe('unpriced');
+  });
+
+  it('shows the parent folder of rows that share a folder name', () => {
+    const host = render([
+      row(1, { label: 'app', path: 'C:\\a\\app', detail: 'a' }),
+      row(2, { label: 'app', path: 'C:\\b\\app', detail: 'b' }),
+    ]);
+    click(toggle(host));
+    expect(Array.from(host.querySelectorAll('[data-testid="usage-worktree-detail"]'))
+      .map((el) => el.textContent?.trim())).toEqual(['a', 'b']);
   });
 
   it('pages 10 rows at a time with bounded previous and next buttons', () => {
@@ -108,7 +130,9 @@ describe('UsageWorktreeListComponent', () => {
     expect(prev.getAttribute('aria-label')).toBe('Previous worktrees page');
     expect(next.getAttribute('aria-label')).toBe('Next worktrees page');
     expect(labels(host)).toHaveLength(10);
-    expect(q(host, 'usage-worktrees-range')?.textContent?.trim()).toBe('Showing 1-10 of 25');
+    expect(range(host)).toBe('Showing 1-10 of 25');
+    // The range is announced politely when the page changes.
+    expect(q(host, 'usage-worktrees-range')?.getAttribute('aria-live')).toBe('polite');
     expect(prev.disabled).toBe(true);
     expect(next.disabled).toBe(false);
 
@@ -130,19 +154,52 @@ describe('UsageWorktreeListComponent', () => {
     expect(q(host, 'usage-worktrees-range')?.textContent?.trim()).toBe('Showing 1-4 of 4');
   });
 
-  it('keeps the expand state and page across collapse and a refresh', () => {
+  it('keeps the expand state and page across collapse and a refresh of the same worktrees', () => {
     const host = render(rowsOf(25));
     click(toggle(host));
     click(q(host, 'usage-worktrees-next'));
     click(toggle(host));
     click(toggle(host));
-    expect(q(host, 'usage-worktrees-range')?.textContent?.trim()).toBe('Showing 11-20 of 25');
+    expect(range(host)).toBe('Showing 11-20 of 25');
 
-    fixture.componentRef.setInput('rows', rowsOf(30));
-    fixture.componentRef.setInput('count', 30);
+    // A refresh: new row objects, same worktrees, new costs and order.
+    fixture.componentRef.setInput('rows', rowsOf(25).reverse().map((r) => ({ ...r, knownCostUsd: 1 })));
     fixture.detectChanges();
     expect(toggle(host).getAttribute('aria-expanded')).toBe('true');
-    expect(q(host, 'usage-worktrees-range')?.textContent?.trim()).toBe('Showing 11-20 of 30');
+    expect(range(host)).toBe('Showing 11-20 of 25');
+  });
+
+  it('starts at page 1 when the listed worktrees change, never jumping back to an old page', () => {
+    const host = render(rowsOf(25));
+    click(toggle(host));
+    click(q(host, 'usage-worktrees-next'));
+    click(q(host, 'usage-worktrees-next'));
+    expect(range(host)).toBe('Showing 21-25 of 25');
+    fixture.componentRef.setInput('rows', rowsOf(15));
+    fixture.detectChanges();
+    expect(range(host)).toBe('Showing 1-10 of 15');
+    // Growing back must not restore page 3 without a user action.
+    fixture.componentRef.setInput('rows', rowsOf(25));
+    fixture.detectChanges();
+    expect(range(host)).toBe('Showing 1-10 of 25');
+  });
+
+  it('moves focus off a paging button that becomes disabled', () => {
+    const host = render(rowsOf(25));
+    document.body.appendChild(host);
+    click(toggle(host));
+    const prev = q(host, 'usage-worktrees-prev') as HTMLButtonElement;
+    const next = q(host, 'usage-worktrees-next') as HTMLButtonElement;
+    next.focus();
+    click(next);
+    expect(document.activeElement).toBe(next);
+    click(next);
+    expect(next.disabled).toBe(true);
+    expect(document.activeElement).toBe(prev);
+    click(prev);
+    click(prev);
+    expect(prev.disabled).toBe(true);
+    expect(document.activeElement).toBe(next);
   });
 
   it('returns to page 1 when the current page no longer exists', () => {
@@ -153,7 +210,7 @@ describe('UsageWorktreeListComponent', () => {
     fixture.componentRef.setInput('rows', rowsOf(15));
     fixture.componentRef.setInput('count', 15);
     fixture.detectChanges();
-    expect(q(host, 'usage-worktrees-range')?.textContent?.trim()).toBe('Showing 1-10 of 15');
+    expect(range(host)).toBe('Showing 1-10 of 15');
     expect((q(host, 'usage-worktrees-prev') as HTMLButtonElement).disabled).toBe(true);
   });
 
@@ -174,6 +231,8 @@ describe('UsageWorktreeListComponent', () => {
   it('states the true total and that only the top entries are listed when capped', () => {
     const host = render(rowsOf(12), { count: 1500, capped: true });
     expect(toggle(host).textContent).toContain('1,500 worktrees');
+    // Collapsed, the toggle already says the list is truncated.
+    expect(q(host, 'usage-worktrees-count-note')?.textContent?.trim()).toBe('(top 12 listed)');
     expect(q(host, 'usage-worktrees-capped')).toBeNull();
     click(toggle(host));
     expect(q(host, 'usage-worktrees-capped')?.textContent).toContain(
@@ -183,23 +242,30 @@ describe('UsageWorktreeListComponent', () => {
 
   it('shows the unavailable reason and a path-only list when totals are missing', () => {
     const paths = [row(1, { tokens: null, knownCostUsd: null }), row(2, { tokens: null, knownCostUsd: null })];
-    const host = render(paths, { unavailableReason: 'worktree totals stopped after their time budget' });
+    const host = render(paths, { unavailableReason: 'stopped after the 2 s time budget' });
+    // Collapsed, the toggle already says totals are missing.
+    expect(q(host, 'usage-worktrees-count-note')?.textContent?.trim()).toBe('(totals unavailable)');
     expect(q(host, 'usage-worktrees-unavailable')).toBeNull();
     click(toggle(host));
-    expect(q(host, 'usage-worktrees-unavailable')?.textContent).toContain(
-      'worktree totals stopped after their time budget',
+    expect(q(host, 'usage-worktrees-unavailable')?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'Worktree totals unavailable: stopped after the 2 s time budget',
     );
     expect(labels(host)).toEqual(['wt-1', 'wt-2']);
     expect(q(host, 'usage-worktree-cost')).toBeNull();
   });
 
   it('shows only the reason when no paths are present', () => {
-    const host = render([], { count: 3, unavailableReason: 'database locked' });
+    const host = render([], { count: 3, capped: true, unavailableReason: 'the database was locked' });
+    expect(q(host, 'usage-worktrees-count-note')?.textContent?.trim()).toBe('(0 listed, totals unavailable)');
     expect(toggle(host).textContent).toContain('3 worktrees');
     click(toggle(host));
-    expect(q(host, 'usage-worktrees-unavailable')?.textContent).toContain('database locked');
+    expect(q(host, 'usage-worktrees-unavailable')?.textContent).toContain('the database was locked');
     expect(q(host, 'usage-worktrees-list')).toBeNull();
     expect(q(host, 'usage-worktrees-range')).toBeNull();
+  });
+
+  it('adds no count note when the list is complete and has totals', () => {
+    expect(q(render(rowsOf(3)), 'usage-worktrees-count-note')).toBeNull();
   });
 
   it('uses the singular for one worktree', () => {

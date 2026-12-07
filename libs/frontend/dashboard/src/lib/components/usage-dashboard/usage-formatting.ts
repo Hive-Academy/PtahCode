@@ -135,12 +135,53 @@ export function formatTokenCount(value: number): string {
  * itself.
  */
 export function repositoryDisplayName(repositoryId: string): string {
-  const segments = repositoryId.split(/[\\/:]/).filter((part) => part.length > 0);
+  const segments = pathSegments(repositoryId);
   const last = segments.at(-1) ?? '';
   const parent = segments.at(-2);
   if (last.toLowerCase() === '.git' && parent !== undefined) return parent;
   const name = last.replace(/\.git$/i, '');
   return name.length > 0 ? name : repositoryId;
+}
+
+/** Non-empty segments of a path or remote id, split at `/`, `\` and `:`. */
+export function pathSegments(path: string): string[] {
+  return path.split(/[\\/:]/).filter((part) => part.length > 0);
+}
+
+/** An item's display name and the folders above it, nearest last. */
+export interface NamedPath {
+  readonly name: string;
+  readonly parents: readonly string[];
+}
+
+/**
+ * Per item, the shortest run of nearest parent folders ("projects",
+ * "work/projects") that tells it apart from the other items with the same
+ * name (case-insensitive); `null` when its name is unique. When no run of
+ * parents differs, every parent is shown.
+ */
+export function nameDisambiguators(items: readonly NamedPath[]): (string | null)[] {
+  const groups = new Map<string, { index: number; parents: readonly string[] }[]>();
+  items.forEach((item, index) => {
+    const key = item.name.toLowerCase();
+    groups.set(key, [...(groups.get(key) ?? []), { index, parents: item.parents }]);
+  });
+  const result: (string | null)[] = items.map(() => null);
+  for (const members of groups.values()) {
+    if (members.length < 2) continue;
+    const depth = Math.max(1, ...members.map((member) => member.parents.length));
+    const suffix = (parents: readonly string[], count: number): string => parents.slice(-count).join('/');
+    let count = 1;
+    while (count < depth &&
+      new Set(members.map((member) => suffix(member.parents, count).toLowerCase())).size < members.length) {
+      count += 1;
+    }
+    for (const member of members) {
+      const detail = suffix(member.parents, count);
+      result[member.index] = detail.length > 0 ? detail : null;
+    }
+  }
+  return result;
 }
 
 /** A drive-letter (`C:`) or UNC (`\\host`) prefix marks a Windows path. */
@@ -261,6 +302,8 @@ export function daySpanLabel(days: readonly string[]): string {
 const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   [UNKNOWN_USAGE_PROVIDER_ID]: 'Unattributed',
   anthropic: 'Anthropic',
+  // The ledger source records Claude sessions; its id is an internal name.
+  'claude-ledger': 'Claude',
   'openai-codex': 'Codex',
   opencode: 'OpenCode',
   'opencode-go': 'OpenCode Go',

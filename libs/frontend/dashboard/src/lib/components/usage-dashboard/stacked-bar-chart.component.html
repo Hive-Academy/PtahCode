@@ -30,7 +30,7 @@
       @if (notRecordedMarks().length > 0) {
         <li class="flex items-center gap-1.5">
           <span
-            class="inline-block h-2 w-2 shrink-0 rounded-sm border border-dotted border-info/70 bg-info/15"
+            class="inline-block h-2 w-2 shrink-0 rounded-sm border border-dashed border-base-content-muted"
             aria-hidden="true"
             data-testid="usage-chart-not-recorded-legend"
           ></span>
@@ -66,7 +66,8 @@
             stroke-width="2"
           />
         </pattern>
-        <!-- Opposite slant and info ink, so a not-yet-recorded day never reads as unpriced. -->
+        <!-- Opposite slant and dashed lines, so a not-yet-recorded day never reads as unpriced.
+             The muted text ink at full opacity keeps 3:1 or more on base-100/200 in both themes. -->
         <pattern
           id="ptah-usage-chart-not-recorded"
           width="8"
@@ -79,8 +80,7 @@
             y1="0"
             x2="0"
             y2="8"
-            class="stroke-info"
-            stroke-opacity="0.45"
+            class="stroke-base-content-muted"
             stroke-width="1.5"
             stroke-dasharray="2 2"
           />
@@ -143,13 +143,12 @@
 
       @for (mark of notRecordedMarks(); track mark.index) {
         <rect
-          class="ptah-chart-not-recorded stroke-info"
+          class="ptah-chart-not-recorded stroke-base-content-muted"
           [attr.x]="mark.x"
           [attr.y]="mark.y"
           [attr.width]="mark.width"
           [attr.height]="mark.height"
           fill="url(#ptah-usage-chart-not-recorded)"
-          stroke-opacity="0.5"
           stroke-dasharray="1 3"
           vector-effect="non-scaling-stroke"
           aria-hidden="true"
@@ -226,7 +225,7 @@
           }
         </ul>
         @if (r.notRecorded; as notRecorded) {
-          <p class="mt-0.5 text-info" data-testid="usage-chart-readout-not-recorded">{{ notRecorded }}</p>
+          <p class="mt-0.5 text-base-content-muted" data-testid="usage-chart-readout-not-recorded">{{ notRecorded }}</p>
         }
       } @else {
         <p class="text-base-content-muted">

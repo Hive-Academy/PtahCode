@@ -33,8 +33,9 @@
       }
       @if (vm.infoSources.length > 0) {
         <details class="text-xs text-base-content-muted" data-testid="usage-source-info">
-          <summary class="w-fit cursor-pointer rounded-md hover:text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
-            Info ({{ vm.infoSources.length }})
+          <!-- py-1 gives a 24 px target; -my-1 keeps the line's layout height. -->
+          <summary class="-my-1 w-fit cursor-pointer rounded-md py-1 pr-1 hover:text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
+            Notes ({{ vm.infoSources.length }})
           </summary>
           <ul role="list" class="mt-1 flex list-none flex-col gap-1" aria-label="Usage source notes">
             @for (note of vm.infoSources; track note.sourceId) {
@@ -65,7 +66,7 @@
         </div>
       }
       @if (!vm.hasUsage) {
-        <div data-testid="usage-empty"><ptah-state-panel state="empty" [body]="vm.isPartial ? 'No recorded usage in this range. ' + vm.emptyPartialMessage : 'No usage in this range. Start a chat to see provider usage, tokens and cost.'" /></div>
+        <div data-testid="usage-empty"><ptah-state-panel state="empty" [body]="vm.emptyPartialMessage !== '' ? 'No recorded usage in this range. ' + vm.emptyPartialMessage : 'No usage in this range. Start a chat to see provider usage, tokens and cost.'" /></div>
       } @else {
         <ptah-usage-kpi-strip
           [kpis]="vm.kpis"
@@ -184,8 +185,20 @@
                   <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-base-content/10 text-base-content-muted" aria-hidden="true">
                     <lucide-angular [img]="repositoryIcon" class="h-4 w-4" />
                   </span>
-                  <!-- The full repository id is the heading's tooltip, not a second line. -->
-                  <p class="min-w-0 text-sm font-semibold break-all" [attr.title]="repository.repositoryId" data-testid="usage-repository-name">{{ repository.displayName }}</p>
+                  <!-- The full repository id: a tooltip on hover and keyboard focus, and screen-reader
+                       text. Parent folders show only when another repository has the same name. -->
+                  <p class="flex min-w-0 flex-wrap items-baseline gap-x-1.5 break-all">
+                    <span
+                      class="rounded text-sm font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+                      tabindex="0"
+                      [ptahTooltip]="repository.repositoryId"
+                      data-testid="usage-repository-name"
+                    >{{ repository.displayName }}</span>
+                    @if (repository.displayDetail; as detail) {
+                      <span class="text-xs text-base-content-muted" data-testid="usage-repository-detail">{{ detail }}</span>
+                    }
+                    <span class="sr-only" data-testid="usage-repository-id">, {{ repository.repositoryId }}</span>
+                  </p>
                 </div>
                 @if (repository.hasUnknownTokens) {
                   <span ptahBadge tone="warn" class="shrink-0" title="Token coverage incomplete; some usage is unknown." aria-hidden="true">&#9650; Coverage incomplete</span>

@@ -93,8 +93,12 @@ interface NotRecordedMark {
   /** "Not yet recorded: Grok, Kimi" — the column tooltip and readout line. */
   readonly label: string;
 }
-/** Height of the partial marker band, drawn just under the baseline so it never hides a bar. */
-export const PARTIAL_MARKER_H = 6;
+/**
+ * Height of the partial marker band, drawn just under the baseline so it never
+ * hides a bar; small enough to leave a gap above the x-axis labels at the
+ * minimum plot height.
+ */
+export const PARTIAL_MARKER_H = 4;
 /** "Not yet recorded: Grok, Kimi"; "Not yet recorded" when no source is named. */
 export function notRecordedLabel(providers: readonly string[] | undefined): string {
   const names = (providers ?? []).filter((name) => name.length > 0);

@@ -7,7 +7,8 @@ import { canonicalUsageProviderId } from '@ptah-extension/shared';
 import { providerAccent } from '../provider-account-card/provider-accent';
 import {
   daySpanLabel, enumerateDays, formatCount, formatDayShort, formatTableUsd, providerDisplayName,
-  repositoryDisplayName, usageModelDisplayName, worktreeLabel, worktreePathKey,
+  nameDisambiguators, pathSegments, repositoryDisplayName, usageModelDisplayName, worktreeLabel,
+  worktreePathKey,
 } from './usage-formatting';
 import {
   KEY_SEPARATOR, buildDayRows, finalizeCost, finalizeSavings,
@@ -133,6 +134,11 @@ export interface WorktreeRow {
   readonly path: string;
   /** Worktree folder name. */
   readonly label: string;
+  /**
+   * Shortest run of parent folders that tells this row apart from rows with
+   * the same folder name ("projects/app"); `null` when the name is unique.
+   */
+  readonly detail: string | null;
   /** All four token classes; `null` when the summary carries no per-worktree totals. */
   readonly tokens: number | null;
   /** Known priced cost; `null` when nothing is priced or totals are absent. */
@@ -144,6 +150,11 @@ export interface WorktreeRow {
 export interface UsageRepositoryRow extends UsageRepositoryTotals {
   /** Folder name of the repository; `repositoryId` stays the identity. */
   readonly displayName: string;
+  /**
+   * Parent folders that tell this repository apart from another with the same
+   * display name; `null` when the name is unique.
+   */
+  readonly displayDetail: string | null;
   readonly recordedTokens: number;
   /** Known priced cost of the repository; `null` when nothing is priced. */
   readonly knownCostUsd: number | null;
@@ -188,15 +199,16 @@ export interface UsageViewModel {
   readonly totalCostUnpricedTokens: number;
   /** Per day: true when the day has at least one unpriced fact. */
   readonly dayCostUnknown: readonly boolean[];
-  /** True when any source has an actionable degradation. */
+  /** True when any source has an actionable degradation; a coverage gap alone never is one. */
   readonly isPartial: boolean;
-  /** First day with live ledger capture, when known. */
-  readonly coverageStartDay: string | null;
   readonly emptyPartialMessage: string;
   readonly sources: readonly UsageSourceStatus[];
   /** Sources that need attention, with a readable reason (visible list). */
   readonly actionableSources: readonly UsageSourceNote[];
-  /** Informational caveats (collapsed "Info" area); never a warning. */
+  /**
+   * Informational caveats and coverage gaps of otherwise healthy sources
+   * (collapsed "Notes" area); never a warning.
+   */
   readonly infoSources: readonly UsageSourceNote[];
   /** Per chart day: how many recording sources had not started yet. */
   readonly notRecordedDays: readonly NotRecordedMarker[];
@@ -349,7 +361,7 @@ export function buildUsageViewModel(
   const notRecorded = notRecordedByDay(summary.sources, days);
 
   return {
-    repositories: (summary.repositories ?? []).map(buildRepositoryRow),
+    repositories: buildRepositoryRows(summary.repositories ?? []),
     topSessions: (summary.topSessions ?? []).map((session) => ({
       ...session,
       providerId: canonicalUsageProviderId(session.providerId, session.modelId),
@@ -366,8 +378,7 @@ export function buildUsageViewModel(
     totalCostUnpricedFactCount: totalUnpricedFactCount,
     totalCostUnpricedTokens: totalUnpricedTokens,
     dayCostUnknown: days.map((day) => (dayUnpricedCount.get(day) ?? 0) > 0),
-    isPartial: sourceNotes.actionable.length > 0,
-    coverageStartDay: summary.sources.find((source) => source.sourceId === 'claude-ledger')?.coverageStart ?? null,
+    isPartial: summary.sources.some((source) => sourceSeverity(source) === 'actionable'),
     emptyPartialMessage: emptyPartialMessage(summary.sources, summary.fromDay),
     sources: summary.sources,
     actionableSources: sourceNotes.actionable,
@@ -389,18 +400,30 @@ export function buildUsageViewModel(
 // Repository worktrees
 // ---------------------------------------------------------------------------
 
-function buildRepositoryRow(repository: UsageRepositoryTotals): UsageRepositoryRow {
+function buildRepositoryRows(repositories: readonly UsageRepositoryTotals[]): UsageRepositoryRow[] {
+  const details = nameDisambiguators(repositories.map((repository) => {
+    const segments = pathSegments(repository.repositoryId);
+    // A git common dir ("…/PtahCode/.git") is named by its parent folder.
+    if (segments.at(-1)?.toLowerCase() === '.git') segments.pop();
+    return { name: repositoryDisplayName(repository.repositoryId), parents: segments.slice(0, -1) };
+  }));
+  return repositories.map((repository, index) => buildRepositoryRow(repository, details[index] ?? null));
+}
+
+function buildRepositoryRow(repository: UsageRepositoryTotals, displayDetail: string | null): UsageRepositoryRow {
   const knownCostUsd = repository.knownCostMicroUsd === null
     ? null
     : repository.knownCostMicroUsd / 1_000_000;
   const pathRows = dedupeWorktreePaths(repository.worktreePaths);
-  const worktreeRows = repository.worktrees === undefined
+  const worktreeRows = withWorktreeDetails(repository.worktrees === undefined
     ? pathRows
-    : mergeWorktreeTotals(repository.worktrees);
-  const worktreeCount = repository.worktreeCount ?? pathRows.length;
+    : mergeWorktreeTotals(repository.worktrees));
+  // Rows are re-merged by key, so a smaller backend count never undercounts them.
+  const worktreeCount = Math.max(repository.worktreeCount ?? pathRows.length, worktreeRows.length);
   return {
     ...repository,
     displayName: repositoryDisplayName(repository.repositoryId),
+    displayDetail,
     recordedTokens: (repository.inputTokens ?? 0) + (repository.outputTokens ?? 0) +
       (repository.cacheReadTokens ?? 0) + (repository.cacheWriteTokens ?? 0),
     knownCostUsd,
@@ -417,6 +440,15 @@ function minPath(a: string, b: string): string {
   return b < a ? b : a;
 }
 
+/** Rows with a parent-folder detail on each row whose folder name another row shares. */
+function withWorktreeDetails(rows: readonly WorktreeRow[]): WorktreeRow[] {
+  const details = nameDisambiguators(rows.map((row) => ({
+    name: row.label,
+    parents: pathSegments(row.path).slice(0, -1),
+  })));
+  return rows.map((row, index) => ({ ...row, detail: details[index] ?? null }));
+}
+
 /** Paths without totals: one row per key, sorted by path. */
 function dedupeWorktreePaths(paths: readonly string[]): WorktreeRow[] {
   const byKey = new Map<string, string>();
@@ -429,6 +461,7 @@ function dedupeWorktreePaths(paths: readonly string[]): WorktreeRow[] {
     key,
     path,
     label: worktreeLabel(path),
+    detail: null,
     tokens: null,
     knownCostUsd: null,
     hasUnknownTokens: false,
@@ -470,17 +503,18 @@ function mergeWorktreeTotals(worktrees: readonly UsageWorktreeTotals[]): Worktre
       : (seen.knownCostMicroUsd ?? 0) + (worktree.knownCostMicroUsd ?? 0);
     seen.hasUnknownTokens ||= worktree.hasUnknownTokens;
   }
-  return Array.from(byKey, ([key, acc]): WorktreeRow => ({
+  return Array.from(byKey, ([key, acc]) => ({
     key,
     path: acc.path,
     label: worktreeLabel(acc.path),
+    detail: null,
     tokens: acc.tokens,
     knownCostUsd: acc.knownCostMicroUsd === null ? null : acc.knownCostMicroUsd / 1_000_000,
     hasUnknownTokens: acc.hasUnknownTokens,
   })).sort((a, b) =>
     Number(a.knownCostUsd === null) - Number(b.knownCostUsd === null) ||
     (b.knownCostUsd ?? 0) - (a.knownCostUsd ?? 0) ||
-    (b.tokens ?? 0) - (a.tokens ?? 0) ||
+    b.tokens - a.tokens ||
     compareKeys(a.key, b.key),
   );
 }
@@ -558,14 +592,19 @@ export function reasonText(source: UsageSourceStatus): string {
 
 /**
  * First recorded day of a source whose coverage starts inside the range;
- * `null` when it covers the whole range, carries no coverage, or recorded
- * nothing at all.
+ * `null` when it covers the whole range, carries no coverage start, or is
+ * unavailable.
  */
 function coverageGapStart(source: UsageSourceStatus, fromDay: string): string | null {
   if (source.status === 'unavailable' || source.coverageStart === undefined) return null;
   return source.coverageStart > fromDay ? source.coverageStart : null;
 }
 
+/**
+ * Splits source notes by severity. A coverage gap ("recorded since …") joins
+ * the source's own note: it is actionable only when the source is, so a
+ * young but healthy source is an info note, never a warning.
+ */
 function classifySources(
   sources: readonly UsageSourceStatus[],
   fromDay: string,
@@ -575,12 +614,16 @@ function classifySources(
   for (const source of sources) {
     const severity = sourceSeverity(source);
     const gapStart = coverageGapStart(source, fromDay);
-    const note = { sourceId: source.sourceId, displayName: providerDisplayName(source.sourceId) };
     const parts: string[] = [];
-    if (severity === 'actionable') parts.push(reasonText(source));
+    if (severity !== null) parts.push(reasonText(source));
     if (gapStart !== null) parts.push(`recorded since ${formatDayShort(gapStart)}`);
-    if (parts.length > 0) actionable.push({ ...note, text: parts.join('; ') });
-    if (severity === 'info') info.push({ ...note, text: reasonText(source) });
+    if (parts.length === 0) continue;
+    const note = {
+      sourceId: source.sourceId,
+      displayName: providerDisplayName(source.sourceId),
+      text: parts.join('; '),
+    };
+    (severity === 'actionable' ? actionable : info).push(note);
   }
   return { actionable, info };
 }
@@ -605,6 +648,16 @@ function emptyPartialMessage(sources: readonly UsageSourceStatus[], fromDay: str
 }
 
 /**
+ * Whether a source recorded anything: not unavailable, and not an info-only
+ * source without a coverage start (for example `ollama-cloud` with no dated
+ * history), which has recorded nothing.
+ */
+function isRecordingSource(source: UsageSourceStatus): boolean {
+  if (source.status === 'unavailable') return false;
+  return source.coverageStart !== undefined || sourceSeverity(source) !== 'info';
+}
+
+/**
  * Chart markers per day. Every source that recorded anything counts; one
  * without a coverage start covers every day. A day is `full` when no such
  * source had started, `partial` when some had not.
@@ -613,7 +666,7 @@ function notRecordedByDay(
   sources: readonly UsageSourceStatus[],
   days: readonly string[],
 ): { markers: NotRecordedMarker[]; providers: string[][] } {
-  const recording = sources.filter((source) => source.status !== 'unavailable');
+  const recording = sources.filter(isRecordingSource);
   const markers: NotRecordedMarker[] = [];
   const providers: string[][] = [];
   for (const day of days) {

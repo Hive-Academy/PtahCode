@@ -199,7 +199,7 @@ function legacyServiceRepository(): UsageRepositoryTotals {
     knownCostMicroUsd: 160_000_000,
     hasUnknownTokens: true,
     worktreeCount: 3,
-    worktreeTotalsUnavailableReason: 'the query stopped after its time budget',
+    worktreeTotalsUnavailableReason: 'stopped after the 2 s time budget',
   };
 }
 

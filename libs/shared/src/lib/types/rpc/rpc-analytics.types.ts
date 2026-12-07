@@ -81,6 +81,11 @@ export const UsageRepositoryTotalsSchema = z.object({
   valuationPartialReason: z.string().max(500).optional(),
   worktrees: z.array(UsageWorktreeTotalsSchema).max(1000).optional(),
   worktreeCount: count.optional(),
+  /**
+   * Why per-worktree totals are missing, as a plain clause without a leading
+   * "worktree totals" (for example "stopped after the 2 s time budget"). The
+   * dashboard shows it after its own "Worktree totals unavailable:" prefix.
+   */
   worktreeTotalsUnavailableReason: z.string().max(500).optional(),
 }).strict();
 export type UsageRepositoryTotals = z.infer<typeof UsageRepositoryTotalsSchema>;

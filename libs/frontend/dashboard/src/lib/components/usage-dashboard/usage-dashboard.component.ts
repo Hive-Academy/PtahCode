@@ -5,7 +5,7 @@
  * PR 2, T3-Code-style): range segmented control (7/30/90 days), refresh, the
  * raw-token-cost summary with provider share rows, the daily stacked bar
  * chart with a cost/tokens toggle and not-yet-recorded day markers, the
- * source status notes (actionable list, collapsed info), the KPI strip, the full-width cost-quality
+ * source status notes (actionable list, collapsed notes), the KPI strip, the full-width cost-quality
  * row, the model/day breakdown table and the top sessions table.
  *
  * Data flow: `AnalyticsUsageStore` owns the RPC request, range and
@@ -46,7 +46,10 @@ import { UsageBreakdownTableComponent } from './usage-breakdown-table.component'
 import { UsageCostQualityComponent } from './usage-cost-quality.component';
 import { UsageTopSessionsComponent } from './usage-top-sessions.component';
 import { UsageWorktreeListComponent } from './usage-worktree-list.component';
-import { PtahBadgeDirective, PtahButtonDirective, PtahSectionHeaderComponent, PtahStatePanelComponent, PtahSurfaceDirective } from '@ptah-extension/ui';
+import {
+  PtahBadgeDirective, PtahButtonDirective, PtahSectionHeaderComponent, PtahStatePanelComponent, PtahSurfaceDirective,
+  PtahTooltipDirective,
+} from '@ptah-extension/ui';
 
 @Component({
   selector: 'ptah-usage-dashboard',
@@ -66,6 +69,7 @@ import { PtahBadgeDirective, PtahButtonDirective, PtahSectionHeaderComponent, Pt
     PtahSectionHeaderComponent,
     PtahStatePanelComponent,
     PtahSurfaceDirective,
+    PtahTooltipDirective,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './usage-dashboard.component.html',
