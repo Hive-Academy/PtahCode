@@ -126,17 +126,27 @@ export { SqliteHostRunLeaseRepository } from './lib/session-store/sqlite-host-ru
 export {
   SessionStatsRepository,
   ANALYTICS_VALUATION_LIMIT,
+  REPOSITORY_WORKTREE_LIMIT,
   type AnalyticsUsageOverride,
   type WorkspaceGrokTurnMatch,
+  type GrokReplayCostEvidence,
+  type GrokReplayCostRow,
+  type RepositoryUsageTotals,
+  type RepositoryWorktreeTotals,
+  type RepositoryWorktreeUsage,
   sessionUsageContributionSchema,
   usageExecutorTypeSchema,
   usagePhaseKindSchema,
 } from './lib/session-store/session-stats-repository';
+export { worktreePathKey } from './lib/session-store/worktree-path-key';
 export { SqliteSessionUsageSink } from './lib/session-store/sqlite-session-usage-sink';
 export { SqliteUsageCursorRepository } from './lib/session-store/usage-cursor-repository';
 export type {
   UsageSourceCursor,
   UsageCursorRepository,
+  UsageImportState,
+  UsageImportStatus,
+  UsageImportStatusPatch,
 } from './lib/session-store/usage-cursor-repository';
 export type {
   SessionUsageContribution,

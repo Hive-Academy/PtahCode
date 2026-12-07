@@ -8,9 +8,13 @@ import { SESSION_STORE_MIGRATIONS } from './session-store-migrations';
 import { SqliteSessionUsageSink } from './sqlite-session-usage-sink';
 import type { SessionUsageContribution as LiveContribution } from '@ptah-extension/platform-core';
 import {
+  ANALYTICS_VALUATION_LIMIT,
+  REPOSITORY_WORKTREE_LIMIT,
   SessionStatsRepository,
   type SessionUsageContribution,
 } from './session-stats-repository';
+import { SqliteUsageCursorRepository } from './usage-cursor-repository';
+import { worktreePathKey, worktreePathKeySql } from './worktree-path-key';
 
 function sqlValue(value: unknown): string | number | null {
   if (typeof value === 'string' || typeof value === 'number' || value === null)
@@ -1275,11 +1279,11 @@ describe('native-id replay dedupe', () => {
   const replayRow = (providerId: string, modelId: string, overrides: Partial<SessionUsageContribution> = {}): SessionUsageContribution => ({
     ...contribution, providerId, modelId, sessionId: NATIVE_ID, runId: NATIVE_ID, nativeThreadId: NATIVE_ID,
     producer: 'transcript-replay', source: 'replay', eventKey: 'replay', turnId: 'replay',
-    workspaceKey: '/work/a', repositoryId: 'repo-a', ...overrides,
+    workspaceKey: '/work/a', repositoryId: 'repo-a', worktreePath: '/work/a', ...overrides,
   });
   const liveRow = (identity: Identity, providerId: string, modelId: string): SessionUsageContribution => ({
     ...contribution, providerId, modelId, runId: 'lane-run', eventKey: 'live', turnId: 'live',
-    workspaceKey: '/work/a', repositoryId: 'repo-a',
+    workspaceKey: '/work/a', repositoryId: 'repo-a', worktreePath: '/work/a',
     coverageStartMs: contribution.occurredAtMs - 1_000, coverageEndMs: contribution.occurredAtMs + 1_000,
     ...(identity === 'cli-lane' ? { producer: 'cli-lane', sessionId: 'ptah-session', nativeThreadId: NATIVE_ID }
       : identity === 'provider-session' ? { producer: 'provider-session', sessionId: 'ptah-session', nativeThreadId: NATIVE_ID }
@@ -1324,6 +1328,8 @@ describe('native-id replay dedupe', () => {
           expect(await repository.getWorkspaceMessageCount('/work/a', 0, WINDOW)).toBe(1);
           expect(await repository.getRepositoryUsageTotals('repo-a', 0, WINDOW))
             .toMatchObject({ inputTokens: 20, knownCostMicroUsd: 150 });
+          expect(await repository.getRepositoryWorktreeTotals('repo-a', 0, WINDOW, [])).toEqual({ total: 1,
+            rows: [expect.objectContaining({ path: '/work/a', inputTokens: 20, knownCostMicroUsd: 150 })] });
           expect((await repository.getSessionStats(live.sessionId, '/work/a'))?.input_tokens).toBe(20);
           if (live.sessionId !== NATIVE_ID) {
             expect((await repository.getSessionStats(NATIVE_ID, '/work/a'))?.input_tokens ?? 0).toBe(0);
@@ -1441,6 +1447,216 @@ describe('live workspace coverage', () => {
       await repository.recordUsage({ ...grokLane, sessionId: 'other', eventKey: 'dropped', occurredAtMs: 20 * DAY, billable: false });
       expect(await repository.getWorkspaceCoverage('/work/a'))
         .toEqual({ first_captured_at_ms: 10 * DAY, last_captured_at_ms: 10 * DAY });
+    } finally { store.close(); }
+  });
+});
+
+describe('repository worktree totals', () => {
+  const WINDOW = 172_800_000;
+  const row = (worktreePath: string, overrides: Partial<SessionUsageContribution> = {}): SessionUsageContribution => ({
+    ...contribution, sessionId: `s-${worktreePath}`, eventKey: `e-${worktreePath}`, repositoryId: 'repo-a',
+    workspaceKey: '/work/a', worktreePath, ...overrides,
+  });
+
+  it.each([
+    ['C:/a', 'c:/a'],
+    ['C:\\A\\', 'c:/a'],
+    ['c:\\a//', 'c:/a'],
+    ['\\\\Host\\Share\\', '//host/share'],
+    ['/a/Repo/', '/a/Repo'],
+    ['/a/repo', '/a/repo'],
+    ['/', '/'],
+    ['relative\\Path\\', 'relative\\Path\\'],
+  ])('keys %s as %s in TS and SQL alike', (path, key) => {
+    const raw = new DatabaseSync(':memory:');
+    try {
+      expect(worktreePathKey(path)).toBe(key);
+      expect(raw.prepare(`SELECT ${worktreePathKeySql('p.value')} AS key FROM (SELECT ? AS value) p`).get(path))
+        .toEqual({ key });
+    } finally { raw.close(); }
+  });
+
+  it('merges Windows spellings, keeps POSIX case apart and sorts unpriced worktrees last', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage(row('C:/a', { knownCostMicroUsd: 100 }));
+      await repository.recordUsage(row('C:\\A\\', { knownCostMicroUsd: 50 }));
+      await repository.recordUsage(row('/p/Repo', { knownCostMicroUsd: null, costAuthority: 'unpriced', inputTokens: 900 }));
+      await repository.recordUsage(row('/p/repo', { knownCostMicroUsd: 20 }));
+      await repository.recordUsage(row('/p/big', { knownCostMicroUsd: 20, inputTokens: 500 }));
+      await repository.recordUsage(row('/p/gone', { billable: false, knownCostMicroUsd: 999 }));
+      const totals = await repository.getRepositoryWorktreeTotals('repo-a', 0, WINDOW, []);
+      expect(totals.total).toBe(4);
+      expect(totals.rows.map(({ path, knownCostMicroUsd, inputTokens }) => ({ path, knownCostMicroUsd, inputTokens }))).toEqual([
+        { path: 'C:/a', knownCostMicroUsd: 150, inputTokens: 40 },
+        { path: '/p/big', knownCostMicroUsd: 20, inputTokens: 500 },
+        { path: '/p/repo', knownCostMicroUsd: 20, inputTokens: 20 },
+        { path: '/p/Repo', knownCostMicroUsd: null, inputTokens: 900 },
+      ]);
+      expect((await repository.getRepositoryUsageTotals('repo-a', 0, WINDOW)).worktreePaths)
+        .toEqual(['/p/Repo', '/p/big', '/p/repo', 'C:/a']);
+    } finally { store.close(); }
+  });
+
+  it('prices an unpriced worktree through an analytics override', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage(row('/p/a', { knownCostMicroUsd: null, costAuthority: 'unpriced' }));
+      const { rowid } = store.raw.prepare('SELECT rowid FROM session_usage_turns').get() as { rowid: number };
+      const totals = await repository.getRepositoryWorktreeTotals('repo-a', 0, WINDOW,
+        [{ rowId: rowid, revision: contribution.revision, costMicroUsd: 77 }]);
+      expect(totals.rows).toEqual([expect.objectContaining({ path: '/p/a', knownCostMicroUsd: 77, hasUnknownTokens: false })]);
+    } finally { store.close(); }
+  });
+
+  it('reports the true worktree count beyond the row limit', async () => {
+    const store = openTestStore();
+    try {
+      const insert = store.raw.prepare(`INSERT INTO session_usage_turns
+        (session_id, producer, run_id, turn_id, event_key, revision, occurred_at_ms, workspace_key,
+         provider_id, model_id, source, cost_authority, input_tokens, output_tokens,
+         cache_read_tokens, cache_write_tokens, known_cost_micro_usd, billable, repository_id, worktree_path)
+        VALUES (?, 'sdk', 'run', 'turn', 'event', 1, 100, '/work/a', 'anthropic', 'model-a', 'live',
+                'provider-reported', 1, 1, 0, 0, ?, 1, 'repo-a', ?)`);
+      store.raw.exec('BEGIN');
+      for (let index = 0; index <= REPOSITORY_WORKTREE_LIMIT; index += 1) {
+        insert.run(`s-${index}`, index + 1, `/wt/${index}`);
+      }
+      store.raw.exec('COMMIT');
+      const totals = await new SessionStatsRepository(store).getRepositoryWorktreeTotals('repo-a', 0, WINDOW, []);
+      expect(totals.total).toBe(REPOSITORY_WORKTREE_LIMIT + 1);
+      expect(totals.rows).toHaveLength(REPOSITORY_WORKTREE_LIMIT);
+      expect(totals.rows[0]?.path).toBe(`/wt/${REPOSITORY_WORKTREE_LIMIT}`);
+    } finally { store.close(); }
+  });
+
+  it('throws before querying when the signal is already aborted', async () => {
+    const store = openTestStore();
+    try {
+      const ready = jest.spyOn(store, 'ready');
+      const controller = new AbortController();
+      controller.abort();
+      await expect(new SessionStatsRepository(store).getRepositoryWorktreeTotals('repo-a', 0, WINDOW, [], controller.signal))
+        .rejects.toMatchObject({ name: 'AbortError' });
+      expect(ready).not.toHaveBeenCalled();
+    } finally { store.close(); }
+  });
+
+  it('throws between the count and the rows statements when the signal aborts', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage(row('/p/a'));
+      const controller = new AbortController();
+      const db = await store.ready();
+      const prepare = db.prepare.bind(db);
+      jest.spyOn(db, 'prepare').mockImplementation((sql: string) => {
+        if (sql.includes('COUNT(DISTINCT')) controller.abort();
+        return prepare(sql);
+      });
+      await expect(repository.getRepositoryWorktreeTotals('repo-a', 0, WINDOW, [], controller.signal))
+        .rejects.toMatchObject({ name: 'AbortError' });
+      expect(db.prepare).toHaveBeenCalledTimes(1);
+    } finally { store.close(); }
+  });
+});
+
+describe('usage import statuses', () => {
+  it('reads every stored collector status back in collector order', async () => {
+    const store = openTestStore();
+    try {
+      const stats = new SessionStatsRepository(store);
+      expect(await stats.getUsageImportStatuses()).toEqual([]);
+      const cursors = new SqliteUsageCursorRepository(store, stats);
+      await cursors.saveImportStatus('kimi-wire', { state: 'importing', firstPassStartedAtMs: 5 });
+      await cursors.saveImportStatus('grok-updates', { state: 'caught-up', windowStartMs: 10, caughtUpAtMs: 20,
+        lastPassAtMs: 20, malformedRecords: 2 });
+      expect(await stats.getUsageImportStatuses()).toEqual([
+        expect.objectContaining({ sourceId: 'grok-updates', state: 'caught-up', windowStartMs: 10, caughtUpAtMs: 20,
+          malformedRecords: 2, skippedRecords: 0, lastError: null }),
+        expect.objectContaining({ sourceId: 'kimi-wire', state: 'importing', firstPassStartedAtMs: 5, windowStartMs: null }),
+      ]);
+    } finally { store.close(); }
+  });
+});
+
+describe('Grok replay cost evidence', () => {
+  const NATIVE_ID = 'grok-native';
+  const WINDOW = 172_800_000;
+  const live: SessionUsageContribution = {
+    ...contribution, producer: 'cli-lane', sessionId: 'ptah-session', runId: 'lane-run', nativeThreadId: NATIVE_ID,
+    providerId: 'grok', modelId: 'grok-4.5', workspaceKey: '/work/a', eventKey: 'live', turnId: 'live',
+    knownCostMicroUsd: null, costAuthority: 'unpriced',
+    coverageStartMs: contribution.occurredAtMs - 1_000, coverageEndMs: contribution.occurredAtMs + 1_000,
+  };
+  const replay = (eventKey: string, overrides: Partial<SessionUsageContribution> = {}): SessionUsageContribution => ({
+    ...contribution, producer: 'transcript-replay', source: 'replay', sessionId: NATIVE_ID, runId: NATIVE_ID,
+    nativeThreadId: NATIVE_ID, providerId: 'grok', modelId: 'grok-4.5', workspaceKey: '/work/a', eventKey, turnId: eventKey,
+    inputTokens: 10, outputTokens: 5, cacheReadTokens: 3, cacheWriteTokens: 0, knownCostMicroUsd: 40,
+    costAuthority: 'provider-reported', ...overrides,
+  });
+
+  it.each(['live first', 'replay first'])('returns provider-reported replay cost for an unpriced live turn (%s)', async (order) => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      const replays = [
+        replay('r1'),
+        replay('r2', { occurredAtMs: contribution.occurredAtMs + 500, knownCostMicroUsd: 60 }),
+        replay('outside', { occurredAtMs: contribution.occurredAtMs + 5_000 }),
+        replay('other', { sessionId: 'other', runId: 'other', nativeThreadId: 'other' }),
+      ];
+      for (const value of order === 'live first' ? [live, ...replays] : [...replays, live]) await repository.recordUsage(value);
+      const evidence = await repository.getGrokReplayCostEvidence('/work/a', 0, WINDOW);
+      expect(evidence).toEqual([{
+        liveTurn: expect.objectContaining({ priced: false, revision: 1, occurredAtMs: contribution.occurredAtMs,
+          inputTokens: 20, outputTokens: 10, cacheReadTokens: 3, cacheWriteTokens: 2 }),
+        replays: [
+          expect.objectContaining({ occurredAtMs: contribution.occurredAtMs, knownCostMicroUsd: 40,
+            costAuthority: 'provider-reported', inputTokens: 10, outputTokens: 5 }),
+          expect.objectContaining({ occurredAtMs: contribution.occurredAtMs + 500, knownCostMicroUsd: 60 }),
+        ],
+      }]);
+    } finally { store.close(); }
+  });
+
+  it('skips priced live turns, other workspaces and windows outside the range', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage({ ...live, knownCostMicroUsd: 90, costAuthority: 'provider-reported' });
+      await repository.recordUsage(replay('r1'));
+      expect(await repository.getGrokReplayCostEvidence('/work/a', 0, WINDOW)).toEqual([]);
+      await repository.recordUsage({ ...live, sessionId: 'second', eventKey: 'second', workspaceKey: '/work/b' });
+      expect(await repository.getGrokReplayCostEvidence('/work/a', 0, WINDOW)).toEqual([]);
+      expect(await repository.getGrokReplayCostEvidence('/work/b', 0, contribution.occurredAtMs)).toEqual([]);
+      expect(await repository.getGrokReplayCostEvidence('/work/b', 0, WINDOW)).toHaveLength(1);
+    } finally { store.close(); }
+  });
+
+  it('drops the live turn whose replay set would cross the valuation limit', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage(live);
+      await repository.recordUsage({ ...live, sessionId: 'second', eventKey: 'second', nativeThreadId: 'grok-second' });
+      const insert = store.raw.prepare(`INSERT INTO session_usage_turns
+        (session_id, producer, run_id, turn_id, event_key, revision, occurred_at_ms, workspace_key,
+         provider_id, model_id, source, cost_authority, input_tokens, output_tokens,
+         cache_read_tokens, cache_write_tokens, known_cost_micro_usd, native_thread_id, billable)
+        VALUES (?, 'transcript-replay', ?, ?, ?, 1, ?, '/work/a', 'grok', 'grok-4.5', 'replay',
+                'provider-reported', 1, 1, 0, 0, 1, ?, 0)`);
+      store.raw.exec('BEGIN');
+      insert.run(NATIVE_ID, NATIVE_ID, 'first', 'first', contribution.occurredAtMs, NATIVE_ID);
+      for (let index = 0; index < ANALYTICS_VALUATION_LIMIT; index += 1) {
+        insert.run('grok-second', 'grok-second', `t${index}`, `e${index}`, contribution.occurredAtMs, 'grok-second');
+      }
+      store.raw.exec('COMMIT');
+      const evidence = await repository.getGrokReplayCostEvidence('/work/a', 0, WINDOW);
+      expect(evidence).toHaveLength(1);
+      expect(evidence[0]?.replays).toHaveLength(1);
     } finally { store.close(); }
   });
 });

@@ -5,6 +5,8 @@ import type { SessionUsageTotals, UsageExecutorType } from '@ptah-extension/plat
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 import { ledgerWorkspaceKey } from './ledger-workspace-key';
+import type { UsageImportStatus } from './usage-cursor-repository';
+import { worktreePathKeySql } from './worktree-path-key';
 
 // Mirror canonicalUsageProviderId for historical rows without rewriting the ledger.
 /** One `WHEN <provider> IN (...) THEN '<canonical>'` per canonical id, from the shared alias map (fixed literals only). */
@@ -45,6 +47,20 @@ function canonicalProviderSql(alias: string): string {
 const NATIVE_ID_REPLAY_PROVIDERS: ReadonlySet<string> = new Set(['grok', 'kimi-cli', 'opencode', 'antigravity']);
 const NATIVE_ID_REPLAY_PROVIDERS_SQL = [...NATIVE_ID_REPLAY_PROVIDERS].map(sqlLiteral).join(', ');
 const NATIVE_ID_LIVE_PRODUCERS: ReadonlySet<string> = new Set(['cli-lane', 'provider-session']);
+const NATIVE_ID_LIVE_PRODUCERS_SQL = [...NATIVE_ID_LIVE_PRODUCERS].map(sqlLiteral).join(', ');
+
+/** The native-id ownership rule (D-4) between fixed live and replay table aliases. */
+function nativeIdOwnsReplaySql(live: string, replay: string): string {
+  return `${live}.producer IN (${NATIVE_ID_LIVE_PRODUCERS_SQL})
+          AND (${live}.native_thread_id = ${replay}.native_thread_id
+            OR (${live}.native_thread_id IS NULL AND ${live}.session_id = ${replay}.native_thread_id))`;
+}
+
+/** A replay row falls inside the live row's coverage window (an absent bound is open). */
+function insideLiveCoverageSql(live: string, replay: string): string {
+  return `(${live}.coverage_start_ms IS NULL OR ${replay}.occurred_at_ms >= ${live}.coverage_start_ms)
+      AND (${live}.coverage_end_ms IS NULL OR ${replay}.occurred_at_ms <= ${live}.coverage_end_ms)`;
+}
 
 function overlappingLiveUsageSql(replay: string): string {
   const liveProvider = canonicalProviderSql('live');
@@ -64,12 +80,9 @@ function overlappingLiveUsageSql(replay: string): string {
           AND (live.producer NOT IN ('codex-checkpoint', 'cli-lane')
             OR (live.producer = 'cli-lane' AND ${liveProvider} <> 'openai-codex')))
         OR (${replayProvider} IN (${NATIVE_ID_REPLAY_PROVIDERS_SQL})
-          AND live.producer IN ('cli-lane', 'provider-session')
-          AND (live.native_thread_id = ${replay}.native_thread_id
-            OR (live.native_thread_id IS NULL AND live.session_id = ${replay}.native_thread_id)))
+          AND ${nativeIdOwnsReplaySql('live', replay)})
       )
-      AND (live.coverage_start_ms IS NULL OR ${replay}.occurred_at_ms >= live.coverage_start_ms)
-      AND (live.coverage_end_ms IS NULL OR ${replay}.occurred_at_ms <= live.coverage_end_ms))`;
+      AND ${insideLiveCoverageSql('live', replay)})`;
 }
 
 // Historical alias pairs can still have both copies marked billable.
@@ -123,6 +136,43 @@ export interface WorkspaceGrokTurnMatch {
   readonly cacheReadTokens: number | null;
   readonly cacheWriteTokens: number | null;
 }
+
+/** One stored Grok replay row matched to an unpriced live turn, with the cost Grok reported for it. */
+export interface GrokReplayCostRow {
+  readonly rowId: number;
+  readonly occurredAtMs: number;
+  readonly inputTokens: number | null;
+  readonly outputTokens: number | null;
+  readonly cacheReadTokens: number | null;
+  readonly cacheWriteTokens: number | null;
+  readonly knownCostMicroUsd: number | null;
+  readonly costAuthority: 'provider-reported' | 'model-priced' | 'unpriced';
+}
+
+/** An unpriced live Grok turn (`priced` is always false) and every replay row it owns. */
+export interface GrokReplayCostEvidence {
+  readonly liveTurn: WorkspaceGrokTurnMatch;
+  readonly replays: readonly GrokReplayCostRow[];
+}
+
+/** Usage of one worktree, keyed by `worktreePathKey`; `path` is the smallest stored spelling. */
+export interface RepositoryWorktreeUsage {
+  path: string;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  knownCostMicroUsd: number | null;
+  hasUnknownTokens: boolean;
+}
+
+/** `total` counts every distinct worktree key; `rows` holds at most `REPOSITORY_WORKTREE_LIMIT`. */
+export interface RepositoryWorktreeTotals {
+  total: number;
+  rows: RepositoryWorktreeUsage[];
+}
+
+export const REPOSITORY_WORKTREE_LIMIT = 1_000;
 
 export const ANALYTICS_VALUATION_LIMIT = 20_000;
 
@@ -293,6 +343,25 @@ const coverageRowSchema = z.object({
 });
 export type SessionUsageCoverage = z.infer<typeof coverageRowSchema>;
 
+const grokEvidenceRowSchema = z.object({
+  liveRowId: safeInteger, liveRevision: safeInteger, liveOccurredAtMs: safeInteger,
+  liveInputTokens: safeInteger.nullable(), liveOutputTokens: safeInteger.nullable(),
+  liveCacheReadTokens: safeInteger.nullable(), liveCacheWriteTokens: safeInteger.nullable(),
+  rowId: safeInteger, occurredAtMs: safeInteger,
+  inputTokens: safeInteger.nullable(), outputTokens: safeInteger.nullable(),
+  cacheReadTokens: safeInteger.nullable(), cacheWriteTokens: safeInteger.nullable(),
+  knownCostMicroUsd: safeInteger.nullable(), costAuthority: costAuthoritySchema,
+});
+
+// Mirrors the cursor repository's row schema; that module imports this one, so it cannot be shared.
+const importStatusRowSchema: z.ZodType<UsageImportStatus> = z.object({
+  sourceId: text, state: z.enum(['importing', 'caught-up', 'missing', 'error']),
+  windowStartMs: safeInteger.nullable(), firstPassStartedAtMs: safeInteger.nullable(),
+  caughtUpAtMs: safeInteger.nullable(), lastPassAtMs: safeInteger.nullable(),
+  lastError: z.string().nullable(), malformedRecords: safeInteger,
+  skippedRecords: safeInteger, updatedAtMs: safeInteger,
+});
+
 export interface UnresolvedRepositoryUsageRow {
   rowId: number;
   sessionId: string;
@@ -398,13 +467,65 @@ export class SessionStatsRepository {
     const totals = z.object({ inputTokens: safeInteger, outputTokens: safeInteger,
       cacheReadTokens: safeInteger, cacheWriteTokens: safeInteger,
       knownCostMicroUsd: safeInteger.nullable(), hasUnknownTokens: z.number().int().min(0).max(1) }).parse(row);
-    const paths: unknown[] = db.prepare(`SELECT DISTINCT worktree_path AS path FROM session_usage_turns t
-      WHERE repository_id = ? AND ${billableAnalyticsUsageSql('t')} AND worktree_path IS NOT NULL
-      AND occurred_at_ms >= ? AND occurred_at_ms < ? ORDER BY worktree_path`).all(scope, from, until);
+    // One path per worktree key; the display spelling matches getRepositoryWorktreeTotals.
+    const paths: unknown[] = db.prepare(`SELECT MIN(t.worktree_path) AS path FROM session_usage_turns t
+      WHERE t.repository_id = ? AND ${billableAnalyticsUsageSql('t')} AND t.worktree_path IS NOT NULL
+      AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ?
+      GROUP BY ${worktreePathKeySql('t.worktree_path')} ORDER BY path`).all(scope, from, until);
     return { repositoryId: scope, inputTokens: totals.inputTokens, outputTokens: totals.outputTokens,
       cacheReadTokens: totals.cacheReadTokens, cacheWriteTokens: totals.cacheWriteTokens,
       knownCostMicroUsd: totals.knownCostMicroUsd, hasUnknownTokens: totals.hasUnknownTokens === 1,
       worktreePaths: paths.map((path) => z.object({ path: text }).parse(path).path) };
+  }
+
+  /**
+   * Per-worktree totals of one repository, grouped by `worktreePathKey`.
+   * Priced worktrees come first by cost, then by tokens. better-sqlite3 runs
+   * each statement synchronously, so `signal` is checked before the count and
+   * again before the rows statement; an abort throws the signal's reason.
+   */
+  async getRepositoryWorktreeTotals(
+    repositoryId: string, fromMs: number, untilMs: number,
+    overrides: readonly AnalyticsUsageOverride[], signal?: AbortSignal,
+  ): Promise<RepositoryWorktreeTotals> {
+    const scope = text.parse(repositoryId);
+    const from = safeInteger.parse(fromMs);
+    const until = safeInteger.parse(untilMs);
+    if (until <= from) throw new Error('Usage range must be increasing');
+    signal?.throwIfAborted();
+    const db = await this.store.ready();
+    signal?.throwIfAborted();
+    const scopedRowsSql = `FROM session_usage_turns t ${joinOverridesSql}
+      WHERE t.repository_id = ? AND ${billableAnalyticsUsageSql('t')} AND t.worktree_path IS NOT NULL
+        AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ?`;
+    const keySql = worktreePathKeySql('t.worktree_path');
+    const args = [JSON.stringify(overrides), scope, from, until];
+    const countRow: unknown = db.prepare(`WITH ${overridesSql}
+      SELECT COUNT(DISTINCT ${keySql}) AS total ${scopedRowsSql}`).get(...args);
+    const { total } = z.object({ total: safeInteger }).parse(countRow);
+    signal?.throwIfAborted();
+    const rows: unknown[] = db.prepare(`WITH ${overridesSql}
+      SELECT ${keySql} AS pathKey, MIN(t.worktree_path) AS path,
+        COALESCE(SUM(${analyticsInputSql}),0) AS inputTokens,
+        COALESCE(SUM(t.output_tokens),0) AS outputTokens,
+        COALESCE(SUM(t.cache_read_tokens),0) AS cacheReadTokens,
+        COALESCE(SUM(t.cache_write_tokens),0) AS cacheWriteTokens,
+        SUM(${analyticsCostSql}) AS knownCostMicroUsd,
+        COALESCE(MAX(t.input_tokens IS NULL OR t.output_tokens IS NULL
+          OR t.cache_read_tokens IS NULL OR t.cache_write_tokens IS NULL),0) AS hasUnknownTokens
+      ${scopedRowsSql}
+      GROUP BY pathKey
+      ORDER BY knownCostMicroUsd IS NULL, knownCostMicroUsd DESC,
+        inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens DESC, pathKey
+      LIMIT ${REPOSITORY_WORKTREE_LIMIT}`).all(...args);
+    // The schema drops `pathKey`, which exists only for grouping and the stable tie-break.
+    const rowSchema = z.object({ path: text, inputTokens: safeInteger, outputTokens: safeInteger,
+      cacheReadTokens: safeInteger, cacheWriteTokens: safeInteger, knownCostMicroUsd: safeInteger.nullable(),
+      hasUnknownTokens: z.number().int().min(0).max(1) });
+    return { total, rows: rows.map((row) => {
+      const usage = rowSchema.parse(row);
+      return { ...usage, hasUnknownTokens: usage.hasUnknownTokens === 1 };
+    }) };
   }
 
   /** Repository identities observed in one workspace/window, capped for the RPC payload. */
@@ -983,6 +1104,66 @@ export class SessionStatsRepository {
       inputTokens: safeInteger.nullable(), outputTokens: safeInteger.nullable(),
       cacheReadTokens: safeInteger.nullable(), cacheWriteTokens: safeInteger.nullable() }).parse(row);
     return { ...match, priced: match.priced === 1 };
+  }
+
+  /**
+   * Stored Grok replay cost for each unpriced live Grok turn of a workspace:
+   * the replay rows the live turn owns by the native-id rule, inside its
+   * coverage window, whatever their `billable` flag. A live turn whose replay
+   * rows would cross `ANALYTICS_VALUATION_LIMIT` is left out rather than
+   * returned with a partial set.
+   */
+  async getGrokReplayCostEvidence(workspaceKey: string, fromMs: number, untilMs: number): Promise<GrokReplayCostEvidence[]> {
+    const from = safeInteger.parse(fromMs);
+    const until = safeInteger.parse(untilMs);
+    if (until <= from) throw new Error('Usage range must be increasing');
+    const db = await this.store.ready();
+    const rows: unknown[] = db.prepare(`SELECT t.rowid AS liveRowId, t.revision AS liveRevision,
+        t.occurred_at_ms AS liveOccurredAtMs, t.input_tokens AS liveInputTokens,
+        t.output_tokens AS liveOutputTokens, t.cache_read_tokens AS liveCacheReadTokens,
+        t.cache_write_tokens AS liveCacheWriteTokens,
+        r.rowid AS rowId, r.occurred_at_ms AS occurredAtMs, r.input_tokens AS inputTokens,
+        r.output_tokens AS outputTokens, r.cache_read_tokens AS cacheReadTokens,
+        r.cache_write_tokens AS cacheWriteTokens, r.known_cost_micro_usd AS knownCostMicroUsd,
+        r.cost_authority AS costAuthority
+      FROM session_usage_turns t
+      LEFT JOIN sessions s ON s.session_id = t.session_id
+      JOIN session_usage_turns r ON r.source = 'replay' AND ${canonicalProviderSql('r')} = 'grok'
+        AND ${nativeIdOwnsReplaySql('t', 'r')} AND ${insideLiveCoverageSql('t', 'r')}
+      WHERE t.source = 'live' AND ${canonicalProviderSql('t')} = 'grok' AND ${billableAnalyticsUsageSql('t')}
+        AND t.known_cost_micro_usd IS NULL AND t.cost_authority = 'unpriced'
+        AND (t.input_tokens IS NOT NULL OR t.output_tokens IS NOT NULL
+          OR t.cache_read_tokens IS NOT NULL OR t.cache_write_tokens IS NOT NULL)
+        AND COALESCE(s.ledger_workspace_key, t.workspace_key) = ?
+        AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ?
+      ORDER BY t.rowid, r.rowid
+      LIMIT ?`).all(workspaceKeyInput.parse(workspaceKey), from, until, ANALYTICS_VALUATION_LIMIT + 1);
+    const pairs = rows.map((row) => grokEvidenceRowSchema.parse(row));
+    if (pairs.length > ANALYTICS_VALUATION_LIMIT) {
+      const cut = pairs.at(-1)?.liveRowId;
+      while (pairs.length > 0 && pairs.at(-1)?.liveRowId === cut) pairs.pop();
+    }
+    const evidence = new Map<number, { liveTurn: WorkspaceGrokTurnMatch; replays: GrokReplayCostRow[] }>();
+    for (const { liveRowId, liveRevision, liveOccurredAtMs, liveInputTokens, liveOutputTokens,
+      liveCacheReadTokens, liveCacheWriteTokens, ...replay } of pairs) {
+      const entry = evidence.get(liveRowId) ?? { liveTurn: { rowId: liveRowId, revision: liveRevision,
+        occurredAtMs: liveOccurredAtMs, priced: false, inputTokens: liveInputTokens, outputTokens: liveOutputTokens,
+        cacheReadTokens: liveCacheReadTokens, cacheWriteTokens: liveCacheWriteTokens }, replays: [] };
+      entry.replays.push(replay);
+      evidence.set(liveRowId, entry);
+    }
+    return [...evidence.values()];
+  }
+
+  /** Every import collector's stored progress, ordered by collector id. */
+  async getUsageImportStatuses(): Promise<UsageImportStatus[]> {
+    const db = await this.store.ready();
+    const rows: unknown[] = db.prepare(`SELECT source_id AS sourceId, state, window_start_ms AS windowStartMs,
+      first_pass_started_at_ms AS firstPassStartedAtMs, caught_up_at_ms AS caughtUpAtMs,
+      last_pass_at_ms AS lastPassAtMs, last_error AS lastError,
+      malformed_records AS malformedRecords, skipped_records AS skippedRecords,
+      updated_at_ms AS updatedAtMs FROM usage_import_status ORDER BY source_id`).all();
+    return rows.map((row) => importStatusRowSchema.parse(row));
   }
 
   /** Match Codex's native thread identity, which differs from the Ptah session id. */

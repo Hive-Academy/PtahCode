@@ -14,7 +14,13 @@ function fixture(): { raw: DatabaseSync; repository: SessionStatsRepository } {
       provider_id TEXT, model_id TEXT, producer TEXT DEFAULT 'sdk', run_id TEXT,
       native_thread_id TEXT, coverage_start_ms INTEGER, coverage_end_ms INTEGER,
        revision INTEGER DEFAULT 0, cost_authority TEXT DEFAULT 'unpriced');
-    CREATE INDEX idx_session_usage_backfill_rowid ON session_usage_turns (repository_id);`);
+    CREATE INDEX idx_session_usage_backfill_rowid ON session_usage_turns (repository_id);
+    CREATE TABLE session_usage_coverage (workspace_key TEXT PRIMARY KEY, first_captured_at_ms INTEGER,
+      last_captured_at_ms INTEGER, live_first_captured_at_ms INTEGER, live_last_captured_at_ms INTEGER);
+    CREATE TABLE usage_import_status (source_id TEXT PRIMARY KEY, state TEXT NOT NULL,
+      window_start_ms INTEGER, first_pass_started_at_ms INTEGER, caught_up_at_ms INTEGER,
+      last_pass_at_ms INTEGER, last_error TEXT, malformed_records INTEGER NOT NULL DEFAULT 0,
+      skipped_records INTEGER NOT NULL DEFAULT 0, updated_at_ms INTEGER NOT NULL);`);
   const db: Pick<SqliteDatabase, 'exec' | 'prepare'> = {
     exec: (sql) => raw.exec(sql),
     prepare: (sql) => {
@@ -52,10 +58,32 @@ describe('repository usage identity', () => {
       insert.run('a', 'git-common', '/repo/main', '/repo/main', 1, 10, 5, 0, 0, 0, 100, 'live');
       insert.run('b', 'git-common', '/repo/linked', '/repo/linked', 1, 20, null, 3, 0, 0, null, 'replay');
       insert.run('c', 'git-common', '/repo/linked', '/repo/linked', 0, 20, 999, 0, 0, 0, 999, 'replay');
+      // The same worktree spelled with a trailing separator is one worktree.
+      insert.run('d', 'git-common', '/repo/main/', '/repo/main', 1, 25, 2, 0, 0, 0, 50, 'live');
       const totals = await repository.getRepositoryUsageTotals('git-common', 0, 30);
-      expect(totals).toMatchObject({ inputTokens: 5, outputTokens: 3,
-        knownCostMicroUsd: 100, hasUnknownTokens: true,
+      expect(totals).toMatchObject({ inputTokens: 7, outputTokens: 3,
+        knownCostMicroUsd: 150, hasUnknownTokens: true,
         worktreePaths: ['/repo/linked', '/repo/main'] });
+      expect(await repository.getRepositoryWorktreeTotals('git-common', 0, 30, [])).toEqual({ total: 2, rows: [
+        { path: '/repo/main', inputTokens: 7, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
+          knownCostMicroUsd: 150, hasUnknownTokens: false },
+        { path: '/repo/linked', inputTokens: 0, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0,
+          knownCostMicroUsd: null, hasUnknownTokens: true },
+      ] });
+    } finally { raw.close(); }
+  });
+
+  it('reads import statuses and treats a replay-only coverage row as no live coverage', async () => {
+    const { raw, repository } = fixture();
+    try {
+      raw.prepare(`INSERT INTO usage_import_status (source_id, state, window_start_ms, caught_up_at_ms,
+        last_pass_at_ms, updated_at_ms) VALUES ('grok-updates', 'caught-up', 10, 20, 20, 21)`).run();
+      raw.prepare(`INSERT INTO session_usage_coverage (workspace_key, first_captured_at_ms, last_captured_at_ms)
+        VALUES ('/repo/main', 1, 2)`).run();
+      expect(await repository.getUsageImportStatuses()).toEqual([{ sourceId: 'grok-updates', state: 'caught-up',
+        windowStartMs: 10, firstPassStartedAtMs: null, caughtUpAtMs: 20, lastPassAtMs: 20, lastError: null,
+        malformedRecords: 0, skippedRecords: 0, updatedAtMs: 21 }]);
+      await expect(repository.getWorkspaceCoverage('/repo/main')).resolves.toBeNull();
     } finally { raw.close(); }
   });
 
