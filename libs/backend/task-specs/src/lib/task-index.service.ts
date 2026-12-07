@@ -232,19 +232,23 @@ export class TaskIndexService implements ITaskIndexNotifier {
   /**
    * Signal a host-side status change without rebuilding the carrier index.
    *
-   * A no-op for a root this index has not started (TASK_2026_2412 D18/N1). No
-   * subscriber holds state for such a root, and a subscriber that reacts by
+   * A no-op for a root this index has never started (TASK_2026_2412 D18/N1).
+   * No subscriber holds state for such a root, and a subscriber that reacts by
    * listing it would start a watcher and write a README in a checkout that was
    * only read — a sibling worktree, for example. The root's first
    * `ensureStarted` reads the overlay fresh, so nothing is lost.
-   * Exception: after a failed first start un-latches `started`, a view that
-   * listed in that window gets no push here until another event re-lists it;
-   * its next `list()` still merges the overlay fresh.
+   *
+   * "Ever started" is the presence of the root's state, not the `started`
+   * latch: a failed warm-up un-latches `started`, but a view may already show
+   * that root from `list()`, and it must still be told the overlay moved.
    */
   notifyStatusOverlayChanged(workspaceRoot: string, taskIds?: readonly string[]): void {
-    if (!this.isStarted(workspaceRoot)) return;
+    const root = normalizeWorkspaceRoot(workspaceRoot);
+    // Gate on "ever started" (state exists), not on the `started` latch, so a root
+    // whose warm-up failed still hears overlay changes (PR #1697 finding 4).
+    if (!this.states.has(root)) return;
     this.fireChange({
-      workspaceRoot: normalizeWorkspaceRoot(workspaceRoot),
+      workspaceRoot: root,
       folderNames: taskIds ? [...taskIds] : [],
       reason: 'overlay',
     });

@@ -97,6 +97,45 @@ describe('TaskLinkResolver', () => {
     });
   });
 
+  // PR #1697 review: a session that ran in the open folder owns its copy.
+  it('resolves to the open root when it is the session worktree and holds the task', async () => {
+    const { resolver } = makeResolver({
+      mainIds: ['TASK_1'],
+      described: {
+        listed: true,
+        worktrees: [worktree(WT_A, 'feat/a', ['TASK_1'])],
+      },
+    });
+
+    const lookup = await resolver.resolve(MAIN, [
+      { taskId: 'TASK_1', sessionWorktreePath: MAIN },
+    ]);
+
+    expect(lookup('TASK_1', MAIN)).toEqual({
+      resolvedFrom: 'main',
+      root: MAIN,
+      branch: null,
+      searchedWorktrees: 1,
+    });
+  });
+
+  // PR #1697 review: an unreadable worktree was not searched.
+  it('does not call a link missing when a worktree specs directory was unreadable', async () => {
+    const { resolver } = makeResolver({
+      mainIds: [],
+      described: {
+        listed: true,
+        worktrees: [{ ...worktree(WT_A, 'feat/a', []), unreadable: true }],
+      },
+    });
+
+    const lookup = await resolver.resolve(MAIN, [
+      { taskId: 'TASK_1', sessionWorktreePath: WT_A },
+    ]);
+
+    expect(lookup('TASK_1', WT_A)).toBeUndefined();
+  });
+
   it('prefers the session worktree over another worktree with the same folder', async () => {
     const { resolver } = makeResolver({
       described: {

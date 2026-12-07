@@ -5,9 +5,11 @@
  * `.ptah/**` is gitignored. Asking only the open folder's index therefore
  * reported "Task folder not found" for every task still in flight. This
  * resolver searches, per link: the session's own worktree, the repository's
- * other registered worktrees, then the open (main) root. One exception: when
- * git no longer lists the session's worktree (removed after merge, S1.5), the
- * open root answers first, because it is the authority for a merged task.
+ * other registered worktrees, then the open (main) root. Two exceptions put
+ * the open root first: when git no longer lists the session's worktree
+ * (removed after merge, S1.5), because it is the authority for a merged task;
+ * and when the session's worktree IS the open root, because that is the
+ * session's own copy.
  *
  * Both `session:list` and `session:getOrganization` use it, so the sidebar and
  * the inspector agree (D16).
@@ -69,7 +71,8 @@ export class TaskLinkResolver {
    * candidate; a resolution when it was found; and `undefined` for a pair not
    * passed here, or when a failed read leaves the answer unknown (the open
    * root's index could not be read and no worktree has the folder, or the
-   * worktrees could not be listed and the open root does not have it — S1.6).
+   * worktrees could not be listed and the open root does not have it — S1.6;
+   * or a listed worktree's `.ptah/specs` could not be read).
    */
   async resolve(
     workspaceRoot: string,
@@ -120,6 +123,7 @@ export class TaskLinkResolver {
       (w) => !(w.entry.branch ?? '').startsWith(HYGIENE_BRANCH_PREFIX),
     );
     const searchedWorktrees = candidates.length;
+    const anyUnreadable = candidates.some((w) => w.entry.unreadable === true);
     const openKey = await keyOf(workspaceRoot);
 
     for (const link of links) {
@@ -140,6 +144,18 @@ export class TaskLinkResolver {
       if (sessionRemoved && mainIds?.has(link.taskId)) {
         results.set(key, {
           resolvedFrom: 'main-worktree-removed',
+          root: workspaceRoot,
+          branch: null,
+          searchedWorktrees,
+        });
+        continue;
+      }
+
+      // A session that ran in the open folder itself owns the open root's
+      // copy: another worktree's copy of the same id must not shadow it.
+      if (sessionKey === openKey && mainIds?.has(link.taskId)) {
+        results.set(key, {
+          resolvedFrom: described.listed ? 'main' : 'main-worktrees-unchecked',
           root: workspaceRoot,
           branch: null,
           searchedWorktrees,
@@ -169,8 +185,12 @@ export class TaskLinkResolver {
         continue;
       }
 
-      // Every candidate was searched and none has the folder.
-      if (mainIds !== null && described.listed) results.set(key, 'missing');
+      // Every candidate was searched and none has the folder. A worktree whose
+      // `.ptah/specs` could not be read was not searched, so the answer stays
+      // unknown rather than `missing`.
+      if (mainIds !== null && described.listed && !anyUnreadable) {
+        results.set(key, 'missing');
+      }
     }
     return results;
   }

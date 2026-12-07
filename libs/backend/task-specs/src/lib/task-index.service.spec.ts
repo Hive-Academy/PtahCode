@@ -418,6 +418,31 @@ describe('TaskIndexService.notifyStatusOverlayChanged start gate', () => {
     );
     service.dispose();
   });
+
+  // PR #1697 review: a failed warm-up un-latches `started`, but a view that
+  // listed the root in that window must still hear that the overlay moved.
+  it('still fires for a root whose warm-up failed to write the index', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const { service, store } = buildServiceWithParts(fs);
+    jest.spyOn(store, 'isReady').mockReturnValue(false);
+    await service.ensureStarted(ROOT);
+    expect(service.isStarted(ROOT)).toBe(false);
+    const events: TaskIndexChangeEvent[] = [];
+    service.onDidChangeIndex((e) => events.push(e));
+
+    service.notifyStatusOverlayChanged(ROOT, ['TASK_2026_001']);
+
+    expect(events).toHaveLength(1);
+    expect(events[0]).toEqual(
+      expect.objectContaining({
+        workspaceRoot: normalizeWorkspaceRoot(ROOT),
+        folderNames: ['TASK_2026_001'],
+        reason: 'overlay',
+      }),
+    );
+    service.dispose();
+  });
 });
 
 /**

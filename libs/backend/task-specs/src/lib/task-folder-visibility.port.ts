@@ -59,6 +59,12 @@ export interface WorktreeTaskFolderEntry {
   readonly isMain: boolean;
   /** Directory names under the worktree's `.ptah/specs`; empty when absent or unreadable. */
   readonly folderNames: readonly string[];
+  /**
+   * `true` when the worktree's `.ptah/specs` could not be read, so an empty
+   * `folderNames` proves nothing about it. Absent when the read succeeded or
+   * the directory does not exist.
+   */
+  readonly unreadable?: true;
 }
 
 /** Result of {@link ITaskFolderVisibility.describeWorktrees}. */
