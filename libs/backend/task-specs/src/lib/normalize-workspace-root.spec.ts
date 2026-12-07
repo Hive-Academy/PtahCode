@@ -34,4 +34,12 @@ describe('normalizeWorkspaceRoot', () => {
     const fwd = normalizeWorkspaceRoot('D:/projects/ws');
     expect(back).toBe(fwd);
   });
+
+  it('keeps a trailing backslash on POSIX, where it is part of the file name', () => {
+    // TASK_2026_2424: stripping it would turn the file `/ws/..\` into `/ws/..`,
+    // the parent of `/ws`, after containment accepted the original string.
+    if (path.sep !== '/') return;
+    expect(normalizeWorkspaceRoot('/ws/..\\')).toBe('/ws/..\\');
+    expect(normalizeWorkspaceRoot('/ws/a/')).toBe('/ws/a');
+  });
 });

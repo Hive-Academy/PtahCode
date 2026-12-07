@@ -746,6 +746,56 @@ describe('PtahAPIBuilder harness proposal wiring', () => {
   });
 });
 
+// TASK_2026_2424: containment resolves a relative declared root against cwd,
+// while the outcome key builder rewrites `\` without resolving. A relative
+// caller root must therefore be refused even when cwd is inside an open folder.
+describe('PtahAPIBuilder lane outcome reader caller-root gate', () => {
+  afterEach(() => jest.clearAllMocks());
+
+  function readerFor(folders: string[]) {
+    const laneEvidenceOutcomes = jest.fn().mockResolvedValue([]);
+    const container = {
+      isRegistered: jest.fn().mockReturnValue(true),
+      resolve: jest.fn().mockReturnValue({ laneEvidenceOutcomes }),
+    };
+    const provider = makeRawWorkspaceProvider();
+    (provider.getWorkspaceFolders as jest.Mock).mockReturnValue(folders);
+    const builder = buildTestBuilder(provider, makeSessionManager());
+    Object.assign(builder, { pluginLoader: {}, container });
+    builder.build();
+    const deps = jest.mocked(namespaceBuilders.buildAgentNamespace).mock.calls.at(
+      -1,
+    )?.[0];
+    return { deps, laneEvidenceOutcomes };
+  }
+
+  it('refuses a relative declared root even when cwd is an open folder', async () => {
+    const { deps, laneEvidenceOutcomes } = readerFor([process.cwd()]);
+    await runWithMcpRequestContext(
+      { callerWorkspaceRoot: 'x\\..\\..\\other' },
+      async () => {
+        const reader = deps?.getLaneOutcomeReader?.();
+        await expect(
+          reader?.recentOutcomes('lane', { sinceMs: 0 }),
+        ).rejects.toThrow(/not an open folder/);
+      },
+    );
+    expect(laneEvidenceOutcomes).not.toHaveBeenCalled();
+  });
+
+  it('reads outcomes for an absolute declared root inside an open folder', async () => {
+    const declared = path.join(process.cwd(), 'sub');
+    const { deps, laneEvidenceOutcomes } = readerFor([process.cwd()]);
+    await runWithMcpRequestContext({ callerWorkspaceRoot: declared }, async () => {
+      const reader = deps?.getLaneOutcomeReader?.();
+      await expect(
+        reader?.recentOutcomes('lane', { sinceMs: 0 }),
+      ).resolves.toEqual([]);
+    });
+    expect(laneEvidenceOutcomes).toHaveBeenCalledTimes(1);
+  });
+});
+
 function makeRawWorkspaceProvider(): IWorkspaceProvider {
   return {
     getWorkspaceRoot: jest.fn().mockReturnValue(PLATFORM_ROOT),

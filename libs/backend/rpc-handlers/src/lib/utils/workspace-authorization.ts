@@ -9,12 +9,14 @@ export function sameWorkspaceRoot(
   platform: NodeJS.Platform = process.platform,
 ): boolean {
   if (!left || !right) return false;
-  const paths = platform === 'win32' ? path.win32 : path;
+  // POSIX: only `/` separates segments; `\` is a file-name character.
+  const paths = platform === 'win32' ? path.win32 : path.posix;
+  const trailing = platform === 'win32' ? /[\\/]+$/ : /\/+$/;
   const normalized = (value: string): string => {
     const resolved = paths.normalize(paths.resolve(value));
     const root = paths.parse(resolved).root;
     const withoutTrailing =
-      resolved === root ? resolved : resolved.replace(/[\\/]+$/, '');
+      resolved === root ? resolved : resolved.replace(trailing, '');
     return platform === 'win32'
       ? withoutTrailing.toLowerCase()
       : withoutTrailing;
@@ -39,15 +41,17 @@ export function findOpenWorkspaceRoot(
  * The lexical containment MECHANISM (resolve → normalize → separator-boundary
  * compare, win32-only case fold) lives in `platform-core`'s
  * {@link isPathWithinRoots}, so any other consumer of the same rule shares one
- * implementation and cannot drift from this one.
+ * implementation and cannot drift from this one. `platform` defaults to the
+ * host and exists so specs can drive win32/POSIX separator rules on any OS.
  */
 export function isAuthorizedWorkspace(
   workspacePath: string,
   workspaceProvider: IWorkspaceProvider,
+  platform: NodeJS.Platform = process.platform,
 ): boolean {
   if (!workspacePath) return false;
   const folders = workspaceProvider.getWorkspaceFolders();
   if (!folders || folders.length === 0) return false;
 
-  return isPathWithinRoots(workspacePath, folders);
+  return isPathWithinRoots(workspacePath, folders, platform);
 }

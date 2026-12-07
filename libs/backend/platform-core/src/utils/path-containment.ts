@@ -17,7 +17,14 @@ import * as path from 'path';
 
 /**
  * Canonicalize a path for lexical containment comparison:
- * resolve → forward-slashes → (win32 only) lowercase → strip trailing slash.
+ * resolve with the TARGET platform's path rules → (win32 only) forward-slashes
+ * and lowercase → strip trailing slash.
+ *
+ * Separators follow the platform exactly as `fs` will (TASK_2026_2424): on
+ * win32 both `\` and `/` separate segments, so `path.win32` resolves both; on
+ * POSIX only `/` separates and `\` is an ordinary file-name character, so it
+ * must NOT be rewritten to `/` before resolving. Rewriting it made
+ * `/ws/a\b/../../x` look like `/ws/x` (inside) while `fs` opens `/x`.
  *
  * LEXICAL ONLY (TASK_2026_191 F1): uses `path.resolve`, NOT `fs.realpath`, so a
  * junction/symlink inside an authorized root that points outward passes
@@ -30,9 +37,11 @@ import * as path from 'path';
  * filesystem. Mirrors `normalize` in `workspace-path-guards.ts`.
  */
 function normalize(p: string, platform: NodeJS.Platform): string {
-  const resolved = path.resolve(p.replace(/\\/g, '/')).replace(/\\/g, '/');
-  const cased = platform === 'win32' ? resolved.toLowerCase() : resolved;
-  return cased.replace(/\/+$/, '');
+  const canonical =
+    platform === 'win32'
+      ? path.win32.resolve(p).replace(/\\/g, '/').toLowerCase()
+      : path.posix.resolve(p);
+  return canonical.replace(/\/+$/, '');
 }
 
 /**
