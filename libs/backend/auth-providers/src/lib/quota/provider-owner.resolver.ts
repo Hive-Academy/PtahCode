@@ -615,13 +615,20 @@ export class ProviderOwnerResolver {
   /**
    * What `slot` holds as stored (possibly empty or a placeholder), or `null`
    * when the store could not be read. A failed read is logged without detail.
+   *
+   * Direct Anthropic (issue #1727) has no provider-key slot of its own: its
+   * key is the dedicated `apiKey` credential a Claude run's own `AuthEnv`
+   * carries (`ProviderEnvResolver.resolveDirectAnthropic`), not a
+   * `provider.<id>` slot, which stays empty for it.
    */
   private async readStoredValue(
     slot: string,
     providerId: string,
   ): Promise<string | undefined | null> {
     try {
-      return await this.authSecrets.getProviderKey(slot);
+      return slot === CLAUDE_PROVIDER_ID
+        ? await this.authSecrets.getCredential('apiKey')
+        : await this.authSecrets.getProviderKey(slot);
     } catch {
       // degradation-audit: reported - logged at warn with the provider id only;
       // the owner falls back to unknown.
