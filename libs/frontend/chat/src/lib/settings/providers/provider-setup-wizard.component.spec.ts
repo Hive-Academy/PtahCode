@@ -701,7 +701,7 @@ describe('ProviderSetupWizardComponent', () => {
         expect(intro?.classList.contains(cls)).toBe(true);
         expect(below?.classList.contains(cls)).toBe(true);
       }
-      expect(intro?.classList.contains('mt-3')).toBe(true);
+      expect(intro?.classList.contains('mt-[var(--ptah-gap-controls)]')).toBe(true);
     });
 
     it('replaces Open login with the guide for Claude CLI and rechecks through cli-check', () => {
