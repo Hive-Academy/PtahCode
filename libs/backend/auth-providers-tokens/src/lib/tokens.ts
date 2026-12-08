@@ -38,9 +38,13 @@ export const AUTH_PROVIDERS_TOKENS = {
   AMBIENT_ENV_SEED: Symbol.for('AmbientEnvSeed'),
   /**
    * `ChatScopeProviderReader` — which provider a chat session's workspace has
-   * declared. Inject it optionally: until the chat path migrates (B11) no
-   * host binds it, and a `chat-session` scope then refuses with a named
-   * reason rather than guessing from global state.
+   * declared. Reserved for B11: nothing registers it and nothing injects it
+   * yet, because di-lint requires every `@inject` token to have a
+   * registration, and an optional inject of an unbound token is the silent
+   * `undefined` that rule exists to catch. B11 adds the reader, its
+   * registration and the `@inject` in one commit. Until then a
+   * `chat-session` scope refuses with a named reason rather than guessing
+   * from global state.
    */
   CHAT_SCOPE_PROVIDER_READER: Symbol.for('ChatScopeProviderReader'),
 

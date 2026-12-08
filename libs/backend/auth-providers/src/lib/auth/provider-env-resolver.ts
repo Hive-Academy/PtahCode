@@ -40,7 +40,6 @@ import {
   type IAuthSecretsService,
 } from '@ptah-extension/vscode-core';
 import type {
-  ChatScopeProviderReader,
   IProviderEnvResolver,
   ProxyBinding,
 } from '@ptah-extension/agent-sdk';
@@ -96,15 +95,6 @@ export class ProviderEnvResolver implements IProviderEnvResolver {
     private readonly openRouterAuth: IOpenRouterAuthService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_QUOTA_STORE)
     private readonly quota: ProviderQuotaStore,
-    /**
-     * Absent until the chat path migrates (B11). While absent, a
-     * `chat-session` scope refuses with a named reason rather than guessing
-     * from global state.
-     */
-    @inject(AUTH_PROVIDERS_TOKENS.CHAT_SCOPE_PROVIDER_READER, {
-      isOptional: true,
-    })
-    private readonly chatProviders?: ChatScopeProviderReader,
   ) {}
 
   async resolve(scope: AuthScope): Promise<ResolvedProviderEnv> {
@@ -226,25 +216,26 @@ export class ProviderEnvResolver implements IProviderEnvResolver {
     return this.resolveThirdPartyApiKey(providerId, scope);
   }
 
-  /** The provider a scope authenticates against. */
+  /**
+   * The provider a scope authenticates against.
+   *
+   * Every scope but `chat-session` names its provider. A chat session names a
+   * workspace, and the reader that turns a workspace into a provider arrives
+   * with the chat migration (B11), together with its DI registration and the
+   * `@inject` for `CHAT_SCOPE_PROVIDER_READER` — di-lint requires a token's
+   * registration and its injection to land in the same commit, and granting
+   * `isOptional` an exemption would mean shipping an inject that silently
+   * resolves `undefined` forever. Until then this refuses by name: no
+   * production path resolves a `chat-session` scope in PR-1, and guessing
+   * from the global active-auth state is the dependency this task exists to
+   * remove.
+   */
   private async providerIdOf(scope: AuthScope): Promise<string> {
     if (scope.kind !== 'chat-session') return scope.providerId;
-    if (!this.chatProviders) {
-      throw new ProviderAuthError(
-        'chat-session',
-        'Chat-session env resolution is not wired yet; no provider reader is available.',
-      );
-    }
-    const providerId = await this.chatProviders.providerIdForWorkspace(
-      scope.workspacePath,
+    throw new ProviderAuthError(
+      'chat-session',
+      'Chat-session env resolution is not wired yet; no provider reader is available.',
     );
-    if (!providerId?.trim()) {
-      throw new ProviderAuthError(
-        'chat-session',
-        `No provider is declared for workspace: ${scope.workspacePath}`,
-      );
-    }
-    return providerId.trim();
   }
 
   /**

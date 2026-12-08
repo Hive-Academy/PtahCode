@@ -59,9 +59,6 @@ function makeHarness(overrides: Mutable = {}) {
     proxies,
     openRouterAuth,
     quota,
-    chatProviders: undefined as
-      | { providerIdForWorkspace: jest.Mock }
-      | undefined,
     ...overrides,
   };
   const resolver = new ProviderEnvResolver(
@@ -72,7 +69,6 @@ function makeHarness(overrides: Mutable = {}) {
     deps.proxies as never,
     deps.openRouterAuth as never,
     deps.quota as never,
-    deps.chatProviders as never,
   );
   return { resolver, ...deps };
 }
@@ -334,32 +330,35 @@ describe('ProviderEnvResolver chat-session scope', () => {
     workspacePath: '/w',
   };
 
-  it('refuses with a named reason when no reader is wired', async () => {
+  it('refuses by name, because the reader arrives with B11', async () => {
+    // A chat session names a workspace, not a provider, and the reader that
+    // maps one to the other ships with the chat migration — together with
+    // its DI registration, which di-lint requires in the same commit as the
+    // `@inject` (D-037). The refusal must be a named ProviderAuthError and
+    // not a guess from the global active-auth state.
     const h = makeHarness();
     await expect(h.resolver.resolve(chatScope)).rejects.toThrow(
       /not wired yet/,
     );
   });
 
-  it('resolves through the reader when one is wired', async () => {
-    const h = makeHarness({
-      chatProviders: {
-        providerIdForWorkspace: jest.fn().mockResolvedValue('anthropic'),
-      },
-    });
-    const env = await h.resolver.resolve(chatScope);
-    expect(env.vars).toEqual({ ANTHROPIC_API_KEY: 'sk-ant-direct' });
-    expect(env.scopeKind).toBe('chat-session');
+  it('refuses before touching secret storage or the proxy manager', async () => {
+    // The refusal is a cheap, early one: an unresolvable scope must not read
+    // a credential or look at a proxy binding on its way to failing.
+    const h = makeHarness();
+    await expect(h.resolver.resolve(chatScope)).rejects.toThrow();
+    expect(h.authSecrets.getCredential).not.toHaveBeenCalled();
+    expect(h.proxies.getRunningProxy).not.toHaveBeenCalled();
   });
 
-  it('refuses a workspace with no declared provider', async () => {
-    const h = makeHarness({
-      chatProviders: {
-        providerIdForWorkspace: jest.fn().mockResolvedValue(null),
-      },
-    });
+  it('caches nothing for a scope it refused', async () => {
+    // Same rule as a failed resolution: the user wires the chat path (or
+    // fixes a credential) and retries, and a cached rejection would make
+    // that retry fail forever.
+    const h = makeHarness();
+    await expect(h.resolver.resolve(chatScope)).rejects.toThrow();
     await expect(h.resolver.resolve(chatScope)).rejects.toThrow(
-      /No provider is declared/,
+      /not wired yet/,
     );
   });
 });

@@ -1942,6 +1942,25 @@ edits `api-key.strategy.ts:594-597`, `:607-608` or `:652-653`.**
      the strip base "strictly stronger" than `clearLeakedProviderIdentity`; deleting that helper
      without this rule in place would send a user's shell `ANTHROPIC_API_KEY` to a resolved
      third-party endpoint. Assert the Z.ai and ollama-cloud cases on the real chat/one-shot path.
+  6. **The chat-scope reader's implementation, registration, constructor parameter and `@inject`
+     all land in one commit** (D-037). PR-1 ships none of them: the token and the
+     `ChatScopeProviderReader` interface are declared, `providerIdOf` refuses a `chat-session`
+     scope by name, and there is no `chatProviders` parameter. Two constraints force the single
+     commit — di-lint requires every `@inject` token to have a registration and grants
+     `isOptional` no exemption (`tools/di-lint/check-injects.ts:783-791`), and an *undecorated*
+     optional interface parameter makes tsyringe fail the construction under a spec build
+     ("TypeInfo not known for Object"), so there is no intermediate state that passes both.
+     The reader must read the chat session's declared provider — **not**
+     `ProviderModelsService.resolveActiveProviderId()`, which answers from the global active-auth
+     state this task exists to stop depending on. Restore the two tests PR-1 removed:
+     resolve-through-the-reader, and refuse a workspace with no declared provider.
+  7. **Settle whether `chat-session` should carry `providerId` instead of using a reader.** Raised
+     by criterion 4's staleness: the chat-session cache key is `sessionId:workspacePath` with no
+     provider component, and the caller that will invoke `resolve()` on the chat path already
+     knows the provider. Carrying it on the scope, as every other `AuthScope` kind does, would
+     make the key self-invalidating on a provider switch and delete the reader indirection
+     entirely. **Not decided here** — it changes the Gate-2 shape of `AuthScope`, so it needs the
+     parent and the user, not a batch author. Record the answer before writing the reader.
 
 ### B12 — `secureMcpServersDelivery` stops being able to widen an env
 
