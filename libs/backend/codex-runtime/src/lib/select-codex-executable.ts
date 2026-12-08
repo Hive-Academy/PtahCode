@@ -60,7 +60,10 @@ export function isCodexVersionSupported(version: string, minimum = CODEX_MIN_SUP
 
 export class CodexExecutableUnavailableError extends Error {
   constructor(minimum: string) {
-    super(`No supported Codex is available. Install Codex ${minimum} or newer, or update Ptah's bundled Codex.`);
+    // No "or update Ptah's bundled Codex" any more: Ptah ships no Codex copy
+    // (`.ptah/specs/drop-bundled-codex-sdk/`), so installing or updating the
+    // CLI is the only remedy this message can honestly offer.
+    super(`No supported Codex is available. Install Codex ${minimum} or newer.`);
     this.name = 'CodexExecutableUnavailableError';
   }
 }

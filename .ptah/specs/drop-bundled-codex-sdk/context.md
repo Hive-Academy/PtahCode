@@ -191,6 +191,54 @@ needs them to build, typecheck or test) plus `nx build ptah-electron` +
 carrying `@openai/codex`. A full `electron:package` run is the only thing that
 measures the installer delta.
 
+## Commit 2 review
+
+An independent logic review found no Critical issues and no runtime path that
+breaks; it traced `selectCodexExecutable`, `CodexSelectionSnapshot` and every
+`createNodeCodexExecutableProbes` caller for the "no bundle, nothing installed"
+case. `bundle()` swallows a throw, `selectCodexExecutable` ends in
+`CodexExecutableUnavailableError`, and the readiness reader
+(`codex-readiness.reader.ts:182`), background runner
+(`codex-background-runner.ts:167`) and lane adapter
+(`codex-app-server-lane.adapter.ts`) each map that to a missing/not-installed
+state.
+
+Fixed from that review: `CodexExecutableUnavailableError` still told the user to
+"update Ptah's bundled Codex", a remedy that no longer exists.
+
+### Known follow-ups, deliberately not in this PR
+
+- **`bundledCandidate` is only filtered to the bundle root in Electron.**
+  `register-providers.ts:72`,
+  `cli-engine/src/lib/codex-lane-runtime-composition.ts:105`,
+  `codex-app-server-lane-binary.ts:22` and `scripts/codex-start-probe.ts:204`
+  pass the unfiltered `resolveCodexNativeBinaryPath()`, which also probes npm
+  global roots and the detected CLI path. Those hosts can therefore label a
+  user's own global install as `source: 'bundled'`. Pre-existing, now the only
+  way `bundled` can appear, and cosmetic: the path is real and runnable, only the
+  label and the "using bundled Codex" wording are wrong. Passing
+  `async () => undefined` there would be the strict fix, but it would also drop
+  support for a Codex installed in a global root that is not on PATH — a real
+  regression for those users. Left alone on purpose.
+- **Dead-but-harmless `'bundled'` UI and strings:**
+  `provider-panel.component.ts:155`, `codex-chat-turn-stream.ts:596`,
+  `cli-matrix-rows.ts:379`, and the fixtures in
+  `provider-panel.component.spec.ts:73`, `ready-connection-step.page.spec.ts:185`
+  and `provider-readiness.derive.spec.ts`. They cover a state Electron can no
+  longer reach but still pass, and the non-Electron hosts above can still produce
+  it.
+- **No packed-output check.** Nothing asserts what the installer actually
+  contains, before or after this change. A `verify-packed-native.js`-style check
+  for the absence of `app.asar.unpacked/node_modules/@openai/` is the real guard.
+
+### Unrelated pre-existing failure seen while verifying
+
+`codex-runtime.spec.ts` "registers the enabled skill catalog only while its chat
+context is open" fails locally with "Codex context could not be opened". It fails
+identically with this branch's changes reverted to `HEAD`, so it is not caused by
+this work; it looks load-sensitive (it was run alongside a dev instance and a
+build). CI is the arbiter.
+
 ## PR #1724
 
 Touches `package.json` and `package-lock.json` only (0.171.0 -> 0.174.0 for all
