@@ -1976,25 +1976,39 @@ edits `api-key.strategy.ts:594-597`, `:607-608` or `:652-653`.**
      the strip base "strictly stronger" than `clearLeakedProviderIdentity`; deleting that helper
      without this rule in place would send a user's shell `ANTHROPIC_API_KEY` to a resolved
      third-party endpoint. Assert the Z.ai and ollama-cloud cases on the real chat/one-shot path.
-  6. **The chat-scope reader's implementation, registration, constructor parameter and `@inject`
-     all land in one commit** (D-037). PR-1 ships none of them: the token and the
-     `ChatScopeProviderReader` interface are declared, `providerIdOf` refuses a `chat-session`
-     scope by name, and there is no `chatProviders` parameter. Two constraints force the single
-     commit — di-lint requires every `@inject` token to have a registration and grants
-     `isOptional` no exemption (`tools/di-lint/check-injects.ts:783-791`), and an *undecorated*
-     optional interface parameter makes tsyringe fail the construction under a spec build
-     ("TypeInfo not known for Object"), so there is no intermediate state that passes both.
-     The reader must read the chat session's declared provider — **not**
-     `ProviderModelsService.resolveActiveProviderId()`, which answers from the global active-auth
-     state this task exists to stop depending on. Restore the two tests PR-1 removed:
-     resolve-through-the-reader, and refuse a workspace with no declared provider.
-  7. **Settle whether `chat-session` should carry `providerId` instead of using a reader.** Raised
-     by criterion 4's staleness: the chat-session cache key is `sessionId:workspacePath` with no
-     provider component, and the caller that will invoke `resolve()` on the chat path already
-     knows the provider. Carrying it on the scope, as every other `AuthScope` kind does, would
-     make the key self-invalidating on a provider switch and delete the reader indirection
-     entirely. **Not decided here** — it changes the Gate-2 shape of `AuthScope`, so it needs the
-     parent and the user, not a batch author. Record the answer before writing the reader.
+  6. **~~The chat-scope reader lands in one commit~~ — SUPERSEDED by criterion 7's decision
+     (D-049). There is no reader.** `chat-session` carries `providerId`, so the whole
+     `ChatScopeProviderReader` indirection is **deleted**, not implemented: the token, the
+     interface, its registration, the constructor parameter and the `@inject` all go away, and
+     `providerIdOf` reads `scope.providerId` like every other kind. D-037's single-commit
+     constraint dissolves with it — there is no token to register and no `@inject` for di-lint to
+     police, which removes the hardest sequencing constraint B11 had. What survives from this
+     criterion is the **substantive** requirement it protected: the provider for a chat scope must
+     come from the chat session's declared provider, resolved at the call site that builds the
+     scope, and **never** from `ProviderModelsService.resolveActiveProviderId()`, which answers
+     from the global active-auth state this task exists to stop depending on. Assert that: the
+     chat path builds its scope from the session's declared provider, and a workspace with no
+     declared provider is refused at scope construction rather than resolved against a guess.
+  7. **DECIDED — `chat-session` carries `providerId`** (D-049, orchestrator decision of
+     2026-12-08; the user may overturn it). Every `AuthScope` kind now names its provider, so:
+     - `AuthScope`'s `chat-session` variant gains `providerId`, which puts **`AuthScope` itself and
+       `authScopeCacheKey` into B11's write set** (`libs/backend/agent-sdk`), alongside the PR-1
+       declarations of `CHAT_SCOPE_PROVIDER_READER` and `ChatScopeProviderReader` that B11 deletes.
+     - the cache key becomes **self-invalidating** on a provider switch by construction. D-042's
+       defensive `` `${authScopeCacheKey(scope)}:${providerId}` `` suffix in
+       `ProviderEnvResolver.resolve` becomes redundant for this kind; keep or drop it as an
+       implementation detail, but if it is dropped, the test D-042 added must keep passing through
+       the scope's own `providerId` instead of being deleted.
+     - `providerIdOf` loses its `chat-session` special case entirely and becomes total over the
+       union, which is what makes the exhaustiveness proof meaningful.
+     - the two tests PR-1 removed are **not** restored as written — they tested the reader. Replace
+       them with scope-level equivalents per criterion 6.
+
+     Rationale, recorded because it reverses a Gate-2 shape: the reader existed only to recover
+     information the call site already had, and it bought that recovery with a DI token, a
+     registration, an `@inject`, a cache-staleness window and an asymmetry in the `AuthScope`
+     union. It is an internal type-shape choice with no user-visible capability change, which is
+     why it was not user-reserved.
 
 ### B12 — `secureMcpServersDelivery` stops being able to widen an env
 
