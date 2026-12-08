@@ -47,14 +47,14 @@ export type CliSetupGuidePhase = 'missing' | 'signed-out' | 'ready';
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [PtahButtonDirective, CopyTextButtonComponent],
   template: `
-    <section class="flex flex-col gap-3 text-sm" data-testid="cli-setup-guide">
+    <section class="flex flex-col gap-[var(--ptah-space-3)] text-sm" data-testid="cli-setup-guide">
       <p class="text-base-content-muted" data-testid="cli-setup-account">
         {{ entry().accountRequirement }}
       </p>
 
       @if (phase() === 'missing') {
         @if (canInstall()) {
-          <div class="flex flex-wrap items-center gap-2">
+          <div class="flex flex-wrap items-center gap-[var(--ptah-gap-controls)]">
             <button
               ptahButton
               variant="primary"
@@ -84,7 +84,7 @@ export type CliSetupGuidePhase = 'missing' | 'signed-out' | 'ready';
         }
         @if (lines().length > 0) {
           <div
-            class="rounded border border-base-300 bg-base-200 p-2 font-mono text-xs [overflow-wrap:anywhere]"
+            class="rounded border border-base-300 bg-base-200 p-[var(--ptah-gap-controls)] font-mono text-xs [overflow-wrap:anywhere]"
             aria-live="polite"
             aria-label="Installer output"
             data-testid="cli-setup-log"
@@ -119,6 +119,7 @@ export type CliSetupGuidePhase = 'missing' | 'signed-out' | 'ready';
             type="button"
             class="self-start"
             data-testid="cli-setup-sign-in"
+            [disabled]="signInPending()"
             (click)="signIn()"
           >
             Use a terminal instead
@@ -130,6 +131,8 @@ export type CliSetupGuidePhase = 'missing' | 'signed-out' | 'ready';
             type="button"
             class="self-start"
             data-testid="cli-setup-sign-in"
+            [busy]="signInPending()"
+            [disabled]="signInPending()"
             (click)="signIn()"
           >
             Sign in
@@ -141,7 +144,7 @@ export type CliSetupGuidePhase = 'missing' | 'signed-out' | 'ready';
         @if (!terminalIsSecondary() || signInOpened()) {
           <div>
             <p class="font-semibold">What happens next</p>
-            <ol class="mt-1 list-decimal space-y-1 pl-5" data-testid="cli-setup-next-steps">
+            <ol class="mt-[var(--ptah-gap-label)] list-decimal space-y-[var(--ptah-gap-label)] pl-[var(--ptah-space-6)]" data-testid="cli-setup-next-steps">
               @for (step of entry().signIn.nextSteps; track $index) {
                 <li>{{ step }}</li>
               }
@@ -158,11 +161,11 @@ export type CliSetupGuidePhase = 'missing' | 'signed-out' | 'ready';
           <p class="text-base-content-muted">
             Open a terminal, paste the command for your system and press Enter.
           </p>
-          <ul class="mt-1 flex flex-col gap-2">
+          <ul class="mt-[var(--ptah-gap-label)] flex flex-col gap-[var(--ptah-gap-controls)]">
             @for (row of entry().manualCommands; track row.id) {
-              <li class="rounded border border-base-300 p-2">
+              <li class="rounded border border-base-300 p-[var(--ptah-gap-controls)]">
                 <p class="text-xs text-base-content-muted">{{ row.label }}</p>
-                <div class="flex items-center gap-2">
+                <div class="flex items-center gap-[var(--ptah-gap-controls)]">
                   <code class="min-w-0 flex-1 break-all">{{ row.command }}</code>
                   <ptah-copy-text-button
                     [text]="row.command"
@@ -184,9 +187,9 @@ export type CliSetupGuidePhase = 'missing' | 'signed-out' | 'ready';
           data-testid="cli-setup-docs"
           >Open the official {{ entry().displayName }} guide</a
         >
-        <details class="rounded border border-base-300 p-2" data-testid="cli-setup-troubleshooting">
+        <details class="rounded border border-base-300 p-[var(--ptah-gap-controls)]" data-testid="cli-setup-troubleshooting">
           <summary class="cursor-pointer">Troubleshooting</summary>
-          <ul class="mt-1 list-disc space-y-1 pl-5">
+          <ul class="mt-[var(--ptah-gap-label)] list-disc space-y-[var(--ptah-gap-label)] pl-[var(--ptah-space-6)]">
             @for (tip of tips(); track $index) {
               <li>{{ tip }}</li>
             }
@@ -213,7 +216,10 @@ export class CliSetupGuideComponent implements OnInit {
   private readonly startFailure = signal<CliInstallStartFailure | null>(null);
   private readonly signInFailure = signal<CliSignInFailure | null>(null);
   protected readonly signInOpened = signal(false);
+  /** True while a terminal launch request is in flight; blocks a second launch. */
+  protected readonly signInPending = signal(false);
   private watching = false;
+  private destroyed = false;
   private lastRecheckedRun: string | null = null;
 
   protected readonly entry = computed(() => cliSetupEntry(this.providerId()));
@@ -273,6 +279,9 @@ export class CliSetupGuideComponent implements OnInit {
         if (state.errorCode === 'kill-failed') {
           return 'Ptah could not stop the installer. It may still be running. Close it in Task Manager, Activity Monitor or your system monitor, then check again.';
         }
+        if (state.errorCode === 'verification-incomplete') {
+          return `The installer finished, but Ptah could not finish checking for ${this.entry().startCommand}. Wait a moment, then check again.`;
+        }
         if (state.errorCode === 'not-found-after-install') {
           return `The installer finished, but Ptah cannot find ${this.entry().startCommand} yet. Restart Ptah, then check again.`;
         }
@@ -302,6 +311,7 @@ export class CliSetupGuideComponent implements OnInit {
 
   constructor() {
     inject(DestroyRef).onDestroy(() => {
+      this.destroyed = true;
       if (this.watching) this.service.stopWatch(this.providerId());
     });
     effect(() => {
@@ -335,9 +345,21 @@ export class CliSetupGuideComponent implements OnInit {
   }
 
   protected async signIn(): Promise<void> {
+    // Synchronous guard: a second click before the launch reply would open a
+    // second terminal, and neither the host nor the launcher deduplicates.
+    if (this.signInPending()) return;
+    this.signInPending.set(true);
     this.signInFailure.set(null);
     const id = this.providerId();
-    const result = await this.service.openSignIn(id);
+    let result: Awaited<ReturnType<CliSetupService['openSignIn']>>;
+    try {
+      result = await this.service.openSignIn(id);
+    } finally {
+      this.signInPending.set(false);
+    }
+    // Closed while the launch was pending: the destroy hook saw no watch, so
+    // starting one now would outlive this guide.
+    if (this.destroyed) return;
     if (!result.ok) {
       this.signInFailure.set(result.reason);
       return;

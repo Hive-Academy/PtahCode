@@ -228,6 +228,27 @@ describe('addPathDirectories', () => {
     );
   });
 
+  it('keeps existing empty PATH components exactly', () => {
+    const present = path.join(root, 'bin');
+    realFs.mkdirSync(present);
+    const before = `${path.join(root, 'a')}${path.delimiter}${path.delimiter}${path.join(root, 'b')}${path.delimiter}`;
+    process.env['PATH'] = before;
+    const { addPathDirectories } = loadModule();
+
+    expect(addPathDirectories([present])).toBe(true);
+    expect(process.env['PATH']).toBe(`${before}${path.delimiter}${present}`);
+  });
+
+  it('sets PATH to the added directories when PATH is absent', () => {
+    const present = path.join(root, 'bin');
+    realFs.mkdirSync(present);
+    delete process.env['PATH'];
+    const { addPathDirectories } = loadModule();
+
+    expect(addPathDirectories([present])).toBe(true);
+    expect(process.env['PATH']).toBe(present);
+  });
+
   it('skips a path that is a file, not a directory', () => {
     const file = path.join(root, 'claude');
     realFs.writeFileSync(file, '');

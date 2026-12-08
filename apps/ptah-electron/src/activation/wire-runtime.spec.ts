@@ -37,6 +37,7 @@ import {
 } from '@ptah-extension/skill-synthesis';
 
 import {
+  captureCliInstallRunner,
   captureShutdownHandles,
   isBackgroundLearningPaused,
   logBootDegradationSummary,
@@ -84,6 +85,13 @@ describe('shutdown handle capture', () => {
     const coordinator = new BootCoordinator();
     captureShutdownHandles(rootContainer.createChildContainer(), coordinator, { warn: jest.fn() });
     expect(coordinator.refs.treeSitterParser).toBeNull();
+  });
+});
+
+describe('CLI install runner capture', () => {
+  it('leaves the ref null when no runner is registered', () => {
+    const coordinator = new BootCoordinator();
+    captureCliInstallRunner(rootContainer.createChildContainer(), coordinator, { warn: jest.fn() });
     expect(coordinator.refs.cliInstallRunner).toBeNull();
   });
 
@@ -94,7 +102,7 @@ describe('shutdown handle capture', () => {
     // SdkPtahCliRegistry note above for why the lib is not imported here).
     container.register(Symbol.for('CliInstallRunner'), { useValue: runner });
     const coordinator = new BootCoordinator();
-    captureShutdownHandles(container, coordinator, { warn: jest.fn() });
+    captureCliInstallRunner(container, coordinator, { warn: jest.fn() });
     expect(coordinator.refs.cliInstallRunner).toBe(runner);
     expect(runner.terminateAll).not.toHaveBeenCalled();
   });
@@ -109,7 +117,7 @@ describe('shutdown handle capture', () => {
       },
     });
     const coordinator = new BootCoordinator();
-    captureShutdownHandles(container, coordinator, logger);
+    captureCliInstallRunner(container, coordinator, logger);
     expect(coordinator.refs.cliInstallRunner).toBeNull();
     expect(logger.warn).toHaveBeenCalledWith(
       '[Ptah Electron] CLI install runner eager resolve failed (non-fatal)', failure);

@@ -235,6 +235,40 @@ describe('CliSetupGuideComponent', () => {
     expect(service.stopWatch).toHaveBeenCalledWith('kimi-cli');
   });
 
+  it('blocks a second sign-in launch while the first is pending, then allows a retry', async () => {
+    let resolve!: (value: { ok: true }) => void;
+    service.openSignIn.mockReturnValue(new Promise((r) => (resolve = r)));
+    render('copilot-cli', 'signed-out');
+    const button = () => byTestId('cli-setup-sign-in') as HTMLButtonElement;
+    button().click();
+    fixture.detectChanges();
+    expect(button().disabled).toBe(true);
+    fixture.componentInstance['signIn']();
+    expect(service.openSignIn).toHaveBeenCalledTimes(1);
+    resolve({ ok: true });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(button().disabled).toBe(false);
+    service.openSignIn.mockResolvedValue({ ok: true });
+    button().click();
+    await fixture.whenStable();
+    expect(service.openSignIn).toHaveBeenCalledTimes(2);
+  });
+
+  it('starts no watch when destroyed while the launch is pending', async () => {
+    let resolve!: (value: { ok: true }) => void;
+    service.openSignIn.mockReturnValue(new Promise((r) => (resolve = r)));
+    render('kimi-cli', 'signed-out');
+    fixture.componentRef.setInput('signInCheck', async () => false);
+    byTestId('cli-setup-sign-in')?.click();
+    fixture.destroy();
+    resolve({ ok: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(service.watchSignIn).not.toHaveBeenCalled();
+    expect(service.stopWatch).not.toHaveBeenCalled();
+  });
+
   it('shows only the account requirement when ready', () => {
     render('claude-cli', 'ready');
     expect(byTestId('cli-setup-account')).not.toBeNull();

@@ -39,6 +39,7 @@ const ERROR_CODES = [
   'spawn-failed',
   'exit-nonzero',
   'not-found-after-install',
+  'verification-incomplete',
   'kill-failed',
 ] as const;
 

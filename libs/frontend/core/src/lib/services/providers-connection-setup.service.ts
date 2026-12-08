@@ -203,7 +203,12 @@ export class ProvidersConnectionSetupService {
   ): Promise<void> {
     // A silent check (the CLI guide's background sign-in poll) shows no loading state.
     const silent = options?.silent === true && action === 'cli-check';
-    const generation = ++this.externalAuthGeneration;
+    // A silent poll joins a visible check that is already running: that check's
+    // result is the answer the poll waits for. It never takes ownership either,
+    // so it cannot supersede a visible check that starts after it; it only reads
+    // the generation, and a visible check started meanwhile makes it discard.
+    if (silent && this.externalAuthStore.visibleInFlight > 0) return;
+    const generation = silent ? this.externalAuthGeneration : ++this.externalAuthGeneration;
     const empty: ProvidersExternalAuth = {
       providerId,
       signInState: 'idle',

@@ -755,6 +755,11 @@ export interface CliDetectionResult {
   readonly version?: string;
   readonly codexSource?: 'installed' | 'bundled';
   readonly codexReason?: string;
+  /**
+   * The probe could not finish (an older probe's child is still alive), so
+   * `installed: false` means "unknown", not "absent".
+   */
+  readonly probeIncomplete?: boolean;
   /** Best messaging mechanism this CLI offers for a message sent to a live agent. */
   readonly messagingMode: AgentMessagingCapability;
   /** Ptah CLI agent registry ID (only set when cli === 'ptah-cli') */

@@ -636,3 +636,19 @@ describe('post-window — the boot guards end with the boot (TASK_2026_556)', ()
     expect(catchBody).toContain('disarmBootGuards()');
   });
 });
+
+describe('CLI install runner shutdown capture (TASK_2026_2421 review)', () => {
+  it('captures the runner before the RPC surface that exposes agent:installCli is registered', () => {
+    const preWindow = SOURCE.slice(
+      at('export async function wireRuntimePreWindow('),
+    );
+    expect(at('captureCliInstallRunner(container, coordinator', preWindow)).toBeLessThan(
+      at('registerRpcSurface(', preWindow),
+    );
+    // Not re-captured after the heavy boot, where a quit during boot missed it.
+    const shutdownCapture = SOURCE.slice(
+      at('export function captureShutdownHandles('),
+    );
+    expect(shutdownCapture).not.toContain('CLI_INSTALL_RUNNER');
+  });
+});

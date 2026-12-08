@@ -187,7 +187,9 @@ export interface BootRefs extends ThothRuntimeRefs {
    * `CLI_AGENT_RUNTIME_TOKENS.CLI_INSTALL_RUNNER` (TASK_2026_2421).
    * `terminateAll()` is synchronous: it kills every running native installer
    * tree (detached POSIX groups outlive the app otherwise) and writes nothing.
-   * Captured eagerly for the same reason as {@link cliRegistry}.
+   * Captured eagerly for the same reason as {@link cliRegistry}, and earlier
+   * than the other handles: before the RPC surface that exposes
+   * `agent:installCli` is registered (`captureCliInstallRunner`).
    */
   cliInstallRunner: { terminateAll: () => void } | null;
   /** Per-workspace isolated provider-proxy pool; shutdown-wide backstop. */

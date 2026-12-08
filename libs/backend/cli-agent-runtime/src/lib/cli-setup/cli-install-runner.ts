@@ -6,18 +6,23 @@
  * keyed by provider id and OS — never from RPC params — and every spawn is an
  * argv array:
  *
- *  - POSIX script: `<bash|sh> -c 'set -o pipefail …; curl -fsSL "$1" | <bash|sh>'
- *    ptah-install <scriptUrl>`. The script text is constant; the URL arrives as
- *    the positional `$1`, so it is never parsed as shell.
+ *  - POSIX script: `<bash|sh> -c '… curl -fsSL "$1" | <bash|sh>' ptah-install
+ *    <scriptUrl>`. The script text is constant; the URL arrives as the
+ *    positional `$1`, so it is never parsed as shell.
  *  - Windows script: `powershell.exe -EncodedCommand <base64 UTF-16LE>` of a
  *    constant `irm '<url>' | iex` (the `claude-login-console.ts` precedent).
  *  - Windows winget: `winget install --id <constant id> --exact …`.
+ *
+ * The installer gets an allowlisted environment ({@link installerEnvironment}),
+ * never the full process env, which can hold provider secrets.
  *
  * One run per provider. Output is ANSI-stripped, capped (200 lines × 500
  * chars) and pushed at most every {@link CLI_INSTALL_FLUSH_MS}. Cancel and the
  * {@link CLI_INSTALL_TIMEOUT_MS} timeout kill the whole process tree. A clean
  * exit adds the install folders to PATH and re-runs detection, which decides
- * success. Output lines are never logged.
+ * success; the timeout also bounds that detection. A run whose kill failed
+ * stays owned until its installer closes: no second start, and the quit kill
+ * still reaches it. Output lines are never logged.
  */
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -43,6 +48,7 @@ import {
 import type { Logger } from '@ptah-extension/vscode-core';
 import { stripAnsiCodes } from '../cli-agents/cli-adapters/cli-adapter.utils';
 import { cliInstallDirectories } from './cli-install-dirs';
+import { installerEnvironment } from './cli-install-env';
 import {
   findInstalledCli,
   type CliSetupDetectionDeps,
@@ -53,10 +59,17 @@ export const CLI_INSTALL_FLUSH_MS = 150;
 export const CLI_INSTALL_MAX_LINES = 200;
 export const CLI_INSTALL_MAX_LINE_CHARS = 500;
 
+/**
+ * `pipefail` where the shell has it. Tried in a subshell first: dash (the
+ * `/bin/sh` of Debian and Ubuntu) exits on an unknown `set` option, and a
+ * `2>/dev/null` redirect does not stop that.
+ */
+const PIPEFAIL = '(set -o pipefail) 2>/dev/null && set -o pipefail;';
+
 /** Constant POSIX script; the installer URL is its `$1`. */
 const POSIX_SCRIPT = {
-  'posix-curl-bash': 'set -o pipefail 2>/dev/null; curl -fsSL "$1" | bash',
-  'posix-curl-sh': 'set -o pipefail 2>/dev/null; curl -fsSL "$1" | sh',
+  'posix-curl-bash': `${PIPEFAIL} curl -fsSL "$1" | bash`,
+  'posix-curl-sh': `${PIPEFAIL} curl -fsSL "$1" | sh`,
 } as const;
 
 export type CliInstallStateListener = (state: CliInstallState) => void;
@@ -95,6 +108,8 @@ interface ActiveRun {
   closed: boolean;
   /** The installer's exit code, once it closed. */
   closeCode: number | null;
+  /** Post-install detection, started once after a clean exit. */
+  verification: Promise<void> | null;
   /** Set once the run reached a final status; later events are ignored. */
   finished: boolean;
 }
@@ -115,6 +130,11 @@ export class CliInstallRunner {
   /** The last state per provider, kept until the app exits. */
   private readonly states = new Map<CliSetupProviderId, CliInstallState>();
   private readonly active = new Map<CliSetupProviderId, ActiveRun>();
+  /**
+   * Runs published as `kill-failed` whose installer has not closed: it may
+   * still be running, so it blocks a new start and is killed at quit.
+   */
+  private readonly unkilled = new Map<CliSetupProviderId, ActiveRun>();
   /** Providers between the start call and the spawn (pre-checks running). */
   private readonly starting = new Set<CliSetupProviderId>();
   private killPreloaded = false;
@@ -153,7 +173,11 @@ export class CliInstallRunner {
     const installer = nativeInstallerFor(providerId, this.platform);
     if (!installer) return { ok: false, reason: 'no-installer' };
     if (this.quitting) return { ok: false, reason: 'unavailable' };
-    if (this.active.has(providerId) || this.starting.has(providerId)) {
+    if (
+      this.active.has(providerId) ||
+      this.starting.has(providerId) ||
+      this.unkilled.has(providerId)
+    ) {
       return { ok: false, reason: 'already-running' };
     }
 
@@ -210,27 +234,36 @@ export class CliInstallRunner {
       this.deps.logger.info(`[cli-setup] install ${providerId} abandoned at quit`);
       // Closed and only re-detecting: nothing left to kill.
       if (run.closed) continue;
-      const onError = (error: unknown): void => {
-        this.deps.logger.warn(
-          `[cli-setup] install ${providerId} quit kill failed`,
-          error instanceof Error ? error : new Error(String(error)),
-        );
-      };
-      const pid = run.handle.pid;
-      // A rejection is reported like a kill error, never left unhandled.
-      if (pid !== undefined) {
-        // degradation-audit: reported - onError logs the quit kill failure at warn.
-        this.killTree(pid, 'SIGKILL', onError).catch(onError);
-      } else {
-        // degradation-audit: reported - onError logs the quit kill failure at warn.
-        run.handle.whenSpawned
-          .then((spawnedPid) =>
-            spawnedPid === null
-              ? undefined
-              : this.killTree(spawnedPid, 'SIGKILL', onError),
-          )
-          .catch(onError);
-      }
+      this.killAtQuit(providerId, run);
+    }
+    // A failed cancel or timeout kill: the installer may still be running.
+    for (const [providerId, run] of [...this.unkilled]) {
+      this.unkilled.delete(providerId);
+      if (!run.closed) this.killAtQuit(providerId, run);
+    }
+  }
+
+  private killAtQuit(providerId: CliSetupProviderId, run: ActiveRun): void {
+    const onError = (error: unknown): void => {
+      this.deps.logger.warn(
+        `[cli-setup] install ${providerId} quit kill failed`,
+        error instanceof Error ? error : new Error(String(error)),
+      );
+    };
+    const pid = run.handle.pid;
+    // A rejection is reported like a kill error, never left unhandled.
+    if (pid !== undefined) {
+      // degradation-audit: reported - onError logs the quit kill failure at warn.
+      this.killTree(pid, 'SIGKILL', onError).catch(onError);
+    } else {
+      // degradation-audit: reported - onError logs the quit kill failure at warn.
+      run.handle.whenSpawned
+        .then((spawnedPid) =>
+          spawnedPid === null
+            ? undefined
+            : this.killTree(spawnedPid, 'SIGKILL', onError),
+        )
+        .catch(onError);
     }
   }
 
@@ -320,7 +353,7 @@ export class CliInstallRunner {
         command: command.command,
         args: command.args,
         cwd: this.homeDir,
-        env: this.env,
+        env: installerEnvironment(this.env),
         // POSIX: own process group, so the tree kill reaches curl and the shell.
         detached: this.platform !== 'win32',
       });
@@ -362,6 +395,7 @@ export class CliInstallRunner {
       stopping: false,
       closed: false,
       closeCode: null,
+      verification: null,
       finished: false,
     };
     this.active.set(providerId, run);
@@ -382,11 +416,23 @@ export class CliInstallRunner {
     handle.once('close', (code) => {
       run.closed = true;
       run.closeCode = code;
+      if (this.unkilled.get(providerId) === run) {
+        // The installer whose kill failed has exited: the provider is free.
+        this.unkilled.delete(providerId);
+        this.deps.logger.info(`[cli-setup] install ${providerId} closed after a failed kill`);
+      }
       if (run.stopping) return;
       void this.onClose(providerId, run, code);
     });
     run.timeoutTimer = setTimeout(() => {
       run.timeoutTimer = null;
+      if (run.closed) {
+        // The installer exited; only post-install detection is pending. The
+        // deadline ends the run, and a later detection result is ignored.
+        this.flushPartialLines(run);
+        this.finish(providerId, run, 'timeout', { exitCode: run.closeCode });
+        return;
+      }
       void this.stop(providerId, run, 'timeout');
     }, this.timeoutMs);
     run.timeoutTimer.unref?.();
@@ -439,7 +485,17 @@ export class CliInstallRunner {
     }
   }
 
-  private async onClose(
+  /** Decide the outcome from the exit; detection runs at most once per run. */
+  private onClose(
+    providerId: CliSetupProviderId,
+    run: ActiveRun,
+    code: number | null,
+  ): Promise<void> {
+    run.verification ??= this.verifyAfterClose(providerId, run, code);
+    return run.verification;
+  }
+
+  private async verifyAfterClose(
     providerId: CliSetupProviderId,
     run: ActiveRun,
     code: number | null,
@@ -457,6 +513,7 @@ export class CliInstallRunner {
       cliInstallDirectories(this.platform, this.env, this.homeDir, [providerId]),
     );
     let installed = false;
+    let verified = true;
     try {
       installed =
         (await findInstalledCli(
@@ -466,8 +523,10 @@ export class CliInstallRunner {
           { allowBundledCodex: false },
         )) !== null;
     } catch (error: unknown) {
-      // degradation-audit: reported — the re-scan failed, so the binary
-      // cannot be confirmed; the run ends as not-found and the log says why.
+      // degradation-audit: reported — the re-scan failed or could not finish
+      // probing, so the binary is neither confirmed nor ruled out; the run
+      // ends as verification-incomplete (the guide asks to check again).
+      verified = false;
       this.deps.logger.warn(
         `[cli-setup] install ${providerId} re-detection failed`,
         error instanceof Error ? error : new Error(String(error)),
@@ -475,6 +534,11 @@ export class CliInstallRunner {
     }
     if (installed) {
       this.finish(providerId, run, 'succeeded', { exitCode: 0 });
+    } else if (!verified) {
+      this.finish(providerId, run, 'failed', {
+        exitCode: 0,
+        errorCode: 'verification-incomplete',
+      });
     } else {
       this.finish(providerId, run, 'failed', {
         exitCode: 0,
@@ -487,7 +551,8 @@ export class CliInstallRunner {
    * Cancel or timeout: kill the tree first, then publish. `cancelled` /
    * `timeout` is published only once the kill is confirmed; a kill that
    * reports an error (EPERM, failed `taskkill`) leaves the installer possibly
-   * alive, so the run ends as `failed` / `kill-failed` and this resolves false.
+   * alive, so the run ends as `failed` / `kill-failed`, stays owned until the
+   * installer closes, and this resolves false.
    */
   private async stop(
     providerId: CliSetupProviderId,
@@ -496,8 +561,6 @@ export class CliInstallRunner {
   ): Promise<boolean> {
     if (run.finished || run.stopping) return false;
     run.stopping = true;
-    if (run.timeoutTimer !== null) clearTimeout(run.timeoutTimer);
-    run.timeoutTimer = null;
     let killError: unknown = null;
     try {
       const pid = await run.handle.whenSpawned;
@@ -506,9 +569,18 @@ export class CliInstallRunner {
       if (run.closed) {
         // The installer exited on its own before the kill: its pid may belong
         // to another process by now, and its real exit decides the outcome.
+        // The timeout timer stays armed, so it still bounds that detection;
+        // a timeout reaching here has already spent its deadline.
+        if (status === 'timeout') {
+          this.flushPartialLines(run);
+          this.finish(providerId, run, 'timeout', { exitCode: run.closeCode });
+          return true;
+        }
         await this.onClose(providerId, run, run.closeCode);
         return false;
       }
+      if (run.timeoutTimer !== null) clearTimeout(run.timeoutTimer);
+      run.timeoutTimer = null;
       if (pid !== null) {
         await this.killTree(pid, 'SIGKILL', (error: unknown) => {
           killError ??= error;
@@ -525,6 +597,8 @@ export class CliInstallRunner {
         killError instanceof Error ? killError : new Error(String(killError)),
       );
       this.flushPartialLines(run);
+      // Published as failed, but the process stays owned until it closes.
+      if (!run.closed) this.unkilled.set(providerId, run);
       this.finish(providerId, run, 'failed', { errorCode: 'kill-failed' });
       return false;
     }

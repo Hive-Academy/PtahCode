@@ -40,6 +40,12 @@ describe('CliSignInLauncher', () => {
     expect(t.launch).toHaveBeenCalledWith(t.spawner, '/home/me/.local/bin/agy', '/home/me', 'linux');
   });
 
+  it('a probe that could not finish is not-installed, not a thrown RPC', async () => {
+    const t = setup({ row: row('kimi', { installed: false, probeIncomplete: true }) });
+    await expect(t.launcher.open('kimi-cli')).resolves.toEqual({ ok: false, reason: 'not-installed' });
+    expect(t.launch).not.toHaveBeenCalled();
+  });
+
   it.each(['win32', 'darwin', 'linux'] as const)('passes the host OS (%s) to the terminal launch', async (platform) => {
     const t = setup({ row: row('kimi') }, { platform });
     await t.launcher.open('kimi-cli');
@@ -51,6 +57,23 @@ describe('CliSignInLauncher', () => {
     await expect(t.launcher.open('claude-cli')).resolves.toEqual({ ok: true });
     expect(t.claudeDetector.clearCache).toHaveBeenCalled();
     expect(t.launch).toHaveBeenCalledWith(t.spawner, '/home/me/.local/bin/claude', '/home/me', 'linux');
+  });
+
+  it('Claude: a bare command name is resolved on PATH before the launch', async () => {
+    const resolveOnPath = jest.fn(async () => '/usr/local/bin/claude-code');
+    const t = setup({ claude: { path: 'claude-code' } }, { resolveOnPath });
+    await expect(t.launcher.open('claude-cli')).resolves.toEqual({ ok: true });
+    expect(resolveOnPath).toHaveBeenCalledWith('claude-code');
+    expect(t.launch).toHaveBeenCalledWith(t.spawner, '/usr/local/bin/claude-code', '/home/me', 'linux');
+  });
+
+  it('an absolute path is launched as is, without a PATH lookup', async () => {
+    const resolveOnPath = jest.fn(async () => 'C:\\elsewhere\\claude.exe');
+    const exe = 'C:\\Users\\me\\.local\\bin\\claude.exe';
+    const t = setup({ claude: { path: exe } }, { platform: 'win32', resolveOnPath });
+    await t.launcher.open('claude-cli');
+    expect(resolveOnPath).not.toHaveBeenCalled();
+    expect(t.launch).toHaveBeenCalledWith(t.spawner, exe, '/home/me', 'win32');
   });
 
   it('Codex: the bundled copy is a valid sign-in target', async () => {
@@ -84,10 +107,21 @@ describe('CliSignInLauncher', () => {
 
 describe('cliInstallDirectories', () => {
   it('resolves every catalog folder once; localAppData only on Windows', () => {
-    expect(cliInstallDirectories('linux', {}, '/home/me')).toEqual(['/home/me/.local/bin']);
+    expect(cliInstallDirectories('linux', {}, '/home/me')).toEqual([
+      '/home/me/.local/bin',
+      '/home/me/.kimi-code/bin',
+    ]);
     expect(
       cliInstallDirectories('win32', { LOCALAPPDATA: 'D:\\Local' }, 'C:\\Users\\me'),
-    ).toEqual(['C:\\Users\\me\\.local\\bin', 'D:\\Local\\agy\\bin']);
+    ).toEqual([
+      'C:\\Users\\me\\.local\\bin',
+      'D:\\Local\\agy\\bin',
+      'D:\\Local\\Microsoft\\WinGet\\Links',
+      'C:\\Users\\me\\.kimi-code\\bin',
+    ]);
+    expect(
+      cliInstallDirectories('win32', { LOCALAPPDATA: 'D:\\Local' }, 'C:\\Users\\me', ['copilot-cli']),
+    ).toEqual(['C:\\Users\\me\\.local\\bin', 'D:\\Local\\Microsoft\\WinGet\\Links']);
     expect(cliInstallDirectories('win32', {}, 'C:\\Users\\me', ['antigravity-cli'])).toEqual([
       'C:\\Users\\me\\.local\\bin',
       'C:\\Users\\me\\AppData\\Local\\agy\\bin',

@@ -28,6 +28,8 @@ export type CliInstallErrorCode =
   | 'spawn-failed'
   | 'exit-nonzero'
   | 'not-found-after-install'
+  /** The installer exited 0, but Ptah could not finish checking for the CLI. */
+  | 'verification-incomplete'
   /** Cancel or timeout could not confirm the installer tree was killed. */
   | 'kill-failed';
 

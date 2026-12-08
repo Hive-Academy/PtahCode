@@ -156,4 +156,15 @@ describe('CLI_SETUP_CATALOG', () => {
     expect(isCliSetupPlatform('freebsd')).toBe(false);
     expect(nativeInstallerFor('claude-cli', 'linux')?.kind).toBe('posix-curl-bash');
   });
+
+  it('lists the native install folders the post-install PATH update adds', () => {
+    expect(CLI_SETUP_CATALOG['kimi-cli'].installDirs).toContainEqual({
+      base: 'home',
+      segments: ['.kimi-code', 'bin'],
+    });
+    expect(CLI_SETUP_CATALOG['copilot-cli'].installDirs).toContainEqual({
+      base: 'localAppData',
+      segments: ['Microsoft', 'WinGet', 'Links'],
+    });
+  });
 });

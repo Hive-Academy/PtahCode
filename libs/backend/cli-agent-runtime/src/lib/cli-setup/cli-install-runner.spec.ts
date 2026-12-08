@@ -85,7 +85,7 @@ describe('CliInstallRunner', () => {
       expect(result.ok).toBe(true);
       expect(t.spawner.spawnProcess).toHaveBeenCalledWith(expect.objectContaining({
         command: '/bin/bash',
-        args: ['-c', 'set -o pipefail 2>/dev/null; curl -fsSL "$1" | bash', 'ptah-install', 'https://claude.ai/install.sh'],
+        args: ['-c', '(set -o pipefail) 2>/dev/null && set -o pipefail; curl -fsSL "$1" | bash', 'ptah-install', 'https://claude.ai/install.sh'],
         cwd: '/home/me',
         detached: true,
       }));
@@ -93,12 +93,37 @@ describe('CliInstallRunner', () => {
       expect(t.states[0]).toMatchObject({ providerId: 'claude-cli', status: 'running', lines: [] });
     });
 
+    it('passes an allowlisted env: no provider secrets reach the installer', async () => {
+      const t = setup({
+        env: {
+          PATH: '/usr/bin:/bin',
+          HOME: '/home/me',
+          HTTPS_PROXY: 'http://proxy:8080',
+          LC_ALL: 'C.UTF-8',
+          ANTHROPIC_API_KEY: 'sk-secret',
+          ANTHROPIC_AUTH_TOKEN: 'token-secret',
+          OPENAI_API_KEY: 'sk-openai',
+          GITHUB_TOKEN: 'ghp-secret',
+        },
+      });
+      await t.runner.start('claude-cli', t.onState);
+      const request = (t.spawner.spawnProcess.mock.calls[0] as unknown[])[0] as {
+        env: Record<string, string | undefined>;
+      };
+      expect(request.env).toEqual({
+        PATH: '/usr/bin:/bin',
+        HOME: '/home/me',
+        HTTPS_PROXY: 'http://proxy:8080',
+        LC_ALL: 'C.UTF-8',
+      });
+    });
+
     it('POSIX sh installer for Codex', async () => {
       const t = setup();
       await t.runner.start('openai-codex', t.onState);
       expect(t.spawner.spawnProcess).toHaveBeenCalledWith(expect.objectContaining({
         command: '/bin/sh',
-        args: ['-c', 'set -o pipefail 2>/dev/null; curl -fsSL "$1" | sh', 'ptah-install', 'https://chatgpt.com/codex/install.sh'],
+        args: ['-c', '(set -o pipefail) 2>/dev/null && set -o pipefail; curl -fsSL "$1" | sh', 'ptah-install', 'https://chatgpt.com/codex/install.sh'],
       }));
     });
 
@@ -174,7 +199,7 @@ describe('CliInstallRunner', () => {
       await t.runner.start('kimi-cli', t.onState);
       t.handles[0].emit('close', 0, null);
       await settle();
-      expect(t.addPathDirectories).toHaveBeenCalledWith(['/home/me/.local/bin']);
+      expect(t.addPathDirectories).toHaveBeenCalledWith(['/home/me/.local/bin', '/home/me/.kimi-code/bin']);
       // Forced: a scan that began before the binary existed is never joined.
       expect(t.cliDetection.refresh).toHaveBeenCalledWith({ force: true });
       expect(t.runner.getState('kimi-cli')).toMatchObject({ status: 'succeeded', exitCode: 0, endedAt: 1000 });
@@ -197,6 +222,16 @@ describe('CliInstallRunner', () => {
       await settle();
       expect(t.claudeDetector.clearCache).toHaveBeenCalled();
       expect(t.runner.getState('claude-cli')?.status).toBe('succeeded');
+    });
+
+    it('exit 0 with a probe that could not finish is verification-incomplete, not not-found', async () => {
+      const t = setup({}, { afterRefresh: [row('kimi', { installed: false, probeIncomplete: true })] });
+      await t.runner.start('kimi-cli', t.onState);
+      t.handles[0].emit('close', 0, null);
+      await settle();
+      expect(t.runner.getState('kimi-cli')).toMatchObject({
+        status: 'failed', exitCode: 0, errorCode: 'verification-incomplete',
+      });
     });
 
     it('a non-zero exit is failed / exit-nonzero', async () => {
@@ -297,6 +332,39 @@ describe('CliInstallRunner', () => {
       expect(t.runner.getState('kimi-cli')).toMatchObject({ status: 'failed', exitCode: 3, errorCode: 'exit-nonzero' });
     });
 
+    it('a failed kill keeps the installer owned: no second start until it closes', async () => {
+      const t = setup();
+      t.killTree.mockImplementationOnce(async (_pid, _signal, onError) => {
+        onError?.(new Error('EPERM'));
+      });
+      await t.runner.start('kimi-cli', t.onState);
+      await t.runner.cancel('kimi-cli');
+      await expect(t.runner.start('kimi-cli', t.onState)).resolves.toEqual({ ok: false, reason: 'already-running' });
+      expect(t.spawner.spawnProcess).toHaveBeenCalledTimes(1);
+      // The close does not change the published kill-failed state.
+      t.handles[0].emit('close', null, 'SIGKILL');
+      await settle();
+      expect(t.runner.getState('kimi-cli')).toMatchObject({ status: 'failed', errorCode: 'kill-failed' });
+      expect(t.cliDetection.refresh).not.toHaveBeenCalled();
+      await expect(t.runner.start('kimi-cli', t.onState)).resolves.toMatchObject({ ok: true });
+      expect(t.spawner.spawnProcess).toHaveBeenCalledTimes(2);
+    });
+
+    it('terminateAll still kills an installer whose cancel kill failed', async () => {
+      const t = setup();
+      t.killTree.mockImplementationOnce(async (_pid, _signal, onError) => {
+        onError?.(new Error('EPERM'));
+      });
+      await t.runner.start('kimi-cli', t.onState);
+      await t.runner.cancel('kimi-cli');
+      const published = t.states.length;
+      t.runner.terminateAll();
+      expect(t.killTree).toHaveBeenCalledTimes(2);
+      expect(t.states).toHaveLength(published);
+      t.runner.terminateAll();
+      expect(t.killTree).toHaveBeenCalledTimes(2);
+    });
+
     it('cancel with nothing running is false', async () => {
       await expect(setup().runner.cancel('kimi-cli')).resolves.toBe(false);
     });
@@ -323,6 +391,46 @@ describe('CliInstallRunner', () => {
       jest.advanceTimersByTime(CLI_INSTALL_TIMEOUT_MS);
       await settle();
       expect(t.runner.getState('kimi-cli')).toMatchObject({ status: 'failed', errorCode: 'kill-failed' });
+    });
+  });
+
+  describe('timeout during post-install detection', () => {
+    it('publishes timeout at the deadline while detection hangs, and ignores its late result', async () => {
+      jest.useFakeTimers();
+      const t = setup();
+      let releaseRefresh: ((rows: CliDetectionResult[]) => void) | undefined;
+      t.cliDetection.refresh.mockImplementation(() => new Promise((resolve) => { releaseRefresh = resolve; }));
+      await t.runner.start('kimi-cli', t.onState);
+      t.handles[0].emit('close', 0, null);
+      await settle();
+      expect(t.cliDetection.refresh).toHaveBeenCalledTimes(1);
+      jest.advanceTimersByTime(CLI_INSTALL_TIMEOUT_MS);
+      await settle();
+      expect(t.killTree).not.toHaveBeenCalled();
+      // Detection is not started a second time.
+      expect(t.cliDetection.refresh).toHaveBeenCalledTimes(1);
+      expect(t.runner.getState('kimi-cli')).toMatchObject({ status: 'timeout', exitCode: 0 });
+      releaseRefresh?.([row('kimi')]);
+      await settle();
+      expect(t.runner.getState('kimi-cli')?.status).toBe('timeout');
+      expect(t.states.filter((s) => s.status !== 'running')).toHaveLength(1);
+      // The provider is free again.
+      await expect(t.runner.start('kimi-cli', t.onState)).resolves.toMatchObject({ ok: true });
+    });
+
+    it('a cancel racing a clean exit stays bounded by the timeout', async () => {
+      jest.useFakeTimers();
+      const t = setup();
+      t.cliDetection.refresh.mockImplementation(() => new Promise(() => undefined));
+      await t.runner.start('kimi-cli', t.onState);
+      // Resolves only with the hung detection, so it is not awaited.
+      void t.runner.cancel('kimi-cli');
+      t.handles[0].emit('close', 0, null);
+      await settle();
+      jest.advanceTimersByTime(CLI_INSTALL_TIMEOUT_MS);
+      await settle();
+      expect(t.runner.getState('kimi-cli')?.status).toBe('timeout');
+      expect(t.killTree).not.toHaveBeenCalled();
     });
   });
 

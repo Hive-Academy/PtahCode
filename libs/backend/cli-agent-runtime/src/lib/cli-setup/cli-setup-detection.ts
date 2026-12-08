@@ -51,6 +51,18 @@ export interface InstalledCli {
   readonly path: string | undefined;
 }
 
+/** The detection could not finish probing the CLI: installed state unknown. */
+export class CliProbeIncompleteError extends Error {
+  constructor(readonly cli: CliType) {
+    super(`The ${cli} probe could not finish; its installed state is unknown.`);
+    this.name = 'CliProbeIncompleteError';
+  }
+}
+
+/**
+ * Throws {@link CliProbeIncompleteError} when the detection row says its probe
+ * could not finish, so a caller does not read "unknown" as "absent".
+ */
 export async function findInstalledCli(
   deps: CliSetupDetectionDeps,
   entry: CliSetupEntry,
@@ -71,6 +83,7 @@ export async function findInstalledCli(
       : await deps.cliDetection.getDetection(entry.cliType, {
           waitForFresh: mode === 'fresh',
         });
+  if (row?.probeIncomplete) throw new CliProbeIncompleteError(entry.cliType);
   if (!row?.installed) return null;
   if (row.codexSource === 'bundled' && !options.allowBundledCodex) return null;
   return { path: row.path };

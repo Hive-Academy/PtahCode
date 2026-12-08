@@ -640,12 +640,48 @@ describe('CliDetectionService named detection', () => {
     const refresh = () => service.getDetection('copilot', { waitForFresh: true });
     await expect(refresh()).rejects.toBe(failure);
     service.invalidateCache();
-    await expect(refresh()).rejects.toBe(failure);
+    // The newer probe waits for the old child instead of probing beside it.
+    const newer = refresh();
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(detect).toHaveBeenCalledTimes(1);
     markExited();
-    await exited;
-    expect(await refresh()).toMatchObject({ installed: true });
+    expect(await newer).toMatchObject({ installed: true });
     expect(detect).toHaveBeenCalledTimes(2);
+  });
+
+  it('a forced scan after an install probes Copilot again once the failed older probe exits', async () => {
+    const { service } = createService();
+    let markExited: () => void = () => undefined;
+    const exited = new Promise<void>((resolve) => { markExited = resolve; });
+    const detect = mockAdapterFor('copilot').detect;
+    detect.mockRejectedValueOnce(new ProcessTerminationError(exited, new Error('kill denied')));
+    const older = service.detectAll();
+    const forced = service.refresh({ force: true });
+    await older;
+    markExited();
+    const rows = await forced;
+    expect(rows.find((r) => r.cli === 'copilot')).toMatchObject({ installed: true });
+    expect(detect).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports the older failure when its child outlives the bounded wait', async () => {
+    jest.useFakeTimers();
+    try {
+      const { service } = createService();
+      const failure = new ProcessTerminationError(new Promise<void>(() => undefined), new Error('kill denied'));
+      const detect = mockAdapterFor('copilot').detect;
+      detect.mockRejectedValueOnce(failure);
+      const refresh = () => service.getDetection('copilot', { waitForFresh: true });
+      await expect(refresh()).rejects.toBe(failure);
+      service.invalidateCache();
+      const newer = refresh();
+      const settled = expect(newer).rejects.toBe(failure);
+      await jest.advanceTimersByTimeAsync(10_000);
+      await settled;
+      expect(detect).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('returns undefined for an unregistered CLI', async () => {

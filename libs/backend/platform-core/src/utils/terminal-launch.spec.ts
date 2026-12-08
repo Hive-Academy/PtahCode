@@ -4,6 +4,7 @@ import {
   TERMINAL_EXIT_PROBE_MS,
   prepareProgramTerminalLaunch,
   prepareTerminalLaunch,
+  prepareWindowsProgramLaunch,
   spawnProgramInTerminal,
   spawnTerminalProcess,
   terminalCommand,
@@ -549,16 +550,62 @@ describe('program terminal launch (TASK_2026_2421)', () => {
     });
   });
 
+  describe('prepareWindowsProgramLaunch', () => {
+    it('uses ComSpec and passes the program as one argv element after an empty title', () => {
+      const exe = 'C:\\Program Files (x86)\\nodejs\\codex.cmd';
+      expect(
+        prepareWindowsProgramLaunch(exe, { ComSpec: 'C:\\Windows\\system32\\cmd.exe' }),
+      ).toEqual({
+        command: 'C:\\Windows\\system32\\cmd.exe',
+        args: ['/d', '/c', 'start', '', exe],
+      });
+    });
+
+    it('falls back to SystemRoot\\System32\\cmd.exe without ComSpec', () => {
+      expect(
+        prepareWindowsProgramLaunch('C:\\bin\\kimi.exe', { SystemRoot: 'D:\\Win' })?.command,
+      ).toBe('D:\\Win\\System32\\cmd.exe');
+    });
+
+    it('refuses cmd metacharacters and rejects a relative program', () => {
+      for (const bad of [
+        'C:\\a"b\\c.exe', 'C:\\a|b\\c.exe', 'C:\\a<b\\c.exe', 'C:\\a\nb\\c.exe',
+        'C:\\Users\\a,b\\c.exe', 'C:\\a;b\\c.exe', 'C:\\a=b\\c.exe', 'C:\\a!b\\c.exe',
+      ]) {
+        expect(prepareWindowsProgramLaunch(bad, {})).toBeNull();
+      }
+      expect(() => prepareWindowsProgramLaunch('claude.exe', {})).toThrow(
+        'Program must be absolute',
+      );
+    });
+  });
+
   describe('spawnProgramInTerminal', () => {
-    it('Windows: runs the program itself in a visible user console', async () => {
+    it('Windows: opens the program in a new console through a hidden cmd start trampoline', async () => {
       const spawner = exitingSpawner([{ pid: 7, exitCode: 0 }]);
       const exe = 'C:\\Users\\me\\.local\\bin\\claude.exe';
       await expect(
         spawnProgramInTerminal(spawner, exe, 'C:\\Users\\me', 'win32'),
       ).resolves.toBe('launched');
-      expect(spawner.spawnProcess).toHaveBeenCalledWith(
-        expect.objectContaining({ command: exe, args: [], cwd: 'C:\\Users\\me', userConsole: true }),
-      );
+      const request = spawner.spawnProcess.mock.calls[0][0] as Record<string, unknown>;
+      expect(String(request['command']).toLowerCase()).toMatch(/cmd\.exe$/);
+      expect(request['args']).toEqual(['/d', '/c', 'start', '', exe]);
+      expect(request['cwd']).toBe('C:\\Users\\me');
+      // The program's stdio is the console `start` creates; a null-device
+      // user console (`userConsole`) would leave the CLI deaf and mute.
+      expect(request['ignoreStdio']).toBe(true);
+      expect(request).not.toHaveProperty('userConsole');
+      expect(request).not.toHaveProperty('needsConsole');
+    });
+
+    it('Windows: a program path with a cmd metacharacter is refused before any spawn', async () => {
+      const spawner = exitingSpawner([{ pid: 7, exitCode: 0 }]);
+      for (const exe of ['C:\\a%PATH%\\claude.exe', 'C:\\a&calc\\claude.exe', 'C:\\a^b\\c.exe']) {
+        await expect(
+          spawnProgramInTerminal(spawner, exe, 'C:\\', 'win32'),
+        ).resolves.toBe('launch-failed');
+      }
+      expect(spawner.spawnProcess).not.toHaveBeenCalled();
     });
 
     it('Windows: a child that never started is launch-failed', async () => {

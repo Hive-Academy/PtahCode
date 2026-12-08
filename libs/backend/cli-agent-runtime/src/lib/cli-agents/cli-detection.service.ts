@@ -80,6 +80,13 @@ function unavailableCodexAdapter(cause: Error): CliAdapter {
 const REFRESH_JOIN_MAX_AGE_MS = 15_000;
 
 /**
+ * How long a newer Copilot probe waits for an older one whose version child
+ * outlived its kill (`ProcessTerminationError`) to exit, before it gives up
+ * and reports the older failure instead of probing beside a live child.
+ */
+const COPILOT_PRIOR_EXIT_WAIT_MS = 10_000;
+
+/**
  * Longest the first detection waits for the login-shell PATH probe
  * (`fixPathReady`). Bounded well under the probe's own 5 s timeout: a slow rc
  * file costs the first scan at most this long, and a later answer still drops
@@ -341,7 +348,7 @@ export class CliDetectionService {
         const result = known ?? await this.probe(name).catch((error: unknown) => {
           if (!(error instanceof ProcessTerminationError)) throw error;
           teardownFailed = true;
-          return this.unavailable(adapter);
+          return { ...this.unavailable(adapter), probeIncomplete: true };
         });
         const durationMs = performance.now() - started;
         if (durationMs > slowestMs) {
@@ -367,7 +374,7 @@ export class CliDetectionService {
     if (existing) {
       if (existing.generation === generation) return existing.result;
       // Copilot detection owns its version child through exit, across cache generations.
-      if (cli === 'copilot') return existing.result.then(() => this.probe(cli));
+      if (cli === 'copilot') return this.probeAfterPriorCopilot(existing.result);
     }
     const adapter = this.adapters.get(cli);
     if (!adapter) throw new Error(`No adapter registered for CLI: ${cli}`);
@@ -433,6 +440,30 @@ export class CliDetectionService {
     });
     this.probesInFlight.set(cli, { generation, result: probe });
     return probe;
+  }
+
+  /**
+   * Probe Copilot once the older-generation probe has settled. If that probe
+   * failed because its version child is still alive, wait (bounded) for the
+   * child to exit and probe again — a forced refresh after an install must
+   * not report the new binary absent only because an old probe failed. When
+   * the child outlives the wait, the older failure is rethrown: the scan then
+   * reports Copilot unavailable without caching the answer.
+   */
+  private async probeAfterPriorCopilot(
+    prior: Promise<CliDetectionResult>,
+  ): Promise<CliDetectionResult> {
+    try {
+      await prior;
+    } catch (error: unknown) {
+      // degradation-audit: reported - the older probe already logged and
+      // captured this failure; here it is rethrown unless its child exits.
+      if (!(error instanceof ProcessTerminationError)) throw error;
+      if (!(await settlesWithin(error.exited, COPILOT_PRIOR_EXIT_WAIT_MS))) {
+        throw error;
+      }
+    }
+    return this.probe('copilot');
   }
 
   /**
@@ -609,5 +640,21 @@ export class CliDetectionService {
         }
       }
     }
+  }
+}
+
+/** True when `promise` settles within `ms`; the timer never holds the process. */
+async function settlesWithin(promise: Promise<void>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise.then(() => true, () => true),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), ms);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
   }
 }

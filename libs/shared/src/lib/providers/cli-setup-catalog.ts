@@ -317,7 +317,9 @@ const COPILOT: CliSetupEntry = {
       displayCommand: 'winget install GitHub.Copilot',
     },
   },
-  installDirs: [LOCAL_BIN],
+  // winget links a portable package's command into `WinGet\Links` (user
+  // scope) and adds that folder to PATH for new shells only.
+  installDirs: [LOCAL_BIN, { base: 'localAppData', segments: ['Microsoft', 'WinGet', 'Links'] }],
   manualCommands: [
     {
       id: 'unix',
@@ -392,7 +394,8 @@ const KIMI: CliSetupEntry = {
       displayCommand: 'irm https://code.kimi.ai/kimi-code/install.ps1 | iex',
     },
   },
-  installDirs: [LOCAL_BIN],
+  // The Kimi installer's default binary folder (`KimiCliAdapter` fallback).
+  installDirs: [LOCAL_BIN, { base: 'home', segments: ['.kimi-code', 'bin'] }],
   manualCommands: [
     {
       id: 'unix',

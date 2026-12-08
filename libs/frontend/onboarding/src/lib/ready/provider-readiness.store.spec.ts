@@ -293,6 +293,68 @@ describe('ProviderReadinessStore', () => {
     expect(store.rechecking()).toBe(false);
   });
 
+  it('a silent Claude poll keeps the signed-out verdict on screen while it reads, then publishes', async () => {
+    const store = create();
+    const signedOut = { ...connected, result: { state: 'signed-out', checkedAt: null } } as ClaudeAmbientStatusView;
+    ambientView.set(signedOut);
+    expect(store.claude().state).toBe('signed-out');
+    let release!: () => void;
+    claudeRead.mockImplementation(() => {
+      // The real reader publishes `checking` as soon as it starts.
+      ambientView.set({ ...signedOut, status: 'checking' });
+      return new Promise<void>((resolve) => { release = () => { ambientView.set(connected); resolve(); }; });
+    });
+    const poll = store.recheckProvider('claude-cli', { silent: true });
+    await Promise.resolve();
+    expect(store.claude().state).toBe('signed-out');
+    // A second poll joins the running one instead of superseding it.
+    const second = store.recheckProvider('claude-cli', { silent: true });
+    expect(claudeRead).toHaveBeenCalledTimes(1);
+    release();
+    await expect(poll).resolves.toBe(true);
+    await expect(second).resolves.toBe(true);
+    expect(store.claude().state).toBe('ready');
+  });
+
+  it('a visible Claude Re-check during a silent poll shows checking at once', async () => {
+    const store = create();
+    const signedOut = { ...connected, result: { state: 'signed-out', checkedAt: null } } as ClaudeAmbientStatusView;
+    ambientView.set(signedOut);
+    claudeRead.mockImplementation(() => {
+      ambientView.set({ ...signedOut, status: 'checking' });
+      return new Promise<void>(() => undefined);
+    });
+    void store.recheckProvider('claude-cli', { silent: true });
+    await Promise.resolve();
+    expect(store.claude().state).toBe('signed-out');
+    void store.recheckProvider('claude-cli');
+    expect(store.claude().state).toBe('checking');
+  });
+
+  it('a superseded session read still awaiting its RPC does not hold the cards on checking', async () => {
+    const store = create();
+    otherRows.set({});
+    const releases: Array<() => void> = [];
+    refreshAuthStatus.mockImplementation(() => new Promise<boolean>((resolve) => {
+      releases.push(() => resolve(true));
+    }));
+    const mount = store.refresh('mount');
+    await jest.advanceTimersByTimeAsync(0);
+    const sessionReadsBefore = releases.length;
+    const recheck = store.recheckProvider('kimi-cli');
+    await jest.advanceTimersByTimeAsync(0);
+    // The Re-check (newest) gets rows; the mount's RPC is still pending.
+    otherRows.set({ 'kimi-cli': { installed: true, authenticated: false, signInHint: 'run kimi' } });
+    releases[sessionReadsBefore]();
+    await recheck;
+    expect(store.kimi().state).toBe('signed-out');
+    expect(store.copilot().state).toBe('error');
+    for (const release of releases.slice(0, sessionReadsBefore)) release();
+    await jest.advanceTimersByTimeAsync(10_000);
+    await mount;
+    otherRows.set({});
+  });
+
   it('recheckProvider re-reads only Claude for Claude and resolves false while signed out', async () => {
     const store = create();
     ambientView.set({ ...connected, result: { state: 'signed-out', checkedAt: null } } as ClaudeAmbientStatusView);

@@ -862,7 +862,7 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                       </p>
                     }
                     <ptah-cli-setup-guide
-                      class="mt-2 block"
+                      class="mt-[var(--ptah-gap-controls)] block"
                       [providerId]="guide.providerId"
                       [phase]="guide.phase"
                       [signInCheck]="cliSignInCheck"
@@ -871,7 +871,7 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                     @if (guide.phase === 'signed-out' && !selectedEntry()?.providerSession && !cliSetupAvailable) {
                       <button
                         type="button"
-                        ptahButton class="mt-2"
+                        ptahButton class="mt-[var(--ptah-gap-controls)]"
                         (click)="emitExternalAction('cli-login')"
                         data-testid="wizard-cli-login"
                       >
@@ -880,7 +880,7 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                     }
                     <button
                       type="button"
-                      ptahButton variant="ghost" class="mt-2"
+                      ptahButton variant="ghost" class="mt-[var(--ptah-gap-controls)]"
                       [busy]="signInState() === 'in-flight'"
                       (click)="emitExternalAction('cli-check')"
                       data-testid="wizard-cli-check"

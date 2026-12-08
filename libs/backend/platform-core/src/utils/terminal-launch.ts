@@ -398,11 +398,44 @@ export function prepareProgramTerminalLaunch(
 }
 
 /**
+ * Windows: the argv of the hidden `cmd.exe` trampoline that opens `program` in
+ * a new console window (TASK_2026_2421 review: the sign-in window must be the
+ * CLI's real standard input and output).
+ *
+ * `start` creates the console without redirecting the program's standard
+ * handles, so they ARE that console, whatever the trampoline's own stdio is.
+ * The empty argument is `start`'s window title, which keeps a quoted program
+ * path from being read as the title. `/d` skips the user's AutoRun commands.
+ *
+ * `program` is one argv element, but `cmd` re-parses its command line, and
+ * Node quotes an element only when it holds whitespace. A path holding a `cmd`
+ * metacharacter (`% " & | < > ^ , ; = !`) or a line break is therefore refused
+ * (`null`) rather than handed to `cmd` as source. None occurs in a normal
+ * install path; the guide then keeps its manual sign-in steps.
+ */
+export function prepareWindowsProgramLaunch(
+  program: string,
+  env: Readonly<Record<string, string | undefined>>,
+): { readonly command: string; readonly args: readonly string[] } | null {
+  if (!path.win32.isAbsolute(program)) throw new Error('Program must be absolute');
+  // `, ; =` split an unquoted cmd token; `!` expands under delayed expansion.
+  if (/[%"&|<>^,;=!\r\n]/.test(program)) return null;
+  const cmd =
+    env['ComSpec'] ??
+    path.win32.join(env['SystemRoot'] ?? 'C:\\Windows', 'System32', 'cmd.exe');
+  return { command: cmd, args: ['/d', '/c', 'start', '', program] };
+}
+
+/**
  * Open a visible terminal window running `program` (an absolute path) in
  * `cwd`. Ptah never reads the window's input or output.
  *
- * - Windows: the program itself in a new visible console
- *   (`ProcessSpawnRequest.userConsole`), so no quoting layer exists at all.
+ * - Windows: a hidden `cmd.exe /d /c start "" <program>` trampoline (see
+ *   {@link prepareWindowsProgramLaunch}). `start` creates a NEW console and
+ *   gives the program that console's input and output, so the user can read
+ *   and answer the CLI's prompts. Spawning the program directly would not:
+ *   the spawner binds an output-free child's stdio to the null device, so a
+ *   visible window would show nothing and accept no input.
  * - macOS: Terminal.app through `osascript`. A non-zero exit (typically a
  *   denied Automation permission) is `launch-failed` (A4).
  * - Linux: the first installed emulator of {@link terminalExecutableCandidates}
@@ -423,12 +456,16 @@ export async function spawnProgramInTerminal(
     throw new Error('Program must be absolute');
 
   if (platform === 'win32') {
+    const launch = prepareWindowsProgramLaunch(program, process.env);
+    if (launch === null) return 'launch-failed';
+    // The trampoline is hidden and output-free; `start` opens the visible
+    // console and `cwd` reaches the program through the trampoline's own cwd.
     return startAndProbe(spawner, {
-      command: program,
-      args: [],
+      command: launch.command,
+      args: launch.args,
       cwd,
       env: process.env,
-      userConsole: true,
+      ignoreStdio: true,
     });
   }
 

@@ -193,7 +193,7 @@ export function fixPath(): string {
  * case — {@link mergePath} compares exactly and uses the host delimiter, which
  * would add `C:\Users\A\.local\bin` beside an existing `c:\users\a\.local\bin`.
  * Appended, never prepended, so a binary the user already relies on keeps
- * winning.
+ * winning; the existing PATH text, empty components included, is kept as is.
  *
  * @returns `true` when PATH changed.
  */
@@ -204,8 +204,10 @@ export function addPathDirectories(dirs: readonly string[]): boolean {
     const trimmed = dir.replace(/[\\/]+$/, '');
     return win32 ? trimmed.toLowerCase() : trimmed;
   };
-  const current = (process.env['PATH'] || '').split(delimiter).filter(Boolean);
-  const seen = new Set(current.map(keyOf));
+  const existing = process.env['PATH'] || '';
+  // Only the comparison skips empty components; PATH itself keeps them (an
+  // empty POSIX component means the current folder).
+  const seen = new Set(existing.split(delimiter).filter(Boolean).map(keyOf));
   const added: string[] = [];
   for (const dir of dirs) {
     const key = keyOf(dir);
@@ -214,7 +216,9 @@ export function addPathDirectories(dirs: readonly string[]): boolean {
     added.push(dir);
   }
   if (added.length === 0) return false;
-  process.env['PATH'] = [...current, ...added].join(delimiter);
+  process.env['PATH'] = existing
+    ? `${existing}${delimiter}${added.join(delimiter)}`
+    : added.join(delimiter);
   return true;
 }
 

@@ -665,6 +665,39 @@ describe('ProvidersConnectionSetupService', () => {
       expect(events).toEqual(['refreshConnections', 'refreshRoute']);
     });
 
+    it('a silent poll never supersedes a visible check, before or during it', async () => {
+      const releases: Array<() => void> = [];
+      handlers.set('auth:getAuthStatus', () => new Promise((resolve) => {
+        releases.push(() => resolve(success({
+          providerSessionStatus: { kimi: { installed: true, authenticated: true, signInHint: 'Run kimi.' } },
+        })));
+      }));
+
+      // Silent poll during a visible check joins it: no second host read.
+      const visible = service.performExternalAuth('kimi-cli', 'cli-check', hooks);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await service.performExternalAuth('kimi-cli', 'cli-check', hooks, { silent: true });
+      expect(releases).toHaveLength(1);
+      releases[0]();
+      await visible;
+      expect(service.externalAuth().status).toBe('ready');
+      expect(service.externalAuth().data?.signInState).toBe('signed-in');
+
+      // A visible check started after a silent poll still owns its result when
+      // the silent read settles first.
+      const silent = service.performExternalAuth('kimi-cli', 'cli-check', hooks, { silent: true });
+      const later = service.performExternalAuth('kimi-cli', 'cli-check', hooks);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(releases).toHaveLength(3);
+      releases[1]();
+      await silent;
+      releases[2]();
+      await later;
+      expect(service.externalAuth().status).toBe('ready');
+      expect(service.externalAuth().error).toBeNull();
+      expect(service.externalAuth().data?.signInState).toBe('signed-in');
+    });
+
     it('explains unsupported actions without calling the host', async () => {
       await service.performExternalAuth(
         'copilot-cli',

@@ -1,4 +1,4 @@
-import { DestroyRef, Injectable, computed, inject, signal, type Signal } from '@angular/core';
+import { DestroyRef, Injectable, computed, inject, signal, untracked, type Signal } from '@angular/core';
 import {
   AuthStateService,
   ClaudeAmbientStatusService,
@@ -33,9 +33,20 @@ export class ProviderReadinessStore {
   private readonly claudeReadFailed = signal(false);
   private readonly codexReadFailed = signal(false);
   private readonly activeRechecks = signal(0);
+  /**
+   * The verdict a silent (background) poll keeps on screen while it reads.
+   * The readers publish `checking` as soon as they start; shown, that would
+   * swap the signed-out card (and its sign-in guide, which owns the poll)
+   * out mid-watch.
+   */
+  private readonly heldViews = signal<Partial<Record<ProviderKind, ProviderReadinessView>>>({});
   private readonly notConfirmed = signal(false);
-  /** A recheck of the provider-session rows (`auth:getAuthStatus`) is running. */
-  private readonly sessionReads = signal(0);
+  /**
+   * The newest mount or Re-check read of the provider-session rows
+   * (`auth:getAuthStatus`) is running. Only that read clears it, so a
+   * superseded read still awaiting its RPC cannot hold the cards on checking.
+   */
+  private readonly sessionReading = signal(false);
   private readonly sessionReadFailed = signal(false);
   /**
    * A read of the provider-session rows by this store has finished. Until
@@ -53,18 +64,18 @@ export class ProviderReadinessStore {
   private readonly epochs = new Map<ProviderKind, number>();
   private mountPromise: Promise<void> | null = null;
 
-  readonly claude = computed(() => this.claudeReadFailed() ? {
+  readonly claude = computed<ProviderReadinessView>(() => this.heldViews()['claude-cli'] ?? (this.claudeReadFailed() ? {
     provider: 'claude-cli' as const, state: 'error' as const, errorCause: 'local' as const,
     failedFact: 'sign-in' as const, path: null, version: null, source: null,
   } : deriveClaudeReadiness({
     detection: this.providers.cliDetection(),
     ambient: this.ambient.view(),
     retrying: this.claudeRetrying(),
-  }));
-  readonly codex = computed(() => this.codexReadFailed() ? {
+  })));
+  readonly codex = computed<ProviderReadinessView>(() => this.heldViews()['openai-codex'] ?? (this.codexReadFailed() ? {
     provider: 'openai-codex' as const, state: 'error' as const, errorCause: 'local' as const,
     failedFact: 'sign-in' as const, path: null, version: null, source: null,
-  } : deriveCodexReadiness(this.codexService.view(), this.codexRetrying()));
+  } : deriveCodexReadiness(this.codexService.view(), this.codexRetrying())));
   /** Antigravity's readiness, from the host's `antigravity` provider-session row. */
   readonly antigravity = this.sessionReadiness('antigravity-cli');
   /** GitHub Copilot's readiness, from the host's `copilot` provider-session row. */
@@ -169,7 +180,7 @@ export class ProviderReadinessStore {
       provider,
       row: this.auth.providerSessionRow(provider),
       authLoaded: this.auth.isLoaded(),
-      reading: this.sessionReads() > 0,
+      reading: this.sessionReading(),
       readFailed: this.sessionReadFailed(),
       readSettled: this.sessionReadSettled(),
     }));
@@ -202,8 +213,8 @@ export class ProviderReadinessStore {
     const counted = mode === 'recheck';
     // A silent poll never supersedes a mount or Re-check in progress.
     const seq = silent ? this.sessionReadSeq : ++this.sessionReadSeq;
-    // A superseded read waiting out a follow-up delay ends now, so its
-    // `sessionReads` count does not hold the cards on checking.
+    // A superseded read waiting out a follow-up delay ends now instead of
+    // issuing another host read.
     if (!silent) for (const timer of [...this.sessionTimers]) timer.cancel();
     if (counted) this.activeRechecks.update((count) => count + 1);
     if (mode === 'mount') {
@@ -211,7 +222,7 @@ export class ProviderReadinessStore {
       this.sessionReadSettled.set(false);
       this.sessionReadFailed.set(false);
     }
-    if (!silent) this.sessionReads.update((count) => count + 1);
+    if (!silent) this.sessionReading.set(true);
     let ok = false;
     try {
       for (let attempt = 0; ; attempt++) {
@@ -226,12 +237,12 @@ export class ProviderReadinessStore {
       // row show "Could not check"; a card with a known row keeps its state.
       ok = false;
     } finally {
-      if (!silent) this.sessionReads.update((count) => count - 1);
+      if (!silent && seq === this.sessionReadSeq) this.sessionReading.set(false);
       if (counted) this.activeRechecks.update((count) => count - 1);
     }
     // The newest read decides; a slower older read writes nothing.
     if (this.destroyed || seq !== this.sessionReadSeq) return;
-    if (silent && this.sessionReads() > 0) return;
+    if (silent && this.sessionReading()) return;
     // A failed silent poll keeps the last verdict while a row is known;
     // with none known it must report, or the cards stay on checking.
     if (silent && !ok && this.hasSessionRow()) return;
@@ -256,8 +267,16 @@ export class ProviderReadinessStore {
 
   private start(provider: ProviderKind, kind: 'mount' | 'recheck', mountId: number, silent = false): Promise<void> {
     const active = this.cycles.get(provider);
-    if (kind === 'mount' && active) return active;
+    // A silent poll joins a running read instead of superseding it.
+    if ((kind === 'mount' || silent) && active) return active;
     this.pendingTimers.get(provider)?.cancel();
+    const view = provider === 'claude-cli' ? this.claude : this.codex;
+    if (silent) {
+      const shown = untracked(view);
+      this.heldViews.update((held) => ({ ...held, [provider]: shown }));
+    } else {
+      this.release(provider);
+    }
     const retrying = provider === 'claude-cli' ? this.claudeRetrying : this.codexRetrying;
     const readFailed = provider === 'claude-cli' ? this.claudeReadFailed : this.codexReadFailed;
     const epoch = (this.epochs.get(provider) ?? 0) + 1;
@@ -274,12 +293,25 @@ export class ProviderReadinessStore {
     }, () => {
       if (!silent && current()) readFailed.set(true);
     }).finally(() => {
-      if (this.epochs.get(provider) === epoch) retrying.set(false);
+      if (this.epochs.get(provider) === epoch) {
+        retrying.set(false);
+        // Publish the poll's result, whatever it is.
+        if (silent) this.release(provider);
+      }
       if (counted) this.activeRechecks.update((count) => count - 1);
       if (this.cycles.get(provider) === cycle) this.cycles.delete(provider);
     });
     this.cycles.set(provider, cycle);
     return cycle;
+  }
+
+  private release(provider: ProviderKind): void {
+    if (!untracked(this.heldViews)[provider]) return;
+    this.heldViews.update((held) => {
+      const next = { ...held };
+      delete next[provider];
+      return next;
+    });
   }
 
   private async run(provider: ProviderKind, kind: 'mount' | 'recheck', mountId: number, epoch: number): Promise<void> {

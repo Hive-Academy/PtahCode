@@ -387,6 +387,9 @@ export async function wireRuntimePreWindow(
     );
   }
   const rpcLogger = container.resolve<Logger>(TOKENS.LOGGER);
+  // Before the surface: `agent:installCli` must never start an installer that
+  // the quit path cannot reach.
+  captureCliInstallRunner(container, coordinator, rpcLogger);
   registerRpcSurface(
     container,
     createElectronRpcHostProfile(container, rpcLogger),
@@ -595,6 +598,43 @@ export async function wireRuntimePreWindow(
 }
 
 /**
+ * Capture the native CLI installer runner (TASK_2026_2421) as a shutdown
+ * handle: `will-quit` kills its installer trees through this ref.
+ *
+ * Called BEFORE the RPC surface is registered, not with
+ * {@link captureShutdownHandles} at the end of the heavy boot: `agent:installCli`
+ * is reachable as soon as the surface exists, so an installer started during
+ * the boot and a quit before the boot ends would otherwise find the ref still
+ * `null` and leave the installer running. Resolving the runner spawns nothing.
+ * Registered only by the Electron CLI setup composition (phase 2).
+ */
+export function captureCliInstallRunner(
+  container: DependencyContainer,
+  coordinator: BootCoordinator,
+  logger: Pick<Logger, 'warn'>,
+): void {
+  try {
+    coordinator.refs.cliInstallRunner = container.isRegistered(
+      CLI_AGENT_RUNTIME_TOKENS.CLI_INSTALL_RUNNER,
+    )
+      ? container.resolve<{ terminateAll: () => void }>(
+          CLI_AGENT_RUNTIME_TOKENS.CLI_INSTALL_RUNNER,
+        )
+      : null;
+  } catch (cliInstallRunnerError: unknown) {
+    // degradation-audit: reported - logged at warn; a null ref means
+    // `will-quit` cannot stop an installer that is still running.
+    logger.warn(
+      '[Ptah Electron] CLI install runner eager resolve failed (non-fatal)',
+      cliInstallRunnerError instanceof Error
+        ? cliInstallRunnerError
+        : new Error(String(cliInstallRunnerError)),
+    );
+    coordinator.refs.cliInstallRunner = null;
+  }
+}
+
+/**
  * Eagerly construct the disposal handles whose dependency graphs must NOT
  * be built during teardown.
  *
@@ -741,29 +781,6 @@ export function captureShutdownHandles(
       hostRoutingError instanceof Error ? hostRoutingError.name : 'unknown',
     );
     coordinator.refs.hostRouting = null;
-  }
-
-  // The native CLI installer runner (TASK_2026_2421), captured for the same
-  // reason: `will-quit` kills its installer trees through this ref. Resolving
-  // it spawns nothing. Registered only by the Electron CLI setup composition.
-  try {
-    coordinator.refs.cliInstallRunner = container.isRegistered(
-      CLI_AGENT_RUNTIME_TOKENS.CLI_INSTALL_RUNNER,
-    )
-      ? container.resolve<{ terminateAll: () => void }>(
-          CLI_AGENT_RUNTIME_TOKENS.CLI_INSTALL_RUNNER,
-        )
-      : null;
-  } catch (cliInstallRunnerError: unknown) {
-    // degradation-audit: reported - logged at warn; a null ref means
-    // `will-quit` cannot stop an installer that is still running.
-    logger.warn(
-      '[Ptah Electron] CLI install runner eager resolve failed (non-fatal)',
-      cliInstallRunnerError instanceof Error
-        ? cliInstallRunnerError
-        : new Error(String(cliInstallRunnerError)),
-    );
-    coordinator.refs.cliInstallRunner = null;
   }
 
   // The SQLite search worker is a utilityProcess forked once the database is
