@@ -1,11 +1,15 @@
 /**
  * The provider env-var name space (#1715, batch B2 membership source).
  *
- * These tests exist because the names are still duplicated in three files
- * that cannot import each other (see the module comment). Until B7/B9/B11
- * re-point those duplicates, the guard against drift is here: the shared list
- * must stay a superset of each duplicate's non-Anthropic names, and the
+ * These tests exist because the names are still duplicated in files that
+ * cannot import each other (see the module comment). Until B9/B11 re-point
+ * those duplicates, the guard against drift is here: the shared list must
+ * stay a superset of each duplicate's non-Anthropic names, and the
  * duplicates' names are read from their live source rather than copied here.
+ *
+ * `PROVIDER_INFO` in `llm-rpc-app.handlers.ts` was the third duplicate. B7
+ * deleted its `envVar` member, so the guard on it is inverted below: that map
+ * must now declare **no** credential variable name at all.
  */
 
 import { readFileSync } from 'node:fs';
@@ -40,8 +44,15 @@ const WORKSPACE_ROOT = join(__dirname, '..', '..', '..', '..', '..');
  * unrelated literal, which would have made this guard fail on a change it
  * does not police. A moved or renamed declaration throws rather than
  * silently passing, which is the point: the duplicate it guards moved too.
+ *
+ * An empty scan is not an error here, because one caller asserts emptiness.
+ * `namesDeclaredIn` adds that guard for the superset callers, where reading
+ * nothing would make the assertion vacuous.
  */
-function namesDeclaredIn(relativePath: string, declaration: string): string[] {
+function scanNamesDeclaredIn(
+  relativePath: string,
+  declaration: string,
+): string[] {
   const source = readFileSync(join(WORKSPACE_ROOT, relativePath), 'utf8');
   const declared = source.indexOf(declaration);
   if (declared < 0) {
@@ -71,9 +82,22 @@ function namesDeclaredIn(relativePath: string, declaration: string): string[] {
   if (end < 0) {
     throw new Error(`${relativePath}: ${declaration} is unbalanced`);
   }
-  const names = [
-    ...source.slice(from, end).matchAll(/'([A-Z][A-Z0-9_]{3,})'/g),
+  // Both quote styles: the repository's formatter emits single quotes, so a
+  // double-quoted name would be a hand edit — exactly the case where a silent
+  // false pass is least welcome. A template literal or a named constant still
+  // slips through; neither has ever been used for these lists.
+  return [
+    ...source.slice(from, end).matchAll(/['"]([A-Z][A-Z0-9_]{3,})['"]/g),
   ].map((match) => match[1]);
+}
+
+/**
+ * `scanNamesDeclaredIn`, plus the guard that the scan actually read
+ * something. A superset assertion over an empty list passes for the wrong
+ * reason, so the callers that make one go through here.
+ */
+function namesDeclaredIn(relativePath: string, declaration: string): string[] {
+  const names = scanNamesDeclaredIn(relativePath, declaration);
   if (names.length === 0) {
     throw new Error(`${relativePath}: ${declaration} yielded no names`);
   }
@@ -106,7 +130,7 @@ describe('providerCredentialEnvVars', () => {
     expect(all).toContain(ANTHROPIC_ROUTING_ENV_VAR);
   });
 
-  it.each([OPENCODE_ADAPTER, PI_ADAPTER, LLM_HANDLER])(
+  it.each([OPENCODE_ADAPTER, PI_ADAPTER])(
     'is a superset of the names %s still declares in %s',
     (path, declaration) => {
       for (const key of namesDeclaredIn(path, declaration)) {
@@ -114,6 +138,19 @@ describe('providerCredentialEnvVars', () => {
       }
     },
   );
+
+  it(`declares no credential variable in ${LLM_HANDLER[0]}'s ${LLM_HANDLER[1]}`, () => {
+    // Inverted guard: B7 (#1715) deleted `ProviderInfo.envVar`, whose only
+    // readers were the global `process.env` write in `llm:setApiKey` and the
+    // matching delete in `llm:removeApiKey`. A provider's credential
+    // variable is the Anthropic registry's business now, so re-adding a
+    // variable name to this map would be a step back towards the global
+    // mutation #1715 removed. `scanNamesDeclaredIn` is used rather than
+    // `namesDeclaredIn` because emptiness is the assertion; the declaration
+    // itself must still be found, which is what keeps this guard honest if
+    // `PROVIDER_INFO` is renamed or moved.
+    expect(scanNamesDeclaredIn(LLM_HANDLER[0], LLM_HANDLER[1])).toEqual([]);
+  });
 
   it('holds no duplicate and is stably ordered', () => {
     expect(new Set(all).size).toBe(all.length);
