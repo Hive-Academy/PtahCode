@@ -448,7 +448,11 @@ describe('LlmRpcHandlers', () => {
         'ptah.apiKey.anthropic',
         key,
       );
-      expect(process.env['ANTHROPIC_API_KEY']).toBe(key);
+      // The key never enters this process's environment (GitHub issue
+      // #1715): it went to every child the host spawns, lanes included.
+      expect(process.env['ANTHROPIC_API_KEY']).toBe(
+        envSnapshot['ANTHROPIC_API_KEY'],
+      );
       // SDK-read slot (AuthSecretsService) + active auth method persisted.
       expect(h.authSecrets.setCredential).toHaveBeenCalledWith('apiKey', key);
       expect(h.configManager.set).toHaveBeenCalledWith('authMethod', 'apiKey');
@@ -481,6 +485,30 @@ describe('LlmRpcHandlers', () => {
       expect(h.configManager.set).toHaveBeenCalledWith(
         'anthropicProviderId',
         'openrouter',
+      );
+    });
+
+    it('stores an OpenRouter key without touching the global env', async () => {
+      // The write this replaces was the only delivery of a Ptah-stored
+      // OpenRouter key into the opencode and pi lanes, which is why its
+      // removal ships together with those adapters' explicit spawn env
+      // (GitHub issue #1715, decision O-6).
+      const h = makeHarness();
+      h.handlers.register();
+
+      const key = `sk-or-${'c'.repeat(25)}`;
+      const result = await call<{ success: boolean }>(h, 'llm:setApiKey', {
+        provider: 'openrouter',
+        apiKey: key,
+      });
+
+      expect(result.success).toBe(true);
+      expect(h.authSecrets.setProviderKey).toHaveBeenCalledWith(
+        'openrouter',
+        key,
+      );
+      expect(process.env['OPENROUTER_API_KEY']).toBe(
+        envSnapshot['OPENROUTER_API_KEY'],
       );
     });
 
@@ -541,11 +569,14 @@ describe('LlmRpcHandlers', () => {
       expect(result.error).toMatch(/provider is required/i);
     });
 
-    it('deletes from secret storage and clears env for known providers', async () => {
+    it('deletes from secret storage and leaves the user’s own env alone', async () => {
       const h = makeHarness({
         secretSeed: { 'ptah.apiKey.anthropic': 'sk-ant-old' },
       });
-      process.env['ANTHROPIC_API_KEY'] = 'sk-ant-old';
+      // A value in this process's env can only be the user's own now, since
+      // `llm:setApiKey` no longer writes one (GitHub issue #1715). Removing a
+      // stored key must not destroy it.
+      process.env['ANTHROPIC_API_KEY'] = 'user-own-key';
       h.handlers.register();
 
       const result = await call<{ success: boolean }>(h, 'llm:removeApiKey', {
@@ -556,12 +587,13 @@ describe('LlmRpcHandlers', () => {
       expect(h.secretStorage.delete).toHaveBeenCalledWith(
         'ptah.apiKey.anthropic',
       );
-      expect(process.env['ANTHROPIC_API_KEY']).toBeUndefined();
+      expect(process.env['ANTHROPIC_API_KEY']).toBe('user-own-key');
       // Also clears the SDK-read slot so removal is honored at session start.
       expect(h.authSecrets.deleteCredential).toHaveBeenCalledWith('apiKey');
-      // Deleting the live variable is not enough: AuthManager's captured
-      // copy survives the clean-slate wipe, so the next configuration would
-      // otherwise authenticate from the key just removed (#1715).
+      // This is now the ONLY thing that makes the removal take effect when
+      // the user's shell exports the same variable: AuthManager's captured
+      // copy survives the clean-slate wipe, so without it the next
+      // configuration would authenticate from the key just removed (#1715).
       expect(h.ambientCredentials.forgetAmbientCredential).toHaveBeenCalledWith(
         ['ANTHROPIC_API_KEY'],
       );

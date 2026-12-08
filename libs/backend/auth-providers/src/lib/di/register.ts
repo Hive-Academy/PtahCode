@@ -13,6 +13,7 @@ import {
   type ClaudeIdleUsageProbe,
 } from '@ptah-extension/agent-sdk';
 import { ProviderEnvResolver } from '../auth/provider-env-resolver';
+import { CompositeAmbientCredentialInvalidator } from '../auth/composite-ambient-credential-invalidator';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { ProviderAccountStore } from '../accounts/provider-account.store';
 import { UsageProfileRootsAdapter } from '../accounts/usage-profile-roots.adapter';
@@ -34,6 +35,7 @@ import {
   NODE_AMBIENT_STATUS_HOST,
 } from '../accounts/claude-ambient-login-status';
 import type {
+  AmbientCredentialInvalidatorPort,
   ClaudeAccountSelectionReader,
   ClaudeUsageProfileRoots,
   ProviderAccountAdmissionPort,
@@ -163,14 +165,6 @@ export function registerAuthProvidersServices(
     { useClass: AuthManager },
     { lifecycle: Lifecycle.Singleton },
   );
-  // The ambient-capture invalidation port (#1715). An alias, so a
-  // credential-removal handler never has to depend on `AuthManager` itself.
-  // Still points at `AuthManager`: it remains the live capture until the
-  // relocation batch moves it to `AMBIENT_ENV_SEED`, at which point this one
-  // line changes and no consumer of the port does.
-  container.register(AUTH_PROVIDERS_TOKENS.AMBIENT_CREDENTIAL_INVALIDATOR, {
-    useToken: AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER,
-  });
   // The captured ambient provider environment (#1715). A singleton because
   // the capture must happen once, as early as possible: its guarantee is
   // only as strong as it being earlier than any provider write.
@@ -181,6 +175,29 @@ export function registerAuthProvidersServices(
   // captures on first call and returns that same instance forever.
   container.register(AUTH_PROVIDERS_TOKENS.AMBIENT_ENV_SEED, {
     useValue: sharedAmbientEnvSeed(),
+  });
+  // The ambient-capture invalidation port (#1715), so a credential-removal
+  // handler never has to depend on `AuthManager` or the seed itself.
+  //
+  // It reaches BOTH live captures. It was an alias for `AuthManager` alone
+  // while the seed was additive and unread; B9 made the seed the source of
+  // every CLI lane child's provider environment, so a removal that forgot in
+  // `AuthManager` only left the seed handing a deleted `ANTHROPIC_API_KEY` to
+  // the next opencode or pi child (CodeRabbit Major on PR #1723). Pointing
+  // the port at the seed instead would have swapped that leak for the chat
+  // one, because a configuration still rebuilds the `AuthEnv` carrier from
+  // `AuthManager`'s capture. B11/B12 collapse the two into the per-scope
+  // resolver; until then the fan-out is what keeps a removal complete.
+  container.register(AUTH_PROVIDERS_TOKENS.AMBIENT_CREDENTIAL_INVALIDATOR, {
+    useFactory: instanceCachingFactory<AmbientCredentialInvalidatorPort>(
+      (c) =>
+        new CompositeAmbientCredentialInvalidator(
+          c.resolve<AuthManager>(AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER),
+          c.resolve<AmbientCredentialInvalidatorPort>(
+            AUTH_PROVIDERS_TOKENS.AMBIENT_ENV_SEED,
+          ),
+        ),
+    ),
   });
   // The per-scope provider env resolver (#1715). Registered so it is
   // resolvable and container-tested; not yet on any production spawn path —

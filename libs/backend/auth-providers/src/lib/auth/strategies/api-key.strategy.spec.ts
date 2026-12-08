@@ -1031,6 +1031,101 @@ describe('ApiKeyStrategy', () => {
       expectForeignGlobalEnvIntact();
     });
 
+    // -----------------------------------------------------------------------
+    // The proxy path: issue #1715's originally named site.
+    //
+    // `configureProxyProvider` used to write `ANTHROPIC_BASE_URL` and
+    // `ANTHROPIC_AUTH_TOKEN` globally and then `delete` the user's own
+    // `ANTHROPIC_API_KEY`. The deletion is the only one of the three that
+    // destroyed something the *user* owned, which is why it gets its own
+    // test rather than being folded into the "unchanged" sweep.
+    // -----------------------------------------------------------------------
+
+    it('keeps the API key the user exported when a proxy provider configures', async () => {
+      process.env['ANTHROPIC_API_KEY'] = 'user-own-key';
+      const harness = makeStrategy({
+        providerKeys: { openrouter: 'stored-or-key' },
+      });
+      harness.openRouterProxy.start.mockResolvedValue({
+        port: 3456,
+        url: 'http://127.0.0.1:3456',
+      });
+
+      const result = await harness.strategy.configure(
+        makeContext('openrouter'),
+      );
+
+      expect(result.configured).toBe(true);
+      // Ptah no longer destroys a variable it does not own.
+      expect(process.env['ANTHROPIC_API_KEY']).toBe('user-own-key');
+    });
+
+    it('leaves all three globals exactly as seeded on the proxy path', async () => {
+      seedForeignGlobalEnv();
+      process.env['ANTHROPIC_API_KEY'] = 'user-own-key';
+      const harness = makeStrategy({
+        providerKeys: { openrouter: 'stored-or-key' },
+      });
+      harness.openRouterProxy.start.mockResolvedValue({
+        port: 3456,
+        url: 'http://127.0.0.1:3456',
+      });
+      const ctx = makeContext('openrouter');
+
+      const result = await harness.strategy.configure(ctx);
+
+      expect(result.configured).toBe(true);
+      // The proxy routing reached the carrier...
+      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:3456');
+      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe(
+        OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
+      );
+      // ...while every global keeps the value this test set, including the
+      // sentinel base URL the old write replaced with the loopback proxy.
+      expect(process.env['ANTHROPIC_BASE_URL']).toBe(SENTINEL_BASE_URL);
+      expect(process.env['ANTHROPIC_AUTH_TOKEN']).toBe(SENTINEL_TOKEN);
+      expect(process.env['ANTHROPIC_API_KEY']).toBe('user-own-key');
+    });
+
+    it('returns the resolved env it mirrored into the carrier', async () => {
+      // The carrier is the compatibility channel; the return value is the
+      // authoritative one. They must agree, or `AuthManager`'s merge would
+      // change what `getAuthEnv()` reports.
+      const harness = makeStrategy({
+        providerKeys: { openrouter: 'stored-or-key' },
+      });
+      harness.openRouterProxy.start.mockResolvedValue({
+        port: 3456,
+        url: 'http://127.0.0.1:3456',
+      });
+      const ctx = makeContext('openrouter');
+
+      const result = await harness.strategy.configure(ctx);
+
+      expect(result.providerEnv).toEqual({
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:3456',
+        ANTHROPIC_AUTH_TOKEN: OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
+        ANTHROPIC_API_KEY: '',
+      });
+      for (const [name, value] of Object.entries(result.providerEnv ?? {})) {
+        expect(ctx.authEnv[name as keyof typeof ctx.authEnv]).toBe(value);
+      }
+    });
+
+    it('returns the stored provider key it mirrored, on the non-proxy path', async () => {
+      const harness = makeStrategy({
+        providerKeys: { 'z-ai': 'real-stored-zai-key' },
+      });
+      const ctx = makeContext('z-ai');
+
+      const result = await harness.strategy.configure(ctx);
+
+      expect(result.providerEnv).toEqual({
+        ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic',
+        ANTHROPIC_AUTH_TOKEN: 'real-stored-zai-key',
+      });
+    });
+
     it('leaves the global env intact on the env-fallback path', async () => {
       seedForeignGlobalEnv();
       const harness = makeStrategy({ providerKeys: {} });

@@ -23,8 +23,17 @@ import type {
   AgentRoleDefinition,
   CliTarget,
   CliType,
+  ResolvedProviderEnv,
 } from '@ptah-extension/shared';
-import { renderLaneToolTable } from '@ptah-extension/shared';
+import {
+  emptyResolvedProviderEnv,
+  renderLaneToolTable,
+} from '@ptah-extension/shared';
+import type { AmbientEnvSeed } from '@ptah-extension/agent-sdk';
+import {
+  composeChildEnv,
+  sharedAmbientEnvSeed,
+} from '@ptah-extension/agent-sdk';
 import { transformAgentBody } from '@ptah-extension/harness-sync';
 import type { CliCommandOptions } from './cli-adapter.interface';
 import {
@@ -325,7 +334,9 @@ export function spawnCli(
   },
 ): SpawnedProcessHandle {
   assertCommandLineWithinLimit(binary, args);
-  const env = { ...process.env, ...CLI_CLEAN_ENV, ...options.env };
+  // `options.env` last, as before: it is how a lane passes the values Ptah
+  // resolved for it — step 3 of the composition. See `cliLaneBaseEnv`.
+  const env = applyLaneEnvOver(cliLaneBaseEnv(), options.env ?? {});
   // POSIX: make the child a process-group leader so killProcessTree() can
   // group-kill (process.kill(-pid)) its whole subtree. Opt-in — only the
   // long-lived main-run spawns request it; short-lived probes omit it to
@@ -369,12 +380,153 @@ export function spawnCli(
 /**
  * Environment variables to suppress ANSI escape codes and color output
  * at the source. Prevents noisy output from CLI tools.
+ *
+ * Renamed from `CLI_CLEAN_ENV` (#1715, B9). The old name read as "the clean
+ * environment", which is what a reader looking for the lane's env policy
+ * would reasonably take it for — and it was nothing of the kind: the policy
+ * was the bare `...process.env` beside it. These three variables are about
+ * **output colour** and nothing else.
  */
-export const CLI_CLEAN_ENV: Record<string, string> = {
+export const CLI_NO_COLOR_ENV: Record<string, string> = {
   FORCE_COLOR: '0',
   NO_COLOR: '1',
   NODE_NO_READLINE: '1',
 };
+
+/**
+ * The lane base carries no provider resolution of its own.
+ *
+ * A lane's resolved values arrive through the channel that is applied **over**
+ * this base — `options.env` for a `spawnCli` lane, the vendor profile's
+ * `set` for an ACP lane (`buildAcpSpawnEnv`) — so step 3 of the composition
+ * happens at the call site, not here. B11/B12 replace those channels with a
+ * real `ResolvedProviderEnv` resolved for the lane's own `AuthScope`; until
+ * then an empty resolution is the honest value, and it is also the one that
+ * withholds nothing from the ambient seed (`ambientNamesWithheld`), which is
+ * what keeps O-5 and O-7 intact for every lane.
+ */
+const LANE_BASE_NO_RESOLUTION: ResolvedProviderEnv = emptyResolvedProviderEnv(
+  '',
+  'lane',
+  'The lane base composes no resolution; the lane applies its own over it.',
+);
+
+/**
+ * The environment every CLI lane child starts from: the host environment with
+ * every provider name stripped, the user's own provider values restored from
+ * the captured ambient seed, and the colour variables applied.
+ *
+ * This is the lane half of the #1715 fix. The old base was
+ * `{ ...process.env, ...CLI_CLEAN_ENV }`, which handed each child whatever
+ * provider variables the host process happened to be carrying — including the
+ * ones Ptah had written for a different provider, and stale ones from a
+ * configuration the user had since changed. A lane for provider A could
+ * therefore authenticate against provider B's endpoint, and no call site
+ * could see it.
+ *
+ * `composeChildEnv` applies the three ordered steps of D-016, and all three
+ * matter here:
+ *
+ * 1. strip **every** provider name, the user's own included;
+ * 2. restore the user's own values from the **captured** seed — never from
+ *    live `process.env`, which is the only thing that distinguishes "the user
+ *    exported this" from "Ptah wrote this";
+ * 3. apply the resolution, which for a lane base is empty (see
+ *    {@link LANE_BASE_NO_RESOLUTION}) and is supplied by the caller instead.
+ *
+ * Step 2 is why this is a de-leak and not a lockdown: the user declined both
+ * removals that would have stopped their own `ANTHROPIC_BASE_URL` (O-7) and
+ * their own third-party keys (O-5) from reaching a lane, so those keep
+ * flowing. Config-location variables (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
+ * `GROK_HOME`, `KIMI_CODE_HOME`) are not provider credentials and are never
+ * in the strip set, so each lane still reads the directory the user pointed
+ * it at.
+ *
+ * @param hostEnv the live host environment. Injected for tests only.
+ * @param seed the process-wide ambient capture. Injected for tests only; a
+ *   second capture in production would snapshot Ptah's own writes, which is
+ *   exactly the bug — see `sharedAmbientEnvSeed`.
+ */
+export function cliLaneBaseEnv(
+  hostEnv: NodeJS.ProcessEnv = process.env,
+  seed: AmbientEnvSeed = sharedAmbientEnvSeed(),
+): Record<string, string> {
+  const base = composeChildEnv(hostEnv, seed, LANE_BASE_NO_RESOLUTION);
+  // `CLI_NO_COLOR_ENV` holds only strings, so the result is still positive —
+  // the one place that is true by inspection rather than by the signature.
+  return applyLaneEnvOver(base, CLI_NO_COLOR_ENV) as Record<string, string>;
+}
+
+/**
+ * Whether the lane base carries a non-empty value for any of `names`.
+ *
+ * Ask this rather than `process.env`, when the question is "will the child
+ * have a credential": since B9 the two can disagree in both directions. The
+ * live environment can be missing a value the base restores from the ambient
+ * seed — `AuthManager.clearAllAuthEnvVars` deletes the user's own
+ * `ANTHROPIC_API_KEY` from `process.env`, and the seed puts it back for the
+ * child — and it can carry a value Ptah wrote for a different provider, which
+ * the base strips. A sign-in probe that read the live environment therefore
+ * reported `stale/unavailable` for a lane that was about to be handed a
+ * working key (CodeRabbit on PR #1723).
+ *
+ * The lookup folds case on Windows, where `process.env` is case-insensitive
+ * but a plain record is not: a user exporting `openrouter_api_key` is
+ * restored under that spelling, and `base['OPENROUTER_API_KEY']` would miss
+ * it. Same rule as {@link applyLaneEnvOver}.
+ *
+ * @param base the composed lane base. Defaults to {@link cliLaneBaseEnv};
+ *   pass one in to reuse a base already composed for the same spawn.
+ */
+export function laneEnvHasAnyOf(
+  names: readonly string[],
+  base: Record<string, string | undefined> = cliLaneBaseEnv(),
+): boolean {
+  const fold = (name: string): string =>
+    process.platform === 'win32' ? name.toUpperCase() : name;
+  const present = new Set(
+    Object.entries(base)
+      .filter(([, value]) => !!value)
+      .map(([key]) => fold(key)),
+  );
+  return names.some((name) => present.has(fold(name)));
+}
+
+/**
+ * Apply `values` over `base`, first removing every **case variant** of each
+ * name being applied.
+ *
+ * A plain spread is wrong on Windows, where the OS treats `Path` and `PATH`
+ * as one variable but a JavaScript object keeps both. The concrete failure
+ * this prevents: a user exports `openrouter_api_key` in lower case, the
+ * ambient seed restores it under that spelling, the opencode lane applies the
+ * key Ptah has stored as `OPENROUTER_API_KEY`, and the child receives **two**
+ * entries for one variable — so which credential the CLI authenticates with
+ * is decided by its own resolution order, not by Ptah. Follows the same rule
+ * as `applyOver` in `compose-child-env.ts` and `buildAcpSpawnEnv`.
+ *
+ * A name present with an `undefined` value is treated as **unset**: every
+ * variant is removed and nothing is written back. That matches what a plain
+ * spread did — `child_process` skips `undefined` entries — while keeping the
+ * undefined out of the object, which matters for the off-thread spawner,
+ * where a present-but-`undefined` key survives the structured-clone boundary
+ * as a present key.
+ */
+function applyLaneEnvOver(
+  base: Record<string, string | undefined>,
+  values: NodeJS.ProcessEnv,
+): Record<string, string | undefined> {
+  const fold = (name: string): string =>
+    process.platform === 'win32' ? name.toUpperCase() : name;
+  for (const [key, value] of Object.entries(values)) {
+    const folded = fold(key);
+    for (const existing of Object.keys(base)) {
+      if (fold(existing) === folded) delete base[existing];
+    }
+    if (value !== undefined) base[key] = value;
+  }
+  return base;
+}
 
 /**
  * Cross-platform `--version` probe. Routes through `spawnCli` (cross-spawn)

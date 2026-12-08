@@ -38,18 +38,20 @@ export type ProviderModelTier = 'sonnet' | 'opus' | 'haiku';
  * ## `lane` is inert with respect to globals BY CONSTRUCTION
  *
  * `ProviderModelsService.setModelTier` and `clearModelTier` guard their
- * `this.authEnv[...] = …` / `process.env[...] = …` writes with
- * `if (scope === 'mainAgent')`, so a `lane`-scoped tier can only ever reach
- * config. That is the point: a background lane must never repoint the user's
- * live chat session, and this scope makes that a property of the code rather
- * than a rule someone has to remember. Reads through
- * `getModelTiers(id, 'lane')` return all-nulls until something is persisted,
- * which is what lets the caller fall back to the provider entry's
- * `defaultTiers` with no hardcoded model id anywhere.
+ * `this.authEnv[...] = …` writes with `if (scope === 'mainAgent')`, so a
+ * `lane`-scoped tier can only ever reach config. That is the point: a
+ * background lane must never repoint the user's live chat session, and this
+ * scope makes that a property of the code rather than a rule someone has to
+ * remember. Reads through `getModelTiers(id, 'lane')` return all-nulls until
+ * something is persisted, which is what lets the caller fall back to the
+ * provider entry's `defaultTiers` with no hardcoded model id anywhere.
  *
- * Note that `applyPersistedTiers` has no scope parameter at all and writes
- * globals unconditionally — it reads the `mainAgent` scope by definition and
- * must never be handed lane work.
+ * **No tier write reaches `process.env` any more** (GitHub issue #1715): a
+ * tier is one provider's model mapping, and in the global env it aimed every
+ * unrelated child of the host — CLI lanes included — at a model only that
+ * provider can serve. `applyPersistedTiers` also **takes this scope
+ * explicitly** now, instead of hard-coding `'mainAgent'`; every caller today
+ * passes `'mainAgent'`, and it must still never be handed lane work.
  */
 export type ProviderTierScope = 'mainAgent' | 'cliAgent' | 'lane';
 

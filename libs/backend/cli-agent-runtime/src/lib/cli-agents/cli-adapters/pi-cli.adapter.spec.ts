@@ -192,6 +192,72 @@ describe('PiCliAdapter (RPC mode)', () => {
     adapter = new PiCliAdapter();
   });
 
+  // ---------------------------------------------------------------------------
+  // The stored OpenRouter key travels in this lane's own spawn env.
+  //
+  // GitHub issue #1715, decision O-6: `llm:setApiKey` used to write the key
+  // into the host's `process.env`, so this lane got it only because every
+  // child inherits the host env — and so did every unrelated lane. The global
+  // write is gone, so the delivery has to be explicit here.
+  // ---------------------------------------------------------------------------
+
+  describe('runSdk() — stored provider key delivery', () => {
+    const spawnEnv = (): NodeJS.ProcessEnv =>
+      mockSpawnCli.mock.calls[0][2].env as NodeJS.ProcessEnv;
+
+    async function runWith(
+      getProviderKey: jest.Mock<Promise<string | undefined>, [string]>,
+    ): Promise<void> {
+      const withSecrets = new PiCliAdapter(undefined, undefined, undefined, {
+        getProviderKey,
+      });
+      const handle = await withSecrets.runSdk({
+        task: 'Do the thing',
+        workingDirectory: '/proj',
+      });
+      collect(handle);
+      currentChild?.stdout.write('{"type":"agent_settled"}\n');
+      await handle.done;
+    }
+
+    it('passes the stored OpenRouter key to the child', async () => {
+      const getProviderKey = jest.fn<Promise<string | undefined>, [string]>(
+        async () => 'sk-or-stored',
+      );
+
+      await runWith(getProviderKey);
+
+      expect(getProviderKey).toHaveBeenCalledWith('openrouter');
+      expect(spawnEnv()['OPENROUTER_API_KEY']).toBe('sk-or-stored');
+    });
+
+    it('never passes Ptah’s Anthropic key, which stays out by default', async () => {
+      // O-5: forwarding the user's Anthropic credential to a third-party CLI
+      // is the removal Gate 2 kept out.
+      const getProviderKey = jest.fn<Promise<string | undefined>, [string]>(
+        async (id) => (id === 'openrouter' ? 'sk-or-stored' : 'sk-ant-stored'),
+      );
+
+      await runWith(getProviderKey);
+
+      expect(getProviderKey).toHaveBeenCalledTimes(1);
+      expect(getProviderKey).not.toHaveBeenCalledWith('anthropic');
+      expect(spawnEnv()['ANTHROPIC_API_KEY']).toBeUndefined();
+    });
+
+    it('omits the variable entirely when no key is stored', async () => {
+      // An empty value is worse than no value: `pi auth check` reads a present
+      // variable as a configured credential.
+      const getProviderKey = jest.fn<Promise<string | undefined>, [string]>(
+        async () => '   ',
+      );
+
+      await runWith(getProviderKey);
+
+      expect(spawnEnv()).not.toHaveProperty('OPENROUTER_API_KEY');
+    });
+  });
+
   it('emits one summed turn telemetry record at settle without counting turn_end twice', async () => {
     const handle = await adapter.runSdk({
       task: 'Count',

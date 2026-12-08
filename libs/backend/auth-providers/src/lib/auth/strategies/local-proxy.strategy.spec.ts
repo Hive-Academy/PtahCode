@@ -139,6 +139,11 @@ describe('LocalProxyStrategy', () => {
         url: 'http://127.0.0.1:9501',
       });
 
+      // The user's own shell routing, which this configure must not disturb
+      // (GitHub issue #1715). Before B6 it was overwritten with the loopback
+      // proxy URL, which then outlived the proxy itself.
+      process.env['ANTHROPIC_BASE_URL'] = 'https://user-own.invalid';
+
       const ctx = makeContext('lm-studio');
       const result = await harness.strategy.configure(ctx);
 
@@ -147,7 +152,15 @@ describe('LocalProxyStrategy', () => {
       expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe(
         LOCAL_PROXY_TOKEN_PLACEHOLDER,
       );
-      expect(process.env['ANTHROPIC_BASE_URL']).toBe('http://127.0.0.1:9501');
+      // Returned as well as mirrored into the carrier.
+      expect(result.providerEnv).toEqual({
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:9501',
+        ANTHROPIC_AUTH_TOKEN: LOCAL_PROXY_TOKEN_PLACEHOLDER,
+      });
+      // ...and the user's global routing is untouched.
+      expect(process.env['ANTHROPIC_BASE_URL']).toBe(
+        'https://user-own.invalid',
+      );
 
       expect(harness.providerModels.switchActiveProvider).toHaveBeenCalledWith(
         'lm-studio',

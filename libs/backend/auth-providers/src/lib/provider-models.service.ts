@@ -828,7 +828,8 @@ export class ProviderModelsService {
    * Set model override for a tier on a specific provider.
    *
    * Always persists to the scoped config key.
-   * Mutates `this.authEnv` and `process.env` ONLY when `scope === 'mainAgent'`
+   * Mutates the `this.authEnv` carrier — and nothing global, per GitHub issue
+   * #1715 — ONLY when `scope === 'mainAgent'`
    * AND `providerId` is the active main-agent provider
    * ({@link resolveActiveProviderId}), so neither CLI sub-agent tiers nor the
    * saved tiers of a connected-but-inactive provider change the running main
@@ -855,7 +856,6 @@ export class ProviderModelsService {
       scope === 'mainAgent' && providerId === this.resolveActiveProviderId();
     if (appliesToRuntime) {
       this.authEnv[envVar as keyof AuthEnv] = modelId;
-      process.env[envVar] = modelId;
       this.applyTierMetadata(providerId, tier, modelId);
     }
 
@@ -932,21 +932,21 @@ export class ProviderModelsService {
       scope === 'mainAgent' &&
       providerId === this.resolveActiveProviderId()
     ) {
-      // Both env stores feed the next SDK launch (`process.env` is spread
-      // first), so fall back to the tier that `resolveEffectiveTiers` selects
-      // with no user tier (the rule applyPersistedTiers uses), or remove the
-      // tier and its metadata from both when none exists.
+      // The carrier feeds the next SDK launch, so fall back to the tier that
+      // `resolveEffectiveTiers` selects with no user tier (the rule
+      // applyPersistedTiers uses), or remove the tier and its metadata when
+      // none exists. The matching `process.env` writes are gone with the rest
+      // of GitHub issue #1715: a tier is the *chat* provider's model mapping,
+      // and in the global env it aimed every unrelated child's `haiku` at a
+      // model only this provider can serve.
       const fallback = this.resolveEffectiveTiers(providerId, {})[tier];
       if (fallback) {
         this.authEnv[envVar as keyof AuthEnv] = fallback;
-        process.env[envVar] = fallback;
         this.applyTierMetadata(providerId, tier, fallback);
       } else {
         delete this.authEnv[envVar as keyof AuthEnv];
-        delete process.env[envVar];
         for (const key of Object.values(TIER_METADATA_ENV_VAR_MAP[tier])) {
           delete this.authEnv[key as keyof AuthEnv];
-          delete process.env[key];
         }
       }
     }
@@ -1003,8 +1003,8 @@ export class ProviderModelsService {
    * There are three such sites and they are not interchangeable, which is why
    * this is a method rather than an inlined expression:
    *
-   *  - {@link applyPersistedTiers} — mutates the shared `authEnv` and
-   *    `process.env` for the ACTIVE provider (the foreground chat path);
+   *  - {@link applyPersistedTiers} — mutates the shared `authEnv` carrier for
+   *    the ACTIVE provider (the foreground chat path), and nothing global;
    *  - `WorkspaceProviderProfileResolver.applyProviderTiers` — builds an
    *    isolated per-workspace SNAPSHOT and must never touch a global;
    *  - `ProviderAuthResolver.buildTierValues` — builds a background lane's /
@@ -1140,6 +1140,13 @@ export class ProviderModelsService {
    * ({@link resolveEffectiveTiers}).
    *
    * @param providerId provider whose tiers should populate the runtime env
+   * @param scope which agent's saved tiers to read. Required rather than
+   *   assumed: this method used to hard-code `'mainAgent'`, which
+   *   `rpc-providers.types.ts` recorded as the one tier path with no scope
+   *   parameter at all. Every caller today is a main-agent path and passes
+   *   `'mainAgent'`, so this is not yet a behaviour change — it is the seam a
+   *   per-scope resolution needs, threaded while the signature is being
+   *   touched anyway.
    * @param options.apiKey the provider's API key, when the caller has it in
    *   hand. Used only by the out-of-band refresh below — this method itself
    *   never makes a network call. Callers that hold a placeholder rather than
@@ -1147,16 +1154,20 @@ export class ProviderModelsService {
    */
   applyPersistedTiers(
     providerId: string,
+    scope: ProviderTierScope,
     options: { apiKey?: string | null } = {},
   ): void {
-    const userTiers = this.getModelTiers(providerId, 'mainAgent');
+    const userTiers = this.getModelTiers(providerId, scope);
     const effectiveTiers = this.resolveEffectiveTiers(providerId, userTiers);
 
+    // Carrier only — the paired `process.env[envKey] = value` write is gone
+    // with GitHub issue #1715. This was the widest of the tier leaks: it ran
+    // on every provider activation and exported three model ids to every
+    // child the host spawns.
     for (const [tier, envKey] of Object.entries(TIER_ENV_VAR_MAP)) {
       const value = effectiveTiers[tier as ProviderModelTier];
       if (value) {
         this.authEnv[envKey as keyof AuthEnv] = value;
-        process.env[envKey] = value;
         this.applyTierMetadata(providerId, tier as ProviderModelTier, value);
       }
     }
@@ -1224,7 +1235,7 @@ export class ProviderModelsService {
       const { models } = await this.fetchModels(providerId, apiKey);
       if (models.length === 0) return;
 
-      this.applyPersistedTiers(providerId, { apiKey });
+      this.applyPersistedTiers(providerId, 'mainAgent', { apiKey });
     } catch (error: unknown) {
       this.logger.debug(
         '[ProviderModelsService] Live catalog refresh for tier derivation failed',
@@ -1316,7 +1327,7 @@ export class ProviderModelsService {
         '[ProviderModelsService] Catalog warmed out of band — re-applying tiers',
         { providerId, effectiveTiers },
       );
-      this.applyPersistedTiers(providerId);
+      this.applyPersistedTiers(providerId, 'mainAgent');
     } catch (error: unknown) {
       this.logger.debug(
         '[ProviderModelsService] Re-applying tiers after a catalog warm failed',
@@ -1360,13 +1371,16 @@ export class ProviderModelsService {
     const capabilities =
       model?.capabilities ?? getProviderLiveModelCapabilities(providerId);
 
+    // Carrier only. The paired `process.env` writes went with GitHub issue
+    // #1715: `_SUPPORTED_CAPABILITIES` in the global env is the worst of the
+    // tier leaks, because the SDK reads it as an allowlist — a stale copy from
+    // another provider silently reports working features as unsupported in
+    // every child of this host.
     const write = (key: keyof AuthEnv, value: string | undefined): void => {
       if (value) {
         this.authEnv[key] = value;
-        process.env[key] = value;
       } else {
         delete this.authEnv[key];
-        delete process.env[key];
       }
     };
 
@@ -1376,17 +1390,27 @@ export class ProviderModelsService {
   }
 
   /**
-   * Clear all tier environment variables
-   * Call this when switching providers or switching to OAuth/API key auth
+   * Clear every tier variable from the {@link AuthEnv} carrier.
+   *
+   * Call this when switching providers or switching to OAuth/API key auth: a
+   * tier mapping belongs to one provider's catalogue, so leaving the previous
+   * provider's values in place aims the new provider's `haiku`/`sonnet`/`opus`
+   * at models it cannot serve (TASK_2026_265).
+   *
+   * **Carrier only.** The matching `delete process.env[...]` loop is gone with
+   * GitHub issue #1715: nothing writes the tier variables globally any more, so
+   * the only thing that loop could still delete was a value the **user** had
+   * exported in their own shell. The carrier half stays load-bearing — five
+   * call sites depend on it for cross-provider isolation — which is why this
+   * method survives rather than being deleted outright.
    */
   clearAllTierEnvVars(): void {
     for (const envKey of ALL_TIER_ENV_KEYS) {
       delete this.authEnv[envKey as keyof AuthEnv];
-      delete process.env[envKey];
     }
 
     this.logger.debug(
-      '[ProviderModelsService] Cleared all tier environment variables',
+      '[ProviderModelsService] Cleared all tier values from the auth env carrier',
     );
   }
 
@@ -1408,7 +1432,9 @@ export class ProviderModelsService {
     options: { apiKey?: string | null } = {},
   ): void {
     this.clearAllTierEnvVars();
-    this.applyPersistedTiers(providerId, options);
+    // The active provider is the main agent's by definition, so this path has
+    // no scope of its own to thread.
+    this.applyPersistedTiers(providerId, 'mainAgent', options);
 
     this.logger.info(
       `[ProviderModelsService] Switched active provider tiers to ${providerId}`,

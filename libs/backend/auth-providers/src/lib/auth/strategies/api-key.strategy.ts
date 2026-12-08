@@ -425,12 +425,22 @@ export class ApiKeyStrategy implements IAuthStrategy {
         errorMessage: `Failed to start ${providerName} translation proxy. Check if a local port is available.`,
       };
     }
-    authEnv.ANTHROPIC_BASE_URL = proxyUrl;
-    authEnv.ANTHROPIC_AUTH_TOKEN = placeholder;
-    authEnv.ANTHROPIC_API_KEY = '';
-    process.env['ANTHROPIC_BASE_URL'] = proxyUrl;
-    process.env['ANTHROPIC_AUTH_TOKEN'] = placeholder;
-    delete process.env['ANTHROPIC_API_KEY'];
+    // The named site of GitHub issue #1715. Three global writes used to live
+    // here: the proxy URL, the proxy placeholder token, and a
+    // `delete process.env['ANTHROPIC_API_KEY']`. Together they routed every
+    // child of this host — including CLI lanes on other providers — through
+    // this proxy, left the routing behind for the next provider to inherit,
+    // and destroyed a variable the *user* had exported in their own shell.
+    // The values now travel as the return value and the carrier mirror below.
+    const resolved: Readonly<AuthEnv> = {
+      ANTHROPIC_BASE_URL: proxyUrl,
+      ANTHROPIC_AUTH_TOKEN: placeholder,
+      // Kept as the empty string rather than omitted: the existing carrier
+      // readers treat a present-but-empty key as "this provider has no API
+      // key", and changing that is the per-scope resolver's job, not B6's.
+      ANTHROPIC_API_KEY: '',
+    };
+    Object.assign(authEnv, resolved);
     // The real key, not the proxy placeholder that just went into `authEnv`.
     // A provider whose tiers can only come from its live catalogue needs an
     // authenticated /v1/models call to get one, and this is the last point
@@ -455,6 +465,7 @@ export class ApiKeyStrategy implements IAuthStrategy {
             : ''
         })`,
       ],
+      providerEnv: resolved,
     };
   }
 
@@ -493,7 +504,10 @@ export class ApiKeyStrategy implements IAuthStrategy {
       // spawns, including unrelated CLI lanes (agy, Grok) that inherit the
       // full host env. `authEnv` is the carrier the Claude SDK query path
       // actually reads (SdkQueryOptionsBuilder, SdkQueryRunner, ...).
-      authEnv.ANTHROPIC_API_KEY = apiKey.trim();
+      const resolved: Readonly<AuthEnv> = {
+        ANTHROPIC_API_KEY: apiKey.trim(),
+      };
+      Object.assign(authEnv, resolved);
       details.push(
         `API key from SecretStorage (pay-per-token, format ${
           isValidFormat ? 'valid' : 'INVALID'
@@ -501,7 +515,7 @@ export class ApiKeyStrategy implements IAuthStrategy {
       );
 
       this.applyDirectProviderTiers();
-      return { configured: true, details };
+      return { configured: true, details, providerEnv: resolved };
     } else if (envApiKey) {
       const keyLength = envApiKey.length;
       const isValidFormat = envApiKey.startsWith('sk-ant-api');
@@ -516,8 +530,10 @@ export class ApiKeyStrategy implements IAuthStrategy {
         );
       }
       // Already present in the host env (that is where `envApiKey` came
-      // from); only `authEnv` needs it, for the same reason as above.
-      authEnv.ANTHROPIC_API_KEY = envApiKey;
+      // from); only the carrier and the return value need it, for the same
+      // reason as above.
+      const resolved: Readonly<AuthEnv> = { ANTHROPIC_API_KEY: envApiKey };
+      Object.assign(authEnv, resolved);
 
       details.push(
         `API key from environment (pay-per-token, format ${
@@ -526,7 +542,7 @@ export class ApiKeyStrategy implements IAuthStrategy {
       );
 
       this.applyDirectProviderTiers();
-      return { configured: true, details };
+      return { configured: true, details, providerEnv: resolved };
     }
 
     this.logger.debug(
@@ -616,8 +632,9 @@ export class ApiKeyStrategy implements IAuthStrategy {
         // unrelated CLI lanes that inherit the full host env. `authEnv` is
         // the carrier the SDK query path actually reads
         // (SdkQueryOptionsBuilder, SdkQueryRunner, ...).
-        authEnv.ANTHROPIC_BASE_URL = baseUrl;
-        authEnv[authEnvVar as keyof AuthEnv] = trimmed;
+        const resolved: AuthEnv = { ANTHROPIC_BASE_URL: baseUrl };
+        resolved[authEnvVar as keyof AuthEnv] = trimmed;
+        Object.assign(authEnv, resolved);
         this.providerModels.switchActiveProvider(providerId, {
           apiKey: trimmed,
         });
@@ -629,6 +646,7 @@ export class ApiKeyStrategy implements IAuthStrategy {
         return {
           configured: true,
           details: [`${providerName} API key (from environment)`],
+          providerEnv: resolved,
         };
       }
 
@@ -662,8 +680,9 @@ export class ApiKeyStrategy implements IAuthStrategy {
     // Scoped to `authEnv` only — see the env-fallback branch above and
     // GitHub issues #1582, #1715. This is the user's real stored provider
     // key; a global write exported it to every spawned child process.
-    authEnv.ANTHROPIC_BASE_URL = baseUrl;
-    authEnv[authEnvVar as keyof AuthEnv] = providerKey.trim();
+    const resolved: AuthEnv = { ANTHROPIC_BASE_URL: baseUrl };
+    resolved[authEnvVar as keyof AuthEnv] = providerKey.trim();
+    Object.assign(authEnv, resolved);
     this.providerModels.switchActiveProvider(providerId, {
       apiKey: providerKey.trim(),
     });
@@ -682,7 +701,7 @@ export class ApiKeyStrategy implements IAuthStrategy {
           : ''
       })`,
     ];
-    return { configured: true, details };
+    return { configured: true, details, providerEnv: resolved };
   }
 
   /**

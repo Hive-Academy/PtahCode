@@ -142,7 +142,7 @@ describe("OpenRouter chat path — the chat's 'default' to the id on the wire", 
       env,
     );
 
-    models.applyPersistedTiers('openrouter');
+    models.applyPersistedTiers('openrouter', 'mainAgent');
 
     // `SdkModelService.resolveModelId` → `ModelResolver.resolve`, then the SDK
     // subprocess puts that string on the request the proxy receives.

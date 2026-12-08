@@ -18,11 +18,12 @@ export const AUTH_PROVIDERS_TOKENS = {
   SDK_DRAFT_VERIFICATION: Symbol.for('SdkDraftVerification'),
   /**
    * `AmbientCredentialInvalidatorPort` — lets a credential-removal path drop
-   * a removed shell credential from AuthManager's ambient capture (#1715).
-   * Bound to the AuthManager singleton in `registerAuthProvidersServices`.
-   * Inject it optionally: a host that has not bound it simply keeps the
-   * capture, which is the pre-#1715 behaviour, rather than failing to
-   * resolve the handler.
+   * a removed shell credential from every live ambient capture (#1715).
+   * Bound in `registerAuthProvidersServices` to a fan-out over the two that
+   * exist: the AuthManager singleton (the chat/SDK carrier) and the
+   * `AMBIENT_ENV_SEED` (every CLI lane child). Inject it optionally: a host
+   * that has not bound it simply keeps the captures, which is the pre-#1715
+   * behaviour, rather than failing to resolve the handler.
    */
   AMBIENT_CREDENTIAL_INVALIDATOR: Symbol.for('AmbientCredentialInvalidator'),
   /**

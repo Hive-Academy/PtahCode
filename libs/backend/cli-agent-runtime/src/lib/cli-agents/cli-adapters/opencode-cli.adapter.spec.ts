@@ -156,6 +156,10 @@ import type {
 } from '@ptah-extension/shared';
 import { buildTaskPrompt, renderRoleBlock } from './cli-adapter.utils';
 import { resolveCliLanePolicy } from '../cli-lane-policy-resolver';
+import {
+  resetSharedAmbientEnvSeedForTests,
+  sharedAmbientEnvSeed,
+} from '@ptah-extension/agent-sdk';
 
 /** Drain a handle's raw output + structured segments into arrays. */
 function collect(handle: SdkHandle): {
@@ -385,10 +389,17 @@ describe('OpencodeCliAdapter', () => {
       ]) {
         delete process.env[key];
       }
+      // The verdict now reads the composed lane base, whose provider half
+      // comes from the ambient seed rather than live `process.env` (#1715,
+      // B9 + the CodeRabbit refinement on PR #1723). The seed captures once
+      // per process, so without this reset these tests would depend on
+      // whichever earlier test happened to trigger the capture.
+      resetSharedAmbientEnvSeedForTests();
     });
 
     afterEach(() => {
       process.env = { ...originalEnv };
+      resetSharedAmbientEnvSeedForTests();
     });
 
     it('returns true when opencode auth list reports stored credentials', async () => {
@@ -433,6 +444,41 @@ describe('OpencodeCliAdapter', () => {
       expect(result).toBe(true);
     });
 
+    it('returns true for a user export AuthManager has since deleted from process.env', async () => {
+      // The CodeRabbit finding on PR #1723: `clearAllAuthEnvVars` deletes the
+      // user's own key from the live environment on every configuration, and
+      // the ambient seed restores it for the child. A verdict read from
+      // `process.env` therefore said "signed out" for a lane that was about
+      // to receive a working credential.
+      process.env['ANTHROPIC_API_KEY'] = 'user-exported-key';
+      sharedAmbientEnvSeed(); // the host captures at startup...
+      delete process.env['ANTHROPIC_API_KEY']; // ...then a configure wipes it
+      mockResolveCliPath.mockResolvedValue('/usr/local/bin/opencode');
+      const freshPromise = adapter.ensureTokensFresh();
+
+      await flush();
+      currentChild?.stdout.write('No authenticated integrations\n');
+      currentChild?.emitClose(0);
+
+      expect(await freshPromise).toBe(true);
+    });
+
+    it('returns false for a provider value Ptah wrote, which no lane receives', async () => {
+      // The other direction: a value that appeared after the capture is one
+      // Ptah wrote for some other provider, `cliLaneBaseEnv` strips it, and
+      // the child never sees it — so it must not count as a sign-in either.
+      sharedAmbientEnvSeed(); // capture an environment without the key
+      process.env['OPENROUTER_API_KEY'] = 'ptah-wrote-this';
+      mockResolveCliPath.mockResolvedValue('/usr/local/bin/opencode');
+      const freshPromise = adapter.ensureTokensFresh();
+
+      await flush();
+      currentChild?.stdout.write('No authenticated integrations\n');
+      currentChild?.emitClose(0);
+
+      expect(await freshPromise).toBe(false);
+    });
+
     it('returns false when auth list fails and no provider env var is present', async () => {
       mockResolveCliPath.mockResolvedValue('/usr/local/bin/opencode');
       const freshPromise = adapter.ensureTokensFresh();
@@ -442,6 +488,119 @@ describe('OpencodeCliAdapter', () => {
 
       const result = await freshPromise;
       expect(result).toBe(false);
+    });
+
+    it('returns true for a key stored in Ptah, which is no longer in process.env', async () => {
+      // The regression this guards: `llm:setApiKey` used to write the key into
+      // the host env, so the fallback above saw it. B7 removed that write and
+      // `runSdk` delivers the key per lane instead — but this verdict drives
+      // the UI's sign-in state, so reading only `process.env` would report a
+      // lane as signed out while its child authenticates perfectly well.
+      const withSecrets = new OpencodeCliAdapter(undefined, undefined, undefined, {
+        getProviderKey: jest.fn(async () => 'sk-or-stored'),
+      });
+      mockResolveCliPath.mockResolvedValue('/usr/local/bin/opencode');
+      const freshPromise = withSecrets.ensureTokensFresh();
+
+      await flush();
+      currentChild?.stdout.write('No authenticated integrations\n');
+      currentChild?.emitClose(0);
+
+      expect(await freshPromise).toBe(true);
+    });
+
+    it('returns false when no key is stored and none is exported', async () => {
+      const withSecrets = new OpencodeCliAdapter(undefined, undefined, undefined, {
+        getProviderKey: jest.fn(async () => undefined),
+      });
+      mockResolveCliPath.mockResolvedValue('/usr/local/bin/opencode');
+      const freshPromise = withSecrets.ensureTokensFresh();
+
+      await flush();
+      currentChild?.stdout.write('No authenticated integrations\n');
+      currentChild?.emitClose(0);
+
+      expect(await freshPromise).toBe(false);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // The stored OpenRouter key travels in this lane's own spawn env.
+  //
+  // GitHub issue #1715, decision O-6: `llm:setApiKey` used to write the key
+  // into the host's `process.env`, so this lane got it only because every
+  // child inherits the host env — and so did every unrelated lane. The global
+  // write is gone, so the delivery has to be explicit here or the capability
+  // would be lost.
+  // ---------------------------------------------------------------------------
+
+  describe('runSdk() — stored provider key delivery', () => {
+    const baseOptions = { task: 'Do the thing', workingDirectory: '/proj' };
+
+    const spawnEnv = (): NodeJS.ProcessEnv =>
+      mockSpawnCli.mock.calls[0][2].env as NodeJS.ProcessEnv;
+
+    async function runWith(
+      getProviderKey: jest.Mock<Promise<string | undefined>, [string]>,
+    ): Promise<void> {
+      const withSecrets = new OpencodeCliAdapter(
+        undefined,
+        undefined,
+        undefined,
+        { getProviderKey },
+      );
+      const handle = await withSecrets.runSdk(baseOptions);
+      collect(handle);
+      currentChild?.emitClose(0);
+      await handle.done;
+    }
+
+    it('passes the stored OpenRouter key to the child', async () => {
+      const getProviderKey = jest.fn<Promise<string | undefined>, [string]>(
+        async () => 'sk-or-stored',
+      );
+
+      await runWith(getProviderKey);
+
+      expect(getProviderKey).toHaveBeenCalledWith('openrouter');
+      expect(spawnEnv()['OPENROUTER_API_KEY']).toBe('sk-or-stored');
+    });
+
+    it('never passes Ptah’s Anthropic key, which stays out by default', async () => {
+      // O-5: forwarding the user's Anthropic credential to a third-party CLI
+      // is the removal Gate 2 kept out. Only the lane's own provider key
+      // travels, so a stored Anthropic key must not be requested or sent.
+      const getProviderKey = jest.fn<Promise<string | undefined>, [string]>(
+        async (id) => (id === 'openrouter' ? 'sk-or-stored' : 'sk-ant-stored'),
+      );
+
+      await runWith(getProviderKey);
+
+      expect(getProviderKey).toHaveBeenCalledTimes(1);
+      expect(getProviderKey).not.toHaveBeenCalledWith('anthropic');
+      expect(spawnEnv()['ANTHROPIC_API_KEY']).toBeUndefined();
+    });
+
+    it('omits the variable entirely when no key is stored', async () => {
+      // An empty value is worse than no value: opencode reads a present
+      // variable as a configured credential and would fail authenticating
+      // instead of falling back to its own.
+      const getProviderKey = jest.fn<Promise<string | undefined>, [string]>(
+        async () => '   ',
+      );
+
+      await runWith(getProviderKey);
+
+      expect(spawnEnv()).not.toHaveProperty('OPENROUTER_API_KEY');
+    });
+
+    it('spawns with no provider key when no secret reader is supplied', async () => {
+      const handle = await adapter.runSdk(baseOptions);
+      collect(handle);
+      currentChild?.emitClose(0);
+      await handle.done;
+
+      expect(spawnEnv()).not.toHaveProperty('OPENROUTER_API_KEY');
     });
   });
 

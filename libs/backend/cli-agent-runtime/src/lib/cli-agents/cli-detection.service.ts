@@ -193,8 +193,27 @@ export class CliDetectionService {
       // The stored Gemini key is read per lane, like Cursor's.
       new AntigravityCliAdapter(this.spawner, this.logger, {}, this.authSecrets),
     );
-    this.adapters.set('opencode', new OpencodeCliAdapter(this.spawner, this.logger, windowsJob));
-    this.adapters.set('pi', new PiCliAdapter(this.spawner, windowsJob));
+    // Both receive the stored OpenRouter key in their own spawn env, read per
+    // lane. Until GitHub issue #1715 it reached them because `llm:setApiKey`
+    // wrote it into the host's process env, which every child inherited.
+    this.adapters.set(
+      'opencode',
+      new OpencodeCliAdapter(
+        this.spawner,
+        this.logger,
+        windowsJob,
+        this.authSecrets,
+      ),
+    );
+    this.adapters.set(
+      'pi',
+      new PiCliAdapter(
+        this.spawner,
+        windowsJob,
+        this.logger,
+        this.authSecrets,
+      ),
+    );
     this.adapters.set('grok', new GrokCliAdapter(this.spawner, this.logger));
     this.adapters.set('kimi', new KimiCliAdapter(this.spawner, this.logger));
     // Last, so the existing auto-detect fallback order is unchanged.

@@ -1783,8 +1783,29 @@ edits `api-key.strategy.ts:594-597`, `:607-608` or `:652-653`.**
 - **Depends on**: B2. Benefits from B6/B7 but does not require them. **Serialize with B7** — both
   edit `opencode-cli.adapter.ts` and `pi-cli.adapter.ts` (see B7's corrected dependency note).
 
-  **PRECONDITION (R-K / SR-2, blocking)**: **the antigravity config-home variable is UNCONFIRMED and
-  must be resolved before B9 starts, not assumed.** Revision 2 searched `libs/` for
+  **PRECONDITION (R-K / SR-2) — RESOLVED 2026-12-08, see D-047. The row is closed: there is no
+  antigravity config-home variable to thread.** The vendor documentation the adapter already cites
+  (`antigravity-cli.adapter.ts:26` → <https://antigravity.google/docs/cli/reference>, plus
+  `/docs/settings?tab=cli` and `/docs/install`) documents a **fixed** config home —
+  `~/.gemini/antigravity-cli/settings.json`, keybindings beside it, hooks and MCP config under
+  `~/.gemini/config/` — and credentials in **the OS keyring**, with no variable or flag that
+  relocates any of them. The only path-related control is the `--log-file` flag, which is not an
+  env var and moves only the log. So the first horn of the dilemma below holds: `agy` honours no
+  home variable, nothing is threaded for it, and `provider-owner.resolver.ts:652`'s bare
+  `join(homedir(), '.gemini')` is **not** the latent bug the dilemma's second horn feared — it
+  points into the documented tree. B9 keeps the `GROK_HOME` / `KIMI_CODE_HOME` / `CLAUDE_CONFIG_DIR`
+  threading and the `openCodeDataDir()` function call, and adds nothing for antigravity.
+
+  *Separate finding from the same evidence, NOT part of B9 (recorded in D-047):* the docs name
+  `GOOGLE_GEMINI_BASE_URL` as agy's custom-endpoint variable, and that name appears **nowhere** in
+  this repository. Ptah therefore never writes it — no leak — and a user's shell value reaches an
+  agy lane untouched, which is the O-7 behaviour the user chose. The gap is only that a Ptah-resolved
+  antigravity route could not override a shell value, since the name is not in the strip set. Do not
+  add it inside B9; it is a follow-up.
+
+  <details><summary>Original dilemma, kept for the audit trail</summary>
+
+  Revision 2 searched `libs/` for
   `ANTIGRAVITY_HOME`, `GEMINI_HOME`, `ANTIGRAVITY_CONFIG`, `GEMINI_CONFIG_DIR` and
   `ANTIGRAVITY_DATA`: **zero matches.** `provider-owner.resolver.ts:652` falls through to
   `join(homedir(), '.gemini')` **with no env var at all** — unlike the grok (`:648`) and kimi
@@ -1794,6 +1815,8 @@ edits `api-key.strategy.ts:594-597`, `:607-608` or `:652-653`.**
   **What would confirm it**: the installed antigravity CLI's own documentation or `--help`, the same
   way `kimi-cli-usage.source.ts:74-75` records that `KIMI_CODE_HOME` was "verified against the
   installed CLI". Do not guess a name.
+
+  </details>
 - **Verify**: `npm run verify -- --related -p @ptah-extension/cli-agent-runtime` then
   `npm run verify -- -t lint,typecheck -p @ptah-extension/cli-agent-runtime,@ptah-extension/acp-runtime`.
 - **Accept**:
@@ -1850,6 +1873,24 @@ edits `api-key.strategy.ts:594-597`, `:607-608` or `:652-653`.**
      non-provider fixture key still passes through, and a seeded `ANTHROPIC_AUTH_TOKEN` does not.
   5. No `CLI_CLEAN_ENV` identifier remains anywhere.
   6. Each lane's own config-home variable reaches its child, and no lane receives another lane's.
+
+     **Applied-with-change, 2026-12-08 — see D-052.** The second half is not achievable by
+     threading on an ambient path: the host environment carries every config home to every lane
+     today, and subtracting them would need the per-profile `remove` lists this contract forbids.
+     The threading itself is a no-op under R-A, because a config-location name is excluded from
+     `providerEnvStripSet()` by construction, and the only non-redundant form of it — resolving
+     `join(homedir(), '.grok')` and setting it — would newly define a variable three third-party
+     CLIs currently see undefined. So the criterion ships as a **tested guarantee**: each config
+     home reaches the child with the user's own value, and Ptah threads none of them itself, so no
+     lane receives a Ptah-chosen home belonging to another.
+
+- **Delivered (2026-12-08)**: one shared builder `cliLaneBaseEnv` in `cli-adapter.utils.ts`, which
+  `spawnCli` calls and `laneAcpBaseEnv()` delegates to (D-051); `CLI_CLEAN_ENV` renamed to
+  `CLI_NO_COLOR_ENV`; the pre-edit key sets of **both** builders recorded from commit `846e51b785`
+  into `provider-session/lane-env-baseline.fixture.ts`, which also holds the `withLaneEnv` helper
+  that gives a test separate control of the ambient capture and the live host env — the only way to
+  state a provenance assertion at all. Criterion 3's names come from the two detection lists, now
+  exported (D-053). The ambient diagnostic stays with B15; B9 supplies the call site only.
 
 ### B10 — Codex usage probe adopts the app-server allowlist
 
@@ -1953,25 +1994,61 @@ edits `api-key.strategy.ts:594-597`, `:607-608` or `:652-653`.**
      the strip base "strictly stronger" than `clearLeakedProviderIdentity`; deleting that helper
      without this rule in place would send a user's shell `ANTHROPIC_API_KEY` to a resolved
      third-party endpoint. Assert the Z.ai and ollama-cloud cases on the real chat/one-shot path.
-  6. **The chat-scope reader's implementation, registration, constructor parameter and `@inject`
-     all land in one commit** (D-037). PR-1 ships none of them: the token and the
-     `ChatScopeProviderReader` interface are declared, `providerIdOf` refuses a `chat-session`
-     scope by name, and there is no `chatProviders` parameter. Two constraints force the single
-     commit — di-lint requires every `@inject` token to have a registration and grants
-     `isOptional` no exemption (`tools/di-lint/check-injects.ts:783-791`), and an *undecorated*
-     optional interface parameter makes tsyringe fail the construction under a spec build
-     ("TypeInfo not known for Object"), so there is no intermediate state that passes both.
-     The reader must read the chat session's declared provider — **not**
-     `ProviderModelsService.resolveActiveProviderId()`, which answers from the global active-auth
-     state this task exists to stop depending on. Restore the two tests PR-1 removed:
-     resolve-through-the-reader, and refuse a workspace with no declared provider.
-  7. **Settle whether `chat-session` should carry `providerId` instead of using a reader.** Raised
-     by criterion 4's staleness: the chat-session cache key is `sessionId:workspacePath` with no
-     provider component, and the caller that will invoke `resolve()` on the chat path already
-     knows the provider. Carrying it on the scope, as every other `AuthScope` kind does, would
-     make the key self-invalidating on a provider switch and delete the reader indirection
-     entirely. **Not decided here** — it changes the Gate-2 shape of `AuthScope`, so it needs the
-     parent and the user, not a batch author. Record the answer before writing the reader.
+  6. **~~The chat-scope reader lands in one commit~~ — SUPERSEDED by criterion 7's decision
+     (D-049). There is no reader.** `chat-session` carries `providerId`, so the whole
+     `ChatScopeProviderReader` indirection is **deleted**, not implemented: the token, the
+     interface, its registration, the constructor parameter and the `@inject` all go away, and
+     `providerIdOf` reads `scope.providerId` like every other kind. D-037's single-commit
+     constraint dissolves with it — there is no token to register and no `@inject` for di-lint to
+     police, which removes the hardest sequencing constraint B11 had. What survives from this
+     criterion is the **substantive** requirement it protected: the provider for a chat scope must
+     come from the chat session's declared provider, resolved at the call site that builds the
+     scope, and **never** from `ProviderModelsService.resolveActiveProviderId()`, which answers
+     from the global active-auth state this task exists to stop depending on. Assert that: the
+     chat path builds its scope from the session's declared provider, and a workspace with no
+     declared provider is refused at scope construction rather than resolved against a guess.
+  7. **DECIDED — `chat-session` carries `providerId`** (D-049, orchestrator decision of
+     2026-12-08; the user may overturn it). Every `AuthScope` kind now names its provider, so:
+     - `AuthScope`'s `chat-session` variant gains `providerId`, which puts **`AuthScope` itself and
+       `authScopeCacheKey` into B11's write set** (`libs/backend/agent-sdk`), alongside the PR-1
+       declarations of `CHAT_SCOPE_PROVIDER_READER` and `ChatScopeProviderReader` that B11 deletes.
+     - the cache key becomes **self-invalidating** on a provider switch by construction. D-042's
+       defensive `` `${authScopeCacheKey(scope)}:${providerId}` `` suffix in
+       `ProviderEnvResolver.resolve` becomes redundant for this kind; keep or drop it as an
+       implementation detail, but if it is dropped, the test D-042 added must keep passing through
+       the scope's own `providerId` instead of being deleted.
+     - `providerIdOf` loses its `chat-session` special case entirely and becomes total over the
+       union, which is what makes the exhaustiveness proof meaningful.
+     - the two tests PR-1 removed are **not** restored as written — they tested the reader. Replace
+       them with scope-level equivalents per criterion 6.
+
+     Rationale, recorded because it reverses a Gate-2 shape: the reader existed only to recover
+     information the call site already had, and it bought that recovery with a DI token, a
+     registration, an `@inject`, a cache-staleness window and an asymmetry in the `AuthScope`
+     union. It is an internal type-shape choice with no user-visible capability change, which is
+     why it was not user-reserved.
+  8. **Narrow `ambientNamesWithheld`'s tier rule** (D-057, added 2026-12-08 in answer to the
+     parent's question about whether B11 closes D-055 for chat). Today the rule is all-or-nothing:
+     the early return at `compose-child-env.ts:84` is the only escape, so **any** non-empty
+     resolution reaches the tier loop at `:99` and withholds every `ALL_TIER_ENV_KEYS` name. That
+     closes the cross-provider case but breaks the settled half of D-055, because a direct-Anthropic
+     resolution declares `ANTHROPIC_API_KEY` and **no tier values at all** — deliberately, since
+     `buildTierEnvDefaults` returns `{}` for it (`sdk-model-service.ts:229-232`) to avoid pinning
+     the CLI to Ptah's hardcoded defaults. So moving chat onto `composeChildEnv` unchanged would
+     silently stop honouring the user's own tier exports on direct Anthropic.
+     - **New rule**: withhold the tier names only when the resolution declares **at least one**
+       tier name. A provider that declares any tier mapping owns the whole mapping, so a partial
+       declaration cannot be completed from another provider's exports (TASK_2026_180 R7); a
+       provider that declares none expresses no opinion, so the user's own exports stand.
+     - Withholding is only load-bearing for the tiers a resolution does **not** declare: step 3
+       already overwrites the ones it does.
+     - **Accept**: with a resolution that declares a tier value, an ambient
+       `ANTHROPIC_DEFAULT_HAIKU_MODEL` does not reach the chat child even when the resolution names
+       only the Sonnet tier; with a direct-Anthropic resolution (credential, no tier values), the
+       same ambient value **does** reach it. Both cases asserted, since each is the other's
+       regression.
+     - The same rule governs lanes once **B12** threads real resolutions into them. B9's lane
+       resolution is empty, so lanes are unaffected until then.
 
 ### B12 — `secureMcpServersDelivery` stops being able to widen an env
 
@@ -1988,6 +2065,19 @@ edits `api-key.strategy.ts:594-597`, `:607-608` or `:652-653`.**
   then `npm run verify -- -t lint,typecheck -p @ptah-extension/agent-sdk,@ptah-extension/cli-agent-runtime`.
 - **Accept**: omitting the env is a compile error; no call path can acquire a host-env copy as a
   side effect of MCP header handling.
+- **Added criterion (D-055, from PR-2's review round)**: a user's **own** shell
+  `ANTHROPIC_DEFAULT_*_MODEL` export must not describe another provider's catalogue in a chat
+  session. PR-2 removed `clearAllTierEnvVars`'s global `delete`, and that delete was what wiped the
+  user's tier exports on every provider switch, so the chat child
+  (`sdk-query-options-builder.ts:2014`) now carries them wherever `authEnv` names no value for a
+  tier. The lane paths are already immune — `ambientNamesWithheld` withholds every tier name once a
+  resolution names a provider — and composing the chat child the same way is what closes it here.
+  **Scope of the criterion, after D-055 was split (2026-12-08):** a user's own tier export keeps
+  applying to a provider that declares **no** tier values, so no removal is scheduled; what B12 must
+  close is the cross-provider half — a tier value must describe the provider the scope resolved to
+  and never another one. **This criterion is not satisfiable without B11's D-057 change**: as
+  `ambientNamesWithheld` stands, withholding is all-or-nothing on "the resolution declares
+  anything", which closes the cross-provider case by also breaking the settled one.
 
 > [!NOTE]
 > **A running Ptah host exports `PTAH_MCP_HEADER_*` into its own `process.env`** (D-032). Found
