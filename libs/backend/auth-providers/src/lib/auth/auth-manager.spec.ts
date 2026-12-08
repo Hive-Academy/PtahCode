@@ -1483,18 +1483,25 @@ describe('AuthManager', () => {
       const { manager, strategies } = makeManager();
       // What a real strategy does: mirror AND return the same values. The
       // merge must be idempotent, not order-dependent.
+      //
+      // The placeholder deliberately avoids Anthropic's real `sk-ant-api03-`
+      // prefix: the repository's secret scanner reads a high-entropy string
+      // behind that prefix as a leaked credential, and a test fixture is not
+      // worth a security finding a reviewer has to triage.
       strategies.apiKey.configure.mockImplementationOnce(async (ctx) => {
-        ctx.authEnv.ANTHROPIC_API_KEY = 'sk-ant-api03-key';
+        ctx.authEnv.ANTHROPIC_API_KEY = 'stored-anthropic-key';
         return {
           configured: true,
           details: ['API key from SecretStorage'],
-          providerEnv: { ANTHROPIC_API_KEY: 'sk-ant-api03-key' },
+          providerEnv: { ANTHROPIC_API_KEY: 'stored-anthropic-key' },
         };
       });
 
       await manager.configureAuthentication('apiKey');
 
-      expect(manager.getAuthEnv().ANTHROPIC_API_KEY).toBe('sk-ant-api03-key');
+      expect(manager.getAuthEnv().ANTHROPIC_API_KEY).toBe(
+        'stored-anthropic-key',
+      );
     });
 
     it('leaves the carrier alone when a strategy resolves no variables', async () => {
