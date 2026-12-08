@@ -542,10 +542,12 @@ describe('ProviderModelsService — Requesty catalog shape', () => {
 
 describe('ProviderModelsService.setModelTier', () => {
   describe('mainAgent scope', () => {
-    it('writes to process.env', async () => {
+    it('never writes to process.env', async () => {
+      // GitHub issue #1715: a tier is one provider's model mapping, and in the
+      // global env it reached every unrelated child of this host.
       const { service } = makeService({});
       await service.setModelTier(PROVIDER, 'haiku', 'kimi-k2', 'mainAgent');
-      expect(process.env[ENV_HAIKU]).toBe('kimi-k2');
+      expect(process.env[ENV_HAIKU]).toBeUndefined();
     });
 
     it('writes to the injected authEnv', async () => {
@@ -588,12 +590,12 @@ describe('ProviderModelsService.setModelTier', () => {
 
     it('applies the saved tier when that provider is activated', async () => {
       const values: Record<string, unknown> = {};
-      const { service, config } = makeService({
+      const { service, config, authEnv } = makeService({
         activeProvider: 'openrouter',
         configValues: values,
       });
       await service.setModelTier(PROVIDER, 'haiku', 'kimi-k2', 'mainAgent');
-      expect(process.env[ENV_HAIKU]).toBeUndefined();
+      expect(authEnv[ENV_HAIKU as keyof AuthEnv]).toBeUndefined();
       // The value really landed in the store the activation path reads.
       expect(config.get(`provider.${PROVIDER}.mainAgent.modelTier.haiku`)).toBe(
         'kimi-k2',
@@ -601,7 +603,8 @@ describe('ProviderModelsService.setModelTier', () => {
 
       // Auth reset -> strategy.configure -> switchActiveProvider(providerId).
       service.switchActiveProvider(PROVIDER);
-      expect(process.env[ENV_HAIKU]).toBe('kimi-k2');
+      expect(authEnv[ENV_HAIKU as keyof AuthEnv]).toBe('kimi-k2');
+      expect(process.env[ENV_HAIKU]).toBeUndefined();
     });
 
     it('clearing a non-active provider tier leaves the running authEnv entry', async () => {
@@ -791,18 +794,21 @@ describe('ProviderModelsService.clearModelTier', () => {
     );
   });
 
-  // Review round 2, N3: the next SDK launch spreads process.env first, so a
-  // cleared override must leave BOTH env stores on the provider default.
-  it('mainAgent scope on the active provider falls back to the registry default in both env stores', async () => {
+  // Review round 2, N3 asked that a cleared override leave BOTH env stores on
+  // the provider default, because the next SDK launch spread `process.env`
+  // first. Since GitHub issue #1715 the carrier is the only store a tier
+  // reaches, so each of these now also pins that the value the *user* has in
+  // their shell is left exactly as it was.
+  it('mainAgent scope on the active provider falls back to the registry default in the carrier', async () => {
     const fallback = getAnthropicProvider(PROVIDER)?.defaultTiers?.haiku;
     expect(fallback).toBeTruthy();
     const { service, authEnv } = makeService({
       authEnv: { [ENV_HAIKU]: 'old-override' } as Partial<AuthEnv>,
     });
-    process.env[ENV_HAIKU] = 'old-override';
+    process.env[ENV_HAIKU] = 'user-own-value';
     await service.clearModelTier(PROVIDER, 'haiku', 'mainAgent');
     expect(authEnv[ENV_HAIKU as keyof AuthEnv]).toBe(fallback);
-    expect(process.env[ENV_HAIKU]).toBe(fallback);
+    expect(process.env[ENV_HAIKU]).toBe('user-own-value');
   });
 
   it('mainAgent scope falls back to the live tier when the known catalogue lacks the registry default', async () => {
@@ -813,23 +819,25 @@ describe('ProviderModelsService.clearModelTier', () => {
     jest.spyOn(service, 'getLiveDerivedTiers').mockReturnValue({
       haiku: 'live-haiku',
     });
-    process.env[ENV_HAIKU] = 'old-override';
+    process.env[ENV_HAIKU] = 'user-own-value';
     await service.clearModelTier(PROVIDER, 'haiku', 'mainAgent');
     expect(authEnv[ENV_HAIKU as keyof AuthEnv]).toBe('live-haiku');
-    expect(process.env[ENV_HAIKU]).toBe('live-haiku');
+    expect(process.env[ENV_HAIKU]).toBe('user-own-value');
   });
 
-  it('mainAgent scope on an active provider with no default removes the tier from both env stores', async () => {
+  it('mainAgent scope on an active provider with no default removes the tier from the carrier only', async () => {
     const provider = 'openrouter';
     expect(getAnthropicProvider(provider)?.defaultTiers?.haiku).toBeUndefined();
     const { service, authEnv } = makeService({
       activeProvider: provider,
       authEnv: { [ENV_HAIKU]: 'old-override' } as Partial<AuthEnv>,
     });
-    process.env[ENV_HAIKU] = 'old-override';
+    process.env[ENV_HAIKU] = 'user-own-value';
     await service.clearModelTier(provider, 'haiku', 'mainAgent');
     expect(authEnv[ENV_HAIKU as keyof AuthEnv]).toBeUndefined();
-    expect(process.env[ENV_HAIKU]).toBeUndefined();
+    // The removal branch used to `delete process.env[envVar]` here. The only
+    // thing it could still delete is a value the user set themselves.
+    expect(process.env[ENV_HAIKU]).toBe('user-own-value');
   });
 
   it('mainAgent scope on a provider that is not active leaves both env stores alone', async () => {
@@ -891,9 +899,11 @@ describe('Bug repro: cliAgent tier must not contaminate process.env / authEnv', 
     // Step 4: simulate main agent boot on Anthropic-direct ('anthropic' is not in
     // ANTHROPIC_PROVIDERS so getAnthropicProvider returns undefined → providerDefaults
     // is empty → no tier env vars should be set).
-    service.applyPersistedTiers('anthropic');
+    service.applyPersistedTiers('anthropic', 'mainAgent');
 
-    // Step 5: process.env must still be undefined — NOT the CLI agent's kimi model.
+    // Step 5: process.env must still be undefined — NOT the CLI agent's kimi
+    // model. Since GitHub issue #1715 no tier write reaches `process.env` at
+    // all, so this now holds for a stronger reason than the scope guard.
     expect(process.env[ENV_HAIKU]).toBeUndefined();
   });
 });
@@ -904,14 +914,16 @@ describe('Bug repro: cliAgent tier must not contaminate process.env / authEnv', 
 
 describe('Same-provider, different scopes coexist', () => {
   it('mainAgent and cliAgent tiers for the same provider do not interfere with each other', async () => {
-    const { service } = makeService({});
+    const { service, authEnv } = makeService({});
 
     // Write different models to each scope for the same provider.
     await service.setModelTier(PROVIDER, 'haiku', 'main-model', 'mainAgent');
     await service.setModelTier(PROVIDER, 'haiku', 'cli-model', 'cliAgent');
 
-    // After the cliAgent write, process.env must still reflect the mainAgent value.
-    expect(process.env[ENV_HAIKU]).toBe('main-model');
+    // After the cliAgent write, the carrier must still reflect the mainAgent
+    // value — and neither write may reach the global env.
+    expect(authEnv[ENV_HAIKU as keyof AuthEnv]).toBe('main-model');
+    expect(process.env[ENV_HAIKU]).toBeUndefined();
 
     // Reading back — each scope returns its own value.
     const mainTiers = service.getModelTiers(PROVIDER, 'mainAgent');
@@ -955,18 +967,19 @@ describe('Legacy-key fallback only applies to mainAgent scope', () => {
 // ---------------------------------------------------------------------------
 
 describe('clearModelTier scope isolation', () => {
-  it('clearing cliAgent tier after a mainAgent set does not remove process.env entry', async () => {
-    const { service } = makeService({});
+  it('clearing cliAgent tier after a mainAgent set does not remove the carrier entry', async () => {
+    const { service, authEnv } = makeService({});
 
-    // Main agent sets its tier (writes to process.env).
+    // Main agent sets its tier (carrier only, since issue #1715).
     await service.setModelTier(PROVIDER, 'haiku', 'main-model', 'mainAgent');
-    expect(process.env[ENV_HAIKU]).toBe('main-model');
+    expect(authEnv[ENV_HAIKU as keyof AuthEnv]).toBe('main-model');
 
-    // CLI agent clears its own tier (should not touch process.env).
+    // CLI agent clears its own tier (must not touch the main agent's).
     await service.clearModelTier(PROVIDER, 'haiku', 'cliAgent');
 
-    // Main agent's runtime env var must survive.
-    expect(process.env[ENV_HAIKU]).toBe('main-model');
+    // Main agent's runtime tier must survive.
+    expect(authEnv[ENV_HAIKU as keyof AuthEnv]).toBe('main-model');
+    expect(process.env[ENV_HAIKU]).toBeUndefined();
   });
 });
 
@@ -975,7 +988,7 @@ describe('clearModelTier scope isolation', () => {
 // ---------------------------------------------------------------------------
 
 describe('ProviderModelsService.clearAllTierEnvVars', () => {
-  it('deletes all tier env vars from process.env and authEnv', async () => {
+  it('deletes all tier values from the authEnv carrier', async () => {
     const { service, authEnv } = makeService({});
     await service.setModelTier(PROVIDER, 'haiku', 'h-model', 'mainAgent');
     await service.setModelTier(PROVIDER, 'sonnet', 's-model', 'mainAgent');
@@ -983,12 +996,25 @@ describe('ProviderModelsService.clearAllTierEnvVars', () => {
 
     service.clearAllTierEnvVars();
 
-    expect(process.env[ENV_HAIKU]).toBeUndefined();
-    expect(process.env[ENV_SONNET]).toBeUndefined();
-    expect(process.env[ENV_OPUS]).toBeUndefined();
     expect(authEnv[ENV_HAIKU as keyof AuthEnv]).toBeUndefined();
     expect(authEnv[ENV_SONNET as keyof AuthEnv]).toBeUndefined();
     expect(authEnv[ENV_OPUS as keyof AuthEnv]).toBeUndefined();
+  });
+
+  it('leaves the user’s own tier variables in process.env alone', async () => {
+    // The approved half of O-2 removal 1: with nothing writing the tier
+    // globals, the only thing this loop could still delete is a value the
+    // user exported in their own shell.
+    const { service } = makeService({});
+    process.env[ENV_HAIKU] = 'user-own-haiku';
+    process.env[ENV_SONNET] = 'user-own-sonnet';
+    process.env[ENV_OPUS] = 'user-own-opus';
+
+    service.clearAllTierEnvVars();
+
+    expect(process.env[ENV_HAIKU]).toBe('user-own-haiku');
+    expect(process.env[ENV_SONNET]).toBe('user-own-sonnet');
+    expect(process.env[ENV_OPUS]).toBe('user-own-opus');
   });
 });
 
@@ -997,21 +1023,24 @@ describe('ProviderModelsService.clearAllTierEnvVars', () => {
 // ---------------------------------------------------------------------------
 
 describe('ProviderModelsService.switchActiveProvider', () => {
-  it('clears existing tier env vars then applies the new provider mainAgent tiers', async () => {
-    const { service } = makeService({
+  it('clears existing tier values then applies the new provider mainAgent tiers', async () => {
+    const { service, authEnv } = makeService({
       configValues: {
         'provider.openrouter.mainAgent.modelTier.haiku': 'openrouter-haiku',
       },
     });
 
-    // Seed the env with a previous provider's mapping.
+    // Seed the carrier with a previous provider's mapping.
     await service.setModelTier(PROVIDER, 'haiku', 'zai-haiku', 'mainAgent');
-    expect(process.env[ENV_HAIKU]).toBe('zai-haiku');
+    expect(authEnv[ENV_HAIKU as keyof AuthEnv]).toBe('zai-haiku');
 
     service.switchActiveProvider('openrouter');
 
-    // Should reflect the new provider's persisted mainAgent tier.
-    expect(process.env[ENV_HAIKU]).toBe('openrouter-haiku');
+    // Should reflect the new provider's persisted mainAgent tier — the
+    // cross-provider isolation TASK_2026_265 is about, which is why
+    // `clearAllTierEnvVars` keeps its carrier half.
+    expect(authEnv[ENV_HAIKU as keyof AuthEnv]).toBe('openrouter-haiku');
+    expect(process.env[ENV_HAIKU]).toBeUndefined();
   });
 });
 
@@ -1580,7 +1609,7 @@ describe('ProviderModelsService live-catalog tier derivation', () => {
       },
     });
 
-    service.applyPersistedTiers('openrouter');
+    service.applyPersistedTiers('openrouter', 'mainAgent');
 
     expect(authEnv.ANTHROPIC_DEFAULT_OPUS_MODEL).toBe(
       'anthropic/claude-opus-4.5',
@@ -1588,7 +1617,9 @@ describe('ProviderModelsService live-catalog tier derivation', () => {
     expect(authEnv.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe(
       'anthropic/claude-sonnet-4.5',
     );
-    expect(process.env[ENV_HAIKU]).toBe('anthropic/claude-haiku-4.5');
+    expect(authEnv[ENV_HAIKU as keyof AuthEnv]).toBe(
+      'anthropic/claude-haiku-4.5',
+    );
     await settle();
   });
 
@@ -1602,7 +1633,7 @@ describe('ProviderModelsService live-catalog tier derivation', () => {
       },
     });
 
-    service.applyPersistedTiers('openrouter');
+    service.applyPersistedTiers('openrouter', 'mainAgent');
 
     expect(authEnv.ANTHROPIC_DEFAULT_OPUS_MODEL).toBeDefined();
   });
@@ -1615,7 +1646,7 @@ describe('ProviderModelsService live-catalog tier derivation', () => {
       },
     });
 
-    service.applyPersistedTiers('openrouter');
+    service.applyPersistedTiers('openrouter', 'mainAgent');
 
     expect(authEnv.ANTHROPIC_DEFAULT_OPUS_MODEL).toBe('openai/gpt-5.3-codex');
     // The tiers the user did NOT pick still come from the catalogue.
@@ -1635,7 +1666,7 @@ describe('ProviderModelsService live-catalog tier derivation', () => {
       },
     });
 
-    service.applyPersistedTiers(PROVIDER);
+    service.applyPersistedTiers(PROVIDER, 'mainAgent');
 
     expect(authEnv.ANTHROPIC_DEFAULT_OPUS_MODEL).toBe(
       'anthropic/claude-opus-4.5',
@@ -1653,7 +1684,7 @@ describe('ProviderModelsService live-catalog tier derivation', () => {
       },
     });
 
-    service.applyPersistedTiers('openrouter');
+    service.applyPersistedTiers('openrouter', 'mainAgent');
 
     expect(authEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME).toBe('Claude Haiku 4.5');
     expect(authEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION).toBe(
@@ -1665,7 +1696,7 @@ describe('ProviderModelsService live-catalog tier derivation', () => {
   it('writes no capability var for a provider that declares none', async () => {
     const { service, authEnv } = makeService({});
 
-    service.applyPersistedTiers('z-ai');
+    service.applyPersistedTiers('z-ai', 'mainAgent');
 
     expect(authEnv.ANTHROPIC_DEFAULT_OPUS_MODEL).toBeTruthy();
     expect(
@@ -1685,7 +1716,7 @@ describe('ProviderModelsService live-catalog tier derivation', () => {
     // `_NAME` / `_DESCRIPTION` stay unset.
     const { service, authEnv } = makeService({});
 
-    service.applyPersistedTiers('z-ai');
+    service.applyPersistedTiers('z-ai', 'mainAgent');
 
     expect(authEnv.ANTHROPIC_DEFAULT_OPUS_MODEL).toBeTruthy();
     for (const tier of ['OPUS', 'SONNET', 'HAIKU'] as const) {
@@ -1753,7 +1784,9 @@ describe('ProviderModelsService live-catalog tier derivation', () => {
     // `anthropic` is not a registry entry and has no fetcher. The refresh must
     // notice and return, not call `fetchModels` and eat an "Unknown provider".
     const { service } = makeService({});
-    expect(() => service.applyPersistedTiers('anthropic')).not.toThrow();
+    expect(() =>
+      service.applyPersistedTiers('anthropic', 'mainAgent'),
+    ).not.toThrow();
     await settle();
     expect(process.env[ENV_OPUS]).toBeUndefined();
   });
@@ -1883,7 +1916,7 @@ describe('ProviderModelsService.reapplyTiersForWarmedCatalog', () => {
 
     expect(authEnv.ANTHROPIC_DEFAULT_OPUS_MODEL).toBe('gemma-3-12b');
     expect(authEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe('gemma-3-12b');
-    expect(process.env[ENV_SONNET]).toBe('gemma-3-12b');
+    expect(authEnv[ENV_SONNET as keyof AuthEnv]).toBe('gemma-3-12b');
     await settle();
   });
 
@@ -2089,7 +2122,7 @@ describe('ProviderModelsService.reapplyTiersForWarmedCatalog', () => {
     // Defaults the catalog still contains are left exactly as they were.
     expect(authEnv.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe('glm-5.2');
     expect(authEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe('glm-5.3-flash');
-    expect(process.env[ENV_OPUS]).toBe('glm-5.2');
+    expect(authEnv[ENV_OPUS as keyof AuthEnv]).toBe('glm-5.2');
     await settle();
   });
 });
