@@ -45,6 +45,8 @@ import type {
 } from '@ptah-extension/agent-sdk';
 import {
   ANTHROPIC_DIRECT_PROVIDER_ID,
+  OLLAMA_AUTH_TOKEN_PLACEHOLDER,
+  OLLAMA_CLOUD_DIRECT_BASE_URL,
   authScopeCacheKey,
   createResolvedProviderEnv,
   emptyResolvedProviderEnv,
@@ -107,7 +109,26 @@ export class ProviderEnvResolver implements IProviderEnvResolver {
     const providerId = await this.providerIdOf(scope);
     this.assertNotCoolingDown(providerId);
 
-    const key = authScopeCacheKey(scope);
+    // A proxy-backed resolution is NEVER cached. Its base URL and token
+    // belong to a live loopback socket that `CuratorProxyManager` can dispose
+    // under this resolver's feet — the 10-minute idle TTL fires, or
+    // `ensureProxy` for another proxy provider calls `disposeProvider` on
+    // this one — and a cached entry would then keep handing out a dead
+    // `127.0.0.1:<port>` instead of refusing. Resolving each time also means
+    // every spawn's lookup goes through `getRunningProxy`, which rearms that
+    // idle timer, so a proxy in active use stays up. The legacy resolver had
+    // no cache at all, so this is parity, and the cost is one stored-token
+    // check per spawn.
+    if (this.isProxyBacked(providerId)) {
+      return this.resolveUncached(scope, providerId);
+    }
+
+    // The provider is part of the key, not just the scope. A `chat-session`
+    // key is `sessionId:workspacePath`, so without this a workspace that
+    // switched providers between turns would pass the new provider's cooldown
+    // check above and then be served the PREVIOUS provider's credentials and
+    // base URL from the cache.
+    const key = `${authScopeCacheKey(scope)}:${providerId}`;
     const cached = this.cache.get(key);
     if (cached) return cached;
     // Cache the PROMISE, not the value: two concurrent spawns on one scope
@@ -130,8 +151,31 @@ export class ProviderEnvResolver implements IProviderEnvResolver {
   }
 
   invalidate(scope?: AuthScope): void {
-    if (scope) this.cache.delete(authScopeCacheKey(scope));
-    else this.cache.clear();
+    if (!scope) {
+      this.cache.clear();
+      return;
+    }
+    // Entries are keyed `<scope>:<providerId>`, and a caller invalidating a
+    // scope does not know which provider's entry it holds — that is the
+    // point of invalidating. So drop every provider's entry for the scope.
+    const prefix = `${authScopeCacheKey(scope)}:`;
+    for (const key of this.cache.keys()) {
+      if (key.startsWith(prefix)) this.cache.delete(key);
+    }
+  }
+
+  /**
+   * Whether `providerId` is reached through a translation proxy, mirroring
+   * the dispatch in {@link resolveUncached}. Kept as its own predicate so
+   * {@link resolve} can decide cacheability before doing any work.
+   */
+  private isProxyBacked(providerId: string): boolean {
+    if (providerId === 'openrouter') return true;
+    if (providerId === ANTHROPIC_DIRECT_PROVIDER_ID) return false;
+    const provider = getAnthropicProvider(providerId);
+    if (!provider) return false;
+    const strategy = resolveStrategy('thirdParty', provider);
+    return strategy === 'oauth-proxy' || strategy === 'local-proxy';
   }
 
   /**
@@ -293,12 +337,46 @@ export class ProviderEnvResolver implements IProviderEnvResolver {
     });
   }
 
-  private resolveLocalNative(
+  /**
+   * Ollama and Ollama Cloud, which speak the Anthropic protocol natively.
+   *
+   * The route is credential-dependent, and the three cases are
+   * `LocalNativeStrategy.configure()`'s (`local-native.strategy.ts:65-75`,
+   * `:141-144`, `configureCloudDirect:205-216`), restated here because this
+   * resolver replaces that strategy's env writes:
+   *
+   * | Case | `ANTHROPIC_BASE_URL` | `ANTHROPIC_AUTH_TOKEN` |
+   * | --- | --- | --- |
+   * | `ollama-cloud`, a saved key, no URL override | `OLLAMA_CLOUD_DIRECT_BASE_URL` | the **real** ollama.com key |
+   * | otherwise (local daemon, or an explicit override) | the saved or registry URL | `OLLAMA_AUTH_TOKEN_PLACEHOLDER` |
+   *
+   * A URL override is the documented escape hatch back to a daemon-proxied
+   * setup, so it must suppress the direct branch rather than be overridden
+   * by it. The daemon's token is a placeholder, not a secret: the local
+   * daemon ignores it, but the Anthropic client refuses to send a request
+   * with no credential at all, which is why the strategy sets one and why
+   * omitting it here would have produced a child that cannot talk to Ollama.
+   */
+  private async resolveLocalNative(
     providerId: string,
     scope: AuthScope,
-  ): ResolvedProviderEnv {
+  ): Promise<ResolvedProviderEnv> {
+    const override = this.config.get<string>(`provider.${providerId}.baseUrl`);
+    if (providerId === 'ollama-cloud' && !override?.trim()) {
+      const cloudKey = (
+        (await this.authSecrets.getProviderKey('ollama-cloud')) ?? ''
+      ).trim();
+      if (cloudKey.length > 0) {
+        return this.frozen(providerId, scope, {
+          ANTHROPIC_BASE_URL: OLLAMA_CLOUD_DIRECT_BASE_URL,
+          ANTHROPIC_AUTH_TOKEN: cloudKey,
+          ...this.tiers(providerId, scope),
+        });
+      }
+    }
     return this.frozen(providerId, scope, {
       ANTHROPIC_BASE_URL: resolveSavedProviderBaseUrl(this.config, providerId),
+      ANTHROPIC_AUTH_TOKEN: OLLAMA_AUTH_TOKEN_PLACEHOLDER,
       ...this.tiers(providerId, scope),
     });
   }

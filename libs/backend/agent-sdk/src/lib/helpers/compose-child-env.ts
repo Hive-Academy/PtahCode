@@ -9,7 +9,8 @@
  */
 
 import {
-  PROVIDER_IDENTITY_ENV_VARS,
+  ANTHROPIC_ROUTING_ENV_VAR,
+  PROVIDER_CREDENTIAL_ENV_VARS,
   type ResolvedProviderEnv,
 } from '@ptah-extension/shared';
 import type { AmbientEnvSeed } from './ambient-env-seed';
@@ -26,24 +27,40 @@ export type ChildEnv = Record<string, string>;
  * every provider name. But "the user's own" is not the same as "safe to pair
  * with whatever Ptah just resolved", and two groups must be withheld:
  *
- * 1. **Provider identity** (`PROVIDER_IDENTITY_ENV_VARS`) — if the resolution
- *    declares *any* of the three, none of the three may come from the
- *    ambient seed. Otherwise a user's shell `ANTHROPIC_API_KEY` rides along
- *    to a resolved third-party endpoint: with a Z.ai or OpenRouter route
- *    (which sets `ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN`) or an Ollama
- *    Cloud route (which sets only the base URL), the user's **Anthropic**
- *    key would be transmitted to ollama.com or api.z.ai. That is the
- *    credential-disclosure class of `research-report.md` §3.3, which the
- *    #1719 hotfix closed on the strategy side; step 2 must not reopen it on
- *    the composition side.
+ * 1. **Provider credentials** (`PROVIDER_CREDENTIAL_ENV_VARS`) — if the
+ *    resolution declares *either* spelling, neither may come from the
+ *    ambient seed. They are mutually exclusive, so a child holding a
+ *    resolved `ANTHROPIC_AUTH_TOKEN` and an ambient `ANTHROPIC_API_KEY` lets
+ *    the SDK's own precedence pick the backend.
  *
- *    This preserves `clearLeakedProviderIdentity`'s semantics rather than
- *    removing a capability: that helper already blanked every ambient
- *    identity key an override did not itself set, for exactly this reason.
- *    It is also why the plan can call the strip base "strictly stronger"
- *    than the old conditional blanker — true only with this rule.
+ * 2. **The route** (`ANTHROPIC_ROUTING_ENV_VAR`) — withheld only when the
+ *    resolution sets a route **of its own**, and a declared route also
+ *    withholds both credentials. That second half is what closes the
+ *    disclosure: a Z.ai or OpenRouter route (`ANTHROPIC_BASE_URL` +
+ *    `ANTHROPIC_AUTH_TOKEN`), an Ollama Cloud route, or any future
+ *    route-only resolution cannot carry the user's shell
+ *    `ANTHROPIC_API_KEY` along to ollama.com or api.z.ai. Ptah has pointed
+ *    the child at a specific host, and the user's credential was not issued
+ *    for that host. This is the credential-disclosure class of
+ *    `research-report.md` §3.3, which the #1719 hotfix closed on the
+ *    strategy side; step 2 must not reopen it on the composition side.
  *
- * 2. **Tier mappings** (`ALL_TIER_ENV_KEYS`) — when the resolution names a
+ *    Keeping the route conditional is what preserves **O-7**. A direct
+ *    Anthropic resolution sets `ANTHROPIC_API_KEY` and no base URL, so the
+ *    user's own `ANTHROPIC_BASE_URL` still routes it — their corporate
+ *    gateway, dialled with the key Ptah holds, exactly as `buildSafeEnv`
+ *    does today by letting the host value through when `authEnv` sets none.
+ *    Withholding the whole identity group unconditionally would have broken
+ *    that, which is a capability removal and not PR-1's to make.
+ *
+ *    The pair also preserves `clearLeakedProviderIdentity`'s semantics
+ *    rather than removing a capability: that helper blanked every ambient
+ *    identity key an override did not itself set, and an override that set a
+ *    base URL is precisely the case where the route is withheld here. It is
+ *    also why the plan can call the strip base "strictly stronger" than the
+ *    old conditional blanker — true only with these rules.
+ *
+ * 3. **Tier mappings** (`ALL_TIER_ENV_KEYS`) — when the resolution names a
  *    provider at all, its own tier mapping governs. An ambient
  *    `ANTHROPIC_DEFAULT_HAIKU_MODEL` describes a *different* provider's
  *    catalogue, and letting it win is the TASK_2026_180 R7 failure mode that
@@ -65,11 +82,19 @@ function ambientNamesWithheld(
   const withheld = new Set<string>();
   const resolvedNames = new Set(Object.keys(resolved.vars).map(fold));
   if (resolvedNames.size === 0) return withheld;
-  // Any declared identity variable withholds the whole mutually-exclusive
-  // group, not just the ones the resolution happened to set.
-  if (PROVIDER_IDENTITY_ENV_VARS.some((n) => resolvedNames.has(fold(n)))) {
-    for (const name of PROVIDER_IDENTITY_ENV_VARS) withheld.add(fold(name));
+  const declaresRoute = resolvedNames.has(fold(ANTHROPIC_ROUTING_ENV_VAR));
+  // Either credential spelling withholds both: they are mutually exclusive.
+  // A declared ROUTE withholds them too — Ptah has pointed this child at a
+  // specific host, and the user's credential was not issued for it.
+  if (
+    declaresRoute ||
+    PROVIDER_CREDENTIAL_ENV_VARS.some((n) => resolvedNames.has(fold(n)))
+  ) {
+    for (const name of PROVIDER_CREDENTIAL_ENV_VARS) withheld.add(fold(name));
   }
+  // The route itself is withheld only when the resolution declares one, so a
+  // direct Anthropic key still honours the user's own gateway (O-7).
+  if (declaresRoute) withheld.add(fold(ANTHROPIC_ROUTING_ENV_VAR));
   // A named provider owns its tier mapping.
   for (const name of ALL_TIER_ENV_KEYS) withheld.add(fold(name));
   return withheld;

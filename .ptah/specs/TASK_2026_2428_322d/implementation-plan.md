@@ -1930,12 +1930,23 @@ edits `api-key.strategy.ts:594-597`, `:607-608` or `:652-653`.**
      source, strip comments, match `/process\s*\.\s*env/` — and additionally assert that
      `buildLaneEnv` is gone rather than merely unused.
   3. no caller anywhere still relies on a present-`undefined` key to blank a variable.
+  4b. **Route `sakana` and any other proxy-required API-key provider through its binding**
+     (D-044, CodeRabbit on #1721). `resolveStrategy` returns `api-key` for it, so both the legacy
+     resolver and PR-1's reproduce a direct `https://api.sakana.ai/v1` + stored key — an upstream
+     that speaks OpenAI Chat Completions, not the Anthropic Messages protocol its translation
+     proxy accepts. The binding lives in **`ProviderProxyPool`** (`provider-proxy-pool.ts:505-512`,
+     key-bound through `createSakanaProxyForKey`), not `CuratorProxyManager`, so the resolver needs
+     a second binding source or a merged one. Pre-existing, hence not PR-1's; whoever migrates the
+     lane spawn paths owns it, and must decide whether a user-defined `lane: 'openai'` entry has
+     the same gap.
   4. **`ProviderEnvResolver.invalidate()` is wired before any production path resolves** (D-036,
      from the PR-1 logic review). The cache is per scope and nothing calls `invalidate()` today;
      the `chat-session` key is `sessionId:workspacePath` and carries **no provider component**, so
      a credential change, a base-URL change, a tier remap or a provider switch would be served a
      stale env. Harmless only while no production path resolves — which stops being true here.
-     Wire it to credential writes/removals, provider selection and tier changes, and assert each.
+     Wire it to credential writes/removals and tier changes, and assert each. **Narrowed by
+     D-042**: the cache key now carries the provider id and proxy-backed resolutions are not
+     cached, so a provider switch and a disposed proxy no longer need an explicit invalidation.
   5. **The ambient identity/tier exclusion survives the migration** (D-033). `composeChildEnv`
      withholds the `PROVIDER_IDENTITY_ENV_VARS` group from step 2 whenever a resolution declares
      any of them, and withholds the tier keys whenever a provider is resolved. This is what makes

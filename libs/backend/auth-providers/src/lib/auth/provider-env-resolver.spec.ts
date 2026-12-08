@@ -235,6 +235,55 @@ describe('ProviderEnvResolver and proxy providers', () => {
   });
 });
 
+describe('ProviderEnvResolver and local-native providers', () => {
+  // The route is credential-dependent, and these three cases are
+  // LocalNativeStrategy.configure()'s. Raised by CodeRabbit on #1721: the
+  // first draft ignored the saved key and always emitted the daemon URL,
+  // which also contradicted the plan's own worked examples.
+  const ollamaCloud = () => laneScope('ollama-cloud');
+
+  it('routes Ollama Cloud at ollama.com with the saved key', async () => {
+    const h = makeHarness({
+      authSecrets: {
+        getCredential: jest.fn(),
+        getProviderKey: jest.fn().mockResolvedValue('ollama-real-key'),
+      },
+    });
+    const env = await h.resolver.resolve(ollamaCloud());
+    expect(env.vars['ANTHROPIC_BASE_URL']).toBe('https://ollama.com');
+    expect(env.vars['ANTHROPIC_AUTH_TOKEN']).toBe('ollama-real-key');
+  });
+
+  it('falls back to the daemon with a placeholder token when no key is saved', async () => {
+    const h = makeHarness({
+      authSecrets: {
+        getCredential: jest.fn(),
+        getProviderKey: jest.fn().mockResolvedValue('   '),
+      },
+    });
+    const env = await h.resolver.resolve(ollamaCloud());
+    expect(env.vars['ANTHROPIC_BASE_URL']).not.toBe('https://ollama.com');
+    // Not a secret: the daemon ignores it, but the Anthropic client refuses
+    // to send a request carrying no credential at all.
+    expect(env.vars['ANTHROPIC_AUTH_TOKEN']).toBe('ollama');
+  });
+
+  it('lets a base-URL override suppress the direct cloud route', async () => {
+    // The documented escape hatch back to a daemon-proxied setup. An
+    // override must win over the key, not the other way round.
+    const h = makeHarness({
+      config: { get: jest.fn().mockReturnValue('http://127.0.0.1:11434') },
+      authSecrets: {
+        getCredential: jest.fn(),
+        getProviderKey: jest.fn().mockResolvedValue('ollama-real-key'),
+      },
+    });
+    const env = await h.resolver.resolve(ollamaCloud());
+    expect(env.vars['ANTHROPIC_BASE_URL']).toBe('http://127.0.0.1:11434');
+    expect(env.vars['ANTHROPIC_AUTH_TOKEN']).toBe('ollama');
+  });
+});
+
 describe('ProviderEnvResolver caching', () => {
   it('resolves one scope once', async () => {
     const h = makeHarness();
@@ -318,6 +367,56 @@ describe('ProviderEnvResolver caching', () => {
     const h = makeHarness();
     await h.resolver.resolve(laneScope('anthropic'));
     h.resolver.invalidate();
+    await h.resolver.resolve(laneScope('anthropic'));
+    expect(h.authSecrets.getCredential).toHaveBeenCalledTimes(2);
+  });
+
+  it('never caches a proxy-backed resolution (review #1721)', async () => {
+    // A proxy URL and token belong to a live socket the idle TTL or a
+    // provider switch can dispose. A cached entry would keep handing out a
+    // dead 127.0.0.1:<port>; resolving each time also rearms the TTL, so a
+    // proxy in active use stays up.
+    const getRunningProxy = jest
+      .fn()
+      .mockReturnValue({ url: 'http://127.0.0.1:41000', token: 'tok' });
+    const h = makeHarness({ proxies: { ensureProxy: jest.fn(), getRunningProxy } });
+    await h.resolver.resolve(laneScope('openrouter'));
+    await h.resolver.resolve(laneScope('openrouter'));
+    expect(getRunningProxy).toHaveBeenCalledTimes(2);
+  });
+
+  it('observes a proxy that stopped between two resolutions', async () => {
+    const getRunningProxy = jest
+      .fn()
+      .mockReturnValueOnce({ url: 'http://127.0.0.1:41000', token: 'tok' })
+      .mockReturnValue(null);
+    const h = makeHarness({ proxies: { ensureProxy: jest.fn(), getRunningProxy } });
+    await h.resolver.resolve(laneScope('openrouter'));
+    // Refuses by name rather than returning the dead port it saw first.
+    await expect(h.resolver.resolve(laneScope('openrouter'))).rejects.toThrow(
+      /No translation proxy is running/,
+    );
+  });
+
+  it('keys the cache by provider as well as scope (review #1721)', async () => {
+    // A chat-session key is `sessionId:workspacePath` with no provider in
+    // it. Two providers on one scope must not share an entry, or a
+    // workspace that switched providers is served the previous one's
+    // credentials and base URL.
+    const h = makeHarness();
+    const direct = await h.resolver.resolve(laneScope('anthropic'));
+    const zai = await h.resolver.resolve(laneScope('z-ai'));
+    expect(direct.providerId).toBe('anthropic');
+    expect(zai.providerId).toBe('z-ai');
+    expect(zai.vars['ANTHROPIC_API_KEY']).toBeUndefined();
+  });
+
+  it('invalidate drops a scope’s entry whatever provider it holds', async () => {
+    // The caller invalidating a scope does not know which provider's entry
+    // is cached — that is the point of invalidating.
+    const h = makeHarness();
+    await h.resolver.resolve(laneScope('anthropic'));
+    h.resolver.invalidate(laneScope('anthropic'));
     await h.resolver.resolve(laneScope('anthropic'));
     expect(h.authSecrets.getCredential).toHaveBeenCalledTimes(2);
   });

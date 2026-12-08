@@ -4,9 +4,12 @@
  * These tests exist because the names are still duplicated in three files
  * that cannot import each other (see the module comment). Until B7/B9/B11
  * re-point those duplicates, the guard against drift is here: the shared list
- * must stay a superset of each duplicate's non-Anthropic names.
+ * must stay a superset of each duplicate's non-Anthropic names, and the
+ * duplicates' names are read from their live source rather than copied here.
  */
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   ANTHROPIC_ROUTING_ENV_VAR,
   PROVIDER_CONFIG_LOCATION_ENV_VARS,
@@ -17,39 +20,78 @@ import {
 } from './provider-env-vars';
 import { ANTHROPIC_PROVIDERS } from './provider-registry';
 
+const WORKSPACE_ROOT = join(__dirname, '..', '..', '..', '..', '..');
+
 /**
- * Copies of the three duplicate sites, as of the #1715 baseline. These are
- * intentionally transcribed: the point is to fail when the original changes
- * and this shared list does not. Each carries the path it mirrors.
+ * Read the names out of a duplicate site's **live source**, so the guard is
+ * real.
+ *
+ * An earlier version of this spec held transcribed copies of the three
+ * lists, which CodeRabbit correctly flagged on #1721: a key added to an
+ * adapter and not to the shared list would have changed nothing here, while
+ * two comments claimed the drift was guarded. Parsing the declaration
+ * instead means adding a provider to any of the three fails this test until
+ * the shared list learns the name too.
+ *
+ * `declaration` is matched literally, then the scan runs from its opening
+ * `[` or `{` to the **matching** closing delimiter, so only that
+ * declaration's own names are read. Slicing to a fixed terminator instead
+ * (an earlier attempt) ran one site's block to end-of-file and picked up an
+ * unrelated literal, which would have made this guard fail on a change it
+ * does not police. A moved or renamed declaration throws rather than
+ * silently passing, which is the point: the duplicate it guards moved too.
  */
-const OPENCODE_ADAPTER_KEYS = [
-  'ANTHROPIC_API_KEY',
-  'OPENAI_API_KEY',
-  'OPENROUTER_API_KEY',
-  'GOOGLE_GENERATIVE_AI_API_KEY',
-  'GEMINI_API_KEY',
-  'GROQ_API_KEY',
-  'MISTRAL_API_KEY',
-  'DEEPSEEK_API_KEY',
-  'XAI_API_KEY',
-] as const; // opencode-cli.adapter.ts OPENCODE_PROVIDER_ENV_KEYS
+function namesDeclaredIn(relativePath: string, declaration: string): string[] {
+  const source = readFileSync(join(WORKSPACE_ROOT, relativePath), 'utf8');
+  const declared = source.indexOf(declaration);
+  if (declared < 0) {
+    throw new Error(
+      `${relativePath} no longer declares ${declaration}. If the duplicate ` +
+        'moved, re-point this guard; if it is gone, delete the row.',
+    );
+  }
+  const first = source.slice(declared).search(/[[{]/);
+  if (first < 0) {
+    throw new Error(`${relativePath}: ${declaration} opens no [ or {`);
+  }
+  const from = declared + first;
+  let depth = 0;
+  let end = -1;
+  for (let i = from; i < source.length; i++) {
+    const char = source[i];
+    if (char === '[' || char === '{') depth++;
+    else if (char === ']' || char === '}') {
+      depth--;
+      if (depth === 0) {
+        end = i;
+        break;
+      }
+    }
+  }
+  if (end < 0) {
+    throw new Error(`${relativePath}: ${declaration} is unbalanced`);
+  }
+  const names = [
+    ...source.slice(from, end).matchAll(/'([A-Z][A-Z0-9_]{3,})'/g),
+  ].map((match) => match[1]);
+  if (names.length === 0) {
+    throw new Error(`${relativePath}: ${declaration} yielded no names`);
+  }
+  return names;
+}
 
-const PI_ADAPTER_KEYS = [
-  'ANTHROPIC_API_KEY',
-  'OPENAI_API_KEY',
-  'DEEPSEEK_API_KEY',
-  'GEMINI_API_KEY',
-  'MISTRAL_API_KEY',
-  'GROQ_API_KEY',
-  'XAI_API_KEY',
-  'OPENROUTER_API_KEY',
-] as const; // pi-cli.adapter.ts PI_PROVIDER_ENV_KEYS
-
-const LLM_HANDLER_KEYS = [
-  'ANTHROPIC_API_KEY',
-  'OPENROUTER_API_KEY',
-  'Z_AI_API_KEY',
-] as const; // llm-rpc-app.handlers.ts PROVIDER_INFO[*].envVar
+const OPENCODE_ADAPTER = [
+  'libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/opencode-cli.adapter.ts',
+  'OPENCODE_PROVIDER_ENV_KEYS',
+] as const;
+const PI_ADAPTER = [
+  'libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/pi-cli.adapter.ts',
+  'PI_PROVIDER_ENV_KEYS',
+] as const;
+const LLM_HANDLER = [
+  'libs/backend/rpc-handlers/src/lib/handlers/llm-rpc-app.handlers.ts',
+  'PROVIDER_INFO',
+] as const;
 
 describe('providerCredentialEnvVars', () => {
   const all = providerCredentialEnvVars();
@@ -64,15 +106,14 @@ describe('providerCredentialEnvVars', () => {
     expect(all).toContain(ANTHROPIC_ROUTING_ENV_VAR);
   });
 
-  it.each([
-    ['opencode-cli.adapter.ts', OPENCODE_ADAPTER_KEYS],
-    ['pi-cli.adapter.ts', PI_ADAPTER_KEYS],
-    ['llm-rpc-app.handlers.ts', LLM_HANDLER_KEYS],
-  ])('is a superset of the names still duplicated in %s', (_file, keys) => {
-    for (const key of keys) {
-      expect(all).toContain(key);
-    }
-  });
+  it.each([OPENCODE_ADAPTER, PI_ADAPTER, LLM_HANDLER])(
+    'is a superset of the names %s still declares in %s',
+    (path, declaration) => {
+      for (const key of namesDeclaredIn(path, declaration)) {
+        expect(all).toContain(key);
+      }
+    },
+  );
 
   it('holds no duplicate and is stably ordered', () => {
     expect(new Set(all).size).toBe(all.length);

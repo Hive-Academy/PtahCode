@@ -30,8 +30,10 @@
  * imports the other, so `libs/shared` is the only place all three can share.
  * `THIRD_PARTY_PROVIDER_KEY_ENV_VARS` below is that shared list. Re-pointing
  * the three duplicates at it belongs to the batches that already own those
- * files (B7/B9 for the adapters, B11 for the handler); until then
- * `provider-env-vars.spec.ts` guards the duplicates against drift.
+ * files (B7/B9 for the adapters, B11 for the handler). Until then
+ * `provider-env-vars.spec.ts` guards them against drift by parsing the three
+ * declarations out of their **live source** and failing when a name they
+ * declare is missing from the list below.
  */
 
 import { ANTHROPIC_PROVIDERS, type ProviderAuthEnvVar } from './provider-registry';
@@ -61,6 +63,25 @@ export const PROVIDER_IDENTITY_ENV_VARS = [
   'ANTHROPIC_API_KEY',
   'ANTHROPIC_AUTH_TOKEN',
   'ANTHROPIC_BASE_URL',
+] as const;
+
+/**
+ * The identity group minus the routing variable: the two **credential**
+ * spellings an Anthropic-compatible backend accepts.
+ *
+ * Separated from {@link PROVIDER_IDENTITY_ENV_VARS} because the two halves
+ * compose differently. Two credentials are mutually exclusive — a resolution
+ * that sets either must exclude both from the ambient seed, or the child
+ * carries a bearer token for one backend and an API key for another and the
+ * SDK's own precedence decides. A credential and a *route*, by contrast, are
+ * a legitimate pair: a user who exports `ANTHROPIC_BASE_URL` for a corporate
+ * Anthropic gateway and lets Ptah supply the key is the case Gate 2 refused
+ * to remove (O-7). So routing is withheld only when the resolution declares
+ * a route of its own.
+ */
+export const PROVIDER_CREDENTIAL_ENV_VARS = [
+  'ANTHROPIC_API_KEY',
+  'ANTHROPIC_AUTH_TOKEN',
 ] as const;
 
 /**

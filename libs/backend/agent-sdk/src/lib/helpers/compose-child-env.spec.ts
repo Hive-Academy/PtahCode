@@ -162,9 +162,10 @@ describe('composeChildEnv identity exclusion (review finding 1)', () => {
   });
 
   it('withholds the user’s credentials from a base-URL-only route', () => {
-    // local-native (Ollama, LM Studio, ollama-cloud) resolves ONLY a base
-    // URL. Without the rule the user's real Anthropic credential would be
-    // sent to that endpoint — ollama.com in the ollama-cloud case.
+    // A resolution may declare a route and no credential of its own. The
+    // user's real Anthropic credential must still not be sent to that
+    // endpoint — ollama.com here — so a declared route withholds both
+    // credential spellings as well as the route.
     const userShell = {
       ANTHROPIC_API_KEY: 'sk-ant-users-real-key',
       ANTHROPIC_AUTH_TOKEN: 'users-bearer',
@@ -181,20 +182,53 @@ describe('composeChildEnv identity exclusion (review finding 1)', () => {
     expect(child).not.toHaveProperty('ANTHROPIC_AUTH_TOKEN');
   });
 
-  it('withholds the whole identity group, not just the declared names', () => {
-    const userShell = {
-      ANTHROPIC_AUTH_TOKEN: 'users-bearer',
-      ANTHROPIC_BASE_URL: 'https://gateway.corp',
-    };
+  it('withholds the other credential spelling, not just the declared one', () => {
+    // Mutually exclusive: a stored API key must not be paired with the
+    // user's bearer token, or the SDK's own precedence picks the backend.
+    const userShell = { ANTHROPIC_AUTH_TOKEN: 'users-bearer' };
     const child = composeChildEnv(
       userShell,
       seedFrom(userShell),
       resolvedFor('anthropic', { ANTHROPIC_API_KEY: 'sk-ant-stored' }),
       'linux',
     );
-    // Mutually exclusive: a stored key must not be paired with the user's
-    // bearer token or routed at their gateway by accident.
     expect(Object.keys(child)).toEqual(['ANTHROPIC_API_KEY']);
+  });
+
+  it('keeps the user’s gateway for a direct key (O-7, CodeRabbit #1721)', () => {
+    // A direct Anthropic resolution declares a CREDENTIAL and no route, so
+    // the user's own ANTHROPIC_BASE_URL still routes it — their corporate
+    // gateway dialled with the key Ptah holds. `buildSafeEnv` behaves the
+    // same way today by letting the host value through when `authEnv` sets
+    // none. An earlier draft withheld the whole identity group whenever any
+    // member was declared, which silently removed that capability.
+    const userShell = { ANTHROPIC_BASE_URL: 'https://gateway.corp' };
+    const child = composeChildEnv(
+      userShell,
+      seedFrom(userShell),
+      resolvedFor('anthropic', { ANTHROPIC_API_KEY: 'sk-ant-stored' }),
+      'linux',
+    );
+    expect(child).toEqual({
+      ANTHROPIC_BASE_URL: 'https://gateway.corp',
+      ANTHROPIC_API_KEY: 'sk-ant-stored',
+    });
+  });
+
+  it('drops the user’s gateway as soon as a route is resolved', () => {
+    // The other side of the same rule: once Ptah names a host, the user's
+    // gateway is not a second opinion to be merged in.
+    const userShell = { ANTHROPIC_BASE_URL: 'https://gateway.corp' };
+    const child = composeChildEnv(
+      userShell,
+      seedFrom(userShell),
+      resolvedFor('z-ai', {
+        ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic',
+        ANTHROPIC_AUTH_TOKEN: 'zai',
+      }),
+      'linux',
+    );
+    expect(child['ANTHROPIC_BASE_URL']).toBe('https://api.z.ai/api/anthropic');
   });
 
   it('still restores the identity group when nothing was resolved (O-7)', () => {
