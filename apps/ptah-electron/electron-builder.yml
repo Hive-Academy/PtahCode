@@ -37,9 +37,15 @@ files:
   - '!**/{CHANGELOG,HISTORY,AUTHORS,CONTRIBUTORS,NOTICE}*'
 
 # TASK_2025_261: Extract Codex native binaries from ASAR archive.
-# The Codex SDK resolves platform-specific binaries via require.resolve(),
-# but binaries inside app.asar cannot be spawned as executables.
-# asarUnpack places them under app.asar.unpacked/ where they are executable.
+# `apps/ptah-electron/package.json` declares `@openai/codex` only to ship the
+# per-platform `@openai/codex-<platform>` executables it carries as
+# optionalDependencies: nothing imports the package, and
+# `resolveCodexNativeBinaryPath` locates those executables through
+# require.resolve() / resourcesPath. They are the bundled fallback behind an
+# installed Codex (see
+# libs/backend/codex-runtime/src/lib/select-codex-executable.ts). Binaries
+# inside app.asar cannot be spawned as executables, so asarUnpack places them
+# under app.asar.unpacked/ where they are executable.
 #
 # ESM-in-ASAR fix: @github/copilot-sdk is pure ESM and imports
 # "vscode-jsonrpc/node.js" (CJS, no exports map). Electron's ESM loader

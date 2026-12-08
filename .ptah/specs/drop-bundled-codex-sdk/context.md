@@ -1,0 +1,124 @@
+# Drop the bundled `@openai/codex-sdk` dependency
+
+Branch `fix/drop-bundled-codex-package`, worktree
+`.claude-worktrees/fix-drop-bundled-codex-package-62715a5e5966`.
+
+## The question
+
+Dependabot PR #1724 bumps the `codex` group (`@openai/codex`,
+`@openai/codex-sdk` and six `@openai/codex-<platform>` binary packages). The
+user asked whether Ptah needs to ship a Codex npm package at all, given that
+other providers are resolved as system-installed CLIs.
+
+## What the code actually does
+
+### `@openai/codex-sdk` — dead
+
+Nothing imports it. The only non-comment references were:
+
+- `package.json` (root) and `apps/ptah-electron/package.json` dependency entries
+- `external` lists in `apps/ptah-electron/project.json` and
+  `tools/mcp-bench/project.json` (esbuild externals for a package never imported,
+  so a no-op)
+- the postinstall `windowsHide` patch in
+  `scripts/windows-hide-patch/patch-windows-hide-deps.js`, which rewrote the
+  `child_process` import of `dist/index.js` for `codex exec` spawns that no
+  longer happen
+
+Two existing guards already forbid importing it, because Codex was migrated to
+the app-server protocol over the native binary:
+
+- `libs/backend/cli-agent-runtime/src/lib/cli-agents/codex-lane-parity.spec.ts`
+  — "has no Codex SDK import in the native adapter or host lane compositions"
+- `libs/backend/agent-sdk/src/lib/detector/codex-native-binary-path.spec.ts`
+  — `expect(source).not.toContain('@openai/codex-sdk')`
+
+### `@openai/codex` + `@openai/codex-<platform>` — live, by design
+
+`@openai/codex` is never imported either, but it is resolved at runtime:
+`resolveCodexNativeBinaryPath`
+(`libs/backend/agent-sdk/src/lib/detector/codex-native-binary-path.ts`) calls
+`require.resolve('@openai/codex/package.json')` and probes
+`vendor/<triple>/bin/codex[.exe]` inside the matching
+`@openai/codex-<platform>` package (an `optionalDependencies` entry of
+`@openai/codex`). `@openai/codex-sdk` depends on `@openai/codex` at an exact
+version, so declaring the SDK in the Electron manifest was the _only_ reason
+the CLI and its native binaries entered the packaged app.
+
+Selection policy — `libs/backend/codex-runtime/src/lib/select-codex-executable.ts`:
+
+- **installed first.** `installedCandidates()` (PATH / `which codex`, npm global
+  roots) is probed before the bundle. An installed Codex >= `0.165.0` always wins.
+- **bundled as fallback,** used when no installed Codex is found, when the
+  installed one is below `CODEX_MIN_SUPPORTED_VERSION = 0.165.0`, or when the
+  installed one lacks an app-server method the runtime needs
+  (`markUnsupported` / `activateFallback`, surfaced as "The next session will
+  use bundled Codex").
+- the bundle is user-visible: `libs/frontend/onboarding/.../provider-panel.component.ts`
+  renders a `source === 'bundled'` state ("Ptah's bundled copy is used") and
+  suppresses the install dialog that other providers get.
+- `.github/dependabot.yml` is configured to track the bundle weekly, which is
+  why PR #1724 exists.
+
+## Decision
+
+- **Remove `@openai/codex-sdk`.** It is dead weight: unused JS, a postinstall
+  patch of code that never runs, and dependabot churn.
+- **Keep the bundled Codex CLI.** Declare `@openai/codex` directly in
+  `apps/ptah-electron/package.json` so the native binaries keep shipping and the
+  dependency is explicit instead of transitive through a dead SDK. Removing it
+  would be a product change, not a cleanup: it would delete the version floor,
+  the method-gap recovery and out-of-box Codex.
+
+The user's premise that other providers ship nothing does not hold for Claude:
+`@anthropic-ai/claude-agent-sdk` is a bundled npm package and _is_ the Claude
+engine. Copilot ships `@github/copilot` the same way Codex does (see the
+`asarUnpack` comment). Codex is unusual only in size.
+
+## Cost of the bundle, if the user wants it dropped later
+
+`node_modules/@openai/codex-win32-x64` is ~515 MB unpacked:
+
+| file                                                         | size     |
+| ------------------------------------------------------------ | -------- |
+| `vendor/x86_64-pc-windows-msvc/bin/codex.exe`                | 388.5 MB |
+| `vendor/x86_64-pc-windows-msvc/bin/codex-code-mode-host.exe` | 77.0 MB  |
+| `vendor/.../codex-resources/codex-windows-sandbox-setup.exe` | 18.9 MB  |
+| `vendor/.../codex-resources/codex-command-runner.exe`        | 8.5 MB   |
+
+`electron-builder.yml` excludes the other platforms per target, so each
+installer carries the binaries for its own platform only — still the largest
+single item in the package. Dropping the bundle is mechanically small (remove
+`@openai/codex` from the Electron manifest, remove the `asarUnpack` globs and
+the per-platform `files` exclusions) and degrades cleanly: `bundledCandidate()`
+returns `undefined`, `selectCodexExecutable` throws
+`CodexExecutableUnavailableError` with an install hint, and the onboarding panel
+shows Codex as a missing provider with its install dialog. It costs: Codex
+stops working out of the box; users on an installed Codex < 0.165.0 get a hard
+error instead of a silent fallback; `activateFallback` becomes unreachable.
+
+## Changes
+
+- `package.json`, `package-lock.json` — drop `@openai/codex-sdk`
+- `apps/ptah-electron/package.json` — `@openai/codex-sdk` -> `@openai/codex`
+- `apps/ptah-electron/project.json`, `tools/mcp-bench/project.json` — drop the
+  esbuild externals entry
+- `apps/ptah-electron/electron-builder.yml` — the `asarUnpack` comment now
+  states why `@openai/codex` is declared and what unpacks because of it
+- `scripts/windows-hide-patch/patch-windows-hide-deps.js` + spec — drop the
+  `@openai/codex-sdk` patch; retarget the "any installed version" test to
+  `@cursor/sdk`
+- `apps/ptah-electron/src/config/packaged-deps.spec.ts` — new guard: the app
+  manifest declares `@openai/codex` and no manifest declares
+  `@openai/codex-sdk`
+- `.github/dependabot.yml` — drop the `@openai/codex-sdk` entries
+- comment corrections in `windows-hide-spawn.guard.spec.ts`,
+  `ptah-windows-hide-child-process.cjs`, `scripts/agent-usage-report.ts`
+
+## PR #1724
+
+Touches `package.json` and `package-lock.json` only (0.171.0 -> 0.174.0 for all
+eight packages). It conflicts with this branch on both files. After this merges
+it must be rebased or recreated (`@dependabot recreate`); the recreated PR will
+cover `@openai/codex` and the six platform packages, without the SDK. Not
+touched from here.

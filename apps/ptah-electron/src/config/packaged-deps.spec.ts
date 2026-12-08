@@ -195,6 +195,29 @@ describe('packaged electron dependency set', () => {
     expect(names.filter((n) => /monaco/i.test(n))).toEqual([]);
   });
 
+  // This entry is what ships the bundled Codex: nothing imports
+  // `@openai/codex`, but its per-platform binaries are the fallback behind an
+  // installed Codex. Rationale: `.ptah/specs/drop-bundled-codex-sdk/`.
+  it('declares the Codex CLI, not the unused Codex SDK', () => {
+    const rootManifest = JSON.parse(
+      readFileSync(ROOT_MANIFEST_PATH, 'utf8'),
+    ) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    const appDeps = Object.keys(appManifest.dependencies ?? {});
+
+    expect(appDeps).toContain('@openai/codex');
+    expect(appDeps).not.toContain('@openai/codex-sdk');
+    expect([
+      ...Object.keys(rootManifest.dependencies ?? {}),
+      ...Object.keys(rootManifest.devDependencies ?? {}),
+    ]).not.toContain('@openai/codex-sdk');
+    expect(readFileSync(PROJECT_JSON_PATH, 'utf8')).not.toContain(
+      '@openai/codex-sdk',
+    );
+  });
+
   it('ships no assets/monaco in the webview assets or its build output', () => {
     expect(readFileSync(WEBVIEW_PROJECT_JSON_PATH, 'utf8')).not.toMatch(
       /monaco/i,
@@ -308,7 +331,6 @@ describe('packaged electron dependency set', () => {
           electronOnlyChunks.assertEagerClosureKept(stats, []),
         ).not.toThrow();
       });
-
     });
   });
 });

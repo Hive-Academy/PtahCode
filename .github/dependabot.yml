@@ -8,14 +8,13 @@ updates:
       - "/libs/backend/auth-providers"
     schedule:
       interval: weekly
+    # `@openai/codex-*` = the per-platform native binary packages.
     allow:
       - dependency-name: "@openai/codex"
-      - dependency-name: "@openai/codex-sdk"
       - dependency-name: "@openai/codex-*"
     groups:
       codex:
         patterns:
           - "@openai/codex"
-          - "@openai/codex-sdk"
           - "@openai/codex-*"
     open-pull-requests-limit: 5
