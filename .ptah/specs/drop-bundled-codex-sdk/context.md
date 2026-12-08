@@ -174,7 +174,7 @@ The user asked to check the effect with a live dev instance. It cannot show it,
 for three independent reasons:
 
 1. This machine has Codex 0.172.0 installed globally
-   (`C:\Users\abdal\AppData\Roaming\npm\codex`), which is above the 0.165.0
+   (`%APPDATA%\npm\codex`), which is above the 0.165.0
    floor, so `selectCodexExecutable` picks the installed CLI and never looks at
    a bundle — before or after this change.
 2. Dev does not exercise packaging at all. The asar/`resourcesPath` candidates
