@@ -170,8 +170,10 @@ removed the key. Before fix 3 the next snapshot was simply empty, so this is a
 regression fix 3 introduced.
 
 - `AuthManager.forgetAmbientCredential(names: readonly ProviderAuthEnvVar[])` drops the
-  named credentials. Exposed through the narrow `IAmbientCredentialForgetter` interface
-  so an RPC handler depends on that rather than the whole manager.
+  named credentials. It was first exposed through a local `IAmbientCredentialForgetter`
+  interface; **superseded by fix 6**, which moved the contract into a port in the tokens
+  library because a locally-declared interface still forced the handler to inject
+  `SDK_AUTH_MANAGER`.
 - A separate `forgottenAmbient` set — not just a delete on `ambientAuthEnv` — so a
   removal works whether it arrives **before** or **after** the first capture.
   `auth:deleteStoredKey` never touches `process.env`, so without the set a removal
@@ -179,13 +181,16 @@ regression fix 3 introduced.
 - The parameter type is `ProviderAuthEnvVar` (`ANTHROPIC_AUTH_TOKEN |
   ANTHROPIC_API_KEY`), so `ANTHROPIC_BASE_URL` cannot be passed: it is routing, not a
   credential.
-- `authEnv[name]` is cleared too, so the live session stops using it immediately.
+- `authEnv[name]` was cleared too, so the live session would stop using it immediately.
+  **Reverted by fix 7** — that turned out to strip an unrelated active provider's
+  credential.
 
 Wired into both removal paths found by search: `llm:removeApiKey`
 (`llm-rpc-app.handlers.ts`) and `auth:deleteStoredKey`
-(`auth/api-key-methods.ts`). Each forgets `ANTHROPIC_API_KEY` for the direct provider
-and `getProviderAuthEnvVar(providerId)` otherwise. An invalid-params rejection forgets
-nothing.
+(`auth/api-key-methods.ts`). Each forgot `ANTHROPIC_API_KEY` for the direct provider and
+`getProviderAuthEnvVar(providerId)` otherwise; **the `otherwise` branch is corrected by
+fix 8**, because that default also swallowed ids that are not providers at all. An
+invalid-params rejection forgets nothing.
 
 `AuthManager` is a DI singleton (`register.ts:156-160`, `Lifecycle.Singleton`), so the
 capture and its invalidation are process-wide — which is what makes the whole design
@@ -200,6 +205,99 @@ scoping ambient credentials per provider belongs to the redesign. The alternativ
 leaving the ambient token in place — would mean "authentication continues after a
 successful removal", which is the defect being fixed.
 
+## Fix 6 — the invalidation reaches the handlers through a port
+
+Fix 5 made `SDK_AUTH_MANAGER` a **required** constructor dependency of `LlmRpcHandlers`
+and `AuthRpcHandlers`, which live in the shared `rpc-handlers` library. CI caught it:
+`test (shard 4/4)` on `063293eb17` failed in
+`apps/ptah-electron/src/di/container.smoke.spec.ts` with *"Cannot inject the dependency
+`ambientCredentials` at position #8 of `LlmRpcHandlers` constructor … Attempted to
+resolve unregistered dependency token: `Symbol(SdkAuthManager)`"*.
+
+The first attempt at a fix registered a stub for the token inside the smoke spec
+(`2849f74f7d`). That was wrong and is reverted: it silenced the symptom and left a
+shared handler library depending on the auth implementation.
+
+Composition order was checked before choosing a design, and real boot was in fact safe
+— `registerAuthProvidersServices` runs before the handlers in both hosts that register
+them (ptah-electron `phase-2-libraries.ts:299` before `phase-4-handlers.ts:136`;
+`cli-engine/container.ts:740` before `:1036`), and there is no VS Code host app. The
+required injection was still wrong, because that is a property of the two hosts that
+happen to exist today rather than of the library's contract.
+
+- `auth-providers-tokens` owns `AmbientCredentialInvalidatorPort`
+  (`ambient-credential-invalidator.port.ts`) and the
+  `AMBIENT_CREDENTIAL_INVALIDATOR` token. That library is already the tokens-and-ports
+  home (`provider-account-admission.port.ts`, `usage-profile-roots.port.ts`) and
+  `rpc-handlers` already imported from it, so the dependency direction is unchanged.
+- `registerAuthProvidersServices` binds the token with
+  `{ useToken: AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER }` — an **alias**, not a second
+  registration, so there is still exactly one capture. `register.spec.ts` asserts the
+  token resolves to the *same* `AuthManager` instance, which is the property that would
+  silently break if someone changed it to `useClass`.
+- Both handlers inject it with `isOptional: true` and call it with `?.`. A host that has
+  not bound it resolves the handler and loses only the invalidation, which is the
+  pre-fix-5 behaviour. Each removal path has a test proving it still succeeds unbound.
+
+A peer session proposed keeping the spec stub instead, on the grounds that
+`AuthRpcHandlers` already injected `SDK_AUTH_MANAGER`. That premise did not hold:
+`origin/main` contains no such injection in either handler, and
+`git log -S"SDK_AUTH_MANAGER"` attributes it to `063293eb17` — this branch's own commit.
+Recorded here because the argument is likely to recur.
+
+## Fix 7 — forgetting a credential must not disturb the live AuthEnv
+
+Raised by CodeRabbit on PR #1719 (thread `PRRT_kwDOPngTds7A5_Zo`) and confirmed valid.
+`forgetAmbientCredential` also deleted the named variable from the shared live
+`authEnv` (the singleton behind `getAuthEnv()`). Several providers are keyed by
+`ANTHROPIC_AUTH_TOKEN`, and the method receives variable *names*, not provider ids — so
+deleting the OpenRouter key while Z.AI was configured from its stored key named the same
+variable and stripped Z.AI's live credential, leaving its `ANTHROPIC_BASE_URL` in place
+and `configuredAuth` still pointing at it, with nothing on that path to reconfigure.
+
+The method now touches the capture only. Blocking recapture is sufficient on its own:
+the next configuration wipes `authEnv` wholesale in `clearAllAuthEnvVars()` and rebuilds
+it from the snapshot the removal has already been applied to, so the removed credential
+still cannot return. Narrowing the delete by comparing against `configuredAuth` was
+rejected — it would have meant widening the signature to carry a provider id during a
+security hotfix.
+
+Note that this leaves a removed credential live in `authEnv` until the next
+configuration. That is the pre-fix-5 behaviour, not a new gap, and whether a removal
+should force a reconfigure belongs to the redesign.
+
+## Fix 8 — forget only a credential attributable to a variable
+
+Raised by CodeRabbit on PR #1719 (thread `PRRT_kwDOPngTds7A7jqD`) and confirmed valid;
+another regression introduced by fix 5.
+
+`getProviderAuthEnvVar` is `getAnthropicProvider(id)?.authEnvVar ??
+'ANTHROPIC_AUTH_TOKEN'` (`provider-registry.ts:735-738`). That default is correct when
+*configuring* a provider and wrong when *forgetting* one, because both removal methods
+accept ids that are secret-storage slots rather than registry providers:
+`AuthDeleteStoredKeySchema` (`auth-rpc.schema.ts:86-90`) admits `'anthropic'`,
+`CODEX_API_KEY_PROVIDER_ID` and `ANTIGRAVITY_API_KEY_PROVIDER_ID`, and that file's own
+comment (`:28-36`) states that the Codex App Server key and the Antigravity (agy) Gemini
+key have no `AnthropicProvider` entry. `llm:removeApiKey` is looser still — its
+`provider` parameter has no schema check, so any unknown string reached the default.
+
+Deleting either key therefore called `forgetAmbientCredential(['ANTHROPIC_AUTH_TOKEN'])`
+and, because `forgottenAmbient` is permanent for the process, stripped a shell bearer
+token belonging to an unrelated provider — the very headless flow leak 1 preserved.
+
+`resolveRemovedAmbientVar` (`handlers/auth/ambient-credential-removal.ts`) is shared by
+both call sites rather than inlined twice, since the two handlers drifting is what
+produced this:
+
+- direct Anthropic -> `ANTHROPIC_API_KEY`
+- an id with a registry entry -> `getProviderAuthEnvVar(id)`, deliberately still through
+  that function so an entry declaring no `authEnvVar` of its own resolves the way the
+  configure path resolved it
+- anything else -> `null`, and the caller forgets nothing
+
+Presence in the registry is the test; the default is unsafe only for ids that were never
+providers.
+
 ## Residual risk for the redesign
 
 A shell `ANTHROPIC_AUTH_TOKEN` (e.g. a corporate gateway token) can still be picked up
@@ -209,7 +307,23 @@ redesign's ambient-env policy (O-1/O-2) decides it. Noted in the PR body.
 
 ## Specs that pinned the old behaviour
 
-All in `api-key.strategy.spec.ts`:
+From fixes 5-8, outside `api-key.strategy.spec.ts`:
+
+- `container.smoke.spec.ts` — the `SDK_AUTH_MANAGER` stub added by `2849f74f7d` is
+  reverted. The suite passes 101/101 with nothing registered for the port, which is what
+  demonstrates fix 6 rather than masking it.
+- Six `rpc-handlers` harnesses gained an `ambientCredentials` double
+  (`auth-rpc.handlers.spec.ts`, `.check-connection`, `.key-hint`,
+  `.delete-stored-key`, `llm-rpc-app.handlers.spec.ts`,
+  `auth/api-key-methods.spec.ts`). Two also gained a `withoutAmbientCredentials`
+  option, used by the port-unbound tests.
+- `auth-manager.spec.ts` — nothing pinned the old behaviour, but the
+  capture-across-reconfigure tests record `envSnapshot` values **at mock entry** rather
+  than asserting on `mock.calls[n][0]` afterwards. A strategy double that mutates its
+  snapshot otherwise makes the assertion read the mutated object; that produced a real
+  false failure while writing these.
+
+All the rest in `api-key.strategy.spec.ts`:
 
 - `falls back to envSnapshot.ANTHROPIC_API_KEY as a last-resort source` — inverted to
   `refuses envSnapshot.ANTHROPIC_API_KEY for a bearer-token provider`, plus a second
