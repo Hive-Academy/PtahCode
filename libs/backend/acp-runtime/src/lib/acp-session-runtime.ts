@@ -1109,6 +1109,40 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
   };
 
   /**
+   * One `conn` already answered `authenticate`: a `setUpSession` attempt that
+   * hits auth-required twice on the same connection (attach, then its
+   * create fallback) must not send a second `authenticate` RPC.
+   */
+  const authenticatedConnections = new WeakSet<AcpConnectionApi>();
+
+  /**
+   * Try the profile's `authenticate` method once per connection, when it
+   * names one and `initialize` advertised it. Returns whether `conn` is
+   * authenticated (sent now, or already sent earlier on this connection); an
+   * RPC failure of `authenticate` itself propagates (shared by `session/new`
+   * and the `session/resume` / `session/load` restore paths, D8,
+   * TASK_2026_PF4).
+   */
+  const authenticateOnce = async (
+    conn: AcpConnectionApi,
+    init: InitializeResponse,
+  ): Promise<boolean> => {
+    if (authenticatedConnections.has(conn)) return true;
+    const method =
+      typeof profile.authMethod === 'function'
+        ? profile.authMethod(options)
+        : profile.authMethod;
+    if (!method || !advertisedAuthMethods(init).includes(method)) return false;
+    logger?.info('[AcpSessionHandle] authenticating after auth-required', {
+      ...logContext,
+      methodId: method,
+    });
+    await call('authenticate', () => conn.authenticate({ methodId: method }));
+    authenticatedConnections.add(conn);
+    return true;
+  };
+
+  /**
    * Re-attach to `resumeId`. The method is chosen from what the agent
    * advertised: the preferred one (`options.attachMethod`, default `resume`)
    * when offered, else the other one. `load` collects the replayed history.
@@ -1158,23 +1192,41 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
           })
         : undefined;
     replayCollector = collector;
-    try {
+    // mcpServers on resume too, or a resumed lane loses Ptah MCP (R7).
+    const attempt = (): Promise<unknown> => {
       logMcpRequest(`session/${method}`, mcpServers, resumeId);
-      const response: unknown =
-        method === 'resume'
-          ? // mcpServers on resume too, or a resumed lane loses Ptah MCP (R7).
-            await conn.resumeSession({
-              sessionId: resumeId,
-              cwd,
-              mcpServers: [...mcpServers],
-              ...meta,
-            })
-          : await conn.loadSession({
-              sessionId: resumeId,
-              cwd,
-              mcpServers: [...mcpServers],
-              ...meta,
-            });
+      return method === 'resume'
+        ? conn.resumeSession({
+            sessionId: resumeId,
+            cwd,
+            mcpServers: [...mcpServers],
+            ...meta,
+          })
+        : conn.loadSession({
+            sessionId: resumeId,
+            cwd,
+            mcpServers: [...mcpServers],
+            ...meta,
+          });
+    };
+    try {
+      let response: unknown;
+      try {
+        response = await attempt();
+      } catch (error: unknown) {
+        if (conn.signal.aborted || signal.aborted) throw error;
+        // One `authenticate` retry on the same cold-start auth-required error
+        // `session/new` can hit (TASK_2026_PF4); no method offered keeps the
+        // original failure, handled below.
+        const rpc = readJsonRpcError(error);
+        if (
+          rpc?.code !== ACP_AUTH_REQUIRED_CODE ||
+          !(await authenticateOnce(conn, init))
+        ) {
+          throw error;
+        }
+        response = await attempt();
+      }
       // The first replay is the session's history; a respawn's re-load must not
       // replace it (a consumer that appended the first one would duplicate it).
       if (collector && !replayCaptured) {
@@ -1186,7 +1238,10 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       if (conn.signal.aborted || signal.aborted) throw error;
       const rpc = readJsonRpcError(error);
       const detail = rpc ? readAcpErrorDetail(rpc.data) : undefined;
-      const reason = `${errorText(error)}${detail ? ` (${detail})` : ''}`;
+      const reason =
+        rpc?.code === ACP_AUTH_REQUIRED_CODE
+          ? `${name} is not signed in: ${profile.signInHint}`
+          : `${errorText(error)}${detail ? ` (${detail})` : ''}`;
       logger?.info('[AcpSessionHandle] session re-attach attempt failed', {
         ...logContext,
         attempt: method,
@@ -1509,26 +1564,15 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       return await create();
     } catch (error: unknown) {
       if (!authRequired(error)) throw error;
-      const method =
-        typeof profile.authMethod === 'function'
-          ? profile.authMethod(options)
-          : profile.authMethod;
-      if (!method || !advertisedAuthMethods(init).includes(method)) {
-        throw signInFailure(error);
-      }
-      logger?.info('[AcpSessionHandle] authenticating after auth-required', {
-        ...logContext,
-        methodId: method,
-      });
+      let authenticated: boolean;
       try {
-        await call('authenticate', () =>
-          conn.authenticate({ methodId: method }),
-        );
+        authenticated = await authenticateOnce(conn, init);
       } catch (authError: unknown) {
         throw authError instanceof AcpTurnFailure
           ? signInFailure(authError)
           : authError;
       }
+      if (!authenticated) throw signInFailure(error);
       try {
         return await create();
       } catch (retryError: unknown) {
