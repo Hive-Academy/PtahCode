@@ -51,6 +51,7 @@ function makeHarness(overrides: Mutable = {}) {
   };
   const openRouterAuth = { isAuthenticated: jest.fn().mockResolvedValue(true) };
   const quota = { retryAfterMs: jest.fn().mockReturnValue(0) };
+  const apiKeyProxyBindings: unknown[] = [];
   const deps = {
     logger,
     config,
@@ -59,6 +60,7 @@ function makeHarness(overrides: Mutable = {}) {
     proxies,
     openRouterAuth,
     quota,
+    apiKeyProxyBindings,
     ...overrides,
   };
   const resolver = new ProviderEnvResolver(
@@ -69,6 +71,7 @@ function makeHarness(overrides: Mutable = {}) {
     deps.proxies as never,
     deps.openRouterAuth as never,
     deps.quota as never,
+    deps.apiKeyProxyBindings as never,
   );
   return { resolver, ...deps };
 }
@@ -232,6 +235,59 @@ describe('ProviderEnvResolver and proxy providers', () => {
     await expect(h.resolver.ensureProxy('openrouter')).rejects.toThrow(
       /Failed to start the local proxy/,
     );
+  });
+});
+
+describe('ProviderEnvResolver and strategy-owned api-key proxies (D-044)', () => {
+  // Sakana's upstream speaks OpenAI Chat Completions, not the Anthropic
+  // Messages protocol, so a direct connection (the pre-existing bug
+  // CodeRabbit found on #1721) is wrong for it in a way it is not for a
+  // plain api-key provider. `ApiKeyStrategy` owns starting its proxy; the
+  // resolver must read that binding rather than fall to the direct branch.
+  it('routes a strategy-owned api-key proxy provider through its binding, never directly', async () => {
+    const proxy = {
+      isRunning: jest.fn().mockReturnValue(true),
+      getUrl: jest.fn().mockReturnValue('http://127.0.0.1:41100'),
+    };
+    const h = makeHarness({
+      apiKeyProxyBindings: [
+        { providerId: 'sakana', proxy, placeholder: 'sakana-proxy-token' },
+      ],
+    });
+    const env = await h.resolver.resolve(laneScope('sakana'));
+    expect(env.vars['ANTHROPIC_BASE_URL']).toBe('http://127.0.0.1:41100');
+    expect(env.vars['ANTHROPIC_AUTH_TOKEN']).toBe('sakana-proxy-token');
+    expect(h.authSecrets.getProviderKey).not.toHaveBeenCalled();
+  });
+
+  it('refuses rather than connecting directly when the binding has no running proxy', async () => {
+    const h = makeHarness({
+      apiKeyProxyBindings: [
+        {
+          providerId: 'sakana',
+          proxy: { isRunning: jest.fn().mockReturnValue(false) },
+          placeholder: 'sakana-proxy-token',
+        },
+      ],
+    });
+    await expect(h.resolver.resolve(laneScope('sakana'))).rejects.toThrow(
+      /never starts one/,
+    );
+  });
+
+  it('never caches a strategy-owned api-key proxy resolution', async () => {
+    const proxy = {
+      isRunning: jest.fn().mockReturnValue(true),
+      getUrl: jest.fn().mockReturnValue('http://127.0.0.1:41100'),
+    };
+    const h = makeHarness({
+      apiKeyProxyBindings: [
+        { providerId: 'sakana', proxy, placeholder: 'sakana-proxy-token' },
+      ],
+    });
+    await h.resolver.resolve(laneScope('sakana'));
+    await h.resolver.resolve(laneScope('sakana'));
+    expect(proxy.getUrl).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -423,41 +479,45 @@ describe('ProviderEnvResolver caching', () => {
 });
 
 describe('ProviderEnvResolver chat-session scope', () => {
-  const chatScope: AuthScope = {
+  // D-049: `chat-session` carries `providerId` like every other scope kind,
+  // resolved at the call site that builds the scope — never guessed from
+  // global active-auth state via a reader. There is no refusal case left:
+  // `providerIdOf` is total over the union.
+  const chatScope = (providerId: string): AuthScope => ({
     kind: 'chat-session',
     sessionId: 's1',
     workspacePath: '/w',
-  };
-
-  it('refuses by name, because the reader arrives with B11', async () => {
-    // A chat session names a workspace, not a provider, and the reader that
-    // maps one to the other ships with the chat migration — together with
-    // its DI registration, which di-lint requires in the same commit as the
-    // `@inject` (D-037). The refusal must be a named ProviderAuthError and
-    // not a guess from the global active-auth state.
-    const h = makeHarness();
-    await expect(h.resolver.resolve(chatScope)).rejects.toThrow(
-      /not wired yet/,
-    );
+    providerId,
   });
 
-  it('refuses before touching secret storage or the proxy manager', async () => {
-    // The refusal is a cheap, early one: an unresolvable scope must not read
-    // a credential or look at a proxy binding on its way to failing.
+  it('resolves from the scope’s own providerId, with no reader involved', async () => {
     const h = makeHarness();
-    await expect(h.resolver.resolve(chatScope)).rejects.toThrow();
-    expect(h.authSecrets.getCredential).not.toHaveBeenCalled();
-    expect(h.proxies.getRunningProxy).not.toHaveBeenCalled();
+    const env = await h.resolver.resolve(chatScope('anthropic'));
+    expect(env.vars['ANTHROPIC_API_KEY']).toBe('sk-ant-direct');
   });
 
-  it('caches nothing for a scope it refused', async () => {
-    // Same rule as a failed resolution: the user wires the chat path (or
-    // fixes a credential) and retries, and a cached rejection would make
-    // that retry fail forever.
+  it('keeps two providers on the same session and workspace independent', async () => {
+    // The cache key is self-invalidating on a provider switch by
+    // construction: `providerId` is part of the scope, so a workspace that
+    // switched providers between turns cannot be served the previous
+    // provider's credentials.
+    const h = makeHarness({
+      proxies: {
+        ensureProxy: jest.fn(),
+        getRunningProxy: jest
+          .fn()
+          .mockReturnValue({ url: 'http://127.0.0.1:41000', token: 'tok' }),
+      },
+    });
+    await h.resolver.resolve(chatScope('anthropic'));
+    await h.resolver.resolve(chatScope('openrouter'));
+    expect(h.authSecrets.getCredential).toHaveBeenCalledTimes(1);
+  });
+
+  it('serves a cache hit for the same session, workspace and provider', async () => {
     const h = makeHarness();
-    await expect(h.resolver.resolve(chatScope)).rejects.toThrow();
-    await expect(h.resolver.resolve(chatScope)).rejects.toThrow(
-      /not wired yet/,
-    );
+    await h.resolver.resolve(chatScope('anthropic'));
+    await h.resolver.resolve(chatScope('anthropic'));
+    expect(h.authSecrets.getCredential).toHaveBeenCalledTimes(1);
   });
 });

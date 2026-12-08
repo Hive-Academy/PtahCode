@@ -297,11 +297,14 @@ export function buildClaudeSdkLaneOptions(
   };
   // Keep the MCP bearer token off argv (TASK_2026_2392). A certified env is
   // digest-checked, so a certified launch on an old Claude Code is refused.
+  // `env` above is always set on `options` already; pass it through
+  // explicitly rather than let this widen to the live host env (#1715, B12).
   secureMcpServersDelivery(options, {
     claudeVersion: certified
       ? certified.executable.version
       : input.executableVersion,
     envLocked: certified !== undefined,
+    env: options.env ?? {},
   });
   // Last, so the gate sees the final hooks and permission callback.
   return withLaneToolGate(options, input.laneToolGate);

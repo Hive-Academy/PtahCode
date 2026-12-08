@@ -138,20 +138,22 @@ Likely affected projects: `backend-auth-providers`, `backend-agent-sdk`,
 ## Delivery: the three staged PRs
 
 All three land on the one branch `refactor/provider-auth-env-scoping` in the worktree
-`.claude-worktrees/refactor-provider-auth-env-scoping-44b61cc3d077`. Only PR-3 closes #1715
-(D-021).
+`.claude-worktrees/refactor-provider-auth-env-scoping-44b61cc3d077`. Originally only PR-3 was
+to close #1715 (D-021); **PR-3 itself has since split in two (D-073)** — see below.
 
 | PR | Batches | Pull request | Linkage | State |
 | --- | --- | --- | --- | --- |
 | PR-1 | B1, B2, B4, B5 (additive half) | [#1721](https://github.com/Hive-Academy/PtahCode/pull/1721) | Part of #1715 | open, CI running |
 | PR-2 | B6, B7, B8, B9, B10 | — | Part of #1715 | not started |
-| PR-3 | B11, B12, B14a-e, B15 | — | **Closes #1715** | not started |
+| PR-3a | B11, B12 | [#1738](https://github.com/Hive-Academy/PtahCode/pull/1738) | Part of #1715 | open, CI running |
+| PR-3b | B14a-e, B15 | — (new task, see D-073) | **Closes #1715** | not started — split out, see follow-up task |
 
 The session that opens or changes the state of a PR updates its row here in the same PR.
 
-`task.md` stays `in_progress` while PR-1 and PR-2 are the live work: the task's own review
-gate is PR-3, and marking the carrier `in_review` now would start close-out (memory curation,
-learning, cleanup evaluation) with two thirds of the plan unimplemented.
+`task.md` stays `in_progress` while any PR here is still open or not started: the task's own
+review gate is PR-3b (the one that closes #1715), and marking the carrier `in_review` now
+would start close-out (memory curation, learning, cleanup evaluation) before the plan is
+implemented.
 
 ## Cross-session note
 

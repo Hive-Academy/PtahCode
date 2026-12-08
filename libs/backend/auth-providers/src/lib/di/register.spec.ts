@@ -28,6 +28,7 @@ import { PERSISTENCE_TOKENS, type SqliteConnectionService } from '@ptah-extensio
 import type { AmbientCredentialInvalidatorPort, ClaudeAccountSelectionReader, ProviderAccountAdmissionPort,
   ProviderAccountActionPort } from '@ptah-extension/auth-providers-tokens';
 import { AuthManager } from '../auth/auth-manager';
+import { ProviderModelsService } from '../provider-models.service';
 import { CompositeAmbientCredentialInvalidator } from '../auth/composite-ambient-credential-invalidator';
 import { ProviderAccountService } from '../accounts/provider-account.service';
 import { ProviderAccountActionsService } from '../accounts/provider-account-actions.service';
@@ -252,6 +253,26 @@ describe('required auth registration without the memory curator', () => {
     expect(seed.values()).toEqual(expect.any(Object));
   });
 
+  it('invalidates the per-scope env cache when a tier mapping is applied (#1715, D-071 follow-up)', () => {
+    const { c } = setup();
+    c.registerInstance(TOKENS.SENTRY_SERVICE, {
+      captureException: jest.fn(),
+      captureMessage: jest.fn(),
+    });
+    c.registerInstance(SDK_TOKENS.SDK_CLI_DETECTOR, {
+      findExecutable: jest.fn(),
+    });
+    const providerModels = c.resolve<ProviderModelsService>(
+      AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS,
+    );
+    const resolver = c.resolve<ProviderEnvResolver>(
+      AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ENV_RESOLVER,
+    );
+    const invalidate = jest.spyOn(resolver, 'invalidate');
+    providerModels.applyPersistedTiers('anthropic', 'mainAgent');
+    expect(invalidate).toHaveBeenCalled();
+  });
+
   it('registers the per-scope provider env resolver as a singleton (#1715)', () => {
     const { c } = setup();
     const resolver = c.resolve<ProviderEnvResolver>(
@@ -264,20 +285,12 @@ describe('required auth registration without the memory curator', () => {
   });
 
   it('registers every token the env resolver injects (#1715)', () => {
-    // Guards D-037 from the other side. The chat-scope reader's token is
-    // declared but deliberately not injected until B11 registers it: an
-    // inject of an unregistered token resolves `undefined` forever, and
-    // under a spec build — where `design:paramtypes` exists — an
-    // undecorated interface parameter makes tsyringe fail the construction
-    // outright ("TypeInfo not known for Object"). Either way the container
-    // is the thing that proves it, so resolve it from one.
+    // `chat-session` carries its own `providerId` (D-049), so there is no
+    // reader token to register or police here.
     const { c } = setup();
     expect(() =>
       c.resolve(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ENV_RESOLVER),
     ).not.toThrow();
-    expect(c.isRegistered(AUTH_PROVIDERS_TOKENS.CHAT_SCOPE_PROVIDER_READER)).toBe(
-      false,
-    );
   });
 
   it('preserves the resolver and proxy singletons when a host registers curator auth again', () => {

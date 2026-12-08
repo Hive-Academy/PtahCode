@@ -179,15 +179,18 @@ export function registerAuthProvidersServices(
   // The ambient-capture invalidation port (#1715), so a credential-removal
   // handler never has to depend on `AuthManager` or the seed itself.
   //
-  // It reaches BOTH live captures. It was an alias for `AuthManager` alone
+  // It reaches every live capture. It was an alias for `AuthManager` alone
   // while the seed was additive and unread; B9 made the seed the source of
   // every CLI lane child's provider environment, so a removal that forgot in
   // `AuthManager` only left the seed handing a deleted `ANTHROPIC_API_KEY` to
   // the next opencode or pi child (CodeRabbit Major on PR #1723). Pointing
   // the port at the seed instead would have swapped that leak for the chat
   // one, because a configuration still rebuilds the `AuthEnv` carrier from
-  // `AuthManager`'s capture. B11/B12 collapse the two into the per-scope
-  // resolver; until then the fan-out is what keeps a removal complete.
+  // `AuthManager`'s capture. B11 put the per-scope resolver on the one-shot
+  // and chat-session paths, so its own cache joins the fan-out too (#1715,
+  // criterion 4/D-036): without this a removal would leave the resolver
+  // still handing the deleted credential to a cache hit until something else
+  // happened to call `resolve()` for a fresh scope.
   container.register(AUTH_PROVIDERS_TOKENS.AMBIENT_CREDENTIAL_INVALIDATOR, {
     useFactory: instanceCachingFactory<AmbientCredentialInvalidatorPort>(
       (c) =>
@@ -196,12 +199,15 @@ export function registerAuthProvidersServices(
           c.resolve<AmbientCredentialInvalidatorPort>(
             AUTH_PROVIDERS_TOKENS.AMBIENT_ENV_SEED,
           ),
+          c.resolve<AmbientCredentialInvalidatorPort>(
+            AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ENV_RESOLVER,
+          ),
         ),
     ),
   });
-  // The per-scope provider env resolver (#1715). Registered so it is
-  // resolvable and container-tested; not yet on any production spawn path —
-  // the legacy `ProviderAuthResolver` still serves those until B11.
+  // The per-scope provider env resolver (#1715). B11 put it on the
+  // one-shot and chat-session spawn paths; the legacy `ProviderAuthResolver`
+  // still serves the lane/background/probe paths B13 has not yet migrated.
   container.register(
     AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ENV_RESOLVER,
     { useClass: ProviderEnvResolver },
@@ -230,6 +236,43 @@ export function registerAuthProvidersServices(
   logger.info('[auth-providers] Services registered');
 
   warmupPricing(container, logger);
+  wireTierChangeInvalidation(container, logger);
+}
+
+/**
+ * Closes the D-071 follow-up a code review on #1715/PR-3 found: without this,
+ * a `ProviderModelsService.applyPersistedTiers` change (a Settings tier-map
+ * edit) is invisible to `ProviderEnvResolver`'s per-scope cache until
+ * something else invalidates that entry (provider switch, credential
+ * reconfigure, new session) — a staleness window that did not exist before
+ * B11 added caching, since the pre-B11 chat/one-shot env was rebuilt fresh on
+ * every query.
+ *
+ * Wired here, post-construction, rather than through either constructor:
+ * `ProviderEnvResolver` already injects `ProviderModelsService`, so having
+ * `ProviderModelsService` inject `ProviderEnvResolver` (or anything that
+ * resolves it, including `AMBIENT_CREDENTIAL_INVALIDATOR`) back would be a
+ * real DI cycle, not just an assumed one.
+ */
+function wireTierChangeInvalidation(
+  container: DependencyContainer,
+  logger: Logger,
+): void {
+  try {
+    const providerModels = container.resolve<ProviderModelsService>(
+      AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS,
+    );
+    const providerEnvResolver = container.resolve<ProviderEnvResolver>(
+      AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ENV_RESOLVER,
+    );
+    providerModels.onTiersApplied(() => providerEnvResolver.invalidate());
+  } catch (error: unknown) {
+    logger.warn(
+      `[auth-providers] Tier-change cache invalidation wiring skipped: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
 }
 
 /** Read-only fs of the certifier (D14 note 1): UTF-8 reads, typed dir entries, `stat` follows links. */

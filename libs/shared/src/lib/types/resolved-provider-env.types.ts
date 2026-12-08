@@ -35,21 +35,20 @@ export type AuthScopeKind =
  * What is being authenticated: the unit of resolution, and the unit of
  * caching.
  *
- * Two fields exist because precedence rules 3 and 4 are otherwise
- * **undecidable** for the two busiest scope kinds, and the resolver would
- * have to read global state to compensate — which is exactly the impurity
- * this redesign removes:
- *
- * - `chat-session` carries `workspacePath`, because the declared provider of
- *   a chat session comes from that workspace's stored profile.
- * - `lane` carries `providerId`, because a lane's provider is chosen when the
- *   lane is created, not derived from anything ambient.
+ * Every kind carries `providerId` (D-049): the provider is resolved at the
+ * call site that builds the scope, never guessed from global state. A
+ * `chat-session` also carries `workspacePath`, which precedence rules 3 and
+ * 4 still need for diagnostics and cache-key uniqueness across workspaces,
+ * and `sessionId` for the same reason. `lane` additionally carries `laneId`,
+ * because a lane's provider is chosen when the lane is created, not derived
+ * from anything ambient.
  */
 export type AuthScope =
   | {
       readonly kind: 'chat-session';
       readonly sessionId: string;
       readonly workspacePath: string;
+      readonly providerId: string;
     }
   | { readonly kind: 'lane'; readonly laneId: string; readonly providerId: string }
   | { readonly kind: 'one-shot'; readonly providerId: string }

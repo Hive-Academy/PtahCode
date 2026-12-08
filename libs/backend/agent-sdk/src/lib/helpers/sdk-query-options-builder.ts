@@ -49,11 +49,14 @@ import {
 import type { ActivityHold } from './no-activity-watchdog';
 import {
   AISessionConfig,
+  ANTHROPIC_DIRECT_PROVIDER_ID,
   AuthEnv,
   SessionId,
   TabId,
   PTAH_MCP_SERVER_NAME,
   resolveSubagentPromptCacheTtl,
+  type AuthScope,
+  type ResolvedProviderEnv,
   type SubagentPromptCacheTtl,
   type EffectiveCapabilitySet,
   type ICapabilityResolver,
@@ -73,6 +76,10 @@ import {
   type ClaudeAccountRoute,
   type ClaudeCertifiedLaunchContext,
 } from '@ptah-extension/auth-providers-tokens';
+import type { IProviderEnvResolver } from '../auth/provider-env-resolver.port';
+import type { IAuthEnvProvider } from '../auth-env.port';
+import { composeChildEnv } from './compose-child-env';
+import { AmbientEnvSeed } from './ambient-env-seed';
 import {
   ClaudeCertifiedLaunchRefusal,
   assertCertifiedLaunch,
@@ -132,11 +139,7 @@ import {
   resolveAutoCompactControl,
   type AutoCompactSettings,
 } from './auto-compact-control';
-import {
-  SdkModelService,
-  TIER_ENV_VAR_MAP,
-  buildTierEnvDefaults,
-} from './sdk-model-service';
+import { SdkModelService, TIER_ENV_VAR_MAP } from './sdk-model-service';
 import { experimentalBetaEnv, firstByteTimeoutEnv } from './build-safe-env';
 import {
   CLAUDE_BUNDLED_SKILL_IDS,
@@ -284,6 +287,32 @@ export function getActiveProviderId(authEnv: AuthEnv): string | null {
 function hasApiCredential(authEnv: AuthEnv): boolean {
   return Boolean(
     authEnv.ANTHROPIC_API_KEY?.trim() || authEnv.ANTHROPIC_AUTH_TOKEN?.trim(),
+  );
+}
+
+/**
+ * The provider id an `AuthEnv` was built for, for building an `AuthScope`
+ * (#1715, B11), when no more authoritative source is available (see
+ * `authEnvProvider`/`IAuthEnvProvider.resolveActiveAuth[ForPath]`, which
+ * callers prefer first). Reuses the same two signals the file already reads
+ * elsewhere rather than inventing a third provider-id source:
+ * {@link getActiveProviderId} names a third party by its base URL / token
+ * placeholder, and {@link hasApiCredential} is what already distinguishes a
+ * direct-Anthropic API key from an ambient `claudeCli` login (neither writes
+ * a base URL).
+ *
+ * **Known gap, deliberately not fixed here**: a provider whose
+ * `ANTHROPIC_BASE_URL` is a local translation-proxy loopback address
+ * (Sakana; a user-defined `lane: 'openai'` entry) cannot be recovered by
+ * `getActiveProviderId`'s hostname match against the provider registry's
+ * PUBLIC base URL — the loopback socket's hostname never matches. This
+ * function is therefore only safe as a last-resort fallback, never as the
+ * primary provider-id source.
+ */
+export function authEnvProviderId(authEnv: AuthEnv): string {
+  return (
+    getActiveProviderId(authEnv) ??
+    (hasApiCredential(authEnv) ? ANTHROPIC_DIRECT_PROVIDER_ID : 'claudeCli')
   );
 }
 
@@ -1343,6 +1372,36 @@ export class SdkQueryOptionsBuilder {
     private readonly mcpGateway?: IMcpGateway,
     @inject(OUTPUT_STYLE_TOKENS.SESSION_ACTIVATION, { isOptional: true })
     private readonly outputStyleActivation?: OutputStyleSessionActivationService,
+    /**
+     * The per-scope env resolver, the captured ambient seed, and the
+     * workspace-scoped provider reader (#1715, B11). LAST and optional for
+     * the reason given on `mcpStatus`: inserting a required parameter in
+     * the middle of this twenty-parameter constructor would silently
+     * re-bind existing positional test stubs. All three tokens are
+     * registered unconditionally by `registerAuthProvidersServices`, so
+     * every real host has them; a container that omits them (a minimal
+     * test double) falls back to this branch's pre-B11 behaviour, with a
+     * warning, rather than silently degrading in a way nothing surfaces.
+     */
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ENV_RESOLVER, {
+      isOptional: true,
+    })
+    private readonly providerEnvResolver?: IProviderEnvResolver,
+    @inject(AUTH_PROVIDERS_TOKENS.AMBIENT_ENV_SEED, { isOptional: true })
+    private readonly ambientEnvSeed?: AmbientEnvSeed,
+    /**
+     * The chat session's own **declared** provider (D-049, criterion 6): a
+     * workspace can be configured for a provider whose `ANTHROPIC_BASE_URL`
+     * is a local translation-proxy loopback address (Sakana; a user-defined
+     * `lane: 'openai'` entry), which `getActiveProviderId`'s hostname match
+     * cannot recover — it only knows the provider registry's PUBLIC base
+     * URL, never the private socket a proxy binds to. `resolveActiveAuthForPath`
+     * reads the persisted auth selection directly, so it is the authoritative
+     * source; `authEnvProviderId` is kept only as this constructor's own
+     * fallback when the token is absent.
+     */
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER, { isOptional: true })
+    private readonly authEnvProvider?: IAuthEnvProvider,
   ) {}
 
   /**
@@ -1412,6 +1471,43 @@ export class SdkQueryOptionsBuilder {
     }
     // A named run starts in the directory its launch was certified for.
     const cwd = named ? named.launch.cwd : sessionConfig.projectPath;
+    // The real per-scope env (#1715, B11), resolved once and used only on
+    // the ambient branch below — a named run's env is entirely the
+    // certified launch's own, and `composeChildEnv` must never run on that
+    // branch (`## Two env models`).
+    let resolvedProviderEnv: ResolvedProviderEnv | null = null;
+    if (!named) {
+      if (this.providerEnvResolver) {
+        const chatScope: AuthScope = {
+          kind: 'chat-session',
+          sessionId: String(sessionId),
+          workspacePath: sessionConfig.projectPath,
+          providerId:
+            this.authEnvProvider?.resolveActiveAuthForPath(
+              sessionConfig.projectPath,
+            ).providerId ?? authEnvProviderId(effectiveAuthEnv),
+        };
+        resolvedProviderEnv = await this.providerEnvResolver.resolve(
+          chatScope,
+        );
+      } else {
+        // A container that has not registered the per-scope resolver (a
+        // minimal test double, never a real host — `registerAuthProvidersServices`
+        // always registers it) falls back to treating `effectiveAuthEnv`
+        // itself as the resolved vars, matching this branch's pre-B11
+        // behaviour exactly. Step 1's unconditional strip still applies, so
+        // this fallback is never less safe than before.
+        this.logger.warn(
+          '[SdkQueryOptionsBuilder] Per-scope provider env resolver is not registered; ' +
+            'falling back to the compatibility auth env for the chat child.',
+        );
+        resolvedProviderEnv = {
+          providerId: authEnvProviderId(effectiveAuthEnv),
+          scopeKind: 'chat-session',
+          vars: effectiveAuthEnv as Readonly<Record<string, string>>,
+        };
+      }
+    }
     const envSonnet =
       effectiveAuthEnv.ANTHROPIC_DEFAULT_SONNET_MODEL || 'default';
     const envOpus = effectiveAuthEnv.ANTHROPIC_DEFAULT_OPUS_MODEL || 'default';
@@ -2010,26 +2106,39 @@ export class SdkQueryOptionsBuilder {
                 experimentalBetaEnv(effectiveAuthEnv.ANTHROPIC_BASE_URL),
               ),
             )
-          : {
-              ...process.env,
-              ...buildTierEnvDefaults(effectiveAuthEnv),
-              ...effectiveAuthEnv,
-              NO_PROXY: '127.0.0.1,localhost',
-              ...experimentalBetaEnv(effectiveAuthEnv.ANTHROPIC_BASE_URL),
-              // SDK first-byte wait below the no-activity watchdog window, so the
-              // SDK retry is announced before the watchdog can fire. A named run
-              // keeps the SDK default: its certified env takes '1' keys only.
-              ...firstByteTimeoutEnv({ ...process.env, ...effectiveAuthEnv }),
-              // No CLAUDE_CODE_MAX_CONTEXT_TOKENS: the pinned CLI reads it only
-              // when DISABLE_COMPACT is also set (see auto-compact-control.ts).
-              // Kill switch: disable the SDK's built-in workflows (ultracode/workflow
-              // keyword) only when the persisted `workflows.disabled` config resolved
-              // to true at the session origination point (chat-session.service). When
-              // absent/false the env is untouched so workflows stay ON.
-              ...(sessionConfig?.workflowsDisabled
-                ? { CLAUDE_CODE_DISABLE_WORKFLOWS: '1' }
-                : {}),
-            },
+          : (() => {
+              // The three-step composition (#1715, D-016): strip every
+              // provider name from the host env, restore the user's own
+              // ambient values the resolution does not conflict with, then
+              // apply the resolved provider's own values. Replaces the old
+              // `{ ...process.env, ...effectiveAuthEnv }` spread, which
+              // carried the user's ENTIRE shell environment (including
+              // stale provider names) into the chat child.
+              const composed = composeChildEnv(
+                process.env,
+                this.ambientEnvSeed ??
+                  new AmbientEnvSeed({}, process.platform),
+                resolvedProviderEnv as ResolvedProviderEnv,
+              );
+              return {
+                ...composed,
+                NO_PROXY: '127.0.0.1,localhost',
+                ...experimentalBetaEnv(composed['ANTHROPIC_BASE_URL']),
+                // SDK first-byte wait below the no-activity watchdog window, so the
+                // SDK retry is announced before the watchdog can fire. A named run
+                // keeps the SDK default: its certified env takes '1' keys only.
+                ...firstByteTimeoutEnv({ ...process.env, ...composed }),
+                // No CLAUDE_CODE_MAX_CONTEXT_TOKENS: the pinned CLI reads it only
+                // when DISABLE_COMPACT is also set (see auto-compact-control.ts).
+                // Kill switch: disable the SDK's built-in workflows (ultracode/workflow
+                // keyword) only when the persisted `workflows.disabled` config resolved
+                // to true at the session origination point (chat-session.service). When
+                // absent/false the env is untouched so workflows stay ON.
+                ...(sessionConfig?.workflowsDisabled
+                  ? { CLAUDE_CODE_DISABLE_WORKFLOWS: '1' }
+                  : {}),
+              };
+            })(),
         // A named account child's stderr can carry its config path, email,
         // organization or credential text, so none of it is logged, parsed or
         // published: only a fixed severity classification is (the lane does

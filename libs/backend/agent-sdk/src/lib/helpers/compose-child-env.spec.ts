@@ -301,6 +301,41 @@ describe('composeChildEnv identity exclusion (review finding 1)', () => {
       ),
     ).toEqual([]);
   });
+
+  it('withholds every tier name when the resolution declares only one (D-057)', () => {
+    // A provider that declares ANY tier mapping owns the whole mapping: a
+    // partial declaration cannot be completed from another provider's
+    // exports (TASK_2026_180 R7).
+    const userShell = { ANTHROPIC_DEFAULT_HAIKU_MODEL: 'claude-haiku-user' };
+    const child = composeChildEnv(
+      userShell,
+      seedFrom(userShell),
+      resolvedFor('openrouter', {
+        ANTHROPIC_DEFAULT_SONNET_MODEL: 'openrouter/model',
+      }),
+      'linux',
+    );
+    expect(child).not.toHaveProperty('ANTHROPIC_DEFAULT_HAIKU_MODEL');
+    expect(child['ANTHROPIC_DEFAULT_SONNET_MODEL']).toBe('openrouter/model');
+  });
+
+  it('keeps the user’s own tier exports for a direct-Anthropic resolution (D-055 part 1, D-057)', () => {
+    // Direct Anthropic declares a credential and deliberately NO tier
+    // values (buildTierEnvDefaults returns {} so the CLI is not pinned to
+    // Ptah's hardcoded defaults). A resolution that expresses no opinion on
+    // tiers must not withhold the user's own exports.
+    const userShell = {
+      ANTHROPIC_API_KEY: 'sk-ant-user',
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: 'claude-haiku-user',
+    };
+    const child = composeChildEnv(
+      userShell,
+      seedFrom(userShell),
+      resolvedFor('anthropic', { ANTHROPIC_API_KEY: 'sk-ant-resolved' }),
+      'linux',
+    );
+    expect(child['ANTHROPIC_DEFAULT_HAIKU_MODEL']).toBe('claude-haiku-user');
+  });
 });
 
 describe('composeChildEnv non-provider environment', () => {

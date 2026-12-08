@@ -202,7 +202,6 @@ export type { IProviderAuthResolver } from './lib/auth/provider-auth-resolver.po
 // The per-scope env resolver port (#1715). Interface only: the
 // implementation lives in `auth-providers` and never crosses back.
 export type {
-  ChatScopeProviderReader,
   IProviderEnvResolver,
   ProxyBinding,
 } from './lib/auth/provider-env-resolver.port';

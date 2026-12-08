@@ -275,6 +275,22 @@ export class ProviderModelsService {
    */
   private readonly tierRefreshInFlight = new Set<string>();
 
+  /**
+   * Fired at the end of every {@link applyPersistedTiers} call (#1715,
+   * D-071 follow-up). Lets the composition root invalidate a per-scope env
+   * cache (`ProviderEnvResolver`) when a tier mapping changes, without this
+   * service depending on that resolver directly — `ProviderEnvResolver`'s
+   * own constructor already injects `ProviderModelsService`, so the reverse
+   * edge would be a DI cycle. Wired post-construction in `register.ts`
+   * instead of through the constructor.
+   */
+  private readonly tiersAppliedListeners = new Set<() => void>();
+
+  /** Registers a listener fired by every future {@link applyPersistedTiers} call. */
+  onTiersApplied(listener: () => void): void {
+    this.tiersAppliedListeners.add(listener);
+  }
+
   constructor(
     @inject(TOKENS.LOGGER) private logger: Logger,
     @inject(TOKENS.CONFIG_MANAGER) private config: ConfigManager,
@@ -1187,6 +1203,8 @@ export class ProviderModelsService {
         unresolved,
       );
     }
+
+    for (const listener of this.tiersAppliedListeners) listener();
   }
 
   /**
