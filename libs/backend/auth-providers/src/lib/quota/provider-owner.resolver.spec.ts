@@ -43,6 +43,7 @@ function harness(
   options: {
     keys?: Record<string, string | undefined>;
     keyReadFails?: boolean;
+    apiKeyCredential?: string | undefined;
     route?: SessionQuotaRoute | null;
     account?: ClaudeAccountInfo;
     codexOwnerKey?: string | null;
@@ -57,6 +58,10 @@ function harness(
   const getProviderKey = jest.fn(async (slot: string) => {
     if (options.keyReadFails) throw new Error(`store failure for ${SECRET}`);
     return options.keys?.[slot];
+  });
+  const getCredential = jest.fn(async () => {
+    if (options.keyReadFails) throw new Error(`store failure for ${SECRET}`);
+    return options.apiKeyCredential;
   });
   const probe = {
     readAccount: jest.fn(async () => options.account ?? null),
@@ -94,7 +99,7 @@ function harness(
   };
   const resolver = new ProviderOwnerResolver(
     logger as unknown as Logger,
-    { getProviderKey } as unknown as IAuthSecretsService,
+    { getProviderKey, getCredential } as unknown as IAuthSecretsService,
     probe,
     codexAccountUsage,
     codexHome,
@@ -103,6 +108,7 @@ function harness(
     resolver,
     logger,
     getProviderKey,
+    getCredential,
     probe,
     codexHome,
     readFile,
@@ -258,6 +264,101 @@ describe('ProviderOwnerResolver', () => {
     );
     expect(stored.identityKind).toBe('credential');
     expectRestorable(stored);
+  });
+
+  describe('direct Anthropic API key (issue #1727)', () => {
+    const envApiKey = process.env['ANTHROPIC_API_KEY'];
+    afterEach(() => {
+      if (envApiKey === undefined) delete process.env['ANTHROPIC_API_KEY'];
+      else process.env['ANTHROPIC_API_KEY'] = envApiKey;
+    });
+
+    it('reads the dedicated apiKey credential, not a provider-key slot', async () => {
+      delete process.env['ANTHROPIC_API_KEY'];
+      const { resolver, getProviderKey, getCredential } = harness({
+        apiKeyCredential: SECRET,
+      });
+      const stored = await resolver.ownerForProviderKey('anthropic');
+      expect(getCredential).toHaveBeenCalledWith('apiKey');
+      expect(getProviderKey).not.toHaveBeenCalledWith('anthropic');
+      expect(stored.identityKind).toBe('credential');
+      expect(stored.key).toBe(credentialOwnerKey('anthropic', SECRET));
+      expectRestorable(stored);
+    });
+
+    it('gives a different stored key a different owner', async () => {
+      delete process.env['ANTHROPIC_API_KEY'];
+      const first = await harness({ apiKeyCredential: SECRET }).resolver.ownerForProviderKey(
+        'anthropic',
+      );
+      const second = await harness({
+        apiKeyCredential: 'sk-ant-a-different-key',
+      }).resolver.ownerForProviderKey('anthropic');
+      expect(first.key).not.toBe(second.key);
+    });
+
+    it('is unknown, never a provider-key-slot placeholder, when no key is configured anywhere', async () => {
+      delete process.env['ANTHROPIC_API_KEY'];
+      const { resolver } = harness({ apiKeyCredential: undefined });
+      const ref = await resolver.ownerForProviderKey('anthropic');
+      expect(ref.identityKind).toBe('unknown');
+      expect(ref.key).toBe(unknownOwnerKey('anthropic', 'provider-key:anthropic'));
+    });
+
+    it('falls back to a bare ANTHROPIC_API_KEY when no credential is stored', async () => {
+      process.env['ANTHROPIC_API_KEY'] = SECRET;
+      const { resolver, getCredential } = harness({ apiKeyCredential: undefined });
+      const ref = await resolver.ownerForProviderKey('anthropic');
+      expect(getCredential).toHaveBeenCalledWith('apiKey');
+      expect(ref.identityKind).toBe('credential');
+      expect(ref.key).toBe(credentialOwnerKey('anthropic', SECRET));
+    });
+
+    it('prefers the stored credential over the environment variable', async () => {
+      process.env['ANTHROPIC_API_KEY'] = 'sk-ant-env-key';
+      const { resolver } = harness({ apiKeyCredential: SECRET });
+      const ref = await resolver.ownerForProviderKey('anthropic');
+      expect(ref.key).toBe(credentialOwnerKey('anthropic', SECRET));
+    });
+
+    it('never logs or returns the raw key', async () => {
+      delete process.env['ANTHROPIC_API_KEY'];
+      const { resolver, logger } = harness({ apiKeyCredential: SECRET });
+      const ref = await resolver.ownerForProviderKey('anthropic');
+      const loggedCalls = [
+        ...(logger.warn as jest.Mock).mock.calls,
+        ...(logger.info as jest.Mock).mock.calls,
+        ...(logger.debug as jest.Mock).mock.calls,
+        ...(logger.error as jest.Mock).mock.calls,
+      ];
+      const serialized = JSON.stringify({ ref, loggedCalls });
+      expect(serialized).not.toContain(SECRET);
+    });
+  });
+
+  describe('ownerForCredential (issue #1727)', () => {
+    it('hashes the credential already in hand, without reading the secret store', async () => {
+      const { resolver, getProviderKey, getCredential } = harness();
+      const ref = resolver.ownerForCredential('anthropic', SECRET);
+      expect(getProviderKey).not.toHaveBeenCalled();
+      expect(getCredential).not.toHaveBeenCalled();
+      expect(ref.identityKind).toBe('credential');
+      expect(ref.key).toBe(credentialOwnerKey('anthropic', SECRET));
+      expectRestorable(ref);
+    });
+
+    it('gives a different credential a different owner', () => {
+      const { resolver } = harness();
+      const first = resolver.ownerForCredential('anthropic', SECRET);
+      const second = resolver.ownerForCredential('anthropic', 'sk-ant-a-different-key');
+      expect(first.key).not.toBe(second.key);
+    });
+
+    it('is unknown for a missing or placeholder credential', () => {
+      const { resolver } = harness();
+      const ref = resolver.ownerForCredential('anthropic', '   ');
+      expect(ref.identityKind).toBe('unknown');
+    });
   });
 
   it.each([
@@ -621,14 +722,16 @@ describe('ProviderOwnerResolver', () => {
       });
     });
 
-    it('direct-key: the stored key of the route provider', async () => {
-      const { resolver } = harness({
+    it('direct-key: the dedicated apiKey credential, not a provider-key slot', async () => {
+      const { resolver, getProviderKey, getCredential } = harness({
         route: { providerId: 'anthropic', routeKind: 'direct-key' },
-        keys: { anthropic: SECRET },
+        apiKeyCredential: SECRET,
       });
       expect((await resolver.ownerForSession('s1')).key).toBe(
         credentialOwnerKey('anthropic', SECRET),
       );
+      expect(getCredential).toHaveBeenCalledWith('apiKey');
+      expect(getProviderKey).not.toHaveBeenCalledWith('anthropic');
     });
 
     it('proxy: the stored key the proxy sends', async () => {

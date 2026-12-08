@@ -366,6 +366,23 @@ export class ProviderOwnerResolver {
         );
   }
 
+  /**
+   * The owner of a credential already in hand (issue #1727), never a
+   * secret-store re-read. A direct-Anthropic run's own captured key may
+   * differ from what is currently stored — supplied only via
+   * `ANTHROPIC_API_KEY`, or rotated after the run started — so hashing the
+   * run's own value, not today's stored one, keeps its owner stable and
+   * correct for the key it actually billed with.
+   */
+  ownerForCredential(providerId: string, rawCredential: string): QuotaOwnerRef {
+    const credential = realCredential(rawCredential);
+    return quotaOwnerRefFromKey(
+      credential
+        ? credentialOwnerKey(providerId, credential)
+        : unknownOwnerKey(providerId, `provider-key:${providerId}`),
+    );
+  }
+
   /** The owner of a Ptah CLI agent's own key (`ptahCli.<id>` slot). */
   async ownerForPtahCli(
     ptahCliId: string,
@@ -615,12 +632,24 @@ export class ProviderOwnerResolver {
   /**
    * What `slot` holds as stored (possibly empty or a placeholder), or `null`
    * when the store could not be read. A failed read is logged without detail.
+   *
+   * Direct Anthropic (issue #1727) has no provider-key slot of its own: its
+   * key is the dedicated `apiKey` credential a Claude run's own `AuthEnv`
+   * carries (`ProviderEnvResolver.resolveDirectAnthropic`), not a
+   * `provider.<id>` slot, which stays empty for it. The same credential is
+   * also configurable via a bare `ANTHROPIC_API_KEY` with no stored
+   * credential at all (`createAuthCredentialProbe`'s `hasAnthropicApiKey`),
+   * so an empty stored value falls back to that env var, same as there.
    */
   private async readStoredValue(
     slot: string,
     providerId: string,
   ): Promise<string | undefined | null> {
     try {
+      if (slot === CLAUDE_PROVIDER_ID) {
+        const stored = await this.authSecrets.getCredential('apiKey');
+        return stored?.trim() ? stored : process.env['ANTHROPIC_API_KEY'];
+      }
       return await this.authSecrets.getProviderKey(slot);
     } catch {
       // degradation-audit: reported - logged at warn with the provider id only;

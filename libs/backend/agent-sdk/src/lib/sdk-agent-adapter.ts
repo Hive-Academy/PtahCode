@@ -46,6 +46,7 @@ import {
   type SessionStatsLivePayload,
   type AuthEnv,
   type QuotaOwnerRef,
+  ANTHROPIC_DIRECT_PROVIDER_ID,
   blankToUndefined,
   isDirectAnthropic,
   isSubscriptionCoveredProvider,
@@ -336,10 +337,16 @@ export class SdkAgentAdapter implements IAgentAdapter {
     /**
      * Resolves the owner an API-key run bills to, once per run, so its usage
      * reaches the lane spend ledger (issue #1583). Absent: no owner, no rows.
+     * `ownerForCredential` is the fallback for a run with no named account
+     * (issue #1727): the run's own captured key's owner, never the key itself.
      */
     @inject(AUTH_PROVIDERS_TOKENS.PROVIDER_OWNER_RESOLVER, { isOptional: true })
     private readonly ownerResolver: {
       ownerForSession(sessionId: string): Promise<QuotaOwnerRef>;
+      ownerForCredential?(
+        providerId: string,
+        rawCredential: string,
+      ): QuotaOwnerRef;
     } | null = null,
   ) {
     this.callbacks = new SdkAdapterCallbackRegistry();
@@ -2587,14 +2594,21 @@ export class SdkAgentAdapter implements IAgentAdapter {
    * subscription-priced provider is covered by its plan; anything else stays
    * unset, which the spend ledger ignores exactly as before. The owner is
    * resolved only for an API-key run, and never fails or stalls the launch.
+   *
+   * A named Claude account owns the run first; a key with no account (issue
+   * #1727 — e.g. a bare `ANTHROPIC_API_KEY`) still gets a stable owner from
+   * the run's own captured key itself, so its spend is not silently dropped.
    */
   private async runBillingMetadata(
     sessionId: string,
     authEnv: Readonly<AuthEnv> | undefined,
     providerId: string | undefined,
   ): Promise<{ billingMode?: 'subscription' | 'api-key'; ownerKey?: string }> {
-    if (authEnv?.ANTHROPIC_API_KEY?.trim() && isDirectAnthropic(authEnv)) {
-      const ownerKey = await this.resolveRunOwnerKey(sessionId);
+    const apiKey = authEnv?.ANTHROPIC_API_KEY?.trim();
+    if (authEnv && apiKey && isDirectAnthropic(authEnv)) {
+      const ownerKey =
+        (await this.resolveRunOwnerKey(sessionId)) ??
+        this.resolveApiKeyOwnerKey(apiKey);
       return ownerKey === undefined
         ? { billingMode: 'api-key' }
         : { billingMode: 'api-key', ownerKey };
@@ -2627,6 +2641,35 @@ export class SdkAgentAdapter implements IAgentAdapter {
       return undefined;
     } finally {
       if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  /**
+   * The run's own captured key's owner (issue #1727), for a run with no
+   * named Claude account. Hashes the key already in hand, never a
+   * secret-store re-read: an env-var-only key, or one rotated after this
+   * run started, still gets the owner it actually billed with. A salted
+   * fingerprint of the key, never the key itself; `undefined` when
+   * unresolvable, which leaves the run unattributed exactly as before this
+   * owner existed. Synchronous (no I/O), so it needs no timeout bound of
+   * its own.
+   */
+  private resolveApiKeyOwnerKey(apiKey: string): string | undefined {
+    if (!this.ownerResolver?.ownerForCredential) return undefined;
+    try {
+      const owner = this.ownerResolver.ownerForCredential(
+        ANTHROPIC_DIRECT_PROVIDER_ID,
+        apiKey,
+      );
+      return owner.identityKind === 'credential' ? owner.key : undefined;
+    } catch (error: unknown) {
+      // degradation-audit: reported - the run still launches; only its spend
+      // ledger attribution is skipped, and the failure is logged here.
+      this.logger.warn(
+        '[SdkAgentAdapter] API-key owner unresolved; spend not attributed',
+        { kind: error instanceof Error ? error.name : 'unknown' },
+      );
+      return undefined;
     }
   }
 
