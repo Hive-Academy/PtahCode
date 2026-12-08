@@ -551,6 +551,8 @@ export class UsageAnalyticsService {
     try {
       return await repository.getUsageImportStatuses();
     } catch (error: unknown) {
+      // degradation-audit: reported - the caller turns 'failed' into a visible
+      // "import status unavailable" hint; the warning is logged here.
       this.logger.warn('[UsageAnalytics] Usage import status unavailable', { reason: error instanceof Error ? error.name : 'unknown' });
       return 'failed';
     }

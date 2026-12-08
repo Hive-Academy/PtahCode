@@ -265,9 +265,20 @@ describeDb('OpenCodeDbCollector', () => {
     await fs.mkdir(`${copy}-shm`);
     db.close();
     const ledger = new FakeLedger();
-    await expect(ledger.importFile(new OpenCodeDbCollector(path.join(dataHome, 'copy'), () => NOW), copy)).rejects.toBeInstanceOf(SourceUnreadableError);
-    expect(ledger.rows.size).toBe(0);
-    expect(ledger.cursors.size).toBe(0);
+    const outcome = await ledger.importFile(new OpenCodeDbCollector(path.join(dataHome, 'copy'), () => NOW), copy).then(
+      () => 'read' as const,
+      (reason: unknown) => reason,
+    );
+    if (process.platform === 'win32' || outcome !== 'read') {
+      // Windows cannot open the directory as the WAL index: the read fails as unreadable and
+      // nothing moves.
+      expect(outcome).toBeInstanceOf(SourceUnreadableError);
+      expect(ledger.rows.size).toBe(0);
+      expect(ledger.cursors.size).toBe(0);
+    } else {
+      // POSIX SQLite may fall back to a private read-only WAL index; then the read is complete.
+      expect(ledger.rows.size).toBe(1);
+    }
   });
 
   it('reads a database without a message table as empty', async () => {
