@@ -50,6 +50,22 @@ export class CuratorProxyManager {
     return this.entries.has(providerId);
   }
 
+  /**
+   * The handle of a proxy that is **already running**, or `null`.
+   *
+   * Starts nothing and awaits nothing. This is what lets
+   * `ProviderEnvResolver.resolve()` be pure with respect to the network: a
+   * spawn path asks whether a proxy is bound and is refused with a named
+   * reason when it is not, rather than opening a socket on a hot path. Only
+   * the configure path calls {@link ensureProxy}.
+   */
+  getRunningProxy(providerId: string): CuratorProxyHandle | null {
+    const entry = this.entries.get(providerId);
+    if (!entry || !entry.proxy.isRunning()) return null;
+    const url = entry.proxy.getUrl();
+    return url ? { url, token: entry.token } : null;
+  }
+
   async ensureProxy(providerId: string): Promise<CuratorProxyHandle> {
     if (providerId === 'openai-codex') {
       throw codexNativeRuntimeRequired();

@@ -25,6 +25,24 @@ export const AUTH_PROVIDERS_TOKENS = {
    * resolve the handler.
    */
   AMBIENT_CREDENTIAL_INVALIDATOR: Symbol.for('AmbientCredentialInvalidator'),
+  /**
+   * `IProviderEnvResolver` — the per-scope provider env resolver (#1715).
+   * See `auth/provider-env-resolver.ts`.
+   */
+  SDK_PROVIDER_ENV_RESOLVER: Symbol.for('SdkProviderEnvResolver'),
+  /**
+   * The startup-scoped `AmbientEnvSeed`: the captured record of the USER's
+   * own provider environment (#1715). The only sanctioned source for step 2
+   * of the child-env composition — never live `process.env`.
+   */
+  AMBIENT_ENV_SEED: Symbol.for('AmbientEnvSeed'),
+  /**
+   * `ChatScopeProviderReader` — which provider a chat session's workspace has
+   * declared. Inject it optionally: until the chat path migrates (B11) no
+   * host binds it, and a `chat-session` scope then refuses with a named
+   * reason rather than guessing from global state.
+   */
+  CHAT_SCOPE_PROVIDER_READER: Symbol.for('ChatScopeProviderReader'),
 
   // Plan limits (TASK_2026_596). See `quota/`.
   /** The single quota-owner key and credential canonicalisation site. */

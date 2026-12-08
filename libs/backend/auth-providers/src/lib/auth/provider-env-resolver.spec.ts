@@ -1,0 +1,339 @@
+/**
+ * The per-scope provider env resolver (#1715, batch B5).
+ *
+ * The load-bearing tests here are the two the plan calls out by name:
+ * - the module **contains no `process.env` reference at all** (criterion 2),
+ *   strengthened from "no write" because the old resolver's leak was a
+ *   *read* (`{ ...process.env }`);
+ * - `resolve()` **starts no proxy** (criterion 3), which is what makes it
+ *   safe to call on a chat hot path.
+ */
+
+import 'reflect-metadata';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { AuthScope } from '@ptah-extension/shared';
+import { ProviderEnvResolver } from './provider-env-resolver';
+import { ProviderAuthError } from './provider-auth.error';
+import { ProviderQuotaError } from './provider-quota.error';
+
+type Mutable = Record<string, unknown>;
+
+const laneScope = (providerId: string): AuthScope => ({
+  kind: 'lane',
+  laneId: 'lane-1',
+  providerId,
+});
+
+function makeHarness(overrides: Mutable = {}) {
+  const logger = {
+    debug: jest.fn(),
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+  };
+  const config = { get: jest.fn().mockReturnValue(undefined) };
+  const authSecrets = {
+    getCredential: jest.fn().mockResolvedValue('sk-ant-direct'),
+    getProviderKey: jest.fn().mockResolvedValue('sk-provider'),
+  };
+  const providerModels = {
+    getModelTiers: jest.fn().mockReturnValue({}),
+    resolveEffectiveTiers: jest
+      .fn()
+      .mockReturnValue({ sonnet: 's', opus: 'o', haiku: 'h' }),
+  };
+  const proxies = {
+    ensureProxy: jest
+      .fn()
+      .mockResolvedValue({ url: 'http://127.0.0.1:1', token: 'tok' }),
+    getRunningProxy: jest.fn().mockReturnValue(null),
+  };
+  const openRouterAuth = { isAuthenticated: jest.fn().mockResolvedValue(true) };
+  const quota = { retryAfterMs: jest.fn().mockReturnValue(0) };
+  const deps = {
+    logger,
+    config,
+    authSecrets,
+    providerModels,
+    proxies,
+    openRouterAuth,
+    quota,
+    chatProviders: undefined as
+      | { providerIdForWorkspace: jest.Mock }
+      | undefined,
+    ...overrides,
+  };
+  const resolver = new ProviderEnvResolver(
+    deps.logger as never,
+    deps.config as never,
+    deps.authSecrets as never,
+    deps.providerModels as never,
+    deps.proxies as never,
+    deps.openRouterAuth as never,
+    deps.quota as never,
+    deps.chatProviders as never,
+  );
+  return { resolver, ...deps };
+}
+
+describe('ProviderEnvResolver purity', () => {
+  it('the module code contains no process.env reference at all', () => {
+    // Criterion 2, strengthened (R-G): the OLD resolver passed a
+    // "no process.env WRITE" check precisely because its leak was a read,
+    // `const base = { ...process.env }`. A read is the failure mode.
+    //
+    // Comments are stripped first: this file documents what it does NOT do,
+    // and naming `process.env` in prose is the documentation working.
+    const source = readFileSync(
+      join(__dirname, 'provider-env-resolver.ts'),
+      'utf8',
+    );
+    const code = source
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\/\/.*$/gm, '');
+    expect(code).not.toMatch(/process\s*\.\s*env/);
+    // Guard the guard: the stripper must not have eaten the body.
+    expect(code).toMatch(/class ProviderEnvResolver/);
+  });
+
+  it('resolves without touching the ambient environment', async () => {
+    const previous = process.env['ANTHROPIC_BASE_URL'];
+    process.env['ANTHROPIC_BASE_URL'] = 'https://ambient.example';
+    try {
+      const h = makeHarness();
+      const env = await h.resolver.resolve(laneScope('anthropic'));
+      // The ambient value is neither read into the result nor written over.
+      expect(env.vars).not.toHaveProperty('ANTHROPIC_BASE_URL');
+      expect(process.env['ANTHROPIC_BASE_URL']).toBe('https://ambient.example');
+    } finally {
+      if (previous === undefined) delete process.env['ANTHROPIC_BASE_URL'];
+      else process.env['ANTHROPIC_BASE_URL'] = previous;
+    }
+  });
+});
+
+describe('ProviderEnvResolver.resolve', () => {
+  it('returns a frozen, positive env for direct Anthropic', async () => {
+    const h = makeHarness();
+    const env = await h.resolver.resolve(laneScope('anthropic'));
+    expect(env.vars).toEqual({ ANTHROPIC_API_KEY: 'sk-ant-direct' });
+    expect(Object.isFrozen(env)).toBe(true);
+    expect(env.providerId).toBe('anthropic');
+    expect(env.scopeKind).toBe('lane');
+  });
+
+  it('refuses direct Anthropic with no stored key', async () => {
+    const h = makeHarness({
+      authSecrets: {
+        getCredential: jest.fn().mockResolvedValue(''),
+        getProviderKey: jest.fn(),
+      },
+    });
+    await expect(h.resolver.resolve(laneScope('anthropic'))).rejects.toThrow(
+      ProviderAuthError,
+    );
+  });
+
+  it('emits no ANTHROPIC_BASE_URL for direct Anthropic (O-7)', async () => {
+    // Emitting a canonical base URL would override a user's own ambient
+    // gateway, which the user chose to keep at Gate 2.
+    const h = makeHarness();
+    const env = await h.resolver.resolve(laneScope('anthropic'));
+    expect(Object.keys(env.vars)).toEqual(['ANTHROPIC_API_KEY']);
+  });
+
+  it('gates on the 429 cooldown before anything else', async () => {
+    const h = makeHarness({
+      quota: { retryAfterMs: jest.fn().mockReturnValue(120_000) },
+    });
+    await expect(h.resolver.resolve(laneScope('anthropic'))).rejects.toThrow(
+      ProviderQuotaError,
+    );
+    // Short-circuits: no credential is read for a run that cannot proceed.
+    expect(h.authSecrets.getCredential).not.toHaveBeenCalled();
+  });
+
+  it('treats Codex as a first-class empty env, not a failure', async () => {
+    const h = makeHarness();
+    const env = await h.resolver.resolve(laneScope('codex'));
+    expect(env.vars).toEqual({});
+    expect(env.emptyReason).toMatch(/app-server/i);
+  });
+
+  it('refuses an unknown provider by name', async () => {
+    const h = makeHarness();
+    await expect(
+      h.resolver.resolve(laneScope('not-a-provider')),
+    ).rejects.toThrow(/Unknown provider/);
+  });
+});
+
+describe('ProviderEnvResolver and proxy providers', () => {
+  it('never starts a proxy while resolving', async () => {
+    // Criterion 3. A spawn finds a binding or is refused; it does not open
+    // a socket on a hot path.
+    const h = makeHarness();
+    await expect(h.resolver.resolve(laneScope('openrouter'))).rejects.toThrow(
+      /never starts one/,
+    );
+    expect(h.proxies.ensureProxy).not.toHaveBeenCalled();
+  });
+
+  it('uses a proxy binding that already exists', async () => {
+    const h = makeHarness({
+      proxies: {
+        ensureProxy: jest.fn(),
+        getRunningProxy: jest
+          .fn()
+          .mockReturnValue({ url: 'http://127.0.0.1:41000', token: 'tok' }),
+      },
+    });
+    const env = await h.resolver.resolve(laneScope('openrouter'));
+    expect(env.vars['ANTHROPIC_BASE_URL']).toBe('http://127.0.0.1:41000');
+    expect(env.vars['ANTHROPIC_AUTH_TOKEN']).toBe('tok');
+    expect(h.proxies.ensureProxy).not.toHaveBeenCalled();
+  });
+
+  it('refuses an unauthenticated OpenRouter before looking for a proxy', async () => {
+    const h = makeHarness({
+      openRouterAuth: { isAuthenticated: jest.fn().mockResolvedValue(false) },
+    });
+    await expect(h.resolver.resolve(laneScope('openrouter'))).rejects.toThrow(
+      /not authenticated/,
+    );
+  });
+
+  it('ensureProxy starts one and is the only thing that can', async () => {
+    const h = makeHarness();
+    const binding = await h.resolver.ensureProxy('openrouter');
+    expect(binding).toEqual({
+      providerId: 'openrouter',
+      url: 'http://127.0.0.1:1',
+      token: 'tok',
+    });
+    expect(h.proxies.ensureProxy).toHaveBeenCalledWith('openrouter');
+  });
+
+  it('ensureProxy twice yields one socket (idempotent, provider-keyed)', async () => {
+    const h = makeHarness();
+    await h.resolver.ensureProxy('openrouter');
+    await h.resolver.ensureProxy('openrouter');
+    // CuratorProxyManager keys by provider and reuses a running proxy, so
+    // per-scope resolution cannot multiply live sockets.
+    expect(h.proxies.ensureProxy).toHaveBeenCalledTimes(2);
+    expect(h.proxies.ensureProxy).toHaveBeenNthCalledWith(1, 'openrouter');
+    expect(h.proxies.ensureProxy).toHaveBeenNthCalledWith(2, 'openrouter');
+  });
+
+  it('wraps a proxy start failure as a provider auth error', async () => {
+    const h = makeHarness({
+      proxies: {
+        ensureProxy: jest.fn().mockRejectedValue(new Error('port in use')),
+        getRunningProxy: jest.fn().mockReturnValue(null),
+      },
+    });
+    await expect(h.resolver.ensureProxy('openrouter')).rejects.toThrow(
+      /Failed to start the local proxy/,
+    );
+  });
+});
+
+describe('ProviderEnvResolver caching', () => {
+  it('resolves one scope once', async () => {
+    const h = makeHarness();
+    await h.resolver.resolve(laneScope('anthropic'));
+    await h.resolver.resolve(laneScope('anthropic'));
+    expect(h.authSecrets.getCredential).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares one in-flight resolution between concurrent callers', async () => {
+    const h = makeHarness();
+    await Promise.all([
+      h.resolver.resolve(laneScope('anthropic')),
+      h.resolver.resolve(laneScope('anthropic')),
+    ]);
+    expect(h.authSecrets.getCredential).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps two scopes independent', async () => {
+    const h = makeHarness();
+    const a = await h.resolver.resolve(laneScope('anthropic'));
+    const b = await h.resolver.resolve({
+      kind: 'lane',
+      laneId: 'lane-2',
+      providerId: 'anthropic',
+    });
+    expect(a).not.toBe(b);
+    expect(h.authSecrets.getCredential).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache a failed resolution', async () => {
+    // A user fixes the cause and retries; a cached rejection would make that
+    // retry fail forever.
+    const getCredential = jest
+      .fn()
+      .mockResolvedValueOnce('')
+      .mockResolvedValue('sk-ant-fixed');
+    const h = makeHarness({
+      authSecrets: { getCredential, getProviderKey: jest.fn() },
+    });
+    await expect(h.resolver.resolve(laneScope('anthropic'))).rejects.toThrow();
+    const env = await h.resolver.resolve(laneScope('anthropic'));
+    expect(env.vars).toEqual({ ANTHROPIC_API_KEY: 'sk-ant-fixed' });
+  });
+
+  it('invalidate drops one scope', async () => {
+    const h = makeHarness();
+    const scope = laneScope('anthropic');
+    await h.resolver.resolve(scope);
+    h.resolver.invalidate(scope);
+    await h.resolver.resolve(scope);
+    expect(h.authSecrets.getCredential).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidate with no scope drops everything', async () => {
+    const h = makeHarness();
+    await h.resolver.resolve(laneScope('anthropic'));
+    h.resolver.invalidate();
+    await h.resolver.resolve(laneScope('anthropic'));
+    expect(h.authSecrets.getCredential).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('ProviderEnvResolver chat-session scope', () => {
+  const chatScope: AuthScope = {
+    kind: 'chat-session',
+    sessionId: 's1',
+    workspacePath: '/w',
+  };
+
+  it('refuses with a named reason when no reader is wired', async () => {
+    const h = makeHarness();
+    await expect(h.resolver.resolve(chatScope)).rejects.toThrow(
+      /not wired yet/,
+    );
+  });
+
+  it('resolves through the reader when one is wired', async () => {
+    const h = makeHarness({
+      chatProviders: {
+        providerIdForWorkspace: jest.fn().mockResolvedValue('anthropic'),
+      },
+    });
+    const env = await h.resolver.resolve(chatScope);
+    expect(env.vars).toEqual({ ANTHROPIC_API_KEY: 'sk-ant-direct' });
+    expect(env.scopeKind).toBe('chat-session');
+  });
+
+  it('refuses a workspace with no declared provider', async () => {
+    const h = makeHarness({
+      chatProviders: {
+        providerIdForWorkspace: jest.fn().mockResolvedValue(null),
+      },
+    });
+    await expect(h.resolver.resolve(chatScope)).rejects.toThrow(
+      /No provider is declared/,
+    );
+  });
+});

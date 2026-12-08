@@ -7,7 +7,12 @@ import {
 import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
 import { createEmptyAuthEnv } from '@ptah-extension/shared';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
-import { SDK_TOKENS, type ClaudeIdleUsageProbe } from '@ptah-extension/agent-sdk';
+import {
+  AmbientEnvSeed,
+  SDK_TOKENS,
+  type ClaudeIdleUsageProbe,
+} from '@ptah-extension/agent-sdk';
+import { ProviderEnvResolver } from '../auth/provider-env-resolver';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { ProviderAccountStore } from '../accounts/provider-account.store';
 import { UsageProfileRootsAdapter } from '../accounts/usage-profile-roots.adapter';
@@ -160,9 +165,33 @@ export function registerAuthProvidersServices(
   );
   // The ambient-capture invalidation port (#1715). An alias, so a
   // credential-removal handler never has to depend on `AuthManager` itself.
+  // Still points at `AuthManager`: it remains the live capture until the
+  // relocation batch moves it to `AMBIENT_ENV_SEED`, at which point this one
+  // line changes and no consumer of the port does.
   container.register(AUTH_PROVIDERS_TOKENS.AMBIENT_CREDENTIAL_INVALIDATOR, {
     useToken: AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER,
   });
+  // The captured ambient provider environment (#1715). A singleton because
+  // the capture must happen once, as early as possible: its guarantee is
+  // only as strong as it being earlier than any provider write.
+  // A factory, not `useClass`: the seed is a plain class rather than an
+  // `@injectable`, and its constructor defaults (`process.env`,
+  // `process.platform`) are exactly what production wants.
+  const ambientEnvSeed = new AmbientEnvSeed();
+  // Capture NOW, at registration, which is the earliest point the host can
+  // offer. Everything after this is post-capture by construction.
+  ambientEnvSeed.capture();
+  container.register(AUTH_PROVIDERS_TOKENS.AMBIENT_ENV_SEED, {
+    useValue: ambientEnvSeed,
+  });
+  // The per-scope provider env resolver (#1715). Registered so it is
+  // resolvable and container-tested; not yet on any production spawn path —
+  // the legacy `ProviderAuthResolver` still serves those until B11.
+  container.register(
+    AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ENV_RESOLVER,
+    { useClass: ProviderEnvResolver },
+    { lifecycle: Lifecycle.Singleton },
+  );
   container.register(
     AUTH_PROVIDERS_TOKENS.SDK_DRAFT_VERIFICATION,
     { useClass: DraftVerificationService },

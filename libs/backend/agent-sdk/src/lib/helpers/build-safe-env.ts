@@ -14,6 +14,10 @@
  */
 import type { AuthEnv } from '@ptah-extension/shared';
 import { buildTierEnvDefaults } from './sdk-model-service';
+import {
+  BUILD_SAFE_ENV_PLATFORM_NAMES,
+  hostEnvAllowlist,
+} from './host-env-allowlist';
 
 function isLocalProxyUrl(url: string): boolean {
   return /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(
@@ -46,39 +50,21 @@ export function experimentalBetaEnv(
 export function buildSafeEnv(
   authEnv: AuthEnv,
 ): Record<string, string | undefined> {
+  // The legacy 32 names keep their exact shape: every one is PRESENT, even
+  // when the host does not set it (its value is then `undefined`). Callers
+  // may test presence with `in`, so dropping an unset name would be a
+  // behaviour change rather than the pure widening this is meant to be.
+  const legacy: Record<string, string | undefined> = {};
+  for (const name of BUILD_SAFE_ENV_PLATFORM_NAMES) {
+    legacy[name] = process.env[name];
+  }
   return {
-    PATH: process.env['PATH'],
-    HOME: process.env['HOME'],
-    USERPROFILE: process.env['USERPROFILE'],
-    TMPDIR: process.env['TMPDIR'],
-    TEMP: process.env['TEMP'],
-    TMP: process.env['TMP'],
-    APPDATA: process.env['APPDATA'],
-    LOCALAPPDATA: process.env['LOCALAPPDATA'],
-    SystemRoot: process.env['SystemRoot'],
-    COMSPEC: process.env['COMSPEC'],
-    HOMEDRIVE: process.env['HOMEDRIVE'],
-    HOMEPATH: process.env['HOMEPATH'],
-    windir: process.env['windir'],
-    PROGRAMFILES: process.env['PROGRAMFILES'],
-    'PROGRAMFILES(X86)': process.env['PROGRAMFILES(X86)'],
-    PROGRAMDATA: process.env['PROGRAMDATA'],
-    CommonProgramFiles: process.env['CommonProgramFiles'],
-    NUMBER_OF_PROCESSORS: process.env['NUMBER_OF_PROCESSORS'],
-    PROCESSOR_ARCHITECTURE: process.env['PROCESSOR_ARCHITECTURE'],
-    OS: process.env['OS'],
-    NODE_OPTIONS: process.env['NODE_OPTIONS'],
-    NODE_PATH: process.env['NODE_PATH'],
-    NODE_ENV: process.env['NODE_ENV'],
-    npm_config_prefix: process.env['npm_config_prefix'],
-    npm_config_cache: process.env['npm_config_cache'],
-    XDG_CONFIG_HOME: process.env['XDG_CONFIG_HOME'],
-    XDG_DATA_HOME: process.env['XDG_DATA_HOME'],
-    XDG_CACHE_HOME: process.env['XDG_CACHE_HOME'],
-    LANG: process.env['LANG'],
-    LC_ALL: process.env['LC_ALL'],
-    TERM: process.env['TERM'],
-    SHELL: process.env['SHELL'],
+    ...legacy,
+    // Adds the certified-launch platform names `buildSafeEnv` lacked
+    // (HTTPS_PROXY, SSL_CERT_FILE, PATHEXT, TZ, COLORTERM, SYSTEMDRIVE, ...),
+    // present-valued only, so no consumer loses a key it has today and every
+    // allowlist consumer now shares one derived source.
+    ...hostEnvAllowlist(),
     ...buildTierEnvDefaults(authEnv),
     ...authEnv,
     ...experimentalBetaEnv(authEnv.ANTHROPIC_BASE_URL),

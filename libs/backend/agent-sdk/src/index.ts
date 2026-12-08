@@ -199,6 +199,13 @@ export {
   type ModelDispatchRoute,
 } from './lib/curator-llm-adapter/model-dispatch-provenance';
 export type { IProviderAuthResolver } from './lib/auth/provider-auth-resolver.port';
+// The per-scope env resolver port (#1715). Interface only: the
+// implementation lives in `auth-providers` and never crosses back.
+export type {
+  ChatScopeProviderReader,
+  IProviderEnvResolver,
+  ProxyBinding,
+} from './lib/auth/provider-env-resolver.port';
 export type {
   IWorkspaceLlmResolver,
   WorkspaceLlmSnapshot,
@@ -477,6 +484,21 @@ export {
   type SessionNameInput,
 } from './lib/helpers';
 export { buildSafeEnv } from './lib/helpers/build-safe-env';
+// The two env models of the provider-auth redesign (#1715). Both artifacts
+// come from one module so their disjointness invariant stays checkable.
+export {
+  BUILD_SAFE_ENV_PLATFORM_NAMES,
+  hostEnvAllowlist,
+  hostEnvAllowlistNames,
+  providerEnvStripSet,
+  stripProviderEnv,
+} from './lib/helpers/host-env-allowlist';
+export { AmbientEnvSeed } from './lib/helpers/ambient-env-seed';
+export {
+  composeChildEnv,
+  composeNamedRouteChildEnv,
+  type ChildEnv,
+} from './lib/helpers/compose-child-env';
 // The capability-policy rules (TASK_2026_560, C5), shared with the Ptah CLI spawn path so it enforces ONE definition.
 export {
   capabilityFlagsFor,
