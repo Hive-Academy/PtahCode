@@ -435,6 +435,7 @@ function makeHarness(
     // has its own coverage. Present only to keep the positional list aligned.
     {} as unknown as import('@ptah-extension/auth-providers').DraftVerificationService,
     new ConnectionCheckRecorder(),
+    { forgetAmbientCredential: jest.fn() },
     webviewManager as unknown as import('@ptah-extension/vscode-core').WebviewManager,
     adapterEvents as unknown as import('@ptah-extension/agent-sdk').SdkAdapterEvents,
     undefined,

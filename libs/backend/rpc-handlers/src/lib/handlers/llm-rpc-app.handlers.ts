@@ -46,6 +46,8 @@ import {
   ActiveProviderResolver,
   AUTH_PROVIDERS_TOKENS,
 } from '@ptah-extension/auth-providers';
+import type { AmbientCredentialInvalidatorPort } from '@ptah-extension/auth-providers-tokens';
+import { resolveRemovedAmbientVar } from './auth/ambient-credential-removal';
 
 /** Secret storage key prefix for provider API keys */
 const API_KEY_PREFIX = 'ptah.apiKey';
@@ -230,6 +232,17 @@ export class LlmRpcHandlers {
     private readonly authSecrets: IAuthSecretsService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_PROVIDER_RESOLVER)
     private readonly activeProviderResolver: ActiveProviderResolver,
+    /**
+     * Ambient-capture invalidation (#1715). Optional on purpose: this is a
+     * shared handler library, and a host that has not bound the port must
+     * still resolve the handler. Where it is absent the only loss is that a
+     * shell-supplied credential survives a key removal, which is the
+     * behaviour that preceded the port.
+     */
+    @inject(AUTH_PROVIDERS_TOKENS.AMBIENT_CREDENTIAL_INVALIDATOR, {
+      isOptional: true,
+    })
+    private readonly ambientCredentials?: AmbientCredentialInvalidatorPort,
   ) {}
 
   /**
@@ -497,6 +510,17 @@ export class LlmRpcHandlers {
           await this.authSecrets.deleteCredential('apiKey');
         } else {
           await this.authSecrets.deleteProviderKey(params.provider);
+        }
+
+        // Deleting the live variable above is not enough: AuthManager holds a
+        // captured copy of the ambient credentials that survives the
+        // clean-slate wipe, so without this the next configuration would
+        // authenticate from the key the user just removed (#1715). Only when
+        // the removed credential is attributable to a variable: `provider` is
+        // unvalidated here, so an unregistered id must forget nothing.
+        const removedVar = resolveRemovedAmbientVar(params.provider);
+        if (removedVar) {
+          this.ambientCredentials?.forgetAmbientCredential([removedVar]);
         }
 
         return { success: true };

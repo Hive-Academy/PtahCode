@@ -136,6 +136,8 @@ interface Harness {
   configManager: MockConfigManager;
   authSecrets: MockAuthSecretsService;
   sentry: MockSentryService;
+  /** AuthManager's ambient-capture invalidation, narrowed (#1715). */
+  ambientCredentials: { forgetAmbientCredential: jest.Mock };
 }
 
 function makeHarness(
@@ -144,6 +146,8 @@ function makeHarness(
     secretSeed?: Record<string, string>;
     authCredentials?: Partial<Record<'apiKey', string>>;
     authProviderKeys?: Record<string, string>;
+    /** Leave the optional invalidator port unbound, as a host may (#1715). */
+    withoutAmbientCredentials?: boolean;
   } = {},
 ): Harness {
   const logger = createMockLogger();
@@ -162,6 +166,9 @@ function makeHarness(
     configManager,
   });
 
+  /** AuthManager's ambient-capture invalidation, narrowed (#1715). */
+  const ambientCredentials = { forgetAmbientCredential: jest.fn() };
+
   const handlers = new LlmRpcHandlers(
     logger as unknown as Logger,
     rpcHandler as unknown as import('@ptah-extension/vscode-core').RpcHandler,
@@ -173,6 +180,7 @@ function makeHarness(
     configManager as unknown as ConstructorParameters<typeof LlmRpcHandlers>[5],
     authSecrets as unknown as ConstructorParameters<typeof LlmRpcHandlers>[6],
     makeActiveProviderResolver(opts.configSeed ?? {}),
+    opts.withoutAmbientCredentials ? undefined : ambientCredentials,
   );
 
   return {
@@ -185,6 +193,7 @@ function makeHarness(
     configManager,
     authSecrets,
     sentry,
+    ambientCredentials,
   };
 }
 
@@ -550,6 +559,94 @@ describe('LlmRpcHandlers', () => {
       expect(process.env['ANTHROPIC_API_KEY']).toBeUndefined();
       // Also clears the SDK-read slot so removal is honored at session start.
       expect(h.authSecrets.deleteCredential).toHaveBeenCalledWith('apiKey');
+      // Deleting the live variable is not enough: AuthManager's captured
+      // copy survives the clean-slate wipe, so the next configuration would
+      // otherwise authenticate from the key just removed (#1715).
+      expect(h.ambientCredentials.forgetAmbientCredential).toHaveBeenCalledWith(
+        ['ANTHROPIC_API_KEY'],
+      );
+    });
+
+    it("forgets a third-party provider's ambient auth variable", async () => {
+      const h = makeHarness({
+        secretSeed: { 'ptah.apiKey.openrouter': 'sk-or-old' },
+      });
+      h.handlers.register();
+
+      const result = await call<{ success: boolean }>(h, 'llm:removeApiKey', {
+        provider: 'openrouter',
+      });
+
+      expect(result.success).toBe(true);
+      expect(h.authSecrets.deleteProviderKey).toHaveBeenCalledWith(
+        'openrouter',
+      );
+      expect(h.ambientCredentials.forgetAmbientCredential).toHaveBeenCalledWith(
+        ['ANTHROPIC_AUTH_TOKEN'],
+      );
+    });
+
+    it('forgets nothing for a provider keyed by ANTHROPIC_API_KEY', async () => {
+      // A registry provider whose authEnvVar is ANTHROPIC_API_KEY cannot be
+      // configured from the ambient value at all, so forgetting it would only
+      // strip direct Anthropic's shell key (CodeRabbit on #1719).
+      const h = makeHarness({
+        authProviderKeys: { 'claude-cli': 'sk-ant-cli-key' },
+      });
+      h.handlers.register();
+
+      const result = await call<{ success: boolean }>(h, 'llm:removeApiKey', {
+        provider: 'claude-cli',
+      });
+
+      expect(result.success).toBe(true);
+      expect(h.authSecrets.deleteProviderKey).toHaveBeenCalledWith(
+        'claude-cli',
+      );
+      expect(
+        h.ambientCredentials.forgetAmbientCredential,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('forgets nothing for an unregistered provider id', async () => {
+      // `params.provider` is unvalidated here, so an id with no registry
+      // entry must not be defaulted onto the shared bearer variable and
+      // strip another provider's shell token (CodeRabbit review on #1719).
+      const h = makeHarness();
+      h.handlers.register();
+
+      const result = await call<{ success: boolean }>(h, 'llm:removeApiKey', {
+        provider: 'codex',
+      });
+
+      expect(result.success).toBe(true);
+      expect(h.authSecrets.deleteProviderKey).toHaveBeenCalledWith('codex');
+      expect(
+        h.ambientCredentials.forgetAmbientCredential,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('still removes the key when no host bound the invalidator port', async () => {
+      // The port is injected optionally so a shared handler library never
+      // forces a host to bind it (#1715). Removal must not throw there.
+      const h = makeHarness({
+        secretSeed: { 'ptah.apiKey.anthropic': 'sk-ant-old' },
+        withoutAmbientCredentials: true,
+      });
+      h.handlers.register();
+
+      const result = await call<{ success: boolean }>(h, 'llm:removeApiKey', {
+        provider: 'anthropic',
+      });
+
+      expect(result.success).toBe(true);
+      expect(h.secretStorage.delete).toHaveBeenCalledWith(
+        'ptah.apiKey.anthropic',
+      );
+      expect(h.sentry.captureException).not.toHaveBeenCalled();
+      expect(
+        h.ambientCredentials.forgetAmbientCredential,
+      ).not.toHaveBeenCalled();
     });
 
     it('captures storage failures to Sentry and returns structured error', async () => {

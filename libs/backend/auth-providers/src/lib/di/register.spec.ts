@@ -20,8 +20,9 @@ import { ProviderOwnerResolver } from '../quota/provider-owner.resolver';
 import { PlanCredentialSource } from '../quota/plan-credential.source';
 import { PlanUsageService } from '../quota/plan-usage.service';
 import { PERSISTENCE_TOKENS, type SqliteConnectionService } from '@ptah-extension/persistence-sqlite';
-import type { ClaudeAccountSelectionReader, ProviderAccountAdmissionPort,
+import type { AmbientCredentialInvalidatorPort, ClaudeAccountSelectionReader, ProviderAccountAdmissionPort,
   ProviderAccountActionPort } from '@ptah-extension/auth-providers-tokens';
+import { AuthManager } from '../auth/auth-manager';
 import { ProviderAccountService } from '../accounts/provider-account.service';
 import { ProviderAccountActionsService } from '../accounts/provider-account-actions.service';
 import * as publicApi from '../../index';
@@ -191,6 +192,29 @@ describe('required auth registration without the memory curator', () => {
     expect(usage).toBeInstanceOf(PlanUsageService);
     expect(c.resolve(AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE)).toBe(usage);
     ledger.dispose();
+  });
+
+  it('binds the ambient-credential invalidator to the one AuthManager singleton', () => {
+    const { c } = setup();
+    // Host boundaries the strategies need; not part of this contract.
+    c.registerInstance(TOKENS.SENTRY_SERVICE, {
+      captureException: jest.fn(),
+      captureMessage: jest.fn(),
+    });
+    c.registerInstance(SDK_TOKENS.SDK_CLI_DETECTOR, {
+      findExecutable: jest.fn(),
+    });
+    const manager = c.resolve<AuthManager>(
+      AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER,
+    );
+    expect(manager).toBeInstanceOf(AuthManager);
+    // An alias, not a second instance: a removal invalidates the capture the
+    // configuring manager actually reads (#1715).
+    const invalidator = c.resolve<AmbientCredentialInvalidatorPort>(
+      AUTH_PROVIDERS_TOKENS.AMBIENT_CREDENTIAL_INVALIDATOR,
+    );
+    expect(invalidator).toBe(manager);
+    expect(typeof invalidator.forgetAmbientCredential).toBe('function');
   });
 
   it('preserves the resolver and proxy singletons when a host registers curator auth again', () => {

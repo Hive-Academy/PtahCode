@@ -16,6 +16,15 @@ export const AUTH_PROVIDERS_TOKENS = {
    * memory only. See `auth/draft-verification.service.ts`.
    */
   SDK_DRAFT_VERIFICATION: Symbol.for('SdkDraftVerification'),
+  /**
+   * `AmbientCredentialInvalidatorPort` — lets a credential-removal path drop
+   * a removed shell credential from AuthManager's ambient capture (#1715).
+   * Bound to the AuthManager singleton in `registerAuthProvidersServices`.
+   * Inject it optionally: a host that has not bound it simply keeps the
+   * capture, which is the pre-#1715 behaviour, rather than failing to
+   * resolve the handler.
+   */
+  AMBIENT_CREDENTIAL_INVALIDATOR: Symbol.for('AmbientCredentialInvalidator'),
 
   // Plan limits (TASK_2026_596). See `quota/`.
   /** The single quota-owner key and credential canonicalisation site. */

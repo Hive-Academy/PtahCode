@@ -206,10 +206,14 @@ export class LocalNativeStrategy implements IAuthStrategy {
     apiKey: string,
     authEnv: AuthConfigureContext['authEnv'],
   ): AuthConfigureResult {
+    // Scoped to `authEnv` only (GitHub issues #1582, #1715). `apiKey` is the
+    // user's real ollama.com key, so the former global write exported it to
+    // every child process the host spawns, and left it where a later
+    // configuration of an unrelated third-party provider could pick it up
+    // from the environment as that provider's bearer token. The placeholder
+    // write in the daemon branch above is left to the auth-env redesign.
     authEnv.ANTHROPIC_BASE_URL = OLLAMA_CLOUD_DIRECT_BASE_URL;
     authEnv.ANTHROPIC_AUTH_TOKEN = apiKey;
-    process.env['ANTHROPIC_BASE_URL'] = OLLAMA_CLOUD_DIRECT_BASE_URL;
-    process.env['ANTHROPIC_AUTH_TOKEN'] = apiKey;
 
     this.providerModels.switchActiveProvider('ollama-cloud');
     this.providerModels.registerDynamicFetcher('ollama-cloud', () =>

@@ -193,6 +193,7 @@ function makeHarness(
     scopeResolver as unknown as WorkspaceScopeResolver,
     {} as unknown as DraftVerificationService,
     new ConnectionCheckRecorder(),
+    { forgetAmbientCredential: jest.fn() },
   );
   handlers.register();
   return { handlers, logger, rpcHandler, authSecrets, sentry };
