@@ -424,7 +424,7 @@ function makeAdapter(
     budgetEnvWindow?: number | null;
     ownerResolver?: {
       ownerForSession: jest.Mock;
-      ownerForProviderKey?: jest.Mock;
+      ownerForCredential?: jest.Mock;
     } | null;
   } = {},
 ): AdapterHarness {
@@ -2114,10 +2114,10 @@ describe('SdkAgentAdapter', () => {
         ownerForSession: jest.Mock,
         result: Partial<ExecuteQueryResult>,
         config: Record<string, unknown> = {},
-        ownerForProviderKey?: jest.Mock,
+        ownerForCredential?: jest.Mock,
       ) {
         const h = makeAdapter({
-          ownerResolver: { ownerForSession, ownerForProviderKey },
+          ownerResolver: { ownerForSession, ownerForCredential },
         });
         await h.adapter.initialize();
         h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
@@ -2185,13 +2185,13 @@ describe('SdkAgentAdapter', () => {
           identityKind: 'credential', label: 'Anthropic API key',
         };
 
-        it("falls back to the stored key's own owner when the account is unknown", async () => {
+        it("falls back to the run's own captured key's owner when the account is unknown", async () => {
           const ownerForSession = jest.fn().mockResolvedValue({ ...owner, identityKind: 'unknown' });
-          const ownerForProviderKey = jest.fn().mockResolvedValue(keyOwner);
+          const ownerForCredential = jest.fn().mockReturnValue(keyOwner);
           const { beginRun } = await start(
-            ownerForSession, { accountingAuthEnv: apiKeyEnv }, {}, ownerForProviderKey,
+            ownerForSession, { accountingAuthEnv: apiKeyEnv }, {}, ownerForCredential,
           );
-          expect(ownerForProviderKey).toHaveBeenCalledWith('anthropic');
+          expect(ownerForCredential).toHaveBeenCalledWith('anthropic', apiKeyEnv.ANTHROPIC_API_KEY);
           expect(beginRun.mock.calls[0][4]).toMatchObject({
             billingMode: 'api-key', ownerKey: keyOwner.key,
           });
@@ -2203,11 +2203,11 @@ describe('SdkAgentAdapter', () => {
           const secondKeyOwner = { ...keyOwner, key: 'anthropic#credential:bbbb' };
           const { beginRun: firstRun } = await start(
             ownerForSession, { accountingAuthEnv: apiKeyEnv }, {},
-            jest.fn().mockResolvedValue(firstKeyOwner),
+            jest.fn().mockReturnValue(firstKeyOwner),
           );
           const { beginRun: secondRun } = await start(
             ownerForSession, { accountingAuthEnv: { ANTHROPIC_API_KEY: 'sk-ant-other' } as AuthEnv }, {},
-            jest.fn().mockResolvedValue(secondKeyOwner),
+            jest.fn().mockReturnValue(secondKeyOwner),
           );
           expect(firstRun.mock.calls[0][4]).toMatchObject({ ownerKey: firstKeyOwner.key });
           expect(secondRun.mock.calls[0][4]).toMatchObject({ ownerKey: secondKeyOwner.key });
@@ -2218,9 +2218,9 @@ describe('SdkAgentAdapter', () => {
 
         it('does not attribute spend when the key-owner fallback is also unknown', async () => {
           const ownerForSession = jest.fn().mockResolvedValue({ ...owner, identityKind: 'unknown' });
-          const ownerForProviderKey = jest.fn().mockResolvedValue({ ...keyOwner, identityKind: 'unknown' });
+          const ownerForCredential = jest.fn().mockReturnValue({ ...keyOwner, identityKind: 'unknown' });
           const { beginRun } = await start(
-            ownerForSession, { accountingAuthEnv: apiKeyEnv }, {}, ownerForProviderKey,
+            ownerForSession, { accountingAuthEnv: apiKeyEnv }, {}, ownerForCredential,
           );
           expect(beginRun.mock.calls[0][4]).toMatchObject({ billingMode: 'api-key' });
           expect(beginRun.mock.calls[0][4]).not.toHaveProperty('ownerKey');
@@ -2228,9 +2228,11 @@ describe('SdkAgentAdapter', () => {
 
         it('still starts the session when the key-owner fallback fails, and never logs the key', async () => {
           const ownerForSession = jest.fn().mockResolvedValue({ ...owner, identityKind: 'unknown' });
-          const ownerForProviderKey = jest.fn().mockRejectedValue(new Error('secret store down'));
+          const ownerForCredential = jest.fn().mockImplementation(() => {
+            throw new Error('secret store down');
+          });
           const { h, beginRun, session } = await start(
-            ownerForSession, { accountingAuthEnv: apiKeyEnv }, {}, ownerForProviderKey,
+            ownerForSession, { accountingAuthEnv: apiKeyEnv }, {}, ownerForCredential,
           );
           expect(session).toBeDefined();
           expect(beginRun.mock.calls[0][4]).toMatchObject({ billingMode: 'api-key' });
