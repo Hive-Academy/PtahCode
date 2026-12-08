@@ -113,6 +113,7 @@ import {
         (reindex)="store.reindex()"
         (generateRegistry)="store.generateRegistry()"
         (openSweep)="openSweep()"
+        (openHygiene)="store.planHygiene()"
         (openExclusions)="openExclusions()"
         (createTask)="openCreate()"
       />
@@ -389,6 +390,7 @@ import {
       [sweep]="store.sweep()"
       [sweepDays]="sweepDays"
       [sweeping]="store.sweeping()"
+      [hygiene]="store.hygiene()"
       [exclusionsOpen]="exclusionsOpen()"
       [excludedCount]="store.excludedCount()"
       [excludedFolders]="store.excludedFolders()"
@@ -399,6 +401,11 @@ import {
       [prScanPending]="store.prScanPending()"
       (sweepClosed)="store.clearSweep()"
       (sweepConfirmed)="confirmSweep()"
+      (hygieneClosed)="store.closeHygiene()"
+      (hygieneApplied)="store.applyHygiene($event)"
+      (hygieneUndo)="store.undoHygiene($event)"
+      (hygieneDiff)="store.hygieneDiff($event)"
+      (hygieneRescan)="store.planHygiene()"
       (exclusionsClosed)="closeExclusions()"
     />
   `,

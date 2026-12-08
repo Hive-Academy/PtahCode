@@ -433,16 +433,17 @@ const HTTP_URL = /^https?:\/\//i;
           </span>
         </div>
 
-        <!-- Meta row: type, estimate, executor and duplicate
+        <!-- Meta row: type, estimate, executor, duplicate and merged (git)
              (TaskCardBadgesComponent). -->
         <ptah-task-card-badges
           [type]="task().type"
           [estimate]="task().estimate"
           [executor]="task().executor"
           [duplicates]="task().duplicates"
+          [mergedEvidence]="task().mergedEvidence"
         />
 
-        <!-- Label chips.        <!-- Label chips. Colour is hashed from the label text and is never the
+        <!-- Label chips. Colour is hashed from the label text and is never the
              sole carrier of meaning — every chip renders the text the author
              typed, verbatim, as an interpolation (NFR-4 / NFR-13).
 

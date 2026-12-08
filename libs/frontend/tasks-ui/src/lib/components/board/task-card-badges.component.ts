@@ -10,6 +10,7 @@ import {
   Bug,
   Copy,
   FlaskConical,
+  GitMerge,
   LucideAngularModule,
   Palette,
   Rocket,
@@ -20,6 +21,7 @@ import {
 } from 'lucide-angular';
 import {
   TASK_ESTIMATES,
+  type TaskMergedEvidence,
   type TaskSpecSummary,
   type TaskType,
 } from '@ptah-extension/shared';
@@ -42,8 +44,8 @@ const TASK_TYPE_ICONS: Record<TaskType, LucideIconData> = {
 };
 
 /**
- * The card's meta row: type, estimate, executor and the duplicate marker.
- * Presentational only.
+ * The card's meta row: type, estimate, executor, the duplicate marker and
+ * the "merged (git)" marker. Presentational only.
  */
 @Component({
   selector: 'ptah-task-card-badges',
@@ -133,6 +135,29 @@ const TASK_TYPE_ICONS: Record<TaskType, LucideIconData> = {
         duplicate
       </span>
     }
+    <!-- Merged (git) (0d): the effective status is Done because a commit on
+         main cites the task; task.md itself is unchanged. Outline, not soft:
+         the ok ink fails AA on its own soft fill in anubis-light (design-spec
+         §5). -->
+    @if (mergedTitle(); as title) {
+      <span
+        ptahBadge
+        tone="ok"
+        appearance="outline"
+        size="xs"
+        class="gap-0.5"
+        [title]="title"
+        [attr.aria-label]="title"
+        data-testid="task-card-merged"
+      >
+        <lucide-angular
+          [img]="GitMergeIcon"
+          class="w-2.5 h-2.5"
+          aria-hidden="true"
+        />
+        merged (git)
+      </span>
+    }
   `,
 })
 export class TaskCardBadgesComponent {
@@ -140,6 +165,10 @@ export class TaskCardBadgesComponent {
   public readonly estimate = input<TaskSpecSummary['estimate']>(undefined);
   public readonly executor = input<TaskSpecSummary['executor']>(undefined);
   public readonly duplicates = input<readonly string[]>([]);
+  /** Set only when git evidence (not the close-out store) made the task Done. */
+  public readonly mergedEvidence = input<TaskMergedEvidence | null | undefined>(
+    undefined,
+  );
 
   /** Badge tone for the type; an unvalidated type is a warning. */
   protected readonly typeTone = computed(() => {
@@ -179,5 +208,14 @@ export class TaskCardBadgesComponent {
     () => Array.from((this.executor() ?? '').trim())[0] ?? '',
   );
 
+  /** Title and accessible name of the merged badge; `null` hides it. */
+  protected readonly mergedTitle = computed(() => {
+    const evidence = this.mergedEvidence();
+    if (!evidence) return null;
+    const sha = evidence.sha.slice(0, 7);
+    return `Shown as Done because commit ${sha} on the default branch cites this task. task.md is unchanged.`;
+  });
+
   protected readonly CopyIcon = Copy;
+  protected readonly GitMergeIcon = GitMerge;
 }
