@@ -2043,6 +2043,15 @@ edits `api-key.strategy.ts:594-597`, `:607-608` or `:652-653`.**
   then `npm run verify -- -t lint,typecheck -p @ptah-extension/agent-sdk,@ptah-extension/cli-agent-runtime`.
 - **Accept**: omitting the env is a compile error; no call path can acquire a host-env copy as a
   side effect of MCP header handling.
+- **Added criterion (D-055, from PR-2's review round)**: a user's **own** shell
+  `ANTHROPIC_DEFAULT_*_MODEL` export must not describe another provider's catalogue in a chat
+  session. PR-2 removed `clearAllTierEnvVars`'s global `delete`, and that delete was what wiped the
+  user's tier exports on every provider switch, so the chat child
+  (`sdk-query-options-builder.ts:2014`) now carries them wherever `authEnv` names no value for a
+  tier. The lane paths are already immune — `ambientNamesWithheld` withholds every tier name once a
+  resolution names a provider — and composing the chat child the same way is what closes it here.
+  **The user's ruling on whether their own tier export should keep applying is still open**
+  (D-055); this criterion covers the cross-provider case either way.
 
 > [!NOTE]
 > **A running Ptah host exports `PTAH_MCP_HEADER_*` into its own `process.env`** (D-032). Found

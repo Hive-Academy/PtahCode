@@ -443,6 +443,39 @@ describe('OpencodeCliAdapter', () => {
       const result = await freshPromise;
       expect(result).toBe(false);
     });
+
+    it('returns true for a key stored in Ptah, which is no longer in process.env', async () => {
+      // The regression this guards: `llm:setApiKey` used to write the key into
+      // the host env, so the fallback above saw it. B7 removed that write and
+      // `runSdk` delivers the key per lane instead — but this verdict drives
+      // the UI's sign-in state, so reading only `process.env` would report a
+      // lane as signed out while its child authenticates perfectly well.
+      const withSecrets = new OpencodeCliAdapter(undefined, undefined, undefined, {
+        getProviderKey: jest.fn(async () => 'sk-or-stored'),
+      });
+      mockResolveCliPath.mockResolvedValue('/usr/local/bin/opencode');
+      const freshPromise = withSecrets.ensureTokensFresh();
+
+      await flush();
+      currentChild?.stdout.write('No authenticated integrations\n');
+      currentChild?.emitClose(0);
+
+      expect(await freshPromise).toBe(true);
+    });
+
+    it('returns false when no key is stored and none is exported', async () => {
+      const withSecrets = new OpencodeCliAdapter(undefined, undefined, undefined, {
+        getProviderKey: jest.fn(async () => undefined),
+      });
+      mockResolveCliPath.mockResolvedValue('/usr/local/bin/opencode');
+      const freshPromise = withSecrets.ensureTokensFresh();
+
+      await flush();
+      currentChild?.stdout.write('No authenticated integrations\n');
+      currentChild?.emitClose(0);
+
+      expect(await freshPromise).toBe(false);
+    });
   });
 
   // ---------------------------------------------------------------------------

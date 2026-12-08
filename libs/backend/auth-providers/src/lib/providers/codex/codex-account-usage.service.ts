@@ -62,22 +62,28 @@ export const CODEX_PROBE_ENV_ALLOWLIST =
  * The probe child's base env: the allowlist above, applied to the live host
  * env.
  *
- * Keys are upper-cased on Windows before the test, mirroring the app-server
- * lane. Windows env names are case-insensitive and `process.env` preserves the
- * casing the shell used, so `Path` would miss an anchored upper-case pattern
- * and the child would lose its `PATH` entirely.
+ * **The name is upper-cased for the test on every platform, and the child
+ * keeps the original spelling.** Two separate reasons, and an earlier version
+ * of this function got the second one wrong:
+ *
+ * - On Windows env names are case-insensitive and `process.env` preserves the
+ *   casing the shell used, so a shell's `Path` would miss an anchored
+ *   upper-case pattern and the child would lose its `PATH` entirely.
+ * - On POSIX the names are case-*sensitive*, and the conventional spelling of
+ *   the proxy variables there is lower-case: `https_proxy`, `http_proxy`,
+ *   `no_proxy`. Folding only for Windows dropped exactly those, which is the
+ *   corporate-proxy regression this allowlist was written to avoid.
+ *
+ * Folding the test can only match more spellings of the nineteen allowed
+ * names; no credential name is in the list, so it cannot widen what leaks.
+ * The original key is emitted rather than the folded one so a POSIX child
+ * receives `https_proxy` under the name its tools read.
  */
 function codexProbeBaseEnv(): Record<string, string | undefined> {
   return Object.fromEntries(
-    Object.entries(process.env)
-      .map(
-        ([key, value]) =>
-          [
-            process.platform === 'win32' ? key.toUpperCase() : key,
-            value,
-          ] as const,
-      )
-      .filter(([key]) => CODEX_PROBE_ENV_ALLOWLIST.test(key)),
+    Object.entries(process.env).filter(([key]) =>
+      CODEX_PROBE_ENV_ALLOWLIST.test(key.toUpperCase()),
+    ),
   );
 }
 

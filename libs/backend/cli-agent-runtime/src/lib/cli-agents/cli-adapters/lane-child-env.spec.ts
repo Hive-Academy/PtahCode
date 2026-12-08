@@ -80,6 +80,46 @@ describe('the environment a CLI lane child receives', () => {
       expect(env).toMatchObject(ambient);
     });
 
+    it('lets the lane’s resolved value win over a differently-cased ambient one', () => {
+      // Windows treats `openrouter_api_key` and `OPENROUTER_API_KEY` as one
+      // variable; a plain object keeps both, and then the CLI's own
+      // resolution order decides which credential it authenticates with. The
+      // applied name must remove every variant first.
+      const platform = process.platform;
+      Object.defineProperty(process, 'platform', {
+        value: 'win32',
+        configurable: true,
+      });
+      try {
+        const env = captureChildEnv({
+          ambient: { openrouter_api_key: 'sk-or-user-lowercase' },
+          host: { openrouter_api_key: 'sk-or-user-lowercase' },
+          laneEnv: { OPENROUTER_API_KEY: 'sk-or-stored-by-ptah' },
+        });
+
+        expect(env).not.toHaveProperty('openrouter_api_key');
+        expect(env['OPENROUTER_API_KEY']).toBe('sk-or-stored-by-ptah');
+      } finally {
+        Object.defineProperty(process, 'platform', {
+          value: platform,
+          configurable: true,
+        });
+      }
+    });
+
+    it('treats an undefined lane value as unset, not as a present empty key', () => {
+      // A present-but-undefined key survives structured clone as a present
+      // key, which is the contract that broke across the off-thread spawner
+      // boundary and the reason `ResolvedProviderEnv` is positive-only.
+      const env = captureChildEnv({
+        ambient: { OPENROUTER_API_KEY: 'sk-or-user' },
+        host: { OPENROUTER_API_KEY: 'sk-or-user' },
+        laneEnv: { OPENROUTER_API_KEY: undefined },
+      });
+
+      expect(env).not.toHaveProperty('OPENROUTER_API_KEY');
+    });
+
     it('lets the lane’s own resolved value win over the user’s', () => {
       // `options.env` is how a lane passes what Ptah resolved for it (the
       // stored OpenRouter key, B7). Step 3 of the composition: the user keeps

@@ -204,6 +204,11 @@ export const LANE_ENV_BASELINE_PRESERVED_KEYS: readonly string[] =
  * The shared seed is reset on the way in and on the way out: a seed that
  * leaked between tests would capture another test's planted values and the
  * provenance assertions would pass for the wrong reason.
+ *
+ * **Synchronous `body` only.** An async one would restore `process.env`
+ * before its first `await` resumed, so its assertions would run against the
+ * real environment and pass or fail for reasons that have nothing to do with
+ * the test. That is silent, so it is rejected rather than documented.
  */
 export function withLaneEnv<T>(
   input: {
@@ -219,7 +224,17 @@ export function withLaneEnv<T>(
     // Force the capture while the live env is still the ambient one.
     sharedAmbientEnvSeed();
     process.env = { ...input.host } as NodeJS.ProcessEnv;
-    return body();
+    const result = body();
+    if (
+      typeof (result as { then?: unknown } | undefined)?.then === 'function'
+    ) {
+      throw new Error(
+        'withLaneEnv body must be synchronous: process.env is restored before ' +
+          'an awaited body would resume, so its assertions would run against ' +
+          'the real environment.',
+      );
+    }
+    return result;
   } finally {
     process.env = savedEnv;
     resetSharedAmbientEnvSeedForTests();

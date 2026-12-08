@@ -336,7 +336,7 @@ export function spawnCli(
   assertCommandLineWithinLimit(binary, args);
   // `options.env` last, as before: it is how a lane passes the values Ptah
   // resolved for it — step 3 of the composition. See `cliLaneBaseEnv`.
-  const env = { ...cliLaneBaseEnv(), ...options.env };
+  const env = applyLaneEnvOver(cliLaneBaseEnv(), options.env ?? {});
   // POSIX: make the child a process-group leader so killProcessTree() can
   // group-kill (process.kill(-pid)) its whole subtree. Opt-in — only the
   // long-lived main-run spawns request it; short-lived probes omit it to
@@ -451,10 +451,46 @@ export function cliLaneBaseEnv(
   hostEnv: NodeJS.ProcessEnv = process.env,
   seed: AmbientEnvSeed = sharedAmbientEnvSeed(),
 ): Record<string, string> {
-  return {
-    ...composeChildEnv(hostEnv, seed, LANE_BASE_NO_RESOLUTION),
-    ...CLI_NO_COLOR_ENV,
-  };
+  const base = composeChildEnv(hostEnv, seed, LANE_BASE_NO_RESOLUTION);
+  // `CLI_NO_COLOR_ENV` holds only strings, so the result is still positive —
+  // the one place that is true by inspection rather than by the signature.
+  return applyLaneEnvOver(base, CLI_NO_COLOR_ENV) as Record<string, string>;
+}
+
+/**
+ * Apply `values` over `base`, first removing every **case variant** of each
+ * name being applied.
+ *
+ * A plain spread is wrong on Windows, where the OS treats `Path` and `PATH`
+ * as one variable but a JavaScript object keeps both. The concrete failure
+ * this prevents: a user exports `openrouter_api_key` in lower case, the
+ * ambient seed restores it under that spelling, the opencode lane applies the
+ * key Ptah has stored as `OPENROUTER_API_KEY`, and the child receives **two**
+ * entries for one variable — so which credential the CLI authenticates with
+ * is decided by its own resolution order, not by Ptah. Follows the same rule
+ * as `applyOver` in `compose-child-env.ts` and `buildAcpSpawnEnv`.
+ *
+ * A name present with an `undefined` value is treated as **unset**: every
+ * variant is removed and nothing is written back. That matches what a plain
+ * spread did — `child_process` skips `undefined` entries — while keeping the
+ * undefined out of the object, which matters for the off-thread spawner,
+ * where a present-but-`undefined` key survives the structured-clone boundary
+ * as a present key.
+ */
+function applyLaneEnvOver(
+  base: Record<string, string | undefined>,
+  values: NodeJS.ProcessEnv,
+): Record<string, string | undefined> {
+  const fold = (name: string): string =>
+    process.platform === 'win32' ? name.toUpperCase() : name;
+  for (const [key, value] of Object.entries(values)) {
+    const folded = fold(key);
+    for (const existing of Object.keys(base)) {
+      if (fold(existing) === folded) delete base[existing];
+    }
+    if (value !== undefined) base[key] = value;
+  }
+  return base;
 }
 
 /**

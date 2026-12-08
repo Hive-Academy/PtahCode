@@ -704,8 +704,8 @@ export class OpencodeCliAdapter implements CliAdapter {
    * the warm-up — see the note on `probeModels` before making that trade.
    *
    * Returns true if `opencode auth list` returns non-empty output that does not match
-   * "no authenticated integrations", or if a known provider API-key env var is set
-   * as the fallback signal.
+   * "no authenticated integrations", or if a provider key the lane will actually
+   * receive is available — from the host environment, or from Ptah's own storage.
    */
   async ensureTokensFresh(): Promise<boolean> {
     const binaryPath = (await resolveCliPath('opencode')) ?? 'opencode';
@@ -719,7 +719,16 @@ export class OpencodeCliAdapter implements CliAdapter {
         return true;
       }
     }
-    return OPENCODE_PROVIDER_ENV_KEYS.some((key) => !!process.env[key]);
+    if (OPENCODE_PROVIDER_ENV_KEYS.some((key) => !!process.env[key])) {
+      return true;
+    }
+    // A key the user stored in Ptah is no longer in this process's
+    // environment: `llm:setApiKey` stopped writing it there (GitHub issue
+    // #1715, B7). The lane still gets it — `laneProviderEnv()` is what
+    // `runSdk` passes to the child — so reading the same source here is what
+    // keeps this verdict and the child's credentials from disagreeing. Asking
+    // the env first keeps the common case free of a secret-storage read.
+    return Object.keys(await this.laneProviderEnv()).length > 0;
   }
 
   /**

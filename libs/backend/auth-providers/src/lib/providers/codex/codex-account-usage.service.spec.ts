@@ -782,9 +782,11 @@ describe('CodexAccountUsageService', () => {
       const env = h.requests[0].env ?? {};
       // Nothing outside the policy reaches the child. Asserted against the
       // exported policy rather than a restated list, so the two cannot drift.
+      // Folded, because the child keeps the host's own spelling: a Windows
+      // shell supplies `Path`, a POSIX one `https_proxy`.
       for (const key of Object.keys(env)) {
         if (key === 'CODEX_HOME') continue;
-        expect(key).toMatch(CODEX_PROBE_ENV_ALLOWLIST);
+        expect(key.toUpperCase()).toMatch(CODEX_PROBE_ENV_ALLOWLIST);
       }
       expect(env['CODEX_HOME']).toBe(h.syntheticHome);
       // The corporate-proxy names the app-server lane's twelve would have
@@ -798,6 +800,42 @@ describe('CodexAccountUsageService', () => {
       expect(env['OPENROUTER_API_KEY']).toBeUndefined();
       expect(env['GEMINI_API_KEY']).toBeUndefined();
       expect(env['PTAH_SESSION_ID']).toBeUndefined();
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  it('keeps the lower-case proxy spelling a POSIX shell uses', async () => {
+    // The first version of the allow-list folded the name only on Windows, so
+    // on Linux and macOS — where `https_proxy` and `no_proxy` are the usual
+    // spelling — the probe lost its proxy and failed for exactly the
+    // corporate-proxy user the allow-list added those names for.
+    const seeded = {
+      https_proxy: 'http://corp-proxy.invalid:8080',
+      no_proxy: 'localhost,127.0.0.1',
+    } as const;
+    const saved = Object.fromEntries(
+      Object.keys(seeded).map((key) => [key, process.env[key]]),
+    );
+    Object.assign(process.env, seeded);
+    try {
+      const h = harness();
+      await h.service.getAccountUsage();
+
+      const env = h.requests[0].env ?? {};
+      // Looked up case-insensitively on purpose: on Windows `process.env` is
+      // itself case-insensitive, so seeding a lower-case name updates an
+      // existing upper-case one. The property under test is that the value is
+      // not dropped, whichever spelling the host holds it under.
+      const valueOf = (name: string): string | undefined =>
+        Object.entries(env).find(
+          ([key]) => key.toLowerCase() === name.toLowerCase(),
+        )?.[1];
+      expect(valueOf('https_proxy')).toBe('http://corp-proxy.invalid:8080');
+      expect(valueOf('no_proxy')).toBe('localhost,127.0.0.1');
     } finally {
       for (const [key, value] of Object.entries(saved)) {
         if (value === undefined) delete process.env[key];

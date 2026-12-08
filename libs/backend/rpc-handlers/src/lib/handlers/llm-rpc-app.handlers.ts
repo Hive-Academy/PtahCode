@@ -520,10 +520,16 @@ export class LlmRpcHandlers {
           await this.authSecrets.deleteProviderKey(params.provider);
         }
 
-        // Deleting the live variable above is not enough: AuthManager holds a
-        // captured copy of the ambient credentials that survives the
+        // Deleting the stored credential above is not enough: AuthManager
+        // holds a captured copy of the ambient credentials that survives the
         // clean-slate wipe, so without this the next configuration would
-        // authenticate from the key the user just removed (#1715). Only when
+        // authenticate from the key the user just removed (#1715). This is now
+        // the ONLY step that acts on the captured value — the live
+        // `process.env` delete is gone with the write that paired with it —
+        // which is also the semantics the #1719 hotfix settled on: a removal
+        // touches the capture, never a live environment, because several
+        // providers share one variable name and deleting it live would strip
+        // an active credential with nothing left to reconfigure it. Only when
         // the removed credential is attributable to a variable: `provider` is
         // unvalidated here, so an unregistered id must forget nothing.
         const removedVar = resolveRemovedAmbientVar(params.provider);

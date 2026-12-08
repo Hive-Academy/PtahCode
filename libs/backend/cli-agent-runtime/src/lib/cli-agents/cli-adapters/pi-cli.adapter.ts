@@ -501,7 +501,11 @@ export class PiCliAdapter implements CliAdapter {
    *  - any candidate `ready`                        -> signed in (true).
    *  - otherwise a known provider API-key env var    -> signed in (true);
    *    Pi can read some providers straight from the environment, which
-   *    `auth check` may not reflect.
+   *    `auth check` may not reflect. This covers the user's **own** exports
+   *    only: a key stored in Ptah is no longer written to this process's
+   *    environment (GitHub issue #1715, B7) and reaches the lane through
+   *    `laneProviderEnv()` instead. Unlike opencode, that costs nothing here,
+   *    because every path below still answers `true`.
    *  - otherwise auth is unknown: the shortlist cannot rule out other providers.
    *    Keep unknown usable under the adapter's boolean contract.
    */
