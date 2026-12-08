@@ -1467,6 +1467,32 @@ edits `api-key.strategy.ts:594-597`, `:607-608` or `:652-653`.**
 
 ### B5 — The resolver and its port
 
+> [!IMPORTANT]
+> **RESCOPED AFTER PR-1 (D-024, confirmed by the parent). B5 ships its ADDITIVE half only.**
+>
+> **In PR-1 (done):** the `IProviderEnvResolver` port in `agent-sdk`, the `ProviderEnvResolver`
+> implementation in `auth-providers` (per-scope resolution, one cache entry per scope, the
+> `resolve()` / `ensureProxy()` purity split), `CuratorProxyManager.getRunningProxy()` (D-028),
+> and the DI tokens and registrations. Criterion 2 is met **for the new module**:
+> `provider-env-resolver.spec.ts` asserts zero `process.env` references in its code.
+>
+> **MOVED TO B11 (PR-3):** deleting `provider-auth-resolver.ts:517` and the `buildLaneEnv`
+> present-`undefined` contract, and therefore criterion 2 **for the legacy module**. The consumer
+> of those sentinels is `sdk-query-runner.service.ts` — migration row A3, which B11 owns — and it
+> re-spreads the full ambient `process.env`, relying on present-`undefined` keys to blank it.
+> Deleting them in PR-1 would have turned the strip into a **silent no-op** and reopened exactly
+> the leak `buildLaneEnv`'s comment at `:486-514` warns about. This is **sequencing inside the
+> approved plan, not a scope cut**: PR-1 was approved as "foundations, no behaviour change".
+>
+> The plan needed a compatibility carrier for B5 and did not give it one — the same shape it
+> already documents for B6 (R-D / SC-1). The legacy `ProviderAuthResolver` is that carrier.
+>
+> **Also corrected in PR-1 (D-026):** the membership rule below says the strip set is "derived
+> from the provider registry". That is **necessary but not sufficient**. `ProviderAuthEnvVar` is a
+> two-value union (`provider-registry.ts:390`), so the registry can never yield `OPENAI_API_KEY`
+> or any other third-party name; registry-only derivation would have satisfied D-017 **vacuously**
+> and still deleted every third-party ambient key. The canonical list lives in `libs/shared`.
+
 - **Write**: `libs/backend/auth-providers/src/lib/auth/provider-auth-resolver.ts` (evolve to
   `ProviderEnvResolver`); `libs/backend/agent-sdk/src/lib/auth-env.port.ts` (add
   `IProviderEnvResolver`); `libs/backend/auth-providers/src/lib/di/tokens.ts`.
@@ -1858,6 +1884,12 @@ edits `api-key.strategy.ts:594-597`, `:607-608` or `:652-653`.**
 
 - **Write**: `libs/backend/agent-sdk/src/lib/helpers/sdk-query-options-builder.ts` (`:2013-2032`);
   `.../helpers/sdk-query-runner.service.ts` (`:783-798`, delete `:140-144` and `:160-171`);
+  **`libs/backend/auth-providers/src/lib/auth/provider-auth-resolver.ts` `:517` and the whole
+  `buildLaneEnv` present-`undefined` contract — MOVED HERE FROM B5 (D-024, confirmed by the
+  parent). B5 could not delete it in PR-1: the consumer of the sentinels is this file, so removing
+  them earlier would have turned the strip into a silent no-op and reopened the leak
+  `buildLaneEnv`'s own comment at `:486-514` warns about. The deletion lands with the migration of
+  its consumer, which is here;
   `.../helpers/sdk-model-service.ts` (`:1433-1440`, and remove `NATIVE_CLAUDE_AUTH_ENV` — **doc
   comment `:101-109`, const `:110-117`; corrected from `:105-117`**, R-L — which B6 made dead).
 - **Read**: all three regions plus `sdk-query-options-builder.ts:1396-1398` (the interactive
@@ -1888,8 +1920,16 @@ edits `api-key.strategy.ts:594-597`, `:607-608` or `:652-653`.**
   this hot path performs no I/O beyond secret storage.
 - **Verify**: `npm run verify -- --related -p @ptah-extension/agent-sdk` then
   `npm run verify -- -t lint,typecheck -p @ptah-extension/agent-sdk,@ptah-extension/auth-providers,@ptah-extension/rpc-handlers`.
-- **Accept**: the chat child's env contains no `AUTH_ENV_KEYS` member the resolver did not set —
-  the direct regression for §3.5 (stale `_SUPPORTED_CAPABILITIES` silently disabling features).
+- **Accept**:
+  1. the chat child's env contains no `AUTH_ENV_KEYS` member the resolver did not set —
+     the direct regression for §3.5 (stale `_SUPPORTED_CAPABILITIES` silently disabling features).
+  2. **`provider-auth-resolver.ts` contains no `process.env` reference at all** (D-024, parent).
+     Inherited from B5's criterion 2 and **strengthened from "no write"**: `:517` is a *read*,
+     which is precisely how the false "zero references" claim survived into revision 1. Assert it
+     the way `provider-env-resolver.spec.ts` already does for the new module — read the module
+     source, strip comments, match `/process\s*\.\s*env/` — and additionally assert that
+     `buildLaneEnv` is gone rather than merely unused.
+  3. no caller anywhere still relies on a present-`undefined` key to blank a variable.
 
 ### B12 — `secureMcpServersDelivery` stops being able to widen an env
 
@@ -1906,6 +1946,18 @@ edits `api-key.strategy.ts:594-597`, `:607-608` or `:652-653`.**
   then `npm run verify -- -t lint,typecheck -p @ptah-extension/agent-sdk,@ptah-extension/cli-agent-runtime`.
 - **Accept**: omitting the env is a compile error; no call path can acquire a host-env copy as a
   side effect of MCP header handling.
+
+> [!NOTE]
+> **A running Ptah host exports `PTAH_MCP_HEADER_*` into its own `process.env`** (D-032). Found
+> while diagnosing D-029: `sdk-query-runner.mcp-delivery.spec.ts` expects exactly one
+> `PTAH_MCP_HEADER_*` entry in `options.env`, and on a developer machine running Ptah it sees two,
+> because `options.env` starts from `process.env` and the live host has already set
+> `PTAH_MCP_HEADER_0`. So a chat or lane child **inherits the parent host's MCP bearer headers**.
+> This is the same bug class as #1715 — ambient env reaching a child — but `PTAH_MCP_HEADER_*` is
+> not a provider name, so **no strip-set batch fixes it**: B11's strip would leave it untouched.
+> B12 owns it, because making the env a required parameter is what removes the implicit
+> `?? process.env` that carries it. B12 must therefore also assert that a child env contains only
+> the MCP header variables its own call site passed, not the host's.
 
 ### B13 — One resolver for the workspace/background paths — **NOT APPROVED. UNSCHEDULED.**
 
