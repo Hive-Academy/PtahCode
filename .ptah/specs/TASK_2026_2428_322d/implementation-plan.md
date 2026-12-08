@@ -2027,6 +2027,28 @@ edits `api-key.strategy.ts:594-597`, `:607-608` or `:652-653`.**
      registration, an `@inject`, a cache-staleness window and an asymmetry in the `AuthScope`
      union. It is an internal type-shape choice with no user-visible capability change, which is
      why it was not user-reserved.
+  8. **Narrow `ambientNamesWithheld`'s tier rule** (D-057, added 2026-12-08 in answer to the
+     parent's question about whether B11 closes D-055 for chat). Today the rule is all-or-nothing:
+     the early return at `compose-child-env.ts:84` is the only escape, so **any** non-empty
+     resolution reaches the tier loop at `:99` and withholds every `ALL_TIER_ENV_KEYS` name. That
+     closes the cross-provider case but breaks the settled half of D-055, because a direct-Anthropic
+     resolution declares `ANTHROPIC_API_KEY` and **no tier values at all** — deliberately, since
+     `buildTierEnvDefaults` returns `{}` for it (`sdk-model-service.ts:229-232`) to avoid pinning
+     the CLI to Ptah's hardcoded defaults. So moving chat onto `composeChildEnv` unchanged would
+     silently stop honouring the user's own tier exports on direct Anthropic.
+     - **New rule**: withhold the tier names only when the resolution declares **at least one**
+       tier name. A provider that declares any tier mapping owns the whole mapping, so a partial
+       declaration cannot be completed from another provider's exports (TASK_2026_180 R7); a
+       provider that declares none expresses no opinion, so the user's own exports stand.
+     - Withholding is only load-bearing for the tiers a resolution does **not** declare: step 3
+       already overwrites the ones it does.
+     - **Accept**: with a resolution that declares a tier value, an ambient
+       `ANTHROPIC_DEFAULT_HAIKU_MODEL` does not reach the chat child even when the resolution names
+       only the Sonnet tier; with a direct-Anthropic resolution (credential, no tier values), the
+       same ambient value **does** reach it. Both cases asserted, since each is the other's
+       regression.
+     - The same rule governs lanes once **B12** threads real resolutions into them. B9's lane
+       resolution is empty, so lanes are unaffected until then.
 
 ### B12 — `secureMcpServersDelivery` stops being able to widen an env
 
@@ -2050,9 +2072,12 @@ edits `api-key.strategy.ts:594-597`, `:607-608` or `:652-653`.**
   (`sdk-query-options-builder.ts:2014`) now carries them wherever `authEnv` names no value for a
   tier. The lane paths are already immune — `ambientNamesWithheld` withholds every tier name once a
   resolution names a provider — and composing the chat child the same way is what closes it here.
-  **Settled by the user, 2026-12-08 (D-055): their own tier export keeps applying.** No removal is
-  scheduled, so the criterion is exactly the cross-provider half — a tier value must describe the
-  provider the scope resolved to, and never another one.
+  **Scope of the criterion, after D-055 was split (2026-12-08):** a user's own tier export keeps
+  applying to a provider that declares **no** tier values, so no removal is scheduled; what B12 must
+  close is the cross-provider half — a tier value must describe the provider the scope resolved to
+  and never another one. **This criterion is not satisfiable without B11's D-057 change**: as
+  `ambientNamesWithheld` stands, withholding is all-or-nothing on "the resolution declares
+  anything", which closes the cross-provider case by also breaking the settled one.
 
 > [!NOTE]
 > **A running Ptah host exports `PTAH_MCP_HEADER_*` into its own `process.env`** (D-032). Found

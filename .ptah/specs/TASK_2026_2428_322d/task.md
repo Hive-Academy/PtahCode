@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2428_322d
-status: in_review
+status: in_progress
 type: REFACTORING
 title: Redesign provider auth env scoping without global process.env writes
 depends_on: []
