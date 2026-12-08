@@ -63,7 +63,7 @@ import { existsSync } from 'fs';
 import path from 'path';
 import { completedTurnTelemetry, turnIdentity } from '@ptah-extension/shared';
 import { z } from 'zod';
-import type { Logger } from '@ptah-extension/vscode-core';
+import type { IAuthSecretsService, Logger } from '@ptah-extension/vscode-core';
 import type {
   CliDetectionResult,
   CliOutputSegment,
@@ -334,12 +334,39 @@ export class OpencodeCliAdapter implements CliAdapter {
    *   every spawn below runs `cross-spawn` inline, which on Windows is a
    *   synchronous `CreateProcessW` that cost 300-900 ms of event-loop lag per
    *   rival-CLI launch (TASK_2026_367).
+   * @param authSecrets - Reads the OpenRouter key the user stored in Ptah
+   *   (`llm:setApiKey`), which this lane receives in its own spawn env. Until
+   *   GitHub issue #1715 that key arrived because `llm:setApiKey` wrote it
+   *   into the host's `process.env` and every child inherited it — including
+   *   lanes on unrelated providers. Read per lane, like the antigravity
+   *   adapter's, so a key set or removed later applies to the next lane.
+   *   Absent or no stored key: opencode uses its own credentials.
    */
   constructor(
     private readonly spawner?: IProcessSpawner,
     private readonly logger?: Pick<Logger, 'error'>,
     private readonly windowsJob?: CliWindowsJobDependencies,
+    private readonly authSecrets?: Pick<IAuthSecretsService, 'getProviderKey'>,
   ) {}
+
+  /**
+   * The provider key this lane is allowed to carry, as spawn env.
+   *
+   * **OpenRouter only, by design.** `OPENCODE_PROVIDER_ENV_KEYS` lists nine
+   * provider variables, but only `OPENROUTER_API_KEY` was ever delivered here
+   * by Ptah, so only it is replaced. Ptah's *Anthropic* key is deliberately
+   * not threaded: `llm:setApiKey` used to export that one globally too, and
+   * forwarding a user's Anthropic credential to a third-party CLI is the
+   * removal Gate 2 kept out by default (O-5). An empty or missing stored key
+   * contributes nothing rather than an empty variable, which opencode would
+   * read as a configured-but-broken credential.
+   */
+  private async laneProviderEnv(): Promise<NodeJS.ProcessEnv> {
+    const key = (
+      (await this.authSecrets?.getProviderKey('openrouter')) ?? ''
+    ).trim();
+    return key ? { OPENROUTER_API_KEY: key } : {};
+  }
 
   /** `run --help` probe result per binary; see `supportsStandalone`. */
   private readonly standaloneSupport = new Map<
@@ -856,7 +883,7 @@ export class OpencodeCliAdapter implements CliAdapter {
       });
     }
 
-    const env: NodeJS.ProcessEnv = {};
+    const env: NodeJS.ProcessEnv = { ...(await this.laneProviderEnv()) };
     const inheritedConfig = this.parseInheritedConfigContent();
     if (options.mcpPort && options.mcpToken) {
       env['OPENCODE_CONFIG_CONTENT'] = this.buildMcpConfigContent(

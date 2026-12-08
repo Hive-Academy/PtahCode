@@ -68,7 +68,7 @@ import type {
   CliOutputSegment,
   LaneTurnSettings,
 } from '@ptah-extension/shared';
-import type { Logger } from '@ptah-extension/vscode-core';
+import type { IAuthSecretsService, Logger } from '@ptah-extension/vscode-core';
 import {
   PI_REASONING_EFFORT_VALUES,
   completedTurnTelemetry,
@@ -273,12 +273,38 @@ export class PiCliAdapter implements CliAdapter {
    *   rival-CLI launch (TASK_2026_367).
    * @param logger - Optional; used only to log an `ensureTokensFresh` probe
    *   that could not be read as ready/not-ready (never logs a credential).
+   * @param authSecrets - Reads the OpenRouter key the user stored in Ptah
+   *   (`llm:setApiKey`), which this lane receives in its own spawn env. Until
+   *   GitHub issue #1715 that key arrived because `llm:setApiKey` wrote it
+   *   into the host's `process.env` and every child inherited it — including
+   *   lanes on unrelated providers. Read per lane, so a key set or removed
+   *   later applies to the next lane. Absent or no stored key: Pi uses its
+   *   own credentials.
    */
   constructor(
     private readonly spawner?: IProcessSpawner,
     private readonly windowsJob?: CliWindowsJobDependencies,
     private readonly logger?: Logger,
+    private readonly authSecrets?: Pick<IAuthSecretsService, 'getProviderKey'>,
   ) {}
+
+  /**
+   * The provider key this lane is allowed to carry, as spawn env.
+   *
+   * **OpenRouter only, by design.** `PI_PROVIDER_ENV_KEYS` lists eight
+   * provider variables, but only `OPENROUTER_API_KEY` was ever delivered here
+   * by Ptah, so only it is replaced. Ptah's *Anthropic* key is deliberately
+   * not threaded: forwarding a user's Anthropic credential to a third-party
+   * CLI is the removal Gate 2 kept out by default (O-5). An empty or missing
+   * stored key contributes nothing rather than an empty variable, which
+   * `pi auth check` would read as a configured credential.
+   */
+  private async laneProviderEnv(): Promise<NodeJS.ProcessEnv> {
+    const key = (
+      (await this.authSecrets?.getProviderKey('openrouter')) ?? ''
+    ).trim();
+    return key ? { OPENROUTER_API_KEY: key } : {};
+  }
 
   async detect(): Promise<CliDetectionResult> {
     try {
@@ -512,6 +538,10 @@ export class PiCliAdapter implements CliAdapter {
 
     const abortController = new AbortController();
     const binary = options.binaryPath ?? 'pi';
+    // Resolved once per lane, before any turn spawns: every turn of this lane
+    // carries the same credential, and a later `llm:setApiKey` applies to the
+    // next lane rather than changing one mid-run.
+    const laneEnv = await this.laneProviderEnv();
     const fileChannel = !!options.instructionFileStore && !!options.agentId;
     const instructionContent = [
       options.projectGuidance,
@@ -637,6 +667,7 @@ export class PiCliAdapter implements CliAdapter {
           windowsJobPolicy: 'job',
           windowsJob: this.windowsJob,
           spawner: this.spawner,
+          env: laneEnv,
         },
       );
       activeChild = child;
