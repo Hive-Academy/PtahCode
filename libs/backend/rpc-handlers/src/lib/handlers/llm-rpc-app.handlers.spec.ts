@@ -586,6 +586,24 @@ describe('LlmRpcHandlers', () => {
       );
     });
 
+    it('forgets nothing for an unregistered provider id', async () => {
+      // `params.provider` is unvalidated here, so an id with no registry
+      // entry must not be defaulted onto the shared bearer variable and
+      // strip another provider's shell token (CodeRabbit review on #1719).
+      const h = makeHarness();
+      h.handlers.register();
+
+      const result = await call<{ success: boolean }>(h, 'llm:removeApiKey', {
+        provider: 'codex',
+      });
+
+      expect(result.success).toBe(true);
+      expect(h.authSecrets.deleteProviderKey).toHaveBeenCalledWith('codex');
+      expect(
+        h.ambientCredentials.forgetAmbientCredential,
+      ).not.toHaveBeenCalled();
+    });
+
     it('still removes the key when no host bound the invalidator port', async () => {
       // The port is injected optionally so a shared handler library never
       // forces a host to bind it (#1715). Removal must not throw there.

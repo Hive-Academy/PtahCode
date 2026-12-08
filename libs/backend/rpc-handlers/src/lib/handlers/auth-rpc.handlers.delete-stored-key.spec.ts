@@ -351,6 +351,33 @@ describe('AuthRpcHandlers — auth:deleteStoredKey', () => {
     expect(h.ambientCredentials.forgetAmbientCredential).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['codex', 'del-ambient-codex'],
+    ['antigravity', 'del-ambient-agy'],
+  ])(
+    'forgets nothing for the secret-only id %s',
+    async (providerId, correlationId) => {
+      // Both are secret-storage slots with no provider-registry entry, so
+      // `getProviderAuthEnvVar` would default them onto ANTHROPIC_AUTH_TOKEN
+      // and strip an unrelated provider's shell bearer token for the life of
+      // the process (CodeRabbit review on #1719).
+      const h = makeHarness();
+      h.handlers.register();
+
+      const response = await h.rpcHandler.handleMessage({
+        method: 'auth:deleteStoredKey',
+        params: { providerId } as AuthDeleteStoredKeyParams,
+        correlationId,
+      });
+
+      expect(response.success).toBe(true);
+      expect(h.authSecrets.deleteProviderKey).toHaveBeenCalledWith(providerId);
+      expect(
+        h.ambientCredentials.forgetAmbientCredential,
+      ).not.toHaveBeenCalled();
+    },
+  );
+
   it('still deletes the key when no host bound the invalidator port', async () => {
     // The port is injected optionally so a shared handler library never
     // forces a host to bind it (#1715). The delete must not throw there.

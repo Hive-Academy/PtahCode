@@ -25,9 +25,9 @@ import type {
 } from '@ptah-extension/shared';
 import {
   ANTHROPIC_DIRECT_PROVIDER_ID,
-  getProviderAuthEnvVar,
   isProviderSessionProviderId,
 } from '@ptah-extension/shared';
+import { resolveRemovedAmbientVar } from './ambient-credential-removal';
 import { maskKeyHint } from '../../utils/mask-key-hint';
 import type { ConnectionCheckRecorder } from '../../utils/connection-check-recorder';
 import {
@@ -286,12 +286,14 @@ export class ApiKeyMethods {
           connectionChecks.clear(providerId);
           // AuthManager's ambient capture survives the clean-slate wipe, so
           // without this the next configuration would authenticate from the
-          // shell credential the user just removed (#1715).
-          this.deps.ambientCredentials?.forgetAmbientCredential([
-            providerId === 'anthropic'
-              ? 'ANTHROPIC_API_KEY'
-              : getProviderAuthEnvVar(providerId),
-          ]);
+          // shell credential the user just removed (#1715). Only when the
+          // removed credential is attributable to a variable: this method also
+          // accepts secret-storage-only ids (codex, antigravity) that no
+          // ambient variable carries.
+          const removedVar = resolveRemovedAmbientVar(providerId);
+          if (removedVar) {
+            this.deps.ambientCredentials?.forgetAmbientCredential([removedVar]);
+          }
         } catch {
           // The store may be half-written; forget the check either way.
           connectionChecks.clear(providerId);

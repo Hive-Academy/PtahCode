@@ -47,7 +47,7 @@ import {
   AUTH_PROVIDERS_TOKENS,
 } from '@ptah-extension/auth-providers';
 import type { AmbientCredentialInvalidatorPort } from '@ptah-extension/auth-providers-tokens';
-import { getProviderAuthEnvVar } from '@ptah-extension/shared';
+import { resolveRemovedAmbientVar } from './auth/ambient-credential-removal';
 
 /** Secret storage key prefix for provider API keys */
 const API_KEY_PREFIX = 'ptah.apiKey';
@@ -515,12 +515,13 @@ export class LlmRpcHandlers {
         // Deleting the live variable above is not enough: AuthManager holds a
         // captured copy of the ambient credentials that survives the
         // clean-slate wipe, so without this the next configuration would
-        // authenticate from the key the user just removed (#1715).
-        this.ambientCredentials?.forgetAmbientCredential([
-          params.provider === ANTHROPIC_DIRECT_PROVIDER_ID
-            ? 'ANTHROPIC_API_KEY'
-            : getProviderAuthEnvVar(params.provider),
-        ]);
+        // authenticate from the key the user just removed (#1715). Only when
+        // the removed credential is attributable to a variable: `provider` is
+        // unvalidated here, so an unregistered id must forget nothing.
+        const removedVar = resolveRemovedAmbientVar(params.provider);
+        if (removedVar) {
+          this.ambientCredentials?.forgetAmbientCredential([removedVar]);
+        }
 
         return { success: true };
       } catch (error) {
