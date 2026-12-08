@@ -428,8 +428,9 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
     }
     this.discoveryKey = null;
     await this.cursors.saveDiscoveryKey?.(null);
-    await this.completeCycle(roots);
-    return changed;
+    // A status change (importing -> caught-up) is data the views show: report it as a change.
+    const statusChanged = await this.completeCycle(roots);
+    return changed || statusChanged;
   }
 
   /**
@@ -646,8 +647,9 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
    *   started. Without a known cycle start, `lastPassAtMs` is left as it is.
    * - Every import collector's malformed and skipped counts become this cycle's.
    */
-  private async completeCycle(roots: readonly (readonly string[])[]): Promise<void> {
-    if (!this.tracksImports()) return;
+  private async completeCycle(roots: readonly (readonly string[])[]): Promise<boolean> {
+    if (!this.tracksImports()) return false;
+    let transitioned = false;
     const now = Date.now();
     const watermark: Pick<UsageImportStatusPatch, 'lastPassAtMs'> =
       this.cycleStartedAtMs === null ? {} : { lastPassAtMs: this.cycleStartedAtMs };
@@ -660,12 +662,14 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
         (this.erroredCollectors.has(index) && roots[index].length > 0);
       if (unresolved) {
         await this.cursors.saveImportStatus?.(sourceId, { state: stored?.state ?? 'importing', ...recordCounts });
+        if (stored === undefined || stored === null) transitioned = true;
         continue;
       }
       this.erroredCollectors.delete(index);
       const missing = roots[index].length === 0 || (this.cycleEnumerated.has(index) && !this.cyclePresent.has(index));
       if (missing) {
         await this.cursors.saveImportStatus?.(sourceId, { state: 'missing', lastError: null, ...watermark, ...recordCounts });
+        if (stored?.state !== 'missing') transitioned = true;
         this.missingCollectors.add(index);
         continue;
       }
@@ -675,7 +679,9 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
         patch.windowStartMs = (stored?.firstPassStartedAtMs ?? this.cycleStartedAtMs ?? now) - IMPORT_HORIZON_MS;
       }
       await this.cursors.saveImportStatus?.(sourceId, patch);
+      if (stored?.state !== 'caught-up') transitioned = true;
     }
+    return transitioned;
   }
 
   private async scanFile(collector: ReconciliationCollector, file: string, remainingBytes: number): Promise<FileScanResult> {

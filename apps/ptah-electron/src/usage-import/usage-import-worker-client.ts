@@ -69,6 +69,8 @@ export function runRepositoryIdentityBackfill(
         if (result.updated > 0) onRowsUpdated?.();
       })
       .catch((error: unknown) => {
+        // Earlier pages may have committed before the failure: tell the views.
+        onRowsUpdated?.();
         logger.warn(`${LOG_PREFIX} Repository identity backfill after import failed (non-fatal)`, {
           error: errorMessage(error),
         });
