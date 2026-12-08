@@ -23,8 +23,17 @@ import type {
   AgentRoleDefinition,
   CliTarget,
   CliType,
+  ResolvedProviderEnv,
 } from '@ptah-extension/shared';
-import { renderLaneToolTable } from '@ptah-extension/shared';
+import {
+  emptyResolvedProviderEnv,
+  renderLaneToolTable,
+} from '@ptah-extension/shared';
+import type { AmbientEnvSeed } from '@ptah-extension/agent-sdk';
+import {
+  composeChildEnv,
+  sharedAmbientEnvSeed,
+} from '@ptah-extension/agent-sdk';
 import { transformAgentBody } from '@ptah-extension/harness-sync';
 import type { CliCommandOptions } from './cli-adapter.interface';
 import {
@@ -325,7 +334,9 @@ export function spawnCli(
   },
 ): SpawnedProcessHandle {
   assertCommandLineWithinLimit(binary, args);
-  const env = { ...process.env, ...CLI_CLEAN_ENV, ...options.env };
+  // `options.env` last, as before: it is how a lane passes the values Ptah
+  // resolved for it — step 3 of the composition. See `cliLaneBaseEnv`.
+  const env = { ...cliLaneBaseEnv(), ...options.env };
   // POSIX: make the child a process-group leader so killProcessTree() can
   // group-kill (process.kill(-pid)) its whole subtree. Opt-in — only the
   // long-lived main-run spawns request it; short-lived probes omit it to
@@ -369,12 +380,82 @@ export function spawnCli(
 /**
  * Environment variables to suppress ANSI escape codes and color output
  * at the source. Prevents noisy output from CLI tools.
+ *
+ * Renamed from `CLI_CLEAN_ENV` (#1715, B9). The old name read as "the clean
+ * environment", which is what a reader looking for the lane's env policy
+ * would reasonably take it for — and it was nothing of the kind: the policy
+ * was the bare `...process.env` beside it. These three variables are about
+ * **output colour** and nothing else.
  */
-export const CLI_CLEAN_ENV: Record<string, string> = {
+export const CLI_NO_COLOR_ENV: Record<string, string> = {
   FORCE_COLOR: '0',
   NO_COLOR: '1',
   NODE_NO_READLINE: '1',
 };
+
+/**
+ * The lane base carries no provider resolution of its own.
+ *
+ * A lane's resolved values arrive through the channel that is applied **over**
+ * this base — `options.env` for a `spawnCli` lane, the vendor profile's
+ * `set` for an ACP lane (`buildAcpSpawnEnv`) — so step 3 of the composition
+ * happens at the call site, not here. B11/B12 replace those channels with a
+ * real `ResolvedProviderEnv` resolved for the lane's own `AuthScope`; until
+ * then an empty resolution is the honest value, and it is also the one that
+ * withholds nothing from the ambient seed (`ambientNamesWithheld`), which is
+ * what keeps O-5 and O-7 intact for every lane.
+ */
+const LANE_BASE_NO_RESOLUTION: ResolvedProviderEnv = emptyResolvedProviderEnv(
+  '',
+  'lane',
+  'The lane base composes no resolution; the lane applies its own over it.',
+);
+
+/**
+ * The environment every CLI lane child starts from: the host environment with
+ * every provider name stripped, the user's own provider values restored from
+ * the captured ambient seed, and the colour variables applied.
+ *
+ * This is the lane half of the #1715 fix. The old base was
+ * `{ ...process.env, ...CLI_CLEAN_ENV }`, which handed each child whatever
+ * provider variables the host process happened to be carrying — including the
+ * ones Ptah had written for a different provider, and stale ones from a
+ * configuration the user had since changed. A lane for provider A could
+ * therefore authenticate against provider B's endpoint, and no call site
+ * could see it.
+ *
+ * `composeChildEnv` applies the three ordered steps of D-016, and all three
+ * matter here:
+ *
+ * 1. strip **every** provider name, the user's own included;
+ * 2. restore the user's own values from the **captured** seed — never from
+ *    live `process.env`, which is the only thing that distinguishes "the user
+ *    exported this" from "Ptah wrote this";
+ * 3. apply the resolution, which for a lane base is empty (see
+ *    {@link LANE_BASE_NO_RESOLUTION}) and is supplied by the caller instead.
+ *
+ * Step 2 is why this is a de-leak and not a lockdown: the user declined both
+ * removals that would have stopped their own `ANTHROPIC_BASE_URL` (O-7) and
+ * their own third-party keys (O-5) from reaching a lane, so those keep
+ * flowing. Config-location variables (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
+ * `GROK_HOME`, `KIMI_CODE_HOME`) are not provider credentials and are never
+ * in the strip set, so each lane still reads the directory the user pointed
+ * it at.
+ *
+ * @param hostEnv the live host environment. Injected for tests only.
+ * @param seed the process-wide ambient capture. Injected for tests only; a
+ *   second capture in production would snapshot Ptah's own writes, which is
+ *   exactly the bug — see `sharedAmbientEnvSeed`.
+ */
+export function cliLaneBaseEnv(
+  hostEnv: NodeJS.ProcessEnv = process.env,
+  seed: AmbientEnvSeed = sharedAmbientEnvSeed(),
+): Record<string, string> {
+  return {
+    ...composeChildEnv(hostEnv, seed, LANE_BASE_NO_RESOLUTION),
+    ...CLI_NO_COLOR_ENV,
+  };
+}
 
 /**
  * Cross-platform `--version` probe. Routes through `spawnCli` (cross-spawn)

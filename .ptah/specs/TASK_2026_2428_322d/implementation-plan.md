@@ -1874,6 +1874,24 @@ edits `api-key.strategy.ts:594-597`, `:607-608` or `:652-653`.**
   5. No `CLI_CLEAN_ENV` identifier remains anywhere.
   6. Each lane's own config-home variable reaches its child, and no lane receives another lane's.
 
+     **Applied-with-change, 2026-12-08 — see D-052.** The second half is not achievable by
+     threading on an ambient path: the host environment carries every config home to every lane
+     today, and subtracting them would need the per-profile `remove` lists this contract forbids.
+     The threading itself is a no-op under R-A, because a config-location name is excluded from
+     `providerEnvStripSet()` by construction, and the only non-redundant form of it — resolving
+     `join(homedir(), '.grok')` and setting it — would newly define a variable three third-party
+     CLIs currently see undefined. So the criterion ships as a **tested guarantee**: each config
+     home reaches the child with the user's own value, and Ptah threads none of them itself, so no
+     lane receives a Ptah-chosen home belonging to another.
+
+- **Delivered (2026-12-08)**: one shared builder `cliLaneBaseEnv` in `cli-adapter.utils.ts`, which
+  `spawnCli` calls and `laneAcpBaseEnv()` delegates to (D-051); `CLI_CLEAN_ENV` renamed to
+  `CLI_NO_COLOR_ENV`; the pre-edit key sets of **both** builders recorded from commit `846e51b785`
+  into `provider-session/lane-env-baseline.fixture.ts`, which also holds the `withLaneEnv` helper
+  that gives a test separate control of the ambient capture and the live host env — the only way to
+  state a provenance assertion at all. Criterion 3's names come from the two detection lists, now
+  exported (D-053). The ambient diagnostic stays with B15; B9 supplies the call site only.
+
 ### B10 — Codex usage probe adopts the app-server allowlist
 
 - **Write**: `libs/backend/auth-providers/src/lib/providers/codex/codex-account-usage.service.ts`

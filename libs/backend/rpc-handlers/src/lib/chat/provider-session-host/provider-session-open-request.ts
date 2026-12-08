@@ -42,9 +42,11 @@ export interface ProviderSessionOpenRequestDeps {
   mcpServerRunning(): boolean;
   /**
    * Environment the provider process starts from. Electron passes
-   * `laneAcpBaseEnv`: the host environment plus `CLI_CLEAN_ENV`, the same
-   * base every CLI lane gets, so host variables (secrets included) reach the
-   * agent as they reach a lane. Ptah's MCP bearer is never put in it.
+   * `laneAcpBaseEnv`, the same base every CLI lane gets: the host environment
+   * with every provider credential, route and tier variable stripped and the
+   * user's **own** exports of those restored from the captured ambient seed
+   * (#1715, B9). Non-provider host variables still reach the agent as they
+   * reach a lane. Ptah's MCP bearer is never put in it.
    */
   baseEnv(): Readonly<Record<string, string | undefined>>;
   /**

@@ -117,8 +117,13 @@ export const OPENCODE_ONE_FILE_TEXT =
  * Provider API-key env vars treated as a "credentials present" signal when no
  * on-disk auth.json is found. Non-exhaustive — opencode supports many providers
  * via env vars; these are the common ones.
+ *
+ * Exported for the test that the lane child actually **receives** every key
+ * this list reports a sign-in from (#1715, B9). Derived from this list rather
+ * than restated, so the day a name is added here the agreement is still
+ * checked instead of silently narrowing.
  */
-const OPENCODE_PROVIDER_ENV_KEYS = [
+export const OPENCODE_PROVIDER_ENV_KEYS = [
   'ANTHROPIC_API_KEY',
   'OPENAI_API_KEY',
   'OPENROUTER_API_KEY',
