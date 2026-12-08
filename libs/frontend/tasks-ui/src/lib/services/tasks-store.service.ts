@@ -3027,6 +3027,12 @@ export class TasksStore {
    * are per-workspace, so the open detail is cleared on switch.
    */
   private onWorkspaceSwitch(key: string): void {
+    // A plan or scan belongs to the workspace it was made in; an apply in
+    // flight keeps its session so its outcome is still reported.
+    if (this._hygiene()?.phase !== 'applying') {
+      this.hygieneSession++;
+      this._hygiene.set(null);
+    }
     this.closeTask();
     this._error.set(null);
     // The refusal belonged to the workspace we just left. Dropping it here is

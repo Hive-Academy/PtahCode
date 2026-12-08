@@ -213,7 +213,7 @@ export class TaskCardBadgesComponent {
     const evidence = this.mergedEvidence();
     if (!evidence) return null;
     const sha = evidence.sha.slice(0, 7);
-    return `Shown as Done because commit ${sha} on main cites this task. task.md is unchanged.`;
+    return `Shown as Done because commit ${sha} on the default branch cites this task. task.md is unchanged.`;
   });
 
   protected readonly CopyIcon = Copy;

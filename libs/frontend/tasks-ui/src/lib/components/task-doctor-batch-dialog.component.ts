@@ -240,6 +240,12 @@ export class TaskDoctorBatchDialogComponent {
     return !!result && result.skipped.length + result.failed.length > 0;
   });
 
+  protected readonly rollbackRefused = computed(() =>
+    (this.state().result?.failed ?? []).some(
+      (item) => item.reason === 'rollback-refused',
+    ),
+  );
+
   protected readonly heading = computed(() => {
     const result = this.state().result;
     if (this.phase() !== 'applied' || !result) return 'Review stale tasks';

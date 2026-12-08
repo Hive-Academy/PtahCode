@@ -403,8 +403,14 @@
                 class="text-xs text-base-content-muted"
                 data-testid="tasks-doctor-no-commit"
               >
-                Nothing was committed, so no branch was kept. Your main checkout
-                is unchanged.
+                @if (rollbackRefused()) {
+                  Nothing was committed, but cleanup was refused, so a branch or
+                  worktree may remain. Remove it manually; your main checkout is
+                  unchanged.
+                } @else {
+                  Nothing was committed, so no branch was kept. Your main
+                  checkout is unchanged.
+                }
               </p>
             }
 

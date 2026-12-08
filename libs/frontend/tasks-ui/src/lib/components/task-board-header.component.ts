@@ -196,7 +196,7 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
                 aria-haspopup="dialog"
                 [disabled]="busy() || !canWrite()"
                 title="Preview task-file repairs and tasks to retire"
-                (click)="closeMenu(manage); openHygiene.emit()"
+                (click)="closeMenu(manage, true); openHygiene.emit()"
               >
                 <lucide-angular
                   [img]="ListChecksIcon"

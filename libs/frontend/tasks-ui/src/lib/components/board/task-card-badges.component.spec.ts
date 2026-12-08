@@ -97,7 +97,7 @@ describe('TaskCardBadgesComponent', () => {
     it('names the short commit in its title and accessible name', () => {
       const badge = q(render({ mergedEvidence: evidence }), 'task-card-merged');
       const text =
-        'Shown as Done because commit abc1234 on main cites this task. task.md is unchanged.';
+        'Shown as Done because commit abc1234 on the default branch cites this task. task.md is unchanged.';
       expect(badge?.getAttribute('title')).toBe(text);
       expect(badge?.getAttribute('aria-label')).toBe(text);
     });
