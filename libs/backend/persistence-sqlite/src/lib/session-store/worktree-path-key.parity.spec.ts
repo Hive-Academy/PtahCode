@@ -37,15 +37,15 @@ describe('worktree path key parity (TS and SQL)', () => {
     ['1:\\not-a-drive', '1:\\not-a-drive'],
     ['', ''],
     // Non-ASCII POSIX paths are not folded on either side.
-    ['/home/Jürgen/Café', '/home/Jürgen/Café'],
+    ['/home/dev/Größe/Café', '/home/dev/Größe/Café'],
   ])('keys %j as %j in TS and in SQL', (path, key) => {
     expect(worktreePathKey(path)).toBe(key);
     expect(sqlKey(path)).toEqual({ key });
   });
 
   it('documents the one known gap: SQLite lower() folds only ASCII letters in a Windows path', () => {
-    const path = 'C:\\Users\\JÜRGEN\\Ärger';
-    expect(worktreePathKey(path)).toBe('c:/users/jürgen/ärger');
-    expect(sqlKey(path)).toEqual({ key: 'c:/users/jÜrgen/Ärger' });
+    const path = 'C:\\Users\\dev\\ÜBER\\Ärger';
+    expect(worktreePathKey(path)).toBe('c:/users/dev/über/ärger');
+    expect(sqlKey(path)).toEqual({ key: 'c:/users/dev/Über/Ärger' });
   });
 });
