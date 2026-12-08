@@ -5,10 +5,7 @@ import {
   TOKENS,
   type IAuthSecretsService,
 } from '@ptah-extension/vscode-core';
-import {
-  ALL_TIER_ENV_KEYS,
-  buildTierCapabilityEnv,
-} from '@ptah-extension/agent-sdk';
+import { ALL_TIER_ENV_KEYS } from '@ptah-extension/agent-sdk';
 import type { OneShotAuthOverride } from '@ptah-extension/agent-sdk';
 import type { IProviderAuthResolver } from '@ptah-extension/agent-sdk';
 import type { AuthEnv, ProviderTierScope } from '@ptah-extension/shared';
@@ -16,11 +13,14 @@ import {
   ANTHROPIC_DIRECT_PROVIDER_ID,
   getAnthropicProvider,
   getProviderAuthEnvVar,
-  getProviderBaseUrl,
   isProviderSessionProviderId,
-  OLLAMA_CLOUD_DIRECT_BASE_URL,
   resolveStrategy,
 } from '@ptah-extension/shared';
+import {
+  buildProviderTierValues,
+  resolveDraftApiKeyBaseUrl,
+  resolveSavedProviderBaseUrl,
+} from './provider-env-values';
 import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
 import type { ProviderModelsService } from '../provider-models.service';
 import { CuratorProxyManager } from './curator-proxy-manager';
@@ -428,31 +428,14 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
     providerId: string,
     scope: ProviderTierScope,
   ): AuthEnv {
-    const overrides = this.providerModels.getModelTiers(providerId, scope);
-    const effective = this.providerModels.resolveEffectiveTiers(
+    // Extracted to `provider-env-values.ts` so `ProviderEnvResolver` derives
+    // tiers through the SAME code, not a second copy of this reasoning.
+    return buildProviderTierValues(
+      this.providerModels,
+      this.logger,
       providerId,
-      overrides,
+      scope,
     );
-
-    const tiers: AuthEnv = {};
-    const { sonnet, opus, haiku } = effective;
-    if (sonnet) tiers.ANTHROPIC_DEFAULT_SONNET_MODEL = sonnet;
-    if (opus) tiers.ANTHROPIC_DEFAULT_OPUS_MODEL = opus;
-    if (haiku) tiers.ANTHROPIC_DEFAULT_HAIKU_MODEL = haiku;
-    Object.assign(
-      tiers,
-      buildTierCapabilityEnv(providerId, { opus, sonnet, haiku }),
-    );
-
-    if (!haiku) {
-      this.logger.warn(
-        '[provider-auth] resolved provider has no haiku tier; downstream tier ' +
-          'resolution will substitute ANOTHER provider default or send the bare ' +
-          'alias — map a haiku model for this provider',
-        { providerId, scope },
-      );
-    }
-    return tiers;
   }
 
   /** The host-side saved endpoint for a provider (user override, else registry). */
@@ -461,11 +444,7 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
   }
 
   private resolveProviderBaseUrl(providerId: string): string {
-    const override = this.config.get<string>(`provider.${providerId}.baseUrl`);
-    if (typeof override === 'string' && override.trim().length > 0) {
-      return override.trim();
-    }
-    return getProviderBaseUrl(providerId);
+    return resolveSavedProviderBaseUrl(this.config, providerId);
   }
 
   /**
@@ -474,13 +453,7 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
    * LocalNativeStrategy makes at runtime. A saved URL override still wins.
    */
   private resolveDraftApiKeyBaseUrl(providerId: string): string {
-    if (providerId === 'ollama-cloud') {
-      const override = this.config.get<string>(
-        `provider.${providerId}.baseUrl`,
-      );
-      if (!override?.trim()) return OLLAMA_CLOUD_DIRECT_BASE_URL;
-    }
-    return this.resolveProviderBaseUrl(providerId);
+    return resolveDraftApiKeyBaseUrl(this.config, providerId);
   }
 
   /**
