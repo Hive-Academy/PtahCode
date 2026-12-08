@@ -443,7 +443,7 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
 
       <div class="space-y-4" data-testid="wizard-body" #wizardHost>
         @if (externalMessage()) {
-          <p class="mt-3 text-sm text-base-content" role="status" data-testid="wizard-external-message">
+          <p class="mt-[var(--ptah-gap-controls)] text-sm text-base-content" role="status" data-testid="wizard-external-message">
             {{ externalMessage() }}
           </p>
         }
@@ -822,7 +822,7 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                     }
                     @if (cliGuide(); as guide) {
                       <ptah-cli-setup-guide
-                        class="mt-3 block"
+                        class="mt-[var(--ptah-gap-controls)] block"
                         [providerId]="guide.providerId"
                         [phase]="guide.phase"
                         [signInCheck]="cliSignInCheck"
