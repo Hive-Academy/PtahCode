@@ -1,9 +1,12 @@
+import { signal } from '@angular/core';
 import { OverlayContainer } from '@angular/cdk/overlay';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import type {
   ExcludedTaskFolder,
+  TaskPrSkipReason,
   TasksSweepResult,
 } from '@ptah-extension/shared';
+import { PTAH_CLOCK, type PtahClock } from '@ptah-extension/ui';
 import { TaskMaintenanceDialogComponent } from './task-maintenance-dialog.component';
 
 function overlay(): HTMLElement {
@@ -20,6 +23,12 @@ function plan(over: Partial<TasksSweepResult> = {}): TasksSweepResult {
   };
 }
 
+/** Fixed clock for the drawer's relative "last check" time. */
+const clock: PtahClock = {
+  now: signal(new Date(2026, 11, 6, 9, 10).getTime()).asReadonly(),
+  acquire: () => () => undefined,
+};
+
 describe('TaskMaintenanceDialogComponent', () => {
   function render(
     inputs: Partial<{
@@ -29,10 +38,15 @@ describe('TaskMaintenanceDialogComponent', () => {
       excludedCount: number;
       excludedFolders: readonly ExcludedTaskFolder[];
       namesUnavailable: boolean;
+      prSkipCounts: Record<TaskPrSkipReason, number> | null;
+      prLastScanAt: number | null;
+      prScanError: string | null;
+      prScanPending: boolean;
     }> = {},
   ): ComponentFixture<TaskMaintenanceDialogComponent> {
     TestBed.configureTestingModule({
       imports: [TaskMaintenanceDialogComponent],
+      providers: [{ provide: PTAH_CLOCK, useValue: clock }],
     });
     const fixture = TestBed.createComponent(TaskMaintenanceDialogComponent);
     for (const [key, value] of Object.entries(inputs)) {
@@ -46,8 +60,9 @@ describe('TaskMaintenanceDialogComponent', () => {
     fixture: ComponentFixture<TaskMaintenanceDialogComponent>,
     id: string,
   ) =>
-    (fixture.nativeElement as HTMLElement).querySelector<HTMLElement>(`[data-testid="${id}"]`)
-    ?? overlay().querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    (fixture.nativeElement as HTMLElement).querySelector<HTMLElement>(
+      `[data-testid="${id}"]`,
+    ) ?? overlay().querySelector<HTMLElement>(`[data-testid="${id}"]`);
 
   it('renders no sweep dialog without a plan', () => {
     expect(q(render(), 'tasks-sweep-dialog')).toBeNull();
@@ -169,9 +184,7 @@ describe('TaskMaintenanceDialogComponent', () => {
       ],
     });
     const rows = Array.from(
-      overlay().querySelectorAll(
-        '[data-testid="tasks-excluded-row"]',
-      ),
+      overlay().querySelectorAll('[data-testid="tasks-excluded-row"]'),
     );
 
     expect(rows).toHaveLength(2);
@@ -193,5 +206,108 @@ describe('TaskMaintenanceDialogComponent', () => {
     expect(q(fixture, 'tasks-excluded-unnamed')?.textContent).toContain(
       'reported 3 skipped folder(s)',
     );
+  });
+
+  describe('pull-request check block (0a.7)', () => {
+    const counts = (
+      over: Partial<Record<TaskPrSkipReason, number>> = {},
+    ): Record<TaskPrSkipReason, number> => ({
+      'no-session-link': 0,
+      'no-branch': 0,
+      'invalid-frontmatter': 0,
+      'ineligible-status': 0,
+      ...over,
+    });
+    const at = new Date(2026, 11, 6, 9, 5).getTime();
+
+    it('says the check has not run when the host never scanned', () => {
+      const fixture = render({ exclusionsOpen: true });
+      expect(q(fixture, 'tasks-pr-check-never')?.textContent).toContain(
+        'has not run since the app started',
+      );
+      expect(
+        overlay().querySelector('[data-testid^="tasks-pr-skip-"]'),
+      ).toBeNull();
+    });
+
+    it('shows every reason with its label and count, zeros included', () => {
+      const fixture = render({
+        exclusionsOpen: true,
+        prLastScanAt: at,
+        prSkipCounts: counts({ 'no-session-link': 3, 'ineligible-status': 1 }),
+      });
+      const summary = q(fixture, 'tasks-pr-check-summary')?.textContent ?? '';
+      expect(summary).toContain('Last check 09:05');
+      expect(summary).toContain('5m ago');
+      expect(summary).toContain('not checked for a merged pull request');
+
+      const read = (reason: TaskPrSkipReason) => {
+        const item = q(fixture, `tasks-pr-skip-${reason}`);
+        return {
+          text: item?.textContent ?? '',
+          count: item
+            ?.querySelector('[data-testid="tasks-pr-skip-count"]')
+            ?.textContent?.trim(),
+        };
+      };
+      expect(read('no-session-link')).toEqual({
+        text: expect.stringContaining('No session link'),
+        count: '3',
+      });
+      expect(read('no-branch')).toEqual({
+        text: expect.stringContaining('No branch'),
+        count: '0',
+      });
+      expect(read('invalid-frontmatter').text).toContain('Invalid task file');
+      expect(read('invalid-frontmatter').count).toBe('0');
+      expect(read('ineligible-status').text).toContain(
+        'Not in progress or review',
+      );
+      expect(read('ineligible-status').count).toBe('1');
+    });
+
+    it('says every task was checked when nothing was skipped', () => {
+      const fixture = render({
+        exclusionsOpen: true,
+        prLastScanAt: at,
+        prSkipCounts: counts(),
+      });
+      expect(q(fixture, 'tasks-pr-check-clean')?.textContent).toContain(
+        'Every open task was checked. Last check 09:05.',
+      );
+      expect(
+        q(fixture, 'tasks-pr-skip-no-branch')
+          ?.querySelector('[data-testid="tasks-pr-skip-count"]')
+          ?.textContent?.trim(),
+      ).toBe('0');
+    });
+
+    it('reports a failed status read instead of "never scanned"', () => {
+      const fixture = render({
+        exclusionsOpen: true,
+        prScanError: 'host gone',
+      });
+      expect(q(fixture, 'tasks-pr-check-error')?.textContent).toContain(
+        'host gone',
+      );
+      expect(q(fixture, 'tasks-pr-check-never')).toBeNull();
+    });
+
+    it('shows a neutral loading line while the status is pending', () => {
+      const fixture = render({
+        exclusionsOpen: true,
+        prScanPending: true,
+        prLastScanAt: at,
+        prSkipCounts: counts(),
+      });
+      const loading = q(fixture, 'tasks-pr-check-loading');
+      expect(loading?.textContent).toContain(
+        'Reading the pull-request check status',
+      );
+      expect(loading?.getAttribute('role')).toBe('status');
+      expect(q(fixture, 'tasks-pr-check-never')).toBeNull();
+      expect(q(fixture, 'tasks-pr-check-clean')).toBeNull();
+      expect(q(fixture, 'tasks-pr-skip-no-branch')).toBeNull();
+    });
   });
 });

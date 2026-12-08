@@ -15,7 +15,11 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import which from 'which';
 import type { DependencyContainer } from 'tsyringe';
-import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
+import {
+  TOKENS,
+  type IAuthSecretsService,
+  type Logger,
+} from '@ptah-extension/vscode-core';
 import {
   PLATFORM_TOKENS,
   ProcessTerminationError,
@@ -56,6 +60,7 @@ import {
   ANTIGRAVITY_ACP_PTAH_MCP_NAME,
   ANTIGRAVITY_ACP_PTAH_MCP_TOOL_PREFIX,
   antigravityAcpProfile,
+  antigravityApiKeyEnv,
   copilotAcpProfile,
   AcpProviderSessionError,
   copilotPromptLimit,
@@ -513,6 +518,16 @@ export function bindElectronProviderSessionChat(
     ptahMcpServerName: (profile) =>
       isAdmittedProfile(profile)
         ? PROFILE_TABLE[profile].ptahMcpServerName
+        : undefined,
+    // The Gemini key `auth:setApiKey` stored for `antigravity`; the seed's
+    // `billingBasis` (WorkspaceProviderProfileResolver) reads the same slot.
+    apiKeyEnv: async (profile) =>
+      profile === 'antigravity'
+        ? antigravityApiKeyEnv(
+            await container
+              .resolve<IAuthSecretsService>(TOKENS.AUTH_SECRETS_SERVICE)
+              .getProviderKey('antigravity'),
+          )
         : undefined,
     logger,
   });

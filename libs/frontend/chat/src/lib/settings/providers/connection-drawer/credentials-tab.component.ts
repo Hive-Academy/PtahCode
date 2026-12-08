@@ -19,6 +19,8 @@ import {
   type ProbeFailureReason,
 } from '@ptah-extension/shared';
 import { CodexSignInBlockComponent } from './codex-sign-in-block.component';
+import { CodexApiKeyBlockComponent } from './codex-api-key-block.component';
+import { AntigravityApiKeyBlockComponent } from './antigravity-api-key-block.component';
 import { CodexAgentBehaviorComponent } from './codex-agent-behavior.component';
 import type { ConnectionKind } from './connection-kind';
 import type { DrawerWriteOutcome } from './drawer-write';
@@ -123,7 +125,7 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
   selector: 'ptah-connection-credentials-tab',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [SettingsBusyDisabledDirective, LucideAngularModule, NgTemplateOutlet, CodexSignInBlockComponent, CodexAgentBehaviorComponent, PtahButtonDirective, PtahIconButtonDirective, PtahFieldComponent, PtahInputDirective],
+  imports: [SettingsBusyDisabledDirective, LucideAngularModule, NgTemplateOutlet, CodexSignInBlockComponent, CodexApiKeyBlockComponent, AntigravityApiKeyBlockComponent, CodexAgentBehaviorComponent, PtahButtonDirective, PtahIconButtonDirective, PtahFieldComponent, PtahInputDirective],
   template: `
     <div class="space-y-4 text-sm" data-testid="connection-credentials">
       @switch (view()) {
@@ -136,13 +138,16 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
                 [class.bg-warning]="!connection().configured" aria-hidden="true"></span>
               {{ connection().configured ? connection().name + ' is signed in on this machine.' : connection().name + ' is not ready. Install it or sign in, then choose Check again.' }}
             </p>
-            <p class="text-xs text-base-content-muted">Sign-in is managed by the {{ connection().name }} CLI. No API key is stored on this machine. It runs as a chat and agent runtime only.</p>
+            <p class="text-xs text-base-content-muted">Sign-in is managed by the {{ connection().name }} CLI.{{ connection().id === 'antigravity-cli' ? '' : ' No API key is stored on this machine.' }} It runs as a chat and agent runtime only.</p>
             @if (!connection().configured && connection().id === 'copilot-cli') {
               <p class="text-xs text-base-content-muted">Install the Copilot CLI, launch <code>copilot</code> in a terminal, and run <code>/login</code>.</p>
             }
             <button type="button" ptahButton [busy]="busy() || externalBusy()" (click)="externalActionRequested.emit('cli-check')"
               data-testid="credentials-provider-session-check">{{ externalBusy() ? 'Checking…' : 'Check again' }}</button>
           </div>
+          @if (connection().id === 'antigravity-cli') {
+            <ptah-antigravity-api-key-block />
+          }
         }
         @case ('cli') {
           <div class="space-y-2 rounded border border-base-300 bg-base-200 p-3" data-testid="credentials-cli">
@@ -186,6 +191,7 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
                 data-testid="credentials-open-login">Sign in with Codex</button>
             }
           </div>
+          <ptah-codex-api-key-block />
           @defer (on viewport) {
             <ptah-codex-agent-behavior />
           } @placeholder {

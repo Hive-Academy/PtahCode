@@ -478,6 +478,45 @@ export interface TasksBoardResult {
   specsDirExists: boolean;
 }
 
+// ---------------------------------------------------------------------------
+// tasks:rows — refresh only the named rows (TASK_2026_2416, 0a.1-0a.3)
+// ---------------------------------------------------------------------------
+
+/** Most folder names one `tasks:rows` call accepts. */
+export const TASKS_ROWS_MAX_FOLDERS = 50;
+
+export interface TasksRowsParams extends TasksWorkspaceScopedParams {
+  /** 1..{@link TASKS_ROWS_MAX_FOLDERS} folder names, each a single path segment. */
+  folderNames: string[];
+}
+export interface TasksRowsResult {
+  /** Index rows for the named folders, with the effective (overlay) status. */
+  rows: TaskSpecSummary[];
+  /** Named folders that have no index row (deleted, or now excluded). */
+  missing: string[];
+}
+
+// ---------------------------------------------------------------------------
+// tasks:prScanStatus — last PR reconcile scan skip counts (TASK_2026_2416, 0a.7)
+// ---------------------------------------------------------------------------
+
+/** Skip reasons the drawer shows; `close-out-recorded` is not one of them. */
+export const TASK_PR_SKIP_REASONS = [
+  'no-session-link',
+  'no-branch',
+  'invalid-frontmatter',
+  'ineligible-status',
+] as const;
+export type TaskPrSkipReason = (typeof TASK_PR_SKIP_REASONS)[number];
+
+export type TasksPrScanStatusParams = TasksWorkspaceScopedParams;
+export interface TasksPrScanStatusResult {
+  /** Epoch ms of the last finished scan; `null` when none has run (or the host has no scan). */
+  lastScanAt: number | null;
+  /** Zero-filled counts per reason; `null` exactly when `lastScanAt` is `null`. */
+  skipped: Record<TaskPrSkipReason, number> | null;
+}
+
 export type TasksReindexParams = TasksWorkspaceScopedParams;
 export interface TasksReindexResult {
   success: boolean;
@@ -735,6 +774,11 @@ export interface TasksSaveViewsResult {
  */
 export interface TasksChangedNotification {
   workspaceRoot: string;
-  reason: 'watcher' | 'write' | 'reindex';
+  /**
+   * `'overlay'`: only the host merge overlay changed (close-out store or git
+   * merged evidence); no carrier changed. `folderNames` lists the affected
+   * task IDs, or is empty when unknown (TASK_2026_2412 D21).
+   */
+  reason: 'watcher' | 'write' | 'reindex' | 'overlay';
   folderNames?: string[];
 }

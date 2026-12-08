@@ -68,6 +68,7 @@ import {
 } from '@ptah-extension/shared/schemas';
 import {
   MAX_SAVED_TASK_VIEWS,
+  TASK_PR_SKIP_REASONS,
   TASK_STATUSES,
   labelKey,
   type RpcMethodName,
@@ -115,6 +116,11 @@ import {
   type TasksGetViewsResult,
   type TasksSaveViewsParams,
   type TasksSaveViewsResult,
+  type TasksRowsParams,
+  type TasksRowsResult,
+  type TasksPrScanStatusParams,
+  type TasksPrScanStatusResult,
+  type TaskPrSkipReason,
 } from '@ptah-extension/shared';
 import {
   TasksListParamsSchema,
@@ -136,8 +142,25 @@ import {
   TasksDoctorPlanParamsSchema,
   TasksGetViewsParamsSchema,
   TasksSaveViewsParamsSchema,
+  TasksRowsParamsSchema,
+  TasksPrScanStatusParamsSchema,
 } from './tasks-rpc.schema';
 import { isAuthorizedWorkspace } from '../utils/workspace-authorization';
+
+/**
+ * `TASK_END_TOKENS.PR_SCAN_STATUS` from `@ptah-extension/task-end-hook`,
+ * mirrored as the same `Symbol.for` key so this library does not import that
+ * one. The two strings must stay identical.
+ */
+const PR_SCAN_STATUS_TOKEN = Symbol.for('PtahTaskEndPrScanStatus');
+
+/** The part of `PrReconcileScanStatusHolder` that `tasks:prScanStatus` reads. */
+interface PrScanStatusReader {
+  get(workspaceRoot: string): {
+    readonly at: number;
+    readonly skipped: Readonly<Record<string, number>>;
+  } | null;
+}
 
 /** Which checkout a per-task read was admitted for (see `resolveTaskRoot`). */
 interface TaskRootAdmission {
@@ -305,6 +328,8 @@ export class TasksRpcHandlers {
     'tasks:doctorPlan',
     'tasks:getViews',
     'tasks:saveViews',
+    'tasks:rows',
+    'tasks:prScanStatus',
   ] as const satisfies readonly RpcMethodName[];
 
   constructor(
@@ -335,6 +360,12 @@ export class TasksRpcHandlers {
      */
     @inject(TASK_FOLDER_VISIBILITY_TOKEN, { isOptional: true })
     private readonly visibility: ITaskFolderVisibility | null = null,
+    /**
+     * Last PR reconcile scan per root (TASK_2026_2416, 0a.7). Optional and
+     * trailing: hosts without the task-end hook answer "not scanned".
+     */
+    @inject(PR_SCAN_STATUS_TOKEN, { isOptional: true })
+    private readonly prScanStatus: PrScanStatusReader | null = null,
   ) {
     // Push every derived-index change to all webviews.
     this.index.onDidChangeIndex((event) => {
@@ -362,6 +393,61 @@ export class TasksRpcHandlers {
     this.registerDoctorPlan();
     this.registerGetViews();
     this.registerSaveViews();
+    this.registerRows();
+    this.registerPrScanStatus();
+  }
+
+  /**
+   * `tasks:rows` — the index rows for the named folders only (0a.1-0a.3).
+   *
+   * Reads the same `index.list` as `tasks:list`, so each row carries the same
+   * effective status. A named folder with no row (deleted, or now excluded)
+   * is reported in `missing` so the board can drop it.
+   */
+  private registerRows(): void {
+    this.rpcHandler.registerMethod<TasksRowsParams, TasksRowsResult>(
+      'tasks:rows',
+      async (params) => {
+        const parsed = this.parse(TasksRowsParamsSchema, params);
+        const root = this.resolveRoot(parsed.workspaceRoot);
+        const wanted = [...new Set(parsed.folderNames)];
+        try {
+          await this.index.ensureStarted(root);
+          const { tasks } = await this.index.list(root);
+          const requested = new Set(wanted);
+          const rows = tasks.filter((task) => requested.has(task.folderName));
+          const found = new Set(rows.map((task) => task.folderName));
+          return {
+            rows,
+            missing: wanted.filter((name) => !found.has(name)),
+          };
+        } catch (error: unknown) {
+          throw this.sanitize(error, 'tasks:rows', 'Failed to read task rows.');
+        }
+      },
+    );
+  }
+
+  /**
+   * `tasks:prScanStatus` — the last PR reconcile scan's skip counts (0a.7),
+   * zero-filled over the four reasons the drawer shows. Unbound holder or no
+   * finished scan → `{ lastScanAt: null, skipped: null }`.
+   */
+  private registerPrScanStatus(): void {
+    this.rpcHandler.registerMethod<
+      TasksPrScanStatusParams,
+      TasksPrScanStatusResult
+    >('tasks:prScanStatus', async (params) => {
+      const parsed = this.parse(TasksPrScanStatusParamsSchema, params);
+      const root = this.resolveRoot(parsed.workspaceRoot);
+      const status = this.prScanStatus?.get(root) ?? null;
+      if (!status) return { lastScanAt: null, skipped: null };
+      const skipped = {} as Record<TaskPrSkipReason, number>;
+      for (const reason of TASK_PR_SKIP_REASONS) {
+        skipped[reason] = status.skipped[reason] ?? 0;
+      }
+      return { lastScanAt: status.at, skipped };
+    });
   }
 
   /**
@@ -1494,16 +1580,19 @@ export class TasksRpcHandlers {
     if (!root) {
       throw new RpcUserError('No workspace folder open.', 'WORKSPACE_NOT_OPEN');
     }
+    // Authorize the exact path that is read: `isPathWithinRoots` treats `\` as a
+    // separator on every OS, `path.resolve` does not on POSIX (PR #1703 review).
+    const normalized = normalizeWorkspaceRoot(root);
     if (
       requested !== undefined &&
-      !isAuthorizedWorkspace(requested, this.workspace)
+      !isAuthorizedWorkspace(normalized, this.workspace)
     ) {
       throw new RpcUserError(
         'Access denied: workspace path is not an open folder.',
         'UNAUTHORIZED_WORKSPACE',
       );
     }
-    return normalizeWorkspaceRoot(root);
+    return normalized;
   }
 
   /**

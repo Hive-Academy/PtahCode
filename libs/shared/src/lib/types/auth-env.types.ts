@@ -37,6 +37,70 @@ export interface AuthEnv {
 }
 
 /**
+ * Every {@link AuthEnv} key, as a runtime value.
+ *
+ * The type and this tuple are kept inseparable by
+ * {@link AUTH_ENV_KEYS_ARE_EXHAUSTIVE} below: adding a field to `AuthEnv`
+ * without adding it here is a compile error, and vice versa. Before this
+ * existed the same key space was re-listed by hand in four places
+ * (`auth-manager.ts`, `sdk-model-service.ts`, `provider-auth-resolver.ts`,
+ * `sdk-query-runner.service.ts`) and one of those copies had already fallen
+ * nine keys behind the type — see the `CHAT_AUTH_KEYS` comment in
+ * `provider-auth-resolver.ts`.
+ *
+ * Order is not significant; nothing may depend on it.
+ */
+export const AUTH_ENV_KEYS = [
+  'ANTHROPIC_API_KEY',
+  'ANTHROPIC_BASE_URL',
+  'ANTHROPIC_AUTH_TOKEN',
+  'ANTHROPIC_DEFAULT_SONNET_MODEL',
+  'ANTHROPIC_DEFAULT_OPUS_MODEL',
+  'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+  'ANTHROPIC_DEFAULT_SONNET_MODEL_NAME',
+  'ANTHROPIC_DEFAULT_OPUS_MODEL_NAME',
+  'ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME',
+  'ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION',
+  'ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION',
+  'ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION',
+  'ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES',
+  'ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES',
+  'ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES',
+] as const satisfies readonly (keyof AuthEnv)[];
+
+/** One {@link AuthEnv} key. Derived from {@link AUTH_ENV_KEYS}, never restated. */
+export type AuthEnvKey = (typeof AUTH_ENV_KEYS)[number];
+
+/**
+ * `true` only when `A` and `B` are the same union in both directions.
+ *
+ * A plain `extends` check in one direction would accept a tuple that is
+ * missing a key (or that names one `AuthEnv` does not have, though
+ * `satisfies` above already rejects that).
+ */
+type MutuallyExhaustive<A, B> = [A] extends [B]
+  ? [B] extends [A]
+    ? true
+    : never
+  : never;
+
+/**
+ * Compile-time proof that {@link AUTH_ENV_KEYS} covers `keyof AuthEnv`
+ * exactly. A missing key makes this `never` and fails the build.
+ *
+ * Deliberately `export`ed: as an unused local it would trip `noUnusedLocals`
+ * and break the very build it exists to protect.
+ *
+ * NOT sufficient on its own — a union collapses duplicates, so listing one
+ * key twice and omitting another passes both this check and a length check.
+ * `auth-env.types.spec.ts` asserts distinctness for that case.
+ */
+export const AUTH_ENV_KEYS_ARE_EXHAUSTIVE: MutuallyExhaustive<
+  AuthEnvKey,
+  keyof AuthEnv
+> = true;
+
+/**
  * Capability names the SDK queries against
  * `ANTHROPIC_DEFAULT_<TIER>_MODEL_SUPPORTED_CAPABILITIES`.
  */

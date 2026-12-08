@@ -14,6 +14,7 @@
  */
 import type { AuthEnv } from '@ptah-extension/shared';
 import { buildTierEnvDefaults } from './sdk-model-service';
+import { BUILD_SAFE_ENV_PLATFORM_NAMES } from './host-env-allowlist';
 
 function isLocalProxyUrl(url: string): boolean {
   return /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(
@@ -46,39 +47,29 @@ export function experimentalBetaEnv(
 export function buildSafeEnv(
   authEnv: AuthEnv,
 ): Record<string, string | undefined> {
+  // Derived from the shared list in `host-env-allowlist.ts` rather than from
+  // an inline literal, so the allowlist and this function cannot drift. The
+  // emitted key set is EXACTLY what it has always been: each name is
+  // present even when the host does not set it, because callers may test
+  // presence with `in`.
+  //
+  // Deliberately NOT widened to the full `hostEnvAllowlist()` here. That
+  // union adds the certified-launch proxy and certificate names
+  // (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `SSL_CERT_*`,
+  // `NODE_EXTRA_CA_CERTS`), and forwarding them to these lanes is a
+  // behaviour change with a real failure mode: on a machine with
+  // `HTTP_PROXY` set and no loopback exemption in `NO_PROXY`, a proxy-aware
+  // CLI could route its `127.0.0.1` translation-proxy traffic through the
+  // corporate proxy. #1715's PR-1 is foundations with no behaviour change,
+  // so the widening belongs to the batch that migrates these consumers on
+  // purpose and can test that case. `hostEnvAllowlist()` is exported and
+  // ready for it.
+  const platform: Record<string, string | undefined> = {};
+  for (const name of BUILD_SAFE_ENV_PLATFORM_NAMES) {
+    platform[name] = process.env[name];
+  }
   return {
-    PATH: process.env['PATH'],
-    HOME: process.env['HOME'],
-    USERPROFILE: process.env['USERPROFILE'],
-    TMPDIR: process.env['TMPDIR'],
-    TEMP: process.env['TEMP'],
-    TMP: process.env['TMP'],
-    APPDATA: process.env['APPDATA'],
-    LOCALAPPDATA: process.env['LOCALAPPDATA'],
-    SystemRoot: process.env['SystemRoot'],
-    COMSPEC: process.env['COMSPEC'],
-    HOMEDRIVE: process.env['HOMEDRIVE'],
-    HOMEPATH: process.env['HOMEPATH'],
-    windir: process.env['windir'],
-    PROGRAMFILES: process.env['PROGRAMFILES'],
-    'PROGRAMFILES(X86)': process.env['PROGRAMFILES(X86)'],
-    PROGRAMDATA: process.env['PROGRAMDATA'],
-    CommonProgramFiles: process.env['CommonProgramFiles'],
-    NUMBER_OF_PROCESSORS: process.env['NUMBER_OF_PROCESSORS'],
-    PROCESSOR_ARCHITECTURE: process.env['PROCESSOR_ARCHITECTURE'],
-    OS: process.env['OS'],
-    NODE_OPTIONS: process.env['NODE_OPTIONS'],
-    NODE_PATH: process.env['NODE_PATH'],
-    NODE_ENV: process.env['NODE_ENV'],
-    npm_config_prefix: process.env['npm_config_prefix'],
-    npm_config_cache: process.env['npm_config_cache'],
-    XDG_CONFIG_HOME: process.env['XDG_CONFIG_HOME'],
-    XDG_DATA_HOME: process.env['XDG_DATA_HOME'],
-    XDG_CACHE_HOME: process.env['XDG_CACHE_HOME'],
-    LANG: process.env['LANG'],
-    LC_ALL: process.env['LC_ALL'],
-    TERM: process.env['TERM'],
-    SHELL: process.env['SHELL'],
+    ...platform,
     ...buildTierEnvDefaults(authEnv),
     ...authEnv,
     ...experimentalBetaEnv(authEnv.ANTHROPIC_BASE_URL),

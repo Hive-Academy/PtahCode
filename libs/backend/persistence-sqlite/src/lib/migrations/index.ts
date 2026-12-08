@@ -118,6 +118,7 @@ import { sql as sql0087TaskCloseOutLearning } from './0087_task_close_out_learni
 import { sql as sql0088MemoryOwner } from './0088_memory_owner';
 import { sql as sql0089LaneOutcomeLimitReset } from './0089_lane_outcome_limit_reset';
 import { sql as sql0090TaskCloseOutLinked } from './0090_task_close_out_linked';
+import { sql as sql0091TaskSpecsExcluded } from './0091_task_specs_excluded';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 
 export interface Migration {
@@ -588,5 +589,10 @@ export const MIGRATIONS: readonly Migration[] = [
     version: 90,
     name: '0090_task_close_out_linked',
     sql: sql0090TaskCloseOutLinked,
+  },
+  {
+    version: 91,
+    name: '0091_task_specs_excluded',
+    sql: sql0091TaskSpecsExcluded,
   },
 ];

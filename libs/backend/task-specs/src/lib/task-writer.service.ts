@@ -133,6 +133,35 @@ export type AdoptFolderResult =
  * included. `workspaceRoot` is normalised with `normalizeWorkspaceRoot`, the
  * same key `TaskIndexService` uses for its change events.
  */
+/**
+ * Per-call options for writes a bulk caller makes into a root that must stay
+ * out of the task index (the hygiene worktree of a doctor batch).
+ */
+export interface CarrierWriteOptions {
+  /**
+   * `false` skips the index notification for this write. The carrier is still
+   * written and round-trip validated; the caller owns any later notify. The
+   * hygiene batch uses it so its throwaway worktree root never starts an index,
+   * a watcher or a transition detector pass.
+   */
+  notify?: boolean;
+}
+
+export type ReplaceCarrierResult =
+  | { success: true; task: TaskSpecSummary }
+  | {
+      success: false;
+      error: {
+        code:
+          | 'INVALID_PARAMS'
+          | 'TASK_NOT_FOUND'
+          | 'TASK_CONFLICT'
+          | 'INVALID_CARRIER'
+          | 'WRITE_FAILED';
+        message: string;
+      };
+    };
+
 export interface TaskWritesSettledEvent {
   workspaceRoot: string;
 }
@@ -888,6 +917,7 @@ export class TaskWriterService {
     workspaceRoot: string,
     folderName: string,
     input: AdoptFolderInput,
+    options: CarrierWriteOptions = {},
   ): Promise<AdoptFolderResult> {
     if (!folderName || folderName.trim().length === 0) {
       return {
@@ -904,7 +934,7 @@ export class TaskWriterService {
 
     const root = normalizeWorkspaceRoot(workspaceRoot);
     return this.trackWrite(root, () =>
-      this.adoptValidated(root, folderName, input),
+      this.adoptValidated(root, folderName, input, options.notify !== false),
     );
   }
 
@@ -913,6 +943,7 @@ export class TaskWriterService {
     root: string,
     folderName: string,
     input: AdoptFolderInput,
+    notify: boolean,
   ): Promise<AdoptFolderResult> {
     const folderPath = path.join(root, '.ptah', 'specs', folderName);
     const carrier = path.join(folderPath, CARRIER_FILE);
@@ -951,6 +982,7 @@ export class TaskWriterService {
           executor: input.executor,
           statusInferred: input.statusInferred,
         }),
+        notify,
       );
     } catch (error: unknown) {
       this.logger.error(
@@ -975,10 +1007,116 @@ export class TaskWriterService {
     root: string,
     folderName: string,
     content: string,
+    notify = true,
   ): Promise<CarrierWriteResult> {
     const written = await this.writeCarrierFile(root, folderName, content);
-    if (written.success) await this.notify(root, folderName);
+    if (written.success && notify) await this.notify(root, folderName);
     return written;
+  }
+
+  /**
+   * Replace a whole carrier with caller-computed bytes (doctor repairs).
+   *
+   * Same conflict rule as {@link patchCarrier}: the file on disk must still be
+   * byte-identical to `expectedRaw`, read again right before the write, or the
+   * call refuses with `TASK_CONFLICT` and writes nothing. `nextRaw` must parse
+   * as a task first; a repair that would leave the folder excluded is refused
+   * as `INVALID_CARRIER` before any byte changes. Writes to one carrier are
+   * serialised with the metadata funnel through `carrierMutations`.
+   */
+  async replaceCarrier(
+    workspaceRoot: string,
+    folderName: string,
+    expectedRaw: string,
+    nextRaw: string,
+    options: CarrierWriteOptions = {},
+  ): Promise<ReplaceCarrierResult> {
+    if (!isSingleTaskPathSegment(folderName)) {
+      return {
+        success: false,
+        error: { code: 'INVALID_PARAMS', message: 'folderName must be a single path segment.' },
+      };
+    }
+    const parsed = parseTaskFile(folderName, nextRaw);
+    if (parsed.kind !== 'task') {
+      return {
+        success: false,
+        error: {
+          code: 'INVALID_CARRIER',
+          message: `The replacement task.md for '${folderName}' does not parse (${parsed.excluded.reason}).`,
+        },
+      };
+    }
+
+    const root = normalizeWorkspaceRoot(workspaceRoot);
+    const carrier = path.join(root, '.ptah', 'specs', folderName, CARRIER_FILE);
+    return this.trackWrite(root, async () => {
+      const absolute = path.resolve(await this.fs.realpath(carrier).catch(() => carrier));
+      const key = process.platform === 'win32' ? absolute.toLowerCase() : absolute;
+      const previous = carrierMutations.get(key) ?? Promise.resolve();
+      const operation = previous.then(() =>
+        this.replaceCarrierBytes(carrier, folderName, expectedRaw, nextRaw, parsed.task),
+      );
+      const settled = operation.then(() => undefined, () => undefined);
+      carrierMutations.set(key, settled);
+      try {
+        const result = await operation;
+        if (result.success && options.notify !== false) await this.notify(root, folderName);
+        return result;
+      } finally {
+        if (carrierMutations.get(key) === settled) carrierMutations.delete(key);
+      }
+    });
+  }
+
+  private async replaceCarrierBytes(
+    carrier: string,
+    folderName: string,
+    expectedRaw: string,
+    nextRaw: string,
+    task: TaskSpecSummary,
+  ): Promise<ReplaceCarrierResult> {
+    let current: string;
+    try {
+      if (!(await this.fs.exists(carrier))) {
+        return {
+          success: false,
+          error: { code: 'TASK_NOT_FOUND', message: `Task '${folderName}' has no task.md.` },
+        };
+      }
+      current = await this.fs.readFile(carrier);
+    } catch (error: unknown) {
+      this.logger.error(
+        '[task-specs] replaceCarrier read failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      return {
+        success: false,
+        error: { code: 'WRITE_FAILED', message: 'Failed to read task.md.' },
+      };
+    }
+    if (current !== expectedRaw) {
+      return {
+        success: false,
+        error: {
+          code: 'TASK_CONFLICT',
+          message: `task.md for '${folderName}' changed since it was previewed; nothing was written.`,
+        },
+      };
+    }
+    try {
+      await this.fs.writeFile(carrier, nextRaw);
+    } catch (error: unknown) {
+      this.logger.error(
+        '[task-specs] replaceCarrier write failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      return {
+        success: false,
+        error: { code: 'WRITE_FAILED', message: 'Failed to write task.md.' },
+      };
+    }
+    return { success: true, task };
   }
 
   /**

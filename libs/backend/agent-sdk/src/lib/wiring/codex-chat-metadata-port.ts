@@ -20,8 +20,13 @@ export function createCodexChatMetadataPort(
           messageCount: row?.codexMessageCount ?? 0,
         };
       },
-      persistUsage: (sessionId, checkpoint, duration) =>
-        usageStore.updateCodexUsageCheckpoint(sessionId, checkpoint, duration),
+      persistUsage: (sessionId, checkpoint, duration, attribution) =>
+        usageStore.updateCodexUsageCheckpoint(
+          sessionId,
+          checkpoint,
+          duration,
+          attribution,
+        ),
       persistDuration: (sessionId, duration) =>
         usageStore.updateCodexTurnDuration(sessionId, duration),
     } satisfies Pick<

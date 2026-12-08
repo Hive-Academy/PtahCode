@@ -175,6 +175,44 @@ const DENSE_DETAIL_ITEMS = 8;
                 }
               </dl>
             }
+            @if (usage.spendRows; as rows) {
+              @if (rows.length > 0) {
+                <table class="w-full text-[11px] tabular-nums" data-testid="plan-limit-spend">
+                  <caption class="sr-only">{{ c.title }} API-key spend by period</caption>
+                  <thead class="text-base-content-muted">
+                    <tr>
+                      <th scope="col" class="pb-1 text-left font-normal">Period</th>
+                      <th scope="col" class="pb-1 text-right font-normal">Cost</th>
+                      <th scope="col" class="pb-1 text-right font-normal">Input</th>
+                      <th scope="col" class="pb-1 text-right font-normal">Output</th>
+                      <th scope="col" class="pb-1 text-right font-normal">Cache read</th>
+                      <th scope="col" class="pb-1 text-right font-normal">Cache write</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (row of rows; track row.key) {
+                      <tr [attr.data-period]="row.key">
+                        <th scope="row" class="text-left font-normal text-base-content-muted">{{ row.label }}</th>
+                        <td
+                          class="text-right text-sm font-semibold"
+                          [class.text-base-content-muted]="row.costMuted"
+                          [class.font-normal]="row.costMuted"
+                          [attr.title]="row.costTitle"
+                          data-testid="plan-limit-spend-cost"
+                        >@if (row.lowerBound) {<span aria-hidden="true">≥ </span><span class="sr-only">at least </span>}{{ row.cost }}</td>
+                        <td class="text-right">{{ row.inputTokens }}</td>
+                        <td class="text-right">{{ row.outputTokens }}</td>
+                        <td class="text-right">{{ row.cacheReadTokens }}</td>
+                        <td class="text-right">{{ row.cacheWriteTokens }}</td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              }
+            }
+            @if (usage.spendNote) {
+              <p class="text-[11px] text-base-content-muted" data-testid="plan-limit-spend-note">{{ usage.spendNote }}</p>
+            }
           </div>
         }
       } @else if (c.pools.length > 0) {

@@ -1717,3 +1717,23 @@ describe('native Anthropic valuation', () => {
       .toMatchObject({ totalCost: 0.0001, costBasis: 'estimated' });
   });
 });
+
+describe('Codex API-key pricing (issue #1583)', () => {
+  const tokens = { input: 1000, output: 500 };
+  const apiKey = { billingMode: 'api-key' as const, cacheSemantics: 'disjoint' as const };
+
+  it('leaves an unknown Codex model unpriced on an API key, never a zero cost', () => {
+    expect(calculateExactMessageCost('gpt-future-unpriced', tokens, apiKey)).toEqual({
+      totalCost: null,
+      costBasis: 'unknown',
+      pricingCoverage: 'none',
+      costUnavailableReason: 'rate-missing',
+    });
+  });
+
+  it('prices a rate-card Codex model on an API key as an estimate', () => {
+    const result = calculateExactMessageCost('gpt-6-sol', tokens, apiKey);
+    expect(result.costBasis).toBe('estimated');
+    expect(result.totalCost).toBeGreaterThan(0);
+  });
+});

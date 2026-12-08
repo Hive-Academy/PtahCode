@@ -50,6 +50,8 @@ export interface CodexChatSession {
   readonly profile: CodexExecutionProfile;
   readonly usageOwner: CodexSessionUsageOwner;
   readonly billingMode: 'subscription' | 'api-key' | 'unknown';
+  /** Owner key of an API-key home (issue #1583); absent otherwise. */
+  readonly ownerKey?: string;
   messageCount: number;
   readonly sink: CodexChatApprovalSink;
   readonly scope: CodexChatScope;

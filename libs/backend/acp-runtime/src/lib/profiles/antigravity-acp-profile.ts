@@ -55,6 +55,10 @@ import type {
 const SIGN_IN_HINT = 'Run agy once in a terminal to sign in.';
 const JSONRPC_INVALID_PARAMS = -32602;
 const EFFORT_CONFIG_ID = 'thought_level';
+/** The env var agy reads a Gemini Developer API key from. */
+const GEMINI_API_KEY_ENV = 'GEMINI_API_KEY';
+/** agy's advertised ACP auth method for {@link GEMINI_API_KEY_ENV}. */
+const GEMINI_API_KEY_AUTH_METHOD = 'gemini-api-key';
 
 /** The effort suffix of an `agy models` id; such an id needs no `thought_level`. */
 const MODEL_EFFORT_SUFFIX = /-(?:low|medium|high|xhigh|max)$/;
@@ -280,6 +284,18 @@ export function antigravityInstructionsMeta(
   return { antigravity: { systemPrompt: { append: instructions } } };
 }
 
+/**
+ * The {@link AcpSessionOptions.apiKeyEnv} for a Gemini API key the user
+ * stored for Antigravity, or `undefined` when there is none (blank counts as
+ * none), so agy keeps its own sign-in.
+ */
+export function antigravityApiKeyEnv(
+  key: string | null | undefined,
+): Readonly<Record<string, string>> | undefined {
+  const trimmed = key?.trim();
+  return trimmed ? { [GEMINI_API_KEY_ENV]: trimmed } : undefined;
+}
+
 export const antigravityAcpProfile: AcpVendorProfile = {
   vendor: 'antigravity',
   displayName: 'Antigravity',
@@ -287,8 +303,20 @@ export const antigravityAcpProfile: AcpVendorProfile = {
   cancelBehavior: 'await-reply',
   effortConfigId: EFFORT_CONFIG_ID,
 
+  /**
+   * `gemini-api-key` (advertised by agy 1.5.13, `antigravity-p2-handshake.ndjson`)
+   * only when the caller supplied a stored Gemini key; otherwise no
+   * `authenticate` attempt, so agy keeps its own OAuth sign-in.
+   */
+  authMethod: (options: AcpSessionOptions): string | undefined =>
+    options.apiKeyEnv?.[GEMINI_API_KEY_ENV] ? GEMINI_API_KEY_AUTH_METHOD : undefined,
+
   buildSpawn(options: AcpSessionOptions): AcpSpawnSpec {
     const windows = process.platform === 'win32';
+    const set: Record<string, string> = {
+      ...(options.apiKeyEnv ?? {}),
+      ...(windows ? { NODE_PTY_USE_CONPTY: '0' } : {}),
+    };
     return {
       args: [
         'acp',
@@ -299,12 +327,10 @@ export const antigravityAcpProfile: AcpVendorProfile = {
           ? ['--add-dir', options.workingDirectory]
           : []),
       ],
-      ...(windows
-        ? {
-            env: { mode: 'merge' as const, set: { NODE_PTY_USE_CONPTY: '0' } },
-            needsConsole: true,
-          }
+      ...(Object.keys(set).length > 0
+        ? { env: { mode: 'merge' as const, set } }
         : {}),
+      ...(windows ? { needsConsole: true } : {}),
     };
   },
 

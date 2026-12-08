@@ -124,6 +124,9 @@ export const sessionUsageContributionSchema = z
   .object({
     phaseKind: z.enum(PHASE_KINDS).nullable().optional(),
     executorType: (z.enum(['sdk-subagent', 'session', 'lane']) satisfies z.ZodType<UsageExecutorType>).nullable().optional(),
+    /** Owner attribution captured at run start; the spend ledger needs it for API-key rows. */
+    ownerKey: Identifier.nullable().optional(),
+    billingMode: z.enum(['subscription', 'api-key', 'unknown']).optional(),
     /** The Ptah session the usage belongs to (the lane's own session for lanes). */
     sessionId: Identifier,
     producer: z.enum(SESSION_USAGE_PRODUCERS),

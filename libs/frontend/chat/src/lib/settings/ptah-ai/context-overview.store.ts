@@ -16,7 +16,6 @@ import {
 } from '@ptah-extension/shared';
 import type { PtahInstrumentBandSegment } from '@ptah-extension/ui';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
-import { laneGuardFromConfig } from './lane-guards-settings.logic';
 
 type Segment = PtahInstrumentBandSegment;
 const TIMEOUT_MS = 10_000;
@@ -63,7 +62,6 @@ export class ContextOverviewStore {
       value: 'Not set',
       tone: 'idle',
     },
-    { id: 'lane-guards', label: 'Lane guards', value: 'Not set', tone: 'idle' },
     { id: 'routing', label: 'Routing', value: 'Not set', tone: 'idle' },
     {
       id: 'close-rotation',
@@ -126,9 +124,8 @@ export class ContextOverviewStore {
     const done = this.tasks.add();
     this.pending.set(true);
     try {
-      const [budget, guards, routing, rotation] = await Promise.all([
+      const [budget, routing, rotation] = await Promise.all([
         this.readBudget(),
-        this.readGuards(),
         this.readToggle('routing', 'Routing', 'agentOrchestration.hostRouting'),
         this.readToggle(
           'close-rotation',
@@ -136,7 +133,7 @@ export class ContextOverviewStore {
           'agentOrchestration.laneRotation',
         ),
       ]);
-      this.values.set([budget[0], guards, routing, rotation, budget[1]]);
+      this.values.set([budget[0], routing, rotation, budget[1]]);
       this.pending.set(false);
     } finally {
       done();
@@ -168,30 +165,6 @@ export class ContextOverviewStore {
     } catch {
       // degradation-audit: reported - this segment displays Unavailable with a warning tone.
       return unavailable(id, label);
-    }
-  }
-
-  private async readGuards(): Promise<Segment> {
-    try {
-      const response = await this.rpc.call('agent:getConfig', undefined, {
-        timeout: TIMEOUT_MS,
-      });
-      if (!response.isSuccess())
-        return unavailable('lane-guards', 'Lane guards');
-      const stopAt = laneGuardFromConfig(
-        'laneRepeatCallStopAt',
-        response.data.laneRepeatCallStopAt,
-      );
-      return {
-        id: 'lane-guards',
-        label: 'Lane guards',
-        value: `Handoff at ${stopAt}`,
-        meta: 'Repeated calls',
-        tone: 'ok',
-      };
-    } catch {
-      // degradation-audit: reported - this segment displays Unavailable with a warning tone.
-      return unavailable('lane-guards', 'Lane guards');
     }
   }
 

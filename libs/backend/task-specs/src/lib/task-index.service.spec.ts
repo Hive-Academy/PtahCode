@@ -9,6 +9,7 @@
  */
 import 'reflect-metadata';
 import * as path from 'path';
+import { DatabaseSync } from 'node:sqlite';
 import { container } from 'tsyringe';
 import {
   FileType,
@@ -29,10 +30,16 @@ import {
 import { normalizeWorkspaceRoot } from './normalize-workspace-root';
 import { TaskScannerService } from './task-scanner.service';
 import { TASK_SPECS_TOKENS } from './di/tokens';
+import type { GitTaskEvidence } from './git-evidence/git-evidence-classifier';
 import {
   InMemoryTaskIndexStore,
+  SqliteTaskIndexStore,
   type ITaskIndexStore,
 } from './task-index.store';
+import {
+  MIGRATIONS,
+  type SqliteConnectionService,
+} from '@ptah-extension/persistence-sqlite';
 import {
   TaskIndexService,
   type TaskIndexChangeEvent,
@@ -386,7 +393,7 @@ describe('TaskIndexService.notifyStatusOverlayChanged start gate', () => {
     const events: TaskIndexChangeEvent[] = [];
     service.onDidChangeIndex((e) => events.push(e));
 
-    service.notifyStatusOverlayChanged(ROOT, 'TASK_2026_001');
+    service.notifyStatusOverlayChanged(ROOT, ['TASK_2026_001']);
     await flush();
 
     expect(service.isStarted(ROOT)).toBe(false);
@@ -405,7 +412,7 @@ describe('TaskIndexService.notifyStatusOverlayChanged start gate', () => {
     const events: TaskIndexChangeEvent[] = [];
     service.onDidChangeIndex((e) => events.push(e));
 
-    service.notifyStatusOverlayChanged(ROOT, 'TASK_2026_001');
+    service.notifyStatusOverlayChanged(ROOT, ['TASK_2026_001']);
 
     expect(service.isStarted(ROOT)).toBe(true);
     expect(events).toHaveLength(1);
@@ -415,6 +422,41 @@ describe('TaskIndexService.notifyStatusOverlayChanged start gate', () => {
         folderNames: ['TASK_2026_001'],
       }),
     );
+    service.dispose();
+  });
+
+  // PR #1703 review: git evidence notifies upper-cased IDs; the chat inspector
+  // matches `folderNames` against the folder name exactly.
+  it('maps upper-cased overlay IDs to listed folder names and passes unknown IDs through', async () => {
+    const fs = new FakeFs();
+    fs.setFile(carrier('TASK_2026_001_9efb'), validTask('TASK_2026_001_9efb'));
+    const service = buildService(fs);
+    await service.ensureStarted(ROOT);
+    const events: TaskIndexChangeEvent[] = [];
+    service.onDidChangeIndex((e) => events.push(e));
+
+    service.notifyStatusOverlayChanged(ROOT, ['TASK_2026_001_9EFB', 'TASK_2026_404']);
+
+    expect(events).toEqual([
+      expect.objectContaining({ folderNames: ['TASK_2026_001_9efb', 'TASK_2026_404'], reason: 'overlay' }),
+    ]);
+    service.dispose();
+  });
+
+  it('widens to the whole root when the folder lookup fails', async () => {
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const { service, store } = buildServiceWithParts(fs);
+    await service.ensureStarted(ROOT);
+    jest.spyOn(store, 'listByWorkspace').mockImplementation(() => {
+      throw new Error('store closed');
+    });
+    const events: TaskIndexChangeEvent[] = [];
+    service.onDidChangeIndex((e) => events.push(e));
+
+    service.notifyStatusOverlayChanged(ROOT, ['TASK_2026_001']);
+
+    expect(events).toEqual([expect.objectContaining({ folderNames: [], reason: 'overlay' })]);
     service.dispose();
   });
 
@@ -430,13 +472,14 @@ describe('TaskIndexService.notifyStatusOverlayChanged start gate', () => {
     const events: TaskIndexChangeEvent[] = [];
     service.onDidChangeIndex((e) => events.push(e));
 
-    service.notifyStatusOverlayChanged(ROOT, 'TASK_2026_001');
+    service.notifyStatusOverlayChanged(ROOT, ['TASK_2026_001']);
 
     expect(events).toHaveLength(1);
     expect(events[0]).toEqual(
       expect.objectContaining({
         workspaceRoot: normalizeWorkspaceRoot(ROOT),
         folderNames: ['TASK_2026_001'],
+        reason: 'overlay',
       }),
     );
     service.dispose();
@@ -1987,6 +2030,52 @@ describe('TaskIndexService.getDetail', () => {
     expect(await service.getDetail(ROOT, id)).toMatchObject({ status: 'done', carrierStatus: 'in_review' });
     service.dispose();
   });
+
+  // TASK_2026_2412 0d.1, 0d.3, 0d.4: git-only evidence, carrier untouched.
+  it('projects strong git evidence as done with mergedEvidence; weak and indeterminate stay', async () => {
+    const fs = new FakeFs();
+    const ids = ['TASK_2026_001', 'TASK_2026_002', 'TASK_2026_003_ab'];
+    for (const id of ids) {
+      fs.setFile(carrier(id), validTask(id).replace('status: backlog', 'status: in_review'));
+    }
+    const commit = { shortSha: 'abc1234', date: '2026-12-01', subject: 'feat: x', prNumber: 12, kind: 'implementation' as const };
+    const git = new Map<string, GitTaskEvidence>([
+      ['TASK_2026_001', { taskId: 'TASK_2026_001', verdict: 'merged', strength: 'weak', commits: [commit], mergedBy: commit }],
+      ['TASK_2026_002', { taskId: 'TASK_2026_002', verdict: 'indeterminate', strength: null, commits: [commit], mergedBy: null }],
+      ['TASK_2026_003_AB', { taskId: 'TASK_2026_003_AB', verdict: 'merged', strength: 'strong', commits: [commit], mergedBy: commit }],
+    ]);
+    const logger = makeLogger();
+    const service = new TaskIndexService(logger, fs as unknown as IFileSystemProvider,
+      new TaskScannerService(fs as unknown as IFileSystemProvider, logger),
+      new InMemoryTaskIndexStore(logger), undefined,
+      { mergedTaskIds: () => new Set<string>(), gitEvidence: () => git });
+    const byId = new Map((await service.list(ROOT)).tasks.map((t) => [t.id, t]));
+    expect(byId.get('TASK_2026_001')).toMatchObject({ status: 'in_review' });
+    expect(byId.get('TASK_2026_001')?.mergedEvidence).toBeUndefined();
+    expect(byId.get('TASK_2026_002')).toMatchObject({ status: 'in_review' });
+    expect(byId.get('TASK_2026_003_ab')).toMatchObject({
+      status: 'done', carrierStatus: 'in_review',
+      mergedEvidence: { sha: 'abc1234', date: '2026-12-01', subject: 'feat: x', prNumber: 12 },
+    });
+    expect(service.mergeKnowledge(ROOT, 'TASK_2026_003_ab')).toBe('git');
+    expect(await service.getDetail(ROOT, 'TASK_2026_003_ab')).toMatchObject({ status: 'done', mergedEvidence: { sha: 'abc1234' } });
+    // Carrier bytes unchanged (0d.3): nothing wrote a task.md.
+    expect(fs.writes.filter((p) => p.endsWith('task.md'))).toEqual([]);
+    service.dispose();
+  });
+
+  it('falls back to the close-out set when the git evidence provider throws (0d.8)', async () => {
+    const fs = new FakeFs();
+    const id = 'TASK_2026_001';
+    fs.setFile(carrier(id), validTask(id).replace('status: backlog', 'status: in_review'));
+    const logger = makeLogger();
+    const service = new TaskIndexService(logger, fs as unknown as IFileSystemProvider,
+      new TaskScannerService(fs as unknown as IFileSystemProvider, logger),
+      new InMemoryTaskIndexStore(logger), undefined,
+      { mergedTaskIds: () => new Set([id]), gitEvidence: () => { throw new Error('boom'); } });
+    expect((await service.list(ROOT)).tasks[0]).toMatchObject({ status: 'done' });
+    service.dispose();
+  });
   it.each(['TASK_2026_123_ABC', 'TASK_2026_123_ab_cd'])(
     'reads every board-listed folder %s',
     async (folder) => {
@@ -2302,5 +2391,59 @@ describe('task folder read and listing', () => {
     const service = buildService(fs);
     expect((await service.readFolderMarkdown(ROOT, 'TASK_2026_001', 'task.md')).state).toBe('unreadable');
     service.dispose();
+  });
+});
+
+describe('TaskIndexService restart without a full scan (TASK_2026_2416, 0a.6)', () => {
+  /** better-sqlite3-shaped connection over node:sqlite, open from the start. */
+  function connectionOver(db: DatabaseSync): SqliteConnectionService {
+    return {
+      isOpen: true,
+      db: {
+        prepare: (sql: string) => db.prepare(sql),
+        transaction: (fn: () => unknown) => () => {
+          db.exec('BEGIN');
+          try {
+            const result = fn();
+            db.exec('COMMIT');
+            return result;
+          } catch (error) {
+            db.exec('ROLLBACK');
+            throw error;
+          }
+        },
+      },
+    } as unknown as SqliteConnectionService;
+  }
+
+  it('lists the excluded folders the previous session wrote', async () => {
+    const db = new DatabaseSync(':memory:');
+    for (const version of [29, 31, 91]) {
+      db.exec(MIGRATIONS.find((m) => m.version === version)?.sql ?? '');
+    }
+    const root = normalizeWorkspaceRoot(ROOT);
+    const excluded = [
+      { folderName: 'TASK_2026_003', reason: 'no_carrier' as const },
+      { folderName: 'TASK_2026_004', reason: 'yaml_unparseable' as const },
+    ];
+    // Previous session: a full scan wrote rows and excluded folders.
+    new SqliteTaskIndexStore(makeLogger(), connectionOver(db)).replaceWorkspace(root, [], excluded);
+
+    // This session: a fresh store over the same database whose first full
+    // scan cannot write (store not ready), so the board reads persisted meta.
+    const fs = new FakeFs();
+    seedTwoValidOneExcluded(fs);
+    const logger = makeLogger();
+    const store = new SqliteTaskIndexStore(logger, connectionOver(db));
+    jest.spyOn(store, 'isReady').mockReturnValue(false);
+    const replace = jest.spyOn(store, 'replaceWorkspace');
+    const service = buildServiceWith(fs, logger, store);
+
+    const result = await service.list(ROOT);
+    expect(replace).not.toHaveBeenCalled();
+    expect(result.excluded).toEqual(excluded);
+    expect(result.excludedCount).toBe(2);
+    service.dispose();
+    db.close();
   });
 });

@@ -49,6 +49,7 @@ import {
 } from '@ptah-extension/platform-core';
 import {
   antigravityAcpProfile,
+  antigravityApiKeyEnv,
   antigravitySkipsPermissions,
 } from '@ptah-extension/acp-runtime';
 import {
@@ -62,7 +63,10 @@ import {
   acpProfileEfforts,
   createProviderSessionLaneHandle,
 } from './provider-session/provider-session-lane-handle';
-import type { Logger } from '@ptah-extension/vscode-core';
+import type { IAuthSecretsService, Logger } from '@ptah-extension/vscode-core';
+
+/** The provider id the Gemini API key is stored under (`auth:setApiKey`). */
+const ANTIGRAVITY_PROVIDER_ID = 'antigravity';
 
 /** Values agy accepts as an effort (ACP `thought_level`, model-id suffix). Anything else is dropped. */
 const AGY_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -244,11 +248,16 @@ export class AntigravityCliAdapter implements CliAdapter {
    *   rival-CLI launch (TASK_2026_367). The ACP lane handle reports a missing
    *   spawner as the lane's one error.
    * @param acp - ACP seams for specs and live recordings; production passes none.
+   * @param authSecrets - Reads the Gemini API key the user stored for
+   *   `antigravity` (`auth:setApiKey`). Each lane reads it at spawn, so a key
+   *   set or removed later applies to the next lane. Absent or no stored key:
+   *   agy uses its own sign-in.
    */
   constructor(
     private readonly spawner?: IProcessSpawner,
     private readonly logger?: Logger,
     private readonly acp: AntigravityAcpSeam = {},
+    private readonly authSecrets?: Pick<IAuthSecretsService, 'getProviderKey'>,
   ) {}
 
   async detect(): Promise<CliDetectionResult> {
@@ -398,12 +407,18 @@ export class AntigravityCliAdapter implements CliAdapter {
             isAgyEffort(options.reasoningEffort) ? options.reasoningEffort : undefined,
           )
         : undefined;
+      // The generic per-provider slot `auth:setApiKey` writes, not the
+      // Claude-only `getCredential('apiKey')`.
+      const apiKeyEnv = antigravityApiKeyEnv(
+        await this.authSecrets?.getProviderKey(ANTIGRAVITY_PROVIDER_ID),
+      );
       handle = createProviderSessionLaneHandle({
         profile: antigravityAcpProfile,
         options: {
           ...options,
           model,
           autoApprove: antigravitySkipsPermissions(options),
+          ...(apiKeyEnv ? { apiKeyEnv } : {}),
         },
         command: binary,
         spawner: this.spawner,

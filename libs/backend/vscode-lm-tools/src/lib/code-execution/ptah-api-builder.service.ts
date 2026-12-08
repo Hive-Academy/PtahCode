@@ -1608,12 +1608,19 @@ export class PtahAPIBuilder {
     // A caller-declared root is caller input: read outcomes under it only
     // when it lies inside an open folder, so a stale or `/` root cannot
     // widen or redirect the read (PR #1680 review). The rejection marks the
-    // evidence unavailable.
+    // evidence unavailable. A relative root is refused too: containment
+    // resolves it against cwd, but the outcome key builder rewrites `\` to `/`
+    // without resolving, so on POSIX the two would read `x\..\..\o` differently
+    // (TASK_2026_2424).
     const declared = getCallerWorkspaceRoot();
     const refused =
       declared !== undefined &&
       declared !== '' &&
-      !isPathWithinRoots(declared, this.workspaceProvider.getWorkspaceFolders());
+      (!path.isAbsolute(declared) ||
+        !isPathWithinRoots(
+          declared,
+          this.workspaceProvider.getWorkspaceFolders(),
+        ));
     return {
       recentOutcomes: (laneId, window) =>
         refused

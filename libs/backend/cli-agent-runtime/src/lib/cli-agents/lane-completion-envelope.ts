@@ -34,12 +34,15 @@ function deliverableLine(check: LaneDeliverableCheck): string {
 
 /**
  * Who stopped the lane and why, for a lane the host stopped. Decodes historical
- * budget stop reasons and repeat-call stops.
+ * budget stop reasons and legacy repeat-call stops (written only by builds
+ * before TASK_2026_2423).
  */
 function hostStopLine(signal: LaneCompletionSignal): string | undefined {
   if (!signal.stopReason) return undefined;
   if (isAgentBudgetStop(signal))
     return `Stopped by Ptah (agent budget), not by the caller: ${signal.stopReason}; limit: ${signal.budgetLimit ?? 'configured limit'}.`;
+  // Provider stops (usage-limit, auth, ...) are not host stops: keep the tool-call line.
+  if (signal.stopReason !== 'repeat-call') return undefined;
   const calls =
     signal.toolCalls !== undefined ? ` (${signal.toolCalls} tool calls)` : '';
   const why =

@@ -60,6 +60,11 @@ export interface TaskScanResult {
   excluded: ExcludedTaskFolder[];
   /** false when `.ptah/specs/` does not exist (friendly no-op, R3.6). */
   specsDirExists: boolean;
+  /**
+   * true when `.ptah/specs/` could not be checked or enumerated: the empty
+   * `tasks` is then unknown, not an empty workspace. Absent otherwise.
+   */
+  specsDirUnreadable?: true;
   timing?: { enumerateMs: number; readMs: number; parseValidateMs: number; carriers: number };
 }
 
@@ -149,7 +154,7 @@ export class TaskScannerService {
       this.logger.warn('[task-specs] specs dir stat failed', {
         error: error instanceof Error ? error.message : String(error),
       });
-      return { tasks: [], excluded: [], specsDirExists: false };
+      return { tasks: [], excluded: [], specsDirExists: false, specsDirUnreadable: true };
     }
     if (!specsDirExists) {
       return { tasks: [], excluded: [], specsDirExists: false };
@@ -162,7 +167,7 @@ export class TaskScannerService {
       this.logger.warn('[task-specs] specs dir unreadable', {
         error: error instanceof Error ? error.message : String(error),
       });
-      return { tasks: [], excluded: [], specsDirExists: true };
+      return { tasks: [], excluded: [], specsDirExists: true, specsDirUnreadable: true };
     }
 
     // Every task-folder name on disk, gathered BEFORE parsing so a `depends_on`

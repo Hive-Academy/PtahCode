@@ -1,4 +1,6 @@
 import type {
+  ApiLaneSpend,
+  LaneSpendPeriod,
   LocalTimeOptions,
   PlanLimitOwnerSnapshot,
   PlanLimitWindow,
@@ -363,6 +365,165 @@ describe('provider-limit-card.view-model', () => {
       expect(result.vm.status).toBeNull();
       expect(result.vm.notice).toBeNull();
       expect(result.rank).toBe(5);
+    });
+  });
+
+  describe('API-key spend card', () => {
+    const DAY = 24 * 60 * MIN;
+    const apiOwner = {
+      key: 'claude-cli#credential:0123456789abcdef',
+      providerId: 'claude-cli',
+      identityKind: 'credential' as const,
+      label: 'Anthropic API key',
+    };
+    const period = (overrides: Partial<LaneSpendPeriod> = {}): LaneSpendPeriod => ({
+      startAt: NOW - DAY,
+      endAt: NOW,
+      knownCostMicroUsd: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      pricedEvents: 0,
+      unpricedEvents: 0,
+      ...overrides,
+    });
+    const spend = (overrides: Partial<ApiLaneSpend> = {}): ApiLaneSpend => {
+      const priced = period({
+        knownCostMicroUsd: 1_234_000,
+        inputTokens: 12_000,
+        outputTokens: 3_400,
+        cacheReadTokens: 250_000,
+        cacheCreationTokens: 8_100,
+        pricedEvents: 4,
+      });
+      return {
+        kind: 'api-spend',
+        availability: 'available',
+        revision: 3,
+        asOf: NOW - MIN,
+        periods: { today: priced, '7d': priced, '30d': priced },
+        cumulative: priced,
+        coverage: 'complete',
+        budget: null,
+        creditEvidence: [],
+        ...overrides,
+      };
+    };
+    // Batch 2 contract: an API-key owner is 'available' with no windows.
+    const apiKey = (apiKeyUsage: ApiLaneSpend) =>
+      owner([], { owner: apiOwner, apiKeyUsage, source: undefined, readAt: undefined });
+
+    it('renders an API-key owner as a usage-only card, never a compact line', () => {
+      const o = apiKey(spend());
+      expect(hasLimitReading(o)).toBe(false);
+      expect(isUsageOnlyOwner(o)).toBe(true);
+      const { vm, rank } = card(o);
+      expect(rank).toBe(5);
+      expect(vm.pools).toEqual([]);
+      expect(vm.notice).toBeNull();
+      expect(vm.usageOnly?.reason).toContain('API key · pay-as-you-go');
+      expect(vm.sourceBadge?.text).toBe('Recorded by Ptah');
+      expect(vm.updatedText).toBe('Updated 1m ago');
+    });
+
+    it('maps each period to exact cost and token figures', () => {
+      const usage = card(apiKey(spend())).vm.usageOnly;
+      expect(usage?.spendRows?.map((row) => row.label)).toEqual(['Today', '7 days', '30 days']);
+      expect(usage?.spendRows?.[0]).toMatchObject({
+        key: 'today',
+        cost: '$1.23',
+        lowerBound: false,
+        costMuted: false,
+        inputTokens: '12K',
+        outputTokens: '3.4K',
+        cacheReadTokens: '250K',
+        cacheWriteTokens: '8.1K',
+      });
+      expect(usage?.spendNote).toBeNull();
+      expect(usage?.summary).toBe('API key · Today $1.23 · 30 days $1.23');
+    });
+
+    it('labels a period with unpriced requests as a lower bound', () => {
+      const partialPeriod = period({ knownCostMicroUsd: 2_000_000, pricedEvents: 3, unpricedEvents: 2 });
+      const usage = card(apiKey(spend({
+        coverage: 'partial',
+        periods: { today: period(), '7d': period({ knownCostMicroUsd: 500_000, pricedEvents: 1 }), '30d': partialPeriod },
+        cumulative: partialPeriod,
+      }))).vm.usageOnly;
+      const [today, week, month] = usage?.spendRows ?? [];
+      expect(month).toMatchObject({ cost: '$2.00', lowerBound: true });
+      expect(month.costTitle).toContain('2 requests of 5 had no known price');
+      // No unpriced requests and no cache writes: exact even under partial coverage.
+      expect(week).toMatchObject({ cost: '$0.50', lowerBound: false });
+      // No activity at all: no cost, distinct from unpriced activity.
+      expect(today).toMatchObject({ cost: '—', lowerBound: false, costMuted: true });
+      expect(usage?.spendNote).toContain('lower bound');
+      expect(usage?.summary).toBe('API key · Today — · 30 days ≥ $2.00');
+    });
+
+    it('labels cache writes under partial coverage as a lower bound', () => {
+      const withCacheWrites = period({ knownCostMicroUsd: 900_000, pricedEvents: 2, cacheCreationTokens: 5_000 });
+      const row = card(apiKey(spend({
+        coverage: 'partial',
+        periods: { today: withCacheWrites, '7d': withCacheWrites, '30d': withCacheWrites },
+        cumulative: withCacheWrites,
+      }))).vm.usageOnly?.spendRows?.[0];
+      expect(row).toMatchObject({ cost: '$0.90', lowerBound: true });
+    });
+
+    it('says "Not priced" when a period has requests but none priced', () => {
+      const unpriced = period({ inputTokens: 100, unpricedEvents: 1 });
+      const row = card(apiKey(spend({
+        coverage: 'none',
+        periods: { today: unpriced, '7d': unpriced, '30d': unpriced },
+        cumulative: unpriced,
+      }))).vm.usageOnly?.spendRows?.[0];
+      expect(row).toMatchObject({ cost: 'Not priced', lowerBound: false, costMuted: true });
+      expect(row?.costTitle).toBe('1 request had no known price.');
+    });
+
+    it('shows an empty state with no rows when nothing was recorded', () => {
+      const none = period({ startAt: 0 });
+      const usage = card(apiKey(spend({
+        coverage: 'none',
+        periods: { today: period(), '7d': period(), '30d': period() },
+        cumulative: none,
+      }))).vm.usageOnly;
+      expect(usage?.reason).toContain('No spend recorded yet');
+      expect(usage?.spendRows).toBeUndefined();
+      expect(usage?.cells).toEqual([]);
+    });
+
+    it('anchors the empty state to the last reset when there was one', () => {
+      const reset = period({ startAt: Date.UTC(2026, 9, 1, 9, 0) });
+      const usage = card(apiKey(spend({
+        coverage: 'none',
+        periods: { today: period(), '7d': period(), '30d': period() },
+        cumulative: reset,
+      }))).vm.usageOnly;
+      expect(usage?.reason).toMatch(/No spend recorded since .*09:00/);
+    });
+
+    it('shows an unavailable notice without fabricated zeros', () => {
+      const usage = card(apiKey(spend({
+        availability: 'unavailable',
+        periods: null,
+        cumulative: null,
+        coverage: 'none',
+      }))).vm.usageOnly;
+      expect(usage?.reason).toContain('Usage data unavailable');
+      expect(usage?.spendRows).toBeUndefined();
+      expect(usage?.cells).toEqual([]);
+      expect(usage?.summary).toBe('API key · usage unavailable');
+    });
+
+    it('leaves an owner without apiKeyUsage on its existing path', () => {
+      const plain = owner([], { owner: apiOwner, status: 'unsupported-auth', source: undefined, readAt: undefined });
+      expect(isUsageOnlyOwner(plain)).toBe(false);
+      const local = card(owner([], { localUsage: { kind: 'local-usage', label: 'Local usage', tokens: 14_200, estimatedCostUsd: 0.0496, observedAt: NOW, source: 'local-cli' } })).vm;
+      expect(local.usageOnly?.spendRows).toBeUndefined();
+      expect(local.usageOnly?.summary).toBe('Usage only · $0.05 · 14.2K');
     });
   });
 });

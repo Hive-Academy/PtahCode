@@ -59,6 +59,8 @@ export function resolveProviderSessionExecution(
   target: ProviderSessionTarget,
   cachedModelIds: CachedModelIdsReader,
   activeProviderId: () => string,
+  /** `api-key`: the session runs on a Ptah-stored provider API key. */
+  billingBasis?: 'api-key',
 ): Extract<ResolvedExecutionProfile, { runtime: 'provider-session' }> {
   const { workspacePath, requestedModel, existingIdentity } = input;
   const { providerId, profile } = target;
@@ -139,6 +141,7 @@ export function resolveProviderSessionExecution(
       workspaceId,
       ...(model !== undefined ? { model } : {}),
       ...(existingIdentity ? { existingIdentity } : {}),
+      ...(billingBasis ? { billingBasis } : {}),
     },
   };
 }

@@ -78,6 +78,7 @@ export {
   mintResetChallengeToken,
   IndexingRpcHandlers,
   TasksRpcHandlers,
+  TasksHygieneRpcHandlers,
   SessionOrganizationRpcHandlers,
   SessionHandoffChainRpcHandlers,
   LanePlanLimitsRpcHandlers,

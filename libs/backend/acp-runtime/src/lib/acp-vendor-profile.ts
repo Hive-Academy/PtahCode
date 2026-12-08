@@ -88,6 +88,13 @@ export interface AcpSessionOptions {
    * restored one only per {@link AcpVendorProfile.instructionsOnRestore}.
    */
   readonly instructions?: string;
+  /**
+   * Provider API-key environment variables the caller resolved from its own
+   * secret store (e.g. `GEMINI_API_KEY`). A profile merges them into the
+   * spawned agent's environment only; they never reach `process.env` and are
+   * never logged. Absent: the agent uses its own sign-in.
+   */
+  readonly apiKeyEnv?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -221,9 +228,13 @@ export interface AcpVendorProfile {
   readonly hiddenLaneCommands?: readonly string[];
   /**
    * The `authenticate` method id to try once when `session/new` answers the
-   * ACP auth-required error and the agent advertised that method.
+   * ACP auth-required error and the agent advertised that method. A function
+   * picks it per session (e.g. only when the caller supplied an API key);
+   * `undefined` means no `authenticate` attempt.
    */
-  readonly authMethod?: string;
+  readonly authMethod?:
+    | string
+    | ((options: AcpSessionOptions) => string | undefined);
   /** Use only advertised binding controls and pass negotiated capabilities to MCP setup. */
   readonly strictAdvertisedControls?: boolean;
   /**

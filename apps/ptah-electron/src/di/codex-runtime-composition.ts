@@ -26,6 +26,7 @@ import {
   type PlanLimitLedgerService,
   type CodexHomeResolver,
   type CodexHomeAuthService,
+  type ProviderOwnerResolver,
 } from '@ptah-extension/auth-providers';
 import {
   CHAT_TOKENS,
@@ -864,6 +865,15 @@ function createElectronCodexAdapterPorts(
         container
           .resolve<CodexHomeAuthService>(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_AUTH)
           .forHome(home),
+    },
+    // Resolved per open, not at composition, so DI order never matters here.
+    codexOwner: {
+      ownerForCodexHome: (home) =>
+        container
+          .resolve<ProviderOwnerResolver>(
+            AUTH_PROVIDERS_TOKENS.PROVIDER_OWNER_RESOLVER,
+          )
+          .ownerForCodexHome(home),
     },
     readSavedPermissionLevel: (workspacePath) =>
       resolveSavedCodexPermissionLevel(

@@ -15,12 +15,22 @@ import type { ConnectionKind } from './connection-kind';
 import { isDisabledControl } from '../../feedback/busy-disabled.testing';
 import { SettingsSaveFeedbackService } from '../../feedback/settings-save-feedback.service';
 import { CodexAgentBehaviorComponent } from './codex-agent-behavior.component';
+import { CodexApiKeyBlockComponent } from './codex-api-key-block.component';
+import { AntigravityApiKeyBlockComponent } from './antigravity-api-key-block.component';
 import { ChangeDetectionStrategy, Component } from '@angular/core';
 
 @Component({ selector: 'ptah-codex-agent-behavior', standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: '<section data-testid="agent-behavior-stub">Agent behavior</section>' })
 class AgentBehaviorStub {}
+
+@Component({ selector: 'ptah-codex-api-key-block', standalone: true,
+  changeDetection: ChangeDetectionStrategy.OnPush, template: '<section data-testid="codex-api-key-stub"></section>' })
+class CodexApiKeyStub {}
+
+@Component({ selector: 'ptah-antigravity-api-key-block', standalone: true,
+  changeDetection: ChangeDetectionStrategy.OnPush, template: '<section data-testid="antigravity-api-key-stub"></section>' })
+class AntigravityApiKeyStub {}
 
 const connection = (overrides: Partial<ProvidersConnection> = {}): ProvidersConnection => ({
   id: 'requesty', name: 'Requesty', authMode: 'apiKey', hasKey: true, configured: true, custom: false,
@@ -94,8 +104,8 @@ describe('CredentialsTabComponent', () => {
         { provide: CodexSignInService, useValue: { state: codexState, nothingSeen: signal(false), start: jest.fn(), restart: jest.fn(), cancel: jest.fn() } },
       ],
     }).overrideComponent(CredentialsTabComponent, {
-      remove: { imports: [CodexAgentBehaviorComponent] },
-      add: { imports: [AgentBehaviorStub] },
+      remove: { imports: [CodexAgentBehaviorComponent, CodexApiKeyBlockComponent, AntigravityApiKeyBlockComponent] },
+      add: { imports: [AgentBehaviorStub, CodexApiKeyStub, AntigravityApiKeyStub] },
     });
     fixture = TestBed.createComponent(CredentialsTabComponent);
     element = fixture.nativeElement as HTMLElement;
@@ -403,6 +413,7 @@ describe('CredentialsTabComponent', () => {
     expect(query('credentials-codex-copy')?.textContent).toContain('Codex CLI sign-in has expired');
     // The block is mounted; in its idle compact state it renders no bordered body.
     expect(element.querySelector('ptah-codex-sign-in-block')).not.toBeNull();
+    expect(query('codex-api-key-stub')).not.toBeNull();
     query('credentials-open-login')?.click();
     expect(action).toHaveBeenCalledWith('sign-in');
     render({ connection: connection({ id: 'openai-codex', name: 'OpenAI Codex', authMode: 'oauth', hasKey: false, tokenStale: false }) });
@@ -452,6 +463,8 @@ describe('CredentialsTabComponent', () => {
     const block = query('credentials-provider-session');
     expect(block?.textContent).toContain('Antigravity is not ready');
     expect(block?.textContent).not.toContain('Claude');
+    expect(block?.textContent).not.toContain('No API key is stored');
+    expect(query('antigravity-api-key-stub')).not.toBeNull();
     query('credentials-provider-session-check')?.click();
     expect(action).toHaveBeenCalledWith('cli-check');
   });

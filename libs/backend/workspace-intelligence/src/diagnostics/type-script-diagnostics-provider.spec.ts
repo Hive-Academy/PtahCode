@@ -1178,6 +1178,25 @@ describe('TypeScriptDiagnosticsProvider', () => {
       expect(result.reason).toContain('workspace root');
     });
 
+    it('refuses a scope file that escapes the root under the legacy backslash reading (TASK_2026_2424)', async () => {
+      // `..\other` is a parent step when `\` is rewritten to `/` (what the
+      // worker does) — and a plain file name on POSIX. Both readings must agree
+      // it is inside, so the worker never sees this file.
+      const root = writeFixture({
+        'tsconfig.json': tsconfigContent({ include: ['src/**/*.ts'] }),
+        'src/index.ts': 'export const ok: number = 1;\n',
+      });
+      const fsProvider = realDirFsProvider();
+      const provider = new TypeScriptDiagnosticsProvider(fsProvider);
+
+      const result = await provider.getDiagnostics(root, {
+        files: [`${root}${path.sep}..\\other${path.sep}x.ts`],
+      });
+
+      expect(fsProvider.findFiles).not.toHaveBeenCalled();
+      expect(result.status).toBe('unavailable');
+    });
+
     it('reports unavailable when no tsconfig owns the requested files', async () => {
       const root = writeFixture({
         'src/index.ts': 'export const bad: number = "nope";\n',

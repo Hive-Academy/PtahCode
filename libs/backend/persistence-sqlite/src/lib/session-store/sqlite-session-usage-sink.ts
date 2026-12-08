@@ -62,6 +62,9 @@ const liveContributionSchema = z
     coverageEndMs: safeInteger.nullable().optional(),
     phaseKind: usagePhaseKindSchema.nullable().optional(),
     executorType: usageExecutorTypeSchema.nullable().optional(),
+    // Spend-ledger attribution (issue #1583); accepted here, not persisted.
+    ownerKey: identifier.nullable().optional(),
+    billingMode: z.enum(['subscription', 'api-key', 'unknown']).optional(),
   })
   .strict();
 

@@ -209,10 +209,13 @@ async function resolveCheckoutBase(
   branch: string,
   createBranch: boolean,
   run: GitWriteRunner,
+  startPoint?: string,
 ): Promise<{ baseSha: string; trackingRef?: string }> {
   const verify = (ref: string) =>
     run(['rev-parse', '--verify', '--end-of-options', ref], root);
-  const base = await verify(createBranch ? 'HEAD' : `refs/heads/${branch}`);
+  const base = await verify(
+    createBranch ? (startPoint ?? 'HEAD') : `refs/heads/${branch}`,
+  );
   if (base.exitCode === 0 && base.stdout.trim()) {
     return { baseSha: base.stdout.trim() };
   }
@@ -264,12 +267,22 @@ async function resolveCheckoutBase(
   throw resolutionError();
 }
 
+/** Optional checkout settings for {@link addManagedWorktree}. */
+export interface AddManagedWorktreeOptions {
+  /**
+   * Commit the new branch starts from. Used only when `createBranch` is true;
+   * the default is the current `HEAD` of `root`.
+   */
+  readonly startPoint?: string;
+}
+
 export async function addManagedWorktree(
   root: string,
   worktreePath: string,
   branch: string,
   createBranch: boolean,
   run: GitWriteRunner = execGit,
+  options: AddManagedWorktreeOptions = {},
 ): Promise<WorktreeNodeModulesState> {
   return withWorktreeMutationLease(
     root,
@@ -297,7 +310,13 @@ export async function addManagedWorktree(
         });
         if (target && !target.isDirectory())
           throw new Error(`Worktree path is not a directory: ${worktreePath}`);
-        const { baseSha, trackingRef } = await resolveCheckoutBase(root, branch, createBranch, run);
+        const { baseSha, trackingRef } = await resolveCheckoutBase(
+          root,
+          branch,
+          createBranch,
+          run,
+          options.startPoint,
+        );
         const checkout = {
           root,
           worktreePath,

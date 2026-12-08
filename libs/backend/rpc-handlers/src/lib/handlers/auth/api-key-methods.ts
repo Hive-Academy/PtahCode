@@ -11,7 +11,12 @@ import {
 } from '@ptah-extension/agent-sdk';
 import type { SdkAgentAdapter } from '@ptah-extension/agent-sdk';
 import type { WorkspaceScopeResolver } from '@ptah-extension/settings-core';
-import type { ProviderModelsService } from '@ptah-extension/auth-providers';
+import type {
+  ICodexLoginService,
+  ProviderModelsService,
+} from '@ptah-extension/auth-providers';
+import type { AmbientCredentialInvalidatorPort } from '@ptah-extension/auth-providers-tokens';
+import { resolveCodexHome } from '@ptah-extension/codex-runtime';
 import type {
   AuthApiKeyStatusEntry,
   AuthDeleteStoredKeyParams,
@@ -22,13 +27,18 @@ import {
   ANTHROPIC_DIRECT_PROVIDER_ID,
   isProviderSessionProviderId,
 } from '@ptah-extension/shared';
+import { resolveRemovedAmbientVar } from './ambient-credential-removal';
 import { maskKeyHint } from '../../utils/mask-key-hint';
 import type { ConnectionCheckRecorder } from '../../utils/connection-check-recorder';
 import {
+  ANTIGRAVITY_API_KEY_PROVIDER_ID,
   AuthDeleteStoredKeySchema,
   AuthSetDirectAnthropicApiKeySchema,
+  CODEX_API_KEY_PROVIDER_ID,
 } from '../auth-rpc.schema';
 import { keyStoreReadFailure } from './key-store-read-failure';
+
+export { CODEX_API_KEY_PROVIDER_ID };
 
 export interface ApiKeyMethodsDeps {
   readonly logger: Logger;
@@ -41,6 +51,15 @@ export interface ApiKeyMethodsDeps {
   readonly providerModels: ProviderModelsService;
   readonly connectionChecks: ConnectionCheckRecorder;
   readonly invalidateAuthStatusCache: () => void;
+  /**
+   * Drops a removed credential from AuthManager's ambient capture, so the
+   * next configuration cannot authenticate from it (#1715). Absent in a host
+   * that has not bound the port; the removal then only loses that
+   * invalidation, which is the behaviour that preceded it.
+   */
+  readonly ambientCredentials?: AmbientCredentialInvalidatorPort;
+  /** Absent in a host that has not wired Codex login (e.g. unit harnesses). */
+  readonly codexLogin?: ICodexLoginService;
 }
 
 /**
@@ -183,6 +202,13 @@ export class ApiKeyMethods {
         }
         providerModels.clearCache(params.provider);
         this.deps.invalidateAuthStatusCache();
+        if (params.provider === CODEX_API_KEY_PROVIDER_ID && params.apiKey?.trim()) {
+          // The key is already stored either way; only the push to the Codex
+          // App Server (and so its billing mode) can still fail here.
+          const codexResult = await this.sendCodexApiKey(params.apiKey);
+          if (!codexResult.success)
+            return { success: true, error: codexResult.error };
+        }
         return { success: true };
       } catch (error: unknown) {
         const errorType = error instanceof Error ? error.name : 'unknown';
@@ -200,6 +226,24 @@ export class ApiKeyMethods {
         };
       }
     });
+  }
+
+  /**
+   * Pushes a just-stored Codex key to the Codex App Server over JSON-RPC
+   * (`CodexLoginService.loginWithApiKey`), on the resolved default
+   * `CODEX_HOME`. The stored secret is the source of truth either way; this
+   * only makes Codex itself start billing by API key.
+   */
+  private async sendCodexApiKey(
+    apiKey: string,
+  ): Promise<{ success: true } | { success: false; error: string }> {
+    if (!this.deps.codexLogin)
+      return { success: false, error: 'Codex sign-in is unavailable.' };
+    try {
+      return await this.deps.codexLogin.loginWithApiKey(resolveCodexHome(), apiKey);
+    } catch {
+      return { success: false, error: 'Could not sign in to Codex with this key.' };
+    }
   }
 
   /**
@@ -240,6 +284,16 @@ export class ApiKeyMethods {
           }
           // The key is gone: its last check no longer describes the connection.
           connectionChecks.clear(providerId);
+          // AuthManager's ambient capture survives the clean-slate wipe, so
+          // without this the next configuration would authenticate from the
+          // shell credential the user just removed (#1715). Only when the
+          // removed credential is attributable to a variable: this method also
+          // accepts secret-storage-only ids (codex, antigravity) that no
+          // ambient variable carries.
+          const removedVar = resolveRemovedAmbientVar(providerId);
+          if (removedVar) {
+            this.deps.ambientCredentials?.forgetAmbientCredential([removedVar]);
+          }
         } catch {
           // The store may be half-written; forget the check either way.
           connectionChecks.clear(providerId);
@@ -256,6 +310,17 @@ export class ApiKeyMethods {
           this.deps.invalidateAuthStatusCache();
         } catch {
           logger.warn('RPC: auth:deleteStoredKey cache invalidation failed');
+        }
+
+        if (providerId === CODEX_API_KEY_PROVIDER_ID) {
+          // Best-effort: the stored key is already gone either way.
+          const logoutResult = await this.deps.codexLogin
+            ?.logout(resolveCodexHome())
+            .catch(() => ({ success: false as const, error: 'Codex logout failed.' }));
+          if (logoutResult && !logoutResult.success)
+            logger.warn('RPC: auth:deleteStoredKey Codex logout failed', {
+              error: logoutResult.error,
+            });
         }
 
         return { success: true };
@@ -297,18 +362,26 @@ export class ApiKeyMethods {
         'anthropicProviderId',
         DEFAULT_PROVIDER_ID,
       );
-      // A provider session (Antigravity) signs in through its CLI and never
-      // holds a stored key, so it has no key row.
+      // A provider session (e.g. Copilot, Kimi) signs in through its CLI and
+      // never holds a stored key, so it has no key row from the registry.
+      // Codex and Antigravity DO have one, under an id outside the
+      // `AnthropicProvider` registry (#1582) — added below as extra rows.
       const all = getAllAnthropicProviders().filter(
         (p) => !isProviderSessionProviderId(p.id),
       );
+      const entries: readonly { readonly id: string; readonly name: string }[] =
+        [
+          ...all,
+          { id: CODEX_API_KEY_PROVIDER_ID, name: 'Codex' },
+          { id: ANTIGRAVITY_API_KEY_PROVIDER_ID, name: 'Antigravity' },
+        ];
       // Read once per provider for presence and hint; values stay in this scope.
       const reads = await Promise.allSettled(
-        all.map((p) => authSecretsService.getProviderKey(p.id)),
+        entries.map((p) => authSecretsService.getProviderKey(p.id)),
       );
       const failures = reads.flatMap((read, index) =>
         read.status === 'rejected'
-          ? [{ providerId: all[index].id, reason: read.reason as unknown }]
+          ? [{ providerId: entries[index].id, reason: read.reason as unknown }]
           : [],
       );
       if (failures.length > 0 && failures.length === reads.length) {
@@ -328,7 +401,7 @@ export class ApiKeyMethods {
           })),
         });
       }
-      const providers = all.map((p, index): AuthApiKeyStatusEntry => {
+      const providers = entries.map((p, index): AuthApiKeyStatusEntry => {
         const read = reads[index];
         const entry = {
           provider: p.id,

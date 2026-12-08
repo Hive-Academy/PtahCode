@@ -189,6 +189,25 @@ function makeContext(
   return { providerId, authEnv, envSnapshot };
 }
 
+/**
+ * The three auth variables the strategy must never write globally
+ * (GitHub issues #1582, #1715). `authEnv` is the only carrier; a
+ * `process.env` write would export the credential to every child process
+ * the host spawns.
+ */
+const AUTH_ENV_VAR_NAMES = [
+  'ANTHROPIC_API_KEY',
+  'ANTHROPIC_AUTH_TOKEN',
+  'ANTHROPIC_BASE_URL',
+] as const;
+
+/** Asserts the strategy left all three global auth variables untouched. */
+function expectNoGlobalAuthEnvWrites(): void {
+  for (const name of AUTH_ENV_VAR_NAMES) {
+    expect(process.env[name]).toBeUndefined();
+  }
+}
+
 interface Harness {
   strategy: ApiKeyStrategy;
   logger: MockLogger;
@@ -394,7 +413,20 @@ describe('ApiKeyStrategy', () => {
     expect(h.goProxy.stop).toHaveBeenCalledTimes(1);
   });
 
+  /**
+   * The auth variables of the real shell, captured per test and restored
+   * afterwards. A blind `delete` would wipe a developer's own
+   * `ANTHROPIC_API_KEY` for the rest of the worker's run.
+   */
+  let savedAuthEnvVars: Record<string, string | undefined> = {};
+
   beforeEach(() => {
+    savedAuthEnvVars = Object.fromEntries(
+      AUTH_ENV_VAR_NAMES.map((name) => [name, process.env[name]]),
+    );
+    // Start from a clean slate so the "no global write" assertions hold on a
+    // developer machine whose shell exports one of these for real.
+    for (const name of AUTH_ENV_VAR_NAMES) delete process.env[name];
     // mockReset (not clear) so a queued mockImplementationOnce can never leak
     // from a test that did not consume it into the next one.
     mockCustomProxyFactory.mockReset();
@@ -410,9 +442,11 @@ describe('ApiKeyStrategy', () => {
   });
 
   afterEach(() => {
-    delete process.env['ANTHROPIC_API_KEY'];
-    delete process.env['ANTHROPIC_BASE_URL'];
-    delete process.env['ANTHROPIC_AUTH_TOKEN'];
+    for (const name of AUTH_ENV_VAR_NAMES) {
+      const saved = savedAuthEnvVars[name];
+      if (saved === undefined) delete process.env[name];
+      else process.env[name] = saved;
+    }
     definedCustomEntries.length = 0;
     clearCustomProviderEntries();
     mockCreatedCustomProxies.length = 0;
@@ -438,9 +472,8 @@ describe('ApiKeyStrategy', () => {
       const result = await harness.strategy.configure(ctx);
 
       expect(ctx.authEnv.ANTHROPIC_API_KEY).toBe('sk-ant-api03-valid-key-xyz');
-      expect(process.env['ANTHROPIC_API_KEY']).toBe(
-        'sk-ant-api03-valid-key-xyz',
-      );
+      // Scoped to authEnv only (#1582): never leaked to the global process env.
+      expect(process.env['ANTHROPIC_API_KEY']).toBeUndefined();
       expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBeUndefined();
       // Direct Anthropic path clears tier env vars (native SDK tier logic).
       expect(harness.providerModels.clearAllTierEnvVars).toHaveBeenCalledTimes(
@@ -463,7 +496,8 @@ describe('ApiKeyStrategy', () => {
       const result = await harness.strategy.configure(ctx);
 
       expect(ctx.authEnv.ANTHROPIC_API_KEY).toBe('sk-ant-api-from-env');
-      expect(process.env['ANTHROPIC_API_KEY']).toBe('sk-ant-api-from-env');
+      // Scoped to authEnv only (#1582): never leaked to the global process env.
+      expect(process.env['ANTHROPIC_API_KEY']).toBeUndefined();
       expect(result.configured).toBe(true);
       expect(result.details[0]).toContain('API key from environment');
     });
@@ -706,9 +740,8 @@ describe('ApiKeyStrategy', () => {
       // Z.AI's authEnvVar is ANTHROPIC_AUTH_TOKEN (bearer) per registry.
       expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe('zai-key-xyz');
       expect(ctx.authEnv.ANTHROPIC_API_KEY).toBeUndefined();
-      expect(process.env['ANTHROPIC_BASE_URL']).toBe(
-        'https://api.z.ai/api/anthropic',
-      );
+      // The stored key and the base URL ride `authEnv` only (#1715).
+      expectNoGlobalAuthEnvWrites();
 
       expect(harness.providerModels.switchActiveProvider).toHaveBeenCalledWith(
         'z-ai',
@@ -786,6 +819,12 @@ describe('ApiKeyStrategy', () => {
   // wipe in AuthManager removes these from process.env, but they survive in
   // `envSnapshot`. ApiKeyStrategy must honour the snapshot the same way the
   // direct-Anthropic path does.
+  //
+  // It may read ONLY the variable the registry names for that provider
+  // (`getProviderAuthEnvVar`). Reading the other generic variables as a
+  // last resort was GitHub issue #1715: a shell exporting ANTHROPIC_API_KEY
+  // for direct Anthropic silently became the bearer token of every
+  // ANTHROPIC_AUTH_TOKEN-keyed provider.
   // -------------------------------------------------------------------------
 
   describe('third-party provider env-var fallback', () => {
@@ -808,34 +847,71 @@ describe('ApiKeyStrategy', () => {
       expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBe(
         'https://api.z.ai/api/anthropic',
       );
-      expect(process.env['ANTHROPIC_AUTH_TOKEN']).toBe('env-zai-token');
-      expect(process.env['ANTHROPIC_BASE_URL']).toBe(
-        'https://api.z.ai/api/anthropic',
-      );
+      // The snapshot is honoured, but nothing is written back globally: the
+      // AuthManager clean-slate wipe already removed these from process.env
+      // and re-exporting them would leak the token to every child process
+      // the host spawns (#1715).
+      expectNoGlobalAuthEnvWrites();
       expect(harness.providerModels.switchActiveProvider).toHaveBeenCalledWith(
         'z-ai',
         { apiKey: 'env-zai-token' },
       );
     });
 
-    it('falls back to envSnapshot.ANTHROPIC_API_KEY as a last-resort source', async () => {
-      // Some headless callers stuff the third-party token into ANTHROPIC_API_KEY
-      // even though the provider's authEnvVar is ANTHROPIC_AUTH_TOKEN.
+    it('refuses envSnapshot.ANTHROPIC_API_KEY for a bearer-token provider', async () => {
+      // GitHub issue #1715. ANTHROPIC_API_KEY is the direct-Anthropic
+      // credential a developer shell already carries, so a value found there
+      // cannot be attributed to Z.AI. Taking it made the user's own Anthropic
+      // key the bearer token Ptah sent to Z.AI's host — and logged a success.
+      // Only the registry's authEnvVar for this provider may configure it.
       const harness = makeStrategy({ providerKeys: {} });
       const ctx = makeContext(
         'z-ai',
         {},
         {
-          ANTHROPIC_API_KEY: 'misplaced-key',
+          ANTHROPIC_API_KEY: 'fake-shell-anthropic-key',
         },
       );
 
       const result = await harness.strategy.configure(ctx);
 
-      expect(result.configured).toBe(true);
-      // The strategy writes to the provider's canonical authEnvVar
-      // (ANTHROPIC_AUTH_TOKEN for Z.AI).
-      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe('misplaced-key');
+      expect(result.configured).toBe(false);
+      expect(result.details).toEqual([]);
+      expect(result.errorMessage).toContain('Z.AI');
+      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+      expect(ctx.authEnv.ANTHROPIC_API_KEY).toBeUndefined();
+      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBeUndefined();
+      expectNoGlobalAuthEnvWrites();
+      expect(
+        harness.providerModels.switchActiveProvider,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('refuses envSnapshot.ANTHROPIC_API_KEY for a custom bearer-token entry', async () => {
+      // Same leak across the whole ANTHROPIC_AUTH_TOKEN-keyed family
+      // (z-ai, requesty, opencode, custom entries, ...), not just Z.AI.
+      defineCustomProvider({
+        id: 'custom-bearer-entry',
+        name: 'Custom Bearer',
+        baseUrl: 'https://bearer.example.com',
+        lane: 'anthropic',
+      });
+      expect(getProviderAuthEnvVar('custom-bearer-entry')).toBe(
+        'ANTHROPIC_AUTH_TOKEN',
+      );
+      const harness = makeStrategy({ providerKeys: {} });
+      const ctx = makeContext(
+        'custom-bearer-entry',
+        {},
+        { ANTHROPIC_API_KEY: 'fake-shell-anthropic-key' },
+      );
+
+      const result = await harness.strategy.configure(ctx);
+
+      expect(result.configured).toBe(false);
+      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBeUndefined();
+      expectNoGlobalAuthEnvWrites();
     });
 
     it('SecretStorage takes precedence over envSnapshot when both present', async () => {
@@ -904,6 +980,98 @@ describe('ApiKeyStrategy', () => {
       expect(
         harness.providerModels.switchActiveProvider,
       ).not.toHaveBeenCalled();
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // No global process.env writes (GitHub issue #1715)
+  //
+  // Both configure paths used to mirror the resolved credential into
+  // `process.env['ANTHROPIC_BASE_URL']` and `process.env[authEnvVar]`. Every
+  // child process the host spawns inherits the full host env, so that
+  // exported the user's real provider key to unrelated CLI lanes and sibling
+  // sessions, and a stray BASE_URL/AUTH_TOKEN pair could misroute their
+  // Anthropic traffic. These tests seed unrelated sentinel values and prove
+  // the strategy leaves them alone: asserting "unchanged" catches a write
+  // that `toBeUndefined` would miss if the value happened to match.
+  // -------------------------------------------------------------------------
+
+  describe('global process.env is never written', () => {
+    const SENTINEL_BASE_URL = 'https://chat.sentinel.invalid';
+    const SENTINEL_TOKEN = 'chat-sentinel-token';
+
+    /** Seeds the env another session's chat provider would own. */
+    function seedForeignGlobalEnv(): void {
+      process.env['ANTHROPIC_BASE_URL'] = SENTINEL_BASE_URL;
+      process.env['ANTHROPIC_AUTH_TOKEN'] = SENTINEL_TOKEN;
+    }
+
+    function expectForeignGlobalEnvIntact(): void {
+      expect(process.env['ANTHROPIC_BASE_URL']).toBe(SENTINEL_BASE_URL);
+      expect(process.env['ANTHROPIC_AUTH_TOKEN']).toBe(SENTINEL_TOKEN);
+      expect(process.env['ANTHROPIC_API_KEY']).toBeUndefined();
+    }
+
+    it('leaves the global env intact on the stored-key path', async () => {
+      seedForeignGlobalEnv();
+      const harness = makeStrategy({
+        providerKeys: { 'z-ai': 'real-stored-zai-key' },
+      });
+      const ctx = makeContext('z-ai');
+
+      const result = await harness.strategy.configure(ctx);
+
+      expect(result.configured).toBe(true);
+      // The credential reached the carrier the SDK query path reads...
+      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe('real-stored-zai-key');
+      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBe(
+        'https://api.z.ai/api/anthropic',
+      );
+      // ...and nowhere else.
+      expectForeignGlobalEnvIntact();
+    });
+
+    it('leaves the global env intact on the env-fallback path', async () => {
+      seedForeignGlobalEnv();
+      const harness = makeStrategy({ providerKeys: {} });
+      const ctx = makeContext(
+        'z-ai',
+        {},
+        { ANTHROPIC_AUTH_TOKEN: 'snapshot-zai-token' },
+      );
+
+      const result = await harness.strategy.configure(ctx);
+
+      expect(result.configured).toBe(true);
+      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe('snapshot-zai-token');
+      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBe(
+        'https://api.z.ai/api/anthropic',
+      );
+      expectForeignGlobalEnvIntact();
+    });
+
+    it('leaves the global env intact for an ANTHROPIC_API_KEY-keyed entry', async () => {
+      // The one provider family whose authEnvVar is ANTHROPIC_API_KEY, so
+      // the removed write would have clobbered the direct-Anthropic variable
+      // that ActiveProviderResolver and resolveDirectApiKey probe.
+      defineCustomProvider({
+        id: 'x-api-key-gateway',
+        name: 'Header Gateway',
+        baseUrl: 'https://gw.example.com',
+        lane: 'anthropic',
+        authEnvVar: 'ANTHROPIC_API_KEY',
+      });
+      seedForeignGlobalEnv();
+      const harness = makeStrategy({
+        providerKeys: { 'x-api-key-gateway': 'real-gw-key' },
+      });
+      const ctx = makeContext('x-api-key-gateway');
+
+      const result = await harness.strategy.configure(ctx);
+
+      expect(result.configured).toBe(true);
+      expect(ctx.authEnv.ANTHROPIC_API_KEY).toBe('real-gw-key');
+      expectForeignGlobalEnvIntact();
     });
   });
 
@@ -1176,9 +1344,7 @@ describe('ApiKeyStrategy', () => {
         'https://router.eu.requesty.ai',
       );
       expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe('requesty-key');
-      expect(process.env['ANTHROPIC_BASE_URL']).toBe(
-        'https://router.eu.requesty.ai',
-      );
+      expectNoGlobalAuthEnvWrites();
       expect(harness.providerModels.switchActiveProvider).toHaveBeenCalledWith(
         REQUESTY_ID,
         { apiKey: 'requesty-key' },
@@ -1203,7 +1369,9 @@ describe('ApiKeyStrategy', () => {
       await harness.strategy.configure(ctx);
 
       expect(ctx.authEnv.ANTHROPIC_API_KEY).toBe('gw-key');
-      expect(process.env['ANTHROPIC_API_KEY']).toBe('gw-key');
+      // ...on `authEnv` only. The former global write exported the real
+      // gateway key to every spawned child process (#1715).
+      expectNoGlobalAuthEnvWrites();
     });
 
     it('prefers a provider.<id>.baseUrl override over the entry base URL', async () => {

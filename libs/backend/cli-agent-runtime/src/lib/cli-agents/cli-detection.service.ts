@@ -197,7 +197,8 @@ export class CliDetectionService {
     );
     this.adapters.set(
       'antigravity',
-      new AntigravityCliAdapter(this.spawner, this.logger),
+      // The stored Gemini key is read per lane, like Cursor's.
+      new AntigravityCliAdapter(this.spawner, this.logger, {}, this.authSecrets),
     );
     this.adapters.set('opencode', new OpencodeCliAdapter(this.spawner, this.logger, windowsJob));
     this.adapters.set('pi', new PiCliAdapter(this.spawner, windowsJob));

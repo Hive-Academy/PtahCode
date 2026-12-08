@@ -212,6 +212,44 @@ describe('Antigravity handshake (agy 1.5.13 fixture)', () => {
       { code: 'auth-required', message: 'Test Agent is not signed in: run `test login`' },
     ]);
   });
+
+  describe('a per-session authMethod (stored API key)', () => {
+    const keyMethod = (options: { apiKeyEnv?: Readonly<Record<string, string>> }) =>
+      options.apiKeyEnv?.['GEMINI_API_KEY'] ? 'gemini-api-key' : undefined;
+    const authOnce = (agent: Parameters<typeof agyScript>[0]): void => {
+      let creates = 0;
+      agyScript(agent);
+      agent.handle('session/new', () =>
+        ++creates === 1
+          ? { error: { code: ACP_AUTH_REQUIRED_CODE, message: 'Authentication required' } }
+          : { result: recordedResult(AGY, 'session/new') },
+      );
+      agent.handle('authenticate', () => ({ result: {} }));
+    };
+
+    it('authenticates with the method the options resolve to', async () => {
+      const h = start({
+        agent: agyAgent,
+        profile: { authMethod: keyMethod },
+        options: { apiKeyEnv: { GEMINI_API_KEY: 'AIza-test' } },
+        script: authOnce,
+      });
+      await expect(h.session.start()).resolves.toMatchObject({ ok: true });
+      expect(sent(h.agents[0], 'authenticate').map((m) => m.params)).toEqual([
+        { methodId: 'gemini-api-key' },
+      ]);
+      h.abort.abort();
+    });
+
+    it('keeps the sign-in failure without a key (no authenticate)', async () => {
+      const h = start({ agent: agyAgent, profile: { authMethod: keyMethod }, script: authOnce });
+      await expect(h.session.start()).resolves.toEqual({ ok: false });
+      expect(sent(h.agents[0], 'authenticate')).toHaveLength(0);
+      expect(h.errors()).toEqual([
+        { code: 'auth-required', message: 'Test Agent is not signed in: run `test login`' },
+      ]);
+    });
+  });
 });
 
 describe('re-attach', () => {

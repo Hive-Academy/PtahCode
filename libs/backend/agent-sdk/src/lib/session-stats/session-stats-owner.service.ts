@@ -363,10 +363,19 @@ export interface RunPreparationLoaders {
   readonly loadSavedCostState: () => Promise<SavedCostState | null>;
 }
 
+type UsageBillingMode = NonNullable<SessionUsageContribution['billingMode']>;
+
 interface RunState {
   readonly providerId?: string;
   phaseKind?: PhaseKind;
   executorType?: UsageExecutorType;
+  /**
+   * How the run is billed and who owns that bill, both settled once when the
+   * run begins (issue #1583). The turn path only copies them; it never
+   * resolves them.
+   */
+  readonly billingMode?: UsageBillingMode;
+  readonly ownerKey?: string | null;
   /** Restore candidate captured when the run was prepared. */
   readonly candidate: SavedCostState | null;
   /** `undefined` until the run's first accepted result decides it. */
@@ -557,7 +566,13 @@ export class SessionStatsOwnerService {
     generation: number,
     runToken: string,
     candidate: SavedCostState | null,
-    metadata?: { phaseKind?: PhaseKind; executorType?: UsageExecutorType; providerId?: string },
+    metadata?: {
+      phaseKind?: PhaseKind;
+      executorType?: UsageExecutorType;
+      providerId?: string;
+      billingMode?: UsageBillingMode;
+      ownerKey?: string | null;
+    },
   ): boolean {
     const state = this.currentState(sessionKey, generation);
     if (!state) return false;
@@ -760,6 +775,8 @@ export class SessionStatsOwnerService {
         turn.runCostDecreased,
         run.phaseKind,
         run.executorType ?? 'session',
+        run.billingMode,
+        run.ownerKey,
       );
       const contribution = built === null ? null : parseSessionUsageContribution({
         ...built,
@@ -1318,6 +1335,8 @@ function ownerTurnContribution(
   runCostSnapshot: boolean,
   phaseKind?: PhaseKind,
   executorType: UsageExecutorType = 'session',
+  billingMode?: UsageBillingMode,
+  ownerKey?: string | null,
 ): SessionUsageContribution | null {
   const now = subtractRunBase(accepted, base);
   const before = previous === null ? null : subtractRunBase(previous, base);
@@ -1382,6 +1401,8 @@ function ownerTurnContribution(
     producer: 'sdk-owner',
     ...(phaseKind === undefined ? {} : { phaseKind }),
     executorType,
+    ...(billingMode === undefined ? {} : { billingMode }),
+    ...(ownerKey === undefined ? {} : { ownerKey }),
     runId: runToken,
     turnId: String(turn),
     eventKey: `${runToken}#${turn}`,

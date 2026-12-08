@@ -64,6 +64,7 @@ import { SessionAdmissionRefusedError } from '../errors/session-admission-refuse
 import {
   CodexSessionUsageOwner,
   type CodexTurnDuration,
+  type CodexUsageAttribution,
   type CodexUsageCheckpoint,
 } from './codex-session-usage-owner';
 
@@ -85,6 +86,8 @@ export interface CodexChatMetadataPort {
     sessionId: SessionId,
     checkpoint: CodexUsageCheckpoint,
     duration?: CodexTurnDuration,
+    /** Who pays for this session's usage; absent hosts write no attribution. */
+    attribution?: CodexUsageAttribution,
   ): Promise<void>;
   /** Store only the turn-time record (max wins). Optional for older hosts. */
   persistDuration?(
@@ -116,6 +119,8 @@ export interface CodexChatAdapterPorts {
   ): Promise<{
     readonly profile: CodexExecutionProfile;
     readonly billingMode?: 'subscription' | 'api-key' | 'unknown';
+    /** Owner key of an API-key home, resolved with the billing mode. */
+    readonly ownerKey?: string;
     readonly resume?: CodexThreadIdentity;
     /** Resolved MCP secrets for this open only; never stored, logged or persisted. */
     readonly secrets?: CodexMcpSecrets;
@@ -556,6 +561,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
         prepared.profile,
         usageOwner,
         prepared.billingMode ?? 'unknown',
+        prepared.ownerKey,
         savedUsage?.messageCount ?? 0,
         lease,
         config.tabId,
@@ -694,6 +700,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
     profile: CodexExecutionProfile,
     usageOwner: CodexSessionUsageOwner,
     billingMode: 'subscription' | 'api-key' | 'unknown',
+    ownerKey: string | undefined,
     messageCount: number,
     lease: CodexChatDriverLease,
     tabId: string | undefined,
@@ -713,6 +720,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
       profile,
       usageOwner,
       billingMode,
+      ...(ownerKey === undefined ? {} : { ownerKey }),
       messageCount,
       sink,
       scope,
@@ -1039,7 +1047,12 @@ export class CodexChatAdapter implements NativeChatAdapter {
           if (this.usagePersistenceDisabled.has(session.usageOwner))
             return Promise.resolve();
           if (this.ports.metadata.persistUsage) {
-            return this.ports.metadata.persistUsage(id, checkpoint, duration);
+            return this.ports.metadata.persistUsage(id, checkpoint, duration, {
+              billingMode: session.billingMode,
+              ...(session.ownerKey === undefined
+                ? {}
+                : { ownerKey: session.ownerKey }),
+            });
           }
           // Optional capability: this host has no durable usage store.
           if (!this.missingUsageStoreReported) {

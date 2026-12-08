@@ -488,8 +488,12 @@ export class ApiKeyStrategy implements IAuthStrategy {
         );
       }
 
+      // Scoped to `authEnv` only (GitHub issue #1582): a global `process.env`
+      // write here would leak this key to every child process the host
+      // spawns, including unrelated CLI lanes (agy, Grok) that inherit the
+      // full host env. `authEnv` is the carrier the Claude SDK query path
+      // actually reads (SdkQueryOptionsBuilder, SdkQueryRunner, ...).
       authEnv.ANTHROPIC_API_KEY = apiKey.trim();
-      process.env['ANTHROPIC_API_KEY'] = apiKey.trim();
       details.push(
         `API key from SecretStorage (pay-per-token, format ${
           isValidFormat ? 'valid' : 'INVALID'
@@ -511,8 +515,9 @@ export class ApiKeyStrategy implements IAuthStrategy {
           `[${this.name}] WARNING: Environment API key format may be invalid`,
         );
       }
+      // Already present in the host env (that is where `envApiKey` came
+      // from); only `authEnv` needs it, for the same reason as above.
       authEnv.ANTHROPIC_API_KEY = envApiKey;
-      process.env['ANTHROPIC_API_KEY'] = envApiKey;
 
       details.push(
         `API key from environment (pay-per-token, format ${
@@ -586,10 +591,18 @@ export class ApiKeyStrategy implements IAuthStrategy {
     }
 
     if (!providerKey?.trim()) {
-      const envProviderKey =
-        envSnapshot?.[authEnvVar] ??
-        envSnapshot?.ANTHROPIC_AUTH_TOKEN ??
-        envSnapshot?.ANTHROPIC_API_KEY;
+      // Only the variable the registry names for THIS provider
+      // (`authEnvVar`) may configure it (GitHub issue #1715). The former
+      // chain also read `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_API_KEY`
+      // unconditionally, so a developer shell exporting `ANTHROPIC_API_KEY`
+      // for direct Anthropic made that key the bearer token of every
+      // provider keyed by `ANTHROPIC_AUTH_TOKEN` (z-ai, requesty, custom
+      // entries, ...) and Ptah sent it to the third-party base URL below.
+      // A value in a generic variable cannot be attributed to this
+      // provider — the same rationale as the `ANTHROPIC_API_KEY` guard
+      // above. The dropped `ANTHROPIC_AUTH_TOKEN` term was also redundant:
+      // it is `authEnvVar` itself for every provider that reaches here.
+      const envProviderKey = envSnapshot?.[authEnvVar];
 
       if (envProviderKey?.trim()) {
         const trimmed = envProviderKey.trim();
@@ -597,10 +610,14 @@ export class ApiKeyStrategy implements IAuthStrategy {
           `[${this.name}] Found provider key in environment (provider: ${providerName}, length: ${trimmed.length})`,
         );
 
+        // Scoped to `authEnv` only (GitHub issues #1582, #1715): a global
+        // `process.env` write would leak this provider's bearer token and
+        // base URL to every child process the host spawns, including
+        // unrelated CLI lanes that inherit the full host env. `authEnv` is
+        // the carrier the SDK query path actually reads
+        // (SdkQueryOptionsBuilder, SdkQueryRunner, ...).
         authEnv.ANTHROPIC_BASE_URL = baseUrl;
         authEnv[authEnvVar as keyof AuthEnv] = trimmed;
-        process.env['ANTHROPIC_BASE_URL'] = baseUrl;
-        process.env[authEnvVar] = trimmed;
         this.providerModels.switchActiveProvider(providerId, {
           apiKey: trimmed,
         });
@@ -642,10 +659,11 @@ export class ApiKeyStrategy implements IAuthStrategy {
         `[${this.name}] Get valid keys from: ${provider.helpUrl}`,
       );
     }
+    // Scoped to `authEnv` only — see the env-fallback branch above and
+    // GitHub issues #1582, #1715. This is the user's real stored provider
+    // key; a global write exported it to every spawned child process.
     authEnv.ANTHROPIC_BASE_URL = baseUrl;
     authEnv[authEnvVar as keyof AuthEnv] = providerKey.trim();
-    process.env['ANTHROPIC_BASE_URL'] = baseUrl;
-    process.env[authEnvVar] = providerKey.trim();
     this.providerModels.switchActiveProvider(providerId, {
       apiKey: providerKey.trim(),
     });
@@ -654,7 +672,7 @@ export class ApiKeyStrategy implements IAuthStrategy {
       `[${this.name}] Using ${providerName} (routing via ${baseUrl})`,
     );
     this.logger.info(
-      `[${this.name}] Set ANTHROPIC_BASE_URL=${baseUrl}, ${authEnvVar}=<set>`,
+      `[${this.name}] Set authEnv.ANTHROPIC_BASE_URL=${baseUrl}, authEnv.${authEnvVar}=<set>`,
     );
 
     const details = [

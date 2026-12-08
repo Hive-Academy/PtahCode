@@ -1509,7 +1509,10 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       return await create();
     } catch (error: unknown) {
       if (!authRequired(error)) throw error;
-      const method = profile.authMethod;
+      const method =
+        typeof profile.authMethod === 'function'
+          ? profile.authMethod(options)
+          : profile.authMethod;
       if (!method || !advertisedAuthMethods(init).includes(method)) {
         throw signInFailure(error);
       }

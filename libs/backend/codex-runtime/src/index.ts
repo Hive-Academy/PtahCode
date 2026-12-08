@@ -76,6 +76,12 @@ export {
   type CodexAccountProbeResult,
 } from './lib/codex-account-probe';
 export {
+  CodexAccountLoginClient,
+  CODEX_ACCOUNT_LOGIN_TIMEOUT_MS,
+  type CodexAccountLoginProcess,
+  type CodexAccountLoginResult,
+} from './lib/codex-account-login-client';
+export {
   codexAccountIdentityDigest,
   codexSignedInDigest,
   type CodexAccountIdentity,

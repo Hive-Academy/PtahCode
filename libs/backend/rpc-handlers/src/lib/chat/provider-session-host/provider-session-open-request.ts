@@ -58,6 +58,14 @@ export interface ProviderSessionOpenRequestDeps {
    * A user server is never given it, and the hint names the server by it.
    */
   ptahMcpServerName?(profile: ProviderSessionProfileId): string | undefined;
+  /**
+   * The profile's API-key variables from Ptah's secret store (Electron: agy's
+   * `GEMINI_API_KEY` when the user stored one), read at each process open.
+   * Absent, or `undefined` for a profile: the agent uses its own sign-in.
+   */
+  apiKeyEnv?(
+    profile: ProviderSessionProfileId,
+  ): Promise<Readonly<Record<string, string>> | undefined>;
   readonly logger: Pick<Logger, 'debug' | 'info'>;
 }
 
@@ -276,6 +284,7 @@ export function createProviderSessionOpenRequests(
             throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
           const attachments = mcp(input, context);
           const instructions = instructionsOf(input, attachments);
+          const apiKeyEnv = await deps.apiKeyEnv?.(input.profile);
           return {
             profile: input.profile,
             binaryPath: detection.path,
@@ -293,6 +302,7 @@ export function createProviderSessionOpenRequests(
             ...(context.attach ? { attach: context.attach } : {}),
             approvals,
             baseEnv: deps.baseEnv(),
+            ...(apiKeyEnv ? { apiKeyEnv } : {}),
             consumer: 'chat',
             runId: input.sessionId,
           };

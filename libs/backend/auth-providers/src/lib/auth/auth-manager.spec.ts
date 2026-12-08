@@ -769,6 +769,260 @@ describe('AuthManager', () => {
       expect(strategies.apiKey.configure).toHaveBeenCalledTimes(1);
     });
 
+    // -----------------------------------------------------------------------
+    // Ambient env capture across reconfigurations (GitHub issue #1715)
+    //
+    // The clean-slate wipe deletes the auth vars from process.env, and no
+    // strategy writes them back any more. Re-reading process.env on a later
+    // configure would therefore come back empty, so the ambient values are
+    // captured once before the first wipe and reused. Without that, a
+    // headless caller that supplies credentials through the environment
+    // (the openclaw bridge pre-sets ANTHROPIC_AUTH_TOKEN +
+    // ANTHROPIC_BASE_URL instead of populating SecretStorage) would work on
+    // the first configure and fail on every provider switch or refresh.
+    // -----------------------------------------------------------------------
+
+    /**
+     * A strategy that configures only when the ambient variable reached it,
+     * mirroring the real env-fallback contract in ApiKeyStrategy.
+     */
+    function envFallbackStrategy(
+      variable: 'ANTHROPIC_API_KEY' | 'ANTHROPIC_AUTH_TOKEN',
+    ) {
+      return async (ctx: AuthConfigureContext): Promise<AuthConfigureResult> => {
+        const ambient = ctx.envSnapshot?.[variable]?.trim();
+        return ambient
+          ? { configured: true, details: [`key from environment (${ambient})`] }
+          : { configured: false, details: [] };
+      };
+    }
+
+    it('configures an env-fallback third-party provider twice in a row', async () => {
+      const { manager, strategies } = makeManager({
+        config: { anthropicProviderId: 'z-ai' },
+      });
+      process.env['ANTHROPIC_AUTH_TOKEN'] = 'ambient-zai-token';
+      process.env['ANTHROPIC_BASE_URL'] = 'https://api.z.ai/api/anthropic';
+      strategies.apiKey.configure.mockImplementation(
+        envFallbackStrategy('ANTHROPIC_AUTH_TOKEN'),
+      );
+
+      const first = await manager.configureAuthentication('thirdParty');
+      // The first configure wiped the live variables...
+      expect(process.env['ANTHROPIC_AUTH_TOKEN']).toBeUndefined();
+      expect(process.env['ANTHROPIC_BASE_URL']).toBeUndefined();
+      // ...so this second one can only succeed from the captured snapshot.
+      const second = await manager.configureAuthentication('thirdParty');
+
+      expect(first.configured).toBe(true);
+      expect(second.configured).toBe(true);
+      const snapshots = strategies.apiKey.configure.mock.calls.map(
+        ([ctx]) => ctx.envSnapshot,
+      );
+      expect(snapshots[0]?.ANTHROPIC_AUTH_TOKEN).toBe('ambient-zai-token');
+      expect(snapshots[1]?.ANTHROPIC_AUTH_TOKEN).toBe('ambient-zai-token');
+      expect(snapshots[1]?.ANTHROPIC_BASE_URL).toBe(
+        'https://api.z.ai/api/anthropic',
+      );
+    });
+
+    it('configures an env-only direct Anthropic key twice in a row', async () => {
+      const { manager, strategies } = makeManager();
+      process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api-ambient';
+      strategies.apiKey.configure.mockImplementation(
+        envFallbackStrategy('ANTHROPIC_API_KEY'),
+      );
+
+      const first = await manager.configureAuthentication('apiKey');
+      expect(process.env['ANTHROPIC_API_KEY']).toBeUndefined();
+      const second = await manager.configureAuthentication('apiKey');
+
+      expect(first.configured).toBe(true);
+      expect(second.configured).toBe(true);
+    });
+
+    it('hands each configure its own snapshot copy, so a strategy cannot corrupt the capture', async () => {
+      const { manager, strategies } = makeManager();
+      process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api-ambient';
+      // What each call saw on entry, recorded before that call scribbles on
+      // the snapshot it was handed.
+      const observed: Array<string | undefined> = [];
+      strategies.apiKey.configure.mockImplementation(
+        async (ctx): Promise<AuthConfigureResult> => {
+          observed.push(ctx.envSnapshot?.ANTHROPIC_API_KEY);
+          if (ctx.envSnapshot) ctx.envSnapshot.ANTHROPIC_API_KEY = 'clobbered';
+          return { configured: true, details: [] };
+        },
+      );
+
+      await manager.configureAuthentication('apiKey');
+      await manager.configureAuthentication('apiKey');
+
+      // The second call still sees the ambient value, not the first call's
+      // scribble, because each gets its own copy of the capture.
+      expect(observed).toEqual(['sk-ant-api-ambient', 'sk-ant-api-ambient']);
+    });
+
+    it('captures the ambient values even when a clear precedes the first configure', async () => {
+      const { manager, strategies } = makeManager();
+      process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api-ambient';
+      strategies.apiKey.configure.mockImplementation(
+        envFallbackStrategy('ANTHROPIC_API_KEY'),
+      );
+
+      // `clearAuthentication` wipes process.env too; the capture has to
+      // happen there as well or the ambient key is gone for good.
+      manager.clearAuthentication();
+      expect(process.env['ANTHROPIC_API_KEY']).toBeUndefined();
+
+      const result = await manager.configureAuthentication('apiKey');
+
+      expect(result.configured).toBe(true);
+    });
+
+    // -----------------------------------------------------------------------
+    // Removing a credential must invalidate the capture (#1715)
+    //
+    // The capture outliving the wipe is what makes a refresh work, but it
+    // would also outlive a removal: a host launched with ANTHROPIC_API_KEY=K
+    // would keep authenticating from K after the user deleted the key,
+    // because a removal handler can delete the live variable and both
+    // credential slots but not the capture.
+    // -----------------------------------------------------------------------
+
+    it('does not restore a removed ambient key on the next configure', async () => {
+      const { manager, strategies, authEnv } = makeManager();
+      process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api-ambient';
+      strategies.apiKey.configure.mockImplementation(
+        envFallbackStrategy('ANTHROPIC_API_KEY'),
+      );
+
+      // The user authenticates from the shell key...
+      expect((await manager.configureAuthentication('apiKey')).configured).toBe(
+        true,
+      );
+
+      // ...then removes it. The handler clears the slots and the live
+      // variable; this is the part only AuthManager can do.
+      manager.forgetAmbientCredential(['ANTHROPIC_API_KEY']);
+
+      const after = await manager.configureAuthentication('apiKey');
+
+      expect(after.configured).toBe(false);
+      expect(
+        strategies.apiKey.configure.mock.calls[1][0].envSnapshot
+          ?.ANTHROPIC_API_KEY,
+      ).toBeUndefined();
+      expect(authEnv.ANTHROPIC_API_KEY).toBeUndefined();
+    });
+
+    it('keeps the removal in force for every later configure', async () => {
+      const { manager, strategies } = makeManager();
+      process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api-ambient';
+      strategies.apiKey.configure.mockImplementation(
+        envFallbackStrategy('ANTHROPIC_API_KEY'),
+      );
+
+      await manager.configureAuthentication('apiKey');
+      manager.forgetAmbientCredential(['ANTHROPIC_API_KEY']);
+
+      expect((await manager.configureAuthentication('apiKey')).configured).toBe(
+        false,
+      );
+      expect((await manager.configureAuthentication('apiKey')).configured).toBe(
+        false,
+      );
+    });
+
+    it('honours a removal that arrives before the first configure', async () => {
+      const { manager, strategies } = makeManager();
+      // `auth:deleteStoredKey` does not touch process.env, so the variable is
+      // still live when the removal lands and no capture exists yet.
+      process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api-ambient';
+      strategies.apiKey.configure.mockImplementation(
+        envFallbackStrategy('ANTHROPIC_API_KEY'),
+      );
+
+      manager.forgetAmbientCredential(['ANTHROPIC_API_KEY']);
+
+      expect((await manager.configureAuthentication('apiKey')).configured).toBe(
+        false,
+      );
+    });
+
+    it('forgets only the named variable, and only credentials', async () => {
+      const { manager, strategies } = makeManager({
+        config: { anthropicProviderId: 'z-ai' },
+      });
+      process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api-ambient';
+      process.env['ANTHROPIC_AUTH_TOKEN'] = 'ambient-zai-token';
+      process.env['ANTHROPIC_BASE_URL'] = 'https://api.z.ai/api/anthropic';
+      strategies.apiKey.configure.mockResolvedValue({
+        configured: true,
+        details: [],
+      });
+
+      await manager.configureAuthentication('thirdParty');
+      // Removing the direct Anthropic key must not disturb the third-party
+      // bearer token or the routing hint.
+      manager.forgetAmbientCredential(['ANTHROPIC_API_KEY']);
+      await manager.configureAuthentication('thirdParty');
+
+      const snapshot =
+        strategies.apiKey.configure.mock.calls[1][0].envSnapshot;
+      expect(snapshot?.ANTHROPIC_API_KEY).toBeUndefined();
+      expect(snapshot?.ANTHROPIC_AUTH_TOKEN).toBe('ambient-zai-token');
+      expect(snapshot?.ANTHROPIC_BASE_URL).toBe(
+        'https://api.z.ai/api/anthropic',
+      );
+    });
+
+    it("leaves the configured provider's live credential alone", async () => {
+      // Providers share `ANTHROPIC_AUTH_TOKEN`: Z.AI is configured from its
+      // stored key and holds the live bearer slot, while the key the user
+      // removes belongs to OpenRouter. The removal names the same variable,
+      // so touching the live AuthEnv here would strip Z.AI's credential with
+      // nothing left to reconfigure it (CodeRabbit review on #1719).
+      const { manager, strategies, authEnv } = makeManager({
+        config: { anthropicProviderId: 'z-ai' },
+      });
+      strategies.apiKey.configure.mockImplementation(async (ctx) => {
+        ctx.authEnv.ANTHROPIC_AUTH_TOKEN = 'stored-zai-key';
+        ctx.authEnv.ANTHROPIC_BASE_URL = 'https://api.z.ai/api/anthropic';
+        return { configured: true, details: [] };
+      });
+
+      await manager.configureAuthentication('thirdParty');
+      expect(authEnv.ANTHROPIC_AUTH_TOKEN).toBe('stored-zai-key');
+
+      manager.forgetAmbientCredential(['ANTHROPIC_AUTH_TOKEN']);
+
+      expect(authEnv.ANTHROPIC_AUTH_TOKEN).toBe('stored-zai-key');
+      expect(authEnv.ANTHROPIC_BASE_URL).toBe(
+        'https://api.z.ai/api/anthropic',
+      );
+    });
+
+    it('an ordinary refresh keeps the ambient key', async () => {
+      const { manager, strategies } = makeManager();
+      process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api-ambient';
+      strategies.apiKey.configure.mockImplementation(
+        envFallbackStrategy('ANTHROPIC_API_KEY'),
+      );
+
+      // No removal anywhere: repeated configures are refreshes and must all
+      // still authenticate from the captured shell key.
+      for (let i = 0; i < 3; i++) {
+        expect(
+          (await manager.configureAuthentication('apiKey')).configured,
+        ).toBe(true);
+      }
+      expect(
+        strategies.apiKey.configure.mock.calls[2][0].envSnapshot
+          ?.ANTHROPIC_API_KEY,
+      ).toBe('sk-ant-api-ambient');
+    });
+
     it('passes the same shared AuthEnv instance to every configure call', async () => {
       const { manager, strategies, authEnv } = makeManager();
       strategies.apiKey.configure.mockResolvedValue({

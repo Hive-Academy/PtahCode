@@ -1,0 +1,576 @@
+/* Ptah design tokens. Custom properties only, no Tailwind directives.
+   Rules and value table: .ptah/specs/TASK_2026_926_6b1f/foundation-tokens.md
+   Values come from the DaisyUI theme variables and the --surface-* / --elev-*
+   tokens in apps/ptah-extension-webview/src/styles.css, so each theme works.
+   The selector list matches the --surface-* block so a token that reads one
+   of them resolves on the same element. */
+
+:root,
+[data-theme] {
+  /* Spacing scale (4 px base) */
+  --ptah-space-1: 0.25rem;
+  --ptah-space-2: 0.5rem;
+  --ptah-space-3: 0.75rem;
+  --ptah-space-4: 1rem;
+  --ptah-space-6: 1.5rem;
+  --ptah-space-8: 2rem;
+  --ptah-space-12: 3rem;
+
+  /* White-space rules */
+  --ptah-gap-inline: var(--ptah-space-2);
+  --ptah-gap-label: var(--ptah-space-1);
+  --ptah-gap-controls: var(--ptah-space-2);
+  --ptah-gap-field: var(--ptah-space-4);
+  --ptah-gap-group: var(--ptah-space-6);
+  --ptah-gap-section: var(--ptah-space-8);
+  --ptah-gap-heading: var(--ptah-space-3);
+  --ptah-page-gutter: var(--ptah-space-6);
+  --ptah-surface-pad: var(--ptah-space-4);
+  --ptah-dialog-pad: var(--ptah-space-6);
+
+  /* Control dimensions */
+  --ptah-control-h-xs: 1.5rem;
+  --ptah-control-h-sm: 2rem;
+  --ptah-control-h-md: 2.5rem;
+  --ptah-control-h-lg: 2.75rem;
+  --ptah-control-h-field: 3.25rem;
+  --ptah-control-px-xs: var(--ptah-space-2);
+  --ptah-control-px: var(--ptah-space-3);
+  --ptah-control-px-md: var(--ptah-space-4);
+
+  /* Icon sizes: one for each control height */
+  --ptah-icon-xs: 0.75rem;
+  --ptah-icon-sm: 0.875rem;
+  --ptah-icon-md: 1rem;
+  --ptah-icon-lg: 1.25rem;
+
+  /* Type roles: size, leading, weight */
+  --ptah-text-page-title-size: 1.25rem;
+  --ptah-text-page-title-leading: 1.75rem;
+  --ptah-text-page-title-weight: 600;
+  --ptah-text-section-title-size: 1rem;
+  --ptah-text-section-title-leading: 1.5rem;
+  --ptah-text-section-title-weight: 600;
+  --ptah-text-group-title-size: 0.875rem;
+  --ptah-text-group-title-leading: 1.25rem;
+  --ptah-text-group-title-weight: 600;
+  --ptah-text-body-size: 0.875rem;
+  --ptah-text-body-leading: 1.25rem;
+  --ptah-text-body-weight: 400;
+  --ptah-text-label-size: 0.75rem;
+  --ptah-text-label-leading: 1rem;
+  --ptah-text-label-weight: 500;
+  --ptah-text-hint-size: 0.75rem;
+  --ptah-text-hint-leading: 1rem;
+  --ptah-text-hint-weight: 400;
+  --ptah-text-caption-size: 0.6875rem;
+  --ptah-text-caption-leading: 1rem;
+  --ptah-text-caption-weight: 500;
+  --ptah-text-code-size: 0.8125rem;
+  --ptah-text-code-leading: 1.25rem;
+  --ptah-text-code-weight: 400;
+
+  /* Shape and border (from the theme) */
+  --ptah-radius-control: var(--rounded-btn);
+  --ptah-radius-pill: 9999px;
+  --ptah-radius-surface: var(--rounded-box);
+  --ptah-radius-chip: var(--rounded-badge);
+  --ptah-border-width: 1px;
+  --ptah-border-color: var(--surface-border);
+  --ptah-border-color-strong: var(--surface-border-strong);
+  --ptah-control-edge: color-mix(
+    in oklch,
+    oklch(var(--bc)) 55%,
+    oklch(var(--b1))
+  );
+  --ptah-control-edge-strong: color-mix(
+    in oklch,
+    oklch(var(--bc)) 68%,
+    oklch(var(--b1))
+  );
+
+  /* Button family (TASK_2026_929_26ca Batch 1c) */
+  --ptah-btn-primary-bg: oklch(var(--p));
+  --ptah-btn-primary-bg-hover: color-mix(
+    in oklch,
+    oklch(var(--p)) 88%,
+    oklch(var(--bc))
+  );
+  --ptah-btn-primary-bg-active: color-mix(
+    in oklch,
+    oklch(var(--p)) 78%,
+    oklch(var(--bc))
+  );
+  --ptah-btn-primary-fg: oklch(var(--pc));
+  --ptah-btn-secondary-bg: var(--surface-2);
+  --ptah-btn-secondary-bg-hover: oklch(var(--b3));
+  --ptah-btn-secondary-bg-active: color-mix(
+    in oklch,
+    oklch(var(--b3)) 92%,
+    oklch(var(--bc))
+  );
+  --ptah-btn-secondary-fg: oklch(var(--bc));
+  --ptah-btn-secondary-border: var(--ptah-control-edge);
+  --ptah-btn-secondary-border-hover: var(--ptah-control-edge-strong);
+  --ptah-btn-ghost-bg-hover: oklch(var(--b3));
+  --ptah-btn-ghost-bg-active: color-mix(
+    in oklch,
+    oklch(var(--b3)) 92%,
+    oklch(var(--bc))
+  );
+  --ptah-btn-ghost-fg: oklch(var(--bc));
+  --ptah-btn-row-weight: 400;
+  --ptah-btn-pill-px: 1.5rem;
+  --ptah-btn-ghost-fg-muted: oklch(var(--bcm));
+  --ptah-btn-ghost-danger-bg-hover: color-mix(in oklch, var(--ptah-state-err) 10%, transparent);
+  --ptah-btn-selected-bg: oklch(var(--b3));
+  --ptah-btn-selected-border: var(--ptah-control-edge-strong);
+  --ptah-btn-selected-fg: oklch(var(--bc));
+  --ptah-btn-danger-bg: oklch(var(--er));
+  /* Colour that the hover and active fills move toward. A theme overrides it
+     when the stock move toward base-content lowers the ink contrast. */
+  --ptah-btn-danger-shade: oklch(var(--bc));
+  --ptah-btn-danger-bg-hover: color-mix(
+    in oklch,
+    oklch(var(--er)) 90%,
+    var(--ptah-btn-danger-shade)
+  );
+  --ptah-btn-danger-bg-active: color-mix(
+    in oklch,
+    oklch(var(--er)) 82%,
+    var(--ptah-btn-danger-shade)
+  );
+  --ptah-btn-danger-fg: oklch(var(--erc));
+  --ptah-btn-warning-bg: oklch(var(--wa));
+  --ptah-btn-warning-shade: oklch(var(--bc));
+  --ptah-btn-warning-bg-hover: color-mix(
+    in oklch,
+    oklch(var(--wa)) 90%,
+    var(--ptah-btn-warning-shade)
+  );
+  --ptah-btn-warning-bg-active: color-mix(
+    in oklch,
+    oklch(var(--wa)) 82%,
+    var(--ptah-btn-warning-shade)
+  );
+  --ptah-btn-warning-fg: oklch(var(--wac));
+  --ptah-btn-link-fg: var(--ptah-link, oklch(var(--p)));
+  --ptah-btn-link-fg-hover: color-mix(
+    in oklch,
+    var(--ptah-link, oklch(var(--p))) 75%,
+    oklch(var(--bc))
+  );
+  --ptah-btn-link-fg-active: color-mix(
+    in oklch,
+    var(--ptah-link, oklch(var(--p))) 60%,
+    oklch(var(--bc))
+  );
+  --ptah-btn-disabled-bg: var(--surface-2);
+  --ptah-btn-disabled-fg: oklch(var(--bcm, var(--bc)));
+  --ptah-btn-disabled-border: var(--ptah-border-color);
+  --ptah-btn-disabled-opacity: 0.48;
+  --ptah-btn-busy-opacity: 0.8;
+  --ptah-btn-spinner-duration: 720ms;
+
+  /* Form controls family (TASK_2026_950_ed73). The field fill is the glass
+     input fill when glass is on, else base-100. */
+  --ptah-field-bg: var(--glass-fill-input, oklch(var(--b1)));
+  --ptah-field-fg: oklch(var(--bc));
+  --ptah-field-placeholder: oklch(var(--bcm, var(--bc)));
+  --ptah-field-border: var(--ptah-control-edge);
+  --ptah-field-border-hover: var(--ptah-control-edge-strong);
+  --ptah-field-border-invalid: var(--ptah-state-err);
+  --ptah-field-disabled-bg: var(--surface-2);
+  --ptah-field-disabled-fg: oklch(var(--bcm, var(--bc)));
+  --ptah-field-disabled-opacity: var(--ptah-btn-disabled-opacity);
+  --ptah-field-textarea-min-h: var(--ptah-control-h-field);
+  --ptah-radius-field-multiline: var(--glass-radius-inner, var(--rounded-box));
+  --ptah-font-mono: 'JetBrains Mono', 'Fira Code', Menlo, monospace;
+  --ptah-select-chevron-size: 0.25rem;
+  --ptah-select-chevron-inset: 1.25rem;
+  --ptah-choice-edge: var(--ptah-control-edge);
+  --ptah-choice-on: oklch(var(--p));
+
+  /* Field with a floating label, and the rich select (TASK_2026_950_ed73).
+     The field box owns the edge, the fill and the rail. The rail is a line
+     at the bottom edge that carries focus, error and busy. */
+  --ptah-field-h-sm: 2.5rem; /* 40px compact floating box */
+  --ptah-field-h-md: 3rem;
+  --ptah-field-h-lg: 3.5rem;
+  --ptah-setting-row-control-w: 13rem; /* compact control in a setting row (prototype .srow .ctl .field) */
+  --ptah-field-pad-x: var(--ptah-space-3);
+  --ptah-field-pad-top: 1.25rem;
+  --ptah-field-pad-bottom: 0.375rem;
+  --ptah-field-radius: var(--glass-radius-inner, 0.625rem);
+  --ptah-field-bg-hover: color-mix(
+    in oklch,
+    var(--ptah-field-bg) 92%,
+    oklch(var(--bc))
+  );
+  --ptah-field-label-fg: oklch(var(--bcm, var(--bc)));
+  --ptah-field-label-fg-active: color-mix(
+    in oklch,
+    oklch(var(--p)) 40%,
+    oklch(var(--bc))
+  );
+  --ptah-field-label-float-size: 0.6875rem;
+  --ptah-field-label-float-leading: 1rem;
+  --ptah-field-label-float-top: 0.375rem;
+  --ptah-field-label-float-weight: 600;
+  /* Notch label fill: an opaque surface that cuts the top border. Default
+     base-100. A field on another surface sets it on an ancestor, for example
+     base-200: oklch(var(--b2)), base-300: oklch(var(--b3)), a glass panel:
+     its opaque base var(--surface-1) or var(--surface-3). Never transparent
+     or a translucent glass fill. */
+  --ptah-field-notch-bg: oklch(var(--b1));
+  --ptah-field-notch-pad-x: var(--ptah-space-1);
+  --ptah-field-textarea-pad-y: var(--ptah-space-3);
+  --ptah-field-rail-h: 2px;
+  --ptah-field-rail-color: oklch(var(--p));
+  --ptah-field-rail-busy: color-mix(in oklch, oklch(var(--p)) 55%, transparent);
+  --ptah-field-busy-duration: 1400ms;
+  --ptah-field-icon: 1rem;
+  --ptah-field-action-size: 1.75rem;
+  --ptah-field-icon-fg: oklch(var(--bcm, var(--bc)));
+  --ptah-field-message-fg: oklch(var(--bcm, var(--bc)));
+  /* Opaque raised surface (no alpha, also with glass on): page text must not
+     show through the open panel (TASK_2026_969_3aab round 2). */
+  --ptah-select-panel-bg: var(--surface-3);
+  --ptah-select-panel-edge: var(--ptah-control-edge-strong);
+  --ptah-select-panel-max-h: 18rem;
+  --ptah-select-panel-pad: var(--ptah-space-1);
+  --ptah-select-option-min-h: 2.25rem;
+  --ptah-select-option-active-bg: color-mix(
+    in oklch,
+    oklch(var(--p)) 16%,
+    transparent
+  );
+  --ptah-select-option-selected-fg: color-mix(
+    in oklch,
+    oklch(var(--p)) 40%,
+    oklch(var(--bc))
+  );
+  --ptah-select-group-fg: oklch(var(--bcm, var(--bc)));
+
+  /* Focus ring: an outline with an outline offset (the offset is transparent).
+     Defaults to the shared glass focus color or theme primary. */
+  --ptah-focus-ring-width: 2px;
+  --ptah-focus-ring-offset: 2px;
+  --ptah-focus-ring-color: var(--glass-focus, oklch(var(--p)));
+
+  /* Elevation: the current surface shadows. Level 3 uses the glass overlay
+     shadow when glass is on. */
+  --ptah-elevation-0: none;
+  --ptah-elevation-1: var(--elev-shadow);
+  --ptah-elevation-2: var(--elev-shadow-raised);
+  --ptah-elevation-3: var(--glass-shadow-overlay, var(--elev-shadow-raised));
+
+  /* Motion */
+  --ptah-duration-fast: 120ms;
+  --ptah-duration-base: var(--ptah-motion-out);
+  --ptah-duration-slow: var(--ptah-motion-in);
+  --ptah-ease-standard: var(--ptah-ease-gentle-in);
+  --ptah-ease-emphasis: var(--ptah-ease-soft);
+
+  /* State ink (text and icons) */
+  --ptah-state-ok: var(--state-ink-done, oklch(var(--su)));
+  --ptah-state-warn: var(--state-ink-need, oklch(var(--wa)));
+  --ptah-state-err: var(--state-ink-err, oklch(var(--er)));
+  --ptah-state-info: var(--state-ink-run, oklch(var(--in)));
+
+  /* Badge family (TASK_2026_957_fda3). Text is the ink at full strength on a
+     light tint of the same ink, so the text keeps the measured 4.5:1 ink. */
+  --ptah-badge-h-xs: 1rem;
+  --ptah-badge-h-sm: 1.25rem;
+  --ptah-badge-px-xs: var(--ptah-space-1);
+  --ptah-badge-px: var(--ptah-space-2);
+  --ptah-badge-fill-mix: 10%; /* warn ink on ptah-glass-light surface-2: 4.54:1 (12% gave 4.41:1) */
+  --ptah-badge-edge-mix: 45%;
+  --ptah-badge-neutral-ink: oklch(var(--bc));
+  --ptah-badge-accent-ink: var(
+    --ptah-accent-ink,
+    var(--ptah-link, oklch(var(--p)))
+  );
+  --ptah-status-glyph: 0.5rem;
+  --ptah-status-ring: 0.125rem;
+  --ptah-status-square-radius: 0.125rem;
+  --ptah-status-pulse-duration: 1600ms;
+
+  /* Boxed countdown (timers family). One box for each time unit: a mono value
+     over a small unit label. Value size and box width for each size. */
+  --ptah-countdown-box-bg: var(--surface-2);
+  --ptah-countdown-box-edge: var(--ptah-border-color);
+  --ptah-countdown-box-radius: var(--ptah-radius-control);
+  --ptah-countdown-gap: var(--ptah-space-2);
+  --ptah-countdown-value-sm: 1.25rem;
+  --ptah-countdown-value-md: 1.875rem;
+  --ptah-countdown-value-lg: 3rem;
+  --ptah-countdown-box-w-sm: 2.5rem;
+  --ptah-countdown-box-w-md: 3.5rem;
+  --ptah-countdown-box-w-lg: 5rem;
+
+  /* Stat card: the small card around one ptah-stat (appearance="card"). */
+  --ptah-stat-bg: var(--surface-2);
+  --ptah-stat-border: var(--ptah-border-color);
+  --ptah-stat-radius: var(--ptah-radius-surface);
+  --ptah-stat-pad-y: var(--ptah-space-2);
+  --ptah-stat-pad-x: var(--ptah-space-3);
+
+  /* Layers: the values overlays use today. Nothing above the CDK overlay. */
+  --ptah-z-raised: 30;
+  --ptah-z-menu: 50;
+  --ptah-z-dialog: 60;
+  --ptah-z-overlay: 1000;
+}
+
+/* Anubis light needs a darker focus ring against its base surfaces. */
+:root[data-theme='anubis-light']:not([data-glass='on']) {
+  --ptah-focus-ring-color: oklch(48% 0.11 181);
+}
+
+/* ---- ptah-meter tokens (isolated block, TASK_2026_1011_946d) ---- */
+:root,
+[data-theme] {
+  /* Track behind the meter fill. Same value the meter used before. */
+  --ptah-meter-track: var(--surface-border-strong);
+  /* Stripe recipe of the meter `stripes` option: bar width and gap. */
+  /* Inset edge of the track (1 px). Transparent: no edge unless a theme sets one. */
+  --ptah-meter-track-edge: transparent;
+  --ptah-meter-stripe-bar: 4px;
+  --ptah-meter-stripe-gap: 3px;
+}
+/* Stock light theme, no glass: a 16% track keeps the ok and warn fills at 3:1 or more
+   against the track on the page, card and panel surfaces. Glass mode keeps its 14% track. */
+:root[data-theme='light']:not([data-glass='on']) {
+  --ptah-meter-track: color-mix(in oklch, oklch(var(--bc)) 16%, transparent);
+}
+/* anubis-light and glass light mode: the gold fill (oklch 58% 0.132 75) measures 2.2 to 2.8:1
+   on the old 14% to 22% tracks over base-300 and base-200. The warn fill (#8f5200) stays above 3:1.
+   A 6% track keeps gold at 3.03 (base-300), 3.26 (base-200) and 3.64 (base-100), warn at 4.3 or more. */
+:root[data-theme='anubis-light'],
+:root[data-theme][data-glass='on'][data-glass-mode='light'] {
+  --ptah-meter-track: color-mix(in oklch, oklch(var(--bc)) 6%, transparent);
+  /* A 6% track is 1.12:1 against the surface. A 50% edge measures 3.40 (base-300), 3.48 (base-200)
+     and 3.59 (base-100) against the surface and sits outside the fill, so fill and track read as before. */
+  --ptah-meter-track-edge: color-mix(in oklch, oklch(var(--bc)) 50%, transparent);
+}
+/* ---- end ptah-meter tokens ---- */
+
+/* ---- Chart warn ink (light themes). The stock warn ink, the gold ink and the accent ink are
+   all amber or brown in a light theme, so a warn fill looks like a normal fill. Charts get their
+   own warn ink: orange-red oklch(55% 0.17 45), about #bd4600. Contrast on stock light: 5.20 (white),
+   4.64 (base-200), 4.16 (base-300) against the surface and 4.42, 3.96, 3.55 against the 16% track.
+   On anubis-light and glass light: 4.05 to 4.87 against the surface, 3.82 to 4.60 against the 6%
+   track. Dark themes keep the stock ink. ---- */
+:root,
+[data-theme] {
+  --ptah-chart-warn: var(--state-ink-need, oklch(var(--wa)));
+}
+:root[data-theme-mode='light'],
+:root[data-theme][data-glass='on'][data-glass-mode='light'] {
+  --ptah-chart-warn: oklch(55% 0.17 45);
+}
+/* ---- end chart warn ink ---- */
+
+/* ---- Chart series inks (TASK_2026_2276_af6c). Five categorical inks plus
+   "other" for stacked bars, donuts and legends. Literal oklch values so the
+   contrast spec (series-tokens.contrast.spec.ts) can measure them: each one
+   clears 3:1 (WCAG graphics) on the dark surfaces (#17191d, #202329) and on
+   the light surfaces (#ffffff, #f7f3fd). Same light selector as the chart
+   warn ink above. ---- */
+:root,
+[data-theme] {
+  --ptah-series-1: oklch(78% 0.14 85);
+  --ptah-series-2: oklch(76% 0.12 180);
+  --ptah-series-3: oklch(72% 0.13 255);
+  --ptah-series-4: oklch(72% 0.14 305);
+  --ptah-series-5: oklch(72% 0.15 25);
+  --ptah-series-other: oklch(65% 0.02 260);
+}
+:root[data-theme-mode='light'],
+:root[data-theme][data-glass='on'][data-glass-mode='light'] {
+  --ptah-series-1: oklch(52% 0.12 75);
+  --ptah-series-2: oklch(50% 0.1 180);
+  --ptah-series-3: oklch(50% 0.15 255);
+  --ptah-series-4: oklch(50% 0.17 305);
+  --ptah-series-5: oklch(52% 0.17 25);
+  --ptah-series-other: oklch(52% 0.02 260);
+}
+/* ---- end chart series inks ---- */
+
+/* ---- Card, panel surface and section header (TASK_2026_1012_b1dc,
+   family-card-look.md). The defaults equal the most used card of today:
+   bg-base-200, border border-base-300, rounded-xl, p-4, gap-3, no shadow.
+   With glass on, the fill is the glass tile fill, the same value that the
+   glass layer gives to a raw bg-base-200 today. ---- */
+:root,
+[data-theme] {
+  --ptah-card-bg: var(--glass-fill-tile, oklch(var(--b2)));
+  --ptah-card-bg-subtle: var(--glass-fill-tile, var(--surface-1));
+  --ptah-card-bg-inset: var(--glass-fill-tile, oklch(var(--b1)));
+  --ptah-card-bg-raised: var(--surface-3);
+  --ptah-card-border: oklch(var(--b3));
+  --ptah-card-border-faint: color-mix(in oklch, oklch(var(--bc)) 10%, transparent);
+  --ptah-card-bg-surface-1: var(--surface-1, oklch(var(--b2)));
+  --ptah-card-bg-surface-2: var(--surface-2, oklch(var(--b2)));
+  /* Glass on: the line color that the glass layer gives to border-base-300. */
+  --ptah-card-border-glass: var(--glass-line, oklch(var(--b3)));
+  --ptah-card-border-width: var(--ptah-border-width);
+  --ptah-card-radius: 0.75rem;
+  /* Inset highlight and small shadow of the surface variants and shadow=sm. */
+  --ptah-card-shadow-highlight: inset 0 var(--ptah-border-width) 0 var(--surface-highlight);
+  --ptah-card-shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  --ptah-card-radius-inset: 0.5rem;
+  --ptah-card-padding-sm: var(--ptah-space-3);
+  --ptah-card-padding-md: var(--ptah-space-4);
+  --ptah-card-padding-lg: 1.25rem;
+  --ptah-popover-max-h: min(28rem, calc(100dvh - 2rem));
+  --ptah-modal-max-h: calc(100dvh - 2rem);
+  --ptah-lane-row-h: 3.5rem;
+  --ptah-card-gap: var(--ptah-space-3);
+  --ptah-card-gap-sm: var(--ptah-space-2);
+  /* A valid zero shadow, not "none": the selected ring adds a shadow list. */
+  --ptah-card-shadow: 0 0 0 0 transparent;
+  --ptah-card-shadow-raised: var(--ptah-elevation-2);
+  /* Glass on: the rim and lift that the glass layer gives today to a raw
+     bordered, rounded box with border-base-300. */
+  --ptah-card-shadow-glass: var(--glass-rim, 0 0 0 0 transparent),
+    var(--glass-elev-1, 0 0 0 0 transparent);
+  --ptah-card-hover-border: color-mix(
+    in oklch,
+    oklch(var(--bc)) 20%,
+    transparent
+  );
+  --ptah-card-hover-tint: oklch(var(--bc));
+  --ptah-card-hover-mix: 4%;
+  --ptah-card-selected-ring: 2px;
+  --ptah-card-focus-color: oklch(var(--bc));
+  --ptah-card-disabled-opacity: 0.6;
+  --ptah-card-spine-width: 0.25rem;
+  --ptah-card-spine-pad: 1.25rem;
+  /* Tone: the spine color and the selected ring (the DaisyUI colors that
+     ptah-native-card uses today). */
+  --ptah-card-tone-neutral: color-mix(in oklch, oklch(var(--bc)) 40%, transparent);
+  --ptah-card-tone-neutral-spine: color-mix(
+    in oklch,
+    oklch(var(--bc)) 30%,
+    transparent
+  );
+  --ptah-card-tone-info: oklch(var(--in));
+  --ptah-card-tone-success: oklch(var(--su));
+  --ptah-card-tone-warning: oklch(var(--wa));
+  --ptah-card-tone-error: oklch(var(--er));
+  --ptah-card-tone-accent: oklch(var(--a, var(--p)));
+  --ptah-card-tone-secondary: oklch(var(--s, var(--p)));
+  --ptah-card-tone-primary: oklch(var(--p));
+
+  /* Section header: the most used section title is text-sm font-semibold. */
+  --ptah-section-title-size: var(--ptah-text-group-title-size);
+  --ptah-section-title-leading: var(--ptah-text-group-title-leading);
+  --ptah-section-title-weight: var(--ptah-text-group-title-weight);
+  --ptah-section-title-lg-size: var(--ptah-text-section-title-size);
+  --ptah-section-title-lg-leading: var(--ptah-text-section-title-leading);
+  --ptah-section-title-lg-weight: var(--ptah-text-section-title-weight);
+  --ptah-section-title-color: oklch(var(--bc));
+  --ptah-section-eyebrow-size: var(--ptah-text-caption-size);
+  --ptah-section-eyebrow-leading: var(--ptah-text-caption-leading);
+  --ptah-section-eyebrow-weight: 600;
+  --ptah-section-eyebrow-tracking: 0.05em;
+  --ptah-section-eyebrow-color: oklch(var(--bcm, var(--bc)));
+  --ptah-section-description-size: var(--ptah-text-hint-size);
+  --ptah-section-description-leading: var(--ptah-text-hint-leading);
+  --ptah-section-description-color: oklch(var(--bcm, var(--bc)));
+  --ptah-section-gap: var(--ptah-gap-heading);
+  --ptah-section-text-gap: var(--ptah-gap-label);
+}
+/* ---- end card tokens ---- */
+
+/* ---- ptah-ring tokens (isolated block, TASK_2026_1011_946d) ---- */
+:root,
+[data-theme] {
+  /* Track behind the ring arc. Same value the ring used before. */
+  --ptah-ring-track: var(--surface-border-strong);
+  /* Softer track of the stat tile ring (size `tile`). */
+  --ptah-ring-track-soft: oklch(var(--bc) / 0.12);
+  /* Sizes beyond xs, sm and md (24, 40 and 64 px). */
+  --ptah-ring-size-lg: 6rem;
+  --ptah-ring-size-xl: 7rem;
+  /* Center text size for lg and xl. */
+  --ptah-ring-center-lg: 1.125rem;
+  --ptah-ring-center-xl: 1.375rem;
+}
+/* ---- end ptah-ring tokens ---- */
+
+/* ---- Pattern layer (TASK_2026_1177_9109) ---- */
+/* Layout tokens of libs/frontend/ui/src/lib/patterns. Spec:
+   .ptah/specs/TASK_2026_1177_9109/pattern-spec.md, section 0.5. */
+:root,
+[data-theme] {
+  /* ptah-form-section: title column width at form-split, field column max width. */
+  --ptah-form-section-aside-w: 15rem;
+  --ptah-form-section-fields-max-w: 36rem;
+  /* ptah-description-list: term column width at form-split, row min height, empty ink. */
+  --ptah-dl-term-w: 12rem;
+  --ptah-dl-row-min-h: var(--ptah-control-h-md);
+  --ptah-dl-empty-fg: oklch(var(--bcm, var(--bc)));
+  /* ptah-settings-layout: side nav and content column. The content column is
+     fluid and centered: table and card-grid sections use its full width up to
+     this cap, field sections keep the form-section grid. */
+  --ptah-settings-nav-w: 13rem;
+  --ptah-settings-nav-column-w: 14.5rem;
+  /* Sidebar height in navigation mode. The consumer must put
+     container-type: size on the settings scrollport (settings.component.html
+     does), so 100cqh is the visible scrollport height. Without a size
+     container, cqh falls back to the small viewport height. */
+  --ptah-settings-nav-height: 100cqh;
+  --ptah-settings-nav-gap: 1rem;
+  --ptah-settings-nav-px: .75rem;
+  --ptah-settings-nav-py: 1rem;
+  --ptah-settings-nav-list-gap: 2px;
+  --ptah-settings-nav-navigation-item-h: 2.5rem;
+  --ptah-settings-nav-item-pl: .875rem;
+  --ptah-settings-nav-item-pr: .625rem;
+  --ptah-settings-nav-icon-gap: .5rem;
+  --ptah-settings-nav-navigation-active-bg: color-mix(in oklab, oklch(var(--p)) 15%, transparent);
+  --ptah-settings-nav-child-indent: 1.25rem;
+  --ptah-settings-nav-connector-left: .3rem;
+  --ptah-settings-nav-connector-w: .5rem;
+  --ptah-settings-nav-connector-radius: 5px;
+  --ptah-field-grid-min-sm: 10rem;
+  --ptah-field-grid-min-md: 14rem;
+  --ptah-settings-content-max-w: 96rem;
+  /* ptah-card-grid: auto-fill track minimums (default, tight, pair, wide) and
+     gap. wide is for row cards (name, status and badges on one line). */
+  --ptah-card-grid-min: 16.5rem;
+  --ptah-card-grid-min-tight: 14rem;
+  --ptah-card-grid-min-pair: 20rem;
+  --ptah-card-grid-min-wide: 27rem;
+  --ptah-card-grid-gap: 0.75rem;
+  --ptah-settings-nav-item-h: var(--ptah-control-h-md);
+  --ptah-settings-nav-active-bg: var(--ptah-btn-selected-bg);
+  --ptah-settings-nav-active-edge: oklch(var(--p));
+  /* ptah-form-actions: opaque sticky bar. */
+  --ptah-form-actions-bg: var(--ptah-card-bg-raised);
+  --ptah-form-actions-shadow: var(--ptah-elevation-2);
+  /* Dirty indicator dot and text. */
+  --ptah-dirty-fg: var(--ptah-state-warn);
+}
+/* ---- end pattern layer tokens ---- */
+
+@media (prefers-reduced-motion: reduce) {
+  :root,
+  [data-theme] {
+    --ptah-duration-fast: 0.01ms;
+    --ptah-duration-base: 0.01ms;
+    --ptah-duration-slow: 0.01ms;
+    --ptah-btn-spinner-duration: 0.01ms;
+    --ptah-field-busy-duration: 0.01ms;
+  }
+}
+
+@media (max-width: 639.98px) {
+  :root,
+  [data-theme] {
+    --ptah-page-gutter: var(--ptah-space-4);
+  }
+}
