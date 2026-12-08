@@ -154,7 +154,7 @@ function secured(
   extra: Partial<Options> = {},
 ): Options {
   const options: Options = { ...baseOptions(), ...extra };
-  secureMcpServersDelivery(options, { claudeVersion });
+  secureMcpServersDelivery(options, { claudeVersion, env: options.env ?? {} });
   return options;
 }
 

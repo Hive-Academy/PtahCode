@@ -356,9 +356,13 @@ export class SdkQueryRunner {
     envLocked = false,
   ): void {
     // Before the spawner wraps anything: this may replace `options.env`.
+    // `options.env` is always set by this point (composeChildEnv ran for
+    // every launch kind) — the `?? {}` is type-narrowing only, never a real
+    // fallback to the live host env (#1715, B12).
     secureMcpServersDelivery(options, {
       claudeVersion: this.claudeVersionFor(options.pathToClaudeCodeExecutable),
       envLocked,
+      env: options.env ?? {},
     });
     if (options.spawnClaudeCodeProcess) return;
     const onStderr = options.stderr;

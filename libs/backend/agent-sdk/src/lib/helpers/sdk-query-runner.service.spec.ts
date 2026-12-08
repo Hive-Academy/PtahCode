@@ -790,7 +790,7 @@ describe('SdkQueryRunner', () => {
         ),
       ).toThrow(McpServersDeliveryRefusal);
       expect(h.queryFn).not.toHaveBeenCalled();
-      expect(options.env).toBe(env);
+      expect(options.env).toEqual(env);
     });
 
     it('lets a named launch with stdin delivery through with its env intact', () => {
@@ -807,7 +807,7 @@ describe('SdkQueryRunner', () => {
         options,
       );
       expect(h.queryFn).toHaveBeenCalledTimes(1);
-      expect(options.env).toBe(env);
+      expect(options.env).toEqual(env);
     });
   });
 
