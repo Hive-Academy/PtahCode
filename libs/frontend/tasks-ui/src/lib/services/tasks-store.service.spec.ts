@@ -22,6 +22,8 @@ import {
   type TaskStatus,
   type TasksBoardResult,
   type TasksBulkResultItem,
+  type DoctorBatchPlan,
+  type DoctorBatchResult,
 } from '@ptah-extension/shared';
 import {
   BULK_CONFIRM_THRESHOLD,
@@ -4228,5 +4230,290 @@ describe('TasksStore — PR scan status (0a.7)', () => {
     await call;
 
     expect(store.prScanStatus()).toBeNull();
+  });
+});
+
+describe('TasksStore doctor batch (hygiene)', () => {
+  let store: TasksStore;
+  let rpcCall: jest.Mock;
+  let feed: TasksChangedFeed;
+
+  const plan: DoctorBatchPlan = {
+    planId: 'plan-1',
+    base: 'main',
+    baseSha: 'abcdef1234567',
+    commitsRead: 0,
+    openTasksChecked: 4,
+    rows: [],
+    targetRoot: '/wt/.ptah/specs',
+    targetBranch: 'chore/task-hygiene-20261207-101010',
+    targetWorktree: '/wt',
+    plannedCloseOutRuns: 0,
+    queueCap: 2,
+    closeOutHookEnabled: false,
+  };
+  const result: DoctorBatchResult = {
+    batchId: '20261207-101010',
+    applied: [{ rowId: 'repair:TASK_A', taskId: 'TASK_A', kind: 'repair' }],
+    skipped: [],
+    failed: [],
+    deliveredAs: 'commit',
+    commitSha: '1234567abcdef',
+    prNumber: null,
+    prUrl: null,
+    targetBranch: plan.targetBranch,
+    targetWorktree: '/wt',
+    closeOutRunsStarted: 0,
+  };
+
+  beforeEach(() => {
+    rpcCall = jest.fn();
+    TestBed.configureTestingModule({
+      providers: [
+        TasksStore,
+        {
+          provide: ClaudeRpcService,
+          useValue: { call: rpcCall as unknown as ClaudeRpcService['call'] },
+        },
+        { provide: FILE_LINK_OPENER, useValue: fileLinkOpener },
+      ],
+    });
+    store = TestBed.inject(TasksStore);
+    feed = TestBed.inject(TasksChangedFeed);
+  });
+
+  it('scans, then holds the plan for the dialog', async () => {
+    let resolve!: (value: unknown) => void;
+    rpcCall.mockReturnValueOnce(new Promise((r) => (resolve = r)));
+
+    const scan = store.planHygiene();
+    expect(store.hygiene()?.phase).toBe('scanning');
+    resolve(ok({ ok: true, plan }));
+    await scan;
+
+    expect(rpcCall).toHaveBeenCalledWith(
+      'tasks:hygienePlan',
+      {},
+      expect.objectContaining({ timeout: expect.any(Number) }),
+    );
+    expect(store.hygiene()).toMatchObject({ phase: 'ready', plan });
+  });
+
+  it('shows a typed refusal and a transport failure as the error phase', async () => {
+    rpcCall.mockResolvedValueOnce(
+      ok({
+        ok: false,
+        error: { code: 'GIT_HISTORY_UNREADABLE', message: 'no git' },
+      }),
+    );
+    await store.planHygiene();
+    expect(store.hygiene()).toMatchObject({
+      phase: 'error',
+      error: { code: 'GIT_HISTORY_UNREADABLE' },
+    });
+
+    rpcCall.mockResolvedValueOnce(err('transport down'));
+    await store.planHygiene();
+    expect(store.hygiene()).toMatchObject({
+      phase: 'error',
+      error: { code: 'SCAN_FAILED', message: 'transport down' },
+    });
+
+    rpcCall.mockRejectedValueOnce(new Error('boom'));
+    await store.planHygiene();
+    expect(store.hygiene()?.error?.message).toBe('boom');
+  });
+
+  it('applies the chosen rows, tracks progress pushes and keeps the plan reference', async () => {
+    rpcCall.mockResolvedValueOnce(ok({ ok: true, plan }));
+    await store.planHygiene();
+    let resolve!: (value: unknown) => void;
+    rpcCall.mockReturnValueOnce(new Promise((r) => (resolve = r)));
+
+    const run = store.applyHygiene(['repair:TASK_A', 'adopt:TASK_B']);
+    expect(store.hygiene()).toMatchObject({
+      phase: 'applying',
+      progress: { done: 0, total: 2 },
+    });
+    feed.handleMessage({
+      type: 'tasks:hygieneProgress',
+      payload: { batchId: result.batchId, done: 1, total: 2 },
+    });
+    feed.handleMessage({ type: 'tasks:hygieneProgress', payload: 'junk' });
+    expect(store.hygiene()?.progress).toEqual({ done: 1, total: 2 });
+    expect(store.hygiene()?.plan).toBe(plan);
+
+    resolve(ok({ ok: true, result }));
+    await run;
+
+    expect(rpcCall).toHaveBeenLastCalledWith(
+      'tasks:hygieneApply',
+      { planId: 'plan-1', rowIds: ['repair:TASK_A', 'adopt:TASK_B'] },
+      expect.objectContaining({ timeout: expect.any(Number) }),
+    );
+    expect(store.hygiene()).toMatchObject({
+      phase: 'applied',
+      result,
+      progress: null,
+    });
+  });
+
+  it('ignores progress of another batch: other total, then other batch id', async () => {
+    rpcCall.mockResolvedValueOnce(ok({ ok: true, plan }));
+    await store.planHygiene();
+    let resolve!: (value: unknown) => void;
+    rpcCall.mockReturnValueOnce(new Promise((r) => (resolve = r)));
+    const run = store.applyHygiene(['repair:TASK_A', 'adopt:TASK_B']);
+    const push = (payload: unknown) =>
+      feed.handleMessage({ type: 'tasks:hygieneProgress', payload });
+
+    push({ batchId: '20261207-090909', done: 4, total: 5 });
+    expect(store.hygiene()?.progress).toEqual({ done: 0, total: 2 });
+
+    push({ batchId: result.batchId, done: 1, total: 2 });
+    push({ batchId: '20261207-090909', done: 2, total: 2 });
+    expect(store.hygiene()?.progress).toEqual({ done: 1, total: 2 });
+
+    resolve(ok({ ok: true, result }));
+    await run;
+    push({ batchId: result.batchId, done: 2, total: 2 });
+    expect(store.hygiene()).toMatchObject({ phase: 'applied', progress: null });
+  });
+
+  it('expects the capped total when close-out caps finishing rows', async () => {
+    const terminal = (id: string) =>
+      ({ id, becomesTerminal: true }) as DoctorBatchPlan['rows'][number];
+    const capped: DoctorBatchPlan = {
+      ...plan,
+      closeOutHookEnabled: true,
+      queueCap: 1,
+      rows: [terminal('repair:T1'), terminal('repair:T2')],
+    };
+    rpcCall.mockResolvedValueOnce(ok({ ok: true, plan: capped }));
+    await store.planHygiene();
+    rpcCall.mockReturnValueOnce(new Promise(() => undefined));
+    void store.applyHygiene(['repair:T1', 'repair:T2']);
+
+    expect(store.hygiene()?.progress).toEqual({ done: 0, total: 1 });
+  });
+
+  it('an apply with no reply is unconfirmed and names the branch, not a rollback', async () => {
+    rpcCall.mockResolvedValueOnce(ok({ ok: true, plan }));
+    await store.planHygiene();
+    rpcCall.mockResolvedValueOnce(err('Request timed out'));
+    await store.applyHygiene(['repair:TASK_A']);
+    expect(store.hygiene()).toMatchObject({
+      phase: 'error',
+      error: {
+        code: 'APPLY_UNCONFIRMED',
+        message: 'Request timed out',
+        targetBranch: plan.targetBranch,
+      },
+    });
+
+    rpcCall.mockResolvedValueOnce(ok({ ok: true, plan }));
+    await store.planHygiene();
+    rpcCall.mockRejectedValueOnce(new Error('socket closed'));
+    await store.applyHygiene(['repair:TASK_A']);
+    expect(store.hygiene()?.error).toMatchObject({
+      code: 'APPLY_UNCONFIRMED',
+      targetBranch: plan.targetBranch,
+    });
+
+    rpcCall.mockResolvedValueOnce(ok({ ok: true, plan }));
+    await store.planHygiene();
+    rpcCall.mockResolvedValueOnce(
+      ok({ ok: false, error: { code: 'COMMIT_FAILED', message: 'hook' } }),
+    );
+    await store.applyHygiene(['repair:TASK_A']);
+    expect(store.hygiene()?.error).toEqual({
+      code: 'COMMIT_FAILED',
+      message: 'hook',
+    });
+  });
+
+  it('ignores progress when no batch is applying', () => {
+    feed.handleMessage({
+      type: 'tasks:hygieneProgress',
+      payload: { batchId: 'x', done: 1, total: 2 },
+    });
+    expect(store.hygiene()).toBeNull();
+  });
+
+  it('drops a reply that lands after the dialog closed', async () => {
+    let resolve!: (value: unknown) => void;
+    rpcCall.mockReturnValueOnce(new Promise((r) => (resolve = r)));
+
+    const scan = store.planHygiene();
+    store.closeHygiene();
+    resolve(ok({ ok: true, plan }));
+    await scan;
+
+    expect(store.hygiene()).toBeNull();
+  });
+
+  it('undoes and diffs an applied batch', async () => {
+    rpcCall
+      .mockResolvedValueOnce(ok({ ok: true, plan }))
+      .mockResolvedValueOnce(ok({ ok: true, result }))
+      .mockResolvedValueOnce(
+        ok({
+          ok: true,
+          files: [{ path: 'a/task.md', patch: '+x' }],
+          truncated: false,
+        }),
+      )
+      .mockResolvedValueOnce(
+        ok({ ok: false, error: { code: 'DIFF_FAILED', message: 'x' } }),
+      )
+      .mockResolvedValueOnce(
+        ok({ ok: true, batchId: result.batchId, commitSha: '1234567abcdef' }),
+      );
+    await store.planHygiene();
+    await store.applyHygiene(['repair:TASK_A']);
+
+    await store.hygieneDiff(result.batchId);
+    expect(rpcCall).toHaveBeenLastCalledWith('tasks:hygieneDiff', {
+      batchId: result.batchId,
+    });
+    expect(store.hygiene()?.diff?.files).toHaveLength(1);
+    await store.hygieneDiff(result.batchId);
+    expect(store.hygiene()?.diffError?.code).toBe('DIFF_FAILED');
+
+    await store.undoHygiene(result.batchId);
+    expect(rpcCall).toHaveBeenLastCalledWith('tasks:hygieneUndo', {
+      batchId: result.batchId,
+    });
+    expect(store.hygiene()).toMatchObject({
+      undoneCommitSha: '1234567abcdef',
+      undoing: false,
+      diff: null,
+      diffError: null,
+    });
+  });
+
+  it('keeps the result and reports a refused undo', async () => {
+    rpcCall
+      .mockResolvedValueOnce(ok({ ok: true, plan }))
+      .mockResolvedValueOnce(ok({ ok: true, result }))
+      .mockResolvedValueOnce(
+        ok({
+          ok: false,
+          error: {
+            code: 'DISCARD_REFUSED',
+            message: 'pushed',
+            guard: 'pushed',
+          },
+        }),
+      );
+    await store.planHygiene();
+    await store.applyHygiene(['repair:TASK_A']);
+    await store.undoHygiene(result.batchId);
+
+    expect(store.hygiene()).toMatchObject({
+      phase: 'applied',
+      undoneCommitSha: null,
+      undoError: { code: 'DISCARD_REFUSED' },
+    });
   });
 });

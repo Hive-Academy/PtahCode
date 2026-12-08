@@ -23,6 +23,8 @@ import {
   filterTasks,
   isTaskFilterActive,
   sortTasks,
+  type DoctorBatchPlan,
+  type DoctorBatchResult,
   type ExcludedTaskFolder,
   type TaskEstimate,
   type TaskFilterSpec,
@@ -42,6 +44,8 @@ import {
   type TasksChangedNotification,
   type TasksCreateParams,
   type TasksCreateResult,
+  type TasksHygieneDiffResult,
+  type TasksHygieneError,
   type TasksPrScanStatusResult,
   type TasksRowsResult,
   type TasksUpdateMetadataResult,
@@ -71,6 +75,116 @@ const REINDEX_TIMEOUT_MS = 120_000;
 
 /** A sweep may delete dozens of folders; the 30s default is too tight. */
 const SWEEP_TIMEOUT_MS = 60_000;
+
+/** A hygiene scan reads git history and every carrier; apply commits once. */
+const HYGIENE_TIMEOUT_MS = 120_000;
+
+/** Where the doctor batch dialog is: see {@link TaskHygieneState}. */
+export type TaskHygienePhase =
+  'scanning' | 'ready' | 'applying' | 'applied' | 'error';
+
+/** The "View changes" diff of an applied batch. */
+export type TaskHygieneDiff = Extract<TasksHygieneDiffResult, { ok: true }>;
+
+/**
+ * Apply was sent but no reply came back (timeout or transport drop). Not a
+ * host code: the host may still have committed the batch, so the dialog must
+ * not claim a rollback the way `COMMIT_FAILED` does.
+ */
+export interface TaskHygieneApplyUnconfirmed {
+  readonly code: 'APPLY_UNCONFIRMED';
+  readonly message: string;
+  /** The branch the batch would be committed on, for the user to check. */
+  readonly targetBranch: string;
+}
+
+/** A failure the doctor dialog shows: a host refusal or a local one. */
+export type TaskHygieneError = TasksHygieneError | TaskHygieneApplyUnconfirmed;
+
+/**
+ * The doctor batch ("Review stale tasks…") session, or `null` when the
+ * dialog is closed. One immutable value per transition so the dialog reads one
+ * input; `plan` keeps its reference across transitions, which is what keeps
+ * the dialog's row selection from resetting on a progress push.
+ */
+export interface TaskHygieneState {
+  readonly phase: TaskHygienePhase;
+  readonly plan: DoctorBatchPlan | null;
+  readonly result: DoctorBatchResult | null;
+  /** Rows written so far, from `tasks:hygieneProgress` (applying only). */
+  readonly progress: { readonly done: number; readonly total: number } | null;
+  /** Why the scan or the apply failed (`phase === 'error'`). */
+  readonly error: TaskHygieneError | null;
+  readonly undoing: boolean;
+  /** The discarded commit once Undo succeeded. */
+  readonly undoneCommitSha: string | null;
+  readonly undoError: TasksHygieneError | null;
+  readonly diffLoading: boolean;
+  readonly diff: TaskHygieneDiff | null;
+  readonly diffError: TasksHygieneError | null;
+}
+
+const HYGIENE_IDLE: Omit<TaskHygieneState, 'phase'> = {
+  plan: null,
+  result: null,
+  progress: null,
+  error: null,
+  undoing: false,
+  undoneCommitSha: null,
+  undoError: null,
+  diffLoading: false,
+  diff: null,
+  diffError: null,
+};
+
+/** A transport failure, shaped like the host's typed refusal. */
+function hygieneTransportError(
+  code: TasksHygieneError['code'],
+  error: unknown,
+  fallback: string,
+): TasksHygieneError {
+  return {
+    code,
+    message:
+      typeof error === 'string' && error !== ''
+        ? error
+        : error instanceof Error
+          ? error.message
+          : fallback,
+  };
+}
+
+/** Narrow an untrusted `tasks:hygieneProgress` payload. */
+function parseHygieneProgress(
+  payload: unknown,
+): { batchId: string; done: number; total: number } | null {
+  if (typeof payload !== 'object' || payload === null) return null;
+  const { batchId, done, total } = payload as Record<string, unknown>;
+  if (typeof batchId !== 'string' || batchId === '') return null;
+  if (typeof done !== 'number' || typeof total !== 'number') return null;
+  if (!Number.isFinite(done) || !Number.isFinite(total) || total < 0) {
+    return null;
+  }
+  return { batchId, done: Math.max(0, Math.min(done, total)), total };
+}
+
+/**
+ * How many rows the host will write for `rowIds`: every selected row, minus
+ * the finishing rows over `queueCap` when the close-out hook is on (the
+ * host's X1.2 rule, `TaskHygieneBatchService.apply`). Progress pushes carry
+ * this as `total`, so a push with another total belongs to another batch.
+ */
+function expectedHygieneTotal(
+  plan: DoctorBatchPlan,
+  rowIds: readonly string[],
+): number {
+  if (!plan.closeOutHookEnabled) return rowIds.length;
+  const selected = new Set(rowIds);
+  const terminal = plan.rows.filter(
+    (row) => row.becomesTerminal && selected.has(row.id),
+  ).length;
+  return rowIds.length - Math.max(0, terminal - Math.max(0, plan.queueCap));
+}
 
 /**
  * One rendered board column: a status, the tasks currently visible in it, and
@@ -575,6 +689,20 @@ export class TasksStore {
   private readonly _sweep = signal<TasksSweepResult | null>(null);
   private readonly _sweeping = signal(false);
 
+  /** The doctor batch session — see {@link TaskHygieneState}. */
+  private readonly _hygiene = signal<TaskHygieneState | null>(null);
+  /**
+   * Bumped when a hygiene session opens or closes, so a reply that lands
+   * after the dialog closed (or a new scan started) is dropped.
+   */
+  private hygieneSession = 0;
+  /**
+   * The batch the progress bar follows: latched from the first progress push
+   * that matches the applying total, so a push from another batch (another
+   * window, or an earlier apply still running) cannot move the bar.
+   */
+  private hygieneProgressBatchId: string | null = null;
+
   /**
    * The active filter and sort. SESSION STATE — never persisted, never sent.
    *
@@ -910,6 +1038,7 @@ export class TasksStore {
     this.folder.breadcrumbs;
   public readonly sweep = this._sweep.asReadonly();
   public readonly sweeping = this._sweeping.asReadonly();
+  public readonly hygiene = this._hygiene.asReadonly();
 
   /** The active filter spec — read-only; mutate through {@link setFilter}. */
   public readonly filter = this._filter.asReadonly();
@@ -1234,6 +1363,10 @@ export class TasksStore {
       this.handleMessage({ type: TASKS_CHANGED_MESSAGE_TYPE, payload }),
     );
     this.destroyRef.onDestroy(stopListening);
+    const stopProgress = this.changedFeed.listenHygieneProgress((payload) =>
+      this.onHygieneProgress(payload),
+    );
+    this.destroyRef.onDestroy(stopProgress);
   }
 
   /**
@@ -1710,6 +1843,200 @@ export class TasksStore {
     } finally {
       this._sweeping.set(false);
     }
+  }
+
+  /**
+   * Open the doctor batch dialog and scan. Writes NOTHING: the plan is a
+   * preview, and edits land only on a new hygiene branch at apply.
+   */
+  public async planHygiene(): Promise<void> {
+    const session = ++this.hygieneSession;
+    this._hygiene.set({ ...HYGIENE_IDLE, phase: 'scanning' });
+    let next: TaskHygieneState;
+    try {
+      const result = await this.rpc.call(
+        'tasks:hygienePlan',
+        { ...this.workspaceParam() },
+        { timeout: HYGIENE_TIMEOUT_MS },
+      );
+      const data = result.isSuccess() ? result.data : undefined;
+      if (data?.ok) {
+        next = { ...HYGIENE_IDLE, phase: 'ready', plan: data.plan };
+      } else {
+        next = {
+          ...HYGIENE_IDLE,
+          phase: 'error',
+          error: data
+            ? data.error
+            : hygieneTransportError(
+                'SCAN_FAILED',
+                result.error,
+                'Scan failed.',
+              ),
+        };
+      }
+    } catch (error: unknown) {
+      next = {
+        ...HYGIENE_IDLE,
+        phase: 'error',
+        error: hygieneTransportError('SCAN_FAILED', error, 'Scan failed.'),
+      };
+    }
+    if (session === this.hygieneSession) this._hygiene.set(next);
+  }
+
+  /**
+   * Apply the selected plan rows. The host commits them on a new branch in
+   * its own worktree; the open checkout and the board stay unchanged until
+   * that branch merges, so nothing here reloads the board.
+   */
+  public async applyHygiene(rowIds: readonly string[]): Promise<void> {
+    const state = this._hygiene();
+    const plan = state?.plan;
+    if (!state || !plan || state.phase !== 'ready' || rowIds.length === 0) {
+      return;
+    }
+    const session = this.hygieneSession;
+    this.hygieneProgressBatchId = null;
+    this._hygiene.set({
+      ...state,
+      phase: 'applying',
+      progress: { done: 0, total: expectedHygieneTotal(plan, rowIds) },
+    });
+    // No reply (timeout, transport drop) is not a rollback: the host may
+    // still commit, so the error names the branch to check.
+    const unconfirmed = (error: unknown): TaskHygieneApplyUnconfirmed => ({
+      code: 'APPLY_UNCONFIRMED',
+      message: hygieneTransportError('COMMIT_FAILED', error, 'No reply.')
+        .message,
+      targetBranch: plan.targetBranch,
+    });
+    let update: Partial<TaskHygieneState>;
+    try {
+      const result = await this.rpc.call(
+        'tasks:hygieneApply',
+        { planId: plan.planId, rowIds: [...rowIds], ...this.workspaceParam() },
+        { timeout: HYGIENE_TIMEOUT_MS },
+      );
+      const data = result.isSuccess() ? result.data : undefined;
+      update = data?.ok
+        ? { phase: 'applied', result: data.result }
+        : {
+            phase: 'error',
+            error: data ? data.error : unconfirmed(result.error),
+          };
+    } catch (error: unknown) {
+      update = { phase: 'error', error: unconfirmed(error) };
+    }
+    this.patchHygiene(session, { ...update, progress: null });
+  }
+
+  /** Discard an applied, unpublished batch (its commit, branch and worktree). */
+  public async undoHygiene(batchId: string): Promise<void> {
+    const state = this._hygiene();
+    if (!state || state.phase !== 'applied' || state.undoing) return;
+    const session = this.hygieneSession;
+    this._hygiene.set({ ...state, undoing: true, undoError: null });
+    let update: Partial<TaskHygieneState>;
+    try {
+      const result = await this.rpc.call('tasks:hygieneUndo', {
+        batchId,
+        ...this.workspaceParam(),
+      });
+      const data = result.isSuccess() ? result.data : undefined;
+      update = data?.ok
+        ? { undoneCommitSha: data.commitSha, diff: null, diffError: null }
+        : {
+            undoError: data
+              ? data.error
+              : hygieneTransportError(
+                  'UNDO_UNAVAILABLE',
+                  result.error,
+                  'Undo failed.',
+                ),
+          };
+    } catch (error: unknown) {
+      update = {
+        undoError: hygieneTransportError(
+          'UNDO_UNAVAILABLE',
+          error,
+          'Undo failed.',
+        ),
+      };
+    }
+    this.patchHygiene(session, { ...update, undoing: false });
+  }
+
+  /** Load the batch commit's patch for the inline "View changes". */
+  public async hygieneDiff(batchId: string): Promise<void> {
+    const state = this._hygiene();
+    if (!state || state.phase !== 'applied' || state.diffLoading) return;
+    const session = this.hygieneSession;
+    this._hygiene.set({ ...state, diffLoading: true, diffError: null });
+    let update: Partial<TaskHygieneState>;
+    try {
+      const result = await this.rpc.call('tasks:hygieneDiff', {
+        batchId,
+        ...this.workspaceParam(),
+      });
+      const data = result.isSuccess() ? result.data : undefined;
+      update = data?.ok
+        ? { diff: data }
+        : {
+            diffError: data
+              ? data.error
+              : hygieneTransportError(
+                  'DIFF_FAILED',
+                  result.error,
+                  'Diff failed.',
+                ),
+          };
+    } catch (error: unknown) {
+      update = {
+        diffError: hygieneTransportError('DIFF_FAILED', error, 'Diff failed.'),
+      };
+    }
+    this.patchHygiene(session, { ...update, diffLoading: false });
+  }
+
+  /**
+   * Close the doctor batch dialog. Allowed while applying: the host batch
+   * keeps running; its reply is then dropped.
+   */
+  public closeHygiene(): void {
+    this.hygieneSession++;
+    this._hygiene.set(null);
+  }
+
+  /** Merge into the live session; a stale session's reply is dropped. */
+  private patchHygiene(
+    session: number,
+    update: Partial<TaskHygieneState>,
+  ): void {
+    const current = this._hygiene();
+    if (session !== this.hygieneSession || current === null) return;
+    this._hygiene.set({ ...current, ...update });
+  }
+
+  /**
+   * `tasks:hygieneProgress` — advisory; only an applying session reads it.
+   * The batch id is unknown until the apply reply, so a push is accepted only
+   * when its `total` matches this apply's row count; the first such push
+   * latches its batch id and later pushes with another id are ignored. After
+   * the reply the phase is no longer `applying`, so every push is ignored.
+   */
+  private onHygieneProgress(payload: unknown): void {
+    const state = this._hygiene();
+    if (state?.phase !== 'applying' || state.progress === null) return;
+    const event = parseHygieneProgress(payload);
+    if (event === null || event.total !== state.progress.total) return;
+    const latched = this.hygieneProgressBatchId;
+    if (latched !== null && latched !== event.batchId) return;
+    this.hygieneProgressBatchId = event.batchId;
+    this._hygiene.set({
+      ...state,
+      progress: { done: event.done, total: event.total },
+    });
   }
 
   /** Dismiss the sweep preview / report. */

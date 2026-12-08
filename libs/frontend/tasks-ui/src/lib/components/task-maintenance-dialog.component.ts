@@ -30,6 +30,8 @@ import {
   taskPrSkipReasonLabel,
   taskPrSkipReasonSentence,
 } from '../task-presentation';
+import type { TaskHygieneState } from '../services/tasks-store.service';
+import { TaskDoctorBatchDialogComponent } from './task-doctor-batch-dialog.component';
 
 const FOCUSABLE = 'button:not([disabled])';
 
@@ -245,8 +247,9 @@ interface ExcludedFolderRow extends ExcludedTaskFolder {
 /**
  * TaskMaintenanceDialogComponent
  *
- * The maintenance surfaces the Manage menu opens: the retention-sweep dialog
- * and the excluded-folders drawer.
+ * The maintenance surfaces the Manage menu opens: the retention-sweep dialog,
+ * the doctor batch dialog ("Review stale tasks…") and the excluded-folders
+ * drawer.
  *
  * The drawer also carries the pull-request check block (0a.7): how many tasks
  * the last reconcile scan skipped, per reason, and when it ran. Zero counts
@@ -263,6 +266,7 @@ interface ExcludedFolderRow extends ExcludedTaskFolder {
     NativeDrawerComponent,
     PtahRelativeTimeComponent,
     TaskSweepDialogComponent,
+    TaskDoctorBatchDialogComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -273,6 +277,17 @@ interface ExcludedFolderRow extends ExcludedTaskFolder {
         [sweeping]="sweeping()"
         (closed)="sweepClosed.emit()"
         (confirmed)="sweepConfirmed.emit()"
+      />
+    }
+
+    @if (hygiene(); as state) {
+      <ptah-task-doctor-batch-dialog
+        [state]="state"
+        (closed)="hygieneClosed.emit()"
+        (applied)="hygieneApplied.emit($event)"
+        (undo)="hygieneUndo.emit($event)"
+        (viewChanges)="hygieneDiff.emit($event)"
+        (rescan)="hygieneRescan.emit()"
       />
     }
 
@@ -425,6 +440,8 @@ export class TaskMaintenanceDialogComponent {
   public readonly sweep = input<TasksSweepResult | null>(null);
   public readonly sweepDays = input(7);
   public readonly sweeping = input(false);
+  /** The doctor batch session; `null` keeps its dialog closed. */
+  public readonly hygiene = input<TaskHygieneState | null>(null);
   public readonly exclusionsOpen = input(false);
   public readonly excludedCount = input(0);
   public readonly excludedFolders = input<readonly ExcludedTaskFolder[]>([]);
@@ -443,6 +460,11 @@ export class TaskMaintenanceDialogComponent {
 
   public readonly sweepClosed = output<void>();
   public readonly sweepConfirmed = output<void>();
+  public readonly hygieneClosed = output<void>();
+  public readonly hygieneApplied = output<readonly string[]>();
+  public readonly hygieneUndo = output<string>();
+  public readonly hygieneDiff = output<string>();
+  public readonly hygieneRescan = output<void>();
   public readonly exclusionsClosed = output<void>();
 
   protected readonly specRoot = SPEC_ROOT;

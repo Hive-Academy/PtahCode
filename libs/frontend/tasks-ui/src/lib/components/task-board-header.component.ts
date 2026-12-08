@@ -13,6 +13,7 @@ import {
   EyeOff,
   FileText,
   List,
+  ListChecks,
   LucideAngularModule,
   Plus,
   RefreshCw,
@@ -122,7 +123,7 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
           <!-- Keep raw: ptahButton only supports button and anchor hosts; this summary controls the native details menu. -->
           <summary
             class="btn btn-ghost btn-sm gap-1.5 border border-surface-border focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
-            aria-label="Manage tasks: reindex, registry, tidy finished, excluded folders"
+            aria-label="Manage tasks: reindex, registry, tidy finished, review stale tasks, excluded folders"
           >
             <lucide-angular
               [img]="EllipsisIcon"
@@ -191,6 +192,24 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
               <button
                 type="button"
                 class="focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+                data-testid="tasks-hygiene-trigger"
+                aria-haspopup="dialog"
+                [disabled]="busy() || !canWrite()"
+                title="Preview task-file repairs and tasks to retire"
+                (click)="closeMenu(manage); openHygiene.emit()"
+              >
+                <lucide-angular
+                  [img]="ListChecksIcon"
+                  class="h-4 w-4"
+                  aria-hidden="true"
+                />
+                Review stale tasks…
+              </button>
+            </li>
+            <li>
+              <button
+                type="button"
+                class="focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
                 data-testid="tasks-maintenance-excluded"
                 aria-haspopup="dialog"
                 (click)="closeMenu(manage); openExclusions.emit()"
@@ -239,6 +258,8 @@ export class TaskBoardHeaderComponent {
   public readonly reindex = output<void>();
   public readonly generateRegistry = output<void>();
   public readonly openSweep = output<void>();
+  /** "Review stale tasks…" — the doctor batch dialog (TASK_2026_2412 0c). */
+  public readonly openHygiene = output<void>();
   public readonly openExclusions = output<void>();
   public readonly createTask = output<void>();
 
@@ -249,6 +270,7 @@ export class TaskBoardHeaderComponent {
 
   protected readonly Columns3Icon = Columns3;
   protected readonly ListIcon = List;
+  protected readonly ListChecksIcon = ListChecks;
   protected readonly CommandIcon = Command;
   protected readonly EllipsisIcon = Ellipsis;
   protected readonly EyeOffIcon = EyeOff;

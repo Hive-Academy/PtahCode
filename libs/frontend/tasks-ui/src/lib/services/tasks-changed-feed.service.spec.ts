@@ -25,11 +25,19 @@ describe('TasksChangedFeed', () => {
   it('publishes an overlay push so an open inspector refreshes the effective status', () => {
     feed.handleMessage({
       type: TASKS_CHANGED_MESSAGE_TYPE,
-      payload: { workspaceRoot: '/ws', reason: 'overlay', folderNames: ['TASK_2026_001'] },
+      payload: {
+        workspaceRoot: '/ws',
+        reason: 'overlay',
+        folderNames: ['TASK_2026_001'],
+      },
     });
     expect(feed.changes()).toEqual({
       seq: 1,
-      change: { workspaceRoot: '/ws', reason: 'overlay', folderNames: ['TASK_2026_001'] },
+      change: {
+        workspaceRoot: '/ws',
+        reason: 'overlay',
+        folderNames: ['TASK_2026_001'],
+      },
     });
   });
 
@@ -56,5 +64,23 @@ describe('TasksChangedFeed', () => {
     feed.handleMessage({ type: TASKS_CHANGED_MESSAGE_TYPE, payload: {} });
 
     expect(listener).not.toHaveBeenCalled();
+  });
+
+  it('relays tasks:hygieneProgress to its own listeners only', () => {
+    const progress = jest.fn();
+    const raw = jest.fn();
+    const stop = feed.listenHygieneProgress(progress);
+    feed.listenRaw(raw);
+    const payload = { batchId: '20261207-101010', done: 1, total: 3 };
+
+    expect(feed.handledMessageTypes).toContain('tasks:hygieneProgress');
+    feed.handleMessage({ type: 'tasks:hygieneProgress', payload });
+    stop();
+    feed.handleMessage({ type: 'tasks:hygieneProgress', payload });
+
+    expect(progress).toHaveBeenCalledTimes(1);
+    expect(progress).toHaveBeenCalledWith(payload);
+    expect(raw).not.toHaveBeenCalled();
+    expect(feed.changes()).toBeNull();
   });
 });
