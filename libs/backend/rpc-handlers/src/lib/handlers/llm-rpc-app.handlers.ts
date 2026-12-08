@@ -46,14 +46,25 @@ import {
   ActiveProviderResolver,
   AUTH_PROVIDERS_TOKENS,
 } from '@ptah-extension/auth-providers';
+import type { AmbientCredentialInvalidatorPort } from '@ptah-extension/auth-providers-tokens';
+import { resolveRemovedAmbientVar } from './auth/ambient-credential-removal';
 
 /** Secret storage key prefix for provider API keys */
 const API_KEY_PREFIX = 'ptah.apiKey';
 
-/** Provider display information and env var mappings */
+/**
+ * Provider display name and key-format rules.
+ *
+ * The `envVar` member is gone with GitHub issue #1715: its only two readers
+ * were the `process.env` write in `llm:setApiKey` and the matching delete in
+ * `llm:removeApiKey`. Keeping a provider-to-variable map next to those
+ * deletions would invite the next reader to wire it back up. A provider's
+ * credential variable is the Anthropic registry's business
+ * (`getProviderAuthEnvVar`), and the lane that needs one gets it passed into
+ * its own spawn env.
+ */
 interface ProviderInfo {
   displayName: string;
-  envVar: string;
   keyPrefix?: string;
   minLength: number;
 }
@@ -61,19 +72,16 @@ interface ProviderInfo {
 const PROVIDER_INFO: Record<string, ProviderInfo> = {
   anthropic: {
     displayName: 'Anthropic (Claude)',
-    envVar: 'ANTHROPIC_API_KEY',
     keyPrefix: 'sk-ant-',
     minLength: 20,
   },
   openrouter: {
     displayName: 'OpenRouter',
-    envVar: 'OPENROUTER_API_KEY',
     keyPrefix: 'sk-or-',
     minLength: 20,
   },
   'z-ai': {
     displayName: 'Z.AI',
-    envVar: 'Z_AI_API_KEY',
     minLength: 10,
   },
 };
@@ -230,6 +238,17 @@ export class LlmRpcHandlers {
     private readonly authSecrets: IAuthSecretsService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_PROVIDER_RESOLVER)
     private readonly activeProviderResolver: ActiveProviderResolver,
+    /**
+     * Ambient-capture invalidation (#1715). Optional on purpose: this is a
+     * shared handler library, and a host that has not bound the port must
+     * still resolve the handler. Where it is absent the only loss is that a
+     * shell-supplied credential survives a key removal, which is the
+     * behaviour that preceded the port.
+     */
+    @inject(AUTH_PROVIDERS_TOKENS.AMBIENT_CREDENTIAL_INVALIDATOR, {
+      isOptional: true,
+    })
+    private readonly ambientCredentials?: AmbientCredentialInvalidatorPort,
   ) {}
 
   /**
@@ -418,11 +437,13 @@ export class LlmRpcHandlers {
           const secretStorage = this.getSecretStorage();
           const storageKey = `${API_KEY_PREFIX}.${params.provider}`;
           await secretStorage.store(storageKey, key);
-          const providerInfo = PROVIDER_INFO[params.provider];
-          if (providerInfo) {
-            process.env[providerInfo.envVar] = key;
-          }
-
+          // No `process.env[providerInfo.envVar] = key` here any more
+          // (GitHub issue #1715): a key the user typed into Ptah became part
+          // of this process's environment and so of every child it spawns.
+          // The SDK auth strategies read the stored credential
+          // `persistToAuthSecrets` writes below, and the two lanes that
+          // consumed the global — opencode and pi — now receive the
+          // OpenRouter key explicitly in their own spawn env.
           await this.persistToAuthSecrets(params.provider, key);
 
           return { success: true, verified: true };
@@ -488,15 +509,32 @@ export class LlmRpcHandlers {
 
         const secretStorage = this.getSecretStorage();
         await secretStorage.delete(`${API_KEY_PREFIX}.${params.provider}`);
-        const providerInfo = PROVIDER_INFO[params.provider];
-        if (providerInfo) {
-          delete process.env[providerInfo.envVar];
-        }
-
+        // The paired `delete process.env[providerInfo.envVar]` is gone with
+        // the write above (GitHub issue #1715). With Ptah no longer putting
+        // the key there, the only value this delete could still remove is one
+        // the user exported in their own shell — and the lanes read the stored
+        // credential, so removing it from storage is what takes effect.
         if (params.provider === ANTHROPIC_DIRECT_PROVIDER_ID) {
           await this.authSecrets.deleteCredential('apiKey');
         } else {
           await this.authSecrets.deleteProviderKey(params.provider);
+        }
+
+        // Deleting the stored credential above is not enough: AuthManager
+        // holds a captured copy of the ambient credentials that survives the
+        // clean-slate wipe, so without this the next configuration would
+        // authenticate from the key the user just removed (#1715). This is now
+        // the ONLY step that acts on the captured value — the live
+        // `process.env` delete is gone with the write that paired with it —
+        // which is also the semantics the #1719 hotfix settled on: a removal
+        // touches the capture, never a live environment, because several
+        // providers share one variable name and deleting it live would strip
+        // an active credential with nothing left to reconfigure it. Only when
+        // the removed credential is attributable to a variable: `provider` is
+        // unvalidated here, so an unregistered id must forget nothing.
+        const removedVar = resolveRemovedAmbientVar(params.provider);
+        if (removedVar) {
+          this.ambientCredentials?.forgetAmbientCredential([removedVar]);
         }
 
         return { success: true };

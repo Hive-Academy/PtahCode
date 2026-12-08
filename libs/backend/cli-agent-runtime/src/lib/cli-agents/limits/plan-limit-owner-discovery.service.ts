@@ -12,8 +12,11 @@
  *    and the provider snapshot that function needs (see {@link routeInput}):
  *    - `claude-cli` → the Claude account of a live native session, read
  *      through that session's probe handle; "no open session" without one.
- *    - `anthropic` on an API key → `unsupported-auth`, never read.
- *    - `openai-codex` → the Codex account home, no credential reference.
+ *    - `anthropic` on an API key → never read; its Ptah-recorded spend
+ *      (`apiKeyUsage`) when the spend ledger is bound, else `unsupported-auth`.
+ *    - `openai-codex` → the Codex account home, no credential reference. A
+ *      home signed in with an API key is never plan-read; it gets its spend
+ *      like the Anthropic key above.
  *    - `ollama-cloud`, `opencode-go`, `opencode-zen` → the stored provider key.
  *    - a provider-session entry (`antigravity-cli`, `grok-cli`, OpenCode) →
  *      its CLI's own account owner, read like its CLI-store card.
@@ -59,7 +62,12 @@
  * others still return. `discoverTargets` never rejects.
  */
 import { inject, injectable } from 'tsyringe';
-import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
+import {
+  LANE_SPEND_READER,
+  TOKENS,
+  type Logger,
+} from '@ptah-extension/vscode-core';
+import type { LaneSpendReader } from '@ptah-extension/platform-core';
 import {
   SDK_TOKENS,
   parseQuotaOwnerRef,
@@ -74,6 +82,7 @@ import {
   type ActiveProviderResolver,
   type EffectiveRouteConfig,
   type EffectiveRouteProvider,
+  type ICodexAuthService,
   type PlanLimitLedgerService,
   type PlanOwnerTarget,
   type ProviderOwnerResolver,
@@ -87,6 +96,7 @@ import {
   getAllAnthropicProviders,
   getProviderSessionProfile,
   type AnthropicProvider,
+  type ApiLaneSpend,
   type CliDetectionResult,
   type PlanLimitOwnerSnapshot,
   type ProviderSessionProfileId,
@@ -231,6 +241,15 @@ export class PlanLimitOwnerDiscoveryService {
     private readonly sessionRecords?: DiscoverySessions,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_CLAUDE_USAGE_PROFILE_ROOTS, { isOptional: true })
     private readonly usageProfiles?: Pick<ClaudeUsageProfileRoots, 'listSignedInAccounts'>,
+    /**
+     * Ptah-observed spend of API-key owners (issue #1583). Absent: API-key
+     * owners keep their window-less status with no usage attached.
+     */
+    @inject(LANE_SPEND_READER, { isOptional: true })
+    private readonly laneSpend?: LaneSpendReader,
+    /** The default Codex home's sign-in kind; absent: always read as a plan. */
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_CODEX_AUTH, { isOptional: true })
+    private readonly codexAuth?: Pick<ICodexAuthService, 'getBillingMode'>,
   ) {}
 
   /** The owners to show, deduplicated by owner key. Never rejects. */
@@ -445,18 +464,15 @@ export class PlanLimitOwnerDiscoveryService {
       );
     }
     if (driver === ANTHROPIC_DIRECT_PROVIDER_ID) {
-      // A direct API key has no plan windows (Req 2.2): never read.
-      return this.known(
+      // A direct API key has no plan windows (Req 2.2): never read. Its
+      // usage is the spend Ptah recorded for this key.
+      return this.apiKeyEntry(
         await this.owners.ownerForProviderKey(ANTHROPIC_DIRECT_PROVIDER_ID),
-        { status: 'unsupported-auth' },
         origin,
       );
     }
     if (driver === 'openai-codex') {
-      return this.entryFor(
-        await this.resolveCodexHomeOwner(cachedCodexHomeOwner),
-        origin,
-      );
+      return this.codexHomeEntry(origin, cachedCodexHomeOwner);
     }
     if (STORED_KEY_PROVIDERS.has(driver)) {
       return this.entryFor(
@@ -615,13 +631,89 @@ export class PlanLimitOwnerDiscoveryService {
     cachedCodexHomeOwner?: QuotaOwnerRef,
   ): Promise<Array<DiscoveredPlanOwner | undefined>> {
     return isInstalled(detected, 'codex')
-      ? [
-          this.entryFor(
-            await this.resolveCodexHomeOwner(cachedCodexHomeOwner),
-            'lane',
-          ),
-        ]
+      ? [await this.codexHomeEntry('lane', cachedCodexHomeOwner)]
       : [];
+  }
+
+  /**
+   * The default Codex home's owner. A home signed in with an API key has no
+   * ChatGPT plan, so its `account/rateLimits/read` is never made: the owner
+   * is the home's own key, and its usage is the spend Ptah recorded under
+   * it. A ChatGPT sign-in, an undetermined sign-in or a failed check reads
+   * the plan exactly as before.
+   */
+  private async codexHomeEntry(
+    origin: PlanOwnerOrigin,
+    cachedCodexHomeOwner?: QuotaOwnerRef,
+  ): Promise<DiscoveredPlanOwner | undefined> {
+    if (this.laneSpend && (await this.codexBillingMode()) === 'api-key') {
+      // A copy: the resolver's "identity unavailable" details do not apply
+      // to a home that names its sign-in as an API key.
+      // Known limitation (accepted for this PR): always the DEFAULT Codex
+      // home, and different API keys used against that same home collapse
+      // into one owner key, since `account/read` returns no owner for an
+      // `apiKey` account. Follow-up only if users report shared-home,
+      // multi-key setups.
+      const owner = this.owners.ownerForCodexHome();
+      return this.apiKeyEntry({ ...owner, label: 'Codex API key' }, origin);
+    }
+    return this.entryFor(
+      await this.resolveCodexHomeOwner(cachedCodexHomeOwner),
+      origin,
+    );
+  }
+
+  /** The default home's sign-in kind; `undefined` when unknown or failed. */
+  private async codexBillingMode(): Promise<
+    'api-key' | 'subscription' | undefined
+  > {
+    if (!this.codexAuth) return undefined;
+    try {
+      return await this.codexAuth.getBillingMode();
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at debug; the home is read as a
+      // plan owner, exactly as before API-key spend existed.
+      this.logger.debug('[PlanLimitOwnerDiscovery] Codex sign-in kind unread', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
+      return undefined;
+    }
+  }
+
+  /**
+   * An API-key owner: no plan windows, never read from the provider. With
+   * the spend ledger readable its status is `available` and it carries
+   * `apiKeyUsage`; an unavailable ledger keeps `unsupported-auth` and still
+   * attaches the (unavailable) spend; no ledger or a failed read keeps the
+   * snapshot it had before API-key spend existed.
+   */
+  private async apiKeyEntry(
+    owner: QuotaOwnerRef,
+    origin: PlanOwnerOrigin,
+  ): Promise<DiscoveredPlanOwner> {
+    const plain = this.known(owner, { status: 'unsupported-auth' }, origin);
+    if (!this.laneSpend || plain.kind !== 'known') return plain;
+    let apiKeyUsage: ApiLaneSpend;
+    try {
+      apiKeyUsage = await this.laneSpend.readSpend(owner.key);
+    } catch (error: unknown) {
+      // degradation-audit: reported - logged at debug; the owner keeps its
+      // window-less status without usage.
+      this.logger.debug('[PlanLimitOwnerDiscovery] API-key spend read failed', {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
+      return plain;
+    }
+    return {
+      ...plain,
+      snapshot: {
+        ...plain.snapshot,
+        ...(apiKeyUsage.availability === 'available' && {
+          status: 'available' as const,
+        }),
+        apiKeyUsage,
+      },
+    };
   }
 
   private resolveCodexHomeOwner(

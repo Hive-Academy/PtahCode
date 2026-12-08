@@ -42,9 +42,11 @@ export interface ProviderSessionOpenRequestDeps {
   mcpServerRunning(): boolean;
   /**
    * Environment the provider process starts from. Electron passes
-   * `laneAcpBaseEnv`: the host environment plus `CLI_CLEAN_ENV`, the same
-   * base every CLI lane gets, so host variables (secrets included) reach the
-   * agent as they reach a lane. Ptah's MCP bearer is never put in it.
+   * `laneAcpBaseEnv`, the same base every CLI lane gets: the host environment
+   * with every provider credential, route and tier variable stripped and the
+   * user's **own** exports of those restored from the captured ambient seed
+   * (#1715, B9). Non-provider host variables still reach the agent as they
+   * reach a lane. Ptah's MCP bearer is never put in it.
    */
   baseEnv(): Readonly<Record<string, string | undefined>>;
   /**
@@ -58,6 +60,14 @@ export interface ProviderSessionOpenRequestDeps {
    * A user server is never given it, and the hint names the server by it.
    */
   ptahMcpServerName?(profile: ProviderSessionProfileId): string | undefined;
+  /**
+   * The profile's API-key variables from Ptah's secret store (Electron: agy's
+   * `GEMINI_API_KEY` when the user stored one), read at each process open.
+   * Absent, or `undefined` for a profile: the agent uses its own sign-in.
+   */
+  apiKeyEnv?(
+    profile: ProviderSessionProfileId,
+  ): Promise<Readonly<Record<string, string>> | undefined>;
   readonly logger: Pick<Logger, 'debug' | 'info'>;
 }
 
@@ -276,6 +286,7 @@ export function createProviderSessionOpenRequests(
             throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
           const attachments = mcp(input, context);
           const instructions = instructionsOf(input, attachments);
+          const apiKeyEnv = await deps.apiKeyEnv?.(input.profile);
           return {
             profile: input.profile,
             binaryPath: detection.path,
@@ -293,6 +304,7 @@ export function createProviderSessionOpenRequests(
             ...(context.attach ? { attach: context.attach } : {}),
             approvals,
             baseEnv: deps.baseEnv(),
+            ...(apiKeyEnv ? { apiKeyEnv } : {}),
             consumer: 'chat',
             runId: input.sessionId,
           };

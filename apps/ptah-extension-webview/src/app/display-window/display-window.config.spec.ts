@@ -26,6 +26,7 @@ import {
   VSCodeService,
 } from '@ptah-extension/core';
 import { DisplayWindowStateHandler, DisplayWindowSync } from '@ptah-extension/chat';
+import { DisplayPanelComponent } from '@ptah-extension/chat-ui/display-panel';
 import { DISPLAY_WINDOW_PUSH_TYPES } from '@ptah-extension/shared';
 
 import { displayWindowConfig, mountDisplayWindowHost } from './display-window.config';
@@ -140,6 +141,70 @@ describe('the child config delivers a raw displayWindow:state push', () => {
     expect(spy).toHaveBeenCalledWith(
       expect.objectContaining({ type: DISPLAY_WINDOW_PUSH_TYPES.state }),
     );
+  });
+});
+
+describe('the child config renders a markdown file in the Display panel', () => {
+  afterEach(() => {
+    TestBed.resetTestingModule();
+  });
+
+  // Regression: without the markdown providers, the panel threw NG0201
+  // (no provider for MarkdownService) and the Display window stopped working.
+  it('renders the file without a missing-provider error', async () => {
+    const errors: unknown[] = [];
+    const consoleError = jest
+      .spyOn(console, 'error')
+      .mockImplementation((...args: unknown[]) => {
+        errors.push(args);
+      });
+    const call = jest.fn().mockResolvedValue({
+      success: true,
+      data: {
+        success: true,
+        content: '# Display heading',
+        absolutePath: '/w/notes.md',
+        workspaceRoot: '/w',
+      },
+    });
+    try {
+      TestBed.configureTestingModule({
+        providers: [
+          ...displayWindowConfig.providers,
+          { provide: VSCodeService, useValue: makeVscodeStub() },
+          {
+            provide: ClaudeRpcService,
+            useValue: { call, handleMessage: jest.fn(), handledMessageTypes: [] },
+          },
+        ],
+      });
+      const fixture = TestBed.createComponent(DisplayPanelComponent);
+      fixture.componentRef.setInput('files', [
+        {
+          kind: 'markdown-file',
+          key: 'file:notes.md',
+          path: 'notes.md',
+          workspaceRoot: '/w',
+          title: 'notes.md',
+          readStatus: 'unread',
+        },
+      ]);
+      fixture.componentRef.setInput('selectedKey', 'file:notes.md');
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(call).toHaveBeenCalledWith(
+        'file:viewContent',
+        expect.objectContaining({ path: 'notes.md' }),
+      );
+      expect(errors).toEqual([]);
+      expect(
+        (fixture.nativeElement as HTMLElement).querySelector('ptah-markdown-block'),
+      ).not.toBeNull();
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 });
 

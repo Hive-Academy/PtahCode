@@ -1,0 +1,412 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  ElementRef,
+  Injector,
+  afterNextRender,
+  computed,
+  effect,
+  inject,
+  input,
+  linkedSignal,
+  output,
+  signal,
+  untracked,
+  viewChild,
+} from '@angular/core';
+import { DOCUMENT } from '@angular/common';
+import {
+  AlertTriangle,
+  CirclePause,
+  GitBranch,
+  LucideAngularModule,
+} from 'lucide-angular';
+import {
+  PtahBadgeDirective,
+  PtahButtonDirective,
+  PtahCheckboxDirective,
+} from '@ptah-extension/ui';
+import type {
+  DoctorBatchCarrierDefect,
+  DoctorBatchRow,
+  DoctorBatchRowKind,
+  TasksHygieneErrorCode,
+} from '@ptah-extension/shared';
+import { TASK_STATUS_LABELS } from '../task-presentation';
+import type {
+  TaskHygieneError,
+  TaskHygieneState,
+} from '../services/tasks-store.service';
+
+/**
+ * Focus-trap selector for the doctor batch dialog. Unlike the sweep dialog's
+ * buttons-only selector, it includes the row checkboxes and preview summaries
+ * (design-spec §3.1 Interaction), so Shift+Tab from the first checkbox wraps
+ * inside the modal instead of leaving it.
+ */
+const DIALOG_FOCUSABLE =
+  'button:not([disabled]), input:not([disabled]), [href], summary, [tabindex]:not([tabindex="-1"])';
+
+/** The row kinds the "Fix task files" group holds (P3); P4 adds retirement. */
+const FIX_KINDS: ReadonlySet<DoctorBatchRowKind> = new Set(['repair', 'adopt']);
+
+const DEFECT_LABELS: Record<DoctorBatchCarrierDefect, string> = {
+  bom: 'byte order mark',
+  'no-frontmatter': 'no frontmatter',
+  'status-alias': 'status alias',
+  'status-in-body': 'status in the body',
+  'status-missing': 'no status',
+  'title-missing': 'no title',
+};
+
+/** Heading and sentence per typed hygiene failure. No apology (design §6). */
+const HYGIENE_ERROR_TEXT: Record<
+  TasksHygieneErrorCode,
+  { readonly title: string; readonly body: string }
+> = {
+  GIT_HISTORY_UNREADABLE: {
+    title: 'Could not read git history',
+    body: 'This folder is not a git repository, or git is not installed. Nothing was changed. Open the repository root and try again.',
+  },
+  HYGIENE_UNAVAILABLE: {
+    title: 'Review stale tasks is not available here',
+    body: 'This host cannot create the hygiene branch and worktree. Nothing was changed.',
+  },
+  SCAN_FAILED: {
+    title: 'Could not scan the task folders',
+    body: 'Nothing was changed. Scan again to retry.',
+  },
+  PLAN_NOT_FOUND: {
+    title: 'The preview is out of date',
+    body: 'The preview expired before it was applied. Nothing was changed. Scan again for a fresh preview.',
+  },
+  PREPARE_FAILED: {
+    title: 'Could not create the hygiene branch',
+    body: 'The branch or its worktree could not be created. Nothing was changed.',
+  },
+  COMMIT_FAILED: {
+    title: 'Could not commit the changes',
+    body: 'The batch was rolled back. Your main checkout is unchanged.',
+  },
+  BATCH_NOT_FOUND: {
+    title: 'This batch no longer exists',
+    body: 'Its branch or worktree was already removed.',
+  },
+  UNDO_UNAVAILABLE: {
+    title: 'This batch cannot be undone here',
+    body: 'Only a committed batch that was not pushed or merged can be discarded.',
+  },
+  DISCARD_REFUSED: {
+    title: 'Undo was refused',
+    body: 'A safety check stopped the discard. Nothing was removed.',
+  },
+  DIFF_FAILED: {
+    title: 'Could not read the changes',
+    body: 'The batch commit diff could not be read.',
+  },
+};
+
+/** Text for a typed failure; an unknown code shows the host's own message. */
+export function hygieneErrorText(error: TaskHygieneError): {
+  readonly title: string;
+  readonly body: string;
+} {
+  if (error.code === 'APPLY_UNCONFIRMED') {
+    return {
+      title: 'Apply did not report back',
+      body: `The batch may still have completed. Check branch ${error.targetBranch} before you scan again.`,
+    };
+  }
+  const known = HYGIENE_ERROR_TEXT[error.code] as
+    { readonly title: string; readonly body: string } | undefined;
+  if (!known) return { title: 'The batch failed', body: error.message };
+  return error.code === 'DISCARD_REFUSED' && error.guard
+    ? { title: known.title, body: `${known.body} Guard: ${error.guard}.` }
+    : known;
+}
+
+const HTTP_URL = /^https?:\/\//i;
+
+/**
+ * TaskDoctorBatchDialogComponent
+ *
+ * "Review stale tasks…" (design-spec §3.1, TASK_2026_2412 0c + X1). Previews
+ * the host's doctor batch plan and applies the selected rows. Nothing is
+ * written into the open checkout: the host commits on a new branch in its own
+ * worktree, and Undo discards that commit while it is unpublished.
+ *
+ * P3 renders only the "Fix task files" group (carrier repairs, then
+ * adoptions). Retirement rows a later host may return are not rendered.
+ *
+ * Presentational: every phase comes from the store's {@link TaskHygieneState};
+ * the only local state is the row selection, which resets per plan.
+ */
+@Component({
+  selector: 'ptah-task-doctor-batch-dialog',
+  standalone: true,
+  imports: [
+    LucideAngularModule,
+    PtahBadgeDirective,
+    PtahButtonDirective,
+    PtahCheckboxDirective,
+  ],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { '(keydown)': 'onKeyDown($event)' },
+  templateUrl: './task-doctor-batch-dialog.component.html',
+})
+export class TaskDoctorBatchDialogComponent {
+  public readonly state = input.required<TaskHygieneState>();
+
+  public readonly closed = output<void>();
+  /** Apply these plan row ids. */
+  public readonly applied = output<readonly string[]>();
+  public readonly undo = output<string>();
+  public readonly viewChanges = output<string>();
+  public readonly rescan = output<void>();
+
+  protected readonly phase = computed(() => this.state().phase);
+  /** Reference-stable across progress pushes (the store keeps the object). */
+  protected readonly plan = computed(() => this.state().plan);
+
+  /** Repairs first, then adoptions; oldest first within each (0e.1). */
+  protected readonly fixRows = computed<readonly DoctorBatchRow[]>(() => {
+    const rows = this.plan()?.rows ?? [];
+    const rank = (row: DoctorBatchRow) => (row.kind === 'repair' ? 0 : 1);
+    return rows
+      .filter((row) => FIX_KINDS.has(row.kind))
+      .sort((a, b) => rank(a) - rank(b) || b.ageDays - a.ageDays);
+  });
+
+  /** Row selection; resets to the plan's `defaultSelected` per plan. */
+  protected readonly selected = linkedSignal<ReadonlySet<string>>(
+    () =>
+      new Set(
+        this.fixRows()
+          .filter((row) => row.defaultSelected)
+          .map((row) => row.id),
+      ),
+  );
+
+  protected readonly selectedCount = computed(() => this.selected().size);
+  protected readonly allSelected = computed(
+    () =>
+      this.fixRows().length > 0 &&
+      this.selectedCount() === this.fixRows().length,
+  );
+  protected readonly someSelected = computed(
+    () => this.selectedCount() > 0 && !this.allSelected(),
+  );
+
+  /** Selected rows that move a task into `done` or `cancelled` (X1). */
+  protected readonly terminalCount = computed(() => {
+    const selected = this.selected();
+    return this.fixRows().filter(
+      (row) => row.becomesTerminal && selected.has(row.id),
+    ).length;
+  });
+
+  /** Mirrors the host's `plannedCloseOutRuns` rule for the live selection. */
+  protected readonly closeOutRuns = computed(() => {
+    const plan = this.plan();
+    if (!plan || !plan.closeOutHookEnabled) return 0;
+    return Math.min(this.terminalCount(), plan.queueCap);
+  });
+
+  /** The X1 notice's bold line, live with the selection. */
+  protected readonly x1Sentence = computed(() => {
+    const plan = this.plan();
+    const terminal = this.terminalCount();
+    const cap =
+      plan?.closeOutHookEnabled && terminal > 0
+        ? ` (at most ${plan.queueCap} at a time)`
+        : '';
+    return `${terminal} task(s) move to a finished status. Close-out runs this starts: ${this.closeOutRuns()}${cap}.`;
+  });
+
+  protected readonly progressDone = computed(
+    () => this.state().progress?.done ?? 0,
+  );
+  protected readonly progressTotal = computed(
+    () => this.state().progress?.total ?? 0,
+  );
+  protected readonly progressPercent = computed(() => {
+    const total = this.progressTotal();
+    return total > 0 ? Math.round((this.progressDone() / total) * 100) : 0;
+  });
+
+  protected readonly isPartial = computed(() => {
+    const result = this.state().result;
+    return !!result && result.skipped.length + result.failed.length > 0;
+  });
+
+  protected readonly rollbackRefused = computed(() =>
+    (this.state().result?.failed ?? []).some(
+      (item) => item.reason === 'rollback-refused',
+    ),
+  );
+
+  protected readonly heading = computed(() => {
+    const result = this.state().result;
+    if (this.phase() !== 'applied' || !result) return 'Review stale tasks';
+    if (this.state().undoneCommitSha) return 'Batch undone';
+    const applied = result.applied.length;
+    const total = applied + result.skipped.length + result.failed.length;
+    return this.isPartial()
+      ? `Applied ${applied} of ${total} changes`
+      : `Applied ${applied} changes`;
+  });
+
+  /** The PR link, only for an http(s) URL the host returned. */
+  protected readonly prHref = computed(() => {
+    const result = this.state().result;
+    if (!result || result.deliveredAs !== 'pr' || !result.prUrl) return null;
+    return HTTP_URL.test(result.prUrl) ? result.prUrl : null;
+  });
+
+  protected readonly skeletonRows = [0, 1, 2, 3, 4];
+  protected readonly AlertTriangleIcon = AlertTriangle;
+  protected readonly CirclePauseIcon = CirclePause;
+  protected readonly GitBranchIcon = GitBranch;
+
+  /**
+   * Changes only when the focus target can change: a new phase, or Undo
+   * removing its own button. Progress pushes and diff loads leave it equal,
+   * so they never move the user's focus.
+   */
+  private readonly focusKey = computed(
+    () => `${this.phase()}:${this.state().undoneCommitSha !== null}`,
+  );
+
+  private readonly box = viewChild.required<ElementRef<HTMLElement>>('box');
+  private readonly injector = inject(Injector);
+
+  public constructor() {
+    const opener = inject(DOCUMENT).activeElement;
+    // First focus per phase, and again after Undo removes its own button:
+    // the group checkbox when rows exist, else the first enabled footer
+    // control (design-spec §3.1 Interaction).
+    effect(() => {
+      this.focusKey();
+      untracked(() =>
+        afterNextRender(() => this.focusFirst(), { injector: this.injector }),
+      );
+    });
+    inject(DestroyRef).onDestroy(() => {
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    });
+  }
+
+  protected toggle(rowId: string): void {
+    this.selected.update((current) => {
+      const next = new Set(current);
+      if (next.has(rowId)) next.delete(rowId);
+      else next.add(rowId);
+      return next;
+    });
+  }
+
+  protected toggleAll(): void {
+    const selectAll = !this.allSelected();
+    this.selected.set(
+      selectAll ? new Set(this.fixRows().map((row) => row.id)) : new Set(),
+    );
+  }
+
+  protected apply(): void {
+    const selected = this.selected();
+    const ids = this.fixRows()
+      .filter((row) => selected.has(row.id))
+      .map((row) => row.id);
+    if (ids.length > 0) this.applied.emit(ids);
+  }
+
+  protected evidenceText(row: DoctorBatchRow): string {
+    const evidence = row.evidence;
+    if (evidence.kind === 'carrier-defects') {
+      const defects = evidence.defects.map((d) => DEFECT_LABELS[d] ?? d);
+      const declared =
+        evidence.declaredStatus !== null
+          ? ` · declared status "${evidence.declaredStatus}"`
+          : '';
+      return `Found ${defects.join(', ')}${declared}`;
+    }
+    const status = TASK_STATUS_LABELS[evidence.inferredStatus];
+    return evidence.inferredFrom.length > 0
+      ? `No task.md. Status ${status}, inferred from ${evidence.inferredFrom.join(', ')}.`
+      : `No task.md and no artifacts, so it starts in ${status}.`;
+  }
+
+  protected errorText(error: TaskHygieneError): {
+    readonly title: string;
+    readonly body: string;
+  } {
+    return hygieneErrorText(error);
+  }
+
+  /** Close unless a batch is applying (its outcome would be lost). */
+  protected requestClose(): void {
+    if (this.phase() === 'applying') return;
+    this.closed.emit();
+  }
+
+  /** Two-step Undo: the first click arms it, the second emits. */
+  protected readonly confirmingUndo = signal(false);
+
+  protected onUndo(batchId: string): void {
+    if (!this.confirmingUndo()) {
+      this.confirmingUndo.set(true);
+      return;
+    }
+    this.confirmingUndo.set(false);
+    this.undo.emit(batchId);
+  }
+
+  protected shortSha(sha: string): string {
+    return sha.slice(0, 7);
+  }
+
+  protected onKeyDown(event: KeyboardEvent): void {
+    if (event.key === 'Escape') {
+      // Not while applying: closing would lose the outcome and the Undo handle.
+      event.preventDefault();
+      event.stopPropagation();
+      this.requestClose();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const focusables = this.focusables();
+    if (focusables.length === 0) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (event.shiftKey && event.target === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && event.target === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  /** Focusable controls, minus content inside a collapsed preview. */
+  private focusables(): HTMLElement[] {
+    return Array.from(
+      this.box().nativeElement.querySelectorAll<HTMLElement>(DIALOG_FOCUSABLE),
+    ).filter((el) => {
+      const collapsed = el.closest('details:not([open])');
+      return !collapsed || el === collapsed.querySelector('summary');
+    });
+  }
+
+  private focusFirst(): void {
+    const root = this.box().nativeElement;
+    const target =
+      root.querySelector<HTMLElement>(
+        '[data-testid="tasks-doctor-group-toggle"]',
+      ) ??
+      root.querySelector<HTMLElement>(
+        '[data-doctor-footer] button:not([disabled]), [data-doctor-footer] [href]',
+      );
+    target?.focus();
+  }
+}

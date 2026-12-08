@@ -61,6 +61,7 @@ import { createCodexChatUserQuestions } from './codex-chat-user-questions';
 import { createCodexChatEventCallbacks } from './codex-chat-event-callbacks';
 import {
   createCodexChatHostPorts,
+  resolveApiKeyOwnerKey,
   resolveBillingMode,
   type CodexChatHostPorts,
 } from './codex-chat-host-ports';
@@ -116,6 +117,28 @@ it('resolves billing mode from the App Server account for the requested home', a
     expect(accountProbe.probe).toHaveBeenCalledWith(home, { refresh: false });
   }
   expect(accountProbe.probe).toHaveBeenCalledTimes(accounts.size);
+});
+
+it('names the spend owner only for an API-key home and never fails the open (issue #1583)', () => {
+  const ownerForCodexHome = jest.fn((home: string) => ({
+    providerId: 'openai-codex',
+    identityKind: 'unknown' as const,
+    key: `openai-codex#unknown:${home.length.toString(16).padStart(16, '0')}`,
+    label: 'Codex identity unavailable',
+  }));
+  const logger = createMockLogger();
+
+  expect(resolveApiKeyOwnerKey('/codex', 'api-key', { ownerForCodexHome }, logger)).toBe(
+    'openai-codex#unknown:0000000000000006',
+  );
+  expect(ownerForCodexHome).toHaveBeenCalledWith('/codex');
+  expect(resolveApiKeyOwnerKey('/codex', 'subscription', { ownerForCodexHome }, logger)).toBeUndefined();
+  expect(resolveApiKeyOwnerKey('/codex', 'unknown', { ownerForCodexHome }, logger)).toBeUndefined();
+  expect(resolveApiKeyOwnerKey('/codex', 'api-key', undefined, logger)).toBeUndefined();
+  expect(ownerForCodexHome).toHaveBeenCalledTimes(1);
+  const failing = { ownerForCodexHome: jest.fn(() => { throw new Error('resolver'); }) };
+  expect(resolveApiKeyOwnerKey('/codex', 'api-key', failing, logger)).toBeUndefined();
+  expect(logger.warn).toHaveBeenCalled();
 });
 
 it('keeps billing unknown when the account reader rejects', async () => {

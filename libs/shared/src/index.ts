@@ -36,6 +36,7 @@ export * from './lib/types/lane-native-values.types';
 export * from './lib/types/plan-limit.types';
 export * from './lib/types/cli-skill-sync.types';
 export * from './lib/types/auth-env.types';
+export * from './lib/types/resolved-provider-env.types';
 export * from './lib/types/auth-strategy.types';
 export * from './lib/types/provider-profile.types';
 export * from './lib/types/provider-account.types';

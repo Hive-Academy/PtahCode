@@ -290,8 +290,10 @@ export class SessionTaskReader {
         const folder = held?.key === linkKey(link)
           ? held.state.data?.digest?.task.folderName
           : null;
-        if (change.folderNames && folder && !change.folderNames.includes(folder))
-          return;
+        // An empty list means the affected folders are unknown (a root-wide
+        // overlay change or a failed folder lookup): treat it as workspace-wide.
+        const names = change.folderNames;
+        if (names && names.length > 0 && folder && !names.includes(folder)) return;
         const key = linkKey(link);
         for (const cacheKey of this.previewCache.keys()) {
           if (cacheKey.startsWith(`${key}\0`)) this.previewCache.delete(cacheKey);

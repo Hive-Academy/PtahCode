@@ -46,6 +46,7 @@ import {
   type RuntimeConsumer,
   type CodexProfileSeed,
   type ProviderSessionSeed,
+  type ProviderSessionProfileId,
   sessionRuntimeIdentityMismatch,
   type AnthropicProvider,
   createEmptyAuthEnv,
@@ -269,6 +270,20 @@ export class WorkspaceProviderProfileResolver {
   }
 
   /**
+   * `api-key` when the provider session signs in with a key the user stored
+   * in Ptah: Antigravity with a Gemini key in its `getProviderKey` slot (the
+   * same slot the chat host puts in agy's `GEMINI_API_KEY`). Otherwise the
+   * profile's own billing applies.
+   */
+  private async providerSessionBillingBasis(
+    profile: ProviderSessionProfileId,
+  ): Promise<'api-key' | undefined> {
+    if (profile !== 'antigravity') return undefined;
+    const key = (await this.authSecrets.getProviderKey('antigravity'))?.trim();
+    return key ? 'api-key' : undefined;
+  }
+
+  /**
    * Resolve the workspace's active auth for Unset Setup resolution using the
    * unified credential probe.
    */
@@ -385,6 +400,7 @@ export class WorkspaceProviderProfileResolver {
         () =>
           this.activeProviderResolver.resolveActiveAuthForPath(workspacePath)
             .providerId,
+        await this.providerSessionBillingBasis(providerSession.profile),
       );
     }
     // A stored session keeps its own provider; only a new session follows the

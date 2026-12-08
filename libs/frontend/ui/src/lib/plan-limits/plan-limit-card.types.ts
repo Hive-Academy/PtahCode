@@ -18,6 +18,23 @@ export interface PlanLimitUsageCell {
   readonly muted: boolean;
 }
 
+/** One period of an API-key spend table ("Today", "$1.23", token counts). */
+export interface PlanLimitSpendRow {
+  readonly key: string;
+  readonly label: string;
+  /** "$1.23", "Not priced" or "—" (no activity in the period). */
+  readonly cost: string;
+  /** Some usage in the period had no known price: `cost` is a lower bound. */
+  readonly lowerBound: boolean;
+  /** Muted cost text ("Not priced", "—"). */
+  readonly costMuted: boolean;
+  readonly costTitle: string | null;
+  readonly inputTokens: string;
+  readonly outputTokens: string;
+  readonly cacheReadTokens: string;
+  readonly cacheWriteTokens: string;
+}
+
 /** Body of a provider that reports usage but no plan limits (design-spec §5.4). */
 export interface PlanLimitUsageOnlyVm {
   /** "Grok does not report plan limits. Showing usage from this machine." */
@@ -25,6 +42,10 @@ export interface PlanLimitUsageOnlyVm {
   readonly cells: readonly PlanLimitUsageCell[];
   /** Dense one-liner: "Usage only · $0.0123 · 14.2k tok". */
   readonly summary: string;
+  /** API-key owner: spend recorded by Ptah per period (today, 7 days, 30 days). */
+  readonly spendRows?: readonly PlanLimitSpendRow[];
+  /** Explains the lower-bound mark when a spend row carries it. */
+  readonly spendNote?: string | null;
 }
 
 /** Everything one plan-limit card renders; built by the host adapters. */

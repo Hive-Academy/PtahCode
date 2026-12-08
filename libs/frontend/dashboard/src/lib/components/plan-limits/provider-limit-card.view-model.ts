@@ -5,7 +5,8 @@
  * line, every pool and window from `buildLimitPools` (never capped, keyed by
  * scope and key), one headline badge, the card source and age, a notice,
  * the Details list and the action. Owners without plan windows become a
- * usage-only card or a compact one-line card.
+ * usage-only card or a compact one-line card; an API-key owner's usage-only
+ * card shows the spend Ptah recorded for it (`apiKeyUsage`).
  */
 import {
   activeWindowExhaustion,
@@ -13,6 +14,7 @@ import {
   dominantWindowSource,
   formatElapsed,
   formatInstantTitle,
+  formatLocalAbsolute,
   formatRelative,
   formatResetAbsolute,
   formatResetRelative,
@@ -31,6 +33,8 @@ import {
   ownerLimitHitBadge,
   planLimitReasonLabel,
   sourceBadge,
+  type ApiLaneSpend,
+  type LaneSpendPeriod,
   type LimitBadgeVm,
   type LocalTimeOptions,
   type PlanLimitOwnerSnapshot,
@@ -38,6 +42,7 @@ import {
 } from '@ptah-extension/shared';
 import type {
   PlanLimitCardVm,
+  PlanLimitSpendRow,
   PlanLimitUsageCell,
   PlanLimitUsageOnlyVm,
   PtahDescriptionItem,
@@ -312,6 +317,96 @@ function usd(value: number): string {
   return `$${(Math.round(value * 100) / 100).toFixed(2)}`;
 }
 
+const API_KEY_TITLE = 'API key · pay-as-you-go';
+const SPEND_PERIODS = [
+  ['today', 'Today'],
+  ['7d', '7 days'],
+  ['30d', '30 days'],
+] as const;
+
+function requestCount(count: number): string {
+  return `${count} request${count === 1 ? '' : 's'}`;
+}
+
+/**
+ * One spend period. A cost is a lower bound ("≥") when some request in the
+ * period had no price, or when the owner's coverage is partial and the period
+ * has cache writes (their exact rate may be unknown). A period with no
+ * requests has no cost ("—"); one whose requests are all unpriced says so
+ * instead of showing $0.00.
+ */
+function spendRow(
+  key: string,
+  label: string,
+  period: LaneSpendPeriod,
+  partial: boolean,
+): PlanLimitSpendRow {
+  const tokens = {
+    inputTokens: COMPACT.format(period.inputTokens),
+    outputTokens: COMPACT.format(period.outputTokens),
+    cacheReadTokens: COMPACT.format(period.cacheReadTokens),
+    cacheWriteTokens: COMPACT.format(period.cacheCreationTokens),
+  };
+  const total = period.pricedEvents + period.unpricedEvents;
+  if (total === 0)
+    return { key, label, cost: '—', lowerBound: false, costMuted: true, costTitle: 'No API-key usage recorded in this period.', ...tokens };
+  if (period.pricedEvents === 0)
+    return { key, label, cost: 'Not priced', lowerBound: false, costMuted: true, costTitle: `${requestCount(period.unpricedEvents)} had no known price.`, ...tokens };
+  const lowerBound = period.unpricedEvents > 0 || (partial && period.cacheCreationTokens > 0);
+  const costTitle =
+    period.unpricedEvents > 0
+      ? `At least this much: ${requestCount(period.unpricedEvents)} of ${total} had no known price.`
+      : lowerBound
+        ? 'At least this much: some cache writes could not be priced exactly.'
+        : `Priced from ${requestCount(period.pricedEvents)} at model rates.`;
+  return { key, label, cost: usd(period.knownCostMicroUsd / 1_000_000), lowerBound, costMuted: false, costTitle, ...tokens };
+}
+
+/**
+ * Usage-only body of an API-key owner from Ptah's spend record. Never infers
+ * an empty record from the snapshot status or windows: an unavailable record
+ * says so, a record with no requests says nothing was recorded yet.
+ */
+function apiKeyUsageOnly(
+  spend: ApiLaneSpend,
+  now: number,
+  time: LocalTimeOptions,
+): PlanLimitUsageOnlyVm {
+  if (spend.availability === 'unavailable')
+    return {
+      reason: `${API_KEY_TITLE}. Usage data unavailable: Ptah could not read its spend record.`,
+      cells: [],
+      summary: 'API key · usage unavailable',
+    };
+  const cumulative = spend.cumulative;
+  const recorded = cumulative !== null && cumulative.pricedEvents + cumulative.unpricedEvents > 0;
+  if (spend.periods === null || !recorded) {
+    // The ledger has no "recording started" instant; a reset start is the
+    // only honest anchor, otherwise "yet" (the footer shows when it was read).
+    const since = cumulative !== null && cumulative.startAt > 0
+      ? ` since ${formatLocalAbsolute(cumulative.startAt, now, time)}`
+      : ' yet';
+    return {
+      reason: `${API_KEY_TITLE}. No spend recorded${since}. Ptah records the requests of chats that use this API key.`,
+      cells: [],
+      summary: 'API key · no spend recorded',
+    };
+  }
+  const partial = spend.coverage !== 'complete';
+  const periods = spend.periods;
+  const rows = SPEND_PERIODS.map(([key, label]) => spendRow(key, label, periods[key], partial));
+  const costText = (row: PlanLimitSpendRow) => `${row.lowerBound ? '≥ ' : ''}${row.cost}`;
+  return {
+    reason: `${API_KEY_TITLE}. Spend Ptah recorded for this key, not your provider balance.`,
+    cells: [],
+    summary: `API key · Today ${costText(rows[0])} · 30 days ${costText(rows[2])}`,
+    spendRows: rows,
+    spendNote: rows.some((row) => row.lowerBound)
+      ? '≥ marks a lower bound: some usage in that period could not be priced.'
+      : null,
+  };
+}
+
 /** Usage-only body (§5.4) from the owner's local accounting, if any. */
 function usageOnly(
   owner: PlanLimitOwnerSnapshot,
@@ -348,6 +443,9 @@ function ownerSourceBadge(
 ): LimitBadgeVm | null {
   const source = dominantWindowSource(windows);
   if (source !== null) return sourceBadge(source);
+  if (owner.apiKeyUsage) {
+    return { id: 'estimated', text: 'Recorded by Ptah', tone: 'neutral', icon: 'info', title: "Spend Ptah recorded from this API key's chats on this machine, not the provider's balance." };
+  }
   if (owner.localUsage) {
     return owner.localUsage.source === 'local-cli'
       ? { id: 'estimated', text: 'Local', tone: 'neutral', icon: 'info', title: "The CLI's own accounting on this machine." }
@@ -361,11 +459,17 @@ export function hasLimitReading(owner: PlanLimitOwnerSnapshot): boolean {
   return owner.windows.length > 0;
 }
 
-/** True when a window-less owner still deserves a usage-only card. */
+/**
+ * True when a window-less owner still deserves a usage-only card. An API-key
+ * owner (`apiKeyUsage` set) always does: its spend, or the reason it has
+ * none, is the card body.
+ */
 export function isUsageOnlyOwner(owner: PlanLimitOwnerSnapshot): boolean {
   return (
     owner.windows.length === 0 &&
-    (owner.status === 'no-usage-source' || owner.localUsage !== undefined)
+    (owner.status === 'no-usage-source' ||
+      owner.localUsage !== undefined ||
+      owner.apiKeyUsage !== undefined)
   );
 }
 
@@ -391,7 +495,12 @@ export function buildProviderLimitCard(
           activePoolKey: selected ? (ctx.activePoolKey ?? null) : null,
           density: 'comfortable',
         });
-  const usage = isUsageOnlyOwner(owner) ? usageOnly(owner, titleText) : null;
+  // An API-key spend record is more specific than generic local usage.
+  const usage = !isUsageOnlyOwner(owner)
+    ? null
+    : owner.apiKeyUsage
+      ? apiKeyUsageOnly(owner.apiKeyUsage, now, time)
+      : usageOnly(owner, titleText);
   // No current reading (not available, no source, no read time): the windows
   // are recorded evidence, so the headline says "Last known" and is neutral.
   const lastKnown =
@@ -416,7 +525,12 @@ export function buildProviderLimitCard(
             title: `No current reading. ${headline.title}`,
           }
         : headline;
-  const observedAt = newestObservedAt(windows) ?? owner.readAt ?? owner.localUsage?.observedAt ?? null;
+  const observedAt =
+    newestObservedAt(windows) ??
+    owner.readAt ??
+    owner.localUsage?.observedAt ??
+    owner.apiKeyUsage?.asOf ??
+    null;
   const unreadClaude = isUnreadClaudeOwner(owner);
   const rank: ProviderLimitCardRank =
     usage !== null && status === null

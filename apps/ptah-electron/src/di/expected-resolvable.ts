@@ -6,6 +6,7 @@ import { MEMORY_CONTRACT_TOKENS } from '@ptah-extension/memory-contracts';
 import { CLI_AGENT_RUNTIME_TOKENS } from '@ptah-extension/cli-agent-runtime';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
+import { LANE_SPEND_LEDGER, LANE_SPEND_READER } from '@ptah-extension/vscode-core';
 import {
   RepositoryIdentityBackfillService,
   USAGE_ANALYTICS_TOKENS,
@@ -50,7 +51,7 @@ import {
   REVIEW_LANE_TOKENS,
 } from '@ptah-extension/review-core';
 import { REVIEW_GITHUB_TOKENS } from '@ptah-extension/review-github';
-import { TASK_SPECS_TOKENS } from '@ptah-extension/task-specs';
+import { TASK_HYGIENE_GIT_PORT, TASK_SPECS_TOKENS } from '@ptah-extension/task-specs';
 import { TASK_END_TOKENS } from '@ptah-extension/task-end-hook';
 import { PERSISTENCE_TOKENS, SessionStoreDatabase } from '@ptah-extension/persistence-sqlite';
 import { USAGE_IMPORT_WORKER_CLIENT } from '../usage-import/usage-import-worker-client';
@@ -97,6 +98,10 @@ export const EXPECTED_RESOLVABLE_TOKENS = [
   ['BOT_RETENTION_PARTICIPANT', BOTS_TOKENS.RETENTION_PARTICIPANT],
   ['TASK_DIGEST', TASK_SPECS_TOKENS.TASK_DIGEST],
   ['TASK_LINK_RESOLVER', TASK_SPECS_TOKENS.TASK_LINK_RESOLVER],
+  // Doctor batch (TASK_2026_2412 0c). The git port is the Electron adapter when
+  // the task-end hook composition ran (SQLite present), else the null object.
+  ['TASK_HYGIENE_BATCH', TASK_SPECS_TOKENS.TASK_HYGIENE_BATCH],
+  ['TASK_HYGIENE_GIT_PORT', TASK_HYGIENE_GIT_PORT],
   ['TASK_STATUS_TRANSITION_REGISTRY', TASK_SPECS_TOKENS.TASK_STATUS_TRANSITION_REGISTRY],
   ['SDK_PLAN_APPROVED_CALLBACK_REGISTRY', SDK_TOKENS.SDK_PLAN_APPROVED_CALLBACK_REGISTRY],
   ['SDK_BACKGROUND_MODEL_RUNNER', SDK_TOKENS.SDK_BACKGROUND_MODEL_RUNNER],
@@ -115,6 +120,8 @@ export const EXPECTED_RESOLVABLE_TOKENS = [
   ['PHASE_DEFINITION_READER', LANE_ROUTING_TOKENS.PHASE_DEFINITION_READER],
   ['HOST_ROUTING_COORDINATOR', CHAT_TOKENS.HOST_ROUTING_COORDINATOR],
   ['SESSION_USAGE_SINK', PLATFORM_TOKENS.SESSION_USAGE_SINK],
+  ['LANE_SPEND_LEDGER', LANE_SPEND_LEDGER],
+  ['LANE_SPEND_READER', LANE_SPEND_READER],
   ['SESSION_DRIVER_LOCK', PLATFORM_TOKENS.SESSION_DRIVER_LOCK],
   ['WINDOWS_JOB_ASSIGNER', PLATFORM_TOKENS.WINDOWS_JOB_ASSIGNER],
   [

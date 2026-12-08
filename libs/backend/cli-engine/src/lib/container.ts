@@ -74,6 +74,7 @@ import {
   registerVsCodeCorePlatformAgnostic,
   registerExtensionContextShim,
   registerStateStorageAdapters,
+  registerLaneSpendServices,
 } from '@ptah-extension/vscode-core';
 import { GitInfoService } from '@ptah-extension/vscode-core';
 import {
@@ -532,7 +533,10 @@ export class CliDIContainer {
     // One session store for every project, shared with the desktop app and
     // tagged by host (PTAH-35). Bound before anything resolves the session
     // metadata store; reads wait until the copy-forward below has run.
-    registerSessionStoreServices(container, logger, { host: 'cli' });
+    const sessionStore = registerSessionStoreServices(container, logger, {
+      host: 'cli',
+    });
+    registerLaneSpendServices(container, sessionStore.usageSink, logger);
     void runCliSessionStoreMigration(container, { userDataPath, logger });
 
     // Verbose-only, unlike the desktop hosts. A one-shot `ptah` invocation that

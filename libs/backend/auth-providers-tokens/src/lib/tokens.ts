@@ -16,6 +16,38 @@ export const AUTH_PROVIDERS_TOKENS = {
    * memory only. See `auth/draft-verification.service.ts`.
    */
   SDK_DRAFT_VERIFICATION: Symbol.for('SdkDraftVerification'),
+  /**
+   * `AmbientCredentialInvalidatorPort` — lets a credential-removal path drop
+   * a removed shell credential from every live ambient capture (#1715).
+   * Bound in `registerAuthProvidersServices` to a fan-out over the two that
+   * exist: the AuthManager singleton (the chat/SDK carrier) and the
+   * `AMBIENT_ENV_SEED` (every CLI lane child). Inject it optionally: a host
+   * that has not bound it simply keeps the captures, which is the pre-#1715
+   * behaviour, rather than failing to resolve the handler.
+   */
+  AMBIENT_CREDENTIAL_INVALIDATOR: Symbol.for('AmbientCredentialInvalidator'),
+  /**
+   * `IProviderEnvResolver` — the per-scope provider env resolver (#1715).
+   * See `auth/provider-env-resolver.ts`.
+   */
+  SDK_PROVIDER_ENV_RESOLVER: Symbol.for('SdkProviderEnvResolver'),
+  /**
+   * The startup-scoped `AmbientEnvSeed`: the captured record of the USER's
+   * own provider environment (#1715). The only sanctioned source for step 2
+   * of the child-env composition — never live `process.env`.
+   */
+  AMBIENT_ENV_SEED: Symbol.for('AmbientEnvSeed'),
+  /**
+   * `ChatScopeProviderReader` — which provider a chat session's workspace has
+   * declared. Reserved for B11: nothing registers it and nothing injects it
+   * yet, because di-lint requires every `@inject` token to have a
+   * registration, and an optional inject of an unbound token is the silent
+   * `undefined` that rule exists to catch. B11 adds the reader, its
+   * registration and the `@inject` in one commit. Until then a
+   * `chat-session` scope refuses with a named reason rather than guessing
+   * from global state.
+   */
+  CHAT_SCOPE_PROVIDER_READER: Symbol.for('ChatScopeProviderReader'),
 
   // Plan limits (TASK_2026_596). See `quota/`.
   /** The single quota-owner key and credential canonicalisation site. */

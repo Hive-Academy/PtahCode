@@ -4,7 +4,13 @@ import {
   type SqliteConnectionService,
 } from '@ptah-extension/persistence-sqlite';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
-import { TASK_SPECS_TOKENS, type TaskIndexService, type TaskStatusOverlay } from '@ptah-extension/task-specs';
+import {
+  TASK_SPECS_TOKENS,
+  type GitMergedEvidenceService,
+  type GitTaskEvidence,
+  type TaskIndexService,
+  type TaskStatusOverlay,
+} from '@ptah-extension/task-specs';
 import { TaskEndHookSettingsReader } from '../config/task-end-hook-config';
 import { TaskCloseOutService } from '../close-out/task-close-out.service';
 import { TaskPrReconcilerService } from '../close-out/task-pr-reconciler.service';
@@ -37,6 +43,8 @@ import { TASK_END_TOKENS } from './tokens';
  *
  * Registration resolves nothing; {@link connectTaskEndHook} does.
  */
+const EMPTY_GIT_EVIDENCE: ReadonlyMap<string, GitTaskEvidence> = new Map();
+
 export function registerTaskEndHook(container: DependencyContainer): void {
   // Factory, not class registration: the store's third constructor
   // parameter (test-only options) carries no @inject, and tsyringe would
@@ -83,6 +91,14 @@ export function registerTaskEndHook(container: DependencyContainer): void {
           }
           return new Set<string>();
         },
+        // Strong git merged evidence (TASK_2026_2412 0d). Resolved lazily: the
+        // evidence service injects the index, which injects this overlay.
+        // `null` (never read, or git failed) degrades to the store set (0d.8).
+        gitEvidence: (root) =>
+          c.isRegistered(TASK_SPECS_TOKENS.GIT_MERGED_EVIDENCE, true)
+            ? c.resolve<GitMergedEvidenceService>(TASK_SPECS_TOKENS.GIT_MERGED_EVIDENCE).peekStrong(root) ??
+              EMPTY_GIT_EVIDENCE
+            : EMPTY_GIT_EVIDENCE,
       };
     },
   });

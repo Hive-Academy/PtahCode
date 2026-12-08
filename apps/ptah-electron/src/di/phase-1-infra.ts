@@ -29,6 +29,7 @@ import {
   ConfigManager,
   WorkspaceContextManager,
   WorkspaceAwareStateStorage,
+  registerLaneSpendServices,
   type Logger,
 } from '@ptah-extension/vscode-core';
 import {
@@ -164,7 +165,12 @@ export function registerPhase1Infra(
   // One session store for every project (PTAH-35). Bound here, before any
   // service resolves the session metadata store; the legacy copy-forward runs
   // after workspace restore and opens the store's read gate when done.
-  registerSessionStoreServices(container, logger, { host: 'electron' });
+  const sessionStore = registerSessionStoreServices(container, logger, {
+    host: 'electron',
+  });
+  // API-key usage also reaches the owner-keyed spend ledger (issue #1583);
+  // the session store's sink stays the primary behind the fan-out.
+  registerLaneSpendServices(container, sessionStore.usageSink, logger);
 
   const workspaceContextManager = new WorkspaceContextManager(
     options.userDataPath,

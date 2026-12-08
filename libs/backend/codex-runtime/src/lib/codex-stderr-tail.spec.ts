@@ -1,4 +1,51 @@
-import { CodexStderrTail } from './codex-stderr-tail';
+import { CodexStderrTail, redactCodexDiagnostics } from './codex-stderr-tail';
+
+describe('redactCodexDiagnostics — JSON colon form', () => {
+  it('redacts a double-quoted "apiKey" value', () => {
+    const out = redactCodexDiagnostics('{"apiKey":"private-json-key"}');
+    expect(out).not.toContain('private');
+    expect(out).toBe('{"apiKey":[REDACTED]}');
+  });
+
+  it('redacts an sk- prefixed "apiKey" value', () => {
+    const out = redactCodexDiagnostics('{"apiKey":"sk-private-123"}');
+    expect(out).not.toContain('private');
+    expect(out).toContain('"apiKey":');
+    expect(out).toContain('[REDACTED]');
+  });
+
+  it("redacts a single-quoted 'token' value with spaces around the colon", () => {
+    const out = redactCodexDiagnostics("{'token': 'abc'}");
+    expect(out).not.toContain('abc');
+    expect(out).toBe("{'token': [REDACTED]}");
+  });
+
+  it('redacts api_key / api-key spellings and unquoted values', () => {
+    const out = redactCodexDiagnostics(
+      'api_key: private-a, "api-key" : private-b}',
+    );
+    expect(out).not.toContain('private');
+  });
+
+  it('keeps the login variant discriminator "type":"apiKey" exactly', () => {
+    expect(redactCodexDiagnostics('{"type":"apiKey"}')).toBe(
+      '{"type":"apiKey"}',
+    );
+  });
+
+  it('redacts only the key value in a full account/login/start request', () => {
+    const out = redactCodexDiagnostics(
+      '{"method":"account/login/start","params":{"type":"apiKey","apiKey":"private-full"}}',
+    );
+    expect(out).toBe(
+      '{"method":"account/login/start","params":{"type":"apiKey","apiKey":[REDACTED]}}',
+    );
+  });
+
+  it('leaves unrelated keys that merely contain "token" untouched', () => {
+    expect(redactCodexDiagnostics('{"max_tokens":5}')).toBe('{"max_tokens":5}');
+  });
+});
 
 describe('CodexStderrTail', () => {
   it('redacts credentials across chunks before shortening the tail', () => {

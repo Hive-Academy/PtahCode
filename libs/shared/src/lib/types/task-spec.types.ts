@@ -139,6 +139,15 @@ export interface TaskValidationIssue {
   ref?: string;
 }
 
+/** The default-branch commit that made a task's effective status `done`. */
+export interface TaskMergedEvidence {
+  sha: string;
+  /** `YYYY-MM-DD`. */
+  date: string;
+  subject: string;
+  prNumber: number | null;
+}
+
 /** Summary row — what list/board return and what the index stores. */
 export interface TaskSpecSummary {
   /** Canonical id — ALWAYS the folder name (C1: folder name wins on mismatch). */
@@ -147,6 +156,11 @@ export interface TaskSpecSummary {
   status: TaskStatus;
   /** Raw status in task.md; status may include a host merge overlay. */
   carrierStatus?: TaskStatus;
+  /**
+   * Set only when strong git merged evidence (and not the close-out store)
+   * made the effective status `done` (TASK_2026_2412 0d). Absent otherwise.
+   */
+  mergedEvidence?: TaskMergedEvidence;
   /** null when frontmatter `type` failed validation (warning, not exclusion). */
   type: TaskType | null;
   title: string;

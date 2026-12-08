@@ -103,6 +103,34 @@ describe('provider-session open requests', () => {
     expect(JSON.stringify(h.logger.info.mock.calls)).not.toContain(token);
   });
 
+  it('adds the profile API-key env read at build, and none without one', async () => {
+    const apiKeyEnv = jest.fn(async (profile: string) =>
+      profile === 'antigravity' ? { GEMINI_API_KEY: 'AIza-test' } : undefined,
+    );
+    const requests = createProviderSessionOpenRequests({
+      cliDetection: {
+        getDetection: async () =>
+          ({ installed: true, path: '/bin/agy' }) as CliDetectionResult,
+      },
+      readSavedPermissionLevel: () => 'auto-edit',
+      mcpServerRunning: () => false,
+      baseEnv: () => ({ PATH: '/bin' }),
+      apiKeyEnv,
+      logger: { debug: jest.fn(), info: jest.fn() },
+    });
+    const request = requests.request({ ...input, profile: 'antigravity' });
+    expect(apiKeyEnv).not.toHaveBeenCalled();
+    const open = await request.build({});
+    expect(apiKeyEnv).toHaveBeenCalledWith('antigravity');
+    expect(open.apiKeyEnv).toEqual({ GEMINI_API_KEY: 'AIza-test' });
+    // The key stays out of the inherited base env.
+    expect(open.baseEnv).toEqual({ PATH: '/bin' });
+
+    const grok = await requests.request(input).build({});
+    expect(grok).not.toHaveProperty('apiKeyEnv');
+    expect(await harness().requests.request(input).build({})).not.toHaveProperty('apiKeyEnv');
+  });
+
   it('uses the supplied permission without reading the saved level', async () => {
     const h = harness();
     const request = h.requests.request({ ...input, permission: 'ask' });

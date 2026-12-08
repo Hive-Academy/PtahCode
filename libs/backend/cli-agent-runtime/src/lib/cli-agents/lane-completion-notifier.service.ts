@@ -388,11 +388,14 @@ export interface LaneCompletionContext {
   readonly authMatched?: boolean;
   /** API rate-limit wording seen in this turn's bounded output; in memory only. */
   readonly rateLimited?: boolean;
-  /** Tool calls the lane guard counted for the lane's last task. */
+  /** Tool calls the lane counter counted for the lane's last task. */
   readonly toolCalls?: number;
   /** Caller messages a host stop discarded from the queue. */
   readonly queuedMessagesDropped?: number;
-  /** Times the repeated call ran, for a `repeat-call` stop. */
+  /**
+   * Legacy: times the repeated call ran, for a `repeat-call` stop. Only builds
+   * before TASK_2026_2423 (which removed the repeat-call guard) supplied it.
+   */
   readonly repeatedCalls?: number;
 }
 
@@ -1306,7 +1309,7 @@ export class LaneCompletionNotifier {
       ...(context.queuedMessagesDropped
         ? { queuedMessagesDropped: context.queuedMessagesDropped }
         : {}),
-      ...(info.stopReason && context.repeatedCalls
+      ...(info.stopReason === 'repeat-call' && context.repeatedCalls
         ? { repeatedCalls: context.repeatedCalls }
         : {}),
     };
@@ -1358,7 +1361,7 @@ export class LaneCompletionNotifier {
    * what a lane leaves behind when it opened its output and then died, and
    * calling that `delivered` would reintroduce the defect in a new shape.
    *
-   * A lane the HOST stopped (`stopReason`, a repeat-call loop) may already
+   * A lane the HOST stopped (`stopReason`) may already
    * have written its deliverables, so it is judged by them like a completed
    * lane. A caller stop (the user's Stop or `ptah_agent_stop`: status
    * `stopped`, no `stopReason`) is `stopped`, not a failure. `failed` stays

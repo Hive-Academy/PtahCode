@@ -18,6 +18,31 @@ export function isAllowedRendererBlobFrameUrl(target: string): boolean {
   }
 }
 
+/** Chromium's built-in PDF viewer extension. The ID is fixed in Chromium. */
+const PDF_VIEWER_EXTENSION_ID = 'mhjfbmdgcfjbbpaeojofohoefgiehjai';
+const UUID_PATH =
+  /^\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * The stream frame of Chromium's built-in PDF viewer
+ * (`chrome-extension://<pdf-viewer-id>/<uuid>`). When the display dock shows a
+ * PDF blob, the viewer loads the document into this inner frame. Refusing it
+ * leaves the viewer empty (0 pages). Only that extension and a bare UUID path
+ * are accepted, so no other extension page or query can load.
+ */
+export function isAllowedPdfViewerFrameUrl(target: string): boolean {
+  try {
+    const url = new URL(target);
+    return url.protocol === 'chrome-extension:' &&
+      url.hostname === PDF_VIEWER_EXTENSION_ID &&
+      !url.username && !url.password && !url.port &&
+      UUID_PATH.test(url.pathname) && !url.search && !url.hash;
+  } catch {
+    // degradation-audit: reported — `false` is the guard's invalid-URL result.
+    return false;
+  }
+}
+
 /** The shell permits only artifact documents in child frames. */
 export function isAllowedArtifactFrameUrl(target: string): boolean {
   try {

@@ -157,4 +157,55 @@ describe('TaskBoardHeaderComponent', () => {
     expect(menu.open).toBe(false);
     expect(document.activeElement).toBe(menu.querySelector('summary'));
   });
+
+  describe('Review stale tasks…', () => {
+    it('sits after Tidy finished and is named in the Manage label', () => {
+      const fixture = render({ canWrite: true });
+      const items = Array.from(
+        (fixture.nativeElement as HTMLElement).querySelectorAll(
+          '[data-testid="tasks-maintenance-menu"] li button',
+        ),
+      ).map((el) => el.getAttribute('data-testid'));
+      expect(items.indexOf('tasks-hygiene-trigger')).toBe(
+        items.indexOf('tasks-sweep-trigger') + 1,
+      );
+      const trigger = q(fixture, 'tasks-hygiene-trigger');
+      expect(trigger?.textContent?.trim()).toBe('Review stale tasks…');
+      expect(trigger?.getAttribute('aria-haspopup')).toBe('dialog');
+      expect(
+        (fixture.nativeElement as HTMLElement)
+          .querySelector('summary')
+          ?.getAttribute('aria-label'),
+      ).toBe(
+        'Manage tasks: reindex, registry, tidy finished, review stale tasks, excluded folders',
+      );
+    });
+
+    it('is disabled while busy or without a workspace, not while sweeping', () => {
+      const trigger = (fixture: ComponentFixture<TaskBoardHeaderComponent>) =>
+        q(fixture, 'tasks-hygiene-trigger') as HTMLButtonElement;
+      expect(trigger(render({ canWrite: false })).disabled).toBe(true);
+      TestBed.resetTestingModule();
+      expect(trigger(render({ canWrite: true, busy: true })).disabled).toBe(
+        true,
+      );
+      TestBed.resetTestingModule();
+      expect(trigger(render({ canWrite: true, sweeping: true })).disabled).toBe(
+        false,
+      );
+    });
+
+    it('closes the menu and emits openHygiene', () => {
+      const fixture = render({ canWrite: true });
+      const menu = q(fixture, 'tasks-maintenance-menu') as HTMLDetailsElement;
+      menu.open = true;
+      let opened = 0;
+      fixture.componentInstance.openHygiene.subscribe(() => opened++);
+
+      q(fixture, 'tasks-hygiene-trigger')?.click();
+
+      expect(opened).toBe(1);
+      expect(menu.open).toBe(false);
+    });
+  });
 });

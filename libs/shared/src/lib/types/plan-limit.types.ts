@@ -19,6 +19,7 @@ import type {
   ProviderAccountUsageStatus,
   ProviderGetAccountUsageResult,
 } from './rpc/rpc-providers.types';
+import type { ApiLaneSpend } from './rpc-lane-spend.types';
 
 /**
  * Provenance of one value.
@@ -291,6 +292,12 @@ export interface PlanLimitOwnerSnapshot {
    * `cli-timeout` and similar) may run again. Absent when unknown.
    */
   readonly retryAfter?: number;
+  /**
+   * Ptah-observed spend of an API-key owner (direct Anthropic key, Codex home
+   * signed in with an API key). Such an owner has no plan windows; this is
+   * its usage. Absent for plan owners and when the spend ledger is not read.
+   */
+  readonly apiKeyUsage?: ApiLaneSpend;
 }
 
 /** The owner and current model scope of one chat session. */

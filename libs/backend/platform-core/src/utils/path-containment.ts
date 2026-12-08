@@ -17,7 +17,14 @@ import * as path from 'path';
 
 /**
  * Canonicalize a path for lexical containment comparison:
- * resolve → forward-slashes → (win32 only) lowercase → strip trailing slash.
+ * resolve with the TARGET platform's path rules → (win32 only) forward-slashes
+ * and lowercase → strip trailing slash.
+ *
+ * win32: `path.win32` resolves both separators. POSIX: `legacy` rewrites `\`
+ * to `/` first (tolerant reading); otherwise `\` stays a file-name character
+ * as `fs` sees it. `isContainedIn` requires both readings to agree
+ * (TASK_2026_2424): the legacy reading alone made `/ws/a\b/../../x` look like
+ * `/ws/x` (inside) while `fs` opens `/x`.
  *
  * LEXICAL ONLY (TASK_2026_191 F1): uses `path.resolve`, NOT `fs.realpath`, so a
  * junction/symlink inside an authorized root that points outward passes
@@ -29,25 +36,58 @@ import * as path from 'path';
  * let `/WORKSPACE/x` match an authorized `/workspace` on a case-sensitive
  * filesystem. Mirrors `normalize` in `workspace-path-guards.ts`.
  */
-function normalize(p: string, platform: NodeJS.Platform): string {
-  const resolved = path.resolve(p.replace(/\\/g, '/')).replace(/\\/g, '/');
-  const cased = platform === 'win32' ? resolved.toLowerCase() : resolved;
-  return cased.replace(/\/+$/, '');
+function normalize(
+  p: string,
+  platform: NodeJS.Platform,
+  legacy = false,
+): string {
+  if (platform === 'win32') {
+    return path.win32
+      .resolve(p)
+      .replace(/\\/g, '/')
+      .toLowerCase()
+      .replace(/\/+$/, '');
+  }
+  // POSIX host reading: `\` is a file-name character. Legacy reading: `\` is
+  // rewritten to `/` first — the tolerant form persisted keys and drifted
+  // inputs (JSON round-trips, Windows-origin strings) still rely on.
+  const input = legacy ? p.replace(/\\/g, '/') : p;
+  return path.posix.resolve(input).replace(/\/+$/, '');
+}
+
+function containedUnder(
+  candidate: string,
+  base: string,
+  platform: NodeJS.Platform,
+  legacy: boolean,
+): boolean {
+  const target = normalize(candidate, platform, legacy);
+  const root = normalize(base, platform, legacy);
+  return target === root || target.startsWith(root + '/');
 }
 
 /**
  * Whether `candidate` is equal to, or a descendant of, `base`. The separator
  * boundary check (`base + '/'`) prevents `/foo/bar` from matching the sibling
  * `/foo/barbaz`.
+ *
+ * "Both must agree" (TASK_2026_2424): on win32 both separators are real, so one
+ * reading suffices. On POSIX the candidate must be inside the root under the
+ * legacy reading AND the host reading, so `/ws/a/../../private` (host:
+ * `/private`) is refused while drift-tolerant inputs that stay inside under
+ * both readings are kept.
  */
 function isContainedIn(
   candidate: string,
   base: string,
   platform: NodeJS.Platform,
 ): boolean {
-  const target = normalize(candidate, platform);
-  const root = normalize(base, platform);
-  return target === root || target.startsWith(root + '/');
+  if (platform === 'win32')
+    return containedUnder(candidate, base, platform, false);
+  return (
+    containedUnder(candidate, base, platform, true) &&
+    containedUnder(candidate, base, platform, false)
+  );
 }
 
 /**

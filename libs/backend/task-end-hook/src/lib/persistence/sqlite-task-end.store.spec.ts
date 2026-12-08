@@ -402,6 +402,36 @@ describe('SqliteTaskEndStore', () => {
     });
   });
 
+  // TASK_2026_2412 D21: journals written before D4 hold the effective `done`
+  // for close-out-merged tasks; the raw carrier `in_review` is not a reopen.
+  describe('upgrade reversion guard', () => {
+    it('suppresses the reversion for a close-out-merged task', () => {
+      const store = h.store();
+      store.journalObservation(observe('done'), POLICY);
+      store.getOrCreateCloseOut({ ...closeOutIdentity, repoId: 'repo-1' });
+      const before = h.count('task_end_transitions');
+
+      expect(store.journalObservation(observe('in_review'), POLICY)).toEqual({
+        kind: 'duplicate',
+        dedupeKey: { repoId: 'repo-1', taskId: 'TASK_2026_001', episode: 1 },
+      });
+      expect(h.count('task_end_transitions')).toBe(before);
+      expect(
+        h.db.prepare('SELECT last_status FROM task_end_journal WHERE task_id = ?').get('TASK_2026_001'),
+      ).toEqual({ last_status: 'done' });
+      // The carrier catching up to `done` later starts no second episode.
+      expect(store.journalObservation(observe('done'), POLICY)).toMatchObject({ kind: 'duplicate' });
+    });
+
+    it('still records a reversion without a close-out record', () => {
+      const store = h.store();
+      store.journalObservation(observe('done'), POLICY);
+      expect(store.journalObservation(observe('in_review'), POLICY)).toMatchObject({
+        kind: 'reversion', fromStatus: 'done', toStatus: 'in_review',
+      });
+    });
+  });
+
   describe('read immediately after creation (finding 4)', () => {
     it('returns the settling run with exactly four pending steps in order', () => {
       const store = h.store();

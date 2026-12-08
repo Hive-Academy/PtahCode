@@ -413,7 +413,7 @@ export interface AgentProcessInfo {
    */
   readonly originalTask?: string;
   /**
-   * Why the lane ended: a host repeat-call guard, a classified provider
+   * Why the lane ended: a budget stop, a classified provider
    * limit/auth error, or a host restart that interrupted a running lane.
    * Unset for ordinary completion and caller stops.
    */
@@ -467,9 +467,9 @@ export interface AgentProcessInfo {
 const AGENT_BUDGET_STOP_REASONS = ['budget', 'telemetry-unavailable', 'duration'] as const;
 /**
  * Why the host ended a lane (TASK_2026_597, R9.4):
- * `repeat-call` — the lane guard saw one identical tool call repeated up to
- * the repeat threshold (`agentOrchestration.laneRepeatCallStopAt`). Lanes have
- * no tool-call budget; a repeat loop is the only guard stop. `usage-limit`,
+ * `repeat-call` — legacy: written only by builds before TASK_2026_2423, whose
+ * removed repeat-call guard stopped a lane that repeated one identical tool
+ * call. Kept so persisted records from those builds still parse. `usage-limit`,
  * `auth` and `session-mismatch` classify a provider exit. `host-restart` —
  * a persisted `running` lane that an earlier host run left behind; restore
  * (or the durable normalization of the session metadata) stamps it so a
@@ -1093,7 +1093,10 @@ export interface LaneCompletionSignal {
   readonly toolCalls?: number;
   /** Caller messages a host stop discarded from the lane's queue. Absent when none were. */
   readonly queuedMessagesDropped?: number;
-  /** For a `repeat-call` stop: how many times the repeated call ran. */
+  /**
+   * Legacy: for a `repeat-call` stop, how many times the repeated call ran.
+   * Written only by builds before TASK_2026_2423.
+   */
   readonly repeatedCalls?: number;
 }
 

@@ -96,6 +96,7 @@ export {
   ANTIGRAVITY_ACP_PTAH_MCP_NAME,
   ANTIGRAVITY_ACP_PTAH_MCP_TOOL_PREFIX,
   antigravityAcpProfile,
+  antigravityApiKeyEnv,
   antigravityGrantsWithoutAutoApprove,
   antigravityInstructionsMeta,
   antigravitySkipsPermissions,

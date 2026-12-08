@@ -18,8 +18,10 @@ import {
   type PlanCredentialResolution,
 } from '@ptah-extension/auth-providers';
 import type { ClaudeUsageProfileRoots } from '@ptah-extension/auth-providers-tokens';
+import type { LaneSpendReader } from '@ptah-extension/platform-core';
 import {
   LIMIT_LOOKUP_DEADLINE_MS,
+  type ApiLaneSpend,
   type CliDetectionResult,
   type PtahCliSummary,
   type QuotaOwnerRef,
@@ -85,6 +87,10 @@ function createHarness(
   active: ActiveAuth,
   usageProfiles?: Pick<ClaudeUsageProfileRoots, 'listSignedInAccounts'>,
   sessions?: DiscoverySessions,
+  apiKey: {
+    laneSpend?: Pick<LaneSpendReader, 'readSpend'>;
+    codexAuth?: { getBillingMode: jest.Mock };
+  } = {},
 ): Harness {
   const logger = createMockLogger();
   const owners = {
@@ -125,6 +131,8 @@ function createHarness(
     agents,
     sessions,
     usageProfiles,
+    apiKey.laneSpend as LaneSpendReader | undefined,
+    apiKey.codexAuth,
   );
   return {
     service,
@@ -1173,5 +1181,163 @@ describe('PlanLimitOwnerDiscoveryService', () => {
         expect(snapshot.windows).toEqual([]);
       },
     );
+  });
+});
+
+describe('PlanLimitOwnerDiscoveryService API-key spend (issue #1583)', () => {
+  const spend = (
+    availability: ApiLaneSpend['availability'] = 'available',
+  ): ApiLaneSpend => ({
+    kind: 'api-spend',
+    availability,
+    revision: 0,
+    asOf: 1,
+    periods: null,
+    cumulative: null,
+    coverage: 'none',
+    budget: null,
+    creditEvidence: [],
+  });
+  const ledger = (result: ApiLaneSpend | Error = spend()) => ({
+    readSpend: jest.fn(async () => {
+      if (result instanceof Error) throw result;
+      return result;
+    }),
+  });
+  const codexAuth = (mode: 'api-key' | 'subscription' | undefined | Error) => ({
+    getBillingMode: jest.fn(async () => {
+      if (mode instanceof Error) throw mode;
+      return mode;
+    }),
+  });
+
+  it('a direct Anthropic API key carries its recorded spend instead of unsupported-auth', async () => {
+    const laneSpend = ledger();
+    const h = createHarness(
+      { authMethod: 'apiKey', providerId: 'anthropic' },
+      undefined,
+      undefined,
+      { laneSpend },
+    );
+
+    const [first] = await h.service.discoverTargets({
+      selectedProviderId: 'anthropic',
+    });
+
+    expect(laneSpend.readSpend).toHaveBeenCalledWith(CLAUDE_KEY.key);
+    expect(first).toEqual({
+      kind: 'known',
+      origin: 'selected-provider',
+      snapshot: {
+        owner: CLAUDE_KEY,
+        status: 'available',
+        windowSetEstablished: false,
+        windows: [],
+        ownerEvidence: [],
+        apiKeyUsage: spend(),
+      },
+    });
+  });
+
+  it('an unavailable spend ledger keeps unsupported-auth and still attaches the spend', async () => {
+    const h = createHarness(
+      { authMethod: 'apiKey', providerId: 'anthropic' },
+      undefined,
+      undefined,
+      { laneSpend: ledger(spend('unavailable')) },
+    );
+
+    const [first] = await h.service.discoverTargets({
+      selectedProviderId: 'anthropic',
+    });
+
+    expect(first.kind === 'known' && first.snapshot).toMatchObject({
+      status: 'unsupported-auth',
+      apiKeyUsage: { availability: 'unavailable' },
+    });
+  });
+
+  it('a failed spend read keeps the plain unsupported-auth snapshot', async () => {
+    const h = createHarness(
+      { authMethod: 'apiKey', providerId: 'anthropic' },
+      undefined,
+      undefined,
+      { laneSpend: ledger(new Error('storage')) },
+    );
+
+    const [first] = await h.service.discoverTargets({
+      selectedProviderId: 'anthropic',
+    });
+
+    expect(first.kind === 'known' && first.snapshot.status).toBe('unsupported-auth');
+    expect(first.kind === 'known' && first.snapshot.apiKeyUsage).toBeUndefined();
+  });
+
+  it('a Codex home signed in with an API key gets its spend and no plan read', async () => {
+    const laneSpend = ledger();
+    const auth = codexAuth('api-key');
+    const h = createHarness(CLAUDE_CLI, undefined, undefined, {
+      laneSpend,
+      codexAuth: auth,
+    });
+    h.detection.detectAll.mockResolvedValue(detected('codex'));
+
+    const entries = await h.service.discoverTargets({
+      selectedProviderId: 'openai-codex',
+    });
+
+    expect(h.owners.resolveCodexHomeOwner).not.toHaveBeenCalled();
+    expect(entries.filter((entry) => entry.kind === 'read')).toEqual([]);
+    expect(laneSpend.readSpend).toHaveBeenCalledWith(CODEX_A.key);
+    expect(entries[0]).toEqual({
+      kind: 'known',
+      origin: 'selected-provider',
+      snapshot: {
+        owner: { ...CODEX_A, label: 'Codex API key' },
+        status: 'available',
+        windowSetEstablished: false,
+        windows: [],
+        ownerEvidence: [],
+        apiKeyUsage: spend(),
+      },
+    });
+  });
+
+  it('a ChatGPT-subscription Codex home is still plan-read with no spend attached', async () => {
+    const laneSpend = ledger();
+    const h = createHarness(CLAUDE_CLI, undefined, undefined, {
+      laneSpend,
+      codexAuth: codexAuth('subscription'),
+    });
+
+    const [first] = await h.service.discoverTargets({
+      selectedProviderId: 'openai-codex',
+    });
+
+    expect(h.owners.resolveCodexHomeOwner).toHaveBeenCalled();
+    expect(laneSpend.readSpend).not.toHaveBeenCalled();
+    expect(first).toEqual({
+      kind: 'read',
+      origin: 'selected-provider',
+      target: { providerId: 'openai-codex', ownerRef: CODEX_A },
+    });
+  });
+
+  it.each([
+    ['an undetermined sign-in', undefined],
+    ['a failed sign-in check', new Error('probe')],
+  ] as const)('%s reads the Codex home as a plan, as before', async (_label, mode) => {
+    const laneSpend = ledger();
+    const h = createHarness(CLAUDE_CLI, undefined, undefined, {
+      laneSpend,
+      codexAuth: codexAuth(mode),
+    });
+
+    const [first] = await h.service.discoverTargets({
+      selectedProviderId: 'openai-codex',
+    });
+
+    expect(first.kind).toBe('read');
+    expect(laneSpend.readSpend).not.toHaveBeenCalled();
   });
 });

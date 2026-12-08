@@ -274,6 +274,17 @@ describe('PtahFileSettingsManager', () => {
       expect(mgr.get<string>('llm.defaultProvider')).toBe('xyz');
     });
 
+    it('loads a file that still holds the removed laneRepeatCallStopAt key without rejecting it (TASK_2026_2423)', () => {
+      writeSettingsFile(
+        JSON.stringify({
+          agentOrchestration: { laneRepeatCallStopAt: 5, codexWebSearch: false },
+        }),
+      );
+      const mgr = new PtahFileSettingsManager(FILE_BASED_SETTINGS_DEFAULTS);
+      expect(mgr.get<boolean>('agentOrchestration.codexWebSearch')).toBe(false);
+      expect(warnSpy).not.toHaveBeenCalled();
+    });
+
     it('get() returns caller-provided defaultValue when no user and no registered default', () => {
       const mgr = new PtahFileSettingsManager({});
       expect(mgr.get<string>('unknown.key', 'fallback')).toBe('fallback');

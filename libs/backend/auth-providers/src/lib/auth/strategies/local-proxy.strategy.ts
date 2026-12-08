@@ -22,6 +22,7 @@ import { AUTH_PROVIDERS_TOKENS } from '../../di/tokens';
 import type { ProviderModelsService } from '../../provider-models.service';
 import type { LocalModelTranslationProxy } from '../../providers/local/local-model-translation-proxy';
 import { LOCAL_PROXY_TOKEN_PLACEHOLDER } from '../../providers/local';
+import type { AuthEnv } from '@ptah-extension/shared';
 
 @injectable()
 export class LocalProxyStrategy implements IAuthStrategy {
@@ -86,10 +87,14 @@ export class LocalProxyStrategy implements IAuthStrategy {
           'LM Studio is not running. Start LM Studio and try again.',
       };
     }
-    authEnv.ANTHROPIC_BASE_URL = proxyUrl;
-    authEnv.ANTHROPIC_AUTH_TOKEN = LOCAL_PROXY_TOKEN_PLACEHOLDER;
-    process.env['ANTHROPIC_BASE_URL'] = proxyUrl;
-    process.env['ANTHROPIC_AUTH_TOKEN'] = LOCAL_PROXY_TOKEN_PLACEHOLDER;
+    // The pair used to be written globally as well (GitHub issue #1715),
+    // which pointed every unrelated child of this host at this loopback
+    // proxy — and kept pointing them there after it was disposed.
+    const resolved: Readonly<AuthEnv> = {
+      ANTHROPIC_BASE_URL: proxyUrl,
+      ANTHROPIC_AUTH_TOKEN: LOCAL_PROXY_TOKEN_PLACEHOLDER,
+    };
+    Object.assign(authEnv, resolved);
     this.providerModels.switchActiveProvider(providerId);
     this.providerModels.registerDynamicFetcher(providerId, () =>
       proxy.listModels(),
@@ -105,6 +110,7 @@ export class LocalProxyStrategy implements IAuthStrategy {
     return {
       configured: true,
       details: [`LM Studio (local via translation proxy at ${proxyUrl})`],
+      providerEnv: resolved,
     };
   }
 

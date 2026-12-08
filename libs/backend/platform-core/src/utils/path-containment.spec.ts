@@ -6,9 +6,9 @@
  * run identically on the CI Linux box and a dev's win32 machine) — the same
  * posture as `workspace-path-guards.ts`'s own specs.
  *
- * `path.resolve` still runs with host semantics, so fixtures use forward-slash
- * absolute paths and only ever compare containment RELATIONS (candidate vs root
- * resolve with the same drive prefix), never absolute resolved strings.
+ * Resolution uses `path.win32` / `path.posix` chosen by `platform`, so win32
+ * fixtures may use drive letters and either separator on any host. Fixtures
+ * only ever compare containment RELATIONS, never absolute resolved strings.
  */
 import { isPathWithinRoots } from './path-containment';
 
@@ -82,6 +82,110 @@ describe('isPathWithinRoots', () => {
 
     it('still accepts a same-case descendant on a case-sensitive platform', () => {
       expect(isPathWithinRoots('/ws/root/x', ['/ws/root'], 'linux')).toBe(true);
+    });
+  });
+
+  // TASK_2026_2424: separators follow the platform exactly as `fs` does.
+  describe('backslash is a file-name character on POSIX', () => {
+    it('refuses a backslash traversal that path.posix resolves outside the root', () => {
+      // posix: segments are `a\b`, `..`, `..`, `private` -> `/private`.
+      expect(
+        isPathWithinRoots('/ws/a\\b/../../private', ['/ws'], 'linux'),
+      ).toBe(false);
+      expect(
+        isPathWithinRoots('/ws/a\\b/../../private', ['/ws'], 'darwin'),
+      ).toBe(false);
+    });
+
+    it('refuses a multi-backslash segment followed by enough parent steps', () => {
+      // Old rewrite saw `/ws/root/a/b/c/../../../etc` = `/ws/root/etc`;
+      // posix sees one segment `a\b\c`, so three `..` reach `/etc`.
+      expect(
+        isPathWithinRoots(
+          '/ws/root/a\\b\\c/../../../etc',
+          ['/ws/root'],
+          'linux',
+        ),
+      ).toBe(false);
+    });
+
+    it('allows a path whose file name contains a literal backslash inside the root', () => {
+      expect(
+        isPathWithinRoots('/ws/root/odd\\name.txt', ['/ws/root'], 'linux'),
+      ).toBe(true);
+    });
+
+    it('refuses a trailing backslash parent step (host: file name; legacy: parent) - both must agree', () => {
+      expect(isPathWithinRoots('/ws/root/..\\', ['/ws/root'], 'linux')).toBe(
+        false,
+      );
+      expect(isPathWithinRoots('/ws/..\\other/x.ts', ['/ws'], 'linux')).toBe(
+        false,
+      );
+    });
+
+    it('keeps drift-tolerant backslash inputs that stay inside under both readings', () => {
+      expect(
+        isPathWithinRoots('/ws/root/sub\\f.txt', ['/ws/root'], 'linux'),
+      ).toBe(true);
+      expect(
+        isPathWithinRoots('/ws/root/a\\b/../c', ['/ws/root'], 'linux'),
+      ).toBe(true);
+    });
+
+    it('does not treat a backslash as a segment boundary for a sibling', () => {
+      expect(isPathWithinRoots('/ws/root\\x', ['/ws/root'], 'linux')).toBe(
+        false,
+      );
+    });
+  });
+
+  describe('win32 accepts both separators (unchanged behaviour)', () => {
+    it('treats backslash and slash alike for descendants', () => {
+      expect(
+        isPathWithinRoots('C:\\ws\\root\\a\\b.txt', ['C:/ws/root'], 'win32'),
+      ).toBe(true);
+      expect(
+        isPathWithinRoots('C:/ws/root/a/b.txt', ['C:\\ws\\root'], 'win32'),
+      ).toBe(true);
+      expect(
+        isPathWithinRoots('C:\\ws/root\\a/b.txt', ['c:\\WS\\Root\\'], 'win32'),
+      ).toBe(true);
+    });
+
+    it('still refuses a backslash traversal out of the root', () => {
+      expect(
+        isPathWithinRoots(
+          'C:\\ws\\root\\a\\..\\..\\private',
+          ['C:\\ws\\root'],
+          'win32',
+        ),
+      ).toBe(false);
+      expect(
+        isPathWithinRoots(
+          'C:/ws/root/a\\b/../../../private',
+          ['C:/ws/root'],
+          'win32',
+        ),
+      ).toBe(false);
+    });
+
+    it('resolves a mixed-separator traversal that stays inside the root', () => {
+      expect(
+        isPathWithinRoots('C:/WS/ROOT/a\\b/../c', ['c:\\ws\\root'], 'win32'),
+      ).toBe(true);
+    });
+
+    it('keeps the separator boundary with either separator', () => {
+      expect(
+        isPathWithinRoots('C:\\ws\\root-extra', ['C:/ws/root'], 'win32'),
+      ).toBe(false);
+      expect(isPathWithinRoots('C:/ws', ['C:\\ws\\root'], 'win32')).toBe(false);
+    });
+
+    it('accepts a descendant of a drive root', () => {
+      expect(isPathWithinRoots('C:\\x\\y', ['C:\\'], 'win32')).toBe(true);
+      expect(isPathWithinRoots('D:\\x', ['C:\\'], 'win32')).toBe(false);
     });
   });
 });

@@ -44,7 +44,7 @@ describe('formatAgentActionReason', () => {
     [notice('duration', { measured: 5_400_000, unit: 'milliseconds' }), 'runtime reached 90 minutes'],
     [notice('runtime-cap', { measured: 7_200_000, unit: 'milliseconds' }), 'runtime reached 120 minutes'],
     [notice('telemetry-unavailable', { measured: 3, unit: 'turns' }), 'usage telemetry was unavailable for 3 consecutive turns'],
-    [notice('repeat-call', { measured: 20, unit: 'calls' }), 'the same tool call repeated 20 times in one turn'],
+    [notice('repeat-call', { measured: 20, unit: 'calls' }), 'the same tool call repeated 20 times'],
     [notice('lane-inactive', { measured: 3_600_000, unit: 'milliseconds' }), 'the lane produced no output for 60 minutes'],
     [notice('lane-inactive'), 'the configured lane output wait expired'],
     [notice('succession-limit'), 'the succession allowance is exhausted'],

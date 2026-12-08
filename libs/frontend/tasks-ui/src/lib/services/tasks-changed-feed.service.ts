@@ -1,6 +1,9 @@
 import { Injectable, signal, type Signal } from '@angular/core';
 import type { MessageHandler } from '@ptah-extension/core';
-import type { TasksChangedNotification } from '@ptah-extension/shared';
+import {
+  TASKS_HYGIENE_PROGRESS_MESSAGE_TYPE,
+  type TasksChangedNotification,
+} from '@ptah-extension/shared';
 import { TASKS_CHANGED_MESSAGE_TYPE } from '../tasks-changed';
 
 /** One validated `tasks:changed` push, numbered so equal payloads still change. */
@@ -10,8 +13,13 @@ export interface TasksChangedEvent {
   readonly change: TasksChangedNotification;
 }
 
+/**
+ * Every reason in the shared union. `'overlay'` (TASK_2026_2412 D21) carries a
+ * close-out or git-evidence status change with no carrier edit; a consumer
+ * that shows the effective status must still refresh on it.
+ */
 const CHANGE_REASONS: ReadonlySet<TasksChangedNotification['reason']> = new Set(
-  ['watcher', 'write', 'reindex'],
+  ['watcher', 'write', 'reindex', 'overlay'],
 );
 
 /**
@@ -31,10 +39,14 @@ const CHANGE_REASONS: ReadonlySet<TasksChangedNotification['reason']> = new Set(
  */
 @Injectable({ providedIn: 'root' })
 export class TasksChangedFeed implements MessageHandler {
-  public readonly handledMessageTypes = [TASKS_CHANGED_MESSAGE_TYPE] as const;
+  public readonly handledMessageTypes = [
+    TASKS_CHANGED_MESSAGE_TYPE,
+    TASKS_HYGIENE_PROGRESS_MESSAGE_TYPE,
+  ] as const;
 
   private readonly _changes = signal<TasksChangedEvent | null>(null);
   private readonly rawListeners = new Set<(payload: unknown) => void>();
+  private readonly progressListeners = new Set<(payload: unknown) => void>();
   private seq = 0;
 
   /** The latest accepted push, or `null` before the first one. */
@@ -55,7 +67,27 @@ export class TasksChangedFeed implements MessageHandler {
     };
   }
 
+  /**
+   * Receive every `tasks:hygieneProgress` payload, unvalidated. Relayed here
+   * for the same reason as {@link listenRaw}: the lazily loaded `TasksStore`
+   * cannot be a bootstrap handler. Returns the unsubscribe.
+   */
+  public listenHygieneProgress(
+    listener: (payload: unknown) => void,
+  ): () => void {
+    this.progressListeners.add(listener);
+    return () => {
+      this.progressListeners.delete(listener);
+    };
+  }
+
   public handleMessage(message: { type: string; payload?: unknown }): void {
+    if (message.type === TASKS_HYGIENE_PROGRESS_MESSAGE_TYPE) {
+      for (const listener of [...this.progressListeners]) {
+        listener(message.payload);
+      }
+      return;
+    }
     if (message.type !== TASKS_CHANGED_MESSAGE_TYPE) return;
     for (const listener of [...this.rawListeners]) listener(message.payload);
     const change = parseTasksChanged(message.payload);

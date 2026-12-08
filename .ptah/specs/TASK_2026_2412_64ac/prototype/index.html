@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en" data-theme="anubis" data-theme-mode="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TASK_2026_2412_64ac prototype: stale-task review, sibling worktrees, K1 board</title>
+<link rel="stylesheet" href="assets/daisyui-unstyled.css">
+<link rel="stylesheet" href="assets/daisyui-styled.css">
+<link rel="stylesheet" href="assets/themes.css">
+<link rel="stylesheet" href="assets/ptah-tokens.css">
+<link rel="stylesheet" href="assets/ptah-badge.css">
+<link rel="stylesheet" href="assets/ptah-button.css">
+<link rel="stylesheet" href="assets/proto.css">
+</head>
+<body>
+<div class="chrome" role="toolbar" aria-label="Prototype controls">
+  <div class="tabs-p" role="tablist" aria-label="Surface">
+    <button class="btn btn-sm btn-ghost" data-ptah-button role="tab" data-surface="doctor">1 Review stale tasks</button>
+    <button class="btn btn-sm btn-ghost" data-ptah-button role="tab" data-surface="drawer">2 Excluded folders</button>
+    <button class="btn btn-sm btn-ghost" data-ptah-button role="tab" data-surface="filter">3 Show archived</button>
+    <button class="btn btn-sm btn-ghost" data-ptah-button role="tab" data-surface="board">4 Board + worktree badge</button>
+    <button class="btn btn-sm btn-ghost" data-ptah-button role="tab" data-surface="inspector">5 Inspector TASK</button>
+  </div>
+  <span class="grow"></span>
+  <label class="row xs">State
+    <select id="state" class="select select-bordered select-sm" aria-label="State"></select>
+  </label>
+  <button id="theme" class="btn btn-sm btn-secondary" data-ptah-button type="button">Light theme</button>
+  <label class="row xs"><input id="sidebar" type="checkbox" class="checkbox checkbox-sm"> Sidebar width</label>
+</div>
+<main class="stage" id="stage"></main>
+
+<script>
+const I = {
+  branch:'<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>',
+  archive:'<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>',
+  alert:'<svg class="ico14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>',
+  merge:'<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/></svg>',
+  pause:'<svg class="ico14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="10" x2="10" y1="15" y2="9"/><line x1="14" x2="14" y1="15" y2="9"/></svg>',
+  copy:'<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>',
+  up:'<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 9 9 4 4 9"/><path d="M20 20h-7a4 4 0 0 1-4-4V4"/></svg>'
+};
+const STATES = {
+  doctor:['populated','partial','scanning','empty','applying','partial-failure','success','error'],
+  drawer:['populated','never-scanned','no-skips'],
+  filter:['archived-hidden','archived-shown'],
+  board:['k1-wide','before-k1'],
+  inspector:['from-worktree','from-main-after-merge','missing','worktree-list-failed']
+};
+let surface='doctor', state='populated';
+
+/* ---------- Data (mock) ---------- */
+const repairs=[
+  {id:'TASK_2026_1179_d13',defect:'No frontmatter; starts with a byte-order mark',change:['strip BOM','+ frontmatter','status: backlog (inferred)'],preview:'---\nid: TASK_2026_1179_d13\nstatus: backlog\ntype: feature\ncreated: 2026-09-14\n---\n# Inspector token chart'},
+  {id:'TASK_2026_MCP_AUTH_REJECT',defect:'Status only in the body (“in-review”)',change:['+ frontmatter','status: in_review (from body)'],preview:'---\nid: TASK_2026_MCP_AUTH_REJECT\nstatus: in_review\ntype: bugfix\n---\n# MCP auth rejects expired tokens'},
+  {id:'TASK_2026_893_6b26',defect:'status: completed is not a valid status',change:['status: completed → done'],preview:'---\nid: TASK_2026_893_6b26\nstatus: done\ntype: refactor\ncreated: 2026-06-02\n---'},
+  {id:'mcp-handshake-fixes',defect:'No task.md (adoption)',change:['+ task.md','status: backlog (inferred)'],evidence:'Folder has implementation-plan.md; no commit cites it',preview:'---\nid: mcp-handshake-fixes\nstatus: backlog\ntype: feature\ncreated: 2026-10-21\n---\n# mcp-handshake-fixes'}
+];
+/* Delivery target (decisions.md row 15): batch edits land in a dedicated hygiene worktree on a new branch,
+   committed; never left uncommitted in the main checkout. */
+const DELIVERY={branch:'chore/task-hygiene-20261206-1432',worktree:'.claude-worktrees/task-hygiene-20261206-1432',commit:'a1b2c3d',pr:'#1701'};
+const groups=[
+  {key:'merged',title:'Merged on main',hint:'A commit on main cites the task ID. The board already shows these as Done; retiring only archives them. Not selected by default.',items:[
+    {id:'TASK_2026_1161',title:'Session list keeps scroll position after reload',ev:'merged',commit:'4f2a91c',date:'2026-11-02',subject:'fix(chat): keep session list scroll (TASK_2026_1161)',pr:'#1490',change:['+ archive tag','status line unchanged']},
+    {id:'TASK_2026_1204_aa31',title:'Provider picker shows plan limits inline with the model name when space allows',ev:'merged',commit:'b81e03d',date:'2026-11-14',subject:'feat(ui): plan limit badge in picker',pr:'#1533',change:['+ archive tag','status line unchanged']}
+  ]},
+  {key:'superseded',title:'Replaced by another task',hint:'A newer task covers the same work. Not selected by default.',items:[
+    {id:'TASK_2026_702',title:'Kanban lane width tuning',ev:'superseded',by:'TASK_2026_2413_6a32',byTitle:'Kanban columns use the board width',change:['status: backlog → cancelled','+ superseded_by: TASK_2026_2413_6a32','+ archive tag']},
+    {id:'TASK_2026_955_1e0c',title:'Excluded folder reasons in a tooltip',ev:'superseded',by:'TASK_2026_1012',byTitle:'Excluded-folders drawer',change:['status: backlog → cancelled','+ superseded_by: TASK_2026_1012','+ archive tag']},
+    {id:'TASK_2026_611',title:'Reconcile scan for tasks without a session link',ev:'superseded',by:'TASK_2026_2412_64ac',byTitle:'Task staleness phase 0',change:['status: backlog → cancelled','+ superseded_by: TASK_2026_2412_64ac','+ archive tag']}
+  ]},
+  {key:'artifacts',title:'Work already complete',hint:'The folder holds a passing review and test report, but the status was never moved. Not selected by default.',items:[
+    {id:'TASK_2026_880_3c2d',title:'Board header count matches filter',ev:'artifacts',files:'code-logic-review.md (APPROVED), test-report.md (pass)',change:['status: in_progress → cancelled','+ archive tag']}
+  ]}
+];
+const allIds=()=>groups.flatMap(g=>g.items.map(i=>i.id)).concat(repairs.map(r=>r.id));
+/* Default selection: only "Fix task files" rows (plan row defaultSelected=true). Retirement groups are opt-in (U1, 0e.11). */
+const defaultIds=()=>repairs.map(r=>r.id);
+let selected=new Set(defaultIds());
+
+/* ---------- Doctor batch ---------- */
+function badge(text,{tone='neutral',app='outline',size='xs',title='',icon=''}={}){
+  return `<span data-ptah-badge data-tone="${tone}" data-appearance="${app}" data-size="${size}" ${title?`title="${title}"`:''}>${icon}<span class="ptah-badge-text">${text}</span></span>`;
+}
+function diffLine(ch){return `<div class="diff muted" aria-label="What will change">${ch.map(c=>`<code>${c}</code>`).join('')}</div>`}
+function groupBlock(g){
+  const n=g.items.filter(i=>selected.has(i.id)).length, all=n===g.items.length, none=n===0;
+  return `<div role="group" aria-labelledby="g-${g.key}">
+  <div class="group-h">
+    <input type="checkbox" class="checkbox checkbox-sm" data-group="${g.key}" ${all?'checked':''} ${!all&&!none?'data-ind="1"':''} aria-label="Select all in ${g.title}">
+    <h4 id="g-${g.key}" class="sm semi grow" style="margin:0">${g.title}</h4>
+    <span class="xs muted num">${n} of ${g.items.length} selected</span>
+  </div>
+  <p class="xs muted" style="margin:0;padding:6px 12px 0">${g.hint}</p>
+  ${g.items.map(i=>`<div class="cand">
+    <input type="checkbox" class="checkbox checkbox-sm" data-id="${i.id}" ${selected.has(i.id)?'checked':''} aria-describedby="ev-${i.id}" aria-label="Retire ${i.id}">
+    <div class="col" style="gap:4px">
+      <div class="row wrap"><span class="mono xs">${i.id}</span><span class="sm trunc grow" title="${i.title}">${i.title}</span></div>
+      <div id="ev-${i.id}" class="xs row wrap" style="gap:6px">
+        ${i.ev==='merged'?`${badge('merged (git)',{tone:'ok',icon:I.merge})}<span class="mono">${i.commit}</span><span class="muted">${i.date}</span><span class="trunc grow" title="${i.subject}">${i.subject}</span><span class="muted">PR ${i.pr}</span>`:''}
+        ${i.ev==='superseded'?`<span class="muted">Replaced by</span><button type="button" class="linkish" style="font-size:12px" title="Open ${i.by}">${i.by}</button><span class="trunc grow">${i.byTitle}</span>`:''}
+        ${i.ev==='artifacts'?`<span class="muted">Found</span><span>${i.files}</span>`:''}
+      </div>
+      ${diffLine(i.change)}
+    </div></div>`).join('')}
+  </div>`;
+}
+function repairBlock(){
+  const n=repairs.filter(r=>selected.has(r.id)).length;
+  return `<div role="group" aria-labelledby="g-repair">
+  <div class="group-h">
+    <input type="checkbox" class="checkbox checkbox-sm" data-group="repair" ${n===repairs.length?'checked':''} ${n&&n<repairs.length?'data-ind="1"':''} aria-label="Select all task-file repairs">
+    <h4 id="g-repair" class="sm semi grow" style="margin:0">Fix task files</h4>
+    <span class="xs muted num">${n} of ${repairs.length} selected</span>
+  </div>
+  ${repairs.map(r=>`<div class="cand">
+    <input type="checkbox" class="checkbox checkbox-sm" data-id="${r.id}" ${selected.has(r.id)?'checked':''} aria-label="Fix ${r.id}" aria-describedby="d-${r.id}">
+    <div class="col" style="gap:4px">
+      <div class="row wrap"><span class="mono xs">${r.id}</span>${r.evidence?badge('new task.md',{tone:'neutral'}):''}</div>
+      <p class="xs" style="margin:0" id="d-${r.id}">${r.defect}${r.evidence?` <span class="muted">· ${r.evidence}</span>`:''}</p>
+      ${diffLine(r.change)}
+      <details class="pv"><summary class="xs">Preview task.md</summary><pre class="t11 mono">${r.preview}</pre></details>
+    </div></div>`).join('')}
+  </div>`;
+}
+function counts(){
+  const ret=groups.flatMap(g=>g.items).filter(i=>selected.has(i.id));
+  const term=ret.filter(i=>i.change.some(c=>c.includes('→ cancelled'))).length + repairs.filter(r=>selected.has(r.id)&&r.change.some(c=>c.includes('→ done'))).length;
+  const rep=repairs.filter(r=>selected.has(r.id)).length;
+  return {ret:ret.length,rep,term,total:ret.length+rep};
+}
+function doctor(){
+  const head=`<h2 id="doc-title" class="semi" style="font-size:18px;margin:0 0 4px">Review stale tasks</h2>
+  <p class="sm muted" style="margin:0 0 12px">${['applying','partial-failure','success'].includes(state)?'Changes are':'Nothing changes until you apply. Changes are then'} committed on a new branch <span class="mono">${DELIVERY.branch}</span> in its own worktree, for you to review before it reaches main. Your main checkout is not edited. No folder is deleted or moved.</p>`;
+  const wrap=b=>`<div class="dlg" role="dialog" aria-modal="true" aria-labelledby="doc-title">${head}${b}</div>`;
+  if(state==='scanning') return wrap(`<div role="status" aria-live="polite" class="col">
+    <div class="row xs"><span class="loading loading-spinner loading-xs" aria-hidden="true"></span>Reading main’s history for task IDs (4,212 commits)…</div>
+    <div class="scroll" style="padding:12px" aria-hidden="true">${[1,2,3,4,5].map(()=>`<div class="col" style="gap:6px;margin-bottom:14px"><div class="skel" style="width:40%"></div><div class="skel" style="width:85%"></div></div>`).join('')}</div></div>
+    ${footer({busy:true})}`);
+  if(state==='error') return wrap(`<div class="notice" role="alert"><span class="ink-err">${I.alert}</span><div><p class="sm semi" style="margin:0">Could not read git history</p><p class="xs" style="margin:2px 0 0">This folder is not a git repository, or git is not installed. Nothing was changed. Open the repository root and try again.</p></div></div>
+    <div class="row" style="justify-content:flex-end;margin-top:16px"><button class="btn btn-sm btn-ghost" data-ptah-button>Close</button><button class="btn btn-sm btn-primary" data-ptah-button>Scan again</button></div>`);
+  if(state==='empty') return wrap(`<p class="sm" style="margin:0 0 4px">Nothing to retire and no task file needs fixing.</p><p class="xs muted" style="margin:0">Checked 412 open tasks against main at <span class="mono">10daa37</span>. Tasks with no evidence stay as they are.</p>
+    <div class="row" style="justify-content:flex-end;margin-top:16px"><button class="btn btn-sm btn-ghost" data-ptah-button>Close</button></div>`);
+  if(state==='applying'){const n=7,t=12;return wrap(`<div role="status" aria-live="polite" class="col"><div class="row sm"><span class="loading loading-spinner loading-xs" aria-hidden="true"></span><span class="num">Applying ${n} of ${t}…</span></div><div class="meter" role="progressbar" aria-valuemin="0" aria-valuemax="${t}" aria-valuenow="${n}" aria-label="Changes applied"><span style="width:${n/t*100}%"></span></div><p class="xs muted" style="margin:0">Close-out is paused while the batch runs. You can close this; the batch keeps going.</p></div>
+    <div class="row" style="justify-content:flex-end;margin-top:16px"><button class="btn btn-sm btn-ghost" data-ptah-button>Close</button><button class="btn btn-sm btn-primary" data-ptah-button disabled><span class="loading loading-spinner loading-xs" aria-hidden="true"></span>Applying…</button></div>`);}
+  if(state==='partial-failure'||state==='success'){
+    const fail=state==='partial-failure';
+    return wrap(`<div role="status" class="col">
+      <p class="sm semi" style="margin:0">${fail?'Applied 10 of 12 changes':'Applied 12 changes'}</p>
+      <ul class="col" style="margin:0;padding:0;list-style:none;gap:6px">
+        <li class="row xs"><span class="ink-done">●</span><span class="num">10 applied</span><span class="muted">· 7 tasks retired, 3 task files fixed</span></li>
+        ${fail?`<li class="row xs"><span class="ink-idle">○</span><span class="num">1 skipped</span><span class="muted">· TASK_2026_702 changed on disk after the preview</span></li>
+        <li class="row xs" style="align-items:flex-start"><span class="ink-err">■</span><span><span class="num">1 failed</span> <span class="muted">· TASK_2026_880_3c2d: task.md is read-only. Clear the read-only flag and run the review again.</span></span></li>`:''}
+      </ul>
+      <div class="notice" aria-label="Where the changes are"><span>${I.branch}</span><div class="col" style="gap:2px">
+        <p class="xs semi" style="margin:0">${fail?'Committed':'Pull request '+DELIVERY.pr+' opened'} on branch <span class="mono">${DELIVERY.branch}</span> · commit <span class="mono">${DELIVERY.commit}</span></p>
+        <p class="xs muted" style="margin:0">Written in <span class="mono">${DELIVERY.worktree}</span>. Your main checkout has no uncommitted changes. The board shows these changes after the branch merges into main.</p></div></div>
+      <div class="notice"><span>${I.pause}</span><span>Close-out runs started: 0. Retired tasks never start close-out or harvest grading, also after the merge.</span></div>
+      <p class="xs muted" style="margin:0">After the merge, archived tasks are hidden from the board. Turn on <b>Show archived</b> in the filter bar to see them.</p>
+    </div>
+    <div class="row wrap" style="justify-content:flex-end;margin-top:16px"><button class="btn btn-sm btn-ghost" data-ptah-button>Undo this batch</button><button class="btn btn-sm btn-ghost" data-ptah-button>${fail?'View changes':'Open pull request '+DELIVERY.pr}</button><button class="btn btn-sm btn-primary" data-ptah-button>Done</button></div>`);
+  }
+  if(state==='partial'){selected=new Set(defaultIds());selected.delete('mcp-handshake-fixes');['TASK_2026_702','TASK_2026_611'].forEach(i=>selected.add(i));state='populated-live';}
+  return wrap(`<div class="scroll">${repairBlock()}${groups.map(groupBlock).join('')}</div>${footer({})}`);
+}
+function footer({busy}){
+  if(busy) return `<div class="row" style="justify-content:flex-end;margin-top:16px"><button class="btn btn-sm btn-ghost" data-ptah-button>Cancel</button><button class="btn btn-sm btn-primary" data-ptah-button disabled>Apply changes</button></div>`;
+  const c=counts();
+  return `<div class="notice" style="margin-top:12px" id="x1"><span>${I.pause}</span><div><p class="xs semi num" style="margin:0">${c.term} task(s) move to a finished status. Close-out runs this starts: 0.</p><p class="xs muted" style="margin:2px 0 0">Close-out stays paused for these tasks when the branch merges, and merged worktrees are not removed. Until you merge, Undo this batch discards the commit.</p></div></div>
+  <div class="row wrap" style="justify-content:flex-end;margin-top:16px"><span class="xs muted num grow">${c.total} of ${allIds().length} selected</span><button class="btn btn-sm btn-ghost" data-ptah-button>Cancel</button><button class="btn btn-sm btn-primary" data-ptah-button ${c.total?'':'disabled'} aria-describedby="x1">Apply ${c.total} change(s)</button></div>`;
+}
+
+/* ---------- Excluded drawer ---------- */
+function drawer(){
+  const counts=[['no-session-link','No session link','No chat session is linked, so there is no branch to look up.',38],['no-branch','No branch','The linked session has no branch name.',6],['invalid-frontmatter','Invalid task file','task.md has no valid frontmatter. Fix it in Review stale tasks.',9],['ineligible-status','Not in progress or review','Only in-progress, in-review and done tasks are checked.',212]];
+  let block;
+  if(state==='never-scanned') block=`<p class="xs muted" style="margin:0">The pull-request check has not run since the app started. It runs after the next reindex.</p>`;
+  else if(state==='no-skips') block=`<p class="xs muted" style="margin:0">Every open task was checked. Last check 14:32.</p>`;
+  else block=`<p class="xs muted" style="margin:0 0 8px">Last check 14:32 (3 min ago). These tasks were not checked for a merged pull request.</p>
+    <dl class="counts" style="margin:0">${counts.map(([k,l,s,n])=>`<div class="count"><dt class="row xs"><span class="semi grow">${l}</span><span class="mono num sm">${n}</span></dt><dd class="xs muted" style="margin:2px 0 0">${s}</dd><dd class="t10 mono muted" style="margin:2px 0 0">${k}</dd></div>`).join('')}</dl>`;
+  return `<div class="drawer-p" role="dialog" aria-label="Folders excluded from the board">
+    <h2 class="semi" style="font-size:16px;margin:0">3 folder(s) skipped</h2>
+    <p class="sm muted" style="margin:2px 0 16px">These sub-folders of <span class="mono">.ptah/specs</span> exist on disk but never reach the board.</p>
+    <section aria-labelledby="pr-check" style="margin-bottom:16px"><h3 id="pr-check" class="sm semi" style="margin:0 0 4px">Pull-request check</h3>${block}</section>
+    <ul class="col" style="list-style:none;padding:0;margin:0">${['TASK_2026_1179_d13|invalid-frontmatter|task.md has no frontmatter.','notes|not-a-task|The folder has no task.md.','TASK_2026_MCP_AUTH_REJECT|invalid-frontmatter|task.md has no frontmatter.'].map(s=>{const[a,b,c]=s.split('|');return `<li class="col s2 bd rbox" style="gap:4px;padding:8px 12px"><div class="row wrap"><span class="mono xs">${a}</span>${badge(b,{})}</div><p class="sm muted" style="margin:0">${c}</p></li>`}).join('')}</ul></div>`;
+}
+
+/* ---------- Card ---------- */
+function card(t){
+  return `<article class="card ${t.archived?'archived':''}" aria-label="${t.title}">
+    <div class="row"><span class="mono t11 muted grow trunc">${t.id}</span>${t.status?`<span class="xs muted">${t.status}</span>`:''}</div>
+    ${t.by?`<div class="row t10" style="gap:4px"><span class="muted">${I.up}</span><span class="muted" style="white-space:nowrap">Replaced by</span><button type="button" class="linkish" aria-label="Open replacing task ${t.by}">${t.by}</button></div>`:''}
+    <div class="col" style="gap:4px"><button type="button" class="open"><span class="clamp2">${t.title}</span></button><span class="mono t11 muted trunc">${t.id}/</span></div>
+    <div class="row wrap raise" style="gap:4px">
+      ${badge(t.type||'feature',{})}
+      ${t.est?badge(t.est,{}):''}
+      ${t.wt?badge(t.wt,{icon:I.branch,title:`Lives in worktree .claude-worktrees/${t.wtDir} on branch ${t.wt}. Opening, editing and status changes act on that worktree.`}):''}
+      ${t.also?badge('also in 1 worktree',{icon:I.copy,title:`A copy also exists in .claude-worktrees/${t.also} (branch fix/${t.also}). This card shows the copy in this checkout.`}):''}
+      ${t.merged?badge('merged (git)',{tone:'ok',icon:I.merge,title:`Shown as Done because commit ${t.merged} on main cites this task. task.md is unchanged.`}):''}
+      ${t.archived?badge('archived',{icon:I.archive,title:'Retired: hidden from the board unless Show archived is on. task.md stays in .ptah/specs.'}):''}
+    </div></article>`;
+}
+const cols=[
+  {l:'Backlog',ink:'ink-idle',tasks:[{id:'TASK_2026_2401',title:'Allocator skips duplicate sequence numbers'},{id:'TASK_2026_2415_9b1e',title:'Delta refresh threshold for tasks:changed pushes',wt:'feat/delta-refresh',wtDir:'delta-refresh',type:'feature',est:'M'}]},
+  {l:'In progress',ink:'ink-run',tasks:[{id:'TASK_2026_2412_64ac',title:'Task staleness phase 0: git reconcile, retirement queue, sibling worktrees',wt:'feat/task-staleness-phase0',wtDir:'task-staleness-phase0',est:'L'},{id:'TASK_2026_2413_6a32',title:'Kanban columns use the board width',also:'kanban-column-width',type:'bugfix',est:'S'}]},
+  {l:'Blocked',ink:'ink-need',tasks:[]},
+  {l:'In review',ink:'ink-run',tasks:[{id:'TASK_2026_2388_c0de',title:'Named account child model routing',type:'bugfix',est:'S'}]},
+  {l:'Done',ink:'ink-done',tasks:[{id:'TASK_2026_1161',title:'Session list keeps scroll position after reload',merged:'4f2a91c',type:'bugfix'},{id:'TASK_2026_1690',title:'Live voice in command center',type:'feature',est:'L'}]},
+  {l:'Cancelled',ink:'ink-idle',tasks:[]}
+];
+function board(old,showArchived){
+  const c=JSON.parse(JSON.stringify(cols));
+  if(showArchived) c[5].tasks=[{id:'TASK_2026_702',title:'Kanban lane width tuning',archived:true,by:'TASK_2026_2413_6a32',type:'feature'}];
+  /* .col-host models the <ptah-task-column> host element: it is the flex item (PR #1692 hostClass), the inner section fills it. */
+  return `<div class="lanes" aria-label="Task board">${c.map(col=>col.tasks.length===0&&col.l==='Cancelled'?`<div class="col-host collapsed"><section class="rail" aria-label="${col.l} column, empty"><span class="dot ${col.ink}"></span><h2>${col.l}</h2><span class="mono xs muted">0</span></section></div>`:
+  `<div class="col-host ${old?'old':''}"><section class="lane" aria-label="${col.l} column"><header class="row" style="padding-bottom:12px"><span class="dot ${col.ink}"></span><h2 class="grow trunc">${col.l}</h2><span class="mono xs muted num">${col.tasks.length}</span></header><div class="cards">${col.tasks.map(card).join('')||`<p class="xs" style="text-align:center;padding:12px 4px;margin:0">No tasks</p>`}</div></section></div>`).join('')}</div>`;
+}
+function filterBar(){
+  const on=state==='archived-shown';
+  return `<div class="fbar" role="search" aria-label="Filter and sort tasks">
+    <div class="fake-input">Find by id, title, text</div>
+    ${['Status','Type','Estimate','Label','Executor','Structure','Relations'].map(f=>`<button class="btn btn-sm btn-ghost" data-ptah-button style="border:1px solid var(--surface-border)">${f}</button>`).join('')}
+    <span class="grow"></span>
+    <label class="row" style="gap:4px;cursor:pointer"><input type="checkbox" class="checkbox checkbox-sm"> <span class="sm">Warnings only</span></label>
+    <label class="row" style="gap:4px;cursor:pointer" title="Show tasks retired in Review stale tasks. They stay hidden by default."><input id="arch" type="checkbox" class="checkbox checkbox-sm" ${on?'checked':''}> <span class="sm">Show archived</span>${on?'':`<span class="xs muted num">(7)</span>`}</label>
+    <span class="sm muted num">${on?'188':'181'}</span>
+    <button id="clear" class="btn btn-sm btn-ghost" data-ptah-button ${on?'':'disabled'}>Clear</button>
+  </div>${board(false,on)}`;
+}
+
+/* ---------- Inspector ---------- */
+function inspector(){
+  const head=(st)=>`<div class="row" style="justify-content:space-between"><h3>Task</h3><div class="row" style="gap:4px">${st?`<span data-ptah-badge data-tone="info" data-appearance="outline" data-size="sm">In progress</span>`:''}<span data-ptah-badge data-appearance="outline" data-size="sm" class="mono"><span class="ptah-badge-text">TASK_2026_2412_64ac</span></span></div></div>`;
+  let body;
+  if(state==='missing') body=`${head(false)}<p class="row xs muted" style="gap:6px;margin:8px 0 0"><span>${I.alert}</span>Task folder not found in this checkout or any worktree</p><p class="t11 muted" style="margin:4px 0 0">Looked in the main checkout and 3 worktrees. The folder may have been deleted or renamed.</p>`;
+  else {
+    const src={'from-worktree':`<span class="row t11 muted" style="gap:4px" title="Read from C:\\projects\\PtahCode\\.claude-worktrees\\task-staleness-phase0">${I.branch}From worktree <span class="mono trunc">feat/task-staleness-phase0</span></span>`,
+      'from-main-after-merge':`<span class="row t11 muted" style="gap:4px" title="The session's worktree was removed after merge.">Worktree removed · read from the main checkout</span>`,
+      'worktree-list-failed':`<span class="row t11 muted" style="gap:4px" title="git worktree list failed; only the main checkout was checked.">From the main checkout · worktrees not checked</span>`}[state];
+    body=`${head(true)}<p class="semi trunc" style="font-size:13px;margin:8px 0 2px">Task staleness phase 0: git reconcile, retirement queue</p>${src}<div class="row t11 muted" style="margin-top:6px">Stage: design · 4 of 9 documents</div>`;
+  }
+  return `<div class="insp" role="region" aria-label="Session inspector"><section style="border-top:0"><p class="xs muted" style="margin:0">Session · Phase 0 design</p></section><section>${body}</section></div>`;
+}
+
+/* ---------- Shell ---------- */
+const notes={doctor:'Opened from Manage → “Review stale tasks…”. Modal, same pattern as Tidy finished.',drawer:'Existing excluded-folders drawer; the new “Pull-request check” block sits above the folder list.',filter:'Filter bar with the new Show archived checkbox; the board below shows the archived card in Cancelled when on.',board:'K1 layout: expanded lanes share width (flex 1 1 0, min 220px); empty Cancelled stays a 58px rail.',inspector:'Chat session inspector, TASK section. Only the source line and the missing copy are new.'};
+function render(){
+  document.querySelectorAll('[data-surface]').forEach(b=>{b.setAttribute('aria-selected',b.dataset.surface===surface);b.classList.toggle('btn-active',b.dataset.surface===surface)});
+  const sel=document.getElementById('state');sel.innerHTML=STATES[surface].map(s=>`<option ${s===state||(state==='populated-live'&&s==='partial')?'selected':''}>${s}</option>`).join('');
+  let html=`<p class="surface-note xs muted">${notes[surface]}</p>`;
+  if(surface==='doctor') html+=doctor();
+  if(surface==='drawer') html+=drawer();
+  if(surface==='filter') html+=filterBar();
+  if(surface==='board') html+=board(state==='before-k1',false);
+  if(surface==='inspector') html+=`<div style="display:flex;justify-content:center">${inspector()}</div>`;
+  const st=document.getElementById('stage');st.innerHTML=html;
+  st.classList.toggle('viewport-sidebar',document.getElementById('sidebar').checked);
+  st.querySelectorAll('[data-ind]').forEach(i=>i.indeterminate=true);
+}
+document.addEventListener('change',e=>{
+  const t=e.target;
+  if(t.id==='state'){state=t.value;if(state==='populated')selected=new Set(defaultIds());render();}
+  else if(t.id==='sidebar')render();
+  else if(t.id==='arch'){state=t.checked?'archived-shown':'archived-hidden';render();}
+  else if(t.dataset.id){t.checked?selected.add(t.dataset.id):selected.delete(t.dataset.id);state='populated-live';render();}
+  else if(t.dataset.group){const ids=t.dataset.group==='repair'?repairs.map(r=>r.id):groups.find(g=>g.key===t.dataset.group).items.map(i=>i.id);ids.forEach(i=>t.checked?selected.add(i):selected.delete(i));state='populated-live';render();}
+});
+document.addEventListener('click',e=>{const b=e.target.closest('[data-surface]');if(b){surface=b.dataset.surface;state=STATES[surface][0];selected=new Set(defaultIds());render();}
+  if(e.target.id==='clear'){state='archived-hidden';render();}
+  if(e.target.id==='theme'){const h=document.documentElement;const dark=h.dataset.theme==='anubis';h.dataset.theme=dark?'anubis-light':'anubis';h.dataset.themeMode=dark?'light':'dark';e.target.textContent=dark?'Dark theme':'Light theme';}});
+/* Dialog focus trap (design-spec 3.1 Interaction): inputs are focusable, Tab/Shift+Tab wrap inside the modal. */
+const DIALOG_FOCUSABLE='button:not([disabled]), input:not([disabled]), [href], summary, [tabindex]:not([tabindex="-1"])';
+document.addEventListener('keydown',e=>{
+  const dlg=document.querySelector('.dlg');if(!dlg||e.key!=='Tab')return;
+  const f=[...dlg.querySelectorAll(DIALOG_FOCUSABLE)].filter(el=>el.offsetParent!==null);if(!f.length)return;
+  const first=f[0],last=f[f.length-1];
+  if(!dlg.contains(document.activeElement)){e.preventDefault();first.focus();return;}
+  if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus();}
+  else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}
+});
+const q=new URLSearchParams(location.search);
+if(q.get('surface'))surface=q.get('surface');state=q.get('state')||STATES[surface][0];
+if(q.get('theme')==='light'){document.documentElement.dataset.theme='anubis-light';document.documentElement.dataset.themeMode='light';document.getElementById('theme').textContent='Dark theme';}
+if(q.get('sidebar'))document.getElementById('sidebar').checked=true;
+render();
+</script>
+</body>
+</html>

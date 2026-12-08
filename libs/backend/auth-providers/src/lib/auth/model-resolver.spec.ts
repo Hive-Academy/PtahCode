@@ -398,7 +398,7 @@ describe('ModelResolver', () => {
       // what the endpoint gets.
       expect(resolver.resolve('default')).toBe('opus');
 
-      models.applyPersistedTiers('openrouter');
+      models.applyPersistedTiers('openrouter', 'mainAgent');
 
       expect(resolver.resolve('default')).toBe('anthropic/claude-opus-4.5');
       expect(resolver.resolve('haiku')).toBe('anthropic/claude-haiku-4.5');

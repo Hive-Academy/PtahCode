@@ -21,6 +21,12 @@ export function createFakeCodexLogin(initial: CodexLoginState = {
     cancel: jest.fn<boolean, []>(() => false),
     isActive: jest.fn<boolean, []>(() => false),
     dispose: jest.fn<Promise<void>, []>(async () => undefined),
+    loginWithApiKey: jest.fn<ReturnType<ICodexLoginService['loginWithApiKey']>, [string, string]>(
+      async () => ({ success: true }),
+    ),
+    logout: jest.fn<ReturnType<ICodexLoginService['logout']>, [string]>(
+      async () => ({ success: true }),
+    ),
     emit(state): void { listener?.(state); },
   };
 }
