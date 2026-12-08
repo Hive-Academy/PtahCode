@@ -89,7 +89,8 @@ interface Page extends ResumePoint {
  * table shrunk below the cursor) re-reads the table from rowid 0, while
  * deleting older rows does not. A message still open (no `time.completed`
  * and under an hour old) does not stop the scan: its rowid is kept in
- * `lastEventKey` and re-read on every chunk until it settles. Content keys and
+ * `lastEventKey` and re-read on every chunk until it settles, and the last
+ * page reports the database `incomplete` while any such message is tracked. Content keys and
  * revisions make every re-read an idempotent upsert.
  */
 export class OpenCodeDbCollector implements ImportCollector {
@@ -135,7 +136,9 @@ export class OpenCodeDbCollector implements ImportCollector {
         lastEventKey: page.open.length > 0 ? `${OPEN_KEY_PREFIX}${page.open.join(',')}` : null,
       },
       more: page.more,
-      ...(page.held ? { incomplete: true } : {}),
+      // A held scan, or open messages still tracked once the scan reaches the end, leave the
+      // database unread: the reconciler must not move the watermark past those messages.
+      ...(page.held || (!page.more && page.open.length > 0) ? { incomplete: true } : {}),
       consumedBytes: page.rowsRead * ROW_BUDGET_BYTES,
       malformed: page.malformed,
       skipped: page.skipped,
@@ -288,9 +291,10 @@ function toContribution(messageId: string, sessionId: string, worktreePath: stri
 
 async function isFile(file: string): Promise<boolean> {
   try {
-    return (await fs.lstat(file)).isFile();
+    // `stat` follows a symlink, as `listRoots` and the live reader do; a broken link fails and is excluded.
+    return (await fs.stat(file)).isFile();
   } catch {
-    // degradation-audit: optional-capability - a database removed while listed has nothing to import.
+    // degradation-audit: optional-capability - a database removed while listed (or a broken link) has nothing to import.
     return false;
   }
 }

@@ -121,6 +121,29 @@ describeDb('OpenCodeDbCollector', () => {
     expect(resumed).toEqual([]);
   });
 
+  it('lists a database reached through a symlink, as listRoots does, and skips a broken link', async () => {
+    const real = path.join(dataHome, 'real', 'opencode.db');
+    await fs.mkdir(path.dirname(real), { recursive: true });
+    await fs.mkdir(path.dirname(dbFile), { recursive: true });
+    openDb(real).close();
+    try {
+      await fs.symlink(real, dbFile, 'file');
+    } catch (error: unknown) {
+      // Windows without the symlink privilege cannot create the link; there is nothing to assert.
+      if ((error as NodeJS.ErrnoException).code === 'EPERM') return;
+      throw error;
+    }
+    const [root] = await collector.listRoots();
+    const listed: string[] = [];
+    for await (const file of collector.listFiles(root)) listed.push(file);
+    expect(listed).toEqual([dbFile]);
+
+    await fs.rm(real);
+    const broken: string[] = [];
+    for await (const file of collector.listFiles(root)) broken.push(file);
+    expect(broken).toEqual([]);
+  });
+
   it('imports settled assistant messages once with the session id as native id', async () => {
     const db = await createDb();
     const t = NOW - 3 * HOUR;
@@ -321,16 +344,22 @@ describeDb('OpenCodeDbCollector', () => {
     expect(ledger.chunks.length).toBeGreaterThan(2);
     expect(ledger.chunks.every((chunk) => (chunk.consumedBytes ?? 0) <= 500 * 512)).toBe(true);
     expect(ledger.cursors.get(dbFile)).toMatchObject({ byteOffset: 1201, fingerprint: 'msg_1199', lastEventKey: 'opencode-open:1' });
+    // Paging is not cut short by the tracked message, but the last page reports the database
+    // unread so the watermark cannot pass a message that has usage and is still open.
+    expect(ledger.chunks.slice(0, -1).some((chunk) => chunk.incomplete)).toBe(false);
+    expect(ledger.chunks.at(-1)).toMatchObject({ more: false, incomplete: true });
 
     // While it stays open, a later import re-reads only the open row.
     ledger.chunks = [];
     await ledger.importFile(collector, dbFile);
     expect(ledger.chunks).toHaveLength(1);
-    expect(ledger.chunks[0]).toMatchObject({ events: [], more: false, consumedBytes: 512 });
+    expect(ledger.chunks[0]).toMatchObject({ events: [], more: false, incomplete: true, consumedBytes: 512 });
 
     db.prepare('UPDATE message SET data = ? WHERE id = ?').run(assistant({ created: t, completed: t + 5, input: 40 }), 'msg_open');
     db.close();
+    ledger.chunks = [];
     await ledger.importFile(collector, dbFile);
+    expect(ledger.chunks.some((chunk) => chunk.incomplete)).toBe(false);
     expect(ledger.rows.get('ses_a\0opencode:msg_open')).toMatchObject({ revision: t + 5 });
     expect(ledger.rows.get('ses_a\0opencode:msg_open')?.models[0].inputTokens).toBe(40);
     expect(ledger.cursors.get(dbFile)).toMatchObject({ byteOffset: 1201, lastEventKey: null });

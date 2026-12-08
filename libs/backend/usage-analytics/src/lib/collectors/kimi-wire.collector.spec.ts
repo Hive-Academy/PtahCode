@@ -117,6 +117,43 @@ describe('KimiWireCollector', () => {
     expect(resumed).toEqual([b, c]);
   });
 
+  it('discovers a session stored under sessions/wd_*/session_* with a version 2 state but no index entry', async () => {
+    await writeIndex([{ sessionId: 'session_indexed', sessionDir: sessionDir('session_indexed'), workDir: cwd }]);
+    const indexed = await writeWire('session_indexed', [metadata]);
+    const stateOnly = await writeWire('session_state_only', [metadata, ...fullTurn(0, 'p0')]);
+    await fs.writeFile(path.join(sessionDir('session_state_only'), 'state.json'),
+      JSON.stringify({ version: 2, id: 'session_state_only', cwd }));
+    // A non-session folder beside it is not a session.
+    await fs.mkdir(path.join(home, 'sessions', 'wd_hash', 'notes', 'agents', 'main'), { recursive: true });
+    await fs.writeFile(path.join(home, 'sessions', 'wd_hash', 'notes', 'agents', 'main', 'wire.jsonl'), jsonl([metadata]));
+    const [root] = await collector.listRoots();
+    const files: string[] = [];
+    for await (const file of collector.listFiles(root)) files.push(file);
+    expect(files).toEqual([indexed, stateOnly].sort());
+    const ledger = new FakeLedger();
+    for (const file of files) await ledger.importFile(collector, file);
+    expect([...ledger.rows.values()].map((row) => [row.eventKey, row.workspaceKey]))
+      .toEqual([[`kimi:session_state_only:p0:${model}`, cwd]]);
+  });
+
+  it('reports a file incomplete while its open last turn is held, and complete once that turn ends', async () => {
+    const file = await indexedSession('session_held', [metadata, ...fullTurn(0, 'p0'), prompt(1, 'p1'), usage(at + 101)]);
+    const first = await collector.collect(file, null, KIMI_MAX_TURN_BYTES);
+    expect(first.events.map((event) => event.eventKey)).toEqual([`kimi:session_held:p0:${model}`]);
+    expect(first).toMatchObject({ more: false, incomplete: true });
+    // The next pass reads the open turn whole and remembers it; while the log is unchanged the cached return holds too.
+    const whole = await collector.collect(file, first.next, KIMI_MAX_TURN_BYTES);
+    expect(whole).toMatchObject({ events: [], more: false, incomplete: true });
+    const cached = await collector.collect(file, whole.next, KIMI_MAX_TURN_BYTES);
+    expect(cached).toMatchObject({ events: [], more: false, incomplete: true, consumedBytes: 0 });
+
+    await fs.appendFile(file, jsonl([end(1, at + 105), complete('p1', at + 110)]));
+    const done = await collector.collect(file, cached.next, KIMI_MAX_TURN_BYTES);
+    expect(done.events.map((event) => event.eventKey)).toEqual([`kimi:session_held:p1:${model}`]);
+    expect(done.incomplete).toBeUndefined();
+    expect(done.more).toBe(false);
+  });
+
   it('emits unpriced replay contributions keyed by session, prompt and model with the indexed workspace', async () => {
     const file = await indexedSession('session_one', [metadata, ...fullTurn(0, 'prompt-1')]);
     const result = await collector.collect(file, null, 1024 * 1024);

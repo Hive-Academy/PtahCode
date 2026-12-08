@@ -1,3 +1,4 @@
+import type { Dirent } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -46,6 +47,8 @@ interface WholeTurnsRead {
   skippedLines: number;
   /** The cursor at `nextOffset` is still inside a skipped turn. */
   inSkippedTurn: boolean;
+  /** The read reached the end of the file and left an open last turn unread for a later pass. */
+  heldOpen: boolean;
 }
 
 /** An open first turn that needed a whole-turn read, and the file state it was read at. */
@@ -57,8 +60,9 @@ interface OpenTurn {
 }
 
 /**
- * Replays Kimi Code `<sessionDir>/agents/main/wire.jsonl` logs named by
- * `session_index.jsonl` into the usage ledger. Turns are parsed by the same
+ * Replays Kimi Code `<sessionDir>/agents/main/wire.jsonl` logs into the usage
+ * ledger, for every `session_<id>` directory under `sessions/wd_<hash>` the live reader visits
+ * and every directory `session_index.jsonl` names. Turns are parsed by the same
  * wire parser as the live `KimiSource`, and each event key is
  * `kimi:<sessionId>:<prompt or turn id>:<model>`, so a re-read after a rewrite
  * upserts instead of duplicating. The cursor only advances past whole turns:
@@ -66,7 +70,7 @@ interface OpenTurn {
  * quiet for `KIMI_WIRE_SETTLE_MS`, and a turn larger than the budget is re-read
  * whole up to `KIMI_MAX_TURN_BYTES`. While the session's workspace cannot be
  * resolved, the cursor stays put until the log has been quiet that long, and
- * the file is reported `incomplete`.
+ * the file is reported `incomplete`; so is a file whose open last turn is held.
  */
 export class KimiWireCollector implements ImportCollector {
   readonly sourceId: ImportCollectorId = 'kimi-wire';
@@ -93,7 +97,9 @@ export class KimiWireCollector implements ImportCollector {
     if (path.resolve(root) !== path.resolve(this.home)) return;
     const index = await this.loadIndex();
     if (!index.sessionDirs) throw new Error('Kimi session index is unreadable');
-    const files = [...index.sessionDirs].map((dir) => path.join(dir, KIMI_MAIN_WIRE_PATH)).sort();
+    // The live reader visits every `sessions/wd_*/session_*` directory; the index adds sessions stored elsewhere.
+    const sessionDirs = new Set([...await listStoreSessionDirs(this.home), ...index.sessionDirs]);
+    const files = [...sessionDirs].map((dir) => path.join(dir, KIMI_MAIN_WIRE_PATH)).sort();
     for (const file of files) {
       if (startAfter !== undefined && file <= startAfter) continue;
       if (await isFile(file)) yield file;
@@ -106,8 +112,9 @@ export class KimiWireCollector implements ImportCollector {
     const session = resolved.session;
     const openTurn = this.knownOpenTurn(file, cursor);
     if (cursor && openTurn && await this.isUnchanged(file, openTurn)) {
-      // The same bytes were read last time and the turn was still open: nothing new to take.
-      return { events: [], next: cursor, more: false, ...(session ? {} : { incomplete: true }), consumedBytes: 0, malformed: 0, skipped: 0 };
+      // The same bytes were read last time and the turn was still open: nothing new to take,
+      // and the file stays unread until that turn completes or settles.
+      return { events: [], next: cursor, more: false, incomplete: true, consumedBytes: 0, malformed: 0, skipped: 0 };
     }
 
     let read = await this.readWholeTurns(file, cursor, openTurn ? KIMI_MAX_TURN_BYTES : budgetBytes);
@@ -119,7 +126,7 @@ export class KimiWireCollector implements ImportCollector {
       readBytes += read.chunk.readBytes;
       wholeTurnRead = true;
     }
-    const { chunk, oversized, skippedLines, inSkippedTurn } = read;
+    const { chunk, oversized, skippedLines, inSkippedTurn, heldOpen } = read;
     this.rememberOpenTurn(file, read, wholeTurnRead);
 
     if (!session && !this.isQuiet(chunk.mtimeMs)) {
@@ -155,6 +162,8 @@ export class KimiWireCollector implements ImportCollector {
       next: this.cursorAt(file, chunk.nextOffset, chunk.fingerprint, chunk.mtimeMs,
         inSkippedTurn ? SKIPPED_TURN_KEY : events.at(-1)?.eventKey ?? resumedKey),
       more: chunk.more,
+      // An open last turn left unread keeps the file unread, so the reconciler does not report it caught up.
+      ...(heldOpen ? { incomplete: true } : {}),
       consumedBytes: readBytes,
       malformed,
       // An oversized turn counts once, when the cursor enters it. A session whose
@@ -175,6 +184,7 @@ export class KimiWireCollector implements ImportCollector {
     let oversized = false;
     let skippedLines = 0;
     let inSkippedTurn = false;
+    let heldOpen = false;
     const chunk = await readJsonlChunk(file, cursor, budget, (lines, { more, mtimeMs, startOffset }) => {
       let from = 0;
       if (cursor?.lastEventKey === SKIPPED_TURN_KEY && startOffset > 0 && startOffset === cursor.byteOffset) {
@@ -195,9 +205,10 @@ export class KimiWireCollector implements ImportCollector {
         inSkippedTurn = true;
         return lines.length;
       }
+      heldOpen = !more && from + turns.count < lines.length;
       return from + turns.count;
     });
-    return { chunk, openAtStart, oversized, skippedLines, inSkippedTurn };
+    return { chunk, openAtStart, oversized, skippedLines, inSkippedTurn, heldOpen };
   }
 
   /** The remembered open turn at this cursor, if the cursor still points at it. */
@@ -336,6 +347,39 @@ function toContribution(session: KimiSessionIdentity, fact: ParsedFacts[number],
     coverageStartMs: null,
     coverageEndMs: null,
   };
+}
+
+/**
+ * The session directories the live `KimiSource` reads: each `session_<id>` folder under a `sessions/wd_<hash>` folder.
+ * A missing store has none; any other listing failure propagates to the root scan.
+ */
+async function listStoreSessionDirs(home: string): Promise<string[]> {
+  const root = path.join(home, 'sessions');
+  const workspaces = await readDirOrEmpty(root);
+  const dirs: string[] = [];
+  for (const workspace of workspaces) {
+    if (!workspace.isDirectory() || !workspace.name.startsWith('wd_')) continue;
+    const workspaceDir = path.join(root, workspace.name);
+    for (const session of await readDirOrEmpty(workspaceDir)) {
+      if (session.isDirectory() && session.name.startsWith('session_')) dirs.push(path.resolve(workspaceDir, session.name));
+    }
+  }
+  return dirs;
+}
+
+async function readDirOrEmpty(dir: string): Promise<Dirent[]> {
+  try {
+    return await fs.readdir(dir, { withFileTypes: true });
+  } catch (error: unknown) {
+    // degradation-audit: optional-capability - a store or workspace folder that does not exist
+    // (or vanished mid-scan) holds no sessions; every other failure is rethrown to the root scan.
+    if (isMissingPath(error)) return [];
+    throw error;
+  }
+}
+
+function isMissingPath(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR');
 }
 
 async function isFile(file: string): Promise<boolean> {

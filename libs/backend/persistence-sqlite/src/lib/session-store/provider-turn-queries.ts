@@ -61,7 +61,10 @@ const grokEvidenceRowSchema = z.object({
 });
 
 /** Match the disk usage record to the serialized ACP turn that covered it.
- * Disk completion and ledger completion must both be in the summary window. */
+ * Disk completion and ledger completion must both be in the summary window.
+ * A row with coverage bounds (live ACP) matches the usage-record instant; a
+ * row without them (wire replay, stamped at turn completion) matches either
+ * the usage-record instant or the disk turn's completion time. */
 export async function hasWorkspaceKimiTurn(
   store: UsageStore,
   workspaceKey: string, sessionId: string, timestampMs: number, fromMs: number, untilMs: number,
@@ -84,11 +87,16 @@ export async function hasWorkspaceKimiTurn(
           THEN json_extract(s.detail_json, '$.providerSessionThread.nativeSessionId') END,
         t.session_id) = ?
       AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ?
-      AND COALESCE(t.coverage_start_ms, t.occurred_at_ms) <= ?
-      AND COALESCE(t.coverage_end_ms, t.occurred_at_ms) >= ?
+      AND (
+        ((t.coverage_start_ms IS NOT NULL OR t.coverage_end_ms IS NOT NULL)
+          AND COALESCE(t.coverage_start_ms, t.occurred_at_ms) <= ?
+          AND COALESCE(t.coverage_end_ms, t.occurred_at_ms) >= ?)
+        OR (t.coverage_start_ms IS NULL AND t.coverage_end_ms IS NULL AND t.occurred_at_ms IN (?, ?))
+      )
       AND (t.input_tokens IS NOT NULL OR t.output_tokens IS NOT NULL
         OR t.cache_read_tokens IS NOT NULL OR t.cache_write_tokens IS NOT NULL)
-    LIMIT 1`).get(workspaceKeyInput.parse(workspaceKey), nativeId, from, until, coveredAt, coveredAt) !== undefined;
+    LIMIT 1`).get(workspaceKeyInput.parse(workspaceKey), nativeId, from, until, coveredAt, coveredAt,
+    coveredAt, timestamp) !== undefined;
 }
 
 /**

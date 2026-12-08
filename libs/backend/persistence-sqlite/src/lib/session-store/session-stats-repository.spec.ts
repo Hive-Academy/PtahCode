@@ -873,6 +873,31 @@ describe('SessionStatsRepository', () => {
     }
   });
 
+  it('matches an imported Kimi replay row by completion time when the last usage record is earlier', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      // The wire collector stamps the row at turn completion, with no coverage bounds.
+      const completedAt = contribution.occurredAtMs;
+      const recordedAt = completedAt - 100;
+      await repository.recordUsage({ ...importedTurn('kimi', 'native-1'), coverageStartMs: null, coverageEndMs: null });
+      expect(await repository.hasWorkspaceKimiTurn('/work/a', 'native-1', completedAt, 0, 172_800_000, 'any', recordedAt))
+        .toBe(true);
+      expect(await repository.hasWorkspaceKimiTurn('/work/a', 'native-1', completedAt + 1, 0, 172_800_000, 'any',
+        recordedAt)).toBe(false);
+      // A live ACP row keeps coverage matching on the usage-record instant.
+      const liveAt = completedAt + 1_000;
+      await repository.recordUsage({ ...contribution, sessionId: 'native-2', providerId: 'kimi', workspaceKey: '/work/a',
+        eventKey: 'kimi-live', occurredAtMs: liveAt, coverageStartMs: liveAt - 50, coverageEndMs: liveAt });
+      expect(await repository.hasWorkspaceKimiTurn('/work/a', 'native-2', liveAt, 0, 172_800_000, 'live', liveAt - 20))
+        .toBe(true);
+      expect(await repository.hasWorkspaceKimiTurn('/work/a', 'native-2', liveAt, 0, 172_800_000, 'live', liveAt - 80))
+        .toBe(false);
+    } finally {
+      store.close();
+    }
+  });
+
   it('matches an OpenCode turn by native session id and exact turn time', async () => {
     const store = openTestStore();
     try {
