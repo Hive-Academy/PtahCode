@@ -128,6 +128,22 @@ export class AuthManager
    */
   private readonly forgottenAmbient = new Set<ProviderAuthEnvVar>();
 
+  /**
+   * Bumped by every clean-slate wipe ({@link clearAllAuthEnvVars}), so a
+   * configuration can tell whether its own result is still wanted by the time
+   * the strategy resolves.
+   *
+   * {@link configureAuthentication} serialises configurations against each
+   * other, but {@link clearAuthentication} is synchronous and takes no part in
+   * that mutex — `SdkAgentAdapter.dispose()` can call it in the middle of an
+   * `await strategy.configure()`. Without this counter the merge of
+   * `result.providerEnv` below would put the just-cleared base URL and token
+   * straight back into the carrier (CodeRabbit on PR #1723): before the
+   * strategies started returning their env, nothing wrote those values after
+   * the await, so the race had nothing to restore.
+   */
+  private authGeneration = 0;
+
   /** Credential state for the default auth method when none is configured. */
   private readonly credentialProbe: AuthCredentialProbe;
 
@@ -307,6 +323,11 @@ export class AuthManager
     const envSnapshot = this.captureAmbientAuthEnv();
     this.configuredAuth = null;
     this.clearAllAuthEnvVars();
+    // Read AFTER the wipe above, so this configuration owns its generation.
+    // Anything that wipes again before the strategy resolves — only
+    // `clearAuthentication` can; see {@link authGeneration} — makes the
+    // result that arrives afterwards stale.
+    const generation = this.authGeneration;
     this.providerModels.clearAllTierEnvVars();
     if (this.activeStrategy) {
       try {
@@ -343,12 +364,21 @@ export class AuthManager
         errorMessage: `Internal error: no strategy for auth type '${strategyType}'`,
       };
     }
+    if (this.authGeneration !== generation) {
+      // A clear landed during the previous strategy's `teardown()` above.
+      // Returning here costs the user nothing and saves a secret read and a
+      // possible proxy start whose result would only be discarded.
+      return this.clearedWhileConfiguring(providerId, []);
+    }
     const result = await strategy.configure({
       providerId,
       authEnv: this.authEnv,
       envSnapshot,
       ...(operationContext ? { operationContext } : {}),
     });
+    if (this.authGeneration !== generation) {
+      return this.discardClearedConfiguration(strategy, result, providerId);
+    }
     // Consume the strategy's RETURN VALUE, which is the authoritative channel
     // now that no strategy writes `process.env` (GitHub issue #1715). The
     // strategy also mirrors the same values into the carrier it was handed, so
@@ -390,6 +420,66 @@ export class AuthManager
 
     this.logEnvSummary();
     return result;
+  }
+
+  /**
+   * Throw away a configuration whose result arrived after
+   * {@link clearAuthentication} had already wiped the slate.
+   *
+   * **The wipe is redone, not merely skipped.** Declining to merge
+   * `result.providerEnv` is not enough: the strategy is handed the shared
+   * carrier itself and mirrors its resolved values straight into it
+   * (`api-key.strategy.ts:685`), and `ProviderModelsService.
+   * switchActiveProvider` writes the tier ids there too — all of that happens
+   * after the strategy's own await, so a clear that landed during it has
+   * already been undone by the time this runs.
+   *
+   * Nothing of the result survives: neither `activeStrategy` nor
+   * `configuredAuth` is set, so the manager still reports no configuration.
+   * Re-wiping inside the configuration mutex is safe because no newer
+   * configuration can have started.
+   *
+   * The strategy is torn down when it configured something, because it may
+   * have started a proxy server during the await while
+   * `clearAuthentication` had no `activeStrategy` to tear down — this is the
+   * only remaining owner of it.
+   */
+  private async discardClearedConfiguration(
+    strategy: IAuthStrategy,
+    result: AuthResult,
+    providerId: string,
+  ): Promise<AuthResult> {
+    this.clearAllAuthEnvVars();
+    this.providerModels.clearAllTierEnvVars();
+    if (result.configured) {
+      try {
+        await strategy.teardown();
+      } catch (e) {
+        this.logger.warn(
+          `[AuthManager] Failed to teardown ${strategy.name} after a cleared configuration: ${
+            e instanceof Error ? e.message : String(e)
+          }`,
+        );
+      }
+    }
+    return this.clearedWhileConfiguring(providerId, result.details);
+  }
+
+  /** The result a configuration returns once a clear has overtaken it. */
+  private clearedWhileConfiguring(
+    providerId: string,
+    details: string[],
+  ): AuthResult {
+    this.logger.info(
+      `[AuthManager] Authentication was cleared while configuring ${providerId}; the configuration is abandoned`,
+    );
+    this.logEnvSummary();
+    return {
+      configured: false,
+      details,
+      errorMessage:
+        'Authentication was cleared while it was being configured. Retry.',
+    };
   }
 
   /**
@@ -509,6 +599,8 @@ export class AuthManager
     // (`clearAuthentication` can run before any configuration): once these
     // are gone from `process.env` the ambient values are unrecoverable.
     this.captureAmbientAuthEnv();
+    // Every wipe invalidates any configuration still awaiting its strategy.
+    this.authGeneration++;
     for (const varName of AUTH_ENV_VARS) {
       delete this.authEnv[varName as keyof AuthEnv];
       delete process.env[varName];

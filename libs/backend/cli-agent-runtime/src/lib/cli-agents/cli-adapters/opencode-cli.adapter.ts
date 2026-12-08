@@ -90,6 +90,7 @@ import {
   stripAnsiCodes,
   buildArgvTaskPrompt,
   assertCommandLineWithinLimit,
+  laneEnvHasAnyOf,
   probeCliVersion,
   resolveCliPath,
   resolveDirectSpawn,
@@ -705,7 +706,7 @@ export class OpencodeCliAdapter implements CliAdapter {
    *
    * Returns true if `opencode auth list` returns non-empty output that does not match
    * "no authenticated integrations", or if a provider key the lane will actually
-   * receive is available — from the host environment, or from Ptah's own storage.
+   * receive is available — from the composed lane base, or from Ptah's own storage.
    */
   async ensureTokensFresh(): Promise<boolean> {
     const binaryPath = (await resolveCliPath('opencode')) ?? 'opencode';
@@ -719,15 +720,16 @@ export class OpencodeCliAdapter implements CliAdapter {
         return true;
       }
     }
-    if (OPENCODE_PROVIDER_ENV_KEYS.some((key) => !!process.env[key])) {
+    if (laneEnvHasAnyOf(OPENCODE_PROVIDER_ENV_KEYS)) {
       return true;
     }
-    // A key the user stored in Ptah is no longer in this process's
-    // environment: `llm:setApiKey` stopped writing it there (GitHub issue
-    // #1715, B7). The lane still gets it — `laneProviderEnv()` is what
-    // `runSdk` passes to the child — so reading the same source here is what
-    // keeps this verdict and the child's credentials from disagreeing. Asking
-    // the env first keeps the common case free of a secret-storage read.
+    // A key the user stored in Ptah is in neither environment: `llm:setApiKey`
+    // stopped writing it (GitHub issue #1715, B7) and the ambient seed only
+    // restores what the user exported. The lane still gets it —
+    // `laneProviderEnv()` is what `runSdk` passes to the child — so reading
+    // the same source here is what keeps this verdict and the child's
+    // credentials from disagreeing. Asking the lane base first keeps the
+    // common case free of a secret-storage read.
     return Object.keys(await this.laneProviderEnv()).length > 0;
   }
 

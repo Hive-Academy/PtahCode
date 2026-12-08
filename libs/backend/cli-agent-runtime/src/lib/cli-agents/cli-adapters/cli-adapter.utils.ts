@@ -458,6 +458,41 @@ export function cliLaneBaseEnv(
 }
 
 /**
+ * Whether the lane base carries a non-empty value for any of `names`.
+ *
+ * Ask this rather than `process.env`, when the question is "will the child
+ * have a credential": since B9 the two can disagree in both directions. The
+ * live environment can be missing a value the base restores from the ambient
+ * seed — `AuthManager.clearAllAuthEnvVars` deletes the user's own
+ * `ANTHROPIC_API_KEY` from `process.env`, and the seed puts it back for the
+ * child — and it can carry a value Ptah wrote for a different provider, which
+ * the base strips. A sign-in probe that read the live environment therefore
+ * reported `stale/unavailable` for a lane that was about to be handed a
+ * working key (CodeRabbit on PR #1723).
+ *
+ * The lookup folds case on Windows, where `process.env` is case-insensitive
+ * but a plain record is not: a user exporting `openrouter_api_key` is
+ * restored under that spelling, and `base['OPENROUTER_API_KEY']` would miss
+ * it. Same rule as {@link applyLaneEnvOver}.
+ *
+ * @param base the composed lane base. Defaults to {@link cliLaneBaseEnv};
+ *   pass one in to reuse a base already composed for the same spawn.
+ */
+export function laneEnvHasAnyOf(
+  names: readonly string[],
+  base: Record<string, string | undefined> = cliLaneBaseEnv(),
+): boolean {
+  const fold = (name: string): string =>
+    process.platform === 'win32' ? name.toUpperCase() : name;
+  const present = new Set(
+    Object.entries(base)
+      .filter(([, value]) => !!value)
+      .map(([key]) => fold(key)),
+  );
+  return names.some((name) => present.has(fold(name)));
+}
+
+/**
  * Apply `values` over `base`, first removing every **case variant** of each
  * name being applied.
  *

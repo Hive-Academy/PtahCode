@@ -156,6 +156,10 @@ import type {
 } from '@ptah-extension/shared';
 import { buildTaskPrompt, renderRoleBlock } from './cli-adapter.utils';
 import { resolveCliLanePolicy } from '../cli-lane-policy-resolver';
+import {
+  resetSharedAmbientEnvSeedForTests,
+  sharedAmbientEnvSeed,
+} from '@ptah-extension/agent-sdk';
 
 /** Drain a handle's raw output + structured segments into arrays. */
 function collect(handle: SdkHandle): {
@@ -385,10 +389,17 @@ describe('OpencodeCliAdapter', () => {
       ]) {
         delete process.env[key];
       }
+      // The verdict now reads the composed lane base, whose provider half
+      // comes from the ambient seed rather than live `process.env` (#1715,
+      // B9 + the CodeRabbit refinement on PR #1723). The seed captures once
+      // per process, so without this reset these tests would depend on
+      // whichever earlier test happened to trigger the capture.
+      resetSharedAmbientEnvSeedForTests();
     });
 
     afterEach(() => {
       process.env = { ...originalEnv };
+      resetSharedAmbientEnvSeedForTests();
     });
 
     it('returns true when opencode auth list reports stored credentials', async () => {
@@ -431,6 +442,41 @@ describe('OpencodeCliAdapter', () => {
 
       const result = await freshPromise;
       expect(result).toBe(true);
+    });
+
+    it('returns true for a user export AuthManager has since deleted from process.env', async () => {
+      // The CodeRabbit finding on PR #1723: `clearAllAuthEnvVars` deletes the
+      // user's own key from the live environment on every configuration, and
+      // the ambient seed restores it for the child. A verdict read from
+      // `process.env` therefore said "signed out" for a lane that was about
+      // to receive a working credential.
+      process.env['ANTHROPIC_API_KEY'] = 'user-exported-key';
+      sharedAmbientEnvSeed(); // the host captures at startup...
+      delete process.env['ANTHROPIC_API_KEY']; // ...then a configure wipes it
+      mockResolveCliPath.mockResolvedValue('/usr/local/bin/opencode');
+      const freshPromise = adapter.ensureTokensFresh();
+
+      await flush();
+      currentChild?.stdout.write('No authenticated integrations\n');
+      currentChild?.emitClose(0);
+
+      expect(await freshPromise).toBe(true);
+    });
+
+    it('returns false for a provider value Ptah wrote, which no lane receives', async () => {
+      // The other direction: a value that appeared after the capture is one
+      // Ptah wrote for some other provider, `cliLaneBaseEnv` strips it, and
+      // the child never sees it — so it must not count as a sign-in either.
+      sharedAmbientEnvSeed(); // capture an environment without the key
+      process.env['OPENROUTER_API_KEY'] = 'ptah-wrote-this';
+      mockResolveCliPath.mockResolvedValue('/usr/local/bin/opencode');
+      const freshPromise = adapter.ensureTokensFresh();
+
+      await flush();
+      currentChild?.stdout.write('No authenticated integrations\n');
+      currentChild?.emitClose(0);
+
+      expect(await freshPromise).toBe(false);
     });
 
     it('returns false when auth list fails and no provider env var is present', async () => {

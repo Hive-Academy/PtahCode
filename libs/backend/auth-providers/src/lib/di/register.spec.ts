@@ -1,7 +1,11 @@
 import 'reflect-metadata';
 import { container as rootContainer } from 'tsyringe';
 import { TOKENS, Logger } from '@ptah-extension/vscode-core';
-import { AmbientEnvSeed, SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import {
+  AmbientEnvSeed,
+  SDK_TOKENS,
+  resetSharedAmbientEnvSeedForTests,
+} from '@ptah-extension/agent-sdk';
 import { SETTINGS_TOKENS } from '@ptah-extension/settings-core';
 import { AUTH_PROVIDERS_TOKENS } from './tokens';
 import {
@@ -24,12 +28,16 @@ import { PERSISTENCE_TOKENS, type SqliteConnectionService } from '@ptah-extensio
 import type { AmbientCredentialInvalidatorPort, ClaudeAccountSelectionReader, ProviderAccountAdmissionPort,
   ProviderAccountActionPort } from '@ptah-extension/auth-providers-tokens';
 import { AuthManager } from '../auth/auth-manager';
+import { CompositeAmbientCredentialInvalidator } from '../auth/composite-ambient-credential-invalidator';
 import { ProviderAccountService } from '../accounts/provider-account.service';
 import { ProviderAccountActionsService } from '../accounts/provider-account-actions.service';
 import * as publicApi from '../../index';
 
 describe('required auth registration without the memory curator', () => {
   afterEach(() => jest.restoreAllMocks());
+  // The seed is process-wide on purpose, so a test that forgets a credential
+  // in it would otherwise carry that removal into every later test here.
+  afterEach(() => resetSharedAmbientEnvSeedForTests());
 
   function setup() {
     const c = rootContainer.createChildContainer();
@@ -195,7 +203,7 @@ describe('required auth registration without the memory curator', () => {
     ledger.dispose();
   });
 
-  it('binds the ambient-credential invalidator to the one AuthManager singleton', () => {
+  it('fans the ambient-credential invalidator out to both live captures', () => {
     const { c } = setup();
     // Host boundaries the strategies need; not part of this contract.
     c.registerInstance(TOKENS.SENTRY_SERVICE, {
@@ -209,13 +217,25 @@ describe('required auth registration without the memory curator', () => {
       AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER,
     );
     expect(manager).toBeInstanceOf(AuthManager);
-    // An alias, not a second instance: a removal invalidates the capture the
-    // configuring manager actually reads (#1715).
+    const seed = c.resolve<AmbientEnvSeed>(
+      AUTH_PROVIDERS_TOKENS.AMBIENT_ENV_SEED,
+    );
     const invalidator = c.resolve<AmbientCredentialInvalidatorPort>(
       AUTH_PROVIDERS_TOKENS.AMBIENT_CREDENTIAL_INVALIDATOR,
     );
-    expect(invalidator).toBe(manager);
-    expect(typeof invalidator.forgetAmbientCredential).toBe('function');
+    expect(invalidator).toBeInstanceOf(CompositeAmbientCredentialInvalidator);
+    // Both captures are live and each feeds a different spawn path: the
+    // manager's rebuilds the chat `AuthEnv` carrier, the seed composes every
+    // CLI lane child (B9). A removal that reached only one kept serving the
+    // deleted credential from the other (#1715, CodeRabbit Major on #1723).
+    const managerForget = jest.spyOn(manager, 'forgetAmbientCredential');
+    invalidator.forgetAmbientCredential(['ANTHROPIC_API_KEY']);
+    expect(managerForget).toHaveBeenCalledWith(['ANTHROPIC_API_KEY']);
+    expect(seed.isForgotten('ANTHROPIC_API_KEY')).toBe(true);
+    // One instance, so the fan-out cannot be rebuilt around a stale target.
+    expect(
+      c.resolve(AUTH_PROVIDERS_TOKENS.AMBIENT_CREDENTIAL_INVALIDATOR),
+    ).toBe(invalidator);
   });
 
   it('registers the ambient env seed as one already-captured singleton (#1715)', () => {

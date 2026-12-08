@@ -14,7 +14,7 @@ import type {
   ProcessSpawnRequest,
   SpawnedProcessHandle,
 } from '@ptah-extension/platform-core';
-import { spawnCli } from './cli-adapter.utils';
+import { laneEnvHasAnyOf, spawnCli } from './cli-adapter.utils';
 import { OPENCODE_PROVIDER_ENV_KEYS } from './opencode-cli.adapter';
 import { PI_PROVIDER_ENV_KEYS } from './pi-cli.adapter';
 import {
@@ -164,7 +164,8 @@ describe('the environment a CLI lane child receives', () => {
   });
 
   describe('detection and the child agree (the BD-2 regression)', () => {
-    // Both adapters report "credentials present" by reading these names from
+    // Both adapters report "credentials present" by reading these names —
+    // opencode from the composed lane base (`laneEnvHasAnyOf`), pi still from
     // live `process.env`. If the child did not receive what detection read,
     // the lane would show as signed in and then fail to authenticate. The
     // agreement holds in both directions only because B6/B7/B8 removed every
@@ -196,5 +197,75 @@ describe('the environment a CLI lane child receives', () => {
         expect(env).not.toHaveProperty(key);
       },
     );
+  });
+
+  describe('laneEnvHasAnyOf: the probe reads what the child receives', () => {
+    // `OpencodeCliAdapter.ensureTokensFresh` asks this instead of
+    // `process.env`, because after B9 the two disagree in both directions.
+    it('sees a user export that the live host env no longer has', () => {
+      // `AuthManager.clearAllAuthEnvVars` deletes the user's own key from
+      // `process.env` on every configuration; the seed restores it for the
+      // child. Reading the live env here reported "no credential" for a lane
+      // that was about to receive a working one.
+      const answer = withLaneEnv(
+        {
+          ambient: { OPENROUTER_API_KEY: 'user-key' },
+          host: { PATH: '/usr/bin' },
+        },
+        () => laneEnvHasAnyOf(['OPENROUTER_API_KEY']),
+      );
+
+      expect(answer).toBe(true);
+    });
+
+    it('does not see a value Ptah wrote, which the child never receives', () => {
+      const answer = withLaneEnv(
+        { ambient: {}, host: { OPENROUTER_API_KEY: 'ptah-wrote-this' } },
+        () => laneEnvHasAnyOf(['OPENROUTER_API_KEY']),
+      );
+
+      expect(answer).toBe(false);
+    });
+
+    it('answers false when no name is present', () => {
+      const answer = withLaneEnv(
+        { ambient: { PATH: '/usr/bin' }, host: { PATH: '/usr/bin' } },
+        () => laneEnvHasAnyOf([...OPENCODE_PROVIDER_ENV_KEYS]),
+      );
+
+      expect(answer).toBe(false);
+    });
+
+    it('ignores a name present but empty', () => {
+      // An empty export is not a credential, and the previous `!!` check
+      // treated it as absent too.
+      const answer = withLaneEnv(
+        { ambient: { OPENROUTER_API_KEY: '' }, host: {} },
+        () => laneEnvHasAnyOf(['OPENROUTER_API_KEY']),
+      );
+
+      expect(answer).toBe(false);
+    });
+
+    it('matches a case variant on Windows and not elsewhere', () => {
+      // `process.env` is case-insensitive on Windows but a composed record is
+      // not, so a user exporting `openrouter_api_key` is restored under that
+      // spelling. The platform decides, so this asserts the live one.
+      const answer = withLaneEnv(
+        { ambient: { openrouter_api_key: 'user-key' }, host: {} },
+        () => laneEnvHasAnyOf(['OPENROUTER_API_KEY']),
+      );
+
+      expect(answer).toBe(process.platform === 'win32');
+    });
+
+    it('reuses a base it is handed rather than recomposing one', () => {
+      expect(laneEnvHasAnyOf(['OPENROUTER_API_KEY'], {})).toBe(false);
+      expect(
+        laneEnvHasAnyOf(['OPENROUTER_API_KEY'], {
+          OPENROUTER_API_KEY: 'from-the-base',
+        }),
+      ).toBe(true);
+    });
   });
 });

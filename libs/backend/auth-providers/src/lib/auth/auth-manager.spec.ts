@@ -1518,5 +1518,116 @@ describe('AuthManager', () => {
       expect(result.configured).toBe(true);
       expect(manager.getAuthEnv().ANTHROPIC_API_KEY).toBeUndefined();
     });
+
+    // -------------------------------------------------------------------
+    // A clear that lands mid-configure wins (CodeRabbit on PR #1723).
+    //
+    // `configureAuthentication` serialises configurations against each
+    // other, but `clearAuthentication` is synchronous and outside that
+    // mutex: `SdkAgentAdapter.dispose()` can call it while a strategy is
+    // still awaiting its stored key. Merging the result afterwards would
+    // put the just-cleared values straight back.
+    // -------------------------------------------------------------------
+
+    it('discards a result whose configuration was cleared mid-flight', async () => {
+      const { manager, strategies, providerModels } = makeManager();
+      // Clearing from inside `configure` is the mid-flight window exactly:
+      // the manager has already wiped the slate and read its generation, and
+      // has not yet merged anything.
+      //
+      // The mock MIRRORS into `ctx.authEnv` as well as returning, because
+      // that is what every real strategy does (`api-key.strategy.ts:685`) and
+      // it happens after the strategy's own await — so the clear has already
+      // been undone before the manager looks. A mock that only returned
+      // would let a discard that merely skips the merge pass.
+      strategies.apiKey.configure.mockImplementationOnce(async (ctx) => {
+        manager.clearAuthentication();
+        const resolved = {
+          ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic',
+          ANTHROPIC_AUTH_TOKEN: 'stored-zai-key',
+        };
+        Object.assign(ctx.authEnv, resolved);
+        return {
+          configured: true,
+          details: ['API key from SecretStorage'],
+          providerEnv: resolved,
+        };
+      });
+
+      const result = await manager.configureAuthentication('apiKey');
+
+      expect(result.configured).toBe(false);
+      expect(result.errorMessage).toMatch(/cleared while/i);
+      // The carrier stays cleared: this is the regression itself.
+      expect(manager.getAuthEnv().ANTHROPIC_BASE_URL).toBeUndefined();
+      expect(manager.getAuthEnv().ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+      expect(manager.getConfiguredAuth()).toBeNull();
+      // The strategy may have started a proxy during the await, and the
+      // clear had no `activeStrategy` to tear down at the time.
+      expect(strategies.apiKey.teardown).toHaveBeenCalled();
+      // The tier ids a strategy's `switchActiveProvider` would have written
+      // are wiped by the same redone clear.
+      expect(providerModels.clearAllTierEnvVars).toHaveBeenCalledTimes(3);
+    });
+
+    it('abandons a configuration cleared during the previous teardown', async () => {
+      const { manager, strategies } = makeManager();
+      // First configure succeeds, so there is an `activeStrategy` whose
+      // `teardown()` the next configure awaits.
+      strategies.apiKey.configure.mockResolvedValueOnce({
+        configured: true,
+        details: [],
+      });
+      await manager.configureAuthentication('apiKey');
+      strategies.apiKey.teardown.mockImplementationOnce(async () => {
+        manager.clearAuthentication();
+      });
+
+      const result = await manager.configureAuthentication('apiKey');
+
+      expect(result.configured).toBe(false);
+      expect(result.errorMessage).toMatch(/cleared while/i);
+      // The strategy is never asked to configure: the secret read and any
+      // proxy start would only have been discarded.
+      expect(strategies.apiKey.configure).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps a result whose configuration was never cleared', async () => {
+      const { manager, strategies } = makeManager();
+      // The control for the test above: the same awaited strategy, no clear.
+      // An over-eager invalidation would break every ordinary configuration.
+      strategies.apiKey.configure.mockImplementationOnce(async () => {
+        await Promise.resolve();
+        return {
+          configured: true,
+          details: ['API key from SecretStorage'],
+          providerEnv: { ANTHROPIC_API_KEY: 'stored-anthropic-key' },
+        };
+      });
+
+      const result = await manager.configureAuthentication('apiKey');
+
+      expect(result.configured).toBe(true);
+      expect(manager.getAuthEnv().ANTHROPIC_API_KEY).toBe(
+        'stored-anthropic-key',
+      );
+      expect(manager.getConfiguredAuth()?.authMethod).toBe('apiKey');
+      expect(strategies.apiKey.teardown).not.toHaveBeenCalled();
+    });
+
+    it('does not tear down a cleared configuration that configured nothing', async () => {
+      const { manager, strategies } = makeManager();
+      strategies.apiKey.configure.mockImplementationOnce(async () => {
+        manager.clearAuthentication();
+        return { configured: false, details: [] };
+      });
+
+      const result = await manager.configureAuthentication('apiKey');
+
+      expect(result.configured).toBe(false);
+      // Nothing was configured, so there is nothing of the strategy's to
+      // release; a teardown here would only be noise.
+      expect(strategies.apiKey.teardown).not.toHaveBeenCalled();
+    });
   });
 });
