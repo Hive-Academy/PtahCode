@@ -1,16 +1,17 @@
 /**
- * The usage import worker's composition (component 9).
+ * The usage import worker's composition.
  *
- * - Load order (review finding 5): the composition graph holds `@injectable`
+ * - Load order: the composition graph holds `@injectable`
  *   classes, so tsyringe refuses to load before `reflect-metadata`. The
  *   negative case runs first, while this file's realm has no polyfill
  *   (`jest.setup.ts` does not import it).
- * - A1: the graph never loads `electron`.
+ * - The graph loads without `electron`: the worker runs in a utility
+ *   process, where the main-process `electron` module is not available.
  * - Compose on a real temp DB that the "main process" already migrated with
  *   SESSION_STORE_MIGRATIONS: the worker connection runs with
  *   `wal_autocheckpoint = 0`, the instrumented cursor store is the one the
  *   service writes through, and `close` closes the connection.
- * - W5 dedupe: a Claude turn already recorded live by `sdk-owner`, and a Codex
+ * - Dedupe against live rows: a Claude turn already recorded live by `sdk-owner`, and a Codex
  *   rollout whose thread has a `codex-checkpoint` row, add 0 billable rows.
  *
  * The installed better-sqlite3 targets the Electron ABI, so the connection is
@@ -23,7 +24,15 @@
 const mockHome = { dir: '' };
 jest.mock('node:os', () => {
   const actual = jest.requireActual<typeof import('node:os')>('node:os');
-  return { ...actual, homedir: () => mockHome.dir || actual.homedir() };
+  return {
+    ...actual,
+    homedir: () => {
+      // Never fall back to the real home: a pass there would read the
+      // developer's own transcripts.
+      if (!mockHome.dir) throw new Error('mockHome.dir is not set');
+      return mockHome.dir;
+    },
+  };
 });
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -323,7 +332,7 @@ describe('usage import worker composition: load order (review finding 5)', () =>
     });
   });
 
-  it('never loads electron (A1)', () => {
+  it('never loads electron', () => {
     jest.isolateModules(() => {
       jest.doMock('electron', () => {
         throw new Error('electron must not load in the usage import worker');
@@ -374,7 +383,7 @@ describe('usage import worker composition: compose', () => {
   });
 });
 
-describe('usage import worker composition: W5 dedupe against live rows', () => {
+describe('usage import worker composition: dedupe against live rows', () => {
   it('adds no billable row for a Claude turn already recorded live by sdk-owner', async () => {
     const dir = freshDir('w5-claude');
     const dbPath = join(dir, 'sessions.sqlite');

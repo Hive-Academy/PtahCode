@@ -7,7 +7,6 @@ import {
   ELECTRON_NATIVE_CHAT_CORE_TOKENS,
   EXPECTED_RESOLVABLE_TOKENS,
 } from './expected-resolvable';
-import { UsageReconciliationService } from '@ptah-extension/usage-analytics';
 import {
   SKILL_RECOMMENDATION_SERVICE,
   SKILL_PROJECT_GUIDANCE_SERVICE,
@@ -25,8 +24,9 @@ describe('Electron usage reconciliation composition', () => {
     expect(composition).not.toContain('usageReconciliationService.start()');
     expect(composition).not.toContain('setAfterPass');
     expect(composition).toContain('root.resolve(RepositoryIdentityBackfillService).start()');
-    expect(main).toContain('ElectronDIContainer.stopUsageReconciliation()');
-    expect(EXPECTED_RESOLVABLE_TOKENS).toContainEqual(['USAGE_RECONCILIATION_SERVICE', UsageReconciliationService]);
+    expect(main).toContain('ElectronDIContainer.stopRepositoryIdentityBackfill()');
+    expect(composition).not.toContain('UsageReconciliationService');
+    expect(EXPECTED_RESOLVABLE_TOKENS.map(([name]) => name)).not.toContain('USAGE_RECONCILIATION_SERVICE');
   });
 });
 import { REVIEW_CORE_TOKENS, REVIEW_CONTEXT_TOKENS, REVIEW_LANE_TOKENS } from '@ptah-extension/review-core';

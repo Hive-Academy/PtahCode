@@ -7,12 +7,12 @@
  *
  * The message is mirrored in the app's ESM bundle gate (`WORKER_ENTRY_GUARDS`).
  */
-export interface UsageImportParentPort {
+export interface ElectronParentPortLike {
   on(event: 'message', listener: (event: { data: unknown }) => void): void;
   postMessage(message: unknown): void;
 }
 
-function isParentPort(value: unknown): value is UsageImportParentPort {
+function isParentPort(value: unknown): value is ElectronParentPortLike {
   return (
     typeof value === 'object' &&
     value !== null &&
@@ -23,8 +23,8 @@ function isParentPort(value: unknown): value is UsageImportParentPort {
   );
 }
 
-function resolveParentPort(): UsageImportParentPort {
-  const candidate: unknown = Reflect.get(process, 'parentPort');
+function resolveParentPort(): ElectronParentPortLike {
+  const candidate: unknown = 'parentPort' in process ? process.parentPort : undefined;
   if (!isParentPort(candidate)) {
     throw new Error(
       'usage-import-worker.entry.ts must be run as an Electron utilityProcess (no parentPort)',
@@ -33,4 +33,4 @@ function resolveParentPort(): UsageImportParentPort {
   return candidate;
 }
 
-export const usageImportParentPort: UsageImportParentPort = resolveParentPort();
+export const usageImportParentPort: ElectronParentPortLike = resolveParentPort();

@@ -28,12 +28,22 @@ it('stops CLI backfill through the common shutdown helper', () => {
   expect(shutdown).toContain("disposeSubsystem(container, RepositoryIdentityBackfillService, 'repository identity backfill', 'stop')");
 });
 
-describe('Electron runs the usage import only in its worker (TASK_2026_2422 W8)', () => {
+describe('Electron runs the usage import only in its worker (TASK_2026_2422)', () => {
   it('starts the worker client, never the in-process service', () => {
     const start = read(join(ACTIVATION, 'usage-import-start.ts'));
     expect(start).not.toContain('UsageReconciliationService');
     expect(start).toContain('USAGE_IMPORT_WORKER_CLIENT');
     expect(start).toContain('UsageImportWorkerClient');
+  });
+
+  it('never resolves the in-process service at quit or binds its collectors', () => {
+    const composition = read(ELECTRON_CONTAINER);
+    expect(composition).not.toContain('UsageReconciliationService');
+    const phase2 = read(join(__dirname, 'phase-2-libraries.ts'));
+    expect(phase2).not.toContain('USAGE_RECONCILIATION_TOKENS.CLAUDE_COLLECTOR');
+    expect(phase2).not.toContain('USAGE_RECONCILIATION_TOKENS.CODEX_COLLECTOR');
+    expect(phase2).not.toContain('USAGE_RECONCILIATION_TOKENS.CURSOR_STORE');
+    expect(phase2).toContain('USAGE_RECONCILIATION_TOKENS.SOURCES');
   });
 
   it('starts the import from the heavy boot', () => {
@@ -49,7 +59,7 @@ describe('Electron runs the usage import only in its worker (TASK_2026_2422 W8)'
     expect(close).toBeGreaterThan(dispose);
   });
 
-  it('leaves the CLI without an import start (D19)', () => {
+  it('leaves the CLI benchmark on its in-process service, without a worker start', () => {
     const cli = read(CLI_CONTAINER);
     expect(cli).not.toContain('startUsageImportAfterMigrations');
     expect(cli).not.toContain('UsageImportWorkerClient');

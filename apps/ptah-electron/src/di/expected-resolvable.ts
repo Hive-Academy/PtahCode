@@ -7,7 +7,6 @@ import { CLI_AGENT_RUNTIME_TOKENS } from '@ptah-extension/cli-agent-runtime';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import {
-  UsageReconciliationService,
   RepositoryIdentityBackfillService,
   USAGE_RECONCILIATION_TOKENS,
 } from '@ptah-extension/usage-analytics';
@@ -53,7 +52,7 @@ import { REVIEW_GITHUB_TOKENS } from '@ptah-extension/review-github';
 import { TASK_SPECS_TOKENS } from '@ptah-extension/task-specs';
 import { TASK_END_TOKENS } from '@ptah-extension/task-end-hook';
 import { PERSISTENCE_TOKENS, SessionStoreDatabase } from '@ptah-extension/persistence-sqlite';
-import { USAGE_IMPORT_WORKER_CLIENT } from '../activation/usage-import-start';
+import { USAGE_IMPORT_WORKER_CLIENT } from '../usage-import/usage-import-worker-client';
 import { CODEX_SIGN_IN_QUIT_HANDLE } from './codex-login-composition';
 import { REVIEW_SYNC_TOKENS } from '../services/review/review-sync-schedule.service';
 
@@ -179,7 +178,6 @@ export const EXPECTED_RESOLVABLE_TOKENS = [
     'USAGE_RECONCILIATION_TRIGGER',
     PLATFORM_TOKENS.USAGE_RECONCILIATION_TRIGGER,
   ],
-  ['USAGE_RECONCILIATION_SERVICE', UsageReconciliationService],
   // Summaries request a bounded background import pass through this alias.
   ['USAGE_RECONCILIATION_REFRESH', USAGE_RECONCILIATION_TOKENS.REFRESH],
   ['USAGE_RECONCILIATION_IMPORT_COLLECTORS', USAGE_RECONCILIATION_TOKENS.IMPORT_COLLECTORS],

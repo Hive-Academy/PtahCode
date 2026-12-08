@@ -219,13 +219,10 @@
         },
         "external": [
           "@anthropic-ai/claude-agent-sdk",
-          "@openai/codex-sdk",
           "@cursor/sdk",
           "better-sqlite3",
           "sqlite-vec",
           "@parcel/watcher",
-          "@huggingface/transformers",
-          "kokoro-js",
           "electron",
           "reflect-metadata",
           "tsyringe"

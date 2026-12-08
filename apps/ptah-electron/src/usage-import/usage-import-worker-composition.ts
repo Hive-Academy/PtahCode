@@ -15,10 +15,17 @@
  *   runtime runs a PASSIVE checkpoint between passes instead.
  * - The roots come from the host (`init` and `roots` messages) through the
  *   holder, read afresh on each pass.
- * - No `electron` import anywhere in this graph (Assumption A1): the file
- *   system provider is pure Node.
+ * - Bundle graph: the collectors and the file system provider come through
+ *   the `agent-sdk`, `cli-agent-runtime` and `platform-electron` barrels,
+ *   because Nx forbids deep imports and the collectors need the provider's
+ *   guarded no-follow range read. So the bundle loads those whole barrels: the
+ *   Claude and Cursor SDKs stay external, `vscode` is aliased to the CLI shim
+ *   for `vscode-core`, and `electron` is external for the barrel's lazy
+ *   `import('electron')` in dialog and key-storage code this worker never
+ *   calls. Nothing this graph runs at load or in a pass imports `electron`.
  */
 import {
+  applyWalAutoCheckpointPragma,
   SessionStatsRepository,
   SessionStoreDatabase,
   SqliteUsageCursorRepository,
@@ -45,18 +52,16 @@ export interface UsageImportComposeOptions {
   readonly openDatabase?: SqliteDatabaseFactory;
 }
 
-/** The worker connection never auto-checkpoints (W2, Revision 1). */
+/**
+ * The worker connection never auto-checkpoints, so a checkpoint never runs
+ * inside a ledger COMMIT while the write lock is held.
+ */
 const WORKER_WAL_AUTOCHECKPOINT_PAGES = 0;
 
 /** Set `wal_autocheckpoint` and read it back; a mismatch fails the compose. */
 function disableAutoCheckpoint(db: SqliteDatabase): void {
-  db.pragma(`wal_autocheckpoint = ${WORKER_WAL_AUTOCHECKPOINT_PAGES}`);
-  const readBack = db.pragma('wal_autocheckpoint', { simple: true });
-  if (readBack !== WORKER_WAL_AUTOCHECKPOINT_PAGES) {
-    throw new Error(
-      `wal_autocheckpoint read back ${String(readBack)}, expected ${WORKER_WAL_AUTOCHECKPOINT_PAGES}`,
-    );
-  }
+  const outcome = applyWalAutoCheckpointPragma(db, WORKER_WAL_AUTOCHECKPOINT_PAGES);
+  if (outcome.status === 'failed') throw outcome.error;
 }
 
 function createSources(
