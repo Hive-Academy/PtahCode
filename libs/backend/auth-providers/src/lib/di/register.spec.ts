@@ -28,6 +28,7 @@ import { PERSISTENCE_TOKENS, type SqliteConnectionService } from '@ptah-extensio
 import type { AmbientCredentialInvalidatorPort, ClaudeAccountSelectionReader, ProviderAccountAdmissionPort,
   ProviderAccountActionPort } from '@ptah-extension/auth-providers-tokens';
 import { AuthManager } from '../auth/auth-manager';
+import { ProviderModelsService } from '../provider-models.service';
 import { CompositeAmbientCredentialInvalidator } from '../auth/composite-ambient-credential-invalidator';
 import { ProviderAccountService } from '../accounts/provider-account.service';
 import { ProviderAccountActionsService } from '../accounts/provider-account-actions.service';
@@ -250,6 +251,26 @@ describe('required auth registration without the memory curator', () => {
     // Captured at registration: everything after this point is post-capture
     // by construction, which is what makes the seed's provenance claim true.
     expect(seed.values()).toEqual(expect.any(Object));
+  });
+
+  it('invalidates the per-scope env cache when a tier mapping is applied (#1715, D-071 follow-up)', () => {
+    const { c } = setup();
+    c.registerInstance(TOKENS.SENTRY_SERVICE, {
+      captureException: jest.fn(),
+      captureMessage: jest.fn(),
+    });
+    c.registerInstance(SDK_TOKENS.SDK_CLI_DETECTOR, {
+      findExecutable: jest.fn(),
+    });
+    const providerModels = c.resolve<ProviderModelsService>(
+      AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS,
+    );
+    const resolver = c.resolve<ProviderEnvResolver>(
+      AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ENV_RESOLVER,
+    );
+    const invalidate = jest.spyOn(resolver, 'invalidate');
+    providerModels.applyPersistedTiers('anthropic', 'mainAgent');
+    expect(invalidate).toHaveBeenCalled();
   });
 
   it('registers the per-scope provider env resolver as a singleton (#1715)', () => {

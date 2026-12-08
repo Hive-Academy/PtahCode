@@ -205,9 +205,9 @@ export function registerAuthProvidersServices(
         ),
     ),
   });
-  // The per-scope provider env resolver (#1715). Registered so it is
-  // resolvable and container-tested; not yet on any production spawn path —
-  // the legacy `ProviderAuthResolver` still serves those until B11.
+  // The per-scope provider env resolver (#1715). B11 put it on the
+  // one-shot and chat-session spawn paths; the legacy `ProviderAuthResolver`
+  // still serves the lane/background/probe paths B13 has not yet migrated.
   container.register(
     AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ENV_RESOLVER,
     { useClass: ProviderEnvResolver },
@@ -236,6 +236,43 @@ export function registerAuthProvidersServices(
   logger.info('[auth-providers] Services registered');
 
   warmupPricing(container, logger);
+  wireTierChangeInvalidation(container, logger);
+}
+
+/**
+ * Closes the D-071 follow-up a code review on #1715/PR-3 found: without this,
+ * a `ProviderModelsService.applyPersistedTiers` change (a Settings tier-map
+ * edit) is invisible to `ProviderEnvResolver`'s per-scope cache until
+ * something else invalidates that entry (provider switch, credential
+ * reconfigure, new session) — a staleness window that did not exist before
+ * B11 added caching, since the pre-B11 chat/one-shot env was rebuilt fresh on
+ * every query.
+ *
+ * Wired here, post-construction, rather than through either constructor:
+ * `ProviderEnvResolver` already injects `ProviderModelsService`, so having
+ * `ProviderModelsService` inject `ProviderEnvResolver` (or anything that
+ * resolves it, including `AMBIENT_CREDENTIAL_INVALIDATOR`) back would be a
+ * real DI cycle, not just an assumed one.
+ */
+function wireTierChangeInvalidation(
+  container: DependencyContainer,
+  logger: Logger,
+): void {
+  try {
+    const providerModels = container.resolve<ProviderModelsService>(
+      AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS,
+    );
+    const providerEnvResolver = container.resolve<ProviderEnvResolver>(
+      AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ENV_RESOLVER,
+    );
+    providerModels.onTiersApplied(() => providerEnvResolver.invalidate());
+  } catch (error: unknown) {
+    logger.warn(
+      `[auth-providers] Tier-change cache invalidation wiring skipped: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
 }
 
 /** Read-only fs of the certifier (D14 note 1): UTF-8 reads, typed dir entries, `stat` follows links. */
