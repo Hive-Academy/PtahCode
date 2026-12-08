@@ -351,6 +351,31 @@ describe('AuthRpcHandlers — auth:deleteStoredKey', () => {
     expect(h.ambientCredentials.forgetAmbientCredential).not.toHaveBeenCalled();
   });
 
+  it('forgets nothing for a provider keyed by ANTHROPIC_API_KEY', async () => {
+    // `claude-cli` is a built-in registry entry whose `authEnvVar` is
+    // `ANTHROPIC_API_KEY`. The configure path refuses the env fallback for
+    // those (api-key.strategy.ts:577-591), so such a provider can never hold
+    // an ambient credential — and forgetting that variable would strip direct
+    // Anthropic's shell key, which the user did not remove (CodeRabbit on
+    // #1719).
+    const h = makeHarness({
+      providerKeysSeed: { 'claude-cli': 'sk-ant-cli-key' },
+    });
+    h.handlers.register();
+
+    const response = await h.rpcHandler.handleMessage({
+      method: 'auth:deleteStoredKey',
+      params: { providerId: 'claude-cli' } as AuthDeleteStoredKeyParams,
+      correlationId: 'del-ambient-api-key-keyed',
+    });
+
+    expect(response.data).toEqual({
+      success: true,
+    } as AuthDeleteStoredKeyResult);
+    expect(h.authSecrets.deleteProviderKey).toHaveBeenCalledWith('claude-cli');
+    expect(h.ambientCredentials.forgetAmbientCredential).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['codex', 'del-ambient-codex'],
     ['antigravity', 'del-ambient-agy'],

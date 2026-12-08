@@ -28,10 +28,16 @@ import {
  *
  * So this resolves only what it can attribute:
  * - direct Anthropic -> `ANTHROPIC_API_KEY`
- * - a provider with a registry entry -> whatever configured it, via
- *   `getProviderAuthEnvVar`, so the removal and the configure agree even for
- *   an entry that declares no `authEnvVar` of its own
+ * - a registry provider keyed by `ANTHROPIC_AUTH_TOKEN` -> that variable,
+ *   resolved through `getProviderAuthEnvVar` so the removal and the configure
+ *   agree even for an entry that declares no `authEnvVar` of its own
+ * - a registry provider keyed by `ANTHROPIC_API_KEY` -> `null`; the configure
+ *   path refuses the ambient fallback for those, so none of them can hold an
+ *   ambient credential to forget
  * - anything else -> `null`, and the caller forgets nothing
+ *
+ * The rule throughout: forget a variable only if this provider could actually
+ * have been configured from it.
  */
 export function resolveRemovedAmbientVar(
   providerId: string,
@@ -44,5 +50,15 @@ export function resolveRemovedAmbientVar(
   if (!getAnthropicProvider(providerId)) {
     return null;
   }
-  return getProviderAuthEnvVar(providerId);
+  const authEnvVar = getProviderAuthEnvVar(providerId);
+  // A third-party provider keyed by `ANTHROPIC_API_KEY` (the `claude-cli`
+  // entry, and any custom entry the user keys that way)
+  // could never have been configured from the ambient value in the first
+  // place: `configureProviderApiKey` refuses the env fallback for exactly
+  // that case (`api-key.strategy.ts:577-591`), because the variable is
+  // direct Anthropic's credential and a value in it cannot be attributed to
+  // another provider. There is nothing legitimate to forget, and forgetting
+  // it anyway would strip direct Anthropic's shell key — which the user did
+  // not remove — for the life of the process.
+  return authEnvVar === 'ANTHROPIC_API_KEY' ? null : authEnvVar;
 }

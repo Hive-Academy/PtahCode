@@ -290,13 +290,39 @@ both call sites rather than inlined twice, since the two handlers drifting is wh
 produced this:
 
 - direct Anthropic -> `ANTHROPIC_API_KEY`
-- an id with a registry entry -> `getProviderAuthEnvVar(id)`, deliberately still through
-  that function so an entry declaring no `authEnvVar` of its own resolves the way the
-  configure path resolved it
+- a registry id keyed by `ANTHROPIC_AUTH_TOKEN` -> that variable, resolved through
+  `getProviderAuthEnvVar` so an entry declaring no `authEnvVar` of its own resolves the
+  way the configure path resolved it
+- a registry id keyed by `ANTHROPIC_API_KEY` -> `null` (see below)
 - anything else -> `null`, and the caller forgets nothing
 
 Presence in the registry is the test; the default is unsafe only for ids that were never
 providers.
+
+### Fix 8b — a provider that cannot consume the variable must not forget it
+
+Raised by CodeRabbit on the same PR (thread `PRRT_kwDOPngTds7A8u01`) against fix 8's own
+new file, and confirmed valid.
+
+A third-party provider may declare `authEnvVar: 'ANTHROPIC_API_KEY'` — the built-in
+`claude-cli` entry does (`claude-cli-provider-entry.ts:29`), and a user-defined custom
+entry can be keyed that way (`custom-provider-store`, settings fixtures). But leak 1's
+guard (`api-key.strategy.ts:577-591`) refuses the ambient fallback for precisely that
+case, so such a provider can **never** be configured from the ambient value. Returning
+`ANTHROPIC_API_KEY` for it meant deleting its stored key permanently forgot direct
+Anthropic's shell key — a credential the user never removed.
+
+So a non-direct provider's variable is forgotten only when it is `ANTHROPIC_AUTH_TOKEN`.
+The unifying rule across fixes 8 and 8b: **forget a variable only if this provider could
+actually have been configured from it** — the same attribution principle as leak 1,
+applied to removal instead of configuration.
+
+One note for anyone extending this: `anthropic-api` looks like a counter-example but is
+not reachable here. `ANTHROPIC_API_LANE_ENTRY` is deliberately absent from
+`ANTHROPIC_PROVIDERS` and resolves only through `getPtahCliLaneProvider`, so
+`getAnthropicProvider` returns undefined for it and `AuthDeleteStoredKeySchema` rejects
+it. A first draft of the fix-8b test used that id and failed for this reason; it uses
+`claude-cli` instead.
 
 ## Residual risk for the redesign
 

@@ -586,6 +586,28 @@ describe('LlmRpcHandlers', () => {
       );
     });
 
+    it('forgets nothing for a provider keyed by ANTHROPIC_API_KEY', async () => {
+      // A registry provider whose authEnvVar is ANTHROPIC_API_KEY cannot be
+      // configured from the ambient value at all, so forgetting it would only
+      // strip direct Anthropic's shell key (CodeRabbit on #1719).
+      const h = makeHarness({
+        authProviderKeys: { 'claude-cli': 'sk-ant-cli-key' },
+      });
+      h.handlers.register();
+
+      const result = await call<{ success: boolean }>(h, 'llm:removeApiKey', {
+        provider: 'claude-cli',
+      });
+
+      expect(result.success).toBe(true);
+      expect(h.authSecrets.deleteProviderKey).toHaveBeenCalledWith(
+        'claude-cli',
+      );
+      expect(
+        h.ambientCredentials.forgetAmbientCredential,
+      ).not.toHaveBeenCalled();
+    });
+
     it('forgets nothing for an unregistered provider id', async () => {
       // `params.provider` is unvalidated here, so an id with no registry
       // entry must not be defaulted onto the shared bearer variable and
