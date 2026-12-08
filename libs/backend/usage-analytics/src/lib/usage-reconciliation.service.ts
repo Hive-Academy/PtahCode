@@ -29,7 +29,8 @@ export type {
 
 /**
  * Bytes per collector chunk, and so per ledger commit. Each commit holds the
- * SQLite write lock, so it stays small (A3, usage-import-commit.perf.spec.ts).
+ * SQLite write lock that the host's own writers wait on, so it stays small
+ * (measured by usage-import-commit.perf.spec.ts).
  */
 const BYTE_BUDGET = 256 * 1024;
 const PASS_FILE_BUDGET = 16;
@@ -53,6 +54,8 @@ type DiscoveryKey = { source: number; root: string; file: string; pending?: bool
  * The persisted discovery key. `cycleStartedAtMs` is required, so a key written
  * before it existed (or by a build with more collectors) fails to parse and the
  * service starts a fresh cycle instead of resuming with an unknown start.
+ * `incomplete` lists the collectors that already left a file unread or failed
+ * in this cycle, so a cycle resumed after a restart cannot report them caught up.
  */
 function discoveryKeySchema(collectorCount: number) {
   return z.object({
@@ -61,6 +64,7 @@ function discoveryKeySchema(collectorCount: number) {
     file: z.string().min(1),
     pending: z.boolean().optional(),
     pendingPasses: z.number().int().min(0).optional(),
+    incomplete: z.array(z.number().int().min(0).max(collectorCount - 1)).max(collectorCount).optional(),
     cycleStartedAtMs: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
   }).strict();
 }
@@ -82,6 +86,15 @@ function isMissing(error: unknown): boolean {
 
 function isFileChanged(error: unknown): boolean {
   return error instanceof Error && error.message === 'File changed';
+}
+
+/**
+ * Another connection held the SQLite write lock past `busy_timeout`. Transient:
+ * the next pass retries the chunk from its committed cursor.
+ */
+function isDatabaseBusy(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string' &&
+    (error.code.startsWith('SQLITE_BUSY') || error.code.startsWith('SQLITE_LOCKED'));
 }
 
 /** A short, path-free reason for `usage_import_status.last_error`. */
@@ -114,6 +127,8 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
   private discoveryKey: DiscoveryKey | null = null;
   private discoveryLoaded = false;
   private running = false;
+  /** The pass in flight, so `whenIdle()` can wait for it. */
+  private currentPass: Promise<void> | null = null;
   private followUp = false;
   private passIncomplete = false;
   private idleTimer: NodeJS.Timeout | null = null;
@@ -132,12 +147,15 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
   private cycleStartedAtMs: number | null = null;
   /** Failures still unresolved in this cycle, per collector: `roots`, `root:<root>` or `file:<path>`. */
   private readonly cycleErrors = new Map<number, Set<string>>();
+  /** Collectors that left a file unread this cycle; persisted in the discovery key. */
   private readonly cycleIncomplete = new Set<number>();
   private readonly cycleEnumerated = new Set<number>();
   private readonly cyclePresent = new Set<number>();
   private readonly cycleCounts = new Map<number, { malformed: number; skipped: number }>();
   /** Collectors whose stored status is `error` (from this process or loaded on resume). */
   private readonly erroredCollectors = new Set<number>();
+  /** Collectors whose stored status is `missing`; the first file found moves them to `importing`. */
+  private readonly missingCollectors = new Set<number>();
   private readonly observed = new Set<number>();
 
   constructor(
@@ -183,6 +201,15 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
     this.firstTimer = this.idleTimer = this.refreshTimer = null;
   }
 
+  /**
+   * Resolves once no pass is running. After `stop()` the pass in flight ends at
+   * its next chunk boundary without starting another, so a host can wait for it
+   * before closing the database the pass writes to.
+   */
+  async whenIdle(): Promise<void> {
+    while (this.currentPass) await this.currentPass;
+  }
+
   enqueue(_event: Parameters<UsageReconciliationTrigger['enqueue']>[0]): void {
     // Live Ptah usage is recorded by the reactive sink. Never scan transcripts
     // from completion notifications (TASK_2026_2254_b94b).
@@ -210,7 +237,12 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
       this.followUp = true;
       return;
     }
-    void this.runPass();
+    const pass = this.runPass();
+    this.currentPass = pass;
+    // runPass catches every failure itself, so this chain never rejects.
+    void pass.finally(() => {
+      if (this.currentPass === pass) this.currentPass = null;
+    });
   }
 
   private async runPass(): Promise<void> {
@@ -270,8 +302,11 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
       const { source, root, file } = this.discoveryKey;
       try {
         const canonical = await this.sources.realpath(file);
+        await this.notePresent(source);
         const result = await this.scanFile(this.collectors[source], canonical, PASS_BYTE_BUDGET);
         changed = result.changed;
+        // Stopped mid-file: keep the saved key, so the next start re-reads from the cursor.
+        if (!this.started) return changed;
         if (!result.complete && result.bytes >= PASS_BYTE_BUDGET) {
           const pendingPasses = (this.discoveryKey.pendingPasses ?? 0) + 1;
           const stillPending = pendingPasses < MAX_PENDING_PASSES;
@@ -307,6 +342,7 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
           for await (const file of this.listFiles(index, root, startAfter)) {
             this.cyclePresent.add(index);
             if (!this.started) return changed;
+            await this.notePresent(index);
             if (visited >= PASS_FILE_BUDGET || spentBytes >= PASS_BYTE_BUDGET || enumerated >= PASS_DISCOVERY_BUDGET) {
               await this.saveDiscoveryKey();
               this.passIncomplete = true;
@@ -328,6 +364,8 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
             seen.add(canonical);
             visited++;
             const result = await this.scanFile(this.collectors[index], canonical, PASS_BYTE_BUDGET - spentBytes);
+            // Stopped mid-file: the unsaved position is dropped, so the next start revisits this file.
+            if (!this.started) return changed;
             spentBytes += result.bytes;
             changed = result.changed || changed;
             const pending = !result.complete && spentBytes >= PASS_BYTE_BUDGET;
@@ -364,9 +402,10 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
     const saved = await this.cursors.loadDiscoveryKey?.();
     if (!saved) return;
     try {
-      const { cycleStartedAtMs, ...position } = this.keySchema.parse(JSON.parse(saved));
+      const { cycleStartedAtMs, incomplete, ...position } = this.keySchema.parse(JSON.parse(saved));
       this.discoveryKey = position;
       this.cycleStartedAtMs = cycleStartedAtMs;
+      for (const index of incomplete ?? []) this.cycleIncomplete.add(index);
     } catch (error: unknown) {
       // degradation-audit: reported - an unreadable key is logged and dropped;
       // the new cycle revisits every file from its committed cursor, so no
@@ -378,9 +417,30 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
   }
 
   private async saveDiscoveryKey(): Promise<void> {
-    await this.cursors.saveDiscoveryKey?.(this.discoveryKey
-      ? JSON.stringify({ ...this.discoveryKey, cycleStartedAtMs: this.cycleStartedAtMs })
-      : null);
+    if (!this.discoveryKey) {
+      await this.cursors.saveDiscoveryKey?.(null);
+      return;
+    }
+    const incomplete = this.unresolvedCollectors();
+    await this.cursors.saveDiscoveryKey?.(JSON.stringify({
+      ...this.discoveryKey,
+      ...(incomplete.length > 0 ? { incomplete } : {}),
+      cycleStartedAtMs: this.cycleStartedAtMs,
+    }));
+  }
+
+  /**
+   * Collectors that cannot be caught up when this cycle completes: a file was
+   * left unread, or a file or root read failed. A `roots` listing failure is
+   * left out, because the next pass lists the roots again before it reaches
+   * that collector.
+   */
+  private unresolvedCollectors(): number[] {
+    const unresolved = new Set(this.cycleIncomplete);
+    for (const [index, keys] of this.cycleErrors) {
+      if ([...keys].some((key) => key !== 'roots')) unresolved.add(index);
+    }
+    return [...unresolved].sort((a, b) => a - b);
   }
 
   private listFiles(index: number, root: string, startAfter: string | undefined): AsyncIterable<string> {
@@ -437,9 +497,20 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
         await this.cursors.saveImportStatus?.(sourceId, { state: 'importing', firstPassStartedAtMs: Date.now() });
       } else if (stored.state === 'error') {
         this.erroredCollectors.add(index);
+      } else if (stored.state === 'missing') {
+        this.missingCollectors.add(index);
       }
       this.observed.add(index);
     }
+  }
+
+  /**
+   * A collector stored as `missing` has files again: it is `importing` from now
+   * on, not `missing` until its first cycle completes.
+   */
+  private async notePresent(index: number): Promise<void> {
+    if (!this.missingCollectors.delete(index) || !this.tracksImports()) return;
+    await this.cursors.saveImportStatus?.(this.collectors[index].sourceId, { state: 'importing', lastError: null });
   }
 
   private async noteFileResult(index: number, file: string, result: FileScanResult, pending: boolean): Promise<void> {
@@ -465,6 +536,7 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
     keys.add(key);
     this.cycleErrors.set(index, keys);
     this.erroredCollectors.add(index);
+    this.missingCollectors.delete(index);
     await this.cursors.saveImportStatus?.(this.collectors[index].sourceId, { state: 'error', lastError: reason });
   }
 
@@ -510,8 +582,10 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
       const missing = roots[index].length === 0 || (this.cycleEnumerated.has(index) && !this.cyclePresent.has(index));
       if (missing) {
         await this.cursors.saveImportStatus?.(sourceId, { state: 'missing', lastError: null, ...watermark, ...recordCounts });
+        this.missingCollectors.add(index);
         continue;
       }
+      this.missingCollectors.delete(index);
       const patch: UsageImportStatusPatch = { state: 'caught-up', caughtUpAtMs: now, lastError: null, ...watermark, ...recordCounts };
       if (stored?.windowStartMs == null) {
         patch.windowStartMs = (stored?.firstPassStartedAtMs ?? this.cycleStartedAtMs ?? now) - IMPORT_HORIZON_MS;
@@ -536,6 +610,8 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
         malformed += chunk.malformed ?? 0;
         skipped += chunk.skipped ?? 0;
         bytes += Math.max(0, chunk.consumedBytes ?? chunkBytes(cursor, chunk.next));
+        // The collector could not read past a point yet: the file stays unread this cycle.
+        if (chunk.incomplete) break;
         if (!chunk.more || chunk.next.byteOffset === cursor?.byteOffset) {
           complete = true;
           break;
@@ -543,8 +619,11 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
         cursor = chunk.next;
         await yieldImmediate();
       } catch (error: unknown) {
+        // A read cut short by stop() is a clean abort: the cursor keeps the last commit.
+        if (!this.started) break;
         if (isFileChanged(error)) this.logger.debug('Usage source changed during read; retrying later');
         else if (isMissing(error)) this.logger.debug('Usage source disappeared during read');
+        else if (isDatabaseBusy(error)) this.logger.debug('Usage ledger was busy; retrying the chunk on a later pass');
         else {
           failure = failureReason('File read', error);
           this.logger.warn(`Usage reconciliation file scan failed at ${file}:${cursor?.byteOffset ?? 0}`, error);

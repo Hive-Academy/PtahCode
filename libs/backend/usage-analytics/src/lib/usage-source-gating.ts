@@ -3,7 +3,7 @@ import { IMPORT_STATUS_PROVIDER_IDS, type ImportCollectorId, type ImportProvider
 import type { UsageImportHealthState } from './usage-reconciliation.types';
 
 /**
- * Per-provider read planning for the usage summary (W6). Whether a provider
+ * Per-provider read planning for the usage summary. Whether a provider
  * has ever caught up decides where its totals come from; its current state
  * and the import health only add notes. The planner is pure: no I/O, no clock.
  */
@@ -24,7 +24,9 @@ export const IMPORT_NOTES = {
   live: 'Import in progress; showing live totals',
   statusUnreadable: 'Import status could not be read; showing live totals',
   retrying: 'Import retrying; imported totals shown, newer usage read live',
-  notRunning: 'Background usage import is not running; newer usage read live',
+  // A tail turn timed only by its file's mtime is left to the import, so while the
+  // import is stopped such turns are missing; the note must not claim they are read.
+  notRunning: 'Background usage import is not running; newer usage read live, except turns without their own timestamp',
   stale: (watermarkMs: number): string => `Imported through ${new Date(watermarkMs).toISOString()}; newer usage read live`,
 } as const;
 

@@ -215,8 +215,26 @@ export class SessionStatsRepository {
       this.writeEventsInTransaction(db, [values]);
       db.exec('COMMIT');
     } catch (error: unknown) {
-      db.exec('ROLLBACK');
+      this.rollbackTransaction(db);
       throw error;
+    }
+  }
+
+  /**
+   * Rolls back a failed write transaction without hiding why it failed. When
+   * SQLite already rolled back (disk full, I/O error), ROLLBACK itself throws;
+   * that failure is logged here so the caller can rethrow the original error.
+   */
+  rollbackTransaction(db: Pick<SqliteDatabase, 'exec'>): void {
+    try {
+      db.exec('ROLLBACK');
+    } catch (rollbackError: unknown) {
+      // degradation-audit: reported - logged at error; the caller rethrows the
+      // write's own error, which is the failure that explains the rollback.
+      this.logger?.error(
+        '[persistence-sqlite] ROLLBACK after a failed usage write also failed',
+        rollbackError instanceof Error ? rollbackError : new Error(String(rollbackError)),
+      );
     }
   }
 

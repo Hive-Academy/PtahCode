@@ -375,13 +375,34 @@ describeDb('OpenCodeDbCollector', () => {
     expect(cursor?.byteOffset).toBe(50);
     expect(cursor?.lastEventKey?.split(',')).toHaveLength(50);
     expect(ledger.rows.size).toBe(0);
+    // The held rows are unread, so the chunk says so instead of passing as complete.
+    expect(ledger.chunks.at(-1)).toMatchObject({ more: false, incomplete: true });
 
     // Once the tracked messages complete, the scan moves on.
     db.prepare("UPDATE message SET data = ? WHERE id LIKE 'msg_open_%'").run(assistant({ created: t, completed: t + 2 }));
     db.close();
+    ledger.chunks = [];
     await ledger.importFile(collector, dbFile);
     expect(ledger.rows.size).toBe(52);
     expect(ledger.cursors.get(dbFile)).toMatchObject({ byteOffset: 52, lastEventKey: null });
+    expect(ledger.chunks.some((chunk) => chunk.incomplete)).toBe(false);
+  });
+
+  it('reads at least one new row when re-reading open messages uses up the page', async () => {
+    const db = await createDb();
+    const t = NOW - 10 * 60_000;
+    for (let index = 0; index < 3; index++) insert(db, `msg_open_${index}`, 'ses_a', t, assistant({ created: t }));
+    insert(db, 'msg_done', 'ses_a', t, assistant({ created: t, completed: t + 1 }));
+    const first = await collector.collect(dbFile, null, 1024 * 1024);
+    expect(first.next).toMatchObject({ byteOffset: 4, lastEventKey: 'opencode-open:1,2,3' });
+    insert(db, 'msg_new_1', 'ses_a', t, assistant({ created: t, completed: t + 2 }));
+    insert(db, 'msg_new_2', 'ses_a', t, assistant({ created: t, completed: t + 3 }));
+    db.close();
+    // A two-row page: the three open rows alone would use it up.
+    const second = await collector.collect(dbFile, first.next, 2 * 512);
+    expect(second.next.byteOffset).toBe(5);
+    expect(second).toMatchObject({ more: true });
+    expect(second.events.map((event) => event.eventKey)).toEqual(['opencode:msg_new_1']);
   });
 
   it('keeps its place when the oldest session is deleted', async () => {

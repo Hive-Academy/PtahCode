@@ -258,6 +258,28 @@ describeDb('SessionStoreDatabase', () => {
     await expect(store.ready()).resolves.toBeDefined();
     store.close();
   });
+  it('never reopens after close, also when close races the first open', async () => {
+    const file = path.join(dir, 'sessions.sqlite');
+    const opened: RawDatabase[] = [];
+    const tracking = (dbPath: string) => {
+      const db = openDb(dbPath);
+      opened.push(db as unknown as RawDatabase);
+      return db;
+    };
+    const store = new SessionStoreDatabase(file, logger, tracking);
+    await store.ready();
+    store.close();
+    await expect(store.ready()).rejects.toThrow('Session store is closed');
+    expect(opened).toHaveLength(1);
+
+    const racing = new SessionStoreDatabase(path.join(dir, 'racing.sqlite'), logger, tracking);
+    const pending = racing.ready();
+    racing.close();
+    await expect(pending).rejects.toThrow('Session store is closed');
+    expect(opened).toHaveLength(2);
+    // The connection the racing open made was closed, not kept.
+    expect(() => opened[1].prepare('SELECT 1')).toThrow();
+  });
 });
 
 describeDb('SqliteSessionRecordRepository', () => {

@@ -14,6 +14,7 @@ import {
   type UsageImportComposeHooks,
   type UsageImportRootsHolder,
   type UsageImportService,
+  SHUTDOWN_DRAIN_MS,
 } from './usage-import-worker-runtime';
 
 const { setImmediate: realImmediate } = jest.requireActual<typeof import('node:timers')>('node:timers');
@@ -83,14 +84,17 @@ function realServiceFixture(options: { commitMs?: number } = {}) {
 /** A fake service, for message sequencing without a real scan. */
 function fakeServiceFixture() {
   const service: jest.Mocked<UsageImportService> = {
-    start: jest.fn(), stop: jest.fn(), requestRefresh: jest.fn(), setPassObserver: jest.fn(),
+    start: jest.fn(), stop: jest.fn(), whenIdle: jest.fn().mockResolvedValue(undefined),
+    requestRefresh: jest.fn(), setPassObserver: jest.fn(),
   };
   const close = jest.fn();
   const database = { pragma: jest.fn() };
   let roots: UsageImportRootsHolder | null = null;
+  let hooks: UsageImportComposeHooks | null = null;
   let resolveCompose: (() => void) | null = null;
-  const compose = jest.fn(async (_dbPath: string, holder: UsageImportRootsHolder) => {
+  const compose = jest.fn(async (_dbPath: string, holder: UsageImportRootsHolder, _logger: unknown, given: UsageImportComposeHooks) => {
     roots = holder;
+    hooks = given;
     return { service, database, close };
   });
   const posted: UsageImportWorkerOutbound[] = [];
@@ -98,6 +102,7 @@ function fakeServiceFixture() {
   return {
     runtime, service, close, database, compose, posted,
     roots: () => roots,
+    hooks: () => hooks,
     holdCompose: () => {
       compose.mockImplementationOnce(async () => {
         await new Promise<void>((resolve) => { resolveCompose = resolve; });
@@ -222,6 +227,7 @@ describe('UsageImportWorkerRuntime', () => {
     fixture.runtime.handle(init);
     await flush();
     fixture.runtime.handle({ type: 'shutdown' });
+    await flush();
     expect(order).toEqual(['stop', 'close']);
     expect(fixture.posted.at(-1)).toEqual({ type: 'stopped' });
     // A late pass after shutdown neither checkpoints nor posts.
@@ -231,6 +237,61 @@ describe('UsageImportWorkerRuntime', () => {
     expect(fixture.posted.at(-1)).toEqual({ type: 'stopped' });
   });
 
+  it('waits for the pass in flight before it closes the database and posts stopped', async () => {
+    const fixture = fakeServiceFixture();
+    let finishPass: () => void = () => undefined;
+    fixture.service.whenIdle.mockReturnValue(new Promise<void>((resolve) => { finishPass = resolve; }));
+    fixture.runtime.handle(init);
+    await flush();
+    fixture.runtime.handle({ type: 'shutdown' });
+    fixture.runtime.handle({ type: 'shutdown' });
+    await flush();
+    expect(fixture.service.stop).toHaveBeenCalledTimes(1);
+    expect(fixture.close).not.toHaveBeenCalled();
+    expect(fixture.posted.at(-1)).toEqual({ type: 'ready' });
+    finishPass();
+    await flush();
+    expect(fixture.close).toHaveBeenCalledTimes(1);
+    expect(fixture.posted.at(-1)).toEqual({ type: 'stopped' });
+  });
+
+  it('closes after the drain limit when the pass in flight does not finish', async () => {
+    const fixture = fakeServiceFixture();
+    fixture.service.whenIdle.mockReturnValue(new Promise<void>(() => undefined));
+    fixture.runtime.handle(init);
+    await flush();
+    fixture.runtime.handle({ type: 'shutdown' });
+    await jest.advanceTimersByTimeAsync(SHUTDOWN_DRAIN_MS - 1);
+    expect(fixture.close).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(1);
+    await flush();
+    expect(fixture.close).toHaveBeenCalledTimes(1);
+    expect(fixture.posted).toContainEqual(expect.objectContaining({ type: 'log', level: 'warn', message: expect.stringContaining('pass still running') }));
+    expect(fixture.posted.at(-1)).toEqual({ type: 'stopped' });
+  });
+
+  it('times commits and keeps every other member of a class-based cursor store', async () => {
+    const fixture = fakeServiceFixture();
+    fixture.runtime.handle(init);
+    await flush();
+    class ClassStore implements ReconciliationCursorStore {
+      readonly saved: (string | null)[] = [];
+      async load() { return null; }
+      async commit() { /* committed */ }
+      async loadDiscoveryKey() { return this.saved.at(-1) ?? null; }
+      async saveDiscoveryKey(key: string | null) { this.saved.push(key); }
+    }
+    const store = new ClassStore();
+    const wrapped = fixture.hooks()?.instrumentCursorStore(store);
+    if (!wrapped) throw new Error('compose hooks were not passed');
+    expect(wrapped.commit).not.toBe(store.commit);
+    await wrapped.saveDiscoveryKey?.('key');
+    await expect(wrapped.loadDiscoveryKey?.()).resolves.toBe('key');
+    expect(store.saved).toEqual(['key']);
+    expect(wrapped.loadImportStatus).toBeUndefined();
+    fixture.runtime.handle({ type: 'shutdown' });
+  });
+
   it('still posts stopped when stop and close fail', async () => {
     const fixture = fakeServiceFixture();
     fixture.service.stop.mockImplementation(() => { throw new Error('stop failed'); });
@@ -238,6 +299,7 @@ describe('UsageImportWorkerRuntime', () => {
     fixture.runtime.handle(init);
     await flush();
     fixture.runtime.handle({ type: 'shutdown' });
+    await flush();
     expect(fixture.posted.filter((message) => message.type === 'log' && message.level === 'error')).toHaveLength(2);
     expect(fixture.posted.at(-1)).toEqual({ type: 'stopped' });
   });

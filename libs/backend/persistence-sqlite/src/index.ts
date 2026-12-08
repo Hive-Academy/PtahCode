@@ -104,6 +104,7 @@ export type {
   WalFileStat,
 } from './lib/wal-checkpoint/wal-checkpoint-scheduler';
 export type { WalAutoCheckpointOutcome } from './lib/wal-checkpoint/wal-checkpoint-state';
+export { applyWalAutoCheckpointPragma } from './lib/wal-checkpoint/wal-autocheckpoint-pragma';
 export type {
   ISqliteExclusiveAccess,
   SqliteExclusiveAccessLease,
@@ -121,6 +122,7 @@ export type { PersistenceDIToken } from './lib/di/tokens';
 export { registerPersistenceSqliteServices } from './lib/di/register';
 
 export { SessionStoreDatabase } from './lib/session-store/session-store-database';
+export type { SessionStoreLogger } from './lib/session-store-logger';
 export { SqliteSessionRecordRepository } from './lib/session-store/sqlite-session-record-repository';
 export { SqliteHostRunLeaseRepository } from './lib/session-store/sqlite-host-run-lease-repository';
 export {

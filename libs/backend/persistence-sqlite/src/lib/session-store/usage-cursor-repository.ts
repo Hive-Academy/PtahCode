@@ -227,7 +227,7 @@ export class SqliteUsageCursorRepository implements UsageCursorRepository {
         );
       db.exec('COMMIT');
     } catch (error: unknown) {
-      db.exec('ROLLBACK');
+      this.stats.rollbackTransaction(db);
       throw error;
     }
   }

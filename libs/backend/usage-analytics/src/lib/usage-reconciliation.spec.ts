@@ -788,6 +788,111 @@ describe('usage reconciliation import collectors', () => {
     expect(timesCounted('/grok/b.jsonl', 0)).toBe(1);
     service.stop();
   });
+
+  it('moves a provider stored as missing to importing as soon as its first cycle finds a file', async () => {
+    const { store, statuses } = memoryStore({
+      statuses: [{
+        sourceId: 'grok-updates', state: 'missing', windowStartMs: null, firstPassStartedAtMs: T0 - DAY_MS,
+        caughtUpAtMs: null, lastPassAtMs: T0 - DAY_MS, lastError: null, malformedRecords: 0, skippedRecords: 0, updatedAtMs: T0 - DAY_MS,
+      }],
+    });
+    const grok = importCollector('grok-updates', { '/grok': ['/grok/big.jsonl'] }, async (path, previous) => ({
+      events: [], more: (previous?.byteOffset ?? 0) + MIB < 6 * MIB,
+      next: { ...cursor, sourceId: 'grok-updates', sourcePath: path, byteOffset: (previous?.byteOffset ?? 0) + MIB },
+    }));
+    const { service } = importFixture([grok], store);
+    service.start();
+    await flush();
+    // The big file is still pending, so the cycle has not completed, yet the provider is no longer missing.
+    expect(store.saveDiscoveryKey).toHaveBeenLastCalledWith(expect.stringContaining('"pending":true'));
+    expect(statuses.get('grok-updates')).toMatchObject({ state: 'importing', caughtUpAtMs: null });
+    service.stop();
+  });
+
+  it('keeps a file that failed before a restart unresolved when the resumed cycle completes', async () => {
+    const memory = memoryStore();
+    const files = Array.from({ length: 17 }, (_, index) => `/kimi/${String(index).padStart(2, '0')}.jsonl`);
+    const failing = files[16];
+    const collect: CollectFn = async (path) => {
+      if (path === failing) throw Object.assign(new Error('read failed'), { code: 'EACCES' });
+      return { events: [], more: false, next: { ...cursor, sourceId: 'kimi-wire', sourcePath: path } };
+    };
+    // The failing file is visited first; the 16-file budget ends the pass one file before the end.
+    const before = importFixture([importCollector('kimi-wire', { '/kimi': files }, collect)], memory.store);
+    before.service.start();
+    for (let turn = 0; turn < 10 && memory.store.saveDiscoveryKey.mock.calls.length === 0; turn++) await flush();
+    before.service.stop();
+    expect(memory.discovery()).toEqual(expect.stringContaining('"incomplete":[2]'));
+    expect(memory.statuses.get('kimi-wire')?.state).toBe('error');
+
+    const second = importCollector('kimi-wire', { '/kimi': files }, collect);
+    const after = importFixture([second], memory.store);
+    after.service.start();
+    await flush();
+    expect(second.collect.mock.calls.map((call) => call[0])).toEqual([files[0]]);
+    expect(memory.store.saveDiscoveryKey).toHaveBeenLastCalledWith(null);
+    expect(memory.statuses.get('kimi-wire')).toMatchObject({ caughtUpAtMs: null, lastPassAtMs: null });
+    expect(memory.statuses.get('kimi-wire')?.state).not.toBe('caught-up');
+    after.service.stop();
+  });
+
+  it('keeps a provider unresolved while its collector reports a file it cannot read past yet', async () => {
+    const { store, statuses } = memoryStore();
+    const db = importCollector('opencode-db', { '/opencode': ['/opencode/opencode.db'] }, async (path) => ({
+      events: [], more: false, incomplete: true,
+      next: { ...cursor, sourceId: 'opencode-db', sourcePath: path, byteOffset: 50 },
+    }));
+    const { service } = importFixture([db], store);
+    service.start();
+    await flush();
+    expect(store.saveDiscoveryKey).toHaveBeenLastCalledWith(null);
+    expect(statuses.get('opencode-db')).toMatchObject({ state: 'importing', caughtUpAtMs: null });
+    service.stop();
+  });
+
+  it('retries a chunk whose ledger commit found the database busy without recording an import error', async () => {
+    const { store, statuses } = memoryStore();
+    const grok = importCollector('grok-updates', { '/grok': ['/grok/s1.jsonl'] });
+    store.commit.mockRejectedValueOnce(Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' }));
+    const { service, logger } = importFixture([grok], store);
+    service.start();
+    await flush();
+    expect(statuses.get('grok-updates')).toMatchObject({ state: 'importing', lastError: null });
+    expect(logger.warn).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(15 * 60_000);
+    await flush();
+    expect(statuses.get('grok-updates')).toMatchObject({ state: 'caught-up', lastError: null });
+    service.stop();
+  });
+
+  it('lets stop() end the pass in flight at its chunk boundary and whenIdle() wait for it', async () => {
+    const { store, statuses } = memoryStore();
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const grok = importCollector('grok-updates', { '/grok': ['/grok/a.jsonl', '/grok/b.jsonl'] }, async (path, previous) => {
+      await held;
+      return { events: [], more: true, next: { ...cursor, sourceId: 'grok-updates', sourcePath: path, byteOffset: (previous?.byteOffset ?? 0) + 10 } };
+    });
+    const { service } = importFixture([grok], store);
+    service.start();
+    await flush();
+    expect(grok.collect).toHaveBeenCalledTimes(1);
+    service.stop();
+    let idle = false;
+    const whenIdle = service.whenIdle().then(() => { idle = true; });
+    await flush();
+    expect(idle).toBe(false);
+    release();
+    await flush();
+    await whenIdle;
+    expect(idle).toBe(true);
+    // The in-flight chunk commits; no further chunk, file or status write follows the stop.
+    expect(grok.collect).toHaveBeenCalledTimes(1);
+    expect(store.commit).toHaveBeenCalledTimes(1);
+    expect(statuses.get('grok-updates')?.state).toBe('importing');
+    expect(store.saveDiscoveryKey).not.toHaveBeenCalled();
+    await expect(service.whenIdle()).resolves.toBeUndefined();
+  });
 });
 
 describe('usage reconciliation refresh', () => {

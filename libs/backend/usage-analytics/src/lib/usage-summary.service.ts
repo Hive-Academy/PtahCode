@@ -26,7 +26,7 @@ const LEDGER_SLICE_MS = 3_600_000;
 const SOURCE_BUDGET_MS = 10_000;
 // Reserve room for source reads and ledger aggregation within Electron's 24 s RPC.
 const CODEX_MODEL_BUDGET_MS = 5_000;
-/** Per-repository bound on the worktree totals query (plan D-8). */
+/** Per-repository bound on the worktree totals query, so one large repository cannot stall the summary. */
 const WORKTREE_TOTALS_BUDGET_MS = 2_000;
 const SOURCE_ABORT_GRACE_MS = 1_000;
 const MAX_FACTS = 100_000;
@@ -36,7 +36,8 @@ type UsageReadFilter = Parameters<SessionStatsRepository['getWorkspaceUsageGroup
 /**
  * One live reader for this call. `all` keeps every row (no session store, or
  * a provider the ledger never imports); `live` is a gated provider that never
- * caught up; `tail` reads only after the provider's import watermark (W6).
+ * caught up; `tail` reads only after the provider's import watermark, which
+ * the ledger does not cover yet.
  */
 interface PlannedSource {
   readonly id: string;
@@ -98,7 +99,7 @@ export class UsageAnalyticsService {
       const deadline = AbortSignal.timeout(ms);
       return signal ? AbortSignal.any([signal, deadline]) : deadline;
     };
-    // One indexed read decides each imported provider's sources before any reader starts (W6).
+    // One indexed read decides each imported provider's sources before any reader starts.
     let plans: ProviderReadPlans | null = null;
     if (this.statsRepository) {
       importStatuses = await this.readImportStatuses(this.statsRepository, signal);
@@ -377,7 +378,8 @@ export class UsageAnalyticsService {
           }
           if (signal?.aborted) { interrupted = true; break; }
           if (!validContribution(contribution, plannedSource.since, until)) continue;
-          // A tail row timed by file mtime cannot be matched to its imported row; the next import counts it.
+          // A tail row timed by file mtime cannot be matched to its imported row; the next import counts it
+          // (while the import is not running it is missing, which the not-running note states).
           if (plannedSource.mode === 'tail' && contribution.timestampFromFile) continue;
           if (await this.ledgerHoldsTurn(plannedSource, contribution, workspaceKey, since, until, turnChecks)) continue;
           const dedupKey = `${contribution.sourceId}:${contribution.key}`;
@@ -502,7 +504,8 @@ export class UsageAnalyticsService {
    * session. A live-mode Grok or Kimi row matches live ledger rows only (its
    * replay rows are left out of the ledger read); live-mode OpenCode has no
    * live producer to match. A tail row matches every billable ledger row of
-   * its provider, live or imported, on native session id and turn time (W6).
+   * its provider, live or imported, on native session id and turn time, so a
+   * turn already in the ledger is not counted twice.
    */
   private async ledgerHoldsTurn(planned: PlannedSource, contribution: UsageContribution, workspaceKey: string | undefined,
     since: number, until: number, cache: Map<string, boolean>): Promise<boolean> {
@@ -592,7 +595,7 @@ export class UsageAnalyticsService {
 
   /**
    * A Grok turn ledgered without a price takes Grok's own reported cost from
-   * the imported replay rows it owns (D-5), when every one of them reports a
+   * the imported replay rows it owns (Grok reports cost only in its transcripts), when every one of them reports a
    * cost and their summed tokens equal the row's (so no completion is
    * missing). The cost is attached to the ledger row as an analytics
    * override, so the session keeps a single row whose tokens come from the

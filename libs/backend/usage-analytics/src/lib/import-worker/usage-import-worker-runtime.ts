@@ -9,12 +9,14 @@
  *   `init-failed` and the host kills this process and backs off.
  * - `refresh` asks the service for a pass (it keeps its own 60 s throttle);
  *   `roots` swaps the provider roots the service lists on its next pass.
- * - `shutdown` stops the service, closes the database and posts `stopped`.
+ * - `shutdown` stops the service, waits up to `SHUTDOWN_DRAIN_MS` for the pass
+ *   in flight to reach its chunk boundary, then closes the database and posts
+ *   `stopped`. Closing first would let the pass write after `stopped`.
  * - After every pass it runs `PRAGMA wal_checkpoint(PASSIVE)` outside any
  *   transaction (the composition turns this connection's auto-checkpoint off,
  *   so no checkpoint runs inside a ledger commit), then posts `pass`.
  * - Every cursor commit is timed; one slower than 100 ms is logged at warn,
- *   because the host's writers wait on the write lock for that long (A3).
+ *   because the host's own writers wait on the write lock for that long.
  *
  * `handle` never throws: every failure is posted as `log` or `init-failed`.
  */
@@ -31,8 +33,13 @@ import {
 } from './usage-import-worker-protocol';
 
 const LOG_PREFIX = '[usage-import-worker]';
-/** A commit that holds the write lock longer than this is logged (A3). */
+/** A commit that holds the write lock longer than this is logged: the host's writers wait that long. */
 export const SLOW_COMMIT_MS = 100;
+/**
+ * How long `shutdown` waits for the pass in flight before it closes anyway. It
+ * stays under the host's 2 s exit wait, so `stopped` is still posted in time.
+ */
+export const SHUTDOWN_DRAIN_MS = 1_500;
 
 /** The current provider roots; replaced whenever the host sends `roots`. */
 export interface UsageImportRootsHolder {
@@ -43,6 +50,8 @@ export interface UsageImportRootsHolder {
 export interface UsageImportService {
   start(): void;
   stop(): void;
+  /** Resolves once no pass is running; called after `stop()`. */
+  whenIdle(): Promise<void>;
   requestRefresh(): void;
   setPassObserver(fn: (outcome: UsageReconciliationPassOutcome) => Promise<void> | void): void;
 }
@@ -195,12 +204,8 @@ export class UsageImportWorkerRuntime {
         this.state = 'stopping';
         return;
       case 'running':
-        try {
-          this.composition?.service.stop();
-        } catch (error: unknown) {
-          this.logger.error(`${LOG_PREFIX} service stop failed`, toError(error));
-        }
-        this.finishStop();
+        this.state = 'stopping';
+        void this.drainAndStop();
         return;
       case 'stopping':
         return;
@@ -210,6 +215,39 @@ export class UsageImportWorkerRuntime {
         this.send({ type: 'stopped' });
         return;
     }
+  }
+
+  /**
+   * Stops the service and waits for its pass in flight before closing, so no
+   * ledger write runs on a closed connection. A pass that outlives
+   * `SHUTDOWN_DRAIN_MS` is cut off: the store then refuses to reopen, and the
+   * write it attempts fails instead of landing after `stopped`.
+   */
+  private async drainAndStop(): Promise<void> {
+    const service = this.composition?.service;
+    try {
+      service?.stop();
+    } catch (error: unknown) {
+      this.logger.error(`${LOG_PREFIX} service stop failed`, toError(error));
+    }
+    if (service) {
+      let timer: NodeJS.Timeout | undefined;
+      const timedOut = new Promise<'timeout'>((resolve) => {
+        timer = setTimeout(() => resolve('timeout'), SHUTDOWN_DRAIN_MS);
+        timer.unref();
+      });
+      try {
+        const outcome = await Promise.race([service.whenIdle().then(() => 'idle' as const), timedOut]);
+        if (outcome === 'timeout') {
+          this.logger.warn(`${LOG_PREFIX} closing with a pass still running`, { waitedMs: SHUTDOWN_DRAIN_MS });
+        }
+      } catch (error: unknown) {
+        this.logger.error(`${LOG_PREFIX} waiting for the pass failed`, toError(error));
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    this.finishStop();
   }
 
   private finishStop(): void {
@@ -243,30 +281,31 @@ export class UsageImportWorkerRuntime {
     this.send({ type: 'pass', changed: outcome.changed, durationMs: outcome.durationMs });
   }
 
+  /**
+   * The store with a timed `commit`. The wrapper inherits every other member
+   * from the store through its prototype, so an optional method added to
+   * `ReconciliationCursorStore` later is kept. A plain object spread would drop
+   * the methods of a class instance such as the cursor repository, because
+   * they live on its prototype.
+   */
   private instrumentCursorStore(store: ReconciliationCursorStore): ReconciliationCursorStore {
-    const wrapped: ReconciliationCursorStore = {
-      load: (sourceId, sourcePath) => store.load(sourceId, sourcePath),
-      commit: async (cursor, events) => {
-        const startedAt = this.now();
-        try {
-          await store.commit(cursor, events);
-        } finally {
-          const durationMs = this.now() - startedAt;
-          if (durationMs > SLOW_COMMIT_MS) {
-            this.logger.warn(`${LOG_PREFIX} slow ledger commit`, {
-              durationMs,
-              sourceId: cursor.sourceId,
-              events: events.length,
-            });
-          }
+    const commit: ReconciliationCursorStore['commit'] = async (cursor, events) => {
+      const startedAt = this.now();
+      try {
+        await store.commit(cursor, events);
+      } finally {
+        const durationMs = this.now() - startedAt;
+        if (durationMs > SLOW_COMMIT_MS) {
+          this.logger.warn(`${LOG_PREFIX} slow ledger commit`, {
+            durationMs,
+            sourceId: cursor.sourceId,
+            events: events.length,
+          });
         }
-      },
+      }
     };
-    if (store.loadDiscoveryKey) wrapped.loadDiscoveryKey = store.loadDiscoveryKey.bind(store);
-    if (store.saveDiscoveryKey) wrapped.saveDiscoveryKey = store.saveDiscoveryKey.bind(store);
-    if (store.loadImportStatus) wrapped.loadImportStatus = store.loadImportStatus.bind(store);
-    if (store.saveImportStatus) wrapped.saveImportStatus = store.saveImportStatus.bind(store);
-    return wrapped;
+    const wrapped: ReconciliationCursorStore = Object.create(store);
+    return Object.assign(wrapped, { commit });
   }
 
   private log(level: UsageImportLogLevel, message: string, detail: unknown): void {

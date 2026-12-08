@@ -1,5 +1,5 @@
 /**
- * The one collector-id → provider-id table (plan D-7). `usage_import_status.source_id`
+ * The one collector-id → provider-id table, so status rows and summary rows agree. `usage_import_status.source_id`
  * stores the collector id; every emitted `UsageSourceStatus.sourceId` is the provider id.
  * Each import collector types its `sourceId` as an `ImportCollectorId`, so a collector
  * without a row here fails typecheck.

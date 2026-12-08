@@ -33,6 +33,12 @@ export interface CollectResult {
   malformed?: number;
   /** Parsed records in this chunk that were deliberately not imported. */
   skipped?: number;
+  /**
+   * True when records remain that the collector cannot read yet (OpenCode holds
+   * its scan behind too many unfinished messages). The file then counts as
+   * unread for this cycle, so its provider is not reported caught up.
+   */
+  incomplete?: boolean;
 }
 
 export interface ReconciliationCollector {

@@ -64,7 +64,12 @@ const NATIVE_ID_REPLAY_PROVIDERS_SQL = [...NATIVE_ID_REPLAY_PROVIDERS].map(sqlLi
 export const NATIVE_ID_LIVE_PRODUCERS: ReadonlySet<string> = new Set(['cli-lane', 'provider-session']);
 const NATIVE_ID_LIVE_PRODUCERS_SQL = [...NATIVE_ID_LIVE_PRODUCERS].map(sqlLiteral).join(', ');
 
-/** The native-id ownership rule (D-4) between fixed live and replay table aliases. */
+/**
+ * The native-id ownership rule between fixed live and replay table aliases: a
+ * CLI-lane or provider-session live row owns the replay rows whose native
+ * thread id equals its own (or its session id when it has no native thread
+ * id), so a turn recorded live and replayed from a transcript is billed once.
+ */
 export function nativeIdOwnsReplaySql(live: string, replay: string): string {
   return `${live}.producer IN (${NATIVE_ID_LIVE_PRODUCERS_SQL})
           AND (${live}.native_thread_id = ${replay}.native_thread_id

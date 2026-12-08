@@ -92,11 +92,11 @@ describe('planProviderReads', () => {
 });
 
 /**
- * Assumption A4: for the same source record, the live reader and the import
+ * For the same source record, the live reader and the import
  * collector report the same (native session id, turn time). The tail dedupe
  * matches a live row to its imported row on exactly that pair.
  */
-describe('A4: live reader and import collector turn identity', () => {
+describe('live reader and import collector turn identity', () => {
   let home: string;
   beforeEach(async () => { home = await fs.mkdtemp(path.join(os.tmpdir(), 'usage-a4-')); });
   afterEach(async () => { await fs.rm(home, { recursive: true, force: true }); });
@@ -186,7 +186,7 @@ function openCodeDriver(): TestDatabaseCtor | null {
     new Driver(':memory:').close();
     return Driver;
   } catch {
-    // degradation-audit: optional-capability - the native driver is not built for this runtime; the OpenCode A4 case skips.
+    // degradation-audit: optional-capability - the native driver is not built for this runtime; the OpenCode turn identity case skips.
     return null;
   }
 }

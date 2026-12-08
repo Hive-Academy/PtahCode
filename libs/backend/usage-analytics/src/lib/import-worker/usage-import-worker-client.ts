@@ -12,7 +12,8 @@
  *   60 s, and re-checks the roots at most every 10 min, sending `roots` when
  *   they changed.
  * - `onPassChanged` runs on main after 60 s without a data-changing pass, and
- *   at most once every 5 min (Revision 2, N3).
+ *   at most once every 5 min, so a long import does not refresh the UI after
+ *   every pass.
  * - `dispose()` posts `shutdown`, waits at most `exitWaitMs` for the exit,
  *   then kills the process. The host closes SQLite after it resolves.
  */

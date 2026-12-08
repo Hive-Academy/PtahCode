@@ -12,11 +12,11 @@ import { SessionStatsRepository } from './session-stats-repository';
 import { SqliteUsageCursorRepository } from './usage-cursor-repository';
 
 /**
- * ADVISORY perf spec for assumption A3 of the usage-import worker
- * (TASK_2026_2422, addendum W2): one collector chunk commit, including the
+ * ADVISORY perf spec for the usage-import worker (TASK_2026_2422): one
+ * collector chunk commit, including the
  * per-event replay demotion and the session aggregate rebuild, must stay short
  * enough that a main-thread writer waiting on `busy_timeout` does not notice.
- * Opt-in, never a CI gate. Run with:
+ * Opt-in: CI does not run it, and it is never a gate. Run with:
  *
  *   PTAH_PERF_SPECS=1 npx jest --config libs/backend/persistence-sqlite/jest.config.ts \
  *     --runInBand --coverage=false --runTestsByPath \
@@ -43,8 +43,8 @@ import { SqliteUsageCursorRepository } from './usage-cursor-repository';
  *
  * Only a generous ceiling is asserted (see `COMMIT_CEILING_MS`), so the spec
  * catches a pathological regression without flaking on a busy machine. The
- * p50/p95 lines it prints feed the W2 byte-budget rule (p95 above 50 ms lowers
- * `BYTE_BUDGET`), and the per-statement totals name what dominates a commit.
+ * p50/p95 lines it prints decide the chunk size (a p95 above 50 ms means the
+ * service's `BYTE_BUDGET` should shrink), and the per-statement totals name what dominates a commit.
  */
 
 const PERF_ENABLED = process.env['PTAH_PERF_SPECS'] === '1';
@@ -66,8 +66,8 @@ const SLOT_MS = 20_000;
 /** Half-width of a live row's coverage window. */
 const COVERAGE_HALF_MS = 5_000;
 /**
- * Regression ceiling for p95, NOT the A3 target (100 ms per commit, 50 ms for
- * the byte-budget rule): 1 ms per KiB of chunk. The first measurement
+ * Regression ceiling for p95, NOT the target (100 ms per commit, the worker's
+ * slow-commit warning; 50 ms for the chunk size): 1 ms per KiB of chunk. The first measurement
  * (2026-12, Windows dev laptop) was p95 about 13 s (Claude) and 15 s (Codex)
  * at 1 MiB, roughly 8 ms per event: the replay demotion was re-prepared per
  * event, its ownership probes walked every replay row of the session, and the
@@ -328,7 +328,7 @@ function percentile(sorted: readonly number[], fraction: number): number {
   return sorted[Math.min(sorted.length - 1, Math.ceil(fraction * sorted.length) - 1)];
 }
 
-perfDescribe('usage import commit perf (A3, advisory)', () => {
+perfDescribe('usage import commit perf (advisory)', () => {
   let dir: string;
   let opened: ReturnType<typeof openFileStore>;
   let targets: { claudeTargets: string[]; codexTargets: string[] };
@@ -391,11 +391,11 @@ perfDescribe('usage import commit perf (A3, advisory)', () => {
     const p95 = percentile(sorted, 0.95);
     const heaviest = [...statementMs.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5)
       .map(([sql, ms]) => `  ${(ms / RUNS).toFixed(1)} ms/commit  ${sql}`);
-    process.stdout.write(`[A3 perf] ${label} ${CHUNK_KIB} KiB chunk: ${events} events (${lineBytes} B/line), `
+    process.stdout.write(`[usage import perf] ${label} ${CHUNK_KIB} KiB chunk: ${events} events (${lineBytes} B/line), `
       + `${RUNS} runs on a ${SEED_ROWS}-row ledger, ${demotedTotal} chunk rows demoted; `
       + `p50=${p50.toFixed(1)} ms p95=${p95.toFixed(1)} ms `
       + `(min=${sorted[0].toFixed(1)} max=${sorted[sorted.length - 1].toFixed(1)})\n`
-      + `[A3 perf] heaviest statements:\n${heaviest.join('\n')}\n`);
+      + `[usage import perf] heaviest statements:\n${heaviest.join('\n')}\n`);
     // Half of each chunk lands inside a live coverage window and must be demoted.
     expect(demotedTotal).toBe(RUNS * Math.ceil(events / 2));
     expect(p95).toBeLessThan(COMMIT_CEILING_MS);

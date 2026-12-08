@@ -31,9 +31,9 @@ export function dayOf(ms: number): string {
 }
 
 /**
- * Statuses of the imported providers (D-7, W6). A live-mode provider reports
+ * Statuses of the imported providers, keyed by provider id. A live-mode provider reports
  * its live reader's status with the live-mode note. A ledger-mode provider
- * reports its `usage_import_status` row with the W6 notes, and turns partial
+ * reports its `usage_import_status` row with the import notes, and turns partial
  * when its live tail could not be read in full. Skipped records (for example
  * steps without token usage) are expected and never make a provider actionable.
  *

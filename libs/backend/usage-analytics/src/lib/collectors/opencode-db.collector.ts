@@ -77,6 +77,8 @@ interface Page extends ResumePoint {
   malformed: number;
   skipped: number;
   more: boolean;
+  /** The scan is held before an open message it cannot track; rows after it stay unread. */
+  held: boolean;
 }
 
 /**
@@ -133,6 +135,7 @@ export class OpenCodeDbCollector implements ImportCollector {
         lastEventKey: page.open.length > 0 ? `${OPEN_KEY_PREFIX}${page.open.join(',')}` : null,
       },
       more: page.more,
+      ...(page.held ? { incomplete: true } : {}),
       consumedBytes: page.rowsRead * ROW_BUDGET_BYTES,
       malformed: page.malformed,
       skipped: page.skipped,
@@ -150,7 +153,7 @@ function readPage(file: string, cursor: ReconciliationCursor | null, limit: numb
     db = new Driver(file, { readonly: true, fileMustExist: true, timeout: 0 });
     const hasMessages = db.prepare("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = 'message'").all().length > 0;
     if (!hasMessages) {
-      return { scan: 0, open: [], fingerprint: EMPTY_FINGERPRINT, events: [], rowsRead: 0, malformed: 0, skipped: 0, more: false };
+      return { scan: 0, open: [], fingerprint: EMPTY_FINGERPRINT, events: [], rowsRead: 0, malformed: 0, skipped: 0, more: false, held: false };
     }
     return readChunk(db, resumePoint(db, cursor), limit, classify);
   } catch (error: unknown) {
@@ -168,7 +171,7 @@ function resumePoint(db: Database, cursor: ReconciliationCursor | null): ResumeP
 }
 
 function readChunk(db: Database, start: ResumePoint, limit: number, classify: (raw: unknown) => RowOutcome | null): Page {
-  const page: Page = { scan: start.scan, open: [], fingerprint: EMPTY_FINGERPRINT, events: [], rowsRead: 0, malformed: 0, skipped: 0, more: false };
+  const page: Page = { scan: start.scan, open: [], fingerprint: EMPTY_FINGERPRINT, events: [], rowsRead: 0, malformed: 0, skipped: 0, more: false, held: false };
   // 1. Tracked open messages: a settled one is imported and counted now; a deleted one is dropped.
   if (start.open.length > 0) {
     const placeholders = start.open.map(() => '?').join(', ');
@@ -180,24 +183,24 @@ function readChunk(db: Database, start: ResumePoint, limit: number, classify: (r
     }
   }
   // 2. New rows after the scan high-water mark, within what the open re-read left of the page.
-  const remaining = limit - page.rowsRead;
-  if (remaining > 0) {
-    const rows = db.prepare(`${SELECT_ROWS} WHERE m.rowid > ? ORDER BY m.rowid LIMIT ?`).all(page.scan, remaining);
-    page.rowsRead += rows.length;
-    page.more = rows.length === remaining;
-    for (const raw of rows) {
-      const row = classify(raw);
-      if (!row) continue;
-      if (row.kind === 'open' && page.open.length >= MAX_OPEN_ROWS) {
-        // Too many open messages to track: hold the scan before this one until a tracked message settles.
-        page.more = false;
-        break;
-      }
-      settle(page, row);
-      page.scan = row.rowid;
+  // At least one new row is read, so a page the re-read used up still moves the scan forward
+  // instead of returning no progress, which the service would take as the end of the file.
+  const remaining = Math.max(1, limit - page.rowsRead);
+  const rows = db.prepare(`${SELECT_ROWS} WHERE m.rowid > ? ORDER BY m.rowid LIMIT ?`).all(page.scan, remaining);
+  page.rowsRead += rows.length;
+  page.more = rows.length === remaining;
+  for (const raw of rows) {
+    const row = classify(raw);
+    if (!row) continue;
+    if (row.kind === 'open' && page.open.length >= MAX_OPEN_ROWS) {
+      // Too many open messages to track: hold the scan before this one until a tracked
+      // message settles, and report the rows after it as unread rather than complete.
+      page.more = false;
+      page.held = true;
+      break;
     }
-  } else {
-    page.more = true;
+    settle(page, row);
+    page.scan = row.rowid;
   }
   page.fingerprint = page.scan === 0 ? EMPTY_FINGERPRINT : rowFingerprint(db, page.scan) ?? EMPTY_FINGERPRINT;
   return page;

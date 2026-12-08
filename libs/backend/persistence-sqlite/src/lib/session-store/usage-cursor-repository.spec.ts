@@ -265,3 +265,29 @@ describe('SqliteUsageCursorRepository', () => {
     } finally { raw.close(); }
   });
 });
+
+describe('usage write rollback', () => {
+  /** A connection whose writes fail with SQLITE_FULL and whose ROLLBACK then fails too, as after SQLite's own rollback. */
+  function failingStore() {
+    const db = {
+      exec: jest.fn((sql: string) => {
+        if (sql === 'ROLLBACK') throw new Error('cannot rollback - no transaction is active');
+      }),
+      prepare: jest.fn(() => {
+        throw Object.assign(new Error('database or disk is full'), { code: 'SQLITE_FULL' });
+      }),
+    };
+    const store = { ready: async () => db as unknown as SqliteDatabase };
+    const logger = { error: jest.fn() };
+    const stats = new SessionStatsRepository(store, logger);
+    return { db, logger, stats, cursors: new SqliteUsageCursorRepository(store, stats) };
+  }
+
+  it('rethrows the failed write, not the failed ROLLBACK, and logs the ROLLBACK failure', async () => {
+    const { db, logger, cursors } = failingStore();
+    await expect(cursors.commit(cursor, [replay])).rejects.toMatchObject({ code: 'SQLITE_FULL' });
+    expect(db.exec).toHaveBeenCalledWith('ROLLBACK');
+    expect(logger.error).toHaveBeenCalledTimes(1);
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('ROLLBACK'), expect.objectContaining({ message: 'cannot rollback - no transaction is active' }));
+  });
+});

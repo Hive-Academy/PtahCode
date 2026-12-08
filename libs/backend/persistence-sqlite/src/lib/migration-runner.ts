@@ -16,7 +16,7 @@
  * minimal `SqliteDatabase` shape so it can be unit-tested without a real
  * better-sqlite3 instance.
  */
-import type { Logger } from '@ptah-extension/vscode-core';
+import type { SessionStoreLogger } from './session-store-logger';
 import type { Migration } from './migrations';
 import type { SqliteDatabase } from './sqlite-connection.service';
 import { KEEP_BY_KIND, type IBackupService } from './backup.service';
@@ -51,7 +51,7 @@ export class SqliteMigrationRunner {
 
   constructor(
     private readonly db: SqliteDatabase,
-    private readonly logger: Pick<Logger, 'debug' | 'info' | 'warn' | 'error'>,
+    private readonly logger: SessionStoreLogger,
     private readonly backupService?: IBackupService,
     private readonly archiveRoot?: string,
     /** Monotonic clock in ms. Injectable so specs are deterministic. */
