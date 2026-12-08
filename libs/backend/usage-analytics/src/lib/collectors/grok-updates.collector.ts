@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -12,9 +13,9 @@ const TICKS_PER_MICRO_USD = GROK_TICKS_PER_USD / 1_000_000;
 
 /**
  * Replays Grok `sessions/<encoded cwd>/<session>/updates.jsonl` into the usage
- * ledger. Event keys use the turn's `prompt_id`, else the line's absolute start
- * offset in the file, so a re-read after a rewrite upserts instead of
- * duplicating; file mtime only fills `occurredAtMs` for records without a time.
+ * ledger. Event keys use the turn's `prompt_id`, else a hash of the line, so a
+ * re-read after a rewrite upserts instead of duplicating even when the rewrite
+ * moved the line; file mtime only fills `occurredAtMs` for records without a time.
  */
 export class GrokUpdatesCollector implements ImportCollector {
   readonly sourceId: ImportCollectorId = 'grok-updates';
@@ -54,7 +55,7 @@ export class GrokUpdatesCollector implements ImportCollector {
       if (parsed.kind === 'other') continue;
       malformed += parsed.malformedModels;
       if (!worktreePath || parsed.models.length === 0) { skipped++; continue; }
-      const turnKey = parsed.promptId ?? `@${offset}`;
+      const turnKey = parsed.promptId ?? lineKey(line);
       const occurredAtMs = parsed.recordTimestampMs ?? chunk.mtimeMs;
       for (const usage of parsed.models) {
         events.push(toContribution(sessionId, worktreePath, `grok:${sessionId}:${turnKey}:${usage.modelId}`, offset, occurredAtMs, usage));
@@ -76,6 +77,15 @@ export class GrokUpdatesCollector implements ImportCollector {
       skipped,
     };
   }
+}
+
+/**
+ * Key of a usage line without a `prompt_id`: its content, not its offset, which
+ * shifts when the file is rewritten. Two byte-identical lines (same usage and
+ * same time, or both without one) are one record re-emitted, and upsert as one.
+ */
+function lineKey(line: string): string {
+  return `#${createHash('sha256').update(line).digest('hex').slice(0, 16)}`;
 }
 
 function toContribution(sessionId: string, worktreePath: string, eventKey: string, offset: number, occurredAtMs: number, usage: GrokModelUsage): SessionUsageContribution {

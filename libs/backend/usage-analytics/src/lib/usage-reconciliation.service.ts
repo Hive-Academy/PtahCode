@@ -41,6 +41,19 @@ const CONTINUATION_MS = 2_001;
 const ACTIVE_IDLE_MS = 15 * 60_000;
 const QUIET_IDLE_MS = 60 * 60_000;
 const REFRESH_MIN_INTERVAL_MS = 60_000;
+/**
+ * A pass that found the ledger locked stops there and the next one starts after
+ * this delay, so a held lock costs one `busy_timeout` wait per pass, not one per file.
+ */
+const BUSY_RETRY_MS = 60_000;
+/**
+ * Consecutive passes whose commit found the ledger locked before the provider is
+ * stored as `error`. Three passes span about two minutes of `BUSY_RETRY_MS`, which a
+ * short write by another connection does not reach.
+ */
+const LEDGER_BUSY_ERROR_PASSES = 3;
+/** `cycleErrors` key of a ledger that stayed locked. */
+const LEDGER_BUSY_KEY = 'ledger';
 /** A completed import covers this far back from its first pass. */
 const IMPORT_HORIZON_MS = 90 * 24 * 60 * 60_000;
 const MAX_ERROR_LENGTH = 500;
@@ -97,16 +110,23 @@ function isDatabaseBusy(error: unknown): boolean {
     (error.code.startsWith('SQLITE_BUSY') || error.code.startsWith('SQLITE_LOCKED'));
 }
 
-/** A short, path-free reason for `usage_import_status.last_error`. */
-function failureReason(stage: string, error: unknown): string {
-  const code = typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
+function errorCode(error: unknown): string {
+  return typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
     ? error.code
     : error instanceof Error ? error.name : 'unknown error';
-  return `${stage} failed (${code})`.slice(0, MAX_ERROR_LENGTH);
+}
+
+/** A short, path-free reason for `usage_import_status.last_error`. */
+function failureReason(stage: string, error: unknown): string {
+  return `${stage} failed (${errorCode(error)})`.slice(0, MAX_ERROR_LENGTH);
 }
 
 interface FileScanResult {
   changed: boolean;
+  /** True when at least one chunk committed to the ledger. */
+  committed: boolean;
+  /** Path-free reason when a commit found the ledger locked; the scan stopped there. */
+  busy: string | null;
   bytes: number;
   complete: boolean;
   /** Path-free reason when the read failed other than by a concurrent change or deletion. */
@@ -131,6 +151,8 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
   private currentPass: Promise<void> | null = null;
   private followUp = false;
   private passIncomplete = false;
+  /** The pass stopped because the ledger was locked. */
+  private passBusy = false;
   private idleTimer: NodeJS.Timeout | null = null;
   private firstTimer: NodeJS.Timeout | null = null;
   private refreshTimer: NodeJS.Timeout | null = null;
@@ -157,6 +179,8 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
   /** Collectors whose stored status is `missing`; the first file found moves them to `importing`. */
   private readonly missingCollectors = new Set<number>();
   private readonly observed = new Set<number>();
+  /** Consecutive passes, per collector, whose ledger commit found the database locked. */
+  private readonly busyPasses = new Map<number, number>();
 
   constructor(
     @inject(USAGE_RECONCILIATION_TOKENS.CLAUDE_COLLECTOR) claude: ReconciliationCollector,
@@ -248,6 +272,7 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
   private async runPass(): Promise<void> {
     this.running = true;
     this.passIncomplete = false;
+    this.passBusy = false;
     const passStartedAt = Date.now();
     let changed = false;
     try {
@@ -279,7 +304,7 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
           this.followUp = false;
           this.requestPass();
         } else {
-          const delay = this.passIncomplete ? CONTINUATION_MS : changed ? ACTIVE_IDLE_MS : this.idleDelayMs;
+          const delay = this.passBusy ? BUSY_RETRY_MS : this.passIncomplete ? CONTINUATION_MS : changed ? ACTIVE_IDLE_MS : this.idleDelayMs;
           this.idleDelayMs = changed ? ACTIVE_IDLE_MS : QUIET_IDLE_MS;
           this.idleTimer = setTimeout(() => this.requestPass(), delay);
           this.idleTimer.unref();
@@ -307,6 +332,12 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
         changed = result.changed;
         // Stopped mid-file: keep the saved key, so the next start re-reads from the cursor.
         if (!this.started) return changed;
+        await this.noteLedgerWrites(source, result);
+        if (result.busy !== null) {
+          await this.noteFileResult(source, canonical, result, true);
+          await this.stopOnBusy();
+          return changed;
+        }
         if (!result.complete && result.bytes >= PASS_BYTE_BUDGET) {
           const pendingPasses = (this.discoveryKey.pendingPasses ?? 0) + 1;
           const stillPending = pendingPasses < MAX_PENDING_PASSES;
@@ -368,6 +399,14 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
             if (!this.started) return changed;
             spentBytes += result.bytes;
             changed = result.changed || changed;
+            await this.noteLedgerWrites(index, result);
+            if (result.busy !== null) {
+              // Revisit this file first: its uncommitted chunk is the next one to import.
+              await this.noteFileResult(index, canonical, result, true);
+              this.discoveryKey = { source: index, root, file, pending: true, pendingPasses: 0 };
+              await this.stopOnBusy();
+              return changed;
+            }
             const pending = !result.complete && spentBytes >= PASS_BYTE_BUDGET;
             await this.noteFileResult(index, canonical, result, pending);
             if (pending) {
@@ -529,6 +568,51 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
     if (!result.complete && !pending) this.cycleIncomplete.add(index);
   }
 
+  /**
+   * Counts consecutive passes whose commit found the ledger locked. A provider
+   * still locked out after `LEDGER_BUSY_ERROR_PASSES` passes is logged and
+   * stored as `error`, so a stuck writer shows instead of an endless `importing`.
+   * A successful commit clears the count and that error.
+   */
+  private async noteLedgerWrites(index: number, result: FileScanResult): Promise<void> {
+    if (result.committed) {
+      this.busyPasses.delete(index);
+      await this.clearImportError(index, LEDGER_BUSY_KEY);
+    }
+    if (result.busy === null) return;
+    const passes = (this.busyPasses.get(index) ?? 0) + 1;
+    this.busyPasses.set(index, passes);
+    if (passes < LEDGER_BUSY_ERROR_PASSES) return;
+    if (passes === LEDGER_BUSY_ERROR_PASSES) {
+      this.logger.warn(`Usage ledger stayed locked for ${passes} passes of ${this.collectors[index].sourceId}; ` +
+        'another connection is holding the write lock');
+    }
+    try {
+      await this.recordImportError(index, LEDGER_BUSY_KEY, result.busy);
+    } catch (error: unknown) {
+      if (!isDatabaseBusy(error)) throw error;
+      // A locked status write is retried by every later locked pass; the
+      // warning above is already logged.
+      this.logger.debug('Usage import status write found the ledger locked');
+    }
+  }
+
+  /**
+   * Ends a pass whose commit found the ledger locked. The discovery key keeps
+   * the locked file, and the next pass starts after `BUSY_RETRY_MS`.
+   */
+  private async stopOnBusy(): Promise<void> {
+    this.passBusy = true;
+    try {
+      await this.saveDiscoveryKey();
+    } catch (error: unknown) {
+      if (!isDatabaseBusy(error)) throw error;
+      // The in-memory key still names the locked file, so this process
+      // resumes there; after a restart the last saved key is used.
+      this.logger.debug('Usage reconciliation could not save its discovery key while the ledger was locked');
+    }
+  }
+
   /** Stores `error` and keeps `caughtUpAtMs` and `lastPassAtMs` (the patch omits them). */
   private async recordImportError(index: number, key: string, reason: string): Promise<void> {
     if (index < FIRST_IMPORT_INDEX) return;
@@ -597,6 +681,8 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
   private async scanFile(collector: ReconciliationCollector, file: string, remainingBytes: number): Promise<FileScanResult> {
     let cursor = await this.cursors.load(collector.sourceId, file);
     let changed = false;
+    let committed = false;
+    let busy: string | null = null;
     let bytes = 0;
     let complete = false;
     let failure: string | null = null;
@@ -606,6 +692,7 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
       try {
         const chunk = await collector.collect(file, cursor, Math.min(BYTE_BUDGET, remainingBytes - bytes));
         await this.cursors.commit(chunk.next, chunk.events);
+        committed = true;
         changed = changed || chunk.events.length > 0;
         malformed += chunk.malformed ?? 0;
         skipped += chunk.skipped ?? 0;
@@ -623,7 +710,10 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
         if (!this.started) break;
         if (isFileChanged(error)) this.logger.debug('Usage source changed during read; retrying later');
         else if (isMissing(error)) this.logger.debug('Usage source disappeared during read');
-        else if (isDatabaseBusy(error)) this.logger.debug('Usage ledger was busy; retrying the chunk on a later pass');
+        else if (isDatabaseBusy(error)) {
+          busy = `Usage ledger is locked by another connection (${errorCode(error)})`;
+          this.logger.debug('Usage ledger was busy; retrying the chunk on a later pass');
+        }
         else {
           failure = failureReason('File read', error);
           this.logger.warn(`Usage reconciliation file scan failed at ${file}:${cursor?.byteOffset ?? 0}`, error);
@@ -631,6 +721,6 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
         break;
       }
     }
-    return { changed, bytes, complete, failure, malformed, skipped };
+    return { changed, committed, busy, bytes, complete, failure, malformed, skipped };
   }
 }

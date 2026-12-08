@@ -865,6 +865,60 @@ describe('usage reconciliation import collectors', () => {
     service.stop();
   });
 
+  it('stops a pass at the first locked commit and stores error once the ledger stays locked for three passes', async () => {
+    const { store, statuses } = memoryStore();
+    const grok = importCollector('grok-updates', { '/grok': ['/grok/a.jsonl', '/grok/b.jsonl'] });
+    const locked = () => Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+    store.commit.mockRejectedValueOnce(locked()).mockRejectedValueOnce(locked()).mockRejectedValueOnce(locked());
+    const { service, logger } = importFixture([grok], store);
+    service.start();
+    await flush();
+    // The second file is not tried against a locked ledger in the same pass.
+    expect(grok.collect.mock.calls.map(([path]) => path)).toEqual(['/grok/b.jsonl']);
+    expect(statuses.get('grok-updates')).toMatchObject({ state: 'importing', lastError: null });
+
+    await jest.advanceTimersByTimeAsync(60_000);
+    await flush();
+    // The next pass starts at the locked file again.
+    expect(grok.collect.mock.calls.map(([path]) => path)).toEqual(['/grok/b.jsonl', '/grok/b.jsonl']);
+    expect(statuses.get('grok-updates')?.state).toBe('importing');
+    expect(logger.warn).not.toHaveBeenCalled();
+
+    await jest.advanceTimersByTimeAsync(60_000);
+    await flush();
+    expect(statuses.get('grok-updates')).toMatchObject({ state: 'error', lastError: 'Usage ledger is locked by another connection (SQLITE_BUSY)' });
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+
+    // The lock is released: the commit succeeds, the error clears and the cycle completes.
+    await jest.advanceTimersByTimeAsync(60_000);
+    await flush();
+    await jest.advanceTimersByTimeAsync(5_000);
+    await flush();
+    expect(statuses.get('grok-updates')).toMatchObject({ state: 'caught-up', lastError: null });
+    service.stop();
+  });
+
+  it('restarts the locked-pass count after a successful commit', async () => {
+    const { store, statuses } = memoryStore();
+    const grok = importCollector('grok-updates', { '/grok': ['/grok/a.jsonl'] });
+    const locked = () => Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+    store.commit.mockRejectedValueOnce(locked()).mockRejectedValueOnce(locked())
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(locked()).mockRejectedValueOnce(locked());
+    const { service } = importFixture([grok], store);
+    service.start();
+    // Locked retries come a minute apart; after the successful commit the next pass waits the idle delay.
+    for (let minute = 0; minute < 180 && store.commit.mock.calls.length < 6; minute++) {
+      await flush();
+      await jest.advanceTimersByTimeAsync(60_000);
+    }
+    await flush();
+    expect(store.commit.mock.calls.length).toBeGreaterThanOrEqual(6);
+    expect(store.saveImportStatus.mock.calls.map(([, patch]) => patch.state)).not.toContain('error');
+    expect(statuses.get('grok-updates')?.state).toBe('caught-up');
+    service.stop();
+  });
+
   it('lets stop() end the pass in flight at its chunk boundary and whenIdle() wait for it', async () => {
     const { store, statuses } = memoryStore();
     let release: () => void = () => undefined;

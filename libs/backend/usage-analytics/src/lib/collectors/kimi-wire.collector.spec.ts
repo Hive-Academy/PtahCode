@@ -252,6 +252,8 @@ describe('KimiWireCollector', () => {
   it('holds the cursor while the session is not indexed yet and imports its turns once it is', async () => {
     await writeIndex([]);
     const file = await writeWire('session_late', [metadata, ...fullTurn(0, 'p0'), ...fullTurn(1, 'p1')]);
+    // Held turns leave the file incomplete, so the provider cannot be reported caught up meanwhile.
+    expect(await collector.collect(file, null, 1024 * 1024)).toMatchObject({ events: [], more: false, incomplete: true });
     const ledger = new FakeLedger();
     await ledger.importFile(collector, file);
     expect(ledger.rows.size).toBe(0);
@@ -289,6 +291,63 @@ describe('KimiWireCollector', () => {
     expect([...ledger.rows.values()].map((row) => row.eventKey)).toEqual([`kimi:session_huge:p1:${model}`]);
     expect(ledger.skipped).toBe(1);
     expect(ledger.tokens()).toBe(11 + 4);
+  });
+
+  it('skips an oversized turn still being written whole, without importing its later lines as a fragment', async () => {
+    const pad = 'x'.repeat(600 * 1024);
+    const huge = Array.from({ length: Math.ceil(KIMI_MAX_TURN_BYTES / pad.length) + 1 }, (_, index) => ({ ...usage(at + index + 1), pad }));
+    const file = await indexedSession('session_growing', [metadata, prompt(0, 'p0'), ...huge]);
+    const ledger = new FakeLedger();
+    await ledger.importFile(collector, file);
+    expect(ledger.rows.size).toBe(0);
+    expect(ledger.skipped).toBe(1);
+
+    // The turn goes on: its remaining usage and completion arrive, then a normal turn.
+    await fs.appendFile(file, jsonl([usage(at + 40), usage(at + 41), end(0, at + 50), complete('p0', at + 60)]));
+    await ledger.importFile(collector, file);
+    expect(ledger.rows.size).toBe(0);
+    await fs.appendFile(file, jsonl(fullTurn(1, 'p1')));
+    await ledger.importFile(collector, file);
+    expect([...ledger.rows.values()].map((row) => row.eventKey)).toEqual([`kimi:session_growing:p1:${model}`]);
+    expect(ledger.tokens()).toBe(11 + 4);
+    expect(ledger.skipped).toBe(1);
+    expect(ledger.cursors.get(file)?.byteOffset).toBe((await fs.stat(file)).size);
+  });
+
+  it('reads an open turn larger than the budget once, and not again while the log is unchanged', async () => {
+    const pad = 'x'.repeat(100 * 1024);
+    const records = [metadata, ...fullTurn(0, 'p0'), prompt(1, 'p1'), ...Array.from({ length: 4 }, (_, index) => ({ ...usage(at + 101 + index), pad }))];
+    const file = await indexedSession('session_open_big', records);
+    const first = await collector.collect(file, null, 256 * 1024);
+    expect(first.events.map((event) => event.eventKey)).toEqual([`kimi:session_open_big:p0:${model}`]);
+    const openAt = first.next.byteOffset;
+    const size = (await fs.stat(file)).size;
+
+    const held = await collector.collect(file, first.next, 256 * 1024);
+    expect(held.next.byteOffset).toBe(openAt);
+    expect(held.consumedBytes).toBeGreaterThan(size - openAt);
+
+    const again = await collector.collect(file, held.next, 256 * 1024);
+    expect(again).toMatchObject({ events: [], more: false, consumedBytes: 0 });
+    expect(again.next).toEqual(held.next);
+
+    await fs.appendFile(file, jsonl([end(1, at + 120), complete('p1', at + 130)]));
+    const done = await collector.collect(file, again.next, 256 * 1024);
+    expect(done.events.map((event) => event.eventKey)).toEqual([`kimi:session_open_big:p1:${model}`]);
+    // One whole-turn read, not a budget read followed by a whole-turn read.
+    expect(done.consumedBytes).toBe((await fs.stat(file)).size - openAt);
+  });
+
+  it('counts a malformed session state once per file read, not once per chunk', async () => {
+    const records = [metadata, ...fullTurn(0, 'p0'), ...fullTurn(1, 'p1'), ...fullTurn(2, 'p2')];
+    const file = await indexedSession('session_chunks', records);
+    // A state file naming another session is malformed; the index entry resolves the workspace.
+    await fs.writeFile(path.join(sessionDir('session_chunks'), 'state.json'), JSON.stringify({ version: 2, id: 'session_other', cwd }));
+    const ledger = new FakeLedger();
+    await ledger.importFile(collector, file, Buffer.byteLength(jsonl(records.slice(0, 5))));
+    expect(ledger.chunks).toBeGreaterThan(1);
+    expect(ledger.rows.size).toBe(3);
+    expect(ledger.malformed).toBe(1);
   });
 
   it('charges a reset re-read its whole span against the pass budget', async () => {

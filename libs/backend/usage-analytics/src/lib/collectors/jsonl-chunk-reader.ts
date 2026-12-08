@@ -47,8 +47,9 @@ export type JsonlCursorPosition = Pick<ReconciliationCursor, 'sourcePath' | 'fin
  * Picks how many leading lines of a read to consume. `nextOffset` then stops at
  * the first unconsumed line, and `fingerprint` is taken there while the file is
  * still open, so the stored cursor and its fingerprint describe the same bytes.
+ * `startOffset` differs from the cursor's offset when the read restarted at 0.
  */
-export type JsonlConsume = (lines: readonly JsonlLine[], read: { more: boolean; mtimeMs: number }) => number;
+export type JsonlConsume = (lines: readonly JsonlLine[], read: { more: boolean; mtimeMs: number; startOffset: number }) => number;
 
 /**
  * Reads the complete lines of an append-only JSONL file from a byte cursor.
@@ -83,7 +84,7 @@ export async function readJsonlChunk(
     let lines: readonly JsonlLine[] = read.lines;
     let nextOffset = read.nextOffset;
     if (consume) {
-      const kept = Math.max(0, Math.min(lines.length, Math.floor(consume(lines, { more, mtimeMs }))));
+      const kept = Math.max(0, Math.min(lines.length, Math.floor(consume(lines, { more, mtimeMs, startOffset }))));
       if (kept < lines.length) {
         nextOffset = lines[kept].offset;
         lines = lines.slice(0, kept);

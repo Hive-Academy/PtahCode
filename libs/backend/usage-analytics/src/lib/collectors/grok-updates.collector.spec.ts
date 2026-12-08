@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -110,31 +111,33 @@ describe('GrokUpdatesCollector', () => {
     expect(appended.events.map((event) => event.eventKey)).toEqual(['grok:sess-1:p2:grok-4']);
   });
 
-  it('keys records without prompt or time by absolute line offset, so a rewrite with a new mtime adds no rows', async () => {
+  it('keys records without prompt or time by line content, so a rewrite that moves them adds no rows', async () => {
     const lines = [turn({ prompt: 'p1', timestamp: 1_000 }), turn({}), turn({ models: { 'grok-4': { inputTokens: 30, outputTokens: 3 } } })];
     const file = await sessionFile('sess-1', lines);
     const firstMtime = new Date('2026-10-01T00:00:00Z');
     await fs.utimes(file, firstMtime, firstMtime);
     const ledger = new FakeLedger();
-    // A tiny budget forces one line per chunk: offsets must stay absolute across chunks.
+    // A tiny budget forces one line per chunk.
     await ledger.importFile(collector, file, 1);
     const firstKeys = [...ledger.rows.keys()].sort();
-    const secondOffset = Buffer.byteLength(lines[0]) + 1;
-    const thirdOffset = secondOffset + Buffer.byteLength(lines[1]) + 1;
-    expect(firstKeys).toEqual([`sess-1\0grok:sess-1:@${secondOffset}:grok-4`, `sess-1\0grok:sess-1:@${thirdOffset}:grok-4`, 'sess-1\0grok:sess-1:p1:grok-4'].sort());
-    expect(ledger.rows.get(`sess-1\0grok:sess-1:@${secondOffset}:grok-4`)?.occurredAtMs).toBe(firstMtime.getTime());
+    const hashKey = (line: string) => `sess-1\0grok:sess-1:#${createHash('sha256').update(line).digest('hex').slice(0, 16)}:grok-4`;
+    expect(firstKeys).toEqual([hashKey(lines[1]), hashKey(lines[2]), 'sess-1\0grok:sess-1:p1:grok-4'].sort());
+    expect(ledger.rows.get(hashKey(lines[1]))?.occurredAtMs).toBe(firstMtime.getTime());
 
     // Same content, same first line, new mtime: the cursor resumes and nothing is duplicated.
-    await fs.writeFile(file, lines.map((line) => `${line}\n`).join(''));
+    await fs.writeFile(file, lines.map((line) => `${line}
+`).join(''));
     const secondMtime = new Date('2026-11-15T00:00:00Z');
     await fs.utimes(file, secondMtime, secondMtime);
     await ledger.importFile(collector, file);
     expect(ledger.rows.size).toBe(3);
 
-    // A full re-read from offset 0 upserts onto the same keys.
-    ledger.cursors.delete(file);
+    // A rewrite that inserts a line moves the others: the read restarts at 0 and upserts onto the same keys.
+    await fs.writeFile(file, [lines[0], turn({ prompt: 'p0', timestamp: 500 }), lines[1], lines[2]].map((line) => `${line}
+`).join(''));
     await ledger.importFile(collector, file);
-    expect([...ledger.rows.keys()].sort()).toEqual(firstKeys);
+    expect([...ledger.rows.keys()].sort()).toEqual([...firstKeys, 'sess-1\0grok:sess-1:p0:grok-4'].sort());
+    expect(ledger.rows.size).toBe(4);
     for (const key of ledger.rows.keys()) {
       expect(key).not.toContain(String(firstMtime.getTime()));
       expect(key).not.toContain(String(secondMtime.getTime()));

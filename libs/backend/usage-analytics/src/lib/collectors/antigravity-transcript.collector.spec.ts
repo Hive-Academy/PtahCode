@@ -217,7 +217,8 @@ describe('AntigravityTranscriptCollector', () => {
     const first = await collector.collect(file, null, 1024 * 1024);
     await fs.appendFile(file, `${modelStep(1)}\n`);
     const held = await collector.collect(file, first.next, 1024 * 1024);
-    expect(held).toMatchObject({ events: [], more: false, skipped: 0 });
+    // The held steps leave the file incomplete, so the provider cannot be reported caught up meanwhile.
+    expect(held).toMatchObject({ events: [], more: false, incomplete: true, skipped: 0 });
     expect(held.next).toMatchObject({ byteOffset: first.next.byteOffset, fingerprint: first.next.fingerprint });
   });
 

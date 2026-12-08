@@ -16,6 +16,7 @@ import {
   type UsageImportService,
   SHUTDOWN_DRAIN_MS,
 } from './usage-import-worker-runtime';
+import { USAGE_IMPORT_WORKER_EXIT_WAIT_MS } from './usage-import-worker-client';
 
 const { setImmediate: realImmediate } = jest.requireActual<typeof import('node:timers')>('node:timers');
 
@@ -253,6 +254,10 @@ describe('UsageImportWorkerRuntime', () => {
     await flush();
     expect(fixture.close).toHaveBeenCalledTimes(1);
     expect(fixture.posted.at(-1)).toEqual({ type: 'stopped' });
+  });
+
+  it('keeps the drain limit a full second inside the host exit wait, for the close and the stopped post', () => {
+    expect(USAGE_IMPORT_WORKER_EXIT_WAIT_MS - SHUTDOWN_DRAIN_MS).toBeGreaterThanOrEqual(1_000);
   });
 
   it('closes after the drain limit when the pass in flight does not finish', async () => {

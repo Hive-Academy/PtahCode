@@ -110,7 +110,9 @@ export class AntigravityTranscriptCollector implements ImportCollector {
 
   /**
    * Keeps the cursor where this read began: the conversation's workspace may
-   * not be recorded yet, and a later pass imports these steps once it is.
+   * not be recorded yet, and a later pass imports these steps once it is. The
+   * file is `incomplete` meanwhile, so the provider cannot be caught up while
+   * its steps are held.
    */
   private hold(file: string, cursor: ReconciliationCursor | null, chunk: JsonlChunk): CollectResult {
     return {
@@ -124,6 +126,7 @@ export class AntigravityTranscriptCollector implements ImportCollector {
         lastEventKey: chunk.startOffset === cursor?.byteOffset ? cursor.lastEventKey : null,
       },
       more: false,
+      incomplete: true,
       consumedBytes: chunk.readBytes,
       // The held lines are read again, so nothing is counted for them yet.
       malformed: 0,

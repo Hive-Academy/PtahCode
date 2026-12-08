@@ -36,10 +36,13 @@ const LOG_PREFIX = '[usage-import-worker]';
 /** A commit that holds the write lock longer than this is logged: the host's writers wait that long. */
 export const SLOW_COMMIT_MS = 100;
 /**
- * How long `shutdown` waits for the pass in flight before it closes anyway. It
- * stays under the host's 2 s exit wait, so `stopped` is still posted in time.
+ * How long `shutdown` waits for the pass in flight before it closes anyway. The
+ * host waits `USAGE_IMPORT_WORKER_EXIT_WAIT_MS` (2 s) for the exit,
+ * and after the drain the worker still closes the database, whose WAL checkpoint
+ * can take a few hundred milliseconds, then posts `stopped`. Drain plus close
+ * plus post must fit in that 2 s; 1 s of drain leaves about half a second spare.
  */
-export const SHUTDOWN_DRAIN_MS = 1_500;
+export const SHUTDOWN_DRAIN_MS = 1_000;
 
 /** The current provider roots; replaced whenever the host sends `roots`. */
 export interface UsageImportRootsHolder {

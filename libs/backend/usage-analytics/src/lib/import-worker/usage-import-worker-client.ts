@@ -48,6 +48,9 @@ export const USAGE_IMPORT_ROOTS_CHECK_INTERVAL_MS = 10 * 60_000;
 export const USAGE_IMPORT_PASS_QUIET_MS = 60_000;
 export const USAGE_IMPORT_PASS_CALLBACK_MIN_INTERVAL_MS = 5 * 60_000;
 
+/** How long `dispose()` waits for the worker to exit by default. */
+export const USAGE_IMPORT_WORKER_EXIT_WAIT_MS = 2_000;
+
 export interface UsageImportWorkerClientOptions {
   /** Runs on main after data-changing passes settle (repository identity backfill). */
   readonly onPassChanged?: () => void;
@@ -107,7 +110,7 @@ export class UsageImportWorkerClient
     private readonly logger: UsageImportWorkerLogger,
     private readonly options: UsageImportWorkerClientOptions = {},
   ) {
-    this.exitWaitMs = options.exitWaitMs ?? 2_000;
+    this.exitWaitMs = options.exitWaitMs ?? USAGE_IMPORT_WORKER_EXIT_WAIT_MS;
   }
 
   /** Fork the worker. No-op once started or disposed. */
