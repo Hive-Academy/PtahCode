@@ -1783,8 +1783,29 @@ edits `api-key.strategy.ts:594-597`, `:607-608` or `:652-653`.**
 - **Depends on**: B2. Benefits from B6/B7 but does not require them. **Serialize with B7** — both
   edit `opencode-cli.adapter.ts` and `pi-cli.adapter.ts` (see B7's corrected dependency note).
 
-  **PRECONDITION (R-K / SR-2, blocking)**: **the antigravity config-home variable is UNCONFIRMED and
-  must be resolved before B9 starts, not assumed.** Revision 2 searched `libs/` for
+  **PRECONDITION (R-K / SR-2) — RESOLVED 2026-12-08, see D-047. The row is closed: there is no
+  antigravity config-home variable to thread.** The vendor documentation the adapter already cites
+  (`antigravity-cli.adapter.ts:26` → <https://antigravity.google/docs/cli/reference>, plus
+  `/docs/settings?tab=cli` and `/docs/install`) documents a **fixed** config home —
+  `~/.gemini/antigravity-cli/settings.json`, keybindings beside it, hooks and MCP config under
+  `~/.gemini/config/` — and credentials in **the OS keyring**, with no variable or flag that
+  relocates any of them. The only path-related control is the `--log-file` flag, which is not an
+  env var and moves only the log. So the first horn of the dilemma below holds: `agy` honours no
+  home variable, nothing is threaded for it, and `provider-owner.resolver.ts:652`'s bare
+  `join(homedir(), '.gemini')` is **not** the latent bug the dilemma's second horn feared — it
+  points into the documented tree. B9 keeps the `GROK_HOME` / `KIMI_CODE_HOME` / `CLAUDE_CONFIG_DIR`
+  threading and the `openCodeDataDir()` function call, and adds nothing for antigravity.
+
+  *Separate finding from the same evidence, NOT part of B9 (recorded in D-047):* the docs name
+  `GOOGLE_GEMINI_BASE_URL` as agy's custom-endpoint variable, and that name appears **nowhere** in
+  this repository. Ptah therefore never writes it — no leak — and a user's shell value reaches an
+  agy lane untouched, which is the O-7 behaviour the user chose. The gap is only that a Ptah-resolved
+  antigravity route could not override a shell value, since the name is not in the strip set. Do not
+  add it inside B9; it is a follow-up.
+
+  <details><summary>Original dilemma, kept for the audit trail</summary>
+
+  Revision 2 searched `libs/` for
   `ANTIGRAVITY_HOME`, `GEMINI_HOME`, `ANTIGRAVITY_CONFIG`, `GEMINI_CONFIG_DIR` and
   `ANTIGRAVITY_DATA`: **zero matches.** `provider-owner.resolver.ts:652` falls through to
   `join(homedir(), '.gemini')` **with no env var at all** — unlike the grok (`:648`) and kimi
@@ -1794,6 +1815,8 @@ edits `api-key.strategy.ts:594-597`, `:607-608` or `:652-653`.**
   **What would confirm it**: the installed antigravity CLI's own documentation or `--help`, the same
   way `kimi-cli-usage.source.ts:74-75` records that `KIMI_CODE_HOME` was "verified against the
   installed CLI". Do not guess a name.
+
+  </details>
 - **Verify**: `npm run verify -- --related -p @ptah-extension/cli-agent-runtime` then
   `npm run verify -- -t lint,typecheck -p @ptah-extension/cli-agent-runtime,@ptah-extension/acp-runtime`.
 - **Accept**:
