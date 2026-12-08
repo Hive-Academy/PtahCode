@@ -1447,4 +1447,69 @@ describe('AuthManager', () => {
       expect(result.errorMessage).not.toMatch(/Settings|tab/i);
     });
   });
+
+  // ---------------------------------------------------------------------------
+  // The strategy's return value is the authoritative env channel (issue #1715).
+  //
+  // Strategies no longer write `process.env`; they return what they resolved
+  // and mirror it into the carrier. These tests pin the manager's half of that
+  // contract, so the strategy-side mirror writes can be deleted later without
+  // any consumer of `getAuthEnv()` noticing.
+  // ---------------------------------------------------------------------------
+
+  describe('resolved provider env', () => {
+    it('merges the strategy return value into the carrier it hands out', async () => {
+      const { manager, strategies } = makeManager();
+      // Note this mock writes NOTHING into `context.authEnv` — it only
+      // returns. If the manager relied on the mirror write, this fails.
+      strategies.apiKey.configure.mockResolvedValueOnce({
+        configured: true,
+        details: ['API key from SecretStorage'],
+        providerEnv: {
+          ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic',
+          ANTHROPIC_AUTH_TOKEN: 'stored-zai-key',
+        },
+      });
+
+      await manager.configureAuthentication('apiKey');
+
+      expect(manager.getAuthEnv().ANTHROPIC_BASE_URL).toBe(
+        'https://api.z.ai/api/anthropic',
+      );
+      expect(manager.getAuthEnv().ANTHROPIC_AUTH_TOKEN).toBe('stored-zai-key');
+    });
+
+    it('agrees with the mirror write rather than fighting it', async () => {
+      const { manager, strategies } = makeManager();
+      // What a real strategy does: mirror AND return the same values. The
+      // merge must be idempotent, not order-dependent.
+      strategies.apiKey.configure.mockImplementationOnce(async (ctx) => {
+        ctx.authEnv.ANTHROPIC_API_KEY = 'sk-ant-api03-key';
+        return {
+          configured: true,
+          details: ['API key from SecretStorage'],
+          providerEnv: { ANTHROPIC_API_KEY: 'sk-ant-api03-key' },
+        };
+      });
+
+      await manager.configureAuthentication('apiKey');
+
+      expect(manager.getAuthEnv().ANTHROPIC_API_KEY).toBe('sk-ant-api03-key');
+    });
+
+    it('leaves the carrier alone when a strategy resolves no variables', async () => {
+      // The Claude CLI reads its own credential store, so it returns no
+      // `providerEnv` at all. Absence must not be read as "clear the carrier".
+      const { manager, strategies } = makeManager();
+      strategies.cli.configure.mockResolvedValueOnce({
+        configured: true,
+        details: ['Claude CLI session'],
+      });
+
+      const result = await manager.configureAuthentication('claudeCli');
+
+      expect(result.configured).toBe(true);
+      expect(manager.getAuthEnv().ANTHROPIC_API_KEY).toBeUndefined();
+    });
+  });
 });

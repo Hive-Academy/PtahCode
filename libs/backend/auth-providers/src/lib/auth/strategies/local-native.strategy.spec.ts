@@ -224,6 +224,11 @@ describe('LocalNativeStrategy', () => {
         supported: true,
       });
 
+      // The user's own shell values, which this configure must not disturb
+      // (GitHub issue #1715). Before B6 the daemon branch overwrote both.
+      process.env['ANTHROPIC_BASE_URL'] = 'https://user-own.invalid';
+      process.env['ANTHROPIC_AUTH_TOKEN'] = 'user-own-token';
+
       const ctx = makeContext('ollama');
       const result = await harness.strategy.configure(ctx);
 
@@ -232,9 +237,16 @@ describe('LocalNativeStrategy', () => {
       expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe(
         OLLAMA_AUTH_TOKEN_PLACEHOLDER,
       );
-      expect(process.env['ANTHROPIC_AUTH_TOKEN']).toBe(
-        OLLAMA_AUTH_TOKEN_PLACEHOLDER,
+      // Returned as well as mirrored into the carrier.
+      expect(result.providerEnv).toEqual({
+        ANTHROPIC_BASE_URL: ctx.authEnv.ANTHROPIC_BASE_URL,
+        ANTHROPIC_AUTH_TOKEN: OLLAMA_AUTH_TOKEN_PLACEHOLDER,
+      });
+      // ...and the user's globals are untouched.
+      expect(process.env['ANTHROPIC_BASE_URL']).toBe(
+        'https://user-own.invalid',
       );
+      expect(process.env['ANTHROPIC_AUTH_TOKEN']).toBe('user-own-token');
 
       expect(harness.providerModels.switchActiveProvider).toHaveBeenCalledWith(
         'ollama',

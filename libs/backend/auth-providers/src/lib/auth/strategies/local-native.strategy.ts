@@ -33,6 +33,7 @@ import {
   getProviderBaseUrl,
   OLLAMA_CLOUD_DIRECT_BASE_URL,
 } from '@ptah-extension/shared';
+import type { AuthEnv } from '@ptah-extension/shared';
 
 @injectable()
 export class LocalNativeStrategy implements IAuthStrategy {
@@ -138,10 +139,15 @@ export class LocalNativeStrategy implements IAuthStrategy {
         }`,
       );
     }
-    authEnv.ANTHROPIC_BASE_URL = baseUrl;
-    authEnv.ANTHROPIC_AUTH_TOKEN = OLLAMA_AUTH_TOKEN_PLACEHOLDER;
-    process.env['ANTHROPIC_BASE_URL'] = baseUrl;
-    process.env['ANTHROPIC_AUTH_TOKEN'] = OLLAMA_AUTH_TOKEN_PLACEHOLDER;
+    // The placeholder pair used to be written globally as well (GitHub issue
+    // #1715). The token is not a secret — the local daemon ignores it — but
+    // the pair still routed every unrelated child of this host at the Ollama
+    // daemon, and overwrote whatever the user had exported themselves.
+    const resolved: Readonly<AuthEnv> = {
+      ANTHROPIC_BASE_URL: baseUrl,
+      ANTHROPIC_AUTH_TOKEN: OLLAMA_AUTH_TOKEN_PLACEHOLDER,
+    };
+    Object.assign(authEnv, resolved);
     this.providerModels.switchActiveProvider(providerId);
     if (providerId === 'ollama-cloud') {
       this.providerModels.registerDynamicFetcher(providerId, () =>
@@ -192,6 +198,7 @@ export class LocalNativeStrategy implements IAuthStrategy {
     return {
       configured: true,
       details: [`${providerName} (Anthropic-native at ${baseUrl})`],
+      providerEnv: resolved,
     };
   }
 
@@ -211,9 +218,12 @@ export class LocalNativeStrategy implements IAuthStrategy {
     // every child process the host spawns, and left it where a later
     // configuration of an unrelated third-party provider could pick it up
     // from the environment as that provider's bearer token. The placeholder
-    // write in the daemon branch above is left to the auth-env redesign.
-    authEnv.ANTHROPIC_BASE_URL = OLLAMA_CLOUD_DIRECT_BASE_URL;
-    authEnv.ANTHROPIC_AUTH_TOKEN = apiKey;
+    // write in the daemon branch above is gone too, with the rest of #1715.
+    const resolved: Readonly<AuthEnv> = {
+      ANTHROPIC_BASE_URL: OLLAMA_CLOUD_DIRECT_BASE_URL,
+      ANTHROPIC_AUTH_TOKEN: apiKey,
+    };
+    Object.assign(authEnv, resolved);
 
     this.providerModels.switchActiveProvider('ollama-cloud');
     this.providerModels.registerDynamicFetcher('ollama-cloud', () =>
@@ -245,6 +255,7 @@ export class LocalNativeStrategy implements IAuthStrategy {
     return {
       configured: true,
       details: [`Ollama Cloud (direct at ${OLLAMA_CLOUD_DIRECT_BASE_URL})`],
+      providerEnv: resolved,
     };
   }
 

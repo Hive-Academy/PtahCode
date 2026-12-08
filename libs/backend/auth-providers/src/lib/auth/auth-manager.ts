@@ -349,6 +349,19 @@ export class AuthManager
       envSnapshot,
       ...(operationContext ? { operationContext } : {}),
     });
+    // Consume the strategy's RETURN VALUE, which is the authoritative channel
+    // now that no strategy writes `process.env` (GitHub issue #1715). The
+    // strategy also mirrors the same values into the carrier it was handed, so
+    // this merge is idempotent by construction — deliberately. It is the seam
+    // that lets the mirror writes, `AuthConfigureContext.authEnv` and this
+    // singleton be deleted together once every consumer reads the per-scope
+    // resolver, without a second change here.
+    //
+    // Merged rather than replaced: the carrier is cleared for the credential
+    // names in `clearAllAuthEnvVars` above, and rebuilding it wholesale here
+    // would also drop the tier keys that `ProviderModelsService` owns, which
+    // is a behaviour change this batch does not make.
+    if (result.providerEnv) Object.assign(this.authEnv, result.providerEnv);
     if (result.configured) {
       this.activeStrategy = strategy;
       this.configuredAuth = { authMethod, providerId };
