@@ -170,6 +170,14 @@ export class ProviderReadinessStore {
   async recheckProvider(kind: ProviderKind, options?: { readonly silent?: boolean }): Promise<boolean> {
     if (!this.available || this.destroyed) return false;
     const silent = options?.silent === true;
+    if (kind === 'copilot-cli') {
+      try {
+        // The host keeps Copilot's last verdict until an explicit check refreshes it.
+        await this.providers.checkProviderConnection(kind);
+      } catch {
+        // degradation-audit: reported - the status read below still runs and shows the stored verdict.
+      }
+    }
     if (isProviderSessionKind(kind)) await this.recheckProviderSessions(silent ? 'silent' : 'recheck');
     else await this.start(kind, 'recheck', ++this.mountId, silent);
     return this.readiness(kind).state === 'ready';

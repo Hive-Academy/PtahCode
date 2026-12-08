@@ -41,6 +41,9 @@ export type CliSetupGuidePhase = 'missing' | 'signed-out' | 'ready';
  * are rendered with text interpolation only. Emits `recheck` after an install
  * succeeds or the sign-in watch sees the user signed in.
  */
+/** Runs whose successful install was already re-checked; outlives a guide that a re-check remounts. */
+const recheckedRuns = new Map<string, string>();
+
 @Component({
   selector: 'ptah-cli-setup-guide',
   standalone: true,
@@ -220,7 +223,6 @@ export class CliSetupGuideComponent implements OnInit {
   protected readonly signInPending = signal(false);
   private watching = false;
   private destroyed = false;
-  private lastRecheckedRun: string | null = null;
 
   protected readonly entry = computed(() => cliSetupEntry(this.providerId()));
   private readonly resolvedPlatform = computed<CliSetupPlatform | null>(() => {
@@ -316,8 +318,8 @@ export class CliSetupGuideComponent implements OnInit {
     });
     effect(() => {
       const state = this.state();
-      if (state?.status !== 'succeeded' || state.runId === this.lastRecheckedRun) return;
-      this.lastRecheckedRun = state.runId;
+      if (state?.status !== 'succeeded' || state.runId === recheckedRuns.get(this.providerId())) return;
+      recheckedRuns.set(this.providerId(), state.runId);
       untracked(() => this.recheck.emit());
     });
     effect(() => {
