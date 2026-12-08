@@ -209,23 +209,36 @@ describe('stripProviderEnv', () => {
 
 describe('buildSafeEnv after the rewire', () => {
   it('still presents every legacy platform name as a key', () => {
-    // B2 criterion 1: a pure widening. Callers may test presence with `in`,
-    // so an unset legacy name stays present-with-undefined as before.
+    // B2 criterion 1. Callers may test presence with `in`, so an unset
+    // legacy name stays present-with-undefined as before.
     const out = buildSafeEnv({});
     for (const name of BUILD_SAFE_ENV_PLATFORM_NAMES) {
       expect(Object.prototype.hasOwnProperty.call(out, name)).toBe(true);
     }
   });
 
-  it('now also carries the certified-only platform names the host sets', () => {
+  it('emits exactly the legacy platform key set, no wider', () => {
+    // The rewire sources its names from the shared module but must NOT adopt
+    // the full allowlist: that union adds HTTPS_PROXY / HTTP_PROXY /
+    // SSL_CERT_* / NODE_EXTRA_CA_CERTS, and forwarding those to these lanes
+    // could route a 127.0.0.1 translation-proxy request through a corporate
+    // proxy. PR-1 changes no behaviour; the widening needs its own batch.
     const previous = process.env['NO_PROXY'];
     process.env['NO_PROXY'] = 'localhost';
     try {
-      expect(buildSafeEnv({})['NO_PROXY']).toBe('localhost');
+      expect(buildSafeEnv({})).not.toHaveProperty('NO_PROXY');
     } finally {
       if (previous === undefined) delete process.env['NO_PROXY'];
       else process.env['NO_PROXY'] = previous;
     }
+  });
+
+  it('emits no duplicate casing of a platform name', () => {
+    // A `Path` from the host beside a `PATH` from an allowlist pass would
+    // leave a spawner that does not de-duplicate seeing both.
+    const out = buildSafeEnv({});
+    const folded = Object.keys(out).map((k) => k.toUpperCase());
+    expect(new Set(folded).size).toBe(folded.length);
   });
 
   it('still lets authEnv win over the host for a provider variable', () => {

@@ -7,7 +7,11 @@
  * live in `auth-manager.spec.ts:907-1010`.
  */
 
-import { AmbientEnvSeed } from './ambient-env-seed';
+import {
+  AmbientEnvSeed,
+  resetSharedAmbientEnvSeedForTests,
+  sharedAmbientEnvSeed,
+} from './ambient-env-seed';
 
 const seedOf = (hostEnv: NodeJS.ProcessEnv) =>
   new AmbientEnvSeed(hostEnv, 'linux');
@@ -146,5 +150,39 @@ describe('AmbientEnvSeed.forgetAmbientCredential (parity with #1719)', () => {
     const seed = seedOf({ OPENAI_API_KEY: 'k' });
     seed.forgetAmbientCredential(['GROQ_API_KEY']);
     expect(seed.values()).toEqual({ OPENAI_API_KEY: 'k' });
+  });
+});
+
+describe('sharedAmbientEnvSeed (review finding: second registration)', () => {
+  beforeEach(() => resetSharedAmbientEnvSeedForTests());
+  afterEach(() => resetSharedAmbientEnvSeedForTests());
+
+  it('returns one instance for the whole process', () => {
+    // `registerAuthProvidersServices` runs once per container, and
+    // `cli-engine/container.ts` builds a container per run. A per-container
+    // seed would re-capture from an environment Ptah had already written to.
+    expect(sharedAmbientEnvSeed()).toBe(sharedAmbientEnvSeed());
+  });
+
+  it('captures on the first call, so a later write cannot enter it', () => {
+    const name = 'OPENAI_API_KEY';
+    const previous = process.env[name];
+    process.env[name] = 'users-own-value';
+    try {
+      const first = sharedAmbientEnvSeed();
+      expect(first.values()[name]).toBe('users-own-value');
+      // Simulate a provider configuration writing after the capture, then a
+      // second container registering. The seed must not pick the write up.
+      process.env[name] = 'ptah-wrote-this';
+      expect(sharedAmbientEnvSeed().values()[name]).toBe('users-own-value');
+    } finally {
+      if (previous === undefined) delete process.env[name];
+      else process.env[name] = previous;
+    }
+  });
+
+  it('carries a forget across callers, since they share the instance', () => {
+    sharedAmbientEnvSeed().forgetAmbientCredential(['ANTHROPIC_API_KEY']);
+    expect(sharedAmbientEnvSeed().isForgotten('ANTHROPIC_API_KEY')).toBe(true);
   });
 });

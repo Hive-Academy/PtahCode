@@ -14,10 +14,7 @@
  */
 import type { AuthEnv } from '@ptah-extension/shared';
 import { buildTierEnvDefaults } from './sdk-model-service';
-import {
-  BUILD_SAFE_ENV_PLATFORM_NAMES,
-  hostEnvAllowlist,
-} from './host-env-allowlist';
+import { BUILD_SAFE_ENV_PLATFORM_NAMES } from './host-env-allowlist';
 
 function isLocalProxyUrl(url: string): boolean {
   return /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(
@@ -50,21 +47,29 @@ export function experimentalBetaEnv(
 export function buildSafeEnv(
   authEnv: AuthEnv,
 ): Record<string, string | undefined> {
-  // The legacy 32 names keep their exact shape: every one is PRESENT, even
-  // when the host does not set it (its value is then `undefined`). Callers
-  // may test presence with `in`, so dropping an unset name would be a
-  // behaviour change rather than the pure widening this is meant to be.
-  const legacy: Record<string, string | undefined> = {};
+  // Derived from the shared list in `host-env-allowlist.ts` rather than from
+  // an inline literal, so the allowlist and this function cannot drift. The
+  // emitted key set is EXACTLY what it has always been: each name is
+  // present even when the host does not set it, because callers may test
+  // presence with `in`.
+  //
+  // Deliberately NOT widened to the full `hostEnvAllowlist()` here. That
+  // union adds the certified-launch proxy and certificate names
+  // (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `SSL_CERT_*`,
+  // `NODE_EXTRA_CA_CERTS`), and forwarding them to these lanes is a
+  // behaviour change with a real failure mode: on a machine with
+  // `HTTP_PROXY` set and no loopback exemption in `NO_PROXY`, a proxy-aware
+  // CLI could route its `127.0.0.1` translation-proxy traffic through the
+  // corporate proxy. #1715's PR-1 is foundations with no behaviour change,
+  // so the widening belongs to the batch that migrates these consumers on
+  // purpose and can test that case. `hostEnvAllowlist()` is exported and
+  // ready for it.
+  const platform: Record<string, string | undefined> = {};
   for (const name of BUILD_SAFE_ENV_PLATFORM_NAMES) {
-    legacy[name] = process.env[name];
+    platform[name] = process.env[name];
   }
   return {
-    ...legacy,
-    // Adds the certified-launch platform names `buildSafeEnv` lacked
-    // (HTTPS_PROXY, SSL_CERT_FILE, PATHEXT, TZ, COLORTERM, SYSTEMDRIVE, ...),
-    // present-valued only, so no consumer loses a key it has today and every
-    // allowlist consumer now shares one derived source.
-    ...hostEnvAllowlist(),
+    ...platform,
     ...buildTierEnvDefaults(authEnv),
     ...authEnv,
     ...experimentalBetaEnv(authEnv.ANTHROPIC_BASE_URL),

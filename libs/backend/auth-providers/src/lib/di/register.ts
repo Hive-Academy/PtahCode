@@ -8,8 +8,8 @@ import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
 import { createEmptyAuthEnv } from '@ptah-extension/shared';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
-  AmbientEnvSeed,
   SDK_TOKENS,
+  sharedAmbientEnvSeed,
   type ClaudeIdleUsageProbe,
 } from '@ptah-extension/agent-sdk';
 import { ProviderEnvResolver } from '../auth/provider-env-resolver';
@@ -174,15 +174,13 @@ export function registerAuthProvidersServices(
   // The captured ambient provider environment (#1715). A singleton because
   // the capture must happen once, as early as possible: its guarantee is
   // only as strong as it being earlier than any provider write.
-  // A factory, not `useClass`: the seed is a plain class rather than an
-  // `@injectable`, and its constructor defaults (`process.env`,
-  // `process.platform`) are exactly what production wants.
-  const ambientEnvSeed = new AmbientEnvSeed();
-  // Capture NOW, at registration, which is the earliest point the host can
-  // offer. Everything after this is post-capture by construction.
-  ambientEnvSeed.capture();
+  // The PROCESS-wide seed, not a per-container one. This function runs once
+  // per container (`cli-engine/container.ts` builds one per run), and a
+  // second capture would read an environment the strategies had already
+  // written to — reinstating the provenance bug. `sharedAmbientEnvSeed()`
+  // captures on first call and returns that same instance forever.
   container.register(AUTH_PROVIDERS_TOKENS.AMBIENT_ENV_SEED, {
-    useValue: ambientEnvSeed,
+    useValue: sharedAmbientEnvSeed(),
   });
   // The per-scope provider env resolver (#1715). Registered so it is
   // resolvable and container-tested; not yet on any production spawn path —

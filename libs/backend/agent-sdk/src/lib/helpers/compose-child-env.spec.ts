@@ -9,6 +9,8 @@
  * - **mixed-case override** is reviewer input R2.
  */
 
+// The tier key list lives in `sdk-model-service`, a tsyringe `@injectable`.
+import 'reflect-metadata';
 import { createResolvedProviderEnv } from '@ptah-extension/shared';
 import { AmbientEnvSeed } from './ambient-env-seed';
 import { composeChildEnv, composeNamedRouteChildEnv } from './compose-child-env';
@@ -136,6 +138,137 @@ describe('composeChildEnv provenance', () => {
   });
 });
 
+describe('composeChildEnv identity exclusion (review finding 1)', () => {
+  it('does not send the user’s Anthropic key to a resolved third-party host', () => {
+    // A Z.ai-style route sets BASE_URL + AUTH_TOKEN. Before this rule, the
+    // user's own ANTHROPIC_API_KEY rode along in step 2 and was transmitted
+    // to api.z.ai — the credential-disclosure class of research §3.3.
+    const userShell = {
+      ANTHROPIC_API_KEY: 'sk-ant-users-real-key',
+      PATH: '/bin',
+    };
+    const child = composeChildEnv(
+      userShell,
+      seedFrom(userShell),
+      resolvedFor('z-ai', {
+        ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic',
+        ANTHROPIC_AUTH_TOKEN: 'zai-token',
+      }),
+      'linux',
+    );
+    expect(child).not.toHaveProperty('ANTHROPIC_API_KEY');
+    expect(child['ANTHROPIC_BASE_URL']).toBe('https://api.z.ai/api/anthropic');
+    expect(child['PATH']).toBe('/bin');
+  });
+
+  it('withholds the user’s credentials from a base-URL-only route', () => {
+    // local-native (Ollama, LM Studio, ollama-cloud) resolves ONLY a base
+    // URL. Without the rule the user's real Anthropic credential would be
+    // sent to that endpoint — ollama.com in the ollama-cloud case.
+    const userShell = {
+      ANTHROPIC_API_KEY: 'sk-ant-users-real-key',
+      ANTHROPIC_AUTH_TOKEN: 'users-bearer',
+    };
+    const child = composeChildEnv(
+      userShell,
+      seedFrom(userShell),
+      resolvedFor('ollama-cloud', {
+        ANTHROPIC_BASE_URL: 'https://ollama.com',
+      }),
+      'linux',
+    );
+    expect(child).not.toHaveProperty('ANTHROPIC_API_KEY');
+    expect(child).not.toHaveProperty('ANTHROPIC_AUTH_TOKEN');
+  });
+
+  it('withholds the whole identity group, not just the declared names', () => {
+    const userShell = {
+      ANTHROPIC_AUTH_TOKEN: 'users-bearer',
+      ANTHROPIC_BASE_URL: 'https://gateway.corp',
+    };
+    const child = composeChildEnv(
+      userShell,
+      seedFrom(userShell),
+      resolvedFor('anthropic', { ANTHROPIC_API_KEY: 'sk-ant-stored' }),
+      'linux',
+    );
+    // Mutually exclusive: a stored key must not be paired with the user's
+    // bearer token or routed at their gateway by accident.
+    expect(Object.keys(child)).toEqual(['ANTHROPIC_API_KEY']);
+  });
+
+  it('still restores the identity group when nothing was resolved (O-7)', () => {
+    // Claude OAuth / the Claude CLI resolve to an EMPTY env, so Ptah has
+    // declared no route and there is nothing to conflict with. This is the
+    // case the user chose to keep.
+    const userShell = {
+      ANTHROPIC_BASE_URL: 'https://gateway.corp',
+      ANTHROPIC_AUTH_TOKEN: 'users-bearer',
+    };
+    const child = composeChildEnv(
+      userShell,
+      seedFrom(userShell),
+      resolvedFor('claudeCli'),
+      'linux',
+    );
+    expect(child).toEqual(userShell);
+  });
+
+  it('keeps third-party keys flowing even when a route is declared (O-5)', () => {
+    // The withheld set is the Anthropic identity group and the tier keys.
+    // A user's OPENAI_API_KEY is neither, so it survives: opencode and pi
+    // keep working, which is the removal the user refused.
+    const userShell = { OPENAI_API_KEY: 'sk-user', GROQ_API_KEY: 'gsk-user' };
+    const child = composeChildEnv(
+      userShell,
+      seedFrom(userShell),
+      resolvedFor('z-ai', { ANTHROPIC_AUTH_TOKEN: 'zai' }),
+      'linux',
+    );
+    expect(child['OPENAI_API_KEY']).toBe('sk-user');
+    expect(child['GROQ_API_KEY']).toBe('gsk-user');
+  });
+
+  it('does not let an ambient tier mapping override a resolved provider', () => {
+    // TASK_2026_180 R7: an ambient ANTHROPIC_DEFAULT_HAIKU_MODEL describes a
+    // DIFFERENT provider's catalogue. The legacy buildLaneEnv blanked all
+    // tier keys unconditionally, so withholding them is parity.
+    const userShell = {
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: 'claude-haiku-from-user-shell',
+      ANTHROPIC_DEFAULT_OPUS_MODEL: 'claude-opus-from-user-shell',
+    };
+    const child = composeChildEnv(
+      userShell,
+      seedFrom(userShell),
+      resolvedFor('openrouter', {
+        ANTHROPIC_BASE_URL: 'https://openrouter.ai/api',
+        ANTHROPIC_DEFAULT_SONNET_MODEL: 'some/model',
+      }),
+      'linux',
+    );
+    expect(child).not.toHaveProperty('ANTHROPIC_DEFAULT_HAIKU_MODEL');
+    expect(child).not.toHaveProperty('ANTHROPIC_DEFAULT_OPUS_MODEL');
+    expect(child['ANTHROPIC_DEFAULT_SONNET_MODEL']).toBe('some/model');
+  });
+
+  it('withholds the identity group case-insensitively on Windows', () => {
+    const userShell = { anthropic_api_key: 'sk-ant-users-real-key' };
+    const seed = new AmbientEnvSeed(userShell, 'win32');
+    seed.capture();
+    const child = composeChildEnv(
+      userShell,
+      seed,
+      resolvedFor('z-ai', { ANTHROPIC_AUTH_TOKEN: 'zai' }),
+      'win32',
+    );
+    expect(
+      Object.keys(child).filter(
+        (k) => k.toUpperCase() === 'ANTHROPIC_API_KEY',
+      ),
+    ).toEqual([]);
+  });
+});
+
 describe('composeChildEnv non-provider environment', () => {
   it('passes the user\u2019s own non-provider variables straight through', () => {
     const userShell = {
@@ -180,6 +313,29 @@ describe('composeChildEnv on Windows', () => {
     );
     expect(routingKeys).toEqual(['ANTHROPIC_BASE_URL']);
     expect(child['ANTHROPIC_BASE_URL']).toBe('https://real.example');
+  });
+
+  it('collapses two casings of one name inside the resolved vars', () => {
+    // `resolved.vars` is a plain object, not `process.env`, so it can carry
+    // both casings. Writing both would leave the child's own resolution
+    // order to decide which wins.
+    const child = composeChildEnv(
+      { PATH: 'C:\\bin' },
+      new AmbientEnvSeed({}, 'win32'),
+      createResolvedProviderEnv({
+        providerId: 'p',
+        scopeKind: 'lane',
+        vars: {
+          anthropic_base_url: 'http://first',
+          ANTHROPIC_BASE_URL: 'http://second',
+        },
+      }),
+      'win32',
+    );
+    const routingKeys = Object.keys(child).filter(
+      (k) => k.toUpperCase() === 'ANTHROPIC_BASE_URL',
+    );
+    expect(routingKeys).toHaveLength(1);
   });
 
   it('replaces a mixed-case variant from the seed too', () => {

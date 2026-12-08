@@ -166,3 +166,41 @@ export class AmbientEnvSeed implements AmbientCredentialInvalidatorPort {
     return this.platform === 'win32' ? name.toUpperCase() : name;
   }
 }
+
+/** The one process-wide seed. See {@link sharedAmbientEnvSeed}. */
+let processSeed: AmbientEnvSeed | null = null;
+
+/**
+ * The process-wide ambient seed, captured on first call.
+ *
+ * **Use this rather than `new AmbientEnvSeed()` in any host wiring.** The
+ * capture is only trustworthy if it happens before Ptah writes a provider
+ * variable, and a *second* capture later in the same process would pick up
+ * precisely those writes — reinstating the provenance bug this class exists
+ * to prevent.
+ *
+ * That is not hypothetical: `registerAuthProvidersServices` runs once per
+ * container, and `cli-engine/container.ts` builds a container per run, so a
+ * benchmark or test process that registers twice would get a second seed
+ * built from an environment the strategies had already written to
+ * (`api-key.strategy.ts:431`, `local-native.strategy.ts:143`,
+ * `local-proxy.strategy.ts:91`).
+ *
+ * Module-level state is the point: it must outlive any one container.
+ */
+export function sharedAmbientEnvSeed(): AmbientEnvSeed {
+  if (!processSeed) {
+    processSeed = new AmbientEnvSeed();
+    processSeed.capture();
+  }
+  return processSeed;
+}
+
+/**
+ * Drop the process-wide seed. **Tests only** — a test that needs a clean
+ * capture calls this in `beforeEach`. Calling it in production would allow
+ * exactly the late re-capture the shared accessor prevents.
+ */
+export function resetSharedAmbientEnvSeedForTests(): void {
+  processSeed = null;
+}

@@ -44,6 +44,26 @@ import { ANTHROPIC_PROVIDERS, type ProviderAuthEnvVar } from './provider-registr
 export const ANTHROPIC_ROUTING_ENV_VAR = 'ANTHROPIC_BASE_URL' as const;
 
 /**
+ * The variables that together name **one** Anthropic-compatible backend.
+ *
+ * They are **mutually exclusive**: a bearer token and an API key belong to
+ * different backends, and a base URL points at one host. Carrying one from
+ * the user's shell while another is set by a resolution points the run at
+ * neither cleanly — and worse, sends a credential to a host it was not
+ * issued for.
+ *
+ * This is the same group the retiring `PROVIDER_IDENTITY_ENV_KEYS`
+ * (`sdk-query-runner.service.ts:140-144`) and `clearLeakedProviderIdentity`
+ * (`:160-171`) already act on; named here so the composition can enforce the
+ * exclusion in one place instead of a conditional three-key blanker.
+ */
+export const PROVIDER_IDENTITY_ENV_VARS = [
+  'ANTHROPIC_API_KEY',
+  'ANTHROPIC_AUTH_TOKEN',
+  'ANTHROPIC_BASE_URL',
+] as const;
+
+/**
  * Third-party provider credential names Ptah may write or forward, none of
  * which the Anthropic provider registry can produce.
  *

@@ -493,7 +493,11 @@ export {
   providerEnvStripSet,
   stripProviderEnv,
 } from './lib/helpers/host-env-allowlist';
-export { AmbientEnvSeed } from './lib/helpers/ambient-env-seed';
+export {
+  AmbientEnvSeed,
+  resetSharedAmbientEnvSeedForTests,
+  sharedAmbientEnvSeed,
+} from './lib/helpers/ambient-env-seed';
 export {
   composeChildEnv,
   composeNamedRouteChildEnv,

@@ -1930,6 +1930,18 @@ edits `api-key.strategy.ts:594-597`, `:607-608` or `:652-653`.**
      source, strip comments, match `/process\s*\.\s*env/` — and additionally assert that
      `buildLaneEnv` is gone rather than merely unused.
   3. no caller anywhere still relies on a present-`undefined` key to blank a variable.
+  4. **`ProviderEnvResolver.invalidate()` is wired before any production path resolves** (D-036,
+     from the PR-1 logic review). The cache is per scope and nothing calls `invalidate()` today;
+     the `chat-session` key is `sessionId:workspacePath` and carries **no provider component**, so
+     a credential change, a base-URL change, a tier remap or a provider switch would be served a
+     stale env. Harmless only while no production path resolves — which stops being true here.
+     Wire it to credential writes/removals, provider selection and tier changes, and assert each.
+  5. **The ambient identity/tier exclusion survives the migration** (D-033). `composeChildEnv`
+     withholds the `PROVIDER_IDENTITY_ENV_VARS` group from step 2 whenever a resolution declares
+     any of them, and withholds the tier keys whenever a provider is resolved. This is what makes
+     the strip base "strictly stronger" than `clearLeakedProviderIdentity`; deleting that helper
+     without this rule in place would send a user's shell `ANTHROPIC_API_KEY` to a resolved
+     third-party endpoint. Assert the Z.ai and ollama-cloud cases on the real chat/one-shot path.
 
 ### B12 — `secureMcpServersDelivery` stops being able to widen an env
 
@@ -1998,6 +2010,24 @@ The original (now unscheduled) analysis follows.
   skill-synthesis stall behaviour (`lane-resolver.service.ts:21-30`) is unchanged.
 
 ### B14a–B14e — Retire the singleton: scope the carrier (**split by library in revision 2, R-J**)
+
+> [!IMPORTANT]
+> **Blocking precondition for relocating the ambient capture (D-036, from the PR-1 logic
+> review).** PR-1 added `AmbientEnvSeed` with its own `forgotten` set, but
+> `AMBIENT_CREDENTIAL_INVALIDATOR` still aliases `AuthManager` (`register.ts`), which is
+> deliberate (parity row I.18) and safe **only because nothing consumes `AMBIENT_ENV_SEED` yet**.
+>
+> The moment any path composes a child env from the seed, a credential the user **deleted** can be
+> restored at step 2, because the removal went to `AuthManager`'s capture and not to the seed's.
+>
+> So the sub-batch that first makes the seed load-bearing **must**, in the same PR:
+> 1. re-point the `useToken` alias at `AMBIENT_ENV_SEED` (one line — the seed already
+>    `implements AmbientCredentialInvalidatorPort`, so the compiler checks it); and
+> 2. assert end-to-end that after `auth:deleteStoredKey` / `llm:removeApiKey` the removed
+>    credential appears in **no** composed child env; and
+> 3. keep `ANTHROPIC_BASE_URL` unforgettable — it is routing, not a credential, and an ordinary
+>    refresh must keep the whole snapshot (#1719's narrow parameter type no longer enforces this
+>    over the widened key space; the seed's runtime guard does).
 
 > **Split in revision 2 (R-J / SC-7).** Revision 1 had B14 as one batch touching `auth-manager.ts`,
 > the port, two DI token files, the Electron DI composition and `expected-resolvable.ts`, across a

@@ -8,12 +8,72 @@
  * wrong.
  */
 
-import type { ResolvedProviderEnv } from '@ptah-extension/shared';
+import {
+  PROVIDER_IDENTITY_ENV_VARS,
+  type ResolvedProviderEnv,
+} from '@ptah-extension/shared';
 import type { AmbientEnvSeed } from './ambient-env-seed';
 import { providerEnvStripSet, stripProviderEnv } from './host-env-allowlist';
+import { ALL_TIER_ENV_KEYS } from './sdk-model-service';
 
 /** A child environment: positive only, ready to hand to a spawner. */
 export type ChildEnv = Record<string, string>;
+
+/**
+ * Which ambient names step 2 may restore, given what the resolution set.
+ *
+ * Step 2 exists to put the **user's own** values back after step 1 removed
+ * every provider name. But "the user's own" is not the same as "safe to pair
+ * with whatever Ptah just resolved", and two groups must be withheld:
+ *
+ * 1. **Provider identity** (`PROVIDER_IDENTITY_ENV_VARS`) — if the resolution
+ *    declares *any* of the three, none of the three may come from the
+ *    ambient seed. Otherwise a user's shell `ANTHROPIC_API_KEY` rides along
+ *    to a resolved third-party endpoint: with a Z.ai or OpenRouter route
+ *    (which sets `ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN`) or an Ollama
+ *    Cloud route (which sets only the base URL), the user's **Anthropic**
+ *    key would be transmitted to ollama.com or api.z.ai. That is the
+ *    credential-disclosure class of `research-report.md` §3.3, which the
+ *    #1719 hotfix closed on the strategy side; step 2 must not reopen it on
+ *    the composition side.
+ *
+ *    This preserves `clearLeakedProviderIdentity`'s semantics rather than
+ *    removing a capability: that helper already blanked every ambient
+ *    identity key an override did not itself set, for exactly this reason.
+ *    It is also why the plan can call the strip base "strictly stronger"
+ *    than the old conditional blanker — true only with this rule.
+ *
+ * 2. **Tier mappings** (`ALL_TIER_ENV_KEYS`) — when the resolution names a
+ *    provider at all, its own tier mapping governs. An ambient
+ *    `ANTHROPIC_DEFAULT_HAIKU_MODEL` describes a *different* provider's
+ *    catalogue, and letting it win is the TASK_2026_180 R7 failure mode that
+ *    `buildProviderTierValues` exists to prevent. The legacy `buildLaneEnv`
+ *    blanked all of these unconditionally, so withholding them is parity.
+ *
+ * When the resolution is **empty** — Claude OAuth, the Claude CLI, Codex,
+ * the native-session providers — nothing is withheld. That is what keeps the
+ * user's own gateway and their third-party keys flowing (O-7 and O-5, both
+ * refused removals): Ptah has declared no route, so there is nothing for the
+ * ambient values to conflict with.
+ */
+function ambientNamesWithheld(
+  resolved: ResolvedProviderEnv,
+  platform: NodeJS.Platform,
+): ReadonlySet<string> {
+  const fold = (name: string) =>
+    platform === 'win32' ? name.toUpperCase() : name;
+  const withheld = new Set<string>();
+  const resolvedNames = new Set(Object.keys(resolved.vars).map(fold));
+  if (resolvedNames.size === 0) return withheld;
+  // Any declared identity variable withholds the whole mutually-exclusive
+  // group, not just the ones the resolution happened to set.
+  if (PROVIDER_IDENTITY_ENV_VARS.some((n) => resolvedNames.has(fold(n)))) {
+    for (const name of PROVIDER_IDENTITY_ENV_VARS) withheld.add(fold(name));
+  }
+  // A named provider owns its tier mapping.
+  for (const name of ALL_TIER_ENV_KEYS) withheld.add(fold(name));
+  return withheld;
+}
 
 /**
  * Apply `values` over `base`, removing any **case variant** of each applied
@@ -38,7 +98,21 @@ function applyOver(
   for (const key of Object.keys(base)) {
     if (incoming.has(fold(key))) delete base[key];
   }
-  for (const [key, value] of entries) base[key] = value;
+  // `values` itself can hold two casings of one name when it comes from a
+  // plain object rather than from `process.env` (which Windows keeps
+  // case-insensitive). Writing both would leave the child's own resolution
+  // order to decide, so the last one wins here and the others are dropped.
+  const applied = new Set<string>();
+  for (const [key, value] of entries) {
+    const folded = fold(key);
+    if (applied.has(folded)) {
+      for (const existing of Object.keys(base)) {
+        if (fold(existing) === folded) delete base[existing];
+      }
+    }
+    applied.add(folded);
+    base[key] = value;
+  }
   return base;
 }
 
@@ -86,9 +160,15 @@ export function composeChildEnv(
   const strip = providerEnvStripSet(platform);
   const fold = (name: string) =>
     platform === 'win32' ? name.toUpperCase() : name;
+  // ...except the names that cannot safely be paired with what the
+  // resolution declared. See `ambientNamesWithheld` — without this, a user's
+  // shell Anthropic key reaches a resolved third-party endpoint.
+  const withheld = ambientNamesWithheld(resolved, platform);
   const ambient: ChildEnv = {};
   for (const [key, value] of Object.entries(ambientSeed.values())) {
-    if (strip.has(fold(key))) ambient[key] = value;
+    const folded = fold(key);
+    if (!strip.has(folded) || withheld.has(folded)) continue;
+    ambient[key] = value;
   }
   applyOver(child, ambient, platform);
   // 3. Ptah's value for THIS scope wins.

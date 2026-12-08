@@ -63,7 +63,13 @@ export class CuratorProxyManager {
     const entry = this.entries.get(providerId);
     if (!entry || !entry.proxy.isRunning()) return null;
     const url = entry.proxy.getUrl();
-    return url ? { url, token: entry.token } : null;
+    if (!url) return null;
+    // Handing out the URL IS use of the proxy, so it counts as activity.
+    // Without this the idle TTL could dispose a proxy that every spawn is
+    // still resolving against, leaving callers holding a dead
+    // `127.0.0.1:<port>` and the next resolution refusing outright.
+    this.rearmIdleTimer();
+    return { url, token: entry.token };
   }
 
   async ensureProxy(providerId: string): Promise<CuratorProxyHandle> {

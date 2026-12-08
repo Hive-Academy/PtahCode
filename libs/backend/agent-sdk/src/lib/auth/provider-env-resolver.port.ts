@@ -60,16 +60,31 @@ export interface IProviderEnvResolver {
    * result carrying `emptyReason` — Codex and the native-subscription
    * Ptah-CLI providers resolve to no variables at all.
    *
+   * The 429 cooldown is checked on **every** call, including a cache hit: it
+   * is a property of the clock rather than of the resolution.
+   *
    * @throws ProviderAuthError when the provider is configured but unusable
    * (no key, not signed in, or a proxy provider with no bound proxy).
    * @throws ProviderQuotaError when the provider's upstream is still cooling
    * down from a 429.
+   *
+   * Those are the two *modelled* faults. An infrastructure failure in a
+   * collaborator — secret storage unavailable, the OAuth check failing —
+   * propagates as whatever that collaborator threw. Callers that need a
+   * total mapping must handle an unknown error too; the legacy resolver
+   * behaves the same way, so this is not new.
    */
   resolve(scope: AuthScope): Promise<ResolvedProviderEnv>;
 
   /**
    * Ensure a translation proxy is running for `providerId`, starting one only
-   * if it has none. Idempotent: two calls for one provider yield one socket.
+   * if it has none, and count that as activity against the idle timer.
+   *
+   * Idempotent for **sequential** calls. Two *concurrent* first calls for one
+   * provider can both observe "not running" and both start a socket — a
+   * pre-existing property of `CuratorProxyManager`, not introduced here, and
+   * harmless only because the configure path is serialised by the auth
+   * mutex. Do not rely on it from an unserialised caller.
    *
    * Called by the configure path, never by a spawn.
    */

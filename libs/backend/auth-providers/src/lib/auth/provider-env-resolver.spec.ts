@@ -292,6 +292,32 @@ describe('ProviderEnvResolver caching', () => {
     expect(h.authSecrets.getCredential).toHaveBeenCalledTimes(2);
   });
 
+  it('re-checks the 429 cooldown on a CACHE HIT (review finding)', async () => {
+    // The cooldown is a property of the clock, not of the resolution. A
+    // cached success must stop handing out credentials once the provider's
+    // upstream starts rate-limiting. The legacy resolver checked per call.
+    const retryAfterMs = jest.fn().mockReturnValue(0);
+    const h = makeHarness({ quota: { retryAfterMs } });
+    const scope = laneScope('anthropic');
+    await h.resolver.resolve(scope);
+    retryAfterMs.mockReturnValue(120_000);
+    await expect(h.resolver.resolve(scope)).rejects.toThrow(ProviderQuotaError);
+  });
+
+  it('resumes serving the cached env once the cooldown expires', async () => {
+    const retryAfterMs = jest.fn().mockReturnValue(0);
+    const h = makeHarness({ quota: { retryAfterMs } });
+    const scope = laneScope('anthropic');
+    await h.resolver.resolve(scope);
+    retryAfterMs.mockReturnValue(120_000);
+    await expect(h.resolver.resolve(scope)).rejects.toThrow();
+    retryAfterMs.mockReturnValue(0);
+    const env = await h.resolver.resolve(scope);
+    expect(env.vars).toEqual({ ANTHROPIC_API_KEY: 'sk-ant-direct' });
+    // Still one resolution: the gate rejected without evicting the entry.
+    expect(h.authSecrets.getCredential).toHaveBeenCalledTimes(1);
+  });
+
   it('invalidate with no scope drops everything', async () => {
     const h = makeHarness();
     await h.resolver.resolve(laneScope('anthropic'));

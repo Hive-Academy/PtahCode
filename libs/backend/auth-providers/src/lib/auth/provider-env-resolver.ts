@@ -108,18 +108,33 @@ export class ProviderEnvResolver implements IProviderEnvResolver {
   ) {}
 
   async resolve(scope: AuthScope): Promise<ResolvedProviderEnv> {
+    // The 429 gate runs on EVERY call, before the cache is consulted. A
+    // cached success must not keep handing out credentials after the
+    // provider's upstream started rate-limiting it: the cooldown is a
+    // property of the clock, not of the resolution, and the legacy resolver
+    // checked it per call for exactly that reason. Cheap: a synchronous
+    // store read.
+    const providerId = await this.providerIdOf(scope);
+    this.assertNotCoolingDown(providerId);
+
     const key = authScopeCacheKey(scope);
     const cached = this.cache.get(key);
     if (cached) return cached;
     // Cache the PROMISE, not the value: two concurrent spawns on one scope
     // must share a single resolution rather than race two.
-    const pending = this.resolveUncached(scope).catch((error: unknown) => {
-      // A failed resolution must not be cached — the user fixes the cause
-      // (signs in, saves a key) and retries, and a cached rejection would
-      // make that retry fail forever.
-      this.cache.delete(key);
-      throw error;
-    });
+    const pending = this.resolveUncached(scope, providerId).catch(
+      (error: unknown) => {
+        // A failed resolution must not be cached — the user fixes the cause
+        // (signs in, saves a key) and retries, and a cached rejection would
+        // make that retry fail forever.
+        //
+        // Only drop OUR entry: an `invalidate()` and a fresh `resolve()`
+        // can have replaced it while this one was in flight, and deleting
+        // unconditionally would evict the newer, good entry.
+        if (this.cache.get(key) === pending) this.cache.delete(key);
+        throw error;
+      },
+    );
     this.cache.set(key, pending);
     return pending;
   }
@@ -153,12 +168,8 @@ export class ProviderEnvResolver implements IProviderEnvResolver {
 
   private async resolveUncached(
     scope: AuthScope,
+    providerId: string,
   ): Promise<ResolvedProviderEnv> {
-    const providerId = await this.providerIdOf(scope);
-    // Runs before everything else: a provider still cooling down from a 429
-    // must not hand out credentials for a run that will only be rejected.
-    this.assertNotCoolingDown(providerId);
-
     if (providerId === 'openai-codex' || providerId === 'codex') {
       return emptyResolvedProviderEnv(
         providerId,
