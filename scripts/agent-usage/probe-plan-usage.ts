@@ -160,10 +160,13 @@ async function codexShape(): Promise<{
   // (`.ptah/specs/drop-bundled-codex-sdk/`), so this spawns the Codex the
   // developer has installed. Unlike production — where Electron's `execPath` is
   // not a Node runtime, hence `resolveCodexNativeBinaryPath` — this script runs
-  // under Node, so the CLI shim on PATH is fine. Windows needs a shell for the
-  // `.cmd` shim.
+  // under Node, so the CLI on PATH is fine. Windows needs a shell to resolve
+  // the name through PATHEXT: an npm install provides `codex.cmd`, while Scoop,
+  // winget, cargo and `~/.codex/bin` provide a standalone `codex.exe`. Naming
+  // the extension here would find only one of them (compare the candidate list
+  // in `select-codex-executable.ts`).
   const windows = process.platform === 'win32';
-  const child = spawn(windows ? 'codex.cmd' : 'codex', ['app-server'], {
+  const child = spawn('codex', ['app-server'], {
     env: { ...process.env, CODEX_HOME: home },
     stdio: ['pipe', 'pipe', 'ignore'],
     shell: windows,
