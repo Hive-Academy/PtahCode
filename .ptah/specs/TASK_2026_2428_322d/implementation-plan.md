@@ -2050,8 +2050,9 @@ edits `api-key.strategy.ts:594-597`, `:607-608` or `:652-653`.**
   (`sdk-query-options-builder.ts:2014`) now carries them wherever `authEnv` names no value for a
   tier. The lane paths are already immune — `ambientNamesWithheld` withholds every tier name once a
   resolution names a provider — and composing the chat child the same way is what closes it here.
-  **The user's ruling on whether their own tier export should keep applying is still open**
-  (D-055); this criterion covers the cross-provider case either way.
+  **Settled by the user, 2026-12-08 (D-055): their own tier export keeps applying.** No removal is
+  scheduled, so the criterion is exactly the cross-provider half — a tier value must describe the
+  provider the scope resolved to, and never another one.
 
 > [!NOTE]
 > **A running Ptah host exports `PTAH_MCP_HEADER_*` into its own `process.env`** (D-032). Found
