@@ -2,7 +2,7 @@ import 'reflect-metadata';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { GrokSource } from './grok.source';
+import { GrokSource, parseGrokLine } from './grok.source';
 
 describe('GrokSource', () => {
   let home: string;
@@ -47,5 +47,25 @@ describe('GrokSource', () => {
     expect(result.contributions).toHaveLength(2);
     expect(result.contributions.map((row) => row.requestCount)).toEqual([1, 0]);
     expect(result.contributions.map((row) => row.inputUncachedTokens)).toEqual([10, 20]);
+  });
+});
+
+describe('parseGrokLine record time', () => {
+  const line = (timestamp: unknown) => JSON.stringify({ timestamp, params: { update: { sessionUpdate: 'turn_completed', prompt_id: 'p1', usage: { modelUsage: { 'grok-4': { inputTokens: 10, outputTokens: 1 } } } } } });
+  const timeOf = (timestamp: unknown) => {
+    const parsed = parseGrokLine(line(timestamp));
+    return parsed.kind === 'turn' ? parsed.recordTimestampMs : parsed.kind;
+  };
+
+  it('floors fractional seconds and milliseconds to whole milliseconds', () => {
+    expect(timeOf(1760000000.1255)).toBe(1760000000125);
+    expect(timeOf(1760000000125.7)).toBe(1760000000125);
+    expect(timeOf(1760000000125)).toBe(1760000000125);
+  });
+
+  it('classifies times outside the ledger range as malformed', () => {
+    expect(timeOf(-1)).toBe('malformed');
+    expect(timeOf(1e300)).toBe('malformed');
+    expect(timeOf('1969-12-31T23:59:59Z')).toBe('malformed');
   });
 });

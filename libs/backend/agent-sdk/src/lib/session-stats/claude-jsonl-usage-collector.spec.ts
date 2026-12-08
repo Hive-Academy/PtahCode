@@ -18,7 +18,10 @@ function collector(lines: string[]) {
   let ctime = 1;
   const files = {
     append(more: string[]): void {
-      const added = new TextEncoder().encode(`${more.join('\n')}\n`);
+      files.appendPartial(`${more.join('\n')}\n`);
+    },
+    appendPartial(text: string): void {
+      const added = new TextEncoder().encode(text);
       const next = new Uint8Array(bytes.length + added.length);
       next.set(bytes);
       next.set(added, bytes.length);
@@ -30,7 +33,7 @@ function collector(lines: string[]) {
       bytes: bytes.subarray(offset, offset + maxBytes), truncated: offset + maxBytes < bytes.length,
     })),
   };
-  return Object.assign(new ClaudeJsonlUsageCollector(files), { append: files.append });
+  return Object.assign(new ClaudeJsonlUsageCollector(files), { append: files.append, appendPartial: files.appendPartial });
 }
 
 describe('ClaudeJsonlUsageCollector', () => {
@@ -88,12 +91,25 @@ describe('ClaudeJsonlUsageCollector', () => {
     expect(second.events).toHaveLength(2);
   });
 
-  it('keeps a partial JSONL line at the cursor until a complete line is available', async () => {
-    const replay = collector([line(parent, 'm4', 9, { padding: 'x'.repeat(300_000) })]);
+  it('reads a complete record longer than the budget in one call', async () => {
+    const replay = collector([line(parent, 'm4', 9, { padding: 'x'.repeat(300_000) }), line(parent, 'm5', 2)]);
     const first = await replay.collect(`${parent}.jsonl`, null, 256 * 1024);
-    expect(first.events).toHaveLength(0);
-    expect(first.next.byteOffset).toBe(0);
-    const second = await replay.collect(`${parent}.jsonl`, first.next, 512 * 1024);
-    expect(second.events[0].models[0].inputTokens).toBe(9);
+    // The read past the budget finishes the large record; the short one shares its last range read.
+    expect(first.events.map((event) => event.models[0].inputTokens)).toEqual([9, 2]);
+    expect(first.next.byteOffset).toBeGreaterThan(300_000);
+    expect(first.more).toBe(false);
+  });
+
+  it('keeps an unterminated JSONL line at the cursor until it is complete', async () => {
+    const record = line(parent, 'm6', 4, { padding: 'x'.repeat(300_000) });
+    const replay = collector([line(parent, 'm3', 1)]);
+    const first = await replay.collect(`${parent}.jsonl`, null, 256 * 1024);
+    replay.appendPartial(record);
+    const held = await replay.collect(`${parent}.jsonl`, first.next, 256 * 1024);
+    expect(held.events).toHaveLength(0);
+    expect(held.next.byteOffset).toBe(first.next.byteOffset);
+    replay.appendPartial('\n');
+    const done = await replay.collect(`${parent}.jsonl`, held.next, 256 * 1024);
+    expect(done.events.map((event) => event.models[0].inputTokens)).toEqual([4]);
   });
 });

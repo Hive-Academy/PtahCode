@@ -43,9 +43,8 @@ export function parseGrokLine(line: string): GrokLine {
   if (!result.success) return { kind: 'malformed' };
   const update = result.data.params.update;
   if (update.sessionUpdate !== 'turn_completed' || !update.usage) return { kind: 'other' };
-  const rawTime = result.data.timestamp;
-  const recordTimestampMs = typeof rawTime === 'number' ? (rawTime < 1e11 ? rawTime * 1000 : rawTime) : typeof rawTime === 'string' ? Date.parse(rawTime) : result.data._meta?.agentTimestampMs ?? null;
-  if (recordTimestampMs !== null && !Number.isFinite(recordTimestampMs)) return { kind: 'malformed' };
+  const recordTimestampMs = recordTimeMs(result.data.timestamp, result.data._meta?.agentTimestampMs);
+  if (recordTimestampMs !== null && !isLedgerTimeMs(recordTimestampMs)) return { kind: 'malformed' };
   const entries = Object.entries(update.usage.modelUsage ?? {});
   const models: GrokModelUsage[] = [];
   let malformedModels = 0;
@@ -62,6 +61,21 @@ export function parseGrokLine(line: string): GrokLine {
     });
   }
   return { kind: 'turn', promptId: update.prompt_id ?? null, recordTimestampMs, models, malformedModels, hasModelUsage: entries.length > 0 };
+}
+
+/**
+ * The record time in whole milliseconds. A numeric `timestamp` below 1e11 is in
+ * seconds; a fractional value is floored, so whole-millisecond values stay as they are.
+ */
+function recordTimeMs(rawTime: number | string | undefined, agentTimestampMs: number | undefined): number | null {
+  if (typeof rawTime === 'number') return Math.floor(rawTime < 1e11 ? rawTime * 1000 : rawTime);
+  if (typeof rawTime === 'string') return Date.parse(rawTime);
+  return agentTimestampMs ?? null;
+}
+
+/** The ledger stores times as non-negative safe integers; anything else is a malformed record. */
+function isLedgerTimeMs(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0;
 }
 
 export class GrokSource implements UsageSource {

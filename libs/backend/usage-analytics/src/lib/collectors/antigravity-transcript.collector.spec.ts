@@ -8,12 +8,30 @@ import type { CollectResult, ReconciliationCursor } from '../usage-reconciliatio
 import { ANTIGRAVITY_UNRESOLVED_HOLD_MS, AntigravityTranscriptCollector } from './antigravity-transcript.collector';
 import { IMPORT_STATUS_PROVIDER_IDS, type ImportCollectorId } from './index';
 
+jest.mock('node:fs/promises', () => {
+  const actual = jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises');
+  return { ...actual, lstat: jest.fn(actual.lstat) };
+});
+const lstatSpy = jest.mocked(fs.lstat);
+
 interface TestDatabase { exec(sql: string): void; prepare(sql: string): { run(...args: (string | number | null)[]): void }; close(): void }
 type TestDatabaseCtor = new (file: string) => TestDatabase;
 
-/** Upserts by (session, event key) and keeps one cursor per file, like the session store. */
+/**
+ * Upserts by (session, event key) and keeps one cursor per file, like the session
+ * store, which keeps a row unless a new contribution carries a higher revision.
+ */
 class FakeLedger {
   readonly rows = new Map<string, SessionUsageContribution>();
+
+  upsert(events: readonly SessionUsageContribution[]): void {
+    for (const event of events) {
+      const key = `${event.sessionId}\0${event.eventKey}`;
+      const prior = this.rows.get(key);
+      if (!prior || event.revision > prior.revision) this.rows.set(key, event);
+    }
+  }
+
   readonly cursors = new Map<string, ReconciliationCursor>();
   malformed = 0;
   skipped = 0;
@@ -22,7 +40,7 @@ class FakeLedger {
     let cursor = this.cursors.get(file) ?? null;
     for (let chunks = 0; chunks < 100; chunks++) {
       const chunk: CollectResult = await collector.collect(file, cursor, budgetBytes);
-      for (const event of chunk.events) this.rows.set(`${event.sessionId}\0${event.eventKey}`, event);
+      this.upsert(chunk.events);
       this.cursors.set(file, chunk.next);
       this.malformed += chunk.malformed ?? 0;
       this.skipped += chunk.skipped ?? 0;
@@ -266,6 +284,37 @@ describe('AntigravityTranscriptCollector', () => {
     await fs.writeFile(file, [userStep(0), ...lines, modelStep(3)].map((line) => `${line}\n`).join(''));
     await ledger.importFile(collector, file);
     expect([...ledger.rows.keys()].sort()).toEqual(['conv-1\0agy:conv-1:1:gemini-test', 'conv-1\0agy:conv-1:2:gemini-test', 'conv-1\0agy:conv-1:3:gemini-test']);
+  });
+
+  it('replaces a step whose rewrite keeps its offset, and a retry from the same cursor changes nothing', async () => {
+    summaries([['conv-1', [pathToFileURL(workspace).href]]]);
+    const file = await transcript('conv-1', [modelStep(1, { input: 10 })]);
+    const ledger = new FakeLedger();
+    await ledger.importFile(collector, file);
+    const before = ledger.cursors.get(file) ?? null;
+
+    await fs.writeFile(file, `${modelStep(1, { input: 20 })}\n`);
+    const rewritten = await collector.collect(file, before, 1024 * 1024);
+    const retried = await collector.collect(file, before, 1024 * 1024);
+    expect(retried.events.map((event) => event.revision)).toEqual(rewritten.events.map((event) => event.revision));
+    ledger.upsert(rewritten.events);
+    ledger.cursors.set(file, rewritten.next);
+    expect([...ledger.rows.values()].map((row) => row.models[0].inputTokens)).toEqual([20]);
+
+    // The stored generation survives the next pass: the unchanged file emits nothing new.
+    await ledger.importFile(collector, file);
+    expect([...ledger.rows.values()].map((row) => row.models[0].inputTokens)).toEqual([20]);
+
+    // A second rewrite outranks the first.
+    await fs.writeFile(file, `${modelStep(1, { input: 30 })}\n`);
+    await ledger.importFile(collector, file);
+    expect([...ledger.rows.values()].map((row) => row.models[0].inputTokens)).toEqual([30]);
+  });
+
+  it('propagates a transcript lstat failure other than a missing file to the root scan', async () => {
+    await transcript('conv-1', [modelStep(1)]);
+    lstatSpy.mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }));
+    await expect(listAll()).rejects.toMatchObject({ code: 'EACCES' });
   });
 
   it('throws when the summaries database cannot be read, so the cursor does not advance', async () => {

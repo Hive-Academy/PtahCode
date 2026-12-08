@@ -8,9 +8,27 @@ import type { CollectResult, ReconciliationCursor } from '../usage-reconciliatio
 import { GrokUpdatesCollector } from './grok-updates.collector';
 import { IMPORT_STATUS_PROVIDER_IDS, type ImportCollectorId } from './index';
 
-/** Upserts by (session, event key) and keeps one cursor per file, like the session store. */
+jest.mock('node:fs/promises', () => {
+  const actual = jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises');
+  return { ...actual, lstat: jest.fn(actual.lstat) };
+});
+const lstatSpy = jest.mocked(fs.lstat);
+
+/**
+ * Upserts by (session, event key) and keeps one cursor per file, like the session
+ * store, which keeps a row unless a new contribution carries a higher revision.
+ */
 class FakeLedger {
   readonly rows = new Map<string, SessionUsageContribution>();
+
+  upsert(events: readonly SessionUsageContribution[]): void {
+    for (const event of events) {
+      const key = `${event.sessionId}\0${event.eventKey}`;
+      const prior = this.rows.get(key);
+      if (!prior || event.revision > prior.revision) this.rows.set(key, event);
+    }
+  }
+
   readonly cursors = new Map<string, ReconciliationCursor>();
   malformed = 0;
   skipped = 0;
@@ -19,7 +37,7 @@ class FakeLedger {
     let cursor = this.cursors.get(file) ?? null;
     for (let chunks = 0; chunks < 100; chunks++) {
       const chunk: CollectResult = await collector.collect(file, cursor, budgetBytes);
-      for (const event of chunk.events) this.rows.set(`${event.sessionId}\0${event.eventKey}`, event);
+      this.upsert(chunk.events);
       this.cursors.set(file, chunk.next);
       this.malformed += chunk.malformed ?? 0;
       this.skipped += chunk.skipped ?? 0;
@@ -142,6 +160,39 @@ describe('GrokUpdatesCollector', () => {
       expect(key).not.toContain(String(firstMtime.getTime()));
       expect(key).not.toContain(String(secondMtime.getTime()));
     }
+  });
+
+  it('replaces a prompt whose rewrite keeps its offset, and a retry from the same cursor changes nothing', async () => {
+    const usage = (inputTokens: number) => ({ 'grok-4': { inputTokens, outputTokens: 1 } });
+    const file = await sessionFile('sess-1', [turn({ prompt: 'p1', timestamp: 1_000, models: usage(10) })]);
+    const ledger = new FakeLedger();
+    await ledger.importFile(collector, file);
+    const before = ledger.cursors.get(file) ?? null;
+
+    await fs.writeFile(file, `${turn({ prompt: 'p1', timestamp: 1_000, models: usage(20) })}
+`);
+    const rewritten = await collector.collect(file, before, 1024 * 1024);
+    const retried = await collector.collect(file, before, 1024 * 1024);
+    expect(retried.events.map((event) => event.revision)).toEqual(rewritten.events.map((event) => event.revision));
+    ledger.upsert(rewritten.events);
+    ledger.cursors.set(file, rewritten.next);
+    expect([...ledger.rows.values()].map((row) => row.models[0].inputTokens)).toEqual([20]);
+
+    await ledger.importFile(collector, file);
+    expect([...ledger.rows.values()].map((row) => row.models[0].inputTokens)).toEqual([20]);
+
+    await fs.writeFile(file, `${turn({ prompt: 'p1', timestamp: 1_000, models: usage(30) })}
+`);
+    await ledger.importFile(collector, file);
+    expect([...ledger.rows.values()].map((row) => row.models[0].inputTokens)).toEqual([30]);
+  });
+
+  it('propagates an updates-file lstat failure other than a missing file to the root scan', async () => {
+    await sessionFile('sess-1', [turn({ prompt: 'p1' })]);
+    lstatSpy.mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }));
+    const [root] = await collector.listRoots();
+    const drain = async () => { for await (const file of collector.listFiles(root)) void file; };
+    await expect(drain()).rejects.toMatchObject({ code: 'EACCES' });
   });
 
   it('re-reads a rewritten file with a new first line without duplicating prompt rows', async () => {

@@ -64,6 +64,19 @@ describe('CodexRolloutUsageCollector', () => {
     expect(second.next.byteOffset).toBeGreaterThan(first.next.byteOffset);
   });
 
+  it('reads a record longer than the budget in one call and resumes after it', async () => {
+    const large = JSON.stringify({ type: 'response_item', payload: { text: 'x'.repeat(300_000) } });
+    const replay = fixture([meta, count(10, 2), large, count(13, 4)]);
+    const first = await replay.collector.collect(file, null, 256 * 1024);
+    expect(first.events.map((event) => event.models[0])).toMatchObject([{ inputTokens: 10, outputTokens: 2 }]);
+    expect(first.more).toBe(true);
+    // The next call starts at the large record, which alone exceeds the budget.
+    const second = await replay.collector.collect(file, first.next, 256 * 1024);
+    expect(second.next.byteOffset).toBeGreaterThan(first.next.byteOffset + 300_000);
+    expect(second.events.map((event) => event.models[0])).toMatchObject([{ inputTokens: 3, outputTokens: 2 }]);
+    expect(second.more).toBe(false);
+  });
+
   it('handles a cumulative reset as a new epoch', async () => {
     const replay = fixture([meta, count(10, 2), count(3, 1)]);
     const result = await replay.collector.collect(file, null, 4096);

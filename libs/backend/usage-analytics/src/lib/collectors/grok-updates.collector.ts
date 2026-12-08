@@ -6,6 +6,7 @@ import type { SessionUsageContribution } from '@ptah-extension/platform-core';
 import type { CollectResult, ImportCollector, ReconciliationCursor } from '../usage-reconciliation.service';
 import { GROK_TICKS_PER_USD, parseGrokLine, type GrokModelUsage } from '../sources/grok.source';
 import { readJsonlChunk } from './jsonl-chunk-reader';
+import { chunkGeneration, generationRevision, splitGeneration, withGeneration } from './rewrite-generation';
 import type { ImportCollectorId } from './index';
 
 const UPDATES_FILE = 'updates.jsonl';
@@ -42,7 +43,9 @@ export class GrokUpdatesCollector implements ImportCollector {
   }
 
   async collect(file: string, cursor: ReconciliationCursor | null, budgetBytes: number): Promise<CollectResult> {
-    const chunk = await readJsonlChunk(file, cursor, budgetBytes);
+    const stored = splitGeneration(cursor);
+    const chunk = await readJsonlChunk(file, stored.position, budgetBytes);
+    const generation = chunkGeneration(stored, chunk);
     const sessionDir = path.dirname(file);
     const sessionId = path.basename(sessionDir);
     const worktreePath = decodeWorkspace(path.basename(path.dirname(sessionDir)));
@@ -58,7 +61,7 @@ export class GrokUpdatesCollector implements ImportCollector {
       const turnKey = parsed.promptId ?? lineKey(line);
       const occurredAtMs = parsed.recordTimestampMs ?? chunk.mtimeMs;
       for (const usage of parsed.models) {
-        events.push(toContribution(sessionId, worktreePath, `grok:${sessionId}:${turnKey}:${usage.modelId}`, offset, occurredAtMs, usage));
+        events.push(toContribution(sessionId, worktreePath, `grok:${sessionId}:${turnKey}:${usage.modelId}`, generationRevision(generation, offset), occurredAtMs, usage));
       }
     }
     return {
@@ -66,7 +69,7 @@ export class GrokUpdatesCollector implements ImportCollector {
       next: {
         sourceId: this.sourceId,
         sourcePath: file,
-        fingerprint: chunk.fingerprint,
+        fingerprint: withGeneration(chunk.fingerprint, generation),
         mtimeMs: chunk.mtimeMs,
         byteOffset: chunk.nextOffset,
         lastEventKey: events.at(-1)?.eventKey ?? (chunk.startOffset === cursor?.byteOffset ? cursor.lastEventKey : null),
@@ -88,7 +91,7 @@ function lineKey(line: string): string {
   return `#${createHash('sha256').update(line).digest('hex').slice(0, 16)}`;
 }
 
-function toContribution(sessionId: string, worktreePath: string, eventKey: string, offset: number, occurredAtMs: number, usage: GrokModelUsage): SessionUsageContribution {
+function toContribution(sessionId: string, worktreePath: string, eventKey: string, revision: number, occurredAtMs: number, usage: GrokModelUsage): SessionUsageContribution {
   const costMicroUsd = usage.costUsdTicks === undefined ? null : Math.round(usage.costUsdTicks / TICKS_PER_MICRO_USD);
   const costAuthority = costMicroUsd === null ? 'unpriced' : 'provider-reported';
   return {
@@ -104,8 +107,9 @@ function toContribution(sessionId: string, worktreePath: string, eventKey: strin
     workspaceKey: worktreePath,
     worktreePath,
     occurredAtMs,
-    // Later lines of an append-only file win when the same prompt is reported twice.
-    revision: offset,
+    // Later lines of an append-only file win when the same prompt is reported twice,
+    // and a rewritten file's lines win over its earlier contents (see rewrite-generation.ts).
+    revision,
     models: [{
       modelId: usage.modelId,
       inputTokens: usage.inputUncachedTokens,
@@ -165,11 +169,13 @@ function isMissing(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR');
 }
 
+/** Absent update files are skipped; any other failure reaches the reconciler's root-scan error handler. */
 async function isFile(file: string): Promise<boolean> {
   try {
     return (await fs.lstat(file)).isFile();
-  } catch {
-    // degradation-audit: optional-capability - a session directory without a readable updates file has nothing to import.
-    return false;
+  } catch (error: unknown) {
+    // degradation-audit: optional-capability - only a session without an updates file is skipped; other failures are rethrown.
+    if (isMissing(error)) return false;
+    throw error;
   }
 }

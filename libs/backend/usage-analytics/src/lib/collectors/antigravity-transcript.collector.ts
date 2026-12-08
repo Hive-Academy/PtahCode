@@ -6,6 +6,7 @@ import type { SessionUsageContribution } from '@ptah-extension/platform-core';
 import type { CollectResult, ImportCollector, ReconciliationCursor } from '../usage-reconciliation.service';
 import { AntigravityWorkspaceMap } from './antigravity-workspace-map';
 import { readJsonlChunk, type JsonlChunk } from './jsonl-chunk-reader';
+import { chunkGeneration, generationRevision, splitGeneration, withGeneration } from './rewrite-generation';
 import type { ImportCollectorId } from './index';
 
 /** The one transcript form read; `logs/chunks/**` holds copies of the same steps and is never read. */
@@ -71,7 +72,9 @@ export class AntigravityTranscriptCollector implements ImportCollector {
   }
 
   async collect(file: string, cursor: ReconciliationCursor | null, budgetBytes: number): Promise<CollectResult> {
-    const chunk = await readJsonlChunk(file, cursor, budgetBytes);
+    const stored = splitGeneration(cursor);
+    const chunk = await readJsonlChunk(file, stored.position, budgetBytes);
+    const generation = chunkGeneration(stored, chunk);
     const conversationId = path.basename(path.resolve(file, '..', '..', '..'));
     const events: SessionUsageContribution[] = [];
     let malformed = chunk.oversized;
@@ -85,18 +88,18 @@ export class AntigravityTranscriptCollector implements ImportCollector {
       if (parsed.kind === 'no-tokens') { skipped++; continue; }
       if (workspace === undefined) workspace = await this.workspaces.workspaceOf(conversationId);
       if (!workspace) {
-        if (this.now() - chunk.mtimeMs < ANTIGRAVITY_UNRESOLVED_HOLD_MS) return this.hold(file, cursor, chunk);
+        if (this.now() - chunk.mtimeMs < ANTIGRAVITY_UNRESOLVED_HOLD_MS) return this.hold(file, cursor, chunk, generation);
         skipped++;
         continue;
       }
-      events.push(toContribution(conversationId, workspace, offset, parsed.step, chunk.mtimeMs));
+      events.push(toContribution(conversationId, workspace, generationRevision(generation, offset), parsed.step, chunk.mtimeMs));
     }
     return {
       events,
       next: {
         sourceId: this.sourceId,
         sourcePath: file,
-        fingerprint: chunk.fingerprint,
+        fingerprint: withGeneration(chunk.fingerprint, generation),
         mtimeMs: chunk.mtimeMs,
         byteOffset: chunk.nextOffset,
         lastEventKey: events.at(-1)?.eventKey ?? (chunk.startOffset === cursor?.byteOffset ? cursor.lastEventKey : null),
@@ -112,15 +115,16 @@ export class AntigravityTranscriptCollector implements ImportCollector {
    * Keeps the cursor where this read began: the conversation's workspace may
    * not be recorded yet, and a later pass imports these steps once it is. The
    * file is `incomplete` meanwhile, so the provider cannot be caught up while
-   * its steps are held.
+   * its steps are held. A reset read keeps its new generation, so the held
+   * steps outrank the rows of the file's earlier contents once imported.
    */
-  private hold(file: string, cursor: ReconciliationCursor | null, chunk: JsonlChunk): CollectResult {
+  private hold(file: string, cursor: ReconciliationCursor | null, chunk: JsonlChunk, generation: number): CollectResult {
     return {
       events: [],
       next: {
         sourceId: this.sourceId,
         sourcePath: file,
-        fingerprint: chunk.startFingerprint,
+        fingerprint: withGeneration(chunk.startFingerprint, generation),
         mtimeMs: chunk.mtimeMs,
         byteOffset: chunk.startOffset,
         lastEventKey: chunk.startOffset === cursor?.byteOffset ? cursor.lastEventKey : null,
@@ -151,7 +155,7 @@ function parseStep(line: string): ParsedStep {
   return step.success ? { kind: 'usage', step: step.data } : { kind: 'malformed' };
 }
 
-function toContribution(conversationId: string, workspace: string, offset: number, step: ModelStep, fileMtimeMs: number): SessionUsageContribution {
+function toContribution(conversationId: string, workspace: string, revision: number, step: ModelStep, fileMtimeMs: number): SessionUsageContribution {
   const createdAtMs = step.created_at === undefined ? Number.NaN : Date.parse(step.created_at);
   return {
     sessionId: conversationId,
@@ -166,8 +170,9 @@ function toContribution(conversationId: string, workspace: string, offset: numbe
     workspaceKey: workspace,
     worktreePath: workspace,
     occurredAtMs: Number.isFinite(createdAtMs) ? createdAtMs : fileMtimeMs,
-    // Later lines of an append-only file win when the same step is reported twice.
-    revision: offset,
+    // Later lines of an append-only file win when the same step is reported twice,
+    // and a rewritten file's lines win over its earlier contents (see rewrite-generation.ts).
+    revision,
     models: [{
       modelId: step.model,
       // `input_tokens` excludes the cached prefix, which `cache_read_tokens` reports separately.
@@ -196,11 +201,17 @@ function conversationOf(root: string, file: string): string | null {
   return first && first !== '..' && !path.isAbsolute(first) ? first : null;
 }
 
+/** Absent transcripts are skipped; any other failure reaches the reconciler's root-scan error handler. */
 async function isFile(file: string): Promise<boolean> {
   try {
     return (await fs.lstat(file)).isFile();
-  } catch {
-    // degradation-audit: optional-capability - a conversation without a readable transcript has nothing to import.
-    return false;
+  } catch (error: unknown) {
+    // degradation-audit: optional-capability - only a conversation without a transcript is skipped; other failures are rethrown.
+    if (isMissing(error)) return false;
+    throw error;
   }
+}
+
+function isMissing(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR');
 }
