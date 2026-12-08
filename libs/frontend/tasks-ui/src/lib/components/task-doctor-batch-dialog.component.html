@@ -271,8 +271,8 @@
             ></div>
           </div>
           <p class="text-xs text-base-content-muted">
-            Close-out is paused while the batch runs. You can close this; the
-            batch keeps going.
+            Close-out is paused while the batch runs. Keep this open until it
+            finishes.
           </p>
         </div>
       }
@@ -555,7 +555,7 @@
                 variant="ghost"
                 data-testid="tasks-doctor-undo"
                 [disabled]="state().undoing"
-                (click)="undo.emit(result.batchId)"
+                (click)="onUndo(result.batchId)"
               >
                 @if (state().undoing) {
                   <span
@@ -563,7 +563,11 @@
                     aria-hidden="true"
                   ></span>
                 }
-                Undo this batch
+                {{
+                  confirmingUndo()
+                    ? 'Confirm: discard this batch commit'
+                    : 'Undo this batch'
+                }}
               </button>
               @if (prHref(); as href) {
                 <a
@@ -608,6 +612,6 @@
     class="modal-backdrop"
     tabindex="-1"
     aria-label="Close"
-    (click)="closed.emit()"
+    (click)="requestClose()"
   ></button>
 </dialog>

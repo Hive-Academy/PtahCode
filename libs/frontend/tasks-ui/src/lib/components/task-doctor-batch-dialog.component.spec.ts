@@ -228,7 +228,7 @@ describe('TaskDoctorBatchDialogComponent', () => {
     expect(document.activeElement).toBe(q(fixture, 'tasks-doctor-apply'));
   });
 
-  it('applying: shows progress and Escape still closes', () => {
+  it('applying: shows progress and Escape does not close', () => {
     const fixture = render(
       state({
         phase: 'applying',
@@ -248,7 +248,7 @@ describe('TaskDoctorBatchDialogComponent', () => {
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
       );
 
-    expect(closed).toBe(1);
+    expect(closed).toBe(0);
   });
 
   it('success: names the commit and offers Undo and View changes', () => {
@@ -266,6 +266,9 @@ describe('TaskDoctorBatchDialogComponent', () => {
     expect(q(fixture, 'tasks-doctor-delivery-line')?.textContent).toMatch(
       /Committed on branch\s+chore\/task-hygiene-20261207-101010\s+· commit\s+1234567/,
     );
+    q(fixture, 'tasks-doctor-undo')?.click();
+    fixture.detectChanges();
+    expect(undo).toEqual([]);
     q(fixture, 'tasks-doctor-undo')?.click();
     q(fixture, 'tasks-doctor-view-changes')?.click();
     expect(undo).toEqual([result.batchId]);

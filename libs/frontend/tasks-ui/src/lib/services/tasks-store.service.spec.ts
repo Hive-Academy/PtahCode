@@ -4440,6 +4440,18 @@ describe('TasksStore doctor batch (hygiene)', () => {
     expect(store.hygiene()).toBeNull();
   });
 
+  it('ignores rescan and close while applying', async () => {
+    rpcCall
+      .mockResolvedValueOnce(ok({ ok: true, plan }))
+      .mockReturnValueOnce(new Promise(() => undefined));
+    await store.planHygiene();
+    void store.applyHygiene(['repair:TASK_A']);
+    expect(store.hygiene()?.phase).toBe('applying');
+    await store.planHygiene();
+    store.closeHygiene();
+    expect(store.hygiene()?.phase).toBe('applying');
+  });
+
   it('drops a reply that lands after the dialog closed', async () => {
     let resolve!: (value: unknown) => void;
     rpcCall.mockReturnValueOnce(new Promise((r) => (resolve = r)));

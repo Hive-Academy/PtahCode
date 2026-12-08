@@ -1850,6 +1850,9 @@ export class TasksStore {
    * preview, and edits land only on a new hygiene branch at apply.
    */
   public async planHygiene(): Promise<void> {
+    // A rescan mid-apply would drop the apply result and its Undo handle.
+    if (this._hygiene()?.phase === 'applying') return;
+    this.hygieneProgressBatchId = null;
     const session = ++this.hygieneSession;
     this._hygiene.set({ ...HYGIENE_IDLE, phase: 'scanning' });
     let next: TaskHygieneState;
@@ -2000,10 +2003,12 @@ export class TasksStore {
   }
 
   /**
-   * Close the doctor batch dialog. Allowed while applying: the host batch
-   * keeps running; its reply is then dropped.
+   * Close the doctor batch dialog. Ignored while applying, so the apply
+   * outcome and its Undo handle are never lost.
    */
   public closeHygiene(): void {
+    if (this._hygiene()?.phase === 'applying') return;
+    this.hygieneProgressBatchId = null;
     this.hygieneSession++;
     this._hygiene.set(null);
   }

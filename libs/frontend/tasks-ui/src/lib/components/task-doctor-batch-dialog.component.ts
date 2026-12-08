@@ -11,6 +11,7 @@ import {
   input,
   linkedSignal,
   output,
+  signal,
   untracked,
   viewChild,
 } from '@angular/core';
@@ -242,6 +243,7 @@ export class TaskDoctorBatchDialogComponent {
   protected readonly heading = computed(() => {
     const result = this.state().result;
     if (this.phase() !== 'applied' || !result) return 'Review stale tasks';
+    if (this.state().undoneCommitSha) return 'Batch undone';
     const applied = result.applied.length;
     const total = applied + result.skipped.length + result.failed.length;
     return this.isPartial()
@@ -336,16 +338,34 @@ export class TaskDoctorBatchDialogComponent {
     return hygieneErrorText(error);
   }
 
+  /** Close unless a batch is applying (its outcome would be lost). */
+  protected requestClose(): void {
+    if (this.phase() === 'applying') return;
+    this.closed.emit();
+  }
+
+  /** Two-step Undo: the first click arms it, the second emits. */
+  protected readonly confirmingUndo = signal(false);
+
+  protected onUndo(batchId: string): void {
+    if (!this.confirmingUndo()) {
+      this.confirmingUndo.set(true);
+      return;
+    }
+    this.confirmingUndo.set(false);
+    this.undo.emit(batchId);
+  }
+
   protected shortSha(sha: string): string {
     return sha.slice(0, 7);
   }
 
   protected onKeyDown(event: KeyboardEvent): void {
     if (event.key === 'Escape') {
-      // Closes in every phase, applying included: the host batch keeps going.
+      // Not while applying: closing would lose the outcome and the Undo handle.
       event.preventDefault();
       event.stopPropagation();
-      this.closed.emit();
+      this.requestClose();
       return;
     }
     if (event.key !== 'Tab') return;
