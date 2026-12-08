@@ -11,6 +11,7 @@ import {
   UsageImportWorkerClient,
   type IUsageImportWorkerProcessFactory,
   type UsageImportWorkerLogger,
+  type UsageLedgerChangedSink,
 } from '@ptah-extension/usage-analytics';
 import { repositoryBackfillAvailable } from '../di/repository-backfill-availability';
 
@@ -28,15 +29,19 @@ function errorMessage(error: unknown): string {
 /**
  * Build the client. Its `onPassChanged` (debounced by the client: 60 s quiet,
  * at most once per 5 min) runs the repository identity backfill on main, so
- * imported rows get their repository like live rows do.
+ * imported rows get their repository like live rows do. Every changed pass
+ * also tells `ledgerChanged` at once (its own short debounce pushes
+ * `usage:ledgerChanged`), so the dashboard does not wait for that throttle.
  */
 export function createUsageImportWorkerClient(
   container: DependencyContainer,
   factory: IUsageImportWorkerProcessFactory,
   logger: UsageImportWorkerLogger,
+  ledgerChanged?: UsageLedgerChangedSink,
 ): UsageImportWorkerClient {
   return new UsageImportWorkerClient(factory, logger, {
     onPassChanged: () => runRepositoryIdentityBackfill(container, logger),
+    ...(ledgerChanged ? { onPassDataChanged: () => ledgerChanged.notifyLedgerChanged('import') } : {}),
   });
 }
 

@@ -84,7 +84,7 @@ import {
   registerAuthProvidersServices,
   registerCuratorAuthServices,
 } from '@ptah-extension/auth-providers';
-import { registerUsageAnalytics, RepositoryIdentityBackfillService, USAGE_RECONCILIATION_TOKENS, REPOSITORY_IDENTITY_BACKFILL_TOKENS, type ReconciliationSources, type UsageRepositoryIdentityResolver } from '@ptah-extension/usage-analytics';
+import { registerUsageAnalytics, RepositoryIdentityBackfillService, USAGE_ANALYTICS_TOKENS, USAGE_RECONCILIATION_TOKENS, REPOSITORY_IDENTITY_BACKFILL_TOKENS, type ReconciliationSources, type UsageLedgerChangedSink, type UsageRepositoryIdentityResolver } from '@ptah-extension/usage-analytics';
 import { ClaudeUsageSourceRegistry } from '@ptah-extension/agent-sdk';
 import { selectedCodexUsageRoots, listCodexFiles } from '@ptah-extension/cli-agent-runtime';
 import { AUTH_PROVIDERS_TOKENS, type ClaudeUsageProfileRoots } from '@ptah-extension/auth-providers-tokens';
@@ -182,6 +182,7 @@ import {
   USAGE_IMPORT_WORKER_FILE,
 } from '../services/platform/electron-usage-import-worker-factory';
 import { createUsageImportWorkerClient, USAGE_IMPORT_WORKER_CLIENT } from '../usage-import/usage-import-worker-client';
+import { UsageLedgerChangeNotifier } from '../usage-import/usage-ledger-change-notifier';
 import { MetadataGatewaySessionLister } from '../services/gateway/metadata-gateway-session-lister';
 import { ElectronSetupWizardService } from '../services/electron-setup-wizard.service';
 import { ElectronSkillRepropagation } from '../activation/skill-repropagation';
@@ -328,9 +329,15 @@ export function registerPhase2Libraries(
   // transcript scans off main). Trigger, refresh and health resolve to the
   // worker client; `startUsageImportAfterMigrations` forks it after boot.
   const usageImportWorkerPath = path.join(resolveBundleDir(), USAGE_IMPORT_WORKER_FILE);
+  // One notifier pushes `usage:ledgerChanged` for import passes and for the
+  // usage summary's background Codex read (the summary injects it optionally).
+  container.register<UsageLedgerChangedSink>(USAGE_ANALYTICS_TOKENS.LEDGER_CHANGED_SINK, {
+    useFactory: instanceCachingFactory(() => new UsageLedgerChangeNotifier(container, logger)),
+  });
   container.register(USAGE_IMPORT_WORKER_CLIENT, {
-    useFactory: instanceCachingFactory(() =>
-      createUsageImportWorkerClient(container, new ElectronUsageImportWorkerFactory(usageImportWorkerPath), logger),
+    useFactory: instanceCachingFactory((c) =>
+      createUsageImportWorkerClient(container, new ElectronUsageImportWorkerFactory(usageImportWorkerPath), logger,
+        c.resolve<UsageLedgerChangedSink>(USAGE_ANALYTICS_TOKENS.LEDGER_CHANGED_SINK)),
     ),
   });
   container.register(PLATFORM_TOKENS.USAGE_RECONCILIATION_TRIGGER, { useToken: USAGE_IMPORT_WORKER_CLIENT });

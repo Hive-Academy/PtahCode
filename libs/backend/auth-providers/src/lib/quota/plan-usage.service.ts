@@ -584,6 +584,7 @@ export class PlanUsageService {
           ...staleFrom,
           status: 'stale',
           ...(reading.statusReason && { statusReason: reading.statusReason }),
+          ...(reading.retryAfter !== undefined && { retryAfter: reading.retryAfter }),
           ...(reading.localUsage && { localUsage: reading.localUsage }),
         },
         since,
@@ -685,6 +686,7 @@ export class PlanUsageService {
         unavailableReason: reading.unavailableReason,
       }),
       ...(reading.statusReason && { statusReason: reading.statusReason }),
+      ...(reading.retryAfter !== undefined && { retryAfter: reading.retryAfter }),
     };
   }
 }

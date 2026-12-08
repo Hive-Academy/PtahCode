@@ -11,6 +11,9 @@
  * - `planLimits:changed` pushes a full snapshot after the host's ledger saw new
  *   evidence. A push replaces the snapshot outright; no re-read follows.
  *
+ * One exception: when an owner's source read is backed off (`cli-backoff`,
+ * `cli-timeout`), a single bounded timer reloads once the backoff ends.
+ *
  * A snapshot older than the one already held (by its `generatedAt`) is
  * ignored, so a slow pull cannot overwrite a newer push.
  *
@@ -49,6 +52,30 @@ import { carryPlanLimitsSnapshot } from './plan-limits-snapshot-carry';
 
 /** Period of the shared `now()` clock. */
 export const PLAN_LIMITS_CLOCK_TICK_MS = CLOCK_COARSE_MS;
+
+/** Wait before a backoff reload when the host names no retry instant. */
+export const PLAN_LIMITS_BACKOFF_RELOAD_FALLBACK_MS = 30_000;
+/** Bounds of one backoff reload delay, before jitter. */
+export const PLAN_LIMITS_BACKOFF_RELOAD_MIN_MS = 5_000;
+export const PLAN_LIMITS_BACKOFF_RELOAD_MAX_MS = 5 * 60_000;
+/** Upper bound of the random delay added after the retry instant. */
+export const PLAN_LIMITS_BACKOFF_RELOAD_JITTER_MS = 2_000;
+/** Backoff reloads in a row per owner; a reading that leaves the backoff state resets it. */
+export const PLAN_LIMITS_MAX_BACKOFF_RELOADS = 3;
+
+/** Reasons the host's source retries by itself once its backoff ends. */
+const BACKOFF_REASONS: ReadonlySet<string> = new Set(['cli-backoff', 'cli-timeout']);
+/** Reasons that are retried only when the host names the retry instant. */
+const TIMED_RETRY_REASONS: ReadonlySet<string> = new Set([
+  'cli-unavailable', 'cli-exit-error', 'cli-not-signed-in',
+]);
+
+function inBackoff(owner: PlanLimitOwnerSnapshot): boolean {
+  const reason = owner.statusReason;
+  if (reason === undefined) return false;
+  return BACKOFF_REASONS.has(reason) ||
+    (TIMED_RETRY_REASONS.has(reason) && isFiniteNumber(owner.retryAfter));
+}
 
 /** The sessions and run owners one surface shows. */
 export interface PlanLimitsSurfaceScope {
@@ -112,6 +139,10 @@ export class PlanLimitsStore implements MessageHandler {
   private trailingRefresh = false;
   private incompleteRetryCount = 0;
   private incompleteRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The one pending reload for owners whose source read is backed off. */
+  private backoffReloadTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Backoff reloads in a row, by owner key. */
+  private readonly backoffReloads = new Map<string, number>();
   private clockRelease: (() => void) | null = null;
   /**
    * Session and run-owner scope of every live surface, by handle id. Every
@@ -128,6 +159,7 @@ export class PlanLimitsStore implements MessageHandler {
     this.destroyRef.onDestroy(() => {
       this.stopClock();
       if (this.incompleteRetryTimer) clearTimeout(this.incompleteRetryTimer);
+      this.clearBackoffReload();
     });
   }
 
@@ -286,7 +318,47 @@ export class PlanLimitsStore implements MessageHandler {
     this._loadError.set(false);
     const current = this._snapshot();
     if (current && next.generatedAt < current.generatedAt) return;
-    this._snapshot.set(current ? carryPlanLimitsSnapshot(current, next) : next);
+    const applied = current ? carryPlanLimitsSnapshot(current, next) : next;
+    this._snapshot.set(applied);
+    this.scheduleBackoffReload(applied);
+  }
+
+  /**
+   * The host pushes only on ledger change, so an owner whose source read is
+   * backed off (a cold CLI start that timed out) would keep its "paused"
+   * state until something else loads. One timer reloads when the earliest
+   * backoff ends, plus jitter. Each applied snapshot replaces the timer; an
+   * owner gets at most {@link PLAN_LIMITS_MAX_BACKOFF_RELOADS} in a row, so a
+   * CLI that keeps failing does not reload forever.
+   */
+  private scheduleBackoffReload(applied: PlanLimitsSnapshot): void {
+    this.clearBackoffReload();
+    const waiting = applied.owners.filter(inBackoff);
+    const waitingKeys = new Set(waiting.map((owner) => owner.owner.key));
+    for (const key of [...this.backoffReloads.keys()]) {
+      if (!waitingKeys.has(key)) this.backoffReloads.delete(key);
+    }
+    const due = waiting.filter(
+      (owner) => (this.backoffReloads.get(owner.owner.key) ?? 0) < PLAN_LIMITS_MAX_BACKOFF_RELOADS,
+    );
+    if (due.length === 0) return;
+    const now = Date.now();
+    const waitMs = Math.min(...due.map((owner) =>
+      isFiniteNumber(owner.retryAfter) ? owner.retryAfter - now : PLAN_LIMITS_BACKOFF_RELOAD_FALLBACK_MS));
+    const delay = Math.min(PLAN_LIMITS_BACKOFF_RELOAD_MAX_MS,
+      Math.max(PLAN_LIMITS_BACKOFF_RELOAD_MIN_MS, waitMs)) +
+      Math.floor(Math.random() * PLAN_LIMITS_BACKOFF_RELOAD_JITTER_MS);
+    const keys = due.map((owner) => owner.owner.key);
+    this.backoffReloadTimer = setTimeout(() => {
+      this.backoffReloadTimer = null;
+      for (const key of keys) this.backoffReloads.set(key, (this.backoffReloads.get(key) ?? 0) + 1);
+      void this.load();
+    }, delay);
+  }
+
+  private clearBackoffReload(): void {
+    if (this.backoffReloadTimer) clearTimeout(this.backoffReloadTimer);
+    this.backoffReloadTimer = null;
   }
 
   /**
@@ -300,6 +372,10 @@ export class PlanLimitsStore implements MessageHandler {
     if (this._snapshot() === null) {
       this._snapshot.set({ generatedAt: 0, owners: [], sessionOwners: {} });
     }
+    // A failed reload must not end the backoff chain: retry from the held
+    // snapshot. The per-owner counter already advanced, so the cap bounds it.
+    const held = this._snapshot();
+    if (held) this.scheduleBackoffReload(held);
   }
 
   private startClock(): void {

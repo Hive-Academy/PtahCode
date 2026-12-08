@@ -14,7 +14,7 @@ import {
   runRepositoryIdentityBackfill,
 } from './usage-import-worker-client';
 
-const DB_PATH = '/home/user/.ptah/state/sessions.sqlite';
+const DB_PATH = '/home/dev/.ptah/state/sessions.sqlite';
 
 function makeLogger(): { debug: jest.Mock; info: jest.Mock; warn: jest.Mock; error: jest.Mock } {
   return { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() };
@@ -88,6 +88,29 @@ describe('repository identity backfill after data-changing passes', () => {
     jest.advanceTimersByTime(USAGE_IMPORT_PASS_QUIET_MS - 1);
     expect(runOnce).not.toHaveBeenCalled();
     jest.advanceTimersByTime(1);
+    expect(runOnce).toHaveBeenCalledTimes(1);
+
+    await client.dispose();
+  });
+
+  it('tells the ledger sink at once for every changed pass, apart from the backfill throttle', async () => {
+    const runOnce = jest.fn(async () => ({ updated: 0, unresolved: 0 }));
+    const { container, logger } = backfillContainer(runOnce);
+    const child = new FakeProcess();
+    const sink = { notifyLedgerChanged: jest.fn() };
+    const client = createUsageImportWorkerClient(container, { spawn: () => child }, logger, sink);
+    client.start(async () => ({ dbPath: DB_PATH, claudeRoots: [], codexRoots: [] }));
+    await flush();
+    child.emit({ type: 'ready' });
+
+    child.emit({ type: 'pass', changed: false, durationMs: 5 });
+    expect(sink.notifyLedgerChanged).not.toHaveBeenCalled();
+    child.emit({ type: 'pass', changed: true, durationMs: 5 });
+    expect(sink.notifyLedgerChanged).toHaveBeenCalledWith('import');
+    child.emit({ type: 'pass', changed: true, durationMs: 5 });
+    expect(sink.notifyLedgerChanged).toHaveBeenCalledTimes(2);
+    expect(runOnce).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(USAGE_IMPORT_PASS_QUIET_MS);
     expect(runOnce).toHaveBeenCalledTimes(1);
 
     await client.dispose();

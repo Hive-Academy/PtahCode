@@ -88,6 +88,14 @@ export class VitalsLoadCache<T> {
     return untracked(() => this.start());
   }
 
+  /**
+   * Mark the cached answer stale: the next `read()` refetches while the answer
+   * stays visible. A failure keeps its retry floor; a fetch in flight is kept.
+   */
+  invalidate(): void {
+    this.lastSuccessAt = null;
+  }
+
   private isDue(): boolean {
     if (this.inFlight !== null) return false;
     const now = Date.now();

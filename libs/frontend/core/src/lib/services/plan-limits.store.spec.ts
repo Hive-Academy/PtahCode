@@ -126,6 +126,122 @@ describe('PlanLimitsStore', () => {
     expect(store.loading()).toBe(false);
   });
 
+  describe('backoff reload', () => {
+    function backedOff(
+      key: string,
+      statusReason: NonNullable<PlanLimitOwnerSnapshot['statusReason']>,
+      retryAfter?: number,
+    ): PlanLimitOwnerSnapshot {
+      return {
+        ...owner(key),
+        status: 'service-unavailable',
+        windowSetEstablished: false,
+        windows: [],
+        statusReason,
+        ...(retryAfter !== undefined && { retryAfter }),
+      };
+    }
+    const answer = (value: PlanLimitsSnapshot) =>
+      rpcSuccess(value) as RpcResult<never>;
+
+    let random: jest.SpyInstance;
+    beforeEach(() => { random = jest.spyOn(Math, 'random').mockReturnValue(0); });
+    afterEach(() => random.mockRestore());
+
+    it('reloads once when the earliest backoff ends', async () => {
+      rpc.call.mockResolvedValueOnce(answer(snapshot(T0, [
+        backedOff('kimi', 'cli-backoff', T0 + 40_000),
+        backedOff('agy', 'cli-timeout', T0 + 20_000),
+      ]))).mockResolvedValue(answer(snapshot(T0 + 1, [owner('kimi')])));
+
+      await store.load();
+      await jest.advanceTimersByTimeAsync(19_999);
+      expect(rpc.call).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(rpc.call).toHaveBeenCalledTimes(2);
+      await jest.advanceTimersByTimeAsync(10 * 60_000);
+      expect(rpc.call).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['a far retry instant to the maximum', T0 + 60 * 60_000, 5 * 60_000],
+      ['a past retry instant to the minimum', T0 - 1_000, 5_000],
+      ['a missing retry instant to the fallback', undefined, 30_000],
+    ])('clamps %s', async (_name, retryAfter, delay) => {
+      rpc.call.mockResolvedValueOnce(answer(snapshot(T0, [backedOff('kimi', 'cli-backoff', retryAfter)])))
+        .mockResolvedValue(answer(snapshot(T0 + 1, [owner('kimi')])));
+      await store.load();
+      await jest.advanceTimersByTimeAsync(delay - 1);
+      expect(rpc.call).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(rpc.call).toHaveBeenCalledTimes(2);
+    });
+
+    it('adds jitter after the retry instant', async () => {
+      random.mockReturnValue(0.5);
+      rpc.call.mockResolvedValueOnce(answer(snapshot(T0, [backedOff('kimi', 'cli-timeout', T0 + 30_000)])))
+        .mockResolvedValue(answer(snapshot(T0 + 1, [owner('kimi')])));
+      await store.load();
+      await jest.advanceTimersByTimeAsync(30_000);
+      expect(rpc.call).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(1_000);
+      expect(rpc.call).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps one timer: a newer snapshot replaces the pending reload', async () => {
+      rpc.call.mockResolvedValueOnce(answer(snapshot(T0, [backedOff('kimi', 'cli-backoff', T0 + 10_000)])))
+        .mockResolvedValue(answer(snapshot(T0 + 2, [owner('kimi')])));
+      await store.load();
+      store.handleMessage({
+        type: MESSAGE_TYPES.PLAN_LIMITS_CHANGED,
+        payload: snapshot(T0 + 1, [backedOff('kimi', 'cli-backoff', T0 + 60_000)]),
+      });
+      await jest.advanceTimersByTimeAsync(59_999);
+      expect(rpc.call).toHaveBeenCalledTimes(1);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(rpc.call).toHaveBeenCalledTimes(2);
+    });
+
+    it('stops after three reloads in a row for an owner that stays backed off', async () => {
+      rpc.call.mockImplementation(async () =>
+        answer(snapshot(Date.now(), [backedOff('kimi', 'cli-backoff', Date.now() - 1)])));
+      await store.load();
+      for (let i = 0; i < 5; i++) await jest.advanceTimersByTimeAsync(5_000);
+      expect(rpc.call).toHaveBeenCalledTimes(4);
+    });
+
+    it('starts a new series after the owner leaves the backoff state', async () => {
+      let healthy = false;
+      rpc.call.mockImplementation(async () => answer(snapshot(Date.now(), [
+        healthy ? owner('kimi') : backedOff('kimi', 'cli-backoff', Date.now() - 1),
+      ])));
+      await store.load();
+      for (let i = 0; i < 4; i++) await jest.advanceTimersByTimeAsync(5_000);
+      expect(rpc.call).toHaveBeenCalledTimes(4);
+      healthy = true;
+      await store.load();
+      healthy = false;
+      await store.load();
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect(rpc.call).toHaveBeenCalledTimes(7);
+    });
+
+    it('does not reload for a failure without a retry instant', async () => {
+      rpc.call.mockResolvedValue(answer(snapshot(T0, [backedOff('agy', 'cli-unavailable')])));
+      await store.load();
+      await jest.advanceTimersByTimeAsync(10 * 60_000);
+      expect(rpc.call).toHaveBeenCalledTimes(1);
+    });
+
+    it('clears the pending reload on destroy', async () => {
+      rpc.call.mockResolvedValue(answer(snapshot(T0, [backedOff('kimi', 'cli-backoff', T0 + 10_000)])));
+      await store.load();
+      TestBed.resetTestingModule();
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(rpc.call).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('load', () => {
     it('automatically retries a cold roster after detection missed its deadline', async () => {
       const partial = { ...snapshot(T0, [owner('claude')]), discoveryIncomplete: true };

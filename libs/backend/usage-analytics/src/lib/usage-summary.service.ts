@@ -12,6 +12,9 @@ import { KimiSource } from './sources/kimi.source';
 import { UsagePricingService } from './usage-pricing.service';
 import { ABORTED, untilAborted } from './usage-deadline';
 import { USAGE_RECONCILIATION_TOKENS, type UsageImportHealth, type UsageReconciliationRefresh } from './usage-reconciliation.service';
+import type { UsageLedgerChangedSink } from './usage-reconciliation.types';
+import { USAGE_ANALYTICS_TOKENS } from './di/tokens';
+import { CodexWarmRetry } from './codex-warm-retry';
 import type { UsageContribution, UsageSource, UsageSourceResult } from './usage-source.types';
 import { GATED_PROVIDER_IDS, isGatedProvider, planProviderReads, type GatedProviderId, type ImportStatusRead, type ProviderReadPlans } from './usage-source-gating';
 import {
@@ -55,6 +58,8 @@ export class UsageAnalyticsService {
   };
   /** Every live reader in `FALLBACK_SOURCE_IDS` order, used without the session store. */
   private readonly fallbackSources: readonly UsageSource[];
+  /** Re-reads Codex off the request path after its read hit the time budget. */
+  private readonly codexWarm: CodexWarmRetry | null;
 
   constructor(
     @inject(ClaudeLedgerSource) claude: UsageSource,
@@ -63,9 +68,14 @@ export class UsageAnalyticsService {
     @inject(SessionStatsRepository, { isOptional: true }) private readonly statsRepository?: SessionStatsRepository,
     @inject(USAGE_RECONCILIATION_TOKENS.REFRESH, { isOptional: true }) private readonly refresh?: UsageReconciliationRefresh,
     @inject(USAGE_RECONCILIATION_TOKENS.IMPORT_HEALTH, { isOptional: true }) private readonly importHealth?: UsageImportHealth,
+    @inject(USAGE_ANALYTICS_TOKENS.LEDGER_CHANGED_SINK, { isOptional: true }) ledgerChanged?: UsageLedgerChangedSink,
   ) {
     this.fallbackSources = [claude, this.codex, this.gatedReaders.opencode, this.gatedReaders.grok, this.gatedReaders['kimi-cli'],
       new CliSessionSource('antigravity'), this.ollama];
+    // Only a host that can tell its views warms Codex in the background.
+    this.codexWarm = ledgerChanged
+      ? new CodexWarmRetry((workspace, from, to, budget) => this.codex.read(workspace, from, to, budget), ledgerChanged, logger)
+      : null;
   }
 
   /** workspace is an already authorized absolute workspace path from the RPC boundary. */
@@ -467,6 +477,9 @@ export class UsageAnalyticsService {
       }
     }
     if (plans) statuses.push(...importedProviderStatuses(importStatuses, plans, ledgerProviders, liveStatuses));
+    if (!signal?.aborted && statuses.some((status) => status.sourceId === 'codex' && status.reason === 'time-budget')) {
+      this.codexWarm?.schedule(workspacePath, since, until);
+    }
     const summary: UsageSummary = {
       version: 1, generatedAt: new Date(now).toISOString(), timeZone: 'UTC',
       fromDay: new Date(since).toISOString().slice(0, 10),

@@ -8,6 +8,7 @@ import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import {
   RepositoryIdentityBackfillService,
+  USAGE_ANALYTICS_TOKENS,
   USAGE_RECONCILIATION_TOKENS,
 } from '@ptah-extension/usage-analytics';
 import { CODEX_RUNTIME_TOKENS } from '@ptah-extension/codex-runtime';
@@ -186,6 +187,8 @@ export const EXPECTED_RESOLVABLE_TOKENS = [
   // refresh and health; the session store is what the import start awaits.
   ['USAGE_IMPORT_WORKER_CLIENT', USAGE_IMPORT_WORKER_CLIENT],
   ['USAGE_RECONCILIATION_IMPORT_HEALTH', USAGE_RECONCILIATION_TOKENS.IMPORT_HEALTH],
+  // Pushes `usage:ledgerChanged` for import passes and background Codex reads.
+  ['USAGE_LEDGER_CHANGED_SINK', USAGE_ANALYTICS_TOKENS.LEDGER_CHANGED_SINK],
   ['SESSION_STORE_DATABASE', SessionStoreDatabase],
   // MCP gateway (TASK_2026_979), bound by registerCliAgentRuntimeServices in
   // phase 2 because Electron registers the auth secrets service in phase 1.

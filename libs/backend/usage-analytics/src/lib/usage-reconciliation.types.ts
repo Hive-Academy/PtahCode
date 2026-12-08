@@ -1,5 +1,6 @@
 import type { UsageImportStatus, UsageImportStatusPatch } from '@ptah-extension/persistence-sqlite';
 import type { SessionUsageContribution } from '@ptah-extension/platform-core';
+import type { UsageLedgerChangedPayload } from '@ptah-extension/shared';
 
 /**
  * Ports and DI tokens of usage reconciliation. They live apart from
@@ -84,6 +85,15 @@ export type UsageImportHealthState = 'starting' | 'running' | 'backing-off' | 'f
  */
 export interface UsageImportHealth {
   getImportHealth(): UsageImportHealthState;
+}
+
+/**
+ * Told when usage data newer than the last summary exists (bound to
+ * `USAGE_ANALYTICS_TOKENS.LEDGER_CHANGED_SINK`). The host decides how to tell
+ * its views; Electron pushes `usage:ledgerChanged`. Must not throw or block.
+ */
+export interface UsageLedgerChangedSink {
+  notifyLedgerChanged(reason: UsageLedgerChangedPayload['reason']): void;
 }
 
 export const USAGE_RECONCILIATION_TOKENS = {

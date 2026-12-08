@@ -3,6 +3,7 @@ export { UsagePricingService } from './lib/usage-pricing.service';
 export { ClaudeLedgerSource } from './lib/sources/claude-ledger.source';
 export { createImportCollectors, registerUsageAnalytics } from './lib/di/registration';
 export { USAGE_ANALYTICS_TOKENS } from './lib/di/tokens';
+export type { UsageLedgerChangedSink } from './lib/usage-reconciliation.types';
 export { IMPORT_STATUS_PROVIDER_IDS } from './lib/collectors/import-collector-ids';
 export { UsageReconciliationService, USAGE_RECONCILIATION_TOKENS } from './lib/usage-reconciliation.service';
 export type {

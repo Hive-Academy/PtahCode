@@ -182,7 +182,12 @@ export class UsageDashboardComponent {
       this.usageStore.workspacePath();
       untracked(() => void this.usageStore.load());
     });
-    inject(DestroyRef).onDestroy(() => this.usageStore.cancelLoad());
+    // While the view is open, `usage:ledgerChanged` re-reads the summary.
+    const detach = this.usageStore.attachView();
+    inject(DestroyRef).onDestroy(() => {
+      detach();
+      this.usageStore.cancelLoad();
+    });
   }
 
   protected retry(): void {

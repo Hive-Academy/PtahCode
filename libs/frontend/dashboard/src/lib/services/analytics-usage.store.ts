@@ -16,7 +16,9 @@ import { Injectable, computed, inject, signal } from '@angular/core';
 import {
   AppStateManager,
   ClaudeRpcService,
+  type MessageHandler,
 } from '@ptah-extension/core';
+import { MESSAGE_TYPES } from '@ptah-extension/shared';
 import type { UsageRangeDays, UsageSummary } from '@ptah-extension/shared';
 import {
   computeKpiDeltas,
@@ -51,10 +53,24 @@ interface UsageSummaryScope {
   readonly workspace: string;
 }
 
+/**
+ * Quiet period after a `usage:ledgerChanged` push before the summary is
+ * re-read; a burst of pushes gives one refetch.
+ */
+export const USAGE_LEDGER_REFETCH_DEBOUNCE_MS = 1_000;
+
 @Injectable({ providedIn: 'root' })
-export class AnalyticsUsageStore {
+export class AnalyticsUsageStore implements MessageHandler {
   private readonly rpc = inject(ClaudeRpcService);
   private readonly appState = inject(AppStateManager);
+
+  readonly handledMessageTypes = [MESSAGE_TYPES.USAGE_LEDGER_CHANGED] as const;
+
+  /** Open usage views; a ledger push refetches only while one is open. */
+  private activeViews = 0;
+  private ledgerTimer: ReturnType<typeof setTimeout> | null = null;
+  /** A ledger push arrived while a load ran; refetch once it settles. */
+  private refetchAfterLoad = false;
 
   private readonly _range = signal<UsageRangeDays>(DEFAULT_USAGE_RANGE);
   private readonly _summary = signal<UsageSummary | null>(null);
@@ -176,8 +192,70 @@ export class AnalyticsUsageStore {
       if (generation !== this.generation) return;
       this._loadError.set(USAGE_LOAD_FAILED_MESSAGE);
     } finally {
-      if (generation === this.generation) this._isLoading.set(false);
+      if (generation === this.generation) {
+        this._isLoading.set(false);
+        if (this.refetchAfterLoad) {
+          this.refetchAfterLoad = false;
+          this.refetchForLedgerChange();
+        }
+      }
     }
+  }
+
+  /**
+   * Register an open usage view. Ledger pushes refetch only while at least
+   * one view is open. Returns the release, which also drops a pending refetch
+   * once the last view closes.
+   */
+  attachView(): () => void {
+    this.activeViews++;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.activeViews--;
+      if (this.activeViews === 0) this.clearLedgerRefetch();
+    };
+  }
+
+  /**
+   * `usage:ledgerChanged`: the host has newer usage than the loaded summary.
+   * Debounced by {@link USAGE_LEDGER_REFETCH_DEBOUNCE_MS}; see
+   * `refetchForLedgerChange` for when it actually reloads.
+   */
+  handleMessage(message: { type: string; payload?: unknown }): void {
+    if (message.type !== MESSAGE_TYPES.USAGE_LEDGER_CHANGED) return;
+    if (!this.canRefetchForLedger()) return;
+    if (this.ledgerTimer !== null) clearTimeout(this.ledgerTimer);
+    this.ledgerTimer = setTimeout(() => {
+      this.ledgerTimer = null;
+      this.refetchForLedgerChange();
+    }, USAGE_LEDGER_REFETCH_DEBOUNCE_MS);
+  }
+
+  /** A summary is loaded and a usage view is open. */
+  private canRefetchForLedger(): boolean {
+    return this.activeViews > 0 && this._summary() !== null;
+  }
+
+  /**
+   * Reload the current scope, keeping the loaded summary on screen (marked
+   * stale). Never runs beside a load: while one is in flight the refetch
+   * waits for it and runs once.
+   */
+  private refetchForLedgerChange(): void {
+    if (!this.canRefetchForLedger()) return;
+    if (this._isLoading()) {
+      this.refetchAfterLoad = true;
+      return;
+    }
+    void this.load();
+  }
+
+  private clearLedgerRefetch(): void {
+    if (this.ledgerTimer !== null) clearTimeout(this.ledgerTimer);
+    this.ledgerTimer = null;
+    this.refetchAfterLoad = false;
   }
 
   /**

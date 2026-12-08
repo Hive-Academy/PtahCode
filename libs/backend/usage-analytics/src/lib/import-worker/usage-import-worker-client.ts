@@ -13,7 +13,7 @@
  *   they changed.
  * - `onPassChanged` runs on main after 60 s without a data-changing pass, and
  *   at most once every 5 min, so a long import does not refresh the UI after
- *   every pass.
+ *   every pass. `onPassDataChanged` runs at once for every such pass.
  * - `dispose()` posts `shutdown`, waits at most `exitWaitMs` for the exit,
  *   then kills the process. The host closes SQLite after it resolves.
  */
@@ -54,6 +54,11 @@ export const USAGE_IMPORT_WORKER_EXIT_WAIT_MS = 2_000;
 export interface UsageImportWorkerClientOptions {
   /** Runs on main after data-changing passes settle (repository identity backfill). */
   readonly onPassChanged?: () => void;
+  /**
+   * Runs on main for every data-changing pass, without the quiet period or
+   * the 5 min cap of `onPassChanged`. The host applies its own light debounce.
+   */
+  readonly onPassDataChanged?: () => void;
   /** How long `dispose()` waits for the process to exit. Default 2 000 ms. */
   readonly exitWaitMs?: number;
 }
@@ -255,7 +260,10 @@ export class UsageImportWorkerClient
           changed: message.changed,
           durationMs: message.durationMs,
         });
-        if (message.changed) this.schedulePassChanged();
+        if (message.changed) {
+          this.notifyPassDataChanged();
+          this.schedulePassChanged();
+        }
         return;
       case 'log':
         forwardWorkerLog(this.logger, message);
@@ -311,6 +319,16 @@ export class UsageImportWorkerClient
       this.logger.warn(`${LOG_PREFIX} could not re-resolve usage roots`, { error: errorMessage(error) });
     } finally {
       this.rootsCheckInFlight = false;
+    }
+  }
+
+  private notifyPassDataChanged(): void {
+    const callback = this.options.onPassDataChanged;
+    if (!callback || this.disposed) return;
+    try {
+      callback();
+    } catch (error: unknown) {
+      this.logger.error(`${LOG_PREFIX} pass data callback failed`, error instanceof Error ? error : new Error(String(error)));
     }
   }
 

@@ -350,6 +350,18 @@ export interface SessionOrganizationChangedPayload {
 }
 
 /**
+ * Payload for MESSAGE_TYPES.USAGE_LEDGER_CHANGED ('usage:ledgerChanged').
+ *
+ * No data: the receiver re-reads `analytics:spendSummary` for its own scope.
+ * `reason` says what changed — an import pass wrote ledger rows, or a
+ * background Codex read warmed the live-source cache after a summary ran out
+ * of time.
+ */
+export interface UsageLedgerChangedPayload {
+  readonly reason: 'import' | 'codex-warm';
+}
+
+/**
  * Type mapping for message payloads - eliminates 'any' types
  */
 export interface MessagePayloadMap {
@@ -459,6 +471,7 @@ export interface MessagePayloadMap {
   'session:subagentEnded': SdkSubagentEndedPayload;
   'session:mcpStatus': SessionMcpStatusPayload;
   'planLimits:changed': PlanLimitsSnapshot;
+  'usage:ledgerChanged': UsageLedgerChangedPayload;
   'session:organizationChanged': SessionOrganizationChangedPayload;
   'agentSession:opened': AgentSessionOpenedPayload;
   'agentSession:startupChanged': AgentSessionStartupUpdate;

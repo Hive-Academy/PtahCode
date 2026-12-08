@@ -286,6 +286,11 @@ export interface PlanLimitOwnerSnapshot {
   readonly unavailableReason?: PlanLimitUnavailableReason;
   /** Typed cause behind a window-less status; see {@link PlanLimitStatusReason}. */
   readonly statusReason?: PlanLimitStatusReason;
+  /**
+   * Epoch milliseconds when a backed-off source read (`cli-backoff`,
+   * `cli-timeout` and similar) may run again. Absent when unknown.
+   */
+  readonly retryAfter?: number;
 }
 
 /** The owner and current model scope of one chat session. */

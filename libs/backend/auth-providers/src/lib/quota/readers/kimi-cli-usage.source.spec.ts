@@ -4,9 +4,13 @@ import { homedir } from 'node:os';
 import { join, posix, win32 } from 'node:path';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import type { Logger } from '@ptah-extension/vscode-core';
+import { SLOW_LIMIT_LOOKUP_DEADLINE_MS } from '@ptah-extension/shared';
+import { FALLBACK_COLD_TIMEOUT_BACKOFF_MS } from './fallback-usage.constants';
 import {
+  KIMI_CLI_COLD_TIMEOUT_MS,
   KIMI_CLI_MAX_STDOUT_BYTES,
   KIMI_CLI_TIMEOUT_MS,
+  resetKimiCliUsageForTests,
   createKimiCliExecutor,
   createKimiCliUsageReader,
   kimiCliArgs,
@@ -469,13 +473,54 @@ describe('readKimiCliUsage', () => {
     try {
       const h = harness([hang]);
       const pending = readKimiCliUsage(undefined, h.options());
-      await jest.advanceTimersByTimeAsync(KIMI_CLI_TIMEOUT_MS + 1_000);
+      await jest.advanceTimersByTimeAsync(KIMI_CLI_COLD_TIMEOUT_MS + 1_000);
       expect(await pending).toMatchObject({ statusReason: 'cli-timeout' });
       expect(h.killTree).toHaveBeenCalledWith(5151);
       expect(h.children[0]?.kill).toHaveBeenCalled();
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('gives cold reads the longer window and carries the retry instant onto the reading', async () => {
+    resetKimiCliUsageForTests();
+    jest.useFakeTimers();
+    try {
+      const h = harness([hang]);
+      let settled = false;
+      const pending = readKimiCliUsage(undefined, h.options({ now: () => 5_000 }));
+      void pending.then(() => { settled = true; });
+      await jest.advanceTimersByTimeAsync(KIMI_CLI_TIMEOUT_MS + 1_000);
+      expect(settled).toBe(false);
+      await jest.advanceTimersByTimeAsync(KIMI_CLI_COLD_TIMEOUT_MS - KIMI_CLI_TIMEOUT_MS);
+      const retryAfter = 5_000 + FALLBACK_COLD_TIMEOUT_BACKOFF_MS;
+      expect(await pending).toMatchObject({ statusReason: 'cli-timeout', retryAfter });
+      expect(await readKimiCliUsage(undefined, h.options({ now: () => 6_000 })))
+        .toMatchObject({ status: 'service-unavailable', statusReason: 'cli-backoff', retryAfter });
+      expect(h.spawnProcess).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('returns to the normal window after a successful read', async () => {
+    resetKimiCliUsageForTests();
+    const warm = harness([readyThenClose]);
+    expect((await readKimiCliUsage(undefined, warm.options())).status).toBe('available');
+    jest.useFakeTimers();
+    try {
+      const h = harness([hang]);
+      const pending = readKimiCliUsage(undefined, h.options());
+      await jest.advanceTimersByTimeAsync(KIMI_CLI_TIMEOUT_MS + 1_000);
+      expect(await pending).toMatchObject({ statusReason: 'cli-timeout' });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('keeps the cold window inside the slow-lane lookup deadline', () => {
+    expect(KIMI_CLI_COLD_TIMEOUT_MS).toBeGreaterThan(KIMI_CLI_TIMEOUT_MS);
+    expect(KIMI_CLI_COLD_TIMEOUT_MS).toBeLessThan(SLOW_LIMIT_LOOKUP_DEADLINE_MS);
   });
 
   it('shares one spawned server between concurrent reads', async () => {
