@@ -62,6 +62,7 @@ export class VitalsLoadCache<T> {
   private readonly state: WritableSignal<VitalsLoad<T>> = signal(VITALS_LOADING);
   private inFlight: Promise<void> | null = null;
   private lastSuccessAt: number | null = null;
+  private invalidations = 0;
   private lastFailureAt: number | null = null;
   private consecutiveFailures = 0;
 
@@ -93,6 +94,7 @@ export class VitalsLoadCache<T> {
    * stays visible. A failure keeps its retry floor; a fetch in flight is kept.
    */
   invalidate(): void {
+    this.invalidations++;
     this.lastSuccessAt = null;
   }
 
@@ -114,12 +116,13 @@ export class VitalsLoadCache<T> {
   private start(): Promise<void> {
     if (this.inFlight !== null) return this.inFlight;
     if (!isSettledAnswer(this.state())) this.state.set(VITALS_LOADING);
-    const run = this.settle();
+    const startedAt = this.invalidations;
+    const run = this.settle(startedAt);
     this.inFlight = run;
     return run;
   }
 
-  private async settle(): Promise<void> {
+  private async settle(startedAt: number): Promise<void> {
     let next: VitalsLoad<T>;
     try {
       next = await this.fetch();
@@ -136,7 +139,8 @@ export class VitalsLoadCache<T> {
     } else {
       this.consecutiveFailures = 0;
       this.lastFailureAt = null;
-      this.lastSuccessAt = Date.now();
+      // An invalidation during the fetch leaves the result stale: the next read refetches.
+      this.lastSuccessAt = this.invalidations === startedAt ? Date.now() : null;
       this.state.set(next);
     }
     this.inFlight = null;

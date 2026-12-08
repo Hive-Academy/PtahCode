@@ -73,12 +73,15 @@ describe('CodexWarmRetry', () => {
     expect(warm.schedule('/w', 1, 2)).toBe(true);
   });
 
-  it('resets the attempt cap after a complete read', async () => {
+  it('bounds one day range however reads end, and gives a new range its own attempts', async () => {
     const read = jest.fn(async () => COMPLETE);
     const { warm } = fixture(read);
-    for (let i = 0; i < CODEX_WARM_MAX_ATTEMPTS + 2; i++) {
+    const day = 86_400_000;
+    for (let i = 0; i < CODEX_WARM_MAX_ATTEMPTS; i++) {
       expect(warm.schedule('/w', 1, 2)).toBe(true);
       await jest.advanceTimersByTimeAsync(0);
     }
+    expect(warm.schedule('/w', 1, 2)).toBe(false);
+    expect(warm.schedule('/w', 40 * day, 41 * day)).toBe(true);
   });
 });

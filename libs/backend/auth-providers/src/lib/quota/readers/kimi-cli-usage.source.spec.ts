@@ -490,7 +490,7 @@ describe('readKimiCliUsage', () => {
       let settled = false;
       const pending = readKimiCliUsage(undefined, h.options({ now: () => 5_000 }));
       void pending.then(() => { settled = true; });
-      await jest.advanceTimersByTimeAsync(KIMI_CLI_TIMEOUT_MS + 1_000);
+      await jest.advanceTimersByTimeAsync(KIMI_CLI_TIMEOUT_MS + 100);
       expect(settled).toBe(false);
       await jest.advanceTimersByTimeAsync(KIMI_CLI_COLD_TIMEOUT_MS - KIMI_CLI_TIMEOUT_MS);
       const retryAfter = 5_000 + FALLBACK_COLD_TIMEOUT_BACKOFF_MS;
@@ -511,7 +511,7 @@ describe('readKimiCliUsage', () => {
     try {
       const h = harness([hang]);
       const pending = readKimiCliUsage(undefined, h.options());
-      await jest.advanceTimersByTimeAsync(KIMI_CLI_TIMEOUT_MS + 1_000);
+      await jest.advanceTimersByTimeAsync(KIMI_CLI_TIMEOUT_MS + 100);
       expect(await pending).toMatchObject({ statusReason: 'cli-timeout' });
     } finally {
       jest.useRealTimers();

@@ -225,17 +225,13 @@ export class AnalyticsUsageStore implements MessageHandler {
    */
   handleMessage(message: { type: string; payload?: unknown }): void {
     if (message.type !== MESSAGE_TYPES.USAGE_LEDGER_CHANGED) return;
-    if (!this.canRefetchForLedger()) return;
+    if (this.activeViews === 0) return;
+    if (this._summary() === null && !this._isLoading()) return;
     if (this.ledgerTimer !== null) clearTimeout(this.ledgerTimer);
     this.ledgerTimer = setTimeout(() => {
       this.ledgerTimer = null;
       this.refetchForLedgerChange();
     }, USAGE_LEDGER_REFETCH_DEBOUNCE_MS);
-  }
-
-  /** A summary is loaded and a usage view is open. */
-  private canRefetchForLedger(): boolean {
-    return this.activeViews > 0 && this._summary() !== null;
   }
 
   /**
@@ -244,11 +240,12 @@ export class AnalyticsUsageStore implements MessageHandler {
    * waits for it and runs once.
    */
   private refetchForLedgerChange(): void {
-    if (!this.canRefetchForLedger()) return;
+    if (this.activeViews === 0) return;
     if (this._isLoading()) {
       this.refetchAfterLoad = true;
       return;
     }
+    if (this._summary() === null) return;
     void this.load();
   }
 

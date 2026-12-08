@@ -10,7 +10,7 @@
  *
  * - Scheduled on a timer, never awaited by the summary: the RPC is not slowed.
  * - At most one read in flight; a request while one runs is dropped.
- * - At most {@link CODEX_WARM_MAX_ATTEMPTS} reads per process. A read that
+ * - At most {@link CODEX_WARM_MAX_ATTEMPTS} reads per process for one day range. A read that
  *   also hits its budget still progressed the cache, and still notifies; the
  *   re-read it causes may schedule the next attempt, so the cap ends the loop.
  */
@@ -19,6 +19,7 @@ import type { UsageLedgerChangedSink } from './usage-reconciliation.types';
 
 /** Background re-reads allowed per process. */
 export const CODEX_WARM_MAX_ATTEMPTS = 3;
+const DAY_MS = 86_400_000;
 /** Budget of one background re-read. */
 export const CODEX_WARM_BUDGET_MS = 60_000;
 
@@ -27,6 +28,7 @@ export type CodexWarmRead = (workspacePath: string, since: number, until: number
 export class CodexWarmRetry {
   private inFlight = false;
   private attempts = 0;
+  private rangeKey: string | null = null;
 
   constructor(
     private readonly read: CodexWarmRead,
@@ -37,6 +39,13 @@ export class CodexWarmRetry {
 
   /** Start one background read unless one is running or the cap is reached. Returns whether it started. */
   schedule(workspacePath: string, since: number, until: number): boolean {
+    // A different day range starts its own series; the same range stays bounded,
+    // however often reads complete (a range above the cache size never warms).
+    const key = `${Math.floor(since / DAY_MS)}:${Math.floor(until / DAY_MS)}`;
+    if (key !== this.rangeKey) {
+      this.rangeKey = key;
+      this.attempts = 0;
+    }
     if (this.inFlight || this.attempts >= CODEX_WARM_MAX_ATTEMPTS) return false;
     this.inFlight = true;
     this.attempts++;
@@ -50,9 +59,7 @@ export class CodexWarmRetry {
     const timer = setTimeout(() => budget.abort(), this.budgetMs);
     timer.unref?.();
     try {
-      const result = await this.read(workspacePath, since, until, budget.signal);
-      // A complete read ends the retry series: a later cold range gets its own attempts.
-      if (result.status.reason !== 'time-budget' && !budget.signal.aborted) this.attempts = 0;
+      await this.read(workspacePath, since, until, budget.signal);
     } catch (error: unknown) {
       // degradation-audit: reported - logged at warn; the summary keeps its
       // partial Codex status and the next summary reads Codex again.

@@ -99,6 +99,7 @@ export class UsageImportWorkerClient
   private processExited: Promise<void> = Promise.resolve();
   private disposed = false;
   private consecutiveFailures = 0;
+  private lastPassChanged = false;
   private failureTimes: number[] = [];
   private respawnTimer: ReturnType<typeof setTimeout> | null = null;
   private healthyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -263,7 +264,12 @@ export class UsageImportWorkerClient
         if (message.changed) {
           this.notifyPassDataChanged();
           this.schedulePassChanged();
+        } else if (this.lastPassChanged) {
+          // The first quiet pass after a changed one writes the final import
+          // status (caught-up) without new events: push it once.
+          this.notifyPassDataChanged();
         }
+        this.lastPassChanged = message.changed;
         return;
       case 'log':
         forwardWorkerLog(this.logger, message);

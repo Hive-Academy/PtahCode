@@ -348,10 +348,16 @@ export class PlanLimitsStore implements MessageHandler {
     const delay = Math.min(PLAN_LIMITS_BACKOFF_RELOAD_MAX_MS,
       Math.max(PLAN_LIMITS_BACKOFF_RELOAD_MIN_MS, waitMs)) +
       Math.floor(Math.random() * PLAN_LIMITS_BACKOFF_RELOAD_JITTER_MS);
-    const keys = due.map((owner) => owner.owner.key);
+    const targets = due.map((owner) => ({ key: owner.owner.key, retryAfter: owner.retryAfter }));
     this.backoffReloadTimer = setTimeout(() => {
       this.backoffReloadTimer = null;
-      for (const key of keys) this.backoffReloads.set(key, (this.backoffReloads.get(key) ?? 0) + 1);
+      // Only a reload at or after the owner's retry instant spends an attempt;
+      // an early poll (delay clamped below a long backoff) is free.
+      const at = Date.now();
+      for (const { key, retryAfter } of targets) {
+        if (isFiniteNumber(retryAfter) && retryAfter > at) continue;
+        this.backoffReloads.set(key, (this.backoffReloads.get(key) ?? 0) + 1);
+      }
       void this.load();
     }, delay);
   }

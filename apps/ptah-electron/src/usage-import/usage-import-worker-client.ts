@@ -40,7 +40,8 @@ export function createUsageImportWorkerClient(
   ledgerChanged?: UsageLedgerChangedSink,
 ): UsageImportWorkerClient {
   return new UsageImportWorkerClient(factory, logger, {
-    onPassChanged: () => runRepositoryIdentityBackfill(container, logger),
+    onPassChanged: () =>
+      runRepositoryIdentityBackfill(container, logger, ledgerChanged ? () => ledgerChanged.notifyLedgerChanged('import') : undefined),
     ...(ledgerChanged ? { onPassDataChanged: () => ledgerChanged.notifyLedgerChanged('import') } : {}),
   });
 }
@@ -49,6 +50,7 @@ export function createUsageImportWorkerClient(
 export function runRepositoryIdentityBackfill(
   container: DependencyContainer,
   logger: Pick<UsageImportWorkerLogger, 'warn'>,
+  onRowsUpdated?: () => void,
 ): void {
   if (
     !repositoryBackfillAvailable(container) ||
@@ -62,6 +64,10 @@ export function runRepositoryIdentityBackfill(
     void container
       .resolve(RepositoryIdentityBackfillService)
       .runOnce()
+      .then((result) => {
+        // Backfilled rows join repository and worktree totals: tell the views.
+        if (result.updated > 0) onRowsUpdated?.();
+      })
       .catch((error: unknown) => {
         logger.warn(`${LOG_PREFIX} Repository identity backfill after import failed (non-fatal)`, {
           error: errorMessage(error),

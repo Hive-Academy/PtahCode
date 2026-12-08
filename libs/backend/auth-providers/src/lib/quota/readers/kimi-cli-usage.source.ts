@@ -59,7 +59,7 @@ export const KIMI_CLI_TIMEOUT_MS = 8_000;
  * the 12 s slow-lane lookup deadline, so the snapshot read still sees the
  * runner's own `cli-timeout` (and its retry instant) instead of an abort.
  */
-export const KIMI_CLI_COLD_TIMEOUT_MS = Math.min(15_000, SLOW_LIMIT_LOOKUP_DEADLINE_MS - 1_000);
+export const KIMI_CLI_COLD_TIMEOUT_MS = Math.min(15_000, SLOW_LIMIT_LOOKUP_DEADLINE_MS - 3_000);
 /** Bound on the usage request itself, inside the overall window. */
 export const KIMI_CLI_USAGE_HTTP_TIMEOUT_MS = 6_000;
 /** Bound on the best-effort shutdown request. */
