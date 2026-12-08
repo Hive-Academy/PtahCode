@@ -28,6 +28,7 @@ import type {
   SpawnedProcessHandle,
 } from '@ptah-extension/platform-core';
 import {
+  CODEX_PROBE_ENV_ALLOWLIST,
   CodexAccountUsageService,
   codexOwnerKey,
 } from './codex-account-usage.service';
@@ -754,6 +755,55 @@ describe('CodexAccountUsageService', () => {
     expect(h.requests[0].command).toBe(SYNTHETIC_CODEX_BINARY);
     expect(h.requests[0].command).not.toBe(process.execPath);
     expect(h.requests[0].args).toEqual(['app-server']);
+  });
+
+  it('hands the probe child only allow-listed host variables plus CODEX_HOME', async () => {
+    // GitHub issue #1715. The probe used to spawn with `{ ...process.env }`,
+    // so a third-party vendor binary received every provider credential the
+    // host was carrying for a request that needs none of them.
+    const seeded = {
+      ANTHROPIC_API_KEY: 'sk-ant-should-not-travel',
+      ANTHROPIC_AUTH_TOKEN: 'token-should-not-travel',
+      ANTHROPIC_BASE_URL: 'https://should-not-travel.invalid',
+      OPENROUTER_API_KEY: 'or-should-not-travel',
+      GEMINI_API_KEY: 'gem-should-not-travel',
+      PTAH_SESSION_ID: 'should-not-travel',
+      HTTPS_PROXY: 'http://corp-proxy.invalid:8080',
+      NODE_EXTRA_CA_CERTS: '/etc/ssl/corp.pem',
+    } as const;
+    const saved = Object.fromEntries(
+      Object.keys(seeded).map((key) => [key, process.env[key]]),
+    );
+    Object.assign(process.env, seeded);
+    try {
+      const h = harness();
+      await h.service.getAccountUsage();
+
+      const env = h.requests[0].env ?? {};
+      // Nothing outside the policy reaches the child. Asserted against the
+      // exported policy rather than a restated list, so the two cannot drift.
+      for (const key of Object.keys(env)) {
+        if (key === 'CODEX_HOME') continue;
+        expect(key).toMatch(CODEX_PROBE_ENV_ALLOWLIST);
+      }
+      expect(env['CODEX_HOME']).toBe(h.syntheticHome);
+      // The corporate-proxy names the app-server lane's twelve would have
+      // dropped. The probe reaches the network, so it keeps them.
+      expect(env['HTTPS_PROXY']).toBe('http://corp-proxy.invalid:8080');
+      expect(env['NODE_EXTRA_CA_CERTS']).toBe('/etc/ssl/corp.pem');
+      // And no credential travels, by name.
+      expect(env['ANTHROPIC_API_KEY']).toBeUndefined();
+      expect(env['ANTHROPIC_AUTH_TOKEN']).toBeUndefined();
+      expect(env['ANTHROPIC_BASE_URL']).toBeUndefined();
+      expect(env['OPENROUTER_API_KEY']).toBeUndefined();
+      expect(env['GEMINI_API_KEY']).toBeUndefined();
+      expect(env['PTAH_SESSION_ID']).toBeUndefined();
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   });
 
   it('uses the Electron selection snapshot while retaining the selected auth home', async () => {

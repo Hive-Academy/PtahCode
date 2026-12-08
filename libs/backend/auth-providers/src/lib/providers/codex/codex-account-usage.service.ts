@@ -36,6 +36,51 @@ import {
   codexTokenUsageResponseSchema,
 } from './codex-account.schemas';
 
+/**
+ * The only host variables the Codex usage probe's child may inherit
+ * (GitHub issue #1715).
+ *
+ * The probe used to spawn with `{ ...process.env }`, which handed the Codex
+ * binary — a third-party vendor process — every provider credential the host
+ * happened to be carrying, for a request that needs none of them.
+ *
+ * The first twelve names are exactly the app-server lane's anchored filter
+ * (`codex-app-server-process.ts`), so one vendor binary is governed by one
+ * policy. The seven after them are **this list's addition**: the probe reaches
+ * the network, so dropping the proxy and certificate names would break it for
+ * every corporate-proxy user — the regression a verbatim copy of the twelve
+ * would have shipped. Whether the app-server lane should also gain them is a
+ * recorded follow-up, not something this list decides for it.
+ *
+ * Anchored and exported so the spec can assert against this policy rather than
+ * restating it, which is what keeps the two from drifting.
+ */
+export const CODEX_PROBE_ENV_ALLOWLIST =
+  /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|COMSPEC|LANG|LC_ALL|HOME|USERPROFILE|TMP|TEMP|TMPDIR|HTTPS_PROXY|HTTP_PROXY|ALL_PROXY|NO_PROXY|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS)$/;
+
+/**
+ * The probe child's base env: the allowlist above, applied to the live host
+ * env.
+ *
+ * Keys are upper-cased on Windows before the test, mirroring the app-server
+ * lane. Windows env names are case-insensitive and `process.env` preserves the
+ * casing the shell used, so `Path` would miss an anchored upper-case pattern
+ * and the child would lose its `PATH` entirely.
+ */
+function codexProbeBaseEnv(): Record<string, string | undefined> {
+  return Object.fromEntries(
+    Object.entries(process.env)
+      .map(
+        ([key, value]) =>
+          [
+            process.platform === 'win32' ? key.toUpperCase() : key,
+            value,
+          ] as const,
+      )
+      .filter(([key]) => CODEX_PROBE_ENV_ALLOWLIST.test(key)),
+  );
+}
+
 const CACHE_TTL_MS = 30_000;
 // A read that did not end in usable data is answered from memory for this
 // long, so callers that poll cannot turn it into a spawn per call.
@@ -656,7 +701,7 @@ export class CodexAccountUsageService implements ICodexAccountUsageService {
     const child = this.spawner.spawnProcess({
       command: binary,
       args: [...args],
-      env: { ...process.env, CODEX_HOME: this.codexHome.path },
+      env: { ...codexProbeBaseEnv(), CODEX_HOME: this.codexHome.path },
     });
     this.active.add(child);
     child.once('close', () => this.active.delete(child));
