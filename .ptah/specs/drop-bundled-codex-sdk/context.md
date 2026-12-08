@@ -62,20 +62,22 @@ Selection policy — `libs/backend/codex-runtime/src/lib/select-codex-executable
 
 ## Decision
 
-- **Remove `@openai/codex-sdk`.** It is dead weight: unused JS, a postinstall
-  patch of code that never runs, and dependabot churn.
-- **Keep the bundled Codex CLI.** Declare `@openai/codex` directly in
-  `apps/ptah-electron/package.json` so the native binaries keep shipping and the
-  dependency is explicit instead of transitive through a dead SDK. Removing it
-  would be a product change, not a cleanup: it would delete the version floor,
-  the method-gap recovery and out-of-box Codex.
+Two commits, deliberately separable.
+
+1. **Remove `@openai/codex-sdk`** (commit 1). Dead weight: unused JS, a
+   postinstall patch of code that never runs, and dependabot churn. `@openai/codex`
+   was declared directly in `apps/ptah-electron/package.json` so the bundle kept
+   shipping while the dead SDK went away.
+2. **Drop the bundled Codex entirely** (commit 2). The user asked for this after
+   reading the trade-off below: Codex is now resolved from the user's installed
+   CLI, like every other CLI provider.
 
 The user's premise that other providers ship nothing does not hold for Claude:
 `@anthropic-ai/claude-agent-sdk` is a bundled npm package and _is_ the Claude
 engine. Copilot ships `@github/copilot` the same way Codex does (see the
 `asarUnpack` comment). Codex is unusual only in size.
 
-## Cost of the bundle, if the user wants it dropped later
+## Cost of the bundle (the basis for decision 2)
 
 `node_modules/@openai/codex-win32-x64` is ~515 MB unpacked:
 
@@ -114,6 +116,80 @@ error instead of a silent fallback; `activateFallback` becomes unreachable.
 - `.github/dependabot.yml` — drop the `@openai/codex-sdk` entries
 - comment corrections in `windows-hide-spawn.guard.spec.ts`,
   `ptah-windows-hide-child-process.cjs`, `scripts/agent-usage-report.ts`
+
+## Commit 2 — dropping the bundle
+
+### What it changes
+
+- `apps/ptah-electron/package.json` — drop `@openai/codex`. This alone is what
+  stops the binaries entering the installer.
+- `apps/ptah-electron/electron-builder.yml` — drop the six `asarUnpack` globs
+  (nothing to unpack) and the six per-platform `files` exclusions in the mac,
+  win and linux blocks (nothing to exclude).
+- root `package.json`, `libs/backend/agent-sdk/package.json`,
+  `libs/backend/auth-providers/package.json`, `package-lock.json` — drop the
+  dependency outright, so it is not installed for development or CI either
+  (−123 lock lines, −~515 MB per `npm ci`).
+- `libs/backend/auth-providers/eslint.config.mjs` — drop the now-pointless
+  `@nx/dependency-checks` `ignoredDependencies: ['@openai/codex']`. Its comment
+  was already stale: it described a `require.resolve('@openai/codex/package.json')`
+  in `codex-account-usage.service.ts` that the service no longer does (it spawns
+  the native binary through `resolveCodexNativeBinaryPath`).
+- `scripts/agent-usage/probe-plan-usage.ts` — the one place that really did
+  `require.resolve('@openai/codex/package.json')`, to spawn `bin/codex.js` with
+  `process.execPath`. This diagnostic runs under Node, not Electron, so it now
+  spawns the `codex` CLI on PATH (`.cmd` + `shell` on Windows).
+- `libs/backend/agent-sdk/src/lib/detector/codex-native-binary-path.spec.ts` —
+  its first test `require.resolve`d the real packages, which no longer exist in
+  CI's `node_modules`. Retargeted onto the detected-CLI candidate, with a new
+  "returns undefined when nothing is on disk" case. Probe order is no longer
+  asserted by index, because candidates 2 and 3 depend on whether the packages
+  happen to be installed.
+- `apps/ptah-electron/src/config/packaged-deps.spec.ts` — the commit-1 guard is
+  inverted: no `@openai/codex*` in any manifest, in `project.json`, or in the
+  `asarUnpack` globs.
+- `.github/dependabot.yml` — **deleted.** It tracked nothing but the codex
+  group, and its `allow:` list is what kept dependabot from proposing updates
+  for every other dependency. Emptying the patterns while keeping the file would
+  have opened the floodgates; deleting it preserves today's behaviour exactly
+  (dependabot alerts are unaffected — they do not come from this file).
+
+### What it does NOT change
+
+`resolveCodexNativeBinaryPath` and the whole `select-codex-executable` /
+`CodexSelectionSnapshot` machinery stay as they are. `bundledCandidate()` is a
+host-injected callback that now simply resolves nothing, which every caller
+already handles. Candidates 1-3 of the resolver (asar `resourcesPath`,
+`require.resolve` of the two packages) are unreachable while nothing is bundled,
+but each costs one failed `require.resolve` and keeps working if a host ever
+bundles again — ripping them out would risk the installed-CLI path for no
+packaging gain. Likewise the onboarding panel's `source === 'bundled'` branches
+are now unreachable but harmless; `provider-panel.component.ts:376` shows the
+install block for `state === 'missing' && source !== 'bundled'`, so a user with
+no Codex now gets the same install prompt as for the other CLI providers.
+
+### Why a dev run cannot show this
+
+The user asked to check the effect with a live dev instance. It cannot show it,
+for three independent reasons:
+
+1. This machine has Codex 0.172.0 installed globally
+   (`C:\Users\abdal\AppData\Roaming\npm\codex`), which is above the 0.165.0
+   floor, so `selectCodexExecutable` picks the installed CLI and never looks at
+   a bundle — before or after this change.
+2. Dev does not exercise packaging at all. The asar/`resourcesPath` candidates
+   only exist in a packaged app; in dev the resolver reaches the packages
+   through `require.resolve` from `node_modules`.
+3. Making `node_modules` actually lack the packages needs an `npm install`, and
+   this worktree's `node_modules` is a junction to the primary checkout shared
+   with every other worktree and session. Deleting a ~515 MB package from under
+   concurrent sessions is not acceptable for a test.
+
+The real evidence is therefore: CI (`npm ci` without the packages proves nothing
+needs them to build, typecheck or test) plus `nx build ptah-electron` +
+`validate-deps` locally, which show the generated/pruned manifest no longer
+carrying `@openai/codex`. A full `electron:package` run is the only thing that
+measures the installer delta.
 
 ## PR #1724
 

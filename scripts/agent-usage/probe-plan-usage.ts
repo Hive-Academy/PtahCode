@@ -11,7 +11,7 @@
 import 'reflect-metadata';
 import { spawn, spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 
 // The production providers share logging tokens from vscode-core. Its root
 // barrel also imports the VS Code host API, which a standalone Node script
@@ -155,16 +155,20 @@ async function codexShape(): Promise<{
   const home = join(homedir(), '.codex');
   // Keep this separate from the production service: the diagnostic must read
   // the unprojected multi-bucket response while still using its App Server.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const packageJson = require.resolve('@openai/codex/package.json') as string;
-  const child = spawn(
-    process.execPath,
-    [join(dirname(packageJson), 'bin', 'codex.js'), 'app-server'],
-    {
-      env: { ...process.env, CODEX_HOME: home },
-      stdio: ['pipe', 'pipe', 'ignore'],
-    },
-  );
+  //
+  // Ptah no longer depends on `@openai/codex`
+  // (`.ptah/specs/drop-bundled-codex-sdk/`), so this spawns the Codex the
+  // developer has installed. Unlike production — where Electron's `execPath` is
+  // not a Node runtime, hence `resolveCodexNativeBinaryPath` — this script runs
+  // under Node, so the CLI shim on PATH is fine. Windows needs a shell for the
+  // `.cmd` shim.
+  const windows = process.platform === 'win32';
+  const child = spawn(windows ? 'codex.cmd' : 'codex', ['app-server'], {
+    env: { ...process.env, CODEX_HOME: home },
+    stdio: ['pipe', 'pipe', 'ignore'],
+    shell: windows,
+    windowsHide: true,
+  });
   const response = await new Promise<unknown>(
     (resolvePromise, rejectPromise) => {
       let buffer = '';

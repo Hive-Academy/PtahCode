@@ -14,7 +14,6 @@
     "@ptah-extension/agent-sdk": "0.0.1",
     "@ptah-extension/auth-providers-tokens": "0.0.1",
     "@ptah-extension/codex-runtime": "0.0.1",
-    "@openai/codex": "*",
     "axios": "*",
     "smol-toml": "*",
     "zod": "*"
