@@ -37,17 +37,6 @@ export const AUTH_PROVIDERS_TOKENS = {
    * of the child-env composition — never live `process.env`.
    */
   AMBIENT_ENV_SEED: Symbol.for('AmbientEnvSeed'),
-  /**
-   * `ChatScopeProviderReader` — which provider a chat session's workspace has
-   * declared. Reserved for B11: nothing registers it and nothing injects it
-   * yet, because di-lint requires every `@inject` token to have a
-   * registration, and an optional inject of an unbound token is the silent
-   * `undefined` that rule exists to catch. B11 adds the reader, its
-   * registration and the `@inject` in one commit. Until then a
-   * `chat-session` scope refuses with a named reason rather than guessing
-   * from global state.
-   */
-  CHAT_SCOPE_PROVIDER_READER: Symbol.for('ChatScopeProviderReader'),
 
   // Plan limits (TASK_2026_596). See `quota/`.
   /** The single quota-owner key and credential canonicalisation site. */

@@ -17,21 +17,6 @@ export interface ProxyBinding {
 }
 
 /**
- * Which provider a chat session's workspace has declared.
- *
- * A one-method port on purpose. A `chat-session` scope names a
- * `workspacePath` rather than a provider, because the declared provider comes
- * from that workspace's stored profile — but depending on the whole profile
- * resolver would pull `AuthManager` and the proxy pool into the env resolver
- * and create exactly the knot this redesign is unpicking. The resolver needs
- * one string, so it asks for one string.
- */
-export interface ChatScopeProviderReader {
-  /** The declared provider id for a workspace, or `null` when it has none. */
-  providerIdForWorkspace(workspacePath: string): Promise<string | null>;
-}
-
-/**
  * Resolves the environment one scope's child should run with.
  *
  * ## The purity split, and why it exists

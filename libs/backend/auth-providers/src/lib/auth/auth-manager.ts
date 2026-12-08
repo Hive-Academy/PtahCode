@@ -43,7 +43,10 @@ import {
 import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
 import type { AmbientCredentialInvalidatorPort } from '@ptah-extension/auth-providers-tokens';
 import type { ProviderModelsService } from '../provider-models.service';
-import type { IAuthEnvProvider } from '@ptah-extension/agent-sdk';
+import type {
+  IAuthEnvProvider,
+  IProviderEnvResolver,
+} from '@ptah-extension/agent-sdk';
 import {
   getAnthropicProvider,
   ANTHROPIC_DIRECT_PROVIDER_ID,
@@ -175,6 +178,19 @@ export class AuthManager
     authSecrets: Pick<IAuthSecretsService, 'getCredential'>,
     @inject(ClaudeAmbientLoginStatusReader)
     ambientLogin: Pick<ClaudeAmbientLoginStatusReader, 'read'>,
+    /**
+     * Invalidated on every successful configure (#1715, criterion 4/D-036):
+     * entries are keyed by scope AND provider id, so a provider switch is
+     * already self-invalidating, but re-saving a credential or base URL for
+     * the SAME provider id is not — without this a cached resolution would
+     * keep serving the value it captured before the new configure.
+     * Optional so a minimal test double that does not register the
+     * per-scope resolver still constructs; a real host always has it.
+     */
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ENV_RESOLVER, {
+      isOptional: true,
+    })
+    private readonly providerEnvResolver?: IProviderEnvResolver,
   ) {
     this.credentialProbe = createAuthCredentialProbe(authSecrets, ambientLogin);
     this.strategyRegistry = new Map<AuthStrategyType, IAuthStrategy>([
@@ -395,6 +411,10 @@ export class AuthManager
     if (result.configured) {
       this.activeStrategy = strategy;
       this.configuredAuth = { authMethod, providerId };
+      // A fresh credential/base-URL for this provider id must not be served
+      // from a resolution the per-scope resolver cached before this
+      // configure (#1715, criterion 4/D-036).
+      this.providerEnvResolver?.invalidate();
     }
     if (result.configured) {
       this.logger.info(

@@ -60,12 +60,20 @@ export type ChildEnv = Record<string, string>;
  *    also why the plan can call the strip base "strictly stronger" than the
  *    old conditional blanker — true only with these rules.
  *
- * 3. **Tier mappings** (`ALL_TIER_ENV_KEYS`) — when the resolution names a
- *    provider at all, its own tier mapping governs. An ambient
- *    `ANTHROPIC_DEFAULT_HAIKU_MODEL` describes a *different* provider's
- *    catalogue, and letting it win is the TASK_2026_180 R7 failure mode that
- *    `buildProviderTierValues` exists to prevent. The legacy `buildLaneEnv`
- *    blanked all of these unconditionally, so withholding them is parity.
+ * 3. **Tier mappings** (`ALL_TIER_ENV_KEYS`) — when the resolution declares
+ *    **at least one** tier value of its own, its own tier mapping governs
+ *    the whole group (D-057). An ambient `ANTHROPIC_DEFAULT_HAIKU_MODEL`
+ *    describes a *different* provider's catalogue, and letting it win is the
+ *    TASK_2026_180 R7 failure mode that `buildProviderTierValues` exists to
+ *    prevent, so a partial declaration cannot be completed from another
+ *    provider's exports. But a resolution that declares **no** tier value at
+ *    all — direct Anthropic, where `buildTierEnvDefaults` returns `{}` on
+ *    purpose so the CLI is not pinned to Ptah's hardcoded defaults — has
+ *    expressed no opinion, and withholding here would silently stop
+ *    honouring the user's own tier exports (D-055 part 1, a capability the
+ *    user kept). The legacy `buildLaneEnv` blanked all of these
+ *    unconditionally, so withholding them whenever the resolution declares
+ *    any of its own is parity with that, without going further.
  *
  * When the resolution is **empty** — Claude OAuth, the Claude CLI, Codex,
  * the native-session providers — nothing is withheld. That is what keeps the
@@ -95,8 +103,15 @@ function ambientNamesWithheld(
   // The route itself is withheld only when the resolution declares one, so a
   // direct Anthropic key still honours the user's own gateway (O-7).
   if (declaresRoute) withheld.add(fold(ANTHROPIC_ROUTING_ENV_VAR));
-  // A named provider owns its tier mapping.
-  for (const name of ALL_TIER_ENV_KEYS) withheld.add(fold(name));
+  // A provider that declares any tier mapping owns the whole mapping (D-057);
+  // a provider that declares none (e.g. direct Anthropic) expresses no
+  // opinion, so the user's own tier exports must keep flowing (D-055 part 1).
+  const declaresAnyTier = ALL_TIER_ENV_KEYS.some((name) =>
+    resolvedNames.has(fold(name)),
+  );
+  if (declaresAnyTier) {
+    for (const name of ALL_TIER_ENV_KEYS) withheld.add(fold(name));
+  }
   return withheld;
 }
 

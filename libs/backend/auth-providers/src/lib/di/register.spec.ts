@@ -264,20 +264,12 @@ describe('required auth registration without the memory curator', () => {
   });
 
   it('registers every token the env resolver injects (#1715)', () => {
-    // Guards D-037 from the other side. The chat-scope reader's token is
-    // declared but deliberately not injected until B11 registers it: an
-    // inject of an unregistered token resolves `undefined` forever, and
-    // under a spec build — where `design:paramtypes` exists — an
-    // undecorated interface parameter makes tsyringe fail the construction
-    // outright ("TypeInfo not known for Object"). Either way the container
-    // is the thing that proves it, so resolve it from one.
+    // `chat-session` carries its own `providerId` (D-049), so there is no
+    // reader token to register or police here.
     const { c } = setup();
     expect(() =>
       c.resolve(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ENV_RESOLVER),
     ).not.toThrow();
-    expect(c.isRegistered(AUTH_PROVIDERS_TOKENS.CHAT_SCOPE_PROVIDER_READER)).toBe(
-      false,
-    );
   });
 
   it('preserves the resolver and proxy singletons when a host registers curator auth again', () => {

@@ -1203,9 +1203,15 @@ describe('SdkQueryRunner', () => {
       }
     });
 
-    it('leaves the ambient token in place when there is no override', async () => {
-      // The clearing is scoped to the override path. A normal run still
-      // inherits process.env exactly as it did before.
+    it('never reads a value written directly to process.env after startup (#1715, D-016/R-G1)', async () => {
+      // Superseded test: this used to assert that a value set directly on
+      // live `process.env` (simulating `OAuthProxyStrategy` writing a
+      // credential there) flowed through to a one-shot child with no
+      // override. That was exactly the ambient-contamination bug #1715
+      // removes — step 2 of the composition now reads ONLY the captured
+      // ambient seed, never live `process.env`, so a value that appears on
+      // `process.env` after startup (this test harness has no real seed
+      // registered, so the seed is empty) must NOT reach the child.
       const previous = process.env['ANTHROPIC_AUTH_TOKEN'];
       process.env['ANTHROPIC_AUTH_TOKEN'] = 'ambient-claude-token';
       try {
@@ -1214,7 +1220,7 @@ describe('SdkQueryRunner', () => {
         const options = await capturedOptions(h);
         const env = options.env as Record<string, string | undefined>;
 
-        expect(env['ANTHROPIC_AUTH_TOKEN']).toBe('ambient-claude-token');
+        expect(env['ANTHROPIC_AUTH_TOKEN']).toBeUndefined();
       } finally {
         if (previous === undefined) {
           delete process.env['ANTHROPIC_AUTH_TOKEN'];

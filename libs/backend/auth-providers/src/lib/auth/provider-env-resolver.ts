@@ -33,6 +33,7 @@
  */
 
 import { inject, injectable } from 'tsyringe';
+import type { AmbientCredentialInvalidatorPort } from '@ptah-extension/auth-providers-tokens';
 import {
   ConfigManager,
   Logger,
@@ -62,6 +63,7 @@ import {
 } from '@ptah-extension/shared';
 import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
 import type { ProviderModelsService } from '../provider-models.service';
+import type { ApiKeyProxyBinding } from './auth-strategy.types';
 import { CuratorProxyManager } from './curator-proxy-manager';
 import { ProviderAuthError } from './provider-auth.error';
 import { ProviderQuotaError } from './provider-quota.error';
@@ -80,7 +82,9 @@ function tierScopeOf(kind: AuthScopeKind): ProviderTierScope {
 }
 
 @injectable()
-export class ProviderEnvResolver implements IProviderEnvResolver {
+export class ProviderEnvResolver
+  implements IProviderEnvResolver, AmbientCredentialInvalidatorPort
+{
   /** One entry per scope. Keyed by {@link authScopeCacheKey}. */
   private readonly cache = new Map<string, Promise<ResolvedProviderEnv>>();
 
@@ -97,6 +101,8 @@ export class ProviderEnvResolver implements IProviderEnvResolver {
     private readonly openRouterAuth: IOpenRouterAuthService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_QUOTA_STORE)
     private readonly quota: ProviderQuotaStore,
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_API_KEY_PROXY_BINDINGS)
+    private readonly apiKeyProxyBindings: readonly ApiKeyProxyBinding[],
   ) {}
 
   async resolve(scope: AuthScope): Promise<ResolvedProviderEnv> {
@@ -165,6 +171,19 @@ export class ProviderEnvResolver implements IProviderEnvResolver {
   }
 
   /**
+   * {@link AmbientCredentialInvalidatorPort}: a stored-key removal must stop
+   * this resolver from continuing to hand out a cached resolution that
+   * captured the removed credential (#1715, criterion 4/D-036). Entries are
+   * keyed by scope, not by credential name, so there is no cheaper
+   * invalidation than clearing the whole cache; resolutions are cheap to
+   * recompute and the next `resolve()` call rebuilds from the now-current
+   * secrets/tier state.
+   */
+  forgetAmbientCredential(): void {
+    this.invalidate();
+  }
+
+  /**
    * Whether `providerId` is reached through a translation proxy, mirroring
    * the dispatch in {@link resolveUncached}. Kept as its own predicate so
    * {@link resolve} can decide cacheability before doing any work.
@@ -172,10 +191,22 @@ export class ProviderEnvResolver implements IProviderEnvResolver {
   private isProxyBacked(providerId: string): boolean {
     if (providerId === 'openrouter') return true;
     if (providerId === ANTHROPIC_DIRECT_PROVIDER_ID) return false;
+    if (this.apiKeyProxyBindingFor(providerId)) return true;
     const provider = getAnthropicProvider(providerId);
     if (!provider) return false;
     const strategy = resolveStrategy('thirdParty', provider);
     return strategy === 'oauth-proxy' || strategy === 'local-proxy';
+  }
+
+  /**
+   * The strategy-owned translation proxy for an api-key provider that does
+   * not speak the Anthropic Messages protocol directly (Sakana; the
+   * opencode subscription ids). `ApiKeyStrategy` owns starting and stopping
+   * it (`auth-strategy.types.ts` — "AuthManager never touches proxies
+   * directly"); this only reads whichever binding it already started.
+   */
+  private apiKeyProxyBindingFor(providerId: string): ApiKeyProxyBinding | undefined {
+    return this.apiKeyProxyBindings.find((b) => b.providerId === providerId);
   }
 
   /**
@@ -257,29 +288,27 @@ export class ProviderEnvResolver implements IProviderEnvResolver {
     if (strategy === 'local-native') {
       return this.resolveLocalNative(providerId, scope);
     }
+    // An api-key provider whose upstream does not speak the Anthropic
+    // Messages protocol (Sakana; the opencode subscription ids) must route
+    // through the translation proxy its strategy already started, never a
+    // direct connection (D-044, CodeRabbit on #1721 — both the legacy
+    // resolver and this one originally reproduced the direct-connection
+    // bug for Sakana).
+    if (this.apiKeyProxyBindingFor(providerId)) {
+      return this.resolveApiKeyProxyProvider(providerId, scope);
+    }
     return this.resolveThirdPartyApiKey(providerId, scope);
   }
 
   /**
    * The provider a scope authenticates against.
    *
-   * Every scope but `chat-session` names its provider. A chat session names a
-   * workspace, and the reader that turns a workspace into a provider arrives
-   * with the chat migration (B11), together with its DI registration and the
-   * `@inject` for `CHAT_SCOPE_PROVIDER_READER` — di-lint requires a token's
-   * registration and its injection to land in the same commit, and granting
-   * `isOptional` an exemption would mean shipping an inject that silently
-   * resolves `undefined` forever. Until then this refuses by name: no
-   * production path resolves a `chat-session` scope in PR-1, and guessing
-   * from the global active-auth state is the dependency this task exists to
-   * remove.
+   * Every `AuthScope` kind carries `providerId` (D-049), resolved at the call
+   * site that builds the scope — never guessed from global active-auth
+   * state, which is the dependency this task exists to remove.
    */
   private async providerIdOf(scope: AuthScope): Promise<string> {
-    if (scope.kind !== 'chat-session') return scope.providerId;
-    throw new ProviderAuthError(
-      'chat-session',
-      'Chat-session env resolution is not wired yet; no provider reader is available.',
-    );
+    return scope.providerId;
   }
 
   /**
@@ -405,6 +434,33 @@ export class ProviderEnvResolver implements IProviderEnvResolver {
     return this.frozen(providerId, scope, {
       ANTHROPIC_BASE_URL: handle.url,
       ANTHROPIC_AUTH_TOKEN: handle.token,
+      ...this.tiers(providerId, scope),
+    });
+  }
+
+  /**
+   * An api-key provider resolved through the translation proxy its own
+   * strategy started (D-044). Mirrors {@link resolveProxyProvider}'s
+   * never-starts-one contract, but reads the binding from
+   * {@link apiKeyProxyBindings} instead of `CuratorProxyManager`: the
+   * strategy — not this resolver — owns that proxy's lifecycle.
+   */
+  private async resolveApiKeyProxyProvider(
+    providerId: string,
+    scope: AuthScope,
+  ): Promise<ResolvedProviderEnv> {
+    const binding = this.apiKeyProxyBindingFor(providerId);
+    const url = binding?.proxy.isRunning() ? binding.proxy.getUrl() : undefined;
+    if (!binding || !url) {
+      throw new ProviderAuthError(
+        providerId,
+        `No translation proxy is running for ${providerId}. ` +
+          'Resolution never starts one: configure the provider first.',
+      );
+    }
+    return this.frozen(providerId, scope, {
+      ANTHROPIC_BASE_URL: url,
+      ANTHROPIC_AUTH_TOKEN: binding.placeholder,
       ...this.tiers(providerId, scope),
     });
   }
