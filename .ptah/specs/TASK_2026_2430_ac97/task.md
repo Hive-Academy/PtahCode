@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2430_ac97
-status: in_progress
+status: in_review
 type: FEATURE
 title: "Lane routing: subscription burn, lane health, decision inputs, cron gaps (#1734)"
 depends_on: []
