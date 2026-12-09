@@ -40,7 +40,7 @@ import {
   AuthRequiredError,
   CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
 } from '@ptah-extension/agent-sdk';
-import { JobRunner } from './job-runner';
+import { JobRunner, lineMatchesMarker } from './job-runner';
 import type { IJobStore } from './job.store';
 import type { IRunStore } from './run.store';
 import { SlotAlreadyClaimedError } from './run.store';
@@ -529,6 +529,136 @@ describe('JobRunner prompt jobs — run session id', () => {
       'missing required outputs: ../outside, absent-report.md, PASS',
       undefined,
       ['../outside', 'absent-report.md', 'PASS'],
+      'could not emit PASS',
+    );
+  });
+
+  it.each([
+    ['PASS', 'PASS', true],
+    ['  PASS  ', 'PASS', true],
+    ['PASS: 13/13', 'PASS', true],
+    ['PASS:13/13', 'PASS', true],
+    ['PASS 13', 'PASS', true],
+    ['PASS\t13', 'PASS', true],
+    ['  PREP-DONE: 13/13 scheduled  ', 'PREP-DONE', true],
+    ['PASSED', 'PASS', false],
+    ['xPASS', 'PASS', false],
+    ['PREP-DONEX', 'PREP-DONE', false],
+    ['prefix PREP-DONE: 13/13', 'PREP-DONE', false],
+    ['', 'PASS', false],
+  ])(
+    'lineMatchesMarker(%j, %j) -> %s',
+    (line, marker, expected) => {
+      expect(lineMatchesMarker(line, marker)).toBe(expected);
+    },
+  );
+
+  it.each([
+    ['PREP-DONE: 13/13 scheduled', 'PREP-DONE'],
+    ['PASS: 13/13', 'PASS'],
+    ['PASS 13', 'PASS'],
+  ])(
+    'accepts verdict marker prefix match for %j with marker %j',
+    async (line, marker) => {
+      const h = makeHarness(null);
+      h.internalQuery.execute.mockResolvedValue(
+        handleOf([
+          { type: 'result', subtype: 'success', result: `summary\n${line}\n` },
+        ]),
+      );
+      await h.runner.run(
+        {
+          ...promptJob(),
+          requiredOutputs: [{ kind: 'verdict', marker }],
+        },
+        0,
+      );
+      expect(h.runs.markSucceeded).toHaveBeenCalledTimes(1);
+      expect(h.runs.markFailed).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['PASSED', 'PASS'],
+    ['xPASS', 'PASS'],
+    ['PREP-DONEX', 'PREP-DONE'],
+  ])(
+    'rejects non-boundary verdict line %j for marker %j and records failed tail',
+    async (line, marker) => {
+      const h = makeHarness(null);
+      h.internalQuery.execute.mockResolvedValue(
+        handleOf([{ type: 'result', subtype: 'success', result: line }]),
+      );
+      await h.runner.run(
+        {
+          ...promptJob(),
+          requiredOutputs: [{ kind: 'verdict', marker }],
+        },
+        0,
+      );
+      expect(h.runs.markSucceeded).not.toHaveBeenCalled();
+      expect(h.runs.markFailed).toHaveBeenCalledWith(
+        RUN_ID,
+        `missing required outputs: ${marker}`,
+        undefined,
+        [marker],
+        line,
+      );
+    },
+  );
+
+  it('caps and redacts the failed-run tail passed to markFailed on missing outputs', async () => {
+    const h = makeHarness(null);
+    const longOutput =
+      'head '.repeat(200) +
+      'Authorization: Bearer super-secret-token\nfinal diagnostic line';
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([{ type: 'result', subtype: 'success', result: longOutput }]),
+    );
+    await h.runner.run(
+      {
+        ...promptJob(),
+        requiredOutputs: [{ kind: 'verdict', marker: 'PREP-DONE' }],
+      },
+      0,
+    );
+    expect(h.runs.markFailed).toHaveBeenCalledTimes(1);
+    const [runId, errorMessage, endedAt, missingOutputs, resultSummary] =
+      h.runs.markFailed.mock.calls[0] as [
+        unknown,
+        string,
+        unknown,
+        string[],
+        string | undefined,
+      ];
+    expect(runId).toBe(RUN_ID);
+    expect(errorMessage).toBe('missing required outputs: PREP-DONE');
+    expect(endedAt).toBeUndefined();
+    expect(missingOutputs).toEqual(['PREP-DONE']);
+    expect(typeof resultSummary).toBe('string');
+    expect((resultSummary as string).length).toBeLessThanOrEqual(500);
+    expect(resultSummary).toContain('final diagnostic line');
+    expect(resultSummary).not.toContain('super-secret-token');
+  });
+
+  it('passes undefined resultSummary when missing outputs fail with empty output', async () => {
+    const h = makeHarness(null);
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([{ type: 'result', subtype: 'success', result: '' }]),
+    );
+    await h.runner.run(
+      {
+        ...promptJob(),
+        requiredOutputs: [{ kind: 'verdict', marker: 'PREP-DONE' }],
+      },
+      0,
+    );
+    expect(h.runs.markFailed).toHaveBeenCalledWith(
+      RUN_ID,
+      'missing required outputs: PREP-DONE',
+      undefined,
+      ['PREP-DONE'],
+      undefined,
     );
   });
 
@@ -580,6 +710,7 @@ describe('JobRunner prompt jobs — run session id', () => {
         'missing required outputs: report',
         undefined,
         ['report'],
+        'PASS',
       );
     } finally {
       await rm(root, { recursive: true, force: true });

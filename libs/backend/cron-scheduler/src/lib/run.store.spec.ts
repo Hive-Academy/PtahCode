@@ -85,6 +85,27 @@ class FakeJobRunsDatabase {
       };
     }
 
+    // markFailed — writes error_message, missing_outputs, result_summary.
+    if (/UPDATE job_runs SET status = 'failed'/i.test(sql)) {
+      return {
+        run: (...params: unknown[]) => {
+          const [endedAt, errorMessage, missingOutputs, resultSummary, id] =
+            params;
+          const row = rows.find((candidate) => candidate.id === id);
+          if (!row) return { changes: 0, lastInsertRowid: 0 };
+          row.status = 'failed';
+          row.ended_at = endedAt;
+          row.error_message = errorMessage;
+          row.missing_outputs = missingOutputs;
+          row.result_summary = resultSummary;
+          return { changes: 1, lastInsertRowid: 0 };
+        },
+        get: () => undefined,
+        all: () => [],
+        iterate: () => [][Symbol.iterator](),
+      };
+    }
+
     // setSessionId — `WHERE id = ? AND session_id IS NULL`, so only the first
     // write for a run lands.
     if (/UPDATE job_runs SET session_id/i.test(sql)) {
@@ -317,12 +338,23 @@ it('round trips output metadata and warns on corrupt JSON', () => {
     const store = new RunStore(connection, logger as unknown as Logger);
     const run = store.tryClaim(JOB_ID, 0);
     store.setTerminalFacts(run.id, 'success', 2, 'end_turn');
-    store.markFailed(run.id, 'missing', 1, ['report']);
+    store.markFailed(run.id, 'missing', 1, ['report'], 'tail of output');
     expect(store.get(run.id)).toMatchObject({
+      status: 'failed',
+      errorMessage: 'missing',
       terminalSubtype: 'success',
       numTurns: 2,
       stopReason: 'end_turn',
       missingOutputs: ['report'],
+      resultSummary: 'tail of output',
+    });
+    const failedWithoutSummary = store.tryClaim(JOB_ID, 1);
+    store.markFailed(failedWithoutSummary.id, 'sdk boom', 2);
+    expect(store.get(failedWithoutSummary.id)).toMatchObject({
+      status: 'failed',
+      errorMessage: 'sdk boom',
+      missingOutputs: null,
+      resultSummary: null,
     });
     db.exec("UPDATE job_runs SET missing_outputs = 'invalid'");
     expect(store.latestForJob(JOB_ID)?.missingOutputs).toBeNull();
@@ -333,4 +365,36 @@ it('round trips output metadata and warns on corrupt JSON', () => {
   } finally {
     db.close();
   }
+});
+
+describe('RunStore.markFailed', () => {
+  it('stores resultSummary when provided and null when omitted', () => {
+    const { store } = buildStore();
+    const withTail = store.tryClaim(JOB_ID, 1_770_000_000_000);
+    store.markFailed(
+      withTail.id,
+      'missing required outputs: PREP-DONE',
+      1_770_000_005_000,
+      ['PREP-DONE'],
+      'last 500 chars of output',
+    );
+    const withoutTail = store.tryClaim(JOB_ID, 1_770_000_060_000);
+    store.markFailed(withoutTail.id, 'handler exploded', 1_770_000_065_000);
+
+    const rows = store.list(JOB_ID);
+    expect(rows[0]).toMatchObject({
+      id: withTail.id,
+      status: 'failed',
+      errorMessage: 'missing required outputs: PREP-DONE',
+      missingOutputs: ['PREP-DONE'],
+      resultSummary: 'last 500 chars of output',
+    });
+    expect(rows[1]).toMatchObject({
+      id: withoutTail.id,
+      status: 'failed',
+      errorMessage: 'handler exploded',
+      missingOutputs: null,
+      resultSummary: null,
+    });
+  });
 });

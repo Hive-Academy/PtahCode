@@ -2693,10 +2693,10 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
       // Issue #1400 Part 1, measured 2026-11-18: ceil(length * 1.1) + 10.
       ptah_cron_list: 258,
       ptah_cron_get: 98,
-      // #1531 Phase A: maxTurns/providerId/model sentences added. Measured
-      // 556 and 246 chars; ceil(len * 1.1) + 10.
-      ptah_cron_create: 622,
-      ptah_cron_update: 281,
+      // TASK_2026_2430 B6a: requiredOutputs sentence / field added. Measured
+      // 717 and 263 chars; ceil(len * 1.1) + 10.
+      ptah_cron_create: 799,
+      ptah_cron_update: 300,
       ptah_cron_toggle: 212,
       ptah_cron_delete: 218,
       ptah_cron_run_now: 235,

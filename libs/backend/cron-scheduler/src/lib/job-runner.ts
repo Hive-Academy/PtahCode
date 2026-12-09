@@ -180,9 +180,20 @@ async function hasOutputFile(
 }
 
 class MissingOutputsError extends Error {
-  constructor(readonly outputs: string[]) {
+  constructor(
+    readonly outputs: string[],
+    readonly tail?: string,
+  ) {
     super('missing required outputs: ' + outputs.join(', '));
   }
+}
+
+export function lineMatchesMarker(line: string, marker: string): boolean {
+  const trimmed = line.trim();
+  return (
+    trimmed === marker ||
+    (trimmed.startsWith(marker) && /^[\s:]/.test(trimmed.slice(marker.length)))
+  );
 }
 
 async function verifyOutputs(
@@ -190,17 +201,20 @@ async function verifyOutputs(
   text: string,
   runStartedAt: number,
 ): Promise<void> {
-  const lines = new Set(text.split(/\r?\n/).map((line) => line.trim()));
+  const lines = text.split(/\r?\n/).map((line) => line.trim());
   const missing: string[] = [];
   for (const output of job.requiredOutputs ?? []) {
     if (output.kind === 'file') {
       if (!(await hasOutputFile(job.workspaceRoot, output.path, runStartedAt)))
         missing.push(output.path);
-    } else if (!lines.has(output.marker)) {
+    } else if (!lines.some((line) => lineMatchesMarker(line, output.marker))) {
       missing.push(output.marker);
     }
   }
-  if (missing.length) throw new MissingOutputsError(missing);
+  if (missing.length) {
+    const tail = terminalText(text.slice(-SUMMARY_CAP)) || undefined;
+    throw new MissingOutputsError(missing, tail);
+  }
 }
 
 function terminalText(value: unknown): string | null {
@@ -395,7 +409,13 @@ export class JobRunner {
         });
       } else {
         if (error instanceof MissingOutputsError) {
-          this.runs.markFailed(runId, error.message, undefined, error.outputs);
+          this.runs.markFailed(
+            runId,
+            error.message,
+            undefined,
+            error.outputs,
+            error.tail,
+          );
         } else {
           this.runs.markFailed(runId, error.message);
         }
