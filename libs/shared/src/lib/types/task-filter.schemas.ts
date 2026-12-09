@@ -71,6 +71,11 @@ export const TaskFilterSpecSchema = z.object({
     .max(MAX_TASK_FILTER_VALUES)
     .default([]),
   hasValidationIssues: z.boolean().default(false),
+  /**
+   * Show archived tasks (reserved `archived` label). Defaults to false so saved
+   * views and callers that never sent the field still parse (TASK_2026_2412 0e).
+   */
+  showArchived: z.boolean().default(false),
 });
 
 export const TaskSortSpecSchema = z.object({

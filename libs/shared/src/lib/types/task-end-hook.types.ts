@@ -66,6 +66,7 @@ export const TASK_END_NO_RUN_REASONS = [
   'baseline',
   'hook-disabled',
   'duplicate',
+  'retired',
 ] as const;
 export type TaskEndNoRunReason = (typeof TASK_END_NO_RUN_REASONS)[number];
 
@@ -521,6 +522,8 @@ export const TASK_END_REASON_MESSAGES: Readonly<Record<TaskEndReasonCode, string
   // no-run transitions
   baseline: 'The status was recorded as the starting point; no run was created.',
   'hook-disabled': 'The task-end hook is turned off; no run was created.',
+  retired:
+    'The task was retired (superseded or archived) before completion; no run was created.',
 };
 
 /** The sentence shown for a step entry that has not recorded an outcome. */

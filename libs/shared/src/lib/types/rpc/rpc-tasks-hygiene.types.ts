@@ -41,6 +41,24 @@ export type DoctorBatchEvidence =
       inferredStatus: TaskStatus;
       /** Artifact file names the status was inferred from; empty ⇒ `backlog`. */
       inferredFrom: string[];
+    }
+  | {
+      kind: 'merged';
+      strength: 'strong' | 'weak';
+      shortSha: string;
+      date: string;
+      subject: string;
+      prNumber: number | null;
+    }
+  | {
+      kind: 'superseded';
+      supersededBy: string;
+      supersededByTitle: string;
+      relation: 'duplicates' | 'relates_to';
+    }
+  | {
+      kind: 'artifacts';
+      artifacts: string[];
     };
 
 export interface DoctorBatchRow {
@@ -149,11 +167,23 @@ export const TasksHygieneApplyParamsSchema = z
   .strict();
 export const TasksHygieneUndoParamsSchema = z.object({ workspaceRoot, batchId }).strict();
 export const TasksHygieneDiffParamsSchema = z.object({ workspaceRoot, batchId }).strict();
+/**
+ * Restore one archived/retired task (TASK_2026_2412 0e.9): remove the archived
+ * label and clear superseded_by. Status is only rewritten when the carrier is
+ * currently cancelled (to the trailer's from-status, else backlog/inferred).
+ */
+export const TasksHygieneRestoreParamsSchema = z
+  .object({
+    workspaceRoot,
+    taskId: z.string().min(1).max(128),
+  })
+  .strict();
 
 export type TasksHygienePlanParams = z.infer<typeof TasksHygienePlanParamsSchema>;
 export type TasksHygieneApplyParams = z.infer<typeof TasksHygieneApplyParamsSchema>;
 export type TasksHygieneUndoParams = z.infer<typeof TasksHygieneUndoParamsSchema>;
 export type TasksHygieneDiffParams = z.infer<typeof TasksHygieneDiffParamsSchema>;
+export type TasksHygieneRestoreParams = z.infer<typeof TasksHygieneRestoreParamsSchema>;
 
 export type TasksHygienePlanResult = { ok: true; plan: DoctorBatchPlan } | TasksHygieneFailure;
 export type TasksHygieneApplyResult = { ok: true; result: DoctorBatchResult } | TasksHygieneFailure;
@@ -162,6 +192,9 @@ export type TasksHygieneUndoResult =
   | TasksHygieneFailure;
 export type TasksHygieneDiffResult =
   | { ok: true; files: Array<{ path: string; patch: string }>; truncated: boolean }
+  | TasksHygieneFailure;
+export type TasksHygieneRestoreResult =
+  | { ok: true; taskId: string; status: TaskStatus; statusInferred: boolean }
   | TasksHygieneFailure;
 
 /** Payload of the `tasks:hygieneProgress` webview push. */

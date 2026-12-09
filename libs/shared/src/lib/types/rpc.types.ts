@@ -955,6 +955,8 @@ import type {
   TasksHygieneUndoResult,
   TasksHygieneDiffParams,
   TasksHygieneDiffResult,
+  TasksHygieneRestoreParams,
+  TasksHygieneRestoreResult,
 } from './rpc/rpc-tasks-hygiene.types';
 import type {
   TasksGitReconcileReportParams,
@@ -3033,6 +3035,10 @@ export interface RpcMethodRegistry
     params: TasksHygieneDiffParams;
     result: TasksHygieneDiffResult;
   };
+  'tasks:hygieneRestore': {
+    params: TasksHygieneRestoreParams;
+    result: TasksHygieneRestoreResult;
+  };
   'tasks:updateStatus': {
     params: TasksUpdateStatusParams;
     result: TasksUpdateStatusResult;
@@ -4339,6 +4345,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'tasks:hygieneApply': true,
   'tasks:hygieneUndo': true,
   'tasks:hygieneDiff': true,
+  'tasks:hygieneRestore': true,
   'tasks:updateStatus': true,
   'tasks:updateMetadata': true,
   'tasks:bulkUpdateStatus': true,

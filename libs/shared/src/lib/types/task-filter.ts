@@ -147,6 +147,11 @@ export interface TaskFilterSpec {
   readonly relations: readonly TaskRelationFacet[];
   /** Only tasks carrying at least one validation issue. */
   readonly hasValidationIssues: boolean;
+  /**
+   * Show archived tasks (reserved `archived` label). Default false: archived
+   * tasks are hidden from the board unless this is turned on (TASK_2026_2412 0e).
+   */
+  readonly showArchived: boolean;
 }
 
 /** The neutral spec: every facet inactive, so every task matches. */
@@ -163,6 +168,7 @@ export const EMPTY_TASK_FILTER: TaskFilterSpec = {
   childrenOf: [],
   relations: [],
   hasValidationIssues: false,
+  showArchived: false,
 };
 
 /**
@@ -185,7 +191,8 @@ export function isTaskFilterActive(filter: TaskFilterSpec): boolean {
     filter.parentage.length > 0 ||
     filter.childrenOf.length > 0 ||
     filter.relations.length > 0 ||
-    filter.hasValidationIssues
+    filter.hasValidationIssues ||
+    filter.showArchived
   );
 }
 
@@ -343,13 +350,18 @@ export function filterTasks(
   filter: TaskFilterSpec,
   graph?: TaskGraph,
 ): TaskSpecSummary[] {
-  if (!isTaskFilterActive(filter)) return [...tasks];
+  // Archived rows are hidden by default. The fast path still applies the
+  // archived drop so a neutral spec never leaks them (TASK_2026_2412 0e / F10).
+  if (!isTaskFilterActive(filter)) {
+    return tasks.filter((task) => !task.archived);
+  }
 
   const needle = filter.text.trim().toLowerCase();
   let resolvedGraph = graph;
   const graphOf = (): TaskGraph => (resolvedGraph ??= buildTaskGraph(tasks));
 
   return tasks.filter((task) => {
+    if (!filter.showArchived && task.archived) return false;
     // AND across facets: the first unsatisfied ACTIVE facet rejects the task.
     if (needle.length > 0 && !matchesText(task, needle)) return false;
     if (filter.statuses.length > 0 && !filter.statuses.includes(task.status)) {
