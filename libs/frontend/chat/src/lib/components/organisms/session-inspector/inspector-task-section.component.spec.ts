@@ -156,7 +156,7 @@ describe('InspectorTaskSectionComponent', () => {
     bind: jest.fn(),
     retry: jest.fn(),
     recheck: jest.fn<Promise<TaskRecheckOutcome>, []>(() =>
-      Promise.resolve('absent'),
+      Promise.resolve('confirmed-missing'),
     ),
     openDocument: jest.fn(),
   };
@@ -1329,6 +1329,327 @@ describe('InspectorTaskSectionComponent', () => {
       expect(
         root.querySelector('[data-testid="task-recheck-status"]')?.textContent?.trim(),
       ).toBe('Could not re-check task folder. Try again.');
+    });
+
+    it('announces folder-present, search-incomplete, last-known-location, and confirmed-miss Re-check outcomes using the same classification as the card (F5)', async () => {
+      const cases: Array<{
+        readonly label: string;
+        readonly nextState: SectionState<TaskSectionData>;
+        readonly outcome: TaskRecheckOutcome;
+        readonly expectContain: string;
+        readonly forbidNotFound: boolean;
+      }> = [
+        {
+          label: 'folder-present-digest-null',
+          nextState: {
+            status: 'unknown',
+            data: {
+              ...taskData(null, ['task.md', 'context.md'], 'folder-present-digest-null'),
+              lead: {
+                taskId: TASK.id,
+                missing: false,
+                resolution: {
+                  resolvedFrom: 'main',
+                  root: 'C:/repo',
+                  branch: 'main',
+                  searchedWorktrees: 1,
+                },
+              },
+            },
+          },
+          outcome: 'folder-present-digest-null',
+          expectContain: 'Task folder could not be read',
+          forbidNotFound: true,
+        },
+        {
+          label: 'search-incomplete',
+          nextState: {
+            status: 'unknown',
+            data: {
+              ...taskData(null, [], 'listing-missing'),
+              lead: { taskId: TASK.id, missing: false, resolution: null },
+            },
+          },
+          outcome: 'search-incomplete',
+          expectContain: 'Task folder could not be located',
+          forbidNotFound: true,
+        },
+        {
+          label: 'last-known-location (stale-positive)',
+          nextState: {
+            status: 'unknown',
+            data: {
+              ...taskData(null, [], 'listing-missing'),
+              lead: {
+                taskId: TASK.id,
+                missing: false,
+                resolution: {
+                  resolvedFrom: 'worktree',
+                  root: 'C:/repo/.claude-worktrees/feat',
+                  branch: 'feat/wt',
+                  searchedWorktrees: 1,
+                },
+              },
+            },
+          },
+          outcome: 'stale-positive',
+          expectContain: 'found in worktree feat/wt',
+          forbidNotFound: true,
+        },
+        {
+          label: 'confirmed-missing',
+          nextState: {
+            status: 'unknown',
+            data: {
+              ...taskData(null, [], 'listing-missing'),
+              lead: { taskId: TASK.id, missing: true, searchedWorktrees: 2, resolution: null },
+            },
+          },
+          outcome: 'confirmed-missing',
+          expectContain: 'Task folder still not found',
+          forbidNotFound: false,
+        },
+      ];
+
+      const { root, fixture, button } = mount(cases[0].nextState);
+      for (const item of cases) {
+        state.set(item.nextState);
+        fixture.detectChanges();
+        reader.recheck.mockImplementationOnce(async () => {
+          state.set(item.nextState);
+          return item.outcome;
+        });
+        button('[data-testid="task-recheck"]')?.click();
+        await Promise.resolve();
+        fixture.detectChanges();
+
+        const live =
+          root.querySelector('[data-testid="task-recheck-status"]')?.textContent?.trim() ?? '';
+        expect(live).toContain(item.expectContain);
+        if (item.forbidNotFound) {
+          expect(live).not.toContain('still not found');
+        }
+      }
+    });
+
+    it.each<
+      [string, boolean, number | undefined, TaskNullDigestOutcome, string]
+    >([
+      [
+        'confirmed-miss lead + rejected listing',
+        true,
+        2,
+        'listing-rejected',
+        'blocked by workspace containment',
+      ],
+      [
+        'confirmed-miss lead + transport failure',
+        true,
+        2,
+        'listing-failed',
+        'host could not check the folder',
+      ],
+      [
+        'unresolved lead + rejected listing',
+        false,
+        undefined,
+        'listing-rejected',
+        'blocked by workspace containment',
+      ],
+      [
+        'unresolved lead + transport failure',
+        false,
+        undefined,
+        'listing-failed',
+        'host could not check the folder',
+      ],
+    ])(
+      'announces the specific listing-failure copy on Re-check for %s without claiming a confirmed miss (F5)',
+      async (_name, missing, searchedWorktrees, nullOutcome, expectedDetail) => {
+        const failedState: SectionState<TaskSectionData> = {
+          status: 'unknown',
+          data: {
+            ...taskData(null, [], nullOutcome),
+            lead: {
+              taskId: TASK.id,
+              missing,
+              ...(searchedWorktrees !== undefined ? { searchedWorktrees } : {}),
+              resolution: null,
+            },
+          },
+        };
+        reader.recheck.mockImplementationOnce(async () => {
+          state.set(failedState);
+          return 'listing-error';
+        });
+        const { root, fixture, button } = mount(failedState);
+        button('[data-testid="task-recheck"]')?.click();
+        await Promise.resolve();
+        fixture.detectChanges();
+
+        const live =
+          root.querySelector('[data-testid="task-recheck-status"]')?.textContent?.trim() ?? '';
+        expect(live).toContain('Task folder could not be read');
+        expect(live).toContain(expectedDetail);
+        expect(live).not.toContain('still not found');
+      },
+    );
+
+    it('guards live announcement and deferred heading focus against a superseded Re-check handler (F5)', async () => {
+      let resolveFirst: (outcome: TaskRecheckOutcome) => void = () => undefined;
+      let resolveSecond: (outcome: TaskRecheckOutcome) => void = () => undefined;
+      reader.recheck
+        .mockImplementationOnce(
+          () =>
+            new Promise<TaskRecheckOutcome>((resolve) => {
+              rechecking.set(true);
+              resolveFirst = resolve;
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise<TaskRecheckOutcome>((resolve) => {
+              rechecking.set(true);
+              resolveSecond = resolve;
+            }),
+        );
+
+      const absentState: SectionState<TaskSectionData> = {
+        status: 'unknown',
+        data: {
+          ...taskData(null, [], 'listing-missing'),
+          lead: { taskId: TASK.id, missing: true, searchedWorktrees: 1, resolution: null },
+        },
+      };
+      const { root, fixture, button } = mount(absentState);
+      button('[data-testid="task-recheck"]')?.click();
+      fixture.detectChanges();
+
+      // Switch to tab-2 and start a newer Re-check before the first resolves.
+      rechecking.set(false);
+      fixture.componentRef.setInput('tabId', 'tab-2');
+      fixture.detectChanges();
+
+      const secondBtn = button('[data-testid="task-recheck"]');
+      secondBtn?.focus();
+      secondBtn?.click();
+      fixture.detectChanges();
+      expect(
+        root.querySelector('[data-testid="task-recheck-status"]')?.textContent?.trim(),
+      ).toBe('Re-checking task folder…');
+
+      // First (superseded) Re-check settles now — must NOT clear tab-2's live message or steal focus.
+      resolveFirst('superseded');
+      await Promise.resolve();
+      fixture.detectChanges();
+      expect(
+        root.querySelector('[data-testid="task-recheck-status"]')?.textContent?.trim(),
+      ).toBe('Re-checking task folder…');
+      expect(document.activeElement).toBe(secondBtn);
+
+      // Second Re-check finishes cleanly.
+      rechecking.set(false);
+      resolveSecond('confirmed-missing');
+      await Promise.resolve();
+      fixture.detectChanges();
+      expect(
+        root.querySelector('[data-testid="task-recheck-status"]')?.textContent?.trim(),
+      ).toBe('Task folder still not found');
+    });
+
+    it('preserves mounted Re-check button focus across absence -> pending forced digest -> absence and carrierless, and keeps carrierless controls mounted (F6)', async () => {
+      let resolveAttempt: (outcome: TaskRecheckOutcome) => void = () => undefined;
+      reader.recheck.mockImplementation(
+        () =>
+          new Promise<TaskRecheckOutcome>((resolve) => {
+            rechecking.set(true);
+            resolveAttempt = resolve;
+          }),
+      );
+
+      const confirmedMissingState: SectionState<TaskSectionData> = {
+        status: 'unknown',
+        data: {
+          ...taskData(null, [], 'listing-missing'),
+          lead: { taskId: TASK.id, missing: true, searchedWorktrees: 1, resolution: null },
+        },
+      };
+      const carrierlessState: SectionState<TaskSectionData> = {
+        status: 'unknown',
+        data: {
+          ...taskData(null, [IMPLEMENTATION_PLAN_FILE, 'context.md'], 'carrier-missing'),
+          lead: { taskId: TASK.id, missing: false, resolution: null },
+        },
+      };
+
+      // 1. absence -> pending forced digest (stays mounted) -> absence
+      const { root, fixture, button, disclosure, click } = mount(confirmedMissingState);
+      const initialBtn = button('[data-testid="task-recheck"]');
+      initialBtn?.focus();
+      initialBtn?.click();
+      fixture.detectChanges();
+
+      expect(button('[data-testid="task-recheck"]')).toBe(initialBtn);
+      expect(document.activeElement).toBe(initialBtn);
+
+      rechecking.set(false);
+      resolveAttempt('confirmed-missing');
+      await Promise.resolve();
+      fixture.detectChanges();
+
+      expect(button('[data-testid="task-recheck"]')).toBe(initialBtn);
+      expect(document.activeElement).toBe(initialBtn);
+
+      // 2. absence -> pending forced digest -> carrierless (same button stays mounted & focused)
+      initialBtn?.click();
+      fixture.detectChanges();
+      rechecking.set(false);
+      state.set(carrierlessState);
+      resolveAttempt('carrier-missing');
+      await Promise.resolve();
+      fixture.detectChanges();
+
+      expect(root.querySelector('[data-testid="task-carrier-missing"]')).not.toBeNull();
+      expect(button('[data-testid="task-recheck"]')).toBe(initialBtn);
+      expect(document.activeElement).toBe(initialBtn);
+
+      // 3. carrierless with Documents disclosure open -> pending forced digest -> carrierless keeps disclosure open
+      click(disclosure('documents'));
+      expect(disclosure('documents')?.getAttribute('aria-expanded')).toBe('true');
+      const chipBefore = button('button[aria-label="Open ' + IMPLEMENTATION_PLAN_FILE + '"]');
+      expect(chipBefore).not.toBeNull();
+
+      initialBtn?.focus();
+      initialBtn?.click();
+      fixture.detectChanges();
+      expect(button('button[aria-label="Open ' + IMPLEMENTATION_PLAN_FILE + '"]')).toBe(chipBefore);
+
+      rechecking.set(false);
+      resolveAttempt('carrier-missing');
+      await Promise.resolve();
+      fixture.detectChanges();
+
+      expect(disclosure('documents')?.getAttribute('aria-expanded')).toBe('true');
+      expect(button('button[aria-label="Open ' + IMPLEMENTATION_PLAN_FILE + '"]')).toBe(chipBefore);
+      expect(document.activeElement).toBe(initialBtn);
+
+      // 4. Cross-root loading transition that unmounts and remounts absence restores focus to Re-check
+      initialBtn?.focus();
+      initialBtn?.click();
+      fixture.detectChanges();
+      state.set({ status: 'loading', data: taskData(null) });
+      fixture.detectChanges();
+      expect(button('[data-testid="task-recheck"]')).toBeNull();
+
+      rechecking.set(false);
+      state.set(confirmedMissingState);
+      resolveAttempt('confirmed-missing');
+      await Promise.resolve();
+      fixture.detectChanges();
+
+      const restoredBtn = button('[data-testid="task-recheck"]');
+      expect(restoredBtn).not.toBeNull();
+      expect(document.activeElement).toBe(restoredBtn);
     });
   });
 });

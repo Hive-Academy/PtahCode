@@ -4,6 +4,8 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  DestroyRef,
+  effect,
   ElementRef,
   inject,
   Injector,
@@ -61,7 +63,9 @@ import {
   type LucideIconData,
 } from 'lucide-angular';
 import {
+  classifyTaskAbsence,
   SessionTaskReader,
+  type TaskAbsenceKind,
   type TaskDocumentFailure,
   type TaskNullDigestOutcome,
   type TaskSectionLead,
@@ -226,18 +230,14 @@ export function taskSourceLine(
   }
 }
 
-/** Typed absence or carrierless card presentation (design §4.4, §8.1 R2-3). */
+/** Typed absence or carrierless card presentation (design §4.4, §8.1 R2-3, F5). */
 export interface TaskAbsence {
-  readonly kind:
-    | 'carrier-missing'
-    | 'folder-present-digest-null'
-    | 'listing-error'
-    | 'confirmed-missing'
-    | 'search-incomplete'
-    | 'stale-positive';
+  readonly kind: TaskAbsenceKind;
   readonly pill: string;
   readonly headline: string;
   readonly detail: string;
+  /** Accessible live-region announcement matching the card's absence classification. */
+  readonly announcement: string;
   readonly contextTitle: string | null;
   readonly contextBullets: readonly string[];
   readonly contextNote: string | null;
@@ -252,8 +252,26 @@ function resolutionWhere(resolution: SessionTaskLinkResolution | null): string {
     : 'the main checkout';
 }
 
+function fallbackAnnouncementForAbsence(kind: TaskAbsenceKind): string {
+  switch (kind) {
+    case 'carrier-missing':
+      return 'Task folder found, task.md missing';
+    case 'folder-present-digest-null':
+      return 'Task folder could not be read. Task metadata could not be read.';
+    case 'listing-error':
+      return 'Task folder could not be read. The host could not check the folder.';
+    case 'confirmed-missing':
+      return 'Task folder still not found';
+    case 'search-incomplete':
+      return 'Task folder could not be located. The search did not complete, so the folder may still exist.';
+    case 'stale-positive':
+      return 'Task folder could not be read at its last known location.';
+  }
+}
+
 /**
- * Single absence precedence rule (§8.1 R2-3), evaluated in order:
+ * Single absence precedence rule (§8.1 R2-3), evaluated in order via
+ * {@link classifyTaskAbsence}:
  * 1. Validated `ready` listing wins (`carrier-missing` or `folder-present-digest-null`).
  * 2. Listing failure (`unreadable`, `rejected`, `too-many`, `failed`) renders
  *    the specific §4.4h failure copy — never a missing, incomplete, or
@@ -266,13 +284,16 @@ export function taskAbsence(
   lead: TaskSectionLead,
   outcome: TaskNullDigestOutcome | null = null,
 ): TaskAbsence {
+  const kind = classifyTaskAbsence(lead, outcome);
+
   // Rule 1: validated ready listing wins.
-  if (outcome === 'carrier-missing') {
+  if (kind === 'carrier-missing') {
     return {
-      kind: 'carrier-missing',
+      kind,
       pill: 'No task.md',
       headline: 'Task folder found · task.md missing',
       detail: 'Task metadata and statistics are unavailable without task.md.',
+      announcement: 'Task folder found, task.md missing',
       contextTitle: null,
       contextBullets: [],
       contextNote: null,
@@ -280,13 +301,15 @@ export function taskAbsence(
       showDocuments: true,
     };
   }
-  if (outcome === 'folder-present-digest-null') {
+  if (kind === 'folder-present-digest-null') {
     const resolution = lead.resolution;
+    const detail = `The folder exists in ${resolutionWhere(resolution)}, but task metadata could not be read.`;
     return {
-      kind: 'folder-present-digest-null',
+      kind,
       pill: 'Unreadable',
       headline: 'Task folder could not be read',
-      detail: `The folder exists in ${resolutionWhere(resolution)}, but task metadata could not be read.`,
+      detail,
+      announcement: `Task folder could not be read. ${detail}`,
       contextTitle: resolution ? 'Last known location' : null,
       contextBullets: [],
       contextNote: null,
@@ -296,13 +319,11 @@ export function taskAbsence(
   }
 
   // Rule 2: listing failure -> specific §4.4h failure copy, never missing/incomplete.
-  if (
-    outcome === 'listing-unreadable' ||
-    outcome === 'listing-rejected' ||
-    outcome === 'listing-too-many' ||
-    outcome === 'listing-failed'
-  ) {
-    const detailByOutcome: Record<typeof outcome, string> = {
+  if (kind === 'listing-error') {
+    const detailByOutcome: Record<
+      'listing-unreadable' | 'listing-rejected' | 'listing-too-many' | 'listing-failed',
+      string
+    > = {
       'listing-unreadable':
         'The host could not check the folder due to a permission or filesystem error.',
       'listing-rejected':
@@ -311,11 +332,19 @@ export function taskAbsence(
         'The host could not check the folder because it has too many entries to list safely.',
       'listing-failed': 'The host could not check the folder.',
     };
+    const detail =
+      outcome === 'listing-unreadable' ||
+      outcome === 'listing-rejected' ||
+      outcome === 'listing-too-many' ||
+      outcome === 'listing-failed'
+        ? detailByOutcome[outcome]
+        : detailByOutcome['listing-failed'];
     return {
-      kind: 'listing-error',
+      kind,
       pill: 'Unreadable',
       headline: 'Task folder could not be read',
-      detail: detailByOutcome[outcome],
+      detail,
+      announcement: `Task folder could not be read. ${detail}`,
       contextTitle: null,
       contextBullets: [],
       contextNote: null,
@@ -325,15 +354,16 @@ export function taskAbsence(
   }
 
   // Rule 3: validated missing listing or no listing (no root).
-  if (lead.missing) {
+  if (kind === 'confirmed-missing') {
     if (lead.searchedWorktrees !== undefined && lead.searchedWorktrees > 0) {
       const noun =
         lead.searchedWorktrees === 1 ? 'eligible worktree' : 'eligible worktrees';
       return {
-        kind: 'confirmed-missing',
+        kind,
         pill: 'Missing',
         headline: 'Task folder not found',
         detail: 'The folder may have been deleted or renamed.',
+        announcement: 'Task folder still not found',
         contextTitle: 'Searched',
         contextBullets: [
           'Open checkout (.ptah/specs)',
@@ -346,11 +376,12 @@ export function taskAbsence(
     }
     if (lead.searchedWorktrees === 0) {
       return {
-        kind: 'confirmed-missing',
+        kind,
         pill: 'Missing',
         headline: 'Task folder not found in this checkout',
         detail:
           'No other eligible worktrees were registered. The folder may have been deleted or renamed.',
+        announcement: 'Task folder still not found in this checkout',
         contextTitle: 'Searched',
         contextBullets: [
           'Open checkout (.ptah/specs)',
@@ -362,10 +393,11 @@ export function taskAbsence(
       };
     }
     return {
-      kind: 'confirmed-missing',
+      kind,
       pill: 'Missing',
       headline: 'Task folder not found',
       detail: 'The folder may have been deleted or renamed.',
+      announcement: 'Task folder still not found',
       contextTitle: null,
       contextBullets: [],
       contextNote: null,
@@ -374,13 +406,14 @@ export function taskAbsence(
     };
   }
 
-  const resolution = lead.resolution;
-  if (!resolution) {
+  if (kind === 'search-incomplete') {
+    const detail = 'The search did not complete, so the folder may still exist.';
     return {
-      kind: 'search-incomplete',
+      kind,
       pill: 'Unlocated',
       headline: 'Task folder could not be located',
-      detail: 'The search did not complete, so the folder may still exist.',
+      detail,
+      announcement: `Task folder could not be located. ${detail}`,
       contextTitle: 'Search incomplete',
       contextBullets: [],
       contextNote: 'One or more locations could not be checked by the host.',
@@ -389,15 +422,18 @@ export function taskAbsence(
     };
   }
 
+  const resolution = lead.resolution;
+  const detail = `It was found in ${resolutionWhere(resolution)}, and may have been moved or deleted since.`;
   return {
     kind: 'stale-positive',
     pill: 'Unreadable',
     headline: 'Task folder could not be read',
-    detail: `It was found in ${resolutionWhere(resolution)}, and may have been moved or deleted since.`,
+    detail,
+    announcement: `Task folder could not be read. ${detail}`,
     contextTitle: 'Last known location',
     contextBullets: [],
     contextNote: null,
-    contextMono: resolution.root,
+    contextMono: resolution ? resolution.root : null,
     showDocuments: false,
   };
 }
@@ -559,6 +595,7 @@ let nextTaskSectionId = 0;
 
             <div class="flex flex-wrap items-center gap-2 pt-0.5">
               <button
+                #recheckButton
                 type="button"
                 ptahButton
                 variant="secondary"
@@ -1766,10 +1803,15 @@ export class InspectorTaskSectionComponent {
 
   private readonly sectionHeading =
     viewChild<ElementRef<HTMLHeadingElement>>('sectionHeading');
+  private readonly recheckButton =
+    viewChild<ElementRef<HTMLButtonElement>>('recheckButton');
   private readonly dropdownRoot =
     viewChild<ElementRef<HTMLElement>>('dropdownRoot');
   private readonly documentsToggle =
     viewChild<ElementRef<HTMLButtonElement>>('documentsToggle');
+
+  private recheckInteractionSeq = 0;
+  private destroyed = false;
 
   protected readonly sourceDetailOpen = signal(false);
   protected readonly otherWorktreesOpen = signal(false);
@@ -2021,6 +2063,15 @@ export class InspectorTaskSectionComponent {
 
   constructor() {
     this.reader.bind(this.tabId);
+    effect(() => {
+      this.tabId();
+      this.recheckInteractionSeq++;
+      this.recheckAnnouncement.set('');
+    });
+    inject(DestroyRef).onDestroy(() => {
+      this.destroyed = true;
+      this.recheckInteractionSeq++;
+    });
   }
 
   protected openBoard(): void {
@@ -2028,25 +2079,55 @@ export class InspectorTaskSectionComponent {
   }
 
   protected async onRecheck(): Promise<void> {
-    if (this.reader.rechecking()) return;
+    if (this.destroyed || this.reader.rechecking()) return;
+    const interaction = ++this.recheckInteractionSeq;
+    const startedTabId = this.tabId();
     const wasAbsent = this.reader.state()?.status === 'unknown';
+    const recheckEl = this.recheckButton()?.nativeElement ?? null;
+    const wasRecheckFocused =
+      recheckEl !== null && recheckEl.ownerDocument.activeElement === recheckEl;
     this.recheckAnnouncement.set('Re-checking task folder…');
     const outcome = await this.reader.recheck();
+    if (
+      this.destroyed ||
+      interaction !== this.recheckInteractionSeq ||
+      this.tabId() !== startedTabId
+    ) {
+      return;
+    }
     switch (outcome) {
       case 'loaded':
         this.recheckAnnouncement.set('Task folder loaded');
         if (wasAbsent) {
           afterNextRender(
-            () => this.sectionHeading()?.nativeElement.focus(),
+            () => {
+              if (
+                this.destroyed ||
+                interaction !== this.recheckInteractionSeq ||
+                this.tabId() !== startedTabId ||
+                this.reader.state()?.status !== 'ready'
+              ) {
+                return;
+              }
+              this.sectionHeading()?.nativeElement.focus();
+            },
             { injector: this.injector },
           );
         }
         break;
       case 'carrier-missing':
-        this.recheckAnnouncement.set('Task folder found, task.md missing');
-        break;
-      case 'absent':
-        this.recheckAnnouncement.set('Task folder still not found');
+      case 'folder-present-digest-null':
+      case 'listing-error':
+      case 'confirmed-missing':
+      case 'search-incomplete':
+      case 'stale-positive':
+        this.recheckAnnouncement.set(
+          this.absence()?.announcement ??
+            fallbackAnnouncementForAbsence(outcome),
+        );
+        if (wasRecheckFocused) {
+          this.restoreRecheckFocusIfLost(interaction, startedTabId);
+        }
         break;
       case 'error':
         this.recheckAnnouncement.set('Task statistics unavailable');
@@ -2056,11 +2137,42 @@ export class InspectorTaskSectionComponent {
           this.reader.recheckError() ??
             'Could not re-check task folder. Try again.',
         );
+        if (wasRecheckFocused) {
+          this.restoreRecheckFocusIfLost(interaction, startedTabId);
+        }
         break;
-      default:
+      case 'superseded':
+      case 'unlinked':
         this.recheckAnnouncement.set('');
         break;
+      case 'ignored':
+        break;
     }
+  }
+
+  private restoreRecheckFocusIfLost(
+    interaction: number,
+    startedTabId: string,
+  ): void {
+    afterNextRender(
+      () => {
+        if (
+          this.destroyed ||
+          interaction !== this.recheckInteractionSeq ||
+          this.tabId() !== startedTabId ||
+          this.reader.state()?.status !== 'unknown'
+        ) {
+          return;
+        }
+        const btn = this.recheckButton()?.nativeElement;
+        if (!btn) return;
+        const active = btn.ownerDocument.activeElement;
+        if (!active || active === btn.ownerDocument.body) {
+          btn.focus();
+        }
+      },
+      { injector: this.injector },
+    );
   }
 
   protected setDocumentsOpen(open: boolean): void {

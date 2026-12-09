@@ -713,7 +713,7 @@ describe('SessionTaskReader digest and documents', () => {
     expect(open).not.toHaveBeenCalled();
   });
 
-  it('blocks the editor open if the task switches while the check is pending', async () => {
+  it('silently drops a pending editor verification if the tab switches before it settles', async () => {
     await finishDigest();
     const opening = reader.openDocument('context.md');
     const check = take('tasks:readFolderMarkdown');
@@ -722,8 +722,55 @@ describe('SessionTaskReader digest and documents', () => {
     await finishDigest(digestFor('TASK_B'));
     check.resolve(markdown('TASK_A', 'context.md'));
     await opening;
-    expect(reader.openError()).toEqual({ file: 'context.md', reason: 'stale' });
+    expect(reader.openError()).toBeNull();
     expect(open).not.toHaveBeenCalled();
+  });
+
+  it('silently drops an opener rejection owned by a previous tab/session', async () => {
+    await finishDigest();
+    let rejectOpener: (error: Error) => void = () => undefined;
+    open.mockReturnValueOnce(
+      new Promise<void>((_resolve, reject) => {
+        rejectOpener = reject;
+      }),
+    );
+    const opening = reader.openDocument('context.md');
+    take('tasks:readFolderMarkdown').resolve(markdown('TASK_A', 'context.md'));
+    await settle();
+    expect(open).toHaveBeenCalledTimes(1);
+
+    tabId.set('tab-b');
+    TestBed.tick();
+    await finishDigest(digestFor('TASK_B'));
+
+    rejectOpener(new Error('editor closed'));
+    await opening;
+    expect(reader.openError()).toBeNull();
+  });
+
+  it('guards openError publication by the active Open request and keeps same-context failure feedback', async () => {
+    await finishDigest();
+    const firstOpen = reader.openDocument('context.md');
+    const firstCheck = take('tasks:readFolderMarkdown');
+
+    const secondOpen = reader.openDocument('implementation-plan.md');
+    const secondCheck = take('tasks:readFolderMarkdown');
+
+    // Second (active) Open succeeds; older first Open fails later and must not overwrite.
+    secondCheck.resolve(markdown('TASK_A', 'implementation-plan.md'));
+    await secondOpen;
+    expect(reader.openError()).toBeNull();
+
+    firstCheck.resolve(markdown('TASK_A', 'context.md', 'missing'));
+    await firstOpen;
+    expect(reader.openError()).toBeNull();
+
+    // Same-context opener rejection still reports unavailable feedback.
+    open.mockRejectedValueOnce(new Error('editor failed'));
+    const thirdOpen = reader.openDocument('context.md');
+    take('tasks:readFolderMarkdown').resolve(markdown('TASK_A', 'context.md'));
+    await thirdOpen;
+    expect(reader.openError()).toEqual({ file: 'context.md', reason: 'unavailable' });
   });
 
   it('blocks the editor open if the current digest revokes eligibility during the check', async () => {
@@ -1129,6 +1176,10 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
   let pending: Pending[];
   let sessions: WritableSignal<readonly ChatSessionSummary[]>;
   let tabId: WritableSignal<string>;
+  let changes: WritableSignal<{
+    readonly seq: number;
+    readonly change: { readonly workspaceRoot: string; readonly folderNames?: readonly string[] };
+  } | null>;
   let orgRpc: jest.Mock<Promise<OrganizationRead>, [string, { sessionId: string; refreshTaskLinks?: boolean }]>;
   let open: jest.Mock;
   let cache: SessionOrganizationCache;
@@ -1158,6 +1209,7 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
   beforeEach(() => {
     pending = [];
     tabId = signal('tab-a');
+    changes = signal(null);
     sessions = signal<readonly ChatSessionSummary[]>([
       sessionRow(SESSION_A, [linkSummary()]),
       sessionRow(SESSION_B, [linkSummary({ taskId: 'TASK_B' })]),
@@ -1187,7 +1239,7 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
         },
         { provide: AppStateManager, useValue: { workspaceInfo: () => null } },
         { provide: VSCodeService, useValue: {} },
-        { provide: TasksChangedFeed, useValue: { changes: () => null } },
+        { provide: TasksChangedFeed, useValue: { changes } },
         { provide: FILE_LINK_OPENER, useValue: { open } },
       ],
     });
@@ -1197,7 +1249,10 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
     TestBed.tick();
   });
 
-  afterEach(() => TestBed.resetTestingModule());
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    jest.useRealTimers();
+  });
 
   it('forces one digest read on recheck even when the returned link compares equal', async () => {
     take('tasks:getDigest').resolve(ok({ digest: null }));
@@ -1627,5 +1682,319 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
       status: 'ready',
       content: 'Cached excerpt',
     });
+  });
+
+  it('reserves digest ownership during pending refresh so live updates queue and an older same-key result settling after forced digest is dropped (F1)', async () => {
+    jest.useFakeTimers();
+    take('tasks:getDigest').resolve(ok({ digest: digestFor('TASK_A', { entryCount: 3 }) }));
+    await settle();
+    expect(reader.state()?.data?.digest?.entryCount).toBe(3);
+
+    // Start a pre-click live refresh whose RPC stays pending.
+    changes.set({ seq: 1, change: { workspaceRoot: 'C:/repo', folderNames: ['TASK_A'] } });
+    TestBed.tick();
+    jest.advanceTimersByTime(300);
+    const olderLiveRead = take('tasks:getDigest');
+
+    // Click Re-check while the organization refresh stays pending.
+    const deferred = deferredOrg();
+    orgRpc.mockReturnValueOnce(deferred.promise);
+    const rechecking = reader.recheck();
+    expect(reader.rechecking()).toBe(true);
+
+    // A second live update fires DURING pending organization refresh — must queue
+    // rather than starting a concurrent digest alongside Re-check.
+    changes.set({ seq: 2, change: { workspaceRoot: 'C:/repo', folderNames: ['TASK_A'] } });
+    TestBed.tick();
+    jest.advanceTimersByTime(300);
+    expect(pending).toHaveLength(0);
+
+    // Organization refresh applies on the same key -> single forced digest runs.
+    deferred.resolve(okRead(organization({ tasks: [linkSummary()] })));
+    await settle();
+    expect(pending.filter((p) => p.method === 'tasks:getDigest')).toHaveLength(1);
+    const forced = take('tasks:getDigest');
+    expect(forced.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A' });
+
+    // Forced digest settles FIRST with fresh data.
+    forced.resolve(ok({ digest: digestFor('TASK_A', { entryCount: 42 }) }));
+    expect(await rechecking).toBe('loaded');
+    expect(reader.rechecking()).toBe(false);
+    expect(reader.state()?.data?.digest?.entryCount).toBe(42);
+
+    // Now the older same-key live read settles AFTER the forced digest — must be dropped.
+    olderLiveRead.resolve(ok({ digest: digestFor('TASK_A', { entryCount: 1 }) }));
+    await settle();
+    expect(reader.state()?.data?.digest?.entryCount).toBe(42);
+    expect(pending).toHaveLength(0);
+  });
+
+  it('restores settled absence and drains queued live work when Re-check fails with a pre-click foreground read still pending (F2)', async () => {
+    jest.useFakeTimers();
+    // Settle as confirmed-missing absence card.
+    sessions.set([
+      sessionRow(SESSION_A, [linkSummary({ missing: true, searchedWorktrees: 1 })]),
+      sessionRow(SESSION_B, [linkSummary({ taskId: 'TASK_B' })]),
+    ]);
+    TestBed.tick();
+    take('tasks:getDigest').resolve(ok({ digest: null }));
+    await settle();
+    take('tasks:getDigest').resolve(ok({ digest: null }));
+    await settle();
+    take('tasks:listFolderEntries').resolve(ok({
+      taskId: 'TASK_A', directory: '', state: 'missing', entries: [],
+    } satisfies TasksListFolderEntriesResult));
+    await settle();
+    expect(reader.state()?.status).toBe('unknown');
+
+    // Start a pre-click foreground refresh (e.g. debounced task change).
+    changes.set({ seq: 1, change: { workspaceRoot: 'C:/repo' } });
+    TestBed.tick();
+    jest.advanceTimersByTime(300);
+    const preClickRead = take('tasks:getDigest');
+    expect(reader.state()?.status).toBe('loading');
+
+    // Click Re-check while pre-click foreground read is still pending.
+    const deferred = deferredOrg();
+    orgRpc.mockReturnValueOnce(deferred.promise);
+    const rechecking = reader.recheck();
+    expect(reader.rechecking()).toBe(true);
+    // Settled absence is immediately preserved (not stuck loading).
+    expect(reader.state()?.status).toBe('unknown');
+
+    // A live update arrives while Re-check owns the slot — queued for Re-check exit.
+    changes.set({ seq: 2, change: { workspaceRoot: 'C:/repo' } });
+    TestBed.tick();
+    jest.advanceTimersByTime(300);
+    expect(pending).toHaveLength(0);
+
+    // Organization RPC fails -> restores absence + inline error and drains queued live work.
+    deferred.reject(new Error('offline'));
+    expect(await rechecking).toBe('failed');
+    expect(reader.rechecking()).toBe(false);
+    expect(reader.recheckError()).toBe('Could not re-check task folder. Try again.');
+    expect(reader.state()?.status).toBe('unknown');
+
+    // Queued live update drained in background (card remains unknown, not stuck loading).
+    expect(pending.filter((p) => p.method === 'tasks:getDigest')).toHaveLength(1);
+    const drained = take('tasks:getDigest');
+
+    // Late pre-click foreground read settles -> dropped silently.
+    preClickRead.resolve(ok({ digest: digestFor('TASK_A', { entryCount: 99 }) }));
+    await settle();
+    expect(reader.state()?.status).toBe('unknown');
+
+    // Drained live read completes cleanly.
+    drained.resolve(ok({ digest: digestFor('TASK_A', { entryCount: 7 }) }));
+    await settle();
+    expect(reader.state()?.status).toBe('ready');
+    expect(reader.state()?.data?.digest?.entryCount).toBe(7);
+  });
+
+  it('restores settled absence and drains queued live work when Re-check is superseded by a same-target list update with a pre-click foreground read pending (F2)', async () => {
+    jest.useFakeTimers();
+    take('tasks:getDigest').resolve(ok({ digest: null }));
+    await settle();
+    take('tasks:listFolderEntries').resolve(ok({
+      taskId: 'TASK_A', directory: '', state: 'missing', entries: [],
+    } satisfies TasksListFolderEntriesResult));
+    await settle();
+    expect(reader.state()?.status).toBe('unknown');
+
+    // Pre-click foreground read pending.
+    reader.retry();
+    const preClickRead = take('tasks:getDigest');
+    expect(reader.state()?.status).toBe('loading');
+
+    const deferred = deferredOrg();
+    orgRpc.mockReturnValueOnce(deferred.promise);
+    const rechecking = reader.recheck();
+    expect(reader.rechecking()).toBe(true);
+    expect(reader.state()?.status).toBe('unknown');
+
+    // Queue a live update while Re-check is pending.
+    changes.set({ seq: 1, change: { workspaceRoot: 'C:/repo' } });
+    TestBed.tick();
+    jest.advanceTimersByTime(300);
+    expect(pending).toHaveLength(0);
+
+    // Same-target list update arrives (only display metadata changed, so effect does not fire).
+    sessions.set([
+      sessionRow(SESSION_A, [linkSummary({ searchedWorktrees: 2 })]),
+      sessionRow(SESSION_B, [linkSummary({ taskId: 'TASK_B' })]),
+    ]);
+    TestBed.tick();
+
+    // Old pre-click read settles during refresh -> dropped.
+    preClickRead.resolve(ok({ digest: digestFor('TASK_A', { entryCount: 88 }) }));
+    await settle();
+    expect(reader.state()?.status).toBe('unknown');
+
+    // Refresh resolves as superseded -> clears busy, keeps absence visible, drains queued live work.
+    deferred.resolve(okRead(organization({ tasks: [linkSummary()] })));
+    expect(await rechecking).toBe('superseded');
+    expect(reader.rechecking()).toBe(false);
+    expect(reader.recheckError()).toBeNull();
+    expect(reader.state()?.status).toBe('unknown');
+
+    expect(pending.filter((p) => p.method === 'tasks:getDigest')).toHaveLength(1);
+    take('tasks:getDigest').resolve(ok({ digest: digestFor('TASK_A', { entryCount: 12 }) }));
+    await settle();
+    expect(reader.state()?.status).toBe('ready');
+    expect(reader.state()?.data?.digest?.entryCount).toBe(12);
+  });
+
+  it('drops a same-key digest and handles coalesced away-and-back synchronously before Angular effects flush (F4)', async () => {
+    // Both tab-a and tab-b share the exact same task and root (TASK_A @ C:/repo).
+    sessions.set([
+      sessionRow(SESSION_A, [linkSummary({ taskId: 'TASK_A' })]),
+      sessionRow(SESSION_B, [linkSummary({ taskId: 'TASK_A' })]),
+    ]);
+    TestBed.tick();
+
+    const tabARead = take('tasks:getDigest');
+
+    // Switch to tab-b WITHOUT flushing effects, and settle tab-a's read immediately.
+    tabId.set('tab-b');
+    tabARead.resolve(ok({ digest: digestFor('TASK_A', { entryCount: 77 }) }));
+    await settle();
+
+    // Synchronous context check dropped tab-a's same-key digest before effect flush.
+    expect(reader.state()?.status).toBe('loading');
+    expect(reader.state()?.data?.digest).toBeNull();
+
+    // Now flush effects -> tab-b starts its own read.
+    TestBed.tick();
+    const tabBRead = take('tasks:getDigest');
+    tabBRead.resolve(ok({ digest: digestFor('TASK_A', { entryCount: 15 }) }));
+    await settle();
+    expect(reader.state()?.data?.digest?.entryCount).toBe(15);
+
+    // Coalesced away-and-back during a pending Re-check without flushing effects in between.
+    const deferred = deferredOrg();
+    orgRpc.mockReturnValueOnce(deferred.promise);
+    const rechecking = reader.recheck();
+    expect(reader.rechecking()).toBe(true);
+
+    tabId.set('tab-a');
+    tabId.set('tab-b');
+
+    // Refresh settles BEFORE TestBed.tick() — coalesced away-and-back must invalidate it.
+    deferred.resolve(okRead(organization({ tasks: [linkSummary({ taskId: 'TASK_A' })] })));
+    expect(await rechecking).toBe('superseded');
+    expect(reader.rechecking()).toBe(false);
+    expect(pending).toHaveLength(0);
+
+    // Flushing effects observes the transition and runs a fresh normal read for tab-b.
+    TestBed.tick();
+    expect(pending.filter((p) => p.method === 'tasks:getDigest')).toHaveLength(1);
+    take('tasks:getDigest').resolve(ok({ digest: digestFor('TASK_A', { entryCount: 16 }) }));
+    await settle();
+    expect(reader.state()?.data?.digest?.entryCount).toBe(16);
+  });
+
+  it('keeps the settled absence card mounted during a same-target forced digest refresh (F6)', async () => {
+    sessions.set([
+      sessionRow(SESSION_A, [linkSummary({ missing: true, searchedWorktrees: 1 })]),
+      sessionRow(SESSION_B, [linkSummary({ taskId: 'TASK_B' })]),
+    ]);
+    TestBed.tick();
+    take('tasks:getDigest').resolve(ok({ digest: null }));
+    await settle();
+    take('tasks:getDigest').resolve(ok({ digest: null }));
+    await settle();
+    take('tasks:listFolderEntries').resolve(ok({
+      taskId: 'TASK_A', directory: '', state: 'missing', entries: [],
+    } satisfies TasksListFolderEntriesResult));
+    await settle();
+    expect(reader.state()?.status).toBe('unknown');
+
+    orgRpc.mockResolvedValueOnce(
+      okRead(organization({ tasks: [linkSummary({ missing: true, searchedWorktrees: 1 })] })),
+    );
+    const rechecking = reader.recheck();
+    await settle();
+
+    // While the forced digest is pending, state stays 'unknown' (not 'loading') while rechecking is true.
+    expect(reader.rechecking()).toBe(true);
+    expect(reader.state()?.status).toBe('unknown');
+    const forced = take('tasks:getDigest');
+    forced.resolve(ok({ digest: null }));
+    await settle();
+
+    // Still 'unknown' while the null-digest folder inspection is pending.
+    expect(reader.rechecking()).toBe(true);
+    expect(reader.state()?.status).toBe('unknown');
+    take('tasks:listFolderEntries').resolve(ok({
+      taskId: 'TASK_A',
+      directory: '',
+      state: 'ready',
+      entries: [{ name: 'context.md', kind: 'file' }],
+    } satisfies TasksListFolderEntriesResult));
+
+    expect(await rechecking).toBe('carrier-missing');
+    expect(reader.rechecking()).toBe(false);
+    expect(reader.state()?.status).toBe('unknown');
+    expect(reader.state()?.data?.nullDigestOutcome).toBe('carrier-missing');
+  });
+
+  it('classifies Re-check outcomes accurately for folder-present and all four R2-3 failure/lead pairs (F5)', async () => {
+    take('tasks:getDigest').resolve(ok({ digest: null }));
+    await settle();
+    take('tasks:listFolderEntries').resolve(ok({
+      taskId: 'TASK_A', directory: '', state: 'missing', entries: [],
+    } satisfies TasksListFolderEntriesResult));
+    await settle();
+
+    // Folder present with task.md but digest null -> folder-present-digest-null (never confirmed-missing).
+    orgRpc.mockResolvedValueOnce(
+      okRead(organization({ tasks: [linkSummary({ missing: false })] })),
+    );
+    const presentRecheck = reader.recheck();
+    await settle();
+    take('tasks:getDigest').resolve(ok({ digest: null }));
+    await settle();
+    take('tasks:listFolderEntries').resolve(ok({
+      taskId: 'TASK_A',
+      directory: '',
+      state: 'ready',
+      entries: [{ name: 'task.md', kind: 'file' }],
+    } satisfies TasksListFolderEntriesResult));
+    expect(await presentRecheck).toBe('folder-present-digest-null');
+
+    // Four rejected/transport × missing/unresolved pairs -> listing-error.
+    const pairs: Array<readonly [boolean, 'rejected' | 'transport']> = [
+      [true, 'rejected'],
+      [true, 'transport'],
+      [false, 'rejected'],
+      [false, 'transport'],
+    ];
+    for (const [missing, failure] of pairs) {
+      orgRpc.mockResolvedValueOnce(
+        okRead(
+          organization({
+            tasks: [
+              linkSummary({
+                missing,
+                ...(missing ? { searchedWorktrees: 2 } : {}),
+              }),
+            ],
+          }),
+        ),
+      );
+      const checking = reader.recheck();
+      await settle();
+      take('tasks:getDigest').resolve(ok({ digest: null }));
+      await settle();
+      const listing = take('tasks:listFolderEntries');
+      if (failure === 'rejected') {
+        listing.resolve(ok({
+          taskId: 'TASK_A', directory: '', state: 'rejected', entries: [],
+        } satisfies TasksListFolderEntriesResult));
+      } else {
+        listing.reject(new Error('transport down'));
+      }
+      expect(await checking).toBe('listing-error');
+    }
   });
 });

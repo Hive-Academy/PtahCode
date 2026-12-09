@@ -80,14 +80,17 @@ function notFound(): Read {
 interface Deferred<T> {
   promise: Promise<T>;
   resolve: (value: T) => void;
+  reject: (error: unknown) => void;
 }
 
 function deferred<T>(): Deferred<T> {
   let resolve: (value: T) => void = () => undefined;
-  const promise = new Promise<T>((r) => {
-    resolve = r;
+  let reject: (error: unknown) => void = () => undefined;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 /** Let the scheduled read, awaited RPC results and the code after them run. */
@@ -500,6 +503,117 @@ describe('SessionOrganizationCache', () => {
       const outcome = await cache.refreshOrganization(A);
       expect(outcome.kind).toBe('failed');
       expect(call).not.toHaveBeenCalled();
+    });
+
+    it('preserves an in-flight ordinary success on an off-list session when a concurrent forced refresh fails', async () => {
+      const ordinary = deferred<Read>();
+      const forced = deferred<Read>();
+      const ordinarySummary = organization({ branch: 'ordinary-ok' });
+      call
+        .mockReturnValueOnce(ordinary.promise)
+        .mockReturnValueOnce(forced.promise);
+
+      const view = cache.organizationFor(B);
+      await settle();
+      expect(call).toHaveBeenCalledTimes(1);
+      expect(call).toHaveBeenNthCalledWith(1, 'session:getOrganization', {
+        sessionId: B,
+      });
+
+      const refreshing = cache.refreshOrganization(B);
+      expect(call).toHaveBeenCalledTimes(2);
+      expect(call).toHaveBeenNthCalledWith(2, 'session:getOrganization', {
+        sessionId: B,
+        refreshTaskLinks: true,
+      });
+
+      forced.reject(new Error('force boom'));
+      const outcome = await refreshing;
+      expect(outcome).toEqual({ kind: 'failed', error: 'force boom' });
+      expect(view()).toBeNull();
+
+      ordinary.resolve(okRead(ordinarySummary));
+      await settle();
+
+      expect(view()).toBe(ordinarySummary);
+
+      // Entry is marked read because an accepted result exists; a subsequent
+      // list update omitting B does not re-fetch unnecessarily.
+      sessions.set([row(A, organization({ branch: 'other' }))]);
+      TestBed.tick();
+      await settle();
+      expect(call).toHaveBeenCalledTimes(2);
+      expect(view()).toBe(ordinarySummary);
+    });
+
+    it('keeps an off-list entry retryable when both a forced refresh and an ordinary read fail', async () => {
+      const ordinary = deferred<Read>();
+      const forced = deferred<Read>();
+      const retried = organization({ branch: 'recovered' });
+      call
+        .mockReturnValueOnce(ordinary.promise)
+        .mockReturnValueOnce(forced.promise)
+        .mockResolvedValueOnce(okRead(retried));
+
+      const view = cache.organizationFor(B);
+      await settle();
+
+      const refreshing = cache.refreshOrganization(B);
+      forced.reject(new Error('force boom'));
+      expect((await refreshing).kind).toBe('failed');
+
+      ordinary.reject(new Error('ordinary boom'));
+      await settle();
+      expect(view()).toBeNull();
+
+      // Entry remained idle (not read), so the next list update retries it.
+      sessions.set([row(A, organization({ branch: 'other' }))]);
+      TestBed.tick();
+      await settle();
+      expect(call).toHaveBeenCalledTimes(3);
+      expect(view()).toBe(retried);
+    });
+
+    it('suppresses an ordinary read started while a forced refresh is pending so an override expiry keeps the forced summary', async () => {
+      const forced = deferred<Read>();
+      const ordinary = deferred<Read>();
+      const forcedSummary = organization({ branch: 'forced-fresh' });
+      const olderOrdinary = organization({ branch: 'ordinary-stale' });
+      call
+        .mockReturnValueOnce(forced.promise)
+        .mockReturnValueOnce(ordinary.promise);
+
+      // Ask for off-list B (queues microtask for ordinary read), then start
+      // forced refresh before that microtask fires.
+      const view = cache.organizationFor(B);
+      const refreshing = cache.refreshOrganization(B);
+      await settle();
+
+      expect(call).toHaveBeenCalledTimes(2);
+      expect(call).toHaveBeenNthCalledWith(1, 'session:getOrganization', {
+        sessionId: B,
+        refreshTaskLinks: true,
+      });
+      expect(call).toHaveBeenNthCalledWith(2, 'session:getOrganization', {
+        sessionId: B,
+      });
+
+      // Forced refresh succeeds first, then the ordinary read resolves later.
+      forced.resolve(okRead(forcedSummary));
+      expect(await refreshing).toEqual({ kind: 'applied', summary: forcedSummary });
+      expect(view()).toBe(forcedSummary);
+
+      ordinary.resolve(okRead(olderOrdinary));
+      await settle();
+      expect(view()).toBe(forcedSummary);
+
+      // A list reload that still omits B expires the override; `fetched` must
+      // still hold the forced summary, never the older ordinary result.
+      sessions.set([row(A, organization({ branch: 'unrelated' }))]);
+      TestBed.tick();
+      await settle();
+      expect(view()).toBe(forcedSummary);
+      expect(call).toHaveBeenCalledTimes(2);
     });
   });
 });

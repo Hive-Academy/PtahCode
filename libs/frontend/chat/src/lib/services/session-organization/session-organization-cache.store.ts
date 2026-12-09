@@ -59,6 +59,10 @@ interface CacheEntry {
   stale: boolean;
   /** Monotonic sequence for `refreshOrganization` calls on this entry. */
   refreshSeq: number;
+  /** Monotonic counter incremented whenever an ordinary or forced read applies to `fetched`. */
+  appliedEpoch: number;
+  /** The `pushEpoch` for which the last accepted result was applied, or -1 if none. */
+  lastAppliedPushEpoch: number;
 }
 
 /**
@@ -169,6 +173,9 @@ export class SessionOrganizationCache {
       pushEpoch: startPushEpoch,
     });
     entry.fetched.set(result.summary);
+    entry.appliedEpoch++;
+    entry.lastAppliedPushEpoch = startPushEpoch;
+    entry.stale = false;
     if (entry.state !== 'loading') entry.state = 'read';
     return { kind: 'applied', summary: result.summary };
   }
@@ -228,6 +235,8 @@ export class SessionOrganizationCache {
       state: 'idle',
       stale: false,
       refreshSeq: 0,
+      appliedEpoch: 0,
+      lastAppliedPushEpoch: -1,
     };
     this.entries.set(sessionId, entry);
     while (this.entries.size > SESSION_ORGANIZATION_CACHE_MAX) {
@@ -250,26 +259,44 @@ export class SessionOrganizationCache {
   private async read(sessionId: string, entry: CacheEntry): Promise<void> {
     entry.state = 'loading';
     entry.stale = false;
-    const startRefreshSeq = entry.refreshSeq;
+    const startAppliedEpoch = entry.appliedEpoch;
+    const startPushEpoch = untracked(entry.pushEpoch);
     const result = await this.fetch(sessionId);
     // Evicted while in flight: nothing shows this entry any more.
     if (this.entries.get(sessionId) !== entry) return;
-    if (!result.ok) {
-      // Keep the last good value; the id stays retryable (the next push, list
-      // change or availability change reads it again).
-      const retryNow = entry.stale;
-      entry.state = 'idle';
-      if (retryNow) this.readIfMissing(sessionId);
-      return;
-    }
-    if (entry.refreshSeq === startRefreshSeq) {
-      entry.fetched.set(result.summary);
-    }
+
+    const currentPushEpoch = untracked(entry.pushEpoch);
+    const newerResultApplied = entry.appliedEpoch !== startAppliedEpoch;
+
     if (entry.stale) {
       entry.state = 'idle';
       this.readIfMissing(sessionId);
       return;
     }
+
+    if (newerResultApplied) {
+      // A forced refresh applied a newer result while this ordinary read was in
+      // flight. Suppress the older ordinary write; mark complete only if that
+      // accepted result still matches the current push epoch.
+      if (entry.lastAppliedPushEpoch === currentPushEpoch) {
+        entry.state = 'read';
+      } else {
+        entry.state = 'idle';
+        this.readIfMissing(sessionId);
+      }
+      return;
+    }
+
+    if (!result.ok || currentPushEpoch !== startPushEpoch) {
+      // Keep the last good value; the id stays retryable (the next push, list
+      // change or availability change reads it again).
+      entry.state = 'idle';
+      return;
+    }
+
+    entry.fetched.set(result.summary);
+    entry.appliedEpoch++;
+    entry.lastAppliedPushEpoch = currentPushEpoch;
     entry.state = 'read';
   }
 
