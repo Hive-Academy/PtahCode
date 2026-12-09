@@ -1,6 +1,6 @@
 /**
  * TASK_2026_625: the postinstall patch that hides the console windows of
- * `@openai/codex-sdk`, `@cursor/sdk` and `chrome-launcher` spawns on Windows.
+ * `@cursor/sdk` and `chrome-launcher` spawns on Windows.
  */
 
 import * as fs from 'fs';
@@ -16,17 +16,19 @@ interface Edit {
 }
 interface PackagePatch {
   readonly name: string;
-  readonly files: readonly { readonly file: string; readonly edits: readonly Edit[] }[];
+  readonly files: readonly {
+    readonly file: string;
+    readonly edits: readonly Edit[];
+  }[];
   readonly shimDirs: readonly string[];
 }
-type PatchState =
-  | 'missing'
-  | 'anchor-mismatch'
-  | 'unpatched'
-  | 'patched';
+type PatchState = 'missing' | 'anchor-mismatch' | 'unpatched' | 'patched';
 interface PatcherApi {
   readonly PATCHES: readonly PackagePatch[];
-  inspectPackage(nodeModulesDir: string, patch: PackagePatch): { state: PatchState; detail?: string };
+  inspectPackage(
+    nodeModulesDir: string,
+    patch: PackagePatch,
+  ): { state: PatchState; detail?: string };
   applyPackagePatch(
     nodeModulesDir: string,
     patch: PackagePatch,
@@ -189,7 +191,10 @@ describe('ptah-windows-hide-child-process', () => {
   });
 
   it('re-exports every wrapped function from the ESM face', () => {
-    const mjs = fs.readFileSync(path.join(__dirname, SHIM_NAMES[1] ?? ''), 'utf8');
+    const mjs = fs.readFileSync(
+      path.join(__dirname, SHIM_NAMES[1] ?? ''),
+      'utf8',
+    );
     const block = /export const \{([^}]*)\} = cp;/.exec(mjs)?.[1] ?? '';
     const names = block
       .split(',')
@@ -239,7 +244,7 @@ describe('patch-windows-hide-deps', () => {
     return patch;
   }
 
-  it.each(['@openai/codex-sdk', '@cursor/sdk', 'chrome-launcher'])(
+  it.each(['@cursor/sdk', 'chrome-launcher'])(
     'patches %s, copies its shims, and is idempotent',
     (name) => {
       const patch = byName(name);
@@ -271,19 +276,22 @@ describe('patch-windows-hide-deps', () => {
   );
 
   it('patches any installed version whose anchors match', () => {
-    const patch = byName('@openai/codex-sdk');
+    const patch = byName('@cursor/sdk');
     const pkgDir = install(patch, '0.999.0');
-    const file = path.join(pkgDir, 'dist/index.js');
+    const firstFile = patch.files[0];
+    const file = path.join(pkgDir, firstFile?.file ?? '<missing file>');
 
     expect(patcher.applyPackagePatch(tmp, patch, __dirname).state).toBe(
       'unpatched',
     );
     expect(fs.readFileSync(file, 'utf8')).toContain(
-      patch.files[0]?.edits[0]?.to ?? '<missing edit>',
+      firstFile?.edits[0]?.to ?? '<missing edit>',
     );
-    expect(fs.existsSync(path.join(pkgDir, 'dist', SHIM_NAMES[0] ?? ''))).toBe(
-      true,
-    );
+    expect(
+      fs.existsSync(
+        path.join(pkgDir, patch.shimDirs[0] ?? '', SHIM_NAMES[0] ?? ''),
+      ),
+    ).toBe(true);
   });
 
   it('leaves a package untouched when one anchor does not match', () => {
@@ -321,9 +329,9 @@ describe('patch-windows-hide-deps', () => {
   });
 
   it('reports a package that is not installed', () => {
-    expect(
-      patcher.inspectPackage(tmp, byName('chrome-launcher')).state,
-    ).toBe('missing');
+    expect(patcher.inspectPackage(tmp, byName('chrome-launcher')).state).toBe(
+      'missing',
+    );
   });
 
   /** The nearest node_modules above this file (a worktree has none of its own). */
@@ -342,7 +350,7 @@ describe('patch-windows-hide-deps', () => {
 
   // A dependency bump that the patch does not match fails here, not silently
   // at install time.
-  it.each(['@openai/codex-sdk', '@cursor/sdk', 'chrome-launcher'])(
+  it.each(['@cursor/sdk', 'chrome-launcher'])(
     'matches the installed %s',
     (name) => {
       const nodeModules = findNodeModules();

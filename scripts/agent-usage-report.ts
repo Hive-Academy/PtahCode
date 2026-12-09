@@ -6,10 +6,10 @@
  *
  * Where the logs are (R1.2):
  * - Codex: `<CODEX_HOME>/sessions/YYYY/MM/DD/rollout-<local time>-<id>.jsonl`,
- *   `CODEX_HOME` defaulting to `~/.codex`. The Ptah spawn lane starts Codex
- *   through `@openai/codex-sdk`, so its rollouts sit here with
- *   `originator=codex_sdk_ts` and `source=exec`. A resumed lane appends to
- *   its own rollout.
+ *   `CODEX_HOME` defaulting to `~/.codex`. Rollouts that the Ptah spawn lane
+ *   produced while it started Codex through `@openai/codex-sdk` sit here with
+ *   `originator=codex_sdk_ts` and `source=exec` (legacy: the SDK is no longer a
+ *   dependency). A resumed lane appends to its own rollout.
  * - OpenCode: `<XDG_DATA_HOME or ~/.local/share>/opencode/opencode.db`
  *   (SQLite; read through a temp copy), config in `<XDG_CONFIG_HOME or
  *   ~/.config>/opencode`.

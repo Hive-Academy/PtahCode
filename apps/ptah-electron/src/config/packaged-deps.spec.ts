@@ -42,6 +42,7 @@ const REPO_ROOT = join(__dirname, '..', '..', '..', '..');
 const APP_DIR = join(REPO_ROOT, 'apps', 'ptah-electron');
 const PROJECT_JSON_PATH = join(APP_DIR, 'project.json');
 const APP_MANIFEST_PATH = join(APP_DIR, 'package.json');
+const BUILDER_CONFIG_PATH = join(APP_DIR, 'electron-builder.yml');
 const PUBLISH_WORKFLOW_PATH = join(
   REPO_ROOT,
   '.github',
@@ -195,6 +196,36 @@ describe('packaged electron dependency set', () => {
     expect(names.filter((n) => /monaco/i.test(n))).toEqual([]);
   });
 
+  // Ptah ships no Codex of its own (`.ptah/specs/drop-bundled-codex-sdk/`):
+  // ~515 MB of per-platform native binaries per installer, for a provider that
+  // is resolved from the user's installed CLI like every other CLI provider. A
+  // dependency entry here is the only thing that would put them back, and the
+  // asarUnpack globs went with them.
+  it('ships no Codex package', () => {
+    const rootManifest = JSON.parse(
+      readFileSync(ROOT_MANIFEST_PATH, 'utf8'),
+    ) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    const codex = (names: readonly string[]) =>
+      names.filter((name) => name.startsWith('@openai/codex'));
+
+    expect(codex(Object.keys(appManifest.dependencies ?? {}))).toEqual([]);
+    expect(
+      codex([
+        ...Object.keys(rootManifest.dependencies ?? {}),
+        ...Object.keys(rootManifest.devDependencies ?? {}),
+      ]),
+    ).toEqual([]);
+    expect(readFileSync(PROJECT_JSON_PATH, 'utf8')).not.toContain(
+      '@openai/codex',
+    );
+    expect(readFileSync(BUILDER_CONFIG_PATH, 'utf8')).not.toContain(
+      "node_modules/@openai/codex",
+    );
+  });
+
   it('ships no assets/monaco in the webview assets or its build output', () => {
     expect(readFileSync(WEBVIEW_PROJECT_JSON_PATH, 'utf8')).not.toMatch(
       /monaco/i,
@@ -308,7 +339,6 @@ describe('packaged electron dependency set', () => {
           electronOnlyChunks.assertEagerClosureKept(stats, []),
         ).not.toThrow();
       });
-
     });
   });
 });

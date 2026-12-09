@@ -10,8 +10,9 @@
  */
 import 'reflect-metadata';
 import { spawn, spawnSync } from 'node:child_process';
+import { accessSync, constants, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 
 // The production providers share logging tokens from vscode-core. Its root
 // barrel also imports the VS Code host API, which a standalone Node script
@@ -148,6 +149,41 @@ function redactedBucketShape(
   };
 }
 
+/** A regular file the current user can run; directories and plain files do not count. */
+function isRunnableFile(path: string): boolean {
+  try {
+    if (!statSync(path).isFile()) return false;
+    if (process.platform !== 'win32') accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Absolute path of the `codex` the developer has installed, found over PATH
+ * only (never the current directory). Windows tries each PATHEXT extension.
+ */
+function findCodexOnPath(): string {
+  const windows = process.platform === 'win32';
+  const extensions = windows
+    ? (process.env['PATHEXT'] ?? '.COM;.EXE;.BAT;.CMD')
+        .split(';')
+        .filter((ext) => ext !== '')
+    : [''];
+  const dirs = (process.env['PATH'] ?? '')
+    .split(windows ? ';' : ':')
+    .map((dir) => dir.trim().replace(/^"(.*)"$/, '$1'))
+    .filter((dir) => dir !== '' && isAbsolute(dir));
+  for (const dir of dirs) {
+    for (const ext of extensions) {
+      const candidate = join(dir, `codex${ext}`);
+      if (isRunnableFile(candidate)) return candidate;
+    }
+  }
+  throw new Error('codex was not found on PATH; install the Codex CLI first');
+}
+
 async function codexShape(): Promise<{
   rateLimitsByLimitIdKeys: string[];
   buckets: CodexRateLimitBucketShape[];
@@ -155,14 +191,28 @@ async function codexShape(): Promise<{
   const home = join(homedir(), '.codex');
   // Keep this separate from the production service: the diagnostic must read
   // the unprojected multi-bucket response while still using its App Server.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const packageJson = require.resolve('@openai/codex/package.json') as string;
+  //
+  // Ptah no longer depends on `@openai/codex`
+  // (`.ptah/specs/drop-bundled-codex-sdk/`), so this spawns the Codex the
+  // developer has installed. Unlike production — where Electron's `execPath` is
+  // not a Node runtime, hence `resolveCodexNativeBinaryPath` — this script runs
+  // under Node, so the CLI on PATH is fine. Windows needs a shell to resolve
+  // the name through PATHEXT: an npm install provides `codex.cmd`, while Scoop,
+  // winget, cargo and `~/.codex/bin` provide a standalone `codex.exe`. Naming
+  // the extension here would find only one of them (compare the candidate list
+  // in `select-codex-executable.ts`). A bare name through `cmd.exe` would also
+  // search the current directory first, so the lookup is done here, over PATH
+  // only, and the absolute result is what gets spawned.
+  const codexPath = findCodexOnPath();
+  const needsShell = /\.(cmd|bat)$/i.test(codexPath);
   const child = spawn(
-    process.execPath,
-    [join(dirname(packageJson), 'bin', 'codex.js'), 'app-server'],
+    needsShell ? `"${codexPath}"` : codexPath,
+    ['app-server'],
     {
       env: { ...process.env, CODEX_HOME: home },
       stdio: ['pipe', 'pipe', 'ignore'],
+      shell: needsShell,
+      windowsHide: true,
     },
   );
   const response = await new Promise<unknown>(
@@ -174,14 +224,44 @@ async function codexShape(): Promise<{
         complete = true;
         clearTimeout(timeout);
         if (child.exitCode === null && child.signalCode === null) {
-          if (process.platform === 'win32' && child.pid !== undefined && Number.isSafeInteger(child.pid) && child.pid > 0) {
-            const root = [process.env['SystemRoot'], process.env['windir']].find((value) => value !== undefined && isAbsolute(value));
+          if (
+            process.platform === 'win32' &&
+            child.pid !== undefined &&
+            Number.isSafeInteger(child.pid) &&
+            child.pid > 0
+          ) {
+            const root = [
+              process.env['SystemRoot'],
+              process.env['windir'],
+            ].find((value) => value !== undefined && isAbsolute(value));
             // Never start a bare `taskkill`: the Windows search path can find a file in the current directory.
-            const result = !root || !isAbsolute(root) ? { error: new Error('SystemRoot is not an absolute path'), status: null, stdout: '', stderr: '' } : spawnSync(join(root, 'System32', 'taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, encoding: 'utf8', timeout: 3000 });
-            if (result.error || (result.status !== 0 && result.status !== 128 && !/not found|no running instance of the task/i.test(`${result.stdout}\n${result.stderr}`)))
-              process.stderr.write(`taskkill failed: ${result.error?.message ?? result.stderr ?? result.status}\n`);
+            const result =
+              !root || !isAbsolute(root)
+                ? {
+                    error: new Error('SystemRoot is not an absolute path'),
+                    status: null,
+                    stdout: '',
+                    stderr: '',
+                  }
+                : spawnSync(
+                    join(root, 'System32', 'taskkill.exe'),
+                    ['/PID', String(child.pid), '/T', '/F'],
+                    { windowsHide: true, encoding: 'utf8', timeout: 3000 },
+                  );
+            if (
+              result.error ||
+              (result.status !== 0 &&
+                result.status !== 128 &&
+                !/not found|no running instance of the task/i.test(
+                  `${result.stdout}\n${result.stderr}`,
+                ))
+            )
+              process.stderr.write(
+                `taskkill failed: ${result.error?.message ?? result.stderr ?? result.status}\n`,
+              );
           }
-          if (child.exitCode === null && child.signalCode === null) child.kill();
+          if (child.exitCode === null && child.signalCode === null)
+            child.kill();
         }
         action();
       };
@@ -375,12 +455,20 @@ async function codex(): Promise<ProbeResult & { delivery?: CodexDelivery }> {
     // classes and still read the logged-in machine's actual plan limits.
     const codexTarget = target('openai-codex');
     const windowsByOwner = new Map<string, readonly unknown[]>();
-    const ownerEvidenceByOwner = new Map<string, { observedAt: number; source: string }>();
+    const ownerEvidenceByOwner = new Map<
+      string,
+      { observedAt: number; source: string }
+    >();
     const ledger = {
       snapshotFor: (ownerKey: string) => {
         const windows = windowsByOwner.get(ownerKey);
         const evidence = ownerEvidenceByOwner.get(ownerKey);
-        return windows || evidence ? { windows: windows ?? [], ownerEvidence: evidence ? [evidence] : [] } : undefined;
+        return windows || evidence
+          ? {
+              windows: windows ?? [],
+              ownerEvidence: evidence ? [evidence] : [],
+            }
+          : undefined;
       },
       recordWindowEvidence: (owner: { key: string }, window: unknown) => {
         windowsByOwner.set(owner.key, [
@@ -396,12 +484,21 @@ async function codex(): Promise<ProbeResult & { delivery?: CodexDelivery }> {
           ),
         );
       },
-      recordOwnerEvidence: (owner: { key: string }, evidence: { observedAt: number; source: string }) => {
+      recordOwnerEvidence: (
+        owner: { key: string },
+        evidence: { observedAt: number; source: string },
+      ) => {
         ownerEvidenceByOwner.set(owner.key, evidence);
       },
-      clearProviderOwnerEvidence: (owner: { key: string }, observedAt: number) => {
+      clearProviderOwnerEvidence: (
+        owner: { key: string },
+        observedAt: number,
+      ) => {
         const evidence = ownerEvidenceByOwner.get(owner.key);
-        if (evidence?.source === 'provider-api' && evidence.observedAt < observedAt) {
+        if (
+          evidence?.source === 'provider-api' &&
+          evidence.observedAt < observedAt
+        ) {
           ownerEvidenceByOwner.delete(owner.key);
         }
       },
@@ -411,12 +508,13 @@ async function codex(): Promise<ProbeResult & { delivery?: CodexDelivery }> {
       logger as never,
       ledger as never,
       {
-        resolve: () => Promise.resolve({
-          kind: 'unavailable',
-          status: 'unsupported-config',
-        }),
+        resolve: () =>
+          Promise.resolve({
+            kind: 'unavailable',
+            status: 'unsupported-config',
+          }),
       } as never,
-        { readPlanUsage: () => Promise.resolve(null) } as never,
+      { readPlanUsage: () => Promise.resolve(null) } as never,
       usage,
     );
     const entry = {
@@ -427,10 +525,11 @@ async function codex(): Promise<ProbeResult & { delivery?: CodexDelivery }> {
     const snapshots = new PlanLimitsSnapshotService(
       logger as never,
       {
-        discoverSelectedProvider: () => Promise.resolve({
-          kind: 'owner' as const,
-          entry,
-        }),
+        discoverSelectedProvider: () =>
+          Promise.resolve({
+            kind: 'owner' as const,
+            entry,
+          }),
         discoverTargets: () => Promise.resolve([entry]),
       } as never,
       planUsage,
@@ -483,11 +582,7 @@ async function antigravity(): Promise<ProbeResult> {
       target: target('antigravity'),
       refresh: true,
     });
-    return toResult(
-      'Antigravity',
-      reading,
-      'cli-command',
-    );
+    return toResult('Antigravity', reading, 'cli-command');
   } catch (error) {
     return failure('Antigravity', 'cli-command', error);
   }

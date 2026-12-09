@@ -36,10 +36,12 @@ files:
   - '!**/{docs,examples,coverage,.github,.vscode}/**'
   - '!**/{CHANGELOG,HISTORY,AUTHORS,CONTRIBUTORS,NOTICE}*'
 
-# TASK_2025_261: Extract Codex native binaries from ASAR archive.
-# The Codex SDK resolves platform-specific binaries via require.resolve(),
-# but binaries inside app.asar cannot be spawned as executables.
-# asarUnpack places them under app.asar.unpacked/ where they are executable.
+# No Codex here on purpose (TASK_2025_261 unpacked it until
+# `.ptah/specs/drop-bundled-codex-sdk/`): Ptah no longer ships a Codex copy, so
+# there is nothing to unpack. Codex resolves from the user's installed CLI —
+# `resolveCodexNativeBinaryPath` probes npm global roots and the detected CLI
+# path, and `select-codex-executable.ts` reports Codex as unavailable with an
+# install hint when none is found.
 #
 # ESM-in-ASAR fix: @github/copilot-sdk is pure ESM and imports
 # "vscode-jsonrpc/node.js" (CJS, no exports map). Electron's ESM loader
@@ -50,12 +52,6 @@ files:
 #   - @github/copilot-sdk: ESM importer using import.meta.resolve()
 #   - @github/copilot: CLI binary spawned as subprocess (like codex)
 asarUnpack:
-  - 'node_modules/@openai/codex-win32-x64/**'
-  - 'node_modules/@openai/codex-win32-arm64/**'
-  - 'node_modules/@openai/codex-linux-x64/**'
-  - 'node_modules/@openai/codex-linux-arm64/**'
-  - 'node_modules/@openai/codex-darwin-x64/**'
-  - 'node_modules/@openai/codex-darwin-arm64/**'
   - 'node_modules/vscode-jsonrpc/**'
   - 'node_modules/@github/copilot-sdk/**'
   - 'node_modules/@github/copilot/**'
@@ -146,8 +142,6 @@ mac:
     - dmg
     - zip
   files:
-    - '!**/node_modules/@openai/codex-win32-*/**'
-    - '!**/node_modules/@openai/codex-linux-*/**'
     - '!**/node_modules/@github/copilot/prebuilds/win32-*/**'
     - '!**/node_modules/@github/copilot/prebuilds/linux-*/**'
     - '!**/node_modules/@github/copilot/prebuilds/android-*/**'
@@ -171,8 +165,6 @@ win:
   target:
     - nsis
   files:
-    - '!**/node_modules/@openai/codex-darwin-*/**'
-    - '!**/node_modules/@openai/codex-linux-*/**'
     - '!**/node_modules/@github/copilot/prebuilds/darwin-*/**'
     - '!**/node_modules/@github/copilot/prebuilds/linux-*/**'
     - '!**/node_modules/@github/copilot/prebuilds/android-*/**'
@@ -225,8 +217,6 @@ linux:
     - AppImage
     - deb
   files:
-    - '!**/node_modules/@openai/codex-darwin-*/**'
-    - '!**/node_modules/@openai/codex-win32-*/**'
     - '!**/node_modules/@github/copilot/prebuilds/darwin-*/**'
     - '!**/node_modules/@github/copilot/prebuilds/win32-*/**'
     - '!**/node_modules/@github/copilot/prebuilds/android-*/**'
