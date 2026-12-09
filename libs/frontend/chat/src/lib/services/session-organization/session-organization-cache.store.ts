@@ -33,10 +33,11 @@ export type OrganizationRefreshResult =
   | { readonly kind: 'superseded' }
   | { readonly kind: 'failed'; readonly error: string };
 
-/** Per-session fresh-read override, valid only while neither list nor push epoch advances. */
+/** Per-session fresh-read override, valid while this session's list row and push epoch match. */
 interface CacheOverride {
   readonly summary: SessionOrganizationSummary | null;
-  readonly listEpoch: number;
+  /** This session's loaded `session:list` organization object when stamped (identity compare). */
+  readonly listRow: SessionOrganizationSummary | undefined;
   readonly pushEpoch: number;
 }
 
@@ -90,18 +91,14 @@ export class SessionOrganizationCache {
 
   /** Insertion order is recency: the first key is the least recently asked. */
   private readonly entries = new Map<string, CacheEntry>();
-  private listEpochCounter = 0;
 
-  /**
-   * Organization of each loaded `session:list` row paired with a monotonic
-   * epoch that advances synchronously on every `ChatStore.sessions()` change.
-   */
-  private readonly loadedSnapshot = computed(() => {
+  /** Organization of each loaded `session:list` row, keyed by session id. */
+  private readonly loadedRows = computed(() => {
     const rows = new Map<string, SessionOrganizationSummary>();
     for (const session of this.chatStore.sessions()) {
       if (session.organization) rows.set(session.id, session.organization);
     }
-    return { rows, epoch: ++this.listEpochCounter };
+    return rows;
   });
 
   constructor() {
@@ -109,7 +106,7 @@ export class SessionOrganizationCache {
     // becomes available, and when a row leaves the list (paging, filters).
     effect(() => {
       if (!this.chatStore.organizationAvailable()) return;
-      this.loadedSnapshot();
+      this.loadedRows();
       untracked(() => {
         for (const id of [...this.entries.keys()]) this.readIfMissing(id);
       });
@@ -135,8 +132,9 @@ export class SessionOrganizationCache {
    * Force fresh host task-link resolution for one session (inspector Re-check).
    *
    * Sends `session:getOrganization` with `refreshTaskLinks: true` and stores a
-   * per-session override stamped with `(listEpoch, pushEpoch)` so a stale
-   * `session:list` row is superseded immediately, while any newer list reload,
+   * per-session override stamped with `(listRow, pushEpoch)` so a stale
+   * `session:list` row is superseded immediately without being disturbed by
+   * unrelated session list mutations, while any newer row for this session,
    * organization push, or newer refresh invalidates the override or supersedes
    * this in-flight call. A failed RPC preserves the last usable data.
    */
@@ -147,18 +145,18 @@ export class SessionOrganizationCache {
       return { kind: 'failed', error: 'Session organization is unavailable' };
     }
     const { entry } = this.ensureEntry(sessionId);
-    const startListEpoch = untracked(() => this.loadedSnapshot().epoch);
+    const startListRow = untracked(() => this.loadedRows().get(sessionId));
     const startPushEpoch = untracked(entry.pushEpoch);
     const reqSeq = ++entry.refreshSeq;
 
     const result = await this.fetch(sessionId, true);
 
-    const currentListEpoch = untracked(() => this.loadedSnapshot().epoch);
+    const currentListRow = untracked(() => this.loadedRows().get(sessionId));
     const currentPushEpoch = untracked(entry.pushEpoch);
     if (
       this.entries.get(sessionId) !== entry ||
       !this.chatStore.organizationAvailable() ||
-      currentListEpoch !== startListEpoch ||
+      currentListRow !== startListRow ||
       currentPushEpoch !== startPushEpoch ||
       reqSeq !== entry.refreshSeq
     ) {
@@ -169,7 +167,7 @@ export class SessionOrganizationCache {
     }
     entry.override.set({
       summary: result.summary,
-      listEpoch: startListEpoch,
+      listRow: startListRow,
       pushEpoch: startPushEpoch,
     });
     entry.fetched.set(result.summary);
@@ -216,16 +214,16 @@ export class SessionOrganizationCache {
     const pushEpoch = signal(0);
     const view = computed(() => {
       if (!this.chatStore.organizationAvailable()) return null;
-      const snapshot = this.loadedSnapshot();
+      const listRow = this.loadedRows().get(sessionId);
       const ov = override();
       if (
         ov !== null &&
-        ov.listEpoch === snapshot.epoch &&
+        ov.listRow === listRow &&
         ov.pushEpoch === pushEpoch()
       ) {
         return ov.summary;
       }
-      return snapshot.rows.get(sessionId) ?? fetched();
+      return listRow ?? fetched();
     });
     const entry: CacheEntry = {
       fetched,
@@ -252,7 +250,7 @@ export class SessionOrganizationCache {
     const entry = this.entries.get(sessionId);
     if (!entry || entry.state !== 'idle') return;
     if (!this.chatStore.organizationAvailable()) return;
-    if (this.loadedSnapshot().rows.has(sessionId)) return;
+    if (this.loadedRows().has(sessionId)) return;
     void this.read(sessionId, entry);
   }
 

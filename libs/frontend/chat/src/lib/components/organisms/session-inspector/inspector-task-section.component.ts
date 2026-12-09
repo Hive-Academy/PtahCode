@@ -339,16 +339,17 @@ export function taskAbsence(
       outcome === 'listing-failed'
         ? detailByOutcome[outcome]
         : detailByOutcome['listing-failed'];
+    const resolution = lead.resolution;
     return {
       kind,
       pill: 'Unreadable',
       headline: 'Task folder could not be read',
       detail,
       announcement: `Task folder could not be read. ${detail}`,
-      contextTitle: null,
+      contextTitle: resolution ? 'Last known location' : null,
       contextBullets: [],
       contextNote: null,
-      contextMono: null,
+      contextMono: resolution ? resolution.root : null,
       showDocuments: false,
     };
   }
@@ -2162,7 +2163,7 @@ export class InspectorTaskSectionComponent {
     switch (outcome) {
       case 'loaded':
         this.recheckAnnouncement.set('Task folder loaded');
-        if (wasAbsent) {
+        if (wasAbsent && wasRecheckFocused) {
           afterNextRender(
             () => {
               if (
@@ -2175,7 +2176,17 @@ export class InspectorTaskSectionComponent {
               ) {
                 return;
               }
-              this.sectionHeading()?.nativeElement.focus();
+              const heading = this.sectionHeading()?.nativeElement;
+              if (!heading) return;
+              const active = heading.ownerDocument.activeElement;
+              const focusLostOrOnRecheck =
+                !active ||
+                active === heading.ownerDocument.body ||
+                (recheckEl !== null && recheckEl.contains(active));
+              if (!focusLostOrOnRecheck) {
+                return;
+              }
+              heading.focus();
             },
             { injector: this.injector },
           );

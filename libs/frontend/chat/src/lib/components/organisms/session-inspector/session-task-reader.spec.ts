@@ -2168,4 +2168,133 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
     expect(await rechecking).toBe('loaded');
     expect(reader.isRecheckTargetCurrent()).toBe(true);
   });
+
+  it('invalidates isRecheckTargetCurrent when missing or resolution presence changes on the same root and task, while allowing display-only metadata updates (PR #1747 thread 4)', async () => {
+    sessions.set([
+      sessionRow(SESSION_A, [linkSummary({ missing: true, searchedWorktrees: 1 })]),
+      sessionRow(SESSION_B, [linkSummary({ taskId: 'TASK_B' })]),
+    ]);
+    TestBed.tick();
+    take('tasks:getDigest').resolve(ok({ digest: null }));
+    await settle();
+    take('tasks:getDigest').resolve(ok({ digest: null }));
+    await settle();
+    take('tasks:listFolderEntries').resolve(ok({
+      taskId: 'TASK_A', directory: '', state: 'missing', entries: [],
+    } satisfies TasksListFolderEntriesResult));
+    await settle();
+
+    // Settle Re-check on confirmed-missing (missing: true, resolution: null).
+    orgRpc.mockResolvedValueOnce(
+      okRead(organization({ tasks: [linkSummary({ missing: true, searchedWorktrees: 1 })] })),
+    );
+    const first = reader.recheck();
+    await settle();
+    take('tasks:getDigest').resolve(ok({ digest: null }));
+    await settle();
+    take('tasks:listFolderEntries').resolve(ok({
+      taskId: 'TASK_A', directory: '', state: 'missing', entries: [],
+    } satisfies TasksListFolderEntriesResult));
+    expect(await first).toBe('confirmed-missing');
+    expect(reader.isRecheckTargetCurrent()).toBe(true);
+
+    // Display-only metadata change (searchedWorktrees 1 -> 2) stays current.
+    sessions.set([
+      sessionRow(SESSION_A, [linkSummary({ missing: true, searchedWorktrees: 2 })]),
+      sessionRow(SESSION_B, [linkSummary({ taskId: 'TASK_B' })]),
+    ]);
+    expect(reader.isRecheckTargetCurrent()).toBe(true);
+
+    // Flipping `missing` to false on the exact same root+task invalidates the classified outcome.
+    sessions.set([
+      sessionRow(SESSION_A, [linkSummary({ missing: false })]),
+      sessionRow(SESSION_B, [linkSummary({ taskId: 'TASK_B' })]),
+    ]);
+    expect(reader.isRecheckTargetCurrent()).toBe(false);
+
+    // Flush effects and settle Re-check on unresolved (missing: false, resolution: null).
+    TestBed.tick();
+    take('tasks:getDigest').resolve(ok({ digest: null }));
+    await settle();
+    take('tasks:listFolderEntries').resolve(ok({
+      taskId: 'TASK_A', directory: '', state: 'missing', entries: [],
+    } satisfies TasksListFolderEntriesResult));
+    await settle();
+
+    orgRpc.mockResolvedValueOnce(
+      okRead(organization({ tasks: [linkSummary({ missing: false })] })),
+    );
+    const second = reader.recheck();
+    await settle();
+    take('tasks:getDigest').resolve(ok({ digest: null }));
+    await settle();
+    take('tasks:listFolderEntries').resolve(ok({
+      taskId: 'TASK_A', directory: '', state: 'missing', entries: [],
+    } satisfies TasksListFolderEntriesResult));
+    expect(await second).toBe('search-incomplete');
+    expect(reader.isRecheckTargetCurrent()).toBe(true);
+
+    // Adding a resolution on the same root+task (search-incomplete -> stale-positive) invalidates it.
+    sessions.set([
+      sessionRow(SESSION_A, [
+        linkSummary({
+          missing: false,
+          resolution: {
+            resolvedFrom: 'main',
+            root: 'C:/repo',
+            branch: null,
+            searchedWorktrees: 1,
+          },
+        }),
+      ]),
+      sessionRow(SESSION_B, [linkSummary({ taskId: 'TASK_B' })]),
+    ]);
+    expect(reader.isRecheckTargetCurrent()).toBe(false);
+  });
+
+  it('keeps an in-flight validated Open request alive during a same-target Re-check on a carrierless card (PR #1747 thread 5)', async () => {
+    // Settle initial carrierless state with `context.md` openable.
+    take('tasks:getDigest').resolve(ok({ digest: null }));
+    await settle();
+    take('tasks:listFolderEntries').resolve(ok({
+      taskId: 'TASK_A',
+      directory: '',
+      state: 'ready',
+      entries: [{ name: 'context.md', kind: 'file' }],
+    } satisfies TasksListFolderEntriesResult));
+    await settle();
+    expect(reader.state()?.data?.nullDigestOutcome).toBe('carrier-missing');
+
+    // Start opening `context.md` and leave verification pending.
+    const opening = reader.openDocument('context.md');
+    const verify = take('tasks:readFolderMarkdown');
+    expect(verify.params).toEqual({
+      workspaceRoot: 'C:/repo',
+      taskId: 'TASK_A',
+      file: 'context.md',
+    });
+
+    // Click Re-check on the same target while verification is still pending.
+    const deferred = deferredOrg();
+    orgRpc.mockReturnValueOnce(deferred.promise);
+    const rechecking = reader.recheck();
+    expect(reader.rechecking()).toBe(true);
+
+    // Verification succeeds -> must open the document rather than reporting 'stale'.
+    verify.resolve(markdown('TASK_A', 'context.md'));
+    await opening;
+    expect(reader.openError()).toBeNull();
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledWith({
+      path: 'C:/repo/.ptah/specs/TASK_A/context.md',
+      workspaceRoot: 'C:/repo',
+      origin: undefined,
+    });
+
+    // Cleanly settle the pending Re-check.
+    deferred.resolve(okRead(organization({ tasks: [linkSummary()] })));
+    await settle();
+    take('tasks:getDigest').resolve(ok({ digest: digestFor('TASK_A') }));
+    expect(await rechecking).toBe('loaded');
+  });
 });

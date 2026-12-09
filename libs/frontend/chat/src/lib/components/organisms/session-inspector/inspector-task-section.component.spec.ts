@@ -1743,7 +1743,9 @@ describe('InspectorTaskSectionComponent', () => {
       const outside = document.createElement('button');
       document.body.appendChild(outside);
       try {
-        button('[data-testid="task-recheck"]')?.click();
+        const recheckBtn = button('[data-testid="task-recheck"]');
+        recheckBtn?.focus();
+        recheckBtn?.click();
         fixture.detectChanges();
 
         // Loaded handler settles and queues afterNextRender heading focus.
@@ -1768,6 +1770,77 @@ describe('InspectorTaskSectionComponent', () => {
       } finally {
         outside.remove();
       }
+    });
+
+    it('keeps the last known worktree location visible when folder listing fails on a resolved lead (PR #1747 thread 2)', () => {
+      const worktreeRoot = 'C:/repo/.claude-worktrees/feat-x';
+      const { root } = mount({
+        status: 'unknown',
+        data: {
+          ...taskData(null, [], 'listing-unreadable'),
+          lead: {
+            taskId: TASK.id,
+            missing: false,
+            resolution: {
+              resolvedFrom: 'worktree',
+              root: worktreeRoot,
+              branch: 'feat/x',
+              searchedWorktrees: 2,
+            },
+          },
+        },
+      });
+      const card = root.querySelector('[data-testid="task-absent"]');
+      expect(card?.textContent).toContain('Task folder could not be read');
+      expect(card?.textContent).toContain('permission or filesystem error');
+      expect(card?.textContent).toContain('Last known location');
+      expect(card?.textContent).toContain(worktreeRoot);
+      expect(card?.textContent).not.toContain('task.md missing');
+      expect(root.querySelector('.documents-disclosure')).toBeNull();
+    });
+
+    it('does not steal focus to the section heading when the user tabs away from Re-check before load completes (PR #1747 thread 3)', async () => {
+      let resolveAttempt: (outcome: TaskRecheckOutcome) => void = () => undefined;
+      reader.recheck.mockImplementationOnce(
+        () =>
+          new Promise<TaskRecheckOutcome>((resolve) => {
+            rechecking.set(true);
+            resolveAttempt = resolve;
+          }),
+      );
+
+      const absentState: SectionState<TaskSectionData> = {
+        status: 'unknown',
+        data: {
+          ...taskData(null, [], 'listing-missing'),
+          lead: { taskId: TASK.id, missing: true, searchedWorktrees: 1, resolution: null },
+        },
+      };
+      const { root, fixture, button } = mount(absentState);
+      const recheckBtn = button('[data-testid="task-recheck"]');
+      const openBoardBtn = button('[data-testid="task-open-board"]');
+      expect(recheckBtn).not.toBeNull();
+      expect(openBoardBtn).not.toBeNull();
+
+      // User activates Re-check via keyboard, then tabs to Open board while Re-check runs.
+      recheckBtn?.focus();
+      recheckBtn?.click();
+      fixture.detectChanges();
+      openBoardBtn?.focus();
+      expect(document.activeElement).toBe(openBoardBtn);
+
+      // Task loads and removes Re-check — focus must stay on Open board rather than jumping to h3.
+      rechecking.set(false);
+      state.set(readyState());
+      resolveAttempt('loaded');
+      await Promise.resolve();
+      fixture.detectChanges();
+
+      expect(
+        root.querySelector('[data-testid="task-recheck-status"]')?.textContent?.trim(),
+      ).toBe('Task folder loaded');
+      expect(document.activeElement).toBe(openBoardBtn);
+      expect(document.activeElement).not.toBe(root.querySelector('h3'));
     });
   });
 

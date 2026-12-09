@@ -615,5 +615,35 @@ describe('SessionOrganizationCache', () => {
       expect(view()).toBe(forcedSummary);
       expect(call).toHaveBeenCalledTimes(2);
     });
+
+    it('keeps a Re-check override and in-flight refresh valid when an unrelated session row changes, and drops it only when this session row changes', async () => {
+      const staleA = organization({ branch: 'stale-a' });
+      const freshA = organization({ branch: 'fresh-a' });
+      const reloadedA = organization({ branch: 'reloaded-a' });
+      const rowBInitial = organization({ branch: 'b-initial' });
+      const rowBRenamed = organization({ branch: 'b-renamed' });
+      sessions.set([row(A, staleA), row(B, rowBInitial)]);
+      const viewA = cache.organizationFor(A);
+      expect(viewA()).toBe(staleA);
+
+      // Start an in-flight Re-check for A, then rename/update unrelated session B
+      // while keeping A's organization object identity unchanged.
+      const pending = deferred<Read>();
+      call.mockReturnValueOnce(pending.promise);
+      const refreshing = cache.refreshOrganization(A);
+
+      sessions.set([row(A, staleA), row(B, rowBRenamed)]);
+      pending.resolve(okRead(freshA));
+      expect(await refreshing).toEqual({ kind: 'applied', summary: freshA });
+      expect(viewA()).toBe(freshA);
+
+      // Another unrelated session change must keep A's override intact (not revert to staleA).
+      sessions.set([row(A, staleA), row(B, organization({ branch: 'b-again' }))]);
+      expect(viewA()).toBe(freshA);
+
+      // Replacing A's own organization object drops the override and exposes the new list row.
+      sessions.set([row(A, reloadedA), row(B, rowBRenamed)]);
+      expect(viewA()).toBe(reloadedA);
+    });
   });
 });

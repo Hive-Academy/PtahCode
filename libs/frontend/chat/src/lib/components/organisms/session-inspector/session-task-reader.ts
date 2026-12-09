@@ -240,6 +240,17 @@ function sameDigestTarget(a: TaskLink | null, b: TaskLink | null): boolean {
   );
 }
 
+/**
+ * Re-check outcome target equality: extends `sameDigestTarget` with whether the
+ * lead has a resolution (`search-incomplete` vs `stale-positive`), while still
+ * allowing display-only worktree metadata changes to compare equal.
+ */
+function sameRecheckTarget(a: TaskLink | null, b: TaskLink | null): boolean {
+  if (!sameDigestTarget(a, b)) return false;
+  if (!a || !b) return true;
+  return Boolean(a.lead.resolution) === Boolean(b.lead.resolution);
+}
+
 function linkKey(link: TaskLink): string {
   return `${normalizeWorkspaceRoot(link.workspaceRoot ?? '')}\0${link.lead.taskId}`;
 }
@@ -325,8 +336,8 @@ export class SessionTaskReader {
   private activeAttemptToken = 0;
   private activeContextTransitionId = -1;
   private activeRecheckToken: number | null = null;
-  /** Target key the last Re-check outcome was classified for (r3 F5). */
-  private recheckOutcomeKey: string | null = null;
+  /** Target the last Re-check outcome was classified for (r3 F5). */
+  private recheckOutcomeTarget: TaskLink | null = null;
   private lastEffectDigestTarget: TaskLink | null = null;
   private recheckHandledTarget: {
     readonly token: number;
@@ -340,6 +351,7 @@ export class SessionTaskReader {
     readonly background: boolean;
     readonly ownerToken: number;
   } | null = null;
+  private targetChangeEpoch = 0;
   private openSequence = 0;
   private destroyed = false;
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -484,6 +496,7 @@ export class SessionTaskReader {
         this.activeAttemptToken++;
         this.activeReadGeneration++;
         this.activeRecheckToken = null;
+        this.recheckOutcomeTarget = null;
         this.recheckHandledTarget = null;
         this.pendingRead = null;
         this.openSequence++;
@@ -493,6 +506,9 @@ export class SessionTaskReader {
 
       const targetKeyChanged = key !== this.previewTaskKey;
       if (targetKeyChanged || contextChanged) {
+        if (targetKeyChanged) {
+          this.targetChangeEpoch++;
+        }
         this.previewTaskKey = key;
         this.previewContextTransitionId = ctx.transitionId;
         this.closePreview();
@@ -510,6 +526,7 @@ export class SessionTaskReader {
           this.activeAttemptToken++;
           this.activeReadGeneration++;
           this.activeRecheckToken = null;
+          this.recheckOutcomeTarget = null;
           this.recheckHandledTarget = null;
           this.pendingRead = null;
           this._rechecking.set(false);
@@ -534,6 +551,7 @@ export class SessionTaskReader {
         this.activeAttemptToken++;
         this.activeReadGeneration++;
         this.activeRecheckToken = null;
+        this.recheckOutcomeTarget = null;
         this.pendingRead = null;
         this._rechecking.set(false);
         this._recheckError.set(null);
@@ -642,7 +660,7 @@ export class SessionTaskReader {
     // Re-check is dropped cleanly (R2-1 #2, #4; F1, F2).
     const token = ++this.activeAttemptToken;
     this.activeRecheckToken = token;
-    this.recheckOutcomeKey = null;
+    this.recheckOutcomeTarget = null;
     this.activeReadGeneration++;
     this.recheckHandledTarget = null;
     this.pendingRead = null;
@@ -677,6 +695,7 @@ export class SessionTaskReader {
     // `applied`: recompute link synchronously from the fresh override.
     const nextLink = untracked(this.link);
     if (!nextLink) {
+      this.targetChangeEpoch++;
       this.activeRecheckToken = null;
       this.recheckHandledTarget = null;
       this.pendingRead = null;
@@ -701,6 +720,9 @@ export class SessionTaskReader {
       nextKey !== this.previewTaskKey ||
       targetTransitionId !== this.previewContextTransitionId
     ) {
+      if (nextKey !== this.previewTaskKey) {
+        this.targetChangeEpoch++;
+      }
       this.previewTaskKey = nextKey;
       this.previewContextTransitionId = targetTransitionId;
       this.closePreview();
@@ -761,9 +783,10 @@ export class SessionTaskReader {
 
     // The read published for `nextLink`, but a list update or organization
     // push may have moved the target in the gap before this continuation
-    // resumed. Classifying now would report another root's state, so hand off
+    // resumed. Classifying now would report another target's state, so hand off
     // quietly; the link effect reads the new target (code review r3, F5).
-    if (!sameDigestTarget(nextLink, untracked(this.link))) {
+    const classifiedTarget = untracked(this.link);
+    if (!sameRecheckTarget(nextLink, classifiedTarget)) {
       this.recheckHandledTarget = null;
       this.activeRecheckToken = null;
       this.pendingRead = null;
@@ -773,7 +796,7 @@ export class SessionTaskReader {
 
     this.activeRecheckToken = null;
     this._rechecking.set(false);
-    this.recheckOutcomeKey = nextKey;
+    this.recheckOutcomeTarget = classifiedTarget;
 
     const queued = this.takePendingRead(token);
     if (queued && !this.destroyed) {
@@ -795,15 +818,16 @@ export class SessionTaskReader {
   /**
    * Whether the target the last Re-check outcome was classified for is still
    * the section's current target. The component checks it after awaiting
-   * `recheck()` and again before moving focus, so a root change in between
-   * never gets an announcement meant for the old root (code review r3, F5).
+   * `recheck()` and again before moving focus, so a root, missing-flag, or
+   * resolution-state change in between never gets an announcement meant for the
+   * old target (code review r3, F5).
    */
   isRecheckTargetCurrent(): boolean {
     const current = untracked(this.link);
     return (
-      this.recheckOutcomeKey !== null &&
+      this.recheckOutcomeTarget !== null &&
       current !== null &&
-      linkKey(current) === this.recheckOutcomeKey
+      sameRecheckTarget(current, this.recheckOutcomeTarget)
     );
   }
 
@@ -898,7 +922,7 @@ export class SessionTaskReader {
     }
 
     const key = linkKey(link);
-    const openToken = this.activeAttemptToken;
+    const openTargetEpoch = this.targetChangeEpoch;
     this._openError.set(null);
     try {
       const response = await rpcCall<TasksReadFolderMarkdownResult>(this.vscode, 'tasks:readFolderMarkdown', {
@@ -908,7 +932,7 @@ export class SessionTaskReader {
         return;
       }
       if (
-        !this.isOpenTargetCurrent(openToken, myContextTransitionId, key) ||
+        !this.isOpenTargetCurrent(openTargetEpoch, myContextTransitionId, key) ||
         !this.isStateOpenable()
       ) {
         this._openError.set({ file, reason: 'stale' });
@@ -939,7 +963,7 @@ export class SessionTaskReader {
       }
       this.logger.error('SessionTaskReader', 'Could not open a task document', error instanceof Error ? error : new Error(String(error)));
       const current =
-        this.isOpenTargetCurrent(openToken, myContextTransitionId, key) &&
+        this.isOpenTargetCurrent(openTargetEpoch, myContextTransitionId, key) &&
         this.isStateOpenable();
       this._openError.set({ file, reason: current ? 'unavailable' : 'stale' });
     }
@@ -1323,13 +1347,13 @@ export class SessionTaskReader {
   }
 
   private isOpenTargetCurrent(
-    token: number,
+    openTargetEpoch: number,
     ctxTransitionId: number,
     key: string,
   ): boolean {
     if (
       this.destroyed ||
-      token !== this.activeAttemptToken ||
+      openTargetEpoch !== this.targetChangeEpoch ||
       untracked(this.contextSnapshot).transitionId !== ctxTransitionId
     ) {
       return false;
