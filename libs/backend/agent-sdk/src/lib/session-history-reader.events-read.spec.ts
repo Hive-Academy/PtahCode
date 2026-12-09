@@ -1,7 +1,8 @@
 import 'reflect-metadata';
 import { SessionStatsOwnerService } from './session-stats/session-stats-owner.service';
 
-import type { AuthEnv, FlatStreamEventUnion } from '@ptah-extension/shared';
+import type { FlatStreamEventUnion } from '@ptah-extension/shared';
+import type { ActiveAuthEnvView } from '@ptah-extension/auth-providers-tokens';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import type { Logger } from '@ptah-extension/vscode-core';
 
@@ -65,7 +66,7 @@ function makeHarness(messages: SessionHistoryMessage[] = []) {
     replayService as unknown as SessionReplayService,
     new HistoryEventFactory(),
     modelResolver as unknown as IModelResolver,
-    {} as AuthEnv,
+    { get: () => null, active: () => null, revision: () => 0 } satisfies ActiveAuthEnvView,
     pricingProvider as unknown as IPricingProvider,
     usageTracker,
     compactionRegistry,

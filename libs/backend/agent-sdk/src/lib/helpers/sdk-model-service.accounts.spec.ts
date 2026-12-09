@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type {
+  ActiveAuthEnvView,
   ClaudeAccountNamedRoute,
   ClaudeCertifiedLaunchContext,
 } from '@ptah-extension/auth-providers-tokens';
@@ -106,7 +107,10 @@ function harness() {
   const service = new SdkModelService(
     logger,
     loader,
-    { ANTHROPIC_API_KEY: 'foreign-key' },
+    partialMock<ActiveAuthEnvView>({
+      active: jest.fn(() => ({ ANTHROPIC_API_KEY: 'foreign-key' })),
+      revision: jest.fn(() => 1),
+    }),
     partialMock<IModelResolver>({ resolve: jest.fn((value: string) => value) }),
     partialMock<IAuthEnvProvider>({
       resolveActiveAuth: jest.fn(() => ({

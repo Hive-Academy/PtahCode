@@ -182,15 +182,9 @@ describe('ActiveProviderResolver', () => {
   });
 
   describe('createAuthCredentialProbe', () => {
-    const envApiKey = process.env['ANTHROPIC_API_KEY'];
-    afterEach(() => {
-      if (envApiKey === undefined) delete process.env['ANTHROPIC_API_KEY'];
-      else process.env['ANTHROPIC_API_KEY'] = envApiKey;
-    });
-
-    it('counts a stored key or ANTHROPIC_API_KEY, and only a connected login', async () => {
-      delete process.env['ANTHROPIC_API_KEY'];
+    it('counts a stored key or the ambient ANTHROPIC_API_KEY, and only a connected login', async () => {
       const stored: { key: string | undefined } = { key: '  ' };
+      const ambient: { key: string | undefined } = { key: undefined };
       const p = createAuthCredentialProbe(
         { getCredential: async () => stored.key },
         {
@@ -199,12 +193,13 @@ describe('ActiveProviderResolver', () => {
             checkedAt: '2026-10-29T00:00:00.000Z',
           }),
         },
+        () => ambient.key,
       );
 
       await expect(p.hasAnthropicApiKey()).resolves.toBe(false);
-      process.env['ANTHROPIC_API_KEY'] = 'test-env-key';
+      ambient.key = 'test-env-key';
       await expect(p.hasAnthropicApiKey()).resolves.toBe(true);
-      delete process.env['ANTHROPIC_API_KEY'];
+      ambient.key = undefined;
       stored.key = 'test-stored-key';
       await expect(p.hasAnthropicApiKey()).resolves.toBe(true);
       await expect(p.isClaudeCliConnected()).resolves.toBe(true);

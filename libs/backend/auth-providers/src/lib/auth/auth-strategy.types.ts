@@ -64,8 +64,8 @@ export interface AuthConfigureResult {
    * honest `scopeKind` to report, and inventing one would misrepresent where
    * the env came from. Per-scope resolution is `IProviderEnvResolver`'s job.
    *
-   * {@link AuthManager} merges this into the shared carrier; see
-   * {@link AuthConfigureContext.authEnv}.
+   * {@link AuthManager} publishes this, with the active provider's tier
+   * values, as the provider's entry in the active auth view.
    */
   providerEnv?: Readonly<AuthEnv>;
 }
@@ -77,26 +77,8 @@ export interface AuthConfigureContext {
   /** The provider ID (e.g., 'openrouter', 'openai-codex', 'ollama') */
   providerId: string;
   /**
-   * The shared mutable `AuthEnv` singleton, kept as an **explicit, temporary
-   * compatibility carrier** (GitHub issue #1715).
-   *
-   * It survives only because the existing readers of `AuthManager.getAuthEnv()`
-   * still expect a populated singleton. The authoritative channel is now
-   * {@link AuthConfigureResult.providerEnv}: a strategy *returns* what it
-   * resolved, and {@link AuthManager} merges that into this object. Strategies
-   * also mirror their values here directly, which is redundant **on purpose**
-   * — the two writes carry identical values, so the mirror can be deleted
-   * without changing any observable value.
-   *
-   * This field, the singleton behind it and the strategy-side mirror writes are
-   * all removed together once every consumer reads the per-scope resolver. Do
-   * **not** add a new reader of this object, and never write provider state to
-   * `process.env` from a strategy: that global write is the defect #1715 is
-   * about.
-   */
-  authEnv: AuthEnv;
-  /**
-   * Process.env values captured before clean slate wipe (for fallback detection).
+   * The user's own ambient auth values, from the startup `AmbientEnvSeed`
+   * (for fallback detection). A credential the user removed is absent.
    *
    * `ANTHROPIC_API_KEY` supports the direct-Anthropic flow. `ANTHROPIC_AUTH_TOKEN`
    * + `ANTHROPIC_BASE_URL` support headless third-party flows (e.g. the openclaw
@@ -128,9 +110,8 @@ export interface IAuthStrategy {
    *
    * Responsibilities:
    * - Return the resolved variables in {@link AuthConfigureResult.providerEnv}
-   *   (`ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN`, ...)
-   *   and mirror them into {@link AuthConfigureContext.authEnv} while that
-   *   carrier still exists
+   *   (`ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN`, ...);
+   *   this is the only channel
    * - Start translation proxy if needed
    * - Apply tier mappings via ProviderModelsService
    * - Register dynamic model fetchers if needed

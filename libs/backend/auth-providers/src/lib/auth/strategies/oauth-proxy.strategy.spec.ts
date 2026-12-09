@@ -9,8 +9,6 @@
 
 import 'reflect-metadata';
 
-import type { AuthEnv } from '@ptah-extension/shared';
-
 import { OAuthProxyStrategy } from './oauth-proxy.strategy';
 import type { AuthConfigureContext } from '../auth-strategy.types';
 import { authOperationContextSchema } from '../auth-strategy.types';
@@ -34,8 +32,7 @@ function createMockCodexAuth(): jest.Mocked<ICodexAuthService> {
 }
 
 function makeContext(providerId: string): AuthConfigureContext {
-  const authEnv: AuthEnv = {};
-  return { providerId, authEnv };
+  return { providerId };
 }
 
 interface Harness {
@@ -70,18 +67,15 @@ describe('OAuthProxyStrategy', () => {
       'native %s leaves Claude auth, proxies, watchers and models untouched',
       async (reason) => {
         const harness = makeStrategy();
-        const authEnv: AuthEnv = {
+        Object.assign(process.env, {
           ANTHROPIC_API_KEY: 'test-claude-key',
           ANTHROPIC_AUTH_TOKEN: 'test-claude-token',
           ANTHROPIC_BASE_URL: 'http://127.0.0.1:9321',
-        };
-        Object.assign(process.env, authEnv);
+        });
         const envBefore = { ...process.env };
-        const authBefore = { ...authEnv };
 
         const result = await harness.strategy.configure({
           providerId: 'openai-codex',
-          authEnv,
           operationContext: authOperationContextSchema.parse({
             providerId: 'openai-codex',
             hostNativeCodex: true,
@@ -94,7 +88,6 @@ describe('OAuthProxyStrategy', () => {
           configured: false,
           details: ['Codex authentication is owned by the native runtime.'],
         });
-        expect(authEnv).toEqual(authBefore);
         expect(process.env).toEqual(envBefore);
         expect(harness.codexAuth.isAuthenticated).not.toHaveBeenCalled();
         expect(harness.codexAuth.clearCache).not.toHaveBeenCalled();
@@ -117,7 +110,6 @@ describe('OAuthProxyStrategy', () => {
         ...operation,
       });
       const envBefore = { ...process.env };
-      const authBefore = { ...context.authEnv };
 
       await expect(harness.strategy.configure(context)).resolves.toEqual({
         configured: false,
@@ -125,7 +117,6 @@ describe('OAuthProxyStrategy', () => {
         errorMessage:
           'Codex chat requires a host with the native Codex runtime.',
       });
-      expect(context.authEnv).toEqual(authBefore);
       expect(process.env).toEqual(envBefore);
       expect(harness.codexAuth.isAuthenticated).not.toHaveBeenCalled();
     });
@@ -154,6 +145,5 @@ describe('OAuthProxyStrategy', () => {
 
       expect(harness.codexAuth.clearCache).toHaveBeenCalledTimes(1);
     });
-
   });
 });

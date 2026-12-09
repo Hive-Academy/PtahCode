@@ -15,10 +15,7 @@ import {
   type MockConfigManager,
 } from '@ptah-extension/vscode-core/testing';
 import { createMockLogger } from '@ptah-extension/shared/testing';
-import {
-  getDiscoveredContextWindow,
-  type AuthEnv,
-} from '@ptah-extension/shared';
+import { getDiscoveredContextWindow } from '@ptah-extension/shared';
 import type { ConfigManager, Logger } from '@ptah-extension/vscode-core';
 import type { WorkspaceScopeResolver } from '@ptah-extension/settings-core';
 
@@ -35,7 +32,6 @@ function makeService(): {
 } {
   const logger = createMockLogger();
   const config = createMockConfigManager({ values: {} });
-  const authEnv: AuthEnv = {};
   const scope = {
     read: <T>(): T | undefined => undefined,
     isStored: (): boolean => false,
@@ -43,7 +39,6 @@ function makeService(): {
   const service = new ProviderModelsService(
     logger as unknown as Logger,
     config as unknown as ConfigManager,
-    authEnv,
     new ActiveProviderResolver(scope),
   );
   return { service, config };

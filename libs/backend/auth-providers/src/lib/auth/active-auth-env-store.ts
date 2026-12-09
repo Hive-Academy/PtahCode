@@ -12,7 +12,7 @@
 
 import { injectable } from 'tsyringe';
 import { AUTH_ENV_KEYS, type AuthEnv } from '@ptah-extension/shared';
-import type { ActiveAuthEnvView } from '@ptah-extension/agent-sdk';
+import type { ActiveAuthEnvView } from '@ptah-extension/auth-providers-tokens';
 
 @injectable()
 export class ActiveAuthEnvStore implements ActiveAuthEnvView {

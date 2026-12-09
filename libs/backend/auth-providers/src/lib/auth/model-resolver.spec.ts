@@ -33,6 +33,11 @@ import type { WorkspaceScopeResolver } from '@ptah-extension/settings-core';
 import { ModelResolver } from './model-resolver';
 import { ProviderModelsService } from '../provider-models.service';
 import { ActiveProviderResolver } from './active-provider-resolver';
+import type { ActiveAuthEnvView } from '@ptah-extension/auth-providers-tokens';
+/** An active auth view over a live env object the spec mutates in place. */
+function liveView(env: AuthEnv): ActiveAuthEnvView {
+  return { get: () => env, active: () => env, revision: () => 0 };
+}
 
 /** Published rates for the slugs these specs exercise. */
 const CATALOG = {
@@ -51,7 +56,7 @@ function makeLogger(): Logger {
 }
 
 function makeResolver(env: AuthEnv): ModelResolver {
-  return new ModelResolver(makeLogger(), env);
+  return new ModelResolver(makeLogger(), liveView(env));
 }
 
 function codexEnv(overrides: Partial<AuthEnv> = {}): AuthEnv {
@@ -204,7 +209,7 @@ describe('ModelResolver', () => {
     } {
       const logger = makeLogger();
       return {
-        resolver: new ModelResolver(logger, env),
+        resolver: new ModelResolver(logger, liveView(env)),
         warn: logger.warn as unknown as jest.Mock,
       };
     }
@@ -383,15 +388,20 @@ describe('ModelResolver', () => {
           (configValues as Record<string, unknown>)[key] !== undefined,
       } as unknown as WorkspaceScopeResolver;
 
-      // One env object, shared — exactly as the DI container binds it.
+      // The strategy's provider env plus the service's active tier values,
+      // the merge AuthManager publishes to the active view on a tier apply.
       const env = openRouterEnv();
       const models = new ProviderModelsService(
         makeLogger(),
         config as unknown as ConfigManager,
-        env,
         new ActiveProviderResolver(scope),
       );
-      const resolver = new ModelResolver(makeLogger(), env);
+      const published = (): AuthEnv => ({ ...models.activeTierEnv(), ...env });
+      const resolver = new ModelResolver(makeLogger(), {
+        get: published,
+        active: published,
+        revision: () => 0,
+      });
 
       // Before: `chat-session.service.ts:418` substitutes `'default'` for an
       // empty selection, `'default'` recurses to `'opus'`, and `'opus'` is
@@ -411,6 +421,40 @@ describe('ModelResolver', () => {
         delete process.env[`ANTHROPIC_DEFAULT_${tier}_MODEL_NAME`];
         delete process.env[`ANTHROPIC_DEFAULT_${tier}_MODEL_DESCRIPTION`];
       }
+    });
+  });
+
+  describe('active auth view', () => {
+    it('follows a provider switch the view publishes after construction', () => {
+      let active: AuthEnv | null = codexEnv();
+      const resolver = new ModelResolver(makeLogger(), {
+        get: () => active,
+        active: () => active,
+        revision: () => 0,
+      });
+      expect(resolver.isSubscriptionCovered()).toBe(true);
+
+      active = {} as AuthEnv;
+      expect(resolver.isSubscriptionCovered()).toBe(false);
+      expect(resolver.resolve('opus')).toBe('opus');
+    });
+
+    it('resolves a missing active entry exactly like an empty env', () => {
+      const missing = new ModelResolver(makeLogger(), {
+        get: () => null,
+        active: () => null,
+        revision: () => 0,
+      });
+      const empty = makeResolver({} as AuthEnv);
+      for (const model of ['default', 'opus', 'sonnet', 'claude-opus-4-7']) {
+        expect(missing.resolve(model)).toBe(empty.resolve(model));
+        expect(missing.resolveForCost(model)).toEqual(
+          empty.resolveForCost(model),
+        );
+      }
+      expect(missing.isSubscriptionCovered()).toBe(
+        empty.isSubscriptionCovered(),
+      );
     });
   });
 });

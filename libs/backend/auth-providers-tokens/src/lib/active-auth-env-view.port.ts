@@ -1,9 +1,10 @@
 /**
  * The active-provider auth view port (#1715, B14a).
  *
- * The interface lives here in `agent-sdk`; the store that implements it lives
- * in `auth-providers`. No concrete import crosses into `agent-sdk`, the same
- * hexagonal split as `IProviderEnvResolver`.
+ * The interface lives in this neutral tokens lib so every reader can import
+ * it: `agent-sdk`, the RPC handlers, and `output-styles` (which `agent-sdk`
+ * itself imports, so it cannot import `agent-sdk`). The store that implements
+ * it lives in `auth-providers`; no concrete import crosses to a reader.
  */
 
 import type { AuthEnv } from '@ptah-extension/shared';
@@ -22,9 +23,9 @@ export interface ActiveAuthEnvView {
    * has no published configuration (never configured, failed, cleared, or
    * torn down).
    *
-   * **`null` means unknown, never direct Anthropic.** A cost reader must
-   * label it `unreported`; a catalog reader must take the "no configuration"
-   * path.
+   * Readers treat `null` exactly like an empty env (`?? {}`), which is what
+   * the retired process-wide carrier held before the first configure, so a
+   * cost reader keeps today's label for an unconfigured provider (U-1).
    */
   get(providerId: string): Readonly<AuthEnv> | null;
 

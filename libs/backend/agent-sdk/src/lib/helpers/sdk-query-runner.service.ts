@@ -280,8 +280,8 @@ export class SdkQueryRunner {
      * The per-scope env resolver (#1715). Required (B14b): a one-shot's child
      * env, model, identity prompt and provenance all come from its own
      * resolution, so a container without it fails at resolution instead of
-     * launching on another provider's env. It takes the slot the retired
-     * `SDK_AUTH_ENV` injection held, so positional test stubs keep arity.
+     * launching on another provider's env. There is no shared auth env to
+     * fall back on.
      */
     @inject(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ENV_RESOLVER)
     private readonly providerEnvResolver: IProviderEnvResolver,

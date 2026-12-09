@@ -109,7 +109,6 @@ function buildSmokeContainer(): DependencyContainer {
   c.register(TOKENS.WEBVIEW_MANAGER, {
     useValue: { broadcastMessage: jest.fn(async () => undefined) },
   });
-  c.register(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV, { useValue: {} });
   c.register(AUTH_PROVIDERS_TOKENS.SDK_MODEL_RESOLVER, {
     useValue: { resolveModel: jest.fn() },
   });

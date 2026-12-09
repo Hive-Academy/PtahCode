@@ -16,7 +16,10 @@ import {
   type IGlobalBatchSettingsStore,
   type ISettingsStore,
 } from '@ptah-extension/settings-core';
-import { AuthRequiredError } from '@ptah-extension/agent-sdk';
+import {
+  AuthRequiredError,
+  resetSharedAmbientEnvSeedForTests,
+} from '@ptah-extension/agent-sdk';
 import type {
   AuthEnv,
   ProviderAmbientClaudeStatus,
@@ -33,6 +36,11 @@ import { CodexHomeResolver } from '../providers/codex/codex-home-resolver';
 import type { IOpenRouterAuthService } from '../providers/openrouter';
 import type { ProviderQuotaStore } from './provider-quota.store';
 import { ProviderAuthError } from './provider-auth.error';
+import type { ActiveAuthEnvView } from '@ptah-extension/auth-providers-tokens';
+/** An active auth view over a live env object the spec mutates in place. */
+function liveView(env: AuthEnv): ActiveAuthEnvView {
+  return { get: () => env, active: () => env, revision: () => 0 };
+}
 
 const WS_A = path.join(os.tmpdir(), 'ptah-llm-ws-a');
 const WS_B = path.join(os.tmpdir(), 'ptah-llm-ws-b');
@@ -424,6 +432,7 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
 
   beforeEach(() => {
     delete process.env['ANTHROPIC_API_KEY'];
+    resetSharedAmbientEnvSeedForTests();
   });
 
   afterEach(() => {
@@ -432,6 +441,7 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
     } else {
       process.env['ANTHROPIC_API_KEY'] = savedEnvKey;
     }
+    resetSharedAmbientEnvSeedForTests();
   });
 
   function makeBatchStore(
@@ -512,10 +522,9 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
     const providerModels = new ProviderModelsService(
       logger,
       config,
-      globalAuthEnv,
       activeProviderResolver,
     );
-    const modelResolver = new ModelResolver(logger, globalAuthEnv);
+    const modelResolver = new ModelResolver(logger, liveView(globalAuthEnv));
     const acquire =
       opts.acquireImpl ??
       jest.fn(async () => ({
@@ -565,6 +574,7 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
   describe('env-only ANTHROPIC_API_KEY end-to-end', () => {
     it('succeeds for Set apiKey and Unset default workspace with env-only ANTHROPIC_API_KEY', async () => {
       process.env['ANTHROPIC_API_KEY'] = 'sk-ant-env-only';
+      resetSharedAmbientEnvSeedForTests();
 
       const setH = await setupHarness({
         global: {

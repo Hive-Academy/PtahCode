@@ -205,7 +205,6 @@ export type {
   IProviderEnvResolver,
   ProxyBinding,
 } from './lib/auth/provider-env-resolver.port';
-export type { ActiveAuthEnvView } from './lib/auth/active-auth-env-view.port';
 export type {
   IWorkspaceLlmResolver,
   WorkspaceLlmSnapshot,

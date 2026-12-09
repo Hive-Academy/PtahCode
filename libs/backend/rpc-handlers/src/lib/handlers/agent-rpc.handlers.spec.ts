@@ -54,7 +54,6 @@ jest.mock('@ptah-extension/agent-sdk', () => ({
 jest.mock('@ptah-extension/auth-providers', () => ({
   AUTH_PROVIDERS_TOKENS: {
     SDK_CODEX_AUTH: Symbol.for('CodexAuthService'),
-    SDK_AUTH_ENV: Symbol.for('SdkAuthEnv'),
   },
   // Class token only: the handler resolves the account service lazily.
   ProviderAccountService: class ProviderAccountService {},
@@ -96,10 +95,7 @@ import type {
 import type { CliModelListService } from '../services/cli-model-list.service';
 import type { DependencyContainer } from 'tsyringe';
 
-import {
-  AUTH_PROVIDERS_TOKENS,
-  ProviderAccountService,
-} from '@ptah-extension/auth-providers';
+import { ProviderAccountService } from '@ptah-extension/auth-providers';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -157,7 +153,7 @@ interface HarnessOptions {
   /** Active workspace root; `null` means no workspace is open. */
   readonly workspaceRoot?: string | null;
   /**
-   * `CLAUDE_CONFIG_DIR` of the registered auth env. Defaults to an empty temp
+   * `CLAUDE_CONFIG_DIR` of the host env. Defaults to an empty temp
    * dir, so no spec reads the developer's real `~/.claude` synced skills.
    */
   readonly claudeConfigDir?: string;
@@ -170,6 +166,11 @@ function tempDir(): string {
   tempDirs.push(dir);
   return dir;
 }
+const hostClaudeConfigDir = process.env['CLAUDE_CONFIG_DIR'];
+afterEach(() => {
+  if (hostClaudeConfigDir === undefined) delete process.env['CLAUDE_CONFIG_DIR'];
+  else process.env['CLAUDE_CONFIG_DIR'] = hostClaudeConfigDir;
+});
 afterAll(() => {
   for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
 });
@@ -195,7 +196,7 @@ function syncedConfigDir(
 
 function makeHarness(options: HarnessOptions = {}): Harness {
   const { accountLookup, capabilityResolver } = options;
-  const authEnv = { CLAUDE_CONFIG_DIR: options.claudeConfigDir ?? tempDir() };
+  process.env['CLAUDE_CONFIG_DIR'] = options.claudeConfigDir ?? tempDir();
   const workspaceRoot =
     options.workspaceRoot === undefined ? WORKSPACE : options.workspaceRoot;
   const rpcHandler = createMockRpcHandler();
@@ -282,8 +283,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
           (capabilityResolver !== undefined &&
             token === SDK_TOKENS.SDK_CAPABILITY_RESOLVER) ||
           ((options.sdkPending !== undefined || options.handleResponse !== undefined) &&
-            token === SDK_TOKENS.SDK_PERMISSION_HANDLER) ||
-          token === AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV,
+            token === SDK_TOKENS.SDK_PERMISSION_HANDLER),
       ),
       resolve: jest.fn((token: unknown) =>
         token === Symbol.for('AgentLaneResume')
@@ -294,8 +294,6 @@ function makeHarness(options: HarnessOptions = {}): Harness {
             ? capabilityResolver
             : token === SDK_TOKENS.SDK_PERMISSION_HANDLER
               ? { getPendingCliAgentPermissions: () => options.sdkPending, handleResponse: options.handleResponse }
-            : token === AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV
-              ? authEnv
               : undefined,
       ),
     } as unknown as DependencyContainer,

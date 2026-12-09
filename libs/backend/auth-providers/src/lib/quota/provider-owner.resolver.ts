@@ -29,7 +29,11 @@ import {
   type IAuthSecretsService,
 } from '@ptah-extension/vscode-core';
 import type { ClaudeAccountRoute } from '@ptah-extension/auth-providers-tokens';
-import { SDK_TOKENS, type SessionQuotaProbe } from '@ptah-extension/agent-sdk';
+import {
+  SDK_TOKENS,
+  sharedAmbientEnvSeed,
+  type SessionQuotaProbe,
+} from '@ptah-extension/agent-sdk';
 import type {
   PlanLimitOwnerSnapshot,
   QuotaOwnerIdentityKind,
@@ -648,7 +652,10 @@ export class ProviderOwnerResolver {
     try {
       if (slot === CLAUDE_PROVIDER_ID) {
         const stored = await this.authSecrets.getCredential('apiKey');
-        return stored?.trim() ? stored : process.env['ANTHROPIC_API_KEY'];
+        // The startup seed, not live `process.env` (scrubbed at startup, D-1).
+        return stored?.trim()
+          ? stored
+          : sharedAmbientEnvSeed().value('ANTHROPIC_API_KEY');
       }
       return await this.authSecrets.getProviderKey(slot);
     } catch {

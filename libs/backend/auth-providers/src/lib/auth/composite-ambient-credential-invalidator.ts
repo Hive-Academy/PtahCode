@@ -2,35 +2,21 @@
  * Fan a credential removal out to every live ambient capture (#1715, B9
  * follow-up; CodeRabbit Major on PR #1723).
  *
- * ## Why more than one capture exists
+ * ## Why more than one target exists
  *
- * Two independent snapshots of the user's own provider environment are live
- * at once, on purpose, and each serves a different spawn path:
- *
- * - `AuthManager`'s `ambientAuthEnv` — three Anthropic names, read when a
- *   configuration rebuilds the shared `AuthEnv` carrier (chat / SDK).
- * - `AmbientEnvSeed` (`sharedAmbientEnvSeed()`) — the whole provider strip
- *   set, read when a CLI lane child's environment is composed.
- *
- * The second one only became reachable from production in B9, when
- * `cliLaneBaseEnv` started composing lane children from it. Before that it
- * was additive and unread, so binding the removal port straight to
- * `AuthManager` lost nothing.
+ * Since B14d (#1715, D-036) `AmbientEnvSeed` (`sharedAmbientEnvSeed()`) is
+ * the only ambient capture: every chat, one-shot and lane child env, and
+ * `AuthManager`'s strategy `envSnapshot`, read it. But the per-scope
+ * `ProviderEnvResolver` caches resolutions built from it, and a cache hit
+ * would keep handing a deleted credential out. So a removal must reach the
+ * seed and the resolver cache both, and this is the one place that knows it
+ * does.
  *
  * ## The defect this closes
  *
- * A host launched with `ANTHROPIC_API_KEY=K` has `K` in **both** captures.
- * `llm:removeApiKey('anthropic')` forgot it in `AuthManager` only, so the
- * seed kept handing `K` to every new opencode or pi child: the user deleted
- * the key and the next lane still authenticated with it.
- *
- * ## Why a fan-out rather than a re-point
- *
- * Re-pointing the port at the seed alone would close the lane leak and open
- * the chat one, because `AuthManager`'s capture is still what a configuration
- * reads. Both captures are live until B11/B12 collapse them into the
- * per-scope resolver; until then a removal has to reach both, and this is the
- * one place that knows it does.
+ * A host launched with `ANTHROPIC_API_KEY=K` has `K` in the seed. A removal
+ * that reached only one target left the other serving `K`: the user deleted
+ * the key and the next child still authenticated with it.
  *
  * Each target keeps its own semantics — credentials only, never a live
  * environment, recapture blocked rather than values deleted — so this class

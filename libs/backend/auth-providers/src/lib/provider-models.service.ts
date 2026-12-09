@@ -291,13 +291,26 @@ export class ProviderModelsService {
     this.tiersAppliedListeners.add(listener);
   }
 
+  /**
+   * The ACTIVE main-agent provider's tier values (`ANTHROPIC_DEFAULT_*_MODEL`
+   * and their `_NAME` / `_DESCRIPTION` / `_SUPPORTED_CAPABILITIES`
+   * metadata). Owned by this service alone (#1715, B14d): no other service
+   * keeps them, and only {@link activeTierEnv} copies leave it. `AuthManager` publishes them with
+   * the configured provider's resolved env as that provider's active view.
+   */
+  private readonly tierEnv: AuthEnv = {};
+
   constructor(
     @inject(TOKENS.LOGGER) private logger: Logger,
     @inject(TOKENS.CONFIG_MANAGER) private config: ConfigManager,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV) private authEnv: AuthEnv,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_PROVIDER_RESOLVER)
     private activeProviderResolver: ActiveProviderResolver,
   ) {}
+
+  /** A frozen copy of the active provider's tier values. */
+  activeTierEnv(): Readonly<AuthEnv> {
+    return Object.freeze({ ...this.tierEnv });
+  }
 
   /**
    * Register a dynamic model fetcher for a specific provider.
@@ -844,7 +857,7 @@ export class ProviderModelsService {
    * Set model override for a tier on a specific provider.
    *
    * Always persists to the scoped config key.
-   * Mutates the `this.authEnv` carrier — and nothing global, per GitHub issue
+   * Mutates the `this.tierEnv` carrier — and nothing global, per GitHub issue
    * #1715 — ONLY when `scope === 'mainAgent'`
    * AND `providerId` is the active main-agent provider
    * ({@link resolveActiveProviderId}), so neither CLI sub-agent tiers nor the
@@ -871,7 +884,7 @@ export class ProviderModelsService {
     const appliesToRuntime =
       scope === 'mainAgent' && providerId === this.resolveActiveProviderId();
     if (appliesToRuntime) {
-      this.authEnv[envVar as keyof AuthEnv] = modelId;
+      this.tierEnv[envVar as keyof AuthEnv] = modelId;
       this.applyTierMetadata(providerId, tier, modelId);
     }
 
@@ -961,12 +974,12 @@ export class ProviderModelsService {
       // model only this provider can serve.
       const fallback = this.resolveEffectiveTiers(providerId, {})[tier];
       if (fallback) {
-        this.authEnv[envVar as keyof AuthEnv] = fallback;
+        this.tierEnv[envVar as keyof AuthEnv] = fallback;
         this.applyTierMetadata(providerId, tier, fallback);
       } else {
-        delete this.authEnv[envVar as keyof AuthEnv];
+        delete this.tierEnv[envVar as keyof AuthEnv];
         for (const key of Object.values(TIER_METADATA_ENV_VAR_MAP[tier])) {
-          delete this.authEnv[key as keyof AuthEnv];
+          delete this.tierEnv[key as keyof AuthEnv];
         }
       }
     }
@@ -1025,7 +1038,7 @@ export class ProviderModelsService {
    * There are three such sites and they are not interchangeable, which is why
    * this is a method rather than an inlined expression:
    *
-   *  - {@link applyPersistedTiers} — mutates the shared `authEnv` carrier for
+   *  - {@link applyPersistedTiers} — mutates this service's `tierEnv` for
    *    the ACTIVE provider (the foreground chat path), and nothing global;
    *  - `WorkspaceProviderProfileResolver.applyProviderTiers` — builds an
    *    isolated per-workspace SNAPSHOT and must never touch a global;
@@ -1189,7 +1202,7 @@ export class ProviderModelsService {
     for (const [tier, envKey] of Object.entries(TIER_ENV_VAR_MAP)) {
       const value = effectiveTiers[tier as ProviderModelTier];
       if (value) {
-        this.authEnv[envKey as keyof AuthEnv] = value;
+        this.tierEnv[envKey as keyof AuthEnv] = value;
         this.applyTierMetadata(providerId, tier as ProviderModelTier, value);
       }
     }
@@ -1349,7 +1362,7 @@ export class ProviderModelsService {
       const stale = Object.entries(TIER_ENV_VAR_MAP).filter(
         ([tier, envKey]) =>
           effectiveTiers[tier as ProviderModelTier] !== undefined &&
-          this.authEnv[envKey as keyof AuthEnv] !==
+          this.tierEnv[envKey as keyof AuthEnv] !==
             effectiveTiers[tier as ProviderModelTier],
       );
       if (stale.length === 0) return;
@@ -1412,9 +1425,9 @@ export class ProviderModelsService {
     // every child of this host.
     const write = (key: keyof AuthEnv, value: string | undefined): void => {
       if (value) {
-        this.authEnv[key] = value;
+        this.tierEnv[key] = value;
       } else {
-        delete this.authEnv[key];
+        delete this.tierEnv[key];
       }
     };
 
@@ -1440,11 +1453,11 @@ export class ProviderModelsService {
    */
   clearAllTierEnvVars(): void {
     for (const envKey of ALL_TIER_ENV_KEYS) {
-      delete this.authEnv[envKey as keyof AuthEnv];
+      delete this.tierEnv[envKey as keyof AuthEnv];
     }
 
     this.logger.debug(
-      '[ProviderModelsService] Cleared all tier values from the auth env carrier',
+      '[ProviderModelsService] Cleared all active tier values',
     );
   }
 

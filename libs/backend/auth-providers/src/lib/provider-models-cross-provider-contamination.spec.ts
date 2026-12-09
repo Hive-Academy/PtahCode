@@ -114,14 +114,12 @@ function makeService(configValues: Record<string, unknown>): {
 } {
   const logger = createMockLogger();
   const config = createMockConfigManager({ values: configValues });
-  const authEnv: AuthEnv = {};
   const service = new ProviderModelsService(
     logger as unknown as Logger,
     config as unknown as ConfigManager,
-    authEnv,
     makeActiveProviderResolver(configValues),
   );
-  return { service, config, authEnv };
+  return { service, config, authEnv: service['tierEnv'] };
 }
 
 /** Every `config.set` key the service wrote, in call order. */
@@ -197,7 +195,7 @@ describe('the model-catalogue fetch path writes no tier of its own', () => {
       expect(process.env[key]).toBeUndefined();
     }
 
-    // The shared AuthEnv is the other half of the same write and is read by
+    // The service tier env is the other half of the same write and is read by
     // `reapplyTiersForWarmedCatalog`'s "already resolved" guard, so a leak
     // there is not merely cosmetic.
     expect(authEnv[ENV_OPUS as keyof AuthEnv]).toBeUndefined();

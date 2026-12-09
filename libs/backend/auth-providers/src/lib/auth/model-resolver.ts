@@ -9,6 +9,7 @@ import {
   findModelPricing,
 } from '@ptah-extension/shared';
 import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
+import type { ActiveAuthEnvView } from '@ptah-extension/auth-providers-tokens';
 import {
   TIER_ENV_VAR_MAP,
   getActiveProviderId,
@@ -30,9 +31,18 @@ export class ModelResolver {
 
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV)
-    private readonly authEnv: AuthEnv,
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW)
+    private readonly activeAuthView: ActiveAuthEnvView,
   ) {}
+
+  /**
+   * The env a call without an override resolves against: the ACTIVE
+   * provider's published entry, read per call. No entry (before the first
+   * configure) is `{}`, the empty env the shared carrier held in that state.
+   */
+  private get authEnv(): Readonly<AuthEnv> {
+    return this.activeAuthView.active() ?? {};
+  }
 
   resolve(model: string, envOverride?: AuthEnv): string {
     const env = envOverride ?? this.authEnv;

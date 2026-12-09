@@ -84,8 +84,6 @@ export class ApiKeyStrategy implements IAuthStrategy {
     private readonly authSecrets: IAuthSecretsService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS)
     private readonly providerModels: ProviderModelsService,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV)
-    private readonly authEnv: AuthEnv,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_API_KEY_PROXY_BINDINGS)
     private readonly builtInProxyProviders: readonly ApiKeyProxyBinding[],
     @inject(TOKENS.SENTRY_SERVICE)
@@ -101,13 +99,13 @@ export class ApiKeyStrategy implements IAuthStrategy {
   private readonly customProxies = new Map<string, CustomProxyEntry>();
 
   async configure(context: AuthConfigureContext): Promise<AuthConfigureResult> {
-    const { providerId, authEnv, envSnapshot } = context;
+    const { providerId, envSnapshot } = context;
     if (
       providerId === ANTHROPIC_DIRECT_PROVIDER_ID ||
       providerId === 'apiKey'
     ) {
       await this.stopProxyIfRunning(providerId);
-      return this.configureDirectApiKey(authEnv, envSnapshot);
+      return this.configureDirectApiKey(envSnapshot);
     }
     // Any apiKey provider that requires a local translation proxy — built-in
     // (OpenRouter, Sakana) or user-defined (`lane: 'openai'`) — shares the
@@ -120,7 +118,6 @@ export class ApiKeyStrategy implements IAuthStrategy {
         await this.stopProxyIfRunning(providerId);
         return this.configureProxyProvider(
           providerId,
-          authEnv,
           resolved.proxy,
           resolved.placeholder,
         );
@@ -135,7 +132,7 @@ export class ApiKeyStrategy implements IAuthStrategy {
       }
     }
     await this.stopProxyIfRunning(providerId);
-    return this.configureProviderApiKey(providerId, authEnv, envSnapshot);
+    return this.configureProviderApiKey(providerId, envSnapshot);
   }
 
   /**
@@ -346,7 +343,6 @@ export class ApiKeyStrategy implements IAuthStrategy {
    */
   private async configureProxyProvider(
     providerId: string,
-    authEnv: AuthEnv,
     proxy: ITranslationProxy,
     placeholder: string,
   ): Promise<AuthConfigureResult> {
@@ -431,17 +427,15 @@ export class ApiKeyStrategy implements IAuthStrategy {
     // child of this host — including CLI lanes on other providers — through
     // this proxy, left the routing behind for the next provider to inherit,
     // and destroyed a variable the *user* had exported in their own shell.
-    // The values now travel as the return value and the carrier mirror below.
+    // The values now travel as the return value only.
     const resolved: Readonly<AuthEnv> = {
       ANTHROPIC_BASE_URL: proxyUrl,
       ANTHROPIC_AUTH_TOKEN: placeholder,
-      // Kept as the empty string rather than omitted: the existing carrier
-      // readers treat a present-but-empty key as "this provider has no API
-      // key", and changing that is the per-scope resolver's job, not B6's.
+      // Kept as the empty string rather than omitted: a present-but-empty
+      // key reads as "this provider has no API key".
       ANTHROPIC_API_KEY: '',
     };
-    Object.assign(authEnv, resolved);
-    // The real key, not the proxy placeholder that just went into `authEnv`.
+    // The real key, not the proxy placeholder that `resolved` carries.
     // A provider whose tiers can only come from its live catalogue needs an
     // authenticated /v1/models call to get one, and this is the last point
     // where the key is in hand (TASK_2026_262).
@@ -474,7 +468,6 @@ export class ApiKeyStrategy implements IAuthStrategy {
    * Reads from SecretStorage (primary) or process.env snapshot (fallback).
    */
   private async configureDirectApiKey(
-    authEnv: AuthEnv,
     envSnapshot?: { ANTHROPIC_API_KEY?: string },
   ): Promise<AuthConfigureResult> {
     const envApiKey = envSnapshot?.ANTHROPIC_API_KEY;
@@ -499,15 +492,13 @@ export class ApiKeyStrategy implements IAuthStrategy {
         );
       }
 
-      // Scoped to `authEnv` only (GitHub issue #1582): a global `process.env`
-      // write here would leak this key to every child process the host
-      // spawns, including unrelated CLI lanes (agy, Grok) that inherit the
-      // full host env. `authEnv` is the carrier the Claude SDK query path
-      // actually reads (SdkQueryOptionsBuilder, SdkQueryRunner, ...).
+      // Returned as `providerEnv` only (GitHub issue #1582): a global
+      // `process.env` write here would leak this key to every child process
+      // the host spawns, including unrelated CLI lanes (agy, Grok) that
+      // inherit the full host env.
       const resolved: Readonly<AuthEnv> = {
         ANTHROPIC_API_KEY: apiKey.trim(),
       };
-      Object.assign(authEnv, resolved);
       details.push(
         `API key from SecretStorage (pay-per-token, format ${
           isValidFormat ? 'valid' : 'INVALID'
@@ -529,11 +520,9 @@ export class ApiKeyStrategy implements IAuthStrategy {
           `[${this.name}] WARNING: Environment API key format may be invalid`,
         );
       }
-      // Already present in the host env (that is where `envApiKey` came
-      // from); only the carrier and the return value need it, for the same
-      // reason as above.
+      // From the ambient seed (that is where `envApiKey` came from); only the
+      // return value carries it, for the same reason as above.
       const resolved: Readonly<AuthEnv> = { ANTHROPIC_API_KEY: envApiKey };
-      Object.assign(authEnv, resolved);
 
       details.push(
         `API key from environment (pay-per-token, format ${
@@ -566,7 +555,6 @@ export class ApiKeyStrategy implements IAuthStrategy {
    */
   private async configureProviderApiKey(
     providerId: string,
-    authEnv: AuthEnv,
     envSnapshot?: {
       ANTHROPIC_API_KEY?: string;
       ANTHROPIC_AUTH_TOKEN?: string;
@@ -626,15 +614,12 @@ export class ApiKeyStrategy implements IAuthStrategy {
           `[${this.name}] Found provider key in environment (provider: ${providerName}, length: ${trimmed.length})`,
         );
 
-        // Scoped to `authEnv` only (GitHub issues #1582, #1715): a global
-        // `process.env` write would leak this provider's bearer token and
-        // base URL to every child process the host spawns, including
-        // unrelated CLI lanes that inherit the full host env. `authEnv` is
-        // the carrier the SDK query path actually reads
-        // (SdkQueryOptionsBuilder, SdkQueryRunner, ...).
+        // Returned as `providerEnv`, never written globally (GitHub issues
+        // #1582, #1715): a global `process.env` write would leak this
+        // provider's bearer token and base URL to every child process the
+        // host spawns, including unrelated CLI lanes.
         const resolved: AuthEnv = { ANTHROPIC_BASE_URL: baseUrl };
         resolved[authEnvVar as keyof AuthEnv] = trimmed;
-        Object.assign(authEnv, resolved);
         this.providerModels.switchActiveProvider(providerId, {
           apiKey: trimmed,
         });
@@ -677,12 +662,11 @@ export class ApiKeyStrategy implements IAuthStrategy {
         `[${this.name}] Get valid keys from: ${provider.helpUrl}`,
       );
     }
-    // Scoped to `authEnv` only — see the env-fallback branch above and
-    // GitHub issues #1582, #1715. This is the user's real stored provider
+    // Returned, never written globally — see the env-fallback branch above
+    // and GitHub issues #1582, #1715. This is the user's real stored provider
     // key; a global write exported it to every spawned child process.
     const resolved: AuthEnv = { ANTHROPIC_BASE_URL: baseUrl };
     resolved[authEnvVar as keyof AuthEnv] = providerKey.trim();
-    Object.assign(authEnv, resolved);
     this.providerModels.switchActiveProvider(providerId, {
       apiKey: providerKey.trim(),
     });
@@ -691,7 +675,7 @@ export class ApiKeyStrategy implements IAuthStrategy {
       `[${this.name}] Using ${providerName} (routing via ${baseUrl})`,
     );
     this.logger.info(
-      `[${this.name}] Set authEnv.ANTHROPIC_BASE_URL=${baseUrl}, authEnv.${authEnvVar}=<set>`,
+      `[${this.name}] Resolved ANTHROPIC_BASE_URL=${baseUrl}, ${authEnvVar}=<set>`,
     );
 
     const details = [

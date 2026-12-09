@@ -57,7 +57,10 @@ import type { SessionActivityRegistry } from './helpers/session-activity-registr
 import { Logger, ConfigManager, TOKENS } from '@ptah-extension/vscode-core';
 import type { SentryService } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS } from './di/tokens';
-import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
+import {
+  AUTH_PROVIDERS_TOKENS,
+  type ActiveAuthEnvView,
+} from '@ptah-extension/auth-providers-tokens';
 import { AuthRequiredError, SdkError } from './errors';
 import { getActiveProviderId } from './helpers';
 import type { SessionEndCause } from './helpers/session-end-callback-registry';
@@ -324,6 +327,13 @@ export class SdkAgentAdapter implements IAgentAdapter {
       SessionBudgetService,
       'observe' | 'observeLive' | 'recordCompaction' | 'release' | 'clearAll'
     >,
+    /**
+     * The env the last successful configure published (#1715). Read for the
+     * not-ready error's provider id and the shared proxy URL on a refresh;
+     * `null` means nothing is configured.
+     */
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW)
+    private readonly activeAuthView: Pick<ActiveAuthEnvView, 'active'>,
     @inject(SDK_TOKENS.SDK_COMPACTION_CONFIG_PROVIDER, { isOptional: true })
     private readonly compactionConfigProvider: {
       getConfig(): Pick<
@@ -520,7 +530,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
   private notInitializedError(): AuthRequiredError {
     let providerId: string | null = null;
     try {
-      providerId = getActiveProviderId(this.authManager.getAuthEnv());
+      providerId = getActiveProviderId(this.activeAuthView.active() ?? {});
     } catch {
       providerId = null;
     }
@@ -1006,7 +1016,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
     if (this.sharedProxyRefresh) return;
     // AuthManager can stop the legacy translation proxy when configuring a
     // strategy. Isolated workspace profiles use separate pooled endpoints.
-    const sharedUrl = this.authManager.getAuthEnv().ANTHROPIC_BASE_URL;
+    const sharedUrl = this.activeAuthView.active()?.ANTHROPIC_BASE_URL;
     const hasLocalProxy = sharedUrl &&
       /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?=[:/]|$)/i.test(sharedUrl);
     const owners = hasLocalProxy

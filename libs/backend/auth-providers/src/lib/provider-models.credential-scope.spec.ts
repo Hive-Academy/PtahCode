@@ -62,7 +62,6 @@ function makeService(values: Record<string, unknown> = {}) {
   const service = new ProviderModelsService(
     logger as unknown as Logger,
     config as unknown as ConfigManager,
-    {},
     new ActiveProviderResolver({
       read: () => undefined,
       isStored: () => false,

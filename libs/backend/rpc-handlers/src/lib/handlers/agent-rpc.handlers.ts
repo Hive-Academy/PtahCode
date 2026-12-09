@@ -71,7 +71,6 @@ import {
 } from '@ptah-extension/lane-routing';
 import { z } from 'zod';
 import type {
-  AuthEnv,
   AgentGetClaudeBuiltinsParams,
   AgentGetClaudeBuiltinsResult,
   AgentSetClaudeBuiltinParams,
@@ -114,10 +113,7 @@ import {
 import { readCliLaneDefaults, readCodexSandboxMode, saveCliLaneDefaults,
   UnsupportedCliLaneDefaultError, validateCliLaneDefaultsPatch } from './agent-config/cli-lane-defaults-config';
 import { classifyProviderAccountBinding } from '@ptah-extension/shared/schemas';
-import {
-  AUTH_PROVIDERS_TOKENS,
-  ProviderAccountService,
-} from '@ptah-extension/auth-providers';
+import { ProviderAccountService } from '@ptah-extension/auth-providers';
 import {
   AgentResumeCliSessionParamsSchema,
   LanePermissionResponseSchema,
@@ -697,19 +693,12 @@ export class AgentRpcHandlers {
   /**
    * The config dir a new main session's Claude child reads, in the order
    * `SdkQueryOptionsBuilder` uses for a session without a named launch: the
-   * auth env, then the host env, then `~/.claude` (decision #42). The
-   * settings card serves no named launch, so that branch does not apply.
+   * host env, then `~/.claude` (decision #42). The auth env is not consulted:
+   * `CLAUDE_CONFIG_DIR` is no `AuthEnv` key, so no provider env carries it.
+   * The settings card serves no named launch, so that branch does not apply.
    */
   private mainSessionClaudeConfigDir(): string {
-    const authEnv = this.runtimeContainer.isRegistered(
-      AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV,
-      true,
-    )
-      ? this.runtimeContainer.resolve<AuthEnv>(
-          AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV,
-        )
-      : undefined;
-    return resolveClaudeConfigDir([authEnv, process.env]);
+    return resolveClaudeConfigDir([process.env]);
   }
 
   /** The account-synced skills for that config dir; `[]` on any read error. */

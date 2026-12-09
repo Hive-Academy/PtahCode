@@ -5,7 +5,6 @@ import {
   type DependencyContainer,
 } from 'tsyringe';
 import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
-import { createEmptyAuthEnv } from '@ptah-extension/shared';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
   SDK_TOKENS,
@@ -15,6 +14,7 @@ import {
 import { ProviderEnvResolver } from '../auth/provider-env-resolver';
 import { ActiveAuthEnvStore } from '../auth/active-auth-env-store';
 import { CompositeAmbientCredentialInvalidator } from '../auth/composite-ambient-credential-invalidator';
+import { scrubAmbientAuthFromProcessEnv } from '../auth/ambient-auth-scrub';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { ProviderAccountStore } from '../accounts/provider-account.store';
 import { UsageProfileRootsAdapter } from '../accounts/usage-profile-roots.adapter';
@@ -77,10 +77,6 @@ export function registerAuthProvidersServices(
   logger: Logger,
 ): void {
   logger.info('[auth-providers] Registering auth + provider services...');
-  container.registerInstance(
-    AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV,
-    createEmptyAuthEnv(),
-  );
   container.register(
     AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS,
     { useClass: ProviderModelsService },
@@ -161,8 +157,8 @@ export function registerAuthProvidersServices(
     { useClass: WorkspaceLlmResolver },
     { lifecycle: Lifecycle.Singleton },
   );
-  // The provider-keyed active auth view (#1715). AuthManager publishes to it
-  // beside the `SDK_AUTH_ENV` carrier until the carrier's readers move.
+  // The provider-keyed active auth view (#1715). AuthManager publishes to it;
+  // every active-provider reader reads it.
   container.register(
     AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW,
     { useClass: ActiveAuthEnvStore },
@@ -181,29 +177,22 @@ export function registerAuthProvidersServices(
   // second capture would read an environment the strategies had already
   // written to — reinstating the provenance bug. `sharedAmbientEnvSeed()`
   // captures on first call and returns that same instance forever.
+  const ambientSeed = sharedAmbientEnvSeed();
   container.register(AUTH_PROVIDERS_TOKENS.AMBIENT_ENV_SEED, {
-    useValue: sharedAmbientEnvSeed(),
+    useValue: ambientSeed,
   });
+  // D-1: once, right after the seed has captured, never per configure.
+  scrubAmbientAuthFromProcessEnv(ambientSeed);
   // The ambient-capture invalidation port (#1715), so a credential-removal
-  // handler never has to depend on `AuthManager` or the seed itself.
-  //
-  // It reaches every live capture. It was an alias for `AuthManager` alone
-  // while the seed was additive and unread; B9 made the seed the source of
-  // every CLI lane child's provider environment, so a removal that forgot in
-  // `AuthManager` only left the seed handing a deleted `ANTHROPIC_API_KEY` to
-  // the next opencode or pi child (CodeRabbit Major on PR #1723). Pointing
-  // the port at the seed instead would have swapped that leak for the chat
-  // one, because a configuration still rebuilds the `AuthEnv` carrier from
-  // `AuthManager`'s capture. B11 put the per-scope resolver on the one-shot
-  // and chat-session paths, so its own cache joins the fan-out too (#1715,
-  // criterion 4/D-036): without this a removal would leave the resolver
-  // still handing the deleted credential to a cache hit until something else
-  // happened to call `resolve()` for a fresh scope.
+  // handler never has to depend on the seed or the resolver itself. It
+  // reaches every live capture: the seed, which is the only ambient source of
+  // every chat, one-shot and lane child env (D-036), and the per-scope
+  // resolver cache, which would otherwise hand a deleted credential to a
+  // cache hit. `AuthManager` holds no capture of its own any more (B14d).
   container.register(AUTH_PROVIDERS_TOKENS.AMBIENT_CREDENTIAL_INVALIDATOR, {
     useFactory: instanceCachingFactory<AmbientCredentialInvalidatorPort>(
       (c) =>
         new CompositeAmbientCredentialInvalidator(
-          c.resolve<AuthManager>(AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER),
           c.resolve<AmbientCredentialInvalidatorPort>(
             AUTH_PROVIDERS_TOKENS.AMBIENT_ENV_SEED,
           ),
@@ -274,23 +263,8 @@ function wireTierChangeInvalidation(
       AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ENV_RESOLVER,
     );
     providerModels.onTiersApplied(() => providerEnvResolver.invalidate());
-    // A tier edit changes the carrier, so the active view republishes it.
-    // Resolved inside the listener: AuthManager is not built at wiring time.
-    // A failure is logged, not thrown: it must not abort the tier apply that
-    // fired it, and the next configure publishes the view again anyway.
-    providerModels.onTiersApplied(() => {
-      try {
-        container
-          .resolve<AuthManager>(AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER)
-          .republishActiveAuthEnvView();
-      } catch (error: unknown) {
-        logger.warn(
-          `[auth-providers] Active auth view republish skipped: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-      }
-    });
+    // The active-view republish on a tier edit is subscribed by `AuthManager`
+    // itself, so this listener never constructs it from inside a tier apply.
   } catch (error: unknown) {
     logger.warn(
       `[auth-providers] Tier-change cache invalidation wiring skipped: ${
