@@ -66,7 +66,24 @@ export const TaskFrontmatterSchema = z.object({
    * affects inclusion, and nothing removes it automatically.
    */
   status_inferred: z.boolean().nullish(),
+  /**
+   * Folder name of the task that superseded this one (TASK_2026_2412 0e). Set
+   * by a confirmed retirement batch, cleared by a restore. The archive mark is
+   * NOT a field: it is the reserved {@link ARCHIVED_LABEL} in `labels`.
+   */
+  superseded_by: z.string().nullish(),
 });
+
+/**
+ * The reserved label that marks a task archived (TASK_2026_2412 0e). Matched
+ * case-insensitively on read, written lower-case by the retirement batch.
+ */
+export const ARCHIVED_LABEL = 'archived';
+
+/** True when `labels` carries the reserved archive label, in any case. */
+export function hasArchivedLabel(labels: readonly string[]): boolean {
+  return labels.some((label) => label.toLowerCase() === ARCHIVED_LABEL);
+}
 
 export type TaskFrontmatter = z.infer<typeof TaskFrontmatterSchema>;
 
@@ -507,6 +524,39 @@ export function parseTaskFile(
     issues,
   );
 
+  // superseded_by: one task folder name (0e). Same degradation as `parent`: a
+  // value that is not a single path segment is cleared (it would be joined
+  // onto the spec root later), while a self-reference or a pointer at a
+  // missing folder is KEPT and reported as `dangling_relation` (0e.5).
+  let supersededBy: string | undefined;
+  const rawSupersededBy = data['superseded_by'];
+  if (rawSupersededBy !== undefined && rawSupersededBy !== null) {
+    if (typeof rawSupersededBy !== 'string' || !isSinglePathSegment(rawSupersededBy)) {
+      issues.push({
+        field: 'superseded_by',
+        code: 'invalid_relation',
+        message: `superseded_by '${String(rawSupersededBy)}' must be a single task folder name.`,
+      });
+    } else {
+      supersededBy = rawSupersededBy;
+      if (rawSupersededBy === folderName) {
+        issues.push({
+          field: 'superseded_by',
+          code: 'dangling_relation',
+          message: `superseded_by '${rawSupersededBy}' refers to this task itself.`,
+          ref: rawSupersededBy,
+        });
+      } else if (knownFolders !== undefined && !knownFolders.has(rawSupersededBy)) {
+        issues.push({
+          field: 'superseded_by',
+          code: 'dangling_relation',
+          message: `superseded_by '${rawSupersededBy}' does not match any folder under .ptah/specs.`,
+          ref: rawSupersededBy,
+        });
+      }
+    }
+  }
+
   // claim: a string or a plain object, kept verbatim. Any other shape is a
   // warning and the field is dropped; the task stays on the board.
   let claim: string | Record<string, unknown> | undefined;
@@ -551,6 +601,10 @@ export function parseTaskFile(
   };
   // Assigned only when present, so an absent claim is an absent key.
   if (claim !== undefined) task.claim = claim;
+  // Same rule for the 0e fields: a carrier that was never retired keeps the
+  // summary shape it had before they existed.
+  if (supersededBy !== undefined) task.supersededBy = supersededBy;
+  if (hasArchivedLabel(labels)) task.archived = true;
 
   return { kind: 'task', task, body };
 }

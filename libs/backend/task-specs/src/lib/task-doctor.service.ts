@@ -167,7 +167,7 @@ export interface DoctorWarning {
     | 'parent_cycle'
     /** The declared parent itself declares a parent; parentage is one level. */
     | 'parent_depth_exceeded'
-    /** A `duplicates` / `relates_to` entry pointing at nothing, or at itself. */
+    /** A `duplicates` / `relates_to` / `superseded_by` entry pointing at nothing, or at itself. */
     | 'dangling_relation'
     /**
      * The carrier says `backlog` while the folder holds a review or a test
@@ -288,6 +288,35 @@ function crossFileWarnings(tasks: readonly TaskSpecSummary[]): DoctorWarning[] {
       if (!isDoctorCrossFileCode(issue.code)) continue;
       warnings.push({ folderName, code: issue.code, message: issue.message });
     }
+  }
+  return warnings;
+}
+
+/**
+ * `superseded_by` pointing at no readable task, or at itself (0e.5), reported
+ * as `dangling_relation` like a broken `relates_to` entry.
+ *
+ * Separate from {@link crossFileWarnings} because the shared cross-file pass
+ * does not know the 0e field. Same view of "which tasks exist": the `TASK_*`
+ * folders with a readable carrier. A retired task keeps its folder and a
+ * valid carrier (0e.10), so a pointer at an archived task never dangles
+ * (0e.8).
+ */
+function supersededByWarnings(tasks: readonly TaskSpecSummary[]): DoctorWarning[] {
+  const known = new Set(tasks.map((task) => task.folderName));
+  const warnings: DoctorWarning[] = [];
+  for (const task of tasks) {
+    const target = task.supersededBy;
+    if (target === undefined || target === null) continue;
+    if (target !== task.folderName && known.has(target)) continue;
+    warnings.push({
+      folderName: task.folderName,
+      code: 'dangling_relation',
+      message:
+        target === task.folderName
+          ? `superseded_by entry '${target}' refers to this task itself.`
+          : `superseded_by entry '${target}' does not match any task under .ptah/specs.`,
+    });
   }
   return warnings;
 }
@@ -630,6 +659,7 @@ export class TaskDoctorService {
     }
 
     warnings.push(...crossFileWarnings(parsed));
+    warnings.push(...supersededByWarnings(parsed));
 
     return {
       ok: true,
@@ -650,20 +680,16 @@ export class TaskDoctorService {
   /**
    * Propose exact replacement text for every non-canonical `task.md` (0c.1).
    *
-   * Reads only. Every non-dot folder is considered, not just `TASK_*` ones,
-   * because the scanner indexes every folder too (`mcp-handshake-fixes` is a
-   * board row). Folder names are never part of a proposal (0c.5). A carrier
+   * Reads only. Only `TASK_*` folders are considered, like `plan()`: a
+   * README, a registry file or a plain folder such as `microsoft-store` under
+   * `.ptah/specs` is not a task and must never surface as a doctor finding
+   * (#1698 review). Folder names are never part of a proposal (0c.5). A carrier
    * whose YAML is unparseable is left to the existing warning path: there is
    * no byte-preserving repair for it.
    */
   async planCarrierRepairs(workspaceRoot: string): Promise<CarrierRepairProposal[]> {
     const specsDir = path.join(normalizeWorkspaceRoot(workspaceRoot), '.ptah', 'specs');
-    if (!(await this.fs.exists(specsDir))) return [];
-    const entries = await this.fs.readDirectory(specsDir);
-    const folders = entries
-      .filter((e) => e.type === FileType.Directory && !e.name.startsWith('.'))
-      .map((e) => e.name)
-      .sort();
+    const folders = await this.listTaskFolders(specsDir);
 
     const proposals: CarrierRepairProposal[] = [];
     for (const folderName of folders) {

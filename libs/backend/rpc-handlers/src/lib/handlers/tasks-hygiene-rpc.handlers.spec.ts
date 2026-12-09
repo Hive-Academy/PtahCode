@@ -28,6 +28,7 @@ function makeHarness() {
     apply: jest.fn(),
     undo: jest.fn(),
     diff: jest.fn(),
+    restore: jest.fn(),
   };
   const handlers = new TasksHygieneRpcHandlers(
     logger,
@@ -46,7 +47,7 @@ function makeHarness() {
 }
 
 describe('TasksHygieneRpcHandlers', () => {
-  it('registers exactly its four methods', () => {
+  it('registers exactly its five methods', () => {
     const { methods } = makeHarness();
     expect([...methods.keys()].sort()).toEqual([...TasksHygieneRpcHandlers.METHODS].sort());
   });
@@ -131,6 +132,36 @@ describe('TasksHygieneRpcHandlers', () => {
       files: [{ path: 'a', patch: '+' }],
       truncated: true,
     });
+  });
+
+  it('tasks:hygieneRestore forwards taskId and maps success and typed failure (0e.9)', async () => {
+    const { call, hygiene } = makeHarness();
+    hygiene.restore.mockResolvedValueOnce({
+      ok: true,
+      value: { taskId: 'TASK_2026_050', status: 'in_progress', statusInferred: false },
+    });
+
+    await expect(call('tasks:hygieneRestore', { taskId: 'TASK_2026_050' })).resolves.toEqual({
+      ok: true,
+      taskId: 'TASK_2026_050',
+      status: 'in_progress',
+      statusInferred: false,
+    });
+    expect(hygiene.restore).toHaveBeenCalledWith(expect.stringMatching(/repo$/i), 'TASK_2026_050');
+
+    const error = { code: 'HYGIENE_UNAVAILABLE', message: 'desktop only' };
+    hygiene.restore.mockResolvedValueOnce({ ok: false, error });
+    await expect(call('tasks:hygieneRestore', { taskId: 'TASK_2026_050' })).resolves.toEqual({
+      ok: false,
+      error,
+    });
+
+    await expect(call('tasks:hygieneRestore', { taskId: '' })).rejects.toThrow(
+      'Invalid task hygiene request parameters.',
+    );
+    await expect(
+      call('tasks:hygieneRestore', { workspaceRoot: 'C:/elsewhere', taskId: 'TASK_2026_050' }),
+    ).rejects.toBeInstanceOf(RpcUserError);
   });
 
   it('sanitizes an unexpected failure and logs it server-side', async () => {

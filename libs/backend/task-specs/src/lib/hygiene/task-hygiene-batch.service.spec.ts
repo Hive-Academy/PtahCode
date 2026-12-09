@@ -19,6 +19,8 @@ import {
   type TaskHygieneGitPort,
 } from './task-hygiene-git.port';
 import { TaskHygieneBatchService } from './task-hygiene-batch.service';
+import type { GitEvidenceReadResult } from '../git-evidence/git-merged-evidence.service';
+import type { GitTaskEvidence } from '../git-evidence/git-evidence-classifier';
 
 function makeLogger(): Logger {
   return { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() } as unknown as Logger;
@@ -43,7 +45,10 @@ function carrierPath(root: string, folder: string): string {
 
 type FakePort = jest.Mocked<TaskHygieneGitPort>;
 
-function makeHarness(policy = { queueCap: 10, hookEnabled: true }) {
+function makeHarness(
+  policy = { queueCap: 10, hookEnabled: true },
+  mergedEvidence?: { read: jest.Mock<Promise<GitEvidenceReadResult>, [string]> },
+) {
   const fs = createMockFileSystemProvider();
   const logger = makeLogger();
   const writer = new TaskWriterService(fs, logger, new NoOpTaskIndexNotifier(), new NoOpTaskFolderVisibility());
@@ -79,9 +84,12 @@ function makeHarness(policy = { queueCap: 10, hookEnabled: true }) {
       subject: hygieneCommitSubject(STAMP),
       trailers: ['TASK_2026_001 repair from=in_progress'],
     })),
+    latestHygieneTrailer: jest.fn(
+      async (_mainRoot: string, _taskId: string) => null as { commitSha: string; kind: string; fromStatus: string } | null,
+    ),
     closeOutPolicy: jest.fn(() => policy),
   };
-  const service = new TaskHygieneBatchService(fs, logger, doctor, writer, port);
+  const service = new TaskHygieneBatchService(fs, logger, doctor, writer, port, mergedEvidence ?? null);
   return { fs, port, service, logger, doctor, writer };
 }
 
@@ -544,5 +552,481 @@ describe('TaskHygieneBatchService.undo and diff', () => {
       ok: true,
       value: { files: [{ path: '.ptah/specs/x/task.md', patch: '+x' }], truncated: false },
     });
+  });
+});
+
+describe('TaskHygieneBatchService.restore (0e.9, F9.2)', () => {
+  it('cancelled + valid trailer restores prior status, removes archived and clears superseded_by', async () => {
+    const { fs, port, service } = makeHarness();
+    const retiredRaw = [
+      '---',
+      'id: TASK_2026_050',
+      'status: cancelled',
+      'title: Retired task',
+      'labels:',
+      '  - backend',
+      '  - archived',
+      'superseded_by: TASK_2026_060',
+      '---',
+      'Body stays intact.',
+      '',
+    ].join('\n');
+    port.prepare.mockImplementationOnce(async () => {
+      await fs.writeFile(carrierPath(WORKTREE, 'TASK_2026_050'), retiredRaw);
+      return {
+        mainRoot: OPEN, base: 'main', baseSha: 'b'.repeat(40),
+        branch: `chore/task-hygiene-${STAMP}`, worktreePath: WORKTREE, stamp: STAMP, token: Symbol('r'),
+      };
+    });
+    port.latestHygieneTrailer.mockResolvedValueOnce({
+      commitSha: 'd'.repeat(40),
+      kind: 'superseded',
+      fromStatus: 'in_progress',
+    });
+
+    const res = await service.restore(OPEN, 'TASK_2026_050');
+
+    expect(res).toEqual({
+      ok: true,
+      value: { taskId: 'TASK_2026_050', status: 'in_progress', statusInferred: false },
+    });
+    const updated = await fs.readFile(carrierPath(WORKTREE, 'TASK_2026_050'));
+    const parsed = parseTaskFile('TASK_2026_050', updated);
+    expect(parsed.kind).toBe('task');
+    if (parsed.kind !== 'task') return;
+    expect(parsed.task.status).toBe('in_progress');
+    expect(parsed.task.labels).toEqual(['backend']);
+    expect(parsed.task).not.toHaveProperty('supersededBy');
+    expect(parsed.task).not.toHaveProperty('archived');
+    expect(updated.endsWith('Body stays intact.\n')).toBe(true);
+    expect(port.commit).toHaveBeenCalledWith(
+      expect.anything(),
+      ['.ptah/specs/TASK_2026_050/task.md'],
+      expect.stringContaining('Ptah-Hygiene: TASK_2026_050 restore from=cancelled'),
+    );
+  });
+
+  it('cancelled without trailer (or with invalid fromStatus) restores to backlog with statusInferred: true', async () => {
+    const { fs, port, service } = makeHarness();
+    const retiredRaw = [
+      '---',
+      'id: TASK_2026_051',
+      'status: cancelled',
+      'title: Retired without trailer',
+      'labels:',
+      '  - archived',
+      '---',
+      'Body.',
+      '',
+    ].join('\n');
+    port.prepare.mockImplementationOnce(async () => {
+      await fs.writeFile(carrierPath(WORKTREE, 'TASK_2026_051'), retiredRaw);
+      return {
+        mainRoot: OPEN, base: 'main', baseSha: 'b'.repeat(40),
+        branch: `chore/task-hygiene-${STAMP}`, worktreePath: WORKTREE, stamp: STAMP, token: Symbol('r1'),
+      };
+    });
+    port.latestHygieneTrailer.mockResolvedValueOnce(null);
+
+    const first = await service.restore(OPEN, 'TASK_2026_051');
+
+    expect(first).toEqual({
+      ok: true,
+      value: { taskId: 'TASK_2026_051', status: 'backlog', statusInferred: true },
+    });
+    const updated = await fs.readFile(carrierPath(WORKTREE, 'TASK_2026_051'));
+    const parsed = parseTaskFile('TASK_2026_051', updated);
+    expect(parsed.kind === 'task' && parsed.task.status).toBe('backlog');
+    expect(parsed.kind === 'task' && parsed.task.labels).toEqual([]);
+    expect(updated).not.toContain('labels:');
+    expect(updated).toContain('status_inferred: true');
+
+    // Invalid fromStatus in trailer is also treated as null.
+    port.prepare.mockImplementationOnce(async () => {
+      await fs.writeFile(carrierPath(WORKTREE, 'TASK_2026_051'), retiredRaw);
+      return {
+        mainRoot: OPEN, base: 'main', baseSha: 'b'.repeat(40),
+        branch: `chore/task-hygiene-20261206-101113`, worktreePath: WORKTREE, stamp: '20261206-101113', token: Symbol('r2'),
+      };
+    });
+    port.latestHygieneTrailer.mockResolvedValueOnce({
+      commitSha: 'e'.repeat(40),
+      kind: 'merged',
+      fromStatus: 'bogus_status',
+    });
+
+    const second = await service.restore(OPEN, 'TASK_2026_051');
+    expect(second).toEqual({
+      ok: true,
+      value: { taskId: 'TASK_2026_051', status: 'backlog', statusInferred: true },
+    });
+  });
+
+  it('non-cancelled archived carrier (e.g. in_review) removes archived label and leaves status unchanged', async () => {
+    const { fs, port, service } = makeHarness();
+    const archiveOnlyRaw = [
+      '---',
+      'id: TASK_2026_052',
+      'status: in_review',
+      'title: Strong-merged archive-only',
+      'labels:',
+      '  - archived',
+      '---',
+      'Body.',
+      '',
+    ].join('\n');
+    port.prepare.mockImplementationOnce(async () => {
+      await fs.writeFile(carrierPath(WORKTREE, 'TASK_2026_052'), archiveOnlyRaw);
+      return {
+        mainRoot: OPEN, base: 'main', baseSha: 'b'.repeat(40),
+        branch: `chore/task-hygiene-${STAMP}`, worktreePath: WORKTREE, stamp: STAMP, token: Symbol('r3'),
+      };
+    });
+
+    const res = await service.restore(OPEN, 'TASK_2026_052');
+
+    expect(res).toEqual({
+      ok: true,
+      value: { taskId: 'TASK_2026_052', status: 'in_review', statusInferred: false },
+    });
+    expect(port.latestHygieneTrailer).not.toHaveBeenCalled();
+    const updated = await fs.readFile(carrierPath(WORKTREE, 'TASK_2026_052'));
+    const parsed = parseTaskFile('TASK_2026_052', updated);
+    expect(parsed.kind).toBe('task');
+    if (parsed.kind !== 'task') return;
+    expect(parsed.task.status).toBe('in_review');
+    expect(parsed.task).not.toHaveProperty('archived');
+  });
+
+  it('aborts the prepared worktree when task is missing or not retired', async () => {
+    const { port, service } = makeHarness();
+
+    const missing = await service.restore(OPEN, 'TASK_2026_404');
+    expect(!missing.ok && missing.error.code).toBe('SCAN_FAILED');
+    expect(port.abortPrepared).toHaveBeenCalledTimes(1);
+    expect(port.commit).not.toHaveBeenCalled();
+
+    // TASK_2026_005 is canonical backlog, neither archived nor superseded.
+    const notRetired = await service.restore(OPEN, 'TASK_2026_005');
+    expect(!notRetired.ok && notRetired.error.code).toBe('SCAN_FAILED');
+    expect(port.abortPrepared).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('TaskHygieneBatchService retirement rows (0e.1-0e.4, 0e.10, 0e.11, F9.1)', () => {
+  function evidenceOf(
+    entries: Array<[string, GitTaskEvidence]>,
+    commitsRead = 42,
+  ): { read: jest.Mock<Promise<GitEvidenceReadResult>, [string]> } {
+    return {
+      read: jest.fn(async (_root: string): Promise<GitEvidenceReadResult> => ({
+        ok: true as const,
+        snapshot: {
+          base: 'main',
+          baseSha: 'b'.repeat(40),
+          commitsRead,
+          byTask: new Map(entries.map(([id, ev]) => [id.toUpperCase(), ev])),
+        },
+      })),
+    };
+  }
+
+  it('plans strong-merged in_review as archive-only, weak-merged/superseded/artifacts as cancel+archive, all defaultSelected: false', async () => {
+    const strongInReview = [
+      '---',
+      'id: TASK_2026_100',
+      'status: in_review',
+      'title: Strong merged review',
+      'created: 2026-10-01T00:00:00.000Z',
+      'labels:',
+      '  - backend',
+      '---',
+      'Review body stays verbatim.',
+      '',
+    ].join('\n');
+    const weakBacklog = [
+      '---',
+      'id: TASK_2026_101',
+      'status: backlog',
+      'title: Weak merged backlog',
+      'created: 2026-09-01T00:00:00.000Z',
+      '---',
+      'Weak body.',
+      '',
+    ].join('\n');
+    const supersededOld = [
+      '---',
+      'id: TASK_2026_102',
+      'status: backlog',
+      'title: Superseded backlog',
+      'created: 2026-08-01T00:00:00.000Z',
+      '---',
+      'Old body.',
+      '',
+    ].join('\n');
+    const successor = [
+      '---',
+      'id: TASK_2026_105',
+      'status: in_progress',
+      'title: Newer successor',
+      'created: 2026-11-01T00:00:00.000Z',
+      'duplicates:',
+      '  - TASK_2026_102',
+      '---',
+      'Successor body.',
+      '',
+    ].join('\n');
+    const artifactContradicted = [
+      '---',
+      'id: TASK_2026_103',
+      'status: backlog',
+      'title: Artifacts contradict backlog',
+      'created: 2026-07-01T00:00:00.000Z',
+      '---',
+      'Artifacts body.',
+      '',
+    ].join('\n');
+    const oldNoEvidence = [
+      '---',
+      'id: TASK_2026_104',
+      'status: backlog',
+      'title: Very old but no evidence',
+      'created: 2025-01-01T00:00:00.000Z',
+      '---',
+      'Age alone never retires.',
+      '',
+    ].join('\n');
+    const alreadyArchived = [
+      '---',
+      'id: TASK_2026_106',
+      'status: in_review',
+      'title: Already archived',
+      'labels:',
+      '  - archived',
+      '---',
+      '',
+    ].join('\n');
+
+    const commitStrong = {
+      shortSha: '1234567',
+      date: '2026-11-10',
+      subject: 'feat: land TASK_2026_100',
+      prNumber: 1700,
+      kind: 'implementation' as const,
+    };
+    const commitWeak = {
+      shortSha: '7654321',
+      date: '2026-11-05',
+      subject: 'chore: mention TASK_2026_101 in body',
+      prNumber: null,
+      kind: 'implementation' as const,
+    };
+
+    const mergedEvidence = evidenceOf([
+      [
+        'TASK_2026_100',
+        { taskId: 'TASK_2026_100', verdict: 'merged', strength: 'strong', commits: [commitStrong], mergedBy: commitStrong },
+      ],
+      [
+        'TASK_2026_101',
+        { taskId: 'TASK_2026_101', verdict: 'merged', strength: 'weak', commits: [commitWeak], mergedBy: commitWeak },
+      ],
+      [
+        'TASK_2026_106',
+        { taskId: 'TASK_2026_106', verdict: 'merged', strength: 'strong', commits: [commitStrong], mergedBy: commitStrong },
+      ],
+    ]);
+
+    const { fs, port, service } = makeHarness({ queueCap: 10, hookEnabled: true }, mergedEvidence);
+    const seedFiles: Record<string, string> = {
+      TASK_2026_100: strongInReview,
+      TASK_2026_101: weakBacklog,
+      TASK_2026_102: supersededOld,
+      TASK_2026_103: artifactContradicted,
+      TASK_2026_104: oldNoEvidence,
+      TASK_2026_105: successor,
+      TASK_2026_106: alreadyArchived,
+    };
+    for (const [id, raw] of Object.entries(seedFiles)) {
+      await fs.writeFile(carrierPath(OPEN, id), raw);
+    }
+    await fs.writeFile(path.join(OPEN, '.ptah', 'specs', 'TASK_2026_103', 'test-report.md'), '# passed\n');
+    fs.writeFile.mockClear();
+
+    const planned = await service.plan(OPEN);
+    expect(planned.ok).toBe(true);
+    if (!planned.ok) return;
+
+    // 0e.3: preview never mutates anything.
+    expect(fs.writeFile).not.toHaveBeenCalled();
+    expect(port.prepare).not.toHaveBeenCalled();
+    expect(planned.value.commitsRead).toBe(42);
+    // All retirement rows defaultSelected: false -> 0 default close-out runs.
+    expect(planned.value.plannedCloseOutRuns).toBe(0);
+
+    // Age-only task (104), successor (105) and already-archived (106) are not candidates.
+    // Remaining candidates ordered oldest-first by ageDays: 103 (Jul), 102 (Aug), 101 (Sep), 100 (Oct).
+    expect(planned.value.rows.map((r) => r.id)).toEqual([
+      'artifacts:TASK_2026_103',
+      'superseded:TASK_2026_102',
+      'merged:TASK_2026_101',
+      'merged:TASK_2026_100',
+    ]);
+    expect(planned.value.rows.every((r) => r.defaultSelected === false && r.proposedText === null)).toBe(true);
+
+    const strongRow = planned.value.rows.find((r) => r.id === 'merged:TASK_2026_100');
+    expect(strongRow).toMatchObject({
+      kind: 'merged',
+      changes: ['+ archive tag'],
+      becomesTerminal: false,
+      defaultSelected: false,
+      proposedText: null,
+      evidence: { kind: 'merged', strength: 'strong', shortSha: '1234567', prNumber: 1700 },
+    });
+
+    const weakRow = planned.value.rows.find((r) => r.id === 'merged:TASK_2026_101');
+    expect(weakRow).toMatchObject({
+      kind: 'merged',
+      changes: ['status: backlog → cancelled', '+ archive tag'],
+      becomesTerminal: true,
+      evidence: { kind: 'merged', strength: 'weak', shortSha: '7654321', prNumber: null },
+    });
+
+    const supRow = planned.value.rows.find((r) => r.id === 'superseded:TASK_2026_102');
+    expect(supRow).toMatchObject({
+      kind: 'superseded',
+      changes: ['status: backlog → cancelled', '+ superseded_by: TASK_2026_105', '+ archive tag'],
+      becomesTerminal: true,
+      evidence: {
+        kind: 'superseded',
+        supersededBy: 'TASK_2026_105',
+        supersededByTitle: 'Newer successor',
+        relation: 'duplicates',
+      },
+    });
+
+    const artRow = planned.value.rows.find((r) => r.id === 'artifacts:TASK_2026_103');
+    expect(artRow).toMatchObject({
+      kind: 'artifacts',
+      changes: ['status: backlog → cancelled', '+ archive tag'],
+      becomesTerminal: true,
+      evidence: { kind: 'artifacts', artifacts: ['test-report.md'] },
+    });
+
+    // Apply only a deselected subset: strong-merged (100) + superseded (102); skip 101 and 103.
+    port.prepare.mockImplementationOnce(async () => {
+      for (const [id, raw] of Object.entries(seedFiles)) {
+        await fs.writeFile(carrierPath(WORKTREE, id), raw);
+      }
+      return {
+        mainRoot: OPEN, base: 'main', baseSha: 'b'.repeat(40),
+        branch: `chore/task-hygiene-${STAMP}`, worktreePath: WORKTREE, stamp: STAMP, token: Symbol('ret'),
+      };
+    });
+    const beforeOpen = snapshotOpen(fs);
+
+    const applied = await service.apply(OPEN, planned.value.planId, [
+      'merged:TASK_2026_100',
+      'superseded:TASK_2026_102',
+    ]);
+
+    expect(applied.ok).toBe(true);
+    if (!applied.ok) return;
+    expect(applied.value.applied.map((a) => a.rowId)).toEqual([
+      'merged:TASK_2026_100',
+      'superseded:TASK_2026_102',
+    ]);
+    // Open checkout untouched; no folder deleted or moved (0e.10).
+    expect(snapshotOpen(fs)).toEqual(beforeOpen);
+    expect(fs.delete).not.toHaveBeenCalled();
+    expect(fs.rename).not.toHaveBeenCalled();
+
+    // Strong-merged in_review: status untouched, archive label added, body preserved (0e.4, F9.1).
+    const strongWritten = await fs.readFile(carrierPath(WORKTREE, 'TASK_2026_100'));
+    const strongParsed = parseTaskFile('TASK_2026_100', strongWritten);
+    expect(strongParsed.kind).toBe('task');
+    if (strongParsed.kind === 'task') {
+      expect(strongParsed.task.status).toBe('in_review');
+      expect(strongParsed.task.labels).toEqual(['backend', 'archived']);
+      expect(strongParsed.task.archived).toBe(true);
+      expect(strongParsed.task).not.toHaveProperty('supersededBy');
+    }
+    expect(strongWritten.endsWith('Review body stays verbatim.\n')).toBe(true);
+
+    // Superseded: status cancelled, superseded_by set, archive label added, body preserved (0e.4).
+    const supWritten = await fs.readFile(carrierPath(WORKTREE, 'TASK_2026_102'));
+    const supParsed = parseTaskFile('TASK_2026_102', supWritten);
+    expect(supParsed.kind).toBe('task');
+    if (supParsed.kind === 'task') {
+      expect(supParsed.task.status).toBe('cancelled');
+      expect(supParsed.task.supersededBy).toBe('TASK_2026_105');
+      expect(supParsed.task.labels).toEqual(['archived']);
+      expect(supParsed.task.archived).toBe(true);
+    }
+    expect(supWritten.endsWith('Old body.\n')).toBe(true);
+
+    // Deselected rows stay untouched in the worktree too.
+    expect(await fs.readFile(carrierPath(WORKTREE, 'TASK_2026_101'))).toBe(weakBacklog);
+
+    // Trailers record prior status for both archive-only and cancel+archive rows.
+    expect(port.commit).toHaveBeenCalledWith(
+      expect.anything(),
+      ['.ptah/specs/TASK_2026_100/task.md', '.ptah/specs/TASK_2026_102/task.md'],
+      expect.stringContaining('Ptah-Hygiene: TASK_2026_100 merged from=in_review'),
+    );
+    expect(port.commit).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.stringContaining('Ptah-Hygiene: TASK_2026_102 superseded from=backlog'),
+    );
+  });
+
+  it('caps terminal retirements under queueCap while allowing archive-only strong-merged rows through (X1.2, R1)', async () => {
+    const commitStrong = {
+      shortSha: 'aaaa111', date: '2026-11-10', subject: 'feat: TASK_2026_200', prNumber: 1, kind: 'implementation' as const,
+    };
+    const commitWeak = {
+      shortSha: 'bbbb222', date: '2026-11-10', subject: 'fix: mention', prNumber: null, kind: 'implementation' as const,
+    };
+    const mergedEvidence = evidenceOf([
+      ['TASK_2026_200', { taskId: 'TASK_2026_200', verdict: 'merged', strength: 'strong', commits: [commitStrong], mergedBy: commitStrong }],
+      ['TASK_2026_201', { taskId: 'TASK_2026_201', verdict: 'merged', strength: 'weak', commits: [commitWeak], mergedBy: commitWeak }],
+      ['TASK_2026_202', { taskId: 'TASK_2026_202', verdict: 'merged', strength: 'weak', commits: [commitWeak], mergedBy: commitWeak }],
+    ]);
+    const { fs, port, service } = makeHarness({ queueCap: 1, hookEnabled: true }, mergedEvidence);
+    const files: Record<string, string> = {
+      TASK_2026_200: '---\nid: TASK_2026_200\nstatus: in_review\ntitle: Strong\ncreated: 2026-10-01T00:00:00.000Z\n---\n',
+      TASK_2026_201: '---\nid: TASK_2026_201\nstatus: backlog\ntitle: Weak older\ncreated: 2026-08-01T00:00:00.000Z\n---\n',
+      TASK_2026_202: '---\nid: TASK_2026_202\nstatus: backlog\ntitle: Weak newer\ncreated: 2026-11-01T00:00:00.000Z\n---\n',
+    };
+    for (const [id, raw] of Object.entries(files)) {
+      await fs.writeFile(carrierPath(OPEN, id), raw);
+    }
+    const planned = await service.plan(OPEN);
+    if (!planned.ok) throw new Error('plan failed');
+
+    port.prepare.mockImplementationOnce(async () => {
+      for (const [id, raw] of Object.entries(files)) {
+        await fs.writeFile(carrierPath(WORKTREE, id), raw);
+      }
+      return {
+        mainRoot: OPEN, base: 'main', baseSha: 'b'.repeat(40),
+        branch: `chore/task-hygiene-${STAMP}`, worktreePath: WORKTREE, stamp: STAMP, token: Symbol('cap'),
+      };
+    });
+
+    const applied = await service.apply(OPEN, planned.value.planId, [
+      'merged:TASK_2026_200',
+      'merged:TASK_2026_201',
+      'merged:TASK_2026_202',
+    ]);
+
+    expect(applied.ok).toBe(true);
+    if (!applied.ok) return;
+    // Strong-merged (200, becomesTerminal: false) + oldest weak-merged (201) apply; newer weak-merged (202) is capped.
+    expect(applied.value.applied.map((a) => a.rowId)).toEqual(['merged:TASK_2026_200', 'merged:TASK_2026_201']);
+    expect(applied.value.skipped).toEqual([
+      expect.objectContaining({ rowId: 'merged:TASK_2026_202', reason: 'queue-cap' }),
+    ]);
   });
 });

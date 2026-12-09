@@ -30,15 +30,26 @@ import {
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
   CARRIER_FILE,
+  TASK_STATUSES,
+  isSingleTaskPathSegment,
+  type DoctorBatchEvidence,
   type DoctorBatchItemOutcome,
   type DoctorBatchPlan,
   type DoctorBatchResult,
   type DoctorBatchRow,
+  type TaskSpecSummary,
   type TaskStatus,
   type TasksHygieneError,
   type TasksHygieneErrorCode,
 } from '@ptah-extension/shared';
 import { normalizeWorkspaceRoot } from '../normalize-workspace-root';
+import {
+  ARCHIVED_LABEL,
+  hasArchivedLabel,
+  parseTaskFile,
+  updateFrontmatter,
+  type TaskFrontmatter,
+} from '../task-frontmatter';
 import {
   TaskDoctorService,
   type AdoptAction,
@@ -46,6 +57,8 @@ import {
 } from '../task-doctor.service';
 import { TaskWriterService } from '../task-writer.service';
 import { TASK_SPECS_TOKENS } from '../di/tokens';
+import type { GitMergedEvidenceService } from '../git-evidence/git-merged-evidence.service';
+import { evidenceForTask } from '../git-evidence/git-evidence-classifier';
 import {
   HYGIENE_STAMP_RE,
   HYGIENE_TRAILER_KEY,
@@ -63,8 +76,18 @@ export const HYGIENE_PLAN_TTL_MS = 15 * 60_000;
 const MAX_HELD_PLANS = 8;
 const DAY_MS = 86_400_000;
 const TERMINAL: ReadonlySet<TaskStatus> = new Set<TaskStatus>(['done', 'cancelled']);
+const VALID_STATUSES: ReadonlySet<string> = new Set<string>(TASK_STATUSES);
 /** `Ptah-Hygiene: <taskId> <kind> from=<status>` — the value part. */
-const TRAILER_VALUE_RE = /^\S+ (repair|adopt|merged|superseded|artifacts) from=\S+$/;
+const TRAILER_VALUE_RE = /^\S+ (repair|adopt|merged|superseded|artifacts|restore) from=\S+$/;
+
+/** Retirement mutation planned for one carrier; applied with `notify: false`. */
+interface RetireProposal {
+  currentText: string;
+  /** `null` for strong-merged archive-only rows (status stays untouched, U3/F9.1). */
+  nextStatus: 'cancelled' | null;
+  supersededBy?: string;
+  labels: readonly string[];
+}
 
 /** A planned row plus the bytes apply needs; never leaves this service. */
 interface HeldRow {
@@ -74,6 +97,7 @@ interface HeldRow {
   fromStatus: string;
   repair?: CarrierRepairProposal;
   adopt?: AdoptAction;
+  retire?: RetireProposal;
 }
 
 interface HeldPlan {
@@ -130,6 +154,67 @@ function repairChanges(proposal: CarrierRepairProposal): string[] {
   return changes;
 }
 
+function parseTaskIdOrder(folderName: string): readonly [number, number] | null {
+  const match = /^TASK_(\d{4})_(\d+)(?:_|$)/.exec(folderName);
+  if (!match) return null;
+  return [Number(match[1]), Number(match[2])];
+}
+
+function isLaterTask(later: TaskSpecSummary, earlier: TaskSpecSummary): boolean {
+  const laterTs = later.created ? Date.parse(later.created) : Number.NaN;
+  const earlierTs = earlier.created ? Date.parse(earlier.created) : Number.NaN;
+  if (!Number.isNaN(laterTs) && !Number.isNaN(earlierTs) && laterTs !== earlierTs) {
+    return laterTs > earlierTs;
+  }
+  const a = parseTaskIdOrder(later.folderName);
+  const b = parseTaskIdOrder(earlier.folderName);
+  if (a && b) {
+    return a[0] !== b[0] ? a[0] > b[0] : a[1] > b[1];
+  }
+  return false;
+}
+
+function findSuccessor(
+  candidate: TaskSpecSummary,
+  tasks: readonly TaskSpecSummary[],
+): { successor: TaskSpecSummary; relation: 'duplicates' | 'relates_to' } | null {
+  let best: { successor: TaskSpecSummary; relation: 'duplicates' | 'relates_to' } | null = null;
+  for (const other of tasks) {
+    if (other.folderName === candidate.folderName) continue;
+    if (other.archived || other.status === 'cancelled') continue;
+    let relation: 'duplicates' | 'relates_to' | null = null;
+    if (other.duplicates.includes(candidate.folderName)) relation = 'duplicates';
+    else if (other.relatesTo.includes(candidate.folderName)) relation = 'relates_to';
+    if (relation === null) continue;
+    if (!isLaterTask(other, candidate)) continue;
+    if (best === null) {
+      best = { successor: other, relation };
+      continue;
+    }
+    // Prefer `duplicates` over `relates_to`, then newer task, then lexical id.
+    if (best.relation !== relation) {
+      if (relation === 'duplicates') best = { successor: other, relation };
+      continue;
+    }
+    if (
+      isLaterTask(other, best.successor) ||
+      (!isLaterTask(best.successor, other) && other.folderName.localeCompare(best.successor.folderName) > 0)
+    ) {
+      best = { successor: other, relation };
+    }
+  }
+  return best;
+}
+
+function extractContradictionArtifacts(message: string): string[] {
+  const match = /declares 'backlog' but holds (.+?) —/.exec(message);
+  if (!match) return [];
+  return match[1]
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
 @injectable()
 export class TaskHygieneBatchService {
   private readonly plans = new Map<string, HeldPlan>();
@@ -149,6 +234,8 @@ export class TaskHygieneBatchService {
     private readonly writer: TaskWriterService,
     @inject(TASK_HYGIENE_GIT_PORT)
     private readonly git: TaskHygieneGitPort,
+    @inject(TASK_SPECS_TOKENS.GIT_MERGED_EVIDENCE, { isOptional: true })
+    private readonly mergedEvidence: Pick<GitMergedEvidenceService, 'read'> | null = null,
   ) {}
 
   // -------------------------------------------------------------------------
@@ -165,7 +252,9 @@ export class TaskHygieneBatchService {
     }
 
     const held = new Map<string, HeldRow>();
+    const claimed = new Set<string>();
     let openTasksChecked: number;
+    let commitsRead = 0;
     try {
       const specsDir = path.join(openRoot, '.ptah', 'specs');
       openTasksChecked = await this.countTaskFolders(specsDir);
@@ -193,6 +282,7 @@ export class TaskHygieneBatchService {
           proposedText: proposal.proposedText,
           ageDays: await this.ageDays(path.join(specsDir, proposal.folderName, CARRIER_FILE)),
         };
+        claimed.add(proposal.folderName);
         held.set(row.id, {
           row,
           folderName: proposal.folderName,
@@ -222,7 +312,149 @@ export class TaskHygieneBatchService {
           proposedText: null,
           ageDays: await this.ageDays(path.join(specsDir, action.folderName)),
         };
+        claimed.add(action.folderName);
         held.set(row.id, { row, folderName: action.folderName, fromStatus: 'none', adopt: action });
+      }
+
+      // 0e retirement rows (Comp 12): merged evidence, explicit later
+      // successor, and doctor `status_contradicted_by_artifacts`. Age orders
+      // only and never creates a candidate. All retirement rows start
+      // unselected (`defaultSelected: false`, U1 / 0e.11).
+      const parsedTasks = await this.readParsedTasks(specsDir);
+      const allTasks = [...parsedTasks.values()].map((entry) => entry.task);
+
+      // 1. 0b merged evidence on any non-terminal, non-archived carrier.
+      if (this.mergedEvidence) {
+        const evidenceResult = await this.mergedEvidence.read(openRoot);
+        if (evidenceResult.ok) {
+          commitsRead = evidenceResult.snapshot.commitsRead;
+          for (const [folderName, { task, raw }] of parsedTasks) {
+            if (claimed.has(folderName) || task.archived || TERMINAL.has(task.status)) continue;
+            const ev = evidenceForTask(evidenceResult.snapshot, folderName);
+            if (!ev || ev.verdict !== 'merged' || ev.strength === null) continue;
+            const commit = ev.mergedBy ?? ev.commits[0];
+            if (!commit) continue;
+            const isStrong = ev.strength === 'strong';
+            const evidence: DoctorBatchEvidence = {
+              kind: 'merged',
+              strength: ev.strength,
+              shortSha: commit.shortSha,
+              date: commit.date,
+              subject: commit.subject,
+              prNumber: commit.prNumber,
+            };
+            const row: DoctorBatchRow = {
+              id: `merged:${folderName}`,
+              kind: 'merged',
+              taskId: folderName,
+              title: task.title,
+              evidence,
+              changes: isStrong
+                ? ['+ archive tag']
+                : [`status: ${task.status} → cancelled`, '+ archive tag'],
+              becomesTerminal: !isStrong,
+              defaultSelected: false,
+              proposedText: null,
+              ageDays: await this.taskAgeDays(task, path.join(specsDir, folderName, CARRIER_FILE)),
+            };
+            claimed.add(folderName);
+            held.set(row.id, {
+              row,
+              folderName,
+              fromStatus: task.status,
+              retire: {
+                currentText: raw,
+                nextStatus: isStrong ? null : 'cancelled',
+                labels: [...task.labels],
+              },
+            });
+          }
+        } else {
+          // degradation-audit: reported — merged evidence failed; logged and
+          // planning continues with repair, adopt, superseded and artifacts rows.
+          this.logger.warn('[task-specs] hygiene plan git merged evidence unavailable', {
+            code: evidenceResult.error.code,
+            message: evidenceResult.error.message,
+          });
+        }
+      }
+
+      // 2. Explicit successor detection: a later non-cancelled, non-archived
+      //    task names the candidate in `duplicates` or `relates_to`.
+      for (const [folderName, { task, raw }] of parsedTasks) {
+        if (claimed.has(folderName) || task.archived || TERMINAL.has(task.status)) continue;
+        const found = findSuccessor(task, allTasks);
+        if (!found) continue;
+        const evidence: DoctorBatchEvidence = {
+          kind: 'superseded',
+          supersededBy: found.successor.folderName,
+          supersededByTitle: found.successor.title,
+          relation: found.relation,
+        };
+        const row: DoctorBatchRow = {
+          id: `superseded:${folderName}`,
+          kind: 'superseded',
+          taskId: folderName,
+          title: task.title,
+          evidence,
+          changes: [
+            `status: ${task.status} → cancelled`,
+            `+ superseded_by: ${found.successor.folderName}`,
+            '+ archive tag',
+          ],
+          becomesTerminal: true,
+          defaultSelected: false,
+          proposedText: null,
+          ageDays: await this.taskAgeDays(task, path.join(specsDir, folderName, CARRIER_FILE)),
+        };
+        claimed.add(folderName);
+        held.set(row.id, {
+          row,
+          folderName,
+          fromStatus: task.status,
+          retire: {
+            currentText: raw,
+            nextStatus: 'cancelled',
+            supersededBy: found.successor.folderName,
+            labels: [...task.labels],
+          },
+        });
+      }
+
+      // 3. Doctor `status_contradicted_by_artifacts` warnings.
+      for (const warning of doctorPlan.plan.warnings) {
+        if (warning.code !== 'status_contradicted_by_artifacts') continue;
+        const entry = parsedTasks.get(warning.folderName);
+        if (!entry) continue;
+        const { task, raw } = entry;
+        if (claimed.has(warning.folderName) || task.archived || TERMINAL.has(task.status)) continue;
+        const evidence: DoctorBatchEvidence = {
+          kind: 'artifacts',
+          artifacts: extractContradictionArtifacts(warning.message),
+        };
+        const row: DoctorBatchRow = {
+          id: `artifacts:${warning.folderName}`,
+          kind: 'artifacts',
+          taskId: warning.folderName,
+          title: task.title,
+          evidence,
+          changes: [`status: ${task.status} → cancelled`, '+ archive tag'],
+          becomesTerminal: true,
+          defaultSelected: false,
+          proposedText: null,
+          ageDays: await this.taskAgeDays(task, path.join(specsDir, warning.folderName, CARRIER_FILE)),
+        };
+        claimed.add(warning.folderName);
+        held.set(row.id, {
+          row,
+          folderName: warning.folderName,
+          fromStatus: task.status,
+          retire: {
+            currentText: raw,
+            nextStatus: 'cancelled',
+            labels: [...task.labels],
+          },
+        });
       }
     } catch (error: unknown) {
       this.logger.error(
@@ -257,7 +489,7 @@ export class TaskHygieneBatchService {
         planId,
         base: base.base,
         baseSha: base.baseSha,
-        commitsRead: 0,
+        commitsRead,
         openTasksChecked,
         rows,
         targetRoot: path.join(targetWorktree, '.ptah', 'specs'),
@@ -439,6 +671,139 @@ export class TaskHygieneBatchService {
     }
   }
 
+  // -------------------------------------------------------------------------
+  // restore — one-row hygiene batch for one archived/retired task (0e.9, F9.2)
+  // -------------------------------------------------------------------------
+
+  async restore(
+    workspaceRoot: string,
+    taskId: string,
+  ): Promise<HygieneOutcome<{ taskId: string; status: TaskStatus; statusInferred: boolean }>> {
+    if (!isSingleTaskPathSegment(taskId)) {
+      return fail('SCAN_FAILED', 'Task id must be a single folder name.');
+    }
+    const openRoot = normalizeWorkspaceRoot(workspaceRoot);
+    const stamp = this.reserveStamp();
+    let prepared: PreparedHygieneWorktree;
+    try {
+      prepared = await this.git.prepare(openRoot, stamp);
+    } catch (error: unknown) {
+      this.reservedStamps.delete(stamp);
+      return this.gitFailure(error, 'PREPARE_FAILED', 'Could not create the hygiene worktree.');
+    }
+
+    const abortAndFail = async (
+      code: TasksHygieneErrorCode,
+      message: string,
+    ): Promise<HygieneOutcome<{ taskId: string; status: TaskStatus; statusInferred: boolean }>> => {
+      try {
+        await this.git.abortPrepared(prepared);
+        this.reservedStamps.delete(prepared.stamp);
+      } catch (abortErr: unknown) {
+        this.logger.error(
+          '[task-specs] hygiene restore rollback refused; worktree left in place',
+          abortErr instanceof Error ? abortErr : new Error(String(abortErr)),
+        );
+      }
+      return fail(code, message);
+    };
+
+    const carrier = path.join(prepared.worktreePath, '.ptah', 'specs', taskId, CARRIER_FILE);
+    let raw: string;
+    try {
+      if (!(await this.fs.exists(carrier))) {
+        return await abortAndFail('SCAN_FAILED', `Task '${taskId}' is not on the base branch.`);
+      }
+      raw = await this.fs.readFile(carrier);
+    } catch (error: unknown) {
+      this.logger.error(
+        '[task-specs] hygiene restore read failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      return await abortAndFail('SCAN_FAILED', 'Could not read task.md.');
+    }
+
+    const parsed = parseTaskFile(taskId, raw);
+    if (parsed.kind !== 'task') {
+      return await abortAndFail('SCAN_FAILED', `Task '${taskId}' has an unreadable carrier.`);
+    }
+    const currentStatus = parsed.task.status;
+    if (!hasArchivedLabel(parsed.task.labels) && parsed.task.supersededBy === undefined) {
+      return await abortAndFail('SCAN_FAILED', `Task '${taskId}' is neither archived nor superseded.`);
+    }
+
+    // F9.2: only rewrite status when the carrier is currently `cancelled`.
+    let nextStatus: TaskStatus = currentStatus;
+    let statusInferred = false;
+    if (currentStatus === 'cancelled') {
+      let trailer: Awaited<ReturnType<TaskHygieneGitPort['latestHygieneTrailer']>>;
+      try {
+        trailer = await this.git.latestHygieneTrailer(prepared.mainRoot, taskId);
+      } catch (error: unknown) {
+        await abortAndFail('GIT_HISTORY_UNREADABLE', 'Could not read git history.');
+        return this.gitFailure(error, 'GIT_HISTORY_UNREADABLE', 'Could not read git history.');
+      }
+      const candidate = trailer?.fromStatus;
+      if (candidate !== undefined && VALID_STATUSES.has(candidate) && candidate !== 'cancelled') {
+        nextStatus = candidate as TaskStatus;
+      } else {
+        nextStatus = 'backlog';
+        statusInferred = true;
+      }
+    }
+
+    const nextLabels = parsed.task.labels.filter((l) => l.toLowerCase() !== ARCHIVED_LABEL);
+    const patch: Partial<TaskFrontmatter> = { updated: new Date().toISOString() };
+    const remove: string[] = ['superseded_by'];
+    if (currentStatus === 'cancelled') {
+      patch.status = nextStatus;
+      if (statusInferred) patch.status_inferred = true;
+    }
+    if (nextLabels.length > 0) {
+      patch.labels = nextLabels;
+    } else {
+      remove.push('labels');
+    }
+
+    const nextRaw = updateFrontmatter(raw, patch, { remove });
+    const written = await this.writer.replaceCarrier(
+      prepared.worktreePath,
+      taskId,
+      raw,
+      nextRaw,
+      { notify: false },
+    );
+    if (!written.success) {
+      return await abortAndFail('SCAN_FAILED', written.error.message);
+    }
+
+    const relPath = ['.ptah', 'specs', taskId, CARRIER_FILE].join('/');
+    const trailerLine = `${HYGIENE_TRAILER_KEY}: ${taskId} restore from=${currentStatus}`;
+    const message = `${hygieneCommitSubject(stamp)}\n\n${trailerLine}\n`;
+    try {
+      const { commitSha } = await this.git.commit(prepared, [relPath], message);
+      this.batches.set(stamp, { mainRoot: prepared.mainRoot, commitSha });
+      this.logger.info('[task-specs] hygiene restore committed', {
+        batchId: stamp,
+        branch: prepared.branch,
+        commitSha,
+        taskId,
+        fromStatus: currentStatus,
+        status: nextStatus,
+        statusInferred,
+      });
+    } catch (error: unknown) {
+      this.logger.error(
+        '[task-specs] hygiene restore commit failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      await abortAndFail('COMMIT_FAILED', 'The restore commit failed.');
+      return this.gitFailure(error, 'COMMIT_FAILED', 'The restore commit failed.');
+    }
+
+    return { ok: true, value: { taskId, status: nextStatus, statusInferred } };
+  }
+
   /**
    * Re-derive a batch from its stamp (works after a restart, F16). The commit
    * must carry the host subject for that stamp and well-formed trailers; for
@@ -537,6 +902,38 @@ export class TaskHygieneBatchService {
             return { status: 'skipped', reason: 'not-on-base', message: 'The folder is not on the base branch.' };
           default:
             return { status: 'failed', reason: 'write-failed', message: adopted.error.message };
+        }
+      }
+      if (held.retire) {
+        const nextLabels = hasArchivedLabel(held.retire.labels)
+          ? [...held.retire.labels]
+          : [...held.retire.labels, ARCHIVED_LABEL];
+        const patch: Partial<TaskFrontmatter> = {
+          labels: nextLabels,
+          updated: new Date().toISOString(),
+        };
+        if (held.retire.nextStatus !== null) {
+          patch.status = held.retire.nextStatus;
+        }
+        if (held.retire.supersededBy !== undefined) {
+          patch.superseded_by = held.retire.supersededBy;
+        }
+        const nextRaw = updateFrontmatter(held.retire.currentText, patch);
+        const written = await this.writer.replaceCarrier(
+          worktreeRoot,
+          held.folderName,
+          held.retire.currentText,
+          nextRaw,
+          { notify: false },
+        );
+        if (written.success) return { status: 'applied' };
+        switch (written.error.code) {
+          case 'TASK_CONFLICT':
+            return { status: 'skipped', reason: 'changed-since-preview', message: 'task.md on the base branch differs from the preview.' };
+          case 'TASK_NOT_FOUND':
+            return { status: 'skipped', reason: 'not-on-base', message: 'task.md is not on the base branch.' };
+          default:
+            return { status: 'failed', reason: 'write-failed', message: written.error.message };
         }
       }
       return { status: 'failed', reason: 'write-failed', message: 'Nothing to write for this row.' };
@@ -639,6 +1036,45 @@ export class TaskHygieneBatchService {
       this.plans.delete(oldest);
       if (plan) this.reservedStamps.delete(plan.stamp);
     }
+  }
+
+  private async readParsedTasks(
+    specsDir: string,
+  ): Promise<Map<string, { task: TaskSpecSummary; raw: string }>> {
+    const out = new Map<string, { task: TaskSpecSummary; raw: string }>();
+    if (!(await this.fs.exists(specsDir))) return out;
+    const entries = await this.fs.readDirectory(specsDir);
+    const folders = entries
+      .filter((e) => e.type === FileType.Directory && e.name.startsWith('TASK_'))
+      .map((e) => e.name)
+      .sort();
+    const knownFolders = new Set(folders);
+    for (const folderName of folders) {
+      const carrier = path.join(specsDir, folderName, CARRIER_FILE);
+      if (!(await this.fs.exists(carrier))) continue;
+      let raw: string;
+      try {
+        raw = await this.fs.readFile(carrier);
+      } catch {
+        continue;
+      }
+      const parsed = parseTaskFile(folderName, raw, { knownFolders });
+      if (parsed.kind === 'task') {
+        out.set(folderName, { task: parsed.task, raw });
+      }
+    }
+    return out;
+  }
+
+  private async taskAgeDays(task: TaskSpecSummary, carrierFilePath: string): Promise<number> {
+    const stamp = task.updated ?? task.created;
+    if (stamp) {
+      const parsed = Date.parse(stamp);
+      if (!Number.isNaN(parsed)) {
+        return Math.max(0, Math.floor((Date.now() - parsed) / DAY_MS));
+      }
+    }
+    return this.ageDays(carrierFilePath);
   }
 
   private async countTaskFolders(specsDir: string): Promise<number> {

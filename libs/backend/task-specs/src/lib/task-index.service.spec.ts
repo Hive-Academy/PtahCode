@@ -2418,7 +2418,8 @@ describe('TaskIndexService restart without a full scan (TASK_2026_2416, 0a.6)', 
 
   it('lists the excluded folders the previous session wrote', async () => {
     const db = new DatabaseSync(':memory:');
-    for (const version of [29, 31, 91]) {
+    // 93 adds task_specs.superseded_by, which the store now writes (TASK_2026_2412 P4).
+    for (const version of [29, 31, 91, 93]) {
       db.exec(MIGRATIONS.find((m) => m.version === version)?.sql ?? '');
     }
     const root = normalizeWorkspaceRoot(ROOT);

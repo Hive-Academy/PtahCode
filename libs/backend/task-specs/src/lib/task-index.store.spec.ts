@@ -40,7 +40,7 @@ function makeLogger(): Logger {
  * schema no shipped database ever has, and every metadata assertion below would
  * fail on a missing column rather than on the behaviour it means to test.
  */
-const taskSpecsDdl = [29, 31, 91]
+const taskSpecsDdl = [29, 31, 91, 93]
   .map((version) => MIGRATIONS.find((m) => m.version === version)?.sql ?? '')
   .join('\n');
 
@@ -485,6 +485,34 @@ function runContract(makeStore: () => ITaskIndexStore): void {
     store.listByWorkspace(ROOT)[0].labels.push('MUTATED');
 
     expect(store.listByWorkspace(ROOT)[0].labels).toEqual(['x']);
+  });
+
+  it('round-trips superseded_by and the derived archived flag (0e, migration 0093)', () => {
+    const store = makeStore();
+    store.replaceWorkspace(
+      ROOT,
+      [
+        {
+          ...task({ id: 'TASK_2026_074', status: 'cancelled', labels: ['archived'] }),
+          supersededBy: 'TASK_2026_075',
+          archived: true,
+        },
+        task({ id: 'TASK_2026_075', created: '2026-07-13T00:00:00.000Z' }),
+      ],
+      [],
+    );
+    const byId = (id: string) => store.listByWorkspace(ROOT).find((row) => row.id === id);
+
+    expect(byId('TASK_2026_074')?.supersededBy).toBe('TASK_2026_075');
+    expect(byId('TASK_2026_074')?.archived).toBe(true);
+    // Never retired: absent keys, not null/false, so older summaries compare equal.
+    expect(byId('TASK_2026_075')).not.toHaveProperty('supersededBy');
+    expect(byId('TASK_2026_075')).not.toHaveProperty('archived');
+
+    // A restore clears both on the next upsert.
+    store.upsertMany(ROOT, [task({ id: 'TASK_2026_074', status: 'in_progress' })]);
+    expect(byId('TASK_2026_074')).not.toHaveProperty('supersededBy');
+    expect(byId('TASK_2026_074')).not.toHaveProperty('archived');
   });
 }
 

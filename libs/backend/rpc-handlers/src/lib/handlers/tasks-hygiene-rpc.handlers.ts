@@ -6,7 +6,9 @@
  *                          worktree, committed once; pushes
  *                          `tasks:hygieneProgress` while it runs
  *   - tasks:hygieneUndo  - user-clicked Undo of a committed, unpublished batch
- *   - tasks:hygieneDiff  - the batch commit's patch ("View changes")
+ *   - tasks:hygieneDiff    - the batch commit's patch ("View changes")
+ *   - tasks:hygieneRestore - restore one archived/retired task on its own
+ *                            hygiene branch (0e.9)
  *
  * Every method Zod-parses params with the schemas in `@ptah-extension/shared`
  * and resolves the root to the OPEN folder only (D17): a caller-supplied root
@@ -30,6 +32,7 @@ import {
   TasksHygieneApplyParamsSchema,
   TasksHygieneDiffParamsSchema,
   TasksHygienePlanParamsSchema,
+  TasksHygieneRestoreParamsSchema,
   TasksHygieneUndoParamsSchema,
   type RpcMethodName,
   type TasksHygieneApplyParams,
@@ -39,6 +42,8 @@ import {
   type TasksHygienePlanParams,
   type TasksHygienePlanResult,
   type TasksHygieneProgressEvent,
+  type TasksHygieneRestoreParams,
+  type TasksHygieneRestoreResult,
   type TasksHygieneUndoParams,
   type TasksHygieneUndoResult,
 } from '@ptah-extension/shared';
@@ -52,6 +57,7 @@ export class TasksHygieneRpcHandlers {
     'tasks:hygieneApply',
     'tasks:hygieneUndo',
     'tasks:hygieneDiff',
+    'tasks:hygieneRestore',
   ] as const satisfies readonly RpcMethodName[];
 
   constructor(
@@ -116,6 +122,22 @@ export class TasksHygieneRpcHandlers {
             ok: true as const,
             files: value.files,
             truncated: value.truncated,
+          })),
+        );
+      },
+    );
+
+    this.rpcHandler.registerMethod<TasksHygieneRestoreParams, TasksHygieneRestoreResult>(
+      'tasks:hygieneRestore',
+      async (params) => {
+        const parsed = this.parse(TasksHygieneRestoreParamsSchema, params);
+        const root = this.resolveRoot(parsed.workspaceRoot);
+        return this.guard('tasks:hygieneRestore', async () =>
+          this.toWire(await this.hygiene.restore(root, parsed.taskId), (value) => ({
+            ok: true as const,
+            taskId: value.taskId,
+            status: value.status,
+            statusInferred: value.statusInferred,
           })),
         );
       },

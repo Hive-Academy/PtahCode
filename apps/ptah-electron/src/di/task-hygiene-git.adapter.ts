@@ -50,6 +50,7 @@ type GitRunner = Parameters<typeof readManagedWorktrees>[1];
 export const HYGIENE_SHOW_MAX_BYTES = 256 * 1024;
 const COMMIT_OUTPUT_TAIL_BYTES = 64 * 1024;
 const SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+const TASK_ID_RE = /^[A-Za-z0-9._-]+$/;
 const SPECS_PREFIX = '.ptah/specs/';
 
 export interface TaskHygieneGitAdapterDeps {
@@ -113,6 +114,15 @@ export function parseHygieneMessage(body: string): { subject: string; trailers: 
     .filter((line) => line.startsWith(prefix))
     .map((line) => line.slice(prefix.length).trim());
   return { subject, trailers };
+}
+
+/** Parse one `Ptah-Hygiene:` trailer value (`<taskId> <kind> from=<status>`). */
+export function parseHygieneTrailer(
+  value: string,
+): { taskId: string; kind: string; fromStatus: string } | null {
+  const match = /^(\S+)\s+(\S+)\s+from=(\S+)$/.exec(value.trim());
+  if (!match) return null;
+  return { taskId: match[1], kind: match[2], fromStatus: match[3] };
 }
 
 export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
@@ -194,6 +204,50 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
   closeOutPolicy(): HygieneCloseOutPolicy {
     const settings = this.deps.readSettings();
     return { queueCap: settings.queueCap, hookEnabled: settings.enabled };
+  }
+
+  async latestHygieneTrailer(
+    mainRoot: string,
+    taskId: string,
+  ): Promise<{ commitSha: string; kind: string; fromStatus: string } | null> {
+    if (!TASK_ID_RE.test(taskId) || taskId === '.' || taskId === '..') return null;
+    const { baseSha } = await this.resolveBaseRef(mainRoot);
+    const logged = await this.git(
+      [
+        'log',
+        '-1',
+        '--fixed-strings',
+        `--grep=${HYGIENE_TRAILER_KEY}: ${taskId} `,
+        '--format=%H%n%B',
+        baseSha,
+      ],
+      mainRoot,
+    );
+    if (logged.exitCode !== 0) {
+      throw this.failure('PREPARE_FAILED', 'Could not read git history.', logged.stderr);
+    }
+    const normalized = logged.stdout.replace(/\r\n/g, '\n');
+    const newline = normalized.indexOf('\n');
+    if (newline === -1) return null;
+    const commitSha = normalized.slice(0, newline).trim();
+    if (!SHA_RE.test(commitSha)) return null;
+    const body = normalized.slice(newline + 1);
+    const { trailers } = parseHygieneMessage(body);
+    const candidates =
+      trailers.length > 0
+        ? trailers
+        : body
+            .split('\n')
+            .slice(1)
+            .filter((line) => line.startsWith(`${HYGIENE_TRAILER_KEY}:`))
+            .map((line) => line.slice(HYGIENE_TRAILER_KEY.length + 1).trim());
+    for (const raw of candidates) {
+      const parsed = parseHygieneTrailer(raw);
+      if (parsed && parsed.taskId === taskId) {
+        return { commitSha, kind: parsed.kind, fromStatus: parsed.fromStatus };
+      }
+    }
+    return null;
   }
 
   // -------------------------------------------------------------------------

@@ -65,6 +65,13 @@ export interface HygieneCommitPatch {
   truncated: boolean;
 }
 
+/** Parsed `Ptah-Hygiene: <taskId> <kind> from=<status>` trailer from git log. */
+export interface HygieneTrailerRecord {
+  commitSha: string;
+  kind: string;
+  fromStatus: string;
+}
+
 export interface HygieneCloseOutPolicy {
   queueCap: number;
   hookEnabled: boolean;
@@ -123,6 +130,11 @@ export interface TaskHygieneGitPort {
   showCommit(target: HygieneBatchTarget): Promise<HygieneCommitPatch>;
   /** Re-derive a batch after restart from its stamp. null = branch gone. */
   describeBatch(mainRoot: string, stamp: string): Promise<HygieneBatchDescription | null>;
+  /**
+   * Restore (Comp 12): newest `Ptah-Hygiene: <taskId> ...` trailer reachable
+   * from the base branch. null = none.
+   */
+  latestHygieneTrailer(mainRoot: string, taskId: string): Promise<HygieneTrailerRecord | null>;
   closeOutPolicy(): HygieneCloseOutPolicy;
 }
 
@@ -169,6 +181,10 @@ export class UnavailableTaskHygieneGitPort implements TaskHygieneGitPort {
   }
 
   async describeBatch(): Promise<HygieneBatchDescription | null> {
+    return this.unavailable();
+  }
+
+  async latestHygieneTrailer(): Promise<HygieneTrailerRecord | null> {
     return this.unavailable();
   }
 
