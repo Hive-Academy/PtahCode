@@ -10,6 +10,8 @@ export interface ChildSettingInput {
   readonly model?: string;
   readonly phaseKind?: string;
   readonly workKind?: ChildWorkKind;
+  readonly maxTier?: ChildModelTier;
+  readonly keywordPromotion?: boolean;
 }
 export interface ChildSettingChoice {
   readonly model?: string;
@@ -24,7 +26,7 @@ const DEEP_PHASES = ['plan', 'architecture', 'design', 'review', 'document-revie
 const CODE_PHASES = ['implement', 'tests', 'docs', 'research'];
 
 export function rankChildSettings(input: ChildSettingInput): ChildSettingChoice {
-  const { brief, models, phaseKind, workKind } = input;
+  const { brief, models, phaseKind, workKind, maxTier, keywordPromotion } = input;
   let rule: ChildSettingRuleId = 'unknown-kind-floor';
   let tier: ChildModelTier = 1;
   let effort: EffortLevel = 'high';
@@ -34,7 +36,7 @@ export function rankChildSettings(input: ChildSettingInput): ChildSettingChoice 
   } else if (['investigation', 'design', 'security'].includes(workKind ?? '') || DEEP_PHASES.includes(phaseKind ?? '')) {
     rule = 'deep-work-kind'; tier = 2;
     evidence = DEEP_PHASES.includes(phaseKind ?? '') ? `phase.kind ${phaseKind}` : `workKind ${workKind}`;
-  } else if (!phaseKind && !workKind && /root cause|unknown (?:cause|reason)|security|architectur|design|investigat/i.test(brief)) {
+  } else if (keywordPromotion === true && !phaseKind && !workKind && /root cause|unknown (?:cause|reason)|security|architectur|design|investigat/i.test(brief)) {
     rule = 'deep-work-text'; tier = 2; evidence = 'brief deep-work keyword';
   } else if (workKind === 'code' || CODE_PHASES.includes(phaseKind ?? '')) {
     rule = 'code-work-kind';
@@ -42,7 +44,10 @@ export function rankChildSettings(input: ChildSettingInput): ChildSettingChoice 
   } else if (phaseKind || workKind) {
     evidence = phaseKind ? `phase.kind ${phaseKind}` : `workKind ${workKind}`;
   }
-  const candidates = childModelCandidates(models, tier);
+  if (maxTier !== undefined) {
+    tier = Math.min(tier, maxTier) as ChildModelTier;
+  }
+  const candidates = childModelCandidates(models, tier, maxTier);
   const model = candidates[0];
   return {
     ...(model ? { model } : {}), effort,

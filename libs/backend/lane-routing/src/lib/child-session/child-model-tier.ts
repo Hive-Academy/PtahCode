@@ -1,6 +1,17 @@
 import { getDiscoveredContextWindow } from '@ptah-extension/shared';
+import type { ModelTier } from '../contracts/route-decide-result.schema';
 
 export type ChildModelTier = 0 | 1 | 2 | 3;
+
+export const MODEL_TIER_TO_CHILD_TIER: Readonly<Record<ModelTier, ChildModelTier>> = {
+  haiku: 0,
+  sonnet: 1,
+  opus: 2,
+};
+
+export function modelTierToChildTier(tier: ModelTier): ChildModelTier {
+  return MODEL_TIER_TO_CHILD_TIER[tier];
+}
 
 // Balanced families (Sonnet, Terra, Kimi, GLM) use the tier 1 fallback.
 const TIER_TOKENS: Readonly<Record<Exclude<ChildModelTier, 1>, readonly string[]>> = {
@@ -82,8 +93,19 @@ export function preferredChildModels(models: readonly string[], tier: ChildModel
  * Admission order for a target tier: the preferred models of every tier in {@link TIER_ORDER},
  * then the reserve 200k models in the same tier order. Admission can refuse a whole tier or a 1M
  * model, so the next choice must stay in the list; a reserve model still beats the host default.
+ * When `maxTier` is supplied, both the floor and fallback tiers are clamped to `<= maxTier`.
  */
-export function childModelCandidates(models: readonly string[], floor: ChildModelTier): string[] {
-  const tiers = TIER_ORDER[floor].map((tier) => splitTier(models, tier));
+export function childModelCandidates(
+  models: readonly string[],
+  floor: ChildModelTier,
+  maxTier?: ChildModelTier,
+): string[] {
+  const effectiveFloor =
+    maxTier !== undefined ? (Math.min(floor, maxTier) as ChildModelTier) : floor;
+  const allowedTiers =
+    maxTier !== undefined
+      ? TIER_ORDER[effectiveFloor].filter((tier) => tier <= maxTier)
+      : TIER_ORDER[effectiveFloor];
+  const tiers = allowedTiers.map((tier) => splitTier(models, tier));
   return [...tiers.flatMap((tier) => tier.preferred), ...tiers.flatMap((tier) => tier.reserve)];
 }

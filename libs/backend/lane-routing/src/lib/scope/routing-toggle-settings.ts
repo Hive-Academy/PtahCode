@@ -57,3 +57,29 @@ export class LaneHealthBreakerSetting {
     return globalToggle(this.workspace, this.logger, 'agentOrchestration.laneHealthBreaker');
   }
 }
+
+/** `agentOrchestration.childKeywordPromotion` (default off). Opt-in only: must be explicitly `true`. */
+export class ChildKeywordPromotionSetting {
+  constructor(
+    private readonly workspace: IWorkspaceProvider,
+    private readonly logger: LaneRoutingLogger,
+  ) {}
+
+  keywordPromotion(): boolean {
+    try {
+      return (
+        this.workspace.getConfiguration<unknown>(
+          'ptah',
+          'agentOrchestration.childKeywordPromotion',
+        ) === true
+      );
+    } catch (error: unknown) {
+      // degradation-audit: reported - unreadable settings keep the default (off).
+      this.logger.warn('Routing toggle setting read failed', {
+        key: 'agentOrchestration.childKeywordPromotion',
+        code: error instanceof Error ? error.name : 'UNKNOWN',
+      });
+      return false;
+    }
+  }
+}

@@ -20,11 +20,14 @@ describe('rankChildSettings', () => {
   it.each(['investigation', 'design', 'security'] as const)('uses strong/high for workKind %s', (workKind) => {
     expect(rankChildSettings({ brief: '', models, workKind })).toMatchObject({ model: 'claude-opus-5-5', effort: 'high', reason: { rule: 'deep-work-kind', input: `workKind ${workKind}` } });
   });
-  it.each(['unknown cause', 'root cause', 'security', 'architecture', 'design', 'investigate'])('escalates untyped %s', (brief) => {
-    expect(rankChildSettings({ brief, models })).toMatchObject({ model: 'claude-opus-5-5', reason: { rule: 'deep-work-text' } });
+  it.each(['unknown cause', 'root cause', 'security', 'architecture', 'design', 'investigate'])('keeps untyped %s at balanced when keywordPromotion is off by default', (brief) => {
+    expect(rankChildSettings({ brief, models })).toMatchObject({ model: 'claude-sonnet-5-5', reason: { rule: 'unknown-kind-floor' } });
   });
-  it('does not use text in preference to explicit code kind', () => {
-    expect(rankChildSettings({ brief: 'design', models, workKind: 'code' }).reason.rule).toBe('code-work-kind');
+  it.each(['unknown cause', 'root cause', 'security', 'architecture', 'design', 'investigate'])('escalates untyped %s when keywordPromotion is true', (brief) => {
+    expect(rankChildSettings({ brief, models, keywordPromotion: true })).toMatchObject({ model: 'claude-opus-5-5', reason: { rule: 'deep-work-text' } });
+  });
+  it('does not use text in preference to explicit code kind even when keywordPromotion is true', () => {
+    expect(rankChildSettings({ brief: 'design', models, workKind: 'code', keywordPromotion: true }).reason.rule).toBe('code-work-kind');
   });
   it('orders the real mixed-generation catalog newest first, then the strong fallback, then the 200k reserve', () => {
     // The 1M window comes from the live claude-cli catalogue.
@@ -55,8 +58,32 @@ describe('rankChildSettings', () => {
   it('keeps the effort floor with an empty catalog', () => {
     expect(rankChildSettings({ brief: '', models: [] })).toEqual({ effort: 'high', modelSource: 'default', effortSource: 'ranking', candidates: [], reason: { rule: 'catalog-empty', input: 'no explicit kind' } });
   });
-  it('sees deep-work text beyond 8000 characters', () => {
-    expect(rankChildSettings({ brief: `${'x'.repeat(8001)} unknown cause`, models }).reason.rule).toBe('deep-work-text');
+  it('sees deep-work text beyond 8000 characters when keywordPromotion is true', () => {
+    expect(rankChildSettings({ brief: `${'x'.repeat(8001)} unknown cause`, models, keywordPromotion: true }).reason.rule).toBe('deep-work-text');
+    expect(rankChildSettings({ brief: `${'x'.repeat(8001)} unknown cause`, models }).reason.rule).toBe('unknown-kind-floor');
+  });
+  it('clamps deep work and candidates to maxTier', () => {
+    const cappedSonnet = rankChildSettings({ brief: '', models, phaseKind: 'architecture', maxTier: 1 });
+    expect(cappedSonnet).toMatchObject({ model: 'claude-sonnet-5-5', effort: 'high', reason: { rule: 'deep-work-kind' } });
+    expect(cappedSonnet.candidates).toEqual(['claude-sonnet-5-5', 'claude-sonnet-5']);
+
+    const cappedHaiku = rankChildSettings({ brief: '', models, workKind: 'security', maxTier: 0 });
+    expect(cappedHaiku).toMatchObject({ model: 'claude-haiku-4-5', effort: 'high', reason: { rule: 'deep-work-kind' } });
+    expect(cappedHaiku.candidates).toEqual(['claude-haiku-4-5']);
+
+    const cappedKeyword = rankChildSettings({ brief: 'design review', models, keywordPromotion: true, maxTier: 1 });
+    expect(cappedKeyword).toMatchObject({ model: 'claude-sonnet-5-5', reason: { rule: 'deep-work-text' } });
+    expect(cappedKeyword.candidates).not.toContain('claude-opus-5-5');
+  });
+  it('never promotes above maxTier or admits tier-3 pin-only models when balanced is absent', () => {
+    const noSonnet = ['claude-haiku-4-5', 'claude-opus-5-5', 'claude-fable-5-2', 'gpt-astra-1'];
+    const capped = rankChildSettings({ brief: '', models: noSonnet, workKind: 'code', maxTier: 1 });
+    expect(capped.model).toBeUndefined();
+    expect(capped).toMatchObject({
+      modelSource: 'default',
+      candidates: [],
+    });
+    expect(rankChildSettings({ brief: '', models: ['claude-fable-5-2', 'gpt-astra-1'], phaseKind: 'design', maxTier: 2 }).model).toBeUndefined();
   });
   it('keeps other provider family words', () => {
     expect(rankChildSettings({ brief: '', models: ['gemini-2.5-pro', 'gemini-2.5-flash'] }).model).toBe('gemini-2.5-pro');
