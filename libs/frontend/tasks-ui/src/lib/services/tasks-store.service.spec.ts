@@ -5297,5 +5297,106 @@ describe('TasksStore — sibling worktree rows', () => {
       await store.loadBoard();
       expect(store.selectedTaskIsSibling()).toBe(false);
     });
+
+    it('keeps selectedTaskSnapshot bound to the displayed sibling detail across board-delta promotion and never leaks the promoted row while refetching', async () => {
+      const sibDetail = {
+        ...makeTask('TASK_2026_900', 'in_progress', {
+          labels: ['sib-only'],
+          worktree: WORKTREE,
+        }),
+        body: '',
+        artifacts: [],
+      };
+      rpcCall.mockResolvedValueOnce(ok({ task: sibDetail }));
+      await store.openTask('TASK_2026_900');
+
+      expect(store.selectedTaskSnapshot()).toEqual({
+        task: sibDetail,
+        target: { workspaceRoot: OPEN_ROOT, worktree: WORKTREE },
+      });
+
+      // A board delta promotes an open-root copy with DIFFERENT labels and
+      // status, while the sibling detail re-fetch is still in flight.
+      const detailRefetch = deferred<ReturnType<typeof ok>>();
+      const promotedOpenRow = makeTask('TASK_2026_900', 'backlog', {
+        labels: ['open-only'],
+      });
+      rpcCall.mockImplementation((method: string) => {
+        if (method === 'tasks:rows') {
+          return Promise.resolve(ok({ rows: [promotedOpenRow], missing: [] }));
+        }
+        if (method === 'tasks:get') {
+          return detailRefetch.promise;
+        }
+        return Promise.resolve(ok(board));
+      });
+
+      store.handleMessage({
+        type: TASKS_CHANGED_MESSAGE_TYPE,
+        payload: { workspaceRoot: OPEN_ROOT, folderNames: ['TASK_2026_900'] },
+      });
+      await flush();
+
+      // The board row is now the open-root winner, and the sibling detail
+      // refetch is still pending: selectedTaskSnapshot must NOT fall back to
+      // the mismatched open-root board row.
+      expect(
+        store.allTasks().find((t) => t.id === 'TASK_2026_900')?.labels,
+      ).toEqual(['open-only']);
+      expect(store.selectedTaskSnapshot()).toBeNull();
+
+      // Once the sibling detail refetch resolves, selectedTaskSnapshot exposes
+      // the sibling detail and captured sibling target — never the board row.
+      detailRefetch.resolve(ok({ task: sibDetail }));
+      await flush();
+      expect(store.selectedTaskSnapshot()).toEqual({
+        task: sibDetail,
+        target: { workspaceRoot: OPEN_ROOT, worktree: WORKTREE },
+      });
+    });
+
+    it('dispatches explicit target and expectLabels together for a board-row action when no detail is open', async () => {
+      // No detail is open, and a board delta promotes an open-root copy with
+      // different labels before the already-constructed sibling board-row
+      // action is dispatched.
+      const promotedBoard = makeBoard({
+        backlog: [openRow],
+        in_progress: [
+          makeTask('TASK_2026_900', 'in_progress', { labels: ['open-only'] }),
+        ],
+      });
+      rpcCall.mockResolvedValueOnce(ok(promotedBoard));
+      await store.loadBoard();
+      expect(store.selectedTaskId()).toBeNull();
+
+      rpcCall.mockClear();
+      rpcCall.mockImplementation((method: string) => {
+        if (method === 'tasks:updateMetadata') {
+          return Promise.resolve(
+            ok({
+              success: true,
+              task: { ...siblingRow, labels: ['sib-a', 'urgent'] },
+            }),
+          );
+        }
+        return Promise.resolve(ok(promotedBoard));
+      });
+
+      await store.applyMetadata(
+        'TASK_2026_900',
+        { labels: ['sib-a', 'urgent'] },
+        {
+          target: { workspaceRoot: OPEN_ROOT, worktree: WORKTREE },
+          expectLabels: ['sib-a'],
+        },
+      );
+
+      expect(rpcCall).toHaveBeenCalledWith('tasks:updateMetadata', {
+        taskId: 'TASK_2026_900',
+        patch: { labels: ['sib-a', 'urgent'] },
+        expectLabels: ['sib-a'],
+        workspaceRoot: WORKTREE.path,
+      });
+    });
   });
 });

@@ -10,3 +10,7 @@ from the P5b fix round because they are Moderate and lose no data (orchestration
    sibling copy can linger past 60 s. Reconcile on a bounded interval while the board is visible, or add a host signal.
 3. **Case folding** (`sibling-task-reader.ts` ~49, ~133, ~164): ids that differ only by case collapse on case-sensitive
    filesystems. Use per-filesystem folder identity, and keep each holder's real folder name for reads.
+4. **Bulk run drops the active workspace's refresh after a switch** (P5b re-review r2, Moderate;
+   `tasks-store.service.ts` ~1573, ~3002): notifications for workspace B during a bulk run for A collapse into one
+   boolean; completion refreshes only A. Coalesce suppressed notifications per workspace key and reconcile them after
+   the run.

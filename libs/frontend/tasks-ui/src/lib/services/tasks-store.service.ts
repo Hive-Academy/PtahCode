@@ -457,9 +457,20 @@ function withRelationArrays(task: TaskSpecSummary): TaskSpecSummary {
  * the RPC call and its refresh — never re-derived from the board at execution
  * time.
  */
-interface TaskCheckoutTarget {
+export interface TaskCheckoutTarget {
   readonly workspaceRoot: string | undefined;
   readonly worktree: TaskWorktreeRef | undefined;
+}
+
+/**
+ * A task copy paired with the checkout identity that owns it. Used by
+ * {@link TasksStore.selectedTaskSnapshot} so the command palette builds its
+ * displayed labels/status, computed patch, label precondition and write target
+ * from one copy and cannot mix a promoted board row with an open detail.
+ */
+export interface TaskSelectedSnapshot {
+  readonly task: TaskSpecSummary;
+  readonly target: TaskCheckoutTarget;
 }
 
 function sameOptionalRoot(
@@ -491,6 +502,20 @@ export interface ApplyMetadataOptions {
    * run instead of one per carrier.
    */
   readonly reload?: boolean;
+  /**
+   * Explicit checkout identity captured from the exact task copy the caller
+   * read when computing `patch` (e.g. a command-palette action built from the
+   * displayed detail or from a board row). When omitted, {@link TasksStore}
+   * captures the target at issue time via {@link captureActionTarget}.
+   */
+  readonly target?: TaskCheckoutTarget;
+  /**
+   * Explicit label baseline (`expectLabels`) taken from the same copy that
+   * `patch.labels` was computed from. Honoured only when `patch.labels` is
+   * defined; when omitted, {@link TasksStore} derives it from
+   * {@link believedLabels} against the resolved target.
+   */
+  readonly expectLabels?: readonly string[];
 }
 
 /**
@@ -1128,6 +1153,46 @@ export class TasksStore {
    */
   public readonly selectedTaskIsSibling = computed(
     () => this._openDetailTarget()?.target.worktree !== undefined,
+  );
+  /**
+   * The ONE task copy and captured checkout target the open detail panel is
+   * bound to, or `null` when no detail is open (or when the open detail has
+   * not resolved and no same-checkout board row matches it).
+   *
+   * Pairing the task copy and its {@link TaskCheckoutTarget} in one signal
+   * keeps selection-scoped palette commands from ever combining a promoted
+   * board winner's labels/status with the open detail's checkout target.
+   */
+  public readonly selectedTaskSnapshot = computed<TaskSelectedSnapshot | null>(
+    () => {
+      const id = this._selectedTaskId();
+      const open = this._openDetailTarget();
+      if (id === null || open === null || open.taskId !== id) {
+        return null;
+      }
+      const detail = this._taskDetail();
+      if (detail != null && detail.id === id) {
+        return { task: detail, target: open.target };
+      }
+      // Detail fetch still in flight: fall back to the board row ONLY when it
+      // belongs to the exact same workspace and checkout as the open detail
+      // (never a promoted open-root row for an open sibling detail, nor a
+      // stale row after a failed detail load).
+      if (!this._detailLoading()) {
+        return null;
+      }
+      if (!sameOptionalRoot(this.activeRoot(), open.target.workspaceRoot)) {
+        return null;
+      }
+      const row = this.allTasks().find((task) => task.id === id);
+      if (
+        row === undefined ||
+        !sameOptionalRoot(row.worktree?.path, open.target.worktree?.path)
+      ) {
+        return null;
+      }
+      return { task: row, target: open.target };
+    },
   );
   public readonly taskDetail = this._taskDetail.asReadonly();
   public readonly detailLoading = this._detailLoading.asReadonly();
@@ -2329,14 +2394,25 @@ export class TasksStore {
     // Capture the checkout identity (and label precondition) synchronously
     // when the action is ISSUED, before awaiting the lazy schema import or
     // entering the write queue. Nothing that happens to the board or active
-    // workspace while this edit waits can retarget it (Finding 3).
-    const target = this.captureActionTarget(taskId);
+    // workspace while this edit waits can retarget it (Finding 3). Callers
+    // that already computed the patch against a specific copy (such as the
+    // command palette) may pass that copy's checkout target and label baseline
+    // together so patch, precondition and destination never split across copies.
+    const target: TaskCheckoutTarget =
+      options.target === undefined
+        ? this.captureActionTarget(taskId)
+        : {
+            workspaceRoot: options.target.workspaceRoot ?? this.activeRoot(),
+            worktree: options.target.worktree,
+          };
     const hasLabels =
       patch !== null &&
       typeof patch === 'object' &&
       patch.labels !== undefined;
     const believed = hasLabels
-      ? this.believedLabels(taskId, target)
+      ? options.expectLabels !== undefined
+        ? [...options.expectLabels]
+        : this.believedLabels(taskId, target)
       : undefined;
 
     const { TaskMetadataPatchSchema } =
@@ -2403,6 +2479,9 @@ export class TasksStore {
     if (detail?.id === taskId && this.matchesOpenDetailTarget(taskId, target)) {
       return detail.labels;
     }
+    if (!sameOptionalRoot(this.activeRoot(), target.workspaceRoot)) {
+      return undefined;
+    }
     const row = this.allTasks().find((task) => task.id === taskId);
     if (row === undefined) return undefined;
     if (!sameOptionalRoot(row.worktree?.path, target.worktree?.path)) {
@@ -2420,8 +2499,12 @@ export class TasksStore {
    * path would mean two places to serialize, two places to surface a conflict,
    * and two places for Batches 7/9/12/14 to diverge from.
    */
-  public async updateStatus(taskId: string, status: TaskStatus): Promise<void> {
-    await this.applyMetadata(taskId, { status });
+  public async updateStatus(
+    taskId: string,
+    status: TaskStatus,
+    options: ApplyMetadataOptions = {},
+  ): Promise<void> {
+    await this.applyMetadata(taskId, { status }, options);
   }
 
   /** Create a new task folder + `task.md`, then reload the board. */
