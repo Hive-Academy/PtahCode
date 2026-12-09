@@ -140,6 +140,45 @@ describe('UsageVitalsCache', () => {
     expect(state().status === 'ready' && state().value.facts[0]?.knownCostUsd).toBe(2.5);
   });
 
+  it('accepts a summary with source reason codes and worktree totals', async () => {
+    const summary: UsageSummary = {
+      ...SUMMARY,
+      sources: [{
+        sourceId: 'grok',
+        status: 'partial',
+        reason: 'Import in progress',
+        severity: 'info',
+        reasonCode: 'importing',
+      }],
+      repositories: [{
+        repositoryId: '/repo',
+        worktreePaths: ['/repo', '/repo-wt'],
+        inputTokens: 30,
+        outputTokens: 12,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        knownCostMicroUsd: 4500,
+        hasUnknownTokens: false,
+        worktreeCount: 2,
+        worktrees: [{
+          path: '/repo-wt',
+          inputTokens: 10,
+          outputTokens: 4,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          knownCostMicroUsd: 1500,
+          hasUnknownTokens: false,
+        }],
+      }],
+    };
+    call.mockResolvedValueOnce(new RpcResult(true, summary));
+    const state = cache.summary('/repo', 90);
+    await flush();
+
+    expect(state()).toEqual({ status: 'ready', value: summary });
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
   it('treats a summary that fails the schema as an error', async () => {
     call.mockResolvedValueOnce(
       new RpcResult(true, {

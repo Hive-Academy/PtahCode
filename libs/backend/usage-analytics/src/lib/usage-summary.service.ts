@@ -1,7 +1,7 @@
 import { inject, injectable } from 'tsyringe';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
-import { canonicalUsageModelId, canonicalUsageProviderId, isUsageSentinelModelId, UNATTRIBUTED_MODEL_ID, UsageSummaryParamsSchema, UsageSummarySchema, UsageTopSessionSchema } from '@ptah-extension/shared';
-import { ANALYTICS_VALUATION_LIMIT, SessionStatsRepository, type AnalyticsUsageOverride, type WorkspaceGrokTurnMatch } from '@ptah-extension/persistence-sqlite';
+import { canonicalUsageModelId, canonicalUsageProviderId, UNATTRIBUTED_MODEL_ID, UsageSummaryParamsSchema, UsageSummarySchema, UsageTopSessionSchema } from '@ptah-extension/shared';
+import { ANALYTICS_VALUATION_LIMIT, SessionStatsRepository, type AnalyticsUsageOverride } from '@ptah-extension/persistence-sqlite';
 import type { UsageFact, UsageRepositoryTotals, UsageSummary, UsageSummaryParams, UsageSourceStatus, UsageTopSession } from '@ptah-extension/shared';
 import { ClaudeLedgerSource } from './sources/claude-ledger.source';
 import { CliSessionSource } from './cli-session.source';
@@ -11,7 +11,17 @@ import { GrokSource } from './sources/grok.source';
 import { KimiSource } from './sources/kimi.source';
 import { UsagePricingService } from './usage-pricing.service';
 import { ABORTED, untilAborted } from './usage-deadline';
+import { USAGE_RECONCILIATION_TOKENS, type UsageImportHealth, type UsageReconciliationRefresh } from './usage-reconciliation.service';
+import type { UsageLedgerChangedSink } from './usage-reconciliation.types';
+import { USAGE_ANALYTICS_TOKENS } from './di/tokens';
+import { CodexWarmRetry } from './codex-warm-retry';
 import type { UsageContribution, UsageSource, UsageSourceResult } from './usage-source.types';
+import { GATED_PROVIDER_IDS, isGatedProvider, planProviderReads, type GatedProviderId, type ImportStatusRead, type ProviderReadPlans } from './usage-source-gating';
+import {
+  classifyStatus, coversGrokTurn, dayOf, FALLBACK_SOURCE_IDS, importedProviderStatuses, mergeKnownCost, orderStatuses,
+  skippedSources, usableModel, USAGE_SOURCE_FAILED, validContribution, valueLedgerRows,
+  type GrokDiskTokens, type PriceSource, type ValuationRows,
+} from './usage-summary-status';
 import { setImmediate as yieldImmediate } from 'node:timers/promises';
 
 const DAY_MS = 86_400_000;
@@ -19,33 +29,59 @@ const LEDGER_SLICE_MS = 3_600_000;
 const SOURCE_BUDGET_MS = 10_000;
 // Reserve room for source reads and ledger aggregation within Electron's 24 s RPC.
 const CODEX_MODEL_BUDGET_MS = 5_000;
+/** Per-repository bound on the worktree totals query, so one large repository cannot stall the summary. */
+const WORKTREE_TOTALS_BUDGET_MS = 2_000;
 const SOURCE_ABORT_GRACE_MS = 1_000;
 const MAX_FACTS = 100_000;
-/** Source ids in the same order as `UsageAnalyticsService.sources`. */
-const EXTERNAL_SOURCE_IDS = ['codex', 'opencode', 'grok', 'kimi-cli', 'antigravity', 'ollama-cloud'] as const;
-type PriceSource = UsageSummary['pricing']['source'];
-type ValuationRows = Awaited<ReturnType<SessionStatsRepository['getAnalyticsValuationRows']>>;
+type WorktreeFields = Pick<UsageRepositoryTotals, 'worktrees' | 'worktreeCount' | 'worktreeTotalsUnavailableReason'>;
+type UsageReadFilter = Parameters<SessionStatsRepository['getWorkspaceUsageGroups']>[4];
+
+/**
+ * One live reader for this call. `all` keeps every row (no session store, or
+ * a provider the ledger never imports); `live` is a gated provider that never
+ * caught up; `tail` reads only after the provider's import watermark, which
+ * the ledger does not cover yet.
+ */
+interface PlannedSource {
+  readonly id: string;
+  readonly source: UsageSource;
+  readonly since: number;
+  readonly mode: 'all' | 'live' | 'tail';
+}
 
 @injectable()
 export class UsageAnalyticsService {
   private readonly codex = new CodexSource();
-  private readonly sources: readonly UsageSource[];
-  private readonly sourceIds: readonly string[];
+  private readonly ollama = new CliSessionSource('ollama-cloud');
+  private readonly gatedReaders: Readonly<Record<GatedProviderId, UsageSource>> = {
+    opencode: new OpenCodeSource(), grok: new GrokSource(), 'kimi-cli': new KimiSource(),
+  };
+  /** Every live reader in `FALLBACK_SOURCE_IDS` order, used without the session store. */
+  private readonly fallbackSources: readonly UsageSource[];
+  /** Re-reads Codex off the request path after its read hit the time budget. */
+  private readonly codexWarm: CodexWarmRetry | null;
 
   constructor(
     @inject(ClaudeLedgerSource) claude: UsageSource,
     @inject(UsagePricingService) private readonly pricing: Pick<UsagePricingService, 'price'>,
     @inject(TOKENS.LOGGER) private readonly logger: Pick<Logger, 'warn'>,
     @inject(SessionStatsRepository, { isOptional: true }) private readonly statsRepository?: SessionStatsRepository,
+    @inject(USAGE_RECONCILIATION_TOKENS.REFRESH, { isOptional: true }) private readonly refresh?: UsageReconciliationRefresh,
+    @inject(USAGE_RECONCILIATION_TOKENS.IMPORT_HEALTH, { isOptional: true }) private readonly importHealth?: UsageImportHealth,
+    @inject(USAGE_ANALYTICS_TOKENS.LEDGER_CHANGED_SINK, { isOptional: true }) ledgerChanged?: UsageLedgerChangedSink,
   ) {
-    const external = [this.codex, new OpenCodeSource(), new GrokSource(), new KimiSource(), new CliSessionSource('antigravity'), new CliSessionSource('ollama-cloud')];
-    this.sources = statsRepository ? external : [claude, ...external];
-    this.sourceIds = statsRepository ? EXTERNAL_SOURCE_IDS : ['claude-ledger', ...EXTERNAL_SOURCE_IDS];
+    this.fallbackSources = [claude, this.codex, this.gatedReaders.opencode, this.gatedReaders.grok, this.gatedReaders['kimi-cli'],
+      new CliSessionSource('antigravity'), this.ollama];
+    // Only a host that can tell its views warms Codex in the background.
+    this.codexWarm = ledgerChanged
+      ? new CodexWarmRetry((workspace, from, to, budget) => this.codex.read(workspace, from, to, budget), ledgerChanged, logger)
+      : null;
   }
 
   /** workspace is an already authorized absolute workspace path from the RPC boundary. */
   async summarize(params: UsageSummaryParams, workspacePath: string, signal?: AbortSignal): Promise<UsageSummary> {
     const validated = UsageSummaryParamsSchema.parse(params);
+    this.requestRefresh();
     const now = Date.now();
     const today = Math.floor(now / DAY_MS) * DAY_MS;
     const since = today - (validated.range - 1) * DAY_MS;
@@ -59,9 +95,9 @@ export class UsageAnalyticsService {
     const sessionModels = new Map<string, Map<string, { providerId: string; modelId: string; costUsd: number | null; tokens: number }>>();
     const subagents = new Set<string>();
     const invalidSessionSources = new Set<string>();
-    const ledgerGrokTurns = new Map<string, WorkspaceGrokTurnMatch | null>();
-    const ledgerCodexSessions = new Map<string, boolean>();
-    const ledgerKimiTurns = new Map<string, boolean>();
+    /** Canonical providers with ledger rows in this window. */
+    const ledgerProviders = new Set<string>();
+    let importStatuses: ImportStatusRead = 'failed';
     let workspaceKey: string | undefined;
     let messageCount = 0;
     let priceSource: PriceSource = 'unavailable';
@@ -73,10 +109,26 @@ export class UsageAnalyticsService {
       const deadline = AbortSignal.timeout(ms);
       return signal ? AbortSignal.any([signal, deadline]) : deadline;
     };
+    // One indexed read decides each imported provider's sources before any reader starts.
+    let plans: ProviderReadPlans | null = null;
+    if (this.statsRepository) {
+      importStatuses = await this.readImportStatuses(this.statsRepository, signal);
+      plans = planProviderReads(importStatuses, this.importHealth?.getImportHealth() ?? 'stopped', since, until, now);
+    }
+    const readFilter: UsageReadFilter = plans?.excludeReplayProviders.length ? { excludeReplayProviders: plans.excludeReplayProviders } : undefined;
+    const planned = this.plannedSources(since, plans);
+    const sourceIds = planned.map(({ id }) => id);
+    /** Live reader statuses of gated providers; they merge into the import statuses. */
+    const liveStatuses = new Map<string, UsageSourceStatus>();
+    const report = (status: UsageSourceStatus, id = status.sourceId): void => {
+      if (plans && isGatedProvider(id)) liveStatuses.set(id, { ...status, sourceId: id });
+      else statuses.push(status);
+    };
+    const turnChecks = new Map<string, boolean>();
     // Start independent disk/SQLite readers together. Consume in source order so
     // deduplication, partial statuses, and fact-limit behavior remain stable.
     const sourceBudgets: AbortController[] = [];
-    const sourceReads = signal?.aborted ? [] : this.sources.map((source, sourceIndex) => {
+    const sourceReads = signal?.aborted ? [] : planned.map(({ source, since: from }, sourceIndex) => {
       const budget = new AbortController();
       sourceBudgets.push(budget);
       let rejectParent: ((error: Error) => void) | undefined;
@@ -101,8 +153,8 @@ export class UsageAnalyticsService {
         // Give a completed first source one turn to settle before later sources
         // can abort the shared RPC budget. Slow readers still overlap.
         if (sourceIndex > 0) await new Promise<void>((resolve) => setImmediate(resolve));
-        if (budget.signal.aborted) return { contributions: [], status: { sourceId: this.sourceIds[sourceIndex], status: 'partial', reason: 'time-budget' } };
-        return source.read(workspacePath, since, until, budget.signal);
+        if (budget.signal.aborted) return { contributions: [], status: { sourceId: sourceIds[sourceIndex], status: 'partial', reason: 'time-budget' } };
+        return source.read(workspacePath, from, until, budget.signal);
       });
       return Promise.race([read, deadline, parentAbort])
         .then((result) => ({ ok: true as const, result, timedOut: budget.signal.aborted && !signal?.aborted, abortedAtRead: signal?.aborted === true }),
@@ -150,7 +202,7 @@ export class UsageAnalyticsService {
         let valuationStep = 'candidate read';
         try {
           if (!signal?.aborted) {
-            const candidates = await this.statsRepository.getAnalyticsValuationRows(workspaceKey, since, until);
+            const candidates = await this.statsRepository.getAnalyticsValuationRows(workspaceKey, since, until, readFilter);
             if (candidates.length > ANALYTICS_VALUATION_LIMIT) valuationReasons.add('row limit');
             const known: ValuationRows = [];
             const legacy: ValuationRows = [];
@@ -191,8 +243,7 @@ export class UsageAnalyticsService {
           this.logger.warn('[UsageAnalytics] Ledger valuation unavailable', { reason: error instanceof Error ? error.name : 'unknown' });
         }
         try {
-          await this.priceLedgerGrokTurns(sourceReads[this.sourceIds.indexOf('grok')], workspaceKey, since, until,
-            ledgerGrokTurns, addOverride, signal);
+          await this.priceLedgerGrokTurns(this.statsRepository, workspaceKey, since, until, addOverride, signal);
         } catch (error: unknown) {
           valuationReasons.add('Grok reported-cost lookup error');
           this.logger.warn('[UsageAnalytics] Grok ledger pricing unavailable', { reason: error instanceof Error ? error.name : 'unknown' });
@@ -203,11 +254,13 @@ export class UsageAnalyticsService {
           if (signal?.aborted) break;
           const ledgerGroups = await this.statsRepository.getWorkspaceUsageGroups(
             workspaceKey, cursor, Math.min(until, cursor + (signal ? LEDGER_SLICE_MS : until - since)),
-            signal ? byHour.get(cursor) : overrides,
+            signal ? byHour.get(cursor) : overrides, readFilter,
           );
           for (const row of ledgerGroups) {
-          if (row.source === 'replay') hasReplay = true;
           if (signal?.aborted) break;
+          // The groups hold billable rows only, so a replay row deduplicated
+          // against live usage never reaches here and adds no replay caveat.
+          if (row.source === 'replay') hasReplay = true;
           const costSource = row.has_unpriced === 0 && (row.cost_authority === 'provider-reported' || row.cost_authority === 'model-priced')
             ? row.cost_authority : 'unpriced';
           const fact: UsageFact = {
@@ -220,6 +273,7 @@ export class UsageAnalyticsService {
             ...(row.known_cost_micro_usd !== null ? { knownCostUsd: row.known_cost_micro_usd / 1_000_000 } : {}),
             cacheSavingsUsd: null,
           };
+          ledgerProviders.add(fact.providerId);
           const key = JSON.stringify([fact.day, fact.providerId, fact.modelId, fact.sourceId, fact.costSource, fact.costBasis, row.source]);
           const prior = groups.get(key);
           if (!prior && groups.size >= MAX_FACTS) { factLimitReached = true; continue; }
@@ -236,13 +290,13 @@ export class UsageAnalyticsService {
           await yieldImmediate();
         }
         if (!signal?.aborted) {
-        ledgerSessionCount = await this.statsRepository.getWorkspaceSessionCount(workspaceKey, since, until);
+        ledgerSessionCount = await this.statsRepository.getWorkspaceSessionCount(workspaceKey, since, until, readFilter);
         await yieldImmediate();
         if (signal?.aborted) throw new Error('time-budget');
-        messageCount += await this.statsRepository.getWorkspaceMessageCount(workspaceKey, since, until);
+        messageCount += await this.statsRepository.getWorkspaceMessageCount(workspaceKey, since, until, readFilter);
         await yieldImmediate();
         if (signal?.aborted) throw new Error('time-budget');
-        const topRows = await this.statsRepository.getWorkspaceTopSessions(workspaceKey, since, until, overrides);
+        const topRows = await this.statsRepository.getWorkspaceTopSessions(workspaceKey, since, until, overrides, readFilter);
         await yieldImmediate();
         for (const row of topRows) {
           ledgerTopSessions.push(UsageTopSessionSchema.parse({
@@ -259,16 +313,24 @@ export class UsageAnalyticsService {
           }));
         }
         }
-        statuses.push({ sourceId: 'claude-ledger', status: 'partial', ...(coverage ? { coverageStart: new Date(coverage.first_captured_at_ms).toISOString().slice(0, 10) } : {}), reason: signal?.aborted ? 'time-budget' : factLimitReached
-          ? 'fact-limit' : valuationReasons.size ? `Stored usage valuation is partial (${[...valuationReasons].join(', ')})` : coverage
-            ? hasReplay ? 'Historical replay included; coverage may remain incomplete; subagent counts unavailable' : `Historical sessions were not backfilled; data starts ${new Date(coverage.first_captured_at_ms).toISOString()}; subagent counts unavailable`
-            : 'Historical sessions were not backfilled; no live usage captured yet' });
+        const coverageStart = coverage ? { coverageStart: dayOf(coverage.first_captured_at_ms) } : {};
+        if (signal?.aborted || factLimitReached || valuationReasons.size) {
+          const reasonCode = signal?.aborted ? 'time-budget' : factLimitReached ? 'fact-limit' : 'valuation-partial';
+          statuses.push({ sourceId: 'claude-ledger', status: 'partial', ...coverageStart, severity: 'actionable', reasonCode,
+            reason: reasonCode === 'valuation-partial' ? `Stored usage valuation is partial (${[...valuationReasons].join(', ')})` : reasonCode });
+        } else {
+          // Only permanent caveats remain, so the ledger is as complete as it can be (D9).
+          statuses.push({ sourceId: 'claude-ledger', status: 'complete', ...coverageStart, severity: 'info', reasonCode: 'permanent-caveat',
+            reason: coverage
+              ? hasReplay ? 'Historical replay included; coverage may remain incomplete; subagent counts unavailable' : `Historical sessions were not backfilled; data starts ${new Date(coverage.first_captured_at_ms).toISOString()}; subagent counts unavailable`
+              : 'Historical sessions were not backfilled; no live usage captured yet' });
+        }
       } catch (error: unknown) {
         if (signal?.aborted) {
           statuses.push({ sourceId: 'claude-ledger', status: 'partial', reason: 'time-budget' });
         } else {
         this.logger.warn('[UsageAnalytics] Session ledger unavailable', { reason: error instanceof Error ? error.name : 'unknown' });
-        statuses.push({ sourceId: 'claude-ledger', status: 'unavailable', reason: 'Session ledger unavailable' });
+        statuses.push({ sourceId: 'claude-ledger', status: 'unavailable', reason: 'Session ledger unavailable', reasonCode: 'source-failed', severity: 'actionable' });
         }
       }
     }
@@ -280,11 +342,15 @@ export class UsageAnalyticsService {
           if (signal?.aborted) break;
           const foreignRows = await this.statsRepository.getOtherWorktreeValuationRows(workspaceKey, id, since, until);
           const foreign = await valueLedgerRows(foreignRows, new Map(), this.pricing, takeBudget(SOURCE_BUDGET_MS), catalogBudget);
-          const totals = await this.statsRepository.getRepositoryUsageTotals(id, since, until, [...overrides, ...foreign.overrides]);
+          const repositoryOverrides = [...overrides, ...foreign.overrides];
+          const totals = await this.statsRepository.getRepositoryUsageTotals(id, since, until, repositoryOverrides, readFilter);
           const reasons = [foreign.capped ? 'row limit' : null, foreign.timedOut ? 'time budget' : null].filter(Boolean);
+          const worktreeFields = await this.readWorktreeTotals(this.statsRepository, id, since, until, repositoryOverrides,
+            takeBudget(WORKTREE_TOTALS_BUDGET_MS), signal, readFilter);
           repositories.push({
             ...totals, worktreePaths: totals.worktreePaths.slice(0, 1000),
             ...(reasons.length ? { valuationPartialReason: `Other worktree valuation reached its ${reasons.join(' and ')}` } : {}),
+            ...worktreeFields,
           });
           if (performance.now() - lastRepositoryYield >= 20) {
             await yieldImmediate();
@@ -296,19 +362,18 @@ export class UsageAnalyticsService {
         this.logger.warn('[UsageAnalytics] Repository totals unavailable', { reason: error instanceof Error ? error.name : 'unknown' });
       }
     }
-    for (const [sourceIndex] of this.sources.entries()) {
-      const sourceId = this.sourceIds[sourceIndex];
+    for (const [sourceIndex, plannedSource] of planned.entries()) {
+      const sourceId = plannedSource.id;
       if (signal?.aborted) {
-        statuses.push({ sourceId, status: 'partial', reason: 'time-budget' });
-        statuses.push(...skippedSources(this.sourceIds, sourceIndex, 'time-budget'));
+        report({ sourceId, status: 'partial', reason: 'time-budget' });
+        skippedSources(sourceIds, sourceIndex, 'time-budget').forEach((status) => report(status));
         break;
       }
       let sourceTimedOut = false;
-      let sourceAborted = false;
       try {
         const read = await sourceReads[sourceIndex];
         sourceTimedOut = read.timedOut;
-        sourceAborted = read.abortedAtRead;
+        const sourceAborted = read.abortedAtRead;
         if (!read.ok) throw read.error;
         const result = read.result;
         let overflow = false;
@@ -322,40 +387,11 @@ export class UsageAnalyticsService {
             lastYield = performance.now();
           }
           if (signal?.aborted) { interrupted = true; break; }
-          if (!validContribution(contribution, since, until)) continue;
-          if (sourceId === 'grok' && !contribution.timestampFromFile && contribution.sessionId && this.statsRepository && workspaceKey) {
-            const turnKey = JSON.stringify([contribution.sessionId, contribution.timestampMs]);
-            let match = ledgerGrokTurns.get(turnKey);
-            if (match === undefined) {
-              match = await this.statsRepository.findWorkspaceGrokTurn(
-                workspaceKey, contribution.sessionId, contribution.timestampMs, since, until,
-              ) ?? null;
-              ledgerGrokTurns.set(turnKey, match);
-            }
-            // The ledger row counts the turn (its reported cost, if any, was
-            // attached to that row before the ledger groups were read).
-            if (match) continue;
-          }
-          if (sourceId === 'codex' && contribution.sessionId && this.statsRepository && workspaceKey) {
-            let overlaps = ledgerCodexSessions.get(contribution.sessionId);
-            if (overlaps === undefined) {
-              overlaps = await this.statsRepository.hasWorkspaceCodexRun(workspaceKey, contribution.sessionId, since, until);
-              ledgerCodexSessions.set(contribution.sessionId, overlaps);
-            }
-            if (overlaps) continue;
-          }
-          if (sourceId === 'kimi-cli' && contribution.sessionId && this.statsRepository && workspaceKey) {
-            const turnKey = JSON.stringify([contribution.sessionId, contribution.timestampMs, contribution.kimiUsageRecordedAtMs]);
-            let overlaps = ledgerKimiTurns.get(turnKey);
-            if (overlaps === undefined) {
-              overlaps = await this.statsRepository.hasWorkspaceKimiTurn(
-                workspaceKey, contribution.sessionId, contribution.timestampMs, since, until,
-                contribution.kimiUsageRecordedAtMs,
-              );
-              ledgerKimiTurns.set(turnKey, overlaps);
-            }
-            if (overlaps) continue;
-          }
+          if (!validContribution(contribution, plannedSource.since, until)) continue;
+          // A tail row timed by file mtime cannot be matched to its imported row; the next import counts it
+          // (while the import is not running it is missing, which the not-running note states).
+          if (plannedSource.mode === 'tail' && contribution.timestampFromFile) continue;
+          if (await this.ledgerHoldsTurn(plannedSource, contribution, workspaceKey, since, until, turnChecks)) continue;
           const dedupKey = `${contribution.sourceId}:${contribution.key}`;
           if (seen.has(dedupKey)) continue;
           seen.add(dedupKey);
@@ -420,25 +456,29 @@ export class UsageAnalyticsService {
           };
           groups.set(key, row);
         }
-        statuses.push(sourceAborted || interrupted || sourceTimedOut ? { ...result.status, status: 'partial', reason: 'time-budget' } : overflow ? { ...result.status, status: 'partial', reason: 'fact-limit' } : result.status);
+        report(sourceAborted || interrupted || sourceTimedOut ? { ...result.status, status: 'partial', reason: 'time-budget' } : overflow ? { ...result.status, status: 'partial', reason: 'fact-limit' } : result.status, sourceId);
         if (signal?.aborted || overflow) {
           if (overflow) sourceBudgets.slice(sourceIndex + 1).forEach((budget) => budget.abort());
-          statuses.push(...skippedSources(this.sourceIds, sourceIndex, signal?.aborted ? 'time-budget' : 'fact-limit'));
+          skippedSources(sourceIds, sourceIndex, signal?.aborted ? 'time-budget' : 'fact-limit').forEach((status) => report(status));
           break;
         }
       } catch (error: unknown) {
         if (sourceTimedOut && !signal?.aborted) {
-          statuses.push({ sourceId, status: 'partial', reason: 'time-budget' });
+          report({ sourceId, status: 'partial', reason: 'time-budget' });
           continue;
         }
         if (signal?.aborted) {
-          statuses.push({ sourceId, status: 'partial', reason: 'time-budget' });
-          statuses.push(...skippedSources(this.sourceIds, sourceIndex, 'time-budget'));
+          report({ sourceId, status: 'partial', reason: 'time-budget' });
+          skippedSources(sourceIds, sourceIndex, 'time-budget').forEach((status) => report(status));
           break;
         }
         this.logger.warn('[UsageAnalytics] Source failed', { reason: error instanceof Error ? error.name : 'unknown' });
-        statuses.push({ sourceId, status: 'unavailable', reason: 'Usage source failed' });
+        report({ sourceId, status: 'unavailable', reason: USAGE_SOURCE_FAILED });
       }
+    }
+    if (plans) statuses.push(...importedProviderStatuses(importStatuses, plans, ledgerProviders, liveStatuses));
+    if (!signal?.aborted && statuses.some((status) => status.sourceId === 'codex' && status.reason === 'time-budget')) {
+      this.codexWarm?.schedule(workspacePath, since, until);
     }
     const summary: UsageSummary = {
       version: 1, generatedAt: new Date(now).toISOString(), timeZone: 'UTC',
@@ -451,7 +491,7 @@ export class UsageAnalyticsService {
         a.sessionId.localeCompare(b.sessionId, 'en'),
       ).slice(0, 5),
       sessionCount: ledgerSessionCount + sessions.size, messageCount, subagentCount: subagents.size,
-      sources: statuses,
+      sources: orderStatuses(statuses.map(classifyStatus)),
       ...(repositories ? { repositories } : {}),
       pricing: { source: priceSource, asOf: priceSource === 'unavailable' ? null : new Date(now).toISOString() },
     };
@@ -459,154 +499,157 @@ export class UsageAnalyticsService {
     return checked;
   }
 
+  /** The live readers of this call, in `FALLBACK_SOURCE_IDS` order. */
+  private plannedSources(since: number, plans: ProviderReadPlans | null): PlannedSource[] {
+    if (!plans) return this.fallbackSources.map((source, index) => ({ id: FALLBACK_SOURCE_IDS[index], source, since, mode: 'all' }));
+    const planned: PlannedSource[] = [{ id: 'codex', source: this.codex, since, mode: 'all' }];
+    for (const id of GATED_PROVIDER_IDS) {
+      const plan = plans.providers[id];
+      if (plan.mode === 'live') planned.push({ id, source: this.gatedReaders[id], since: plan.since, mode: 'live' });
+      else if (plan.tail) planned.push({ id, source: this.gatedReaders[id], since: plan.tail.since, mode: 'tail' });
+    }
+    planned.push({ id: 'ollama-cloud', source: this.ollama, since, mode: 'all' });
+    return planned;
+  }
+
   /**
-   * A Grok turn ledgered without a price takes Grok's own reported cost for
-   * the disk prompts it covers, when every one of them reports a cost and
-   * their summed tokens equal the row's (so no completion is missing). The
-   * cost is attached to the ledger row as an analytics override, so the
-   * session keeps a single row whose tokens come from the ledger only; the
-   * disk prompts are skipped later as covered. A row with any unpriced disk
-   * prompt keeps its estimate or stays unpriced rather than showing a subtotal.
+   * Whether the ledger already counts a live reader row. Codex runs match per
+   * session. A live-mode Grok or Kimi row matches live ledger rows only (its
+   * replay rows are left out of the ledger read); live-mode OpenCode has no
+   * live producer to match. A tail row matches every billable ledger row of
+   * its provider, live or imported, on native session id and turn time, so a
+   * turn already in the ledger is not counted twice.
+   */
+  private async ledgerHoldsTurn(planned: PlannedSource, contribution: UsageContribution, workspaceKey: string | undefined,
+    since: number, until: number, cache: Map<string, boolean>): Promise<boolean> {
+    const repository = this.statsRepository;
+    const sessionId = contribution.sessionId;
+    if (!repository || workspaceKey === undefined || !sessionId) return false;
+    const perSession = planned.id === 'codex';
+    if (!perSession && planned.mode === 'all') return false;
+    const key = JSON.stringify([planned.id, planned.mode, sessionId, perSession ? null : contribution.timestampMs]);
+    const cached = cache.get(key);
+    if (cached !== undefined) return cached;
+    const match = planned.mode === 'tail' ? 'any' as const : 'live' as const;
+    let held = false;
+    if (perSession) {
+      held = await repository.hasWorkspaceCodexRun(workspaceKey, sessionId, since, until);
+    } else if (planned.id === 'grok') {
+      // Base behaviour: a live-mode prompt timed by file mtime has no turn to match.
+      held = !contribution.timestampFromFile &&
+        await repository.findWorkspaceGrokTurn(workspaceKey, sessionId, contribution.timestampMs, since, until, match) !== undefined;
+    } else if (planned.id === 'kimi-cli') {
+      held = await repository.hasWorkspaceKimiTurn(workspaceKey, sessionId, contribution.timestampMs, since, until,
+        match, contribution.kimiUsageRecordedAtMs);
+    } else if (planned.id === 'opencode' && planned.mode === 'tail') {
+      held = await repository.hasWorkspaceOpenCodeTurn(workspaceKey, sessionId, contribution.timestampMs, since, until);
+    }
+    cache.set(key, held);
+    return held;
+  }
+
+  /** Fire-and-forget: a refresh only schedules a reconciliation pass and is never awaited. */
+  private requestRefresh(): void {
+    try {
+      this.refresh?.requestRefresh();
+    } catch (error: unknown) {
+      // degradation-audit: reported - a failed refresh request leaves the stored
+      // usage as it is; the summary still answers and the warning is logged.
+      this.logger.warn('[UsageAnalytics] Usage refresh request failed', { reason: error instanceof Error ? error.name : 'unknown' });
+    }
+  }
+
+  private async readImportStatuses(repository: SessionStatsRepository, signal: AbortSignal | undefined): Promise<ImportStatusRead> {
+    if (signal?.aborted) return 'aborted';
+    try {
+      return await repository.getUsageImportStatuses();
+    } catch (error: unknown) {
+      // degradation-audit: reported - the caller turns 'failed' into a visible
+      // "import status unavailable" hint; the warning is logged here.
+      this.logger.warn('[UsageAnalytics] Usage import status unavailable', { reason: error instanceof Error ? error.name : 'unknown' });
+      return 'failed';
+    }
+  }
+
+  /**
+   * Per-worktree totals of one repository under `budget` (the per-repository
+   * deadline combined with the handler signal). A deadline, an abort or an
+   * error leaves `worktrees` absent and explains why; the reason is a clause
+   * the dashboard places after its own "Worktree totals unavailable:" prefix.
+   */
+  private async readWorktreeTotals(
+    repository: SessionStatsRepository,
+    repositoryId: string,
+    since: number,
+    until: number,
+    overrides: readonly AnalyticsUsageOverride[],
+    budget: AbortSignal,
+    signal: AbortSignal | undefined,
+    filter: UsageReadFilter,
+  ): Promise<WorktreeFields> {
+    const stopped = (): WorktreeFields => ({
+      worktreeTotalsUnavailableReason: signal?.aborted
+        ? 'stopped when the usage summary ran out of time'
+        : `stopped after the ${WORKTREE_TOTALS_BUDGET_MS / 1000} s time budget`,
+    });
+    if (budget.aborted) return stopped();
+    try {
+      const result = await untilAborted(repository.getRepositoryWorktreeTotals(repositoryId, since, until, overrides, budget, filter), budget);
+      if (result === ABORTED) return stopped();
+      return {
+        worktreeCount: result.total,
+        worktrees: result.rows.map(({ path, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, knownCostMicroUsd, hasUnknownTokens }) =>
+          ({ path, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, knownCostMicroUsd, hasUnknownTokens })),
+      };
+    } catch (error: unknown) {
+      if (budget.aborted) return stopped();
+      this.logger.warn('[UsageAnalytics] Worktree totals unavailable', { reason: error instanceof Error ? error.name : 'unknown' });
+      return { worktreeTotalsUnavailableReason: 'could not be read from the usage store' };
+    }
+  }
+
+  /**
+   * A Grok turn ledgered without a price takes Grok's own reported cost from
+   * the imported replay rows it owns (Grok reports cost only in its transcripts), when every one of them reports a
+   * cost and their summed tokens equal the row's (so no completion is
+   * missing). The cost is attached to the ledger row as an analytics
+   * override, so the session keeps a single row whose tokens come from the
+   * ledger only; the owned replay rows are already deduplicated. A row with
+   * any unpriced replay keeps its estimate or stays unpriced rather than
+   * showing a subtotal.
    */
   private async priceLedgerGrokTurns(
-    read: Promise<{ readonly ok: boolean; readonly result?: UsageSourceResult }> | undefined,
+    repository: SessionStatsRepository,
     workspaceKey: string,
     since: number,
     until: number,
-    matches: Map<string, WorkspaceGrokTurnMatch | null>,
     addOverride: (override: AnalyticsUsageOverride, timestampMs: number) => void,
     signal: AbortSignal | undefined,
   ): Promise<void> {
-    if (!read || !this.statsRepository || signal?.aborted) return;
-    const outcome = await read;
-    if (!outcome.ok || !outcome.result) return;
-    const costs = new Map<number, { match: WorkspaceGrokTurnMatch; microUsd: number; complete: boolean; tokens: GrokDiskTokens }>();
-    const seen = new Set<string>();
-    for (const contribution of outcome.result.contributions) {
+    if (signal?.aborted) return;
+    const evidence = await repository.getGrokReplayCostEvidence(workspaceKey, since, until);
+    for (const { liveTurn, replays } of evidence) {
       if (signal?.aborted) return;
-      if (contribution.timestampFromFile || !contribution.sessionId || seen.has(contribution.key) ||
-          !validContribution(contribution, since, until)) continue;
-      seen.add(contribution.key);
-      const turnKey = JSON.stringify([contribution.sessionId, contribution.timestampMs]);
-      let match = matches.get(turnKey);
-      if (match === undefined) {
-        match = await this.statsRepository.findWorkspaceGrokTurn(
-          workspaceKey, contribution.sessionId, contribution.timestampMs, since, until,
-        ) ?? null;
-        matches.set(turnKey, match);
-      }
-      if (!match || match.priced) continue;
-      const cost = contribution.reportedCostUsd;
-      const microUsd = cost === undefined || !Number.isFinite(cost) || cost < 0 ? undefined : Math.round(cost * 1_000_000);
-      const prior = costs.get(match.rowId) ?? { match, microUsd: 0, complete: true, tokens: { uncached: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
-      const tokens = {
-        uncached: prior.tokens.uncached + contribution.inputUncachedTokens,
-        output: prior.tokens.output + contribution.outputTokens,
-        cacheRead: prior.tokens.cacheRead + contribution.cacheReadTokens,
-        cacheWrite: prior.tokens.cacheWrite + contribution.cacheWriteTokens,
-      };
-      costs.set(match.rowId, microUsd === undefined || !prior.complete
-        ? { ...prior, tokens, complete: false }
-        : { ...prior, tokens, microUsd: prior.microUsd + microUsd });
-    }
-    for (const { match, microUsd, complete, tokens } of costs.values()) {
-      if (!complete || !Number.isSafeInteger(microUsd) || !coversGrokTurn(match, tokens)) continue;
-      addOverride({
-        rowId: match.rowId, revision: match.revision, costMicroUsd: microUsd,
-        costBasis: 'reported', costAuthority: 'provider-reported',
-      }, match.occurredAtMs);
-    }
-  }
-}
-
-interface GrokDiskTokens { uncached: number; output: number; cacheRead: number; cacheWrite: number }
-
-/**
- * Whether the disk prompts matched to a Grok ledger row account for all of
- * that row's usage. Timestamps alone only show the prompts fall inside the
- * row's coverage window, not that no other completion contributed to it, so
- * a reported-cost override needs the token buckets to agree. The row's input
- * is accepted as either the uncached input (current ACP producer) or the gross
- * input Grok reports (older rows).
- */
-function coversGrokTurn(match: WorkspaceGrokTurnMatch, disk: GrokDiskTokens): boolean {
-  if (match.inputTokens === null || match.outputTokens === null) return false;
-  const cacheRead = match.cacheReadTokens ?? 0;
-  const cacheWrite = match.cacheWriteTokens ?? 0;
-  if (match.outputTokens !== disk.output || cacheRead !== disk.cacheRead || cacheWrite !== disk.cacheWrite) return false;
-  return match.inputTokens === disk.uncached || match.inputTokens === disk.uncached + disk.cacheRead + disk.cacheWrite;
-}
-
-/**
- * Sum two optional known costs across ledger slices. When neither slice had a
- * known cost the field stays absent, so the UI shows "no data" and not $0.00.
- */
-export function mergeKnownCost(
-  prior: number | undefined,
-  next: number | undefined,
-): { knownCostUsd?: number } {
-  if (prior === undefined && next === undefined) return {};
-  return { knownCostUsd: (prior ?? 0) + (next ?? 0) };
-}
-
-function usableModel(model: string): boolean {
-  return model !== 'unknown' && !isUsageSentinelModelId(model) && UsageTopSessionSchema.shape.modelId.safeParse(model).success;
-}
-
-async function valueLedgerRows(
-  rows: ValuationRows,
-  models: ReadonlyMap<string, string | null>,
-  pricing: Pick<UsagePricingService, 'price'>,
-  signal: AbortSignal,
-  catalogBudget: AbortController,
-) {
-  const overrides: (AnalyticsUsageOverride & { timestampMs: number })[] = [];
-  let priceSource: PriceSource = 'unavailable';
-  let lastYield = performance.now();
-  let timedOut = false;
-  for (const row of rows.slice(0, ANALYTICS_VALUATION_LIMIT)) {
-    if (performance.now() - lastYield >= 20) {
-      await yieldImmediate();
-      lastYield = performance.now();
-    }
-    if (signal.aborted) { timedOut = true; break; }
-    const observedModel = row.providerId === 'openai-codex' && row.modelId === UNATTRIBUTED_MODEL_ID && row.nativeSessionId
-      ? models.get(row.nativeSessionId) : undefined;
-    const resolvedModel = observedModel && usableModel(observedModel) ? observedModel : undefined;
-    const modelId = resolvedModel ?? row.modelId;
-    const { rowId, revision, timestampMs, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = row;
-    let costMicroUsd: number | undefined;
-    let costBasis: AnalyticsUsageOverride['costBasis'];
-    if (row.needsPrice && usableModel(modelId) && inputTokens !== null && outputTokens !== null &&
-        cacheReadTokens !== null && cacheWriteTokens !== null) {
-      const priced = await untilAborted(pricing.price({
-        key: String(rowId), timestampMs, providerId: row.providerId, modelId, sourceId: 'claude-ledger',
-        // The repository normalizes gross Codex lane input to disjoint buckets.
-        inputUncachedTokens: inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens,
-      }, catalogBudget), signal);
-      if (priced === ABORTED) { timedOut = true; break; }
-      if (priced.costSource === 'model-priced' && priced.costUsd !== null) {
-        const microUsd = Math.round(priced.costUsd * 1_000_000);
-        if (Number.isSafeInteger(microUsd) && microUsd >= 0) {
-          costMicroUsd = microUsd;
-          costBasis = priced.costBasis;
-          if (priced.priceSource === 'openrouter' || priceSource === 'unavailable') priceSource = priced.priceSource;
+      let microUsd = 0;
+      let complete = replays.length > 0;
+      const tokens: GrokDiskTokens = { uncached: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+      for (const replay of replays) {
+        if (replay.costAuthority !== 'provider-reported' || replay.knownCostMicroUsd === null ||
+            replay.inputTokens === null || replay.outputTokens === null) {
+          complete = false;
+          break;
         }
+        microUsd += replay.knownCostMicroUsd;
+        tokens.uncached += replay.inputTokens;
+        tokens.output += replay.outputTokens;
+        tokens.cacheRead += replay.cacheReadTokens ?? 0;
+        tokens.cacheWrite += replay.cacheWriteTokens ?? 0;
       }
-    }
-    if (resolvedModel !== undefined || costMicroUsd !== undefined) {
-      overrides.push({ rowId, revision, timestampMs, modelId: resolvedModel, costMicroUsd, costBasis });
+      if (!complete || !Number.isSafeInteger(microUsd) || !coversGrokTurn(liveTurn, tokens)) continue;
+      addOverride({
+        rowId: liveTurn.rowId, revision: liveTurn.revision, costMicroUsd: microUsd,
+        costBasis: 'reported', costAuthority: 'provider-reported',
+      }, liveTurn.occurredAtMs);
     }
   }
-  return { overrides, priceSource, timedOut, capped: rows.length > ANALYTICS_VALUATION_LIMIT };
-}
-
-function validContribution(row: UsageContribution, since: number, until: number): boolean {
-  return Number.isFinite(row.timestampMs) && row.timestampMs >= since && row.timestampMs < until &&
-    [row.inputUncachedTokens, row.cacheReadTokens, row.cacheWriteTokens, row.outputTokens].every((n) => Number.isSafeInteger(n) && n >= 0);
-}
-
-/** Statuses for the sources after `lastIndex` that did not run. */
-function skippedSources(sourceIds: readonly string[], lastIndex: number, reason: 'time-budget' | 'fact-limit'): UsageSourceStatus[] {
-  return sourceIds.slice(lastIndex + 1).map((sourceId) => ({ sourceId, status: 'unavailable', reason }));
 }

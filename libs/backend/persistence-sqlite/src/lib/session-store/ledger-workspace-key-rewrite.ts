@@ -35,6 +35,36 @@ const MERGE_COVERAGE = `INSERT INTO session_usage_coverage
     first_captured_at_ms = MIN(first_captured_at_ms, excluded.first_captured_at_ms),
     last_captured_at_ms = MAX(last_captured_at_ms, excluded.last_captured_at_ms)`;
 
+// S0012 adds live-only capture bounds. As S0010 this pass runs before they
+// exist; on a store that has them, a merge carries them too. Multi-argument
+// MIN/MAX return NULL on any NULL argument, so each side falls back to the
+// other: a NULL live bound never erases the other spelling's bound.
+const COVERAGE_HAS_LIVE_BOUNDS = `SELECT 1 AS present FROM pragma_table_info('session_usage_coverage')
+  WHERE name = 'live_first_captured_at_ms'`;
+
+const LIVE_COVERAGE_ROWS = `SELECT workspace_key AS key, first_captured_at_ms AS first,
+  last_captured_at_ms AS last, live_first_captured_at_ms AS liveFirst,
+  live_last_captured_at_ms AS liveLast FROM session_usage_coverage`;
+
+const MERGE_LIVE_COVERAGE = `INSERT INTO session_usage_coverage
+  (workspace_key, first_captured_at_ms, last_captured_at_ms,
+   live_first_captured_at_ms, live_last_captured_at_ms) VALUES (?, ?, ?, ?, ?)
+  ON CONFLICT (workspace_key) DO UPDATE SET
+    first_captured_at_ms = MIN(first_captured_at_ms, excluded.first_captured_at_ms),
+    last_captured_at_ms = MAX(last_captured_at_ms, excluded.last_captured_at_ms),
+    live_first_captured_at_ms = MIN(COALESCE(live_first_captured_at_ms, excluded.live_first_captured_at_ms),
+      COALESCE(excluded.live_first_captured_at_ms, live_first_captured_at_ms)),
+    live_last_captured_at_ms = MAX(COALESCE(live_last_captured_at_ms, excluded.live_last_captured_at_ms),
+      COALESCE(excluded.live_last_captured_at_ms, live_last_captured_at_ms))`;
+
+interface CoverageRow {
+  key: string;
+  first: number;
+  last: number;
+  liveFirst?: number | null;
+  liveLast?: number | null;
+}
+
 /** Stored spellings grouped by the key they are rewritten to. */
 function groupByTarget(keys: readonly string[], target: (key: string) => string): Map<string, string[]> {
   const groups = new Map<string, string[]>();
@@ -121,17 +151,19 @@ export function rewriteLedgerWorkspaceKeys(
       }
     }
 
-    const coverage = db.prepare(COVERAGE_ROWS).all() as { key: string; first: number; last: number }[];
+    const liveBounds = db.prepare(COVERAGE_HAS_LIVE_BOUNDS).get() !== undefined;
+    const coverage = db.prepare(liveBounds ? LIVE_COVERAGE_ROWS : COVERAGE_ROWS).all() as CoverageRow[];
     const byKey = new Map(coverage.map((row) => [row.key, row]));
     const drop = db.prepare('DELETE FROM session_usage_coverage WHERE workspace_key = ?');
-    const merge = db.prepare(MERGE_COVERAGE);
+    const merge = db.prepare(liveBounds ? MERGE_LIVE_COVERAGE : MERGE_COVERAGE);
     for (const [canonical, spellings] of groupByTarget([...byKey.keys()], target)) {
       for (const spelling of spellings) {
         if (spelling === canonical) continue;
         const row = byKey.get(spelling);
         if (!row) continue;
         drop.run(spelling);
-        merge.run(canonical, row.first, row.last);
+        if (liveBounds) merge.run(canonical, row.first, row.last, row.liveFirst ?? null, row.liveLast ?? null);
+        else merge.run(canonical, row.first, row.last);
       }
     }
     db.exec('COMMIT');

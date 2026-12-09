@@ -103,6 +103,8 @@ export {
   type WorkspaceVitalsHost,
 } from './lib/services/vitals/workspace-vitals.store';
 export type { ActivityVitals } from './lib/services/vitals/usage-vitals.view';
+// Registered in MESSAGE_HANDLERS: `usage:ledgerChanged` marks its entries stale.
+export { UsageVitalsCache } from './lib/services/vitals/usage-vitals.cache';
 // Pure helpers the canvas hero shares with the store, so its `today` and spend
 // format match the store's (`activity.today` is `localDayKey` too).
 export {

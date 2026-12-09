@@ -181,10 +181,14 @@ it('shares the user-layer mirror token with the existing Electron binding', () =
 });
 
 describe('Electron DI — usage reconciliation guard', () => {
-  it('expects the trigger, reconciler and backfill registrations', () => {
-    for (const name of ['USAGE_RECONCILIATION_TRIGGER', 'USAGE_RECONCILIATION_SERVICE', 'REPOSITORY_IDENTITY_BACKFILL']) {
+  it('expects the trigger, worker client and backfill registrations', () => {
+    for (const name of ['USAGE_RECONCILIATION_TRIGGER', 'USAGE_IMPORT_WORKER_CLIENT', 'REPOSITORY_IDENTITY_BACKFILL']) {
       expect(EXPECTED_RESOLVABLE_TOKENS.some(([entry]) => entry === name)).toBe(true);
     }
+  });
+
+  it('does not expect the in-process reconciliation service, which Electron never starts', () => {
+    expect(EXPECTED_RESOLVABLE_TOKENS.map(([entry]) => entry)).not.toContain('USAGE_RECONCILIATION_SERVICE');
   });
 });
 

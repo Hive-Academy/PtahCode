@@ -111,7 +111,7 @@ describe('UsageDashboardComponent', () => {
     ).not.toBeNull();
   });
 
-  it('shows repository totals, worktree paths and unknown coverage', async () => {
+  it('shows repository totals, a collapsed worktree count and unknown coverage', async () => {
     answerUsage(usageCall(0), {
       ...usageSummary([]),
       repositories: [{ repositoryId: 'repo-a', worktreePaths: ['/ws/a/tree'],
@@ -134,10 +134,108 @@ describe('UsageDashboardComponent', () => {
     expect(partial.textContent).toContain('cost (known priced rows only)');
     // The coverage sentence stays visible text, not only a tooltip.
     expect(text('usage-repository-coverage')).toBe('Token coverage incomplete; some usage is unknown.');
-    // Worktree paths stay an always-expanded list.
-    const worktrees = el().querySelector('[data-testid="usage-repository"] ul[aria-label="Worktree paths"]');
-    expect(worktrees?.closest('details')).toBeNull();
-    expect(worktrees?.textContent).toContain('/ws/a/tree');
+    // The full id is keyboard-reachable (focusable tooltip host) and screen-reader text,
+    // not a second visible line; a unique name gets no parent-folder detail.
+    expect(el().querySelector<HTMLElement>('[data-testid="usage-repository-name"]')?.tabIndex).toBe(0);
+    expect(el().querySelector('[data-testid="usage-repository-id"]')?.classList).toContain('sr-only');
+    expect(text('usage-repository-id')).toBe(', repo-a');
+    expect(el().querySelector('[data-testid="usage-repository-detail"]')).toBeNull();
+    // Worktrees start as a collapsed count (AC 2.2); expanding shows the row.
+    const toggle = el().querySelector<HTMLButtonElement>('[data-testid="usage-repository"] [data-testid="usage-worktrees-toggle"]')!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(toggle.textContent?.trim()).toBe('1 worktree');
+    expect(el().querySelector('[data-testid="usage-worktrees-panel"]')).toBeNull();
+    toggle.click();
+    fixture.detectChanges();
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    const panel = el().querySelector('[data-testid="usage-worktrees-panel"]')!;
+    expect(panel.id).toBe(toggle.getAttribute('aria-controls'));
+    const row = panel.querySelector('[data-testid="usage-worktree-row"]');
+    expect(row?.querySelector('[data-testid="usage-worktree-name"]')?.textContent?.trim()).toBe('tree');
+    expect(row?.querySelector('[data-testid="usage-worktree-path"]')?.textContent?.trim()).toBe(', /ws/a/tree');
+  });
+
+  it('pages cost-sorted worktree totals and keeps the expanded page across a refresh', async () => {
+    // 24 stored paths, two of them the same worktree with `/` vs `\`.
+    const worktrees = Array.from({ length: 23 }, (_, i) => ({
+      path: `C:\\projects\\app\\.claude-worktrees\\task-${String(i + 1).padStart(2, '0')}`,
+      inputTokens: 1000 * (i + 1), outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0,
+      knownCostMicroUsd: 10_000 * (i + 1), hasUnknownTokens: false,
+    }));
+    worktrees.push({ ...worktrees[0]!, path: 'C:/projects/app/.claude-worktrees/task-01' });
+    const summary = {
+      ...usageSummary([factSonnetDay18]),
+      repositories: [{ repositoryId: 'C:\\projects\\app\\.git', worktreePaths: worktrees.map((w) => w.path),
+        inputTokens: 300_000, outputTokens: 2_400, cacheReadTokens: 0, cacheWriteTokens: 0,
+        knownCostMicroUsd: 2_900_000, hasUnknownTokens: false, worktrees, worktreeCount: 23 }],
+    };
+    answerUsage(usageCall(0), summary);
+    await settle();
+
+    expect(text('usage-repository-name')).toBe('app');
+    const toggle = (): HTMLButtonElement =>
+      el().querySelector<HTMLButtonElement>('[data-testid="usage-worktrees-toggle"]')!;
+    expect(toggle().textContent?.trim()).toBe('23 worktrees');
+    // Collapsed: no rows render, whatever the worktree count.
+    expect(count('[data-testid="usage-worktree-row"]')).toBe(0);
+
+    // Native buttons: Enter/Space activate them and Tab reaches them.
+    expect(toggle().tagName).toBe('BUTTON');
+    expect(toggle().type).toBe('button');
+    toggle().click();
+    fixture.detectChanges();
+    const labels = (): string[] =>
+      Array.from(el().querySelectorAll('[data-testid="usage-worktree-name"]'))
+        .map((span) => span.textContent?.trim() ?? '');
+    expect(labels()).toHaveLength(10);
+    // Highest known cost first; the duplicate separator form is merged.
+    expect(labels()[0]).toBe('task-23');
+    expect(labels()).not.toContain('task-01');
+    expect(text('usage-worktrees-range')).toBe('Showing 1-10 of 23');
+    const prev = (): HTMLButtonElement => el().querySelector<HTMLButtonElement>('[data-testid="usage-worktrees-prev"]')!;
+    const next = (): HTMLButtonElement => el().querySelector<HTMLButtonElement>('[data-testid="usage-worktrees-next"]')!;
+    expect(prev().disabled).toBe(true);
+    expect(prev().getAttribute('aria-label')).toBe('Previous worktrees page');
+    next().click();
+    fixture.detectChanges();
+    expect(text('usage-worktrees-range')).toBe('Showing 11-20 of 23');
+    expect(labels()[0]).toBe('task-13');
+
+    // A same-scope refresh keeps the card instance (track repositoryId), so
+    // the list stays expanded on the chosen page.
+    TestBed.inject(AnalyticsUsageStore).refresh();
+    fixture.detectChanges();
+    answerUsage(usageCall(1), summary);
+    await settle();
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
+    expect(text('usage-worktrees-range')).toBe('Showing 11-20 of 23');
+    next().click();
+    fixture.detectChanges();
+    expect(text('usage-worktrees-range')).toBe('Showing 21-23 of 23');
+    expect(next().disabled).toBe(true);
+    expect(labels()).toContain('task-01');
+  });
+
+  it('states the true worktree total and why per-worktree totals are missing', async () => {
+    answerUsage(usageCall(0), {
+      ...usageSummary([]),
+      repositories: [{ repositoryId: '/srv/mono/.git',
+        worktreePaths: ['/srv/mono', '/srv/mono-wt/a', '/srv/mono-wt/b'],
+        inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0,
+        knownCostMicroUsd: null, hasUnknownTokens: false,
+        worktreeCount: 1200, worktreeTotalsUnavailableReason: 'stopped after the 2 s time budget' }],
+    });
+    await settle();
+    // Collapsed, the toggle already says the list is cut and totals are missing.
+    expect(text('usage-worktrees-toggle').replace(/\s+/g, ' ')).toBe('1,200 worktrees (3 listed, totals unavailable)');
+    el().querySelector<HTMLButtonElement>('[data-testid="usage-worktrees-toggle"]')?.click();
+    fixture.detectChanges();
+    expect(text('usage-worktrees-capped')).toBe('Only 3 of 1,200 worktree paths are listed.');
+    expect(text('usage-worktrees-unavailable').replace(/\s+/g, ' '))
+      .toBe('Worktree totals unavailable: stopped after the 2 s time budget');
+    expect(count('[data-testid="usage-worktree-row"]')).toBe(3);
+    // Paths only: no token or cost cells without per-worktree totals.
+    expect(count('[data-testid="usage-worktree-cost"]')).toBe(0);
   });
 
   it('shows repository cost above the workspace total with the repository valuation reason', async () => {
@@ -150,13 +248,19 @@ describe('UsageDashboardComponent', () => {
     });
     await settle();
     expect(text('usage-repository-name')).toBe('ptah-extension');
+    // The raw id is screen-reader text and a focus tooltip, never a visible line.
+    expect(text('usage-repository-id')).toBe(', /work/ptah-extension.git');
+    const visible = el().querySelector('[data-testid="usage-repository"]')?.cloneNode(true) as HTMLElement;
+    visible.querySelectorAll('.sr-only').forEach((node) => node.remove());
+    expect(visible.textContent).not.toContain('/work/ptah-extension.git');
     expect(text('usage-repository-cost')).toContain('$3.50');
     expect(text('usage-repository-token-count')).toBe('1,200');
     expect(text('usage-repository-valuation-reason')).toBe('Other worktree valuation reached its row limit');
     expect(el().querySelector('[data-testid="usage-repository-share"]')).toBeNull();
     expect(text('usage-repository-cost')).not.toContain('$2.00');
     expect(el().querySelector('[data-testid="usage-repository-coverage"]')).toBeNull();
-    expect(el().querySelector('ul[aria-label="Worktree paths"]')).toBeNull();
+    // No worktrees: the section is absent, not an empty "0 worktrees" toggle.
+    expect(el().querySelector('[data-testid="usage-worktrees"]')).toBeNull();
   });
 
   it('renders session counts and a compact priced and unpriced top sessions table', async () => {
@@ -323,15 +427,79 @@ describe('UsageDashboardComponent', () => {
     const badge = el().querySelector<HTMLButtonElement>('[data-testid="usage-partial-badge"]');
     const description = el().querySelector(`#${badge?.getAttribute('aria-describedby')}`);
     expect(description?.textContent).toContain('Antigravity: no dated history');
-    expect(description?.textContent).toContain('Claude Ledger: one malformed line');
+    expect(description?.textContent).toContain('Claude: one malformed line');
     badge?.dispatchEvent(new Event('focus'));
     fixture.detectChanges();
     expect(badge?.classList).toContain('tooltip-open');
     badge?.dispatchEvent(new Event('blur'));
     fixture.detectChanges();
     expect(badge?.classList).not.toContain('tooltip-open');
-    expect(el().querySelector('[data-testid="usage-source-notes"]')).toBeNull();
+    // The same reasons are also a visible list, not only a tooltip (AC 3.3).
+    const notes = el().querySelector('[data-testid="usage-source-notes"]');
+    expect(notes?.getAttribute('role')).toBe('list');
+    expect(Array.from(notes?.querySelectorAll('li') ?? []).map((li) => li.textContent?.replace(/\s+/g, ' ').trim()))
+      .toEqual(['Claude: one malformed line', 'Antigravity: no dated history']);
     expect(el().querySelector('[data-testid="usage-error"]')).toBeNull();
+  });
+
+  it('lists actionable sources in plain words and folds info caveats away', async () => {
+    answerUsage(usageCall(0), usageSummary([factSonnetDay18], { sources: [
+      { sourceId: 'claude-ledger', status: 'complete', coverageStart: '2026-10-01' },
+      { sourceId: 'grok', status: 'partial', severity: 'actionable', reasonCode: 'time-budget', reason: 'time-budget' },
+      { sourceId: 'ollama-cloud', status: 'unavailable', severity: 'info', reasonCode: 'no-local-history' },
+    ] }));
+    await settle();
+
+    expect(count('[data-testid="usage-partial-badge"]')).toBe(1);
+    const tip = el().querySelector('[data-testid="usage-partial-badge"]')?.getAttribute('title') ?? '';
+    expect(tip).toBe('Grok: stopped after its 10 s time budget; totals may be low');
+    const notes = Array.from(el().querySelectorAll('[data-testid="usage-source-note"]'))
+      .map((li) => li.textContent?.replace(/\s+/g, ' ').trim());
+    expect(notes).toEqual(['Grok: stopped after its 10 s time budget; totals may be low']);
+    // No raw machine code reaches the screen.
+    expect(text('usage-meta')).not.toContain('time-budget');
+    // The info caveat sits in a collapsed "Notes" disclosure, never in the warning list.
+    const info = el().querySelector<HTMLDetailsElement>('[data-testid="usage-source-info"]')!;
+    expect(info.open).toBe(false);
+    expect(info.querySelector('summary')?.textContent?.trim()).toBe('Notes (1)');
+    expect(info.querySelector('ul')?.getAttribute('role')).toBe('list');
+    expect(text('usage-source-info-note')).toContain('no local history found');
+    expect(text('usage-source-notes')).not.toContain('no local history found');
+  });
+
+  it('shows no badge, notes or chart markers when every source is healthy', async () => {
+    answerUsage(usageCall(0), usageSummary([factSonnetDay18, factOpusDay19], { sources: [
+      { sourceId: 'claude-ledger', status: 'complete', coverageStart: '2026-10-01' },
+      { sourceId: 'codex', status: 'complete' },
+    ] }));
+    await settle();
+
+    expect(count('[data-testid="usage-partial-badge"]')).toBe(0);
+    expect(count('[data-testid="usage-source-notes"]')).toBe(0);
+    expect(count('[data-testid="usage-source-info"]')).toBe(0);
+    expect(count('[data-testid="usage-chart-not-recorded-day"]')).toBe(0);
+    expect(count('[data-testid="usage-chart-not-recorded-legend"]')).toBe(0);
+  });
+
+  it('marks chart days before a source started recording', async () => {
+    answerUsage(usageCall(0), usageSummary([factSonnetDay18, factOpusDay19], { sources: [
+      { sourceId: 'claude-ledger', status: 'complete', coverageStart: '2026-10-01' },
+      { sourceId: 'grok', status: 'complete', coverageStart: '2026-10-19' },
+    ] }));
+    await settle();
+
+    // Oct 18 is before Grok's first recorded day: a partial marker, distinct
+    // from the unpriced-day hatch, with a "Not yet recorded" tooltip.
+    const marks = el().querySelectorAll('[data-testid="usage-chart-not-recorded-day"]');
+    expect(marks).toHaveLength(1);
+    expect(marks[0]?.getAttribute('data-kind')).toBe('partial');
+    expect(count('[data-testid="usage-chart-not-recorded-legend"]')).toBe(1);
+    expect(count('[data-testid="usage-chart-unknown-day"]')).toBe(0);
+    expect(el().querySelector('#usage-chart-col-0 title')?.textContent).toBe('Not yet recorded: Grok');
+    // A young but healthy source is a quiet note, never a warning badge.
+    expect(count('[data-testid="usage-partial-badge"]')).toBe(0);
+    expect(count('[data-testid="usage-source-notes"]')).toBe(0);
+    expect(text('usage-source-info-note')).toContain('Grok: recorded since Oct 19');
   });
 
   it('switches the range, clears the old summary and renders the new window', async () => {
@@ -457,7 +625,14 @@ describe('UsageDashboardComponent', () => {
       { sourceId: 'codex', status: 'unavailable' },
     ] }));
     await settle();
-    expect(text('usage-coverage-start')).toContain('Ledger captured since 2026-10-19');
+    // Per-source coverage replaces the old ledger-only "captured since" text.
+    expect(el().querySelector('[data-testid="usage-coverage-start"]')).toBeNull();
+    const notes = Array.from(el().querySelectorAll('[data-testid="usage-source-note"]'))
+      .map((li) => li.textContent?.replace(/\s+/g, ' ').trim());
+    expect(notes).toEqual(['Codex: unavailable']);
+    // The backfill caveat and the ledger's late start are informational, folded into the Notes disclosure.
+    expect(text('usage-source-info-note').replace(/\s+/g, ' '))
+      .toBe('Claude: Historical sessions were not backfilled; recorded since Oct 19');
     expect(text('usage-empty')).toContain('Usage before 2026-10-19 was not captured');
     expect(text('usage-empty')).toContain('Some usage sources are unavailable for this range');
   });

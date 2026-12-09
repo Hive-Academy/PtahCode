@@ -288,6 +288,11 @@ export interface PlanLimitOwnerSnapshot {
   /** Typed cause behind a window-less status; see {@link PlanLimitStatusReason}. */
   readonly statusReason?: PlanLimitStatusReason;
   /**
+   * Epoch milliseconds when a backed-off source read (`cli-backoff`,
+   * `cli-timeout` and similar) may run again. Absent when unknown.
+   */
+  readonly retryAfter?: number;
+  /**
    * Ptah-observed spend of an API-key owner (direct Anthropic key, Codex home
    * signed in with an API key). Such an owner has no plan windows; this is
    * its usage. Absent for plan owners and when the spend ledger is not read.

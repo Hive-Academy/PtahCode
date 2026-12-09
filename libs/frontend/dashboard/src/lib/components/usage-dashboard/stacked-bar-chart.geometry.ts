@@ -1,7 +1,15 @@
 ﻿/** Pure geometry and scale helpers for the daily stacked bar chart. */
 interface Gridline { readonly y: number; readonly label: string; }
 interface XLabel { readonly x: number; readonly label: string; }
-interface DayColumn { readonly index: number; readonly x: number; readonly width: number; readonly day: string; readonly aria: string; }
+interface DayColumn {
+  readonly index: number;
+  readonly x: number;
+  readonly width: number;
+  readonly day: string;
+  readonly aria: string;
+  /** "Not yet recorded: Grok, Kimi" for a marked day, else null; the column tooltip. */
+  readonly notRecorded: string | null;
+}
 interface ReadoutItem { readonly id: string; readonly label: string; readonly color: string; readonly valueLabel: string; }
 export const VIEW_W = 640;
 export const VIEW_H = 240;
@@ -72,4 +80,56 @@ export function peakSummary(
   const lowerBound = unknownDays[peak] === true ? 'at least ' : '';
   return `; ${lead} ${dayLabel(peak)}: ${lowerBound}${format(totals[peak] ?? 0)}`;
 }
-export type { DayColumn, Gridline, ReadoutItem, XLabel };
+/** Per day: whether no, some or every recording source had not started yet. */
+type NotRecordedKind = 'none' | 'partial' | 'full';
+/** Hatched marker over a day on which some or all sources were not yet recording. */
+interface NotRecordedMark {
+  readonly index: number;
+  readonly kind: 'partial' | 'full';
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  /** "Not yet recorded: Grok, Kimi" — the column tooltip and readout line. */
+  readonly label: string;
+}
+/**
+ * Height of the partial marker band, drawn just under the baseline so it never
+ * hides a bar; small enough to leave a gap above the x-axis labels at the
+ * minimum plot height.
+ */
+export const PARTIAL_MARKER_H = 4;
+/** "Not yet recorded: Grok, Kimi"; "Not yet recorded" when no source is named. */
+export function notRecordedLabel(providers: readonly string[] | undefined): string {
+  const names = (providers ?? []).filter((name) => name.length > 0);
+  return names.length > 0 ? `Not yet recorded: ${names.join(', ')}` : 'Not yet recorded';
+}
+/**
+ * One marker per day whose sources had not all started recording: a full
+ * plot-height column when none had, a thin band under the baseline when
+ * some had. Days past `dayCount` and days marked `none` draw nothing.
+ */
+export function notRecordedMarks(
+  markers: readonly NotRecordedKind[],
+  providers: readonly (readonly string[])[],
+  dayCount: number,
+): NotRecordedMark[] {
+  if (!Number.isFinite(dayCount) || dayCount < 1) return [];
+  const slot = PLOT_W / dayCount;
+  const marks: NotRecordedMark[] = [];
+  markers.forEach((kind, index) => {
+    if (index >= dayCount || (kind !== 'full' && kind !== 'partial')) return;
+    const full = kind === 'full';
+    marks.push({
+      index,
+      kind,
+      x: PAD_L + index * slot,
+      y: full ? PAD_T : PAD_T + PLOT_H + 1,
+      width: slot,
+      height: full ? PLOT_H : PARTIAL_MARKER_H,
+      label: notRecordedLabel(providers[index]),
+    });
+  });
+  return marks;
+}
+export type { DayColumn, Gridline, NotRecordedKind, NotRecordedMark, ReadoutItem, XLabel };

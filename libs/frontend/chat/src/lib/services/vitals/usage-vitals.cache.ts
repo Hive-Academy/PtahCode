@@ -1,6 +1,11 @@
 import { Injectable, inject, type Signal } from '@angular/core';
-import { ClaudeRpcService, LoggingService } from '@ptah-extension/core';
 import {
+  ClaudeRpcService,
+  LoggingService,
+  type MessageHandler,
+} from '@ptah-extension/core';
+import {
+  MESSAGE_TYPES,
   UsageSummarySchema,
   normalizeWorkspaceRoot,
   type UsageSummary,
@@ -42,7 +47,14 @@ export const USAGE_VITALS_MAX_ENTRIES = 8;
  * The answer is re-validated with `UsageSummarySchema`.
  */
 @Injectable({ providedIn: 'root' })
-export class UsageVitalsCache {
+export class UsageVitalsCache implements MessageHandler {
+  /**
+   * `usage:ledgerChanged` marks every entry stale, so the screens' next
+   * periodic read refetches (one call per entry) instead of waiting out the
+   * ready TTL. Nothing is fetched by the push itself.
+   */
+  readonly handledMessageTypes = [MESSAGE_TYPES.USAGE_LEDGER_CHANGED] as const;
+
   private readonly rpc = inject(ClaudeRpcService);
   private readonly source: VitalsRpcSource = {
     logger: inject(LoggingService),
@@ -69,6 +81,11 @@ export class UsageVitalsCache {
     this.entries.set(key, entry);
     this.evictOverflow();
     return entry.read();
+  }
+
+  handleMessage(message: { type: string; payload?: unknown }): void {
+    if (message.type !== MESSAGE_TYPES.USAGE_LEDGER_CHANGED) return;
+    for (const entry of this.entries.values()) entry.invalidate();
   }
 
   private evictOverflow(): void {

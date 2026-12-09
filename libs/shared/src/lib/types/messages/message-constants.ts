@@ -193,6 +193,14 @@ export const MESSAGE_TYPES = {
    */
   PLAN_LIMITS_CHANGED: 'planLimits:changed',
   /**
+   * Backend → Frontend: the stored usage ledger, or the live Codex read cache,
+   * gained data since the last `analytics:spendSummary` answer. Carries only a
+   * reason; open usage views re-read the summary for their own scope.
+   *
+   * NOT turn state, for the same structural reason as `PLAN_LIMITS_CHANGED`.
+   */
+  USAGE_LEDGER_CHANGED: 'usage:ledgerChanged',
+  /**
    * Backend → Frontend: organization data (priority, status, pin, archive,
    * task links, PR links) changed for one or more sessions of a workspace.
    * The payload carries ids only; the webview re-reads rows via `session:list`.

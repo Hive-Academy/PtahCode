@@ -91,10 +91,12 @@ export class ClaudeJsonlUsageCollector implements UsageCollector {
     let pending = new Uint8Array(0);
     const limit = Math.min(Math.max(0, budgetBytes), 1024 * 1024);
     const startOffset = offset;
-    // The time slice ends a call only after the cursor advanced, so a slow read cannot stall on one line.
-    while (readOffset < stat.size && parsedBytes < limit &&
-      (offset === startOffset || Date.now() - started < 20)) {
-      const count = Math.min(MAX_READ, stat.size - readOffset, limit - parsedBytes);
+    // The time slice and the budget end a call only after the cursor advanced, so neither
+    // a slow read nor a record longer than the budget can stall on one line. Reading past
+    // the budget is bounded by MAX_PARTIAL, where an unfinished line is skipped.
+    while (readOffset < stat.size && (offset === startOffset ||
+      (parsedBytes < limit && Date.now() - started < 20))) {
+      const count = Math.min(MAX_READ, stat.size - readOffset, parsedBytes < limit ? limit - parsedBytes : MAX_READ);
       if (count <= 0) break;
       const chunk = await this.files.readFileRangeNoFollow(file, readOffset, count);
       if (chunk.bytes.length === 0) break;

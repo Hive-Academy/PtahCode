@@ -1,7 +1,13 @@
 import {
+  PAD_L,
+  PAD_T,
+  PARTIAL_MARKER_H,
+  PLOT_H,
   PLOT_W,
   SINGLE_DAY_BAR_W,
   barWidth,
+  notRecordedLabel,
+  notRecordedMarks,
   peakDayIndex,
   peakSummary,
   roundedTopPath,
@@ -68,6 +74,47 @@ describe('stacked bar chart geometry', () => {
   it('finds a peak on a single day and a range with one non-zero day', () => {
     expect(peakDayIndex([7])).toBe(0);
     expect(peakDayIndex([0, 0, 2, 0])).toBe(2);
+  });
+
+  describe('not-recorded markers', () => {
+    it('draws a full-height column for a day no source had started', () => {
+      const [mark] = notRecordedMarks(['full', 'none'], [['Grok', 'Kimi'], []], 2);
+      expect(mark).toEqual({
+        index: 0,
+        kind: 'full',
+        x: PAD_L,
+        y: PAD_T,
+        width: PLOT_W / 2,
+        height: PLOT_H,
+        label: 'Not yet recorded: Grok, Kimi',
+      });
+    });
+
+    it('draws a thin band under the baseline for a partially recorded day', () => {
+      const [mark] = notRecordedMarks(['none', 'partial'], [[], ['Kimi']], 2);
+      expect(mark).toEqual({
+        index: 1,
+        kind: 'partial',
+        x: PAD_L + PLOT_W / 2,
+        y: PAD_T + PLOT_H + 1,
+        width: PLOT_W / 2,
+        height: PARTIAL_MARKER_H,
+        label: 'Not yet recorded: Kimi',
+      });
+    });
+
+    it('draws nothing for none, empty inputs, or days outside the range', () => {
+      expect(notRecordedMarks(['none', 'none'], [[], []], 2)).toEqual([]);
+      expect(notRecordedMarks([], [], 5)).toEqual([]);
+      expect(notRecordedMarks(['full'], [['Grok']], 0)).toEqual([]);
+      expect(notRecordedMarks(['none', 'full', 'full'], [], 2).map((m) => m.index)).toEqual([1]);
+    });
+
+    it('labels a marker without named sources generically', () => {
+      expect(notRecordedMarks(['full'], [], 1)[0]?.label).toBe('Not yet recorded');
+      expect(notRecordedLabel(['', 'Grok'])).toBe('Not yet recorded: Grok');
+      expect(notRecordedLabel(undefined)).toBe('Not yet recorded');
+    });
   });
 
   it('drops negative, NaN and infinite series values to zero', () => {

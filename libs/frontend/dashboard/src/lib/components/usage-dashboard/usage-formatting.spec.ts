@@ -11,7 +11,12 @@ import {
   formatShare,
   formatTableUsd,
   formatTokenCount,
+  nameDisambiguators,
+  pathSegments,
+  providerDisplayName,
   repositoryDisplayName,
+  worktreeLabel,
+  worktreePathKey,
 } from './usage-formatting';
 
 describe('usage table formatting', () => {
@@ -56,6 +61,30 @@ describe('usage table formatting', () => {
     expect(repositoryDisplayName('.git')).toBe('.git');
   });
 
+  it('names a git common dir by its parent folder (AC 2.1)', () => {
+    expect(repositoryDisplayName('C:\\projects\\PtahCode\\.git')).toBe('PtahCode');
+    expect(repositoryDisplayName('/home/u/repo/.git')).toBe('repo');
+    expect(repositoryDisplayName('/home/u/repo/.GIT/')).toBe('repo');
+  });
+
+  it('keys Windows worktree paths case- and separator-insensitively', () => {
+    expect(worktreePathKey('C:\\A\\Main\\')).toBe('c:/a/main');
+    expect(worktreePathKey('c:/a/main')).toBe('c:/a/main');
+    expect(worktreePathKey('\\\\Server\\Share\\Wt')).toBe('//server/share/wt');
+  });
+
+  it('keeps POSIX worktree path case and trims only the trailing slash', () => {
+    expect(worktreePathKey('/w/Repo/')).toBe('/w/Repo');
+    expect(worktreePathKey('/w/repo')).not.toBe(worktreePathKey('/w/Repo'));
+    expect(worktreePathKey('/')).toBe('/');
+  });
+
+  it('labels a worktree by its folder name', () => {
+    expect(worktreeLabel('C:\\work\\repo-wt\\')).toBe('repo-wt');
+    expect(worktreeLabel('/w/feature')).toBe('feature');
+    expect(worktreeLabel('wt')).toBe('wt');
+  });
+
   it('formats a short relative age against the summary time', () => {
     const now = '2026-10-20T12:00:00.000Z';
     expect(formatRelativeAge('2026-10-20T11:59:30.000Z', now)).toBe('Just now');
@@ -79,5 +108,32 @@ describe('usage table formatting', () => {
     expect(barWidthPercent(-1, 10)).toBe(0);
     expect(barWidthPercent(5, 0)).toBe(0);
     expect(barWidthPercent(Number.NaN, 10)).toBe(0);
+  });
+});
+
+describe('names that collide', () => {
+  it('shows the shortest parent-folder run that tells same-named items apart', () => {
+    expect(nameDisambiguators([
+      { name: 'PtahCode', parents: pathSegments('C:\\projects') },
+      { name: 'ptahcode', parents: pathSegments('D:\\clones') },
+      { name: 'other', parents: ['x'] },
+    ])).toEqual(['projects', 'clones', null]);
+    expect(nameDisambiguators([
+      { name: 'fix', parents: ['work', 'one', 'wt'] },
+      { name: 'fix', parents: ['work', 'two', 'wt'] },
+    ])).toEqual(['one/wt', 'two/wt']);
+  });
+
+  it('gives no detail to an item without parents', () => {
+    expect(nameDisambiguators([
+      { name: 'repo', parents: [] },
+      { name: 'repo', parents: ['a'] },
+    ])).toEqual([null, 'a']);
+  });
+});
+
+describe('provider display names', () => {
+  it('names the internal ledger source after the provider it records', () => {
+    expect(providerDisplayName('claude-ledger')).toBe('Claude');
   });
 });

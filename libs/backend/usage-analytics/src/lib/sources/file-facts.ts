@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import * as readline from 'node:readline';
+import { worktreePathKey } from '@ptah-extension/persistence-sqlite';
 import type { UsageContribution } from '../usage-source.types';
 
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
@@ -50,11 +51,15 @@ export function inRange(facts: readonly UsageContribution[], since: number, unti
   return facts.filter((f) => f.timestampMs >= since && f.timestampMs < until);
 }
 
+/**
+ * Whether `actual` is the requested workspace or a path inside it, compared by
+ * the ledger's worktree key: Windows paths fold separators and case, POSIX
+ * paths keep their case, so `/a/Repo` and `/a/repo` are different workspaces.
+ */
 export function workspaceMatches(actual: string | undefined, requested: string): boolean {
   if (!requested) return true;
   if (!actual) return false;
-  const normalize = (v: string) => v.replace(/[\\/]+$/, '').replace(/\\/g, '/').toLowerCase();
-  const root = normalize(requested);
-  const value = normalize(actual);
-  return value === root || value.startsWith(`${root}/`);
+  const root = worktreePathKey(requested);
+  const value = worktreePathKey(actual);
+  return value === root || value.startsWith(root.endsWith('/') ? root : `${root}/`);
 }

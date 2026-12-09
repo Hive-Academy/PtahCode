@@ -2,7 +2,8 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { createNodeFallbackExecutor, runFallbackUsage, type FallbackExecutor, type FallbackProcess } from './fallback-usage.runner';
 import {
-  FALLBACK_PARSE_BACKOFF_MS, FALLBACK_SHORT_BACKOFF_MS, FALLBACK_TREE_KILL_TIMEOUT_MS,
+  FALLBACK_COLD_TIMEOUT_BACKOFF_MS, FALLBACK_PARSE_BACKOFF_MS, FALLBACK_SHORT_BACKOFF_MS,
+  FALLBACK_TREE_KILL_TIMEOUT_MS,
 } from './fallback-usage.constants';
 
 let serial = 0;
@@ -225,6 +226,40 @@ describe('fallback runner', () => {
       await expect(pending).resolves.toMatchObject({ ok: false, reason });
       await expect(h.run(opts)).resolves.toMatchObject({ ok: false, reason: 'cli-backoff', retryAfter: 10 + duration });
     }
+  });
+  it('backs off a first timeout briefly, a repeat timeout longer, and a success resets the series', async () => {
+    jest.useFakeTimers();
+    let at = 1_000;
+    const results: Array<{ resolve: (value: string) => void }> = [];
+    const executor: FallbackExecutor = { start: jest.fn(() => {
+      let resolve!: (value: string) => void;
+      const result = new Promise<string>((yes) => { resolve = yes; });
+      results.push({ resolve });
+      return { pid: 7, result, closed: Promise.resolve(), kill: jest.fn(), isClosed: () => true,
+        exited: () => true };
+    }) };
+    const opts = { sourceId: `cold-${++serial}`, ownerKey: 'owner', executable: 'fake', version: 'v1',
+      accountFingerprint: 'placeholder', args: [], executor, now: () => at,
+      parse: (text: string) => text === 'valid' ? text : undefined, timeoutMs: 1_000 };
+    const timeOut = async () => {
+      const pending = runFallbackUsage(opts);
+      await jest.advanceTimersByTimeAsync(1_000);
+      return pending;
+    };
+
+    await expect(timeOut()).resolves.toMatchObject({ reason: 'cli-timeout', retryAfter: at + FALLBACK_COLD_TIMEOUT_BACKOFF_MS });
+    await expect(runFallbackUsage(opts)).resolves.toMatchObject({
+      reason: 'cli-backoff', retryAfter: at + FALLBACK_COLD_TIMEOUT_BACKOFF_MS });
+    at += FALLBACK_COLD_TIMEOUT_BACKOFF_MS;
+    await expect(timeOut()).resolves.toMatchObject({ reason: 'cli-timeout', retryAfter: at + FALLBACK_SHORT_BACKOFF_MS });
+    at += FALLBACK_SHORT_BACKOFF_MS;
+    const success = runFallbackUsage(opts);
+    await jest.advanceTimersByTimeAsync(0);
+    results[2].resolve('valid');
+    await expect(success).resolves.toMatchObject({ ok: true });
+    at += 60_000; // past the success cache
+    await expect(timeOut()).resolves.toMatchObject({ reason: 'cli-timeout', retryAfter: at + FALLBACK_COLD_TIMEOUT_BACKOFF_MS });
+    expect(executor.start).toHaveBeenCalledTimes(4);
   });
   it('refuses a second process for one CLI and a third process overall', async () => {
     const a = harness(); const b = harness(); const c = harness();

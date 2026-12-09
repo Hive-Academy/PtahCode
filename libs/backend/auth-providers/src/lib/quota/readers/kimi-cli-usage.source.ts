@@ -34,7 +34,11 @@ import { join, posix, win32 } from 'node:path';
 import { z } from 'zod';
 import { killProcessTree } from '@ptah-extension/platform-core';
 import type { Logger } from '@ptah-extension/vscode-core';
-import type { PlanLimitStatusReason, PlanLimitWindow } from '@ptah-extension/shared';
+import {
+  SLOW_LIMIT_LOOKUP_DEADLINE_MS,
+  type PlanLimitStatusReason,
+  type PlanLimitWindow,
+} from '@ptah-extension/shared';
 import {
   runFallbackUsage,
   type FallbackExecutor,
@@ -49,6 +53,13 @@ import type { PlanUsageReader, PlanUsageReading } from './plan-usage-reader.type
  * deadline still covers it.
  */
 export const KIMI_CLI_TIMEOUT_MS = 8_000;
+/**
+ * Window for reads until the first success in this process: the Python
+ * server's first start at app launch is slower. Clamped one second inside
+ * the 12 s slow-lane lookup deadline, so the snapshot read still sees the
+ * runner's own `cli-timeout` (and its retry instant) instead of an abort.
+ */
+export const KIMI_CLI_COLD_TIMEOUT_MS = Math.min(15_000, SLOW_LIMIT_LOOKUP_DEADLINE_MS - 3_000);
 /** Bound on the usage request itself, inside the overall window. */
 export const KIMI_CLI_USAGE_HTTP_TIMEOUT_MS = 6_000;
 /** Bound on the best-effort shutdown request. */
@@ -481,11 +492,19 @@ export interface KimiCliUsageOptions {
   readonly temporaryCwd?: { create(): Promise<string>; remove(cwd: string): Promise<void> };
 }
 
-function runnerFailure(reason: FallbackReason): PlanUsageReading {
+/** True once a read in this process succeeded; until then reads get the cold window. */
+let kimiWarm = false;
+
+export function resetKimiCliUsageForTests(): void {
+  kimiWarm = false;
+}
+
+function runnerFailure(reason: FallbackReason, retryAfter?: number): PlanUsageReading {
   // The runner's stderr sign-in guess never reaches the user: kimi failures
   // come from the executor's typed envelopes, not from process stderr.
   const shown = reason === 'cli-busy' ? 'cli-unavailable' : reason === 'cli-not-signed-in' ? 'cli-exit-error' : reason;
-  return { status: 'service-unavailable', statusReason: shown, windowSetEstablished: false, windows: [] };
+  return { status: 'service-unavailable', statusReason: shown, windowSetEstablished: false, windows: [],
+    ...(retryAfter !== undefined && { retryAfter }) };
 }
 
 /** A typed failure from the executor's envelope; its reason is trustworthy. */
@@ -519,11 +538,12 @@ export async function readKimiCliUsage(
   let failure: FallbackReason | undefined;
   for (const executable of executables) {
     if (signal?.aborted) return runnerFailure('cli-unavailable');
+    const windowMs = kimiWarm ? KIMI_CLI_TIMEOUT_MS : KIMI_CLI_COLD_TIMEOUT_MS;
     const result = await runFallbackUsage<KimiUsageOutput>({
       sourceId: 'kimi', ownerKey: options.ownerKey, executable, version: 'web-usage-v1',
       accountFingerprint: options.ownerKey, args: kimiCliArgs(port), executor,
       temporaryCwd: options.temporaryCwd ?? productionCwd,
-      timeoutMs: KIMI_CLI_TIMEOUT_MS, deadline: now() + KIMI_CLI_TIMEOUT_MS,
+      timeoutMs: windowMs, deadline: now() + windowMs,
       bypassCache: options.refresh === true,
       parse: parseKimiUsageOutput,
       signal, now, logger: options.logger,
@@ -531,6 +551,7 @@ export async function readKimiCliUsage(
     if (result.ok) {
       const output = result.value;
       if (output.kind === 'windows') {
+        kimiWarm = true;
         return { status: 'available', fetchedAt: result.readAt, windowSetEstablished: true,
           windows: output.windows, source: 'provider-cli', readAt: result.readAt };
       }
@@ -540,7 +561,7 @@ export async function readKimiCliUsage(
       return parsedFailure(output.reason);
     }
     if (result.cancelled) return runnerFailure(result.reason);
-    if (result.reason !== 'cli-not-found') return runnerFailure(result.reason);
+    if (result.reason !== 'cli-not-found') return runnerFailure(result.reason, result.retryAfter);
     failure = result.reason;
   }
   return runnerFailure(failure ?? 'cli-not-found');

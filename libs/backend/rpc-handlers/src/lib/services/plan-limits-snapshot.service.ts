@@ -200,8 +200,13 @@ export class PlanLimitsSnapshotService {
             const oldest = this.cachedSnapshots.keys().next().value;
             if (oldest !== undefined) this.cachedSnapshots.delete(oldest);
           }
+          // A backed-off owner must not be served from cache past its retry
+          // instant, or the renderer's retry would get the same stale answer.
+          const retryAts = result.snapshot.owners
+            .map((owner) => owner.retryAfter)
+            .filter((at): at is number => typeof at === 'number' && Number.isFinite(at));
           this.cachedSnapshots.set(cacheKey, {
-            result, expiresAt: this.now() + PLAN_LIMITS_SNAPSHOT_TTL_MS,
+            result, expiresAt: Math.min(this.now() + PLAN_LIMITS_SNAPSHOT_TTL_MS, ...retryAts),
           });
         }
       }

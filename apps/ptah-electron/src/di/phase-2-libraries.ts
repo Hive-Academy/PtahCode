@@ -85,10 +85,9 @@ import {
   registerAuthProvidersServices,
   registerCuratorAuthServices,
 } from '@ptah-extension/auth-providers';
-import { registerUsageAnalytics, UsageReconciliationService, RepositoryIdentityBackfillService, USAGE_RECONCILIATION_TOKENS, REPOSITORY_IDENTITY_BACKFILL_TOKENS, type ReconciliationSources, type UsageRepositoryIdentityResolver } from '@ptah-extension/usage-analytics';
-import { ClaudeJsonlUsageCollector, ClaudeUsageSourceRegistry } from '@ptah-extension/agent-sdk';
-import { CodexRolloutUsageCollector, selectedCodexUsageRoots, listCodexFiles } from '@ptah-extension/cli-agent-runtime';
-import { SqliteUsageCursorRepository } from '@ptah-extension/persistence-sqlite';
+import { registerUsageAnalytics, RepositoryIdentityBackfillService, USAGE_ANALYTICS_TOKENS, USAGE_RECONCILIATION_TOKENS, REPOSITORY_IDENTITY_BACKFILL_TOKENS, type ReconciliationSources, type UsageLedgerChangedSink, type UsageRepositoryIdentityResolver } from '@ptah-extension/usage-analytics';
+import { ClaudeUsageSourceRegistry } from '@ptah-extension/agent-sdk';
+import { selectedCodexUsageRoots, listCodexFiles } from '@ptah-extension/cli-agent-runtime';
 import { AUTH_PROVIDERS_TOKENS, type ClaudeUsageProfileRoots } from '@ptah-extension/auth-providers-tokens';
 import { RepositoryIdentityResolver, ReadOnlyGit, TASK_END_TOKENS, type GitReadRunner } from '@ptah-extension/task-end-hook';
 import { createLiveChatSessionResolver, toClaudeLiveChatSession } from './live-chat-session-resolver';
@@ -179,12 +178,27 @@ import {
   ElectronWalCheckpointWorkerFactory,
   WAL_CHECKPOINT_WORKER_FILE,
 } from '../services/platform/electron-wal-checkpoint-worker-factory';
+import {
+  ElectronUsageImportWorkerFactory,
+  USAGE_IMPORT_WORKER_FILE,
+} from '../services/platform/electron-usage-import-worker-factory';
+import { createUsageImportWorkerClient, USAGE_IMPORT_WORKER_CLIENT } from '../usage-import/usage-import-worker-client';
+import { UsageLedgerChangeNotifier } from '../usage-import/usage-ledger-change-notifier';
 import { MetadataGatewaySessionLister } from '../services/gateway/metadata-gateway-session-lister';
 import { ElectronSetupWizardService } from '../services/electron-setup-wizard.service';
 import { ElectronSkillRepropagation } from '../activation/skill-repropagation';
 import { createUserLayerRefresher } from '../activation/plugin-activation';
 import { registerClaudeNamedAccountBindings } from './claude-named-account-bindings';
 import { registerElectronCodexLaneFactory } from './codex-lane-composition';
+
+/**
+ * Directory of the running main bundle, where the worker `.mjs` files sit.
+ * `__dirname` is absent when the bundle runs as ESM without the CJS banner,
+ * so it falls back to `~/.ptah`.
+ */
+function resolveBundleDir(): string {
+  return (globalThis as unknown as { __dirname?: string }).__dirname ?? path.join(os.homedir(), '.ptah');
+}
 
 /** `fs.promises.realpath`, or a rejection as soon as `signal` aborts; a late result is dropped. */
 function realpathUntilAborted(folder: string, signal: AbortSignal): Promise<string> {
@@ -298,14 +312,11 @@ export function registerPhase2Libraries(
   // Install the Electron executable selection before auth providers register their fallback.
   registerElectronCodexAccountProbe(container, logger);
   registerAuthProvidersServices(container, logger);
+  // The shared registration also binds the in-process reconciliation service
+  // for the CLI benchmark host. Electron never resolves it, so its collector
+  // and cursor-store tokens are not bound here; SOURCES is, because the
+  // import start reads the provider roots from it for the worker's init.
   registerUsageAnalytics(container);
-  container.register(USAGE_RECONCILIATION_TOKENS.CLAUDE_COLLECTOR, {
-    useFactory: (c) => new ClaudeJsonlUsageCollector(c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER)),
-  });
-  container.register(USAGE_RECONCILIATION_TOKENS.CODEX_COLLECTOR, {
-    useFactory: (c) => new CodexRolloutUsageCollector(c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER)),
-  });
-  container.register(USAGE_RECONCILIATION_TOKENS.CURSOR_STORE, { useToken: SqliteUsageCursorRepository });
   container.register<ReconciliationSources>(USAGE_RECONCILIATION_TOKENS.SOURCES, {
     useFactory: (c) => ({
       listClaudeRoots: () => new ClaudeUsageSourceRegistry(c.resolve<ClaudeUsageProfileRoots>(AUTH_PROVIDERS_TOKENS.SDK_CLAUDE_USAGE_PROFILE_ROOTS)).listRoots(),
@@ -315,7 +326,24 @@ export function registerPhase2Libraries(
       realpath: (file) => c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER).realpath(file),
     }),
   });
-  container.register(PLATFORM_TOKENS.USAGE_RECONCILIATION_TRIGGER, { useToken: UsageReconciliationService });
+  // The import runs in its own utility process (TASK_2026_2254_b94b keeps
+  // transcript scans off main). Trigger, refresh and health resolve to the
+  // worker client; `startUsageImportAfterMigrations` forks it after boot.
+  const usageImportWorkerPath = path.join(resolveBundleDir(), USAGE_IMPORT_WORKER_FILE);
+  // One notifier pushes `usage:ledgerChanged` for import passes and for the
+  // usage summary's background Codex read (the summary injects it optionally).
+  container.register<UsageLedgerChangedSink>(USAGE_ANALYTICS_TOKENS.LEDGER_CHANGED_SINK, {
+    useFactory: instanceCachingFactory(() => new UsageLedgerChangeNotifier(container, logger)),
+  });
+  container.register(USAGE_IMPORT_WORKER_CLIENT, {
+    useFactory: instanceCachingFactory((c) =>
+      createUsageImportWorkerClient(container, new ElectronUsageImportWorkerFactory(usageImportWorkerPath), logger,
+        c.resolve<UsageLedgerChangedSink>(USAGE_ANALYTICS_TOKENS.LEDGER_CHANGED_SINK)),
+    ),
+  });
+  container.register(PLATFORM_TOKENS.USAGE_RECONCILIATION_TRIGGER, { useToken: USAGE_IMPORT_WORKER_CLIENT });
+  container.register(USAGE_RECONCILIATION_TOKENS.REFRESH, { useToken: USAGE_IMPORT_WORKER_CLIENT });
+  container.register(USAGE_RECONCILIATION_TOKENS.IMPORT_HEALTH, { useToken: USAGE_IMPORT_WORKER_CLIENT });
   container.registerSingleton(RepositoryIdentityBackfillService);
   // MUST precede registerSdkServices: PluginLoaderService injects the external
   // consent store as its allowlist source. Its late `initialize()` runs from
@@ -491,10 +519,9 @@ export function registerPhase2Libraries(
     container.register(PERSISTENCE_TOKENS.SQLITE_DB_PATH, {
       useValue: dbPath,
     });
-    const dirnameGlobal = (globalThis as unknown as { __dirname?: string })
-      .__dirname;
+    const bundleDir = resolveBundleDir();
     const workerEntry = path.join(
-      dirnameGlobal ?? path.join(os.homedir(), '.ptah'),
+      bundleDir,
       'embedder-worker.mjs',
     );
 
@@ -525,7 +552,7 @@ export function registerPhase2Libraries(
     // as the embedder path above; `build-integrity-worker` puts
     // `integrity-worker.mjs` beside `embedder-worker.mjs`.
     const integrityWorkerEntry = path.join(
-      dirnameGlobal ?? path.join(os.homedir(), '.ptah'),
+      bundleDir,
       'integrity-worker.mjs',
     );
     container.register(PERSISTENCE_TOKENS.INTEGRITY_WORKER_PATH, {
@@ -544,7 +571,7 @@ export function registerPhase2Libraries(
     container.register(PERSISTENCE_TOKENS.WAL_CHECKPOINT_WORKER_FACTORY, {
       useValue: new ElectronWalCheckpointWorkerFactory(
         path.join(
-          dirnameGlobal ?? path.join(os.homedir(), '.ptah'),
+          bundleDir,
           WAL_CHECKPOINT_WORKER_FILE,
         ),
       ),
@@ -722,7 +749,7 @@ export function registerPhase2Libraries(
     // The stores take this token as optional; VS Code and the CLI leave it
     // unregistered and keep searching in-process.
     const searchWorkerEntry = path.join(
-      dirnameGlobal ?? path.join(os.homedir(), '.ptah'),
+      bundleDir,
       'search-worker.mjs',
     );
     container.register(MEMORY_TOKENS.SQLITE_SEARCH_WORKER, {
@@ -998,10 +1025,9 @@ function configureElectronVoiceProviders(
   container: DependencyContainer,
   logger: Logger,
 ): void {
-  const dirnameGlobal = (globalThis as unknown as { __dirname?: string })
-    .__dirname;
+  const bundleDir = resolveBundleDir();
   const workerPath = path.join(
-    dirnameGlobal ?? path.join(os.homedir(), '.ptah'),
+    bundleDir,
     'voice-worker.mjs',
   );
   const modelCacheDir = path.join(os.homedir(), '.ptah', 'models');

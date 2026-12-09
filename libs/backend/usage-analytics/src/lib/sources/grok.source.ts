@@ -7,10 +7,76 @@ import type { UsageContribution, UsageSource, UsageSourceResult } from '../usage
 import { FileFactsCache, inRange, workspaceMatches, type ParsedFile } from './file-facts';
 
 // xAI defines one USD as 10^10 ticks: https://docs.x.ai/developers/cost-tracking
-const TICKS_PER_USD = 10_000_000_000;
+export const GROK_TICKS_PER_USD = 10_000_000_000;
 const nonnegative = z.number().int().nonnegative();
 const modelUsage = z.object({ inputTokens: nonnegative.default(0), outputTokens: nonnegative.default(0), cachedReadTokens: nonnegative.default(0), cacheCreationTokens: nonnegative.default(0), costUsdTicks: nonnegative.optional() }).passthrough();
 const turn = z.object({ timestamp: z.union([z.number(), z.string()]).optional(), params: z.object({ update: z.object({ sessionUpdate: z.string(), prompt_id: z.string().optional(), usage: z.object({ modelUsage: z.record(z.string(), modelUsage).optional(), inputTokens: nonnegative.optional(), outputTokens: nonnegative.optional(), cachedReadTokens: nonnegative.optional(), cacheCreationTokens: nonnegative.optional(), costUsdTicks: nonnegative.optional() }).optional() }) }), _meta: z.object({ agentTimestampMs: nonnegative.optional() }).optional() }).passthrough();
+
+/** One model's usage in a completed Grok turn; `inputUncachedTokens` excludes both cache counters. */
+export interface GrokModelUsage {
+  modelId: string;
+  inputUncachedTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  outputTokens: number;
+  costUsdTicks?: number;
+}
+
+/**
+ * One `updates.jsonl` line. `recordTimestampMs` is the record's own time
+ * (`timestamp`, else `_meta.agentTimestampMs`), null when it has none; the
+ * caller decides on a fallback so a key never has to depend on file mtime.
+ */
+export type GrokLine =
+  | { kind: 'malformed' }
+  | { kind: 'other' }
+  | { kind: 'turn'; promptId: string | null; recordTimestampMs: number | null; models: GrokModelUsage[]; malformedModels: number; hasModelUsage: boolean };
+
+/** Parses one Grok `updates.jsonl` line; shared by the live source and the import collector. */
+export function parseGrokLine(line: string): GrokLine {
+  let raw: unknown;
+  try { raw = JSON.parse(line); } catch {
+    // degradation-audit: reported - the caller counts a torn or invalid line as a malformed record.
+    return { kind: 'malformed' };
+  }
+  const result = turn.safeParse(raw);
+  if (!result.success) return { kind: 'malformed' };
+  const update = result.data.params.update;
+  if (update.sessionUpdate !== 'turn_completed' || !update.usage) return { kind: 'other' };
+  const recordTimestampMs = recordTimeMs(result.data.timestamp, result.data._meta?.agentTimestampMs);
+  if (recordTimestampMs !== null && !isLedgerTimeMs(recordTimestampMs)) return { kind: 'malformed' };
+  const entries = Object.entries(update.usage.modelUsage ?? {});
+  const models: GrokModelUsage[] = [];
+  let malformedModels = 0;
+  for (const [rawModelId, usage] of entries) {
+    const cached = usage.cachedReadTokens + usage.cacheCreationTokens;
+    if (cached > usage.inputTokens) { malformedModels++; continue; }
+    models.push({
+      modelId: canonicalUsageModelId('grok', rawModelId),
+      inputUncachedTokens: usage.inputTokens - cached,
+      cacheReadTokens: usage.cachedReadTokens,
+      cacheWriteTokens: usage.cacheCreationTokens,
+      outputTokens: usage.outputTokens,
+      ...(usage.costUsdTicks !== undefined ? { costUsdTicks: usage.costUsdTicks } : {}),
+    });
+  }
+  return { kind: 'turn', promptId: update.prompt_id ?? null, recordTimestampMs, models, malformedModels, hasModelUsage: entries.length > 0 };
+}
+
+/**
+ * The record time in whole milliseconds. A numeric `timestamp` below 1e11 is in
+ * seconds; a fractional value is floored, so whole-millisecond values stay as they are.
+ */
+function recordTimeMs(rawTime: number | string | undefined, agentTimestampMs: number | undefined): number | null {
+  if (typeof rawTime === 'number') return Math.floor(rawTime < 1e11 ? rawTime * 1000 : rawTime);
+  if (typeof rawTime === 'string') return Date.parse(rawTime);
+  return agentTimestampMs ?? null;
+}
+
+/** The ledger stores times as non-negative safe integers; anything else is a malformed record. */
+function isLedgerTimeMs(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0;
+}
 
 export class GrokSource implements UsageSource {
   private readonly cache = new FileFactsCache();
@@ -49,43 +115,33 @@ export class GrokSource implements UsageSource {
     for await (const line of lines) {
       if (signal?.aborted) { partial = true; break; }
       index++;
-      let raw: unknown;
-      try { raw = JSON.parse(line); } catch { malformed++; continue; }
-      const result = turn.safeParse(raw);
-      if (!result.success) { malformed++; continue; }
-      const update = result.data.params.update;
-      if (update.sessionUpdate !== 'turn_completed' || !update.usage) continue;
-      const rawTime = result.data.timestamp;
-      const timestampMs = typeof rawTime === 'number' ? (rawTime < 1e11 ? rawTime * 1000 : rawTime) : typeof rawTime === 'string' ? Date.parse(rawTime) : result.data._meta?.agentTimestampMs ?? mtimeMs;
-      const timestampFromFile = rawTime === undefined && result.data._meta?.agentTimestampMs === undefined;
+      const parsed = parseGrokLine(line);
+      if (parsed.kind === 'malformed') { malformed++; continue; }
+      if (parsed.kind === 'other') continue;
+      const timestampFromFile = parsed.recordTimestampMs === null;
+      const timestampMs = parsed.recordTimestampMs ?? mtimeMs;
       partial ||= timestampFromFile;
-      if (!Number.isFinite(timestampMs)) { malformed++; continue; }
-      const models = update.usage.modelUsage;
-      if (!models || Object.keys(models).length === 0) { partial = true; continue; }
-      let countedMessage = false;
-      for (const [rawModelId, usage] of Object.entries(models)) {
-        const modelId = canonicalUsageModelId('grok', rawModelId);
-        const cached = usage.cachedReadTokens + usage.cacheCreationTokens;
-        if (cached > usage.inputTokens) { malformed++; continue; }
-        const sessionId = path.basename(path.dirname(file));
+      if (!parsed.hasModelUsage) { partial = true; continue; }
+      malformed += parsed.malformedModels;
+      const sessionId = path.basename(path.dirname(file));
+      parsed.models.forEach((usage, position) => {
         facts.push({
-          key: `${sessionId}:${update.prompt_id ?? `${timestampMs}:${index}`}:${modelId}`,
+          key: `${sessionId}:${parsed.promptId ?? `${timestampMs}:${index}`}:${usage.modelId}`,
           timestampMs,
           ...(timestampFromFile && { timestampFromFile: true as const }),
           sessionId,
           sessionTitle: `Session ${sessionId.slice(0, 8)}`,
           providerId: 'grok',
-          modelId,
-          inputUncachedTokens: usage.inputTokens - cached,
-          cacheReadTokens: usage.cachedReadTokens,
-          cacheWriteTokens: usage.cacheCreationTokens,
+          modelId: usage.modelId,
+          inputUncachedTokens: usage.inputUncachedTokens,
+          cacheReadTokens: usage.cacheReadTokens,
+          cacheWriteTokens: usage.cacheWriteTokens,
           outputTokens: usage.outputTokens,
-          ...(usage.costUsdTicks !== undefined ? { reportedCostUsd: usage.costUsdTicks / TICKS_PER_USD } : {}),
-          requestCount: countedMessage ? 0 : 1,
+          ...(usage.costUsdTicks !== undefined ? { reportedCostUsd: usage.costUsdTicks / GROK_TICKS_PER_USD } : {}),
+          requestCount: position === 0 ? 1 : 0,
           sourceId: 'grok',
         });
-        countedMessage = true;
-      }
+      });
     }
     return { facts, malformed, partial };
   }
