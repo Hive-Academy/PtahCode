@@ -1,4 +1,4 @@
-import { NgTemplateOutlet } from '@angular/common';
+import { NgClass, NgTemplateOutlet } from '@angular/common';
 import {
   afterNextRender,
   ChangeDetectionStrategy,
@@ -448,6 +448,7 @@ let nextTaskSectionId = 0;
   selector: 'ptah-inspector-task-section',
   standalone: true,
   imports: [
+    NgClass,
     NgTemplateOutlet,
     LucideAngularModule,
     PtahBadgeDirective,
@@ -638,9 +639,16 @@ let nextTaskSectionId = 0;
                 @if (data?.task; as task) {
                   <span
                     data-testid="task-status"
-                    [class]="
-                      'inline-flex h-5 min-w-0 items-center gap-1 rounded-full border bg-transparent px-1.5 text-[11px] font-medium leading-none [border-color:color-mix(in_oklch,currentColor_60%,transparent)] ' +
-                      statusInkClass(task.status)
+                    class="inline-flex h-5 min-w-0 items-center gap-1 rounded-full border bg-transparent px-1.5 text-[11px] font-medium leading-none [border-color:color-mix(in_oklch,currentColor_60%,transparent)]"
+                    [class.text-state-run]="task.status === 'in_progress'"
+                    [class.text-state-need]="task.status === 'in_review'"
+                    [class.text-state-err]="task.status === 'blocked'"
+                    [class.text-state-done]="task.status === 'done'"
+                    [class.text-base-content-muted]="
+                      task.status !== 'in_progress' &&
+                      task.status !== 'in_review' &&
+                      task.status !== 'blocked' &&
+                      task.status !== 'done'
                     "
                   >
                     <lucide-angular
@@ -778,11 +786,30 @@ let nextTaskSectionId = 0;
                   data-testid="task-labels"
                 >
                   @for (label of visibleLabels(); track label) {
+                    @let chip = labelChip(label);
+                    <!-- Literal keys, so the ui-class audit can prove them; the
+                         spec pins this map to LABEL_CHIP_CLASSES. -->
                     <span
-                      [class]="
-                        'inline-flex h-[18px] max-w-[8.5rem] items-center rounded-badge border px-1.5 text-[11px] font-medium leading-none ' +
-                        labelChip(label)
-                      "
+                      class="inline-flex h-[18px] max-w-[8.5rem] items-center rounded-badge border px-1.5 text-[11px] font-medium leading-none"
+                      [ngClass]="{
+                        'bg-zinc-100 text-zinc-800 border-zinc-700':
+                          chip === 'bg-zinc-100 text-zinc-800 border-zinc-700',
+                        'bg-red-100 text-red-800 border-red-700':
+                          chip === 'bg-red-100 text-red-800 border-red-700',
+                        'bg-orange-100 text-orange-800 border-orange-700':
+                          chip === 'bg-orange-100 text-orange-800 border-orange-700',
+                        'bg-green-100 text-green-800 border-green-700':
+                          chip === 'bg-green-100 text-green-800 border-green-700',
+                        'bg-cyan-100 text-cyan-800 border-cyan-700':
+                          chip === 'bg-cyan-100 text-cyan-800 border-cyan-700',
+                        'bg-sky-100 text-sky-800 border-sky-700':
+                          chip === 'bg-sky-100 text-sky-800 border-sky-700',
+                        'bg-indigo-100 text-indigo-800 border-indigo-700':
+                          chip === 'bg-indigo-100 text-indigo-800 border-indigo-700',
+                        'bg-fuchsia-100 text-fuchsia-800 border-fuchsia-700':
+                          chip === 'bg-fuchsia-100 text-fuchsia-800 border-fuchsia-700'
+                      }"
+                      data-testid="task-label-chip"
                       [title]="label"
                     >
                       <span class="ptah-badge-text">{{ label }}</span>
@@ -2312,25 +2339,5 @@ export class InspectorTaskSectionComponent {
 
   protected statusIcon(status: TaskStatus): LucideIconData {
     return STATUS_ICON[status];
-  }
-
-  /**
-   * Static ink class per status for the untinted outline status pill (§3.2 Slot 1, §5.2).
-   * Pinned to audited `--state-ink-*` tokens so every status passes WCAG 2.2 AA
-   * (`≥ 4.60:1` dark, `≥ 5.10:1` light) on `bg-surface-2` with `bg-transparent`.
-   */
-  protected statusInkClass(status: TaskStatus): string {
-    switch (status) {
-      case 'in_progress':
-        return 'text-state-run';
-      case 'in_review':
-        return 'text-state-need';
-      case 'blocked':
-        return 'text-state-err';
-      case 'done':
-        return 'text-state-done';
-      default:
-        return 'text-base-content-muted';
-    }
   }
 }

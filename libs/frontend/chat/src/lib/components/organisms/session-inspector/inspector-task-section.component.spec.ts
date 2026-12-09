@@ -15,6 +15,7 @@ import {
   type TaskStatus,
 } from '@ptah-extension/shared';
 import { PTAH_CLOCK, type PtahClock } from '@ptah-extension/ui';
+import { labelChipClass } from '@ptah-extension/tasks-ui/presentation';
 import type { SectionState } from '../../../services/session-inspector';
 import {
   groupTaskDocuments,
@@ -602,6 +603,37 @@ describe('InspectorTaskSectionComponent', () => {
     const relations = root.querySelector('[data-testid="task-relations"]');
     expect(relations?.textContent).toContain('1 dep');
     expect(relations?.textContent).toContain('2 related');
+  });
+
+  it('pins the literal label chip class map to every shared palette slot', () => {
+    // One label per distinct palette entry, found by hashing candidate names.
+    const bySlot = new Map<string, string>();
+    for (let i = 0; i < 2000 && bySlot.size < 8; i++) {
+      const label = `label-${i}`;
+      const classes = labelChipClass(label);
+      if (!bySlot.has(classes)) bySlot.set(classes, label);
+    }
+    expect(bySlot.size).toBe(8);
+    for (const [classes, label] of bySlot) {
+      const { root } = mount(readyState({ task: { ...TASK, labels: [label] } }));
+      const chip = root.querySelector('[data-testid="task-label-chip"]');
+      for (const token of classes.split(' ')) {
+        expect(chip?.classList.contains(token)).toBe(true);
+      }
+    }
+  });
+
+  it.each([
+    ['in_progress', 'text-state-run'],
+    ['in_review', 'text-state-need'],
+    ['blocked', 'text-state-err'],
+    ['done', 'text-state-done'],
+    ['backlog', 'text-base-content-muted'],
+  ] as const)('gives the %s status pill its untinted %s ink', (status, ink) => {
+    const { root } = mount(readyState({ task: { ...TASK, status } }));
+    const pill = root.querySelector('[data-testid="task-status"]');
+    expect(pill?.classList.contains(ink)).toBe(true);
+    expect(pill?.classList.contains('bg-transparent')).toBe(true);
   });
 
   it('uses the digest progress and its source', () => {
