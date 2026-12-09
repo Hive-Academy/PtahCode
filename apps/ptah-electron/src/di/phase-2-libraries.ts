@@ -48,7 +48,11 @@ import {
   resolveElectronWindowsJobBinaryPath,
   createAgentModelSettingsGetter,
 } from '@ptah-extension/platform-electron';
-import { SessionId, type IAgentAdapter } from '@ptah-extension/shared';
+import {
+  SessionId,
+  type IAgentAdapter,
+  type ScheduledModelCapPort,
+} from '@ptah-extension/shared';
 import {
   registerWorkspaceIntelligenceServices,
   registerTypeScriptDiagnosticsProvider,
@@ -831,6 +835,7 @@ export function registerPhase2Libraries(
     new ElectronSkillRepropagation(container),
   );
   try {
+    registerElectronCronModelCap(container);
     registerCronSchedulerServices(container, logger);
     logger.info('[Electron DI] Cron scheduler services registered (Track 3)');
   } catch (error) {
@@ -935,6 +940,23 @@ export function registerElectronSdkSessionLivenessLookup(
     SDK_TOKENS.SDK_SESSION_LIVENESS_LOOKUP,
     sessionLiveness,
   );
+}
+
+/**
+ * Bind `CRON_TOKENS.CRON_MODEL_CAP` to the lane-routing model-cap singleton so
+ * scheduled runs honor global `routingRules` `maxTier` caps (TASK_2026_2430
+ * item 5). Uses a factory so resolution stays lazy and shares the single
+ * `RoutingRulesModelCap` instance registered by `registerLaneRoutingServices`.
+ */
+export function registerElectronCronModelCap(
+  container: DependencyContainer,
+): void {
+  container.register<ScheduledModelCapPort>(CRON_TOKENS.CRON_MODEL_CAP, {
+    useFactory: (c) =>
+      c.resolve<ScheduledModelCapPort>(
+        LANE_ROUTING_TOKENS.ROUTING_RULES_MODEL_CAP,
+      ),
+  });
 }
 
 // Native ffmpeg cannot spawn from inside app.asar (the archive is a file).

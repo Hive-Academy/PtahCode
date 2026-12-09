@@ -31,9 +31,14 @@ import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Logger } from '@ptah-extension/vscode-core';
-import { JobId, RunId } from '@ptah-extension/shared';
+import {
+  JobId,
+  RunId,
+  type ScheduledModelCapPort,
+} from '@ptah-extension/shared';
 import type {
   IMcpGateway,
+  IWorkspaceProvider,
   McpGatewayServerStatus,
 } from '@ptah-extension/platform-core';
 import {
@@ -91,7 +96,18 @@ interface Harness {
   };
   jobs: { update: jest.Mock };
   internalQuery: { execute: jest.Mock };
-  workspaceLlm: { resolveForPath: jest.Mock; resolveSetup: jest.Mock };
+  workspaceLlm: {
+    resolveForPath: jest.Mock;
+    resolveForProvider: jest.Mock;
+    resolveSetup: jest.Mock;
+  };
+  logger: {
+    debug: jest.Mock;
+    info: jest.Mock;
+    warn: jest.Mock;
+    error: jest.Mock;
+    logWithContext: jest.Mock;
+  };
   logWithContext: jest.Mock;
 }
 
@@ -102,6 +118,8 @@ interface Harness {
 function makeHarness(
   handler: JobHandler | null,
   mcpGateway?: IMcpGateway,
+  workspaceSettings?: IWorkspaceProvider | null,
+  modelCap?: ScheduledModelCapPort | null,
 ): Harness {
   const runs = {
     tryClaim: jest.fn(() => ({
@@ -133,6 +151,11 @@ function makeHarness(
       model: 'glm-5.3',
       auth: { env: { ANTHROPIC_AUTH_TOKEN: 'ws-a-key' } },
     })),
+    resolveForProvider: jest.fn(async (providerId: string) => ({
+      providerId,
+      model: 'glm-5.3',
+      auth: { env: { ANTHROPIC_AUTH_TOKEN: 'pinned-key' } },
+    })),
     resolveSetup: jest.fn(),
   };
   const handlers: IHandlerRegistry = {
@@ -142,13 +165,14 @@ function makeHarness(
     resolve: jest.fn(() => handler ?? undefined),
   };
   const logWithContext = jest.fn();
-  const logger = {
+  const loggerMocks = {
     debug: jest.fn(),
     info: jest.fn(),
     warn: jest.fn(),
     error: jest.fn(),
     logWithContext,
-  } as unknown as Logger;
+  };
+  const logger = loggerMocks as unknown as Logger;
 
   const runner = new JobRunner(
     runs as unknown as IRunStore,
@@ -159,8 +183,18 @@ function makeHarness(
     workspaceLlm,
     null,
     mcpGateway,
+    workspaceSettings,
+    modelCap,
   );
-  return { runner, runs, jobs, internalQuery, workspaceLlm, logWithContext };
+  return {
+    runner,
+    runs,
+    jobs,
+    internalQuery,
+    workspaceLlm,
+    logger: loggerMocks,
+    logWithContext,
+  };
 }
 
 describe('JobRunner outcomes', () => {
@@ -1116,5 +1150,319 @@ describe('JobRunner prompt jobs — connectors opt-in and MCP warning', () => {
     }
     expect(summary).toContain('https://srv.example/mcp?***redacted***');
     expect(summary).toContain('https://mcp.example/v1?***redacted***');
+  });
+});
+
+describe('JobRunner prompt jobs — cron.defaultModel and routing-rule model cap (B6b)', () => {
+  function successHandle(result = 'done') {
+    return {
+      stream: (async function* () {
+        yield { type: 'result', subtype: 'success', result };
+      })(),
+      close: jest.fn(),
+      abort: jest.fn(),
+    };
+  }
+
+  function settingsWith(defaultModel: unknown): IWorkspaceProvider {
+    return {
+      getConfiguration: jest.fn((section: string, key: string) =>
+        section === 'ptah' && key === 'cron.defaultModel'
+          ? defaultModel
+          : undefined,
+      ),
+    } as unknown as IWorkspaceProvider;
+  }
+
+  function promptJob(overrides: Partial<ScheduledJob> = {}): ScheduledJob {
+    return {
+      ...drainJob(),
+      prompt: 'Summarise the repo',
+      workspaceRoot: '/ws/a',
+      ...overrides,
+    };
+  }
+
+  it('uses cron.defaultModel when job.model is unset', async () => {
+    const settings = settingsWith('claude-sonnet-4-6');
+    const h = makeHarness(null, undefined, settings, null);
+    h.workspaceLlm.resolveForPath.mockResolvedValue({
+      providerId: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      auth: { env: { ANTHROPIC_API_KEY: 'k' } },
+    });
+    h.internalQuery.execute.mockResolvedValue(successHandle());
+
+    await h.runner.run(promptJob({ model: null }), 1_700_000_000_000);
+
+    expect(h.workspaceLlm.resolveForPath).toHaveBeenCalledWith('/ws/a', {
+      requestedModel: 'claude-sonnet-4-6',
+    });
+    expect(h.internalQuery.execute.mock.calls[0][0].model).toBe(
+      'claude-sonnet-4-6',
+    );
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(RUN_ID, 'done');
+  });
+
+  it('gives job.model precedence over cron.defaultModel and workspace default', async () => {
+    const settings = settingsWith('claude-haiku-4-5');
+    const h = makeHarness(null, undefined, settings, null);
+    h.workspaceLlm.resolveForPath.mockResolvedValue({
+      providerId: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      auth: { env: { ANTHROPIC_API_KEY: 'k' } },
+    });
+    h.internalQuery.execute.mockResolvedValue(successHandle());
+
+    await h.runner.run(
+      promptJob({ model: 'claude-sonnet-4-6' }),
+      1_700_000_000_000,
+    );
+
+    expect(h.workspaceLlm.resolveForPath).toHaveBeenCalledWith('/ws/a', {
+      requestedModel: 'claude-sonnet-4-6',
+    });
+    expect(h.internalQuery.execute.mock.calls[0][0].model).toBe(
+      'claude-sonnet-4-6',
+    );
+  });
+
+  it('falls back to workspace default when cron.defaultModel is empty or whitespace', async () => {
+    const settings = settingsWith('   ');
+    const h = makeHarness(null, undefined, settings, null);
+    h.internalQuery.execute.mockResolvedValue(successHandle());
+
+    await h.runner.run(promptJob({ model: null }), 1_700_000_000_000);
+
+    expect(h.workspaceLlm.resolveForPath).toHaveBeenCalledWith('/ws/a');
+    expect(h.internalQuery.execute.mock.calls[0][0].model).toBe('glm-5.3');
+  });
+
+  it('keeps job.providerId resolution unchanged and does not apply cron.defaultModel to it', async () => {
+    const settings = settingsWith('claude-haiku-4-5');
+    const h = makeHarness(null, undefined, settings, null);
+    h.internalQuery.execute.mockResolvedValue(successHandle());
+
+    await h.runner.run(
+      promptJob({ providerId: 'z-ai', model: null }),
+      1_700_000_000_000,
+    );
+
+    expect(h.workspaceLlm.resolveForProvider).toHaveBeenCalledWith(
+      'z-ai',
+      '/ws/a',
+      undefined,
+    );
+    expect(h.workspaceLlm.resolveForPath).not.toHaveBeenCalled();
+  });
+
+  it('degrades to workspace default when reading cron.defaultModel throws', async () => {
+    const settings = {
+      getConfiguration: jest.fn(() => {
+        throw new Error('settings store locked');
+      }),
+    } as unknown as IWorkspaceProvider;
+    const h = makeHarness(null, undefined, settings, null);
+    h.internalQuery.execute.mockResolvedValue(successHandle());
+
+    await h.runner.run(promptJob({ model: null }), 1_700_000_000_000);
+
+    expect(h.workspaceLlm.resolveForPath).toHaveBeenCalledWith('/ws/a');
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      '[cron-scheduler] could not read cron.defaultModel setting',
+      { error: 'settings store locked' },
+    );
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(RUN_ID, 'done');
+  });
+
+  it('clamps an opus model to the sonnet alias via modelCap, re-resolves concrete id, logs, and notes it in the run summary', async () => {
+    const modelCap: ScheduledModelCapPort = {
+      capModel: jest.fn(async () => ({ model: 'sonnet', capped: true })),
+    };
+    const h = makeHarness(null, undefined, null, modelCap);
+    h.workspaceLlm.resolveForPath.mockImplementation(
+      async (_root: string | undefined, opts?: { requestedModel?: string }) =>
+        opts?.requestedModel === 'sonnet'
+          ? {
+              providerId: 'anthropic',
+              model: 'claude-sonnet-4-6',
+              auth: { env: { ANTHROPIC_API_KEY: 'sonnet-key' } },
+            }
+          : {
+              providerId: 'anthropic',
+              model: 'claude-opus-4-6',
+              auth: { env: { ANTHROPIC_API_KEY: 'opus-key' } },
+            },
+    );
+    h.internalQuery.execute.mockResolvedValue(successHandle('PASS: all good'));
+
+    await h.runner.run(
+      promptJob({
+        model: 'claude-opus-4-6',
+        requiredOutputs: [{ kind: 'verdict', marker: 'PASS' }],
+      }),
+      1_700_000_000_000,
+    );
+
+    expect(modelCap.capModel).toHaveBeenCalledWith('claude-opus-4-6', '/ws/a');
+    expect(h.workspaceLlm.resolveForPath).toHaveBeenNthCalledWith(1, '/ws/a', {
+      requestedModel: 'claude-opus-4-6',
+    });
+    expect(h.workspaceLlm.resolveForPath).toHaveBeenNthCalledWith(2, '/ws/a', {
+      requestedModel: 'sonnet',
+    });
+    expect(h.internalQuery.execute.mock.calls[0][0].model).toBe(
+      'claude-sonnet-4-6',
+    );
+    expect(h.internalQuery.execute.mock.calls[0][0].auth).toEqual({
+      env: { ANTHROPIC_API_KEY: 'sonnet-key' },
+    });
+    expect(h.logger.info).toHaveBeenCalledWith(
+      '[cron-scheduler] cron model capped by routing rules',
+      {
+        jobId: JOB_ID,
+        runId: RUN_ID,
+        originalModel: 'claude-opus-4-6',
+        cappedAlias: 'sonnet',
+        resolvedModel: 'claude-sonnet-4-6',
+      },
+    );
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(
+      RUN_ID,
+      'PASS: all good\n[model-cap] capped claude-opus-4-6 -> claude-sonnet-4-6 (sonnet)',
+    );
+  });
+
+  it('re-resolves through resolveForProvider when a provider-pinned job is capped', async () => {
+    const modelCap: ScheduledModelCapPort = {
+      capModel: jest.fn(async () => ({ model: 'sonnet', capped: true })),
+    };
+    const h = makeHarness(null, undefined, null, modelCap);
+    h.workspaceLlm.resolveForProvider.mockImplementation(
+      async (
+        providerId: string,
+        _root: string | undefined,
+        requestedModel?: string,
+      ) =>
+        requestedModel === 'sonnet'
+          ? {
+              providerId,
+              model: 'provider-sonnet',
+              auth: { env: { ANTHROPIC_AUTH_TOKEN: 'pinned-sonnet' } },
+            }
+          : {
+              providerId,
+              model: 'claude-opus-4-6',
+              auth: { env: { ANTHROPIC_AUTH_TOKEN: 'pinned-opus' } },
+            },
+    );
+    h.internalQuery.execute.mockResolvedValue(successHandle('ok'));
+
+    await h.runner.run(
+      promptJob({ providerId: 'openrouter', model: 'claude-opus-4-6' }),
+      1_700_000_000_000,
+    );
+
+    expect(h.workspaceLlm.resolveForProvider).toHaveBeenNthCalledWith(
+      1,
+      'openrouter',
+      '/ws/a',
+      'claude-opus-4-6',
+    );
+    expect(h.workspaceLlm.resolveForProvider).toHaveBeenNthCalledWith(
+      2,
+      'openrouter',
+      '/ws/a',
+      'sonnet',
+    );
+    expect(h.internalQuery.execute.mock.calls[0][0].model).toBe(
+      'provider-sonnet',
+    );
+  });
+
+  it('uses the capped alias directly if re-resolution returns the uncapped model unchanged', async () => {
+    const modelCap: ScheduledModelCapPort = {
+      capModel: jest.fn(async () => ({ model: 'sonnet', capped: true })),
+    };
+    const h = makeHarness(null, undefined, null, modelCap);
+    h.workspaceLlm.resolveForPath.mockResolvedValue({
+      providerId: 'openrouter',
+      model: 'claude-opus-4-6',
+      auth: { env: { ANTHROPIC_AUTH_TOKEN: 'or-key' } },
+    });
+    h.internalQuery.execute.mockResolvedValue(successHandle('done'));
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(h.internalQuery.execute.mock.calls[0][0].model).toBe('sonnet');
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(
+      RUN_ID,
+      'done\n[model-cap] capped claude-opus-4-6 -> sonnet',
+    );
+  });
+
+  it('does not re-resolve or annotate summary when modelCap leaves model uncapped', async () => {
+    const modelCap: ScheduledModelCapPort = {
+      capModel: jest.fn(async (model: string) => ({ model, capped: false })),
+    };
+    const h = makeHarness(null, undefined, null, modelCap);
+    h.workspaceLlm.resolveForPath.mockResolvedValue({
+      providerId: 'anthropic',
+      model: 'claude-haiku-4-5',
+      auth: { env: { ANTHROPIC_API_KEY: 'k' } },
+    });
+    h.internalQuery.execute.mockResolvedValue(successHandle('done'));
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(modelCap.capModel).toHaveBeenCalledWith('claude-haiku-4-5', '/ws/a');
+    expect(h.workspaceLlm.resolveForPath).toHaveBeenCalledTimes(1);
+    expect(h.internalQuery.execute.mock.calls[0][0].model).toBe(
+      'claude-haiku-4-5',
+    );
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(RUN_ID, 'done');
+  });
+
+  it('leaves the resolved model uncapped and warns when modelCap throws', async () => {
+    const modelCap: ScheduledModelCapPort = {
+      capModel: jest.fn(async () => {
+        throw new Error('cap read failed');
+      }),
+    };
+    const h = makeHarness(null, undefined, null, modelCap);
+    h.workspaceLlm.resolveForPath.mockResolvedValue({
+      providerId: 'anthropic',
+      model: 'claude-opus-4-6',
+      auth: { env: { ANTHROPIC_API_KEY: 'k' } },
+    });
+    h.internalQuery.execute.mockResolvedValue(successHandle('done'));
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      '[cron-scheduler] model cap check failed',
+      {
+        jobId: JOB_ID,
+        runId: RUN_ID,
+        model: 'claude-opus-4-6',
+        error: 'cap read failed',
+      },
+    );
+    expect(h.internalQuery.execute.mock.calls[0][0].model).toBe(
+      'claude-opus-4-6',
+    );
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(RUN_ID, 'done');
+  });
+
+  it('keeps no-optional-deps behavior unchanged for CLI hosts', async () => {
+    const h = makeHarness(null);
+    h.internalQuery.execute.mockResolvedValue(successHandle('done'));
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(h.workspaceLlm.resolveForPath).toHaveBeenCalledTimes(1);
+    expect(h.workspaceLlm.resolveForPath).toHaveBeenCalledWith('/ws/a');
+    expect(h.internalQuery.execute.mock.calls[0][0].model).toBe('glm-5.3');
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(RUN_ID, 'done');
   });
 });

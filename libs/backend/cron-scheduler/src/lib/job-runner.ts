@@ -39,7 +39,11 @@ import { CRON_JOB_MAX_TURNS_CEILING } from './cron-job.service';
 import type { IJobStore } from './job.store';
 import type { IRunStore } from './run.store';
 import { SlotAlreadyClaimedError } from './run.store';
-import type { RunId } from '@ptah-extension/shared';
+import type {
+  RunId,
+  ScheduledModelCapPort,
+  ScheduledModelCapResult,
+} from '@ptah-extension/shared';
 import type { IHandlerRegistry, JobHandlerResult, ScheduledJob } from './types';
 import {
   SDK_TOKENS,
@@ -52,11 +56,13 @@ import {
   resolveMcpSessionWiring,
   type IMcpGateway,
   type IMcpServerStatus,
+  type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
 import type {
   InternalQueryConfig,
   InternalQueryHandle,
   IWorkspaceLlmResolver,
+  WorkspaceLlmSnapshot,
 } from '@ptah-extension/agent-sdk';
 
 /**
@@ -71,6 +77,7 @@ interface IInternalQueryService {
 const HANDLER_PREFIX = 'handler:';
 const SUMMARY_CAP = 500;
 const MCP_WARNING_CAP = 300;
+const MODEL_CAP_NOTE_CAP = 200;
 
 /** One MCP server the run could not use, as named in the run summary. */
 interface UnavailableMcpServer {
@@ -130,6 +137,25 @@ function withMcpWarning(
   unavailable: readonly UnavailableMcpServer[],
 ): string {
   return base.slice(0, SUMMARY_CAP) + mcpWarningLine(unavailable);
+}
+
+/**
+ * One trailing note line recording when routing rules clamped the cron run's
+ * model, or `''` when uncapped.
+ */
+function formatModelCapNote(
+  originalModel: string,
+  resolvedModel: string,
+  cappedAlias: string,
+): string {
+  const target =
+    resolvedModel !== cappedAlias
+      ? `${resolvedModel} (${cappedAlias})`
+      : resolvedModel;
+  return `\n[model-cap] capped ${originalModel} -> ${target}`.slice(
+    0,
+    MODEL_CAP_NOTE_CAP,
+  );
 }
 
 /**
@@ -273,6 +299,19 @@ export class JobRunner {
      */
     @inject(PLATFORM_TOKENS.MCP_GATEWAY, { isOptional: true })
     private readonly mcpGateway?: IMcpGateway,
+    /**
+     * Optional: workspace settings provider used to read `cron.defaultModel`.
+     * Omitted on hosts without settings; absent behaves like an empty setting.
+     */
+    @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER, { isOptional: true })
+    private readonly workspaceSettings: IWorkspaceProvider | null = null,
+    /**
+     * Optional: clamps the resolved cron model down to the active global
+     * `routingRules` `maxTier` cap (including `job.model` pins). Omitted on
+     * CLI hosts so `cli-engine`/`platform-cli` need no lane-routing binding.
+     */
+    @inject(CRON_TOKENS.CRON_MODEL_CAP, { isOptional: true })
+    private readonly modelCap: ScheduledModelCapPort | null = null,
   ) {}
 
   /**
@@ -466,10 +505,34 @@ export class JobRunner {
     // on that workspace's files, so it runs on that workspace's provider too,
     // whichever workspace is active when it fires. A rootless job resolves the
     // app/global provider and model explicitly.
+    //
+    // Model precedence: `job.providerId`/`job.model` > `cron.defaultModel`
+    // setting (non-empty and no `job.model`) > workspace default. If a global
+    // `routingRules` `maxTier` cap is bound, `modelCap` clamps the resolved
+    // model down only (including `job.model`) and re-resolves the capped alias
+    // through the same resolver path so the provider gets a concrete model id.
+    const workspaceRoot = job.workspaceRoot ?? undefined;
+    const jobModel = job.model?.trim() || undefined;
+    const initialRequestedModel = job.providerId
+      ? jobModel
+      : (jobModel ?? this.readDefaultModel());
+    const resolveSnapshot = async (
+      requestedModel?: string,
+    ): Promise<WorkspaceLlmSnapshot | undefined> => {
+      if (job.providerId) {
+        return this.workspaceLlm.resolveForProvider?.(
+          job.providerId,
+          workspaceRoot,
+          requestedModel,
+        );
+      }
+      return requestedModel
+        ? this.workspaceLlm.resolveForPath(workspaceRoot, { requestedModel })
+        : this.workspaceLlm.resolveForPath(workspaceRoot);
+    };
+
     let model: string;
-    let auth: Awaited<
-      ReturnType<IWorkspaceLlmResolver['resolveForPath']>
-    >['auth'];
+    let auth: WorkspaceLlmSnapshot['auth'];
     try {
       // A job that pins its own provider (#1531 Phase A) resolves THAT
       // provider's credentials instead of the workspace's active one;
@@ -477,20 +540,7 @@ export class JobRunner {
       // provider (never Codex / a provider-session id, never direct
       // Anthropic — see `assertProviderId` in `cron-job.service.ts`), so
       // `resolveForProvider` is always defined when `job.providerId` is set.
-      const resolved = job.providerId
-        ? await this.workspaceLlm.resolveForProvider?.(
-            job.providerId,
-            job.workspaceRoot ?? undefined,
-            job.model ?? undefined,
-          )
-        : job.model
-          ? await this.workspaceLlm.resolveForPath(
-              job.workspaceRoot ?? undefined,
-              { requestedModel: job.model },
-            )
-          : await this.workspaceLlm.resolveForPath(
-              job.workspaceRoot ?? undefined,
-            );
+      const resolved = await resolveSnapshot(initialRequestedModel);
       if (!resolved) {
         throw new Error(
           `[cron-scheduler] workspaceLlm.resolveForProvider is unavailable on this host for job ${job.id}`,
@@ -515,6 +565,62 @@ export class JobRunner {
         };
       }
       throw error;
+    }
+
+    let modelCapNote = '';
+    if (this.modelCap) {
+      let capResult: ScheduledModelCapResult | undefined;
+      try {
+        capResult = await this.modelCap.capModel(model, workspaceRoot);
+      } catch (capError: unknown) {
+        // degradation-audit: reported - a failing model cap leaves the resolved
+        // model uncapped so scheduled runs do not stall on a cap-reader fault.
+        this.logger.warn('[cron-scheduler] model cap check failed', {
+          jobId: job.id,
+          runId,
+          model,
+          error:
+            capError instanceof Error ? capError.message : String(capError),
+        });
+      }
+      if (capResult?.capped) {
+        const originalModel = model;
+        const cappedAlias = capResult.model;
+        try {
+          const cappedSnapshot = await resolveSnapshot(cappedAlias);
+          if (cappedSnapshot && cappedSnapshot.model !== originalModel) {
+            model = cappedSnapshot.model;
+            auth = cappedSnapshot.auth;
+          } else {
+            model = cappedAlias;
+          }
+        } catch (reResolveError: unknown) {
+          // degradation-audit: reported - if re-resolving the capped alias
+          // throws, keep the capped alias rather than running the uncapped model.
+          this.logger.warn(
+            '[cron-scheduler] failed to re-resolve capped model alias; using alias directly',
+            {
+              jobId: job.id,
+              runId,
+              originalModel,
+              cappedAlias,
+              error:
+                reResolveError instanceof Error
+                  ? reResolveError.message
+                  : String(reResolveError),
+            },
+          );
+          model = cappedAlias;
+        }
+        this.logger.info('[cron-scheduler] cron model capped by routing rules', {
+          jobId: job.id,
+          runId,
+          originalModel,
+          cappedAlias,
+          resolvedModel: model,
+        });
+        modelCapNote = formatModelCapNote(originalModel, model, cappedAlias);
+      }
     }
     const cwd = job.workspaceRoot ?? process.cwd();
     const handle = await this.internalQuery.execute({
@@ -630,7 +736,32 @@ export class JobRunner {
       );
     if (job.requiredOutputs?.length)
       await verifyOutputs(job, summary ?? '', runStartedAt);
-    return { summary: withMcpWarning(summary ?? 'ok', unavailable) };
+    return {
+      summary: withMcpWarning(summary ?? 'ok', unavailable) + modelCapNote,
+    };
+  }
+
+  private readDefaultModel(): string | undefined {
+    if (!this.workspaceSettings) return undefined;
+    try {
+      const raw = this.workspaceSettings.getConfiguration<unknown>(
+        'ptah',
+        'cron.defaultModel',
+      );
+      if (typeof raw !== 'string') return undefined;
+      const trimmed = raw.trim();
+      return trimmed.length > 0 ? trimmed : undefined;
+    } catch (error: unknown) {
+      // degradation-audit: reported - unreadable settings fall back to the
+      // workspace default model.
+      this.logger.warn(
+        '[cron-scheduler] could not read cron.defaultModel setting',
+        {
+          error: error instanceof Error ? error.message : String(error),
+        },
+      );
+      return undefined;
+    }
   }
 
   /**
