@@ -5,7 +5,6 @@ import {
   type DependencyContainer,
 } from 'tsyringe';
 import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
-import { createEmptyAuthEnv } from '@ptah-extension/shared';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
   SDK_TOKENS,
@@ -78,12 +77,6 @@ export function registerAuthProvidersServices(
   logger: Logger,
 ): void {
   logger.info('[auth-providers] Registering auth + provider services...');
-  // Retired carrier (#1715, B14d): nothing reads or writes it any more, so it
-  // is bound to an empty frozen object until B14e deletes the token.
-  container.registerInstance(
-    AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV,
-    Object.freeze(createEmptyAuthEnv()),
-  );
   container.register(
     AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS,
     { useClass: ProviderModelsService },

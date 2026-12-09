@@ -21,12 +21,15 @@ export interface AuthResult {
 }
 
 /**
- * Port that agent-sdk uses to consume the AuthEnv singleton owned by
+ * Port that agent-sdk uses to drive authentication owned by
  * `@ptah-extension/auth-providers`. AuthManager implements this port.
  * tsyringe resolution goes through Symbol.for('SdkAuthManager').
+ *
+ * It hands out no env: a configured provider's env is read from the
+ * provider-keyed `ActiveAuthEnvView` (`SDK_ACTIVE_AUTH_ENV_VIEW`), and a
+ * scope's child env from the per-scope `IProviderEnvResolver` (#1715).
  */
 export interface IAuthEnvProvider {
-  getAuthEnv(): AuthEnv;
   configureAuthentication(
     rawAuthMethod?: string,
     context?: AuthOperationContext,

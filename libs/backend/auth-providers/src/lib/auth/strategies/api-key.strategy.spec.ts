@@ -1077,7 +1077,7 @@ describe('ApiKeyStrategy', () => {
     it('returns the resolved env it mirrored into the carrier', async () => {
       // The carrier is the compatibility channel; the return value is the
       // authoritative one. They must agree, or `AuthManager`'s merge would
-      // change what `getAuthEnv()` reports.
+      // change what it publishes as the provider's active view.
       const harness = makeStrategy({
         providerKeys: { openrouter: 'stored-or-key' },
       });

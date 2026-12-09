@@ -843,7 +843,6 @@ describe('Electron DI — named Claude account persistence (TASK_2026_719 B17)',
     // Leaf stubs for collaborators whose own graphs this harness does not
     // bind. The assertions cover only the account persistence slots.
     for (const token of [
-      AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV,
       SDK_TOKENS.SDK_RUNTIME_STATE,
       SDK_TOKENS.SDK_MODULE_LOADER,
       SDK_TOKENS.SDK_SUBAGENT_HOOK_HANDLER,
@@ -1765,7 +1764,6 @@ describe('Electron DI — session organization recorder binding (TASK_2026_580 R
         for (const token of [
           TOKENS.SUBAGENT_REGISTRY_SERVICE,
           TOKENS.WEBVIEW_MANAGER,
-          AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV,
           AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ENV_RESOLVER,
           AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW,
           AGENT_GENERATION_TOKENS.ENHANCED_PROMPTS_SERVICE,
@@ -1808,7 +1806,6 @@ describe('Electron DI — session organization recorder binding (TASK_2026_580 R
     registerVsCodeLmToolsServices(c, logger);
     for (const token of [
       AUTH_PROVIDERS_TOKENS.SDK_MODEL_RESOLVER,
-      AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV,
       AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ENV_RESOLVER,
       AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW,
       AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER,

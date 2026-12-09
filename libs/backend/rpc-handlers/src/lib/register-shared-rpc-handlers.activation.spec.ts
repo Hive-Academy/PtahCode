@@ -121,7 +121,6 @@ function composeHost(): Host {
     useValue: { captureException: jest.fn(), captureMessage: jest.fn() },
   });
   c.register(TOKENS.WEBVIEW_MANAGER, { useValue: { broadcastMessage } });
-  c.register(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV, { useValue: {} });
   c.register(AUTH_PROVIDERS_TOKENS.SDK_MODEL_RESOLVER, {
     useValue: { resolveModel: jest.fn() },
   });

@@ -1311,8 +1311,7 @@ export class SdkQueryOptionsBuilder {
      * The per-scope env resolver (#1715). Required: every launch decision and
      * the child env come from the session's own resolution, so a container
      * without it must fail at resolution rather than launch on another
-     * provider's env (B14b). It takes the slot the retired `SDK_AUTH_ENV`
-     * injection held, so positional test stubs keep their arity.
+     * provider's env (B14b). There is no shared auth env to fall back on.
      */
     @inject(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ENV_RESOLVER)
     private readonly providerEnvResolver: IProviderEnvResolver,

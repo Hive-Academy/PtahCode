@@ -294,9 +294,8 @@ export class ProviderModelsService {
   /**
    * The ACTIVE main-agent provider's tier values (`ANTHROPIC_DEFAULT_*_MODEL`
    * and their `_NAME` / `_DESCRIPTION` / `_SUPPORTED_CAPABILITIES`
-   * metadata). Owned by this service alone (#1715, B14d): it replaced the
-   * shared `SDK_AUTH_ENV` carrier as the place these are kept, and only
-   * {@link activeTierEnv} copies leave it. `AuthManager` publishes them with
+   * metadata). Owned by this service alone (#1715, B14d): no other service
+   * keeps them, and only {@link activeTierEnv} copies leave it. `AuthManager` publishes them with
    * the configured provider's resolved env as that provider's active view.
    */
   private readonly tierEnv: AuthEnv = {};

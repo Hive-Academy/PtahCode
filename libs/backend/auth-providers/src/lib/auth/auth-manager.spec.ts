@@ -159,6 +159,17 @@ interface ManagerHarness {
   };
 }
 
+/** The active-view store each harness manager publishes to. */
+const viewOfManager = new WeakMap<AuthManager, ActiveAuthEnvStore>();
+
+/**
+ * The env a manager last published as the active view, or `{}` when no
+ * entry is published (never configured, failed, or cleared).
+ */
+function publishedEnv(manager: AuthManager): Readonly<AuthEnv> {
+  return viewOfManager.get(manager)?.active() ?? {};
+}
+
 function makeManager(
   options: {
     config?: Record<string, unknown>;
@@ -216,6 +227,7 @@ function makeManager(
     undefined,
     activeView,
   );
+  viewOfManager.set(manager, activeView);
 
   return {
     manager,
@@ -433,7 +445,7 @@ describe('AuthManager', () => {
 
       await manager.configureAuthentication('thirdParty');
 
-      const env = manager.getAuthEnv();
+      const env = publishedEnv(manager);
       expect(env.ANTHROPIC_BASE_URL).toBeUndefined();
       expect(env.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
       expect(env.ANTHROPIC_API_KEY).toBeUndefined();
@@ -786,8 +798,9 @@ describe('AuthManager', () => {
 
       strategies.apiKey.configure.mockImplementationOnce(
         async (): Promise<AuthConfigureResult> => {
-          // When the strategy runs, nothing of the previous config remains.
-          expect(manager.getAuthEnv()).toEqual({});
+          // When the strategy runs, nothing of the previous config remains:
+          // the configuration (and the env reset with it) is gone.
+          expect(manager.getConfiguredAuth()).toBeNull();
           expect(providerModels.tierEnv).toEqual({});
           return { configured: true, details: [] };
         },
@@ -939,7 +952,7 @@ describe('AuthManager', () => {
       expect(
         strategies.apiKey.configure.mock.calls[1][0].envSnapshot,
       ).not.toHaveProperty('ANTHROPIC_API_KEY');
-      expect(manager.getAuthEnv().ANTHROPIC_API_KEY).toBeUndefined();
+      expect(publishedEnv(manager).ANTHROPIC_API_KEY).toBeUndefined();
     });
 
     it('keeps the other ambient names when one is forgotten', async () => {
@@ -986,8 +999,8 @@ describe('AuthManager', () => {
       await manager.configureAuthentication('thirdParty');
       ambient.delete('ANTHROPIC_AUTH_TOKEN');
 
-      expect(manager.getAuthEnv().ANTHROPIC_AUTH_TOKEN).toBe('stored-zai-key');
-      expect(manager.getAuthEnv().ANTHROPIC_BASE_URL).toBe(
+      expect(publishedEnv(manager).ANTHROPIC_AUTH_TOKEN).toBe('stored-zai-key');
+      expect(publishedEnv(manager).ANTHROPIC_BASE_URL).toBe(
         'https://api.z.ai/api/anthropic',
       );
     });
@@ -1011,9 +1024,8 @@ describe('AuthManager', () => {
       ).toBe('sk-ant-api-ambient');
     });
 
-    it('hands out a fresh frozen env object per getAuthEnv call', async () => {
-      const { manager, strategies } = makeManager();
-      expect(Object.isFrozen(manager.getAuthEnv())).toBe(true);
+    it('publishes a frozen env entry per configure', async () => {
+      const { manager, strategies, activeView } = makeManager();
       strategies.apiKey.configure.mockResolvedValue({
         configured: true,
         details: [],
@@ -1021,9 +1033,9 @@ describe('AuthManager', () => {
       });
 
       await manager.configureAuthentication('apiKey');
-
-      const a = manager.getAuthEnv();
-      const b = manager.getAuthEnv();
+      const a = activeView.active();
+      await manager.configureAuthentication('apiKey');
+      const b = activeView.active();
       expect(a).not.toBe(b);
       expect(a).toEqual(b);
       expect(Object.isFrozen(a)).toBe(true);
@@ -1324,7 +1336,7 @@ describe('AuthManager', () => {
 
       manager.clearAuthentication();
 
-      expect(manager.getAuthEnv()).toEqual({});
+      expect(publishedEnv(manager)).toEqual({});
       expect(manager.getConfiguredAuth()).toBeNull();
       // The user's own process env is never touched.
       expect(process.env['ANTHROPIC_API_KEY']).toBe('sk-ant-api-process');
@@ -1432,7 +1444,7 @@ describe('AuthManager', () => {
         });
         expect(result.configured).toBe(false);
         expect(manager.getConfiguredAuth()).toBeNull();
-        expect(manager.getAuthEnv().ANTHROPIC_API_KEY).toBeUndefined();
+        expect(publishedEnv(manager).ANTHROPIC_API_KEY).toBeUndefined();
         expect(process.env['ANTHROPIC_API_KEY']).toBe('process-key');
         expect(providerModels.clearAllTierEnvVars).toHaveBeenCalledTimes(1);
         expect(strategies.apiKey.teardown).toHaveBeenCalledTimes(1);
@@ -1584,13 +1596,13 @@ describe('AuthManager', () => {
       await manager.configureAuthentication('thirdParty');
       await manager.configureAuthentication('thirdParty', context);
       expect(strategies.oauthProxy.teardown).toHaveBeenCalledTimes(1);
-      expect(manager.getAuthEnv().ANTHROPIC_BASE_URL).toBeUndefined();
+      expect(publishedEnv(manager).ANTHROPIC_BASE_URL).toBeUndefined();
       expect(process.env['ANTHROPIC_BASE_URL']).toBeUndefined();
       expect(manager.getConfiguredAuth()).toBeNull();
       await manager.configureAuthentication('thirdParty');
       expect(strategies.oauthProxy.configure).toHaveBeenCalledTimes(2);
       expect(strategies.oauthProxy.teardown).toHaveBeenCalledTimes(1);
-      expect(manager.getAuthEnv().ANTHROPIC_BASE_URL).toBe(
+      expect(publishedEnv(manager).ANTHROPIC_BASE_URL).toBe(
         'http://localhost:1234',
       );
     });
@@ -1680,10 +1692,10 @@ describe('AuthManager', () => {
 
       await manager.configureAuthentication('apiKey');
 
-      expect(manager.getAuthEnv().ANTHROPIC_BASE_URL).toBe(
+      expect(publishedEnv(manager).ANTHROPIC_BASE_URL).toBe(
         'https://api.z.ai/api/anthropic',
       );
-      expect(manager.getAuthEnv().ANTHROPIC_AUTH_TOKEN).toBe('stored-zai-key');
+      expect(publishedEnv(manager).ANTHROPIC_AUTH_TOKEN).toBe('stored-zai-key');
     });
 
     it('leaves the env empty when a strategy resolves no variables', async () => {
@@ -1698,7 +1710,7 @@ describe('AuthManager', () => {
       const result = await manager.configureAuthentication('claudeCli');
 
       expect(result.configured).toBe(true);
-      expect(manager.getAuthEnv().ANTHROPIC_API_KEY).toBeUndefined();
+      expect(publishedEnv(manager).ANTHROPIC_API_KEY).toBeUndefined();
     });
 
     // -------------------------------------------------------------------
@@ -1735,8 +1747,8 @@ describe('AuthManager', () => {
       expect(result.configured).toBe(false);
       expect(result.errorMessage).toMatch(/cleared while/i);
       // The env stays cleared: this is the regression itself.
-      expect(manager.getAuthEnv().ANTHROPIC_BASE_URL).toBeUndefined();
-      expect(manager.getAuthEnv().ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+      expect(publishedEnv(manager).ANTHROPIC_BASE_URL).toBeUndefined();
+      expect(publishedEnv(manager).ANTHROPIC_AUTH_TOKEN).toBeUndefined();
       expect(manager.getConfiguredAuth()).toBeNull();
       // The strategy may have started a proxy during the await, and the
       // clear had no `activeStrategy` to tear down at the time.
@@ -1784,7 +1796,7 @@ describe('AuthManager', () => {
       const result = await manager.configureAuthentication('apiKey');
 
       expect(result.configured).toBe(true);
-      expect(manager.getAuthEnv().ANTHROPIC_API_KEY).toBe(
+      expect(publishedEnv(manager).ANTHROPIC_API_KEY).toBe(
         'stored-anthropic-key',
       );
       expect(manager.getConfiguredAuth()?.authMethod).toBe('apiKey');

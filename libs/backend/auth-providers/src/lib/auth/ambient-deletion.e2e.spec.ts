@@ -235,7 +235,6 @@ describe('ambient credential deletion (end to end)', () => {
       // ...and a configure from the ambient key publishes it.
       const configured = await manager.configureAuthentication('apiKey');
       expect(configured.configured).toBe(true);
-      expect(manager.getAuthEnv().ANTHROPIC_API_KEY).toBe(K);
       expect(view.active()?.ANTHROPIC_API_KEY).toBe(K);
 
       remove(invalidator);
@@ -250,8 +249,6 @@ describe('ambient credential deletion (end to end)', () => {
       // Reconfigure: with no stored key it must not fall back to K.
       const result = await manager.configureAuthentication('apiKey');
       expect(result.configured).toBe(false);
-      expect(manager.getAuthEnv()).toEqual({});
-      expect(Object.values(manager.getAuthEnv())).not.toContain(K);
       expectViewFree(view, K);
       expect(view.active()).toBeNull();
 

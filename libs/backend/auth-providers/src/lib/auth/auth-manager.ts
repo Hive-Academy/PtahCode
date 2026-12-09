@@ -74,7 +74,7 @@ export interface AuthConfig {
 /** The user's own auth variables handed to a strategy as `envSnapshot`. */
 type AmbientAuthEnv = NonNullable<AuthConfigureContext['envSnapshot']>;
 
-/** What {@link AuthManager.getAuthEnv} reports while nothing is configured. */
+/** What {@link AuthManager.configuredEnv} reports while nothing is configured. */
 const NO_AUTH_ENV: Readonly<AuthEnv> = Object.freeze({});
 
 /**
@@ -203,8 +203,9 @@ export class AuthManager implements IAuthEnvProvider {
    * The configured provider's env (its resolved `providerEnv` plus the
    * active tier values), or an empty frozen object while nothing is
    * configured. A fresh frozen object per call; nothing shared is returned.
+   * Read only to publish the active-view entry and for the presence log.
    */
-  getAuthEnv(): AuthEnv {
+  private configuredEnv(): AuthEnv {
     if (!this.configuredAuth) return NO_AUTH_ENV;
     return Object.freeze({
       ...this.providerModels.activeTierEnv(),
@@ -333,7 +334,7 @@ export class AuthManager implements IAuthEnvProvider {
     if (!this.configuredAuth) return;
     this.activeAuthEnvView?.publish(
       this.configuredAuth.providerId,
-      this.getAuthEnv(),
+      this.configuredEnv(),
     );
   }
 
@@ -463,7 +464,7 @@ export class AuthManager implements IAuthEnvProvider {
       // from a resolution the per-scope resolver cached before this
       // configure (#1715, criterion 4/D-036).
       this.providerEnvResolver?.invalidate();
-      this.activeAuthEnvView?.publish(providerId, this.getAuthEnv());
+      this.activeAuthEnvView?.publish(providerId, this.configuredEnv());
     } else {
       this.activeAuthEnvView?.drop(providerId);
     }
@@ -623,7 +624,7 @@ export class AuthManager implements IAuthEnvProvider {
    * Log boolean presence of all auth + tier env vars (no secrets).
    */
   private logEnvSummary(): void {
-    const env = this.getAuthEnv();
+    const env = this.configuredEnv();
     const authSummary = PROVIDER_IDENTITY_ENV_VARS.map(
       (v) => `${v}=${env[v] ? 'set' : 'unset'}`,
     ).join(', ');
