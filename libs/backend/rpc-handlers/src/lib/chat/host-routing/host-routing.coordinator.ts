@@ -138,6 +138,8 @@ interface TabRoutingState {
   routedRevision: number | null;
   /** Epoch ms of the last delivered roster; the roster is stale after `ROSTER_TTL_MS`. */
   routedAt: number | null;
+  /** Last roster refresh attempt; throttles retries after a failed refresh. */
+  lastRefreshAttemptAt: number | null;
   routedScope: string | null;
   nudgedRevision: number | null;
   attemptedRevision: number | null;
@@ -630,6 +632,12 @@ export class HostRoutingCoordinator {
       if (!settled || !stale) return;
       // routedRevision stays intact: a failed or gate-blocked refresh leaves the
       // scope routed (no nudge) and the next settled turn retries.
+      if (
+        state.lastRefreshAttemptAt !== null &&
+        Date.now() - state.lastRefreshAttemptAt < ROSTER_TTL_MS
+      ) {
+        return;
+      }
       refresh = true;
     }
     if (settled) {
@@ -661,6 +669,7 @@ export class HostRoutingCoordinator {
     if (state.gate?.blocksPreflight || state.gateTicket !== undefined) return;
     if (state.inFlight?.revision === revision) return;
     if (state.attemptedRevision === revision && !refresh) return;
+    if (refresh) state.lastRefreshAttemptAt = Date.now();
     state.attemptedRevision = revision;
 
     const request = buildPreflightScopeSummary(conversation);
@@ -869,6 +878,7 @@ export class HostRoutingCoordinator {
     state.attemptedRevision = null;
     state.routedRevision = null;
     state.routedAt = null;
+    state.lastRefreshAttemptAt = null;
     state.nudgedRevision = null;
   }
 
@@ -932,6 +942,7 @@ export class HostRoutingCoordinator {
       pendingScope: null,
       routedRevision: null,
       routedAt: null,
+      lastRefreshAttemptAt: null,
       routedScope: null,
       nudgedRevision: null,
       attemptedRevision: null,

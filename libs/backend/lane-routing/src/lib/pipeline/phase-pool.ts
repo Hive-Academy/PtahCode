@@ -6,6 +6,13 @@ import type { GatheredCall } from './gather';
 import { scoreCandidate } from './phase-score';
 import type { PhasePolicy } from './tier-effort-policy';
 
+const POOL_SEVERITY: Readonly<Record<LaneCandidate['limitState'], number>> = {
+  'confirmed-room': 0,
+  unknown: 1,
+  'near-limit': 2,
+  'at-limit': 3,
+};
+
 /** The model's own pool state, before the lane's recent usage-limit failure (R21). */
 function poolStateOf(candidate: LaneCandidate, model: string): LaneCandidate['limitState'] {
   const limits = candidate.modelLimits;
@@ -15,6 +22,14 @@ function poolStateOf(candidate: LaneCandidate, model: string): LaneCandidate['li
   const key = modelPoolKeyForModel(limits.owner.providerId, model);
   const pool = key === undefined ? undefined : limits.pools.find((entry) => entry.key === key);
   if (pool !== undefined) return pool.state;
+  // No pool for this model (`lane-default`, an unmapped id): it may run on any
+  // pool, so the lane reads as its worst pool, local evidence included.
+  if (key === undefined && limits.pools.length > 0) {
+    return limits.pools.reduce<LaneCandidate['limitState']>(
+      (worst, { state }) => (POOL_SEVERITY[state] > POOL_SEVERITY[worst] ? state : worst),
+      'confirmed-room',
+    );
+  }
   return classifyOwnerModelLimits(limits.owner, limits.snapshot, model, limits.context).state;
 }
 

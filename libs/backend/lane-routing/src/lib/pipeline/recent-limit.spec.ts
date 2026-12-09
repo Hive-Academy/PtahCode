@@ -146,6 +146,23 @@ describe('laneForModel keeps a pool at-limit from local evidence (issue #1734 FA
   });
 });
 
+describe('laneForModel with no pool for the model (R2 N1)', () => {
+  it('reads the worst pool state for lane-default and unmapped models', () => {
+    const base = antigravityLimits(10).modelLimits;
+    if (base === undefined) throw new Error('fixture has pools');
+    const modelLimits = {
+      ...base,
+      pools: base.pools.map((pool) => ({ ...pool, state: pool.key === 'antigravity/claude-gpt' ? ('at-limit' as const) : ('confirmed-room' as const) })),
+    };
+    const pooled: LaneCandidate = { ...lane('antigravity', 'at-limit'), cli: 'antigravity', modelLimits };
+    for (const model of ['lane-default', 'o3-mini']) {
+      const seen = laneForModel(pooled, model);
+      expect(seen.limitState).toBe('at-limit');
+      expect(seen.facts.limitState).toBe('at-limit');
+    }
+  });
+});
+
 describe('applyLaneHealth (TASK_2026_2430)', () => {
   const crash = (ago: number) => ({
     verdict: 'failed' as const, failureClass: 'crash' as const, endedAt: NOW - ago, model: 'm', durationMs: 5_000,

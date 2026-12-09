@@ -37,7 +37,7 @@ function setup(
   const fs: Fs = { lstat, realpath, readFileBoundedNoFollow } as unknown as Fs;
   let clock = 1000;
   const reader = new WorkspaceRoutingOverridesReader(fs, logger, () => clock);
-  return { reader, warn, lstat, readFileBoundedNoFollow, advance: (ms: number) => { clock += ms; } };
+  return { reader, warn, lstat, realpath, readFileBoundedNoFollow, advance: (ms: number) => { clock += ms; } };
 }
 
 describe('WorkspaceRoutingOverridesReader', () => {
@@ -152,5 +152,18 @@ describe('WorkspaceRoutingOverridesReader', () => {
     expect(readFileBoundedNoFollow).toHaveBeenCalledTimes(1);
     advance(MISSING_FILE_CACHE_MS + 1);
     expect((await reader.read('/repo')).overrides).toEqual({ version: 1 });
+  });
+
+  it('rejects an overlay when .ptah is swapped to a symlink during the read', async () => {
+    const { reader, readFileBoundedNoFollow, realpath } = setup({ text: '{"version":1}' });
+    readFileBoundedNoFollow.mockImplementationOnce(async () => {
+      realpath.mockImplementation(async (p: string) =>
+        p.endsWith('.ptah') ? '/outside/.ptah' : p,
+      );
+      return { bytes: new TextEncoder().encode('{"version":1}'), truncated: false };
+    });
+    const result = await reader.read('/repo');
+    expect(result.overrides).toBeUndefined();
+    expect(result.diagnostics).toHaveLength(1);
   });
 });

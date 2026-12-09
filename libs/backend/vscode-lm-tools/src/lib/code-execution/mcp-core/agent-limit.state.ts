@@ -216,7 +216,7 @@ function evidenceVerdict(
   if (!evidence || 'unavailable' in evidence) return undefined;
   const verdict =
     'poolKey' in limit.state
-      ? evidence.pools?.[(limit.state as LanePoolState).poolKey]
+      ? (evidence.pools?.[(limit.state as LanePoolState).poolKey] ?? evidence.lane)
       : evidence.lane;
   // Re-read at `now`: a known reset may have passed since the evidence was
   // derived (PR #1680 review).

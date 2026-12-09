@@ -600,6 +600,32 @@ describe('pooled lane evidence and unhealthy alternatives (issue #1734 fix round
     expect(text).not.toContain('Retry this lane with');
   });
 
+  it('R2 N3: a pool-tagged gate state falls back to the lane verdict when evidence has no pools', () => {
+    const base = pooled();
+    const evidence = base.localEvidence;
+    if (!evidence || 'unavailable' in evidence) throw new Error('fixture has evidence');
+    const { pools: _pools, ...withoutPools } = evidence;
+    const limit: AgentLimit = { ...base, localEvidence: withoutPools };
+    expect(spawnGateVerdict([limit], target, NOW, 'gemini-2.5-pro').kind).toBe('blocked');
+  });
+
+  it('R2 N5: no sibling retry hint when a limit-blocked lane is also unhealthy', () => {
+    const base = pooled();
+    const evidence = base.localEvidence;
+    if (!evidence || 'unavailable' in evidence) throw new Error('fixture has evidence');
+    const limit: AgentLimit = { ...base, localEvidence: { ...evidence, recentOutcomes: crashes } };
+    const verdict = blocked(spawnGateVerdict([limit], target, NOW, 'claude-sonnet-4-5'));
+    expect(verdict.block.kind).not.toBe('health');
+    const alternative = { laneId: 'antigravity', model: 'gemini-2.5-pro' } as never;
+    const text = formatSpawnRefusal([limit], verdict, NOW, { model: 'claude-sonnet-4-5', alternative });
+    expect(text).not.toContain('Retry this lane with');
+    const healthy = formatSpawnRefusal([pooled()], blocked(spawnGateVerdict([pooled()], target, NOW, 'claude-sonnet-4-5')), NOW, {
+      model: 'claude-sonnet-4-5',
+      alternative,
+    });
+    expect(healthy).toContain('Retry this lane with');
+  });
+
   it('F6: a forced spawn of an unhealthy near-limit lane still warns about health', () => {
     const near: AgentLimit = {
       ...unhealthyRoom,

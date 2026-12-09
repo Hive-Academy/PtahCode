@@ -237,7 +237,7 @@ export function formatSpawnRefusal(
   const owner = limit.owner;
   const laneId = limit.row.ptahCliId ?? limit.row.cli;
   // Health is lane-wide: another model on the same lane is refused too.
-  if (block.kind === 'health' || !owner || alternative?.laneId !== laneId || !alternative.model) {
+  if (block.kind === 'health' || laneHealthBlock(limit, now) !== undefined || !owner || alternative?.laneId !== laneId || !alternative.model) {
     return `${refusal}\n\n${alternatives}`;
   }
   const blockedPool = modelPoolKeyForModel(owner.providerId, model);

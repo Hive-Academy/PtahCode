@@ -80,11 +80,20 @@ export class WorkspaceRoutingOverridesReader {
         return missing(NONE);
       }
       const canonicalRoot = await this.fileSystem.realpath(workspaceRoot);
+      const canonicalDir = await this.fileSystem.realpath(dir);
       const canonicalFile = await this.fileSystem.realpath(path);
       if (!isInside(canonicalRoot, canonicalFile)) return missing(this.reject('resolves outside the workspace'));
       const key = `${stat.mtime}:${stat.size}`;
       if (cached?.key === key) return cached.result;
-      const result = await this.load(path, stat.type, stat.size);
+      // The open is relative to a path, not a directory handle: recheck the parent
+      // and target after the read so a concurrent `.ptah` swap cannot slip through.
+      const stillContained = async (): Promise<boolean> =>
+        (await this.fileSystem.lstat(dir)).type === FileType.Directory &&
+        (await this.fileSystem.realpath(dir)) === canonicalDir &&
+        (await this.fileSystem.realpath(path)) === canonicalFile &&
+        isInside(canonicalRoot, canonicalFile);
+      const result = await this.load(path, stat.type, stat.size, stillContained);
+      if (result === undefined) return missing(this.reject('changed location while being read'));
       return this.remember(workspaceRoot, { key, result, checkedAt: this.now() });
     } catch (error: unknown) {
       // degradation-audit: reported - an unreadable overlay leaves the global settings in force.
@@ -97,13 +106,15 @@ export class WorkspaceRoutingOverridesReader {
     path: string,
     type: FileType,
     size: number,
-  ): Promise<WorkspaceRoutingOverridesRead> {
+    stillContained: () => Promise<boolean>,
+  ): Promise<WorkspaceRoutingOverridesRead | undefined> {
     if (type !== FileType.File) return this.reject('is not a regular file');
     if (size > MAX_WORKSPACE_ROUTING_FILE_BYTES) return this.reject('is larger than 64 KiB');
     const { bytes, truncated } = await this.fileSystem.readFileBoundedNoFollow(
       path,
       MAX_WORKSPACE_ROUTING_FILE_BYTES,
     );
+    if (!(await stillContained())) return undefined;
     if (truncated) return this.reject('is larger than 64 KiB');
     let raw: unknown;
     try {

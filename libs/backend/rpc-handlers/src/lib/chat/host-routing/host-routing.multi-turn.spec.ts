@@ -356,4 +356,28 @@ describe('host routing roster TTL (issue #1734)', () => {
     await flush();
     expect(h.queue.take(SDK)).toBeNull();
   });
+
+  it('throttles refresh retries to one per roster TTL after a failed refresh', async () => {
+    const h = harness();
+    await routeFirstScope(h);
+    const base = Date.now();
+    const now = jest.spyOn(Date, 'now').mockReturnValue(base + 61_000);
+    h.decide.mockRejectedValueOnce(new Error('outage'));
+    h.answers.push(answer('yes', 'continuation', 'no'));
+    h.coordinator.admitUserTurn({ tabId: TAB, sessionId: SDK, prompt: TURN_2 });
+    await flush();
+    expect(h.decide).toHaveBeenCalledTimes(2);
+
+    now.mockReturnValue(base + 90_000);
+    h.answers.push(answer('yes', 'continuation', 'no'));
+    h.coordinator.admitUserTurn({ tabId: TAB, sessionId: SDK, prompt: TURN_2 });
+    await flush();
+    expect(h.decide).toHaveBeenCalledTimes(2);
+
+    now.mockReturnValue(base + 122_000);
+    h.answers.push(answer('yes', 'continuation', 'no'));
+    h.coordinator.admitUserTurn({ tabId: TAB, sessionId: SDK, prompt: TURN_2 });
+    await flush();
+    expect(h.decide).toHaveBeenCalledTimes(3);
+  });
 });
