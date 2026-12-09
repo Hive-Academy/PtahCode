@@ -366,12 +366,16 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
       // A pending restore stays the live one after the base advances: its
       // parent only has to be on the current base's history, and the commit
       // itself must not have landed there yet (r4 Serious, no duplicate branch).
-      if (parentSha !== baseSha) {
-        const onBase = await this.git(['merge-base', '--is-ancestor', parentSha, baseSha], mainRoot);
-        if (onBase.exitCode !== 0) continue;
-      }
-      const landed = await this.git(['merge-base', '--is-ancestor', commitSha, baseSha], mainRoot);
-      if (landed.exitCode === 0) continue;
+      // `--is-ancestor` exits 0 (yes) or 1 (no); anything else is a history
+      // read error and surfaces as one instead of a silent match or skip.
+      const isAncestor = async (ancestor: string): Promise<boolean> => {
+        const res = await this.git(['merge-base', '--is-ancestor', ancestor, baseSha], mainRoot);
+        if (res.exitCode === 0) return true;
+        if (res.exitCode === 1) return false;
+        throw this.failure('PREPARE_FAILED', 'Could not read hygiene branch history.', res.stderr);
+      };
+      if (parentSha !== baseSha && !(await isAncestor(parentSha))) continue;
+      if (await isAncestor(commitSha)) continue;
 
       const message = await this.git(['log', '-1', '--format=%B', commitSha], mainRoot);
       if (message.exitCode !== 0) continue;
