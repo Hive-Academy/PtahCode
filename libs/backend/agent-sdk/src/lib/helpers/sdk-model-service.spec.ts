@@ -750,7 +750,7 @@ describe('SdkModelService', () => {
       expect(h.spawnEnvs).toHaveLength(2);
     });
 
-    it('re-fetches when the active view republishes the same provider', async () => {
+    it('keeps the catalog when the same provider republishes identical values', async () => {
       // A loopback proxy key is never saved, so only the in-memory key counts.
       const h = makeHarness({
         authMethod: 'claudeCli',
@@ -759,13 +759,10 @@ describe('SdkModelService', () => {
       });
 
       await h.service.getSupportedModels();
-      await h.service.getSupportedModels();
-      expect(h.spawnEnvs).toHaveLength(1);
-
       h.republish();
       await h.service.getSupportedModels();
 
-      expect(h.spawnEnvs).toHaveLength(2);
+      expect(h.spawnEnvs).toHaveLength(1);
     });
 
     it('probes under the newly published entry after a provider switch', async () => {
@@ -826,12 +823,15 @@ describe('SdkModelService', () => {
       // exactly what `reconfigureAuthIfChanged` reacts to.
       h.setProviderId('openrouter');
       h.authEnv.ANTHROPIC_BASE_URL = 'http://127.0.0.1:2222';
+      // Every configure publishes to the active view and bumps its revision.
+      h.republish();
       h.service.invalidateForAuthChange();
       await h.service.getSupportedModels();
 
       // Back to workspace A. Its catalog was never evicted.
       h.setProviderId('anthropic');
       h.authEnv.ANTHROPIC_BASE_URL = 'http://127.0.0.1:1111';
+      h.republish();
       h.service.invalidateForAuthChange();
       const back = await h.service.getSupportedModels();
 

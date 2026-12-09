@@ -397,19 +397,6 @@ const AUTH_FINGERPRINT_SECRET_KEYS: ReadonlySet<keyof AuthEnv> = new Set<
   keyof AuthEnv
 >(['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']);
 
-/**
- * The `rev=` segment of an {@link SdkModelService.authFingerprint} key.
- *
- * The revision is a per-process counter: it tells a republish apart inside one
- * process, but the next boot counts from zero again. The cross-boot store is
- * therefore keyed without it, by the auth identity alone.
- */
-const FINGERPRINT_REVISION_SEGMENT = /\|rev=\d+/;
-
-/** The cross-boot store key of an in-memory catalog key. */
-function persistedCatalogKey(key: string): string {
-  return key.replace(FINGERPRINT_REVISION_SEGMENT, '');
-}
 
 /**
  * What the service reads while no provider entry is published (before the
@@ -745,9 +732,11 @@ export class SdkModelService {
    *
    * `this.authEnv` is the active provider's published entry, read per call,
    * so a provider switch is visible here without any notification wiring.
-   * `rev` is the view's revision: a republish for the SAME provider (a tier
-   * change, a rotated key) is a new identity even when the keyed values below
-   * happen to match. The cross-boot store drops it ({@link persistedCatalogKey}).
+   * The view's revision is deliberately NOT part of the key. Every value that
+   * changes the answer (base URL, hashed credentials, every tier variable) is
+   * keyed below, so a republish with identical values keeps its catalog and a
+   * return to an earlier provider (A -> B -> A) hits A's catalog again
+   * instead of spawning a probe (TASK_2026_353).
    *
    * `providerId` is in the key even though it never reaches the spawn env,
    * because it changes the ANSWER by a second route: `applyTierMapping` resolves
@@ -764,7 +753,6 @@ export class SdkModelService {
     const parts = [
       `method=${authMethod}`,
       `provider=${providerId}`,
-      `rev=${this.activeAuthView.revision()}`,
     ];
     for (const key of AUTH_FINGERPRINT_KEYS) {
       const value = this.authEnv[key];
@@ -1035,7 +1023,7 @@ export class SdkModelService {
     if (!isPersistableCatalogKey(key)) return null;
     if (!this.stateStorage) return null;
     const store = this.readPersistedStore();
-    const storeKey = persistedCatalogKey(key);
+    const storeKey = key;
     if (!store || !(storeKey in store)) return null;
 
     const parsed = persistedRecordSchema.safeParse(store[storeKey]);
@@ -1095,7 +1083,7 @@ export class SdkModelService {
     for (const storedKey of Object.keys(next)) {
       if (!isPersistableCatalogKey(storedKey)) delete next[storedKey];
     }
-    const storeKey = persistedCatalogKey(key);
+    const storeKey = key;
     delete next[storeKey];
     next[storeKey] = {
       schema: PERSISTED_CATALOG_SCHEMA,

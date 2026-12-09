@@ -23,9 +23,9 @@ export interface ActiveAuthEnvView {
    * has no published configuration (never configured, failed, cleared, or
    * torn down).
    *
-   * **`null` means unknown, never direct Anthropic.** A cost reader must
-   * label it `unreported`; a catalog reader must take the "no configuration"
-   * path.
+   * Readers treat `null` exactly like an empty env (`?? {}`), which is what
+   * the retired process-wide carrier held before the first configure, so a
+   * cost reader keeps today's label for an unconfigured provider (U-1).
    */
   get(providerId: string): Readonly<AuthEnv> | null;
 
