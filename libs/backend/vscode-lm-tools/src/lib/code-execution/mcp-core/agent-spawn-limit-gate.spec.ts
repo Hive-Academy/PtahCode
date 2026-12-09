@@ -13,6 +13,7 @@ import {
   effectiveLaneState,
   formatAlternatives,
   formatLimitColumn,
+  formatSpawnLimitBlock,
   laneBlock,
   type AgentLimit,
 } from './agent-limit.formatter';
@@ -496,5 +497,115 @@ describe('unhealthy lane (issue #1734 item 3)', () => {
     } finally {
       clock.mockRestore();
     }
+  });
+});
+
+describe('pooled lane evidence and unhealthy alternatives (issue #1734 fix round FA)', () => {
+  const POOL_OWNER = {
+    key: 'antigravity#account:fingerprint',
+    providerId: 'antigravity',
+    identityKind: 'account' as const,
+    label: 'Account',
+  };
+  const poolWindow = (group: string): PlanLimitWindow =>
+    ({ ...window(20), group }) as PlanLimitWindow;
+  const pooled = (): AgentLimit => {
+    const base = lane(
+      cliRow('antigravity'),
+      snapshot({
+        owner: POOL_OWNER,
+        windows: [poolWindow('Claude and GPT models'), poolWindow('Gemini Models')],
+      }),
+    );
+    return {
+      ...base,
+      localEvidence: {
+        lane: {
+          verdict: 'at-limit',
+          basis: 'recent-failure',
+          usageLimitFailures: 1,
+          resetsAt: NOW + HOUR,
+        },
+        pools: {
+          'antigravity/claude-gpt': {
+            verdict: 'at-limit',
+            basis: 'recent-failure',
+            usageLimitFailures: 1,
+            resetsAt: NOW + HOUR,
+          },
+          'antigravity/gemini': {
+            verdict: 'confirmed-room',
+            basis: 'windows',
+            usageLimitFailures: 0,
+          },
+        },
+        recentOutcomes: [],
+      },
+    };
+  };
+  const target = { cli: 'antigravity' } as const;
+
+  it('F1: a failure in the claude-gpt pool does not block a gemini-model spawn', () => {
+    expect(spawnGateVerdict([pooled()], target, NOW, 'gemini-2.5-pro').kind).toBe('clear');
+  });
+
+  it('F1: the same failure still blocks a spawn on the failed pool', () => {
+    const verdict = spawnGateVerdict([pooled()], target, NOW, 'claude-sonnet-4-5');
+    expect(verdict.kind).toBe('blocked');
+  });
+
+  const crashes = Array.from({ length: 3 }, (_, i) => ({
+    runId: `r${i}`,
+    laneId: 'copilot',
+    model: 'm',
+    verdict: 'no-deliverable' as const,
+    failureClass: null,
+    endedAt: NOW - (i + 1) * MIN,
+    inputTokens: null,
+    outputTokens: null,
+    costUsd: null,
+    durationMs: 15_000,
+    limitWindowKind: null,
+    limitResetAt: null,
+  }));
+  const unhealthyRoom: AgentLimit = {
+    ...ROOM,
+    localEvidence: {
+      lane: { verdict: 'confirmed-room', basis: 'windows', usageLimitFailures: 0 },
+      recentOutcomes: crashes,
+    },
+  };
+
+  it('F6: an unhealthy lane with room is not listed under Confirmed room and is labelled', () => {
+    const text = formatAlternatives([EXHAUSTED, unhealthyRoom], {
+      targetRowKey: 'codex',
+      now: NOW,
+    });
+    expect(text).toContain('**Confirmed room:** none');
+    expect(text).toContain('UNHEALTHY (3 fast failures)');
+  });
+
+  it('F6: no sibling-pool retry hint for an unhealthy refusal', () => {
+    const base = pooled();
+    const evidence = base.localEvidence;
+    if (!evidence || 'unavailable' in evidence) throw new Error('fixture has evidence');
+    const limit: AgentLimit = { ...base, localEvidence: { ...evidence, recentOutcomes: crashes } };
+    const verdict = blocked(spawnGateVerdict([limit], target, NOW, 'claude-sonnet-4-5'));
+    // The lane-wide check is health or the pool block; force health only.
+    const health = { ...verdict, block: { kind: 'health' as const, detail: '3 fast failures' } };
+    const text = formatSpawnRefusal([limit], health, NOW, {
+      model: 'claude-sonnet-4-5',
+      alternative: { laneId: 'antigravity', model: 'gemini-2.5-pro' } as never,
+    });
+    expect(text).not.toContain('Retry this lane with');
+  });
+
+  it('F6: a forced spawn of an unhealthy near-limit lane still warns about health', () => {
+    const near: AgentLimit = {
+      ...unhealthyRoom,
+      state: { ...unhealthyRoom.state, state: 'near-limit' },
+    };
+    const text = formatSpawnLimitBlock([near], { cli: 'copilot' }, false, NOW, { forced: true });
+    expect(text).toContain('is unhealthy (3 fast failures)');
   });
 });

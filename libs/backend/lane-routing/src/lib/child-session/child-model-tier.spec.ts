@@ -123,14 +123,18 @@ describe('child model tiers', () => {
     expect(modelTierToChildTier('opus')).toBe(2);
   });
 
-  it('clamps both floor and fallback tiers to maxTier in childModelCandidates', () => {
+  it('clamps both floor and fallback tiers to maxTier and falls back downward in childModelCandidates', () => {
     const catalog = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2', 'gpt-astra-1'];
-    expect(childModelCandidates(catalog, 2, 1)).toEqual(['claude-sonnet-5-5']);
+    expect(childModelCandidates(catalog, 2, 1)).toEqual(['claude-sonnet-5-5', 'claude-haiku-5-5']);
+    expect(childModelCandidates(catalog, 2, 2)).toEqual(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']);
+    expect(childModelCandidates(catalog, 1, 2)).toEqual(['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5']);
     expect(childModelCandidates(catalog, 2, 0)).toEqual(['claude-haiku-5-5']);
     expect(childModelCandidates(catalog, 0, 1)).toEqual(['claude-haiku-5-5', 'claude-sonnet-5-5']);
     expect(childModelCandidates(catalog, 0, 0)).toEqual(['claude-haiku-5-5']);
-    expect(childModelCandidates(catalog, 3, 1)).toEqual(['claude-sonnet-5-5']);
-    expect(childModelCandidates(['claude-haiku-5-5', 'claude-opus-5-5', 'claude-fable-5-2'], 1, 1)).toEqual([]);
+    expect(childModelCandidates(catalog, 3, 1)).toEqual(['claude-sonnet-5-5', 'claude-haiku-5-5']);
+    expect(childModelCandidates(['claude-haiku-5-5', 'claude-opus-5-5', 'claude-fable-5-2'], 1, 1)).toEqual(['claude-haiku-5-5']);
+    expect(childModelCandidates(['claude-haiku-5-5', 'claude-fable-5-2'], 2, 2)).toEqual(['claude-haiku-5-5']);
+    expect(childModelCandidates(['claude-sonnet-5-5', 'claude-opus-5-5'], 2, 0)).toEqual([]);
   });
 
 });

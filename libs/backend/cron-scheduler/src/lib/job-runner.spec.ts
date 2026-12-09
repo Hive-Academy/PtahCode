@@ -675,6 +675,47 @@ describe('JobRunner prompt jobs — run session id', () => {
     expect(resultSummary).not.toContain('super-secret-token');
   });
 
+  it('M1: redacts secrets straddling the 500-char tail boundary and bare provider tokens before slicing', async () => {
+    const h = makeHarness(null);
+    const secretTail = 'boundary-secret-999';
+    const bareTokens = [
+      'sk-ant-api03-secret123456',
+      'sk-proj-secret123456',
+      'ghp_secret1234567890abcdef',
+      'AKIAIOSFODNN7EXAMPLE',
+    ];
+    const trailing = ' ' + bareTokens.join(' ') + ' end-marker';
+    // Position `Bearer ` so it straddles the 500-char tail boundary: raw
+    // `slice(-500)` cuts through `Bearer` while leaving `secretTail` intact.
+    const fillerLen = 500 - secretTail.length - trailing.length - 4;
+    const boundaryOutput =
+      'prefix '.repeat(40) +
+      `Bearer ${secretTail} ` +
+      'z'.repeat(fillerLen) +
+      trailing;
+    expect(boundaryOutput.slice(-500)).toContain(secretTail);
+    expect(boundaryOutput.slice(-500)).not.toContain('Bearer ');
+    h.internalQuery.execute.mockResolvedValue(
+      handleOf([{ type: 'result', subtype: 'success', result: boundaryOutput }]),
+    );
+    await h.runner.run(
+      {
+        ...promptJob(),
+        requiredOutputs: [{ kind: 'verdict', marker: 'PREP-DONE' }],
+      },
+      0,
+    );
+    expect(h.runs.markFailed).toHaveBeenCalledTimes(1);
+    const resultSummary = h.runs.markFailed.mock.calls[0][4] as string;
+    expect(resultSummary.length).toBeLessThanOrEqual(500);
+    expect(resultSummary).toContain('end-marker');
+    expect(resultSummary).not.toContain(secretTail);
+    for (const token of bareTokens) {
+      expect(resultSummary).not.toContain(token);
+    }
+    expect(resultSummary).toContain('***redacted***');
+  });
+
   it('passes undefined resultSummary when missing outputs fail with empty output', async () => {
     const h = makeHarness(null);
     h.internalQuery.execute.mockResolvedValue(
@@ -1380,21 +1421,122 @@ describe('JobRunner prompt jobs — cron.defaultModel and routing-rule model cap
     );
   });
 
-  it('uses the capped alias directly if re-resolution returns the uncapped model unchanged', async () => {
+  it('S1: uses capped snapshot model and auth without [model-cap] note when re-resolution maps to the same concrete model', async () => {
     const modelCap: ScheduledModelCapPort = {
       capModel: jest.fn(async () => ({ model: 'sonnet', capped: true })),
     };
     const h = makeHarness(null, undefined, null, modelCap);
-    h.workspaceLlm.resolveForPath.mockResolvedValue({
-      providerId: 'openrouter',
-      model: 'claude-opus-4-6',
-      auth: { env: { ANTHROPIC_AUTH_TOKEN: 'or-key' } },
+    h.workspaceLlm.resolveForPath
+      .mockResolvedValueOnce({
+        providerId: 'openrouter',
+        model: 'claude-opus-4-6',
+        auth: { env: { ANTHROPIC_AUTH_TOKEN: 'or-key-1' } },
+      })
+      .mockResolvedValueOnce({
+        providerId: 'openrouter',
+        model: 'claude-opus-4-6',
+        auth: { env: { ANTHROPIC_AUTH_TOKEN: 'or-key-2' } },
+      });
+    h.internalQuery.execute.mockResolvedValue(successHandle('done'));
+
+    await h.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(h.internalQuery.execute.mock.calls[0][0].model).toBe(
+      'claude-opus-4-6',
+    );
+    expect(h.internalQuery.execute.mock.calls[0][0].auth).toEqual({
+      env: { ANTHROPIC_AUTH_TOKEN: 'or-key-2' },
     });
+    expect(h.runs.markSucceeded).toHaveBeenCalledWith(RUN_ID, 'done');
+  });
+
+  it('S1: keeps original model, warns, and omits [model-cap] note when capped alias re-resolution throws or returns undefined', async () => {
+    const modelCap: ScheduledModelCapPort = {
+      capModel: jest.fn(async () => ({ model: 'sonnet', capped: true })),
+    };
+
+    // Case 1: re-resolution throws
+    const hThrow = makeHarness(null, undefined, null, modelCap);
+    hThrow.workspaceLlm.resolveForPath
+      .mockResolvedValueOnce({
+        providerId: 'openrouter',
+        model: 'claude-opus-4-6',
+        auth: { env: { ANTHROPIC_AUTH_TOKEN: 'or-key' } },
+      })
+      .mockRejectedValueOnce(new Error('provider lookup failed'));
+    hThrow.internalQuery.execute.mockResolvedValue(successHandle('done'));
+
+    await hThrow.runner.run(promptJob(), 1_700_000_000_000);
+
+    expect(hThrow.internalQuery.execute.mock.calls[0][0].model).toBe(
+      'claude-opus-4-6',
+    );
+    expect(hThrow.internalQuery.execute.mock.calls[0][0].auth).toEqual({
+      env: { ANTHROPIC_AUTH_TOKEN: 'or-key' },
+    });
+    expect(hThrow.logger.warn).toHaveBeenCalledWith(
+      '[cron-scheduler] failed to re-resolve capped model alias; keeping original model',
+      expect.objectContaining({
+        originalModel: 'claude-opus-4-6',
+        cappedAlias: 'sonnet',
+        error: 'provider lookup failed',
+      }),
+    );
+    expect(hThrow.runs.markSucceeded).toHaveBeenCalledWith(RUN_ID, 'done');
+
+    // Case 2: re-resolution returns undefined
+    const hUndef = makeHarness(null, undefined, null, modelCap);
+    hUndef.workspaceLlm.resolveForProvider
+      .mockResolvedValueOnce({
+        providerId: 'openrouter',
+        model: 'claude-opus-4-6',
+        auth: { env: { ANTHROPIC_AUTH_TOKEN: 'or-key' } },
+      })
+      .mockResolvedValueOnce(undefined);
+    hUndef.internalQuery.execute.mockResolvedValue(successHandle('done'));
+
+    await hUndef.runner.run(
+      promptJob({ providerId: 'openrouter', model: 'claude-opus-4-6' }),
+      1_700_000_000_000,
+    );
+
+    expect(hUndef.internalQuery.execute.mock.calls[0][0].model).toBe(
+      'claude-opus-4-6',
+    );
+    expect(hUndef.logger.warn).toHaveBeenCalledWith(
+      '[cron-scheduler] could not re-resolve capped model alias; keeping original model',
+      expect.objectContaining({
+        originalModel: 'claude-opus-4-6',
+        cappedAlias: 'sonnet',
+      }),
+    );
+    expect(hUndef.runs.markSucceeded).toHaveBeenCalledWith(RUN_ID, 'done');
+  });
+
+  it('S1: uses a bare alias only when the resolver itself returns it in the capped snapshot', async () => {
+    const modelCap: ScheduledModelCapPort = {
+      capModel: jest.fn(async () => ({ model: 'sonnet', capped: true })),
+    };
+    const h = makeHarness(null, undefined, null, modelCap);
+    h.workspaceLlm.resolveForPath
+      .mockResolvedValueOnce({
+        providerId: 'anthropic',
+        model: 'claude-opus-4-6',
+        auth: { env: { ANTHROPIC_API_KEY: 'opus-key' } },
+      })
+      .mockResolvedValueOnce({
+        providerId: 'anthropic',
+        model: 'sonnet',
+        auth: { env: { ANTHROPIC_API_KEY: 'sonnet-key' } },
+      });
     h.internalQuery.execute.mockResolvedValue(successHandle('done'));
 
     await h.runner.run(promptJob(), 1_700_000_000_000);
 
     expect(h.internalQuery.execute.mock.calls[0][0].model).toBe('sonnet');
+    expect(h.internalQuery.execute.mock.calls[0][0].auth).toEqual({
+      env: { ANTHROPIC_API_KEY: 'sonnet-key' },
+    });
     expect(h.runs.markSucceeded).toHaveBeenCalledWith(
       RUN_ID,
       'done\n[model-cap] capped claude-opus-4-6 -> sonnet',

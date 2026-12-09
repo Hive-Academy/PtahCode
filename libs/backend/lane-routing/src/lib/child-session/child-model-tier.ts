@@ -90,10 +90,32 @@ export function preferredChildModels(models: readonly string[], tier: ChildModel
 }
 
 /**
+ * Tiers to try when a `maxTier` cap is active: keep the capped tier order, then fall back
+ * downward through every lower tier (`cap 1: 1 -> 0`, `cap 2: 2 -> 1 -> 0`) so a sparse
+ * catalog picks a cheaper model at or below the cap instead of falling through to the
+ * uncapped host default. Tier 3 remains pin-only.
+ */
+function cappedTierOrder(
+  effectiveFloor: ChildModelTier,
+  maxTier: ChildModelTier,
+): readonly ChildModelTier[] {
+  if (effectiveFloor === 3) return [];
+  const base = TIER_ORDER[effectiveFloor].filter((tier) => tier <= maxTier);
+  const downward: ChildModelTier[] = [];
+  for (let tier = effectiveFloor - 1; tier >= 0; tier -= 1) {
+    if (!base.includes(tier as ChildModelTier)) {
+      downward.push(tier as ChildModelTier);
+    }
+  }
+  return [...base, ...downward];
+}
+
+/**
  * Admission order for a target tier: the preferred models of every tier in {@link TIER_ORDER},
  * then the reserve 200k models in the same tier order. Admission can refuse a whole tier or a 1M
  * model, so the next choice must stay in the list; a reserve model still beats the host default.
- * When `maxTier` is supplied, both the floor and fallback tiers are clamped to `<= maxTier`.
+ * When `maxTier` is supplied, both the floor and fallback tiers are clamped to `<= maxTier` and
+ * extended downward so lower-tier models are tried before giving up.
  */
 export function childModelCandidates(
   models: readonly string[],
@@ -104,7 +126,7 @@ export function childModelCandidates(
     maxTier !== undefined ? (Math.min(floor, maxTier) as ChildModelTier) : floor;
   const allowedTiers =
     maxTier !== undefined
-      ? TIER_ORDER[effectiveFloor].filter((tier) => tier <= maxTier)
+      ? cappedTierOrder(effectiveFloor, maxTier)
       : TIER_ORDER[effectiveFloor];
   const tiers = allowedTiers.map((tier) => splitTier(models, tier));
   return [...tiers.flatMap((tier) => tier.preferred), ...tiers.flatMap((tier) => tier.reserve)];

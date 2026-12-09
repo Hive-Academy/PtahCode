@@ -238,14 +238,34 @@ async function verifyOutputs(
     }
   }
   if (missing.length) {
-    const tail = terminalText(text.slice(-SUMMARY_CAP)) || undefined;
+    const tail = redactedTail(text);
     throw new MissingOutputsError(missing, tail);
   }
 }
 
+/**
+ * Bare provider API tokens (`sk-ant-...`, `sk-...`, `ghp_...`, `AKIA...`) that
+ * do not sit behind a header or `key=` assignment handled by `redactMcpErrorText`.
+ */
+const BARE_PROVIDER_TOKEN =
+  /(?<![A-Za-z0-9_-])(?:sk-ant-[A-Za-z0-9_-]{6,}|sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|AKIA[0-9A-Z]{16})(?![A-Za-z0-9_-])/g;
+
+function redactRunOutput(text: string): string {
+  return redactMcpErrorText(text).replace(
+    BARE_PROVIDER_TOKEN,
+    '***redacted***',
+  );
+}
+
+function redactedTail(text: string): string | undefined {
+  if (!text) return undefined;
+  const redacted = redactRunOutput(text);
+  return redacted.slice(-SUMMARY_CAP) || undefined;
+}
+
 function terminalText(value: unknown): string | null {
   return typeof value === 'string'
-    ? redactMcpErrorText(value).slice(0, SUMMARY_CAP)
+    ? redactRunOutput(value).slice(0, SUMMARY_CAP)
     : null;
 }
 
@@ -588,17 +608,29 @@ export class JobRunner {
         const cappedAlias = capResult.model;
         try {
           const cappedSnapshot = await resolveSnapshot(cappedAlias);
-          if (cappedSnapshot && cappedSnapshot.model !== originalModel) {
+          if (cappedSnapshot) {
             model = cappedSnapshot.model;
             auth = cappedSnapshot.auth;
           } else {
-            model = cappedAlias;
+            // degradation-audit: reported - re-resolution returned no snapshot
+            // (e.g. resolveForProvider unavailable); keep the original concrete
+            // model rather than sending a bare tier alias to the provider.
+            this.logger.warn(
+              '[cron-scheduler] could not re-resolve capped model alias; keeping original model',
+              {
+                jobId: job.id,
+                runId,
+                originalModel,
+                cappedAlias,
+              },
+            );
           }
         } catch (reResolveError: unknown) {
           // degradation-audit: reported - if re-resolving the capped alias
-          // throws, keep the capped alias rather than running the uncapped model.
+          // throws, keep the original resolved model rather than sending a bare
+          // alias to an unknown provider.
           this.logger.warn(
-            '[cron-scheduler] failed to re-resolve capped model alias; using alias directly',
+            '[cron-scheduler] failed to re-resolve capped model alias; keeping original model',
             {
               jobId: job.id,
               runId,
@@ -610,16 +642,20 @@ export class JobRunner {
                   : String(reResolveError),
             },
           );
-          model = cappedAlias;
         }
-        this.logger.info('[cron-scheduler] cron model capped by routing rules', {
-          jobId: job.id,
-          runId,
-          originalModel,
-          cappedAlias,
-          resolvedModel: model,
-        });
-        modelCapNote = formatModelCapNote(originalModel, model, cappedAlias);
+        if (model !== originalModel) {
+          this.logger.info(
+            '[cron-scheduler] cron model capped by routing rules',
+            {
+              jobId: job.id,
+              runId,
+              originalModel,
+              cappedAlias,
+              resolvedModel: model,
+            },
+          );
+          modelCapNote = formatModelCapNote(originalModel, model, cappedAlias);
+        }
       }
     }
     const cwd = job.workspaceRoot ?? process.cwd();

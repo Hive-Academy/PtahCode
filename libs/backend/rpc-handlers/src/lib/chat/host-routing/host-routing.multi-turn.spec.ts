@@ -331,4 +331,29 @@ describe('host routing roster TTL (issue #1734)', () => {
     await flush();
     expect(h.decide).toHaveBeenCalledTimes(2);
   });
+
+  it('retries a failed refresh on the next settled turn and never nudges a routed scope', async () => {
+    const h = harness();
+    await routeFirstScope(h);
+    h.queue.take(SDK);
+    const base = Date.now();
+    const now = jest.spyOn(Date, 'now').mockReturnValue(base + 61_000);
+    h.decide.mockRejectedValueOnce(new Error('transient'));
+    h.answers.push(answer('yes', 'continuation', 'no'));
+    h.coordinator.admitUserTurn({ tabId: TAB, sessionId: SDK, prompt: TURN_2 });
+    await flush();
+    expect(h.decide).toHaveBeenCalledTimes(2);
+
+    now.mockReturnValue(base + 200_000);
+    h.answers.push(answer('yes', 'continuation', 'no'));
+    h.coordinator.admitUserTurn({ tabId: TAB, sessionId: SDK, prompt: TURN_2 });
+    await flush();
+    expect(h.decide).toHaveBeenCalledTimes(3);
+
+    h.queue.take(SDK);
+    h.answers.push(answer('no', 'continuation', 'no'));
+    h.coordinator.admitUserTurn({ tabId: TAB, sessionId: SDK, prompt: TURN_2 });
+    await flush();
+    expect(h.queue.take(SDK)).toBeNull();
+  });
 });

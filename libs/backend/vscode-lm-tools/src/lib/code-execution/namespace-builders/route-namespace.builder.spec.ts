@@ -355,6 +355,38 @@ describe('buildRouteNamespace', () => {
     });
   });
 
+  it('FA F2: a pool with an error-derived recent-failure verdict reaches the router as at-limit', async () => {
+    const row = cliRow('antigravity');
+    const owner = { key: 'antigravity-owner', providerId: 'antigravity', identityKind: 'account', label: 'Owner' } as const;
+    const window = (group: string): PlanLimitWindow => ({
+      key: 'five_hour', kind: 'five_hour', label: '5-hour', group,
+      used: { kind: 'percent', percent: 0 }, usedSource: 'provider-unofficial',
+      observedAt: 1000, lastResetAt: 500, resetsAt: 2000, resetSource: 'provider-unofficial',
+    });
+    const snapshot = {
+      owner, status: 'available' as const, readAt: 1000, windowSetEstablished: true,
+      windows: [window('Claude and GPT models'), window('Gemini Models')], ownerEvidence: [],
+    };
+    const limits: NonNullable<AgentNamespace['limits']> = async () => [{
+      ...limitEntry(row, 'confirmed-room'), owner, snapshot,
+      localEvidence: {
+        lane: { verdict: 'at-limit', basis: 'recent-failure', usageLimitFailures: 1, resetsAt: 1500 },
+        pools: {
+          'antigravity/claude-gpt': { verdict: 'at-limit', basis: 'recent-failure', usageLimitFailures: 1, resetsAt: 1500 },
+          'antigravity/gemini': { verdict: 'confirmed-room', basis: 'windows', usageLimitFailures: 0 },
+        },
+        recentOutcomes: [],
+      },
+    }];
+    const source = buildRouteCandidateSource(agent({ limits }), undefined, undefined, () => 1000);
+    expect((await source.limitEvidence?.([row]))?.get('antigravity')).toMatchObject({
+      modelLimits: { pools: [
+        { key: 'antigravity/claude-gpt', state: 'at-limit' },
+        { key: 'antigravity/gemini', state: 'confirmed-room' },
+      ] },
+    });
+  });
+
   it('uses CLI-only evidence to classify grok at 100% of its weekly window', async () => {
     const grok = cliRow('grok');
     const window = {

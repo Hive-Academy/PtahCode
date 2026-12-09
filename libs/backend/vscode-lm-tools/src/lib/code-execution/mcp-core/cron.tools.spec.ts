@@ -153,11 +153,15 @@ describe('cronTools', () => {
 
       expect(createTool.description).toContain('requiredOutputs');
       expect(createTool.description).toContain("whitespace/':'");
+      expect(createTool.description).toContain('not inspected');
+      expect(createTool.description).toContain('pass-only token');
       expect(updateTool.description).toContain('requiredOutputs');
 
       const createSchemaJson = JSON.stringify(createTool.inputSchema);
       expect(createSchemaJson).toContain('PREP-DONE');
       expect(createSchemaJson).toContain('PREP-DONEX');
+      expect(createSchemaJson).toContain('not inspected');
+      expect(createSchemaJson).toContain('pass-only token');
     });
   });
 

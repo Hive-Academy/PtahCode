@@ -2,7 +2,7 @@ import type { ChildSettingSource, EffortLevel } from '@ptah-extension/shared';
 import { childModelCandidates, type ChildModelTier } from './child-model-tier';
 
 export type ChildWorkKind = 'coordination' | 'code' | 'investigation' | 'design' | 'security';
-export type ChildSettingRuleId = 'coordination-only' | 'deep-work-kind' | 'deep-work-text' | 'code-work-kind' | 'unknown-kind-floor' | 'catalog-empty' | 'decision-model-below-floor';
+export type ChildSettingRuleId = 'coordination-only' | 'deep-work-kind' | 'deep-work-text' | 'code-work-kind' | 'unknown-kind-floor' | 'catalog-empty' | 'decision-model-below-floor' | 'cap-no-model';
 export interface ChildSettingInput {
   readonly brief: string;
   readonly models: readonly string[];
@@ -49,9 +49,16 @@ export function rankChildSettings(input: ChildSettingInput): ChildSettingChoice 
   }
   const candidates = childModelCandidates(models, tier, maxTier);
   const model = candidates[0];
+  const capNoModel = !model && !input.model && models.length > 0 && maxTier !== undefined;
+  const reason: ChildSettingChoice['reason'] =
+    !models.length && !input.model
+      ? { rule: 'catalog-empty', input: evidence }
+      : capNoModel
+        ? { rule: 'cap-no-model', input: `maxTier ${maxTier}; ${evidence}` }
+        : { rule, input: evidence };
   return {
     ...(model ? { model } : {}), effort,
     modelSource: model ? 'ranking' : 'default', effortSource: 'ranking',
-    candidates, reason: { rule: models.length || input.model ? rule : 'catalog-empty', input: evidence },
+    candidates, reason,
   };
 }

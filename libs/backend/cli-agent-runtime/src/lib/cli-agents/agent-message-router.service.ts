@@ -45,6 +45,7 @@ import {
 } from './messaging/agent-message-dispatch-journal.port';
 import { classifyContinuationFailureDetail } from './messaging/continuation-failure.classifier';
 import { CLAUDE_INTERRUPT_RESUME_REFUSAL } from './messaging/agent-delivery-planner';
+import { hasUndeliveredDeliverable } from './messaging/lane-deliverables';
 import { resolveEffectiveLaneCapabilities } from './messaging/agent-effective-capabilities';
 
 /**
@@ -379,7 +380,7 @@ export class AgentMessageRouter {
         // aborted turn's partial work is discarded, and the report the
         // spawner waits for is exactly what would be lost. Steer (above) is
         // lossless, so this guard sits only on the interrupt path.
-        if (hasUndeliveredDeliverable(tracked)) {
+        if (hasUndeliveredDeliverable(tracked.info)) {
           this.logger.info('[AgentMessageRouter] Immediate delivery downgraded to queued', {
             agentId,
             cli: tracked.info.cli,
@@ -856,17 +857,4 @@ export class AgentMessageRouter {
 
 function describeError(error: unknown): string {
   return error instanceof Error ? 'operation failed' : 'unknown failure';
-}
-
-/**
- * Conservative undelivered check: any declared deliverable on a running lane
- * counts as undelivered. The completion signal (which verifies existence on
- * disk) fires only once the lane is gone, and the one reader that checks
- * deliverable files mid-run (`review-deliverable.reader.ts`) is
- * review-lane-only and needs fs deps, so there is no cheap live check to
- * reuse here. A false positive costs one queued message; a false negative
- * costs the lane's report.
- */
-function hasUndeliveredDeliverable(tracked: MessageRoutableAgent): boolean {
-  return (tracked.info.deliverables?.length ?? 0) > 0;
 }

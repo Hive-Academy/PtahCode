@@ -622,13 +622,15 @@ export class HostRoutingCoordinator {
     settled: boolean,
   ): void {
     const revision = state.revision;
+    let refresh = false;
     if (revision === state.routedRevision) {
       // A lane can hit its limit or turn unhealthy after the roster was built:
       // past the TTL a settled turn ranks the roster again.
       const stale = state.routedAt === null || Date.now() - state.routedAt >= ROSTER_TTL_MS;
       if (!settled || !stale) return;
-      state.routedRevision = null;
-      state.attemptedRevision = null;
+      // routedRevision stays intact: a failed or gate-blocked refresh leaves the
+      // scope routed (no nudge) and the next settled turn retries.
+      refresh = true;
     }
     if (settled) {
       this.startPreflight(
@@ -638,6 +640,7 @@ export class HostRoutingCoordinator {
         configGeneration,
         revision,
         conversation,
+        refresh,
       );
       return;
     }
@@ -653,10 +656,11 @@ export class HostRoutingCoordinator {
     configGeneration: number,
     revision: number,
     conversation: ScopeConversation,
+    refresh = false,
   ): void {
     if (state.gate?.blocksPreflight || state.gateTicket !== undefined) return;
     if (state.inFlight?.revision === revision) return;
-    if (state.attemptedRevision === revision) return;
+    if (state.attemptedRevision === revision && !refresh) return;
     state.attemptedRevision = revision;
 
     const request = buildPreflightScopeSummary(conversation);

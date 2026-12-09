@@ -209,7 +209,9 @@ export async function parseKimiWireUsage(
       }
     }
     const failed = active.error ??
-      (active.stepError !== undefined ? { message: active.stepError } : undefined);
+      (active.interrupted === true && active.stepError !== undefined
+        ? { message: active.stepError }
+        : undefined);
     if (failed) turnError = failed;
     active = undefined;
   };

@@ -19,6 +19,8 @@ import {
   usedPercent,
   type CliDetectionResult,
   type LaneLimitState,
+  type LanePoolState,
+  type LaneStateContext,
   type RoutingBypassEvent,
 } from '@ptah-extension/shared';
 import {
@@ -150,6 +152,20 @@ function recentSpendOf(
   return spend.periods['7d'].knownCostMicroUsd / 1_000_000;
 }
 
+/** One model pool's state, tagged so its own local evidence verdict applies. */
+function poolState(
+  owner: NonNullable<AgentLimit['owner']>,
+  snapshot: NonNullable<AgentLimit['snapshot']>,
+  key: string,
+  context: LaneStateContext,
+): LanePoolState {
+  return {
+    ...classifyOwnerModelLimits(owner, snapshot, key, context),
+    poolKey: key,
+    label: MODEL_POOLS[owner.providerId]?.[key]?.label ?? key,
+  };
+}
+
 export function buildRouteCandidateSource(
   agent: RouteAgent,
   readListDeps?: () => EffectiveToolListDependencies | null,
@@ -182,7 +198,12 @@ export function buildRouteCandidateSource(
             pools: modelPoolKeys(owner.providerId).map((key) => ({
               key,
               label: MODEL_POOLS[owner.providerId]?.[key]?.label ?? key,
-              state: classifyOwnerModelLimits(owner, snapshot, key, context).state,
+              // Local evidence counts per pool: an error-derived at-limit on this
+              // pool must reach the router (issue #1734 review finding 2).
+              state: effectiveLaneState(
+                { ...entry, state: poolState(owner, snapshot, key, context) },
+                checkedAt,
+              ),
             })),
           }
         : undefined;

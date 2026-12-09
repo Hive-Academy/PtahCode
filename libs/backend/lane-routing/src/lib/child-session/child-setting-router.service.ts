@@ -127,6 +127,14 @@ export class ChildSettingRouterService {
       ...(maxTier !== undefined ? { maxTier } : {}),
       keywordPromotion,
     });
+    if (fallback.reason.rule === 'cap-no-model') {
+      this.logger.warn('[child-setting-router] no catalog model satisfies maxTier cap', {
+        maxTier,
+        ...(input.phaseKind ? { phaseKind: input.phaseKind } : {}),
+        ...(input.workKind ? { workKind: input.workKind } : {}),
+        catalogSize: input.models.length,
+      });
+    }
     const result: ChildSettingChoice = {
       reason: fallback.reason,
       candidates: fallback.candidates,
@@ -284,16 +292,22 @@ export function clampChildSettingDecision(
       (maxTier !== undefined && (selectedTier === undefined || selectedTier > maxTier)));
   const modelRejected = modelBelowFloor || modelAboveCap;
   const effortBelowFloor = !!effort && EFFORTS.indexOf(effort) < EFFORTS.indexOf(result.effort ?? 'high');
+  const fallbackTier = result.model !== undefined ? childModelTier(result.model) : undefined;
   const fallbackModel =
     maxTier !== undefined &&
     result.modelSource !== 'pin' &&
     result.model !== undefined &&
-    (childModelTier(result.model) ?? -1) > maxTier
+    (fallbackTier === undefined || fallbackTier > maxTier)
       ? childModelCandidates(models, effectiveFloor as ChildModelTier, maxTier)[0]
       : result.model;
   const chosenModel = modelRejected ? fallbackModel : model;
   const chosenEffort = effortBelowFloor ? result.effort : effort;
   const effectiveModel = chosenModel ?? fallbackModel;
+  const capNoModel =
+    maxTier !== undefined &&
+    result.modelSource !== 'pin' &&
+    models.length > 0 &&
+    effectiveModel === undefined;
   const tier = chosenModel ? childModelTier(chosenModel) : undefined;
   const baseCandidates =
     tier !== undefined
@@ -305,13 +319,25 @@ export function clampChildSettingDecision(
           })
         : result.candidates;
   return {
-    reason: modelBelowFloor || effortBelowFloor
-      ? { rule: 'decision-model-below-floor', input: result.reason.input }
-      : result.reason,
+    reason: capNoModel
+      ? result.reason.rule === 'cap-no-model'
+        ? result.reason
+        : { rule: 'cap-no-model', input: `maxTier ${maxTier}; ${result.reason.input}` }
+      : modelBelowFloor || effortBelowFloor
+        ? { rule: 'decision-model-below-floor', input: result.reason.input }
+        : result.reason,
     candidates: chosenModel ? [chosenModel, ...baseCandidates.filter((candidate) => candidate !== chosenModel)] : baseCandidates,
     ...(effectiveModel ? { model: effectiveModel } : {}),
     ...(chosenEffort || result.effort ? { effort: chosenEffort ?? result.effort } : {}),
-    modelSource: modelRejected ? 'ranking' : model ? 'model' : result.modelSource,
+    modelSource: capNoModel
+      ? 'default'
+      : modelRejected
+        ? effectiveModel
+          ? 'ranking'
+          : 'default'
+        : model
+          ? 'model'
+          : result.modelSource,
     effortSource: effortBelowFloor ? 'ranking' : effort ? 'model' : result.effortSource,
   };
 }

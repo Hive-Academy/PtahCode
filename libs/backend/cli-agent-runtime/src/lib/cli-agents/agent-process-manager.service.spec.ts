@@ -5265,6 +5265,20 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       });
     });
 
+    it('does not read a 429-shaped structured line without rate-limit wording as quota (M4)', async () => {
+      let emit: ((segment: CliOutputSegment) => void) | undefined;
+      Object.assign(sdkControls.handle, {
+        onSegment: (cb: (segment: CliOutputSegment) => void) => { emit = cb; },
+      });
+      const agentId = await spawnLane('grok');
+
+      emit?.({ type: 'error', content: 'HTTP 429 usage metering is busy' });
+      sdkControls.resolve(0);
+      await settle();
+
+      expect(manager.getStatus(agentId)).toMatchObject({ failureKind: undefined });
+    });
+
     it('uses a known limit ledger reset when the rate-limit error has no reset text', async () => {
       const reset = Date.now() + 60_000;
       laneOwners.ownerForLane.mockReturnValue(codexAccount);

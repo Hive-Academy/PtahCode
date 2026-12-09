@@ -154,6 +154,18 @@ describe('parseKimiWireUsage', () => {
       expect(parsed.turnError).toEqual({ message: 'provider exploded' });
     });
 
+    it('does not fail a completed turn that recorded a step interruption and no usage (M2)', async () => {
+      const parsed = await parse([
+        header,
+        { type: 'turn.prompt', agentId: 'main', turnId: 1, promptId: 'msg_1', time: 100 },
+        { type: 'turn.step.interrupted', agentId: 'main', turnId: 1, step: 1,
+          reason: 'error', message: 'retried step', time: 101 },
+        { type: 'turn.ended', agentId: 'main', turnId: 1, time: 103, reason: 'completed' },
+        { type: 'prompt.completed', agentId: 'main', promptId: 'msg_1', time: 104, reason: 'completed' },
+      ]);
+      expect(parsed.turnError).toBeUndefined();
+    });
+
     it('prefers the structured turn.ended error over the step text', async () => {
       const parsed = await parseKimiWireUsage(QUOTA_WIRE, undefined, false);
       expect(parsed.turnError?.message).toBe(QUOTA_MESSAGE);

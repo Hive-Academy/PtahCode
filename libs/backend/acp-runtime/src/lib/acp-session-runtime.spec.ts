@@ -593,6 +593,49 @@ describe('createAcpSession', () => {
     }
   });
 
+  it('does not emit a Kimi turn-failed error for an aborted turn (M3 regression)', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'ptah-kimi-wire-'));
+    const cwd = join(home, 'worktree');
+    const sessionId = 'session_9a8b7c6d-5e4f-4a3b-8c7d-6e5f4a3b2c1e';
+    const model = 'kimi-code/kimi-for-coding';
+    const wire = join(home, 'sessions', 'wd_worktree_0123456789ab', sessionId, 'agents', 'main', 'wire.jsonl');
+    const jsonl = (rows: object[]) => rows.map((row) => JSON.stringify(row)).join('\n') + '\n';
+    try {
+      mkdirSync(dirname(wire), { recursive: true });
+      writeFileSync(wire, jsonl([{ type: 'metadata', protocol_version: '1.5' }]));
+      let abortSession: () => void = () => undefined;
+      const h = start({
+        sessionId,
+        configOptions: [{
+          id: 'model', category: 'model', type: 'select', currentValue: model,
+          options: [{ value: model, name: 'Kimi for Coding' }],
+        }],
+      }, (agent) => {
+        agent.handle('session/prompt', async () => {
+          appendFileSync(wire, jsonl([
+            { type: 'turn.prompt', agentId: 'main', turnId: 0, promptId: 'msg_q', time: 100 },
+            { type: 'turn.ended', agentId: 'main', turnId: 0, reason: 'failed',
+              error: { code: 'provider.api_error', message: 'quota gone' }, time: 102 },
+            { type: 'prompt.completed', agentId: 'main', promptId: 'msg_q', reason: 'failed', time: 103 },
+          ]));
+          abortSession();
+          return { result: { stopReason: 'end_turn' } };
+        });
+      }, kimiAcpProfile, { workingDirectory: cwd }, undefined, {
+        baseEnv: { KIMI_CODE_HOME: home },
+        kimiWireSettleMs: 50,
+      });
+      abortSession = () => h.abort.abort();
+      await h.session.start();
+
+      await expect(h.session.prompt('aborted quota')).resolves.toBe(1);
+
+      expect(h.events.filter((event) => event.type === 'error')).toEqual([]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('reads Copilot ACP PromptResponse.usage and names the advertised model (no drain wait)', async () => {
     const h = start(
       {

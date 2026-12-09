@@ -131,6 +131,21 @@ describe('laneForModel keeps the recent usage-limit failure (PR #1684 review)', 
   });
 });
 
+describe('laneForModel keeps a pool at-limit from local evidence (issue #1734 FA F2)', () => {
+  it('reads the adapter pool state, not a bare re-classification, and syncs facts', () => {
+    const base = antigravityLimits(10).modelLimits;
+    if (base === undefined) throw new Error('fixture has pools');
+    const modelLimits = {
+      ...base,
+      pools: base.pools.map((pool) => (pool.key === 'antigravity/gemini' ? { ...pool, state: 'at-limit' as const } : pool)),
+    };
+    const pooled: LaneCandidate = { ...lane('antigravity', 'confirmed-room'), cli: 'antigravity', modelLimits };
+    const seen = laneForModel(pooled, 'gemini-3-pro');
+    expect(seen.limitState).toBe('at-limit');
+    expect(seen.facts.limitState).toBe('at-limit');
+  });
+});
+
 describe('applyLaneHealth (TASK_2026_2430)', () => {
   const crash = (ago: number) => ({
     verdict: 'failed' as const, failureClass: 'crash' as const, endedAt: NOW - ago, model: 'm', durationMs: 5_000,

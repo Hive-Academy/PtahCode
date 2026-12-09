@@ -10,6 +10,11 @@ import type { PhasePolicy } from './tier-effort-policy';
 function poolStateOf(candidate: LaneCandidate, model: string): LaneCandidate['limitState'] {
   const limits = candidate.modelLimits;
   if (limits === undefined) return candidate.limitState;
+  // The adapter's per-pool state already folds in local evidence (an
+  // error-derived at-limit); a bare re-classification would lose it.
+  const key = modelPoolKeyForModel(limits.owner.providerId, model);
+  const pool = key === undefined ? undefined : limits.pools.find((entry) => entry.key === key);
+  if (pool !== undefined) return pool.state;
   return classifyOwnerModelLimits(limits.owner, limits.snapshot, model, limits.context).state;
 }
 
@@ -26,6 +31,7 @@ export function laneForModel(candidate: LaneCandidate, model: string): LaneCandi
   return {
     ...candidate,
     limitState,
+    facts: { ...candidate.facts, limitState },
     ...(evidence === undefined ? {} : { limitEvidence: { ...evidence, state } }),
   };
 }
@@ -49,7 +55,7 @@ export function scoreModelPool(
   choice?: ChoiceInput,
 ): { candidate: LaneCandidate; scored?: AdditiveCandidateScore } {
   // Model selection compares evidence under a common quota adjustment.
-  const neutral = { ...lane, limitState: 'confirmed-room' } as const;
+  const neutral = { ...lane, limitState: 'confirmed-room', facts: { ...lane.facts, limitState: 'confirmed-room' } } as const;
   const selected = scoreCandidate(neutral, tier, taskKind, pinModel, gathered, choice, (model) => {
     const { limitState } = laneForModel(lane, model);
     return limitState === 'confirmed-room' || limitState === 'unknown';

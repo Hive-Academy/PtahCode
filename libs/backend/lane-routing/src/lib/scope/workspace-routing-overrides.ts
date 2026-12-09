@@ -6,7 +6,7 @@
  * model, disabled CLIs, lane health breaker, anything credentialed) fails the
  * whole overlay and the global settings stand. The product never writes it.
  */
-import { join } from 'node:path';
+import { join, relative, isAbsolute } from 'node:path';
 import { z } from 'zod';
 import {
   FileType,
@@ -42,7 +42,7 @@ export interface WorkspaceRoutingOverridesRead {
 const NONE: WorkspaceRoutingOverridesRead = { overrides: undefined, diagnostics: [] };
 
 interface CacheEntry {
-  /** `mtime:size` of the file read, or `missing`. */
+  /** `mtime:size` of the file read, or `missing` (absent, rejected or transiently unreadable: short TTL). */
   readonly key: string;
   readonly result: WorkspaceRoutingOverridesRead;
   readonly checkedAt: number;
@@ -53,7 +53,7 @@ export class WorkspaceRoutingOverridesReader {
   private readonly cache = new Map<string, CacheEntry>();
 
   constructor(
-    private readonly fileSystem: Pick<IFileSystemProvider, 'lstat' | 'readFileBoundedNoFollow'>,
+    private readonly fileSystem: Pick<IFileSystemProvider, 'lstat' | 'realpath' | 'readFileBoundedNoFollow'>,
     private readonly logger: LaneRoutingLogger,
     private readonly now: () => number = Date.now,
   ) {}
@@ -65,26 +65,31 @@ export class WorkspaceRoutingOverridesReader {
       return cached.result;
     }
     const path = join(workspaceRoot, ...WORKSPACE_ROUTING_FILE_SEGMENTS);
-    let key = 'missing';
+    const dir = join(workspaceRoot, WORKSPACE_ROUTING_FILE_SEGMENTS[0]);
+    const missing = (result: WorkspaceRoutingOverridesRead): WorkspaceRoutingOverridesRead =>
+      this.remember(workspaceRoot, { key: 'missing', result, checkedAt: this.now() });
     try {
       let stat;
       try {
+        const dirStat = await this.fileSystem.lstat(dir);
+        // A symlinked `.ptah` would let a repository point the overlay outside the workspace.
+        if (dirStat.type !== FileType.Directory) return missing(this.reject('directory is not a real directory'));
         stat = await this.fileSystem.lstat(path);
       } catch {
         // degradation-audit: reported - a missing overlay file is the normal case and means no overrides.
-        return this.remember(workspaceRoot, { key, result: NONE, checkedAt: this.now() });
+        return missing(NONE);
       }
-      key = `${stat.mtime}:${stat.size}`;
+      const canonicalRoot = await this.fileSystem.realpath(workspaceRoot);
+      const canonicalFile = await this.fileSystem.realpath(path);
+      if (!isInside(canonicalRoot, canonicalFile)) return missing(this.reject('resolves outside the workspace'));
+      const key = `${stat.mtime}:${stat.size}`;
       if (cached?.key === key) return cached.result;
       const result = await this.load(path, stat.type, stat.size);
       return this.remember(workspaceRoot, { key, result, checkedAt: this.now() });
     } catch (error: unknown) {
       // degradation-audit: reported - an unreadable overlay leaves the global settings in force.
-      return this.remember(workspaceRoot, {
-        key,
-        result: this.reject(`could not be read (${error instanceof Error ? error.name : 'UNKNOWN'})`),
-        checkedAt: this.now(),
-      });
+      // Transient I/O failures are cached only for the short missing-file window, never under mtime:size.
+      return missing(this.reject(`could not be read (${error instanceof Error ? error.name : 'UNKNOWN'})`));
     }
   }
 
@@ -126,4 +131,9 @@ export class WorkspaceRoutingOverridesReader {
     this.cache.set(root, entry);
     return entry.result;
   }
+}
+
+function isInside(root: string, target: string): boolean {
+  const rel = relative(root, target);
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
 }

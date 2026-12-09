@@ -4,7 +4,7 @@ import type { PlanLimitOwnerSnapshot } from '../types/plan-limit.types';
 type Snap = Pick<
   PlanLimitOwnerSnapshot,
   'statusReason' | 'apiKeyUsage' | 'windows'
->;
+> & { owner?: { identityKind?: string } };
 const win = {} as PlanLimitOwnerSnapshot['windows'][number];
 
 describe('laneBillingMode', () => {
@@ -31,5 +31,9 @@ describe('laneBillingMode', () => {
   });
   it('is unknown without windows', () => {
     expect(laneBillingMode({ windows: [] } as Snap)).toBe('unknown');
+  });
+  it('is api-key for a credential owner with no spend ledger (review finding 7)', () => {
+    const s = { owner: { identityKind: 'credential' }, windows: [] } as Snap;
+    expect(laneBillingMode(s)).toBe('api-key');
   });
 });

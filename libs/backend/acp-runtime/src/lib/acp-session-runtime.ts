@@ -1999,15 +1999,16 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
           missReason = native.reason;
           // A failed turn (e.g. the 5-hour quota 429) records no usage: surface
           // its provider error and fail the turn so the exit path classifies it.
-          if (native.reason === 'turn-failed' && native.error) {
-            emitError(native.error.message);
-            exitCode = 1;
-          }
+          const turnFailedError =
+            native.reason === 'turn-failed' ? native.error : undefined;
+          if (turnFailedError) exitCode = 1;
           if (signal.aborted || dropStale(target, 'Kimi wire usage')) {
             turnUsage = undefined;
             usageSource = 'none';
             missReason = 'turn-ended-while-reading';
             exitCode = 1;
+          } else if (turnFailedError) {
+            emitError(turnFailedError.message);
           }
         }
         logger?.debug('[AcpSessionHandle] Kimi turn usage source', {

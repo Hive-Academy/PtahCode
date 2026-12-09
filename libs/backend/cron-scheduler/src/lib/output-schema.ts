@@ -40,7 +40,7 @@ export const requiredOutputsSchema = z
               'verdict marker must be one line with no leading or trailing whitespace',
             )
             .describe(
-              "One-line marker with no outer whitespace. Matches a trimmed line equal to marker or starting with marker plus whitespace or ':' (e.g. 'PREP-DONE: 13/13 scheduled' matches 'PREP-DONE'; 'PREP-DONEX' does not).",
+              "One-line marker with no outer whitespace. Matches a trimmed line equal to marker or starting with marker plus whitespace or ':' (e.g. 'PREP-DONE: 13/13 scheduled' matches 'PREP-DONE'; 'PREP-DONEX' does not). Text after the marker is not inspected, so use a pass-only token.",
             ),
         })
         .describe(

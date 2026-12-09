@@ -14,6 +14,7 @@ import {
   formatToolInstant,
   modelPoolKeyForModel,
   NEAR_LIMIT_PERCENT,
+  type LanePoolState,
   type SpawnRoutingAlternative,
   type CliDetectionResult,
 } from '@ptah-extension/shared';
@@ -58,6 +59,23 @@ export interface SpawnLimitModelOptions {
 
 const CLEAR: SpawnGateVerdict = { kind: 'clear' };
 
+/**
+ * The lane re-classified for the requested model. A model that maps to a
+ * pool keeps its pool key, so the evidence verdict reads that pool and a
+ * failure in a sibling pool never blocks it.
+ */
+function scopedToModel(found: AgentLimit, model: string, now: number): AgentLimit {
+  const { owner, snapshot } = found;
+  if (!owner || !snapshot) return found;
+  const state = classifyOwnerModelLimits(owner, snapshot, model, {
+    now, nearLimitPercent: NEAR_LIMIT_PERCENT, freshnessMs: FRESHNESS_MS,
+  });
+  const poolKey = modelPoolKeyForModel(owner.providerId, model);
+  const pooled: LanePoolState | undefined =
+    poolKey === undefined ? undefined : { ...state, poolKey, label: poolKey };
+  return { ...found, state: pooled ?? state };
+}
+
 /** The gate's decision for the lane a spawn request names. */
 export function spawnGateVerdict(
   limits: readonly AgentLimit[] | LimitLookupPending | undefined,
@@ -75,9 +93,7 @@ export function spawnGateVerdict(
   const found = findAgentLimit(limits, target);
   if (!found || !found.row.installed || found.row.disabled) return CLEAR;
   const limit = model && found.owner && found.snapshot
-    ? { ...found, state: classifyOwnerModelLimits(found.owner, found.snapshot, model, {
-        now, nearLimitPercent: NEAR_LIMIT_PERCENT, freshnessMs: FRESHNESS_MS,
-      }) }
+    ? scopedToModel(found, model, now)
     : found;
   // An unhealthy lane (item 3) is refused like a limit block; the same
   // `force` override applies. It needs local evidence on the lookup.
@@ -220,7 +236,8 @@ export function formatSpawnRefusal(
   const { alternative, model } = options;
   const owner = limit.owner;
   const laneId = limit.row.ptahCliId ?? limit.row.cli;
-  if (!owner || alternative?.laneId !== laneId || !alternative.model) {
+  // Health is lane-wide: another model on the same lane is refused too.
+  if (block.kind === 'health' || !owner || alternative?.laneId !== laneId || !alternative.model) {
     return `${refusal}\n\n${alternatives}`;
   }
   const blockedPool = modelPoolKeyForModel(owner.providerId, model);

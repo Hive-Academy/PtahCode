@@ -266,13 +266,19 @@ function laneEvidence(
         (stop.stopResetAt !== undefined && stop.stopResetAt > now)),
   );
   const pools = limit.state.poolAlternatives;
+  const providerId =
+    limit.owner?.providerId ??
+    limit.snapshot?.owner.providerId ??
+    limit.row.cli;
+  // A model-scoped row (a spawn naming a model) has no pool alternatives; its
+  // verdict must still read only that model's pool (review finding 1).
+  const scopedPool = modelPoolKeyForModel(
+    providerId,
+    'model' in limit.row && typeof limit.row.model === 'string' ? limit.row.model : undefined,
+  );
   let lane: LaneLimitVerdict;
   let poolVerdicts: Record<string, LaneLimitVerdict> | undefined;
   if (pools && pools.length > 0) {
-    const providerId =
-      limit.owner?.providerId ??
-      limit.snapshot?.owner.providerId ??
-      limit.row.cli;
     poolVerdicts = {};
     for (const pool of pools) {
       poolVerdicts[pool.poolKey] = deriveLaneLimitVerdict({
@@ -289,6 +295,15 @@ function laneEvidence(
     // lane and its pools never disagree.
     const verdicts = poolVerdicts;
     lane = worstLaneLimitVerdict(pools.map((pool) => verdicts[pool.poolKey]));
+  } else if (scopedPool !== undefined) {
+    lane = deriveLaneLimitVerdict({
+      engine: engineOf(limit, now),
+      outcomes: sorted.filter((o) => inPool(providerId, scopedPool, poolModel(o))),
+      stops: stops.filter((s) => inPool(providerId, scopedPool, s.model)),
+      now,
+      windowMs,
+    });
+    poolVerdicts = { [scopedPool]: lane };
   } else {
     lane = deriveLaneLimitVerdict({
       engine: engineOf(limit, now),

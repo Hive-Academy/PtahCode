@@ -62,10 +62,10 @@ describe('rankChildSettings', () => {
     expect(rankChildSettings({ brief: `${'x'.repeat(8001)} unknown cause`, models, keywordPromotion: true }).reason.rule).toBe('deep-work-text');
     expect(rankChildSettings({ brief: `${'x'.repeat(8001)} unknown cause`, models }).reason.rule).toBe('unknown-kind-floor');
   });
-  it('clamps deep work and candidates to maxTier', () => {
+  it('clamps deep work and candidates to maxTier with downward fallback', () => {
     const cappedSonnet = rankChildSettings({ brief: '', models, phaseKind: 'architecture', maxTier: 1 });
     expect(cappedSonnet).toMatchObject({ model: 'claude-sonnet-5-5', effort: 'high', reason: { rule: 'deep-work-kind' } });
-    expect(cappedSonnet.candidates).toEqual(['claude-sonnet-5-5', 'claude-sonnet-5']);
+    expect(cappedSonnet.candidates).toEqual(['claude-sonnet-5-5', 'claude-sonnet-5', 'claude-haiku-4-5']);
 
     const cappedHaiku = rankChildSettings({ brief: '', models, workKind: 'security', maxTier: 0 });
     expect(cappedHaiku).toMatchObject({ model: 'claude-haiku-4-5', effort: 'high', reason: { rule: 'deep-work-kind' } });
@@ -75,15 +75,41 @@ describe('rankChildSettings', () => {
     expect(cappedKeyword).toMatchObject({ model: 'claude-sonnet-5-5', reason: { rule: 'deep-work-text' } });
     expect(cappedKeyword.candidates).not.toContain('claude-opus-5-5');
   });
-  it('never promotes above maxTier or admits tier-3 pin-only models when balanced is absent', () => {
+  it('S2: falls back downward under maxTier and reports cap-no-model when no allowed model exists', () => {
     const noSonnet = ['claude-haiku-4-5', 'claude-opus-5-5', 'claude-fable-5-2', 'gpt-astra-1'];
     const capped = rankChildSettings({ brief: '', models: noSonnet, workKind: 'code', maxTier: 1 });
-    expect(capped.model).toBeUndefined();
     expect(capped).toMatchObject({
+      model: 'claude-haiku-4-5',
+      modelSource: 'ranking',
+      candidates: ['claude-haiku-4-5'],
+      reason: { rule: 'code-work-kind' },
+    });
+
+    const noAllowedForHaikuCap = rankChildSettings({
+      brief: '',
+      models: ['claude-sonnet-5-5', 'claude-opus-5-5'],
+      phaseKind: 'implement',
+      maxTier: 0,
+    });
+    expect(noAllowedForHaikuCap.model).toBeUndefined();
+    expect(noAllowedForHaikuCap).toMatchObject({
       modelSource: 'default',
       candidates: [],
+      reason: { rule: 'cap-no-model', input: 'maxTier 0; phase.kind implement' },
     });
-    expect(rankChildSettings({ brief: '', models: ['claude-fable-5-2', 'gpt-astra-1'], phaseKind: 'design', maxTier: 2 }).model).toBeUndefined();
+
+    const pinOnlyCatalog = rankChildSettings({
+      brief: '',
+      models: ['claude-fable-5-2', 'gpt-astra-1'],
+      phaseKind: 'design',
+      maxTier: 2,
+    });
+    expect(pinOnlyCatalog.model).toBeUndefined();
+    expect(pinOnlyCatalog).toMatchObject({
+      modelSource: 'default',
+      candidates: [],
+      reason: { rule: 'cap-no-model', input: 'maxTier 2; phase.kind design' },
+    });
   });
   it('keeps other provider family words', () => {
     expect(rankChildSettings({ brief: '', models: ['gemini-2.5-pro', 'gemini-2.5-flash'] }).model).toBe('gemini-2.5-pro');

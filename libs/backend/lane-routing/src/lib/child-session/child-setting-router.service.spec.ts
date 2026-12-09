@@ -255,7 +255,7 @@ describe('ChildSettingRouterService', () => {
     expect(result).toMatchObject({
       model: 'claude-sonnet-5-5',
       effort: 'high',
-      candidates: ['claude-sonnet-5-5'],
+      candidates: ['claude-sonnet-5-5', 'claude-haiku-4'],
     });
     expect(run.mock.calls[0][0].questions.map((question) => Object.values(question.criteria))).toEqual([
       ['claude-sonnet-5-5'],
@@ -275,7 +275,7 @@ describe('ChildSettingRouterService', () => {
       workKind: 'security',
       models: catalog,
     });
-    expect(noPhase).toMatchObject({ model: 'claude-sonnet-5-5', candidates: ['claude-sonnet-5-5'] });
+    expect(noPhase).toMatchObject({ model: 'claude-sonnet-5-5', candidates: ['claude-sonnet-5-5', 'claude-haiku-4'] });
 
     const unknownPhase = await router(rules).route({
       brief: 'Investigate failure',
@@ -283,7 +283,7 @@ describe('ChildSettingRouterService', () => {
       workKind: 'security',
       models: catalog,
     });
-    expect(unknownPhase).toMatchObject({ model: 'claude-sonnet-5-5', candidates: ['claude-sonnet-5-5'] });
+    expect(unknownPhase).toMatchObject({ model: 'claude-sonnet-5-5', candidates: ['claude-sonnet-5-5', 'claude-haiku-4'] });
   });
 
   it('matches phase-kind rules and ignores rules scoped to shape, taskType, or role', async () => {
@@ -397,7 +397,7 @@ describe('ChildSettingRouterService', () => {
       modelSource: 'ranking',
       effort: 'high',
       effortSource: 'model',
-      candidates: ['claude-sonnet-5-5'],
+      candidates: ['claude-sonnet-5-5', 'claude-haiku-4'],
     });
 
     const clampedFable = clampChildSettingDecision(
@@ -411,6 +411,83 @@ describe('ChildSettingRouterService', () => {
       model: 'claude-sonnet-5-5',
       modelSource: 'ranking',
     });
+
+    // S2: clamp falls back downward to haiku when sonnet is absent under maxTier 1.
+    const sparseCatalog = ['claude-haiku-4', 'claude-opus-5-5'];
+    const uncappedFallback = rankChildSettings({
+      brief: 'arch',
+      models: sparseCatalog,
+      phaseKind: 'architecture',
+    });
+    const clampedDownward = clampChildSettingDecision(
+      uncappedFallback,
+      { model: 'claude-opus-5-5' },
+      2,
+      sparseCatalog,
+      1,
+    );
+    expect(clampedDownward).toMatchObject({
+      model: 'claude-haiku-4',
+      modelSource: 'ranking',
+      candidates: ['claude-haiku-4'],
+    });
+
+    // S2: clamp reports cap-no-model when no model in catalog satisfies maxTier 0.
+    const aboveCapCatalog = ['claude-sonnet-5-5', 'claude-opus-5-5'];
+    const clampedEmpty = clampChildSettingDecision(
+      uncappedFallback,
+      { model: 'claude-opus-5-5' },
+      2,
+      aboveCapCatalog,
+      0,
+    );
+    expect(clampedEmpty.model).toBeUndefined();
+    expect(clampedEmpty).toMatchObject({
+      modelSource: 'default',
+      candidates: [],
+      reason: { rule: 'cap-no-model' },
+    });
+  });
+
+  it('S2: falls back downward under maxTier and warns with cap-no-model when no catalog model fits', async () => {
+    run.mockResolvedValue(outcome() as never);
+    const sonnetCap: RoutingRule[] = [
+      { id: 'global-sonnet', match: {}, set: { maxTier: 'sonnet' } },
+    ];
+    const downward = await router(sonnetCap).route({
+      brief: 'Implement fix',
+      phaseKind: 'implement',
+      models: ['claude-haiku-4', 'claude-opus-5-5'],
+    });
+    expect(downward).toMatchObject({
+      model: 'claude-haiku-4',
+      modelSource: 'ranking',
+      candidates: ['claude-haiku-4'],
+    });
+
+    logger.warn.mockClear();
+    const haikuCap: RoutingRule[] = [
+      { id: 'global-haiku', match: {}, set: { maxTier: 'haiku' } },
+    ];
+    const noMatch = await router(haikuCap).route({
+      brief: 'Implement fix',
+      phaseKind: 'implement',
+      models: ['claude-sonnet-5-5', 'claude-opus-5-5'],
+    });
+    expect(noMatch.model).toBeUndefined();
+    expect(noMatch).toMatchObject({
+      modelSource: 'default',
+      candidates: [],
+      reason: { rule: 'cap-no-model', input: 'maxTier 0; phase.kind implement' },
+    });
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[child-setting-router] no catalog model satisfies maxTier cap',
+      {
+        maxTier: 0,
+        phaseKind: 'implement',
+        catalogSize: 2,
+      },
+    );
   });
 
   it('ranks balanced but offers no model options when deep work has no strong catalog entry', async () => {

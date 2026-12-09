@@ -6,16 +6,20 @@ import {
   WorkspaceRoutingOverridesReader,
 } from './workspace-routing-overrides';
 
-type Fs = Pick<IFileSystemProvider, 'lstat' | 'readFileBoundedNoFollow'>;
+type Fs = Pick<IFileSystemProvider, 'lstat' | 'realpath' | 'readFileBoundedNoFollow'>;
 
 function setup(
   file: { text: string; type?: FileType; mtime?: number; size?: number; truncated?: boolean } | null,
+  options: { dirType?: FileType; realFile?: string } = {},
 ) {
   const warn = jest.fn();
   const logger: LaneRoutingLogger = { debug: jest.fn(), info: jest.fn(), warn, error: jest.fn() };
   const bytes = file === null ? new Uint8Array() : new TextEncoder().encode(file.text);
-  const lstat = jest.fn(async () => {
+  const lstat = jest.fn(async (p: string) => {
     if (file === null) throw new Error('ENOENT');
+    if (!p.endsWith('routing.json')) {
+      return { type: options.dirType ?? FileType.Directory, ctime: 0, mtime: 1, size: 0 };
+    }
     return {
       type: file.type ?? FileType.File,
       ctime: 0,
@@ -27,7 +31,10 @@ function setup(
     bytes,
     truncated: file?.truncated ?? false,
   }));
-  const fs: Fs = { lstat, readFileBoundedNoFollow } as unknown as Fs;
+  const realpath = jest.fn(async (p: string) =>
+    p.endsWith('routing.json') && options.realFile !== undefined ? options.realFile : p,
+  );
+  const fs: Fs = { lstat, realpath, readFileBoundedNoFollow } as unknown as Fs;
   let clock = 1000;
   const reader = new WorkspaceRoutingOverridesReader(fs, logger, () => clock);
   return { reader, warn, lstat, readFileBoundedNoFollow, advance: (ms: number) => { clock += ms; } };
@@ -114,5 +121,36 @@ describe('WorkspaceRoutingOverridesReader', () => {
     const { reader, lstat } = setup(null);
     expect((await reader.read(undefined)).overrides).toBeUndefined();
     expect(lstat).not.toHaveBeenCalled();
+  });
+
+  it('ignores an overlay behind a symlinked .ptah directory', async () => {
+    const { reader, readFileBoundedNoFollow, warn } = setup(
+      { text: '{"version":1}' },
+      { dirType: FileType.SymbolicLink },
+    );
+    const result = await reader.read('/repo');
+    expect(result.overrides).toBeUndefined();
+    expect(result.diagnostics).toHaveLength(1);
+    expect(readFileBoundedNoFollow).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores an overlay whose resolved path leaves the workspace', async () => {
+    const { reader, readFileBoundedNoFollow } = setup(
+      { text: '{"version":1}' },
+      { realFile: '/elsewhere/routing.json' },
+    );
+    expect((await reader.read('/repo')).overrides).toBeUndefined();
+    expect(readFileBoundedNoFollow).not.toHaveBeenCalled();
+  });
+
+  it('re-reads after the short TTL when a read failed transiently', async () => {
+    const { reader, readFileBoundedNoFollow, advance } = setup({ text: '{"version":1}' });
+    readFileBoundedNoFollow.mockRejectedValueOnce(new Error('File changed'));
+    expect((await reader.read('/repo')).overrides).toBeUndefined();
+    expect((await reader.read('/repo')).overrides).toBeUndefined();
+    expect(readFileBoundedNoFollow).toHaveBeenCalledTimes(1);
+    advance(MISSING_FILE_CACHE_MS + 1);
+    expect((await reader.read('/repo')).overrides).toEqual({ version: 1 });
   });
 });

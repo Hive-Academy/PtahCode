@@ -7,14 +7,18 @@ import type { LaneBillingMode } from '../types/lane-facts.types';
  */
 export function laneBillingMode(
   snapshot:
-    | Pick<PlanLimitOwnerSnapshot, 'statusReason' | 'apiKeyUsage' | 'windows'>
+    | Pick<PlanLimitOwnerSnapshot, 'statusReason' | 'apiKeyUsage' | 'windows'> & {
+        readonly owner?: { readonly identityKind?: string };
+      }
     | null
     | undefined,
 ): LaneBillingMode {
   if (!snapshot) return 'unknown';
   if (
     snapshot.apiKeyUsage !== undefined ||
-    snapshot.statusReason === 'api-key-no-subscription-quota'
+    snapshot.statusReason === 'api-key-no-subscription-quota' ||
+    // A credential owner with no bound spend ledger carries neither field above.
+    snapshot.owner?.identityKind === 'credential'
   ) {
     return 'api-key';
   }
