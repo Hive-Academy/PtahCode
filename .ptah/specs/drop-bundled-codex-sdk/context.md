@@ -246,3 +246,22 @@ eight packages). It conflicts with this branch on both files. After this merges
 it must be rebased or recreated (`@dependabot recreate`); the recreated PR will
 cover `@openai/codex` and the six platform packages, without the SDK. Not
 touched from here.
+
+## Approval record for the removal
+
+The review guideline "never delete a capability that is not an approved
+removal in `parity-inventory.md` or the lane preserve list" names an artifact
+that does not exist for this task: the repository's `parity-inventory.md` files
+belong to other tasks (`.ptah/specs/TASK_*/`), and none lists the bundled Codex
+fallback. This section is the approval record for this change.
+
+- Capability removed: Ptah's bundled Codex (`@openai/codex` and its six
+  `@openai/codex-<platform>` binaries), used only as the fallback when no
+  installed Codex is selected or the installed one is below
+  `CODEX_MIN_SUPPORTED_VERSION`.
+- Approved by: the user, in the session that produced PR #1736, after the
+  trade-off in "Decision" and "Cost of the bundle" above ("yep lets drop it
+  completely"). The earlier question about dropping it was rejected, not
+  treated as approval.
+- Preserved: Codex for users with the CLI installed; the resolver,
+  `select-codex-executable` and `CodexSelectionSnapshot` are untouched.

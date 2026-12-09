@@ -10,7 +10,7 @@
  */
 import 'reflect-metadata';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { accessSync, constants, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 
@@ -149,6 +149,17 @@ function redactedBucketShape(
   };
 }
 
+/** A regular file the current user can run; directories and plain files do not count. */
+function isRunnableFile(path: string): boolean {
+  try {
+    if (!statSync(path).isFile()) return false;
+    if (process.platform !== 'win32') accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Absolute path of the `codex` the developer has installed, found over PATH
  * only (never the current directory). Windows tries each PATHEXT extension.
@@ -162,11 +173,12 @@ function findCodexOnPath(): string {
     : [''];
   const dirs = (process.env['PATH'] ?? '')
     .split(windows ? ';' : ':')
+    .map((dir) => dir.trim().replace(/^"(.*)"$/, '$1'))
     .filter((dir) => dir !== '' && isAbsolute(dir));
   for (const dir of dirs) {
     for (const ext of extensions) {
       const candidate = join(dir, `codex${ext}`);
-      if (existsSync(candidate)) return candidate;
+      if (isRunnableFile(candidate)) return candidate;
     }
   }
   throw new Error('codex was not found on PATH; install the Codex CLI first');
