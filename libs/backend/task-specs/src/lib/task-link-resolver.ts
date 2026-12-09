@@ -25,6 +25,7 @@
 import { inject, injectable } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import type {
+  SessionTaskLinkMissing,
   SessionTaskLinkResolution,
   TaskLinkLookup,
 } from '@ptah-extension/shared';
@@ -68,23 +69,33 @@ export class TaskLinkResolver {
   /**
    * Resolve every link of one page. Never throws.
    *
-   * The returned lookup answers `'missing'` only when the folder exists in no
-   * candidate; a resolution when it was found; and `undefined` for a pair not
-   * passed here, or when a failed read leaves the answer unknown (the open
-   * root's index could not be read and no worktree has the folder, or the
-   * worktrees could not be listed and the open root does not have it — S1.6;
-   * or a listed worktree's `.ptah/specs` could not be read).
+   * The returned lookup answers `{ missing: true, searchedWorktrees }` only
+   * when every candidate was read and none holds the folder; a resolution
+   * (with `otherWorktreeCount` / `otherWorktrees` when other readable,
+   * eligible worktrees also hold the id on a complete scan) when it was found;
+   * and `undefined` for a pair not passed here, or when a failed read leaves
+   * the answer unknown (the open root's index could not be read and no
+   * worktree has the folder, or the worktrees could not be listed and the open
+   * root does not have it — S1.6; or a listed worktree's `.ptah/specs` could
+   * not be read).
+   *
+   * When `options?.refresh === true`, the first worktree listing bypasses the
+   * cache (`{ refresh: true }`) and no second redundant refresh is run.
    */
   async resolve(
     workspaceRoot: string,
     links: ReadonlyArray<TaskLinkRequest>,
+    options?: { readonly refresh?: boolean },
   ): Promise<TaskLinkLookup> {
     if (links.length === 0) return () => undefined;
 
+    const forceRefresh = options?.refresh === true;
     const keyOf = pathKeyer();
     const [mainIds, cached] = await Promise.all([
       this.readMainIds(workspaceRoot),
-      this.visibility.describeWorktrees(workspaceRoot),
+      forceRefresh
+        ? this.visibility.describeWorktrees(workspaceRoot, { refresh: true })
+        : this.visibility.describeWorktrees(workspaceRoot),
     ]);
     const results = await this.decide(workspaceRoot, links, mainIds, cached, keyOf);
 
@@ -95,15 +106,24 @@ export class TaskLinkResolver {
     // call, not per link, so a page costs at most two listings. A fresh list
     // that fails says nothing, so the cached answer stands; a fresh list that
     // still omits the worktree confirms the removal and keeps main first.
-    const unsettled = links.filter((link) => {
-      const result = results.get(linkKey(link.taskId, link.sessionWorktreePath));
-      return result === 'missing' || result?.resolvedFrom === 'main-worktree-removed';
-    });
-    if (unsettled.length > 0) {
-      const fresh = await this.visibility.describeWorktrees(workspaceRoot, { refresh: true });
-      if (fresh.listed) {
-        const retried = await this.decide(workspaceRoot, unsettled, mainIds, fresh, keyOf);
-        for (const [key, value] of retried) results.set(key, value);
+    // Skip this pass when the caller already requested a forced refresh.
+    if (!forceRefresh) {
+      const unsettled = links.filter((link) => {
+        const result = results.get(linkKey(link.taskId, link.sessionWorktreePath));
+        if (result === undefined) return false;
+        return isMissingResult(result) || result.resolvedFrom === 'main-worktree-removed';
+      });
+      if (unsettled.length > 0) {
+        const fresh = await this.visibility.describeWorktrees(workspaceRoot, { refresh: true });
+        if (fresh.listed) {
+          const retried = await this.decide(workspaceRoot, unsettled, mainIds, fresh, keyOf);
+          for (const link of unsettled) {
+            const key = linkKey(link.taskId, link.sessionWorktreePath);
+            const updated = retried.get(key);
+            if (updated !== undefined) results.set(key, updated);
+            else results.delete(key);
+          }
+        }
       }
     }
 
@@ -118,8 +138,8 @@ export class TaskLinkResolver {
     mainIds: ReadonlySet<string> | null,
     described: WorktreeTaskFolders,
     keyOf: (p: string) => Promise<string>,
-  ): Promise<Map<string, SessionTaskLinkResolution | 'missing'>> {
-    const results = new Map<string, SessionTaskLinkResolution | 'missing'>();
+  ): Promise<Map<string, SessionTaskLinkResolution | SessionTaskLinkMissing>> {
+    const results = new Map<string, SessionTaskLinkResolution | SessionTaskLinkMissing>();
     const listed = await Promise.all(
       described.worktrees.map(async (entry) => ({ entry, key: await keyOf(entry.path) })),
     );
@@ -152,6 +172,7 @@ export class TaskLinkResolver {
           root: workspaceRoot,
           branch: null,
           searchedWorktrees,
+          ...extraCopies(candidates, described.listed, anyUnreadable, openKey, link.taskId),
         });
         continue;
       }
@@ -164,18 +185,20 @@ export class TaskLinkResolver {
           root: workspaceRoot,
           branch: null,
           searchedWorktrees,
+          ...extraCopies(candidates, described.listed, anyUnreadable, openKey, link.taskId),
         });
         continue;
       }
 
       const ordered = orderCandidates(candidates, sessionKey);
-      const holder = ordered.find((w) => w.entry.folderNames.includes(link.taskId))?.entry;
+      const holder = ordered.find((w) => w.entry.folderNames.includes(link.taskId));
       if (holder) {
         results.set(key, {
           resolvedFrom: 'worktree',
-          root: holder.path,
-          branch: holder.branch,
+          root: holder.entry.path,
+          branch: holder.entry.branch,
           searchedWorktrees,
+          ...extraCopies(candidates, described.listed, anyUnreadable, holder.key, link.taskId),
         });
         continue;
       }
@@ -186,6 +209,7 @@ export class TaskLinkResolver {
           root: workspaceRoot,
           branch: null,
           searchedWorktrees,
+          ...extraCopies(candidates, described.listed, anyUnreadable, openKey, link.taskId),
         });
         continue;
       }
@@ -194,7 +218,7 @@ export class TaskLinkResolver {
       // `.ptah/specs` could not be read was not searched, so the answer stays
       // unknown rather than `missing`.
       if (mainIds !== null && described.listed && !anyUnreadable) {
-        results.set(key, 'missing');
+        results.set(key, { missing: true, searchedWorktrees });
       }
     }
     return results;
@@ -248,6 +272,49 @@ function pathKeyer(): (p: string) => Promise<string> {
       keys.set(p, key);
     }
     return key;
+  };
+}
+
+function isMissingResult(
+  result: SessionTaskLinkResolution | SessionTaskLinkMissing,
+): result is SessionTaskLinkMissing {
+  return 'missing' in result && result.missing === true;
+}
+
+/** Trailing directory name for a detached-HEAD worktree path (POSIX or Windows). */
+function basenameOf(worktreePath: string): string {
+  const trimmed = worktreePath.replace(/[\\/]+$/, '');
+  const idx = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  const base = idx >= 0 ? trimmed.slice(idx + 1) : trimmed;
+  return base || worktreePath;
+}
+
+/**
+ * Distinct, readable, eligible worktrees (excluding `holderKey`) that also
+ * hold `taskId`. Emitted only on a complete, readable worktree scan when at
+ * least one extra copy exists.
+ */
+function extraCopies(
+  candidates: readonly KeyedWorktree[],
+  listed: boolean,
+  anyUnreadable: boolean,
+  holderKey: string,
+  taskId: string,
+): Pick<SessionTaskLinkResolution, 'otherWorktreeCount' | 'otherWorktrees'> | undefined {
+  if (!listed || anyUnreadable) return undefined;
+  const seen = new Set<string>([holderKey]);
+  const labels: string[] = [];
+  for (const candidate of candidates) {
+    if (candidate.entry.unreadable === true) continue;
+    if (seen.has(candidate.key)) continue;
+    if (!candidate.entry.folderNames.includes(taskId)) continue;
+    seen.add(candidate.key);
+    labels.push(candidate.entry.branch || basenameOf(candidate.entry.path));
+  }
+  if (labels.length === 0) return undefined;
+  return {
+    otherWorktreeCount: labels.length,
+    otherWorktrees: labels,
   };
 }
 

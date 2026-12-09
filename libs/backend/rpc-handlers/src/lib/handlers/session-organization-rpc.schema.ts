@@ -91,6 +91,7 @@ export const SessionSetOrganizationParamsSchema = z
 /** `session:getOrganization`: the read of one session's organization. */
 export const SessionGetOrganizationParamsSchema = z.object({
   sessionId: SessionIdParamSchema,
+  refreshTaskLinks: z.boolean().optional(),
 });
 
 /** `session:linkTask`; `source` defaults to `user`. */

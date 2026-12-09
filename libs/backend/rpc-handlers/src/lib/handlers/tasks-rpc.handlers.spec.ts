@@ -4298,6 +4298,57 @@ describe('tasks: per-task reads admit a registered sibling worktree', () => {
     expect(describeWorktrees).not.toHaveBeenCalledWith(openRoot, { refresh: true });
   });
 
+  it('admits a newly created nested worktree as sibling (index-free) via one fresh registration check when cache is warm', async () => {
+    const nested = path.join(openRoot, '.claude-worktrees', 'fresh-topic');
+    mkdirSync(nested, { recursive: true });
+    const describeWorktrees = jest
+      .fn()
+      .mockResolvedValueOnce({ listed: true, worktrees: [] } satisfies WorktreeTaskFolders)
+      .mockResolvedValueOnce({
+        listed: true,
+        worktrees: [
+          { path: nested, branch: 'feat/fresh-topic', isMain: false, folderNames: [taskId] },
+        ],
+      } satisfies WorktreeTaskFolders);
+    const { rpc, index, digest } = buildSiblingSuite(describeWorktrees);
+
+    await getHandler(rpc, 'tasks:getDigest')({ taskId, workspaceRoot: nested });
+
+    expect(describeWorktrees).toHaveBeenCalledTimes(2);
+    expect(describeWorktrees).toHaveBeenNthCalledWith(1, openRoot, undefined);
+    expect(describeWorktrees).toHaveBeenNthCalledWith(2, openRoot, { refresh: true });
+    expect(digest.getDigest).toHaveBeenCalledWith(normalizeWorkspaceRoot(nested), taskId);
+    // Admitted as scope: 'sibling', never scope: 'open'.
+    expect(index.ensureStarted).not.toHaveBeenCalled();
+  });
+
+  it('excludes a nested hygiene worktree from sibling admission even after the fresh registration check', async () => {
+    const nestedHygiene = path.join(openRoot, '.claude-worktrees', 'hygiene-batch');
+    mkdirSync(nestedHygiene, { recursive: true });
+    const describeWorktrees = jest.fn().mockResolvedValue({
+      listed: true,
+      worktrees: [
+        {
+          path: nestedHygiene,
+          branch: 'chore/task-hygiene-2026-12-09',
+          isMain: false,
+          folderNames: [taskId],
+        },
+      ],
+    } satisfies WorktreeTaskFolders);
+    const { rpc, index, digest } = buildSiblingSuite(describeWorktrees);
+
+    await getHandler(rpc, 'tasks:getDigest')({ taskId, workspaceRoot: nestedHygiene });
+
+    expect(describeWorktrees).toHaveBeenCalledTimes(2);
+    expect(describeWorktrees).toHaveBeenNthCalledWith(1, openRoot, undefined);
+    expect(describeWorktrees).toHaveBeenNthCalledWith(2, openRoot, { refresh: true });
+    // Excluded from sibling admission; because it is an authorized descendant
+    // inside openRoot, it falls through to open scope rather than sibling scope.
+    expect(index.ensureStarted).toHaveBeenCalledWith(normalizeWorkspaceRoot(nestedHygiene));
+    expect(digest.getDigest).toHaveBeenCalledWith(normalizeWorkspaceRoot(nestedHygiene), taskId);
+  });
+
   it('keeps an ordinary subdirectory of the open folder on the open path', async () => {
     const sub = path.join(openRoot, 'packages', 'app');
     mkdirSync(sub, { recursive: true });
@@ -4306,8 +4357,9 @@ describe('tasks: per-task reads admit a registered sibling worktree', () => {
     await getHandler(rpc, 'tasks:getDigest')({ taskId, workspaceRoot: sub });
 
     expect(index.ensureStarted).toHaveBeenCalledWith(normalizeWorkspaceRoot(sub));
-    expect(describeWorktrees).toHaveBeenCalledTimes(1);
-    expect(describeWorktrees).toHaveBeenCalledWith(openRoot, undefined);
+    expect(describeWorktrees).toHaveBeenCalledTimes(2);
+    expect(describeWorktrees).toHaveBeenNthCalledWith(1, openRoot, undefined);
+    expect(describeWorktrees).toHaveBeenNthCalledWith(2, openRoot, { refresh: true });
   });
 
   it.each([

@@ -116,6 +116,8 @@ describe('TaskLinkResolver', () => {
       root: MAIN,
       branch: null,
       searchedWorktrees: 1,
+      otherWorktreeCount: 1,
+      otherWorktrees: ['feat/a'],
     });
   });
 
@@ -220,7 +222,10 @@ describe('TaskLinkResolver', () => {
       { taskId: 'TASK_GONE', sessionWorktreePath: WT_A },
     ]);
 
-    expect(lookup('TASK_GONE', WT_A)).toBe('missing');
+    expect(lookup('TASK_GONE', WT_A)).toEqual({
+      missing: true,
+      searchedWorktrees: 2,
+    });
   });
 
   it('S1.5: a removed session worktree resolves from main as main-worktree-removed', async () => {
@@ -286,6 +291,8 @@ describe('TaskLinkResolver', () => {
       root: MAIN,
       branch: null,
       searchedWorktrees: 1,
+      otherWorktreeCount: 1,
+      otherWorktrees: ['feat/b'],
     });
   });
 
@@ -372,7 +379,10 @@ describe('TaskLinkResolver', () => {
       { taskId: 'TASK_H', sessionWorktreePath: HYGIENE },
     ]);
 
-    expect(lookup('TASK_H', HYGIENE)).toBe('missing');
+    expect(lookup('TASK_H', HYGIENE)).toEqual({
+      missing: true,
+      searchedWorktrees: 0,
+    });
   });
 
   it('an unreadable index marks nothing missing but still searches worktrees', async () => {
@@ -411,7 +421,10 @@ describe('TaskLinkResolver', () => {
     expect(describeWorktrees).toHaveBeenCalledTimes(2);
     expect(describeWorktrees).toHaveBeenNthCalledWith(1, MAIN);
     expect(describeWorktrees).toHaveBeenNthCalledWith(2, MAIN, { refresh: true });
-    expect(lookup('TASK_3', WT_A)).toBe('missing');
+    expect(lookup('TASK_3', WT_A)).toEqual({
+      missing: true,
+      searchedWorktrees: 1,
+    });
   });
 
   it('does not refresh the worktree list when no link is missing', async () => {
@@ -451,7 +464,10 @@ describe('TaskLinkResolver', () => {
     expect(lookup('TASK_NEW2', WT_A)).toEqual(
       expect.objectContaining({ resolvedFrom: 'worktree', root: WT_A }),
     );
-    expect(lookup('TASK_GONE', WT_A)).toBe('missing');
+    expect(lookup('TASK_GONE', WT_A)).toEqual({
+      missing: true,
+      searchedWorktrees: 1,
+    });
   });
 
   it('keeps the cached answer when the refreshed list fails', async () => {
@@ -465,7 +481,10 @@ describe('TaskLinkResolver', () => {
     ]);
 
     expect(describeWorktrees).toHaveBeenCalledTimes(2);
-    expect(lookup('TASK_GONE', WT_A)).toBe('missing');
+    expect(lookup('TASK_GONE', WT_A)).toEqual({
+      missing: true,
+      searchedWorktrees: 1,
+    });
   });
 
   describe('path identity (Finding 2, 6c)', () => {
@@ -561,5 +580,316 @@ describe('TaskLinkResolver', () => {
     expect(child.resolve(TASK_SPECS_TOKENS.TASK_LINK_RESOLVER)).toBeInstanceOf(
       TaskLinkResolver,
     );
+  });
+
+  describe('TASK_2026_2435: confirmed miss metadata, refresh option, and other worktrees', () => {
+    const WT_C = '/repo/worktrees/detached-c';
+
+    it('emits { missing: true, searchedWorktrees: 0 } when no eligible worktrees are registered', async () => {
+      const { resolver } = makeResolver({
+        mainIds: [],
+        described: { listed: true, worktrees: [] },
+      });
+
+      const lookup = await resolver.resolve(MAIN, [
+        { taskId: 'TASK_NONE', sessionWorktreePath: null },
+      ]);
+
+      expect(lookup('TASK_NONE', null)).toEqual({
+        missing: true,
+        searchedWorktrees: 0,
+      });
+    });
+
+    it('emits { missing: true, searchedWorktrees: N } excluding hygiene worktrees from the count', async () => {
+      const { resolver } = makeResolver({
+        mainIds: [],
+        described: {
+          listed: true,
+          worktrees: [
+            worktree(WT_A, 'feat/a', []),
+            worktree(HYGIENE, 'chore/task-hygiene-2026-12-09', ['TASK_GONE']),
+            worktree(WT_B, 'feat/b', []),
+          ],
+        },
+      });
+
+      const lookup = await resolver.resolve(MAIN, [
+        { taskId: 'TASK_GONE', sessionWorktreePath: WT_A },
+      ]);
+
+      expect(lookup('TASK_GONE', WT_A)).toEqual({
+        missing: true,
+        searchedWorktrees: 2,
+      });
+    });
+
+    it('drops a cached missing verdict to undefined when the refresh finds an unreadable worktree', async () => {
+      const { resolver, describeWorktrees } = makeResolver({ mainIds: [] });
+      describeWorktrees
+        .mockResolvedValueOnce({ listed: true, worktrees: [worktree(WT_A, 'feat/a', [])] })
+        .mockResolvedValueOnce({
+          listed: true,
+          worktrees: [{ ...worktree(WT_A, 'feat/a', []), unreadable: true }],
+        });
+
+      const lookup = await resolver.resolve(MAIN, [
+        { taskId: 'TASK_MAYBE', sessionWorktreePath: WT_A },
+      ]);
+
+      expect(describeWorktrees).toHaveBeenCalledTimes(2);
+      expect(lookup('TASK_MAYBE', WT_A)).toBeUndefined();
+    });
+
+    it('options.refresh: true forces a fresh scan on pass 1 without a redundant second refresh on miss', async () => {
+      const { resolver, describeWorktrees } = makeResolver({
+        mainIds: [],
+        described: { listed: true, worktrees: [worktree(WT_A, 'feat/a', [])] },
+      });
+
+      const lookup = await resolver.resolve(
+        MAIN,
+        [{ taskId: 'TASK_GONE', sessionWorktreePath: WT_A }],
+        { refresh: true },
+      );
+
+      expect(describeWorktrees).toHaveBeenCalledTimes(1);
+      expect(describeWorktrees).toHaveBeenCalledWith(MAIN, { refresh: true });
+      expect(lookup('TASK_GONE', WT_A)).toEqual({
+        missing: true,
+        searchedWorktrees: 1,
+      });
+    });
+
+    it('options.refresh: true forces a fresh scan for previously incomplete or positive links without a second pass', async () => {
+      const { resolver, describeWorktrees } = makeResolver({ mainIds: ['TASK_MAIN'] });
+      describeWorktrees
+        // Call 1 (no refresh): incomplete scan leaves TASK_INCOMPLETE undefined.
+        .mockResolvedValueOnce({ listed: false, worktrees: [] })
+        // Call 2 (refresh: true): fresh scan resolves TASK_INCOMPLETE and confirms main-worktree-removed without retrying.
+        .mockResolvedValueOnce({
+          listed: true,
+          worktrees: [worktree(WT_A, 'feat/a', ['TASK_INCOMPLETE'])],
+        })
+        // Call 3 (refresh: true): previously positive TASK_INCOMPLETE is now gone.
+        .mockResolvedValueOnce({
+          listed: true,
+          worktrees: [worktree(WT_A, 'feat/a', [])],
+        });
+
+      const first = await resolver.resolve(MAIN, [
+        { taskId: 'TASK_INCOMPLETE', sessionWorktreePath: WT_A },
+      ]);
+      expect(first('TASK_INCOMPLETE', WT_A)).toBeUndefined();
+
+      const second = await resolver.resolve(
+        MAIN,
+        [
+          { taskId: 'TASK_INCOMPLETE', sessionWorktreePath: WT_A },
+          { taskId: 'TASK_MAIN', sessionWorktreePath: WT_B },
+        ],
+        { refresh: true },
+      );
+      expect(describeWorktrees).toHaveBeenCalledTimes(2);
+      expect(describeWorktrees).toHaveBeenNthCalledWith(2, MAIN, { refresh: true });
+      expect(second('TASK_INCOMPLETE', WT_A)).toEqual({
+        resolvedFrom: 'worktree',
+        root: WT_A,
+        branch: 'feat/a',
+        searchedWorktrees: 1,
+      });
+      expect(second('TASK_MAIN', WT_B)).toEqual({
+        resolvedFrom: 'main-worktree-removed',
+        root: MAIN,
+        branch: null,
+        searchedWorktrees: 1,
+      });
+
+      const third = await resolver.resolve(
+        MAIN,
+        [{ taskId: 'TASK_INCOMPLETE', sessionWorktreePath: WT_A }],
+        { refresh: true },
+      );
+      expect(describeWorktrees).toHaveBeenCalledTimes(3);
+      expect(describeWorktrees).toHaveBeenNthCalledWith(3, MAIN, { refresh: true });
+      expect(third('TASK_INCOMPLETE', WT_A)).toEqual({
+        missing: true,
+        searchedWorktrees: 1,
+      });
+    });
+
+    it('attaches otherWorktreeCount and otherWorktrees (including detached basename) excluding the displayed holder', async () => {
+      const { resolver } = makeResolver({
+        mainIds: [],
+        described: {
+          listed: true,
+          worktrees: [
+            worktree(WT_A, 'feat/a', ['TASK_DUP']),
+            worktree(WT_B, 'feat/b', ['TASK_DUP']),
+            worktree(WT_C, null, ['TASK_DUP']),
+            worktree(HYGIENE, 'chore/task-hygiene-2026-12-09', ['TASK_DUP']),
+          ],
+        },
+      });
+
+      const lookup = await resolver.resolve(MAIN, [
+        { taskId: 'TASK_DUP', sessionWorktreePath: WT_B },
+      ]);
+
+      expect(lookup('TASK_DUP', WT_B)).toEqual({
+        resolvedFrom: 'worktree',
+        root: WT_B,
+        branch: 'feat/b',
+        searchedWorktrees: 3,
+        otherWorktreeCount: 2,
+        otherWorktrees: ['feat/a', 'detached-c'],
+      });
+    });
+
+    it('uses directory basename for Windows detached-HEAD worktree paths with trailing separator', async () => {
+      const winDetached = 'C:\\repos\\worktrees\\wt-win-detached\\';
+      const { resolver } = makeResolver({
+        mainIds: [],
+        described: {
+          listed: true,
+          worktrees: [
+            worktree(WT_A, 'feat/a', ['TASK_WIN']),
+            worktree(winDetached, null, ['TASK_WIN']),
+          ],
+        },
+      });
+
+      const lookup = await resolver.resolve(MAIN, [
+        { taskId: 'TASK_WIN', sessionWorktreePath: WT_A },
+      ]);
+
+      expect(lookup('TASK_WIN', WT_A)).toEqual({
+        resolvedFrom: 'worktree',
+        root: WT_A,
+        branch: 'feat/a',
+        searchedWorktrees: 2,
+        otherWorktreeCount: 1,
+        otherWorktrees: ['wt-win-detached'],
+      });
+    });
+
+    it('omits otherWorktreeCount and otherWorktrees when count is 0, anyUnreadable, or !listed', async () => {
+      const unique = makeResolver({
+        mainIds: [],
+        described: {
+          listed: true,
+          worktrees: [worktree(WT_A, 'feat/a', ['TASK_1']), worktree(WT_B, 'feat/b', [])],
+        },
+      });
+      const uniqueRes = (
+        await unique.resolver.resolve(MAIN, [{ taskId: 'TASK_1', sessionWorktreePath: WT_A }])
+      )('TASK_1', WT_A);
+      expect(uniqueRes).toEqual({
+        resolvedFrom: 'worktree',
+        root: WT_A,
+        branch: 'feat/a',
+        searchedWorktrees: 2,
+      });
+      expect(uniqueRes).not.toHaveProperty('otherWorktreeCount');
+      expect(uniqueRes).not.toHaveProperty('otherWorktrees');
+
+      const partial = makeResolver({
+        mainIds: [],
+        described: {
+          listed: true,
+          worktrees: [
+            worktree(WT_A, 'feat/a', ['TASK_1']),
+            worktree(WT_B, 'feat/b', ['TASK_1']),
+            { ...worktree(WT_C, 'feat/c', []), unreadable: true },
+          ],
+        },
+      });
+      const partialRes = (
+        await partial.resolver.resolve(MAIN, [{ taskId: 'TASK_1', sessionWorktreePath: WT_A }])
+      )('TASK_1', WT_A);
+      expect(partialRes).toEqual({
+        resolvedFrom: 'worktree',
+        root: WT_A,
+        branch: 'feat/a',
+        searchedWorktrees: 3,
+      });
+      expect(partialRes).not.toHaveProperty('otherWorktreeCount');
+      expect(partialRes).not.toHaveProperty('otherWorktrees');
+
+      const unlisted = makeResolver({
+        mainIds: ['TASK_1'],
+        described: {
+          listed: false,
+          worktrees: [worktree(WT_A, 'feat/a', ['TASK_1'])],
+        },
+      });
+      const unlistedRes = (
+        await unlisted.resolver.resolve(MAIN, [{ taskId: 'TASK_1', sessionWorktreePath: MAIN }])
+      )('TASK_1', MAIN);
+      expect(unlistedRes).toEqual({
+        resolvedFrom: 'main-worktrees-unchecked',
+        root: MAIN,
+        branch: null,
+        searchedWorktrees: 1,
+      });
+      expect(unlistedRes).not.toHaveProperty('otherWorktreeCount');
+      expect(unlistedRes).not.toHaveProperty('otherWorktrees');
+    });
+
+    it('deduplicates extra worktree copies by canonical path and excludes canonical aliases of the holder', async () => {
+      const base = mkdtempSync(path.join(tmpdir(), 'ptah-link-dedup-'));
+      try {
+        const dirA = path.join(base, 'wt-a');
+        const dirB = path.join(base, 'wt-b');
+        const aliasA = path.join(base, 'alias-a');
+        const aliasB = path.join(base, 'alias-b');
+        mkdirSync(dirA);
+        mkdirSync(dirB);
+        let linked = true;
+        try {
+          const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+          symlinkSync(dirA, aliasA, linkType);
+          symlinkSync(dirB, aliasB, linkType);
+        } catch {
+          // degradation-audit: optional-capability - skip symlink test on hosts without link rights.
+          linked = false;
+        }
+
+        const { resolver } = makeResolver({
+          mainIds: [],
+          described: {
+            listed: true,
+            worktrees: linked
+              ? [
+                  worktree(dirA, 'feat/a', ['TASK_DEDUP']),
+                  worktree(aliasA, 'feat/a-alias', ['TASK_DEDUP']),
+                  worktree(dirB, 'feat/b', ['TASK_DEDUP']),
+                  worktree(aliasB, 'feat/b-alias', ['TASK_DEDUP']),
+                ]
+              : [
+                  worktree(dirA, 'feat/a', ['TASK_DEDUP']),
+                  worktree(`${dirA}${path.sep}`, 'feat/a-trailing', ['TASK_DEDUP']),
+                  worktree(dirB, 'feat/b', ['TASK_DEDUP']),
+                  worktree(`${dirB}${path.sep}`, 'feat/b-trailing', ['TASK_DEDUP']),
+                ],
+          },
+        });
+
+        const lookup = await resolver.resolve(MAIN, [
+          { taskId: 'TASK_DEDUP', sessionWorktreePath: dirA },
+        ]);
+
+        expect(lookup('TASK_DEDUP', dirA)).toEqual({
+          resolvedFrom: 'worktree',
+          root: dirA,
+          branch: 'feat/a',
+          searchedWorktrees: 4,
+          otherWorktreeCount: 1,
+          otherWorktrees: ['feat/b'],
+        });
+      } finally {
+        rmSync(base, { recursive: true, force: true });
+      }
+    });
   });
 });
