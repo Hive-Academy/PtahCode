@@ -81,6 +81,7 @@ export const WARNING_CODES = [
   'partial-limit',
   'reviews-ignored',
   'recent-usage-limit',
+  'burn-rate',
 ] as const;
 
 export const REFRESH_TRIGGERS = [
@@ -95,6 +96,7 @@ export const UNAVAILABLE_STATES = [
   'not-installed',
   'disabled',
   'at-limit',
+  'unhealthy',
   'missing-capability',
   'capability-unknown',
 ] as const;

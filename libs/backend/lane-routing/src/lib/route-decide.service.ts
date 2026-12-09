@@ -107,7 +107,7 @@ import { compilePreflightReasons } from './reasons/compile-reasons';
 import { gateSummary, preflightSummary, type DecisionSummaryFacts } from './reasons/decision-summary';
 import { RouteRecordRegistry, type RoutePhaseContext, type RouteRecordReader } from './route/route-record.registry';
 import type { PreflightReuseCache } from './scope/preflight-reuse-cache';
-import type { RoutingRulesSetting } from './scope/routing-rules-setting';
+import type { RoutingRulesReadResult } from './scope/routing-rules-setting';
 import {
   DECISION_QUESTIONS_PER_CALL,
   DECISION_REQUEST_TIMEOUT_MS,
@@ -136,9 +136,17 @@ export interface RouteDecideSeams {
 }
 
 export interface RouteDecideDependencies extends Pick<DecisionCallerDependencies, 'guard'> {
-  readonly routingRulesSetting?: Pick<RoutingRulesSetting, 'read'>;
+  readonly routingRulesSetting?: {
+    read(): RoutingRulesReadResult | Promise<RoutingRulesReadResult>;
+  };
+  /** Standing routing guidance for the decision model (default none). */
+  readonly routingGuidanceSetting?: { read(): string | Promise<string> };
   readonly rotationSetting?: { isEnabled(): boolean };
   readonly performanceRouting?: { isEnabled(): boolean };
+  /** `burnRatePenalty` setting (default on). Absent reads as on. */
+  readonly burnRatePenaltySetting?: { isEnabled(): boolean | Promise<boolean> };
+  /** `laneHealthBreaker` setting (default on). Absent reads as on. */
+  readonly laneHealthBreakerSetting?: { isEnabled(): boolean };
   readonly catalog?: Pick<LaneCatalogSnapshotReader, 'get'> & LaneCatalogRefresher;
   readonly newRouteId?: () => string;
   readonly config: DecisionModelConfig;
@@ -570,13 +578,17 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     const choice = this.deps.performanceRouting?.isEnabled() ?? false;
     const routeId = (this.deps.newRouteId ?? randomUUID)();
     const rotate = this.deps.rotationSetting?.isEnabled() ?? true;
-    const routingRules = this.deps.routingRulesSetting?.read();
+    const routingRules = await this.deps.routingRulesSetting?.read();
+    const guidance = (await this.deps.routingGuidanceSetting?.read()) ?? '';
+    const burnRatePenalty = (await this.deps.burnRatePenaltySetting?.isEnabled()) ?? true;
     const [caller, gathered] = await Promise.all([
       opened,
       gatherRouteCall({
         source,
         listing: this.deps.listing,
         choice,
+        burnRatePenalty,
+        laneHealthBreaker: this.deps.laneHealthBreakerSetting?.isEnabled() ?? true,
         catalog: this.deps.catalog,
         matrix: this.deps.matrix,
         rotation: this.deps.rotation,
@@ -617,7 +629,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     const pass1Stakes = new Map(nonReview.map((phase) => [phase.id, stakesOf(phase)]));
     const pass1Run = await this.runPass(
       pass1.plans, args, caller, mode, gathered.matrix.outcomeFigures, ioDeadline,
-      byStakes(pass1Stakes, planOrder), budget,
+      byStakes(pass1Stakes, planOrder), budget, guidance,
     );
     const resolutions = new Map<string, PhaseResolution>();
     const plans = new Map<string, PhasePlan>();
@@ -652,7 +664,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     });
     const pass2Run = await this.runPass(
       reviewQuestions, args, caller, mode, gathered.matrix.outcomeFigures, ioDeadline,
-      byStakes(pass2Stakes, planOrder), budget,
+      byStakes(pass2Stakes, planOrder), budget, guidance,
     );
     const phaseContexts = new Map<string, GatePhaseContext>();
     for (const phase of nonReview) {
@@ -859,6 +871,7 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
     deadline: RouteDeadline,
     order: (a: PhasePlan, b: PhasePlan) => number,
     budget?: { remaining: number },
+    guidance = '',
   ): Promise<{
     readonly outcome: ModelRequestOutcome | null;
     readonly context: PassContext;
@@ -884,7 +897,8 @@ export class RouteDecideService implements RotationStateReader, RouteRecordReade
         request: args.request,
         taskType: args.taskType,
         depth: args.depth,
-        phases: send.map(laneQuestion),
+        ...(guidance === '' ? {} : { guidance }),
+        phases: send.map((plan) => laneQuestion(plan, this.nowMs)),
         outcomes,
         maxRequestBytes: this.maxBytes,
         dispatch,

@@ -3,6 +3,7 @@
  * constraints, additive scores, and spread order.
  */
 import {
+  formatLaneFactsCompact,
   type LaneLimitState,
   type ModelPair,
   type OutcomeTaskKind,
@@ -410,7 +411,7 @@ export function effectiveTotal(scored: CandidateScore): number {
   return scored.total ?? scored.score;
 }
 
-export function laneQuestion(plan: PhasePlan): LaneQuestion {
+export function laneQuestion(plan: PhasePlan, nowMs?: number): LaneQuestion {
   const top =
     plan.ranked.length === 0
       ? 0
@@ -426,7 +427,7 @@ export function laneQuestion(plan: PhasePlan): LaneQuestion {
     primaryCount: primaries.length,
     lastOptionBoundaryId: plan.lastOptionBoundaryId ?? null,
     options: [
-      ...primaries.map(toOption),
+      ...primaries.map((row) => toOption(row, nowMs)),
       ...(plan.alternates ?? [])
         .filter((entry) => eligible.has(entry.option.laneId))
         .map((entry) => entry.option),
@@ -529,7 +530,7 @@ function alternateOptions(
         poolSubstitutionReason(lane, row.scored.model, listed.id) === undefined
         ? row.scored.poolSubstitution : undefined;
       const alternate = { ...scored, ...(poolSubstitution === undefined ? {} : { poolSubstitution }) };
-      laneOptions.push({ option: toOption({ candidate, scored: alternate }), scored: alternate });
+      laneOptions.push({ option: toOption({ candidate, scored: alternate }, gathered.nowMs), scored: alternate });
     }
     laneOptions.sort((a, b) => effectiveTotal(b.scored) - effectiveTotal(a.scored));
     options.push(...laneOptions.slice(0, LANE_MODEL_ALTERNATES_CAP));
@@ -694,7 +695,8 @@ function orderScored(
   return ordered;
 }
 
-function toOption(row: ScoredCandidate): DecisionOption {
+function toOption(row: ScoredCandidate, nowMs?: number): DecisionOption {
+  const facts = row.candidate.kind === 'lane' ? formatLaneFactsCompact(row.candidate.facts, nowMs) : '';
   return {
     laneId: row.candidate.id,
     family: row.candidate.family,
@@ -702,6 +704,7 @@ function toOption(row: ScoredCandidate): DecisionOption {
     ...(row.scored.effort === undefined ? {} : { effort: row.scored.effort }),
     limitState: limitOf(row.candidate),
     score: effectiveTotal(row.scored),
+    ...(facts === '' ? {} : { facts }),
   };
 }
 

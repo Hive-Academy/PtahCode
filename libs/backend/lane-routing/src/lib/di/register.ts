@@ -46,7 +46,13 @@ import {
 import { HostRoutingSetting } from '../scope/host-routing-setting';
 import { LaneRotationSetting } from '../scope/lane-rotation-setting';
 import { PerformanceRoutingSetting } from '../scope/performance-routing-setting';
+import { RoutingGuidanceSetting } from '../scope/routing-guidance-setting';
 import { RoutingRulesSetting } from '../scope/routing-rules-setting';
+import {
+  BurnRatePenaltySetting,
+  LaneHealthBreakerSetting,
+} from '../scope/routing-toggle-settings';
+import { WorkspaceRoutingOverridesReader } from '../scope/workspace-routing-overrides';
 import { PreflightReuseCache } from '../scope/preflight-reuse-cache';
 import { ScopeCheckService } from '../scope/scope-check.service';
 import { DecisionModelTaskKindClassifier } from '../task-kind/decision-model-task-kind-classifier';
@@ -286,6 +292,12 @@ export function registerLaneRoutingServices(
       const workspace = c.resolve<IWorkspaceProvider>(
         PLATFORM_TOKENS.WORKSPACE_PROVIDER,
       );
+      const logger = c.resolve<LaneRoutingLogger>(LANE_ROUTING_TOKENS.LOGGER);
+      // One overlay reader (and cache) serves every workspace-overridable key.
+      const overridesReader = new WorkspaceRoutingOverridesReader(
+        c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER),
+        logger,
+      );
       // `RouteDecideService` passes its whole dependency object to its
       // `DecisionCaller`, so the guard reaches it from here. The intersection
       // keeps the guard typed until `RouteDecideDependencies` declares it.
@@ -296,10 +308,10 @@ export function registerLaneRoutingServices(
             'ptah',
             'agentOrchestration.decisionModelPrefillTokensPerSecond',
           ),
-        routingRulesSetting: new RoutingRulesSetting(
-          workspace,
-          c.resolve<LaneRoutingLogger>(LANE_ROUTING_TOKENS.LOGGER),
-        ),
+        routingRulesSetting: new RoutingRulesSetting(workspace, logger, overridesReader),
+        routingGuidanceSetting: new RoutingGuidanceSetting(workspace, logger, overridesReader),
+        burnRatePenaltySetting: new BurnRatePenaltySetting(workspace, logger, overridesReader),
+        laneHealthBreakerSetting: new LaneHealthBreakerSetting(workspace, logger),
         rotationSetting: new LaneRotationSetting(
           workspace,
           c.resolve<LaneRoutingLogger>(LANE_ROUTING_TOKENS.LOGGER),

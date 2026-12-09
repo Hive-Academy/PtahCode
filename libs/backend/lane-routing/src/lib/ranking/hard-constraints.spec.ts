@@ -7,6 +7,7 @@ import {
   UnavailableEntrySchema,
 } from '../contracts/route-decide-result.schema';
 import {
+  defaultLaneFacts,
   toLaneCandidate,
   toSubagentCandidate,
   type ChildSessionCandidate,
@@ -47,7 +48,7 @@ const chosen = {
 function lane(
   fields: Omit<
     LaneCandidate,
-    'kind' | 'family' | 'installed' | 'disabled' | 'limitState'
+    'kind' | 'family' | 'installed' | 'disabled' | 'limitState' | 'facts'
   > &
     Partial<
       Pick<
@@ -58,6 +59,7 @@ function lane(
         | 'limitState'
         | 'ptahCliId'
         | 'preferredRank'
+        | 'facts'
       >
     >,
 ): LaneCandidate {
@@ -69,6 +71,7 @@ function lane(
     installed: fields.installed ?? true,
     disabled: fields.disabled ?? false,
     limitState: fields.limitState ?? 'confirmed-room',
+    facts: fields.facts ?? defaultLaneFacts(fields.limitState ?? 'confirmed-room'),
     ...(fields.ptahCliId !== undefined ? { ptahCliId: fields.ptahCliId } : {}),
     ...(fields.preferredRank !== undefined
       ? { preferredRank: fields.preferredRank }
@@ -921,5 +924,117 @@ describe('candidate types', () => {
       family: SUBAGENT_FAMILY,
     });
     expect(() => toSubagentCandidate('  ')).toThrow(/non-empty/);
+  });
+});
+
+const UNHEALTHY_FACTS = {
+  ...defaultLaneFacts('confirmed-room'),
+  health: { state: 'unhealthy' as const, cause: 'crash' as const, failures: 3, until: 1 },
+};
+
+describe('constrainPhase unhealthy lane (TASK_2026_2430)', () => {
+  const phase = { id: 'implement', kind: 'implement' } as const;
+
+  it('excludes an unhealthy lane with rule unhealthy and keeps the healthy one', () => {
+    const result = constrainPhase({
+      phase,
+      candidates: [
+        lane({ id: 'codex', cli: 'codex', facts: UNHEALTHY_FACTS }),
+        lane({ id: 'grok', cli: 'grok' }),
+      ],
+    });
+    expect(ids(result)).toEqual(['grok']);
+    expect(result.excluded).toEqual([{ candidate: 'codex', rule: 'unhealthy' }]);
+  });
+
+  it('keeps the lane when its health is healthy (breaker off never writes unhealthy)', () => {
+    const result = constrainPhase({ phase, candidates: [lane({ id: 'codex', cli: 'codex' })] });
+    expect(ids(result)).toEqual(['codex']);
+  });
+
+  it('refuses a pin on an unhealthy lane with pinRule unhealthy', () => {
+    const result = constrainPhase({
+      phase,
+      candidates: [
+        lane({ id: 'codex', cli: 'codex', facts: UNHEALTHY_FACTS }),
+        lane({ id: 'grok', cli: 'grok' }),
+      ],
+      pin: { executor: 'codex' },
+    });
+    expect(result).toMatchObject({
+      status: 'unavailable',
+      exclusionReason: 'pin-unavailable',
+      pinRule: 'unhealthy',
+    });
+  });
+
+  it('reports at-limit before unhealthy', () => {
+    const result = constrainPhase({
+      phase,
+      candidates: [lane({ id: 'codex', cli: 'codex', limitState: 'at-limit', facts: UNHEALTHY_FACTS })],
+    });
+    expect(result.excluded).toEqual([{ candidate: 'codex', rule: 'at-limit' }]);
+  });
+});
+
+describe('constrainPhase visual-review reviewer family (TASK_2026_2430)', () => {
+  const visual = (candidates: readonly RoutingCandidate[]): ConstrainPhaseInput => ({
+    phase: { id: 'visual', kind: 'visual-review', reviews: ['implement'] },
+    candidates,
+    knownExecutors: [implementer('claude')],
+  });
+
+  it('excludes the author family and keeps an independent lane', () => {
+    const result = constrainPhase(visual([
+      lane({ id: 'claude-lane', cli: 'claude', family: 'claude' }),
+      lane({ id: 'codex', cli: 'codex' }),
+    ]));
+    expect(ids(result)).toEqual(['codex']);
+    expect(result.excluded).toEqual([{ candidate: 'claude-lane', rule: 'reviewer-family' }]);
+  });
+
+  it('needs a disclosed fallback when only the author family remains', () => {
+    const result = constrainPhase(visual([lane({ id: 'claude-lane', cli: 'claude', family: 'claude' })]));
+    expect(result).toMatchObject({
+      status: 'unavailable',
+      exclusionReason: 'reviewer-family',
+      needsDisclosedFallback: true,
+    });
+  });
+
+  it('defers the family rule when deferReviewerFamily is set', () => {
+    const result = constrainPhase({
+      ...visual([lane({ id: 'claude-lane', cli: 'claude', family: 'claude' })]),
+      deferReviewerFamily: true,
+    });
+    expect(ids(result)).toEqual(['claude-lane']);
+  });
+});
+
+describe('toLaneCandidate facts', () => {
+  const row = { cli: 'codex', installed: true, messagingMode: 'none' } as const;
+
+  it('builds default healthy facts without evidence', () => {
+    const candidate = toLaneCandidate(row, null);
+    expect(candidate.facts).toEqual({
+      limitState: 'unknown', billing: 'unknown', health: { state: 'healthy', failures: 0 },
+    });
+  });
+
+  it('carries billing, window burn and spend from the evidence and never health', () => {
+    const now = 1_000_000_000_000;
+    const candidate = toLaneCandidate(
+      row,
+      new Map([['codex', 'near-limit']]),
+      new Map([['codex', {
+        state: 'near-limit', lookup: 'ok', status: 'available', readAt: now,
+        billing: 'subscription',
+        window: { name: 'weekly', usedPct: 80, resetsAt: now + 7 * 24 * 60 * 60_000 * 0.5, kind: 'weekly' },
+      }]]),
+      now,
+    );
+    expect(candidate.facts.billing).toBe('subscription');
+    expect(candidate.facts.burn?.pressure).toBe('high');
+    expect(candidate.facts.health).toEqual({ state: 'healthy', failures: 0 });
   });
 });

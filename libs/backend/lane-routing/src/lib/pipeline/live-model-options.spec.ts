@@ -1,5 +1,5 @@
 import { TASK_TYPES, type CliType } from '@ptah-extension/shared';
-import type { LaneCandidate } from '../ranking/candidate.types';
+import { type LaneCandidate, defaultLaneFacts } from '../ranking/candidate.types';
 import { assembleGateResult } from './assemble-gate';
 import type { GatheredCall } from './gather';
 import type { ModelRequestOutcome } from './model-refine';
@@ -12,7 +12,7 @@ import { reviewCoverageOf } from './review-coverage';
 
 function lane(cli: CliType): LaneCandidate {
   return { kind: 'lane', id: cli, cli, family: cli, installed: true,
-    disabled: false, limitState: 'confirmed-room' };
+    facts: defaultLaneFacts(), disabled: false, limitState: 'confirmed-room' };
 }
 
 function fixture(clis: readonly CliType[] = ['codex'], alternateScore = 68) {

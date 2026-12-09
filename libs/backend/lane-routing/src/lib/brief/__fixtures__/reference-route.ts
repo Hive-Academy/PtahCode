@@ -18,11 +18,7 @@ import type {
   ModelTier,
   ScoreParts,
 } from '../../contracts/route-decide-result.schema';
-import type {
-  LaneCandidate,
-  RoutingCandidate,
-  SubagentCandidate,
-} from '../../ranking/candidate.types';
+import { type LaneCandidate, type RoutingCandidate, type SubagentCandidate, defaultLaneFacts } from '../../ranking/candidate.types';
 import { assembleDecisionBrief } from '../assemble-brief';
 import type { BriefInput, BriefOption, BriefPhaseFacts } from '../brief.types';
 
@@ -38,7 +34,7 @@ function lane(id: CliType, limitState: LaneState, extra: Partial<LaneCandidate> 
     cli: id,
     family: id,
     installed: true,
-    disabled: false,
+    facts: defaultLaneFacts(), disabled: false,
     limitState,
     ...extra,
   };

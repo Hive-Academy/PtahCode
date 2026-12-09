@@ -1,4 +1,4 @@
-import { toSubagentCandidate, type LaneCandidate } from '../ranking/candidate.types';
+import { toSubagentCandidate, type LaneCandidate, defaultLaneFacts } from '../ranking/candidate.types';
 import { constrainPhase } from '../ranking/hard-constraints';
 import type { ChosenResolution, GateArgs, PhaseResolution } from './phase-plan';
 import { reviewCoverageOf, reviewTargetsOf } from './review-coverage';
@@ -8,7 +8,7 @@ type GatePhase = GateArgs['phases'][number];
 function lane(id: string, family: string = id): LaneCandidate {
   return {
     kind: 'lane', id, cli: 'codex', family,
-    installed: true, disabled: false, limitState: 'confirmed-room',
+    installed: true, facts: defaultLaneFacts(), disabled: false, limitState: 'confirmed-room',
   };
 }
 

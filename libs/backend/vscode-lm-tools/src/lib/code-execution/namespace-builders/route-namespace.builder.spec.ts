@@ -178,6 +178,11 @@ describe('route candidate effective tools', () => {
     expect(await source.tools?.(sdk, phase)).toBeNull();
     expect(await source.tools?.({ kind: 'lane', id: 'pi', cli: 'pi',
       family: 'pi', installed: true, disabled: false, limitState: 'unknown',
+      facts: {
+        limitState: 'unknown',
+        billing: 'unknown',
+        health: { state: 'healthy', failures: 0 },
+      },
     }, phase)).toEqual([]);
   });
 });

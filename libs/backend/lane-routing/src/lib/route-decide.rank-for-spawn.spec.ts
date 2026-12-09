@@ -363,6 +363,39 @@ describe('rankForSpawn', () => {
     expect(auto).toMatchObject({ kind: 'chosen', facts: { laneId: 'c' }, alternative: { laneId: 'd' } });
   });
 
+  it('never offers an at-limit or unhealthy lane as the alternative of a held pin (O1, A2)', async () => {
+    const { service, source } = fixture(['b']);
+    const failures = Array.from({ length: 3 }, (_, index) => ({
+      verdict: 'no-deliverable' as const, failureClass: null, endedAt: Date.now() - (index + 1) * 60_000,
+      model: 'm', durationMs: 5_000,
+    }));
+    const withHealth: RouteCandidateSource = {
+      ...source,
+      recentLimitInputs: async () => new Map([['c', { outcomes: failures, stops: [] }]]),
+    };
+    // 'a' is the ranked choice, so pinning 'b' (at limit) holds the pin and offers an alternative.
+    const result = await service.rankForSpawn({ task: 'Implement routing', pin: 'b' }, withHealth);
+    expect(result).toMatchObject({ kind: 'pin-held', reason: 'at-limit', alternative: { laneId: 'a' } });
+    // With 'a' also at limit, the unhealthy 'c' must be skipped: 'd' is the only valid alternative.
+    const second = fixture(['a', 'b']);
+    const held = await second.service.rankForSpawn({ task: 'Implement routing', pin: 'b' }, {
+      ...second.source, recentLimitInputs: withHealth.recentLimitInputs,
+    });
+    expect(held).toMatchObject({ kind: 'pin-held', alternative: { laneId: 'd' } });
+  });
+
+  it('keeps an unhealthy lane when the breaker setting is off', async () => {
+    const { service, source } = fixture(['a'], undefined, { laneHealthBreakerSetting: { isEnabled: () => false } });
+    const failures = Array.from({ length: 3 }, (_, index) => ({
+      verdict: 'no-deliverable' as const, failureClass: null, endedAt: Date.now() - (index + 1) * 60_000,
+      model: 'm', durationMs: 5_000,
+    }));
+    const result = await service.rankForSpawn({ task: 'Implement routing' }, {
+      ...source, recentLimitInputs: async () => new Map([['b', { outcomes: failures, stops: [] }]]),
+    });
+    expect(result).toMatchObject({ kind: 'chosen', facts: { laneId: 'b' } });
+  });
+
   it('returns unavailable when every lane is at limit but still holds a known pin', async () => {
     const { service, source } = fixture(['a', 'b', 'c', 'd']);
     expect(await service.rankForSpawn({ task: 'Implement routing' }, source)).toMatchObject({ kind: 'unavailable' });

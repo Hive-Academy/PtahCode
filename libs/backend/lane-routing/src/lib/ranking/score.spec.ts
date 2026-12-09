@@ -1,4 +1,5 @@
 import {
+  buildLaneFacts,
   LANE_DEFAULT_MODEL,
   type LaneLimitState,
   type OutcomeTaskKind,
@@ -6,8 +7,9 @@ import {
 import { AUTOMATIC_MATRIX_MODEL } from '../matrix/local-derivation';
 import { FAMILY_PROFILE_MODEL, type MatrixCell, type ValueMatrixCell } from '../matrix/matrix.types';
 import { CLOSENESS_BAND, NEUTRAL_SCORE } from '../routing-constants';
-import { toSubagentCandidate, type LaneCandidate } from './candidate.types';
+import { toSubagentCandidate, type LaneCandidate, defaultLaneFacts } from './candidate.types';
 import {
+  burnAdjustment,
   score,
   scoreResolvedCell,
   type ListedModel,
@@ -70,7 +72,7 @@ function lane(family: string, id = family): LaneCandidate {
     cli: 'codex',
     family,
     installed: true,
-    disabled: false,
+    facts: defaultLaneFacts(), disabled: false,
     limitState: 'confirmed-room',
   };
 }
@@ -526,5 +528,47 @@ describe('score', () => {
     expect(() =>
       score({ candidate: lane('codex') }, 'implement', lookup),
     ).toThrow(/integer/);
+  });
+});
+
+describe('burn-rate limit adjustment (TASK_2026_2430, D8)', () => {
+  const cell = codexMatrix({}).resolve('codex', LANE_DEFAULT_MODEL, 'implement');
+  const NOW = 1_000_000_000_000;
+  const WEEK = 7 * 24 * 60 * 60_000;
+  const withBurn = (billing: 'subscription' | 'api-key' | 'unknown', usedPct: number, resetsAt: number | null): LaneCandidate => {
+    const base = lane('codex');
+    return {
+      ...base,
+      facts: buildLaneFacts({
+        limitState: 'confirmed-room', billing, outcomes: [], now: NOW,
+        window: { name: 'weekly', usedPct, resetsAt, kind: 'weekly' },
+      }),
+    };
+  };
+  const limitOf = (candidate: LaneCandidate) => scoreResolvedCell(candidate, cell, 1).parts.limit;
+
+  it('penalises a subscription lane burning fast by 12, disclosed in the limit part', () => {
+    expect(limitOf(withBurn('subscription', 80, NOW + WEEK * 0.5))).toBe(-12);
+  });
+
+  it('penalises elevated pressure by 5', () => {
+    expect(limitOf(withBurn('subscription', 60, NOW + WEEK * 0.5))).toBe(-5);
+  });
+
+  it('is 0 for api-key and unknown billing, and for unknown reset', () => {
+    expect(limitOf(withBurn('api-key', 80, NOW + WEEK * 0.5))).toBe(0);
+    expect(limitOf(withBurn('unknown', 80, NOW + WEEK * 0.5))).toBe(0);
+    expect(limitOf(withBurn('subscription', 80, null))).toBe(0);
+  });
+
+  it('is 0 without a window and never positive', () => {
+    expect(limitOf(lane('codex'))).toBe(0);
+    expect(burnAdjustment(withBurn('subscription', 10, NOW + WEEK * 0.9))).toBeLessThanOrEqual(0);
+    expect(burnAdjustment(toSubagentCandidate('x'))).toBe(0);
+  });
+
+  it('stacks with the limit-state adjustment', () => {
+    const near = { ...withBurn('subscription', 80, NOW + WEEK * 0.5), limitState: 'near-limit' as const };
+    expect(limitOf(near)).toBe(-22);
   });
 });
