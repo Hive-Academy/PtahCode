@@ -58,3 +58,7 @@ in the Kanban." The screenshot shows the header `TASK` + badge `TASK_2026_2434_e
   session-ID-only A→B→A bounce on one tab needs a session-assignment revision from
   `TabManagerService` (`libs/frontend/chat-state`), outside this task's write set. Deferred (D-3).
 | PR | coordinator | #1747 | in review |
+- **Evicted organization cache entry** (PR #1747 CodeRabbit, Minor, heavy lift): after more than 64
+  other session ids are requested, the cache evicts the inspector's entry; `refreshOrganization`
+  makes a new entry but the link keeps reading the old view, so Re-check reads the old root and
+  pushes for that id are skipped. Fix: the link reads the refreshed entry after eviction.
