@@ -33,15 +33,25 @@ export type KimiWireMiss =
   | 'no-append'
   | 'partial-line'
   | 'turn-incomplete'
+  | 'turn-failed'
   | 'file-replaced'
   | 'oversized'
   | 'ambiguous'
   | 'model-mismatch'
   | 'unreadable';
 
+type KimiWireTurnError = NonNullable<
+  Awaited<ReturnType<typeof parseKimiWireUsage>>['turnError']
+>;
+
 export type KimiNativeTurnUsage =
   | { readonly usage: ProviderUsage; readonly reason?: undefined }
-  | { readonly usage?: undefined; readonly reason: KimiWireMiss };
+  | {
+      readonly usage?: undefined;
+      readonly reason: KimiWireMiss;
+      /** The provider error a `turn-failed` turn carried, when it carried one. */
+      readonly error?: KimiWireTurnError;
+    };
 
 const PENDING: ReadonlySet<KimiWireMiss> = new Set([
   'wire-not-found',
@@ -154,6 +164,11 @@ async function readOnce(
     if (signal.aborted) return miss('aborted');
     if (parsed.prompts > 1 || parsed.facts.length > 1) return miss('ambiguous');
     const [usage] = parsed.facts;
+    // A failed turn (quota, provider error) records no usage; its error is
+    // terminal, so it never joins the PENDING poll.
+    if (!usage && parsed.turnError) {
+      return { reason: 'turn-failed', error: parsed.turnError };
+    }
     // The turn's terminal records may not be flushed yet.
     if (parsed.prompts === 0 || parsed.partial || parsed.malformed || !usage) return miss('turn-incomplete');
     if (selectedModel && selectedModel !== usage.modelId) return miss('model-mismatch');

@@ -18,6 +18,8 @@
  *               "reached your free Grok Build usage limit" (`grok -p`);
  *               "HTTP 402 ... usage balance exhausted" (prepaid balance,
  *               pattern `grok-balance-exhausted`)
+ * - Kimi        "429 You've reached your 5-hour usage limit" (the
+ *               `APIProviderQuotaExhaustedError` of a failed wire turn)
  *
  * A Ptah CLI lane is checked against its provider's wordings (Claude for
  * `anthropic`, Ollama for `ollama-cloud`) once its owner names the provider,
@@ -87,6 +89,15 @@ const GROK_BALANCE_REGEX = new RegExp(
   'i',
 );
 
+/**
+ * Kimi 5-hour quota: the wire turn fails with an
+ * `APIProviderQuotaExhaustedError` whose text opens with the 429. The window
+ * is named but no reset instant is stated, so none is derived. A generic Kimi
+ * 429 without the quota wording stays unclassified.
+ */
+const KIMI_LIMIT_REGEX =
+  /\b429\b[^\n]{0,80}\b5[- ]hour usage limit\b|APIProviderQuotaExhaustedError/i;
+
 /** Capacity, not quota (Req 3.9). A text carrying it is never classified. */
 const MODEL_CAPACITY_REGEX = /MODEL_CAPACITY_EXHAUSTED/i;
 
@@ -113,7 +124,8 @@ export type LaneLimitPattern =
   | 'opencode-free-usage'
   | 'ollama-429'
   | 'grok-free-usage'
-  | 'grok-balance-exhausted';
+  | 'grok-balance-exhausted'
+  | 'kimi-5-hour-usage-limit';
 
 export interface LaneLimitClassification {
   readonly failureKind: 'quota';
@@ -188,6 +200,11 @@ const matchGrok: PatternMatcher = (text) =>
       ? quota('grok-balance-exhausted', {})
       : null;
 
+const matchKimi: PatternMatcher = (text) =>
+  KIMI_LIMIT_REGEX.test(text)
+    ? quota('kimi-5-hour-usage-limit', { windowKey: 'five_hour' })
+    : null;
+
 /**
  * Wordings per CLI or provider. A Ptah CLI lane is classified by its provider
  * when its recorded owner names one ({@link laneLimitWording}). With no
@@ -200,6 +217,7 @@ const MATCHERS: Readonly<Record<string, readonly PatternMatcher[]>> = {
   antigravity: [matchAntigravity],
   opencode: [matchOpenCode],
   grok: [matchGrok],
+  kimi: [matchKimi],
   'ptah-cli': [matchClaude],
   anthropic: [matchClaude],
   'ollama-cloud': [matchOllama],

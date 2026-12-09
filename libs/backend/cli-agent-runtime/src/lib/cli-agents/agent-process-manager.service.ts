@@ -4372,7 +4372,12 @@ export class AgentProcessManager {
         exitCode: code ?? undefined,
         completedAt: new Date(observedAt).toISOString(),
         lastActivityAt: new Date(observedAt).toISOString(),
-        failureKind: copilotLimit?.kind === 'quota' ? 'quota' : limit?.failureKind,
+        // A structured provider quota line (402-shaped) that no CLI wording
+        // claims is still quota, not a plain failure; a transient 429
+        // (`rateLimited`) keeps its undefined kind.
+        failureKind: copilotLimit?.kind === 'quota'
+          ? 'quota'
+          : (limit?.failureKind ?? (usageMatched && !rateLimited ? 'quota' : undefined)),
         stopReason,
         stopResetAt: parsedResetAt ?? ledgerResetAt,
         stopWindowKind,

@@ -4915,7 +4915,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     const antigravityAccount = owner('antigravity', 'account');
 
     const spawnLane = async (
-      cli: 'codex' | 'copilot' | 'antigravity' | 'opencode' | 'grok' | 'ptah-cli',
+      cli: 'codex' | 'copilot' | 'antigravity' | 'opencode' | 'grok' | 'kimi' | 'ptah-cli',
       model?: string,
     ): Promise<string> =>
       (
@@ -5167,6 +5167,102 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         stopReason: 'usage-limit',
       });
       expect(manager.findAgentInfo(agentId)?.stopResetAt).toBeUndefined();
+    });
+
+    it('marks a Kimi 5-hour quota failure as usage-limit on the five-hour window', async () => {
+      const kimiStore = owner('kimi', 'cli-store');
+      laneOwners.ownerForLane.mockReturnValue(kimiStore);
+      let emit: ((segment: CliOutputSegment) => void) | undefined;
+      Object.assign(sdkControls.handle, {
+        onSegment: (cb: (segment: CliOutputSegment) => void) => { emit = cb; },
+      });
+      const agentId = await spawnLane('kimi');
+
+      // The error segment the ACP runtime emits from the failed wire turn.
+      emit?.({
+        type: 'error',
+        content:
+          "429 You've reached your 5-hour usage limit. Your quota will reset when the current 5-hour window ends.",
+      });
+      sdkControls.resolve(1);
+      await settle();
+
+      expect(manager.getStatus(agentId)).toMatchObject({
+        status: 'failed',
+        failureKind: 'quota',
+        stopReason: 'usage-limit',
+        stopWindowKind: 'five_hour',
+        stopResetAt: undefined,
+      });
+      expect(planLimits.recordWindowEvidence).toHaveBeenCalledWith(
+        kimiStore,
+        expect.objectContaining({
+          key: 'five_hour',
+          kind: 'five_hour',
+          exhaustion: expect.objectContaining({ source: 'error-derived' }),
+        }),
+      );
+      expect(laneCompletion.signal.mock.calls[0][0]).toMatchObject({
+        failureKind: 'quota',
+        stopReason: 'usage-limit',
+      });
+    });
+
+    it('leaves a Kimi turn failure without quota wording a plain failure', async () => {
+      laneOwners.ownerForLane.mockReturnValue(owner('kimi', 'cli-store'));
+      const agentId = await spawnLane('kimi');
+
+      sdkControls.emitOutput('Error: connection reset by peer\n');
+      sdkControls.resolve(1);
+      await settle();
+
+      expect(manager.getStatus(agentId)).toMatchObject({
+        status: 'failed',
+        failureKind: undefined,
+        stopReason: undefined,
+      });
+      expect(planLimits.recordWindowEvidence).not.toHaveBeenCalled();
+      expect(planLimits.recordOwnerEvidence).not.toHaveBeenCalled();
+    });
+
+    it('marks an exit-zero structured quota stop without a wording match as quota (Grok caveat)', async () => {
+      let emit: ((segment: CliOutputSegment) => void) | undefined;
+      Object.assign(sdkControls.handle, {
+        onSegment: (cb: (segment: CliOutputSegment) => void) => { emit = cb; },
+      });
+      const agentId = await spawnLane('grok');
+
+      // A 402-shaped provider error: `usageMatched`, but the Grok wordings do
+      // not claim it and a 402 is no transient rate limit either.
+      emit?.({ type: 'error', content: 'API Error: Request rejected (402)' });
+      sdkControls.resolve(0);
+      await settle();
+
+      expect(manager.getStatus(agentId)).toMatchObject({
+        failureKind: 'quota',
+        stopReason: 'usage-limit',
+      });
+      expect(laneCompletion.signal.mock.calls[0][0]).toMatchObject({
+        failureKind: 'quota',
+        stopReason: 'usage-limit',
+      });
+    });
+
+    it('keeps a transient exit-zero 429 free of a failure kind', async () => {
+      let emit: ((segment: CliOutputSegment) => void) | undefined;
+      Object.assign(sdkControls.handle, {
+        onSegment: (cb: (segment: CliOutputSegment) => void) => { emit = cb; },
+      });
+      const agentId = await spawnLane('grok');
+
+      emit?.({ type: 'error', content: 'API Error: Request rejected (429)' });
+      sdkControls.resolve(0);
+      await settle();
+
+      expect(manager.getStatus(agentId)).toMatchObject({
+        failureKind: undefined,
+        stopReason: 'usage-limit',
+      });
     });
 
     it('uses a known limit ledger reset when the rate-limit error has no reset text', async () => {

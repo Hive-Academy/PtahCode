@@ -21,9 +21,52 @@ const wireRecord = z.object({
   usageScope: z.unknown().optional(),
   model: z.unknown().optional(),
   usage: z.unknown().optional(),
+  error: z.unknown().optional(),
+  message: z.unknown().optional(),
 });
 type WireRecord = z.infer<typeof wireRecord>;
 type Buckets = z.infer<typeof usageBuckets>;
+
+/** Cap on the provider error text carried out of the wire (untrusted input). */
+export const KIMI_WIRE_TURN_ERROR_CAP = 500;
+
+const turnErrorObject = z.object({
+  code: z.string().optional(),
+  name: z.string().optional(),
+  message: nonempty,
+  details: z.object({ statusCode: tokens.optional() }).optional(),
+});
+
+/** The provider error a failed `turn.ended` record carries. */
+export interface KimiWireTurnError {
+  readonly code?: string;
+  readonly name?: string;
+  readonly statusCode?: number;
+  readonly message: string;
+}
+
+/** Capped and control-char-stripped error text from an untrusted record. */
+function turnErrorText(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  // eslint-disable-next-line no-control-regex
+  const cleaned = value.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '').trim();
+  return cleaned ? cleaned.slice(0, KIMI_WIRE_TURN_ERROR_CAP) : undefined;
+}
+
+function readTurnError(record: WireRecord): KimiWireTurnError | undefined {
+  const parsed = turnErrorObject.safeParse(record.error);
+  if (!parsed.success) return undefined;
+  const text = turnErrorText(parsed.data.message);
+  if (!text) return undefined;
+  return {
+    ...(parsed.data.code !== undefined && { code: parsed.data.code }),
+    ...(parsed.data.name !== undefined && { name: parsed.data.name }),
+    ...(parsed.data.details?.statusCode !== undefined && {
+      statusCode: parsed.data.details.statusCode,
+    }),
+    message: text,
+  };
+}
 
 interface Turn {
   turnId?: string;
@@ -33,6 +76,10 @@ interface Turn {
   ended: boolean;
   interrupted?: boolean;
   endTime?: number;
+  /** Provider error from `turn.ended`; wins over the step fallback. */
+  error?: KimiWireTurnError;
+  /** Fallback error text from a `turn.step.interrupted` record. */
+  stepError?: string;
 }
 
 function parseJson(text: string): unknown {
@@ -108,6 +155,8 @@ export async function parseKimiWireUsage(
    * first `turn.prompt` they are checked for order and identity, never counted.
    */
   let tail: { turnId?: string; promptId?: string; ended: boolean; completed: boolean } | undefined;
+  /** Provider error of the most recently finished turn, when it failed. */
+  let turnError: KimiWireTurnError | undefined;
 
   const acceptTail = (record: WireRecord): boolean => {
     if (!appended) return false;
@@ -159,6 +208,9 @@ export async function parseKimiWireUsage(
         requestCount = 0;
       }
     }
+    const failed = active.error ??
+      (active.stepError !== undefined ? { message: active.stepError } : undefined);
+    if (failed) turnError = failed;
     active = undefined;
   };
 
@@ -190,6 +242,7 @@ export async function parseKimiWireUsage(
       case 'turn.prompt': {
         prompts++;
         finishTurn();
+        turnError = undefined;
         const turnId = turnIdentity(record.turnId);
         const promptId = promptIdentity(record.promptId);
         if ((!turnId && !promptId) ||
@@ -239,10 +292,20 @@ export async function parseKimiWireUsage(
         }
         active.ended = true;
         active.interrupted = record.reason !== undefined && record.reason !== 'completed';
+        const turnFailure = readTurnError(record);
+        if (turnFailure) active.error = turnFailure;
         const time = epochMs.safeParse(record.time);
         // A matching prompt.completed can still supply a missing end timestamp.
         if (time.success) active.endTime = time.data;
         else if (record.time !== undefined) malformed++;
+        break;
+      }
+      case 'turn.step.interrupted': {
+        // Fallback error text; `turn.ended` carries the structured error.
+        if (active && !active.ended && matchesTurn(record, active, true)) {
+          const stepText = turnErrorText(record.message);
+          if (stepText) active.stepError = stepText;
+        }
         break;
       }
       case 'prompt.completed': {
@@ -263,5 +326,11 @@ export async function parseKimiWireUsage(
   }
 
   finishTurn();
-  return { facts, prompts, malformed, partial: partial || !hasMetadata };
+  return {
+    facts,
+    prompts,
+    malformed,
+    partial: partial || !hasMetadata,
+    ...(turnError !== undefined && { turnError }),
+  };
 }
