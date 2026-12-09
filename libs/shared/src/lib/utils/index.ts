@@ -88,6 +88,28 @@ export {
   type LaneLimitVerdict,
   type LaneStopSignal,
 } from './lane-limit-evidence';
+export {
+  BURN_ELEVATED_MIN_USED_PCT,
+  BURN_ELEVATED_RATIO,
+  BURN_HIGH_MIN_USED_PCT,
+  BURN_HIGH_RATIO,
+  BURN_MIN_ELAPSED_FRACTION,
+  deriveLaneBurn,
+  type LaneBurnWindow,
+} from './lane-burn';
+export {
+  DEFAULT_LANE_HEALTH_POLICY,
+  deriveLaneHealth,
+  type DeriveLaneHealthInput,
+  type LaneHealthOutcome,
+  type LaneHealthPolicy,
+} from './lane-health';
+export { laneBillingMode } from './lane-billing';
+export {
+  buildLaneFacts,
+  formatLaneFactsCompact,
+  type BuildLaneFactsInput,
+} from './lane-facts';
 export { flattenSettingsTree } from './settings-tree.utils';
 export {
   normalizeMcpServerUrl,
