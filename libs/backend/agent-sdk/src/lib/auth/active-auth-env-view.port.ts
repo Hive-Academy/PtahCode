@@ -29,6 +29,14 @@ export interface ActiveAuthEnvView {
   get(providerId: string): Readonly<AuthEnv> | null;
 
   /**
+   * The entry of the provider the last successful configure published, or
+   * `null` when that entry has since been dropped (or none was published).
+   * Keyed by what was CONFIGURED, not by the stored provider setting, so a
+   * setting persisted ahead of its configure still reads the live provider.
+   */
+  active(): Readonly<AuthEnv> | null;
+
+  /**
    * Monotonic counter bumped by every change to the view. Include it in a
    * cache key so a republish for the same provider is visible.
    */

@@ -971,15 +971,21 @@ describe('SessionQueryExecutor — cost and capacity follow the active provider 
     expect(read).toHaveBeenCalledTimes(2);
   });
 
-  it('prices unreported with a null-provider proxy route when the active provider has no entry', async () => {
+  // U-1 "keep today's behaviour" (deviation from the plan's pricing guard):
+  // no entry (cold start, failed configure) classifies against an EMPTY env,
+  // as the wiped shared carrier did before the change.
+  it('classifies an empty env when the active provider has no entry (cold start)', async () => {
     const { executor, registry } = makeHarness('ask', () => null);
 
     const result = await executor.executeQuery(makeConfig('no-entry'));
 
-    expect(result.usageCostSource).toBe('unreported');
-    expect(result.capacityRoute).toEqual({ kind: 'proxy', providerId: null });
+    expect(result.usageCostSource).toBe(
+      classifyUsageCostSource({} as AuthEnv),
+    );
+    expect(result.usageCostSource).toBe('reported');
+    expect(result.capacityRoute).toEqual(resolveCapacityRoute({}));
     expect(result.accountingAuthEnv).toEqual({});
-    expect(registry.find('no-entry')?.usageCostSource).toBe('unreported');
+    expect(registry.find('no-entry')?.usageCostSource).toBe('reported');
   });
 
 });

@@ -1143,6 +1143,87 @@ describe('AuthManager', () => {
       expect(activeView.revision()).toBeGreaterThan(before);
     });
 
+    it('keeps the active entry while the same provider reconfigures (review #1)', async () => {
+      const { manager, strategies, activeView } = makeManager({
+        config: { anthropicProviderId: 'openrouter' },
+      });
+      let finish: (r: Awaited<ReturnType<IAuthStrategy['configure']>>) => void =
+        () => undefined;
+      strategies.apiKey.configure
+        .mockResolvedValueOnce({
+          configured: true,
+          details: [],
+          providerEnv: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:4100' },
+        })
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              finish = resolve;
+            }),
+        );
+
+      await manager.configureAuthentication('thirdParty');
+      const pending = manager.configureAuthentication('thirdParty');
+      await new Promise((resolve) => setImmediate(resolve));
+
+      // Mid-configure: the provider's entry is still readable, never null.
+      expect(strategies.apiKey.configure).toHaveBeenCalledTimes(2);
+      expect(activeView.active()).toEqual({
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:4100',
+      });
+
+      finish({
+        configured: true,
+        details: [],
+        providerEnv: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:4200' },
+      });
+      await pending;
+      expect(activeView.active()).toEqual({
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:4200',
+      });
+    });
+
+    it('drops the kept entry when a same-provider reconfigure throws', async () => {
+      const { manager, strategies, activeView } = makeManager();
+      strategies.apiKey.configure
+        .mockResolvedValueOnce({
+          configured: true,
+          details: [],
+          providerEnv: { ANTHROPIC_API_KEY: 'sk-ant-stored' },
+        })
+        .mockRejectedValueOnce(new Error('secret read failed'));
+
+      await manager.configureAuthentication('apiKey');
+      await expect(manager.configureAuthentication('apiKey')).rejects.toThrow(
+        'secret read failed',
+      );
+
+      expect(activeView.get('anthropic')).toBeNull();
+      expect(activeView.active()).toBeNull();
+    });
+
+    it('keeps reading the configured provider when the setting changes before configure (review #2)', async () => {
+      const { manager, strategies, activeView, scopeResolver } = makeManager({
+        config: { anthropicProviderId: 'openrouter' },
+      });
+      strategies.apiKey.configure.mockResolvedValueOnce({
+        configured: true,
+        details: [],
+        providerEnv: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:4100' },
+      });
+
+      await manager.configureAuthentication('thirdParty');
+      // The RPC persists the new provider first; its configure has not run.
+      scopeResolver.read.mockImplementation((key: string) =>
+        key === 'anthropicProviderId' ? 'z-ai' : undefined,
+      );
+
+      expect(activeView.get('z-ai')).toBeNull();
+      expect(activeView.active()).toEqual({
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:4100',
+      });
+    });
+
     it('republishes the configured provider after a tier edit, and nothing when unconfigured', async () => {
       const { manager, strategies, activeView, authEnv } = makeManager();
       manager.republishActiveAuthEnvView();

@@ -1594,14 +1594,17 @@ export class SessionQueryExecutor {
     // Cost authority, pricing env and context-capacity route (U-1): a
     // per-session provider profile, else the ACTIVE provider's published
     // entry, read synchronously and frozen on the record at registration.
-    // `null` means unknown, never direct Anthropic: the record then takes
-    // the registry defaults (`unreported`, null-provider proxy route), so a
-    // missing entry never claims provider-reported dollars. The session's
-    // launch decisions and child env come from the builder's own resolution.
-    const accountingSource: Readonly<AuthEnv> | null =
-      authEnvOverride ?? this.readActiveAuthEnv();
+    // Deviation from the plan's pricing guard ("`null` means unknown, label
+    // it `unreported`"), by user decision U-1 "keep today's behaviour": no
+    // published entry (cold start before the first configure, a provider
+    // change mid-configure, a failed configure) classifies against an EMPTY
+    // env, exactly as the wiped shared carrier did before this change
+    // (`isDirectAnthropic({})`). A resumed session at startup therefore keeps
+    // its direct-Anthropic label instead of freezing `unreported` for life.
+    // The session's launch decisions and child env come from the builder's
+    // own resolution.
     const effectiveAuthEnv: Readonly<AuthEnv> = Object.freeze({
-      ...(accountingSource ?? {}),
+      ...(authEnvOverride ?? this.readActiveAuthEnv() ?? {}),
     });
     const registerKey = sessionConfig?.tabId ?? (sessionId as string);
     const knownRealSessionId = resumeSessionId
@@ -1612,13 +1615,11 @@ export class SessionQueryExecutor {
       sessionConfig || {},
       abortController,
       knownRealSessionId,
-      accountingSource
-        ? {
-            usageCostSource: classifyUsageCostSource(effectiveAuthEnv),
-            authEnv: effectiveAuthEnv,
-          }
-        : undefined,
-      accountingSource ? resolveCapacityRoute(effectiveAuthEnv) : undefined,
+      {
+        usageCostSource: classifyUsageCostSource(effectiveAuthEnv),
+        authEnv: effectiveAuthEnv,
+      },
+      resolveCapacityRoute(effectiveAuthEnv),
     );
     rec.echoesUserMessages = enableFileCheckpointing ?? true;
     const selection = (

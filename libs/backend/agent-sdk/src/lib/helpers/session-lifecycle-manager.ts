@@ -60,7 +60,7 @@ import type {
   WorktreeCreatedCallback,
   WorktreeRemovedCallback,
 } from './worktree-hook-handler';
-import type { IAuthEnvProvider, IModelResolver } from '../auth-env.port';
+import type { IModelResolver } from '../auth-env.port';
 import type { ActiveAuthEnvView } from '../auth/active-auth-env-view.port';
 import {
   SessionRegistry,
@@ -432,8 +432,6 @@ export class SessionLifecycleManager {
      */
     @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW)
     private readonly activeAuthEnvView: ActiveAuthEnvView,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER)
-    private readonly authEnvProvider: IAuthEnvProvider,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_MODEL_RESOLVER)
     private readonly modelResolver: IModelResolver,
     @inject(SDK_TOKENS.SDK_SESSION_END_CALLBACK_REGISTRY)
@@ -498,10 +496,10 @@ export class SessionLifecycleManager {
       this.moduleLoader,
       this.queryOptionsBuilder,
       this.messageFactory,
-      () =>
-        this.activeAuthEnvView.get(
-          this.authEnvProvider.resolveActiveAuth().providerId,
-        ),
+      // The CONFIGURED provider's entry, not the stored setting's: a setting
+      // persisted ahead of its configure, or a failed configure, must not
+      // key a lookup that misses the live provider (review finding 2).
+      () => this.activeAuthEnvView.active(),
       this.queryRunner,
       this.capabilityResolver,
       this.harnessPolicySync,

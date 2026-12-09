@@ -742,11 +742,12 @@ export class SdkQueryRunner {
       authEnv.ANTHROPIC_BASE_URL;
 
     // Resolved against the SAME authEnv the SDK will run with (the one-shot
-    // override when present), so `options.model`, `options.env` and the
-    // identity clarification all name one model.
+    // override when present, else its own resolution's view), so
+    // `options.model`, `options.env` and the identity clarification all name
+    // one model, never the global carrier's.
     const resolvedModel = this.modelService.resolveModelId(
       input.model,
-      input.auth?.env,
+      authEnv,
     );
 
     const systemPrompt = this.buildOneShotSystemPrompt(

@@ -1767,6 +1767,40 @@ describe('SdkQueryRunner — concrete dispatch provenance', () => {
     expect(resolver.scopes).toEqual([{ kind: 'one-shot', providerId: 'claudeCli' }]);
   });
 
+  it("resolves the model against the one-shot's own resolution, not the global carrier (review #4)", async () => {
+    const resolver = fakeProviderEnvResolver(() => ({
+      providerId: 'openrouter',
+      scopeKind: 'one-shot',
+      vars: {
+        ANTHROPIC_BASE_URL: 'https://openrouter.ai/api',
+        ANTHROPIC_AUTH_TOKEN: 'router-token',
+      },
+    }));
+    const envs: (AuthEnv | undefined)[] = [];
+    const h = makeRunner({
+      providerEnvResolver: resolver,
+      resolveModelId: (model, envOverride) => {
+        envs.push(envOverride);
+        if (model !== 'haiku') return model;
+        return envOverride?.ANTHROPIC_AUTH_TOKEN === 'router-token'
+          ? 'gpt-router-1'
+          : 'claude-haiku-4-5';
+      },
+    });
+
+    await h.runner.runOneShot({
+      mode: 'oneShot',
+      cwd: '/work',
+      model: 'haiku',
+      prompt: 'hi',
+      mcpServerRunning: false,
+    });
+
+    expect(envs).toHaveLength(1);
+    expect(envs[0]?.ANTHROPIC_AUTH_TOKEN).toBe('router-token');
+    expect(h.queryFn.mock.calls[0]?.[0].options.model).toBe('gpt-router-1');
+  });
+
   it('reports the concrete model for the curator override and the lane ride-active path', async () => {
     const seen: string[] = [];
     const h = makeRunner({

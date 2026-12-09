@@ -116,4 +116,22 @@ describe('ActiveAuthEnvStore', () => {
     expect(seen).toEqual([...seen].sort((x, y) => x - y));
     expect(new Set(seen).size).toBe(seen.length);
   });
+
+  it('exposes the last published provider as active until it is dropped', () => {
+    const store = new ActiveAuthEnvStore();
+    expect(store.active()).toBeNull();
+    store.publish(A, { ANTHROPIC_BASE_URL: 'https://a.example' });
+    store.publish(B, { ANTHROPIC_BASE_URL: 'https://b.example' });
+    expect(store.active()).toEqual({ ANTHROPIC_BASE_URL: 'https://b.example' });
+
+    // Dropping another provider leaves the active one alone.
+    store.drop(A);
+    expect(store.active()).toEqual({ ANTHROPIC_BASE_URL: 'https://b.example' });
+    store.drop(B);
+    expect(store.active()).toBeNull();
+
+    store.publish(A, { ANTHROPIC_BASE_URL: 'https://a.example' });
+    store.dropAll();
+    expect(store.active()).toBeNull();
+  });
 });

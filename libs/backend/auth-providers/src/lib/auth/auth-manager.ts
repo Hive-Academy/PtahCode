@@ -195,8 +195,8 @@ export class AuthManager
     /**
      * The provider-keyed active view (#1715, B14a), published beside the
      * shared carrier: a frozen copy of the carrier for the configured
-     * provider after each successful configure, dropped when that provider's
-     * strategy is torn down or the configuration fails or is cleared.
+     * provider after each successful configure, dropped when the provider
+     * changes or the configuration fails or is cleared.
      * Optional for the same reason as the resolver above.
      */
     @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW, {
@@ -285,7 +285,7 @@ export class AuthManager
         providerId,
         strategyType,
         operationContext,
-      );
+      ).finally(() => this.dropUnpublishedEntry(providerId));
     // Capture provider and intent at submission, even if settings change while queued.
     const flight = this.configInProgress
       ? this.configInProgress.then(run, run)
@@ -345,6 +345,19 @@ export class AuthManager
   }
 
   /**
+   * After a configure of `providerId` settles, drop that provider's entry
+   * unless the configure published it. A same-provider reconfigure keeps
+   * the old entry while it runs, so an exit that did not configure (a
+   * failure, a throw, a native-runtime return, a missing strategy) must not
+   * leave it behind.
+   */
+  private dropUnpublishedEntry(providerId: string): void {
+    if (this.configuredAuth?.providerId !== providerId) {
+      this.activeAuthEnvView?.drop(providerId);
+    }
+  }
+
+  /**
    * Internal implementation of configureAuthentication (guarded by concurrency mutex above)
    */
   private async doConfigureAuthentication(
@@ -383,8 +396,16 @@ export class AuthManager
         );
       }
       this.activeStrategy = null;
-      // The torn-down strategy's proxy URL is dead, so its entry goes too.
-      if (previousProviderId) this.activeAuthEnvView?.drop(previousProviderId);
+    }
+    // A provider CHANGE drops the previous provider's entry here, whether or
+    // not a strategy was active (the carrier was wiped above either way). A
+    // same-provider reconfigure keeps its entry until this configure resolves,
+    // so a session registered meanwhile still reads the provider it will run
+    // on: success overwrites the entry, and every other exit drops it (see
+    // `dropUnpublishedEntry`). The entry only labels cost and capacity; no
+    // launch reads its (possibly torn-down) proxy URL.
+    if (previousProviderId && previousProviderId !== providerId) {
+      this.activeAuthEnvView?.drop(previousProviderId);
     }
 
     if (nativeReturn) {
