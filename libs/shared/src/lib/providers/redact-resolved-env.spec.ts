@@ -105,6 +105,16 @@ describe('redactProviderEnvEntry', () => {
 });
 
 describe('redactEnvValues', () => {
+  it.each(["'", '"'])('removes abbreviated Node payloads and free-standing prefixes', (quote) => {
+    const value = 'a'.repeat(300) + '\0';
+    const prefix = value.slice(0, 127);
+    const field = `options.env[${quote}anthropic_api_key${quote}]`;
+    const message = `${field} is invalid. Received '${prefix}...' (truncated)\n  at spawn`;
+    const env = { ANTHROPIC_API_KEY: value };
+    expect(redactEnvValues(message, env)).toBe(field + ' is invalid. Received [redacted]\n  at spawn');
+    expect(redactEnvValues(prefix + '...', env)).toBe('[redacted]...');
+  });
+
   it('removes every credential value from free text', () => {
     const env = sentinelEnv();
     const text = `spawn failed: ${SENTINEL} / ${ROUTE}`;

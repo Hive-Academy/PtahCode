@@ -24,6 +24,14 @@ describe('sanitizeToolInput provider env', () => {
     expect(env['NODE_ENV']).toBe('production');
   });
 
+  it.each([
+    ["ANTHROPIC_API_KEY=\"\"'private-credential' env", 'ANTHROPIC_API_KEY=[redacted] env'],
+    [String.raw`ANTHROPIC_API_KEY=abc\ def rest`, 'ANTHROPIC_API_KEY=[redacted] rest'],
+    ["ANTHROPIC_BASE_URL='https://'gw.example/path", 'ANTHROPIC_BASE_URL=[host gw.example]'],
+  ])('masks the complete provider shell word', (command, expected) => {
+    expect(sanitizeToolInput({ command })['command']).toBe(expected);
+  });
+
   it('flags a command that sets ANTHROPIC_BASE_URL', () => {
     const out = sanitizeToolInput({
       command: "ANTHROPIC_BASE_URL=https://x.example/p?k=fixture CODEX_HOME='private path' claude -p hi",

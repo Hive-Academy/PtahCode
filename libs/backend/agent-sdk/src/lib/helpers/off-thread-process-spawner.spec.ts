@@ -555,6 +555,11 @@ describe('OffThreadProcessSpawner', () => {
   });
 
   describe('spawn failure', () => {
+    const credentialCases = [
+      { value: 'fixture-credential\0tail', prefix: 'fixture-credential' },
+      { value: 'a'.repeat(300) + '\0', prefix: 'a'.repeat(16) },
+    ];
+
     it('emits an error carrying code ENOENT for a missing executable', async () => {
       // The SDK's spawn-failure classifier reads `error.code` to decide whether
       // to report "Claude Code executable not found" rather than a generic
@@ -569,11 +574,10 @@ describe('OffThreadProcessSpawner', () => {
 
     // #1715 B15 / R4: Node's own env validation quotes the value it refused,
     // and the worker forwards that message. The sentinel must not survive.
-    it('removes a credential value the spawn error quotes (worker path)', async () => {
-      const sentinel = 'sk-ant-B15SENTINEL0123456789';
+    it.each(credentialCases)('removes a credential value the spawn error quotes (worker path)', async ({ value, prefix }) => {
       const child = spawner.spawn(
         spawnOptions([], {
-          env: { ...process.env, ANTHROPIC_API_KEY: `${sentinel}\u0000tail` },
+          env: { ...process.env, ANTHROPIC_API_KEY: value },
         }),
       );
 
@@ -582,8 +586,8 @@ describe('OffThreadProcessSpawner', () => {
         'ERR_INVALID_ARG_VALUE',
       );
       expect(error.message).toContain('ANTHROPIC_API_KEY');
-      expect(error.message).not.toContain(sentinel);
-      expect(String(error.stack)).not.toContain(sentinel);
+      expect(error.message).not.toContain(prefix);
+      expect(String(error.stack)).not.toContain(prefix);
     });
 
     it('forwards a redacted copy of a frozen inline spawn failure', async () => {
@@ -600,14 +604,13 @@ describe('OffThreadProcessSpawner', () => {
       expect(error).toHaveProperty('code', 'EINVAL');
     });
 
-    it('removes a credential value the spawn error quotes (inline path)', () => {
+    it.each(credentialCases)('removes a credential value the spawn error quotes (inline path)', ({ value, prefix }) => {
       process.env['PTAH_SDK_INLINE_SPAWN'] = '1';
-      const sentinel = 'sk-ant-B15SENTINEL0123456789';
       let thrown: unknown;
       try {
         spawner.spawn(
           spawnOptions([], {
-            env: { ...process.env, ANTHROPIC_API_KEY: `${sentinel}\u0000tail` },
+            env: { ...process.env, ANTHROPIC_API_KEY: value },
           }),
         );
       } catch (error: unknown) {
@@ -616,8 +619,8 @@ describe('OffThreadProcessSpawner', () => {
 
       // Node's TypeError comes from another realm than Jest's `Error`.
       expect((thrown as Error).message).toContain('ANTHROPIC_API_KEY');
-      expect((thrown as Error).message).not.toContain(sentinel);
-      expect(String((thrown as Error).stack)).not.toContain(sentinel);
+      expect((thrown as Error).message).not.toContain(prefix);
+      expect(String((thrown as Error).stack)).not.toContain(prefix);
     });
   });
 

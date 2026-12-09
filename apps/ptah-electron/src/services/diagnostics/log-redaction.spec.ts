@@ -50,7 +50,11 @@ describe('redactSecrets provider env names', () => {
     ["export ANTHROPIC_BASE_URL='https://u:k@host'", "export ANTHROPIC_BASE_URL='[host host]'"],
     ['ANTHROPIC_BASE_URL=https://h/p?a=1&k=SECRET#x,y;z', 'ANTHROPIC_BASE_URL=[host h]'],
     [String.raw`CLAUDE_CONFIG_DIR="C:\Users\dev\My Configs\.claude"`, 'CLAUDE_CONFIG_DIR="[REDACTED]"'],
-    ['ANTHROPIC_API_KEY:\nnext', 'ANTHROPIC_API_KEY:\nnext'],
+    ["ANTHROPIC_API_KEY=\"\"'private-credential' env", 'ANTHROPIC_API_KEY=[REDACTED] env'],
+    [String.raw`ANTHROPIC_API_KEY=abc\ def rest`, 'ANTHROPIC_API_KEY=[REDACTED] rest'],
+    ["ANTHROPIC_BASE_URL='https://'gw.example/path", 'ANTHROPIC_BASE_URL=[host gw.example]'],
+    ['ANTHROPIC_API_KEY:\nnext', 'ANTHROPIC_API_KEY:\n[REDACTED]'],
+    ['password:\n  my-credential-value', 'password:\n  [REDACTED]'],
     [JSON.stringify({ CODEX_HOME: 'before"after' }), '{"CODEX_HOME":"[REDACTED]"}'],
   ])('redacts the complete assignment in %s', (input, expected) => {
     expect(redactSecrets(input)).toBe(expected);

@@ -149,7 +149,11 @@ const namesPattern = providerIdentityEnvNames()
   .map((name) => name.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&'))
   .join('|');
 const assignment = new RegExp(
-  String.raw`(?<!\w)(${namesPattern})([ \t]*[=:][ \t]*)("(?:\\.|[^"\\])*"|'[^']*'|\S+)`,
+  String.raw`(?<!\w)(${namesPattern})([ \t]*[=:]\s*)((?:"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'[^']*(?:'|$)|\\[\s\S]?|[^\s"'\\])+)`,
+  'gi',
+);
+const receivedPayload = new RegExp(
+  String.raw`(options\.env\[(["'])(?:${namesPattern})\2\][^\r\n]*?\bReceived)\b[^\r\n]*`,
   'gi',
 );
 const jsonField = new RegExp(
@@ -172,8 +176,10 @@ export function redactProviderEnvAssignments(text: string, placeholder = REDACTE
     }
     return `"${name}"${separator}"${replacement(name, value)}"`;
   }).replace(assignment, (_match, name: string, separator: string, literal: string) => {
-    const quote = /^["']/.test(literal) ? literal[0] : '';
-    const value = quote ? literal.slice(1, -1) : literal;
+    const quote = /^(?:"(?:\\[\s\S]|[^"\\])*"|'[^']*')$/.test(literal) ? literal[0] : '';
+    const value = literal.replace(/'([^']*)'|"((?:\\[\s\S]|[^"\\])*)"|\\([\s\S])/g,
+      (_segment, single?: string, double?: string, escaped?: string) =>
+        single ?? double?.replace(/\\\n/g, '').replace(/\\(["\\$\x60])/g, '$1') ?? escaped ?? '');
     return `${name}${separator}${quote}${replacement(name, value)}${quote}`;
   });
 }
@@ -191,7 +197,8 @@ export function redactEnvValues(
   text: string,
   env: Readonly<Record<string, string | undefined>> | undefined,
 ): string {
-  if (!env || text.length === 0) return text;
+  let redacted = text.replace(receivedPayload, '$1 ' + REDACTED_ENV_VALUE);
+  if (!env || !redacted) return redacted;
   const secrets = providerIdentityEnvNames();
   const values: string[] = [];
   for (const [key, value] of Object.entries(env)) {
@@ -220,9 +227,22 @@ export function redactEnvValues(
   }
   // Longest first, so a value that contains another is removed whole.
   values.sort((a, b) => b.length - a.length);
-  let redacted = text;
   for (const value of values) {
-    redacted = redacted.split(value).join(REDACTED_ENV_VALUE);
+    if (value.length < 16) {
+      redacted = redacted.split(value).join(REDACTED_ENV_VALUE);
+      continue;
+    }
+    // Node may abbreviate an inspected value. Consume the entire matching prefix.
+    const prefix = value.slice(0, 16);
+    let start = 0;
+    let result = '';
+    for (let index = redacted.indexOf(prefix); index !== -1; index = redacted.indexOf(prefix, start)) {
+      let length = prefix.length;
+      while (length < value.length && redacted[index + length] === value[length]) length++;
+      result += redacted.slice(start, index) + REDACTED_ENV_VALUE;
+      start = index + length;
+    }
+    redacted = result + redacted.slice(start);
   }
   return redacted;
 }
