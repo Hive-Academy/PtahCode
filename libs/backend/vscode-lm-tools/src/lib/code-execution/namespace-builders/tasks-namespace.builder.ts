@@ -195,6 +195,14 @@ export interface TasksNamespaceDependencies extends TaskCloseOutDeps {
    * `ptah_task_get` then carries no `endHook` field.
    */
   getEndHookReader?: () => TaskEndRunReaderLike | undefined;
+  /**
+   * The worktree path the caller session is linked to, or `null`
+   * (D15, 0f.7). Receives the raw caller id `create`/`update` got, possibly
+   * absent or a native tab id; the binding resolves it to the canonical
+   * session. Optional: hosts without a session-organization store omit it,
+   * which leaves the default-root guard inactive.
+   */
+  getSessionWorktree?: (callerSessionId: string | undefined) => string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -924,9 +932,50 @@ export function buildTasksNamespace(
     }
   };
 
+  const canonicalPath = async (value: string): Promise<string> => {
+    const resolved = normalize(await realpath(value));
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+
+  /**
+   * D15 default-root guard (0f.7): the worktree the caller session is linked
+   * to, when that worktree is not the workspace root — i.e. a mutation that
+   * omits `worktreePath` would land in the wrong tree. `null` means the guard
+   * is inactive: no `getSessionWorktree` (store unbound on VS Code / CLI), no
+   * linked worktree, the session already works in the root, or either path
+   * cannot be resolved on disk.
+   */
+  const requiredWorktreeFor = async (
+    workspaceRoot: string,
+    callerSessionId: string | undefined,
+  ): Promise<string | null> => {
+    if (!deps.getSessionWorktree) return null;
+    let sessionWorktree: string | null;
+    try {
+      sessionWorktree = deps.getSessionWorktree(callerSessionId);
+    } catch {
+      // degradation-audit: optional-capability - the session lookup is an
+      // advisory guard; a failing store must not block the write itself.
+      return null;
+    }
+    if (!sessionWorktree) return null;
+    try {
+      const [session, root] = await Promise.all([
+        canonicalPath(sessionWorktree),
+        canonicalPath(workspaceRoot),
+      ]);
+      return session === root ? null : sessionWorktree;
+    } catch {
+      // degradation-audit: optional-capability - a linked worktree that is no
+      // longer on disk cannot receive the write either; the guard stands down.
+      return null;
+    }
+  };
+
   const ready = async (
     worktreePath?: string,
     createContext?: TaskCreateReadinessContext,
+    mutation?: { callerSessionId?: string },
   ): Promise<ReadyResult> => {
     const trace: ReadinessTrace = { step: undefined, durationsMs: {} };
     const pastDeadline = (): boolean =>
@@ -937,6 +986,18 @@ export function buildTasksNamespace(
       if (!workspaceRoot) {
         return { ok: false, error: 'No workspace is open.' };
       }
+      if (worktreePath === undefined && mutation && deps.getSessionWorktree) {
+        const required = await timedStep(trace, 'realpath', () =>
+          requiredWorktreeFor(workspaceRoot, mutation.callerSessionId),
+        );
+        if (required) {
+          return {
+            ok: false,
+            code: 'WORKTREE_REQUIRED',
+            error: `This session works in ${required}. Pass worktreePath: '${required}'.`,
+          };
+        }
+      }
       let root = workspaceRoot;
       if (worktreePath !== undefined) {
         try {
@@ -944,10 +1005,7 @@ export function buildTasksNamespace(
             if (createContext && pastDeadline()) {
               throw readinessTimeout(createContext, trace.step);
             }
-            const resolved = normalize(await realpath(value));
-            return process.platform === 'win32'
-              ? resolved.toLowerCase()
-              : resolved;
+            return canonicalPath(value);
           };
           const [requested, canonicalRoot] = await timedStep(
             trace,
@@ -1130,10 +1188,11 @@ export function buildTasksNamespace(
       const now = Date.now();
       const preClaimDeadlineMs = now + TASK_CREATE_PRE_CLAIM_BUDGET_MS;
       const responseDeadlineMs = now + TASK_CREATE_RESPONSE_BUDGET_MS;
-      const context = await ready(parsed.data.worktreePath, {
-        requestId,
-        preClaimDeadlineMs,
-      });
+      const context = await ready(
+        parsed.data.worktreePath,
+        { requestId, preClaimDeadlineMs },
+        { callerSessionId },
+      );
       if (!context.ok) {
         return {
           ok: false,
@@ -1218,8 +1277,16 @@ export function buildTasksNamespace(
           code: 'INVALID_ARGS',
         };
       }
-      const context = await ready(parsed.data.worktreePath);
-      if (!context.ok) return { ok: false, error: context.error };
+      const context = await ready(parsed.data.worktreePath, undefined, {
+        callerSessionId,
+      });
+      if (!context.ok) {
+        return {
+          ok: false,
+          error: context.error,
+          ...(context.code ? { code: context.code } : {}),
+        };
+      }
       if (!context.writer) {
         return {
           ok: false,

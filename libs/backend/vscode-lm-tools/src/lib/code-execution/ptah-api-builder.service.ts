@@ -1044,6 +1044,8 @@ export class PtahAPIBuilder {
           getIndex: () => this.taskIndex,
           getWorkspaceRoot: () => this.getWorkspaceRoot(),
           getEndHookReader: () => this.taskEndRunReader,
+          getSessionWorktree: (callerSessionId) =>
+            this.resolveCallerWorktreePath(callerSessionId),
           getCloseOutService: () => this.taskCloseOutService,
           getRepoId: () =>
             this.taskEndDetector?.cachedRepoId(this.getWorkspaceRoot()) ?? null,
@@ -1446,6 +1448,40 @@ export class PtahAPIBuilder {
         `[PtahAPIBuilder] Task-creation session link failed for task ${event.taskId}`,
         error,
       );
+    }
+  }
+
+  /**
+   * The worktree the calling session is linked to, for the tasks namespace's
+   * D15 default-root guard (0f.7). Resolves the caller to its canonical
+   * session id from the request context (the raw id is a fallback: it can be
+   * absent or a native tab id the store does not key rows by) and reads the
+   * row under the same normalized root `linkTaskForCaller` uses. Store
+   * unbound (VS Code / CLI) or no row → `null`, which disables the guard.
+   */
+  private resolveCallerWorktreePath(
+    callerSessionId: string | undefined,
+  ): string | null {
+    const store = this.taskSessionStore;
+    if (!store) return null;
+    try {
+      const sessionId =
+        this.resolveCallerLiveSessionId() ?? (callerSessionId?.trim() || undefined);
+      if (!sessionId) return null;
+      const sessionRoot = this.resolveSessionWorkspaceRoot();
+      if (!sessionRoot) return null;
+      return (
+        store.getOrganization(normalizeWorkspaceRoot(sessionRoot), sessionId)
+          ?.worktreePath ?? null
+      );
+    } catch (error: unknown) {
+      // degradation-audit: reported - debug-logged; the guard stands down
+      // rather than refusing a task write over a failed lookup.
+      this.logger.debug(
+        '[PtahAPIBuilder] Caller worktree lookup for the task guard failed',
+        error,
+      );
+      return null;
     }
   }
 

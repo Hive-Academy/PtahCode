@@ -37,6 +37,7 @@ import {
   type ExecGitFn,
 } from '../git-task-folder-visibility.service';
 import { TaskLinkResolver } from '../task-link-resolver';
+import { SiblingTaskReader } from '../sibling-task-reader';
 import { GitMergedEvidenceService } from '../git-evidence/git-merged-evidence.service';
 import { TASK_SPECS_TOKENS } from './tokens';
 import {
@@ -141,6 +142,10 @@ export function registerTaskSpecsServices(
   // Session task links (TASK_2026_2412 S1): one resolver for `session:list` and
   // `session:getOrganization`, so the sidebar and the inspector agree.
   container.registerSingleton(TASK_SPECS_TOKENS.TASK_LINK_RESOLVER, TaskLinkResolver);
+
+  // Sibling-worktree board rows (TASK_2026_2412 0f): reads other worktrees'
+  // carriers through the visibility seam above; never touches the index.
+  container.registerSingleton(TASK_SPECS_TOKENS.SIBLING_TASK_READER, SiblingTaskReader);
 
   // Doctor batch (TASK_2026_2412 0c). The git port defaults to the null object
   // that refuses every step; the Electron composition root rebinds it. Like the

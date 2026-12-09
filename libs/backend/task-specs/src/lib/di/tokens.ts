@@ -34,6 +34,8 @@ export const TASK_SPECS_TOKENS = {
   TASK_HYGIENE_BATCH: Symbol.for('TaskSpecsHygieneBatch'),
   /** GitMergedEvidenceService — read-only merged evidence from git history (0b/0d). */
   GIT_MERGED_EVIDENCE: Symbol.for('TaskSpecsGitMergedEvidence'),
+  /** SiblingTaskReader — board rows for tasks held only by sibling worktrees (0f). Read-only, index-free. */
+  SIBLING_TASK_READER: Symbol.for('TaskSpecsSiblingTaskReader'),
 } as const;
 
 export type TaskSpecsDIToken = keyof typeof TASK_SPECS_TOKENS;

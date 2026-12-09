@@ -476,6 +476,17 @@ export interface TasksBoardResult {
   excluded: ExcludedTaskFolder[];
   excludedCount: number;
   specsDirExists: boolean;
+  /**
+   * Tasks that exist only in another registered worktree of the open
+   * repository (TASK_2026_2412 0f.1). Each row carries `worktree`; they are
+   * read from disk on every board load and never enter the open root's index,
+   * so the reconciler, sweep and hygiene batches never see them (0f.6).
+   *
+   * Optional on the wire: this host always sends it (empty when there is no
+   * sibling), but a payload from an older host omits it, and a consumer must
+   * read that as "no siblings".
+   */
+  siblings?: TaskSpecSummary[];
 }
 
 // ---------------------------------------------------------------------------

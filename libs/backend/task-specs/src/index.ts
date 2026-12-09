@@ -109,6 +109,10 @@ export {
   type WorktreeTaskFolders,
 } from './lib/task-folder-visibility.port';
 export { GitTaskFolderVisibility } from './lib/git-task-folder-visibility.service';
+export {
+  SiblingTaskReader,
+  type SiblingBoardView,
+} from './lib/sibling-task-reader';
 
 // Session task link resolution (TASK_2026_2412 S1).
 export {

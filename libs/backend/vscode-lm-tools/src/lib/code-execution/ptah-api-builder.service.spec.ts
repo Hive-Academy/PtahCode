@@ -2058,4 +2058,69 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
 
     expect(() => fire(onTaskCreated, { taskId: TASK_ID })).not.toThrow();
   });
+
+  describe('getSessionWorktree binding (D15, 0f.7)', () => {
+    type Lookup = (callerSessionId: string | undefined) => string | null;
+
+    function getSessionWorktree(
+      sessionManager: ReturnType<typeof makeSessionManager>,
+      taskSessionStore: Parameters<typeof getOnTaskCreated>[2],
+    ): Lookup {
+      getOnTaskCreated(sessionManager, makeRecorder(), taskSessionStore);
+      const deps = jest.mocked(namespaceBuilders.buildTasksNamespace).mock
+        .calls.at(-1)?.[0] as { getSessionWorktree?: Lookup } | undefined;
+      const lookup = deps?.getSessionWorktree;
+      if (!lookup) throw new Error('getSessionWorktree was not wired');
+      return lookup;
+    }
+
+    function lookUp(lookup: Lookup, callerSessionId?: string): string | null {
+      return runWithMcpRequestContext({ callerSessionId: TAB_ID }, () =>
+        lookup(callerSessionId),
+      );
+    }
+
+    it('reads the caller canonical session row under the normalized session root', () => {
+      const taskSessionStore = {
+        listTaskLinks: jest.fn().mockReturnValue([]),
+        getOrganization: jest.fn().mockReturnValue({ worktreePath: WORKTREE_ROOT }),
+      };
+      const lookup = getSessionWorktree(makeCallerSessionManager(SDK_ID), taskSessionStore);
+
+      expect(lookUp(lookup, TAB_ID)).toBe(WORKTREE_ROOT);
+      expect(lookUp(lookup)).toBe(WORKTREE_ROOT);
+      expect(taskSessionStore.getOrganization).toHaveBeenCalledWith(
+        normalizeWorkspaceRoot(MAIN_ROOT),
+        SDK_ID,
+      );
+      expect(taskSessionStore.getOrganization).not.toHaveBeenCalledWith(
+        expect.anything(),
+        TAB_ID,
+      );
+    });
+
+    it('returns null when the session has no worktree row', () => {
+      const lookup = getSessionWorktree(makeCallerSessionManager(SDK_ID), {
+        listTaskLinks: jest.fn().mockReturnValue([]),
+        getOrganization: jest.fn().mockReturnValue(null),
+      });
+      expect(lookUp(lookup, TAB_ID)).toBeNull();
+    });
+
+    it('returns null when the store is unbound (VS Code / CLI)', () => {
+      const lookup = getSessionWorktree(makeCallerSessionManager(SDK_ID), undefined);
+      expect(lookUp(lookup, TAB_ID)).toBeNull();
+    });
+
+    it('returns null instead of throwing when the store fails', () => {
+      const lookup = getSessionWorktree(makeCallerSessionManager(SDK_ID), {
+        listTaskLinks: jest.fn().mockReturnValue([]),
+        getOrganization: jest.fn().mockImplementation(() => {
+          throw new Error('sqlite connection closed');
+        }),
+      });
+      expect(() => lookUp(lookup, TAB_ID)).not.toThrow();
+      expect(lookUp(lookup, TAB_ID)).toBeNull();
+    });
+  });
 });
