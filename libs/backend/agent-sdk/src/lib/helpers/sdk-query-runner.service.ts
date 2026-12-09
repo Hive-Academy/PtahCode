@@ -89,7 +89,12 @@ import {
 } from './sdk-query-options-builder';
 import type { IProviderEnvResolver } from '../auth/provider-env-resolver.port';
 import type { IAuthEnvProvider } from '../auth-env.port';
-import { composeChildEnv } from './compose-child-env';
+import {
+  ambientRoutingNotice,
+  composeChildEnv,
+  describeAmbientRouting,
+  shouldReportAmbientRouting,
+} from './compose-child-env';
 import { AmbientEnvSeed } from './ambient-env-seed';
 import { authViewOf } from './auth-view';
 import { PTAH_CORE_SYSTEM_PROMPT } from '../prompt-harness';
@@ -732,6 +737,15 @@ export class SdkQueryRunner {
   ): SdkQueryOptions & { model: string } {
     const ambientSeed =
       this.ambientEnvSeed ?? new AmbientEnvSeed({}, process.platform);
+    // D-016's visible diagnostic for the composed child below: report, never
+    // remove.
+    const routing = ambientRoutingNotice(ambientSeed, resolvedProviderEnv);
+    if (routing && shouldReportAmbientRouting(routing, 'one-shot')) {
+      this.logger.warn(
+        `${SERVICE_TAG} ${describeAmbientRouting(routing, 'one-shot')}`,
+        { host: routing.host, source: routing.source },
+      );
+    }
     // The one-shot's own env: its explicit override, else the auth view of
     // its own resolution (B14b) — never a process-global value.
     const authEnv: AuthEnv =

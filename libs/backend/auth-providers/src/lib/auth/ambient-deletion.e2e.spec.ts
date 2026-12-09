@@ -259,6 +259,34 @@ describe('ambient credential deletion (end to end)', () => {
     });
   });
 
+  // #1715 B15: the configure path logs its env summary; no logger call may
+  // receive the key itself, nor the full base URL (host only).
+  it('logs no credential value and only the base URL host while configuring', async () => {
+    const { manager, resolver } = startHost({
+      ANTHROPIC_API_KEY: K,
+      ANTHROPIC_BASE_URL: GATEWAY,
+    });
+    await manager.configureAuthentication('apiKey');
+    await resolver.resolve(chatScope);
+
+    const calls = (['debug', 'info', 'warn', 'error'] as const).flatMap(
+      (method) => jest.mocked(Logger.prototype[method]).mock.calls as unknown[][],
+    );
+    expect(calls.length).toBeGreaterThan(0);
+    const logged = calls
+      .map((args) =>
+        args
+          .map((arg: unknown) =>
+            arg instanceof Error ? `${arg.message} ${arg.stack}` : JSON.stringify(arg),
+          )
+          .join(' '),
+      )
+      .join('\n');
+    expect(logged).not.toContain(K);
+    expect(logged).not.toContain(GATEWAY);
+    expect(logged).toContain('[AuthManager] Env summary');
+  });
+
   it('keeps ANTHROPIC_BASE_URL: the seed refuses to forget it and a refresh keeps it', async () => {
     const { seed, invalidator, resolver, manager } = startHost({
       ANTHROPIC_API_KEY: K,

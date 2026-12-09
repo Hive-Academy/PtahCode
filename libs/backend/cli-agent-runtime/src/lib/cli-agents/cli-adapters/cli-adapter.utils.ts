@@ -29,8 +29,12 @@ import {
   emptyResolvedProviderEnv,
   renderLaneToolTable,
 } from '@ptah-extension/shared';
-import type { AmbientEnvSeed } from '@ptah-extension/agent-sdk';
+import type {
+  AmbientEnvSeed,
+  AmbientRoutingNotice,
+} from '@ptah-extension/agent-sdk';
 import {
+  ambientRoutingNotice,
   composeChildEnv,
   sharedAmbientEnvSeed,
 } from '@ptah-extension/agent-sdk';
@@ -455,6 +459,17 @@ export function cliLaneBaseEnv(
   // `CLI_NO_COLOR_ENV` holds only strings, so the result is still positive —
   // the one place that is true by inspection rather than by the signature.
   return applyLaneEnvOver(base, CLI_NO_COLOR_ENV) as Record<string, string>;
+}
+
+/**
+ * Whether {@link cliLaneBaseEnv} carries the user's own `ANTHROPIC_BASE_URL`
+ * (D-016's visible diagnostic). Describes the base only: a lane's own
+ * resolved route, applied over the base, still wins. Never removes anything.
+ */
+export function laneAmbientRoutingNotice(
+  seed: AmbientEnvSeed = sharedAmbientEnvSeed(),
+): AmbientRoutingNotice | null {
+  return ambientRoutingNotice(seed, LANE_BASE_NO_RESOLUTION);
 }
 
 /**

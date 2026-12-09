@@ -555,6 +555,11 @@ describe('OffThreadProcessSpawner', () => {
   });
 
   describe('spawn failure', () => {
+    const credentialCases = [
+      { value: 'fixture-credential\0tail', prefix: 'fixture-credential' },
+      { value: 'a'.repeat(300) + '\0', prefix: 'a'.repeat(16) },
+    ];
+
     it('emits an error carrying code ENOENT for a missing executable', async () => {
       // The SDK's spawn-failure classifier reads `error.code` to decide whether
       // to report "Claude Code executable not found" rather than a generic
@@ -565,6 +570,57 @@ describe('OffThreadProcessSpawner', () => {
 
       const error = await waitForError(child);
       expect((error as Error & { code?: string }).code).toBe('ENOENT');
+    });
+
+    // #1715 B15 / R4: Node's own env validation quotes the value it refused,
+    // and the worker forwards that message. The sentinel must not survive.
+    it.each(credentialCases)('removes a credential value the spawn error quotes (worker path)', async ({ value, prefix }) => {
+      const child = spawner.spawn(
+        spawnOptions([], {
+          env: { ...process.env, ANTHROPIC_API_KEY: value },
+        }),
+      );
+
+      const error = await waitForError(child);
+      expect((error as Error & { code?: string }).code).toBe(
+        'ERR_INVALID_ARG_VALUE',
+      );
+      expect(error.message).toContain('ANTHROPIC_API_KEY');
+      expect(error.message).not.toContain(prefix);
+      expect(String(error.stack)).not.toContain(prefix);
+    });
+
+    it('forwards a redacted copy of a frozen inline spawn failure', async () => {
+      process.env['PTAH_SDK_INLINE_SPAWN'] = '1';
+      const location = '/private/fixture';
+      const child = spawner.spawn(spawnOptions(['-e', ''], { env: { CODEX_HOME: location } }));
+      const result = jest.mocked(childProcess.spawn).mock.results.at(-1);
+      if (result?.type !== 'return') throw new Error('expected inline child');
+      const received = waitForError(child);
+      result.value.emit('error', Object.freeze(Object.assign(new Error(location), { code: 'EINVAL' })));
+      const error = await received;
+      expect(error.message).toBe('[redacted]');
+      expect(error.stack).not.toContain(location);
+      expect(error).toHaveProperty('code', 'EINVAL');
+    });
+
+    it.each(credentialCases)('removes a credential value the spawn error quotes (inline path)', ({ value, prefix }) => {
+      process.env['PTAH_SDK_INLINE_SPAWN'] = '1';
+      let thrown: unknown;
+      try {
+        spawner.spawn(
+          spawnOptions([], {
+            env: { ...process.env, ANTHROPIC_API_KEY: value },
+          }),
+        );
+      } catch (error: unknown) {
+        thrown = error;
+      }
+
+      // Node's TypeError comes from another realm than Jest's `Error`.
+      expect((thrown as Error).message).toContain('ANTHROPIC_API_KEY');
+      expect((thrown as Error).message).not.toContain(prefix);
+      expect(String((thrown as Error).stack)).not.toContain(prefix);
     });
   });
 

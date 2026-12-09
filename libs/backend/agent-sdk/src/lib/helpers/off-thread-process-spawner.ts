@@ -103,6 +103,7 @@ import {
   scheduleWindowsOrphanCleanup,
   type OrphanCleanupDependencies,
 } from '@ptah-extension/platform-core';
+import { redactEnvValues } from '@ptah-extension/shared';
 
 const SERVICE_TAG = '[OffThreadProcessSpawner]';
 
@@ -233,13 +234,51 @@ const parseCommand = (
   }
 )._parse;
 
-function rebuildError(message: WorkerErrorMessage): Error {
-  const error: SpawnFailure = new Error(message.message);
+/**
+ * Rebuild a worker's flattened error, with every provider credential value
+ * from the spawn's own env removed from its text (#1715, B15 / R4). Node's
+ * spawn validation can quote an env value in its message (the null-byte
+ * check does), and this error is logged and handed to the SDK.
+ */
+function rebuildError(
+  message: WorkerErrorMessage,
+  env: Readonly<Record<string, string | undefined>>,
+): Error {
+  const error: SpawnFailure = new Error(redactEnvValues(message.message, env));
   if (message.code !== undefined) error.code = message.code;
   if (message.errno !== undefined) error.errno = message.errno;
   if (message.syscall !== undefined) error.syscall = message.syscall;
-  if (message.path !== undefined) error.path = message.path;
+  if (message.path !== undefined) error.path = redactEnvValues(message.path, env);
   return error;
+}
+
+/**
+ * The inline counterpart of {@link rebuildError}: scrub an error raised by
+ * `child_process.spawn` in place, so its `code` and identity survive for the
+ * SDK's spawn-failure classifier.
+ */
+function scrubSpawnError(
+  error: unknown,
+  env: Readonly<Record<string, string | undefined>>,
+): unknown {
+  if (typeof error !== 'object' || error === null || !('message' in error)) return error;
+  const target = error as SpawnFailure;
+  if (typeof target.message !== 'string') return error;
+  const message = redactEnvValues(target.message, env);
+  const stack = typeof target.stack === 'string' ? redactEnvValues(target.stack, env) : undefined;
+  try {
+    target.message = message;
+    if (stack !== undefined) target.stack = stack;
+    return error;
+  } catch {
+    const copy: SpawnFailure = new Error(message);
+    if (stack !== undefined) copy.stack = stack;
+    copy.code = target.code;
+    copy.errno = target.errno;
+    copy.syscall = target.syscall;
+    if (target.path) copy.path = redactEnvValues(target.path, env);
+    return copy;
+  }
 }
 
 /**
@@ -545,10 +584,10 @@ class WorkerBackedProcess
       }
       case 'error': {
         if (message.code === 'TREE_KILL_FAILED') {
-          this.logger.error(`${SERVICE_TAG} Worker process tree kill failed`, rebuildError(message));
+          this.logger.error(`${SERVICE_TAG} Worker process tree kill failed`, rebuildError(message, this.plan.env));
           return;
         }
-        this.fail(rebuildError(message));
+        this.fail(rebuildError(message, this.plan.env));
         return;
       }
       default:
@@ -749,6 +788,7 @@ class InlineProcess
   constructor(
     private readonly child: childProcess.ChildProcess,
     stdioMode: StdioMode,
+    env: SpawnPlan['env'],
     private readonly logger: Logger,
     private readonly detached: boolean,
     private readonly cleanupOrphanDescendants: boolean,
@@ -788,7 +828,7 @@ class InlineProcess
       this.emit('close', code, signal);
     });
     child.on('error', (error: Error) => {
-      this.emit('error', error);
+      this.emit('error', scrubSpawnError(error, env));
     });
   }
 
@@ -1102,18 +1142,23 @@ export class OffThreadProcessSpawner implements IProcessSpawner {
       throw refused;
     }
     const rootStartedAt = this.orphanCleanup.now();
-    const child = childProcess.spawn(plan.command, [...plan.args], {
-      cwd: plan.cwd,
-      env: plan.env,
-      stdio:
-        plan.stdioMode === 'ignore'
-          ? ['ignore', 'ignore', 'ignore']
-          : ['pipe', 'pipe', plan.stderrMode === 'ignore' ? 'ignore' : 'pipe'],
-      signal: plan.signal,
-      windowsHide: plan.windowsHide,
-      detached: plan.detached,
-      windowsVerbatimArguments: plan.windowsVerbatimArguments,
-    });
+    let child: childProcess.ChildProcess;
+    try {
+      child = childProcess.spawn(plan.command, [...plan.args], {
+        cwd: plan.cwd,
+        env: plan.env,
+        stdio:
+          plan.stdioMode === 'ignore'
+            ? ['ignore', 'ignore', 'ignore']
+            : ['pipe', 'pipe', plan.stderrMode === 'ignore' ? 'ignore' : 'pipe'],
+        signal: plan.signal,
+        windowsHide: plan.windowsHide,
+        detached: plan.detached,
+        windowsVerbatimArguments: plan.windowsVerbatimArguments,
+      });
+    } catch (error: unknown) {
+      throw scrubSpawnError(error, plan.env);
+    }
 
     let job: WindowsJobHandle | undefined;
     if (plan.windowsJobBinaryPath && this.windowsJobAssigner && child.pid !== undefined) {
@@ -1132,7 +1177,7 @@ export class OffThreadProcessSpawner implements IProcessSpawner {
       });
     }
 
-    const inline = new InlineProcess(child, plan.stdioMode, this.logger,
+    const inline = new InlineProcess(child, plan.stdioMode, plan.env, this.logger,
       plan.detached, plan.cleanupOrphanDescendants, rootStartedAt,
       this.orphanCleanup, plan.rootKind, job, () => this.inline.delete(inline));
     this.inline.add(inline);
