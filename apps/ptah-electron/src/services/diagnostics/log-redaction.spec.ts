@@ -53,8 +53,10 @@ describe('redactSecrets provider env names', () => {
     ["ANTHROPIC_API_KEY=\"\"'private-credential' env", 'ANTHROPIC_API_KEY=[REDACTED] env'],
     [String.raw`ANTHROPIC_API_KEY=abc\ def rest`, 'ANTHROPIC_API_KEY=[REDACTED] rest'],
     ["ANTHROPIC_BASE_URL='https://'gw.example/path", 'ANTHROPIC_BASE_URL=[host gw.example]'],
-    ['ANTHROPIC_API_KEY:\nnext', 'ANTHROPIC_API_KEY:\n[REDACTED]'],
+    ['ANTHROPIC_API_KEY:\nnext', 'ANTHROPIC_API_KEY:\nnext'],
     ['password:\n  my-credential-value', 'password:\n  [REDACTED]'],
+    ['Failed to refresh token:\n    at refresh (auth.js:1:1)', 'Failed to refresh token:\n    at refresh (auth.js:1:1)'],
+    ["ANTHROPIC_API_KEY=abc'def rest\nnext line", 'ANTHROPIC_API_KEY=[REDACTED] rest\nnext line'],
     [JSON.stringify({ CODEX_HOME: 'before"after' }), '{"CODEX_HOME":"[REDACTED]"}'],
   ])('redacts the complete assignment in %s', (input, expected) => {
     expect(redactSecrets(input)).toBe(expected);

@@ -28,6 +28,11 @@ describe('sanitizeToolInput provider env', () => {
     ["ANTHROPIC_API_KEY=\"\"'private-credential' env", 'ANTHROPIC_API_KEY=[redacted] env'],
     [String.raw`ANTHROPIC_API_KEY=abc\ def rest`, 'ANTHROPIC_API_KEY=[redacted] rest'],
     ["ANTHROPIC_BASE_URL='https://'gw.example/path", 'ANTHROPIC_BASE_URL=[host gw.example]'],
+    // The next line is the next command: the prompt must keep showing it.
+    ['ANTHROPIC_API_KEY=\nclaude -p hi', 'ANTHROPIC_API_KEY=\nclaude -p hi'],
+    ['export ANTHROPIC_API_KEY=abc123\nrm -rf build', 'export ANTHROPIC_API_KEY=[redacted]\nrm -rf build'],
+    // A stray closing quote ends with the word, not the whole text.
+    ['echo "ANTHROPIC_API_KEY=abc123" && claude -p hi', 'echo "ANTHROPIC_API_KEY=[redacted] && claude -p hi'],
   ])('masks the complete provider shell word', (command, expected) => {
     expect(sanitizeToolInput({ command })['command']).toBe(expected);
   });

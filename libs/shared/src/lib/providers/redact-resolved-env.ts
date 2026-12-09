@@ -84,6 +84,7 @@ export function baseUrlHost(value: string | undefined | null): string | null {
     const host = new URL(trimmed).hostname;
     return host.length > 0 ? host : null;
   } catch {
+    // degradation-audit: optional-capability - a value that is not a URL has no host to report; the caller prints a placeholder instead
     return null;
   }
 }
@@ -148,8 +149,13 @@ export function redactProviderEnvEntry(key: string, value: unknown): unknown {
 const namesPattern = providerIdentityEnvNames()
   .map((name) => name.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&'))
   .join('|');
+// One shell word after `NAME=` on the same line: closed quoted segments,
+// backslash escapes, unquoted runs, and a stray (unclosed) quote character,
+// which is consumed alone so the word still ends at whitespace. The
+// separator never crosses a newline: in a command, the next line is the next
+// command, and the permission prompt must keep showing it.
 const assignment = new RegExp(
-  String.raw`(?<!\w)(${namesPattern})([ \t]*[=:]\s*)((?:"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'[^']*(?:'|$)|\\[\s\S]?|[^\s"'\\])+)`,
+  String.raw`(?<!\w)(${namesPattern})([ \t]*[=:][ \t]*)((?:"(?:\\[\s\S]|[^"\\])*"|'[^']*'|\\[^\r\n]|[^\s"'\\]|["'])+)`,
   'gi',
 );
 const receivedPayload = new RegExp(

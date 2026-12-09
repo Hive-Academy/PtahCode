@@ -25,8 +25,10 @@ const SECRET_TEXT_PATTERNS: ReadonlyArray<[RegExp, string]> = [
   [
     // `[a-z_]*` also prefixes `api_key` and `password`: `\b` cannot match
     // after the `_` in `OPENAI_API_KEY`, so the bare form missed every
-    // prefixed key.
-    /\b((?:[a-z_]*token|[a-z_]*secret|[a-z_]*password|passwd|pwd|[a-z_]*api[_-]?key)[ \t]*[=:]\s*)(?!\[REDACTED\])[^\s&#"',;]+/gi,
+    // prefixed key. A value may sit on the next line only when that line is
+    // indented (`password:\n  value`) and is not a stack frame (`at ...`), so
+    // `Failed to refresh token:` followed by a frame stays readable.
+    /\b((?:[a-z_]*token|[a-z_]*secret|[a-z_]*password|passwd|pwd|[a-z_]*api[_-]?key)[ \t]*[=:][ \t]*(?:\r?\n[ \t]+(?!at\s))?)(?!\[REDACTED\])[^\s&#"',;]+/gi,
     `$1${REDACTED}`,
   ],
   [/\b((?:Bearer|Basic)\s+)[\w.~+/=-]+/gi, `$1${REDACTED}`],
