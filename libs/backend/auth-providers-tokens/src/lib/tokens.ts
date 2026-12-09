@@ -32,6 +32,13 @@ export const AUTH_PROVIDERS_TOKENS = {
    */
   SDK_PROVIDER_ENV_RESOLVER: Symbol.for('SdkProviderEnvResolver'),
   /**
+   * `ActiveAuthEnvView` — the provider-keyed, immutable read of what each
+   * provider's last successful configure produced (#1715). Bound to
+   * `ActiveAuthEnvStore`; only `AuthManager` writes to it.
+   * See `auth/active-auth-env-store.ts`.
+   */
+  SDK_ACTIVE_AUTH_ENV_VIEW: Symbol.for('SdkActiveAuthEnvView'),
+  /**
    * The startup-scoped `AmbientEnvSeed`: the captured record of the USER's
    * own provider environment (#1715). The only sanctioned source for step 2
    * of the child-env composition — never live `process.env`.

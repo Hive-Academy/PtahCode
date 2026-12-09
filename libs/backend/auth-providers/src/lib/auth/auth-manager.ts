@@ -59,6 +59,7 @@ import {
   type AuthCredentialProbe,
 } from './active-provider-resolver';
 import { ClaudeAmbientLoginStatusReader } from '../accounts/claude-ambient-login-status';
+import type { ActiveAuthEnvStore } from './active-auth-env-store';
 
 export interface AuthResult {
   configured: boolean;
@@ -191,6 +192,17 @@ export class AuthManager
       isOptional: true,
     })
     private readonly providerEnvResolver?: IProviderEnvResolver,
+    /**
+     * The provider-keyed active view (#1715, B14a), published beside the
+     * shared carrier: a frozen copy of the carrier for the configured
+     * provider after each successful configure, dropped when that provider's
+     * strategy is torn down or the configuration fails or is cleared.
+     * Optional for the same reason as the resolver above.
+     */
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW, {
+      isOptional: true,
+    })
+    private readonly activeAuthEnvView?: ActiveAuthEnvStore,
   ) {
     this.credentialProbe = createAuthCredentialProbe(authSecrets, ambientLogin);
     this.strategyRegistry = new Map<AuthStrategyType, IAuthStrategy>([
@@ -319,6 +331,20 @@ export class AuthManager
   }
 
   /**
+   * Republish the configured provider's entry in the active view from the
+   * carrier. Called when a tier edit changed the carrier after the configure
+   * that published it. A no-op while no configuration holds, including
+   * during a configure: that configure publishes its own result.
+   */
+  republishActiveAuthEnvView(): void {
+    if (!this.configuredAuth) return;
+    this.activeAuthEnvView?.publish(
+      this.configuredAuth.providerId,
+      this.authEnv,
+    );
+  }
+
+  /**
    * Internal implementation of configureAuthentication (guarded by concurrency mutex above)
    */
   private async doConfigureAuthentication(
@@ -337,6 +363,7 @@ export class AuthManager
 
     this.logger.debug(`[AuthManager] Configuring auth method: ${authMethod}`);
     const envSnapshot = this.captureAmbientAuthEnv();
+    const previousProviderId = this.configuredAuth?.providerId ?? null;
     this.configuredAuth = null;
     this.clearAllAuthEnvVars();
     // Read AFTER the wipe above, so this configuration owns its generation.
@@ -356,6 +383,8 @@ export class AuthManager
         );
       }
       this.activeStrategy = null;
+      // The torn-down strategy's proxy URL is dead, so its entry goes too.
+      if (previousProviderId) this.activeAuthEnvView?.drop(previousProviderId);
     }
 
     if (nativeReturn) {
@@ -415,6 +444,9 @@ export class AuthManager
       // from a resolution the per-scope resolver cached before this
       // configure (#1715, criterion 4/D-036).
       this.providerEnvResolver?.invalidate();
+      this.activeAuthEnvView?.publish(providerId, this.authEnv);
+    } else {
+      this.activeAuthEnvView?.drop(providerId);
     }
     if (result.configured) {
       this.logger.info(
@@ -471,6 +503,7 @@ export class AuthManager
   ): Promise<AuthResult> {
     this.clearAllAuthEnvVars();
     this.providerModels.clearAllTierEnvVars();
+    this.activeAuthEnvView?.drop(providerId);
     if (result.configured) {
       try {
         await strategy.teardown();
@@ -509,6 +542,8 @@ export class AuthManager
     this.configuredAuth = null;
     this.clearAllAuthEnvVars();
     this.providerModels.clearAllTierEnvVars();
+    // The carrier is wiped whole, so the view is too.
+    this.activeAuthEnvView?.dropAll();
     if (this.activeStrategy) {
       const strategyName = this.activeStrategy.name;
       this.activeStrategy.teardown().catch((err) => {

@@ -13,6 +13,7 @@ import {
   type ClaudeIdleUsageProbe,
 } from '@ptah-extension/agent-sdk';
 import { ProviderEnvResolver } from '../auth/provider-env-resolver';
+import { ActiveAuthEnvStore } from '../auth/active-auth-env-store';
 import { CompositeAmbientCredentialInvalidator } from '../auth/composite-ambient-credential-invalidator';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { ProviderAccountStore } from '../accounts/provider-account.store';
@@ -160,6 +161,13 @@ export function registerAuthProvidersServices(
     { useClass: WorkspaceLlmResolver },
     { lifecycle: Lifecycle.Singleton },
   );
+  // The provider-keyed active auth view (#1715). AuthManager publishes to it
+  // beside the `SDK_AUTH_ENV` carrier until the carrier's readers move.
+  container.register(
+    AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW,
+    { useClass: ActiveAuthEnvStore },
+    { lifecycle: Lifecycle.Singleton },
+  );
   container.register(
     AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER,
     { useClass: AuthManager },
@@ -266,6 +274,23 @@ function wireTierChangeInvalidation(
       AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ENV_RESOLVER,
     );
     providerModels.onTiersApplied(() => providerEnvResolver.invalidate());
+    // A tier edit changes the carrier, so the active view republishes it.
+    // Resolved inside the listener: AuthManager is not built at wiring time.
+    // A failure is logged, not thrown: it must not abort the tier apply that
+    // fired it, and the next configure publishes the view again anyway.
+    providerModels.onTiersApplied(() => {
+      try {
+        container
+          .resolve<AuthManager>(AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER)
+          .republishActiveAuthEnvView();
+      } catch (error: unknown) {
+        logger.warn(
+          `[auth-providers] Active auth view republish skipped: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
+    });
   } catch (error: unknown) {
     logger.warn(
       `[auth-providers] Tier-change cache invalidation wiring skipped: ${
