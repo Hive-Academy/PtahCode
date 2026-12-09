@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { AppStateManager } from '@ptah-extension/core';
@@ -141,6 +143,7 @@ describe('InspectorTaskSectionComponent', () => {
   const preview = signal<TaskDocumentPreview | null>(null);
   const rechecking = signal(false);
   const recheckError = signal<string | null>(null);
+  const contextRevision = signal(1);
   const setCurrentView = jest.fn();
   const reader = {
     state,
@@ -149,6 +152,7 @@ describe('InspectorTaskSectionComponent', () => {
     preview,
     rechecking,
     recheckError,
+    contextRevision,
     previewDocument: jest.fn((file: string) => {
       preview.set({ file, status: 'ready', content: 'Preview text' });
     }),
@@ -167,6 +171,7 @@ describe('InspectorTaskSectionComponent', () => {
     preview.set(null);
     rechecking.set(false);
     recheckError.set(null);
+    contextRevision.set(1);
     jest.clearAllMocks();
     TestBed.configureTestingModule({
       imports: [InspectorTaskSectionComponent],
@@ -1128,10 +1133,15 @@ describe('InspectorTaskSectionComponent', () => {
     expect(toggle?.getAttribute('aria-expanded')).toBe('false');
     expect(list).not.toBeNull();
     expect(list?.hidden).toBe(true);
+    expect(list?.classList).toContain('hidden');
+    expect(list?.classList).not.toContain('flex');
+    expect(list ? getComputedStyle(list).display : null).toBe('none');
     expect(list?.id).toBe(toggle?.getAttribute('aria-controls'));
 
     click(toggle);
     expect(list?.hidden).toBe(false);
+    expect(list?.classList).toContain('flex');
+    expect(list?.classList).not.toContain('hidden');
     expect(list?.textContent).toContain('Related task');
     expect(toggle?.getAttribute('aria-expanded')).toBe('true');
   });
@@ -1650,6 +1660,246 @@ describe('InspectorTaskSectionComponent', () => {
       const restoredBtn = button('[data-testid="task-recheck"]');
       expect(restoredBtn).not.toBeNull();
       expect(document.activeElement).toBe(restoredBtn);
+    });
+
+    it('drops a queued loaded-handler heading focus callback when the reader context revision advances on the same tab (Note 2)', async () => {
+      let resolveAttempt: (outcome: TaskRecheckOutcome) => void = () => undefined;
+      reader.recheck.mockImplementationOnce(
+        () =>
+          new Promise<TaskRecheckOutcome>((resolve) => {
+            rechecking.set(true);
+            resolveAttempt = resolve;
+          }),
+      );
+
+      const absentState: SectionState<TaskSectionData> = {
+        status: 'unknown',
+        data: {
+          ...taskData(null, [], 'listing-missing'),
+          lead: { taskId: TASK.id, missing: true, searchedWorktrees: 1, resolution: null },
+        },
+      };
+      const { root, fixture, button } = mount(absentState);
+      const outside = document.createElement('button');
+      document.body.appendChild(outside);
+      try {
+        button('[data-testid="task-recheck"]')?.click();
+        fixture.detectChanges();
+
+        // Loaded handler settles and queues afterNextRender heading focus.
+        rechecking.set(false);
+        state.set(readyState());
+        resolveAttempt('loaded');
+        await Promise.resolve();
+
+        // Before the queued focus callback runs, the same tab switches to another session
+        // whose section is also ready by callback time.
+        outside.focus();
+        contextRevision.set(2);
+        fixture.detectChanges();
+
+        const heading = root.querySelector('h3');
+        expect(heading).not.toBeNull();
+        expect(document.activeElement).toBe(outside);
+        expect(document.activeElement).not.toBe(heading);
+        expect(
+          root.querySelector('[data-testid="task-recheck-status"]')?.textContent?.trim(),
+        ).toBe('');
+      } finally {
+        outside.remove();
+      }
+    });
+  });
+
+  describe('visual review fixes (V1, V4, V5, V6, V7)', () => {
+    // jest-preset-angular strips inline component styles from the rendered DOM;
+    // read the component source's styles block directly per repo convention.
+    function componentStyleText(): string {
+      const source = readFileSync(
+        join(__dirname, 'inspector-task-section.component.ts'),
+        'utf8',
+      );
+      const marker = '\n  styles: `';
+      const start = source.indexOf(marker);
+      return start >= 0 ? source.slice(start) : '';
+    }
+
+    it('hides the collapsed document overflow menu with display none while keeping aria-controls in the DOM (V1)', () => {
+      const { root, button, click, disclosure } = mount(readyState());
+      click(disclosure('documents'));
+      const toggle = button('button[aria-label="1 more task documents"]');
+      const menu = root.querySelector<HTMLElement>('ul[role="menu"]');
+      expect(toggle?.getAttribute('aria-expanded')).toBe('false');
+      expect(menu).not.toBeNull();
+      expect(menu?.id).toBe(toggle?.getAttribute('aria-controls'));
+      expect(menu?.hidden).toBe(true);
+      expect(menu?.classList).toContain('hidden');
+      expect(menu ? getComputedStyle(menu).display : null).toBe('none');
+
+      click(toggle);
+      expect(toggle?.getAttribute('aria-expanded')).toBe('true');
+      expect(menu?.hidden).toBe(false);
+      expect(menu?.classList).not.toContain('hidden');
+    });
+
+    it('uses a higher-specificity odd-cell reset in the 2x2 narrow stats container query (V4)', () => {
+      mount(readyState());
+      const css = componentStyleText();
+      expect(css).toMatch(
+        /@container\s*\(max-width:\s*380px\)[\s\S]*?\.task-stat(?:\[[^\]]+\])?\s*\+\s*\.task-stat(?:\[[^\]]+\])?:nth-child\(odd\)\s*\{[^}]*border-inline-start:\s*0/,
+      );
+    });
+
+    it('resets disclosures, worktree details, related list, menu, and live announcement across session and tab switches (V5)', async () => {
+      const base = readyState({
+        directories: [
+          { name: 'prototype', files: 2, markdown: 0, images: 1, directories: 0, symlinks: 0, truncated: false, counted: true },
+        ],
+      }).data;
+      if (!base) throw new Error('Expected ready fixture');
+      const fullState: SectionState<TaskSectionData> = {
+        status: 'ready',
+        data: {
+          ...base,
+          lead: {
+            taskId: TASK.id,
+            missing: false,
+            resolution: {
+              resolvedFrom: 'worktree',
+              root: 'C:/repo/.claude-worktrees/feat-x',
+              branch: 'feat/x',
+              searchedWorktrees: 2,
+              otherWorktreeCount: 1,
+              otherWorktrees: ['feat/other'],
+            },
+          },
+          related: [
+            { taskId: 'TASK_2026_99', title: 'Related task', status: null },
+          ],
+        },
+      };
+      reader.recheck.mockResolvedValueOnce('loaded');
+      const { root, fixture, button, click, disclosure } = mount(fullState);
+
+      // Open every disclosure / detail / menu (menu last so outside clicks don't dismiss it)
+      // and populate the live announcement.
+      click(button('[data-testid="task-source"]'));
+      click(button('[data-testid="task-other-worktrees"]'));
+      click(button('button[aria-label="Show 1 related task"]'));
+      click(disclosure('folders'));
+      click(disclosure('documents'));
+      click(button('button[aria-label="1 more task documents"]'));
+      expect(button('[data-testid="task-source"]')?.getAttribute('aria-expanded')).toBe('true');
+      expect(button('[data-testid="task-other-worktrees"]')?.getAttribute('aria-expanded')).toBe('true');
+      expect(button('button[aria-label="Hide 1 related task"]')?.getAttribute('aria-expanded')).toBe('true');
+      expect(disclosure('folders')?.getAttribute('aria-expanded')).toBe('true');
+      expect(disclosure('documents')?.getAttribute('aria-expanded')).toBe('true');
+      expect(button('button[aria-label="1 more task documents"]')?.getAttribute('aria-expanded')).toBe('true');
+
+      // Populate live announcement via an explicit Re-check on the current session.
+      await (fixture.componentInstance as unknown as { onRecheck: () => Promise<void> }).onRecheck();
+      fixture.detectChanges();
+      expect(
+        root.querySelector('[data-testid="task-recheck-status"]')?.textContent?.trim(),
+      ).toBe('Task folder loaded');
+
+      // Same-tab session switch (reader.contextRevision advances while tabId stays 'tab-1').
+      contextRevision.set(2);
+      fixture.detectChanges();
+
+      expect(button('[data-testid="task-source"]')?.getAttribute('aria-expanded')).toBe('false');
+      expect(root.querySelector('[data-testid="task-source-detail"]')?.classList).toContain('sr-only');
+      expect(button('[data-testid="task-other-worktrees"]')?.getAttribute('aria-expanded')).toBe('false');
+      expect(root.querySelector('[data-testid="task-other-worktrees-detail"]')?.classList).toContain('sr-only');
+      expect(button('button[aria-label="Show 1 related task"]')?.getAttribute('aria-expanded')).toBe('false');
+      expect(root.querySelector('[aria-label="Other linked tasks"]')?.classList).toContain('hidden');
+      expect(disclosure('documents')?.getAttribute('aria-expanded')).toBe('false');
+      expect(disclosure('folders')?.getAttribute('aria-expanded')).toBe('false');
+      expect(
+        root.querySelector('[data-testid="task-recheck-status"]')?.textContent?.trim(),
+      ).toBe('');
+
+      // Re-open controls and switch tabId -> also resets cleanly.
+      click(button('[data-testid="task-source"]'));
+      click(disclosure('documents'));
+      expect(disclosure('documents')?.getAttribute('aria-expanded')).toBe('true');
+
+      fixture.componentRef.setInput('tabId', 'tab-2');
+      fixture.detectChanges();
+
+      expect(button('[data-testid="task-source"]')?.getAttribute('aria-expanded')).toBe('false');
+      expect(disclosure('documents')?.getAttribute('aria-expanded')).toBe('false');
+    });
+
+    it('applies tabular-nums to +N related, +N more, and review summary counts (V6)', () => {
+      const base = readyState({
+        reviews: [review('code-logic-review.md', 'REVISE')],
+      }).data;
+      if (!base) throw new Error('Expected ready fixture');
+      const { root, button, click, disclosure } = mount({
+        status: 'ready',
+        data: {
+          ...base,
+          related: [
+            { taskId: 'TASK_2026_99', title: 'Related task', status: null },
+          ],
+        },
+      });
+      click(disclosure('documents'));
+
+      const relatedBadge = button('button[aria-label="Show 1 related task"]')?.querySelector('span');
+      const moreBadge = button('button[aria-label="1 more task documents"]')?.querySelector('span');
+      const reviewSummaryEl = root.querySelector<HTMLElement>('.documents-disclosure .tile-sub');
+      const reviseEl = reviewSummaryEl?.querySelector('span');
+
+      expect(relatedBadge?.classList).toContain('tabular-nums');
+      expect(moreBadge?.classList).toContain('tabular-nums');
+      expect(reviewSummaryEl?.classList).toContain('tabular-nums');
+      expect(reviseEl?.classList).toContain('tabular-nums');
+      expect(componentStyleText()).toMatch(
+        /\.tile-sub(?:\[[^\]]+\])?\s*\{[^}]*font-variant-numeric:\s*tabular-nums/,
+      );
+    });
+
+    it('preserves padding and border on peer-focus-visible worktree detail reveals (V7)', () => {
+      const base = readyState().data;
+      if (!base) throw new Error('Expected ready fixture');
+      const { root } = mount({
+        status: 'ready',
+        data: {
+          ...base,
+          lead: {
+            taskId: TASK.id,
+            missing: false,
+            resolution: {
+              resolvedFrom: 'worktree',
+              root: 'C:/repo/.claude-worktrees/feat-x',
+              branch: 'feat/x',
+              searchedWorktrees: 2,
+              otherWorktreeCount: 1,
+              otherWorktrees: ['feat/other'],
+            },
+          },
+        },
+      });
+
+      const sourceBtn = root.querySelector('[data-testid="task-source"]');
+      const sourceDetail = root.querySelector('[data-testid="task-source-detail"]');
+      const otherBtn = root.querySelector('[data-testid="task-other-worktrees"]');
+      const otherDetail = root.querySelector('[data-testid="task-other-worktrees-detail"]');
+
+      expect(sourceBtn?.classList).toContain('task-source');
+      expect(sourceDetail?.classList).toContain('task-source-detail');
+      expect(otherBtn?.classList).toContain('task-other-worktrees');
+      expect(otherDetail?.classList).toContain('task-other-worktrees-detail');
+
+      const css = componentStyleText();
+      expect(css).toMatch(
+        /\.task-source(?:\[[^\]]+\])?:focus-visible\s*~\s*\.task-source-detail(?:\[[^\]]+\])?[\s\S]*?padding:\s*0\.25rem\s+0\.375rem/,
+      );
+      expect(css).toMatch(
+        /\.task-other-worktrees(?:\[[^\]]+\])?:focus-visible\s*~\s*\.task-other-worktrees-detail(?:\[[^\]]+\])?\s*\{[^}]*border:\s*1px\s+solid\s+var\(--surface-border\)/,
+      );
     });
   });
 });

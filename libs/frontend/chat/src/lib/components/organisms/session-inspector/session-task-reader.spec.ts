@@ -1778,6 +1778,7 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
     // Queued live update drained in background (card remains unknown, not stuck loading).
     expect(pending.filter((p) => p.method === 'tasks:getDigest')).toHaveLength(1);
     const drained = take('tasks:getDigest');
+    expect(drained.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A' });
 
     // Late pre-click foreground read settles -> dropped silently.
     preClickRead.resolve(ok({ digest: digestFor('TASK_A', { entryCount: 99 }) }));
@@ -1838,7 +1839,9 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
     expect(reader.state()?.status).toBe('unknown');
 
     expect(pending.filter((p) => p.method === 'tasks:getDigest')).toHaveLength(1);
-    take('tasks:getDigest').resolve(ok({ digest: digestFor('TASK_A', { entryCount: 12 }) }));
+    const drained = take('tasks:getDigest');
+    expect(drained.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A' });
+    drained.resolve(ok({ digest: digestFor('TASK_A', { entryCount: 12 }) }));
     await settle();
     expect(reader.state()?.status).toBe('ready');
     expect(reader.state()?.data?.digest?.entryCount).toBe(12);
@@ -1888,7 +1891,9 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
     // Flushing effects observes the transition and runs a fresh normal read for tab-b.
     TestBed.tick();
     expect(pending.filter((p) => p.method === 'tasks:getDigest')).toHaveLength(1);
-    take('tasks:getDigest').resolve(ok({ digest: digestFor('TASK_A', { entryCount: 16 }) }));
+    const nextRead = take('tasks:getDigest');
+    expect(nextRead.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A' });
+    nextRead.resolve(ok({ digest: digestFor('TASK_A', { entryCount: 16 }) }));
     await settle();
     expect(reader.state()?.data?.digest?.entryCount).toBe(16);
   });
@@ -1996,5 +2001,97 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
       }
       expect(await checking).toBe('listing-error');
     }
+  });
+
+  it('queues live work while only the Re-check organization RPC is pending and the digest slot is free (F1 free-slot)', async () => {
+    jest.useFakeTimers();
+    take('tasks:getDigest').resolve(ok({ digest: digestFor('TASK_A', { entryCount: 3 }) }));
+    await settle();
+    expect(reader.state()?.data?.digest?.entryCount).toBe(3);
+    expect(pending).toHaveLength(0);
+
+    // Digest slot is free; click Re-check while only the organization RPC stays pending.
+    const deferred = deferredOrg();
+    orgRpc.mockReturnValueOnce(deferred.promise);
+    const rechecking = reader.recheck();
+    expect(reader.rechecking()).toBe(true);
+
+    // Live work arrives during the pending organization RPC — must NOT start a digest yet.
+    changes.set({ seq: 1, change: { workspaceRoot: 'C:/repo', folderNames: ['TASK_A'] } });
+    TestBed.tick();
+    jest.advanceTimersByTime(300);
+    expect(pending).toHaveLength(0);
+
+    // Organization refresh applies -> starts the single forced digest on the resolved root.
+    deferred.resolve(okRead(organization({ tasks: [linkSummary()] })));
+    await settle();
+    expect(pending.filter((p) => p.method === 'tasks:getDigest')).toHaveLength(1);
+    const forced = take('tasks:getDigest');
+    expect(forced.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A' });
+
+    forced.resolve(ok({ digest: digestFor('TASK_A', { entryCount: 55 }) }));
+    expect(await rechecking).toBe('loaded');
+    expect(reader.rechecking()).toBe(false);
+    expect(reader.state()?.data?.digest?.entryCount).toBe(55);
+    expect(pending).toHaveLength(0);
+  });
+
+  it('returns superseded quietly without classifying the new target loading state when the root changes while a forced digest is pending (F5)', async () => {
+    // Settle initial absence card on C:/repo.
+    take('tasks:getDigest').resolve(ok({ digest: null }));
+    await settle();
+    take('tasks:listFolderEntries').resolve(ok({
+      taskId: 'TASK_A', directory: '', state: 'missing', entries: [],
+    } satisfies TasksListFolderEntriesResult));
+    await settle();
+    expect(reader.state()?.status).toBe('unknown');
+
+    // Start explicit Re-check; org refresh resolves on C:/repo so forced digest runs on C:/repo.
+    orgRpc.mockResolvedValueOnce(
+      okRead(organization({ tasks: [linkSummary({ missing: true, searchedWorktrees: 1 })] })),
+    );
+    const rechecking = reader.recheck();
+    await settle();
+    expect(reader.rechecking()).toBe(true);
+    const forcedOld = take('tasks:getDigest');
+    expect(forcedOld.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A' });
+
+    // While the forced digest is pending — BEFORE Angular effects flush — a list update
+    // changes the digest root to OTHER_WORKTREE (with missing: true on the new lead).
+    sessions.set([
+      sessionRow(SESSION_A, [
+        linkSummary({
+          missing: true,
+          searchedWorktrees: 2,
+          resolution: {
+            resolvedFrom: 'worktree',
+            root: OTHER_WORKTREE,
+            branch: 'feat/other',
+            searchedWorktrees: 2,
+          },
+        }),
+      ]),
+      sessionRow(SESSION_B, [linkSummary({ taskId: 'TASK_B' })]),
+    ]);
+    // New target is in loading state (its root has not been checked yet).
+    expect(reader.state()?.status).toBe('loading');
+
+    // Old forced digest settles BEFORE effects flush -> must drop silently and return 'superseded'
+    // (never classify the new target's loading state as 'confirmed-missing').
+    forcedOld.resolve(ok({ digest: null }));
+    expect(await rechecking).toBe('superseded');
+    expect(reader.rechecking()).toBe(false);
+    expect(reader.recheckError()).toBeNull();
+    expect(pending).toHaveLength(0);
+
+    // Flushing effects issues the next request on the new root.
+    TestBed.tick();
+    expect(pending.filter((p) => p.method === 'tasks:getDigest')).toHaveLength(1);
+    const nextRootRead = take('tasks:getDigest');
+    expect(nextRootRead.params).toEqual({ workspaceRoot: OTHER_WORKTREE, taskId: 'TASK_A' });
+    nextRootRead.resolve(ok({ digest: digestFor('TASK_A', { entryCount: 19 }) }));
+    await settle();
+    expect(reader.state()?.status).toBe('ready');
+    expect(reader.state()?.data?.digest?.entryCount).toBe(19);
   });
 });

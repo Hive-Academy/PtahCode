@@ -876,6 +876,7 @@ let nextTaskSectionId = 0;
                         size="xs"
                         appearance="outline"
                         tone="neutral"
+                        class="tabular-nums"
                         >+{{ relatedCount() }} related</span
                       >
                     </button>
@@ -886,8 +887,10 @@ let nextTaskSectionId = 0;
                   <ul
                     [id]="relatedId"
                     [hidden]="!relatedOpen()"
+                    [class.flex]="relatedOpen()"
+                    [class.hidden]="!relatedOpen()"
                     aria-label="Other linked tasks"
-                    class="mt-1 flex flex-col gap-0.5 border-t border-surface-border pt-1.5"
+                    class="mt-1 flex-col gap-0.5 border-t border-surface-border pt-1.5"
                   >
                     @for (related of data.related; track related.taskId) {
                       <li
@@ -1245,7 +1248,7 @@ let nextTaskSectionId = 0;
               <button
                 type="button"
                 data-testid="task-other-worktrees"
-                class="task-chip peer/other inline-flex min-h-6 min-w-6 items-center"
+                class="task-chip task-other-worktrees peer/other inline-flex min-h-6 min-w-6 items-center"
                 [attr.aria-expanded]="otherWorktreesOpen()"
                 [attr.aria-controls]="otherWorktreesDetailId"
                 [attr.aria-label]="other.ariaLabel"
@@ -1268,7 +1271,7 @@ let nextTaskSectionId = 0;
                 <p
                   data-testid="task-source-detail"
                   [id]="sourceDetailId"
-                  class="order-last m-0 basis-full rounded-md border border-surface-border bg-surface-1 px-1.5 py-1 font-mono text-[11px] leading-[1.35] text-base-content-muted whitespace-normal break-all peer-focus-visible:not-sr-only peer-focus-visible:block"
+                  class="task-source-detail order-last m-0 basis-full rounded-md border border-surface-border bg-surface-1 px-1.5 py-1 font-mono text-[11px] leading-[1.35] text-base-content-muted whitespace-normal break-all peer-focus-visible:not-sr-only peer-focus-visible:block"
                   [class.sr-only]="!sourceDetailOpen()"
                   [title]="source.title"
                 >
@@ -1290,7 +1293,7 @@ let nextTaskSectionId = 0;
               <p
                 data-testid="task-other-worktrees-detail"
                 [id]="otherWorktreesDetailId"
-                class="order-last m-0 basis-full rounded-md border border-surface-border bg-surface-1 px-1.5 py-1 font-mono text-[11px] leading-[1.35] text-base-content-muted whitespace-normal break-words peer-focus-visible/other:not-sr-only peer-focus-visible/other:block"
+                class="task-other-worktrees-detail order-last m-0 basis-full rounded-md border border-surface-border bg-surface-1 px-1.5 py-1 font-mono text-[11px] leading-[1.35] text-base-content-muted whitespace-normal break-words peer-focus-visible/other:not-sr-only peer-focus-visible/other:block"
                 [class.sr-only]="!otherWorktreesOpen()"
               >
                 {{ other.detail }}
@@ -1318,11 +1321,11 @@ let nextTaskSectionId = 0;
                 >{{ docs.primary.length + docs.other.length }}</span
               >
               @if (!loading) {
-                <span aria-hidden="true" class="tile-sub">
+                <span aria-hidden="true" class="tile-sub tabular-nums">
                   {{ reviewSummary() }}
                   @if (reviseCount() > 0) {
                     ·
-                    <span class="font-semibold text-state-need"
+                    <span class="font-semibold tabular-nums text-state-need"
                       >! {{ reviseCount() }} revise</span
                     >
                   } @else if (allReviewsApproved()) {
@@ -1431,7 +1434,7 @@ let nextTaskSectionId = 0;
                         (click)="toggleMenu($event)"
                         (keydown.arrowdown)="openMenuFromKeyboard($event)"
                       >
-                        <span ptahBadge appearance="outline"
+                        <span ptahBadge appearance="outline" class="tabular-nums"
                           >+{{ docs.other.length }} more</span
                         >
                       </button>
@@ -1440,6 +1443,7 @@ let nextTaskSectionId = 0;
                         role="menu"
                         aria-label="More task documents"
                         [hidden]="!menuOpen()"
+                        [class.hidden]="!menuOpen()"
                         (keydown)="navigateMenu($event)"
                         (focusout)="closeOnFocusLeave($event)"
                         class="document-menu"
@@ -1614,7 +1618,7 @@ let nextTaskSectionId = 0;
       .task-stat:nth-child(n + 3) {
         border-block-start: 1px solid var(--surface-border);
       }
-      .task-stat:nth-child(odd) {
+      .task-stat + .task-stat:nth-child(odd) {
         border-inline-start: 0;
         padding-inline-start: 0;
       }
@@ -1702,6 +1706,7 @@ let nextTaskSectionId = 0;
     .tile-sub {
       display: block;
       font-size: 0.6875rem;
+      font-variant-numeric: tabular-nums;
       color: oklch(var(--bcm, var(--bc)));
     }
     .disclosure-skeleton {
@@ -1748,12 +1753,20 @@ let nextTaskSectionId = 0;
       outline: var(--ptah-focus-ring-width) solid var(--ptah-focus-ring-color);
       outline-offset: var(--ptah-focus-ring-offset);
     }
+    .task-source:focus-visible ~ .task-source-detail,
+    .task-other-worktrees:focus-visible ~ .task-other-worktrees-detail {
+      padding: 0.25rem 0.375rem;
+      border: 1px solid var(--surface-border);
+    }
     .verdict {
       display: inline-flex;
       align-items: center;
       gap: 0.125rem;
       flex-shrink: 0;
       font-weight: 600;
+    }
+    .document-menu[hidden] {
+      display: none;
     }
     .document-menu {
       position: absolute;
@@ -2065,7 +2078,14 @@ export class InspectorTaskSectionComponent {
     this.reader.bind(this.tabId);
     effect(() => {
       this.tabId();
+      this.reader.contextRevision();
       this.recheckInteractionSeq++;
+      this.sourceDetailOpen.set(false);
+      this.otherWorktreesOpen.set(false);
+      this.relatedOpen.set(false);
+      this.documentsOpen.set(false);
+      this.foldersOpen.set(false);
+      this.menuOpen.set(false);
       this.recheckAnnouncement.set('');
     });
     inject(DestroyRef).onDestroy(() => {
@@ -2082,6 +2102,7 @@ export class InspectorTaskSectionComponent {
     if (this.destroyed || this.reader.rechecking()) return;
     const interaction = ++this.recheckInteractionSeq;
     const startedTabId = this.tabId();
+    const startedContextRevision = this.reader.contextRevision();
     const wasAbsent = this.reader.state()?.status === 'unknown';
     const recheckEl = this.recheckButton()?.nativeElement ?? null;
     const wasRecheckFocused =
@@ -2091,7 +2112,8 @@ export class InspectorTaskSectionComponent {
     if (
       this.destroyed ||
       interaction !== this.recheckInteractionSeq ||
-      this.tabId() !== startedTabId
+      this.tabId() !== startedTabId ||
+      this.reader.contextRevision() !== startedContextRevision
     ) {
       return;
     }
@@ -2105,6 +2127,7 @@ export class InspectorTaskSectionComponent {
                 this.destroyed ||
                 interaction !== this.recheckInteractionSeq ||
                 this.tabId() !== startedTabId ||
+                this.reader.contextRevision() !== startedContextRevision ||
                 this.reader.state()?.status !== 'ready'
               ) {
                 return;
@@ -2126,7 +2149,11 @@ export class InspectorTaskSectionComponent {
             fallbackAnnouncementForAbsence(outcome),
         );
         if (wasRecheckFocused) {
-          this.restoreRecheckFocusIfLost(interaction, startedTabId);
+          this.restoreRecheckFocusIfLost(
+            interaction,
+            startedTabId,
+            startedContextRevision,
+          );
         }
         break;
       case 'error':
@@ -2138,7 +2165,11 @@ export class InspectorTaskSectionComponent {
             'Could not re-check task folder. Try again.',
         );
         if (wasRecheckFocused) {
-          this.restoreRecheckFocusIfLost(interaction, startedTabId);
+          this.restoreRecheckFocusIfLost(
+            interaction,
+            startedTabId,
+            startedContextRevision,
+          );
         }
         break;
       case 'superseded':
@@ -2153,6 +2184,7 @@ export class InspectorTaskSectionComponent {
   private restoreRecheckFocusIfLost(
     interaction: number,
     startedTabId: string,
+    startedContextRevision: number,
   ): void {
     afterNextRender(
       () => {
@@ -2160,6 +2192,7 @@ export class InspectorTaskSectionComponent {
           this.destroyed ||
           interaction !== this.recheckInteractionSeq ||
           this.tabId() !== startedTabId ||
+          this.reader.contextRevision() !== startedContextRevision ||
           this.reader.state()?.status !== 'unknown'
         ) {
           return;

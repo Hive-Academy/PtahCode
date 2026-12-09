@@ -43,3 +43,17 @@ in the Kanban." The screenshot shows the header `TASK` + badge `TASK_2026_2434_e
 | design + root cause + parity | antigravity / gemini-4-neon-high (ui-ux-designer) | root-cause.md, parity-inventory.md, design-spec.md, prototype/ | delivered |
 | design review (Gate 1.7, lane-review) | codex / gpt-6.2-sol | design-review.md | running |
 | design review r2 | codex | design-review-r2.md | REVISE (2 Serious, contract-level) → folded into design-spec §8.1 by coordinator; Gate 1.7 passed with addendum (decision D-1 in decisions.md) |
+| code review r1 | codex | code-logic-review.md | REVISE (5 Serious, 2 Moderate) → fixed b8790ffd29 |
+| code review r2 | codex | code-logic-review-r2.md | REVISE (F5 Serious, F4 partial) → fix round 2 running |
+| Electron visual review | antigravity / gemini | visual-review.md, screenshots/ | REVISE (3 Serious, 3 Moderate, 1 Minor) on 27e6b687d4; V2 focus already fixed in r1; V1, V4–V7 queued to the fix lane |
+
+## Follow-ups (not in this PR)
+
+- **Shared Kanban badge contrast** (visual review V3, Serious a11y, pre-existing): the BUGFIX soft
+  type badge in `libs/frontend/tasks-ui/src/lib/components/board/task-card-badges.component.ts`
+  (~63–78) measures 4.17:1 in `anubis` dark (< 4.5:1). It already ships on the Kanban board; fixing
+  it changes the board's look, so it gets its own task.
+- Loading skeleton not captured in Electron (it settles in ~10–35 ms locally).
+- **Same-tab session bounce** (code review r2 finding 4, Moderate, partial): a coalesced
+  session-ID-only A→B→A bounce on one tab needs a session-assignment revision from
+  `TabManagerService` (`libs/frontend/chat-state`), outside this task's write set. Deferred (D-3).
