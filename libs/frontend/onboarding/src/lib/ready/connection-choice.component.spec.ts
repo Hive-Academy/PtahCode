@@ -1,12 +1,14 @@
 import { computed, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { CLI_SETUP_PROVIDER_IDS, cliSetupEntry } from '@ptah-extension/shared';
 import { ConnectionChoiceComponent } from './connection-choice.component';
 import {
   ConnectionChoiceStore,
   type ChoiceNotice,
 } from './connection-choice.store';
 import {
+  ANTIGRAVITY_INSTALL_COMMANDS,
   CONNECTION_OPTIONS,
   CONNECTION_OPTION_LIST,
   connectionColumns,
@@ -379,7 +381,7 @@ describe('ConnectionChoiceComponent option list', () => {
   });
 
   it('sets one grid column per option, so three options render three columns', () => {
-    // Test-only third descriptor; the real list stays at two.
+    // Test-only third descriptor after the first two real options.
     const third: ConnectionOption = {
       ...CONNECTION_OPTIONS[1],
       id: 'test-third' as ProviderKind,
@@ -387,7 +389,10 @@ describe('ConnectionChoiceComponent option list', () => {
       description: 'A test-only coding agent',
       panelTestId: 'ready-test-third-panel',
     };
-    const element = render({ kind: 'claude-cli' }, [...CONNECTION_OPTIONS, third]);
+    const element = render({ kind: 'claude-cli' }, [
+      ...CONNECTION_OPTIONS.slice(0, 2),
+      third,
+    ]);
     const grid = element.querySelector<HTMLElement>(
       '[data-testid="connection-choice-cards"]',
     );
@@ -405,16 +410,35 @@ describe('ConnectionChoiceComponent option list', () => {
     ).toBe('Third agent');
   });
 
+  it('builds each install guide from the shared catalog, Codex native rows included', () => {
+    const codex = CONNECTION_OPTIONS.find((option) => option.id === 'openai-codex');
+    expect(codex?.install.tabs.map((tab) => tab.id)).toEqual(['unix', 'windows', 'npm', 'brew']);
+    expect(codex?.install.commands.map((row) => row.command)).toEqual(
+      cliSetupEntry('openai-codex').manualCommands.map((row) => row.command),
+    );
+    expect(ANTIGRAVITY_INSTALL_COMMANDS.map((row) => row.command)).toEqual([
+      ...cliSetupEntry('antigravity-cli').manualCommands.map((row) => row.command),
+      'agy',
+    ]);
+    for (const option of CONNECTION_OPTIONS) {
+      expect(option.install.docsUrl).toMatch(/^https:\/\//);
+      expect(option.install.commands.every((row) => row.copyLabel.startsWith('Copy '))).toBe(true);
+    }
+  });
+
   it('caps the columns at three and never drops below one', () => {
     expect([0, 1, 2, 3, 4, 6].map(connectionColumns)).toEqual([1, 1, 2, 3, 3, 3]);
   });
 
-  it('the real list renders two columns', () => {
-    const grid = render({ kind: 'claude-cli' }).querySelector<HTMLElement>(
+  it('the real list has one card per catalog CLI provider and renders three columns', () => {
+    expect(CONNECTION_OPTIONS.map((option) => option.id)).toEqual([
+      ...CLI_SETUP_PROVIDER_IDS,
+    ]);
+    const element = render({ kind: 'claude-cli' });
+    expect(cards(element)).toHaveLength(5);
+    const grid = element.querySelector<HTMLElement>(
       '[data-testid="connection-choice-cards"]',
     );
-    expect(grid?.style.getPropertyValue('--connection-cols')).toBe(
-      String(CONNECTION_OPTIONS.length),
-    );
+    expect(grid?.style.getPropertyValue('--connection-cols')).toBe('3');
   });
 });

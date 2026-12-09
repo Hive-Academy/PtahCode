@@ -24,6 +24,9 @@ import type { ClaudeCliHealth } from './claude-cli-health-probe';
  */
 const AUTH_STATUS_CACHE_TTL_MS = 15_000;
 
+/** TTL of a payload whose provider-session rows are still unknown. */
+const AUTH_STATUS_ROWS_UNKNOWN_TTL_MS = 2_000;
+
 export interface AuthStatusCacheDeps {
   readonly logger: Logger;
   readonly scopeResolver: WorkspaceScopeResolver;
@@ -140,10 +143,22 @@ export class AuthStatusCache {
         // still gets it (it is the honest answer to a question asked
         // before the change), but it must not become the cached answer for
         // everyone else.
+        // A payload whose provider-session probe timed out before its first
+        // result carries no rows (unknown, not absent). It is cached only
+        // briefly, to absorb a burst: a full TTL would show every
+        // provider-session card as unreadable long after the slow probe
+        // stored its rows.
+        const rowsUnknown =
+          value.providerSessionStatus === undefined &&
+          this.deps.probes.hasProviderSessionProbe === true;
         if (generation === this.cacheGeneration) {
           this.statusCache.set(key, {
             value,
-            expiresAt: Date.now() + AUTH_STATUS_CACHE_TTL_MS,
+            expiresAt:
+              Date.now() +
+              (rowsUnknown
+                ? AUTH_STATUS_ROWS_UNKNOWN_TTL_MS
+                : AUTH_STATUS_CACHE_TTL_MS),
           });
         }
         return value;
@@ -174,6 +189,7 @@ export class AuthStatusCache {
     this.statusCache.clear();
     this.statusInFlight.clear();
     this.claudeCli.forget();
+    this.deps.probes.forgetSharedProviderSessionProbe?.();
   }
 
   /**

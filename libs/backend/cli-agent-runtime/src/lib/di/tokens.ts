@@ -99,6 +99,13 @@ export const CLI_AGENT_RUNTIME_TOKENS = {
   LANE_LIMIT_LOOKUP: Symbol.for('LaneLimitLookup'),
   /** Which quota owners the dashboard and a session view show. */
   PLAN_LIMIT_OWNER_DISCOVERY: Symbol.for('PlanLimitOwnerDiscovery'),
+
+  // Guided CLI install and sign-in (TASK_2026_2421). See `cli-setup/`. Bound
+  // by the Electron composition only; other hosts leave `cliSetup` off.
+  /** Runs a provider's native installer (`CliInstallRunner`). */
+  CLI_INSTALL_RUNNER: Symbol.for('CliInstallRunner'),
+  /** Opens a terminal running a provider's CLI (`CliSignInLauncher`). */
+  CLI_SIGN_IN_LAUNCHER: Symbol.for('CliSignInLauncher'),
 } as const;
 
 export type CliAgentRuntimeDIToken = keyof typeof CLI_AGENT_RUNTIME_TOKENS;

@@ -223,9 +223,24 @@ export function onboardingReadyFixtures(
       anthropicProviderId: chosen,
       codexAuthenticated: codex === 'ready',
       codexTokenStale: false,
-      // The Get ready captures show the two fixed connections; a provider-session card has unit specs.
-      providerSessionStatus: undefined,
+      // The Electron host always answers with a row for every provider session. An answer
+      // without any is read as "host still probing" (the store follows it up for ~10 s), and a
+      // card without its row shows "Checking" (aria-busy) while a read runs.
+      providerSessionStatus: {
+        ...AUTH_STATUS_FIXTURE.providerSessionStatus,
+        kimi: {
+          installed: false,
+          authenticated: false,
+          signInHint: 'Run `kimi` once in a terminal and sign in.',
+        },
+      },
     },
+    // `AuthStateService.refreshAuthStatus` awaits this after `auth:getAuthStatus`. Unanswered,
+    // every Get ready session read waits out the 30 s RPC timeout and a card without a row
+    // stays "Checking" past the capture.
+    'auth:getScope': { authMethodScope: 'global', providerScope: 'global', activePath: null },
+    // The CLI setup guide reads the host's install snapshot on a missing CLI; no install runs.
+    'agent:getCliInstallState': { state: null },
     'auth:getCodexReadiness': CODEX_READINESS_FIXTURES[codex],
     'auth:codexLogin': { success: true, state: { attemptId: 'visual-21', mode: 'browser', status: 'starting' } },
     'auth:codexLoginCancel': { cancelled: true },

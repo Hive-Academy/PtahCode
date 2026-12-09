@@ -431,14 +431,19 @@ export type {
   EditorWorkspaceLaunch,
 } from './utils/editor-launcher-detection';
 export {
+  prepareProgramTerminalLaunch,
   prepareTerminalLaunch,
+  spawnProgramInTerminal,
   spawnTerminalProcess,
   TERMINAL_DISPLAY_NAME,
   TERMINAL_EXIT_PROBE_MS,
   terminalCommand,
   terminalExecutableCandidates,
 } from './utils/terminal-launch';
-export type { TerminalLaunch } from './utils/terminal-launch';
+export type {
+  ProgramTerminalLaunchResult,
+  TerminalLaunch,
+} from './utils/terminal-launch';
 export {
   PtahFileSettingsManager,
   resolvePtahHomeDir,

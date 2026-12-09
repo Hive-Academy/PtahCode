@@ -74,29 +74,23 @@ const COPY: Record<
       homeIcon: RefreshCw,
     },
   },
-  'antigravity-cli': {
-    missing: {
-      lead: 'Antigravity is not installed.',
-      homeAction: 'Install Antigravity',
-      homeIcon: Download,
-    },
-    'signed-out': {
-      lead: 'Antigravity is not signed in.',
-      homeAction: 'Sign in',
-      homeIcon: LogIn,
-    },
-    stale: {
-      lead: 'Antigravity is not signed in.',
-      homeAction: 'Sign in',
-      homeIcon: LogIn,
-    },
-    error: {
-      lead: 'Ptah could not check Antigravity.',
-      homeAction: 'Check again',
-      homeIcon: RefreshCw,
-    },
-  },
+  'antigravity-cli': sessionCopy('Antigravity'),
+  'copilot-cli': sessionCopy('GitHub Copilot'),
+  'kimi-cli': sessionCopy('Kimi Code'),
 };
+
+/** Banner copy of a provider-session connection, which signs in through its CLI. */
+function sessionCopy(
+  name: string,
+): Record<'missing' | 'signed-out' | 'stale' | 'error', BannerCopy> {
+  const signIn = { lead: `${name} is not signed in.`, homeAction: 'Sign in', homeIcon: LogIn };
+  return {
+    missing: { lead: `${name} is not installed.`, homeAction: `Install ${name}`, homeIcon: Download },
+    'signed-out': signIn,
+    stale: signIn,
+    error: { lead: `Ptah could not check ${name}.`, homeAction: 'Check again', homeIcon: RefreshCw },
+  };
+}
 
 @Component({
   selector: 'ptah-connection-readiness-banner',

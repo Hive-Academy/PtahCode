@@ -103,6 +103,12 @@ export const RPC_CAPABILITIES = [
    * SSH transport and the pairing tokens.
    */
   'remoteMachines',
+  /**
+   * Host can run a provider CLI's native installer and open a terminal for
+   * its sign-in (`agent:installCli`, `agent:openCliSignIn`, TASK_2026_2421).
+   * Electron only; the runner and the launcher are bound by its composition.
+   */
+  'cliSetup',
 ] as const;
 
 export type Capability = (typeof RPC_CAPABILITIES)[number];

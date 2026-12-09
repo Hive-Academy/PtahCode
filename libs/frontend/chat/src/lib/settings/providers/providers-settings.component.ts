@@ -597,7 +597,7 @@ const CONTROL =
             (commitRequested)="commitWizard($event)"
             (closed)="closeWizard()"
             (externalActionRequested)="
-              externalAction($event.providerId, $event.action)
+              externalAction($event.providerId, $event.action, $event.silent)
             "
           />
         }
@@ -1516,8 +1516,12 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   protected externalAction(
     providerId: string | null,
     action: ProvidersExternalAuthAction,
+    silent?: true,
   ): void {
-    void this.state.performExternalAuth(providerId, action);
+    // A silent check is the CLI guide's background sign-in poll: no visible loading state.
+    void (silent
+      ? this.state.performExternalAuth(providerId, action, { silent })
+      : this.state.performExternalAuth(providerId, action));
   }
   private focusConnectProvider(): void {
     this.element.nativeElement

@@ -17,7 +17,7 @@ export {
   CliCommandLineTooLongError,
   PTAH_LANE_POLICY,
 } from './cli-adapter.utils';
-export { fixPath, fixPathReady } from './fix-path';
+export { addPathDirectories, fixPath, fixPathReady } from './fix-path';
 export { ptahMcpServerUrl } from './ptah-mcp-url';
 export { CopilotCliAdapter } from './copilot-cli.adapter';
 export { CursorCliAdapter } from './cursor-cli.adapter';

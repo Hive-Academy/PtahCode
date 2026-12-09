@@ -365,6 +365,11 @@ function disposeBeforePersistence(deps: DisposalDeps): {
   // killed. `killRunningChecks` never rejects; the kill is started here and
   // awaited by the caller.
   const checksKilled = killRunningChecks();
+  // A native CLI installer runs in its own detached process group (POSIX) and
+  // would outlive the app. Synchronous: the kills start in this tick.
+  nonFatal('CLI install runner terminate', () =>
+    refs.cliInstallRunner?.terminateAll(),
+  );
   let codexSignInStopped: Promise<void> = Promise.resolve();
   nonFatal('Codex sign-in stop', () => {
     codexSignInStopped = deps.codexSignIn.stop();

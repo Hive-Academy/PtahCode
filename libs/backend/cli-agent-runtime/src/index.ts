@@ -186,3 +186,5 @@ export { listCodexFiles } from './lib/cli-agents/cli-adapters/codex/codex-rollou
 
 export { antigravityModelPool, antigravityGroupPool } from './lib/cli-agents/limits/antigravity-pool';
 export * from './lib/background-run';
+// Guided CLI install and sign-in (TASK_2026_2421).
+export * from './lib/cli-setup';

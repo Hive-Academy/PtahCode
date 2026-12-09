@@ -56,6 +56,7 @@ import {
   EditorRpcHandlers,
   EnhancedPromptsRpcHandlers,
   LanePlanLimitsRpcHandlers,
+  CliSetupRpcHandlers,
   FilePickerRpcHandlers,
   FileSystemRpcHandlers,
   FileViewRpcHandlers,
@@ -622,6 +623,14 @@ export const RPC_HANDLER_MANIFEST = [
     methods: ProviderAccountRpcHandlers.METHODS,
     requires: ['providerAccounts'],
     handler: ProviderAccountRpcHandlers,
+  },
+  {
+    // Guided CLI install and sign-in (TASK_2026_2421). Electron-only: it is
+    // the only host that binds the install runner and the sign-in launcher.
+    key: 'cliSetup',
+    methods: CliSetupRpcHandlers.METHODS,
+    requires: ['cliSetup'],
+    handler: CliSetupRpcHandlers,
   },
 
   // --- host-owned (unification pending) -------------------------------------

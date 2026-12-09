@@ -763,8 +763,9 @@ export class ProvidersSettingsStateService {
   performExternalAuth(
     providerId: string | null,
     action: ProvidersExternalAuthAction,
+    options?: { readonly silent?: boolean },
   ): Promise<void> {
-    return this.setup.performExternalAuth(providerId, action, this.setupHooks);
+    return this.setup.performExternalAuth(providerId, action, this.setupHooks, options);
   }
   /**
    * Store setup without selecting it, then optionally activate only after all earlier writes succeed.

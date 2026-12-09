@@ -95,6 +95,7 @@ import {
   registerElectronSdkSessionLivenessLookup,
 } from './phase-2-libraries';
 import { registerElectronCodexLaneFactory } from './codex-lane-composition';
+import { registerElectronCliSetup } from './cli-setup-composition';
 import {
   SESSION_ORGANIZATION_TOKENS,
   registerSessionOrganizationServices,
@@ -115,6 +116,7 @@ import { SETTINGS_TOKENS } from '@ptah-extension/settings-core';
 import {
   AgentRpcHandlers,
   AuthRpcHandlers,
+  CliSetupRpcHandlers,
   DecisionModelCatalogRpcHandlers,
   EnhancedPromptsRpcHandlers,
   GitWatchRpcHandlers,
@@ -2017,6 +2019,46 @@ describe('Electron DI — session organization recorder binding (TASK_2026_580 R
     );
     expect(registered).toEqual([...LanePlanLimitsRpcHandlers.METHODS]);
     expect(registered).toEqual(['agent:getLanePlanLimits']);
+  });
+
+  /**
+   * TASK_2026_2421. `CliSetupRpcHandlers` is a lib-owned family behind the
+   * `cliSetup` capability; its runner and launcher are bound by
+   * `cli-setup-composition.ts` in phase 2 and resolve lazily against the CLI
+   * detection service and the Claude Code detector.
+   */
+  it('resolves CliSetupRpcHandlers against the phase-2 composition and registers its four methods', () => {
+    const { c, logger } = composePhase2(true);
+    registerElectronCliSetup(c, logger);
+    if (!c.isRegistered(TOKENS.WEBVIEW_MANAGER, true)) {
+      c.register(TOKENS.WEBVIEW_MANAGER, { useValue: { broadcastMessage: jest.fn() } });
+    }
+
+    const handlers = c.resolve(CliSetupRpcHandlers);
+    expect(handlers).toBeInstanceOf(CliSetupRpcHandlers);
+    expect(
+      (handlers as unknown as { runner: unknown }).runner,
+    ).toBe(c.resolve(CLI_AGENT_RUNTIME_TOKENS.CLI_INSTALL_RUNNER));
+    expect(
+      (handlers as unknown as { launcher: unknown }).launcher,
+    ).toBe(c.resolve(CLI_AGENT_RUNTIME_TOKENS.CLI_SIGN_IN_LAUNCHER));
+
+    const rpcHandler = c.resolve<{ registerMethod: jest.Mock }>(
+      TOKENS.RPC_HANDLER,
+    );
+    rpcHandler.registerMethod.mockClear();
+    handlers.register();
+    const registered = rpcHandler.registerMethod.mock.calls.map(
+      ([method]) => method as string,
+    );
+    expect(registered).toEqual([
+      'agent:installCli',
+      'agent:cancelCliInstall',
+      'agent:getCliInstallState',
+      'agent:openCliSignIn',
+    ]);
+    const phase2 = fs.readFileSync(path.join(__dirname, 'phase-2-libraries.ts'), 'utf8');
+    expect(phase2.match(/registerElectronCliSetup\(/g)).toHaveLength(1);
   });
 
   /**

@@ -97,7 +97,10 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
             [view]="panel.view"
             [role]="panel.role"
             [platform]="platform"
+            [signInCheck]="panel.signInCheck"
+            [rechecking]="store.rechecking()"
             (recheck)="recheck()"
+            (recheckProvider)="recheckProvider(panel.option.id, panel.option.name)"
           />
         }
       </div>
@@ -185,24 +188,17 @@ export class ReadyConnectionStepPage {
   protected readonly optionNames = computed(() =>
     joinOr(this.options().map((option) => option.name)),
   );
-  /** Each provider's readiness, keyed by option id. */
-  private readonly readinessOf: Record<
-    ProviderKind,
-    () => ProviderReadinessView
-  > = {
-    'claude-cli': () => this.store.claude(),
-    'openai-codex': () => this.store.codex(),
-    'antigravity-cli': () => this.store.antigravity(),
-  };
   /** One detail card per option, in list order. */
   protected readonly panels = computed(() => {
     const main = this.store.chosen().provider;
     return this.options().map((option) => ({
       option,
-      view: this.readinessOf[option.id](),
+      view: this.store.readiness(option.id),
       role: connectionRole(main, option.id),
+      signInCheck: this.signInCheck(option.id),
     }));
   });
+  private readonly signInChecks = new Map<ProviderKind, () => Promise<boolean>>();
   protected readonly mountReading = computed(() =>
     this.panels().some((panel) => panel.view.state === 'checking'),
   );
@@ -237,6 +233,23 @@ export class ReadyConnectionStepPage {
       this.focusWhenReady = false;
       this.focusContinue();
     } else this.focusWhenReady = false;
+  }
+
+  /** A card's own Re-check: re-reads that provider only, then reports it. */
+  protected async recheckProvider(kind: ProviderKind, name: string): Promise<void> {
+    if (this.store.rechecking()) return;
+    await this.store.recheckProvider(kind);
+    this.announce(name, this.store.readiness(kind));
+  }
+
+  /** The guide's sign-in watch check for one card: re-reads that provider only. */
+  private signInCheck(kind: ProviderKind): () => Promise<boolean> {
+    let check = this.signInChecks.get(kind);
+    if (!check) {
+      check = () => this.store.recheckProvider(kind, { silent: true });
+      this.signInChecks.set(kind, check);
+    }
+    return check;
   }
 
   private announce(name: string, view: ProviderReadinessView): void {

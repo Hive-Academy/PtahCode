@@ -90,6 +90,7 @@ const ALL_DISABLED: HostCapabilities = {
   providerAccounts: false,
   gitRootWatch: false,
   remoteMachines: false,
+  cliSetup: false,
 };
 
 /**

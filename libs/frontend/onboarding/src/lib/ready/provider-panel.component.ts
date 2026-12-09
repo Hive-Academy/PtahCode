@@ -1,7 +1,12 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  ElementRef,
+  Injector,
+  afterNextRender,
   computed,
+  effect,
+  inject,
   input,
   output,
   signal,
@@ -15,7 +20,10 @@ import {
   codexTerminalLoginCommand,
   onboardingReadyTarget,
 } from '@ptah-extension/core';
-import { CodexSignInBlockComponent } from '@ptah-extension/chat';
+import {
+  CliSetupGuideComponent,
+  CodexSignInBlockComponent,
+} from '@ptah-extension/chat';
 import {
   CircleAlert,
   CircleCheck,
@@ -28,6 +36,7 @@ import {
   Loader,
   LogIn,
   LucideAngularModule,
+  RefreshCw,
   type LucideIconData,
 } from 'lucide-angular';
 import { CommandCopyRowComponent } from './command-copy-row.component';
@@ -39,6 +48,7 @@ import type {
   ProviderReadinessState,
 } from './provider-readiness.derive';
 import { PtahButtonDirective } from '@ptah-extension/ui';
+import { isCliSetupPlatform } from '@ptah-extension/shared';
 
 const CHIP: Record<
   ProviderReadinessState,
@@ -70,6 +80,7 @@ const CHIP: Record<
     NgTemplateOutlet,
     LucideAngularModule,
     CommandCopyRowComponent,
+    CliSetupGuideComponent,
     CodexSignInBlockComponent,
     ConnectionOptionHeadingComponent,
     InstallGuideModalComponent,
@@ -98,44 +109,44 @@ const CHIP: Record<
           class="flex flex-wrap items-center gap-[var(--ptah-gap-controls)]"
           data-testid="ready-panel-status-row"
         >
-        <span
-          class="inline-flex items-center gap-1.5 rounded-full border border-base-300 px-2.5 py-0.5 text-xs font-medium"
-          [class]="
-            role() === 'information' && view().state !== 'ready'
-              ? 'text-base-content-muted border-dashed'
-              : chip().tone
-          "
-          data-glass-surface="tile"
-          data-testid="ready-panel-status"
-        >
-          <lucide-angular
-            [img]="
+          <span
+            class="inline-flex items-center gap-1.5 rounded-full border border-base-300 px-2.5 py-0.5 text-xs font-medium"
+            [class]="
               role() === 'information' && view().state !== 'ready'
-                ? view().state === 'error'
-                  ? icons.info
-                  : icons.minus
-                : chip().icon
+                ? 'text-base-content-muted border-dashed'
+                : chip().tone
             "
-            class="size-4"
-            aria-hidden="true"
-          />{{ chip().label }}
-        </span>
-        @if (installVisible()) {
-          <button
-            ptahButton
-            [variant]="role() === 'information' ? 'ghost' : 'outline'"
-            type="button"
-            aria-haspopup="dialog"
-            data-testid="ready-install-open"
-            (click)="installOpen.set(true)"
+            data-glass-surface="tile"
+            data-testid="ready-panel-status"
           >
             <lucide-angular
-              [img]="icons.install"
+              [img]="
+                role() === 'information' && view().state !== 'ready'
+                  ? view().state === 'error'
+                    ? icons.info
+                    : icons.minus
+                  : chip().icon
+              "
               class="size-4"
               aria-hidden="true"
-            />How to install
-          </button>
-        }
+            />{{ chip().label }}
+          </span>
+          @if (installVisible()) {
+            <button
+              ptahButton
+              [variant]="role() === 'information' ? 'ghost' : 'outline'"
+              type="button"
+              aria-haspopup="dialog"
+              data-testid="ready-install-open"
+              (click)="installOpen.set(true)"
+            >
+              <lucide-angular
+                [img]="icons.install"
+                class="size-4"
+                aria-hidden="true"
+              />How to install
+            </button>
+          }
         </div>
       </header>
       <dl
@@ -193,7 +204,21 @@ const CHIP: Record<
         }
       }
       <ng-template #help>
-        @if (view().provider === 'claude-cli') {
+        @if (view().state === 'missing') {
+          <div
+            class="mt-5 border-t border-base-300 pt-4"
+            data-testid="ready-install-guide"
+          >
+            <h3 class="font-semibold">Install {{ name() }}</h3>
+            <ptah-cli-setup-guide
+              [platform]="setupPlatform()"
+              class="mt-2 block"
+              [providerId]="view().provider"
+              phase="missing"
+              (recheck)="recheck.emit()"
+            />
+          </div>
+        } @else if (view().provider === 'claude-cli') {
           @switch (view().state) {
             @case ('signed-out') {
               <div
@@ -201,12 +226,18 @@ const CHIP: Record<
                 data-testid="ready-sign-in-block"
               >
                 <h3 class="font-semibold">Sign in to Claude Code</h3>
-                <p class="mt-1 text-sm text-base-content-muted">
-                  Run this in a terminal and follow the browser prompts. Claude
-                  Code needs a Pro, Max, Team, Enterprise or Console account.
-                  Then press Re-check.
+                <ptah-cli-setup-guide
+                  [platform]="setupPlatform()"
+                  class="mt-2 block"
+                  providerId="claude-cli"
+                  phase="signed-out"
+                  [signInCheck]="signInCheck()"
+                  (recheck)="recheck.emit()"
+                />
+                <p class="mt-3 text-sm text-base-content-muted">
+                  Prefer to do it yourself? Run this in a terminal and follow
+                  the browser prompts. Then press Re-check.
                 </p>
-                <p class="mt-3 text-xs text-base-content-muted">Terminal</p>
                 <ptah-command-copy-row
                   class="mt-1"
                   [command]="signInCommand"
@@ -239,6 +270,7 @@ const CHIP: Record<
                   <span class="font-mono">claude doctor</span>
                   in a terminal.
                 </p>
+                <ng-container [ngTemplateOutlet]="recheckButton" />
                 <details class="mt-3 text-sm">
                   <summary class="cursor-pointer">
                     Install or sign in by hand
@@ -266,22 +298,29 @@ const CHIP: Record<
               </div>
             }
           }
-        } @else if (view().provider === 'antigravity-cli') {
+        } @else if (view().provider !== 'openai-codex') {
           @if (view().state === 'signed-out') {
             <div
               class="mt-5 border-t border-base-300 pt-4"
               data-testid="ready-sign-in-block"
             >
               <h3 class="font-semibold">Sign in to {{ name() }}</h3>
-              <p class="mt-1 text-sm text-base-content-muted">
-                Run this once in a terminal and follow the prompts to sign in
-                with your Google account. Then press Re-check.
+              <ptah-cli-setup-guide
+                [platform]="setupPlatform()"
+                class="mt-2 block"
+                [providerId]="view().provider"
+                phase="signed-out"
+                [signInCheck]="signInCheck()"
+                (recheck)="recheck.emit()"
+              />
+              <p class="mt-3 text-sm text-base-content-muted">
+                Prefer to do it yourself? Run this once in a terminal and follow
+                the prompts. Then press Re-check.
               </p>
-              <p class="mt-3 text-xs text-base-content-muted">Terminal</p>
               <ptah-command-copy-row
                 class="mt-1"
                 [command]="commandName()"
-                copyLabel="Copy Antigravity sign-in command"
+                [copyLabel]="'Copy ' + name() + ' sign-in command'"
               />
             </div>
           } @else if (view().state === 'error') {
@@ -293,6 +332,7 @@ const CHIP: Record<
               <p class="text-sm text-base-content-muted">
                 This is not the same as being signed out. Press Re-check.
               </p>
+              <ng-container [ngTemplateOutlet]="recheckButton" />
             </div>
           }
         } @else {
@@ -315,6 +355,14 @@ const CHIP: Record<
                 [bundledNote]="view().source === 'bundled'"
                 [executablePath]="view().path"
               />
+              <ptah-cli-setup-guide
+                [platform]="setupPlatform()"
+                class="mt-3 block"
+                providerId="openai-codex"
+                phase="signed-out"
+                [signInCheck]="signInCheck()"
+                (recheck)="recheck.emit()"
+              />
             </div>
           } @else if (view().state === 'error') {
             <div
@@ -331,6 +379,7 @@ const CHIP: Record<
               <p class="text-sm text-base-content-muted">
                 This is not the same as being signed out. Press Re-check.
               </p>
+              <ng-container [ngTemplateOutlet]="recheckButton" />
               <a
                 class="link text-sm"
                 [href]="codexDocsUrl"
@@ -341,6 +390,25 @@ const CHIP: Record<
             </div>
           }
         }
+      </ng-template>
+      <ng-template #recheckButton>
+        <div class="mt-3">
+          <button
+            ptahButton
+            variant="outline"
+            type="button"
+            data-testid="ready-error-recheck"
+            [attr.aria-label]="(rechecking() ? 'Checking ' : 'Re-check ') + name()"
+            [attr.aria-disabled]="rechecking() ? 'true' : null"
+            (click)="onRecheckProvider()"
+          >
+            <lucide-angular
+              [img]="icons.refresh"
+              class="size-4"
+              aria-hidden="true"
+            />{{ rechecking() ? 'Checking...' : 'Re-check' }}
+          </button>
+        </div>
       </ng-template>
       @if (installVisible()) {
         <ptah-install-guide-modal
@@ -358,15 +426,33 @@ export class ProviderPanelComponent {
   readonly view = input.required<ProviderReadinessView>();
   readonly role = input.required<ConnectionRole>();
   readonly platform = input.required<string>();
-  /** Re-check was pressed inside the install dialog. */
+  /**
+   * Re-reads this provider and resolves true once it is signed in; the CLI
+   * setup guide polls it after "Sign in" opens a terminal.
+   */
+  readonly signInCheck = input<(() => Promise<boolean>) | undefined>(undefined);
+  /**
+   * Re-check was pressed inside the install dialog, or the setup guide
+   * finished an install or saw the sign-in complete.
+   */
   readonly recheck = output<void>();
+  /** A Re-check is running; the card's own Re-check button shows it is busy. */
+  readonly rechecking = input(false);
+  /** The card's own Re-check (in its "could not check" block) was pressed. */
+  readonly recheckProvider = output<void>();
   protected readonly icons = {
+    refresh: RefreshCw,
     externalLink: ExternalLink,
     info: Info,
     minus: CircleMinus,
     install: ListChecks,
   } as const;
   protected readonly chip = computed(() => CHIP[this.view().state]);
+  /** The host OS for the setup guide; undefined lets the guide read it itself. */
+  protected readonly setupPlatform = computed(() => {
+    const platform = this.platform();
+    return isCliSetupPlatform(platform) ? platform : undefined;
+  });
   protected readonly name = computed(() => this.option().name);
   protected readonly commandName = computed(() => this.option().commandName);
   /** The install dialog is open. */
@@ -407,6 +493,7 @@ export class ProviderPanelComponent {
   );
   protected readonly helpVisible = computed(
     () =>
+      this.installVisible() ||
       this.view().state === 'signed-out' ||
       this.view().state === 'stale' ||
       this.view().state === 'error',
@@ -415,7 +502,8 @@ export class ProviderPanelComponent {
     const v = this.view(),
       name = this.name();
     if (v.state === 'checking' || v.state === 'slow') return 'Checking';
-    if (v.authenticationCheckedOnOpen) return 'Sign-in not verified. ACP checks it when a session opens.';
+    if (v.authenticationCheckedOnOpen)
+      return 'Sign-in not verified. ACP checks it when a session opens.';
     if (v.state === 'ready')
       return v.provider === 'claude-cli'
         ? 'Yes. Your Claude account is connected.'
@@ -435,6 +523,50 @@ export class ProviderPanelComponent {
     return v.errorCause === 'timeout'
       ? `${name} did not answer in time. Your sign-in could not be read.`
       : `Ptah could not ask this computer about ${name}.`;
+  });
+  /** Re-check only this provider; ignored while a Re-check is running. */
+  protected onRecheckProvider(): void {
+    if (this.rechecking()) return;
+    this.focusAfterRecheck = true;
+    this.sawRechecking = false;
+    this.recheckProvider.emit();
+  }
+
+  /** The user pressed this card's Re-check and its outcome is not known yet. */
+  private focusAfterRecheck = false;
+  private sawRechecking = false;
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly injector = inject(Injector);
+
+  /**
+   * The error block, and the Re-check button inside it, leave the DOM once the
+   * Re-check succeeds, which would drop keyboard focus onto <body>. Move it to
+   * the card's heading instead. Nothing happens while the block is still shown.
+   */
+  private readonly restoreFocus = effect(() => {
+    const busy = this.rechecking();
+    const state = this.view().state;
+    if (!this.focusAfterRecheck) return;
+    if (busy) this.sawRechecking = true;
+    if (state === 'error') {
+      if (this.sawRechecking && !busy) this.focusAfterRecheck = false;
+      return;
+    }
+    this.focusAfterRecheck = false;
+    afterNextRender(
+      () => {
+        const active = document.activeElement;
+        if (active && active !== document.body) return;
+        const heading = this.host.nativeElement.querySelector<HTMLElement>(
+          '[data-testid="connection-option-name"]',
+        );
+        // The heading lives in the shared option-heading component, so it is
+        // made programmatically focusable here rather than in its template.
+        heading?.setAttribute('tabindex', '-1');
+        heading?.focus();
+      },
+      { injector: this.injector },
+    );
   });
   /** Close the dialog first, so focus returns to its opener, then re-read. */
   protected onInstallRecheck(): void {

@@ -492,6 +492,28 @@ describe('CliDetectionService role stamp', () => {
     }
   });
 
+  it('refresh({ force: true }) never joins a young in-flight scan and returns a new scan', async () => {
+    let releaseCodex: ((result: CliDetectionResult) => void) | undefined;
+    mockAdapterFor('codex').detect.mockImplementationOnce(
+      () => new Promise((resolve) => { releaseCodex = resolve; }),
+    );
+    const { service } = createService();
+    const older = service.detectAll();
+
+    // The older scan probed kimi before the install finished.
+    const forced = service.refresh({ force: true });
+    // A join would leave every adapter at one probe. Copilot alone waits for
+    // its live probe to exit before probing again (see the test below).
+    for (const [name] of CHANNELS) {
+      expect(mockAdapterFor(name).detect).toHaveBeenCalledTimes(name === 'copilot' ? 1 : 2);
+    }
+
+    if (!releaseCodex) throw new Error('Codex detection did not start');
+    releaseCodex({ cli: 'codex', installed: true, messagingMode: 'queue' });
+    await older;
+    await forced;
+  });
+
   it('restarts an invalidated scan after its live Copilot probe exits', async () => {
     let releaseCopilot: ((result: CliDetectionResult) => void) | undefined;
     mockAdapterFor('copilot').detect.mockImplementationOnce(
@@ -618,12 +640,48 @@ describe('CliDetectionService named detection', () => {
     const refresh = () => service.getDetection('copilot', { waitForFresh: true });
     await expect(refresh()).rejects.toBe(failure);
     service.invalidateCache();
-    await expect(refresh()).rejects.toBe(failure);
+    // The newer probe waits for the old child instead of probing beside it.
+    const newer = refresh();
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(detect).toHaveBeenCalledTimes(1);
     markExited();
-    await exited;
-    expect(await refresh()).toMatchObject({ installed: true });
+    expect(await newer).toMatchObject({ installed: true });
     expect(detect).toHaveBeenCalledTimes(2);
+  });
+
+  it('a forced scan after an install probes Copilot again once the failed older probe exits', async () => {
+    const { service } = createService();
+    let markExited: () => void = () => undefined;
+    const exited = new Promise<void>((resolve) => { markExited = resolve; });
+    const detect = mockAdapterFor('copilot').detect;
+    detect.mockRejectedValueOnce(new ProcessTerminationError(exited, new Error('kill denied')));
+    const older = service.detectAll();
+    const forced = service.refresh({ force: true });
+    await older;
+    markExited();
+    const rows = await forced;
+    expect(rows.find((r) => r.cli === 'copilot')).toMatchObject({ installed: true });
+    expect(detect).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports the older failure when its child outlives the bounded wait', async () => {
+    jest.useFakeTimers();
+    try {
+      const { service } = createService();
+      const failure = new ProcessTerminationError(new Promise<void>(() => undefined), new Error('kill denied'));
+      const detect = mockAdapterFor('copilot').detect;
+      detect.mockRejectedValueOnce(failure);
+      const refresh = () => service.getDetection('copilot', { waitForFresh: true });
+      await expect(refresh()).rejects.toBe(failure);
+      service.invalidateCache();
+      const newer = refresh();
+      const settled = expect(newer).rejects.toBe(failure);
+      await jest.advanceTimersByTimeAsync(10_000);
+      await settled;
+      expect(detect).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('returns undefined for an unregistered CLI', async () => {
