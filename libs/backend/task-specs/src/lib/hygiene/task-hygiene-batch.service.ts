@@ -31,6 +31,7 @@ import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
   CARRIER_FILE,
   TASK_STATUSES,
+  computeDoctorBatchCloseOut,
   isSingleTaskPathSegment,
   labelKey,
   type DoctorBatchEvidence,
@@ -481,7 +482,10 @@ export class TaskHygieneBatchService {
     const rows = [...held.values()]
       .map((h) => h.row)
       .sort((a, b) => b.ageDays - a.ageDays || a.taskId.localeCompare(b.taskId));
-    const terminalDefaults = rows.filter((r) => r.defaultSelected && r.becomesTerminal).length;
+    const defaultCloseOut = computeDoctorBatchCloseOut(
+      rows.filter((r) => r.defaultSelected),
+      { closeOutHookEnabled: policy.hookEnabled, queueCap: policy.queueCap },
+    );
     const targetWorktree = hygieneWorktreePath(base.mainRoot, stamp);
     return {
       ok: true,
@@ -495,7 +499,7 @@ export class TaskHygieneBatchService {
         targetRoot: path.join(targetWorktree, '.ptah', 'specs'),
         targetBranch: hygieneBranchName(stamp),
         targetWorktree,
-        plannedCloseOutRuns: policy.hookEnabled ? Math.min(terminalDefaults, policy.queueCap) : 0,
+        plannedCloseOutRuns: defaultCloseOut.admittedRunRowIds.length,
         queueCap: policy.queueCap,
         closeOutHookEnabled: policy.hookEnabled,
       },
@@ -535,21 +539,26 @@ export class TaskHygieneBatchService {
       selected.push(held);
     }
 
-    // X1.2: chunk under queueCap, oldest first; the rest wait for a later batch.
+    // X1.2: chunk non-retired close-out candidates under queueCap, oldest first;
+    // retired cancellations journal `retired` (0 runs) and are not deferred by queueCap.
     const policy = this.git.closeOutPolicy();
-    let toApply = selected;
-    if (policy.hookEnabled) {
-      const terminal = selected
-        .filter((h) => h.row.becomesTerminal)
-        .sort((a, b) => b.row.ageDays - a.row.ageDays || a.folderName.localeCompare(b.folderName));
-      const overCap = new Set(terminal.slice(Math.max(0, policy.queueCap)));
-      for (const held of overCap) {
+    const closeOut = computeDoctorBatchCloseOut(
+      selected.map((h) => h.row),
+      { closeOutHookEnabled: policy.hookEnabled, queueCap: policy.queueCap },
+    );
+    const deferredIds = new Set(closeOut.deferredRunRowIds);
+    for (const held of selected) {
+      if (deferredIds.has(held.row.id)) {
         skipped.push(
-          outcome(held, 'queue-cap', `More than ${policy.queueCap} tasks would start close-out; apply it in a later batch.`),
+          outcome(
+            held,
+            'queue-cap',
+            `More than ${policy.queueCap} non-retired tasks would start close-out; apply it in a later batch.`,
+          ),
         );
       }
-      toApply = selected.filter((h) => !overCap.has(h));
     }
+    const toApply = selected.filter((h) => !deferredIds.has(h.row.id));
 
     const branch = hygieneBranchName(plan.stamp);
     const worktree = hygieneWorktreePath(plan.mainRoot, plan.stamp);
@@ -678,7 +687,16 @@ export class TaskHygieneBatchService {
   async restore(
     workspaceRoot: string,
     taskId: string,
-  ): Promise<HygieneOutcome<{ taskId: string; status: TaskStatus; statusInferred: boolean }>> {
+  ): Promise<
+    HygieneOutcome<{
+      taskId: string;
+      status: TaskStatus;
+      statusInferred: boolean;
+      targetBranch: string;
+      targetWorktree: string;
+      commitSha: string;
+    }>
+  > {
     if (!isSingleTaskPathSegment(taskId)) {
       return fail('SCAN_FAILED', 'Task id must be a single folder name.');
     }
@@ -695,7 +713,16 @@ export class TaskHygieneBatchService {
     const abortAndFail = async (
       code: TasksHygieneErrorCode,
       message: string,
-    ): Promise<HygieneOutcome<{ taskId: string; status: TaskStatus; statusInferred: boolean }>> => {
+    ): Promise<
+      HygieneOutcome<{
+        taskId: string;
+        status: TaskStatus;
+        statusInferred: boolean;
+        targetBranch: string;
+        targetWorktree: string;
+        commitSha: string;
+      }>
+    > => {
       try {
         await this.git.abortPrepared(prepared);
         this.reservedStamps.delete(prepared.stamp);
@@ -787,8 +814,10 @@ export class TaskHygieneBatchService {
     const relPath = ['.ptah', 'specs', taskId, CARRIER_FILE].join('/');
     const trailerLine = `${HYGIENE_TRAILER_KEY}: ${taskId} restore from=${currentStatus}`;
     const message = `${hygieneCommitSubject(stamp)}\n\n${trailerLine}\n`;
+    let commitSha: string;
     try {
-      const { commitSha } = await this.git.commit(prepared, [relPath], message);
+      const committed = await this.git.commit(prepared, [relPath], message);
+      commitSha = committed.commitSha;
       this.batches.set(stamp, { mainRoot: prepared.mainRoot, commitSha });
       this.logger.info('[task-specs] hygiene restore committed', {
         batchId: stamp,
@@ -808,7 +837,17 @@ export class TaskHygieneBatchService {
       return this.gitFailure(error, 'COMMIT_FAILED', 'The restore commit failed.');
     }
 
-    return { ok: true, value: { taskId, status: nextStatus, statusInferred } };
+    return {
+      ok: true,
+      value: {
+        taskId,
+        status: nextStatus,
+        statusInferred,
+        targetBranch: prepared.branch,
+        targetWorktree: prepared.worktreePath,
+        commitSha,
+      },
+    };
   }
 
   /**

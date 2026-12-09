@@ -47,7 +47,7 @@ import {
   type TasksHygieneUndoParams,
   type TasksHygieneUndoResult,
 } from '@ptah-extension/shared';
-import { isAuthorizedWorkspace } from '../utils/workspace-authorization';
+import { findOpenWorkspaceRoot, isAuthorizedWorkspace } from '../utils/workspace-authorization';
 
 @injectable()
 export class TasksHygieneRpcHandlers {
@@ -131,13 +131,16 @@ export class TasksHygieneRpcHandlers {
       'tasks:hygieneRestore',
       async (params) => {
         const parsed = this.parse(TasksHygieneRestoreParamsSchema, params);
-        const root = this.resolveRoot(parsed.workspaceRoot);
+        const root = this.resolveOpenRoot(parsed.workspaceRoot);
         return this.guard('tasks:hygieneRestore', async () =>
           this.toWire(await this.hygiene.restore(root, parsed.taskId), (value) => ({
             ok: true as const,
             taskId: value.taskId,
             status: value.status,
             statusInferred: value.statusInferred,
+            targetBranch: value.targetBranch,
+            targetWorktree: value.targetWorktree,
+            commitSha: value.commitSha,
           })),
         );
       },
@@ -161,6 +164,29 @@ export class TasksHygieneRpcHandlers {
           error instanceof Error ? error : new Error(String(error)),
         );
       });
+  }
+
+  /**
+   * Exact open workspace root only (never a child path such as a sibling
+   * worktree inside `.claude-worktrees/`). Used by `tasks:hygieneRestore` so a
+   * sibling checkout path cannot silently restore the repo base copy instead.
+   */
+  private resolveOpenRoot(requested: string | undefined): string {
+    if (requested === undefined) {
+      const root = this.workspace.getWorkspaceRoot();
+      if (!root) {
+        throw new RpcUserError('No workspace folder open.', 'WORKSPACE_NOT_OPEN');
+      }
+      return normalizeWorkspaceRoot(root);
+    }
+    const openRoot = findOpenWorkspaceRoot(requested, this.workspace);
+    if (!openRoot) {
+      throw new RpcUserError(
+        'Access denied: workspace path is not an open folder.',
+        'UNAUTHORIZED_WORKSPACE',
+      );
+    }
+    return normalizeWorkspaceRoot(openRoot);
   }
 
   /** Open folder only (D17); a caller-supplied root must be authorized. */

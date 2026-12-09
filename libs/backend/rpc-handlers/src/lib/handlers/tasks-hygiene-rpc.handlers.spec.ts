@@ -134,18 +134,21 @@ describe('TasksHygieneRpcHandlers', () => {
     });
   });
 
-  it('tasks:hygieneRestore forwards taskId and maps success and typed failure (0e.9)', async () => {
+  it('tasks:hygieneRestore forwards taskId and maps delivery receipt and typed failure (0e.9, Finding 2)', async () => {
     const { call, hygiene } = makeHarness();
-    hygiene.restore.mockResolvedValueOnce({
-      ok: true,
-      value: { taskId: 'TASK_2026_050', status: 'in_progress', statusInferred: false },
-    });
-
-    await expect(call('tasks:hygieneRestore', { taskId: 'TASK_2026_050' })).resolves.toEqual({
-      ok: true,
+    const receipt = {
       taskId: 'TASK_2026_050',
       status: 'in_progress',
       statusInferred: false,
+      targetBranch: 'chore/task-hygiene-20261206-101112',
+      targetWorktree: 'D:/work/repo/.claude-worktrees/task-hygiene-20261206-101112',
+      commitSha: 'c'.repeat(40),
+    };
+    hygiene.restore.mockResolvedValueOnce({ ok: true, value: receipt });
+
+    await expect(call('tasks:hygieneRestore', { taskId: 'TASK_2026_050' })).resolves.toEqual({
+      ok: true,
+      ...receipt,
     });
     expect(hygiene.restore).toHaveBeenCalledWith(expect.stringMatching(/repo$/i), 'TASK_2026_050');
 
@@ -162,6 +165,43 @@ describe('TasksHygieneRpcHandlers', () => {
     await expect(
       call('tasks:hygieneRestore', { workspaceRoot: 'C:/elsewhere', taskId: 'TASK_2026_050' }),
     ).rejects.toBeInstanceOf(RpcUserError);
+  });
+
+  it('tasks:hygieneRestore refuses a sibling worktree path inside the open folder with UNAUTHORIZED_WORKSPACE (Finding 1)', async () => {
+    const { call, hygiene } = makeHarness();
+
+    const siblingErr = await call('tasks:hygieneRestore', {
+      workspaceRoot: `${ROOT}/.claude-worktrees/feature-x`,
+      taskId: 'TASK_2026_050',
+    }).catch((e: unknown) => e);
+    expect(siblingErr).toBeInstanceOf(RpcUserError);
+    expect((siblingErr as RpcUserError).errorCode).toBe('UNAUTHORIZED_WORKSPACE');
+    expect(hygiene.restore).not.toHaveBeenCalled();
+
+    const externalErr = await call('tasks:hygieneRestore', {
+      workspaceRoot: 'C:/other-worktree',
+      taskId: 'TASK_2026_050',
+    }).catch((e: unknown) => e);
+    expect(externalErr).toBeInstanceOf(RpcUserError);
+    expect((externalErr as RpcUserError).errorCode).toBe('UNAUTHORIZED_WORKSPACE');
+    expect(hygiene.restore).not.toHaveBeenCalled();
+
+    // The exact open workspace root is accepted.
+    hygiene.restore.mockResolvedValueOnce({
+      ok: true,
+      value: {
+        taskId: 'TASK_2026_050',
+        status: 'backlog',
+        statusInferred: true,
+        targetBranch: 'chore/task-hygiene-20261206-101112',
+        targetWorktree: 'D:/work/repo/.claude-worktrees/task-hygiene-20261206-101112',
+        commitSha: 'a'.repeat(40),
+      },
+    });
+    await expect(
+      call('tasks:hygieneRestore', { workspaceRoot: ROOT, taskId: 'TASK_2026_050' }),
+    ).resolves.toMatchObject({ ok: true, taskId: 'TASK_2026_050' });
+    expect(hygiene.restore).toHaveBeenCalledTimes(1);
   });
 
   it('sanitizes an unexpected failure and logs it server-side', async () => {

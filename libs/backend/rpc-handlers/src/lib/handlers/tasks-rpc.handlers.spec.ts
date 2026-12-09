@@ -876,7 +876,8 @@ describe('tasks:board exclusions â€” SqliteTaskIndexStore', () => {
       // invisible because this block self-skips whenever the native addon's ABI
       // does not match the runner. Same fix, same reason, as
       // `task-index.store.spec.ts`.
-      for (const version of [29, 31, 91]) {
+      // 93 adds task_specs.superseded_by, which the store writes (TASK_2026_2412 P4).
+      for (const version of [29, 31, 91, 93]) {
         db.exec(MIGRATIONS.find((m) => m.version === version)?.sql ?? '');
       }
       return new SqliteTaskIndexStore(
@@ -2030,7 +2031,8 @@ describe('tasks:list filter parity (FR-C1.5) â€” SqliteTaskIndexStore', () 
       const db = new (Database as BetterSqlite3Ctor)(':memory:');
       // 0031 adds the five metadata columns the parity fixture exercises, so
       // both are applied â€” 0029 alone cannot hold `labels` or `estimate`.
-      for (const version of [29, 31, 91]) {
+      // 93 adds task_specs.superseded_by, which the store writes (TASK_2026_2412 P4).
+      for (const version of [29, 31, 91, 93]) {
         db.exec(MIGRATIONS.find((m) => m.version === version)?.sql ?? '');
       }
       return new SqliteTaskIndexStore(

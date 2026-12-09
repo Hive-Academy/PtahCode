@@ -49,6 +49,7 @@ import {
 } from '@ptah-extension/shared/schemas';
 import {
   CONTEXT_FILE,
+  EMPTY_TASK_FILTER,
   MAX_LABELS_PER_TASK,
   TASK_ESTIMATES,
   TASK_STATUSES,
@@ -307,6 +308,7 @@ export const TaskListArgsSchema = z.object({
   worktreePath: worktreePathSchema.optional(),
   status: z.array(statusEnum).optional(),
   type: z.array(typeEnum).optional(),
+  showArchived: z.boolean().optional(),
   limit: z
     .number()
     .int()
@@ -1408,7 +1410,7 @@ export function buildTasksNamespace(
           code: 'INVALID_ARGS',
         };
       }
-      const { status, type, limit, cursor, fields } = parsed.data;
+      const { status, type, showArchived, limit, cursor, fields } = parsed.data;
       // Decoded before any index work: a malformed cursor is refused outright,
       // never silently treated as "start at the first page".
       const after = cursor === undefined ? undefined : decodeListCursor(cursor);
@@ -1439,7 +1441,14 @@ export function buildTasksNamespace(
             task,
           }))
           .sort((a, b) => compareListKeys(a.key, b.key));
-        const spec = mergeStatusTypeFacets(undefined, status, type);
+        // Preserve full agent inventory semantics: include archived tasks
+        // unless the caller explicitly asks for `showArchived: false`
+        // (the UI board default stays `false`).
+        const spec = mergeStatusTypeFacets(
+          { ...EMPTY_TASK_FILTER, showArchived: showArchived ?? true },
+          status,
+          type,
+        );
         const matching = new Set(
           spec === null ? [] : filterTasks(result.tasks, spec).map((t) => t.id),
         );

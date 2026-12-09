@@ -632,4 +632,52 @@ describe('TaskDoctorBatchDialogComponent', () => {
     expect(outputs[3]).toContain('Replaced by TASK_2026_999 (Newer task)');
     expect(outputs[4]).toContain('Found test-report.md (pass)');
   });
+
+  it('Finding 3: one selected superseded row with close-out enabled reports 0 runs and no cap warning', () => {
+    const fixture = render(
+      state({
+        plan: {
+          ...plan([supersededRow]),
+          closeOutHookEnabled: true,
+          queueCap: 2,
+        },
+      }),
+    );
+
+    const [toggle] = all(fixture, 'tasks-doctor-row-toggle');
+    toggle.click();
+    fixture.detectChanges();
+
+    expect(q(fixture, 'tasks-doctor-x1-line')?.textContent).toBe(
+      '1 task(s) move to a finished status. 1 retired (no close-out run). Close-out runs this starts: 0.',
+    );
+  });
+
+  it('Finding 3: a mix of retired and non-retired terminal rows splits terminal changes, retired rows, runs, and deferrals accurately', () => {
+    const repair2: DoctorBatchRow = {
+      ...repair,
+      id: 'repair:TASK_A2',
+      taskId: 'TASK_A2',
+      title: 'Second terminal repair',
+      ageDays: 4,
+    };
+    const fixture = render(
+      state({
+        plan: {
+          ...plan([repair, repair2, supersededRow]),
+          closeOutHookEnabled: true,
+          queueCap: 1,
+        },
+      }),
+    );
+
+    // Select the superseded row in addition to the two default-selected terminal repairs.
+    const toggles = all(fixture, 'tasks-doctor-row-toggle');
+    toggles[2].click();
+    fixture.detectChanges();
+
+    expect(q(fixture, 'tasks-doctor-x1-line')?.textContent).toBe(
+      '3 task(s) move to a finished status. 1 retired (no close-out run). Close-out runs this starts: 1 (at most 1 at a time; 1 deferred to a later batch).',
+    );
+  });
 });

@@ -589,7 +589,14 @@ describe('TaskHygieneBatchService.restore (0e.9, F9.2)', () => {
 
     expect(res).toEqual({
       ok: true,
-      value: { taskId: 'TASK_2026_050', status: 'in_progress', statusInferred: false },
+      value: {
+        taskId: 'TASK_2026_050',
+        status: 'in_progress',
+        statusInferred: false,
+        targetBranch: `chore/task-hygiene-${STAMP}`,
+        targetWorktree: WORKTREE,
+        commitSha: 'c'.repeat(40),
+      },
     });
     expect(port.latestHygieneTrailer).toHaveBeenCalledWith(OPEN, 'TASK_2026_050', 'b'.repeat(40));
     const updated = await fs.readFile(carrierPath(WORKTREE, 'TASK_2026_050'));
@@ -634,7 +641,14 @@ describe('TaskHygieneBatchService.restore (0e.9, F9.2)', () => {
 
     expect(first).toEqual({
       ok: true,
-      value: { taskId: 'TASK_2026_051', status: 'backlog', statusInferred: true },
+      value: {
+        taskId: 'TASK_2026_051',
+        status: 'backlog',
+        statusInferred: true,
+        targetBranch: `chore/task-hygiene-${STAMP}`,
+        targetWorktree: WORKTREE,
+        commitSha: 'c'.repeat(40),
+      },
     });
     const updated = await fs.readFile(carrierPath(WORKTREE, 'TASK_2026_051'));
     const parsed = parseTaskFile('TASK_2026_051', updated);
@@ -660,7 +674,14 @@ describe('TaskHygieneBatchService.restore (0e.9, F9.2)', () => {
     const second = await service.restore(OPEN, 'TASK_2026_051');
     expect(second).toEqual({
       ok: true,
-      value: { taskId: 'TASK_2026_051', status: 'backlog', statusInferred: true },
+      value: {
+        taskId: 'TASK_2026_051',
+        status: 'backlog',
+        statusInferred: true,
+        targetBranch: 'chore/task-hygiene-20261206-101113',
+        targetWorktree: WORKTREE,
+        commitSha: 'c'.repeat(40),
+      },
     });
   });
 
@@ -689,7 +710,14 @@ describe('TaskHygieneBatchService.restore (0e.9, F9.2)', () => {
 
     expect(res).toEqual({
       ok: true,
-      value: { taskId: 'TASK_2026_052', status: 'in_review', statusInferred: false },
+      value: {
+        taskId: 'TASK_2026_052',
+        status: 'in_review',
+        statusInferred: false,
+        targetBranch: `chore/task-hygiene-${STAMP}`,
+        targetWorktree: WORKTREE,
+        commitSha: 'c'.repeat(40),
+      },
     });
     expect(port.latestHygieneTrailer).not.toHaveBeenCalled();
     const updated = await fs.readFile(carrierPath(WORKTREE, 'TASK_2026_052'));
@@ -752,7 +780,14 @@ describe('TaskHygieneBatchService.restore (0e.9, F9.2)', () => {
       const res = await service.restore(OPEN, taskId);
       expect(res).toEqual({
         ok: true,
-        value: { taskId, status: 'in_review', statusInferred: false },
+        value: {
+          taskId,
+          status: 'in_review',
+          statusInferred: false,
+          targetBranch: `chore/task-hygiene-${stamp}`,
+          targetWorktree: WORKTREE,
+          commitSha: 'c'.repeat(40),
+        },
       });
       expect(port.latestHygieneTrailer).toHaveBeenCalledWith(OPEN, taskId, 'e'.repeat(40));
       const updated = await fs.readFile(carrierPath(WORKTREE, taskId));
@@ -797,7 +832,14 @@ describe('TaskHygieneBatchService.restore (0e.9, F9.2)', () => {
     const res = await service.restore(OPEN, 'TASK_2026_058');
     expect(res).toEqual({
       ok: true,
-      value: { taskId: 'TASK_2026_058', status: 'backlog', statusInferred: true },
+      value: {
+        taskId: 'TASK_2026_058',
+        status: 'backlog',
+        statusInferred: true,
+        targetBranch: `chore/task-hygiene-${STAMP}`,
+        targetWorktree: WORKTREE,
+        commitSha: 'c'.repeat(40),
+      },
     });
     const updated = await fs.readFile(carrierPath(WORKTREE, 'TASK_2026_058'));
     const parsed = parseTaskFile('TASK_2026_058', updated);
@@ -1114,7 +1156,7 @@ describe('TaskHygieneBatchService retirement rows (0e.1-0e.4, 0e.10, 0e.11, F9.1
     );
   });
 
-  it('caps terminal retirements under queueCap while allowing archive-only strong-merged rows through (X1.2, R1)', async () => {
+  it('excludes retired rows from queueCap while capping non-retired terminal rows in a mixed batch (Finding 3)', async () => {
     const commitStrong = {
       shortSha: 'aaaa111', date: '2026-11-10', subject: 'feat: TASK_2026_200', prNumber: 1, kind: 'implementation' as const,
     };
@@ -1131,12 +1173,17 @@ describe('TaskHygieneBatchService retirement rows (0e.1-0e.4, 0e.10, 0e.11, F9.1
       TASK_2026_200: '---\nid: TASK_2026_200\nstatus: in_review\ntitle: Strong\ncreated: 2026-10-01T00:00:00.000Z\n---\n',
       TASK_2026_201: '---\nid: TASK_2026_201\nstatus: backlog\ntitle: Weak older\ncreated: 2026-08-01T00:00:00.000Z\n---\n',
       TASK_2026_202: '---\nid: TASK_2026_202\nstatus: backlog\ntitle: Weak newer\ncreated: 2026-11-01T00:00:00.000Z\n---\n',
+      // Two non-retired terminal repair rows (`status: completed` -> `done`), where queueCap = 1 must defer one.
+      TASK_2026_203: '---\nid: TASK_2026_203\nstatus: completed\ntitle: Repair A\n---\n',
+      TASK_2026_204: '---\nid: TASK_2026_204\nstatus: completed\ntitle: Repair B\n---\n',
     };
     for (const [id, raw] of Object.entries(files)) {
       await fs.writeFile(carrierPath(OPEN, id), raw);
     }
     const planned = await service.plan(OPEN);
     if (!planned.ok) throw new Error('plan failed');
+    // Default selection has the two terminal repairs; queueCap = 1 admits 1 close-out run.
+    expect(planned.value.plannedCloseOutRuns).toBe(1);
 
     port.prepare.mockImplementationOnce(async () => {
       for (const [id, raw] of Object.entries(files)) {
@@ -1152,14 +1199,25 @@ describe('TaskHygieneBatchService retirement rows (0e.1-0e.4, 0e.10, 0e.11, F9.1
       'merged:TASK_2026_200',
       'merged:TASK_2026_201',
       'merged:TASK_2026_202',
+      'repair:TASK_2026_203',
+      'repair:TASK_2026_204',
     ]);
 
     expect(applied.ok).toBe(true);
     if (!applied.ok) return;
-    // Strong-merged (200, becomesTerminal: false) + oldest weak-merged (201) apply; newer weak-merged (202) is capped.
-    expect(applied.value.applied.map((a) => a.rowId)).toEqual(['merged:TASK_2026_200', 'merged:TASK_2026_201']);
+    // All three retirement rows apply (journal `retired`, 0 runs) plus one non-retired repair; the second repair is deferred by queueCap.
+    expect(applied.value.applied.map((a) => a.rowId)).toEqual([
+      'merged:TASK_2026_200',
+      'merged:TASK_2026_201',
+      'merged:TASK_2026_202',
+      'repair:TASK_2026_203',
+    ]);
     expect(applied.value.skipped).toEqual([
-      expect.objectContaining({ rowId: 'merged:TASK_2026_202', reason: 'queue-cap' }),
+      expect.objectContaining({
+        rowId: 'repair:TASK_2026_204',
+        reason: 'queue-cap',
+        message: expect.stringContaining('non-retired'),
+      }),
     ]);
   });
 

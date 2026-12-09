@@ -28,12 +28,14 @@ import {
   PtahButtonDirective,
   PtahCheckboxDirective,
 } from '@ptah-extension/ui';
-import type {
-  DoctorBatchCarrierDefect,
-  DoctorBatchEvidence,
-  DoctorBatchRow,
-  DoctorBatchRowKind,
-  TasksHygieneErrorCode,
+import {
+  computeDoctorBatchCloseOut,
+  type DoctorBatchCarrierDefect,
+  type DoctorBatchCloseOutBreakdown,
+  type DoctorBatchEvidence,
+  type DoctorBatchRow,
+  type DoctorBatchRowKind,
+  type TasksHygieneErrorCode,
 } from '@ptah-extension/shared';
 import { TASK_STATUS_LABELS } from '../task-presentation';
 import {
@@ -300,30 +302,58 @@ export class TaskDoctorBatchDialogComponent {
 
   protected readonly selectedCount = computed(() => this.selected().size);
 
+  /** Shared X1.1 / X1.2 terminal + close-out breakdown for the live selection. */
+  protected readonly closeOutBreakdown = computed<DoctorBatchCloseOutBreakdown>(
+    () => {
+      const plan = this.plan();
+      const selected = this.selected();
+      const selectedRows = this.allRows().filter((row) => selected.has(row.id));
+      return computeDoctorBatchCloseOut(selectedRows, {
+        closeOutHookEnabled: plan?.closeOutHookEnabled ?? false,
+        queueCap: plan?.queueCap ?? 0,
+      });
+    },
+  );
+
   /** Selected rows that move a task into `done` or `cancelled` (X1). */
-  protected readonly terminalCount = computed(() => {
-    const selected = this.selected();
-    return this.allRows().filter(
-      (row) => row.becomesTerminal && selected.has(row.id),
-    ).length;
-  });
+  protected readonly terminalCount = computed(
+    () => this.closeOutBreakdown().terminalRowIds.length,
+  );
+
+  /** Selected terminal rows whose task-end journals `retired` (0 close-out runs). */
+  protected readonly retiredTerminalCount = computed(
+    () => this.closeOutBreakdown().retiredTerminalRowIds.length,
+  );
 
   /** Mirrors the host's `plannedCloseOutRuns` rule for the live selection. */
-  protected readonly closeOutRuns = computed(() => {
-    const plan = this.plan();
-    if (!plan || !plan.closeOutHookEnabled) return 0;
-    return Math.min(this.terminalCount(), plan.queueCap);
-  });
+  protected readonly closeOutRuns = computed(
+    () => this.closeOutBreakdown().admittedRunRowIds.length,
+  );
+
+  /** Non-retired close-out rows deferred to a later batch by `queueCap`. */
+  protected readonly deferredCloseOutRuns = computed(
+    () => this.closeOutBreakdown().deferredRunRowIds.length,
+  );
 
   /** The X1 notice's bold line, live with the selection. */
   protected readonly x1Sentence = computed(() => {
     const plan = this.plan();
-    const terminal = this.terminalCount();
+    const breakdown = this.closeOutBreakdown();
+    const terminal = breakdown.terminalRowIds.length;
+    const retired = breakdown.retiredTerminalRowIds.length;
+    const runs = breakdown.admittedRunRowIds.length;
+    const deferred = breakdown.deferredRunRowIds.length;
+    const eligibleRuns = runs + deferred;
+
+    const retiredPart =
+      retired > 0 ? ` ${retired} retired (no close-out run).` : '';
     const cap =
-      plan?.closeOutHookEnabled && terminal > 0
-        ? ` (at most ${plan.queueCap} at a time)`
+      plan?.closeOutHookEnabled && eligibleRuns > 0
+        ? deferred > 0
+          ? ` (at most ${plan.queueCap} at a time; ${deferred} deferred to a later batch)`
+          : ` (at most ${plan.queueCap} at a time)`
         : '';
-    return `${terminal} task(s) move to a finished status. Close-out runs this starts: ${this.closeOutRuns()}${cap}.`;
+    return `${terminal} task(s) move to a finished status.${retiredPart} Close-out runs this starts: ${runs}${cap}.`;
   });
 
   protected readonly progressDone = computed(

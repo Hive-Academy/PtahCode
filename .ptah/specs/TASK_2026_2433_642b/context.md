@@ -36,3 +36,15 @@ Environment: at ~15:48 the shared `C:\projects\PtahCode\node_modules` was emptie
 ran `npm ci` in the main checkout to restore it (outside its scope; the lockfile is unchanged and the junctions are intact).
 Pre-existing failures to report in the PR test plan: `task-end-transition-detector.spec.ts` (9), `task-end-run.reader.spec.ts` (6),
 `code-namespace.nav.spec.ts` symlink test (1, P5b).
+
+## Review r2 triage (codex, REVISE; second and last revise round)
+
+| r2 # | Severity | Decision | Reason |
+|---|---|---|---|
+| 1 | Serious | fix: disable Restore on sibling rows; handler refuses non-open roots | wrong-checkout restore |
+| 2 + 8 | Serious + Minor | fix: return a restore receipt (branch, worktree, commit), "pending merge" copy, dedupe | false success, duplicate branches |
+| 3 | Serious | fix: one shared rule for run admissions and deferrals | X1.1 needs correct counts before confirm |
+| 4 | Serious | **disputed, no change** | User decision U1 (2026-12-06): merged-but-not-done tasks rely on the overlay and git evidence, with no mass carrier edit; plan §12 makes strong-merged rows archive-only on purpose. Merged work is done, not cancelled; `cancelled` + `superseded_by` (U7) applies to superseded rows. The review brief's one-line summary over-generalized U7. |
+| 5 | Moderate | deferred (follow-up) | order-dependent successor check within one batch; no data loss |
+| 6 | Moderate | fix: agent task list keeps archived tasks | would silently change agent inventory (lane behavior) |
+| 7 | Moderate | deferred (follow-up) | edit to a carrier inside the hygiene worktree between replace and commit; only Ptah writes there |

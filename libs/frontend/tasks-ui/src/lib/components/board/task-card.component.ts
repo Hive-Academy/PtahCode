@@ -35,6 +35,7 @@ import {
 import {
   TasksStore,
   type TaskBulkOutcome,
+  type TaskRestoreReceipt,
 } from '../../services/tasks-store.service';
 import { TaskSessionLinksService } from '../../services/task-session-links.service';
 import type {
@@ -92,8 +93,16 @@ export interface TaskSelectionToggle {
  */
 const SIBLING_START_DISABLED_REASON = 'Open this worktree to start the task.';
 
-/** Module-scoped counter so each card's disabled-reason element gets a unique id. */
+/**
+ * Accessible reason shown on a sibling card's disabled Restore control.
+ * Hygiene restore operates on the open workspace's base branch only.
+ */
+const SIBLING_RESTORE_DISABLED_REASON =
+  'Open this worktree to restore the task.';
+
+/** Module-scoped counters so each card's disabled/pending-reason element gets a unique id. */
 let nextStartReasonId = 0;
+let nextRestoreReasonId = 0;
 
 /** Visible word for a session's live phase. `none`: not loaded in this host. */
 const SESSION_PHASE_LABELS: Record<SessionTurnPhase | 'none', string> = {
@@ -382,18 +391,52 @@ function worktreeFolderName(path: string): string {
                     class="my-1 border-t border-surface-border"
                     aria-hidden="true"
                   ></li>
-                  <li>
+                  <li
+                    [class.disabled]="isSibling()"
+                    [title]="
+                      isSibling() ? siblingRestoreDisabledReason : null
+                    "
+                  >
                     <button
                       type="button"
                       class="justify-between"
+                      [class.opacity-60]="isSibling()"
+                      [class.cursor-not-allowed]="isSibling()"
                       data-testid="task-card-restore"
                       [attr.tabindex]="rovingTabIndex()"
-                      [disabled]="restoring()"
+                      [disabled]="restoring() || isSibling()"
+                      [title]="restoreButtonTitle()"
+                      [attr.aria-describedby]="restoreDescribedBy()"
                       (click)="$event.stopPropagation(); onRestore()"
                     >
-                      Restore from archive
+                      @if (pendingRestoreReceipt()) {
+                        Restore pending merge
+                      } @else {
+                        Restore from archive
+                      }
                     </button>
                   </li>
+                  @if (isSibling()) {
+                    <li class="pointer-events-none px-2 py-0.5">
+                      <p
+                        [id]="siblingRestoreReasonId"
+                        class="p-0 text-[10px] leading-tight text-base-content-muted whitespace-normal"
+                        data-testid="task-card-restore-disabled-reason"
+                      >
+                        {{ siblingRestoreDisabledReason }}
+                      </p>
+                    </li>
+                  } @else if (pendingRestoreReceipt(); as receipt) {
+                    <li class="pointer-events-none px-2 py-0.5">
+                      <p
+                        [id]="pendingRestoreReasonId"
+                        class="p-0 text-[10px] leading-tight text-base-content-muted whitespace-normal"
+                        data-testid="task-card-restore-pending"
+                      >
+                        Committed on {{ receipt.targetBranch }} — pending merge.
+                      </p>
+                    </li>
+                  }
                 }
               </ul>
             </div>
@@ -1346,6 +1389,34 @@ export class TaskCardComponent {
   );
   protected readonly siblingStartDisabledReason = SIBLING_START_DISABLED_REASON;
   protected readonly siblingStartReasonId = `ptah-task-card-start-reason-${nextStartReasonId++}`;
+  protected readonly siblingRestoreDisabledReason =
+    SIBLING_RESTORE_DISABLED_REASON;
+  protected readonly siblingRestoreReasonId = `ptah-task-card-restore-reason-${nextRestoreReasonId++}`;
+  protected readonly pendingRestoreReasonId = `ptah-task-card-restore-pending-${nextRestoreReasonId++}`;
+  /** Outstanding committed-but-unmerged restore receipt for this open-root archived card. */
+  protected readonly pendingRestoreReceipt = computed<TaskRestoreReceipt | null>(
+    () => {
+      if (this.isSibling() || !this.isArchived() || this.store === null) {
+        return null;
+      }
+      return this.store.restoreReceipt?.(this.task().id) ?? null;
+    },
+  );
+  protected readonly restoreButtonTitle = computed<string | null>(() => {
+    if (this.isSibling()) return this.siblingRestoreDisabledReason;
+    const receipt = this.pendingRestoreReceipt();
+    if (receipt !== null) {
+      return `Restore committed on ${receipt.targetBranch} — pending merge.`;
+    }
+    return null;
+  });
+  protected readonly restoreDescribedBy = computed<string | null>(() => {
+    if (this.isSibling()) return this.siblingRestoreReasonId;
+    if (this.pendingRestoreReceipt() !== null) {
+      return this.pendingRestoreReasonId;
+    }
+    return null;
+  });
   protected readonly orchestratorAgents = computed(() =>
     this.agentTargets().filter((target) => target.category === 'orchestrator'),
   );
@@ -1552,7 +1623,7 @@ export class TaskCardComponent {
   }
 
   protected onRestore(): void {
-    if (!this.isArchived() || this.restoring()) return;
+    if (!this.isArchived() || this.isSibling() || this.restoring()) return;
     const id = this.task().id;
     this.restoreTask.emit(id);
     if (this.store !== null) {

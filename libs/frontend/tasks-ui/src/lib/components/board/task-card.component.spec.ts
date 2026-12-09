@@ -1973,6 +1973,9 @@ describe('TaskCardComponent — archived card and restore (0e.7, 0e.9)', () => {
       taskId: 'TASK_2026_702',
       status: 'backlog' as const,
       statusInferred: false,
+      targetBranch: 'chore/task-hygiene-20261209-120000',
+      targetWorktree: 'C:/repo/.claude-worktrees/task-hygiene-20261209-120000',
+      commitSha: 'a'.repeat(40),
     }));
     TestBed.configureTestingModule({
       imports: [TaskCardComponent],
@@ -2010,5 +2013,117 @@ describe('TaskCardComponent — archived card and restore (0e.7, 0e.9)', () => {
     btn.click();
     expect(restored).toEqual(['TASK_2026_702']);
     expect(restoreTask).toHaveBeenCalledWith('TASK_2026_702');
+  });
+
+  it('Finding 1: disables Restore on a sibling archived card with an accessible reason and never invokes restoreTask', () => {
+    const restoreTask = jest.fn();
+    TestBed.configureTestingModule({
+      imports: [TaskCardComponent],
+      providers: [{ provide: TasksStore, useValue: { restoreTask } }],
+    });
+
+    const fixture = TestBed.createComponent(TaskCardComponent);
+    fixture.componentRef.setInput(
+      'task',
+      makeTask({
+        id: 'TASK_2026_703',
+        status: 'cancelled',
+        archived: true,
+        worktree: {
+          path: 'C:/repo/.claude-worktrees/feature-x',
+          branch: 'feature/x',
+        },
+      }),
+    );
+    fixture.detectChanges();
+
+    const host = fixture.nativeElement as HTMLElement;
+    const btn = query(host, 'task-card-restore') as HTMLButtonElement | null;
+    const reason = query(host, 'task-card-restore-disabled-reason');
+
+    expect(btn).not.toBeNull();
+    expect(btn?.disabled).toBe(true);
+    expect(btn?.getAttribute('title')).toBe(
+      'Open this worktree to restore the task.',
+    );
+    expect(reason?.textContent?.trim()).toBe(
+      'Open this worktree to restore the task.',
+    );
+    const reasonId = reason?.getAttribute('id');
+    expect(reasonId).toBeTruthy();
+    expect(btn?.getAttribute('aria-describedby')).toBe(reasonId);
+
+    const emitted: string[] = [];
+    fixture.componentInstance.restoreTask.subscribe((id) => emitted.push(id));
+    btn?.click();
+    expect(emitted).toEqual([]);
+    expect(restoreTask).not.toHaveBeenCalled();
+  });
+
+  it('Finding 2: keeps the card archived and shows pending-merge receipt text instead of claiming "Restored"', () => {
+    const receiptSignal = signal<{
+      taskId: string;
+      workspaceRoot: string | undefined;
+      status: 'backlog';
+      statusInferred: false;
+      targetBranch: string;
+      targetWorktree: string;
+      commitSha: string;
+      refresh: { state: 'ok' };
+    } | null>({
+      taskId: 'TASK_2026_704',
+      workspaceRoot: 'C:/repo',
+      status: 'backlog',
+      statusInferred: false,
+      targetBranch: 'chore/task-hygiene-20261209-120000',
+      targetWorktree: 'C:/repo/.claude-worktrees/task-hygiene-20261209-120000',
+      commitSha: '1234567abcdef',
+      refresh: { state: 'ok' },
+    });
+    const restoreTask = jest.fn(async () => ({
+      ok: true as const,
+      taskId: 'TASK_2026_704',
+      status: 'backlog' as const,
+      statusInferred: false,
+      targetBranch: 'chore/task-hygiene-20261209-120000',
+      targetWorktree: 'C:/repo/.claude-worktrees/task-hygiene-20261209-120000',
+      commitSha: '1234567abcdef',
+    }));
+    TestBed.configureTestingModule({
+      imports: [TaskCardComponent],
+      providers: [
+        {
+          provide: TasksStore,
+          useValue: {
+            restoreTask,
+            restoreReceipt: (id: string) =>
+              receiptSignal()?.taskId === id ? receiptSignal() : null,
+          },
+        },
+      ],
+    });
+
+    const fixture = TestBed.createComponent(TaskCardComponent);
+    fixture.componentRef.setInput(
+      'task',
+      makeTask({
+        id: 'TASK_2026_704',
+        status: 'cancelled',
+        archived: true,
+      }),
+    );
+    fixture.detectChanges();
+
+    const host = fixture.nativeElement as HTMLElement;
+    const article = query(host, 'task-card');
+    const btn = query(host, 'task-card-restore') as HTMLButtonElement | null;
+    const pendingNote = query(host, 'task-card-restore-pending');
+
+    expect(article?.getAttribute('data-archived')).toBe('true');
+    expect(btn?.textContent?.trim()).toBe('Restore pending merge');
+    expect(pendingNote?.textContent?.trim()).toBe(
+      'Committed on chore/task-hygiene-20261209-120000 — pending merge.',
+    );
+    expect(host.textContent).not.toContain('Restored');
   });
 });
