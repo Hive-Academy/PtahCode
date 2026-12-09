@@ -36,13 +36,13 @@ const IN_PROGRESS_TASKS_MD = `## Batch 1: Backend — IN PROGRESS
 `;
 
 /** Build a valid `task.md` frontmatter carrier for the given status. */
-function taskMd(id: string, status: string): string {
+function taskMd(id: string, status: string, extra: readonly string[] = []): string {
   return `---
 id: ${id}
 status: ${status}
 type: FEATURE
 title: Example task ${id}
-created: 2026-07-14T10:00:00.000Z
+${extra.length ? `${extra.join('\n')}\n` : ''}created: 2026-07-14T10:00:00.000Z
 updated: 2026-07-14T10:00:00.000Z
 ---
 
@@ -101,6 +101,8 @@ describe('SpecHarvesterService', () => {
       status?: 'done' | 'cancelled' | 'in_progress' | 'in_review' | 'backlog';
       harvestedAt?: number;
       review?: string;
+      /** Extra frontmatter lines (e.g. the retirement mark) for the carrier. */
+      frontmatter?: readonly string[];
     } = {},
   ): Promise<string> {
     const dir = join(specsRoot, taskId);
@@ -108,7 +110,7 @@ describe('SpecHarvesterService', () => {
     const status = opts.status ?? (opts.completed === false ? 'in_progress' : 'done');
     const completed = status === 'done' || status === 'cancelled';
     // Completion is driven by the `task.md` frontmatter status (no-legacy).
-    await writeFile(join(dir, 'task.md'), taskMd(taskId, status), 'utf8');
+    await writeFile(join(dir, 'task.md'), taskMd(taskId, status, opts.frontmatter), 'utf8');
     const tasksMd =
       opts.tasksMd ?? (completed ? COMPLETED_TASKS_MD : IN_PROGRESS_TASKS_MD);
     await writeFile(join(dir, 'tasks.md'), tasksMd, 'utf8');
@@ -639,6 +641,68 @@ describe('SpecHarvesterService', () => {
       expect.objectContaining({ taskId: 'TASK_2026_312', succeeded: true, verdictSource: 'spec:TASK_2026_312' }),
     ]));
     expect(calls).toHaveLength(2);
+  });
+
+  it('skips reconcile and grade for a retired cancelled carrier but writes the marker (0e.6)', async () => {
+    const grades = {
+      findAttributions: jest.fn().mockReturnValue([]),
+      writeGrades: jest.fn().mockReturnValue(0),
+      removeAbsent: jest.fn().mockReturnValue(0),
+      hasGradeForTask: jest.fn().mockReturnValue(false),
+    };
+    svc = new SpecHarvesterService(
+      makeLogger() as never, { getWorkspaceRoot: () => root } as never, store as never, grades as never,
+    );
+    const dir = await writeSpec('TASK_2026_330', {
+      status: 'cancelled',
+      review: 'Verdict: REJECTED',
+      frontmatter: ['labels:', '  - Archived'],
+    });
+
+    const result = await svc.harvest();
+
+    expect(result).toMatchObject({
+      scanned: 1, harvested: 0, reconciled: 0, pending: 0,
+      reasons: { 'skipped-retired': 1 }, failedTaskIds: [],
+    });
+    // The whole point of the guard: no `succeeded: false` reconcile and no grade.
+    expect(store.reconcileTaskEvents).not.toHaveBeenCalled();
+    expect(grades.findAttributions).not.toHaveBeenCalled();
+    expect(grades.writeGrades).not.toHaveBeenCalled();
+    const marker = JSON.parse(await readFile(join(dir, HARVEST_MARKER_FILE), 'utf8'));
+    expect(marker).toMatchObject({ version: 3, taskId: 'TASK_2026_330' });
+  });
+
+  it('keeps today\'s failed verdict for a cancelled carrier without the mark (0e.6)', async () => {
+    await writeSpec('TASK_2026_331', {
+      status: 'cancelled',
+      review: 'Verdict: REJECTED',
+      frontmatter: ['labels:', '  - maintenance'],
+    });
+
+    const result = await svc.harvest();
+
+    expect(result).toMatchObject({ harvested: 1, reconciled: 1, failedTaskIds: [] });
+    expect(store.reconcileTaskEvents).toHaveBeenCalledWith(expect.objectContaining({
+      taskId: 'TASK_2026_331', succeeded: false,
+    }));
+  });
+
+  it('re-harvests a retired carrier normally once the mark is withdrawn (0e.6)', async () => {
+    const dir = await writeSpec('TASK_2026_332', {
+      status: 'cancelled',
+      frontmatter: ['labels:', '  - archived'],
+    });
+    expect(await svc.harvest()).toMatchObject({ harvested: 0, reconciled: 0 });
+
+    // Restore: status and mark both change, so task.md's digest changes.
+    await writeFile(join(dir, 'task.md'), taskMd('TASK_2026_332', 'in_review'), 'utf8');
+    expect(await svc.harvest()).toMatchObject({ pending: 1 });
+
+    await writeFile(join(dir, 'task.md'), taskMd('TASK_2026_332', 'done'), 'utf8');
+    await writeFile(join(dir, 'code-logic-review.md'), 'Verdict: APPROVED', 'utf8');
+    expect(await svc.harvest()).toMatchObject({ harvested: 1, reconciled: 1 });
+    expect(store.reconcileTaskEvents).toHaveBeenCalledWith(expect.objectContaining({ succeeded: true }));
   });
 
   it('logs harvest complete at info with every count even when nothing was harvested', async () => {
@@ -1353,6 +1417,23 @@ describe('SpecHarvesterService.harvestTask (task-end hook)', () => {
     expect(await svc.harvestTask(root, 'TASK_2026_306')).toMatchObject({ outcome: 'not-completed', reconciled: 0 });
     expect(store.reconcileTaskEvents).not.toHaveBeenCalled();
     expect(await fileExists(join(dir, HARVEST_MARKER_FILE))).toBe(false);
+  });
+
+  it('reports not-completed for a retired cancelled carrier and writes the marker (0e.6)', async () => {
+    const dir = join(specsRoot, 'TASK_2026_340');
+    await mkdir(dir, { recursive: true });
+    await writeFile(
+      join(dir, 'task.md'),
+      taskMd('TASK_2026_340', 'cancelled', ['labels:', '  - archived']),
+      'utf8',
+    );
+    await writeFile(join(dir, 'code-logic-review.md'), 'Verdict: REJECTED', 'utf8');
+
+    const result = await svc.harvestTask(root, 'TASK_2026_340');
+
+    expect(result).toMatchObject({ outcome: 'not-completed', reconciled: 0 });
+    expect(store.reconcileTaskEvents).not.toHaveBeenCalled();
+    expect(await fileExists(join(dir, HARVEST_MARKER_FILE))).toBe(true);
   });
 
   it('refuses a task id that is not one path segment, and a relative workspace root', async () => {

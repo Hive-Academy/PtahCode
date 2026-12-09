@@ -77,7 +77,11 @@ function setup(): Harness {
   const db = new Database(':memory:');
   db.pragma('foreign_keys = ON');
   for (const migration of MIGRATIONS) {
+    // 0009 (auto_vacuum) needs a file-backed DB; not relevant to this schema.
+    if (migration.version === 9) continue;
     if (migration.sql) db.exec(migration.sql);
+    // 0094 widens the no_run_reason CHECK through an imperative rebuild.
+    if (migration.run) migration.run(db);
   }
   const logger = Object.create(Logger.prototype) as Logger;
   logger.info = jest.fn();
@@ -371,6 +375,41 @@ describe('SqliteTaskEndStore', () => {
       expect(
         h.db.prepare('SELECT no_run_reason FROM task_end_transitions').get(),
       ).toEqual({ no_run_reason: 'hook-disabled' });
+    });
+
+    it('records retired on a retired terminal entry and creates no run (0e.6, X1)', () => {
+      const store = h.store();
+      const result = store.journalObservation(
+        observe('cancelled', { retired: true }),
+        POLICY,
+      );
+      expect(result).toMatchObject({
+        kind: 'terminal-entry',
+        entry: { kind: 'no-run', noRunReason: 'retired' },
+      });
+      expect(h.count('task_end_runs')).toBe(0);
+      expect(
+        h.db.prepare('SELECT no_run_reason FROM task_end_transitions').get(),
+      ).toEqual({ no_run_reason: 'retired' });
+    });
+
+    it('outranks hook-disabled for a retired entry even when the hook is off', () => {
+      const store = h.store();
+      const result = store.journalObservation(
+        observe('cancelled', { retired: true }),
+        { ...POLICY, hookEnabled: false },
+      );
+      expect(result).toMatchObject({
+        kind: 'terminal-entry',
+        entry: { kind: 'no-run', noRunReason: 'retired' },
+      });
+    });
+
+    it('still starts a run for a cancelled entry without the retirement mark', () => {
+      const store = h.store();
+      const result = store.journalObservation(observe('cancelled'), POLICY);
+      expect(result).toMatchObject({ kind: 'terminal-entry' });
+      expect(runIdOf(result)).toEqual(expect.any(String));
     });
 
     it('cancels only open runs whose dispose step is not terminal', () => {
