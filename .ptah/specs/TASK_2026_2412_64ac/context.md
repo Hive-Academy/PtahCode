@@ -61,11 +61,11 @@ fields (phases 1–4).
 | 0 / P3.B4 doctor dialog | – | #1725 | merged / done |
 | 0 / P5a follow-up: removed worktree cache | TASK_2026_2420_ca52 | – | backlog |
 | 0 / P5a follow-up: nested hygiene worktree admitted as `scope: 'open'` (#1698 review) | TASK_2026_2432_0585 | P5b PR | in review (refused on write and read paths) |
-| 0 / P3 follow-up: doctor lists only `TASK_*` folders (#1698 review) | TASK_2026_2433_642b | P4 PR | in progress (folded into P4.B2) |
+| 0 / P3 follow-up: doctor lists only `TASK_*` folders (#1698 review) | TASK_2026_2433_642b | #1743 | in review (folded into P4.B2) |
 | Side: path containment treats `\` per host OS (#1703 review) | TASK_2026_2424_9350 | – | in_progress |
 | 0 / P5b sibling worktrees, routed writes, D15 guard | TASK_2026_2432_0585 | P5b PR | in review |
 | 0 / P5b follow-up: sibling board staleness, multi-root refresh | TASK_2026_2434_eb52 | – | backlog |
-| 0 / P4 retirement queue | TASK_2026_2433_642b | – | in progress (stacked on P5b) |
+| 0 / P4 retirement queue | TASK_2026_2433_642b | #1743 | in review (stacked on #1741) |
 | 1 TaskSource port + overlay store | – | – | not started |
 | 2 GitHub Issues | – | – | not started |
 | 3 GitHub Projects v2 | – | – | not started |

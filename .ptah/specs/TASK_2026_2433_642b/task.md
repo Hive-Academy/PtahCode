@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2433_642b
-status: backlog
+status: in_review
 type: FEATURE
 title: Retirement queue for superseded tasks (phase 0 P4)
 depends_on: []
