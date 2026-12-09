@@ -525,8 +525,6 @@ export class StreamTransformer {
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
     @inject(SDK_TOKENS.SDK_MESSAGE_TRANSFORMER)
     private readonly messageTransformer: SdkMessageTransformer,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV)
-    private readonly authEnv: AuthEnv,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_MODEL_RESOLVER)
     private readonly modelResolver: IModelResolver,
     @inject(SDK_TOKENS.PRICING_PROVIDER)
@@ -602,7 +600,6 @@ export class StreamTransformer {
     // `sessionLifecycle`) are passed through by `createIsolated` and stay
     // shared — they are keyed by session id already.
     const messageTransformer = this.messageTransformer.createIsolated();
-    const authEnv = this.authEnv;
     const modelResolver = this.modelResolver;
     const pricingProvider = this.pricingProvider;
     const mcpStatus = this.mcpStatus;
@@ -1312,13 +1309,6 @@ export class StreamTransformer {
               logger.error('[StreamTransformer] AUTHENTICATION ERROR!');
               logger.error(
                 '[StreamTransformer] SDK requires valid API key from console.anthropic.com',
-              );
-              logger.error(
-                `[StreamTransformer] Current: ANTHROPIC_API_KEY=${
-                  authEnv.ANTHROPIC_API_KEY
-                    ? `SET (${authEnv.ANTHROPIC_API_KEY.substring(0, 10)}...)`
-                    : 'NOT SET'
-                }`,
               );
             }
           }

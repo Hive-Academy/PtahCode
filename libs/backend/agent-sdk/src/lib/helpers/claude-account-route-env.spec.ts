@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { fakeProviderEnvResolver } from '../auth/testing/fake-provider-env-resolver';
 import { tmpdir } from 'node:os';
 import type {
   ClaudeAccountRoute,
@@ -95,7 +96,7 @@ function makeBuilder(): SdkQueryOptionsBuilder {
     compaction,
     hooks,
     hooks,
-    authEnv,
+    fakeProviderEnvResolver(authEnv),
     model,
     {
       buildBlock: async () => '',

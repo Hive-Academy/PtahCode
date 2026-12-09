@@ -21,7 +21,6 @@ import 'reflect-metadata';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { SubagentRegistryService } from '@ptah-extension/vscode-core';
 import type {
-  AuthEnv,
   BackgroundTasksSnapshotEvent,
 } from '@ptah-extension/shared';
 import { findModelPricing } from '@ptah-extension/shared';
@@ -42,7 +41,7 @@ describe('interrupted turn stop cause', () => {
     const events = new SdkAdapterEvents(logger);
     const turns = new SessionTurnStateRegistry();
     const transformer = new SdkMessageTransformer(
-      logger, makeAuthEnv(),
+      logger,
       makeSubagentRegistry() as never,
       makeModelResolver() as never,
       makeSessionLifecycle([]) as never,
@@ -120,10 +119,6 @@ function makeModelResolver(): jest.Mocked<
   };
 }
 
-function makeAuthEnv(): AuthEnv {
-  return { provider: 'anthropic' } as unknown as AuthEnv;
-}
-
 // Build a synthetic SDKSystemMessage{compact_boundary} without the SDK types.
 // The transformer narrows via isCompactBoundary which only checks
 // `type === 'system' && subtype === 'compact_boundary'`.
@@ -164,7 +159,6 @@ describe('SdkMessageTransformer — compact_boundary (TASK_2026_109)', () => {
     modelResolver = makeModelResolver();
     return new SdkMessageTransformer(
       logger,
-      makeAuthEnv(),
       registry as unknown as SubagentRegistryService,
       modelResolver as unknown as IModelResolver,
       lifecycle as unknown as SessionLifecycleManager,
@@ -252,7 +246,6 @@ describe('SdkMessageTransformer — compact_boundary (TASK_2026_109)', () => {
     const localLifecycle = makeSessionLifecycle(['resolved-sess']);
     const localTransformer = new SdkMessageTransformer(
       makeLogger(),
-      makeAuthEnv(),
       makeSubagentRegistry() as unknown as SubagentRegistryService,
       makeModelResolver() as unknown as IModelResolver,
       localLifecycle as unknown as SessionLifecycleManager,
@@ -312,7 +305,6 @@ describe('SdkMessageTransformer — task_started (Fix 1 + Fix 2)', () => {
     modelResolver = makeModelResolver();
     return new SdkMessageTransformer(
       logger,
-      makeAuthEnv(),
       registry as unknown as SubagentRegistryService,
       modelResolver as unknown as IModelResolver,
       lifecycle as unknown as SessionLifecycleManager,
@@ -633,7 +625,6 @@ describe('SdkMessageTransformer — stopped task notices', () => {
       }
       const transformer = new SdkMessageTransformer(
         makeLogger(),
-        makeAuthEnv(),
         makeFullSubagentRegistry() as never,
         makeModelResolver() as never,
         makeSessionLifecycle(['sess-stop']) as never,
@@ -762,7 +753,6 @@ describe('SdkMessageTransformer — workflow run correlation', () => {
     registry = makeFullSubagentRegistry();
     return new SdkMessageTransformer(
       makeLogger(),
-      makeAuthEnv(),
       registry as unknown as SubagentRegistryService,
       makeModelResolver() as unknown as IModelResolver,
       makeSessionLifecycle([]) as unknown as SessionLifecycleManager,
@@ -884,7 +874,6 @@ describe('SdkMessageTransformer — session id falls back to the SDK payload (TA
   function build(activeIds: string[] = []): SdkMessageTransformer {
     return new SdkMessageTransformer(
       makeLogger(),
-      makeAuthEnv(),
       makeSubagentRegistry() as unknown as SubagentRegistryService,
       makeModelResolver() as unknown as IModelResolver,
       makeSessionLifecycle(activeIds) as unknown as SessionLifecycleManager,
@@ -960,7 +949,6 @@ describe('SdkMessageTransformer — per-session isolation (TASK_2026_370)', () =
   function build(): SdkMessageTransformer {
     return new SdkMessageTransformer(
       makeLogger(),
-      makeAuthEnv(),
       makeSubagentRegistry() as unknown as SubagentRegistryService,
       makeModelResolver() as unknown as IModelResolver,
       makeSessionLifecycle([]) as unknown as SessionLifecycleManager,
@@ -1081,7 +1069,6 @@ describe('SdkMessageTransformer — background Task spawn event counts', () => {
     };
     return new SdkMessageTransformer(
       makeLogger(),
-      makeAuthEnv(),
       registry as unknown as SubagentRegistryService,
       makeModelResolver() as unknown as IModelResolver,
       makeSessionLifecycle([SESSION]) as unknown as SessionLifecycleManager,
@@ -1246,7 +1233,6 @@ describe('SdkMessageTransformer — task_notification after compact_boundary', (
   function build(): SdkMessageTransformer {
     return new SdkMessageTransformer(
       makeLogger(),
-      makeAuthEnv(),
       makeFullSubagentRegistry() as unknown as SubagentRegistryService,
       makeModelResolver() as unknown as IModelResolver,
       makeSessionLifecycle([]) as unknown as SessionLifecycleManager,

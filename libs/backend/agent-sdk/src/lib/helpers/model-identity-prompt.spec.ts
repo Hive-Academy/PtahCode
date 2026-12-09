@@ -15,6 +15,7 @@
  */
 
 import 'reflect-metadata';
+import { fakeProviderEnvResolver } from '../auth/testing/fake-provider-env-resolver';
 
 import {
   SdkQueryOptionsBuilder,
@@ -133,7 +134,7 @@ function makeBuilder(): SdkQueryOptionsBuilder {
     },
     noopHooks,
     noopHooks,
-    Z_AI_AUTH_ENV,
+    fakeProviderEnvResolver(Z_AI_AUTH_ENV),
     modelService,
     injector,
     noopHooks,

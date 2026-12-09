@@ -1,4 +1,6 @@
 import 'reflect-metadata';
+import type { IProviderEnvResolver } from '../auth/provider-env-resolver.port';
+import { fakeProviderEnvResolver } from '../auth/testing/fake-provider-env-resolver';
 
 import { spawnSync } from 'node:child_process';
 import * as os from 'os';
@@ -24,7 +26,10 @@ import type {
   ModelDispatchProvenanceTap,
   ModelDispatchRoute,
 } from '../curator-llm-adapter/model-dispatch-provenance';
-import { getActiveProviderId } from './sdk-query-options-builder';
+import {
+  authEnvProviderId,
+  getActiveProviderId,
+} from './sdk-query-options-builder';
 import {
   SdkQueryRunner,
   type OneShotRunInput,
@@ -153,6 +158,7 @@ function makeRunner(
     capabilityResolver?: ICapabilityResolver;
     provenanceTap?: ModelDispatchProvenanceTap | null;
     resolveModelId?: (model: string, envOverride?: AuthEnv) => string;
+    providerEnvResolver?: IProviderEnvResolver;
   } = {},
 ): RunnerHarness {
   const logger = createMockLogger();
@@ -206,13 +212,27 @@ function makeRunner(
     revokeSubject: jest.fn(),
   };
 
+  // Stands in for the real per-scope resolver: a one-shot resolves to the
+  // env of the provider it names, which in these specs is the caller's own
+  // `input.auth.env` when it passes one, else the harness's ambient env read
+  // at resolve time. The resolution names the provider that env belongs to.
+  let currentOverride: AuthEnv | undefined;
+  const defaultResolver = fakeProviderEnvResolver((scope) => {
+    const vars = { ...(currentOverride ?? authEnv) };
+    return {
+      providerId: currentOverride ? scope.providerId : authEnvProviderId(vars),
+      scopeKind: scope.kind,
+      vars: vars as Readonly<Record<string, string>>,
+    };
+  });
+
   const runner = new SdkQueryRunner(
     asLogger(logger),
     runtimeState as unknown as SdkRuntimeStateService,
     moduleLoader as unknown as SdkModuleLoader,
     subagentHooks as unknown as SubagentHookHandler,
     compactionConfig,
-    authEnv,
+    opts.providerEnvResolver ?? defaultResolver,
     modelService,
     platformInfo as unknown as IPlatformInfo,
     processSpawner as unknown as OffThreadProcessSpawner,
@@ -222,6 +242,12 @@ function makeRunner(
     null,
     credentials,
   );
+
+  const runOneShot = runner.runOneShot.bind(runner);
+  runner.runOneShot = (input) => {
+    currentOverride = input.auth?.env;
+    return runOneShot(input);
+  };
 
   return {
     runner,
@@ -1702,6 +1728,43 @@ describe('SdkQueryRunner — concrete dispatch provenance', () => {
     tap.onModelDispatched.mockImplementation(() => {
       order.push('tap');
     });
+  });
+
+  it("reports the resolution's own provider for a loopback translation proxy (B14b, Moderate #1)", async () => {
+    // A Sakana-style binding: the child talks to a local proxy socket that no
+    // hostname heuristic maps back to the provider, so a base-URL guess would
+    // report `anthropic`. Provenance must name the provider the one-shot was
+    // resolved for.
+    const seen: string[] = [];
+    const resolver = fakeProviderEnvResolver(() => ({
+      providerId: 'sakana',
+      scopeKind: 'one-shot',
+      vars: {
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:45123',
+        ANTHROPIC_AUTH_TOKEN: 'local-proxy-token',
+      },
+    }));
+    const h = makeRunner({
+      provenanceTap: {
+        onModelDispatched: (provenance) => {
+          seen.push(provenance.resolvedProviderId);
+        },
+      },
+      providerEnvResolver: resolver,
+    });
+
+    await h.runner.runOneShot({
+      mode: 'oneShot',
+      cwd: '/work/project',
+      model: 'claude-sonnet-4-20250514',
+      prompt: 'hi',
+      mcpServerRunning: true,
+      dispatch: ride('memory-curator', 'curator'),
+    });
+    await Promise.resolve();
+
+    expect(seen).toEqual(['sakana']);
+    expect(resolver.scopes).toEqual([{ kind: 'one-shot', providerId: 'claudeCli' }]);
   });
 
   it('reports the concrete model for the curator override and the lane ride-active path', async () => {

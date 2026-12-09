@@ -59,7 +59,6 @@ function createLiveTransformer(): SdkMessageTransformer {
 
   return new SdkMessageTransformer(
     logger,
-    { provider: 'anthropic' } as unknown as AuthEnv,
     subagentRegistry,
     modelResolver,
     lifecycle,

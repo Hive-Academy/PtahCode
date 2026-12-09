@@ -22,7 +22,6 @@ import type {
   Logger,
   SubagentRegistryService,
 } from '@ptah-extension/vscode-core';
-import type { AuthEnv } from '@ptah-extension/shared';
 import { findModelPricing } from '@ptah-extension/shared';
 
 import type { IModelResolver } from './auth-env.port';
@@ -167,7 +166,6 @@ function build(): {
     subagentRegistry,
     transformer: new SdkMessageTransformer(
       logger,
-      { provider: 'anthropic' } as unknown as AuthEnv,
       subagentRegistry,
       modelResolver,
       lifecycle,
