@@ -28,7 +28,6 @@ import * as path from 'path';
 import * as fs from 'node:fs/promises';
 import type {
   FlatStreamEventUnion,
-  AuthEnv,
   MessageAnchorHint,
 } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
@@ -58,7 +57,10 @@ import {
   type SessionStatsPrefix,
 } from './session-stats/session-stats-owner.service';
 import { isHiddenTranscriptRecord } from './message-transform/message-transform-helpers';
-import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
+import {
+  AUTH_PROVIDERS_TOKENS,
+  type ActiveAuthEnvView,
+} from '@ptah-extension/auth-providers-tokens';
 import { SdkError } from './errors';
 import type { IModelResolver } from './auth-env.port';
 import type { IPricingProvider } from './pricing.port';
@@ -306,8 +308,8 @@ export class SessionHistoryReaderService {
     private readonly eventFactory: HistoryEventFactory,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_MODEL_RESOLVER)
     private readonly modelResolver: IModelResolver,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV)
-    private readonly authEnv: AuthEnv,
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW)
+    private readonly activeAuthView: ActiveAuthEnvView,
     @inject(SDK_TOKENS.PRICING_PROVIDER)
     private readonly pricingProvider: IPricingProvider,
     @inject(SDK_TOKENS.SDK_LIVE_USAGE_TRACKER)
@@ -479,7 +481,7 @@ export class SessionHistoryReaderService {
       }
       const { events, mainMessages, agentSessions, unreadableAgents } = loaded;
       staleSnapshot = loaded.staleSnapshot;
-      if (isDirectAnthropic(this.authEnv)) {
+      if (this.activeProviderIsDirectAnthropic()) {
         timing.begin('pricing');
         await this.hydrateMissingPricing(mainMessages, agentSessions);
       }
@@ -583,7 +585,7 @@ export class SessionHistoryReaderService {
         sessionId,
         (member) => unreadableAgents.push(member),
       );
-      if (isDirectAnthropic(this.authEnv)) {
+      if (this.activeProviderIsDirectAnthropic()) {
         await this.hydrateMissingPricing(mainMessages, agentSessions);
       }
       return this.buildUsagePrefix(
@@ -1306,6 +1308,15 @@ export class SessionHistoryReaderService {
     }
     const occurrence = hint.occurrence ?? 0;
     return matches[occurrence] ?? matches[matches.length - 1];
+  }
+
+  /**
+   * Whether the ACTIVE provider's published env is direct Anthropic, read per
+   * call. No published entry (before the first configure) reads as an empty
+   * env, which is how the shared carrier classified that state.
+   */
+  private activeProviderIsDirectAnthropic(): boolean {
+    return isDirectAnthropic(this.activeAuthView.active() ?? {});
   }
 
   private async hydrateMissingPricing(

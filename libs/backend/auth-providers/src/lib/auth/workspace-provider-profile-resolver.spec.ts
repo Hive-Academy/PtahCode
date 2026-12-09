@@ -67,6 +67,11 @@ import type { AuthManager } from './auth-manager';
 import type { ActiveAuth } from './active-provider-resolver';
 import type { IOpenRouterAuthService } from '../providers/openrouter';
 import { AuthRequiredError } from '@ptah-extension/agent-sdk';
+import type { ActiveAuthEnvView } from '@ptah-extension/auth-providers-tokens';
+/** An active auth view over a live env object the spec mutates in place. */
+function liveView(env: AuthEnv): ActiveAuthEnvView {
+  return { get: () => env, active: () => env, revision: () => 0 };
+}
 
 const WORKSPACE =
   process.platform === 'win32'
@@ -170,7 +175,7 @@ function createHarness(opts: {
     globalAuthEnv,
     activeProviderResolver,
   );
-  const modelResolver = new ModelResolver(logger, globalAuthEnv);
+  const modelResolver = new ModelResolver(logger, liveView(globalAuthEnv));
 
   const acquire = jest.fn(async () => ({
     baseUrl: 'http://127.0.0.1:51234',

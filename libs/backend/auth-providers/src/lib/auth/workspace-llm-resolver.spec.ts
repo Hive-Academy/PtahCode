@@ -33,6 +33,11 @@ import { CodexHomeResolver } from '../providers/codex/codex-home-resolver';
 import type { IOpenRouterAuthService } from '../providers/openrouter';
 import type { ProviderQuotaStore } from './provider-quota.store';
 import { ProviderAuthError } from './provider-auth.error';
+import type { ActiveAuthEnvView } from '@ptah-extension/auth-providers-tokens';
+/** An active auth view over a live env object the spec mutates in place. */
+function liveView(env: AuthEnv): ActiveAuthEnvView {
+  return { get: () => env, active: () => env, revision: () => 0 };
+}
 
 const WS_A = path.join(os.tmpdir(), 'ptah-llm-ws-a');
 const WS_B = path.join(os.tmpdir(), 'ptah-llm-ws-b');
@@ -515,7 +520,7 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
       globalAuthEnv,
       activeProviderResolver,
     );
-    const modelResolver = new ModelResolver(logger, globalAuthEnv);
+    const modelResolver = new ModelResolver(logger, liveView(globalAuthEnv));
     const acquire =
       opts.acquireImpl ??
       jest.fn(async () => ({

@@ -1,9 +1,10 @@
 /**
  * The active-provider auth view port (#1715, B14a).
  *
- * The interface lives here in `agent-sdk`; the store that implements it lives
- * in `auth-providers`. No concrete import crosses into `agent-sdk`, the same
- * hexagonal split as `IProviderEnvResolver`.
+ * The interface lives in this neutral tokens lib so every reader can import
+ * it: `agent-sdk`, the RPC handlers, and `output-styles` (which `agent-sdk`
+ * itself imports, so it cannot import `agent-sdk`). The store that implements
+ * it lives in `auth-providers`; no concrete import crosses to a reader.
  */
 
 import type { AuthEnv } from '@ptah-extension/shared';

@@ -161,8 +161,9 @@ export function registerAuthProvidersServices(
     { useClass: WorkspaceLlmResolver },
     { lifecycle: Lifecycle.Singleton },
   );
-  // The provider-keyed active auth view (#1715). AuthManager publishes to it
-  // beside the `SDK_AUTH_ENV` carrier until the carrier's readers move.
+  // The provider-keyed active auth view (#1715). AuthManager publishes to it;
+  // every active-provider reader reads it. Only the writers still touch the
+  // `SDK_AUTH_ENV` carrier.
   container.register(
     AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW,
     { useClass: ActiveAuthEnvStore },

@@ -45,7 +45,10 @@ import {
   type TurnStopCause,
 } from '@ptah-extension/shared';
 import { SDK_TOKENS } from '../di/tokens';
-import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
+import {
+  AUTH_PROVIDERS_TOKENS,
+  type ActiveAuthEnvView,
+} from '@ptah-extension/auth-providers-tokens';
 import {
   SDKUserMessage,
   SDKMessage,
@@ -61,7 +64,6 @@ import type {
   WorktreeRemovedCallback,
 } from './worktree-hook-handler';
 import type { IModelResolver } from '../auth-env.port';
-import type { ActiveAuthEnvView } from '../auth/active-auth-env-view.port';
 import {
   SessionRegistry,
   type SessionRecord,

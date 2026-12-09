@@ -52,6 +52,7 @@ import { SessionStatsOwnerService } from './session-stats/session-stats-owner.se
 import type { IModelResolver } from './auth-env.port';
 import type { IPricingProvider } from './pricing.port';
 import type { AuthEnv, ModelPricing, SessionRuntimeIdentity } from '@ptah-extension/shared';
+import type { ActiveAuthEnvView } from '@ptah-extension/auth-providers-tokens';
 import {
   findModelPricing,
   registerModelContextWindows,
@@ -118,7 +119,8 @@ interface Stubs {
     >
   >;
   pricingProvider: jest.Mocked<IPricingProvider>;
-  authEnv: AuthEnv;
+  /** What the active view returns, read on every call (`null` = none published). */
+  authEnv: AuthEnv | null;
   logger: MockLogger;
   /** Real, not stubbed — the seed and the read are the behaviour under test. */
   usageTracker: LiveUsageTracker;
@@ -126,6 +128,18 @@ interface Stubs {
   compactionBoundaryRegistry: CompactionBoundaryGenerationRegistry;
   /** Real owner: a history read seeds it and returns its snapshot. */
   statsOwner: SessionStatsOwnerService;
+}
+
+/**
+ * The active auth view over `stubs.authEnv`, read lazily so a spec can switch
+ * the active provider after the service is built.
+ */
+function activeViewOf(stubs: Stubs): ActiveAuthEnvView {
+  return {
+    get: () => stubs.authEnv,
+    active: () => stubs.authEnv,
+    revision: () => 0,
+  };
 }
 
 function makeStubs(): Stubs {
@@ -171,7 +185,7 @@ function makeService(stubs: Stubs, metadataStore?: SessionMetadataStore): Sessio
     stubs.replayService as unknown as SessionReplayService,
     factory,
     stubs.modelResolver as unknown as IModelResolver,
-    stubs.authEnv,
+    activeViewOf(stubs),
     stubs.pricingProvider,
     stubs.usageTracker,
     stubs.compactionBoundaryRegistry,
@@ -1789,7 +1803,7 @@ describe('SessionHistoryReaderService', () => {
         stubs.replayService as unknown as SessionReplayService,
         factory,
         stubs.modelResolver as unknown as IModelResolver,
-        stubs.authEnv,
+        activeViewOf(stubs),
         stubs.pricingProvider,
         stubs.usageTracker,
         registry,
@@ -2401,6 +2415,54 @@ describe('SessionHistoryReaderService', () => {
       expect(stubs.pricingProvider.getPricing).not.toHaveBeenCalled();
       expect(stats).not.toBeNull();
       expect(stats?.totalCost).toBeNull();
+    });
+
+    it('follows an active provider switch made after the service was built', async () => {
+      const unknownModel = 'claude-opus-4-93-switch-to-direct';
+      const stubs = makeStubs();
+      stubs.authEnv = { ANTHROPIC_BASE_URL: 'https://openrouter.ai/api/v1' };
+      stubs.pricingProvider.getPricing = jest.fn(
+        async (_modelId: string): Promise<ModelPricing | null> => null,
+      );
+      stubs.jsonlReader.findSessionsDirectory.mockResolvedValue(
+        '/sessions/dir',
+      );
+      stubs.jsonlReader.readJsonlMessages.mockResolvedValue([
+        buildAssistantMessage('a1', unknownModel, 1000, 500),
+      ]);
+      stubs.jsonlReader.loadAgentSessions.mockResolvedValue([]);
+      const service = makeService(stubs);
+
+      await service.readSessionHistory('valid-session', '/workspace');
+      expect(stubs.pricingProvider.getPricing).not.toHaveBeenCalled();
+
+      stubs.authEnv = { ANTHROPIC_BASE_URL: '' };
+      await service.readSessionHistory('valid-session', '/workspace');
+      expect(stubs.pricingProvider.getPricing).toHaveBeenCalledWith(
+        unknownModel,
+      );
+    });
+
+    it('hydrates as direct Anthropic when no active entry is published', async () => {
+      const unknownModel = 'claude-opus-4-94-no-entry';
+      const stubs = makeStubs();
+      stubs.authEnv = null;
+      stubs.pricingProvider.getPricing = jest.fn(
+        async (_modelId: string): Promise<ModelPricing | null> => null,
+      );
+      stubs.jsonlReader.findSessionsDirectory.mockResolvedValue(
+        '/sessions/dir',
+      );
+      stubs.jsonlReader.readJsonlMessages.mockResolvedValue([
+        buildAssistantMessage('a1', unknownModel, 1000, 500),
+      ]);
+      stubs.jsonlReader.loadAgentSessions.mockResolvedValue([]);
+
+      await makeService(stubs).readSessionHistory('valid-session', '/workspace');
+
+      expect(stubs.pricingProvider.getPricing).toHaveBeenCalledWith(
+        unknownModel,
+      );
     });
 
     it('does not call pricing provider for already-known models', async () => {

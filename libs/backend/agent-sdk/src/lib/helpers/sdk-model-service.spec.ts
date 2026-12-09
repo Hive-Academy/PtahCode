@@ -24,6 +24,7 @@ import type { SdkModuleLoader } from './sdk-module-loader';
 import type { OffThreadProcessSpawner } from './off-thread-process-spawner';
 import type { IModelResolver, IAuthEnvProvider } from '../auth-env.port';
 import type { IStateStorage } from '@ptah-extension/platform-core';
+import type { ActiveAuthEnvView } from '@ptah-extension/auth-providers-tokens';
 
 type AuthMethod = 'claudeCli' | 'apiKey' | 'thirdParty';
 
@@ -44,8 +45,15 @@ interface Harness {
   spawnEnvs: Array<Record<string, string | undefined>>;
   /** Full options the SDK bridge was launched with, per call. */
   queryOptions: CapturedQueryOptions[];
-  /** The auth env object the service reads — mutated in place, as in production. */
+  /**
+   * The active entry the view returns. Specs mutate it in place to model a
+   * changed configure without counting a revision.
+   */
   authEnv: AuthEnv;
+  /** Bump the view's revision, the way any publish to the store does. */
+  republish: () => void;
+  /** Make the view report no published entry, as before the first configure. */
+  setActiveEntryMissing: (missing: boolean) => void;
   /** Swap the active auth method the way an auth strategy would. */
   setAuthMethod: (method: AuthMethod) => void;
   /** Swap the active provider the way a workspace switch would. */
@@ -129,6 +137,13 @@ function makeHarness(opts: {
   } as unknown as OffThreadProcessSpawner;
 
   const authEnv: AuthEnv = opts.authEnv ?? {};
+  let revision = 1;
+  let activeEntryMissing = false;
+  const activeAuthView: ActiveAuthEnvView = {
+    get: () => (activeEntryMissing ? null : authEnv),
+    active: () => (activeEntryMissing ? null : authEnv),
+    revision: () => revision,
+  };
 
   // An in-memory IStateStorage. Sharing the map between two harnesses is what
   // makes a "second boot" testable without a real backend.
@@ -147,7 +162,7 @@ function makeHarness(opts: {
     service: new SdkModelService(
       logger,
       moduleLoader,
-      authEnv,
+      activeAuthView,
       modelResolver,
       authProvider,
       processSpawner,
@@ -157,6 +172,12 @@ function makeHarness(opts: {
     spawnEnvs,
     queryOptions,
     authEnv,
+    republish: () => {
+      revision += 1;
+    },
+    setActiveEntryMissing: (missing: boolean) => {
+      activeEntryMissing = missing;
+    },
     setAuthMethod: (method: AuthMethod) => {
       authMethod = method;
     },
@@ -729,6 +750,62 @@ describe('SdkModelService', () => {
       expect(h.spawnEnvs).toHaveLength(2);
     });
 
+    it('re-fetches when the active view republishes the same provider', async () => {
+      // A loopback proxy key is never saved, so only the in-memory key counts.
+      const h = makeHarness({
+        authMethod: 'claudeCli',
+        authEnv: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:49152' },
+        sdkModels: ONE_MODEL,
+      });
+
+      await h.service.getSupportedModels();
+      await h.service.getSupportedModels();
+      expect(h.spawnEnvs).toHaveLength(1);
+
+      h.republish();
+      await h.service.getSupportedModels();
+
+      expect(h.spawnEnvs).toHaveLength(2);
+    });
+
+    it('probes under the newly published entry after a provider switch', async () => {
+      const h = makeHarness({
+        authMethod: 'thirdParty',
+        authEnv: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:1111' },
+        sdkModels: ONE_MODEL,
+      });
+
+      await h.service.getSupportedModels();
+      h.setProviderId('openrouter');
+      h.authEnv.ANTHROPIC_BASE_URL = 'http://127.0.0.1:2222';
+      h.republish();
+      await h.service.getSupportedModels();
+
+      expect(h.spawnEnvs.map((env) => env['ANTHROPIC_BASE_URL'])).toEqual([
+        'http://127.0.0.1:1111',
+        'http://127.0.0.1:2222',
+      ]);
+    });
+
+    it('treats a missing active entry exactly like an empty env', async () => {
+      const missing = makeHarness({
+        authMethod: 'claudeCli',
+        sdkModels: ONE_MODEL,
+      });
+      missing.setActiveEntryMissing(true);
+      const empty = makeHarness({
+        authMethod: 'claudeCli',
+        authEnv: {},
+        sdkModels: ONE_MODEL,
+      });
+
+      const fromMissing = await missing.service.getNativeClaudeModels();
+      const fromEmpty = await empty.service.getNativeClaudeModels();
+
+      expect(fromMissing).toEqual(fromEmpty);
+      expect(missing.spawnEnvs).toEqual(empty.spawnEnvs);
+    });
+
     // Judge round 1, TASK_2026_353. `reconfigureAuthIfChanged` used to call the
     // blanket `clearCache()`, so alternating between two workspaces paid a full
     // multi-second SDK-bridge spawn on every switch back.
@@ -960,6 +1037,32 @@ describe('SdkModelService — persisted catalog', () => {
     expect(keys).toHaveLength(2);
     expect(keys.some((key) => key.includes(':49152'))).toBe(false);
     expect(keys.some((key) => key.includes(':11434'))).toBe(true);
+  });
+
+  it('keys the saved catalog without the per-process view revision', async () => {
+    const state = new Map<string, unknown>();
+    const authEnv = { ANTHROPIC_BASE_URL: 'https://api.example.com' };
+    await makeHarness({
+      authMethod: 'claudeCli',
+      authEnv,
+      sdkModels: MODELS,
+      state,
+    }).service.getSupportedModels();
+    const keys = Object.keys(
+      state.get('ptah.sdk.modelCatalog') as Record<string, unknown>,
+    );
+    expect(keys.some((key) => key.includes('rev='))).toBe(false);
+
+    const second = makeHarness({
+      authMethod: 'claudeCli',
+      authEnv,
+      sdkModels: MODELS,
+      state,
+    });
+    second.republish();
+    second.republish();
+    expect(await second.service.getSupportedModels()).toEqual(MODELS);
+    expect(second.spawnEnvs).toHaveLength(0);
   });
 
   it('persists and restores a non-loopback provider endpoint', async () => {

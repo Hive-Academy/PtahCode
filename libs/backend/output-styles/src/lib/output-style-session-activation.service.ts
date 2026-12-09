@@ -59,12 +59,12 @@ import {
 } from '@ptah-extension/settings-core';
 import {
   AUTH_PROVIDERS_TOKENS,
+  type ActiveAuthEnvView,
   type ClaudeAccountResolvedResourceContext,
 } from '@ptah-extension/auth-providers-tokens';
 import {
   includesUserSettingSource,
   type ActivationDecision,
-  type AuthEnv,
 } from '@ptah-extension/shared';
 import type { OutputStyleActivationResolver } from './output-style-activation.resolver';
 import {
@@ -146,15 +146,15 @@ export class OutputStyleSessionActivationService {
     @inject(SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER, { isOptional: true })
     private readonly scopeResolver?: WorkspaceScopeResolver,
     /**
-     * Optional live auth snapshot, used only when the caller does not state
+     * Optional active-provider auth view, used only when the caller does not state
      * `userSettingSourceIncluded` itself. `ANTHROPIC_BASE_URL` is fed to the
      * same `includesUserSettingSource` the SDK builder uses, so the predicted
      * answer is the builder's actual rule. Absent reads as first-party
      * Anthropic, which keeps the user tier and selects the flag path: the
      * primary mechanism, not the fallback.
      */
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV, { isOptional: true })
-    private readonly authEnv?: AuthEnv,
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW, { isOptional: true })
+    private readonly activeAuthView?: ActiveAuthEnvView,
   ) {}
 
   /** Resolve the activation for ONE session start, resume or agent spawn. */
@@ -266,6 +266,7 @@ export class OutputStyleSessionActivationService {
 
   /** `ANTHROPIC_BASE_URL`, normalised to `undefined` when blank or absent. */
   private providerBaseUrl(): string | undefined {
-    return resolveProviderBaseUrl(this.authEnv);
+    // No published entry reads like the empty env it replaced: no base URL.
+    return resolveProviderBaseUrl(this.activeAuthView?.active() ?? undefined);
   }
 }

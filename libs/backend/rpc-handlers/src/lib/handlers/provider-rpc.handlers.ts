@@ -109,6 +109,7 @@ import type {
   RuntimeHostCapabilities,
 } from '@ptah-extension/shared';
 import type { AuthEnv } from '@ptah-extension/shared';
+import type { ActiveAuthEnvView } from '@ptah-extension/auth-providers-tokens';
 import type { RpcMethodName } from '@ptah-extension/shared';
 
 /**
@@ -153,8 +154,8 @@ export class ProviderRpcHandlers {
     private readonly cliDetection: CliDetectionService,
     @inject(SDK_TOKENS.SDK_AGENT_ADAPTER)
     private readonly sdkAdapter: SdkAgentAdapter,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV)
-    private readonly authEnv: AuthEnv,
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW)
+    private readonly activeAuthView: ActiveAuthEnvView,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_OLLAMA_DISCOVERY)
     private readonly ollamaDiscovery: OllamaModelDiscoveryService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_CODEX_AUTH)
@@ -188,6 +189,15 @@ export class ProviderRpcHandlers {
     @inject(SDK_TOKENS.RUNTIME_HOST_CAPABILITIES, { isOptional: true })
     private readonly hostCapabilities?: RuntimeHostCapabilities,
   ) {}
+
+  /**
+   * The ACTIVE provider's published env, read per call so a provider switch
+   * is visible to the next fetch. No published entry (before the first
+   * configure) is `{}`, the empty env the shared carrier held in that state.
+   */
+  private get authEnv(): Readonly<AuthEnv> {
+    return this.activeAuthView.active() ?? {};
+  }
 
   /**
    * Register all provider RPC methods
@@ -570,7 +580,7 @@ export class ProviderRpcHandlers {
     // 'claude-cli' is a `nativeAuth` provider: an agent running on it ALWAYS
     // spawns with an EMPTY auth env (see CLAUDE_CLI_PROVIDER_ENTRY /
     // PtahCliRegistry.buildAuthEnv), so it always talks to the host's real
-    // Claude login. The fetcher above reads the PROCESS-GLOBAL AuthEnv — when a
+    // Claude login. The fetcher above reads the ACTIVE provider's env — when a
     // third-party provider is active (such as OpenRouter) its proxy
     // owns ANTHROPIC_BASE_URL and the SDK reports THAT catalog instead. Ask the
     // SDK under the native login so this list always matches what the agent

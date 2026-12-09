@@ -33,6 +33,11 @@ import { OPENROUTER_PROXY_TOKEN_PLACEHOLDER } from './openrouter-provider.types'
 import { ProviderModelsService } from '../../provider-models.service';
 import { ModelResolver } from '../../auth/model-resolver';
 import { ActiveProviderResolver } from '../../auth/active-provider-resolver';
+import type { ActiveAuthEnvView } from '@ptah-extension/auth-providers-tokens';
+/** An active auth view over a live env object the spec mutates in place. */
+function liveView(env: AuthEnv): ActiveAuthEnvView {
+  return { get: () => env, active: () => env, revision: () => 0 };
+}
 
 /** Expose the protected hook, as the sibling proxy specs do. */
 class TestableOpenRouterProxy extends OpenRouterTranslationProxy {
@@ -139,7 +144,7 @@ describe("OpenRouter chat path — the chat's 'default' to the id on the wire", 
     );
     const resolver = new ModelResolver(
       createMockLogger() as unknown as Logger,
-      env,
+      liveView(env),
     );
 
     models.applyPersistedTiers('openrouter', 'mainAgent');

@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SessionStatsOwnerService } from '../session-stats/session-stats-owner.service';
 
-import type { AuthEnv, FlatStreamEventUnion } from '@ptah-extension/shared';
+import type { FlatStreamEventUnion } from '@ptah-extension/shared';
+import type { ActiveAuthEnvView } from '@ptah-extension/auth-providers-tokens';
 import { findModelPricing } from '@ptah-extension/shared';
 import type {
   Logger,
@@ -114,7 +115,7 @@ function createReader(
     replay,
     new HistoryEventFactory(),
     modelResolver,
-    {} as AuthEnv,
+    { get: () => null, active: () => null, revision: () => 0 } satisfies ActiveAuthEnvView,
     pricingProvider,
     new LiveUsageTracker(),
     new CompactionBoundaryGenerationRegistry(),
