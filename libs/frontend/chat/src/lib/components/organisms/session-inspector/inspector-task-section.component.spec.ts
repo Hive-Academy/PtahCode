@@ -144,6 +144,7 @@ describe('InspectorTaskSectionComponent', () => {
   const rechecking = signal(false);
   const recheckError = signal<string | null>(null);
   const contextRevision = signal(1);
+  let recheckTargetCurrent = true;
   const setCurrentView = jest.fn();
   const reader = {
     state,
@@ -163,9 +164,11 @@ describe('InspectorTaskSectionComponent', () => {
       Promise.resolve('confirmed-missing'),
     ),
     openDocument: jest.fn(),
+    isRecheckTargetCurrent: jest.fn(() => recheckTargetCurrent),
   };
 
   beforeEach(() => {
+    recheckTargetCurrent = true;
     state.set(null);
     openError.set(null);
     preview.set(null);
@@ -1504,6 +1507,31 @@ describe('InspectorTaskSectionComponent', () => {
         expect(live).not.toContain('still not found');
       },
     );
+
+    it('says nothing when the target moved after the Re-check outcome was classified (r3 F5)', async () => {
+      reader.recheck.mockImplementationOnce(() => {
+        // The outcome was classified for the old root; the target then moved.
+        recheckTargetCurrent = false;
+        return Promise.resolve('loaded');
+      });
+      const absentState: SectionState<TaskSectionData> = {
+        status: 'unknown',
+        data: {
+          ...taskData(null, [], 'listing-missing'),
+          lead: { taskId: TASK.id, missing: true, searchedWorktrees: 1, resolution: null },
+        },
+      };
+      const { root, fixture, button } = mount(absentState);
+      button('[data-testid="task-recheck"]')?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      fixture.detectChanges();
+      const status = root
+        .querySelector('[data-testid="task-recheck-status"]')
+        ?.textContent?.trim();
+      expect(status ?? '').toBe('');
+      expect(status).not.toBe('Task folder loaded');
+    });
 
     it('guards live announcement and deferred heading focus against a superseded Re-check handler (F5)', async () => {
       let resolveFirst: (outcome: TaskRecheckOutcome) => void = () => undefined;

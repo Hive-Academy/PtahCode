@@ -325,6 +325,8 @@ export class SessionTaskReader {
   private activeAttemptToken = 0;
   private activeContextTransitionId = -1;
   private activeRecheckToken: number | null = null;
+  /** Target key the last Re-check outcome was classified for (r3 F5). */
+  private recheckOutcomeKey: string | null = null;
   private lastEffectDigestTarget: TaskLink | null = null;
   private recheckHandledTarget: {
     readonly token: number;
@@ -640,6 +642,7 @@ export class SessionTaskReader {
     // Re-check is dropped cleanly (R2-1 #2, #4; F1, F2).
     const token = ++this.activeAttemptToken;
     this.activeRecheckToken = token;
+    this.recheckOutcomeKey = null;
     this.activeReadGeneration++;
     this.recheckHandledTarget = null;
     this.pendingRead = null;
@@ -756,8 +759,21 @@ export class SessionTaskReader {
       return 'superseded';
     }
 
+    // The read published for `nextLink`, but a list update or organization
+    // push may have moved the target in the gap before this continuation
+    // resumed. Classifying now would report another root's state, so hand off
+    // quietly; the link effect reads the new target (code review r3, F5).
+    if (!sameDigestTarget(nextLink, untracked(this.link))) {
+      this.recheckHandledTarget = null;
+      this.activeRecheckToken = null;
+      this.pendingRead = null;
+      this._rechecking.set(false);
+      return 'superseded';
+    }
+
     this.activeRecheckToken = null;
     this._rechecking.set(false);
+    this.recheckOutcomeKey = nextKey;
 
     const queued = this.takePendingRead(token);
     if (queued && !this.destroyed) {
@@ -774,6 +790,21 @@ export class SessionTaskReader {
       );
     }
     return 'superseded';
+  }
+
+  /**
+   * Whether the target the last Re-check outcome was classified for is still
+   * the section's current target. The component checks it after awaiting
+   * `recheck()` and again before moving focus, so a root change in between
+   * never gets an announcement meant for the old root (code review r3, F5).
+   */
+  isRecheckTargetCurrent(): boolean {
+    const current = untracked(this.link);
+    return (
+      this.recheckOutcomeKey !== null &&
+      current !== null &&
+      linkKey(current) === this.recheckOutcomeKey
+    );
   }
 
   closePreview(): void {

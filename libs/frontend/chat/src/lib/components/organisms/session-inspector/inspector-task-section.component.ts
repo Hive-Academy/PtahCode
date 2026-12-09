@@ -2117,6 +2117,21 @@ export class InspectorTaskSectionComponent {
     ) {
       return;
     }
+    const targetBound =
+      outcome === 'loaded' ||
+      outcome === 'error' ||
+      outcome === 'carrier-missing' ||
+      outcome === 'folder-present-digest-null' ||
+      outcome === 'listing-error' ||
+      outcome === 'confirmed-missing' ||
+      outcome === 'search-incomplete' ||
+      outcome === 'stale-positive';
+    if (targetBound && !this.reader.isRecheckTargetCurrent()) {
+      // The target moved after the outcome was classified; the section is
+      // reading the new root, so say nothing about the old one (r3 F5).
+      this.recheckAnnouncement.set('');
+      return;
+    }
     switch (outcome) {
       case 'loaded':
         this.recheckAnnouncement.set('Task folder loaded');
@@ -2128,6 +2143,7 @@ export class InspectorTaskSectionComponent {
                 interaction !== this.recheckInteractionSeq ||
                 this.tabId() !== startedTabId ||
                 this.reader.contextRevision() !== startedContextRevision ||
+                !this.reader.isRecheckTargetCurrent() ||
                 this.reader.state()?.status !== 'ready'
               ) {
                 return;

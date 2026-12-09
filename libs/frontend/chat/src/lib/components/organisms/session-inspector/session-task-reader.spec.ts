@@ -2094,4 +2094,78 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
     expect(reader.state()?.status).toBe('ready');
     expect(reader.state()?.data?.digest?.entryCount).toBe(19);
   });
+
+  it('returns superseded when the root changes after the forced digest published but before Re-check resumes (r3 F5)', async () => {
+    take('tasks:getDigest').resolve(ok({ digest: null }));
+    await settle();
+    take('tasks:listFolderEntries').resolve(ok({
+      taskId: 'TASK_A', directory: '', state: 'missing', entries: [],
+    } satisfies TasksListFolderEntriesResult));
+    await settle();
+    expect(reader.state()?.status).toBe('unknown');
+
+    orgRpc.mockResolvedValueOnce(
+      okRead(organization({ tasks: [linkSummary({ missing: false })] })),
+    );
+    const rechecking = reader.recheck();
+    await settle();
+    const forced = take('tasks:getDigest');
+    expect(forced.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A' });
+
+    // Let the forced read publish "ready" on C:/repo, and stop in the
+    // microtask gap before the Re-check continuation clears `rechecking`.
+    forced.resolve(ok({ digest: digestFor('TASK_A', { entryCount: 7 }) }));
+    let hitGap = false;
+    for (let i = 0; i < 50; i++) {
+      if (reader.state()?.status === 'ready' && reader.rechecking()) {
+        hitGap = true;
+        break;
+      }
+      await Promise.resolve();
+    }
+    expect(hitGap).toBe(true);
+    expect(reader.isRecheckTargetCurrent()).toBe(false);
+
+    // A list update moves the task to another worktree in that gap.
+    sessions.set([
+      sessionRow(SESSION_A, [
+        linkSummary({
+          missing: false,
+          resolution: {
+            resolvedFrom: 'worktree',
+            root: OTHER_WORKTREE,
+            branch: 'feat/other',
+            searchedWorktrees: 2,
+          },
+        }),
+      ]),
+      sessionRow(SESSION_B, [linkSummary({ taskId: 'TASK_B' })]),
+    ]);
+
+    expect(await rechecking).toBe('superseded');
+    expect(reader.rechecking()).toBe(false);
+    expect(reader.isRecheckTargetCurrent()).toBe(false);
+
+    TestBed.tick();
+    const next = take('tasks:getDigest');
+    expect(next.params).toEqual({ workspaceRoot: OTHER_WORKTREE, taskId: 'TASK_A' });
+  });
+
+  it('marks the Re-check target current when nothing moves (r3 F5)', async () => {
+    take('tasks:getDigest').resolve(ok({ digest: null }));
+    await settle();
+    take('tasks:listFolderEntries').resolve(ok({
+      taskId: 'TASK_A', directory: '', state: 'missing', entries: [],
+    } satisfies TasksListFolderEntriesResult));
+    await settle();
+
+    orgRpc.mockResolvedValueOnce(
+      okRead(organization({ tasks: [linkSummary({ missing: false })] })),
+    );
+    const rechecking = reader.recheck();
+    await settle();
+    take('tasks:getDigest').resolve(ok({ digest: digestFor('TASK_A', { entryCount: 7 }) }));
+    expect(await rechecking).toBe('loaded');
+    expect(reader.isRecheckTargetCurrent()).toBe(true);
+  });
 });
