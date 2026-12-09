@@ -48,3 +48,22 @@ Pre-existing failures to report in the PR test plan: `task-end-transition-detect
 | 5 | Moderate | deferred (follow-up) | order-dependent successor check within one batch; no data loss |
 | 6 | Moderate | fix: agent task list keeps archived tasks | would silently change agent inventory (lane behavior) |
 | 7 | Moderate | deferred (follow-up) | edit to a carrier inside the hygiene worktree between replace and commit; only Ptah writes there |
+
+## Review r3 (bounded post-cap check, codex): REVISE. Revise cap reached, so the open items go to the user before any push
+
+- Fixed: r2 findings 1, 6 and 8.
+- Partial: r2-2 (a timeout clears the in-flight key without an operation identity, so a retry after a lost response
+  can create a second restore branch) and r2-3 (the dialog's terminal-change count includes deferred rows, so it says
+  3 where 2 move).
+- New Serious: a cached restore receipt keeps reporting "pending merge" after the hygiene branch is deleted, and it
+  blocks a replacement restore in that session (`tasks-store.service.ts:2348`, `:4019`).
+- Finding 4: codex disagrees with the dispute. 0e.4 (task-description.md:157-160) says every confirmed carrier gets
+  `cancelled`; plan §12 (implementation-plan.md:553-555, approved at Gate 2) makes strong-merged rows archive-only,
+  citing U3. The requirement and the approved plan conflict, so the choice goes to the user.
+
+## User decisions (2026-12-09)
+
+| # | Decision | Source |
+|---|---|---|
+| U-P4-1 | **Cancelled for all**: every confirmed retirement row, including strong-merged rows, becomes `status: cancelled` + archive label (+ `superseded_by` when known), following 0e.4 literally. This overrides plan §12's archive-only rule for strong-merged rows and the r2 finding 4 dispute. | AskUserQuestion |
+| U-P4-2 | One extra fix round beyond the revise cap for the r3 defects (stale receipt, timeout retry identity, terminal count), then one short codex check, then push. | AskUserQuestion |
