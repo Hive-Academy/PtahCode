@@ -89,12 +89,15 @@ CREATE INDEX IF NOT EXISTS idx_task_end_transitions_task_episode
       // `transition_id`, so `task_end_runs` references stay valid; the spec
       // asserts an empty foreign_key_check after the rebuild.
 
-      // Carry-in note 2: record the version inside the same transaction.
+      // Carry-in note 2: record the version and user_version atomically inside
+      // the same transaction so a crash before runner bookkeeping cannot leave
+      // the header behind the ledger. `db.exec(...)` matches FakeSqliteDatabase.
       db.prepare(
         // Same statement the runner's bookkeeping uses (migration-runner.ts);
         // the version was checked absent above inside this transaction.
         'INSERT OR REPLACE INTO schema_migrations(version, applied_at) VALUES (?, ?)',
       ).run(VERSION, Date.now());
+      db.exec('PRAGMA user_version = 94');
 
       db.exec('COMMIT');
     } catch (err) {

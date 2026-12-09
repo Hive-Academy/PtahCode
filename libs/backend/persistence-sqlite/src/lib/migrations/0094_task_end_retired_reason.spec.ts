@@ -111,6 +111,8 @@ describe('0094_task_end_retired_reason', () => {
       // Index recreated.
       const indexes = db.prepare("PRAGMA index_list('task_end_transitions')").all() as Array<{ name: string }>;
       expect(indexes.map((i) => i.name)).toContain('idx_task_end_transitions_task_episode');
+      // Finding 8: PRAGMA user_version = 94 is set atomically inside migration 0094's transaction.
+      expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(94);
     } finally {
       db.close();
     }
@@ -120,6 +122,7 @@ describe('0094_task_end_retired_reason', () => {
     const db = new DatabaseSync(':memory:');
     try {
       applyThrough(db, 93);
+      db.exec('PRAGMA user_version = 93');
       insertTransitionAndRun(db);
       // Pretend a peer applied it: insert ledger row and leave table as-is (old CHECK).
       db.prepare('INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)').run(94, 1);
@@ -148,6 +151,7 @@ describe('0094_task_end_retired_reason', () => {
     const db = new DatabaseSync(':memory:');
     try {
       applyThrough(db, 93);
+      db.exec('PRAGMA user_version = 93');
       insertTransitionAndRun(db);
       // Simulate crashed earlier attempt leaving the temp table behind.
       db.exec(`CREATE TABLE task_end_transitions_new (junk TEXT);`);
@@ -171,6 +175,7 @@ describe('0094_task_end_retired_reason', () => {
     const db = new DatabaseSync(':memory:');
     try {
       applyThrough(db, 93);
+      db.exec('PRAGMA user_version = 93');
       insertTransitionAndRun(db);
       const before = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'task_end_transitions'").get();
       const countBefore = (db.prepare('SELECT COUNT(*) AS n FROM task_end_transitions').get() as { n: number }).n;
@@ -209,6 +214,8 @@ describe('0094_task_end_retired_reason', () => {
       }).not.toThrow();
       // FK restored.
       expect((db.prepare('PRAGMA foreign_keys').get() as { foreign_keys: number }).foreign_keys).toBe(1);
+      // user_version was rolled back (not bumped to 94).
+      expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(93);
       // Temp table cleaned up by rollback of the DROP/CREATE sequence? DROP TABLE is transactional in SQLite,
       // so ROLLBACK removes task_end_transitions_new created inside the tx.
       expect(

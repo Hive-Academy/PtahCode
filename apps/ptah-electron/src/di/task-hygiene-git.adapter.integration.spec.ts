@@ -163,3 +163,34 @@ it('abortPrepared removes an uncommitted hygiene worktree and its branch', async
   expect(await exitOf(['rev-parse', '--verify', '--quiet', `refs/heads/${prepared.branch}`], main)).toBe(1);
   expect(await status(main)).toBe(before);
 });
+
+it('commits only the requested carrier paths even when an unrelated file is staged in the worktree (Finding 7)', async () => {
+  const adapter = makeAdapter();
+  const stamp = nextStamp();
+  const prepared = await adapter.prepare(main, stamp);
+
+  // Stage an unrelated file concurrently in the prepared worktree.
+  await writeFile(join(prepared.worktreePath, 'unrelated.txt'), 'do not commit me\n');
+  await git(['add', 'unrelated.txt'], prepared.worktreePath);
+
+  // Modify an existing carrier AND create a new adopted carrier.
+  const adoptedCarrier = '.ptah/specs/TASK_2026_2/task.md';
+  await writeFile(join(prepared.worktreePath, CARRIER), '---\nstatus: cancelled\nlabels: [archived]\n---\n');
+  await mkdir(join(prepared.worktreePath, '.ptah', 'specs', 'TASK_2026_2'), { recursive: true });
+  await writeFile(join(prepared.worktreePath, adoptedCarrier), '---\nstatus: done\ntitle: Adopted\n---\n');
+
+  const message = `${hygieneCommitSubject(stamp)}\n\nPtah-Hygiene: TASK_2026_1 merged from=active\nPtah-Hygiene: TASK_2026_2 adopt from=none\n`;
+  const { commitSha } = await adapter.commit(prepared, [CARRIER, adoptedCarrier], message);
+
+  const committedNames = (
+    await git(['diff-tree', '--no-commit-id', '--name-only', '-r', commitSha], main)
+  )
+    .trim()
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .sort();
+  expect(committedNames).toEqual([CARRIER, adoptedCarrier].sort());
+
+  // The unrelated file stayed staged in the worktree index and was never swept into the commit.
+  expect(await status(prepared.worktreePath)).toContain('A  unrelated.txt');
+});

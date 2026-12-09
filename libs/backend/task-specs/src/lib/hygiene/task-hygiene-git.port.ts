@@ -131,10 +131,15 @@ export interface TaskHygieneGitPort {
   /** Re-derive a batch after restart from its stamp. null = branch gone. */
   describeBatch(mainRoot: string, stamp: string): Promise<HygieneBatchDescription | null>;
   /**
-   * Restore (Comp 12): newest `Ptah-Hygiene: <taskId> ...` trailer reachable
-   * from the base branch. null = none.
+   * Restore (Comp 12): newest retirement `Ptah-Hygiene: <taskId> ...` trailer
+   * reachable from `baseSha` (the prepared base commit, not a moving ref).
+   * null = none or malformed.
    */
-  latestHygieneTrailer(mainRoot: string, taskId: string): Promise<HygieneTrailerRecord | null>;
+  latestHygieneTrailer(
+    mainRoot: string,
+    taskId: string,
+    baseSha: string,
+  ): Promise<HygieneTrailerRecord | null>;
   closeOutPolicy(): HygieneCloseOutPolicy;
 }
 
@@ -184,7 +189,11 @@ export class UnavailableTaskHygieneGitPort implements TaskHygieneGitPort {
     return this.unavailable();
   }
 
-  async latestHygieneTrailer(): Promise<HygieneTrailerRecord | null> {
+  async latestHygieneTrailer(
+    _mainRoot: string,
+    _taskId: string,
+    _baseSha: string,
+  ): Promise<HygieneTrailerRecord | null> {
     return this.unavailable();
   }
 

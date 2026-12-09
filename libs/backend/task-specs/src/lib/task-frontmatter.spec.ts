@@ -1,5 +1,10 @@
 import { toTaskStatus, toTaskType } from './task-enum-narrowing';
-import { parseTaskFile, updateFrontmatter } from './task-frontmatter';
+import {
+  hasArchivedLabel,
+  parseTaskFile,
+  readRawFrontmatterLabels,
+  updateFrontmatter,
+} from './task-frontmatter';
 
 const ISO = '2026-01-01T00:00:00.000Z';
 
@@ -620,9 +625,33 @@ describe('parseTaskFile superseded_by + archive mark (TASK_2026_2412 0e)', () =>
     expect(result.task.validationIssues).toEqual([]);
   });
 
-  it('matches the archive label case-insensitively', () => {
-    const result = parseTaskFile('TASK_2026_050', retired(['labels: [Archived]']));
-    expect(result.kind === 'task' && result.task.archived).toBe(true);
+  it('matches the archive label case- and whitespace-insensitively via labelKey', () => {
+    for (const variant of ['Archived', 'ARCHIVED', 'archived ', '  Archived  ']) {
+      const result = parseTaskFile('TASK_2026_050', retired([`labels: ["${variant}"]`]));
+      expect(result.kind === 'task' && result.task.archived).toBe(true);
+      expect(hasArchivedLabel([variant])).toBe(true);
+    }
+    expect(hasArchivedLabel(['backend', 'ops'])).toBe(false);
+  });
+
+  it('readRawFrontmatterLabels preserves valid labels verbatim and rejects malformed label data', () => {
+    expect(readRawFrontmatterLabels(retired(['labels: [ops, "archived ", backend]']))).toEqual({
+      ok: true,
+      labels: ['ops', 'archived ', 'backend'],
+      present: true,
+    });
+    expect(readRawFrontmatterLabels(retired([]))).toEqual({
+      ok: true,
+      labels: [],
+      present: false,
+    });
+    const nonString = readRawFrontmatterLabels(retired(['labels: [ops, 42]']));
+    expect(nonString.ok).toBe(false);
+    if (!nonString.ok) {
+      expect(nonString.reason).toContain('non-string');
+    }
+    const nonArray = readRawFrontmatterLabels(retired(['labels: ops']));
+    expect(nonArray.ok).toBe(false);
   });
 
   it('leaves both keys absent on a carrier that was never retired', () => {

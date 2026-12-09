@@ -32,6 +32,7 @@ import {
   CARRIER_FILE,
   TASK_STATUSES,
   isSingleTaskPathSegment,
+  labelKey,
   type DoctorBatchEvidence,
   type DoctorBatchItemOutcome,
   type DoctorBatchPlan,
@@ -47,6 +48,7 @@ import {
   ARCHIVED_LABEL,
   hasArchivedLabel,
   parseTaskFile,
+  readRawFrontmatterLabels,
   updateFrontmatter,
   type TaskFrontmatter,
 } from '../task-frontmatter';
@@ -86,7 +88,7 @@ interface RetireProposal {
   /** `null` for strong-merged archive-only rows (status stays untouched, U3/F9.1). */
   nextStatus: 'cancelled' | null;
   supersededBy?: string;
-  labels: readonly string[];
+  supersededRelation?: 'duplicates' | 'relates_to';
 }
 
 /** A planned row plus the bytes apply needs; never leaves this service. */
@@ -365,7 +367,6 @@ export class TaskHygieneBatchService {
               retire: {
                 currentText: raw,
                 nextStatus: isStrong ? null : 'cancelled',
-                labels: [...task.labels],
               },
             });
           }
@@ -416,7 +417,7 @@ export class TaskHygieneBatchService {
             currentText: raw,
             nextStatus: 'cancelled',
             supersededBy: found.successor.folderName,
-            labels: [...task.labels],
+            supersededRelation: found.relation,
           },
         });
       }
@@ -452,7 +453,6 @@ export class TaskHygieneBatchService {
           retire: {
             currentText: raw,
             nextStatus: 'cancelled',
-            labels: [...task.labels],
           },
         });
       }
@@ -728,7 +728,12 @@ export class TaskHygieneBatchService {
       return await abortAndFail('SCAN_FAILED', `Task '${taskId}' has an unreadable carrier.`);
     }
     const currentStatus = parsed.task.status;
-    if (!hasArchivedLabel(parsed.task.labels) && parsed.task.supersededBy === undefined) {
+    const rawLabels = readRawFrontmatterLabels(raw);
+    if (!rawLabels.ok) {
+      return await abortAndFail('SCAN_FAILED', rawLabels.reason);
+    }
+    const hasArchived = hasArchivedLabel(rawLabels.labels);
+    if (!hasArchived && parsed.task.supersededBy === undefined) {
       return await abortAndFail('SCAN_FAILED', `Task '${taskId}' is neither archived nor superseded.`);
     }
 
@@ -738,7 +743,7 @@ export class TaskHygieneBatchService {
     if (currentStatus === 'cancelled') {
       let trailer: Awaited<ReturnType<TaskHygieneGitPort['latestHygieneTrailer']>>;
       try {
-        trailer = await this.git.latestHygieneTrailer(prepared.mainRoot, taskId);
+        trailer = await this.git.latestHygieneTrailer(prepared.mainRoot, taskId, prepared.baseSha);
       } catch (error: unknown) {
         await abortAndFail('GIT_HISTORY_UNREADABLE', 'Could not read git history.');
         return this.gitFailure(error, 'GIT_HISTORY_UNREADABLE', 'Could not read git history.');
@@ -752,17 +757,19 @@ export class TaskHygieneBatchService {
       }
     }
 
-    const nextLabels = parsed.task.labels.filter((l) => l.toLowerCase() !== ARCHIVED_LABEL);
+    const nextLabels = rawLabels.labels.filter((l) => labelKey(l) !== ARCHIVED_LABEL);
     const patch: Partial<TaskFrontmatter> = { updated: new Date().toISOString() };
     const remove: string[] = ['superseded_by'];
     if (currentStatus === 'cancelled') {
       patch.status = nextStatus;
       if (statusInferred) patch.status_inferred = true;
     }
-    if (nextLabels.length > 0) {
-      patch.labels = nextLabels;
-    } else {
-      remove.push('labels');
+    if (hasArchived) {
+      if (nextLabels.length > 0) {
+        patch.labels = nextLabels;
+      } else {
+        remove.push('labels');
+      }
     }
 
     const nextRaw = updateFrontmatter(raw, patch, { remove });
@@ -905,9 +912,33 @@ export class TaskHygieneBatchService {
         }
       }
       if (held.retire) {
-        const nextLabels = hasArchivedLabel(held.retire.labels)
-          ? [...held.retire.labels]
-          : [...held.retire.labels, ARCHIVED_LABEL];
+        const rawLabels = readRawFrontmatterLabels(held.retire.currentText);
+        if (!rawLabels.ok) {
+          return {
+            status: 'skipped',
+            reason: 'invalid-labels',
+            message: rawLabels.reason,
+          };
+        }
+        if (held.retire.supersededBy !== undefined) {
+          const validOnBase = await this.verifySuccessorOnBase(
+            worktreeRoot,
+            held.folderName,
+            held.retire.currentText,
+            held.retire.supersededBy,
+            held.retire.supersededRelation ?? 'duplicates',
+          );
+          if (!validOnBase) {
+            return {
+              status: 'skipped',
+              reason: 'changed-since-preview',
+              message: 'Evidence changed on the base branch; refresh the preview.',
+            };
+          }
+        }
+        const nextLabels = hasArchivedLabel(rawLabels.labels)
+          ? [...rawLabels.labels]
+          : [...rawLabels.labels, ARCHIVED_LABEL];
         const patch: Partial<TaskFrontmatter> = {
           labels: nextLabels,
           updated: new Date().toISOString(),
@@ -944,6 +975,43 @@ export class TaskHygieneBatchService {
       );
       return { status: 'failed', reason: 'write-failed', message: 'Could not write task.md.' };
     }
+  }
+
+  /**
+   * Re-verify that `supersededBy` still exists on the prepared base worktree,
+   * is readable, non-cancelled, non-archived, later than the candidate, and
+   * still carries the planned qualifying relation (`duplicates` or `relates_to`).
+   */
+  private async verifySuccessorOnBase(
+    worktreeRoot: string,
+    candidateFolder: string,
+    candidateRaw: string,
+    supersededBy: string,
+    relation: 'duplicates' | 'relates_to',
+  ): Promise<boolean> {
+    if (!isSingleTaskPathSegment(supersededBy) || supersededBy === candidateFolder) {
+      return false;
+    }
+    const candidateParsed = parseTaskFile(candidateFolder, candidateRaw);
+    if (candidateParsed.kind !== 'task') return false;
+    const successorCarrier = path.join(worktreeRoot, '.ptah', 'specs', supersededBy, CARRIER_FILE);
+    if (!(await this.fs.exists(successorCarrier))) return false;
+    let successorRaw: string;
+    try {
+      successorRaw = await this.fs.readFile(successorCarrier);
+    } catch {
+      return false;
+    }
+    const successorParsed = parseTaskFile(supersededBy, successorRaw);
+    if (successorParsed.kind !== 'task') return false;
+    const successor = successorParsed.task;
+    if (successor.archived || successor.status === 'cancelled') return false;
+    const hasRelation =
+      relation === 'duplicates'
+        ? successor.duplicates.includes(candidateFolder)
+        : successor.relatesTo.includes(candidateFolder);
+    if (!hasRelation) return false;
+    return isLaterTask(successor, candidateParsed.task);
   }
 
   /** Internal rollback: `abortPrepared` only, never `discardCommitted` (F4.2). */

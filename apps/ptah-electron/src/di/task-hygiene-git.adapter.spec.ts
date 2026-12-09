@@ -233,7 +233,7 @@ describe('TaskHygieneGitAdapter prepare / commit / abortPrepared', () => {
     const add = t.calls.find((c) => c.args[0] === 'add');
     expect(add).toEqual({ args: ['add', '--', '.ptah/specs/TASK_2026_1/task.md'], cwd: WT });
     const commit = t.calls.find((c) => c.args[0] === 'commit');
-    expect(commit?.args).toEqual(['commit', '-m', 'msg']);
+    expect(commit?.args).toEqual(['commit', '--only', '-m', 'msg', '--', '.ptah/specs/TASK_2026_1/task.md']);
     await expect(
       t.adapter.commit({ ...prepared, token: Symbol('other') }, ['.ptah/specs/a/task.md'], 'm'),
     ).rejects.toMatchObject({ code: 'COMMIT_FAILED' });
@@ -284,18 +284,48 @@ describe('TaskHygieneGitAdapter read paths', () => {
       subject: 's',
       trailers: ['A b from=c'],
     });
+    // Squash suffix paragraph (e.g. Co-authored-by / Signed-off-by / cherry-pick) is preserved.
+    expect(
+      parseHygieneMessage(
+        'chore(task-specs): apply task hygiene batch 20261206-120000 (#42)\n\nPtah-Hygiene: TASK_2026_1 merged from=in_progress\n\nCo-authored-by: Jane Doe <jane@example.com>\n',
+      ),
+    ).toEqual({
+      subject: 'chore(task-specs): apply task hygiene batch 20261206-120000 (#42)',
+      trailers: ['TASK_2026_1 merged from=in_progress'],
+    });
+    // Prose lines mixed with or following a quoted trailer are rejected.
+    expect(
+      parseHygieneMessage('docs: note\n\nExample line:\nPtah-Hygiene: TASK_2026_1 merged from=done\n'),
+    ).toEqual({ subject: 'docs: note', trailers: [] });
+    expect(
+      parseHygieneMessage('docs: note\n\nPtah-Hygiene: TASK_2026_1 merged from=done\n\nFollowing prose.\n'),
+    ).toEqual({ subject: 'docs: note', trailers: [] });
+
     expect(parseHygieneTrailer('TASK_2026_1 merged from=in_progress')).toEqual({
       taskId: 'TASK_2026_1',
       kind: 'merged',
       fromStatus: 'in_progress',
     });
+    expect(parseHygieneTrailer('TASK_2026_1 superseded from=backlog')).toEqual({
+      taskId: 'TASK_2026_1',
+      kind: 'superseded',
+      fromStatus: 'backlog',
+    });
+    expect(parseHygieneTrailer('TASK_2026_1 artifacts from=blocked')).toEqual({
+      taskId: 'TASK_2026_1',
+      kind: 'artifacts',
+      fromStatus: 'blocked',
+    });
+    expect(parseHygieneTrailer('TASK_2026_1 typo from=done')).toBeNull();
+    expect(parseHygieneTrailer('TASK_2026_1 repair from=active')).toBeNull();
+    expect(parseHygieneTrailer('TASK_2026_1 restore from=cancelled')).toBeNull();
     expect(parseHygieneTrailer('malformed line')).toBeNull();
     expect(splitPatch('diff --git a/x b/x\n--- /dev/null\n+++ b/x\n+1\ndiff --git a/y b/y\n--- a/y\n+++ /dev/null\n-1\n').map((f) => f.path)).toEqual(['x', 'y']);
   });
 });
 
 describe('TaskHygieneGitAdapter.latestHygieneTrailer (0e.9)', () => {
-  it('parses the matching task trailer from git log output', async () => {
+  it('parses the matching retirement trailer from the pinned baseSha without re-resolving base ref', async () => {
     const stdout = [
       COMMIT,
       hygieneCommitSubject(STAMP),
@@ -306,15 +336,19 @@ describe('TaskHygieneGitAdapter.latestHygieneTrailer (0e.9)', () => {
     ].join('\n');
     const t = makeAdapter(scenario({ trailerLogStdout: stdout }));
 
-    await expect(t.adapter.latestHygieneTrailer(MAIN, 'TASK_2026_1')).resolves.toEqual({
+    await expect(t.adapter.latestHygieneTrailer(MAIN, 'TASK_2026_1', BASE)).resolves.toEqual({
       commitSha: COMMIT,
       kind: 'merged',
       fromStatus: 'in_progress',
     });
+    // Must not resolve the moving base ref (Finding 3).
+    expect(t.calls.some((c) => c.args[0] === 'symbolic-ref' || c.args[0] === 'rev-parse')).toBe(false);
     const logCall = t.calls.find((c) => c.args[0] === 'log');
     expect(logCall?.args).toEqual([
       'log',
-      '-1',
+      '-z',
+      '-n',
+      '50',
       '--fixed-strings',
       '--grep=Ptah-Hygiene: TASK_2026_1 ',
       '--format=%H%n%B',
@@ -322,25 +356,40 @@ describe('TaskHygieneGitAdapter.latestHygieneTrailer (0e.9)', () => {
     ]);
   });
 
-  it('returns null when no commit matches or the matched text is not a trailer', async () => {
+  it('returns null when no commit matches, trailer is malformed, or text is only in prose', async () => {
     const empty = makeAdapter(scenario({ trailerLogStdout: '' }));
-    await expect(empty.adapter.latestHygieneTrailer(MAIN, 'TASK_2026_1')).resolves.toBeNull();
+    await expect(empty.adapter.latestHygieneTrailer(MAIN, 'TASK_2026_1', BASE)).resolves.toBeNull();
 
-    const proseOnly = makeAdapter(
+    const proseSubject = makeAdapter(
       scenario({
-        trailerLogStdout: `${COMMIT}\nchore: mention Ptah-Hygiene: TASK_2026_1 in subject\n`,
+        trailerLogStdout: `${COMMIT}\nchore: mention Ptah-Hygiene: TASK_2026_1 merged from=done in subject\n`,
       }),
     );
-    await expect(proseOnly.adapter.latestHygieneTrailer(MAIN, 'TASK_2026_1')).resolves.toBeNull();
+    await expect(proseSubject.adapter.latestHygieneTrailer(MAIN, 'TASK_2026_1', BASE)).resolves.toBeNull();
+
+    const proseBody = makeAdapter(
+      scenario({
+        trailerLogStdout: `${COMMIT}\ndocs: explain trailers\n\nQuoted example:\nPtah-Hygiene: TASK_2026_1 merged from=done\n`,
+      }),
+    );
+    await expect(proseBody.adapter.latestHygieneTrailer(MAIN, 'TASK_2026_1', BASE)).resolves.toBeNull();
+
+    const malformedKind = makeAdapter(
+      scenario({
+        trailerLogStdout: `${COMMIT}\n${hygieneCommitSubject(STAMP)}\n\nPtah-Hygiene: TASK_2026_1 typo from=done\n`,
+      }),
+    );
+    await expect(malformedKind.adapter.latestHygieneTrailer(MAIN, 'TASK_2026_1', BASE)).resolves.toBeNull();
   });
 
-  it('returns null without running git for an invalid taskId', async () => {
+  it('returns null without running git for an invalid taskId or non-SHA baseSha', async () => {
     const t = makeAdapter(scenario());
-    await expect(t.adapter.latestHygieneTrailer(MAIN, '../TASK_2026_1')).resolves.toBeNull();
+    await expect(t.adapter.latestHygieneTrailer(MAIN, '../TASK_2026_1', BASE)).resolves.toBeNull();
+    await expect(t.adapter.latestHygieneTrailer(MAIN, 'TASK_2026_1', 'main')).resolves.toBeNull();
     expect(t.calls).toEqual([]);
   });
 
-  it('reads the newest matching trailer from a real temp git repository', async () => {
+  it('searches past incidental grep hits and honours baseSha pinning, squash suffix, and restore boundaries in a real temp git repo', async () => {
     const repoDir = await mkdtemp(path.join(os.tmpdir(), 'ptah-hygiene-trailer-'));
     const git = async (args: string[], cwd: string) => {
       try {
@@ -369,15 +418,32 @@ describe('TaskHygieneGitAdapter.latestHygieneTrailer (0e.9)', () => {
         '1',
         'chore(task-specs): apply task hygiene batch 20261201-000000\n\nPtah-Hygiene: TASK_2026_1 superseded from=backlog\n',
       );
-      const newestSha = await commitFile(
+      const firstRetireSha = await commitFile(
         'b.txt',
         '2',
-        'chore(task-specs): apply task hygiene batch 20261202-000000\n\nPtah-Hygiene: TASK_2026_1 merged from=in_progress\n',
+        'chore(task-specs): apply task hygiene batch 20261202-000000 (#99)\n\nPtah-Hygiene: TASK_2026_1 merged from=in_progress\n\nCo-authored-by: Jane Doe <jane@example.com>\n',
       );
-      await commitFile(
+      // Newer incidental prose hit that mentions the trailer verbatim inside prose.
+      const afterProseSha = await commitFile(
         'c.txt',
         '3',
+        'docs: document hygiene format\n\nFor example, a commit may include:\nPtah-Hygiene: TASK_2026_1 merged from=done\n\nDo not treat this prose as a trailer.\n',
+      );
+      await commitFile(
+        'd.txt',
+        '4',
         'chore(task-specs): apply task hygiene batch 20261203-000000\n\nPtah-Hygiene: TASK_2026_10 artifacts from=blocked\n',
+      );
+      // Later episode on main: restore + second retirement from a different status.
+      const afterRestoreSha = await commitFile(
+        'e.txt',
+        '5',
+        'chore(task-specs): apply task hygiene batch 20261204-000000\n\nPtah-Hygiene: TASK_2026_1 restore from=cancelled\n',
+      );
+      const secondRetireSha = await commitFile(
+        'f.txt',
+        '6',
+        'chore(task-specs): apply task hygiene batch 20261205-000000\n\nPtah-Hygiene: TASK_2026_1 artifacts from=in_review\n',
       );
 
       const adapter = new TaskHygieneGitAdapter({
@@ -386,12 +452,22 @@ describe('TaskHygieneGitAdapter.latestHygieneTrailer (0e.9)', () => {
         logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
       });
 
-      await expect(adapter.latestHygieneTrailer(repoDir, 'TASK_2026_1')).resolves.toEqual({
-        commitSha: newestSha,
+      // Pinned to afterProseSha: skips the prose hit and reads the squash-merged firstRetireSha,
+      // NOT the newer secondRetireSha on moving main (Findings 3 & 4).
+      await expect(adapter.latestHygieneTrailer(repoDir, 'TASK_2026_1', afterProseSha)).resolves.toEqual({
+        commitSha: firstRetireSha,
         kind: 'merged',
         fromStatus: 'in_progress',
       });
-      await expect(adapter.latestHygieneTrailer(repoDir, 'TASK_2026_999')).resolves.toBeNull();
+      // Pinned right after restore: stops at the restore boundary and returns null (infer backlog).
+      await expect(adapter.latestHygieneTrailer(repoDir, 'TASK_2026_1', afterRestoreSha)).resolves.toBeNull();
+      // Pinned to secondRetireSha: returns the second episode's retirement trailer.
+      await expect(adapter.latestHygieneTrailer(repoDir, 'TASK_2026_1', secondRetireSha)).resolves.toEqual({
+        commitSha: secondRetireSha,
+        kind: 'artifacts',
+        fromStatus: 'in_review',
+      });
+      await expect(adapter.latestHygieneTrailer(repoDir, 'TASK_2026_999', secondRetireSha)).resolves.toBeNull();
     } finally {
       await rm(repoDir, { recursive: true, force: true });
     }

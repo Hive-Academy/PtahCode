@@ -49,8 +49,24 @@ type GitRunner = Parameters<typeof readManagedWorktrees>[1];
 /** "View changes" output cap (plan Comp 7). */
 export const HYGIENE_SHOW_MAX_BYTES = 256 * 1024;
 const COMMIT_OUTPUT_TAIL_BYTES = 64 * 1024;
+const MAX_TRAILER_LOG_HITS = 50;
 const SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const TASK_ID_RE = /^[A-Za-z0-9._-]+$/;
+const TRAILER_STATUS_RE = /^[A-Za-z0-9_-]+$/;
+const GIT_TRAILER_LINE_RE = /^[A-Za-z][A-Za-z0-9-]*:[ \t]+\S/;
+const CHERRY_PICK_LINE_RE = /^\(cherry picked from commit [0-9a-f]{7,64}\)$/;
+/**
+ * Trailing trailer paragraphs appended by squash-merge / cherry-pick workflows
+ * (separated from the hygiene trailer block by a blank line).
+ */
+const SQUASH_SUFFIX_LINE_RE =
+  /^(?:(?:Co-authored-by|Signed-off-by|Reviewed-by|Acked-by|Tested-by|Reported-by|Helped-by|Change-Id):[ \t]+\S|\(cherry picked from commit [0-9a-f]{7,64}\)$)/i;
+/** Permitted retirement kinds for `parseHygieneTrailer` / restore status lookup. */
+export const RETIREMENT_TRAILER_KINDS: ReadonlySet<string> = new Set([
+  'merged',
+  'superseded',
+  'artifacts',
+]);
 const SPECS_PREFIX = '.ptah/specs/';
 
 export interface TaskHygieneGitAdapterDeps {
@@ -102,27 +118,68 @@ export function splitPatch(output: string): Array<{ path: string; patch: string 
   return files;
 }
 
-/** Raw `Ptah-Hygiene:` values from the trailer block (last paragraph). */
+function isTrailerBlock(paragraph: string): boolean {
+  const lines = paragraph.split('\n').filter((line) => line.length > 0);
+  if (lines.length === 0) return false;
+  return lines.every((line) => GIT_TRAILER_LINE_RE.test(line) || CHERRY_PICK_LINE_RE.test(line));
+}
+
+function isSquashSuffixParagraph(paragraph: string): boolean {
+  const lines = paragraph.split('\n').filter((line) => line.length > 0);
+  if (lines.length === 0) return false;
+  return lines.every((line) => SQUASH_SUFFIX_LINE_RE.test(line));
+}
+
+/**
+ * Raw `Ptah-Hygiene:` values from the commit's final trailer block.
+ *
+ * Rejects the subject line and prose paragraphs. Supports trailing squash-merge
+ * or cherry-pick trailer suffix paragraphs (e.g. `Co-authored-by:`,
+ * `Signed-off-by:`, `(cherry picked from commit ...)`).
+ */
 export function parseHygieneMessage(body: string): { subject: string; trailers: string[] } {
   const normalized = body.replace(/\r\n/g, '\n').trim();
   const subject = normalized.split('\n', 1)[0] ?? '';
-  const paragraphs = normalized.split(/\n\s*\n/);
-  const last = paragraphs.length > 1 ? paragraphs[paragraphs.length - 1] : '';
+  const paragraphs = normalized.split(/\n[ \t]*\n/);
+  if (paragraphs.length <= 1) {
+    return { subject, trailers: [] };
+  }
   const prefix = `${HYGIENE_TRAILER_KEY}:`;
-  const trailers = last
+  let idx = paragraphs.length - 1;
+  while (
+    idx > 1 &&
+    !paragraphs[idx].split('\n').some((line) => line.startsWith(prefix)) &&
+    isSquashSuffixParagraph(paragraphs[idx])
+  ) {
+    idx -= 1;
+  }
+  const footer = paragraphs[idx];
+  if (!isTrailerBlock(footer)) {
+    return { subject, trailers: [] };
+  }
+  const trailers = footer
     .split('\n')
     .filter((line) => line.startsWith(prefix))
     .map((line) => line.slice(prefix.length).trim());
   return { subject, trailers };
 }
 
-/** Parse one `Ptah-Hygiene:` trailer value (`<taskId> <kind> from=<status>`). */
+/**
+ * Parse one retirement `Ptah-Hygiene:` trailer value
+ * (`<taskId> <kind> from=<status>`).
+ *
+ * Accepts only permitted retirement kinds (`merged`, `superseded`, `artifacts`).
+ */
 export function parseHygieneTrailer(
   value: string,
 ): { taskId: string; kind: string; fromStatus: string } | null {
   const match = /^(\S+)\s+(\S+)\s+from=(\S+)$/.exec(value.trim());
   if (!match) return null;
-  return { taskId: match[1], kind: match[2], fromStatus: match[3] };
+  const [, taskId, kind, fromStatus] = match;
+  if (!TASK_ID_RE.test(taskId) || taskId === '.' || taskId === '..') return null;
+  if (!RETIREMENT_TRAILER_KINDS.has(kind)) return null;
+  if (!TRAILER_STATUS_RE.test(fromStatus)) return null;
+  return { taskId, kind, fromStatus };
 }
 
 export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
@@ -209,13 +266,16 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
   async latestHygieneTrailer(
     mainRoot: string,
     taskId: string,
+    baseSha: string,
   ): Promise<{ commitSha: string; kind: string; fromStatus: string } | null> {
     if (!TASK_ID_RE.test(taskId) || taskId === '.' || taskId === '..') return null;
-    const { baseSha } = await this.resolveBaseRef(mainRoot);
+    if (!SHA_RE.test(baseSha)) return null;
     const logged = await this.git(
       [
         'log',
-        '-1',
+        '-z',
+        '-n',
+        String(MAX_TRAILER_LOG_HITS),
         '--fixed-strings',
         `--grep=${HYGIENE_TRAILER_KEY}: ${taskId} `,
         '--format=%H%n%B',
@@ -226,25 +286,37 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
     if (logged.exitCode !== 0) {
       throw this.failure('PREPARE_FAILED', 'Could not read git history.', logged.stderr);
     }
-    const normalized = logged.stdout.replace(/\r\n/g, '\n');
-    const newline = normalized.indexOf('\n');
-    if (newline === -1) return null;
-    const commitSha = normalized.slice(0, newline).trim();
-    if (!SHA_RE.test(commitSha)) return null;
-    const body = normalized.slice(newline + 1);
-    const { trailers } = parseHygieneMessage(body);
-    const candidates =
-      trailers.length > 0
-        ? trailers
-        : body
-            .split('\n')
-            .slice(1)
-            .filter((line) => line.startsWith(`${HYGIENE_TRAILER_KEY}:`))
-            .map((line) => line.slice(HYGIENE_TRAILER_KEY.length + 1).trim());
-    for (const raw of candidates) {
-      const parsed = parseHygieneTrailer(raw);
-      if (parsed && parsed.taskId === taskId) {
-        return { commitSha, kind: parsed.kind, fromStatus: parsed.fromStatus };
+    const records = logged.stdout.split('\0').filter((entry) => entry.length > 0);
+    for (const record of records) {
+      const normalized = record.replace(/\r\n/g, '\n').replace(/^\n+/, '');
+      const newline = normalized.indexOf('\n');
+      if (newline === -1) continue;
+      const commitSha = normalized.slice(0, newline).trim();
+      if (!SHA_RE.test(commitSha)) continue;
+      const body = normalized.slice(newline + 1);
+      const { trailers } = parseHygieneMessage(body);
+      for (const raw of trailers) {
+        const tokens = raw.trim().split(/\s+/);
+        if (tokens[0] !== taskId) continue;
+        const parsed = parseHygieneTrailer(raw);
+        if (parsed) {
+          return { commitSha, kind: parsed.kind, fromStatus: parsed.fromStatus };
+        }
+        // Non-retirement maintenance trailers (`repair`/`adopt`) do not end a
+        // prior retirement episode; keep scanning earlier history.
+        const maybeKind = tokens[1];
+        if (
+          tokens.length === 3 &&
+          (maybeKind === 'repair' || maybeKind === 'adopt') &&
+          tokens[2].startsWith('from=') &&
+          TRAILER_STATUS_RE.test(tokens[2].slice(5))
+        ) {
+          continue;
+        }
+        // A `restore` trailer (prior episode already ended) or a malformed
+        // trailer for this task in the final trailer block: stop and return
+        // null so restore infers `backlog`.
+        return null;
       }
     }
     return null;
@@ -298,8 +370,9 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
     if (added.exitCode !== 0) {
       throw this.failure('COMMIT_FAILED', 'Could not stage the task files.', added.stderr);
     }
-    // Hooks run; nothing is bypassed. Only the output tail is kept.
-    const committed = await this.run(['commit', '-m', message], cwd, {
+    // Path-scoped commit (`--only -- ...paths`) guarantees unrelated staged
+    // changes in the worktree index are never included. Hooks still run.
+    const committed = await this.run(['commit', '--only', '-m', message, '--', ...paths], cwd, {
       timeoutMs: WORKTREE_GIT_TIMEOUT_MS,
       keepOutputTailBytes: COMMIT_OUTPUT_TAIL_BYTES,
     });

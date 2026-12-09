@@ -85,7 +85,8 @@ function makeHarness(
       trailers: ['TASK_2026_001 repair from=in_progress'],
     })),
     latestHygieneTrailer: jest.fn(
-      async (_mainRoot: string, _taskId: string) => null as { commitSha: string; kind: string; fromStatus: string } | null,
+      async (_mainRoot: string, _taskId: string, _baseSha: string) =>
+        null as { commitSha: string; kind: string; fromStatus: string } | null,
     ),
     closeOutPolicy: jest.fn(() => policy),
   };
@@ -590,6 +591,7 @@ describe('TaskHygieneBatchService.restore (0e.9, F9.2)', () => {
       ok: true,
       value: { taskId: 'TASK_2026_050', status: 'in_progress', statusInferred: false },
     });
+    expect(port.latestHygieneTrailer).toHaveBeenCalledWith(OPEN, 'TASK_2026_050', 'b'.repeat(40));
     const updated = await fs.readFile(carrierPath(WORKTREE, 'TASK_2026_050'));
     const parsed = parseTaskFile('TASK_2026_050', updated);
     expect(parsed.kind).toBe('task');
@@ -710,6 +712,137 @@ describe('TaskHygieneBatchService.restore (0e.9, F9.2)', () => {
     const notRetired = await service.restore(OPEN, 'TASK_2026_005');
     expect(!notRetired.ok && notRetired.error.code).toBe('SCAN_FAILED');
     expect(port.abortPrepared).toHaveBeenCalledTimes(2);
+  });
+
+  it('recognizes and strips trimmed/upper-case archived labels ("archived ", "ARCHIVED") while keeping other labels', async () => {
+    for (const [idx, variant] of ['archived ', 'ARCHIVED'].entries()) {
+      const { fs, port, service } = makeHarness();
+      const taskId = `TASK_2026_05${idx + 5}`;
+      const stamp = `20261206-10111${idx + 2}`;
+      const raw = [
+        '---',
+        `id: ${taskId}`,
+        'status: cancelled',
+        'title: Trimmed or upper archived',
+        'labels:',
+        '  - ops',
+        `  - "${variant}"`,
+        '---',
+        'Body.',
+        '',
+      ].join('\n');
+      port.prepare.mockImplementationOnce(async () => {
+        await fs.writeFile(carrierPath(WORKTREE, taskId), raw);
+        return {
+          mainRoot: OPEN,
+          base: 'main',
+          baseSha: 'e'.repeat(40),
+          branch: `chore/task-hygiene-${stamp}`,
+          worktreePath: WORKTREE,
+          stamp,
+          token: Symbol(`r-var-${idx}`),
+        };
+      });
+      port.latestHygieneTrailer.mockResolvedValueOnce({
+        commitSha: 'f'.repeat(40),
+        kind: 'merged',
+        fromStatus: 'in_review',
+      });
+
+      const res = await service.restore(OPEN, taskId);
+      expect(res).toEqual({
+        ok: true,
+        value: { taskId, status: 'in_review', statusInferred: false },
+      });
+      expect(port.latestHygieneTrailer).toHaveBeenCalledWith(OPEN, taskId, 'e'.repeat(40));
+      const updated = await fs.readFile(carrierPath(WORKTREE, taskId));
+      const parsed = parseTaskFile(taskId, updated);
+      expect(parsed.kind).toBe('task');
+      if (parsed.kind !== 'task') return;
+      expect(parsed.task.labels).toEqual(['ops']);
+      expect(parsed.task).not.toHaveProperty('archived');
+      expect(updated).toContain('labels:');
+    }
+  });
+
+  it('preserves unrelated labels on restore when only superseded_by was set', async () => {
+    const { fs, port, service } = makeHarness();
+    const raw = [
+      '---',
+      'id: TASK_2026_058',
+      'status: cancelled',
+      'title: Superseded only with unrelated labels',
+      'labels:',
+      '  - ops',
+      '  - backend',
+      'superseded_by: TASK_2026_060',
+      '---',
+      'Body.',
+      '',
+    ].join('\n');
+    port.prepare.mockImplementationOnce(async () => {
+      await fs.writeFile(carrierPath(WORKTREE, 'TASK_2026_058'), raw);
+      return {
+        mainRoot: OPEN,
+        base: 'main',
+        baseSha: 'b'.repeat(40),
+        branch: `chore/task-hygiene-${STAMP}`,
+        worktreePath: WORKTREE,
+        stamp: STAMP,
+        token: Symbol('r-sup-only'),
+      };
+    });
+    port.latestHygieneTrailer.mockResolvedValueOnce(null);
+
+    const res = await service.restore(OPEN, 'TASK_2026_058');
+    expect(res).toEqual({
+      ok: true,
+      value: { taskId: 'TASK_2026_058', status: 'backlog', statusInferred: true },
+    });
+    const updated = await fs.readFile(carrierPath(WORKTREE, 'TASK_2026_058'));
+    const parsed = parseTaskFile('TASK_2026_058', updated);
+    expect(parsed.kind).toBe('task');
+    if (parsed.kind !== 'task') return;
+    expect(parsed.task.labels).toEqual(['ops', 'backend']);
+    expect(parsed.task).not.toHaveProperty('supersededBy');
+    expect(updated).toContain('labels:');
+  });
+
+  it('refuses to rewrite a carrier with malformed labels during restore and aborts the worktree', async () => {
+    const { fs, port, service } = makeHarness();
+    const malformedRaw = [
+      '---',
+      'id: TASK_2026_059',
+      'status: cancelled',
+      'title: Malformed labels',
+      'labels: [ops, 42]',
+      'superseded_by: TASK_2026_060',
+      '---',
+      'Body.',
+      '',
+    ].join('\n');
+    port.prepare.mockImplementationOnce(async () => {
+      await fs.writeFile(carrierPath(WORKTREE, 'TASK_2026_059'), malformedRaw);
+      return {
+        mainRoot: OPEN,
+        base: 'main',
+        baseSha: 'b'.repeat(40),
+        branch: `chore/task-hygiene-${STAMP}`,
+        worktreePath: WORKTREE,
+        stamp: STAMP,
+        token: Symbol('r-malformed'),
+      };
+    });
+
+    const res = await service.restore(OPEN, 'TASK_2026_059');
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error.code).toBe('SCAN_FAILED');
+      expect(res.error.message).toContain('non-string');
+    }
+    expect(port.abortPrepared).toHaveBeenCalledTimes(1);
+    expect(port.commit).not.toHaveBeenCalled();
+    expect(await fs.readFile(carrierPath(WORKTREE, 'TASK_2026_059'))).toBe(malformedRaw);
   });
 });
 
@@ -1028,5 +1161,202 @@ describe('TaskHygieneBatchService retirement rows (0e.1-0e.4, 0e.10, 0e.11, F9.1
     expect(applied.value.skipped).toEqual([
       expect.objectContaining({ rowId: 'merged:TASK_2026_202', reason: 'queue-cap' }),
     ]);
+  });
+
+  it('re-verifies successor and qualifying relation on the prepared base before cancelling (Finding 2)', async () => {
+    const candidate = [
+      '---',
+      'id: TASK_2026_301',
+      'status: backlog',
+      'title: Candidate',
+      'created: 2026-08-01T00:00:00.000Z',
+      '---',
+      'Candidate body.',
+      '',
+    ].join('\n');
+    const successorInOpen = [
+      '---',
+      'id: TASK_2026_305',
+      'status: in_progress',
+      'title: Successor only on feature branch',
+      'created: 2026-11-01T00:00:00.000Z',
+      'duplicates:',
+      '  - TASK_2026_301',
+      '---',
+      '',
+    ].join('\n');
+    const successorWithoutRelation = [
+      '---',
+      'id: TASK_2026_305',
+      'status: in_progress',
+      'title: Successor without relation on base',
+      'created: 2026-11-01T00:00:00.000Z',
+      '---',
+      '',
+    ].join('\n');
+
+    // Case 1: successor exists in open checkout (feature worktree) but is absent on prepared base.
+    {
+      const { fs, port, service } = makeHarness();
+      await fs.writeFile(carrierPath(OPEN, 'TASK_2026_301'), candidate);
+      await fs.writeFile(carrierPath(OPEN, 'TASK_2026_305'), successorInOpen);
+
+      const planned = await service.plan(OPEN);
+      if (!planned.ok) throw new Error('plan failed');
+      expect(planned.value.rows.map((r) => r.id)).toEqual(['superseded:TASK_2026_301']);
+
+      port.prepare.mockImplementationOnce(async () => {
+        // Candidate matches on base, but successor is missing on base.
+        await fs.writeFile(carrierPath(WORKTREE, 'TASK_2026_301'), candidate);
+        return {
+          mainRoot: OPEN,
+          base: 'main',
+          baseSha: 'b'.repeat(40),
+          branch: `chore/task-hygiene-${STAMP}`,
+          worktreePath: WORKTREE,
+          stamp: STAMP,
+          token: Symbol('sup-missing'),
+        };
+      });
+
+      const applied = await service.apply(OPEN, planned.value.planId, ['superseded:TASK_2026_301']);
+      expect(applied.ok).toBe(true);
+      if (!applied.ok) return;
+      expect(applied.value.applied).toEqual([]);
+      expect(applied.value.commitSha).toBeNull();
+      expect(applied.value.skipped).toEqual([
+        expect.objectContaining({
+          rowId: 'superseded:TASK_2026_301',
+          reason: 'changed-since-preview',
+          message: expect.stringMatching(/evidence changed.*refresh the preview/i),
+        }),
+      ]);
+      expect(await fs.readFile(carrierPath(WORKTREE, 'TASK_2026_301'))).toBe(candidate);
+      expect(port.commit).not.toHaveBeenCalled();
+      expect(port.abortPrepared).toHaveBeenCalledTimes(1);
+    }
+
+    // Case 2: successor exists on prepared base, but its qualifying relation was removed.
+    {
+      const { fs, port, service } = makeHarness();
+      await fs.writeFile(carrierPath(OPEN, 'TASK_2026_301'), candidate);
+      await fs.writeFile(carrierPath(OPEN, 'TASK_2026_305'), successorInOpen);
+
+      const planned = await service.plan(OPEN);
+      if (!planned.ok) throw new Error('plan failed');
+
+      port.prepare.mockImplementationOnce(async () => {
+        await fs.writeFile(carrierPath(WORKTREE, 'TASK_2026_301'), candidate);
+        await fs.writeFile(carrierPath(WORKTREE, 'TASK_2026_305'), successorWithoutRelation);
+        return {
+          mainRoot: OPEN,
+          base: 'main',
+          baseSha: 'b'.repeat(40),
+          branch: `chore/task-hygiene-${STAMP}`,
+          worktreePath: WORKTREE,
+          stamp: STAMP,
+          token: Symbol('sup-rel-removed'),
+        };
+      });
+
+      const applied = await service.apply(OPEN, planned.value.planId, ['superseded:TASK_2026_301']);
+      expect(applied.ok).toBe(true);
+      if (!applied.ok) return;
+      expect(applied.value.applied).toEqual([]);
+      expect(applied.value.skipped).toEqual([
+        expect.objectContaining({
+          rowId: 'superseded:TASK_2026_301',
+          reason: 'changed-since-preview',
+          message: expect.stringMatching(/evidence changed.*refresh the preview/i),
+        }),
+      ]);
+      expect(await fs.readFile(carrierPath(WORKTREE, 'TASK_2026_301'))).toBe(candidate);
+      expect(port.commit).not.toHaveBeenCalled();
+    }
+  });
+
+  it('skips carriers with "archived " or "ARCHIVED" during planning and never duplicates the archive label (Finding 5)', async () => {
+    const commitStrong = {
+      shortSha: '1234567',
+      date: '2026-11-10',
+      subject: 'feat: land',
+      prNumber: 1,
+      kind: 'implementation' as const,
+    };
+    const mergedEvidence = evidenceOf([
+      ['TASK_2026_310', { taskId: 'TASK_2026_310', verdict: 'merged', strength: 'strong', commits: [commitStrong], mergedBy: commitStrong }],
+      ['TASK_2026_311', { taskId: 'TASK_2026_311', verdict: 'merged', strength: 'strong', commits: [commitStrong], mergedBy: commitStrong }],
+    ]);
+    const { fs, service } = makeHarness({ queueCap: 10, hookEnabled: true }, mergedEvidence);
+    await fs.writeFile(
+      carrierPath(OPEN, 'TASK_2026_310'),
+      '---\nid: TASK_2026_310\nstatus: in_review\ntitle: Trailing space archived\nlabels:\n  - "archived "\n---\n',
+    );
+    await fs.writeFile(
+      carrierPath(OPEN, 'TASK_2026_311'),
+      '---\nid: TASK_2026_311\nstatus: in_review\ntitle: Uppercase archived\nlabels:\n  - ARCHIVED\n---\n',
+    );
+
+    const planned = await service.plan(OPEN);
+    expect(planned.ok).toBe(true);
+    if (!planned.ok) return;
+    expect(planned.value.rows).toEqual([]);
+  });
+
+  it('skips retirement with a visible reason when raw labels contain non-string entries instead of erasing them (Finding 6)', async () => {
+    const commitWeak = {
+      shortSha: '7654321',
+      date: '2026-11-05',
+      subject: 'chore: mention TASK_2026_320',
+      prNumber: null,
+      kind: 'implementation' as const,
+    };
+    const mergedEvidence = evidenceOf([
+      ['TASK_2026_320', { taskId: 'TASK_2026_320', verdict: 'merged', strength: 'weak', commits: [commitWeak], mergedBy: commitWeak }],
+    ]);
+    const { fs, port, service } = makeHarness({ queueCap: 10, hookEnabled: true }, mergedEvidence);
+    const malformed = [
+      '---',
+      'id: TASK_2026_320',
+      'status: backlog',
+      'title: Has malformed labels',
+      'labels: [ops, 42]',
+      '---',
+      'Body stays.',
+      '',
+    ].join('\n');
+    await fs.writeFile(carrierPath(OPEN, 'TASK_2026_320'), malformed);
+
+    const planned = await service.plan(OPEN);
+    if (!planned.ok) throw new Error('plan failed');
+    expect(planned.value.rows.map((r) => r.id)).toEqual(['merged:TASK_2026_320']);
+
+    port.prepare.mockImplementationOnce(async () => {
+      await fs.writeFile(carrierPath(WORKTREE, 'TASK_2026_320'), malformed);
+      return {
+        mainRoot: OPEN,
+        base: 'main',
+        baseSha: 'b'.repeat(40),
+        branch: `chore/task-hygiene-${STAMP}`,
+        worktreePath: WORKTREE,
+        stamp: STAMP,
+        token: Symbol('malformed-retire'),
+      };
+    });
+
+    const applied = await service.apply(OPEN, planned.value.planId, ['merged:TASK_2026_320']);
+    expect(applied.ok).toBe(true);
+    if (!applied.ok) return;
+    expect(applied.value.applied).toEqual([]);
+    expect(applied.value.commitSha).toBeNull();
+    expect(applied.value.skipped).toEqual([
+      expect.objectContaining({
+        rowId: 'merged:TASK_2026_320',
+        reason: 'invalid-labels',
+        message: expect.stringContaining('non-string'),
+      }),
+    ]);
+    expect(await fs.readFile(carrierPath(WORKTREE, 'TASK_2026_320'))).toBe(malformed);
+    expect(port.commit).not.toHaveBeenCalled();
   });
 });
