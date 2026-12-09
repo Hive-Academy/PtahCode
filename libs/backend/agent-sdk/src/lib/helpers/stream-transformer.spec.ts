@@ -197,7 +197,6 @@ function makeHarness(
   const real = new StreamTransformer(
     logger,
     messageTransformer as unknown as SdkMessageTransformer,
-    authEnv,
     modelResolver as unknown as IModelResolver,
     pricingProvider,
     mcpStatus,
@@ -3126,7 +3125,6 @@ describe('StreamTransformer — session stats authority (TASK_2026_533)', () => 
       const transformer = new StreamTransformer(
         makeLogger(),
         makeMessageTransformer() as unknown as SdkMessageTransformer,
-        globalEnv,
         resolver,
         makePricingProvider(),
         { notifyAll: jest.fn() } as unknown as SessionMcpStatusCallbackRegistry,

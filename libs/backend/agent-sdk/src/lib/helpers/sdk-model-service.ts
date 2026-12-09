@@ -396,6 +396,11 @@ const AUTH_FINGERPRINT_SECRET_KEYS: ReadonlySet<keyof AuthEnv> = new Set<
   keyof AuthEnv
 >(['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']);
 
+/** Base URL in the form two envs are compared by (trim, no trailing `/`, lower case). */
+function normalizeBaseUrl(url: string | undefined): string {
+  return (url ?? '').trim().replace(/\/+$/, '').toLowerCase();
+}
+
 /** Short, non-reversible marker for a credential value. */
 function hashSecret(value: string): string {
   return createHash('sha256').update(value).digest('hex').slice(0, 12);
@@ -1809,8 +1814,20 @@ export class SdkModelService {
    * `SdkQueryOptionsBuilder` uses this to decide whether its model pre-flight
    * can run for free, so it must answer for the auth the next query would run
    * under — not "has any catalog ever been fetched".
+   *
+   * With `forEnv`, also answers `false` when that env targets a different
+   * endpoint than the one the catalog is keyed on (the process-global auth):
+   * a workspace or profile on another provider must not be checked against
+   * this catalog. Compared by normalized `ANTHROPIC_BASE_URL`.
    */
-  hasCachedModels(): boolean {
+  hasCachedModels(forEnv?: Readonly<AuthEnv>): boolean {
+    if (
+      forEnv &&
+      normalizeBaseUrl(forEnv.ANTHROPIC_BASE_URL) !==
+        normalizeBaseUrl(this.authEnv.ANTHROPIC_BASE_URL)
+    ) {
+      return false;
+    }
     const key = this.authFingerprint();
     if (this.memoryCatalog(key)) return true;
     // A persisted catalog is just as free as an in-memory one, and answering

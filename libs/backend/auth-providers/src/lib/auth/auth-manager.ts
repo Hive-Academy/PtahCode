@@ -59,6 +59,7 @@ import {
   type AuthCredentialProbe,
 } from './active-provider-resolver';
 import { ClaudeAmbientLoginStatusReader } from '../accounts/claude-ambient-login-status';
+import type { ActiveAuthEnvStore } from './active-auth-env-store';
 
 export interface AuthResult {
   configured: boolean;
@@ -191,6 +192,17 @@ export class AuthManager
       isOptional: true,
     })
     private readonly providerEnvResolver?: IProviderEnvResolver,
+    /**
+     * The provider-keyed active view (#1715, B14a), published beside the
+     * shared carrier: a frozen copy of the carrier for the configured
+     * provider after each successful configure, dropped when the provider
+     * changes or the configuration fails or is cleared.
+     * Optional for the same reason as the resolver above.
+     */
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW, {
+      isOptional: true,
+    })
+    private readonly activeAuthEnvView?: ActiveAuthEnvStore,
   ) {
     this.credentialProbe = createAuthCredentialProbe(authSecrets, ambientLogin);
     this.strategyRegistry = new Map<AuthStrategyType, IAuthStrategy>([
@@ -273,7 +285,7 @@ export class AuthManager
         providerId,
         strategyType,
         operationContext,
-      );
+      ).finally(() => this.dropUnpublishedEntry(providerId));
     // Capture provider and intent at submission, even if settings change while queued.
     const flight = this.configInProgress
       ? this.configInProgress.then(run, run)
@@ -319,6 +331,33 @@ export class AuthManager
   }
 
   /**
+   * Republish the configured provider's entry in the active view from the
+   * carrier. Called when a tier edit changed the carrier after the configure
+   * that published it. A no-op while no configuration holds, including
+   * during a configure: that configure publishes its own result.
+   */
+  republishActiveAuthEnvView(): void {
+    if (!this.configuredAuth) return;
+    this.activeAuthEnvView?.publish(
+      this.configuredAuth.providerId,
+      this.authEnv,
+    );
+  }
+
+  /**
+   * After a configure of `providerId` settles, drop that provider's entry
+   * unless the configure published it. A same-provider reconfigure keeps
+   * the old entry while it runs, so an exit that did not configure (a
+   * failure, a throw, a native-runtime return, a missing strategy) must not
+   * leave it behind.
+   */
+  private dropUnpublishedEntry(providerId: string): void {
+    if (this.configuredAuth?.providerId !== providerId) {
+      this.activeAuthEnvView?.drop(providerId);
+    }
+  }
+
+  /**
    * Internal implementation of configureAuthentication (guarded by concurrency mutex above)
    */
   private async doConfigureAuthentication(
@@ -337,6 +376,7 @@ export class AuthManager
 
     this.logger.debug(`[AuthManager] Configuring auth method: ${authMethod}`);
     const envSnapshot = this.captureAmbientAuthEnv();
+    const previousProviderId = this.configuredAuth?.providerId ?? null;
     this.configuredAuth = null;
     this.clearAllAuthEnvVars();
     // Read AFTER the wipe above, so this configuration owns its generation.
@@ -356,6 +396,16 @@ export class AuthManager
         );
       }
       this.activeStrategy = null;
+    }
+    // A provider CHANGE drops the previous provider's entry here, whether or
+    // not a strategy was active (the carrier was wiped above either way). A
+    // same-provider reconfigure keeps its entry until this configure resolves,
+    // so a session registered meanwhile still reads the provider it will run
+    // on: success overwrites the entry, and every other exit drops it (see
+    // `dropUnpublishedEntry`). The entry only labels cost and capacity; no
+    // launch reads its (possibly torn-down) proxy URL.
+    if (previousProviderId && previousProviderId !== providerId) {
+      this.activeAuthEnvView?.drop(previousProviderId);
     }
 
     if (nativeReturn) {
@@ -415,6 +465,9 @@ export class AuthManager
       // from a resolution the per-scope resolver cached before this
       // configure (#1715, criterion 4/D-036).
       this.providerEnvResolver?.invalidate();
+      this.activeAuthEnvView?.publish(providerId, this.authEnv);
+    } else {
+      this.activeAuthEnvView?.drop(providerId);
     }
     if (result.configured) {
       this.logger.info(
@@ -471,6 +524,7 @@ export class AuthManager
   ): Promise<AuthResult> {
     this.clearAllAuthEnvVars();
     this.providerModels.clearAllTierEnvVars();
+    this.activeAuthEnvView?.drop(providerId);
     if (result.configured) {
       try {
         await strategy.teardown();
@@ -509,6 +563,8 @@ export class AuthManager
     this.configuredAuth = null;
     this.clearAllAuthEnvVars();
     this.providerModels.clearAllTierEnvVars();
+    // The carrier is wiped whole, so the view is too.
+    this.activeAuthEnvView?.dropAll();
     if (this.activeStrategy) {
       const strategyName = this.activeStrategy.name;
       this.activeStrategy.teardown().catch((err) => {

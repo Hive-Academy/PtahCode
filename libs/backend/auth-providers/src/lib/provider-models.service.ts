@@ -276,8 +276,8 @@ export class ProviderModelsService {
   private readonly tierRefreshInFlight = new Set<string>();
 
   /**
-   * Fired at the end of every {@link applyPersistedTiers} call (#1715,
-   * D-071 follow-up). Lets the composition root invalidate a per-scope env
+   * Fired at the end of every {@link applyPersistedTiers} call and every
+   * direct tier edit (#1715, D-071 follow-up). Lets the composition root invalidate a per-scope env
    * cache (`ProviderEnvResolver`) when a tier mapping changes, without this
    * service depending on that resolver directly — `ProviderEnvResolver`'s
    * own constructor already injects `ProviderModelsService`, so the reverse
@@ -886,6 +886,10 @@ export class ProviderModelsService {
           ? '(not set — provider is not the active main-agent provider)'
           : '(not set — cliAgent scope)',
     });
+    // Unconditional, unlike the carrier write above: the per-scope resolver
+    // reads persisted tiers for every provider and both scopes, so even an
+    // inactive provider's or a cliAgent edit leaves a cached env stale.
+    this.notifyTiersApplied();
   }
 
   /**
@@ -972,6 +976,8 @@ export class ProviderModelsService {
       tier,
       scope,
     });
+    // Unconditional for the same reason as in setModelTier.
+    this.notifyTiersApplied();
   }
 
   /**
@@ -1204,6 +1210,16 @@ export class ProviderModelsService {
       );
     }
 
+    this.notifyTiersApplied();
+  }
+
+  /**
+   * Runs the {@link onTiersApplied} listeners. Every tier change goes through
+   * here — a re-application and a direct edit ({@link setModelTier},
+   * {@link clearModelTier}) alike — so the per-scope env cache and the active
+   * auth view never keep a mapping the config no longer has.
+   */
+  private notifyTiersApplied(): void {
     for (const listener of this.tiersAppliedListeners) listener();
   }
 

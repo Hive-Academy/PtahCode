@@ -18,6 +18,7 @@
  */
 
 import 'reflect-metadata';
+import { fakeProviderEnvResolver } from '../auth/testing/fake-provider-env-resolver';
 import {
   mkdirSync,
   mkdtempSync,
@@ -171,7 +172,7 @@ async function build(input: BuildInput = {}): Promise<Built> {
     },
     noopHooks,
     noopHooks,
-    {},
+    fakeProviderEnvResolver({}),
     {
       resolveModelId: jest.fn().mockImplementation((m: string) => m),
       hasCachedModels: jest.fn().mockReturnValue(false),

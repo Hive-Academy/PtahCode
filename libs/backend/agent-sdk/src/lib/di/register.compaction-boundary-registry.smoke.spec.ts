@@ -233,6 +233,8 @@ describe('registerSdkServices — optional idle compaction', () => {
       SDK_TOKENS.SDK_SUBAGENT_BUDGET_MONITOR,
       SDK_TOKENS.SDK_SESSION_BUDGET,
       SDK_TOKENS.SDK_LIVE_USAGE_TRACKER,
+      AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW,
+      AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER,
     ]) {
       c.register(token, { useValue: {} });
     }

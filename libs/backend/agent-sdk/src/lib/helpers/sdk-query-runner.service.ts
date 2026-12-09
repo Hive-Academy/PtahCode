@@ -42,7 +42,6 @@ import {
 } from '../curator-llm-adapter/model-dispatch-provenance';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import {
-  ANTHROPIC_DIRECT_PROVIDER_ID,
   CODEX_PROXY_TOKEN_PLACEHOLDER,
   type AuthEnv,
   type AuthScope,
@@ -92,6 +91,7 @@ import type { IProviderEnvResolver } from '../auth/provider-env-resolver.port';
 import type { IAuthEnvProvider } from '../auth-env.port';
 import { composeChildEnv } from './compose-child-env';
 import { AmbientEnvSeed } from './ambient-env-seed';
+import { authViewOf } from './auth-view';
 import { PTAH_CORE_SYSTEM_PROMPT } from '../prompt-harness';
 import {
   CanUseTool,
@@ -276,8 +276,15 @@ export class SdkQueryRunner {
     private readonly subagentHookHandler: SubagentHookHandler,
     @inject(SDK_TOKENS.SDK_COMPACTION_CONFIG_PROVIDER)
     private readonly compactionConfigProvider: CompactionConfigProvider,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV)
-    private readonly authEnv: AuthEnv,
+    /**
+     * The per-scope env resolver (#1715). Required (B14b): a one-shot's child
+     * env, model, identity prompt and provenance all come from its own
+     * resolution, so a container without it fails at resolution instead of
+     * launching on another provider's env. It takes the slot the retired
+     * `SDK_AUTH_ENV` injection held, so positional test stubs keep arity.
+     */
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ENV_RESOLVER)
+    private readonly providerEnvResolver: IProviderEnvResolver,
     @inject(SDK_TOKENS.SDK_MODEL_SERVICE)
     private readonly modelService: SdkModelService,
     @inject(PLATFORM_TOKENS.PLATFORM_INFO)
@@ -310,18 +317,11 @@ export class SdkQueryRunner {
     @inject(PLATFORM_TOKENS.MCP_GATEWAY, { isOptional: true })
     private readonly mcpGateway?: IMcpGateway,
     /**
-     * The per-scope env resolver, the captured ambient seed, and the active
-     * provider reader (#1715, B11). LAST and optional for the same
-     * positional-stub reason as the other optional params above. All three
-     * tokens are registered unconditionally by `registerAuthProvidersServices`,
-     * so every real host has them; a container that omits them (a minimal
-     * test double) falls back to this path's pre-B11 behaviour, with a
-     * warning, rather than silently degrading in a way nothing surfaces.
+     * The captured ambient seed and the active provider reader (#1715, B11).
+     * LAST and optional for the same positional-stub reason as the other
+     * optional params above; both are registered unconditionally by
+     * `registerAuthProvidersServices`.
      */
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ENV_RESOLVER, {
-      isOptional: true,
-    })
-    private readonly providerEnvResolver?: IProviderEnvResolver,
     @inject(AUTH_PROVIDERS_TOKENS.AMBIENT_ENV_SEED, { isOptional: true })
     private readonly ambientEnvSeed?: AmbientEnvSeed,
     /**
@@ -515,9 +515,7 @@ export class SdkQueryRunner {
       const conversation = this.launch('oneShot', options, () => {
         input.onProviderSubmit?.({
           provider:
-            input.auth?.providerId ??
-            getActiveProviderId(options.env ?? {}) ??
-            ANTHROPIC_DIRECT_PROVIDER_ID,
+            input.auth?.providerId ?? resolvedProviderEnv.providerId,
           model: options.model,
         });
         return queryFn({
@@ -665,16 +663,19 @@ export class SdkQueryRunner {
   private scheduleProvenance(
     route: ModelDispatchRoute | undefined,
     resolvedModelId: string,
-    authEnv: AuthEnv,
+    resolvedProviderEnv: ResolvedProviderEnv,
   ): void {
     const tap = this.provenanceTap;
     if (!tap || !route) return;
     let resolvedProviderId = '';
     try {
+      // The provider this one-shot's own resolution was made for, never a
+      // base-URL heuristic: a translation-proxy provider (Sakana) binds a
+      // loopback URL that no hostname match recovers (B14b, Moderate #1).
       resolvedProviderId =
         route.providerSource === 'override'
           ? (route.overrideProviderId ?? '').trim()
-          : (getActiveProviderId(authEnv) ?? ANTHROPIC_DIRECT_PROVIDER_ID);
+          : resolvedProviderEnv.providerId;
     } catch (error: unknown) {
       logProvenanceTapFailure(this.logger, error);
     }
@@ -713,29 +714,12 @@ export class SdkQueryRunner {
   private async resolveOneShotProviderEnv(
     input: OneShotRunInput,
   ): Promise<ResolvedProviderEnv> {
-    const authEnv = input.auth?.env ?? this.authEnv;
     const providerId =
       input.auth?.providerId ??
       this.authEnvProvider?.resolveActiveAuth().providerId ??
-      authEnvProviderId(authEnv);
-    if (this.providerEnvResolver) {
-      const oneShotScope: AuthScope = { kind: 'one-shot', providerId };
-      return this.providerEnvResolver.resolve(oneShotScope);
-    }
-    // A container that has not registered the per-scope resolver (a
-    // minimal test double, never a real host) falls back to treating
-    // `authEnv` itself as the resolved vars, matching this branch's
-    // pre-B11 behaviour exactly. Step 1's unconditional strip still
-    // applies, so this fallback is never less safe than before.
-    this.logger.warn(
-      `${SERVICE_TAG} Per-scope provider env resolver is not registered; ` +
-        'falling back to the compatibility auth env for the one-shot child.',
-    );
-    return {
-      providerId,
-      scopeKind: 'one-shot',
-      vars: authEnv as Readonly<Record<string, string>>,
-    };
+      authEnvProviderId(input.auth?.env ?? {});
+    const oneShotScope: AuthScope = { kind: 'one-shot', providerId };
+    return this.providerEnvResolver.resolve(oneShotScope);
   }
 
   private buildOneShotOptions(
@@ -746,18 +730,24 @@ export class SdkQueryRunner {
     credentialSubject: string,
     resolvedProviderEnv: ResolvedProviderEnv,
   ): SdkQueryOptions & { model: string } {
-    const authEnv = input.auth?.env ?? this.authEnv;
+    const ambientSeed =
+      this.ambientEnvSeed ?? new AmbientEnvSeed({}, process.platform);
+    // The one-shot's own env: its explicit override, else the auth view of
+    // its own resolution (B14b) — never a process-global value.
+    const authEnv: AuthEnv =
+      input.auth?.env ?? authViewOf(ambientSeed, resolvedProviderEnv);
     const effectiveBaseUrl =
       input.auth?.baseUrl ??
       input.auth?.env.ANTHROPIC_BASE_URL ??
       authEnv.ANTHROPIC_BASE_URL;
 
     // Resolved against the SAME authEnv the SDK will run with (the one-shot
-    // override when present), so `options.model`, `options.env` and the
-    // identity clarification all name one model.
+    // override when present, else its own resolution's view), so
+    // `options.model`, `options.env` and the identity clarification all name
+    // one model, never the global carrier's.
     const resolvedModel = this.modelService.resolveModelId(
       input.model,
-      input.auth?.env,
+      authEnv,
     );
 
     const systemPrompt = this.buildOneShotSystemPrompt(
@@ -830,7 +820,7 @@ export class SdkQueryRunner {
       env: {
         ...composeChildEnv(
           process.env,
-          this.ambientEnvSeed ?? new AmbientEnvSeed({}, process.platform),
+          ambientSeed,
           resolvedProviderEnv,
         ),
         NO_PROXY: '127.0.0.1,localhost',
@@ -867,7 +857,7 @@ export class SdkQueryRunner {
     if (
       options.env?.['ANTHROPIC_AUTH_TOKEN'] !== CODEX_PROXY_TOKEN_PLACEHOLDER
     ) {
-      this.scheduleProvenance(input.dispatch, resolvedModel, authEnv);
+      this.scheduleProvenance(input.dispatch, resolvedModel, resolvedProviderEnv);
     }
 
     return options;
@@ -875,7 +865,7 @@ export class SdkQueryRunner {
 
   private buildOneShotSystemPrompt(
     input: OneShotRunInput,
-    authEnv: AuthEnv = this.authEnv,
+    authEnv: AuthEnv,
     resolvedModel?: string,
   ): {
     type: 'preset';

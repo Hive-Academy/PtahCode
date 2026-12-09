@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { fakeProviderEnvResolver } from '../auth/testing/fake-provider-env-resolver';
 
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -176,7 +177,7 @@ function makeBuilder(
     },
     noopHooks, // compaction
     noopHooks, // worktree
-    authEnv,
+    fakeProviderEnvResolver(authEnv),
     {
       resolveModelId: jest.fn((model: string) => model),
       hasCachedModels: jest.fn().mockReturnValue(false),

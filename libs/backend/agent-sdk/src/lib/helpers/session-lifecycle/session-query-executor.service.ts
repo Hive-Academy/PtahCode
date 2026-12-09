@@ -1460,7 +1460,13 @@ export class SessionQueryExecutor {
     private readonly moduleLoader: SdkModuleLoader,
     private readonly queryOptionsBuilder: SdkQueryOptionsBuilder,
     private readonly messageFactory: SdkMessageFactory,
-    private readonly authEnv: AuthEnv,
+    /**
+     * The ACTIVE provider's published auth env, or `null` when it has none
+     * (U-1: cost label and capacity route follow the active provider). A
+     * synchronous read, so registration stays in the caller's tick. The
+     * executor never calls the per-scope resolver; the builder owns that.
+     */
+    private readonly readActiveAuthEnv: () => Readonly<AuthEnv> | null,
     private readonly queryRunner: SdkQueryRunner,
     /**
      * The capability policy (TASK_2026_560, C5). Missing means unverified: the
@@ -1585,13 +1591,20 @@ export class SessionQueryExecutor {
 
     const abortController = new AbortController();
 
-    // The route this query will actually talk to, honouring a per-session
-    // provider profile. Snapshotted once, here: the global env object is
-    // mutated in place on auth changes, and the async initialisation below
-    // must build the SDK query from the same route that classified its cost
-    // authority and context-capacity provider.
+    // Cost authority, pricing env and context-capacity route (U-1): a
+    // per-session provider profile, else the ACTIVE provider's published
+    // entry, read synchronously and frozen on the record at registration.
+    // Deviation from the plan's pricing guard ("`null` means unknown, label
+    // it `unreported`"), by user decision U-1 "keep today's behaviour": no
+    // published entry (cold start before the first configure, a provider
+    // change mid-configure, a failed configure) classifies against an EMPTY
+    // env, exactly as the wiped shared carrier did before this change
+    // (`isDirectAnthropic({})`). A resumed session at startup therefore keeps
+    // its direct-Anthropic label instead of freezing `unreported` for life.
+    // The session's launch decisions and child env come from the builder's
+    // own resolution.
     const effectiveAuthEnv: Readonly<AuthEnv> = Object.freeze({
-      ...(authEnvOverride ?? this.authEnv),
+      ...(authEnvOverride ?? this.readActiveAuthEnv() ?? {}),
     });
     const registerKey = sessionConfig?.tabId ?? (sessionId as string);
     const knownRealSessionId = resumeSessionId
@@ -1849,12 +1862,10 @@ export class SessionQueryExecutor {
         includePartialMessages,
         mcpServersOverride,
         initialUserQuery: initialUserQuery ?? initialPrompt?.content,
-        // Always the snapshot, never the live global object. The builder's
-        // cross-provider check compares it with the live global route, so an
-        // unprofiled session only reads as cross-provider if auth changed
-        // mid-initialisation — exactly when the global model cache no longer
-        // describes this query's provider.
-        authEnvOverride: effectiveAuthEnv,
+        // Only a real per-session profile override. Without one the builder
+        // decides the launch from the session's own resolution (B14b), not
+        // from the active-provider snapshot that labels cost and capacity.
+        authEnvOverride,
         // A turn parked on a permission prompt or an AskUserQuestion card emits
         // no stream events by construction. Without this the watchdog below
         // reads the user's own deliberation as a wedged provider and aborts the

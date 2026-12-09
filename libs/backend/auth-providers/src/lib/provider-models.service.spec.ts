@@ -657,6 +657,57 @@ describe('ProviderModelsService.setModelTier', () => {
       expect(cliAgentCalls[0][1]).toBe('model-b');
     });
   });
+
+  // A direct tier edit must reach the per-scope env cache and the active auth
+  // view the same way applyPersistedTiers does (register.ts wires both to
+  // onTiersApplied): invalidate, then republish the carrier.
+  describe('onTiersApplied after a direct edit', () => {
+    function wireListeners(
+      service: ProviderModelsService,
+      authEnv: AuthEnv,
+    ): { invalidate: jest.Mock; published: AuthEnv[] } {
+      const invalidate = jest.fn();
+      const published: AuthEnv[] = [];
+      service.onTiersApplied(invalidate);
+      service.onTiersApplied(() => published.push({ ...authEnv }));
+      return { invalidate, published };
+    }
+
+    it('saving M2 after M1 invalidates the resolver and publishes M2', async () => {
+      const { service, authEnv } = makeService({});
+      const { invalidate, published } = wireListeners(service, authEnv);
+
+      await service.setModelTier(PROVIDER, 'sonnet', 'model-m1', 'mainAgent');
+      await service.setModelTier(PROVIDER, 'sonnet', 'model-m2', 'mainAgent');
+
+      expect(invalidate).toHaveBeenCalledTimes(2);
+      expect(published.at(-1)?.[ENV_SONNET as keyof AuthEnv]).toBe('model-m2');
+    });
+
+    it('clearing a tier invalidates the resolver and publishes the cleared carrier', async () => {
+      const { service, authEnv } = makeService({});
+      const { invalidate, published } = wireListeners(service, authEnv);
+
+      await service.setModelTier(PROVIDER, 'haiku', 'model-m1', 'mainAgent');
+      await service.clearModelTier(PROVIDER, 'haiku', 'mainAgent');
+
+      expect(invalidate).toHaveBeenCalledTimes(2);
+      expect(published.at(-1)?.[ENV_HAIKU as keyof AuthEnv]).not.toBe(
+        'model-m1',
+      );
+    });
+
+    it('a cliAgent or inactive-provider edit invalidates but leaves the carrier', async () => {
+      const { service, authEnv } = makeService({ activeProvider: 'openrouter' });
+      const { invalidate, published } = wireListeners(service, authEnv);
+
+      await service.setModelTier(PROVIDER, 'haiku', 'model-x', 'mainAgent');
+      await service.setModelTier(PROVIDER, 'haiku', 'model-y', 'cliAgent');
+
+      expect(invalidate).toHaveBeenCalledTimes(2);
+      expect(published.at(-1)?.[ENV_HAIKU as keyof AuthEnv]).toBeUndefined();
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------

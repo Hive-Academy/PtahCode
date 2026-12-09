@@ -16,6 +16,7 @@
  */
 
 import 'reflect-metadata';
+import { fakeProviderEnvResolver } from '../auth/testing/fake-provider-env-resolver';
 
 import { SdkQueryOptionsBuilder } from './sdk-query-options-builder';
 import {
@@ -133,7 +134,7 @@ async function makeHarness(
     },
     noopHooks,
     noopHooks,
-    {},
+    fakeProviderEnvResolver({}),
     {
       resolveModelId: jest.fn().mockImplementation((m: string) => m),
       hasCachedModels: jest.fn().mockReturnValue(false),

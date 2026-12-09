@@ -61,6 +61,7 @@ import type {
   WorktreeRemovedCallback,
 } from './worktree-hook-handler';
 import type { IModelResolver } from '../auth-env.port';
+import type { ActiveAuthEnvView } from '../auth/active-auth-env-view.port';
 import {
   SessionRegistry,
   type SessionRecord,
@@ -425,8 +426,12 @@ export class SessionLifecycleManager {
     private messageFactory: SdkMessageFactory,
     @inject(TOKENS.SUBAGENT_REGISTRY_SERVICE)
     private subagentRegistry: SubagentRegistryService,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV)
-    private readonly authEnv: AuthEnv,
+    /**
+     * The active provider's published auth env (U-1). Read synchronously by
+     * the executor at registration for the cost label and capacity route.
+     */
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW)
+    private readonly activeAuthEnvView: ActiveAuthEnvView,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_MODEL_RESOLVER)
     private readonly modelResolver: IModelResolver,
     @inject(SDK_TOKENS.SDK_SESSION_END_CALLBACK_REGISTRY)
@@ -491,7 +496,10 @@ export class SessionLifecycleManager {
       this.moduleLoader,
       this.queryOptionsBuilder,
       this.messageFactory,
-      this.authEnv,
+      // The CONFIGURED provider's entry, not the stored setting's: a setting
+      // persisted ahead of its configure, or a failed configure, must not
+      // key a lookup that misses the live provider (review finding 2).
+      () => this.activeAuthEnvView.active(),
       this.queryRunner,
       this.capabilityResolver,
       this.harnessPolicySync,

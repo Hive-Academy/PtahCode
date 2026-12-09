@@ -70,7 +70,7 @@ function makeHarness(notifyAll: jest.Mock) {
     moduleLoader,
     queryOptionsBuilder,
     messageFactory,
-    {} as AuthEnv,
+    (): AuthEnv => ({}),
     queryRunner,
     null,
     null,
