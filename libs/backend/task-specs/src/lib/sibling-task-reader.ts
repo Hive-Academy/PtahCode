@@ -185,14 +185,14 @@ export class SiblingTaskReader {
     );
     if (!resolved.ok) {
       if (resolved.reason === 'escaped') {
-        // degradation-audit: reported - a sibling carrier that resolves outside
+        // A sibling carrier that resolves outside
         // the sibling checkout's canonical `.ptah/specs` root is rejected so an
         // external file's fields are never surfaced on the board.
         this.logger.warn('[task-specs] sibling carrier path escapes checkout; row skipped', {
           folderName,
         });
       } else {
-        // degradation-audit: reported - a sibling carrier that is missing or
+        // A sibling carrier that is missing or
         // unreadable (worktree removed, folder mid-write) contributes no row by
         // design (0f.5); logged at debug so the board load never fails on it.
         this.logger.debug('[task-specs] sibling carrier unreadable; row skipped', {
