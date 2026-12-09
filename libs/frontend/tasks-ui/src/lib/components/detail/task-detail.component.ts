@@ -164,6 +164,7 @@ import { TaskRunPlaceholderComponent } from './task-run-placeholder.component';
         [folderHint]="folderHint()"
         [busy]="busy()"
         [starting]="starting()"
+        [isSibling]="isSibling()"
         (back)="closed.emit()"
         (startTask)="startTask.emit($event)"
         (statusChange)="statusChange.emit($event)"
@@ -336,6 +337,8 @@ export class TaskDetailComponent {
   public readonly folderHint = input('');
   /** This task is launching from the header's Start in chat. */
   public readonly starting = input(false);
+  /** True when the open task detail belongs to a sibling worktree checkout. */
+  public readonly isSibling = input(false);
   /**
    * The derived board graph, for the inverse relations no single-task fetch can
    * see: Blocks, Duplicated by, and the derived half of Related.

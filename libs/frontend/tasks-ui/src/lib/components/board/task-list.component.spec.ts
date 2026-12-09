@@ -761,4 +761,134 @@ describe('TaskListComponent', () => {
         ?.textContent?.trim(),
     ).toBe('refused');
   });
+
+  // ---------------------------------------------------------------------------
+  // Sibling worktree start gating (Finding 8)
+  // ---------------------------------------------------------------------------
+
+  it('Finding 8: disables Start, Start isolated and Assign on a sibling row with an accessible reason and never emits startTask', () => {
+    const view = render(
+      [
+        column('backlog', [
+          makeTask('TASK_2026_200', 'backlog', {
+            worktree: {
+              path: 'C:/repo/.claude-worktrees/feature-x',
+              branch: 'feature/x',
+            },
+          }),
+        ]),
+      ],
+      {
+        agentTargets: [
+          { id: 'orch-1', name: 'Orchestrator', category: 'orchestrator' },
+        ],
+      },
+    );
+
+    const startBtn = view.host.querySelector<HTMLButtonElement>(
+      '[data-testid="task-row-start"]',
+    );
+    const isolatedBtn = view.host.querySelector<HTMLButtonElement>(
+      '[data-testid="task-row-start-isolated"]',
+    );
+    const assignBtn = view.host.querySelector<HTMLButtonElement>(
+      '[data-testid="task-row-assign"]',
+    );
+    const reason = view.host.querySelector<HTMLElement>(
+      '[data-testid="task-row-start-disabled-reason"]',
+    );
+
+    expect(startBtn).not.toBeNull();
+    expect(startBtn?.disabled).toBe(true);
+    expect(startBtn?.getAttribute('title')).toBe(
+      'Open this worktree to start the task.',
+    );
+
+    expect(isolatedBtn).not.toBeNull();
+    expect(isolatedBtn?.disabled).toBe(true);
+    expect(isolatedBtn?.getAttribute('title')).toBe(
+      'Open this worktree to start the task.',
+    );
+
+    expect(assignBtn).not.toBeNull();
+    expect(assignBtn?.disabled).toBe(true);
+    expect(assignBtn?.getAttribute('title')).toBe(
+      'Open this worktree to start the task.',
+    );
+    expect(view.host.querySelector('details')).toBeNull();
+
+    expect(reason?.textContent?.trim()).toBe(
+      'Open this worktree to start the task.',
+    );
+    const reasonId = reason?.getAttribute('id');
+    expect(reasonId).toBeTruthy();
+    expect(startBtn?.getAttribute('aria-describedby')).toBe(reasonId);
+    expect(isolatedBtn?.getAttribute('aria-describedby')).toBe(reasonId);
+    expect(assignBtn?.getAttribute('aria-describedby')).toBe(reasonId);
+
+    const starts: TaskStartRequest[] = [];
+    const opens: string[] = [];
+    const statusChanges: Array<{ taskId: string; status: TaskStatus }> = [];
+    view.fixture.componentInstance.startTask.subscribe((r) => starts.push(r));
+    view.fixture.componentInstance.taskSelect.subscribe((id) => opens.push(id));
+    view.fixture.componentInstance.statusChange.subscribe((c) =>
+      statusChanges.push(c),
+    );
+
+    startBtn?.click();
+    isolatedBtn?.click();
+    assignBtn?.click();
+    view.host
+      .querySelector<HTMLElement>('[data-testid="task-row-actions"]')
+      ?.click();
+    expect(starts).toEqual([]);
+    expect(opens).toEqual([]);
+
+    // Status moves remain enabled for sibling rows (routed to the sibling worktree).
+    const doneBtn = Array.from(view.host.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.trim() === 'Done',
+    );
+    expect(doneBtn).toBeDefined();
+    expect(doneBtn?.disabled).toBe(false);
+    doneBtn?.click();
+    expect(statusChanges).toEqual([{ taskId: 'TASK_2026_200', status: 'done' }]);
+  });
+
+  it('Finding 8: keeps Start, Start isolated and Assign enabled on an open-root row that also has sibling copies', () => {
+    const view = render(
+      [
+        column('backlog', [
+          makeTask('TASK_2026_200', 'backlog', {
+            siblingCopies: [{ path: 'C:/repo-wt/a', branch: 'feat/a' }],
+          }),
+        ]),
+      ],
+      {
+        agentTargets: [
+          { id: 'orch-1', name: 'Orchestrator', category: 'orchestrator' },
+        ],
+      },
+    );
+
+    const startBtn = view.host.querySelector<HTMLButtonElement>(
+      '[data-testid="task-row-start"]',
+    );
+    const isolatedBtn = view.host.querySelector<HTMLButtonElement>(
+      '[data-testid="task-row-start-isolated"]',
+    );
+
+    expect(startBtn?.disabled).toBe(false);
+    expect(startBtn?.getAttribute('aria-describedby')).toBeNull();
+    expect(isolatedBtn?.disabled).toBe(false);
+    expect(isolatedBtn?.getAttribute('aria-describedby')).toBeNull();
+    expect(
+      view.host.querySelector('[data-testid="task-row-start-disabled-reason"]'),
+    ).toBeNull();
+    expect(view.host.querySelector('details')).not.toBeNull();
+
+    const starts: TaskStartRequest[] = [];
+    view.fixture.componentInstance.startTask.subscribe((r) => starts.push(r));
+    startBtn?.click();
+    expect(starts).toEqual([{ taskId: 'TASK_2026_200', isolate: false }]);
+  });
 });

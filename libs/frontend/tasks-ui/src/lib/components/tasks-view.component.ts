@@ -329,6 +329,7 @@ import {
             [knownTaskIds]="knownTaskIds()"
             [busy]="writing()"
             [starting]="detailStarting()"
+            [isSibling]="store.selectedTaskIsSibling()"
             [loading]="store.detailLoading()"
             [openDocument]="store.openDocument()"
             [documentContent]="store.documentContent()"

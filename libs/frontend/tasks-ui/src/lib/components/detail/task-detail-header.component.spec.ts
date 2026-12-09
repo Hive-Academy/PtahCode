@@ -36,7 +36,12 @@ describe('TaskDetailHeaderComponent', () => {
 
   function render(
     detail: TaskSpecDetail | null,
-    inputs: { busy?: boolean; starting?: boolean; folderHint?: string } = {},
+    inputs: {
+      busy?: boolean;
+      starting?: boolean;
+      isSibling?: boolean;
+      folderHint?: string;
+    } = {},
   ) {
     const fixture = TestBed.createComponent(TaskDetailHeaderComponent);
     fixture.componentRef.setInput('detail', detail);
@@ -404,5 +409,41 @@ describe('TaskDetailHeaderComponent', () => {
     );
     expect(at('task-detail-start')).toBeNull();
     expect(at('task-detail-status-trigger')).toBeNull();
+  });
+
+  it('Finding 8: disables Start in chat for a sibling detail with an accessible reason and never emits startTask', () => {
+    const { fixture, at } = render(makeDetail({ status: 'backlog' }), {
+      isSibling: true,
+    });
+    const startBtn = at('task-detail-start') as HTMLButtonElement | null;
+    const reason = at('task-detail-start-disabled-reason');
+
+    expect(startBtn).not.toBeNull();
+    expect(startBtn?.disabled).toBe(true);
+    expect(startBtn?.getAttribute('title')).toBe(
+      'Open this worktree to start the task.',
+    );
+    expect(reason?.textContent?.trim()).toBe(
+      'Open this worktree to start the task.',
+    );
+    const reasonId = reason?.getAttribute('id');
+    expect(reasonId).toBeTruthy();
+    expect(startBtn?.getAttribute('aria-describedby')).toBe(reasonId);
+
+    const starts: unknown[] = [];
+    fixture.componentInstance.startTask.subscribe((r) => starts.push(r));
+    startBtn?.click();
+    expect(starts).toEqual([]);
+
+    // Status trigger remains enabled for sibling details.
+    expect(at('task-detail-status-trigger')?.hasAttribute('disabled')).toBe(
+      false,
+    );
+
+    // Non-startable sibling tasks omit both the Start button and its disabled reason.
+    fixture.componentRef.setInput('detail', makeDetail({ status: 'done' }));
+    fixture.detectChanges();
+    expect(at('task-detail-start')).toBeNull();
+    expect(at('task-detail-start-disabled-reason')).toBeNull();
   });
 });

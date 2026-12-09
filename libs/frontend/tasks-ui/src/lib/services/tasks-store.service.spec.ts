@@ -4543,9 +4543,14 @@ describe('TasksStore — sibling worktree rows', () => {
   let store: TasksStore;
   let rpcCall: jest.Mock;
   let open: jest.Mock;
+  let workspaceInfo: ReturnType<
+    typeof signal<{ path: string; name: string; type: string }>
+  >;
 
   const OPEN_ROOT = 'D:/repo';
+  const OTHER_ROOT = 'D:/other-repo';
   const WORKTREE = { path: 'D:/repo-wt/feature-x', branch: 'feature/x' };
+  const WORKTREE_B = { path: 'D:/repo-wt/feature-y', branch: 'feature/y' };
 
   const openRow = makeTask('TASK_2026_001', 'backlog');
   const siblingRow = makeTask('TASK_2026_900', 'in_progress', {
@@ -4567,6 +4572,11 @@ describe('TasksStore — sibling worktree rows', () => {
     TestBed.resetTestingModule();
     rpcCall = jest.fn().mockResolvedValue(ok(board));
     open = jest.fn(async () => undefined);
+    workspaceInfo = signal({
+      path: OPEN_ROOT,
+      name: 'repo',
+      type: 'workspace',
+    });
     TestBed.configureTestingModule({
       providers: [
         TasksStore,
@@ -4577,13 +4587,7 @@ describe('TasksStore — sibling worktree rows', () => {
         { provide: FILE_LINK_OPENER, useValue: { open } },
         {
           provide: AppStateManager,
-          useValue: {
-            workspaceInfo: signal({
-              path: OPEN_ROOT,
-              name: 'repo',
-              type: 'workspace',
-            }),
-          },
+          useValue: { workspaceInfo },
         },
       ],
     });
@@ -4872,6 +4876,426 @@ describe('TasksStore — sibling worktree rows', () => {
       expect(store.bulkSummary()?.untouched.map((u) => u.taskId)).toEqual([
         'TASK_2026_900',
       ]);
+    });
+  });
+
+  describe('Finding 3 — checkout identity pinned at issue time', () => {
+    const flush = async (): Promise<void> => {
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+    };
+
+    function deferred<T>(): {
+      promise: Promise<T>;
+      resolve: (value: T) => void;
+    } {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((res) => {
+        resolve = res;
+      });
+      return { promise, resolve };
+    }
+
+    it('keeps a queued sibling edit on its captured worktree when an open-root copy appears before it runs', async () => {
+      const firstWrite = deferred<ReturnType<typeof ok>>();
+      const metadataCalls: Array<Record<string, unknown>> = [];
+      const openCopy = makeTask('TASK_2026_900', 'in_progress');
+      const promotedBoard = makeBoard({
+        backlog: [openRow],
+        in_progress: [openCopy],
+      });
+
+      rpcCall.mockClear();
+      rpcCall.mockImplementation(
+        (method: string, params: Record<string, unknown>) => {
+          if (method === 'tasks:updateMetadata') {
+            metadataCalls.push(params);
+            if (metadataCalls.length === 1) return firstWrite.promise;
+            return Promise.resolve(
+              ok({ success: true, task: { ...siblingRow, status: 'done' } }),
+            );
+          }
+          if (method === 'tasks:rows') {
+            return Promise.resolve(ok({ rows: [openCopy], missing: [] }));
+          }
+          return Promise.resolve(ok(promotedBoard));
+        },
+      );
+
+      // Issue two edits while TASK_2026_900 is a sibling row in WORKTREE.
+      const edit1 = store.applyMetadata(
+        'TASK_2026_900',
+        { estimate: 'S' },
+        { reload: false },
+      );
+      const edit2 = store.updateStatus('TASK_2026_900', 'done');
+      await flush();
+      expect(metadataCalls).toHaveLength(1);
+
+      // While edit1 is in flight and edit2 is queued, an open-root copy appears
+      // and promotes the board row away from WORKTREE.
+      store.handleMessage({
+        type: TASKS_CHANGED_MESSAGE_TYPE,
+        payload: { workspaceRoot: OPEN_ROOT, folderNames: ['TASK_2026_900'] },
+      });
+      await flush();
+      expect(
+        store.allTasks().find((task) => task.id === 'TASK_2026_900')?.worktree,
+      ).toBeUndefined();
+
+      firstWrite.resolve(
+        ok({ success: true, task: { ...siblingRow, estimate: 'S' } }),
+      );
+      await Promise.all([edit1, edit2]);
+
+      expect(metadataCalls).toHaveLength(2);
+      expect(metadataCalls[0]).toMatchObject({
+        taskId: 'TASK_2026_900',
+        patch: { estimate: 'S' },
+        workspaceRoot: WORKTREE.path,
+      });
+      expect(metadataCalls[1]).toMatchObject({
+        taskId: 'TASK_2026_900',
+        patch: { status: 'done' },
+        workspaceRoot: WORKTREE.path,
+      });
+    });
+
+    it('keeps a queued sibling edit on its captured worktree and fails visibly when the sibling disappears', async () => {
+      const firstWrite = deferred<ReturnType<typeof ok>>();
+      const metadataCalls: Array<Record<string, unknown>> = [];
+      const boardWithoutSibling = makeBoard({ backlog: [openRow] });
+
+      rpcCall.mockClear();
+      rpcCall.mockImplementation(
+        (method: string, params: Record<string, unknown>) => {
+          if (method === 'tasks:updateMetadata') {
+            metadataCalls.push(params);
+            if (metadataCalls.length === 1) return firstWrite.promise;
+            return Promise.resolve(
+              ok({
+                success: false,
+                error: {
+                  code: 'UNAUTHORIZED_WORKSPACE',
+                  message: 'Worktree is no longer registered.',
+                },
+              }),
+            );
+          }
+          return Promise.resolve(ok(boardWithoutSibling));
+        },
+      );
+
+      const edit1 = store.applyMetadata(
+        'TASK_2026_900',
+        { estimate: 'S' },
+        { reload: false },
+      );
+      const edit2 = store.applyMetadata('TASK_2026_900', { status: 'done' });
+      await flush();
+      expect(metadataCalls).toHaveLength(1);
+
+      // Sibling disappears from the board before edit2 runs.
+      await store.loadBoard();
+      expect(
+        store.allTasks().find((task) => task.id === 'TASK_2026_900'),
+      ).toBeUndefined();
+
+      firstWrite.resolve(
+        ok({ success: true, task: { ...siblingRow, estimate: 'S' } }),
+      );
+      const [, secondResult] = await Promise.all([edit1, edit2]);
+
+      expect(metadataCalls).toHaveLength(2);
+      expect(metadataCalls[1]).toMatchObject({
+        taskId: 'TASK_2026_900',
+        patch: { status: 'done' },
+        workspaceRoot: WORKTREE.path,
+      });
+      expect(secondResult).toEqual({
+        success: false,
+        error: {
+          code: 'UNAUTHORIZED_WORKSPACE',
+          message: 'Worktree is no longer registered.',
+        },
+      });
+      expect(store.error()).toBe('Worktree is no longer registered.');
+    });
+
+    it('never retargets a queued sibling edit when another worktree takes over the board row', async () => {
+      const firstWrite = deferred<ReturnType<typeof ok>>();
+      const metadataCalls: Array<Record<string, unknown>> = [];
+      const reassignedBoard = boardWithSiblings([
+        makeTask('TASK_2026_900', 'in_progress', { worktree: WORKTREE_B }),
+      ]);
+
+      rpcCall.mockClear();
+      rpcCall.mockImplementation(
+        (method: string, params: Record<string, unknown>) => {
+          if (method === 'tasks:updateMetadata') {
+            metadataCalls.push(params);
+            if (metadataCalls.length === 1) return firstWrite.promise;
+            return Promise.resolve(
+              ok({ success: true, task: { ...siblingRow, status: 'done' } }),
+            );
+          }
+          return Promise.resolve(ok(reassignedBoard));
+        },
+      );
+
+      const edit1 = store.applyMetadata(
+        'TASK_2026_900',
+        { estimate: 'S' },
+        { reload: false },
+      );
+      const edit2 = store.updateStatus('TASK_2026_900', 'done');
+      await flush();
+
+      await store.loadBoard();
+      expect(
+        store.allTasks().find((task) => task.id === 'TASK_2026_900')?.worktree,
+      ).toEqual(WORKTREE_B);
+
+      firstWrite.resolve(
+        ok({ success: true, task: { ...siblingRow, estimate: 'S' } }),
+      );
+      await Promise.all([edit1, edit2]);
+
+      expect(metadataCalls).toHaveLength(2);
+      expect(metadataCalls[1]).toMatchObject({
+        taskId: 'TASK_2026_900',
+        workspaceRoot: WORKTREE.path,
+      });
+    });
+
+    it('binds open detail-panel edits, artifact opens and post-write refreshes to the displayed sibling checkout even after an open-root copy appears', async () => {
+      rpcCall.mockResolvedValueOnce(
+        ok({
+          task: {
+            ...siblingRow,
+            body: '',
+            artifacts: ['implementation-plan.md'],
+          },
+        }),
+      );
+      await store.openTask('TASK_2026_900');
+
+      // An open-root copy appears on the board underneath the open detail panel.
+      const promotedBoard = makeBoard({
+        backlog: [openRow],
+        in_progress: [makeTask('TASK_2026_900', 'in_progress')],
+      });
+      rpcCall.mockResolvedValueOnce(ok(promotedBoard));
+      await store.loadBoard();
+      expect(
+        store.allTasks().find((task) => task.id === 'TASK_2026_900')?.worktree,
+      ).toBeUndefined();
+
+      rpcCall.mockClear();
+      open.mockClear();
+      rpcCall.mockImplementation((method: string) => {
+        if (method === 'tasks:updateMetadata') {
+          return Promise.resolve(
+            ok({ success: true, task: { ...siblingRow, status: 'done' } }),
+          );
+        }
+        if (method === 'tasks:get') {
+          return Promise.resolve(
+            ok({
+              task: {
+                ...siblingRow,
+                status: 'done',
+                body: '',
+                artifacts: ['implementation-plan.md'],
+              },
+            }),
+          );
+        }
+        return Promise.resolve(ok(promotedBoard));
+      });
+
+      await store.openArtifact('implementation-plan.md');
+      expect(open).toHaveBeenCalledWith({
+        path: `${WORKTREE.path}/.ptah/specs/TASK_2026_900/implementation-plan.md`,
+      });
+
+      await store.updateStatus('TASK_2026_900', 'done');
+      expect(rpcCall).toHaveBeenCalledWith('tasks:updateMetadata', {
+        taskId: 'TASK_2026_900',
+        patch: { status: 'done' },
+        workspaceRoot: WORKTREE.path,
+      });
+      expect(rpcCall).toHaveBeenCalledWith('tasks:get', {
+        taskId: 'TASK_2026_900',
+        workspaceRoot: WORKTREE.path,
+      });
+    });
+
+    it('binds open detail-panel actions to the displayed open-root checkout even if the board later shows a sibling row for the same id', async () => {
+      rpcCall.mockResolvedValueOnce(
+        ok({
+          task: {
+            ...openRow,
+            body: '',
+            artifacts: ['implementation-plan.md'],
+          },
+        }),
+      );
+      await store.openTask('TASK_2026_001');
+
+      // Board reloads with TASK_2026_001 only in WORKTREE (sibling row).
+      const siblingOnlyBoard = boardWithSiblings(
+        [makeTask('TASK_2026_001', 'backlog', { worktree: WORKTREE })],
+        {},
+      );
+      rpcCall.mockResolvedValueOnce(ok(siblingOnlyBoard));
+      await store.loadBoard();
+      expect(
+        store.allTasks().find((task) => task.id === 'TASK_2026_001')?.worktree,
+      ).toEqual(WORKTREE);
+
+      rpcCall.mockClear();
+      open.mockClear();
+      rpcCall.mockImplementation((method: string) => {
+        if (method === 'tasks:updateMetadata') {
+          return Promise.resolve(
+            ok({ success: true, task: { ...openRow, status: 'done' } }),
+          );
+        }
+        if (method === 'tasks:get') {
+          return Promise.resolve(
+            ok({
+              task: {
+                ...openRow,
+                status: 'done',
+                body: '',
+                artifacts: ['implementation-plan.md'],
+              },
+            }),
+          );
+        }
+        return Promise.resolve(ok(siblingOnlyBoard));
+      });
+
+      await store.openArtifact('implementation-plan.md');
+      expect(open).toHaveBeenCalledWith({
+        path: `${OPEN_ROOT}/.ptah/specs/TASK_2026_001/implementation-plan.md`,
+      });
+
+      await store.updateStatus('TASK_2026_001', 'done');
+      expect(rpcCall).toHaveBeenCalledWith('tasks:updateMetadata', {
+        taskId: 'TASK_2026_001',
+        patch: { status: 'done' },
+        workspaceRoot: OPEN_ROOT,
+      });
+      expect(rpcCall).toHaveBeenCalledWith('tasks:get', {
+        taskId: 'TASK_2026_001',
+        workspaceRoot: OPEN_ROOT,
+      });
+    });
+
+    it('keeps a queued edit and its board refresh on the captured workspace when the active workspace switches', async () => {
+      const firstWrite = deferred<ReturnType<typeof ok>>();
+      const metadataCalls: Array<Record<string, unknown>> = [];
+      const boardCalls: Array<Record<string, unknown>> = [];
+
+      rpcCall.mockClear();
+      rpcCall.mockImplementation(
+        (method: string, params: Record<string, unknown>) => {
+          if (method === 'tasks:updateMetadata') {
+            metadataCalls.push(params);
+            if (metadataCalls.length === 1) return firstWrite.promise;
+            return Promise.resolve(
+              ok({ success: true, task: { ...openRow, status: 'done' } }),
+            );
+          }
+          if (method === 'tasks:board') {
+            boardCalls.push(params);
+          }
+          return Promise.resolve(ok(board));
+        },
+      );
+
+      const edit1 = store.applyMetadata(
+        'TASK_2026_001',
+        { estimate: 'M' },
+        { reload: false },
+      );
+      const edit2 = store.updateStatus('TASK_2026_001', 'done');
+      await flush();
+
+      // Switch the active workspace while edit2 is waiting in the queue.
+      workspaceInfo.set({
+        path: OTHER_ROOT,
+        name: 'other-repo',
+        type: 'workspace',
+      });
+      TestBed.flushEffects();
+      await flush();
+
+      boardCalls.length = 0;
+      firstWrite.resolve(
+        ok({ success: true, task: { ...openRow, estimate: 'M' } }),
+      );
+      await Promise.all([edit1, edit2]);
+
+      expect(metadataCalls).toHaveLength(2);
+      expect(metadataCalls[1]).toMatchObject({
+        taskId: 'TASK_2026_001',
+        patch: { status: 'done' },
+        workspaceRoot: OPEN_ROOT,
+      });
+      expect(boardCalls).toEqual([{ workspaceRoot: OPEN_ROOT }]);
+    });
+
+    it('exposes selectedTaskIsSibling from the captured detail target across board updates and closeTask', async () => {
+      expect(store.selectedTaskIsSibling()).toBe(false);
+
+      // Opening a sibling row sets selectedTaskIsSibling = true.
+      rpcCall.mockResolvedValueOnce(
+        ok({ task: { ...siblingRow, body: '', artifacts: [] } }),
+      );
+      await store.openTask('TASK_2026_900');
+      expect(store.selectedTaskIsSibling()).toBe(true);
+
+      // Even if a background board delta promotes the row to an open-root copy,
+      // the detail panel is still displaying the sibling checkout.
+      rpcCall.mockImplementation((method: string) =>
+        Promise.resolve(
+          method === 'tasks:rows'
+            ? ok({ rows: [makeTask('TASK_2026_900', 'backlog')], missing: [] })
+            : ok(board),
+        ),
+      );
+      store.handleMessage({
+        type: TASKS_CHANGED_MESSAGE_TYPE,
+        payload: { workspaceRoot: OPEN_ROOT, folderNames: ['TASK_2026_900'] },
+      });
+      await flush();
+      expect(store.selectedTaskIsSibling()).toBe(true);
+
+      // Closing the detail panel resets selectedTaskIsSibling to false.
+      store.closeTask();
+      expect(store.selectedTaskIsSibling()).toBe(false);
+
+      // Opening an open-root row keeps selectedTaskIsSibling = false even if
+      // the board later replaces the row with a sibling copy.
+      rpcCall.mockResolvedValueOnce(
+        ok({ task: { ...openRow, body: '', artifacts: [] } }),
+      );
+      await store.openTask('TASK_2026_001');
+      expect(store.selectedTaskIsSibling()).toBe(false);
+
+      rpcCall.mockResolvedValueOnce(
+        ok(
+          boardWithSiblings([WORKTREE], {
+            backlog: [
+              makeTask('TASK_2026_001', 'backlog', { worktree: WORKTREE }),
+            ],
+          }),
+        ),
+      );
+      await store.loadBoard();
+      expect(store.selectedTaskIsSibling()).toBe(false);
     });
   });
 });

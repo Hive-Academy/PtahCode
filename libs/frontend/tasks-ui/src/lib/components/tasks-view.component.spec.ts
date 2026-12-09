@@ -1689,6 +1689,53 @@ describe('TasksViewComponent', () => {
       // The mode is persisted per machine; leave Kanban for the next test.
       TestBed.inject(TaskViewModeService).setMode('kanban');
     });
+
+    it('Finding 8: disables detail Start in chat when the open task comes from a sibling worktree', async () => {
+      const siblingTask = task('TASK_2026_900', {
+        status: 'backlog',
+        worktree: {
+          path: 'C:/repo/.claude-worktrees/feature-x',
+          branch: 'feature/x',
+        },
+      });
+      const fixture = await render(board({ backlog: [siblingTask] }));
+      const store = TestBed.inject(TasksStore);
+      const start = jest
+        .spyOn(TestBed.inject(TaskStartService), 'start')
+        .mockResolvedValue(undefined);
+      const fallback = rpcCall.getMockImplementation();
+      rpcCall.mockImplementation(async (method: string, params: unknown) =>
+        method === 'tasks:get'
+          ? ok({ task: { ...siblingTask, body: '', artifacts: [] } })
+          : fallback?.(method, params),
+      );
+
+      await store.openTask('TASK_2026_900');
+      fixture.detectChanges();
+
+      const host = fixture.nativeElement as HTMLElement;
+      const startBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="task-detail-start"]',
+      );
+      const reason = host.querySelector<HTMLElement>(
+        '[data-testid="task-detail-start-disabled-reason"]',
+      );
+
+      expect(store.selectedTaskIsSibling()).toBe(true);
+      expect(startBtn?.disabled).toBe(true);
+      expect(startBtn?.getAttribute('title')).toBe(
+        'Open this worktree to start the task.',
+      );
+      expect(reason?.textContent?.trim()).toBe(
+        'Open this worktree to start the task.',
+      );
+      expect(startBtn?.getAttribute('aria-describedby')).toBe(
+        reason?.getAttribute('id'),
+      );
+
+      startBtn?.click();
+      expect(start).not.toHaveBeenCalled();
+    });
   });
 
   // -------------------------------------------------------------------------

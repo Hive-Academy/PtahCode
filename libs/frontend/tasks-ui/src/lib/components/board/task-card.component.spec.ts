@@ -1791,4 +1791,90 @@ describe('TaskCardComponent — sibling worktree markers', () => {
     (items[TASK_STATUSES.indexOf('done')] as HTMLButtonElement).click();
     expect(changes).toEqual([{ taskId: 'TASK_2026_200', status: 'done' }]);
   });
+
+  it('Finding 8: disables Start, Assign and Isolate on a sibling card with an accessible reason and never emits startTask', () => {
+    const fixture = render(
+      makeTask({
+        status: 'backlog',
+        worktree: {
+          path: 'C:/repo/.claude-worktrees/feature-x',
+          branch: 'feature/x',
+        },
+      }),
+    );
+    fixture.componentRef.setInput('agentTargets', [
+      { id: 'orch-1', name: 'Orchestrator', category: 'orchestrator' },
+    ]);
+    fixture.detectChanges();
+
+    const host = fixture.nativeElement as HTMLElement;
+    const startBtn = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Start task TASK_2026_200"]',
+    );
+    const assignBtn = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Assign task TASK_2026_200 to an agent"]',
+    );
+    const isolateToggle = host.querySelector<HTMLInputElement>(
+      'input[aria-label="Run implementation in an isolated git worktree"]',
+    );
+    const reason = query(host, 'task-card-start-disabled-reason');
+
+    expect(startBtn).not.toBeNull();
+    expect(startBtn?.disabled).toBe(true);
+    expect(startBtn?.getAttribute('title')).toBe(
+      'Open this worktree to start the task.',
+    );
+    expect(assignBtn?.disabled).toBe(true);
+    expect(assignBtn?.getAttribute('title')).toBe(
+      'Open this worktree to start the task.',
+    );
+    expect(isolateToggle?.disabled).toBe(true);
+    expect(
+      host.querySelector('ul[aria-label="Available task agents"]'),
+    ).toBeNull();
+
+    expect(reason?.textContent?.trim()).toBe(
+      'Open this worktree to start the task.',
+    );
+    const reasonId = reason?.getAttribute('id');
+    expect(reasonId).toBeTruthy();
+    expect(startBtn?.getAttribute('aria-describedby')).toBe(reasonId);
+    expect(assignBtn?.getAttribute('aria-describedby')).toBe(reasonId);
+    expect(isolateToggle?.getAttribute('aria-describedby')).toBe(reasonId);
+
+    const starts: TaskStartRequest[] = [];
+    const opens: string[] = [];
+    fixture.componentInstance.startTask.subscribe((r) => starts.push(r));
+    fixture.componentInstance.selectTask.subscribe((id) => opens.push(id));
+
+    startBtn?.click();
+    assignBtn?.click();
+    query(host, 'task-card-start-group')?.click();
+    expect(starts).toEqual([]);
+    expect(opens).toEqual([]);
+  });
+
+  it('Finding 8: keeps Start enabled on an open-root card that also has sibling copies', () => {
+    const fixture = render(
+      makeTask({
+        status: 'backlog',
+        siblingCopies: [{ path: 'C:/repo-wt/a', branch: 'feat/a' }],
+      }),
+    );
+    const host = fixture.nativeElement as HTMLElement;
+    const startBtn = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Start task TASK_2026_200"]',
+    );
+
+    expect(startBtn?.disabled).toBe(false);
+    expect(startBtn?.getAttribute('aria-describedby')).toBeNull();
+    expect(query(host, 'task-card-start-disabled-reason')).toBeNull();
+
+    const starts: TaskStartRequest[] = [];
+    fixture.componentInstance.startTask.subscribe((r) => starts.push(r));
+    startBtn?.click();
+    expect(starts).toEqual([
+      { taskId: 'TASK_2026_200', isolate: false, targetAgent: undefined },
+    ]);
+  });
 });
