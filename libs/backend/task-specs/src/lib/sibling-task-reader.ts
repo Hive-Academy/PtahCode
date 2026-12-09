@@ -1,15 +1,14 @@
 import { inject, injectable } from 'tsyringe';
-import * as path from 'path';
 import {
   PLATFORM_TOKENS,
   type IFileSystemProvider,
 } from '@ptah-extension/platform-core';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
-  CARRIER_FILE,
   type TaskSpecSummary,
   type TaskWorktreeRef,
 } from '@ptah-extension/shared';
+import { resolveContainedCarrierPath } from './canonical-path';
 import { normalizeWorkspaceRoot } from './normalize-workspace-root';
 import { parseTaskFile } from './task-frontmatter';
 import {
@@ -179,10 +178,37 @@ export class SiblingTaskReader {
     holder: FolderHolder,
     folderName: string,
   ): Promise<TaskSpecSummary | null> {
-    const carrier = path.join(holder.ref.path, '.ptah', 'specs', folderName, CARRIER_FILE);
+    const resolved = await resolveContainedCarrierPath(
+      this.fs,
+      holder.ref.path,
+      folderName,
+    );
+    if (!resolved.ok) {
+      if (resolved.reason === 'escaped') {
+        // degradation-audit: reported - a sibling carrier that resolves outside
+        // the sibling checkout's canonical `.ptah/specs` root is rejected so an
+        // external file's fields are never surfaced on the board.
+        this.logger.warn('[task-specs] sibling carrier path escapes checkout; row skipped', {
+          folderName,
+        });
+      } else {
+        // degradation-audit: reported - a sibling carrier that is missing or
+        // unreadable (worktree removed, folder mid-write) contributes no row by
+        // design (0f.5); logged at debug so the board load never fails on it.
+        this.logger.debug('[task-specs] sibling carrier unreadable; row skipped', {
+          folderName,
+          error:
+            resolved.error instanceof Error
+              ? resolved.error.message
+              : String(resolved.error ?? resolved.reason),
+        });
+      }
+      return null;
+    }
+
     let raw: string;
     try {
-      raw = await this.fs.readFile(carrier);
+      raw = await this.fs.readFile(resolved.carrier);
     } catch (error: unknown) {
       // degradation-audit: reported - a sibling carrier that is missing or
       // unreadable (worktree removed, folder mid-write) contributes no row by

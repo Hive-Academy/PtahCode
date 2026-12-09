@@ -14,3 +14,8 @@ from the P5b fix round because they are Moderate and lose no data (orchestration
    `tasks-store.service.ts` ~1573, ~3002): notifications for workspace B during a bulk run for A collapse into one
    boolean; completion refreshes only A. Coalesce suppressed notifications per workspace key and reconcile them after
    the run.
+5. **D15 failed caller attribution** (PR #1741 CodeRabbit, `ptah-api-builder.service.ts` ~1472): when
+   `resolveCallerLiveSessionId` throws or reports an unresolved or provisional state, `resolveCallerWorktreePath` falls back
+   to the raw tab id, finds no row, and the guard treats `null` as "no link". Distinguish failed attribution from a confirmed
+   absent link, and refuse in that case.
+6. Item 3 (case folding) is also CodeRabbit thread `sibling-task-reader.ts:164` on PR #1741.

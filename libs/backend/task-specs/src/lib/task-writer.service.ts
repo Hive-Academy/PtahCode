@@ -19,6 +19,7 @@ import {
   type TaskType,
 } from '@ptah-extension/shared';
 import { normalizeWorkspaceRoot } from './normalize-workspace-root';
+import { canonicalKey, resolveContainedCarrierPath } from './canonical-path';
 import { allocateTaskId } from './id-allocator';
 import { randomIdSuffix } from './id-suffix';
 import { parseTaskFile } from './task-frontmatter';
@@ -306,32 +307,6 @@ function isAlreadyExists(error: unknown): boolean {
     typeof error === 'object' &&
     error !== null &&
     (error as NodeJS.ErrnoException).code === 'EEXIST'
-  );
-}
-
-/** True for an `ENOENT` error from the filesystem provider. */
-function isNotFound(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    (error as NodeJS.ErrnoException).code === 'ENOENT'
-  );
-}
-
-/** Platform-appropriate comparison key for a resolved filesystem path. */
-function canonicalKey(value: string): string {
-  const resolved = path.resolve(value);
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-}
-
-/** True when `child` is strictly inside `parent` after canonical resolution. */
-function isStrictlyInside(parent: string, child: string): boolean {
-  const relative = path.relative(canonicalKey(parent), canonicalKey(child));
-  return (
-    relative !== '' &&
-    relative !== '..' &&
-    !relative.startsWith(`..${path.sep}`) &&
-    !path.isAbsolute(relative)
   );
 }
 
@@ -1448,43 +1423,16 @@ export class TaskWriterService {
     | { ok: true; carrier: string; lockKey: string }
     | { ok: false; code: 'TASK_NOT_FOUND' | 'WRITE_FAILED'; message: string }
   > {
-    const specsDir = path.join(root, '.ptah', 'specs');
-    const folder = path.join(specsDir, taskId);
-    const carrier = path.join(folder, CARRIER_FILE);
-
-    const resolveOrFail = async (
-      target: string,
-    ): Promise<
-      | { ok: true; value: string }
-      | { ok: false; code: 'TASK_NOT_FOUND' | 'WRITE_FAILED'; message: string }
-    > => {
-      try {
-        return { ok: true, value: await this.fs.realpath(target) };
-      } catch (error: unknown) {
-        if (isNotFound(error)) {
-          return {
-            ok: false,
-            code: 'TASK_NOT_FOUND',
-            message: `Task '${taskId}' not found.`,
-          };
-        }
-        this.logger.error(
-          '[task-specs] carrier path resolution failed',
-          error instanceof Error ? error : new Error(String(error)),
-        );
-        return {
-          ok: false,
-          code: 'WRITE_FAILED',
-          message: 'Failed to resolve task.md.',
-        };
-      }
-    };
-
-    const escapeRefusal = (): {
-      ok: false;
-      code: 'WRITE_FAILED';
-      message: string;
-    } => {
+    const resolved = await resolveContainedCarrierPath(this.fs, root, taskId);
+    if (resolved.ok) return resolved;
+    if (resolved.reason === 'not_found') {
+      return {
+        ok: false,
+        code: 'TASK_NOT_FOUND',
+        message: `Task '${taskId}' not found.`,
+      };
+    }
+    if (resolved.reason === 'escaped') {
       this.logger.warn('[task-specs] carrier path escapes checkout — write refused', {
         taskId,
       });
@@ -1493,41 +1441,17 @@ export class TaskWriterService {
         code: 'WRITE_FAILED',
         message: `Task '${taskId}' resolves outside the checkout; write refused.`,
       };
-    };
-
-    const canonicalRoot = await resolveOrFail(root);
-    if (!canonicalRoot.ok) return canonicalRoot;
-
-    const canonicalSpecsDir = await resolveOrFail(specsDir);
-    if (!canonicalSpecsDir.ok) return canonicalSpecsDir;
-    if (!isStrictlyInside(canonicalRoot.value, canonicalSpecsDir.value)) {
-      return escapeRefusal();
     }
-
-    const canonicalFolder = await resolveOrFail(folder);
-    if (!canonicalFolder.ok) return canonicalFolder;
-    if (
-      !isStrictlyInside(canonicalSpecsDir.value, canonicalFolder.value) ||
-      canonicalKey(path.dirname(canonicalFolder.value)) !==
-        canonicalKey(canonicalSpecsDir.value)
-    ) {
-      return escapeRefusal();
-    }
-
-    const canonicalCarrier = await resolveOrFail(carrier);
-    if (!canonicalCarrier.ok) return canonicalCarrier;
-    if (
-      !isStrictlyInside(canonicalFolder.value, canonicalCarrier.value) ||
-      canonicalKey(path.dirname(canonicalCarrier.value)) !==
-        canonicalKey(canonicalFolder.value)
-    ) {
-      return escapeRefusal();
-    }
-
+    this.logger.error(
+      '[task-specs] carrier path resolution failed',
+      resolved.error instanceof Error
+        ? resolved.error
+        : new Error(String(resolved.error)),
+    );
     return {
-      ok: true,
-      carrier: canonicalCarrier.value,
-      lockKey: canonicalKey(canonicalCarrier.value),
+      ok: false,
+      code: 'WRITE_FAILED',
+      message: 'Failed to resolve task.md.',
     };
   }
 

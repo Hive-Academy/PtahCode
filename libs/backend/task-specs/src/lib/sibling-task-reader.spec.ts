@@ -1,3 +1,5 @@
+import * as fsPromises from 'node:fs/promises';
+import * as os from 'node:os';
 import * as path from 'path';
 import { createMockFileSystemProvider } from '@ptah-extension/platform-core/testing';
 import type { IFileSystemProvider } from '@ptah-extension/platform-core';
@@ -279,5 +281,142 @@ describe('SiblingTaskReader', () => {
     expect(peak).toBeLessThanOrEqual(8);
     expect(peak).toBeGreaterThan(1);
     expect(view.siblings.map((row) => row.id)).toEqual(ids);
+  });
+
+  function makeRealFsAdapter(): IFileSystemProvider {
+    return {
+      readFile: (target: string) => fsPromises.readFile(target, 'utf8'),
+      realpath: (target: string) => fsPromises.realpath(target),
+    } as unknown as IFileSystemProvider;
+  }
+
+  it('skips an external symlinked task.md and never surfaces its fields', async () => {
+    const base = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'ptah-sib-escape-'));
+    try {
+      const checkout = path.join(base, 'checkout');
+      const taskFolder = path.join(checkout, '.ptah', 'specs', 'TASK_2026_920');
+      const outside = path.join(base, 'outside');
+      const outsideCarrier = path.join(outside, 'secret-task.md');
+      const linkedCarrier = path.join(taskFolder, 'task.md');
+      await fsPromises.mkdir(taskFolder, { recursive: true });
+      await fsPromises.mkdir(outside, { recursive: true });
+      await fsPromises.writeFile(outsideCarrier, validTask('Secret External'), 'utf8');
+
+      try {
+        await fsPromises.symlink(outsideCarrier, linkedCarrier, 'file');
+      } catch (error: unknown) {
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (code === 'EPERM' || code === 'EACCES') return;
+        throw error;
+      }
+
+      const realFs = makeRealFsAdapter();
+      const readSpy = jest.spyOn(realFs, 'readFile');
+      const { reader, logger } = build(
+        { listed: true, worktrees: [worktree(checkout, 'feat/escape', ['TASK_2026_920'])] },
+        realFs,
+      );
+
+      const view = await reader.read(OPEN, []);
+
+      expect(view.siblings).toEqual([]);
+      expect(readSpy).not.toHaveBeenCalled();
+      expect(logger.warn).toHaveBeenCalled();
+    } finally {
+      await fsPromises.rm(base, { recursive: true, force: true });
+    }
+  });
+
+  it('skips a sibling carrier when realpath redirects specs, folder, or carrier outside the checkout', async () => {
+    const folderName = 'TASK_2026_921';
+    const specs = path.join(WT_A, '.ptah', 'specs');
+    const folder = path.join(specs, folderName);
+    const carrierPath = path.join(folder, 'task.md');
+    const outside = path.resolve(WT_A, '..', 'outside-sibling');
+
+    for (const escapedTarget of [specs, folder, carrierPath]) {
+      const fs = createMockFileSystemProvider();
+      await fs.writeFile(carrierPath, validTask('Should Not Surface'));
+      const readSpy = jest.spyOn(fs, 'readFile');
+      jest.spyOn(fs, 'realpath').mockImplementation(async (target) =>
+        target === escapedTarget
+          ? escapedTarget === carrierPath
+            ? path.join(outside, 'task.md')
+            : outside
+          : target,
+      );
+      const { reader, logger } = build(
+        { listed: true, worktrees: [worktree(WT_A, 'feat/a', [folderName])] },
+        fs,
+      );
+
+      const view = await reader.read(OPEN, []);
+
+      expect(view.siblings).toEqual([]);
+      expect(readSpy).not.toHaveBeenCalled();
+      expect(logger.warn).toHaveBeenCalled();
+    }
+  });
+
+  it('reads a contained carrier directly and under a symlinked or junction checkout alias from its canonical path', async () => {
+    const base = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'ptah-sib-contain-'));
+    try {
+      const checkout = path.join(base, 'checkout');
+      const alias = path.join(base, 'checkout-alias');
+      const taskFolder = path.join(checkout, '.ptah', 'specs', 'TASK_2026_922');
+      const carrierPath = path.join(taskFolder, 'task.md');
+      await fsPromises.mkdir(taskFolder, { recursive: true });
+      await fsPromises.writeFile(carrierPath, validTask('Contained Task', 'in_review'), 'utf8');
+
+      const canonicalCarrier = await fsPromises.realpath(carrierPath);
+
+      // Direct contained checkout read.
+      const directFs = makeRealFsAdapter();
+      const directReadSpy = jest.spyOn(directFs, 'readFile');
+      const direct = build(
+        { listed: true, worktrees: [worktree(checkout, 'feat/direct', ['TASK_2026_922'])] },
+        directFs,
+      );
+      const directView = await direct.reader.read(OPEN, []);
+      expect(directView.siblings).toHaveLength(1);
+      expect(directView.siblings[0]).toMatchObject({
+        id: 'TASK_2026_922',
+        title: 'Contained Task',
+        status: 'in_review',
+        worktree: { path: normalizeWorkspaceRoot(checkout), branch: 'feat/direct' },
+      });
+      expect(directReadSpy).toHaveBeenCalledWith(canonicalCarrier);
+
+      // Symlinked / junction checkout alias whose carrier stays contained.
+      try {
+        await fsPromises.symlink(
+          checkout,
+          alias,
+          process.platform === 'win32' ? 'junction' : 'dir',
+        );
+      } catch (error: unknown) {
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (code === 'EPERM' || code === 'EACCES') return;
+        throw error;
+      }
+
+      const aliasFs = makeRealFsAdapter();
+      const aliasReadSpy = jest.spyOn(aliasFs, 'readFile');
+      const aliased = build(
+        { listed: true, worktrees: [worktree(alias, 'feat/alias', ['TASK_2026_922'])] },
+        aliasFs,
+      );
+      const aliasView = await aliased.reader.read(OPEN, []);
+      expect(aliasView.siblings).toHaveLength(1);
+      expect(aliasView.siblings[0]).toMatchObject({
+        id: 'TASK_2026_922',
+        title: 'Contained Task',
+        status: 'in_review',
+        worktree: { path: normalizeWorkspaceRoot(alias), branch: 'feat/alias' },
+      });
+      expect(aliasReadSpy).toHaveBeenCalledWith(canonicalCarrier);
+    } finally {
+      await fsPromises.rm(base, { recursive: true, force: true });
+    }
   });
 });

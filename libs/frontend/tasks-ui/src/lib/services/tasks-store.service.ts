@@ -324,9 +324,9 @@ function mergeRows(
  *
  * `tasks:rows` reads the open root only and never annotates `siblingCopies`.
  * An open row keeps the copies it had. A sibling row whose folder now answers
- * from the open root becomes that open row, and the worktree it came from is
- * still a copy of it. The row is returned unchanged when there is nothing to
- * carry.
+ * from the open root becomes that open row, and both the worktree it came from
+ * and any other sibling copies it carried remain copies of it (deduplicated).
+ * The row is returned unchanged when there is nothing to carry.
  */
 function withSiblingIdentity(
   row: TaskSpecSummary,
@@ -334,7 +334,17 @@ function withSiblingIdentity(
 ): TaskSpecSummary {
   if (previous === undefined || row.siblingCopies !== undefined) return row;
   if (previous.worktree !== undefined) {
-    return { ...row, siblingCopies: [previous.worktree] };
+    const copies: TaskWorktreeRef[] = [previous.worktree];
+    if (previous.siblingCopies !== undefined && previous.siblingCopies.length > 0) {
+      const seen = new Set<string>([normalizeRootKey(previous.worktree.path)]);
+      for (const copy of previous.siblingCopies) {
+        const key = normalizeRootKey(copy.path);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        copies.push(copy);
+      }
+    }
+    return { ...row, siblingCopies: copies };
   }
   if (previous.siblingCopies !== undefined) {
     return { ...row, siblingCopies: previous.siblingCopies };
