@@ -106,7 +106,7 @@ let nextStartReasonId = 0;
                 ptahButton
                 data-testid="task-detail-start"
                 [disabled]="starting() || isSibling()"
-                [title]="isSibling() ? siblingStartDisabledReason : null"
+                [attr.title]="isSibling() ? siblingStartDisabledReason : null"
                 [attr.aria-describedby]="
                   isSibling() ? siblingStartReasonId : null
                 "

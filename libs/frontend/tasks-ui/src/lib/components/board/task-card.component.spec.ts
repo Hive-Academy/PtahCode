@@ -1755,6 +1755,29 @@ describe('TaskCardComponent — sibling worktree markers', () => {
     );
   });
 
+  it('visual review 3: a sibling row with copies names the worktree it shows, not this checkout', () => {
+    const host = render(
+      makeTask({
+        worktree: { path: 'C:/wt/a', branch: 'feat/a' },
+        siblingCopies: [{ path: 'C:/wt/b', branch: 'feat/b' }],
+      }),
+    ).nativeElement as HTMLElement;
+    expect(query(host, 'task-card-sibling-copies')?.getAttribute('aria-label')).toBe(
+      'A copy also exists in C:/wt/b (branch feat/b). This card shows the copy in C:/wt/a.',
+    );
+  });
+
+  it('visual review 4: open-root Start controls carry no title attribute at all', () => {
+    const host = render(makeTask({ status: 'backlog' }))
+      .nativeElement as HTMLElement;
+    const group = query(host, 'task-card-start-group');
+    expect(group?.querySelectorAll('button').length).toBeGreaterThan(0);
+    const titled = Array.from(host.querySelectorAll('button')).filter(
+      (button) => button.getAttribute('title') === 'null',
+    );
+    expect(titled).toHaveLength(0);
+  });
+
   it('renders no worktree row for an ordinary open-root card', () => {
     const host = render(makeTask({ siblingCopies: [] }))
       .nativeElement as HTMLElement;

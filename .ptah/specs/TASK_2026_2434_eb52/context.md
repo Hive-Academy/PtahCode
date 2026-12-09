@@ -19,3 +19,10 @@ from the P5b fix round because they are Moderate and lose no data (orchestration
    to the raw tab id, finds no row, and the guard treats `null` as "no link". Distinguish failed attribution from a confirmed
    absent link, and refuse in that case.
 6. Item 3 (case folding) is also CodeRabbit thread `sibling-task-reader.ts:164` on PR #1741.
+7. **List view shows no worktree badges** (PR #1741 visual review defect 1, Moderate;
+   `task-list.component.ts` ~393-550): sibling rows say "Open this worktree to start the task."
+   without naming the worktree, and open-root rows with copies have no "also in N worktrees"
+   badge. Design spec §3.4 kept list view unchanged (K1.5), so this needs a small design call.
+8. **Detail header disabled reason** (visual review defect 5, Minor;
+   `task-detail-header.component.ts` ~187): the reason sits under Change status rather than
+   Start in chat, and does not name the worktree.

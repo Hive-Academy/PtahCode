@@ -748,7 +748,7 @@ function worktreeFolderName(path: string): string {
             <div
               class="join shrink-0"
               data-testid="task-card-start-group"
-              [title]="isSibling() ? siblingStartDisabledReason : null"
+              [attr.title]="isSibling() ? siblingStartDisabledReason : null"
             >
               <button
                 type="button"
@@ -758,7 +758,7 @@ function worktreeFolderName(path: string): string {
                 class="join-item gap-1"
                 [attr.tabindex]="rovingTabIndex()"
                 [disabled]="isSibling()"
-                [title]="isSibling() ? siblingStartDisabledReason : null"
+                [attr.title]="isSibling() ? siblingStartDisabledReason : null"
                 [attr.aria-describedby]="
                   isSibling() ? siblingStartReasonId : null
                 "
@@ -1286,9 +1286,14 @@ export class TaskCardComponent {
       copies.length === 1
         ? `A copy also exists in ${places}.`
         : `Copies also exist in: ${places}.`;
+    const worktree = this.task().worktree;
+    const shown =
+      worktree === undefined
+        ? 'the copy in this checkout'
+        : `the copy in ${worktree.path}`;
     return {
       count: copies.length,
-      title: `${lead} This card shows the copy in this checkout.`,
+      title: `${lead} This card shows ${shown}.`,
     };
   });
 

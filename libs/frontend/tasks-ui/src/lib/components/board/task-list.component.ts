@@ -616,7 +616,7 @@ let nextListInstanceId = 0;
                           class="dropdown-content menu menu-xs z-40 w-52 rounded-box border border-surface-border bg-surface-2 p-1 shadow-[var(--elev-shadow-raised)]"
                         >
                           @if (group.startable) {
-                            <li>
+                            <li [class.disabled]="isSibling(task)">
                               <button
                                 type="button"
                                 [attr.tabindex]="rovingTabIndex(task.id)"
@@ -640,7 +640,7 @@ let nextListInstanceId = 0;
                                 Start isolated
                               </button>
                             </li>
-                            <li>
+                            <li [class.disabled]="isSibling(task)">
                               @if (isSibling(task)) {
                                 <button
                                   type="button"
