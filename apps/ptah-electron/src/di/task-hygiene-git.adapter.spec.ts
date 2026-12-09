@@ -562,9 +562,32 @@ describe('TaskHygieneGitAdapter.findExistingRestoreBranch (r3 B)', () => {
         carrierText: restoredCarrier,
       });
 
-      // Different baseSha must not match.
+      // r4: an unrelated base advance keeps the pending branch live, so a
+      // second Restore reuses it instead of committing a duplicate.
       const nextBaseSha = await commitFile('README.md', 'advance main\n', 'chore: advance main');
-      await expect(adapter.findExistingRestoreBranch(repoDir, 'TASK_2026_700', nextBaseSha)).resolves.toBeNull();
+      await expect(
+        adapter.findExistingRestoreBranch(repoDir, 'TASK_2026_700', nextBaseSha),
+      ).resolves.toMatchObject({ stamp: restoreStamp, commitSha: restoreSha, baseSha });
+
+      // A base that does not descend from the branch's parent never matches.
+      await git(['checkout', '--orphan', 'unrelated'], repoDir);
+      const unrelatedSha = await commitFile('OTHER.md', 'x\n', 'chore: unrelated root');
+      await git(['checkout', '-f', 'main'], repoDir);
+      await expect(
+        adapter.findExistingRestoreBranch(repoDir, 'TASK_2026_700', unrelatedSha),
+      ).resolves.toBeNull();
+
+      // Once the restore commit has landed on the base, it is no longer pending.
+      const merged = await git(
+        ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'merge', '--no-ff', '-m', 'merge restore', `chore/task-hygiene-${restoreStamp}`],
+        repoDir,
+      );
+      expect(merged.exitCode).toBe(0);
+      const mergedBaseSha = (await git(['rev-parse', 'HEAD'], repoDir)).stdout.trim();
+      await expect(
+        adapter.findExistingRestoreBranch(repoDir, 'TASK_2026_700', mergedBaseSha),
+      ).resolves.toBeNull();
+      await git(['reset', '--hard', nextBaseSha], repoDir);
 
       // Once the user deletes the restore branch, lookup returns null so a replacement can be created.
       await git(['branch', '-D', `chore/task-hygiene-${restoreStamp}`], repoDir);

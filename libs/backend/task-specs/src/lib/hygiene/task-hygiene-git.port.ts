@@ -152,9 +152,10 @@ export interface TaskHygieneGitPort {
     baseSha: string,
   ): Promise<HygieneTrailerRecord | null>;
   /**
-   * Find an existing hygiene restore branch for `taskId` branched directly off
-   * `baseSha` (one host restore commit ahead of `baseSha`). Returns null when
-   * no such branch exists (never created, or deleted by the user).
+   * Find the pending hygiene restore branch for `taskId`: one host restore
+   * commit whose parent is `baseSha` or an ancestor of it, and which has not
+   * landed on `baseSha` yet. The returned `baseSha` is that parent. Returns
+   * null when no such branch exists (never created, merged, or deleted).
    */
   findExistingRestoreBranch(
     mainRoot: string,

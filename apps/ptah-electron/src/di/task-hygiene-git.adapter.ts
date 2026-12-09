@@ -361,7 +361,17 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
       const stamp = branch.slice(HYGIENE_BRANCH_PREFIX.length);
       if (!HYGIENE_STAMP_RE.test(stamp) || !SHA_RE.test(commitSha ?? '')) continue;
       const parents = parentsRaw.trim().split(/\s+/).filter(Boolean);
-      if (parents.length !== 1 || parents[0] !== baseSha) continue;
+      if (parents.length !== 1 || !SHA_RE.test(parents[0])) continue;
+      const parentSha = parents[0];
+      // A pending restore stays the live one after the base advances: its
+      // parent only has to be on the current base's history, and the commit
+      // itself must not have landed there yet (r4 Serious, no duplicate branch).
+      if (parentSha !== baseSha) {
+        const onBase = await this.git(['merge-base', '--is-ancestor', parentSha, baseSha], mainRoot);
+        if (onBase.exitCode !== 0) continue;
+      }
+      const landed = await this.git(['merge-base', '--is-ancestor', commitSha, baseSha], mainRoot);
+      if (landed.exitCode === 0) continue;
 
       const message = await this.git(['log', '-1', '--format=%B', commitSha], mainRoot);
       if (message.exitCode !== 0) continue;
@@ -381,7 +391,7 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
         stamp,
         branch,
         commitSha,
-        baseSha,
+        baseSha: parentSha,
         worktreePath: entry ? path.resolve(entry.path) : hygieneWorktreePath(mainRoot, stamp),
         carrierText,
       };
