@@ -476,6 +476,12 @@ describe('unhealthy lane (issue #1734 item 3)', () => {
     expect(text).not.toContain('plan limit');
   });
 
+  it('treats an unhealthy lane as clear when the health breaker setting is off', () => {
+    const off = { ...withOutcomes([failure(1), failure(2), failure(3)]), healthBreakerEnabled: false };
+    expect(spawnGateVerdict([off], target, NOW).kind).toBe('clear');
+    expect(formatAlternatives([off], { now: NOW })).not.toContain('UNHEALTHY');
+  });
+
   it('keeps the lane clear with two failures, after a delivery, or without evidence', () => {
     expect(spawnGateVerdict([withOutcomes([failure(1), failure(2)])], target, NOW).kind).toBe('clear');
     const delivered = { ...failure(1), verdict: 'delivered' as const };

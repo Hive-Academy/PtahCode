@@ -380,7 +380,12 @@ function laneTotals(
 export async function attachLaneEvidence(
   limits: readonly AgentLimitWithEvidence[],
   sources: LaneEvidenceSources,
-  options: { readonly now: number; readonly windowMs?: number },
+  options: {
+    readonly now: number;
+    readonly windowMs?: number;
+    /** `laneHealthBreaker` setting; default true. Off marks every lane. */
+    readonly healthBreakerEnabled?: boolean;
+  },
 ): Promise<AgentLimitWithEvidence[]> {
   const { now } = options;
   const windowMs =
@@ -412,7 +417,13 @@ export async function attachLaneEvidence(
               now,
               windowMs,
             );
-      return { ...limit, localEvidence };
+      return {
+        ...limit,
+        localEvidence,
+        ...(options.healthBreakerEnabled === false && {
+          healthBreakerEnabled: false,
+        }),
+      };
     }),
   );
 }

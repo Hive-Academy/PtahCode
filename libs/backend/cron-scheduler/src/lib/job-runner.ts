@@ -612,8 +612,8 @@ export class JobRunner {
             model = cappedSnapshot.model;
             auth = cappedSnapshot.auth;
           } else {
-            // degradation-audit: reported - re-resolution returned no snapshot
-            // (e.g. resolveForProvider unavailable); keep the original concrete
+            // Re-resolution returned no snapshot (e.g. resolveForProvider
+            // unavailable): keep the original concrete
             // model rather than sending a bare tier alias to the provider.
             this.logger.warn(
               '[cron-scheduler] could not re-resolve capped model alias; keeping original model',

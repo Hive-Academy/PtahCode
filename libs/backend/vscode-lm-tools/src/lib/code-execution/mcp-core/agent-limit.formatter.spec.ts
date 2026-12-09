@@ -1222,6 +1222,12 @@ describe('unhealthy lane display (issue #1734 item 3)', () => {
     expect(laneHealthBlock(unhealthy, NOW)?.kind).toBe('health');
   });
 
+  it('prints no UNHEALTHY text when the health breaker setting is off', () => {
+    const off = { ...unhealthy, healthBreakerEnabled: false };
+    expect(formatLimitColumn(off, NOW)).not.toContain('UNHEALTHY');
+    expect(laneHealthBlock(off, NOW)).toBeUndefined();
+  });
+
   it('adds nothing without evidence and keeps the lane state unchanged', () => {
     expect(formatLimitColumn(roomLane, NOW)).not.toContain('UNHEALTHY');
     expect(effectiveLaneState(unhealthy, NOW)).toBe('confirmed-room');

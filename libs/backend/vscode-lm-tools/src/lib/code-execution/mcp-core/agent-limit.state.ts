@@ -298,6 +298,7 @@ export function laneHealthBlock(
   limit: AgentLimit,
   now: number,
 ): LaneBlock | undefined {
+  if (limit.healthBreakerEnabled === false) return undefined;
   const evidence = limit.localEvidence;
   if (!evidence || 'unavailable' in evidence) return undefined;
   const health = deriveLaneHealth({ outcomes: evidence.recentOutcomes, now });
