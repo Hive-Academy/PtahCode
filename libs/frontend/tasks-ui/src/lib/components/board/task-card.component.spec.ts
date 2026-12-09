@@ -1658,3 +1658,137 @@ describe('TaskCardComponent — linked sessions (TASK_2026_580)', () => {
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// Sibling-worktree rows (TASK_2026_2412 0f.1-0f.3, design-spec 3.4)
+// ---------------------------------------------------------------------------
+describe('TaskCardComponent — sibling worktree markers', () => {
+  beforeEach(() => {
+    TestBed.configureTestingModule({ imports: [TaskCardComponent] });
+  });
+
+  function render(task: TaskSpecSummary) {
+    const fixture = TestBed.createComponent(TaskCardComponent);
+    fixture.componentRef.setInput('task', task);
+    fixture.detectChanges();
+    return fixture;
+  }
+
+  const query = (host: HTMLElement, id: string) =>
+    host.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+
+  it('0f.1: a sibling row shows its branch with the worktree path and routing in its accessible name', () => {
+    const host = render(
+      makeTask({
+        worktree: {
+          path: 'C:/repo/.claude-worktrees/feature-x',
+          branch: 'feature/x',
+        },
+      }),
+    ).nativeElement as HTMLElement;
+    const badge = query(host, 'task-card-worktree');
+
+    expect(badge?.textContent?.trim()).toBe('feature/x');
+    expect(badge?.getAttribute('role')).toBe('note');
+    expect(badge?.getAttribute('aria-label')).toBe(
+      'Lives in worktree C:/repo/.claude-worktrees/feature-x on branch feature/x. Opening, editing and status changes act on that worktree.',
+    );
+    expect(badge?.getAttribute('title')).toBe(
+      badge?.getAttribute('aria-label'),
+    );
+    // Existing badge family, neutral outline (info ink fails AA here).
+    expect(badge?.hasAttribute('ptahbadge')).toBe(true);
+    expect(badge?.classList.contains('max-w-full')).toBe(true);
+    expect(query(host, 'task-card-sibling-copies')).toBeNull();
+  });
+
+  it('0f.1: a detached sibling worktree is named by its folder', () => {
+    const host = render(
+      makeTask({
+        worktree: {
+          path: 'C:\\repo\\.claude-worktrees\\spike\\',
+          branch: null,
+        },
+      }),
+    ).nativeElement as HTMLElement;
+    const badge = query(host, 'task-card-worktree');
+
+    expect(badge?.textContent?.trim()).toBe('spike');
+    expect(badge?.getAttribute('aria-label')).toContain('(detached HEAD)');
+  });
+
+  it('0f.2: an open row with one sibling copy says "also in 1 worktree" and names it', () => {
+    const host = render(
+      makeTask({
+        siblingCopies: [{ path: 'C:/repo-wt/a', branch: 'feat/a' }],
+      }),
+    ).nativeElement as HTMLElement;
+    const badge = query(host, 'task-card-sibling-copies');
+
+    expect(badge?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'also in 1 worktree',
+    );
+    expect(badge?.getAttribute('aria-label')).toBe(
+      'A copy also exists in C:/repo-wt/a (branch feat/a). This card shows the copy in this checkout.',
+    );
+    const count = query(host, 'task-card-sibling-copies-count');
+    expect(count?.classList.contains('tabular-nums')).toBe(true);
+    expect(query(host, 'task-card-worktree')).toBeNull();
+  });
+
+  it('0f.2: several copies are counted and every one is listed', () => {
+    const host = render(
+      makeTask({
+        siblingCopies: [
+          { path: 'C:/wt/a', branch: 'feat/a' },
+          { path: 'C:/wt/b', branch: null },
+        ],
+      }),
+    ).nativeElement as HTMLElement;
+    const badge = query(host, 'task-card-sibling-copies');
+
+    expect(badge?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'also in 2 worktrees',
+    );
+    expect(badge?.getAttribute('aria-label')).toBe(
+      'Copies also exist in: C:/wt/a (branch feat/a); C:/wt/b (detached HEAD). This card shows the copy in this checkout.',
+    );
+  });
+
+  it('renders no worktree row for an ordinary open-root card', () => {
+    const host = render(makeTask({ siblingCopies: [] }))
+      .nativeElement as HTMLElement;
+    expect(query(host, 'task-card-worktree-row')).toBeNull();
+  });
+
+  it('bulk skip: a sibling card left by a bulk run says "not attempted" and why', () => {
+    const fixture = render(
+      makeTask({ worktree: { path: 'C:/wt/a', branch: 'feat/a' } }),
+    );
+    fixture.componentRef.setInput('checked', true);
+    fixture.componentRef.setInput('bulkOutcome', 'untouched');
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    const badge = query(host, 'task-card-outcome-untouched');
+
+    expect(badge?.textContent).toContain('not attempted');
+    expect(badge?.getAttribute('aria-label')).toContain(
+      'it lives in another worktree',
+    );
+    expect(badge?.getAttribute('aria-label')).not.toContain('cancelled');
+  });
+
+  it('0f.3: the status menu on a sibling card keeps all items and emits the change', () => {
+    const fixture = render(
+      makeTask({ worktree: { path: 'C:/wt/a', branch: 'feat/a' } }),
+    );
+    const changes: TaskStatusChange[] = [];
+    fixture.componentInstance.statusChange.subscribe((c) => changes.push(c));
+    const items = (fixture.nativeElement as HTMLElement).querySelectorAll(
+      '.dropdown-content.menu li button',
+    );
+    expect(items.length).toBe(TASK_STATUSES.length);
+    (items[TASK_STATUSES.indexOf('done')] as HTMLButtonElement).click();
+    expect(changes).toEqual([{ taskId: 'TASK_2026_200', status: 'done' }]);
+  });
+});

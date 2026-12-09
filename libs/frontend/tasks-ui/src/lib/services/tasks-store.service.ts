@@ -38,6 +38,7 @@ import {
   type TaskSpecSummary,
   type TaskStatus,
   type TaskType,
+  type TaskWorktreeRef,
   type TasksBoardResult,
   type TasksBulkLabelMode,
   type TasksBulkResultItem,
@@ -268,10 +269,22 @@ function mergeRows(
   rows: readonly TaskSpecSummary[],
   owned: ReadonlySet<string>,
 ): Record<TaskStatus, TaskSpecSummary[]> {
+  const previous = new Map<string, TaskSpecSummary>();
+  for (const status of TASK_STATUSES) {
+    for (const task of columns[status]) {
+      if (owned.has(task.folderName)) previous.set(task.folderName, task);
+    }
+  }
   const incoming = new Map<string, TaskSpecSummary>();
   for (const row of rows) {
     if (owned.has(row.folderName) && TASK_STATUSES.includes(row.status)) {
-      incoming.set(row.folderName, withRelationArrays(row));
+      incoming.set(
+        row.folderName,
+        withSiblingIdentity(
+          withRelationArrays(row),
+          previous.get(row.folderName),
+        ),
+      );
     }
   }
   const placed = new Set<string>();
@@ -285,7 +298,11 @@ function mergeRows(
     next[status] = column.flatMap((task) => {
       if (!owned.has(task.folderName)) return [task];
       const row = incoming.get(task.folderName);
-      if (row === undefined || row.status !== status) return [];
+      // A delta asks the OPEN root, which never holds a sibling-only folder,
+      // so "missing" says nothing about it: the row keeps its sibling
+      // identity until the next full board fetch reads the worktrees again.
+      if (row === undefined) return task.worktree === undefined ? [] : [task];
+      if (row.status !== status) return [];
       placed.add(task.folderName);
       return [row];
     });
@@ -299,6 +316,54 @@ function mergeRows(
     next[row.status] = [...next[row.status], row];
   }
   return next;
+}
+
+/**
+ * Carry the sibling-worktree facts a `tasks:rows` delta cannot know onto the
+ * row it returns, so they last until the next full board fetch (0f.1, 0f.2).
+ *
+ * `tasks:rows` reads the open root only and never annotates `siblingCopies`.
+ * An open row keeps the copies it had. A sibling row whose folder now answers
+ * from the open root becomes that open row, and the worktree it came from is
+ * still a copy of it. The row is returned unchanged when there is nothing to
+ * carry.
+ */
+function withSiblingIdentity(
+  row: TaskSpecSummary,
+  previous: TaskSpecSummary | undefined,
+): TaskSpecSummary {
+  if (previous === undefined || row.siblingCopies !== undefined) return row;
+  if (previous.worktree !== undefined) {
+    return { ...row, siblingCopies: [previous.worktree] };
+  }
+  if (previous.siblingCopies !== undefined) {
+    return { ...row, siblingCopies: previous.siblingCopies };
+  }
+  return row;
+}
+
+/**
+ * A `tasks:board` sibling row that is safe to render and to route writes by:
+ * its `worktree.path` is a non-empty string and its status is one of the six.
+ * The payload crosses the host bridge unvalidated (see `withRelationArrays`),
+ * and a sibling row with no usable path would send its writes to the open
+ * root, which is the one thing 0f.3 forbids.
+ */
+function isRoutableSiblingRow(row: unknown): row is TaskSpecSummary & {
+  worktree: TaskWorktreeRef;
+} {
+  if (typeof row !== 'object' || row === null) return false;
+  const { worktree, status, id } = row as Partial<TaskSpecSummary>;
+  return (
+    typeof id === 'string' &&
+    id !== '' &&
+    status !== undefined &&
+    TASK_STATUSES.includes(status) &&
+    typeof worktree === 'object' &&
+    worktree !== null &&
+    typeof worktree.path === 'string' &&
+    worktree.path !== ''
+  );
 }
 
 /**
@@ -482,7 +547,9 @@ export interface BulkFailure {
 }
 
 /**
- * One task the run never reached, because it was cancelled first.
+ * One task the run never reached, because it was cancelled first, or because
+ * it is a sibling-worktree row that bulk runs skip (0f.6; the row carries
+ * `worktree`, which is how the card tells the two apart).
  *
  * A THIRD group, kept apart from {@link BulkFailure} at every layer — the data
  * model, the summary panel, and the card. Nothing was attempted, nothing is on
@@ -523,7 +590,8 @@ export interface BulkSummary {
   /**
    * How many of them the client actually issued a write for. Equal to
    * `requested` unless the run was cancelled — cancellation is chunk-granular,
-   * so this lands on a chunk boundary.
+   * so this lands on a chunk boundary — or the selection held sibling rows,
+   * which are never written by a bulk run.
    */
   readonly attempted: number;
   readonly succeeded: number;
@@ -548,7 +616,8 @@ export interface BulkSummary {
   readonly noop: number;
   readonly failures: readonly BulkFailure[];
   /**
-   * The tasks the run never reached. Empty unless {@link cancelled}.
+   * The tasks the run never reached: the run was cancelled first, or the task
+   * is a sibling-worktree row, which bulk runs skip (0f.6). Empty otherwise.
    *
    * `succeeded + failures.length + untouched.length === requested` is the
    * invariant that makes this summary complete: every task the user selected is
@@ -921,6 +990,17 @@ export class TasksStore {
   } | null = null;
 
   /**
+   * The worktree the open task was read from, when it is a sibling row
+   * (0f.3). Kept so the open task's later reads and writes still go to that
+   * worktree when a refetched board no longer carries its row; a board row
+   * for the id always wins (see {@link taskWorktree}). Cleared on close.
+   */
+  private openWorktree: {
+    readonly taskId: string;
+    readonly worktree: TaskWorktreeRef;
+  } | null = null;
+
+  /**
    * The message a detail load last wrote into {@link _error}, or `null`. The
    * store has one error slot; this marks whether its current content belongs
    * to a detail load, so the next detail request can clear its own stale
@@ -1101,6 +1181,19 @@ export class TasksStore {
   public readonly allTasks = computed<readonly TaskSpecSummary[]>(() => {
     const columns = this._columns();
     return TASK_STATUSES.flatMap((status) => columns[status]);
+  });
+
+  /**
+   * Ids of the board's sibling rows: tasks that live only in another worktree
+   * of the repository (0f.1). Bulk runs skip them, because a bulk write goes to
+   * the open root and 0f.6 keeps sibling rows out of open-root batches.
+   */
+  public readonly siblingTaskIds = computed<ReadonlySet<string>>(() => {
+    const ids = new Set<string>();
+    for (const task of this.allTasks()) {
+      if (task.worktree !== undefined) ids.add(task.id);
+    }
+    return ids;
   });
 
   /**
@@ -1702,11 +1795,16 @@ export class TasksStore {
     // This request now owns the detail error: a previous detail failure (for
     // this task or another) must not stay on screen once a newer load starts.
     this.clearDetailError();
+    // A sibling row is read from its own worktree (0f.3): `tasks:get` and the
+    // folder reads that follow carry the worktree path, never the open root.
+    const worktree = this.taskWorktree(taskId);
+    this.openWorktree = worktree === undefined ? null : { taskId, worktree };
+    const rootParam = this.taskRootParam(taskId);
     // Opening a different task must not leave the previous one's plan expanded
     // underneath the new task's heading. Cleared unconditionally: re-opening
     // the SAME task is a re-read, and it is cheaper to reopen a document than
     // to reason about when the old content is still the right content.
-    this.folder.selectTask(taskId, this.workspaceParam().workspaceRoot);
+    this.folder.selectTask(taskId, rootParam.workspaceRoot);
     this._selectedTaskId.set(taskId);
     // Drop the previous task's detail before awaiting, so no outcome of this
     // request (including a rejected RPC) can leave task A's detail rendered
@@ -1716,7 +1814,7 @@ export class TasksStore {
     try {
       const result = await this.rpc.call('tasks:get', {
         taskId,
-        ...this.workspaceParam(),
+        ...rootParam,
       });
       if (seq !== this.detailReqSeq) return;
       if (result.isSuccess() && result.data) {
@@ -1737,6 +1835,7 @@ export class TasksStore {
     // switch, which funnels through here).
     this.detailReqSeq++;
     this.pendingRestore = null;
+    this.openWorktree = null;
     this._selectedTaskId.set(null);
     this._taskDetail.set(null);
     this._detailLoading.set(false);
@@ -2066,7 +2165,8 @@ export class TasksStore {
     const detail = this._taskDetail();
     if (!detail || !isOpenableRootFile(detail, file)) return;
 
-    const root = this.appState.workspaceInfo()?.path;
+    const root =
+      this.taskWorktree(detail.id)?.path ?? this.appState.workspaceInfo()?.path;
     if (!root) {
       this._error.set('Cannot open file — no workspace root is available.');
       return;
@@ -2574,12 +2674,23 @@ export class TasksStore {
     if (this._bulk() !== null) return;
     const ids = [...this._selection()];
     if (ids.length === 0) return;
+    // Sibling rows are never written by a bulk run: the run writes the open
+    // root, and 0f.6 keeps sibling rows out of open-root batches. They get no
+    // outcome below, so `settleBulk` reports them as "not attempted" and they
+    // stay selected.
+    const siblings = this.siblingTaskIds();
+    const writable = ids.filter((id) => !siblings.has(id));
 
     this._bulkRequest.set(null);
     this._bulkSummary.set(null);
     this._error.set(null);
     this.missedPush = false;
-    this._bulk.set({ operation, done: 0, total: ids.length, cancelled: false });
+    this._bulk.set({
+      operation,
+      done: 0,
+      total: writable.length,
+      cancelled: false,
+    });
 
     /**
      * Outcomes keyed by the SAME case-folded key the RPC boundary dedupes on
@@ -2593,9 +2704,9 @@ export class TasksStore {
     let attempted = 0;
 
     try {
-      for (let index = 0; index < ids.length; index += BULK_CHUNK_SIZE) {
+      for (let index = 0; index < writable.length; index += BULK_CHUNK_SIZE) {
         if (this._bulk()?.cancelled === true) break;
-        const chunk = ids.slice(index, index + BULK_CHUNK_SIZE);
+        const chunk = writable.slice(index, index + BULK_CHUNK_SIZE);
         // Replaced, not accumulated: chunks are issued strictly one at a time,
         // so the previous chunk is always finished by the time this runs.
         this._pending.set(new Set(chunk));
@@ -2729,8 +2840,9 @@ export class TasksStore {
     for (const taskId of ids) {
       const item = outcomes.get(taskId.toLowerCase());
       if (item === undefined) {
-        // Never attempted — the run stopped before reaching this chunk. It is
-        // recorded as its own group, not merged into the failures.
+        // Never attempted — the run stopped before reaching this chunk, or the
+        // task is a sibling row the run skips. It is recorded as its own
+        // group, not merged into the failures.
         nextSelection.add(taskId);
         untouched.push({ taskId, title: titles.get(taskId) ?? null });
         continue;
@@ -2848,6 +2960,31 @@ export class TasksStore {
   }
 
   /**
+   * The worktree a task's per-task actions must act on, or `undefined` for the
+   * open root (0f.3). A board row for the id decides: a sibling row carries
+   * its `worktree`, an open row none. With no row (a refetch that dropped it)
+   * the open task keeps the worktree it was read from.
+   */
+  private taskWorktree(taskId: string): TaskWorktreeRef | undefined {
+    const row = this.allTasks().find((task) => task.id === taskId);
+    if (row !== undefined) return row.worktree;
+    const open = this.openWorktree;
+    return open !== null && open.taskId === taskId ? open.worktree : undefined;
+  }
+
+  /**
+   * `{ workspaceRoot }` for a PER-TASK call: the sibling worktree's path for a
+   * sibling row (the host admits it through `resolveTaskRoot`), otherwise the
+   * open workspace exactly as {@link workspaceParam}.
+   */
+  private taskRootParam(taskId: string): { workspaceRoot?: string } {
+    const worktree = this.taskWorktree(taskId);
+    return worktree === undefined
+      ? this.workspaceParam()
+      : { workspaceRoot: worktree.path };
+  }
+
+  /**
    * Serialize writes to ONE carrier: `op` runs only after every write already
    * queued for `taskId` has settled.
    *
@@ -2934,7 +3071,7 @@ export class TasksStore {
         // the wire, and a `labels` patch for a task this store has never seen
         // has no belief to state.
         ...(expectLabels === undefined ? {} : { expectLabels }),
-        ...this.workspaceParam(),
+        ...this.taskRootParam(taskId),
       });
     } catch (error: unknown) {
       const message =
@@ -2955,6 +3092,16 @@ export class TasksStore {
     if (!data.success) {
       this._error.set(data.error?.message ?? 'Failed to update task metadata');
       return data;
+    }
+
+    // A sibling write answers with the row's worktree. Remembered for the open
+    // task so its re-read below stays in that worktree even if the refetched
+    // board has not caught up with it yet.
+    if (
+      data.task?.worktree !== undefined &&
+      this._selectedTaskId() === taskId
+    ) {
+      this.openWorktree = { taskId, worktree: data.task.worktree };
     }
 
     if (reload) {
@@ -3287,8 +3434,21 @@ export class TasksStore {
   /** Snapshot RPC board data into a cache slice (all six keys guaranteed). */
   private toSlice(data: TasksBoardResult): BoardSlice {
     const normalized = emptyColumns();
+    const openIds = new Set<string>();
     for (const status of TASK_STATUSES) {
       normalized[status] = (data.columns[status] ?? []).map(withRelationArrays);
+      for (const task of normalized[status]) openIds.add(task.id);
+    }
+    // Sibling rows (0f.1) join their status column after the open rows. An
+    // older host omits `siblings`: that is "no siblings". An id the open root
+    // also holds stays the open row (0f.2), so a sibling never duplicates it.
+    const siblings: unknown = data.siblings;
+    if (Array.isArray(siblings)) {
+      for (const row of siblings) {
+        if (!isRoutableSiblingRow(row) || openIds.has(row.id)) continue;
+        openIds.add(row.id);
+        normalized[row.status].push(withRelationArrays(row));
+      }
     }
     const excluded = readExcludedFolders(data);
     return {

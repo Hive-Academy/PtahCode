@@ -12,7 +12,9 @@ import {
   AlertTriangle,
   CircleDashed,
   CircleX,
+  Copy,
   CornerLeftUp,
+  GitBranch,
   GitPullRequest,
   LucideAngularModule,
   MessagesSquare,
@@ -127,6 +129,12 @@ function todoSummary(session: TaskLinkedSession): string {
 
 /** A PR URL rendered as a link must be http(s); anything else is not linked. */
 const HTTP_URL = /^https?:\/\//i;
+
+/** Last segment of a worktree path, either separator, trailing ones ignored. */
+function worktreeFolderName(path: string): string {
+  const segments = path.split(/[\\/]+/).filter((part) => part !== '');
+  return segments[segments.length - 1] ?? path;
+}
 
 /**
  * Presentational task card. `@Input`/`@Output` for everything the board owns;
@@ -442,6 +450,69 @@ const HTTP_URL = /^https?:\/\//i;
           [duplicates]="task().duplicates"
           [mergedEvidence]="task().mergedEvidence"
         />
+
+        <!-- Worktree markers (0f.1, 0f.2; design-spec 3.4). Neutral outline
+             badges, non-interactive: info ink fails AA on the hover surface.
+             A sibling row names the branch it lives on; an open row with
+             copies elsewhere says how many. The title, repeated as the
+             accessible name, says where and what the card's actions act on. -->
+        @if (worktreeBadge() || siblingCopiesBadge()) {
+          <div
+            class="flex flex-wrap items-center gap-1 min-w-0"
+            data-testid="task-card-worktree-row"
+          >
+            @if (worktreeBadge(); as badge) {
+              <span
+                ptahBadge
+                tone="neutral"
+                size="xs"
+                appearance="outline"
+                class="gap-0.5 max-w-full text-base-content"
+                role="note"
+                data-testid="task-card-worktree"
+                [title]="badge.title"
+                [attr.aria-label]="badge.title"
+              >
+                <lucide-angular
+                  [img]="GitBranchIcon"
+                  class="w-2.5 h-2.5 shrink-0"
+                  aria-hidden="true"
+                />
+                <span class="ptah-badge-text font-mono" aria-hidden="true">{{
+                  badge.text
+                }}</span>
+              </span>
+            }
+            @if (siblingCopiesBadge(); as badge) {
+              <span
+                ptahBadge
+                tone="neutral"
+                size="xs"
+                appearance="outline"
+                class="gap-0.5 text-base-content"
+                role="note"
+                data-testid="task-card-sibling-copies"
+                [title]="badge.title"
+                [attr.aria-label]="badge.title"
+              >
+                <lucide-angular
+                  [img]="CopyIcon"
+                  class="w-2.5 h-2.5 shrink-0"
+                  aria-hidden="true"
+                />
+                <span aria-hidden="true"
+                  >also in
+                  <span
+                    class="tabular-nums"
+                    data-testid="task-card-sibling-copies-count"
+                    >{{ badge.count }}</span
+                  >
+                  {{ badge.count === 1 ? 'worktree' : 'worktrees' }}</span
+                >
+              </span>
+            }
+          </div>
+        }
 
         <!-- Label chips. Colour is hashed from the label text and is never the
              sole carrier of meaning — every chip renders the text the author
@@ -1113,6 +1184,56 @@ export class TaskCardComponent {
   protected readonly CircleDashedIcon = CircleDashed;
   protected readonly MessagesSquareIcon = MessagesSquare;
   protected readonly GitPullRequestIcon = GitPullRequest;
+  protected readonly GitBranchIcon = GitBranch;
+  protected readonly CopyIcon = Copy;
+
+  /**
+   * The sibling-row marker (0f.1): set only when the row lives in another
+   * worktree. The badge shows the branch, or the worktree folder name when
+   * the worktree has a detached HEAD.
+   */
+  protected readonly worktreeBadge = computed<{
+    readonly text: string;
+    readonly title: string;
+  } | null>(() => {
+    const worktree = this.task().worktree;
+    if (worktree === undefined) return null;
+    const where =
+      worktree.branch === null
+        ? `Lives in worktree ${worktree.path} (detached HEAD).`
+        : `Lives in worktree ${worktree.path} on branch ${worktree.branch}.`;
+    return {
+      text: worktree.branch ?? worktreeFolderName(worktree.path),
+      title: `${where} Opening, editing and status changes act on that worktree.`,
+    };
+  });
+
+  /**
+   * The "also in N worktrees" badge (0f.2): the open-root row of a task that
+   * other worktrees also hold. The title lists every copy.
+   */
+  protected readonly siblingCopiesBadge = computed<{
+    readonly count: number;
+    readonly title: string;
+  } | null>(() => {
+    const copies = this.task().siblingCopies ?? [];
+    if (copies.length === 0) return null;
+    const places = copies
+      .map((copy) =>
+        copy.branch === null
+          ? `${copy.path} (detached HEAD)`
+          : `${copy.path} (branch ${copy.branch})`,
+      )
+      .join('; ');
+    const lead =
+      copies.length === 1
+        ? `A copy also exists in ${places}.`
+        : `Copies also exist in: ${places}.`;
+    return {
+      count: copies.length,
+      title: `${lead} This card shows the copy in this checkout.`,
+    };
+  });
 
   protected statusLabel(status: TaskStatus): string {
     return TASK_STATUS_LABELS[status];
@@ -1143,9 +1264,12 @@ export class TaskCardComponent {
   protected readonly outcomeTitle = computed(() => {
     const outcome = this.bulkOutcome();
     if (outcome === null) return '';
-    return outcome === 'failed'
-      ? `The last bulk change was refused for ${this.task().id}. It is still selected — see the summary above for the reason.`
-      : `The last bulk change never reached ${this.task().id} — it was cancelled first, so nothing was written. It is still selected.`;
+    if (outcome === 'failed') {
+      return `The last bulk change was refused for ${this.task().id}. It is still selected — see the summary above for the reason.`;
+    }
+    return this.task().worktree === undefined
+      ? `The last bulk change never reached ${this.task().id} — it was cancelled first, so nothing was written. It is still selected.`
+      : `The last bulk change skipped ${this.task().id} — it lives in another worktree and bulk changes only write this checkout, so nothing was written. It is still selected.`;
   });
 
   protected readonly selectAriaLabel = computed(() =>
