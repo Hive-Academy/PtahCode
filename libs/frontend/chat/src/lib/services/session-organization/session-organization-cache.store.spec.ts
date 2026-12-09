@@ -344,4 +344,162 @@ describe('SessionOrganizationCache', () => {
     await settle();
     expect(call).not.toHaveBeenCalled();
   });
+
+  describe('refreshOrganization (TASK_2026_2435 Bug A, R2-1)', () => {
+    it('sends refreshTaskLinks: true and supersedes a stale loaded session:list row', async () => {
+      const stale = organization({ worktreePath: '/wt/stale', branch: 'old' });
+      const fresh = organization({ worktreePath: '/wt/fresh', branch: 'new' });
+      sessions.set([row(A, stale)]);
+      const view = cache.organizationFor(A);
+      TestBed.tick();
+      await settle();
+      expect(view()).toBe(stale);
+
+      call.mockResolvedValueOnce(okRead(fresh));
+      const outcome = await cache.refreshOrganization(A);
+
+      expect(call).toHaveBeenCalledWith('session:getOrganization', {
+        sessionId: A,
+        refreshTaskLinks: true,
+      });
+      expect(outcome).toEqual({ kind: 'applied', summary: fresh });
+      expect(view()).toBe(fresh);
+    });
+
+    it('treats a null summary as applied and supersedes a stale loaded row with null', async () => {
+      const stale = organization({ worktreePath: '/wt/stale' });
+      sessions.set([row(A, stale)]);
+      const view = cache.organizationFor(A);
+      expect(view()).toBe(stale);
+
+      call.mockResolvedValueOnce(notFound());
+      const outcome = await cache.refreshOrganization(A);
+
+      expect(outcome).toEqual({ kind: 'applied', summary: null });
+      expect(view()).toBeNull();
+    });
+
+    it('invalidates the override when a subsequent session:list reload arrives', async () => {
+      const stale = organization({ branch: 'stale' });
+      const refreshed = organization({ branch: 'refreshed' });
+      const fromList = organization({ branch: 'from-list' });
+      sessions.set([row(A, stale)]);
+      const view = cache.organizationFor(A);
+
+      call.mockResolvedValueOnce(okRead(refreshed));
+      await cache.refreshOrganization(A);
+      expect(view()).toBe(refreshed);
+
+      sessions.set([row(A, fromList)]);
+      expect(view()).toBe(fromList);
+    });
+
+    it('invalidates the override when a session:organizationChanged push arrives', async () => {
+      const stale = organization({ branch: 'stale' });
+      const refreshed = organization({ branch: 'refreshed' });
+      sessions.set([row(A, stale)]);
+      const view = cache.organizationFor(A);
+
+      call.mockResolvedValueOnce(okRead(refreshed));
+      await cache.refreshOrganization(A);
+      expect(view()).toBe(refreshed);
+
+      cache.onOrganizationChanged([A]);
+      expect(view()).toBe(stale);
+    });
+
+    it('returns superseded and drops the write if a session:list reload arrives while in flight', async () => {
+      const initial = organization({ branch: 'initial' });
+      const newerList = organization({ branch: 'newer-list' });
+      const staleRefresh = organization({ branch: 'stale-refresh' });
+      sessions.set([row(A, initial)]);
+      const view = cache.organizationFor(A);
+
+      const pending = deferred<Read>();
+      call.mockReturnValueOnce(pending.promise);
+      const refreshing = cache.refreshOrganization(A);
+
+      sessions.set([row(A, newerList)]);
+      pending.resolve(okRead(staleRefresh));
+      const outcome = await refreshing;
+
+      expect(outcome).toEqual({ kind: 'superseded' });
+      expect(view()).toBe(newerList);
+    });
+
+    it('returns superseded and drops the write if a push arrives while in flight', async () => {
+      const initial = organization({ branch: 'initial' });
+      const pushed = organization({ branch: 'pushed' });
+      const staleRefresh = organization({ branch: 'stale-refresh' });
+      call.mockResolvedValueOnce(okRead(initial));
+      const view = cache.organizationFor(B);
+      await settle();
+      expect(view()).toBe(initial);
+
+      const pendingRefresh = deferred<Read>();
+      call
+        .mockReturnValueOnce(pendingRefresh.promise)
+        .mockResolvedValueOnce(okRead(pushed));
+      const refreshing = cache.refreshOrganization(B);
+
+      cache.onOrganizationChanged([B]);
+      await settle();
+      expect(view()).toBe(pushed);
+
+      pendingRefresh.resolve(okRead(staleRefresh));
+      const outcome = await refreshing;
+
+      expect(outcome).toEqual({ kind: 'superseded' });
+      expect(view()).toBe(pushed);
+    });
+
+    it('returns superseded for an older in-flight refresh when a newer refresh starts', async () => {
+      const initial = organization({ branch: 'initial' });
+      const older = organization({ branch: 'older' });
+      const newer = organization({ branch: 'newer' });
+      sessions.set([row(A, initial)]);
+      const view = cache.organizationFor(A);
+
+      const first = deferred<Read>();
+      const second = deferred<Read>();
+      call.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+
+      const firstPromise = cache.refreshOrganization(A);
+      const secondPromise = cache.refreshOrganization(A);
+
+      second.resolve(okRead(newer));
+      expect(await secondPromise).toEqual({ kind: 'applied', summary: newer });
+      expect(view()).toBe(newer);
+
+      first.resolve(okRead(older));
+      expect(await firstPromise).toEqual({ kind: 'superseded' });
+      expect(view()).toBe(newer);
+    });
+
+    it('returns failed and preserves last usable data on RPC failure or transport error', async () => {
+      const good = organization({ branch: 'good' });
+      sessions.set([row(A, good)]);
+      const view = cache.organizationFor(A);
+
+      call.mockResolvedValueOnce(
+        new RpcResult<SessionGetOrganizationResult>(false, undefined, 'host boom'),
+      );
+      const rpcFailed = await cache.refreshOrganization(A);
+      expect(rpcFailed).toEqual({ kind: 'failed', error: 'host boom' });
+      expect(view()).toBe(good);
+
+      call.mockRejectedValueOnce(new Error('transport down'));
+      const transportFailed = await cache.refreshOrganization(A);
+      expect(transportFailed).toEqual({ kind: 'failed', error: 'transport down' });
+      expect(view()).toBe(good);
+      expect(logger.warn).toHaveBeenCalledTimes(2);
+    });
+
+    it('fails without calling RPC when organization is unavailable', async () => {
+      organizationAvailable.set(false);
+      const outcome = await cache.refreshOrganization(A);
+      expect(outcome.kind).toBe('failed');
+      expect(call).not.toHaveBeenCalled();
+    });
+  });
 });

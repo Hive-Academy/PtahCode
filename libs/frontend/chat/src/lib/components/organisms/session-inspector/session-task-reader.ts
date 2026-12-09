@@ -17,6 +17,7 @@ import {
   rpcCall,
 } from '@ptah-extension/core';
 import {
+  CARRIER_FILE,
   isDocFile,
   isReadableTaskFolderMarkdownName,
   type SessionTaskLinkResolution,
@@ -36,23 +37,46 @@ import { SessionOrganizationCache } from '../../../services/session-organization
 import type { SectionState } from '../../../services/session-inspector';
 import { normalizeWorkspaceRoot } from '../../../services/workspace-root';
 
-/** The lead task as the host resolved it (TASK_2026_2412 0f-S1). */
+/** The lead task as the host resolved it (TASK_2026_2412 0f-S1, TASK_2026_2435). */
 export interface TaskSectionLead {
   readonly taskId: string;
   /** True only when the host searched every checkout and found no folder. */
   readonly missing: boolean;
+  /** Present on confirmed misses when the host reported eligible worktrees checked (`0` vs `N` vs omitted). */
+  readonly searchedWorktrees?: number;
   /** Where the host found the folder; null when it is missing or unresolved. */
   readonly resolution: SessionTaskLinkResolution | null;
 }
+
+/** Classification of a `{ digest: null }` response after inspecting the same root (Bug B / R2-3). */
+export type TaskNullDigestOutcome =
+  | 'carrier-missing'
+  | 'folder-present-digest-null'
+  | 'listing-missing'
+  | 'listing-unreadable'
+  | 'listing-rejected'
+  | 'listing-too-many'
+  | 'listing-failed';
+
+/** Settled outcome of an explicit user-triggered `recheck()` call (Bug A / R2-1). */
+export type TaskRecheckOutcome =
+  | 'loaded'
+  | 'carrier-missing'
+  | 'absent'
+  | 'error'
+  | 'failed'
+  | 'superseded'
+  | 'unlinked'
+  | 'ignored';
 
 export interface TaskSectionData {
   readonly lead: TaskSectionLead;
   readonly digest: TaskDigest | null;
   readonly task: TaskDigest['task'] | null;
-  /** File names from the digest or an independent folder listing when the digest fails. */
+  /** File names from the digest or an independent folder listing when the digest fails or is null. */
   readonly documents: readonly string[];
-  /** @deprecated The digest does not provide a workflow stage. */
-  readonly stage: null;
+  /** Non-null only when `tasks:getDigest` succeeded with `{ digest: null }`. */
+  readonly nullDigestOutcome: TaskNullDigestOutcome | null;
   readonly related: readonly {
     readonly taskId: string;
     readonly title: string | null;
@@ -111,7 +135,16 @@ function resolveLink(
   };
 }
 
-function sameResolution(
+function sameStringArray(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  return a.every((item, index) => item === b[index]);
+}
+
+function sameDisplayResolution(
   a: SessionTaskLinkResolution | undefined,
   b: SessionTaskLinkResolution | undefined,
 ): boolean {
@@ -120,13 +153,20 @@ function sameResolution(
   return (
     a.resolvedFrom === b.resolvedFrom &&
     a.branch === b.branch &&
-    // `searchedWorktrees` is not compared: it is not shown and does not change
-    // what is read, so a change in it alone must not re-read the digest.
+    a.searchedWorktrees === b.searchedWorktrees &&
+    a.otherWorktreeCount === b.otherWorktreeCount &&
+    sameStringArray(a.otherWorktrees, b.otherWorktrees) &&
     normalizeWorkspaceRoot(a.root) === normalizeWorkspaceRoot(b.root)
   );
 }
 
-function sameLink(a: TaskLink | null, b: TaskLink | null): boolean {
+/**
+ * Full display equality for `link()`: any display metadata change
+ * (`searchedWorktrees`, `otherWorktreeCount`, `otherWorktrees`, `branch`,
+ * `resolvedFrom`, `related`) emits a new `link()` so `state().data.lead`
+ * updates immediately.
+ */
+function sameDisplayLink(a: TaskLink | null, b: TaskLink | null): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
   return (
@@ -134,9 +174,27 @@ function sameLink(a: TaskLink | null, b: TaskLink | null): boolean {
       normalizeWorkspaceRoot(b.workspaceRoot ?? '') &&
     a.lead.taskId === b.lead.taskId &&
     a.lead.missing === b.lead.missing &&
-    sameResolution(a.lead.resolution, b.lead.resolution) &&
+    a.lead.searchedWorktrees === b.lead.searchedWorktrees &&
+    sameDisplayResolution(a.lead.resolution, b.lead.resolution) &&
     a.related.length === b.related.length &&
     a.related.every((task, i) => task.taskId === b.related[i].taskId)
+  );
+}
+
+/**
+ * Digest request target equality: display-only metadata changes
+ * (`searchedWorktrees`, `otherWorktreeCount`, `otherWorktrees`, `branch`,
+ * `resolvedFrom`, `related`) compare equal so they never trigger redundant
+ * `tasks:getDigest` RPCs or invalidate the preview cache.
+ */
+function sameDigestTarget(a: TaskLink | null, b: TaskLink | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    normalizeWorkspaceRoot(a.workspaceRoot ?? '') ===
+      normalizeWorkspaceRoot(b.workspaceRoot ?? '') &&
+    a.lead.taskId === b.lead.taskId &&
+    a.lead.missing === b.lead.missing
   );
 }
 
@@ -193,6 +251,8 @@ export class SessionTaskReader {
   } | null>(null);
   private readonly _openError = signal<TaskDocumentOpenError | null>(null);
   private readonly _preview = signal<TaskDocumentPreview | null>(null);
+  private readonly _rechecking = signal(false);
+  private readonly _recheckError = signal<string | null>(null);
   readonly preview = computed(() => {
     const link = this.link();
     return (link ? linkKey(link) : null) === this.previewTaskKey ? this._preview() : null;
@@ -202,6 +262,17 @@ export class SessionTaskReader {
   private previewSequence = 0;
   private previewTaskKey: string | null = null;
 
+  private activeAttemptToken = 0;
+  private activeContextKey: string | null = null;
+  private activeRecheckToken: number | null = null;
+  private recheckHandledTarget: {
+    readonly token: number;
+    readonly key: string;
+    readonly missing: boolean;
+  } | null = null;
+  private readSequence = 0;
+  private inFlightReadSeq: number | null = null;
+  private normalSwitchPending = false;
   private inFlight = false;
   private dirty = false;
   private destroyed = false;
@@ -212,6 +283,29 @@ export class SessionTaskReader {
   /** Whether documents can be opened in this host. */
   readonly canOpen = this.opener !== null;
   readonly openError = this._openError.asReadonly();
+  readonly rechecking = this._rechecking.asReadonly();
+  readonly recheckError = this._recheckError.asReadonly();
+
+  private readonly context = computed<{
+    readonly tabId: string;
+    readonly sessionId: string;
+  } | null>(
+    () => {
+      const tabId = this.tabIdSource()?.();
+      if (!tabId) return null;
+      const found = this.tabs.findTabByIdAcrossWorkspaces(tabId);
+      const sessionId = found?.tab.claudeSessionId;
+      return sessionId ? { tabId, sessionId } : null;
+    },
+    {
+      equal: (a, b) =>
+        a === b ||
+        (a !== null &&
+          b !== null &&
+          a.tabId === b.tabId &&
+          a.sessionId === b.sessionId),
+    },
+  );
 
   readonly link = computed<TaskLink | null>(
     () => {
@@ -231,8 +325,13 @@ export class SessionTaskReader {
         found.workspacePath ?? this.appState.workspaceInfo()?.path ?? null,
       );
     },
-    { equal: sameLink },
+    { equal: sameDisplayLink },
   );
+
+  /** Only emits when the digest target (`workspaceRoot`, `taskId`, `missing`) changes. */
+  private readonly digestTarget = computed<TaskLink | null>(() => this.link(), {
+    equal: sameDigestTarget,
+  });
 
   /** Section state; `null` while the link is unknown (no section, D27). */
   readonly state = computed<SectionState<TaskSectionData> | null>(() => {
@@ -241,8 +340,9 @@ export class SessionTaskReader {
     const held = this.result();
     if (held && held.key === linkKey(link)) {
       if (!held.state.data) return held.state;
-      // Lead and related come from the link, so a resolution change that
-      // keeps the root (main -> main-worktree-removed) still shows.
+      // Lead and related come from the link, so display-only metadata changes
+      // (searchedWorktrees, otherWorktreeCount, branch, resolvedFrom) show
+      // immediately without re-reading the digest.
       return {
         ...held.state,
         data: {
@@ -256,11 +356,26 @@ export class SessionTaskReader {
   });
 
   constructor() {
-    // Re-read on every change of the resolved link (lead, root).
+    // Re-read on every change of the tab/session context or digest target
+    // (lead, root, missing). Display-only metadata updates bypass this effect.
     effect(() => {
-      const link = this.link();
-      const key = link ? linkKey(link) : null;
-      if (key !== this.previewTaskKey) {
+      const ctx = this.context();
+      const ctxKey = ctx ? `${ctx.tabId}\0${ctx.sessionId}` : null;
+      const target = this.digestTarget();
+      const key = target ? linkKey(target) : null;
+      const contextChanged = ctxKey !== this.activeContextKey;
+
+      if (contextChanged) {
+        this.activeContextKey = ctxKey;
+        this.activeAttemptToken++;
+        this.activeRecheckToken = null;
+        this.recheckHandledTarget = null;
+        this._rechecking.set(false);
+        this._recheckError.set(null);
+      }
+
+      const targetKeyChanged = key !== this.previewTaskKey;
+      if (targetKeyChanged || contextChanged) {
         this.previewTaskKey = key;
         this.closePreview();
         this._openError.set(null);
@@ -270,7 +385,40 @@ export class SessionTaskReader {
           this.refreshTimer = null;
         }
       }
-      if (link) untracked(() => void this.read());
+
+      if (!target) {
+        if (!contextChanged) {
+          this.activeAttemptToken++;
+          this.activeRecheckToken = null;
+          this.recheckHandledTarget = null;
+          this._rechecking.set(false);
+          this._recheckError.set(null);
+        }
+        return;
+      }
+
+      const handled = this.recheckHandledTarget;
+      if (
+        handled &&
+        handled.token === this.activeAttemptToken &&
+        handled.key === key &&
+        handled.missing === target.lead.missing
+      ) {
+        this.recheckHandledTarget = null;
+        return;
+      }
+
+      if (!contextChanged) {
+        this.activeAttemptToken++;
+        this.activeRecheckToken = null;
+        this._rechecking.set(false);
+        this._recheckError.set(null);
+      }
+
+      untracked(() => {
+        if (this.inFlight) this.normalSwitchPending = true;
+        void this.read();
+      });
     });
 
     // Live refresh on `tasks:changed` for this workspace and task folder.
@@ -352,6 +500,103 @@ export class SessionTaskReader {
     void this.read();
   }
 
+  /**
+   * Session-scoped fresh task-link resolution + single forced digest read
+   * (TASK_2026_2435 Bug A, §8.1 R2-1).
+   */
+  async recheck(): Promise<TaskRecheckOutcome> {
+    if (this.destroyed || this._rechecking()) return 'ignored';
+    const ctx = untracked(this.context);
+    if (!ctx) return 'ignored';
+    const { tabId: targetTabId, sessionId: targetSessionId } = ctx;
+    const prevTarget = untracked(this.digestTarget);
+
+    // Advance ownership at click time so any older in-flight digest or fallback
+    // listing settling during this Re-check is dropped cleanly (R2-1 #2, #4).
+    const token = ++this.activeAttemptToken;
+    this.activeRecheckToken = token;
+    this.recheckHandledTarget = null;
+    this.dirty = false;
+    this.normalSwitchPending = false;
+    this._rechecking.set(true);
+    this._recheckError.set(null);
+
+    const refreshResult =
+      await this.organizationCache.refreshOrganization(targetSessionId);
+
+    if (!this.isRecheckCurrent(token, targetTabId, targetSessionId)) {
+      return 'superseded';
+    }
+
+    if (refreshResult.kind === 'superseded') {
+      this.activeRecheckToken = null;
+      this._rechecking.set(false);
+      return 'superseded';
+    }
+
+    if (refreshResult.kind === 'failed') {
+      this.activeRecheckToken = null;
+      this._rechecking.set(false);
+      this._recheckError.set('Could not re-check task folder. Try again.');
+      return 'failed';
+    }
+
+    // `applied`: recompute link synchronously from the fresh override.
+    const nextLink = untracked(this.link);
+    if (!nextLink) {
+      this.activeRecheckToken = null;
+      this.recheckHandledTarget = null;
+      this.previewTaskKey = null;
+      this.closePreview();
+      this._openError.set(null);
+      this.result.set(null);
+      this._rechecking.set(false);
+      return 'unlinked';
+    }
+
+    const nextKey = linkKey(nextLink);
+    if (nextKey !== this.previewTaskKey) {
+      this.previewTaskKey = nextKey;
+      this.closePreview();
+      this._openError.set(null);
+      this.result.set(null);
+      if (this.refreshTimer !== null) {
+        clearTimeout(this.refreshTimer);
+        this.refreshTimer = null;
+      }
+    }
+    if (!sameDigestTarget(prevTarget, nextLink)) {
+      this.recheckHandledTarget = {
+        token,
+        key: nextKey,
+        missing: nextLink.lead.missing,
+      };
+    }
+
+    // Force exactly ONE digest read on the returned root even when the link
+    // compares equal (R2-1 #3).
+    await this.read(false, {
+      attemptToken: token,
+      forceLink: nextLink,
+      force: true,
+    });
+
+    if (!this.isRecheckCurrent(token, targetTabId, targetSessionId)) {
+      return 'superseded';
+    }
+    this.activeRecheckToken = null;
+    this._rechecking.set(false);
+
+    const settled = untracked(this.state);
+    if (!settled) return 'unlinked';
+    if (settled.status === 'ready') return 'loaded';
+    if (settled.status === 'error') return 'error';
+    if (settled.data?.nullDigestOutcome === 'carrier-missing') {
+      return 'carrier-missing';
+    }
+    return 'absent';
+  }
+
   closePreview(): void {
     this.previewSequence++;
     this._preview.set(null);
@@ -430,13 +675,14 @@ export class SessionTaskReader {
     }
 
     const key = linkKey(link);
+    const openToken = this.activeAttemptToken;
     this._openError.set(null);
     try {
       const response = await rpcCall<TasksReadFolderMarkdownResult>(this.vscode, 'tasks:readFolderMarkdown', {
         workspaceRoot: root, taskId, file,
       });
       if (this.destroyed) return;
-      if (!this.isCurrent(key, link) || this.state()?.status === 'unknown') {
+      if (!this.isTokenCurrent(openToken, key) || !this.isStateOpenable()) {
         this._openError.set({ file, reason: 'stale' });
         return;
       }
@@ -462,12 +708,21 @@ export class SessionTaskReader {
     } catch (error: unknown) {
       if (this.destroyed) return;
       this.logger.error('SessionTaskReader', 'Could not open a task document', error instanceof Error ? error : new Error(String(error)));
-      const current = this.isCurrent(key, link) && this.state()?.status !== 'unknown';
+      const current = this.isTokenCurrent(openToken, key) && this.isStateOpenable();
       this._openError.set({ file, reason: current ? 'unavailable' : 'stale' });
     }
   }
 
+  private isStateOpenable(): boolean {
+    const state = this.state();
+    if (!state) return false;
+    if (state.status !== 'unknown') return true;
+    const outcome = state.data?.nullDigestOutcome;
+    return outcome === 'carrier-missing' || outcome === 'folder-present-digest-null';
+  }
+
   private openableTaskId(file: string): string | null {
+    if (!this.isStateOpenable()) return null;
     const data = this.state()?.data;
     if (!data || !isReadableTaskFolderMarkdownName(file)) return null;
     const openable = data.digest
@@ -476,13 +731,17 @@ export class SessionTaskReader {
     return openable ? data.lead.taskId : null;
   }
 
-  private sectionData(link: TaskLink, digest: TaskDigest | null): TaskSectionData {
+  private sectionData(
+    link: TaskLink,
+    digest: TaskDigest | null,
+    nullDigestOutcome: TaskNullDigestOutcome | null = null,
+  ): TaskSectionData {
     return {
       lead: this.leadOf(link),
       digest,
       task: digest?.task ?? null,
       documents: digest?.documents.map(document => document.name) ?? [],
-      stage: null,
+      nullDigestOutcome,
       related: this.relatedOf(link),
     };
   }
@@ -491,6 +750,9 @@ export class SessionTaskReader {
     return {
       taskId: link.lead.taskId,
       missing: link.lead.missing,
+      ...(link.lead.searchedWorktrees !== undefined
+        ? { searchedWorktrees: link.lead.searchedWorktrees }
+        : {}),
       resolution: link.lead.resolution ?? null,
     };
   }
@@ -534,14 +796,24 @@ export class SessionTaskReader {
    * re-selection, visibility) keeps the held state on screen instead of
    * showing it as loading.
    */
-  private async read(background = false): Promise<void> {
+  private async read(
+    background = false,
+    options?: {
+      readonly attemptToken?: number;
+      readonly forceLink?: TaskLink;
+      readonly force?: boolean;
+    },
+  ): Promise<void> {
     if (this.destroyed) return;
-    if (this.inFlight) {
+    const force = options?.force === true;
+    if (this.inFlight && !force) {
       this.dirty = true;
       return;
     }
-    const link = untracked(this.link);
+    const link = options?.forceLink ?? untracked(this.link);
     if (!link) return;
+    const myToken = options?.attemptToken ?? this.activeAttemptToken;
+    const myReadSeq = ++this.readSequence;
     const taskId = link.lead.taskId;
     const key = linkKey(link);
     const held = untracked(this.result);
@@ -549,6 +821,7 @@ export class SessionTaskReader {
       ? held.state.data
       : this.sectionData(link, null);
     this.inFlight = true;
+    this.inFlightReadSeq = myReadSeq;
     if (!(background && held?.key === key && held.state.status !== 'loading')) {
       this.result.set({ key, state: { status: 'loading', data } });
     }
@@ -558,59 +831,190 @@ export class SessionTaskReader {
         taskId,
       } satisfies TasksGetDigestParams;
       const response = await rpcCall<TasksGetDigestResult>(this.vscode, 'tasks:getDigest', params);
-      if (!this.isCurrent(key, link)) return;
+      if (!this.isTokenCurrent(myToken, key)) return;
       const digest = response.data?.digest;
       if (!response.success || digest === undefined ||
         (digest && (digest.task.id !== taskId || digest.task.folderName !== taskId))) {
-        await this.handleDigestFailure(key, link, data);
+        await this.handleDigestFailure(myToken, key, link, data);
         return;
       }
 
-      // A null digest means the folder is not at this root. Only the host's
-      // link resolution may call it missing everywhere (0f-S1.4), so `lead`
-      // keeps the host's answer and the section words the gap from it.
-      const next = this.sectionData(link, digest);
-      this.result.set({
-        key,
-        state: { status: digest ? 'ready' : 'unknown', data: next },
-      });
+      if (digest) {
+        const next = this.sectionData(link, digest);
+        this.result.set({
+          key,
+          state: { status: 'ready', data: next },
+        });
+      } else {
+        // `{ digest: null }`: inspect the same resolved root once to distinguish
+        // a carrierless folder (Bug B) from a confirmed miss, incomplete search,
+        // or listing failure (R2-3).
+        let outcome: TaskNullDigestOutcome | null = null;
+        let documents: readonly string[] = [];
+        if (link.workspaceRoot !== null) {
+          const inspected = await this.inspectNullDigestFolder(link);
+          if (!this.isTokenCurrent(myToken, key)) return;
+          outcome = inspected.outcome;
+          documents = inspected.documents;
+        }
+        const next: TaskSectionData = {
+          ...this.sectionData(link, null, outcome),
+          documents,
+        };
+        this.result.set({
+          key,
+          state: { status: 'unknown', data: next },
+        });
+      }
+
       const previewFile = this._preview()?.file;
       if (previewFile && !this.openableTaskId(previewFile)) {
         this.previewSequence++;
         this._preview.set({ file: previewFile, status: 'error', content: '', reason: 'not-openable' });
       }
     } catch (error: unknown) {
-      if (!this.isCurrent(key, link)) return;
+      if (!this.isTokenCurrent(myToken, key)) return;
       this.logger.error('SessionTaskReader', 'Could not load the task', error instanceof Error ? error : new Error(String(error)));
-      await this.handleDigestFailure(key, link, data);
+      await this.handleDigestFailure(myToken, key, link, data);
     } finally {
-      this.inFlight = false;
-      if (this.dirty && !this.destroyed) {
-        this.dirty = false;
-        void this.read();
+      if (this.inFlightReadSeq === myReadSeq) {
+        this.inFlight = false;
+        this.inFlightReadSeq = null;
+        // Drain `dirty` only when the attempt token owns the cleanup (or a normal
+        // link/tab switch queued behind this read with no active Re-check).
+        const tokenOwnsCleanup =
+          myToken === this.activeAttemptToken ||
+          (this.activeRecheckToken === null && this.normalSwitchPending);
+        if (this.dirty && !this.destroyed && tokenOwnsCleanup) {
+          this.dirty = false;
+          this.normalSwitchPending = false;
+          void this.read();
+        }
       }
     }
   }
 
-  private isCurrent(key: string, requestLink?: TaskLink): boolean {
-    const link = untracked(this.link);
-    return !this.destroyed && link !== null && linkKey(link) === key &&
-      (requestLink === undefined || link === requestLink);
+  private isRecheckCurrent(
+    token: number,
+    targetTabId: string,
+    targetSessionId: string,
+  ): boolean {
+    if (
+      this.destroyed ||
+      this.activeAttemptToken !== token ||
+      this.activeRecheckToken !== token
+    ) {
+      return false;
+    }
+    const ctx = untracked(this.context);
+    return (
+      ctx !== null &&
+      ctx.tabId === targetTabId &&
+      ctx.sessionId === targetSessionId
+    );
   }
 
-  private async handleDigestFailure(key: string, link: TaskLink, held: TaskSectionData): Promise<void> {
+  private isTokenCurrent(token: number, key: string): boolean {
+    const link = untracked(this.link);
+    return (
+      !this.destroyed &&
+      token === this.activeAttemptToken &&
+      link !== null &&
+      linkKey(link) === key
+    );
+  }
+
+  private isCurrent(key: string): boolean {
+    const link = untracked(this.link);
+    return !this.destroyed && link !== null && linkKey(link) === key;
+  }
+
+  private async handleDigestFailure(
+    token: number,
+    key: string,
+    link: TaskLink,
+    held: TaskSectionData,
+  ): Promise<void> {
     let data = held;
     // Without a digest the file list comes from a listing; list again so a
     // retry or refresh drops renamed files. A failed listing keeps the held list.
     if (held.digest === null) {
       const documents = await this.listFallbackDocuments(link);
-      if (!this.isCurrent(key, link)) return;
+      if (!this.isTokenCurrent(token, key)) return;
       if (documents !== null) data = { ...this.sectionData(link, null), documents };
     }
+    if (!this.isTokenCurrent(token, key)) return;
     this.result.set({
       key,
       state: { status: 'error', data, error: 'Could not load task details' },
     });
+  }
+
+  /** Inspect the resolved root after `{ digest: null }` to classify carrierless vs absent/error. */
+  private async inspectNullDigestFolder(link: TaskLink): Promise<{
+    readonly outcome: TaskNullDigestOutcome;
+    readonly documents: readonly string[];
+  }> {
+    const params = {
+      workspaceRoot: link.workspaceRoot ?? undefined,
+      taskId: link.lead.taskId,
+      directory: '',
+    } satisfies TasksListFolderEntriesParams;
+    try {
+      const response = await rpcCall<TasksListFolderEntriesResult>(
+        this.vscode,
+        'tasks:listFolderEntries',
+        params,
+      );
+      const listing = response.data;
+      if (
+        !response.success ||
+        !listing ||
+        listing.taskId !== params.taskId ||
+        listing.directory !== params.directory
+      ) {
+        return { outcome: 'listing-failed', documents: [] };
+      }
+      switch (listing.state) {
+        case 'ready': {
+          if (!Array.isArray(listing.entries)) {
+            return { outcome: 'listing-failed', documents: [] };
+          }
+          const hasCarrier = listing.entries.some(
+            (entry) => entry?.kind === 'file' && entry.name === CARRIER_FILE,
+          );
+          const documents = listing.entries
+            .filter(
+              (entry) =>
+                entry?.kind === 'file' &&
+                typeof entry.name === 'string' &&
+                isReadableTaskFolderMarkdownName(entry.name),
+            )
+            .map((entry) => entry.name);
+          return {
+            outcome: hasCarrier ? 'folder-present-digest-null' : 'carrier-missing',
+            documents,
+          };
+        }
+        case 'missing':
+          return { outcome: 'listing-missing', documents: [] };
+        case 'unreadable':
+          return { outcome: 'listing-unreadable', documents: [] };
+        case 'rejected':
+          return { outcome: 'listing-rejected', documents: [] };
+        case 'too_many':
+          return { outcome: 'listing-too-many', documents: [] };
+        default:
+          return { outcome: 'listing-failed', documents: [] };
+      }
+    } catch (error: unknown) {
+      this.logger.error(
+        'SessionTaskReader',
+        'Could not inspect the task folder after an empty digest',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      return { outcome: 'listing-failed', documents: [] };
+    }
   }
 
   /** Top-level readable Markdown names, or null when the listing failed. */

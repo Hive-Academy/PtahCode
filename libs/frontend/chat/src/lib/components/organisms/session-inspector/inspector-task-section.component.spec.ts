@@ -1,5 +1,6 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { AppStateManager } from '@ptah-extension/core';
 import {
   BATCHES_FILE,
   CARRIER_FILE,
@@ -9,6 +10,7 @@ import {
   type SessionTaskLinkResolution,
   type TaskDigest,
   type TaskDigestDocument,
+  type TaskStatus,
 } from '@ptah-extension/shared';
 import { PTAH_CLOCK, type PtahClock } from '@ptah-extension/ui';
 import type { SectionState } from '../../../services/session-inspector';
@@ -21,6 +23,8 @@ import {
   SessionTaskReader,
   type TaskDocumentOpenError,
   type TaskDocumentPreview,
+  type TaskNullDigestOutcome,
+  type TaskRecheckOutcome,
   type TaskSectionData,
 } from './session-task-reader';
 
@@ -73,13 +77,14 @@ const DOCUMENTS: TaskDigestDocument[] = [
 function taskData(
   digest: TaskDigest | null,
   documents = digest?.documents.map((doc) => doc.name) ?? [],
+  nullDigestOutcome: TaskNullDigestOutcome | null = null,
 ): TaskSectionData {
   return {
     lead: { taskId: TASK.id, missing: false, resolution: null },
     task: digest?.task ?? null,
-    stage: null,
     digest,
     documents,
+    nullDigestOutcome,
     related: [],
   };
 }
@@ -134,17 +139,25 @@ describe('InspectorTaskSectionComponent', () => {
   const state = signal<SectionState<TaskSectionData> | null>(null);
   const openError = signal<TaskDocumentOpenError | null>(null);
   const preview = signal<TaskDocumentPreview | null>(null);
+  const rechecking = signal(false);
+  const recheckError = signal<string | null>(null);
+  const setCurrentView = jest.fn();
   const reader = {
     state,
     canOpen: true,
     openError,
     preview,
+    rechecking,
+    recheckError,
     previewDocument: jest.fn((file: string) => {
       preview.set({ file, status: 'ready', content: 'Preview text' });
     }),
     closePreview: jest.fn(() => preview.set(null)),
     bind: jest.fn(),
     retry: jest.fn(),
+    recheck: jest.fn<Promise<TaskRecheckOutcome>, []>(() =>
+      Promise.resolve('absent'),
+    ),
     openDocument: jest.fn(),
   };
 
@@ -152,10 +165,13 @@ describe('InspectorTaskSectionComponent', () => {
     state.set(null);
     openError.set(null);
     preview.set(null);
+    rechecking.set(false);
+    recheckError.set(null);
     jest.clearAllMocks();
     TestBed.configureTestingModule({
       imports: [InspectorTaskSectionComponent],
       providers: [
+        { provide: AppStateManager, useValue: { setCurrentView } },
         {
           provide: PTAH_CLOCK,
           useValue: {
@@ -225,11 +241,30 @@ describe('InspectorTaskSectionComponent', () => {
     function absent(
       resolution: SessionTaskLinkResolution | null,
       missing: boolean,
+      options?: {
+        searchedWorktrees?: number;
+        nullDigestOutcome?: TaskNullDigestOutcome | null;
+        documents?: readonly string[];
+      },
     ): SectionState<TaskSectionData> {
-      const data = taskData(null);
+      const data = taskData(
+        null,
+        options?.documents ?? [],
+        options?.nullDigestOutcome ?? 'listing-missing',
+      );
       return {
         status: 'unknown',
-        data: { ...data, lead: { taskId: TASK.id, missing, resolution } },
+        data: {
+          ...data,
+          lead: {
+            taskId: TASK.id,
+            missing,
+            ...(options?.searchedWorktrees !== undefined
+              ? { searchedWorktrees: options.searchedWorktrees }
+              : {}),
+            resolution,
+          },
+        },
       };
     }
     const source = (root: HTMLElement) =>
@@ -251,14 +286,14 @@ describe('InspectorTaskSectionComponent', () => {
       );
       expect(root.textContent).toContain(TASK.title);
       expect(source(root)?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
-        'From worktree feat/x',
+        'feat/x',
       );
       expect(source(root)?.getAttribute('title')).toBe(WORKTREE);
       expect(source(root)?.querySelector('lucide-angular')).not.toBeNull();
     });
 
-    it('makes the worktree path reachable without hover (a11y)', () => {
-      const { root } = mount(
+    it('makes the worktree path reachable without hover and wraps without ellipsis (a11y)', () => {
+      const { root, click } = mount(
         resolved({
           resolvedFrom: 'worktree',
           root: WORKTREE,
@@ -266,19 +301,28 @@ describe('InspectorTaskSectionComponent', () => {
           searchedWorktrees: 2,
         }),
       );
-      const line = source(root);
+      const pill = source(root) as HTMLButtonElement | null;
       const detail = root.querySelector<HTMLElement>(
         '[data-testid="task-source-detail"]',
       );
-      expect(line?.getAttribute('tabindex')).toBe('0');
+      expect(pill?.tagName).toBe('BUTTON');
+      expect(pill?.getAttribute('aria-expanded')).toBe('false');
+      expect(pill?.getAttribute('aria-controls')).toBe(detail?.id);
       expect(detail?.textContent?.trim()).toBe(`Worktree path: ${WORKTREE}`);
       expect(detail?.id).toBeTruthy();
-      expect(line?.getAttribute('aria-describedby')).toBe(detail?.id);
-      // Hidden until the line has keyboard focus, then shown in place.
+      expect(pill?.getAttribute('aria-describedby')).toBe(detail?.id);
+      // Hidden until keyboard focus or toggle, then wrapped cleanly with zero ellipsis.
       expect(detail?.classList).toContain('sr-only');
       expect(detail?.classList).toContain('peer-focus-visible:not-sr-only');
-      expect(detail?.classList).toContain('peer-focus-visible:whitespace-nowrap');
-      expect(line?.classList).toContain('peer');
+      expect(detail?.classList).toContain('whitespace-normal');
+      expect(detail?.classList).toContain('break-all');
+      expect(detail?.classList).not.toContain('truncate');
+      expect(detail?.classList).not.toContain('peer-focus-visible:whitespace-nowrap');
+      expect(pill?.classList).toContain('peer');
+
+      click(pill);
+      expect(pill?.getAttribute('aria-expanded')).toBe('true');
+      expect(detail?.classList).not.toContain('sr-only');
     });
 
     it('describes a main-checkout source without making it focusable', () => {
@@ -365,13 +409,32 @@ describe('InspectorTaskSectionComponent', () => {
       expect(source(mount(resolved(null)).root)).toBeNull();
     });
 
-    it('says the folder exists nowhere only when the host reports it missing', () => {
-      const { root } = mount(absent(null, true));
-      expect(absence(root)).toBe(
-        'Task folder not found in this checkout or any worktree ' +
-          'The folder may have been deleted or renamed.',
+    it('says the folder exists nowhere only when the host reports it missing, honoring searchedWorktrees count', () => {
+      // N > 0 eligible worktrees
+      const withWorktrees = mount(
+        absent(null, true, { searchedWorktrees: 3 }),
+      ).root;
+      expect(absence(withWorktrees)).toContain('Task folder not found');
+      expect(absence(withWorktrees)).toContain('Open checkout (.ptah/specs)');
+      expect(absence(withWorktrees)).toContain('3 eligible worktrees');
+      expect(source(withWorktrees)).toBeNull();
+
+      // 0 eligible worktrees registered
+      const zeroWorktrees = mount(
+        absent(null, true, { searchedWorktrees: 0 }),
+      ).root;
+      expect(absence(zeroWorktrees)).toContain(
+        'Task folder not found in this checkout',
       );
-      expect(source(root)).toBeNull();
+      expect(absence(zeroWorktrees)).toContain(
+        '0 eligible worktrees registered',
+      );
+
+      // Omitted count (older host / no resolver): never overclaims worktrees
+      const omitted = mount(absent(null, true)).root;
+      expect(absence(omitted)).toContain('Task folder not found');
+      expect(absence(omitted)).not.toContain('any worktree');
+      expect(omitted.querySelector('[data-testid="task-absence-context"]')).toBeNull();
     });
 
     // PR #1697 review: an unresolved link may come from a failed index read
@@ -379,10 +442,11 @@ describe('InspectorTaskSectionComponent', () => {
     // so the copy claims neither, nor that this checkout was searched.
     it('does not claim an unresolved folder was or was not searched anywhere', () => {
       const { root } = mount(absent(null, false));
-      expect(absence(root)).toBe(
-        'Task folder could not be located ' +
-          'The search of this checkout and its worktrees did not complete, so the folder may still exist.',
+      expect(absence(root)).toContain('Task folder could not be located');
+      expect(absence(root)).toContain(
+        'The search did not complete, so the folder may still exist.',
       );
+      expect(absence(root)).toContain('Search incomplete');
       expect(absence(root)).not.toContain('any worktree');
       expect(absence(root)).not.toContain('not checked');
       expect(absence(root)).not.toContain('not found in this checkout');
@@ -400,29 +464,136 @@ describe('InspectorTaskSectionComponent', () => {
           false,
         ),
       );
-      expect(absence(root)).toBe(
-        'Task folder could not be read ' +
-          'It was found in worktree feat/x, and may have been moved or deleted since.',
+      expect(absence(root)).toContain('Task folder could not be read');
+      expect(absence(root)).toContain(
+        'It was found in worktree feat/x, and may have been moved or deleted since.',
       );
+      expect(absence(root)).toContain('Last known location');
+      expect(absence(root)).toContain(WORKTREE);
+    });
+
+    it('renders the duplicate worktree pill with non-hover detail reveal when otherWorktreeCount > 0', () => {
+      const { root, click } = mount(
+        resolved({
+          resolvedFrom: 'worktree',
+          root: WORKTREE,
+          branch: 'feat/x',
+          searchedWorktrees: 3,
+          otherWorktreeCount: 2,
+          otherWorktrees: ['feat/y', 'detached-dir'],
+        }),
+      );
+      const pill = root.querySelector<HTMLButtonElement>(
+        '[data-testid="task-other-worktrees"]',
+      );
+      const detail = root.querySelector<HTMLElement>(
+        '[data-testid="task-other-worktrees-detail"]',
+      );
+      expect(pill?.textContent?.trim()).toBe('also in 2 worktrees');
+      expect(pill?.getAttribute('aria-expanded')).toBe('false');
+      expect(detail?.classList).toContain('sr-only');
+      expect(detail?.textContent?.trim()).toBe('Also in: feat/y, detached-dir');
+
+      click(pill);
+      expect(pill?.getAttribute('aria-expanded')).toBe('true');
+      expect(detail?.classList).not.toContain('sr-only');
     });
   });
 
-  it('labels the section and shows the status and task ID in the heading row', () => {
-    const { root } = mount();
+  it('labels the section, shows one Open board header button, and renders untinted status + folder ID in the card', () => {
+    const { root, click } = mount();
     const section = root.querySelector('ptah-surface-section');
     const id = root.querySelector('[data-testid="task-id"]');
+    const status = root.querySelector('[data-testid="task-status"]');
     expect(section?.getAttribute('aria-labelledby')).toBe(
       root.querySelector('h3')?.id,
     );
     expect(root.querySelector('h3')?.textContent?.trim()).toBe('Task');
-    expect(
-      root.querySelector('[section-header] [data-testid="task-status"]')
-        ?.textContent,
-    ).toContain('In Progress');
-    expect(id?.textContent?.trim()).toBe(TASK.id);
-    expect(id?.hasAttribute('data-ptah-badge')).toBe(true);
-    expect(id?.getAttribute('data-size')).toBe('sm');
+    expect(status?.textContent).toContain('In Progress');
+    expect(status?.classList).toContain('bg-transparent');
+    expect(status?.classList).toContain('text-state-run');
+    expect(id?.textContent?.trim()).toBe(`${TASK.id}/`);
     expect(id?.classList.contains('font-mono')).toBe(true);
+
+    // Exactly ONE Open board button in the section header; clicking navigates to tasks.
+    const boardButtons = Array.from(root.querySelectorAll('button')).filter(
+      (b) =>
+        (b.getAttribute('aria-label') ?? b.textContent ?? '').includes(
+          'Open board',
+        ),
+    );
+    expect(boardButtons).toHaveLength(1);
+    click(boardButtons[0]);
+    expect(setCurrentView).toHaveBeenCalledWith('tasks');
+  });
+
+  it.each<[TaskStatus, string, string]>([
+    ['in_progress', 'In Progress', 'text-state-run'],
+    ['in_review', 'In Review', 'text-state-need'],
+    ['blocked', 'Blocked', 'text-state-err'],
+    ['done', 'Done', 'text-state-done'],
+    ['backlog', 'Backlog', 'text-base-content-muted'],
+    ['cancelled', 'Cancelled', 'text-base-content-muted'],
+  ])(
+    'renders an untinted outline status pill for %s (%s) with audited ink token %s',
+    (statusValue, label, inkClass) => {
+      const { root } = mount(
+        readyState({
+          task: { ...TASK, status: statusValue },
+        }),
+      );
+      const pill = root.querySelector('[data-testid="task-status"]');
+      expect(pill?.textContent?.trim()).toBe(label);
+      expect(pill?.classList).toContain('bg-transparent');
+      expect(pill?.classList).toContain(inkClass);
+      expect(pill?.querySelector('lucide-angular')).not.toBeNull();
+    },
+  );
+
+  it('reuses TaskCardBadgesComponent and renders labels, parent crumb and relations on the card', () => {
+    const { root } = mount(
+      readyState({
+        task: {
+          ...TASK,
+          parent: 'TASK_2026_2412',
+          estimate: 'M',
+          executor: 'ui-ux-designer',
+          labels: ['chat-ui', 'a11y', 'kanban-parity', 'extra-label'],
+          dependsOn: ['TASK_2026_1'],
+          relatesTo: ['TASK_2026_2', 'TASK_2026_3'],
+          mergedEvidence: {
+            sha: '16de8d0eb2abcdef',
+            defaultBranch: 'main',
+            committedAt: NOW,
+            subject: 'feat: merge',
+          },
+        },
+      }),
+    );
+    expect(root.querySelector('[data-testid="task-parent"]')?.textContent).toContain(
+      'TASK_2026_2412',
+    );
+    expect(root.querySelector('ptah-task-card-badges')).not.toBeNull();
+    expect(root.querySelector('[data-testid="task-card-type"]')?.textContent).toContain(
+      'FEATURE',
+    );
+    expect(root.querySelector('[data-testid="task-card-estimate"]')?.textContent).toContain(
+      'M',
+    );
+    expect(root.querySelector('[data-testid="task-card-executor"]')?.textContent).toContain(
+      'ui-ux-designer',
+    );
+    expect(root.querySelector('[data-testid="task-card-merged"]')?.textContent).toContain(
+      'merged (git)',
+    );
+    const labels = root.querySelector('[data-testid="task-labels"]');
+    expect(labels?.textContent).toContain('chat-ui');
+    expect(labels?.textContent).toContain('a11y');
+    expect(labels?.textContent).toContain('kanban-parity');
+    expect(labels?.textContent).toContain('+1');
+    const relations = root.querySelector('[data-testid="task-relations"]');
+    expect(relations?.textContent).toContain('1 dep');
+    expect(relations?.textContent).toContain('2 related');
   });
 
   it('uses the digest progress and its source', () => {
@@ -940,10 +1111,10 @@ describe('InspectorTaskSectionComponent', () => {
     expect(reader.previewDocument).toHaveBeenCalledWith(CARRIER_FILE);
   });
 
-  it('keeps the related task toggle and its accessible state', () => {
+  it('keeps the related task toggle on the card with a present-but-hidden controlled list', () => {
     const data = readyState().data;
     if (!data) throw new Error('Expected a ready fixture');
-    const { root, button, click, disclosure } = mount({
+    const { root, button, click } = mount({
       status: 'ready',
       data: {
         ...data,
@@ -952,14 +1123,213 @@ describe('InspectorTaskSectionComponent', () => {
         ],
       },
     });
-    click(disclosure('documents'));
     const toggle = button('button[aria-label="Show 1 related task"]');
+    const list = root.querySelector<HTMLElement>('[aria-label="Other linked tasks"]');
     expect(toggle?.getAttribute('aria-expanded')).toBe('false');
-    click(toggle);
-    const list = root.querySelector('[aria-label="Other linked tasks"]');
+    expect(list).not.toBeNull();
+    expect(list?.hidden).toBe(true);
     expect(list?.id).toBe(toggle?.getAttribute('aria-controls'));
+
+    click(toggle);
+    expect(list?.hidden).toBe(false);
     expect(list?.textContent).toContain('Related task');
     expect(toggle?.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  describe('carrierless folder, R2-3 precedence and Re-check (TASK_2026_2435)', () => {
+    it('renders the carrierless folder card (Bug B) with previewable/openable Documents drawer and one Open board button', () => {
+      const { root, button, click, disclosure } = mount({
+        status: 'unknown',
+        data: {
+          ...taskData(
+            null,
+            [IMPLEMENTATION_PLAN_FILE, 'context.md', 'notes.md'],
+            'carrier-missing',
+          ),
+          lead: {
+            taskId: TASK.id,
+            missing: false,
+            resolution: {
+              resolvedFrom: 'worktree',
+              root: 'C:/repo/.claude-worktrees/wt-1',
+              branch: 'feat/wt-1',
+              searchedWorktrees: 1,
+            },
+          },
+        },
+      });
+      const card = root.querySelector('[data-testid="task-carrier-missing"]');
+      expect(card).not.toBeNull();
+      expect(card?.textContent).toContain('No task.md');
+      expect(card?.textContent).toContain('Task folder found · task.md missing');
+      expect(card?.textContent).toContain('feat/wt-1');
+      expect(root.querySelectorAll('[data-testid="task-open-board"]')).toHaveLength(1);
+
+      click(disclosure('documents'));
+      click(button('button[aria-label="Open ' + IMPLEMENTATION_PLAN_FILE + '"]'));
+      expect(reader.previewDocument).toHaveBeenCalledWith(IMPLEMENTATION_PLAN_FILE);
+
+      click(button('[aria-label="2 more task documents"]'));
+      click(button('button[role="menuitem"][aria-label="Open context.md"]'));
+      expect(reader.previewDocument).toHaveBeenCalledWith('context.md');
+    });
+
+    it('renders folder-present-digest-null with Documents drawer', () => {
+      const { root, disclosure } = mount({
+        status: 'unknown',
+        data: {
+          ...taskData(null, ['task.md', 'context.md'], 'folder-present-digest-null'),
+          lead: {
+            taskId: TASK.id,
+            missing: false,
+            resolution: {
+              resolvedFrom: 'main',
+              root: 'C:/repo',
+              branch: 'main',
+              searchedWorktrees: 1,
+            },
+          },
+        },
+      });
+      const card = root.querySelector('[data-testid="task-absent"]');
+      expect(card?.textContent).toContain('Task folder could not be read');
+      expect(card?.textContent).toContain('the main checkout');
+      expect(disclosure('documents')).not.toBeNull();
+    });
+
+    it.each<
+      [string, boolean, number | undefined, TaskNullDigestOutcome, string]
+    >([
+      [
+        'confirmed-miss lead + rejected listing',
+        true,
+        2,
+        'listing-rejected',
+        'blocked by workspace containment',
+      ],
+      [
+        'confirmed-miss lead + transport failure',
+        true,
+        2,
+        'listing-failed',
+        'host could not check the folder',
+      ],
+      [
+        'unresolved lead + rejected listing',
+        false,
+        undefined,
+        'listing-rejected',
+        'blocked by workspace containment',
+      ],
+      [
+        'unresolved lead + transport failure',
+        false,
+        undefined,
+        'listing-failed',
+        'host could not check the folder',
+      ],
+    ])(
+      'enforces R2-3 precedence for %s without missing or search-incomplete claims',
+      (_name, missing, searchedWorktrees, outcome, expectedDetail) => {
+        const { root } = mount({
+          status: 'unknown',
+          data: {
+            ...taskData(null, [], outcome),
+            lead: {
+              taskId: TASK.id,
+              missing,
+              ...(searchedWorktrees !== undefined ? { searchedWorktrees } : {}),
+              resolution: null,
+            },
+          },
+        });
+        const card = root.querySelector('[data-testid="task-absent"]');
+        expect(card?.textContent).toContain('Task folder could not be read');
+        expect(card?.textContent).toContain(expectedDetail);
+        expect(card?.textContent).not.toContain('Task folder not found');
+        expect(card?.textContent).not.toContain('Search incomplete');
+        expect(card?.textContent).not.toContain('Searched');
+        expect(card?.textContent).not.toContain('task.md missing');
+      },
+    );
+
+    it('lets a validated ready carrierless listing beat a stale missing lead (R2-3 rule 1)', () => {
+      const { root } = mount({
+        status: 'unknown',
+        data: {
+          ...taskData(null, ['context.md'], 'carrier-missing'),
+          lead: { taskId: TASK.id, missing: true, searchedWorktrees: 2, resolution: null },
+        },
+      });
+      expect(root.querySelector('[data-testid="task-carrier-missing"]')).not.toBeNull();
+      expect(root.textContent).toContain('Task folder found · task.md missing');
+    });
+
+    it('announces Re-check lifecycle, uses aria-disabled while in flight, and moves focus to heading on load', async () => {
+      let resolveRecheck: (outcome: TaskRecheckOutcome) => void = () => undefined;
+      reader.recheck.mockImplementationOnce(
+        () =>
+          new Promise<TaskRecheckOutcome>((resolve) => {
+            rechecking.set(true);
+            resolveRecheck = resolve;
+          }),
+      );
+      const { root, fixture, button } = mount({
+        status: 'unknown',
+        data: {
+          ...taskData(null, [], 'listing-missing'),
+          lead: { taskId: TASK.id, missing: true, searchedWorktrees: 1, resolution: null },
+        },
+      });
+      const recheckBtn = button('[data-testid="task-recheck"]');
+      recheckBtn?.focus();
+      recheckBtn?.click();
+      fixture.detectChanges();
+
+      expect(
+        root.querySelector('ptah-surface-section')?.getAttribute('aria-busy'),
+      ).toBe('true');
+      expect(recheckBtn?.disabled).toBe(false);
+      expect(recheckBtn?.getAttribute('aria-disabled')).toBe('true');
+      expect(
+        root.querySelector('[data-testid="task-recheck-status"]')?.textContent?.trim(),
+      ).toBe('Re-checking task folder…');
+
+      rechecking.set(false);
+      state.set(readyState());
+      resolveRecheck('loaded');
+      await Promise.resolve();
+      fixture.detectChanges();
+
+      const statusEl = root.querySelector('[data-testid="task-recheck-status"]');
+      expect(statusEl?.getAttribute('role')).toBe('status');
+      expect(statusEl?.textContent?.trim()).toBe('Task folder loaded');
+      expect(document.activeElement).toBe(root.querySelector('h3'));
+    });
+
+    it('renders inline retry feedback and announces failure when Re-check fails', async () => {
+      reader.recheck.mockImplementationOnce(async () => {
+        recheckError.set('Could not re-check task folder. Try again.');
+        return 'failed';
+      });
+      const { root, fixture, button } = mount({
+        status: 'unknown',
+        data: {
+          ...taskData(null, [], 'listing-missing'),
+          lead: { taskId: TASK.id, missing: false, resolution: null },
+        },
+      });
+      button('[data-testid="task-recheck"]')?.click();
+      await Promise.resolve();
+      fixture.detectChanges();
+
+      expect(
+        root.querySelector('[data-testid="task-recheck-error"]')?.textContent?.trim(),
+      ).toBe('Could not re-check task folder. Try again.');
+      expect(
+        root.querySelector('[data-testid="task-recheck-status"]')?.textContent?.trim(),
+      ).toBe('Could not re-check task folder. Try again.');
+    });
   });
 });
 

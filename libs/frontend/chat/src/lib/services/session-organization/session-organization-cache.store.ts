@@ -22,12 +22,32 @@ const UNKNOWN: Signal<SessionOrganizationSummary | null> = signal(null).asReadon
 /** A `session:getOrganization` read: failed, or answered (summary may be null). */
 type FetchResult =
   | { readonly ok: true; readonly summary: SessionOrganizationSummary | null }
-  | { readonly ok: false };
+  | { readonly ok: false; readonly error: string };
+
+/** Three-way outcome of an explicit session-scoped `refreshOrganization` call (R2-1). */
+export type OrganizationRefreshResult =
+  | {
+      readonly kind: 'applied';
+      readonly summary: SessionOrganizationSummary | null;
+    }
+  | { readonly kind: 'superseded' }
+  | { readonly kind: 'failed'; readonly error: string };
+
+/** Per-session fresh-read override, valid only while neither list nor push epoch advances. */
+interface CacheOverride {
+  readonly summary: SessionOrganizationSummary | null;
+  readonly listEpoch: number;
+  readonly pushEpoch: number;
+}
 
 /** One cached session id. */
 interface CacheEntry {
   /** The `session:getOrganization` result; null until read or when unknown. */
   readonly fetched: WritableSignal<SessionOrganizationSummary | null>;
+  /** Explicit `refreshOrganization` override that supersedes a stale `session:list` row. */
+  readonly override: WritableSignal<CacheOverride | null>;
+  /** Monotonic push epoch for this id; incremented on every `onOrganizationChanged` push. */
+  readonly pushEpoch: WritableSignal<number>;
   /** What {@link SessionOrganizationCache.organizationFor} returns. */
   readonly view: Signal<SessionOrganizationSummary | null>;
   /**
@@ -37,6 +57,8 @@ interface CacheEntry {
   state: 'idle' | 'loading' | 'read';
   /** A change push arrived while the read was in flight: read again. */
   stale: boolean;
+  /** Monotonic sequence for `refreshOrganization` calls on this entry. */
+  refreshSeq: number;
 }
 
 /**
@@ -46,10 +68,12 @@ interface CacheEntry {
  *
  * - `null` means unknown: not loaded yet, organization unavailable, or the
  *   id is not a persisted SDK session id yet.
- * - The loaded `session:list` row wins. A session outside the loaded list is
- *   read once with `session:getOrganization`.
+ * - The loaded `session:list` row wins unless a fresher `refreshOrganization`
+ *   override matches the current list and push epochs. A session outside the
+ *   loaded list is read once with `session:getOrganization`.
  * - `session:organizationChanged` (routed by `ChatMessageHandler`) re-reads
- *   the cached ids it names; loaded rows refresh with the list reload.
+ *   the cached ids it names and invalidates any override; loaded rows refresh
+ *   with the list reload.
  * - When the host does not serve organization (VS Code) no RPC call is made.
  * - At most {@link SESSION_ORGANIZATION_CACHE_MAX} ids are kept (LRU). No
  *   timer runs.
@@ -62,14 +86,18 @@ export class SessionOrganizationCache {
 
   /** Insertion order is recency: the first key is the least recently asked. */
   private readonly entries = new Map<string, CacheEntry>();
+  private listEpochCounter = 0;
 
-  /** Organization of each loaded `session:list` row, by session id. */
-  private readonly loadedRows = computed(() => {
+  /**
+   * Organization of each loaded `session:list` row paired with a monotonic
+   * epoch that advances synchronously on every `ChatStore.sessions()` change.
+   */
+  private readonly loadedSnapshot = computed(() => {
     const rows = new Map<string, SessionOrganizationSummary>();
     for (const session of this.chatStore.sessions()) {
       if (session.organization) rows.set(session.id, session.organization);
     }
-    return rows;
+    return { rows, epoch: ++this.listEpochCounter };
   });
 
   constructor() {
@@ -77,7 +105,7 @@ export class SessionOrganizationCache {
     // becomes available, and when a row leaves the list (paging, filters).
     effect(() => {
       if (!this.chatStore.organizationAvailable()) return;
-      this.loadedRows();
+      this.loadedSnapshot();
       untracked(() => {
         for (const id of [...this.entries.keys()]) this.readIfMissing(id);
       });
@@ -90,28 +118,59 @@ export class SessionOrganizationCache {
    */
   organizationFor(sessionId: string): Signal<SessionOrganizationSummary | null> {
     if (!sessionId) return UNKNOWN;
-    const existing = this.entries.get(sessionId);
-    if (existing) {
-      this.entries.delete(sessionId);
-      this.entries.set(sessionId, existing);
-      return existing.view;
+    const { entry, created } = this.ensureEntry(sessionId);
+    if (created) {
+      // Callers may ask from a computed or a template, where a read must not
+      // start synchronously; the read runs once that pass has finished.
+      queueMicrotask(() => this.readIfMissing(sessionId));
     }
-    const fetched = signal<SessionOrganizationSummary | null>(null);
-    const view = computed(() =>
-      this.chatStore.organizationAvailable()
-        ? (this.loadedRows().get(sessionId) ?? fetched())
-        : null,
-    );
-    this.entries.set(sessionId, { fetched, view, state: 'idle', stale: false });
-    while (this.entries.size > SESSION_ORGANIZATION_CACHE_MAX) {
-      const oldest = this.entries.keys().next().value;
-      if (oldest === undefined) break;
-      this.entries.delete(oldest);
+    return entry.view;
+  }
+
+  /**
+   * Force fresh host task-link resolution for one session (inspector Re-check).
+   *
+   * Sends `session:getOrganization` with `refreshTaskLinks: true` and stores a
+   * per-session override stamped with `(listEpoch, pushEpoch)` so a stale
+   * `session:list` row is superseded immediately, while any newer list reload,
+   * organization push, or newer refresh invalidates the override or supersedes
+   * this in-flight call. A failed RPC preserves the last usable data.
+   */
+  async refreshOrganization(
+    sessionId: string,
+  ): Promise<OrganizationRefreshResult> {
+    if (!sessionId || !this.chatStore.organizationAvailable()) {
+      return { kind: 'failed', error: 'Session organization is unavailable' };
     }
-    // Callers may ask from a computed or a template, where a read must not
-    // start synchronously; the read runs once that pass has finished.
-    queueMicrotask(() => this.readIfMissing(sessionId));
-    return view;
+    const { entry } = this.ensureEntry(sessionId);
+    const startListEpoch = untracked(() => this.loadedSnapshot().epoch);
+    const startPushEpoch = untracked(entry.pushEpoch);
+    const reqSeq = ++entry.refreshSeq;
+
+    const result = await this.fetch(sessionId, true);
+
+    const currentListEpoch = untracked(() => this.loadedSnapshot().epoch);
+    const currentPushEpoch = untracked(entry.pushEpoch);
+    if (
+      this.entries.get(sessionId) !== entry ||
+      !this.chatStore.organizationAvailable() ||
+      currentListEpoch !== startListEpoch ||
+      currentPushEpoch !== startPushEpoch ||
+      reqSeq !== entry.refreshSeq
+    ) {
+      return { kind: 'superseded' };
+    }
+    if (!result.ok) {
+      return { kind: 'failed', error: result.error };
+    }
+    entry.override.set({
+      summary: result.summary,
+      listEpoch: startListEpoch,
+      pushEpoch: startPushEpoch,
+    });
+    entry.fetched.set(result.summary);
+    if (entry.state !== 'loading') entry.state = 'read';
+    return { kind: 'applied', summary: result.summary };
   }
 
   /** A `session:organizationChanged` push for these ids. */
@@ -119,6 +178,8 @@ export class SessionOrganizationCache {
     for (const id of sessionIds) {
       const entry = this.entries.get(id);
       if (!entry) continue;
+      entry.pushEpoch.update((n) => n + 1);
+      entry.override.set(null);
       // A missing worktree stays excluded here: this push does not show that
       // the folder is back, and a release would start one more refused Git
       // read per push. The exclusion ends on expiry, on a successful read or
@@ -133,18 +194,63 @@ export class SessionOrganizationCache {
     }
   }
 
+  private ensureEntry(sessionId: string): {
+    readonly entry: CacheEntry;
+    readonly created: boolean;
+  } {
+    const existing = this.entries.get(sessionId);
+    if (existing) {
+      this.entries.delete(sessionId);
+      this.entries.set(sessionId, existing);
+      return { entry: existing, created: false };
+    }
+    const fetched = signal<SessionOrganizationSummary | null>(null);
+    const override = signal<CacheOverride | null>(null);
+    const pushEpoch = signal(0);
+    const view = computed(() => {
+      if (!this.chatStore.organizationAvailable()) return null;
+      const snapshot = this.loadedSnapshot();
+      const ov = override();
+      if (
+        ov !== null &&
+        ov.listEpoch === snapshot.epoch &&
+        ov.pushEpoch === pushEpoch()
+      ) {
+        return ov.summary;
+      }
+      return snapshot.rows.get(sessionId) ?? fetched();
+    });
+    const entry: CacheEntry = {
+      fetched,
+      override,
+      pushEpoch,
+      view,
+      state: 'idle',
+      stale: false,
+      refreshSeq: 0,
+    };
+    this.entries.set(sessionId, entry);
+    while (this.entries.size > SESSION_ORGANIZATION_CACHE_MAX) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.entries.delete(oldest);
+    }
+    return { entry, created: true };
+  }
+
   /** Read an idle cached id the loaded list does not carry. */
   private readIfMissing(sessionId: string): void {
     const entry = this.entries.get(sessionId);
     if (!entry || entry.state !== 'idle') return;
     if (!this.chatStore.organizationAvailable()) return;
-    if (this.loadedRows().has(sessionId)) return;
+    if (this.loadedSnapshot().rows.has(sessionId)) return;
     void this.read(sessionId, entry);
   }
 
   private async read(sessionId: string, entry: CacheEntry): Promise<void> {
     entry.state = 'loading';
     entry.stale = false;
+    const startRefreshSeq = entry.refreshSeq;
     const result = await this.fetch(sessionId);
     // Evicted while in flight: nothing shows this entry any more.
     if (this.entries.get(sessionId) !== entry) return;
@@ -156,7 +262,9 @@ export class SessionOrganizationCache {
       if (retryNow) this.readIfMissing(sessionId);
       return;
     }
-    entry.fetched.set(result.summary);
+    if (entry.refreshSeq === startRefreshSeq) {
+      entry.fetched.set(result.summary);
+    }
     if (entry.stale) {
       entry.state = 'idle';
       this.readIfMissing(sessionId);
@@ -170,18 +278,25 @@ export class SessionOrganizationCache {
    * transport error); an answered read of an unknown or unavailable session
    * is `ok: true` with a null summary.
    */
-  private async fetch(sessionId: string): Promise<FetchResult> {
+  private async fetch(
+    sessionId: string,
+    refreshTaskLinks = false,
+  ): Promise<FetchResult> {
     try {
-      const response = await this.rpc.call('session:getOrganization', {
-        sessionId,
-      });
+      const params = refreshTaskLinks
+        ? { sessionId, refreshTaskLinks: true }
+        : { sessionId };
+      const response = await this.rpc.call('session:getOrganization', params);
       if (!response.isSuccess()) {
         this.logger.warn(
           LOG_CONTEXT,
           'Failed to read session organization',
           response.error,
         );
-        return { ok: false };
+        return {
+          ok: false,
+          error: response.error ?? 'Failed to read session organization',
+        };
       }
       // `session-not-found`: not persisted yet; `organization-unavailable`:
       // the host has no store. Both are expected and read as unknown.
@@ -195,7 +310,10 @@ export class SessionOrganizationCache {
         'Failed to read session organization',
         error,
       );
-      return { ok: false };
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
     }
   }
 }
