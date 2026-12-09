@@ -1457,7 +1457,9 @@ export class PtahAPIBuilder {
    * session id from the request context (the raw id is a fallback: it can be
    * absent or a native tab id the store does not key rows by) and reads the
    * row under the same normalized root `linkTaskForCaller` uses. Store
-   * unbound (VS Code / CLI) or no row → `null`, which disables the guard.
+   * unbound (VS Code / CLI) or no row → `null`, which leaves the guard
+   * inactive. When the bound store fails, the error is logged and rethrown so
+   * the guard fails closed rather than silently writing to the default root.
    */
   private resolveCallerWorktreePath(
     callerSessionId: string | undefined,
@@ -1475,13 +1477,11 @@ export class PtahAPIBuilder {
           ?.worktreePath ?? null
       );
     } catch (error: unknown) {
-      // degradation-audit: reported - debug-logged; the guard stands down
-      // rather than refusing a task write over a failed lookup.
       this.logger.debug(
         '[PtahAPIBuilder] Caller worktree lookup for the task guard failed',
         error,
       );
-      return null;
+      throw error;
     }
   }
 

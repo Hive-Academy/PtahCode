@@ -196,11 +196,13 @@ export interface TasksNamespaceDependencies extends TaskCloseOutDeps {
    */
   getEndHookReader?: () => TaskEndRunReaderLike | undefined;
   /**
-   * The worktree path the caller session is linked to, or `null`
-   * (D15, 0f.7). Receives the raw caller id `create`/`update` got, possibly
-   * absent or a native tab id; the binding resolves it to the canonical
-   * session. Optional: hosts without a session-organization store omit it,
-   * which leaves the default-root guard inactive.
+   * The worktree path the caller session is linked to, or `null` when the
+   * store is unbound or the session has no link (D15, 0f.7). Receives the raw
+   * caller id `create`/`update` got, possibly absent or a native tab id; the
+   * binding resolves it to the canonical session. Throwing signals a failed
+   * bound-store lookup so the guard fails closed rather than writing to the
+   * default root. Optional: hosts without a session-organization store omit
+   * it, which leaves the default-root guard inactive.
    */
   getSessionWorktree?: (callerSessionId: string | undefined) => string | null;
 }
@@ -937,39 +939,69 @@ export function buildTasksNamespace(
     return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
   };
 
+  type DefaultRootGuardResult =
+    | { readonly allow: true }
+    | {
+        readonly allow: false;
+        readonly code: 'WORKTREE_REQUIRED';
+        readonly error: string;
+      };
+
   /**
-   * D15 default-root guard (0f.7): the worktree the caller session is linked
-   * to, when that worktree is not the workspace root — i.e. a mutation that
-   * omits `worktreePath` would land in the wrong tree. `null` means the guard
-   * is inactive: no `getSessionWorktree` (store unbound on VS Code / CLI), no
-   * linked worktree, the session already works in the root, or either path
-   * cannot be resolved on disk.
+   * D15 default-root guard (0f.7): refuses a mutation that omits
+   * `worktreePath` when the caller session is linked to another worktree, when
+   * its linked worktree or the workspace root cannot be canonicalized on disk,
+   * or when a bound session store lookup fails. Only an unbound store
+   * (`getSessionWorktree` omitted), an absent link (`null`), or a linked
+   * worktree that canonicalizes to the workspace root leaves the guard
+   * inactive.
    */
-  const requiredWorktreeFor = async (
+  const checkDefaultRootGuard = async (
     workspaceRoot: string,
     callerSessionId: string | undefined,
-  ): Promise<string | null> => {
-    if (!deps.getSessionWorktree) return null;
+  ): Promise<DefaultRootGuardResult> => {
+    if (!deps.getSessionWorktree) return { allow: true };
     let sessionWorktree: string | null;
     try {
       sessionWorktree = deps.getSessionWorktree(callerSessionId);
     } catch {
-      // degradation-audit: optional-capability - the session lookup is an
-      // advisory guard; a failing store must not block the write itself.
-      return null;
+      return {
+        allow: false,
+        code: 'WORKTREE_REQUIRED',
+        error:
+          'Could not verify the caller session worktree because the session store lookup failed. Pass worktreePath explicitly.',
+      };
     }
-    if (!sessionWorktree) return null;
+    if (!sessionWorktree) return { allow: true };
+
+    let canonicalSession: string;
     try {
-      const [session, root] = await Promise.all([
-        canonicalPath(sessionWorktree),
-        canonicalPath(workspaceRoot),
-      ]);
-      return session === root ? null : sessionWorktree;
+      canonicalSession = await canonicalPath(sessionWorktree);
     } catch {
-      // degradation-audit: optional-capability - a linked worktree that is no
-      // longer on disk cannot receive the write either; the guard stands down.
-      return null;
+      return {
+        allow: false,
+        code: 'WORKTREE_REQUIRED',
+        error: `This session is linked to '${sessionWorktree}', which could not be resolved on disk. Pass worktreePath explicitly.`,
+      };
     }
+
+    let canonicalRoot: string;
+    try {
+      canonicalRoot = await canonicalPath(workspaceRoot);
+    } catch {
+      return {
+        allow: false,
+        code: 'WORKTREE_REQUIRED',
+        error: `Could not canonicalize workspace root while verifying linked worktree '${sessionWorktree}'. Pass worktreePath explicitly.`,
+      };
+    }
+
+    if (canonicalSession === canonicalRoot) return { allow: true };
+    return {
+      allow: false,
+      code: 'WORKTREE_REQUIRED',
+      error: `This session works in ${sessionWorktree}. Pass worktreePath: '${sessionWorktree}'.`,
+    };
   };
 
   const ready = async (
@@ -987,14 +1019,14 @@ export function buildTasksNamespace(
         return { ok: false, error: 'No workspace is open.' };
       }
       if (worktreePath === undefined && mutation && deps.getSessionWorktree) {
-        const required = await timedStep(trace, 'realpath', () =>
-          requiredWorktreeFor(workspaceRoot, mutation.callerSessionId),
+        const guard = await timedStep(trace, 'realpath', () =>
+          checkDefaultRootGuard(workspaceRoot, mutation.callerSessionId),
         );
-        if (required) {
+        if (!guard.allow) {
           return {
             ok: false,
-            code: 'WORKTREE_REQUIRED',
-            error: `This session works in ${required}. Pass worktreePath: '${required}'.`,
+            code: guard.code,
+            error: guard.error,
           };
         }
       }

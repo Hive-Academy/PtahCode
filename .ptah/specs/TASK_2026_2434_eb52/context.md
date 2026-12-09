@@ -1,0 +1,12 @@
+# Sibling board staleness and multi-root refresh (P5b follow-up)
+
+Source: P5b code-logic review (codex), `TASK_2026_2432_0585/code-logic-review.md`, findings 5-7. These were deferred
+from the P5b fix round because they are Moderate and lose no data (orchestration lean rule 4).
+
+1. **Multi-root invalidation** (`tasks-rpc.handlers.ts` ~1797, ~1817, ~1021, ~1030): a sibling write broadcasts only to
+   the first open folder that admits it. Broadcast to every open board that can show that sibling.
+2. **Visible-board staleness** (`tasks-store.service.ts` ~1565, ~3357; `git-task-folder-visibility.service.ts` ~352;
+   `sibling-task-reader.ts` ~144): the worktree TTL is only evaluated on board load, so a removed or externally edited
+   sibling copy can linger past 60 s. Reconcile on a bounded interval while the board is visible, or add a host signal.
+3. **Case folding** (`sibling-task-reader.ts` ~49, ~133, ~164): ids that differ only by case collapse on case-sensitive
+   filesystems. Use per-filesystem folder identity, and keep each holder's real folder name for reads.

@@ -2112,15 +2112,14 @@ describe('PtahAPIBuilder.build() — tasks.onTaskCreated wiring (TASK_2026_2415)
       expect(lookUp(lookup, TAB_ID)).toBeNull();
     });
 
-    it('returns null instead of throwing when the store fails', () => {
+    it('propagates bound-store failures so the D15 guard fails closed', () => {
       const lookup = getSessionWorktree(makeCallerSessionManager(SDK_ID), {
         listTaskLinks: jest.fn().mockReturnValue([]),
         getOrganization: jest.fn().mockImplementation(() => {
           throw new Error('sqlite connection closed');
         }),
       });
-      expect(() => lookUp(lookup, TAB_ID)).not.toThrow();
-      expect(lookUp(lookup, TAB_ID)).toBeNull();
+      expect(() => lookUp(lookup, TAB_ID)).toThrow('sqlite connection closed');
     });
   });
 });

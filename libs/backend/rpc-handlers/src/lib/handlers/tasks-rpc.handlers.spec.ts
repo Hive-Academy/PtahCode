@@ -4603,7 +4603,11 @@ describe('tasks: sibling board rows and writes routed to the owning worktree', (
         getHandler(rpc, 'tasks:updateStatus')({ taskId, status: 'done', workspaceRoot: sibling }),
       ).resolves.toEqual({ success: false, error: { code: 'WRITE_FAILED', message: 'bad id' } });
       expect(webviewManager.broadcastMessage).not.toHaveBeenCalled();
-      expect(describeWorktrees).not.toHaveBeenCalledWith(expect.anything(), { refresh: true });
+      // Only the pre-write admission refresh runs; no post-write refresh fires on failure.
+      expect(describeWorktrees).toHaveBeenCalledTimes(1);
+      expect(describeWorktrees).toHaveBeenCalledWith(openRoot, {
+        refresh: true,
+      });
     });
 
     it('updateStatus passes other sibling write failures through unchanged', async () => {
@@ -4710,6 +4714,189 @@ describe('tasks: sibling board rows and writes routed to the owning worktree', (
       expect(writer.updateMetadata).not.toHaveBeenCalled();
       expect(digest.getDigest).not.toHaveBeenCalled();
       expect(index.ensureStarted).not.toHaveBeenCalled();
+    });
+
+    it('refuses a descendant of the open folder on writes while preserving the read fallback', async () => {
+      const sub = path.join(openRoot, 'packages', 'sub');
+      mkdirSync(sub, { recursive: true });
+      const { rpc, writer, index, digest } = buildRoutedSuite();
+
+      await expect(
+        getHandler(rpc, 'tasks:updateStatus')({ taskId, status: 'done', workspaceRoot: sub }),
+      ).rejects.toMatchObject({ errorCode: 'UNAUTHORIZED_WORKSPACE' });
+      await expect(
+        getHandler(rpc, 'tasks:updateMetadata')({
+          taskId,
+          patch: { status: 'done' },
+          workspaceRoot: sub,
+        }),
+      ).rejects.toMatchObject({ errorCode: 'UNAUTHORIZED_WORKSPACE' });
+      expect(writer.updateStatus).not.toHaveBeenCalled();
+      expect(writer.updateMetadata).not.toHaveBeenCalled();
+      expect(index.ensureStarted).not.toHaveBeenCalled();
+
+      // Compatible read fallback remains unchanged.
+      await getHandler(rpc, 'tasks:getDigest')({ taskId, workspaceRoot: sub });
+      expect(digest.getDigest).toHaveBeenCalledWith(normalizeWorkspaceRoot(sub), taskId);
+    });
+
+    it('refuses a subdirectory of a sibling nested inside the open folder on writes', async () => {
+      const nestedSibling = path.join(openRoot, '.claude-worktrees', 'wt-nested');
+      const nestedSub = path.join(nestedSibling, 'sub');
+      mkdirSync(nestedSub, { recursive: true });
+      const { rpc, writer, index } = buildRoutedSuite({
+        worktrees: {
+          listed: true,
+          worktrees: [
+            { path: nestedSibling, branch: 'feat/nested', isMain: false, folderNames: [taskId] },
+          ],
+        },
+      });
+
+      await expect(
+        getHandler(rpc, 'tasks:updateStatus')({ taskId, status: 'done', workspaceRoot: nestedSub }),
+      ).rejects.toMatchObject({ errorCode: 'UNAUTHORIZED_WORKSPACE' });
+      await expect(
+        getHandler(rpc, 'tasks:updateMetadata')({
+          taskId,
+          patch: { labels: ['x'] },
+          workspaceRoot: nestedSub,
+        }),
+      ).rejects.toMatchObject({ errorCode: 'UNAUTHORIZED_WORKSPACE' });
+      expect(writer.updateStatus).not.toHaveBeenCalled();
+      expect(writer.updateMetadata).not.toHaveBeenCalled();
+      expect(index.ensureStarted).not.toHaveBeenCalled();
+    });
+
+    it('refuses a symlink/junction inside the open folder that resolves outside the workspace', async () => {
+      const outside = path.join(base, 'outside-target');
+      const escapeLink = path.join(openRoot, 'escape-link');
+      mkdirSync(outside, { recursive: true });
+      try {
+        symlinkSync(outside, escapeLink, process.platform === 'win32' ? 'junction' : 'dir');
+      } catch {
+        return;
+      }
+      const { rpc, writer, index } = buildRoutedSuite();
+
+      await expect(
+        getHandler(rpc, 'tasks:updateStatus')({ taskId, status: 'done', workspaceRoot: escapeLink }),
+      ).rejects.toMatchObject({ errorCode: 'UNAUTHORIZED_WORKSPACE' });
+      await expect(
+        getHandler(rpc, 'tasks:updateMetadata')({
+          taskId,
+          patch: { status: 'done' },
+          workspaceRoot: escapeLink,
+        }),
+      ).rejects.toMatchObject({ errorCode: 'UNAUTHORIZED_WORKSPACE' });
+      expect(writer.updateStatus).not.toHaveBeenCalled();
+      expect(writer.updateMetadata).not.toHaveBeenCalled();
+      expect(index.ensureStarted).not.toHaveBeenCalled();
+    });
+
+    it('refreshes before writing so a newly registered nested hygiene worktree cannot bypass a warm cache', async () => {
+      const nestedHygiene = path.join(openRoot, '.claude-worktrees', 'task-hygiene-fresh');
+      mkdirSync(nestedHygiene, { recursive: true });
+      const { rpc, writer, index, describeWorktrees } = buildRoutedSuite();
+      // Warm cache omits the new hygiene worktree; refresh reveals it.
+      describeWorktrees.mockImplementation(async (_root: string, opts?: { refresh?: boolean }) => ({
+        listed: true,
+        worktrees: opts?.refresh
+          ? [
+              {
+                path: nestedHygiene,
+                branch: 'chore/task-hygiene-20261209',
+                isMain: false,
+                folderNames: [taskId],
+              },
+            ]
+          : [],
+      }));
+
+      await expect(
+        getHandler(rpc, 'tasks:updateStatus')({
+          taskId,
+          status: 'done',
+          workspaceRoot: nestedHygiene,
+        }),
+      ).rejects.toMatchObject({ errorCode: 'UNAUTHORIZED_WORKSPACE' });
+      expect(describeWorktrees).toHaveBeenCalledWith(openRoot, {
+        refresh: true,
+      });
+      expect(writer.updateStatus).not.toHaveBeenCalled();
+      expect(writer.updateMetadata).not.toHaveBeenCalled();
+      expect(index.ensureStarted).not.toHaveBeenCalled();
+    });
+
+    it('refreshes before writing so a deregistered sibling cannot outlive removal in cache', async () => {
+      const { rpc, writer, index, describeWorktrees } = buildRoutedSuite();
+      // Warm cache still lists `sibling`, but a fresh git list shows it was deregistered.
+      describeWorktrees.mockImplementation(async (_root: string, opts?: { refresh?: boolean }) => ({
+        listed: true,
+        worktrees: opts?.refresh
+          ? []
+          : [{ path: sibling, branch: 'feat/x', isMain: false, folderNames: [taskId] }],
+      }));
+
+      await expect(
+        getHandler(rpc, 'tasks:updateMetadata')({
+          taskId,
+          patch: { status: 'done' },
+          workspaceRoot: sibling,
+        }),
+      ).rejects.toMatchObject({ errorCode: 'UNAUTHORIZED_WORKSPACE' });
+      expect(describeWorktrees).toHaveBeenCalledWith(openRoot, {
+        refresh: true,
+      });
+      expect(writer.updateMetadata).not.toHaveBeenCalled();
+      expect(index.ensureStarted).not.toHaveBeenCalled();
+    });
+
+    it('writes to the host-selected path when given a symlink/junction alias of open or sibling root', async () => {
+      const openAlias = path.join(base, 'alias-open-write');
+      const siblingAlias = path.join(base, 'alias-sibling-write');
+      try {
+        symlinkSync(openRoot, openAlias, process.platform === 'win32' ? 'junction' : 'dir');
+        symlinkSync(sibling, siblingAlias, process.platform === 'win32' ? 'junction' : 'dir');
+      } catch {
+        return;
+      }
+      const { rpc, writer, index } = buildRoutedSuite();
+
+      await getHandler(rpc, 'tasks:updateStatus')({
+        taskId,
+        status: 'done',
+        workspaceRoot: openAlias,
+      });
+      expect(index.ensureStarted).toHaveBeenCalledWith(normalizeWorkspaceRoot(openRoot));
+      expect(writer.updateStatus).toHaveBeenCalledWith(
+        normalizeWorkspaceRoot(openRoot),
+        taskId,
+        'done',
+      );
+      expect(writer.updateStatus).not.toHaveBeenCalledWith(
+        normalizeWorkspaceRoot(openAlias),
+        expect.anything(),
+        expect.anything(),
+      );
+
+      await getHandler(rpc, 'tasks:updateMetadata')({
+        taskId,
+        patch: { status: 'blocked' },
+        workspaceRoot: siblingAlias,
+      });
+      expect(writer.updateMetadata).toHaveBeenCalledWith(
+        normalizeWorkspaceRoot(sibling),
+        taskId,
+        { status: 'blocked' },
+        { deferNotify: true },
+      );
+      expect(writer.updateMetadata).not.toHaveBeenCalledWith(
+        normalizeWorkspaceRoot(siblingAlias),
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+      );
     });
   });
 });

@@ -1595,23 +1595,90 @@ describe('default-root guard (D15, 0f.7)', () => {
     expect(writer.create).toHaveBeenCalledWith(root, expect.anything(), expect.anything());
   });
 
-  it('stays inactive when the session has no linked worktree, the store is unbound, or the lookup throws', async () => {
-    for (const lookup of [
-      jest.fn().mockReturnValue(null),
-      undefined,
-      jest.fn().mockImplementation(() => {
-        throw new Error('store down');
-      }),
-    ]) {
+  it('stays inactive when the session has no linked worktree or the store is unbound', async () => {
+    for (const lookup of [jest.fn().mockReturnValue(null), undefined]) {
       const { tasks } = guarded(lookup);
       await expect(tasks.create({ title: 'Plain', type: 'FEATURE' }, 'session-1')).resolves.toMatchObject({ ok: true });
       await expect(tasks.update({ taskId: 'TASK_2026_400', status: 'done' }, 'session-1')).resolves.toMatchObject({ ok: true });
     }
   });
 
-  it('stays inactive when the linked worktree no longer exists on disk', async () => {
-    const { tasks } = guarded(jest.fn().mockReturnValue(path.join(base, 'gone')));
-    await expect(tasks.create({ title: 'Stale link', type: 'FEATURE' }, 'session-1')).resolves.toMatchObject({ ok: true });
+  it('refuses with WORKTREE_REQUIRED when the bound session store lookup throws', async () => {
+    const lookup = jest.fn().mockImplementation(() => {
+      throw new Error('store down');
+    });
+    const { tasks, writer } = guarded(lookup);
+
+    const createResult = await tasks.create({ title: 'Store down', type: 'FEATURE' }, 'session-1');
+    expect(createResult).toMatchObject({
+      ok: false,
+      code: 'WORKTREE_REQUIRED',
+      error: expect.stringMatching(/session store lookup failed/i),
+    });
+
+    const updateResult = await tasks.update(
+      { taskId: 'TASK_2026_400', status: 'done' },
+      'session-1',
+    );
+    expect(updateResult).toMatchObject({
+      ok: false,
+      code: 'WORKTREE_REQUIRED',
+      error: expect.stringMatching(/session store lookup failed/i),
+    });
+
+    expect(writer.create).not.toHaveBeenCalled();
+    expect(writer.updateMetadata).not.toHaveBeenCalled();
+  });
+
+  it('refuses with WORKTREE_REQUIRED when the linked worktree cannot be resolved on disk', async () => {
+    const missingWorktree = path.join(base, 'gone');
+    const { tasks, writer } = guarded(jest.fn().mockReturnValue(missingWorktree));
+
+    const createResult = await tasks.create({ title: 'Stale link', type: 'FEATURE' }, 'session-1');
+    expect(createResult).toMatchObject({
+      ok: false,
+      code: 'WORKTREE_REQUIRED',
+      error: expect.stringContaining(missingWorktree),
+    });
+
+    const updateResult = await tasks.update(
+      { taskId: 'TASK_2026_400', status: 'done' },
+      'session-1',
+    );
+    expect(updateResult).toMatchObject({
+      ok: false,
+      code: 'WORKTREE_REQUIRED',
+      error: expect.stringContaining(missingWorktree),
+    });
+
+    expect(writer.create).not.toHaveBeenCalled();
+    expect(writer.updateMetadata).not.toHaveBeenCalled();
+  });
+
+  it('refuses with WORKTREE_REQUIRED when workspace root canonicalization fails for a linked session', async () => {
+    const writer = {
+      create: jest.fn().mockResolvedValue({ success: true, task: summary({ id: 'TASK_2026_400' }) }),
+      updateMetadata: jest.fn().mockResolvedValue({ success: true, task: summary({ id: 'TASK_2026_400' }) }),
+    };
+    const index = {
+      ensureStarted: jest.fn().mockResolvedValue(undefined),
+      list: jest.fn().mockResolvedValue({ tasks: [], excluded: [], excludedCount: 0, specsDirExists: true }),
+      getDetail: jest.fn().mockResolvedValue(summary({ id: 'TASK_2026_400' })),
+    };
+    const tasks = buildTasksNamespace({
+      getWriter: () => writer as unknown as TaskSpecWriterLike,
+      getIndex: () => index as unknown as TaskSpecIndexLike,
+      getWorkspaceRoot: () => path.join(base, 'missing-root'),
+      getSessionWorktree: jest.fn().mockReturnValue(worktree),
+    });
+
+    const result = await tasks.update({ taskId: 'TASK_2026_400', status: 'done' }, 'session-1');
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'WORKTREE_REQUIRED',
+      error: expect.stringMatching(/canonicalize workspace root/i),
+    });
+    expect(writer.updateMetadata).not.toHaveBeenCalled();
   });
 
   it('leaves reads unaffected', async () => {

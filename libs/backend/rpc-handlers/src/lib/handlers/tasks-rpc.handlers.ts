@@ -952,7 +952,7 @@ export class TasksRpcHandlers {
       TasksUpdateStatusResult
     >('tasks:updateStatus', async (params) => {
       const parsed = this.parse(TasksUpdateStatusParamsSchema, params);
-      const admission = await this.resolveTaskRoot(parsed.workspaceRoot);
+      const admission = await this.resolveWriteTaskRoot(parsed.workspaceRoot);
       const { root } = admission;
       try {
         if (admission.scope === 'sibling') {
@@ -1059,7 +1059,7 @@ export class TasksRpcHandlers {
       TasksUpdateMetadataResult
     >('tasks:updateMetadata', async (params) => {
       const parsed = this.parse(TasksUpdateMetadataParamsSchema, params);
-      const admission = await this.resolveTaskRoot(parsed.workspaceRoot);
+      const admission = await this.resolveWriteTaskRoot(parsed.workspaceRoot);
       const { root } = admission;
       try {
         if (admission.scope === 'sibling') {
@@ -1748,7 +1748,8 @@ export class TasksRpcHandlers {
    * cached list, which the link resolver refreshes before it names a worktree.
    * Everything else is refused.
    *
-   * Every workspace-level, bulk or write method keeps {@link resolveRoot}.
+   * Every workspace-level or bulk method keeps {@link resolveRoot}; routed
+   * per-task writes use {@link resolveWriteTaskRoot} (no lexical fallback).
    */
   private async resolveTaskRoot(
     requested: string | undefined,
@@ -1774,6 +1775,52 @@ export class TasksRpcHandlers {
       const root = this.resolveRoot(requested);
       return { root, scope: 'open', openRoot: root };
     }
+    throw new RpcUserError(
+      'Access denied: workspace path is not an open folder.',
+      'UNAUTHORIZED_WORKSPACE',
+    );
+  }
+
+  /**
+   * Strict root admission for routed per-task WRITES (`tasks:updateStatus`,
+   * `tasks:updateMetadata`).
+   *
+   * Unlike {@link resolveTaskRoot} (which preserves the lexical "inside an
+   * open folder" fallback for compatible reads), an explicit write root must
+   * match either:
+   *  1. An open workspace folder itself by exact canonical (`realpath`)
+   *     identity — never a descendant, symlinked subdirectory or sibling sub;
+   *  2. A fresh Git worktree registration of an open folder's repository
+   *     (`describeWorktrees(openRoot, { refresh: true })`), rejecting
+   *     `chore/task-hygiene-` branches before any write or index start.
+   *
+   * Refreshing on every explicit non-open write ensures a newly created nested
+   * hygiene worktree cannot miss a warm cache and a deregistered worktree
+   * cannot outlive removal. The returned `root` is always the host-selected
+   * open folder or registered worktree path, never the renderer-supplied
+   * string.
+   */
+  private async resolveWriteTaskRoot(
+    requested: string | undefined,
+  ): Promise<TaskRootAdmission> {
+    if (requested === undefined) {
+      const root = this.resolveRoot(undefined);
+      return { root, scope: 'open', openRoot: root };
+    }
+
+    const target = await canonicalPath(requested);
+    if (target !== null) {
+      for (const folder of this.workspace.getWorkspaceFolders()) {
+        if ((await canonicalPath(folder)) === target) {
+          const root = normalizeWorkspaceRoot(folder);
+          return { root, scope: 'open', openRoot: root };
+        }
+      }
+
+      const match = await this.findSiblingWorktree(target, true);
+      if (match) return match;
+    }
+
     throw new RpcUserError(
       'Access denied: workspace path is not an open folder.',
       'UNAUTHORIZED_WORKSPACE',

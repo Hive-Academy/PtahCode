@@ -309,6 +309,32 @@ function isAlreadyExists(error: unknown): boolean {
   );
 }
 
+/** True for an `ENOENT` error from the filesystem provider. */
+function isNotFound(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error as NodeJS.ErrnoException).code === 'ENOENT'
+  );
+}
+
+/** Platform-appropriate comparison key for a resolved filesystem path. */
+function canonicalKey(value: string): string {
+  const resolved = path.resolve(value);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+/** True when `child` is strictly inside `parent` after canonical resolution. */
+function isStrictlyInside(parent: string, child: string): boolean {
+  const relative = path.relative(canonicalKey(parent), canonicalKey(child));
+  return (
+    relative !== '' &&
+    relative !== '..' &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative)
+  );
+}
+
 export type UpdateStatusResult =
   | TaskMutationSuccess
   | {
@@ -1049,13 +1075,25 @@ export class TaskWriterService {
     }
 
     const root = normalizeWorkspaceRoot(workspaceRoot);
-    const carrier = path.join(root, '.ptah', 'specs', folderName, CARRIER_FILE);
     return this.trackWrite(root, async () => {
-      const absolute = path.resolve(await this.fs.realpath(carrier).catch(() => carrier));
-      const key = process.platform === 'win32' ? absolute.toLowerCase() : absolute;
+      const contained = await this.resolveContainedCarrier(root, folderName);
+      if (!contained.ok) {
+        return {
+          success: false,
+          error: { code: contained.code, message: contained.message },
+        };
+      }
+      const key = contained.lockKey;
       const previous = carrierMutations.get(key) ?? Promise.resolve();
       const operation = previous.then(() =>
-        this.replaceCarrierBytes(carrier, folderName, expectedRaw, nextRaw, parsed.task),
+        this.replaceCarrierBytes(
+          root,
+          contained.carrier,
+          folderName,
+          expectedRaw,
+          nextRaw,
+          parsed.task,
+        ),
       );
       const settled = operation.then(() => undefined, () => undefined);
       carrierMutations.set(key, settled);
@@ -1070,21 +1108,42 @@ export class TaskWriterService {
   }
 
   private async replaceCarrierBytes(
-    carrier: string,
+    root: string,
+    expectedCarrier: string,
     folderName: string,
     expectedRaw: string,
     nextRaw: string,
     task: TaskSpecSummary,
   ): Promise<ReplaceCarrierResult> {
+    const resolved = await this.resolveContainedCarrier(root, folderName);
+    if (!resolved.ok) {
+      return {
+        success: false,
+        error: { code: resolved.code, message: resolved.message },
+      };
+    }
+    if (canonicalKey(resolved.carrier) !== canonicalKey(expectedCarrier)) {
+      this.logger.warn('[task-specs] replaceCarrier target changed before read — write refused', {
+        folderName,
+      });
+      return {
+        success: false,
+        error: {
+          code: 'WRITE_FAILED',
+          message: `Task '${folderName}' target changed during replacement; nothing was written.`,
+        },
+      };
+    }
+    const target = resolved.carrier;
     let current: string;
     try {
-      if (!(await this.fs.exists(carrier))) {
+      if (!(await this.fs.exists(target))) {
         return {
           success: false,
           error: { code: 'TASK_NOT_FOUND', message: `Task '${folderName}' has no task.md.` },
         };
       }
-      current = await this.fs.readFile(carrier);
+      current = await this.fs.readFile(target);
     } catch (error: unknown) {
       this.logger.error(
         '[task-specs] replaceCarrier read failed',
@@ -1104,8 +1163,27 @@ export class TaskWriterService {
         },
       };
     }
+    const beforeWrite = await this.resolveContainedCarrier(root, folderName);
+    if (!beforeWrite.ok) {
+      return {
+        success: false,
+        error: { code: beforeWrite.code, message: beforeWrite.message },
+      };
+    }
+    if (canonicalKey(beforeWrite.carrier) !== canonicalKey(target)) {
+      this.logger.warn('[task-specs] replaceCarrier target changed before write — write refused', {
+        folderName,
+      });
+      return {
+        success: false,
+        error: {
+          code: 'WRITE_FAILED',
+          message: `Task '${folderName}' target changed during replacement; nothing was written.`,
+        },
+      };
+    }
     try {
-      await this.fs.writeFile(carrier, nextRaw);
+      await this.fs.writeFile(target, nextRaw);
     } catch (error: unknown) {
       this.logger.error(
         '[task-specs] replaceCarrier write failed',
@@ -1357,6 +1435,102 @@ export class TaskWriterService {
    *   pre-existing behaviour). See {@link updateMetadata} for why the pre-write
    *   re-read below cannot substitute for it.
    */
+  /**
+   * Canonicalize the checkout root, `.ptah/specs`, the task folder, and the
+   * carrier path, enforcing that every step resolves strictly inside the
+   * admitted checkout's canonical spec root. Returns the resolved carrier path
+   * so callers lock, read, and write the exact destination that was verified.
+   */
+  private async resolveContainedCarrier(
+    root: string,
+    taskId: string,
+  ): Promise<
+    | { ok: true; carrier: string; lockKey: string }
+    | { ok: false; code: 'TASK_NOT_FOUND' | 'WRITE_FAILED'; message: string }
+  > {
+    const specsDir = path.join(root, '.ptah', 'specs');
+    const folder = path.join(specsDir, taskId);
+    const carrier = path.join(folder, CARRIER_FILE);
+
+    const resolveOrFail = async (
+      target: string,
+    ): Promise<
+      | { ok: true; value: string }
+      | { ok: false; code: 'TASK_NOT_FOUND' | 'WRITE_FAILED'; message: string }
+    > => {
+      try {
+        return { ok: true, value: await this.fs.realpath(target) };
+      } catch (error: unknown) {
+        if (isNotFound(error)) {
+          return {
+            ok: false,
+            code: 'TASK_NOT_FOUND',
+            message: `Task '${taskId}' not found.`,
+          };
+        }
+        this.logger.error(
+          '[task-specs] carrier path resolution failed',
+          error instanceof Error ? error : new Error(String(error)),
+        );
+        return {
+          ok: false,
+          code: 'WRITE_FAILED',
+          message: 'Failed to resolve task.md.',
+        };
+      }
+    };
+
+    const escapeRefusal = (): {
+      ok: false;
+      code: 'WRITE_FAILED';
+      message: string;
+    } => {
+      this.logger.warn('[task-specs] carrier path escapes checkout — write refused', {
+        taskId,
+      });
+      return {
+        ok: false,
+        code: 'WRITE_FAILED',
+        message: `Task '${taskId}' resolves outside the checkout; write refused.`,
+      };
+    };
+
+    const canonicalRoot = await resolveOrFail(root);
+    if (!canonicalRoot.ok) return canonicalRoot;
+
+    const canonicalSpecsDir = await resolveOrFail(specsDir);
+    if (!canonicalSpecsDir.ok) return canonicalSpecsDir;
+    if (!isStrictlyInside(canonicalRoot.value, canonicalSpecsDir.value)) {
+      return escapeRefusal();
+    }
+
+    const canonicalFolder = await resolveOrFail(folder);
+    if (!canonicalFolder.ok) return canonicalFolder;
+    if (
+      !isStrictlyInside(canonicalSpecsDir.value, canonicalFolder.value) ||
+      canonicalKey(path.dirname(canonicalFolder.value)) !==
+        canonicalKey(canonicalSpecsDir.value)
+    ) {
+      return escapeRefusal();
+    }
+
+    const canonicalCarrier = await resolveOrFail(carrier);
+    if (!canonicalCarrier.ok) return canonicalCarrier;
+    if (
+      !isStrictlyInside(canonicalFolder.value, canonicalCarrier.value) ||
+      canonicalKey(path.dirname(canonicalCarrier.value)) !==
+        canonicalKey(canonicalFolder.value)
+    ) {
+      return escapeRefusal();
+    }
+
+    return {
+      ok: true,
+      carrier: canonicalCarrier.value,
+      lockKey: canonicalKey(canonicalCarrier.value),
+    };
+  }
+
   private async applyFrontmatterPatch(
     root: string,
     taskId: string,
@@ -1365,14 +1539,17 @@ export class TaskWriterService {
     deferNotify: boolean,
     expectLabels: readonly string[] | undefined,
   ): Promise<UpdateMetadataResult> {
-    const carrier = path.join(root, '.ptah', 'specs', taskId, CARRIER_FILE);
-    // Canonicalize existing carriers so workspace aliases share the same lock.
-    // Missing or unreadable carriers still go through the normal error path.
-    const absolute = path.resolve(await this.fs.realpath(carrier).catch(() => carrier));
-    const key = process.platform === 'win32' ? absolute.toLowerCase() : absolute;
+    const contained = await this.resolveContainedCarrier(root, taskId);
+    if (!contained.ok) {
+      return {
+        success: false,
+        error: { code: contained.code, message: contained.message },
+      };
+    }
+    const key = contained.lockKey;
     const previous = carrierMutations.get(key) ?? Promise.resolve();
     const operation = previous.then(() =>
-      this.patchCarrier(carrier, taskId, patch, remove, expectLabels),
+      this.patchCarrier(root, contained.carrier, taskId, patch, remove, expectLabels),
     );
     const settled = operation.then(() => undefined, () => undefined);
     carrierMutations.set(key, settled);
@@ -1386,15 +1563,37 @@ export class TaskWriterService {
   }
 
   private async patchCarrier(
-    carrier: string,
+    root: string,
+    expectedCarrier: string,
     taskId: string,
     patch: Partial<TaskFrontmatter>,
     remove: readonly string[],
     expectLabels: readonly string[] | undefined,
   ): Promise<UpdateMetadataResult> {
+    const resolved = await this.resolveContainedCarrier(root, taskId);
+    if (!resolved.ok) {
+      return {
+        success: false,
+        error: { code: resolved.code, message: resolved.message },
+      };
+    }
+    if (canonicalKey(resolved.carrier) !== canonicalKey(expectedCarrier)) {
+      this.logger.warn('[task-specs] carrier target changed before read — write refused', {
+        taskId,
+      });
+      return {
+        success: false,
+        error: {
+          code: 'WRITE_FAILED',
+          message: `Task '${taskId}' target changed during the update; nothing was written.`,
+        },
+      };
+    }
+    const target = resolved.carrier;
+
     let raw: string;
     try {
-      if (!(await this.fs.exists(carrier))) {
+      if (!(await this.fs.exists(target))) {
         return {
           success: false,
           error: {
@@ -1403,7 +1602,7 @@ export class TaskWriterService {
           },
         };
       }
-      raw = await this.fs.readFile(carrier);
+      raw = await this.fs.readFile(target);
     } catch (error: unknown) {
       this.logger.error(
         '[task-specs] carrier read failed',
@@ -1479,9 +1678,29 @@ export class TaskWriterService {
     // Host mutations of this carrier are serialized through the write.
     // External edits can still land between this read and the write below.
     // Closing that gap requires CAS support in the filesystem port.
+    const beforeWrite = await this.resolveContainedCarrier(root, taskId);
+    if (!beforeWrite.ok) {
+      return {
+        success: false,
+        error: { code: beforeWrite.code, message: beforeWrite.message },
+      };
+    }
+    if (canonicalKey(beforeWrite.carrier) !== canonicalKey(target)) {
+      this.logger.warn('[task-specs] carrier target changed before write — write refused', {
+        taskId,
+      });
+      return {
+        success: false,
+        error: {
+          code: 'WRITE_FAILED',
+          message: `Task '${taskId}' target changed during the update; nothing was written.`,
+        },
+      };
+    }
+
     let current: string;
     try {
-      current = await this.fs.readFile(carrier);
+      current = await this.fs.readFile(target);
     } catch (error: unknown) {
       this.logger.error(
         '[task-specs] carrier re-read failed',
@@ -1507,7 +1726,7 @@ export class TaskWriterService {
     }
 
     try {
-      await this.fs.writeFile(carrier, nextRaw);
+      await this.fs.writeFile(target, nextRaw);
     } catch (error: unknown) {
       this.logger.error(
         '[task-specs] carrier write failed',
