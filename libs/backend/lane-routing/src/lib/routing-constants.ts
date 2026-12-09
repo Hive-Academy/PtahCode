@@ -42,6 +42,16 @@ export const LIMIT_ADJUST = {
   'near-limit': -10,
 } as const;
 
+/**
+ * Burn-rate penalty by pressure, for subscription lanes only. Folded into the
+ * score `limit` part; never positive. 0 when burn is not derivable.
+ */
+export const BURN_ADJUST = {
+  none: 0,
+  elevated: -5,
+  high: -12,
+} as const;
+
 /** End-to-end routing budget in milliseconds for each stage. */
 export const ROUTE_DEADLINE_MS = { 'gate-0.1': 8000, 'pre-flight': 4000 } as const;
 

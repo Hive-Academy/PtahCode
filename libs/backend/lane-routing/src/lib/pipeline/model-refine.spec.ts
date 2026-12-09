@@ -19,6 +19,7 @@ import {
   type LaneQuestion,
 } from './model-refine';
 import { computeLaneOfferDispositions, laneQuestion, type PhasePlan } from './phase-plan';
+import { defaultLaneFacts } from '../ranking/candidate.types';
 import { byStakes, stakesOf } from './question-order';
 import { DECISION_QUESTIONS_PER_CALL } from '../routing-constants';
 import { policyForPhase } from './tier-effort-policy';
@@ -440,6 +441,7 @@ describe('runLaneRequest outcome figures', () => {
           family: id,
           installed: true,
           disabled: false,
+          facts: defaultLaneFacts(),
           limitState: 'confirmed-room' as const,
         };
         const total = id === 'sixth' ? 60 : 80;
@@ -536,7 +538,7 @@ function stakesPlan(phaseId: string, kind: PhasePlan['kind'], weight: number): P
   const ranked = ['codex', 'grok'].map((id) => {
     const candidate = {
       kind: 'lane' as const, id, cli: 'codex' as const, family: id,
-      installed: true, disabled: false, limitState: 'confirmed-room' as const,
+      installed: true, disabled: false, facts: defaultLaneFacts(), limitState: 'confirmed-room' as const,
     };
     return {
       candidate,

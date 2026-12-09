@@ -46,7 +46,15 @@ import {
 import { HostRoutingSetting } from '../scope/host-routing-setting';
 import { LaneRotationSetting } from '../scope/lane-rotation-setting';
 import { PerformanceRoutingSetting } from '../scope/performance-routing-setting';
+import { RoutingGuidanceSetting } from '../scope/routing-guidance-setting';
+import { RoutingRulesModelCap } from '../scope/routing-rules-model-cap';
 import { RoutingRulesSetting } from '../scope/routing-rules-setting';
+import {
+  BurnRatePenaltySetting,
+  ChildKeywordPromotionSetting,
+  LaneHealthBreakerSetting,
+} from '../scope/routing-toggle-settings';
+import { WorkspaceRoutingOverridesReader } from '../scope/workspace-routing-overrides';
 import { PreflightReuseCache } from '../scope/preflight-reuse-cache';
 import { ScopeCheckService } from '../scope/scope-check.service';
 import { DecisionModelTaskKindClassifier } from '../task-kind/decision-model-task-kind-classifier';
@@ -75,6 +83,39 @@ export function registerLaneRoutingServices(
   logger: LaneRoutingLogger,
 ): void {
   container.registerInstance(LANE_ROUTING_TOKENS.LOGGER, logger);
+  // Shared per container: one overlay reader cache and one RoutingRulesSetting
+  // serve RouteDecideService, ChildSettingRouterService and RoutingRulesModelCap.
+  let overridesResolved = false;
+  let cachedOverridesReader: WorkspaceRoutingOverridesReader | undefined;
+  const resolveOverridesReader = (
+    c: DependencyContainer,
+  ): WorkspaceRoutingOverridesReader | undefined => {
+    if (!overridesResolved) {
+      overridesResolved = true;
+      const fs = optional<IFileSystemProvider>(
+        c,
+        PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER,
+      );
+      if (fs !== undefined) {
+        cachedOverridesReader = new WorkspaceRoutingOverridesReader(
+          fs,
+          c.resolve<LaneRoutingLogger>(LANE_ROUTING_TOKENS.LOGGER),
+        );
+      }
+    }
+    return cachedOverridesReader;
+  };
+  let cachedRoutingRulesSetting: RoutingRulesSetting | undefined;
+  const resolveRoutingRulesSetting = (
+    c: DependencyContainer,
+  ): RoutingRulesSetting => {
+    cachedRoutingRulesSetting ??= new RoutingRulesSetting(
+      c.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER),
+      c.resolve<LaneRoutingLogger>(LANE_ROUTING_TOKENS.LOGGER),
+      resolveOverridesReader(c),
+    );
+    return cachedRoutingRulesSetting;
+  };
   // One guard per container: its per-model admission state must be shared by
   // every DecisionCaller below. Building it makes no network request.
   container.register(LANE_ROUTING_TOKENS.DECISION_GUARD, {
@@ -119,18 +160,34 @@ export function registerLaneRoutingServices(
     ),
   });
   container.register(LANE_ROUTING_TOKENS.CHILD_SETTING_ROUTER, {
+    useFactory: instanceCachingFactory((c) => {
+      const workspace = c.resolve<IWorkspaceProvider>(
+        PLATFORM_TOKENS.WORKSPACE_PROVIDER,
+      );
+      const childLogger = c.resolve<LaneRoutingLogger>(
+        LANE_ROUTING_TOKENS.LOGGER,
+      );
+      return new ChildSettingRouterService(
+        c.resolve<DecisionModelConfig>(
+          LANE_ROUTING_TOKENS.DECISION_MODEL_CONFIG,
+        ),
+        childLogger,
+        optional<StructuredDecisionCompleter>(
+          c,
+          LANE_ROUTING_TOKENS.STRUCTURED_DECISION,
+        ),
+        c.resolve<DecisionGuard>(LANE_ROUTING_TOKENS.DECISION_GUARD),
+        resolveRoutingRulesSetting(c),
+        new ChildKeywordPromotionSetting(workspace, childLogger),
+      );
+    }),
+  });
+  container.register(LANE_ROUTING_TOKENS.ROUTING_RULES_MODEL_CAP, {
     useFactory: instanceCachingFactory(
       (c) =>
-        new ChildSettingRouterService(
-          c.resolve<DecisionModelConfig>(
-            LANE_ROUTING_TOKENS.DECISION_MODEL_CONFIG,
-          ),
+        new RoutingRulesModelCap(
+          resolveRoutingRulesSetting(c),
           c.resolve<LaneRoutingLogger>(LANE_ROUTING_TOKENS.LOGGER),
-          optional<StructuredDecisionCompleter>(
-            c,
-            LANE_ROUTING_TOKENS.STRUCTURED_DECISION,
-          ),
-          c.resolve<DecisionGuard>(LANE_ROUTING_TOKENS.DECISION_GUARD),
         ),
     ),
   });
@@ -286,6 +343,9 @@ export function registerLaneRoutingServices(
       const workspace = c.resolve<IWorkspaceProvider>(
         PLATFORM_TOKENS.WORKSPACE_PROVIDER,
       );
+      const logger = c.resolve<LaneRoutingLogger>(LANE_ROUTING_TOKENS.LOGGER);
+      // One overlay reader (and cache) serves every workspace-overridable key.
+      const overridesReader = resolveOverridesReader(c);
       // `RouteDecideService` passes its whole dependency object to its
       // `DecisionCaller`, so the guard reaches it from here. The intersection
       // keeps the guard typed until `RouteDecideDependencies` declares it.
@@ -296,10 +356,10 @@ export function registerLaneRoutingServices(
             'ptah',
             'agentOrchestration.decisionModelPrefillTokensPerSecond',
           ),
-        routingRulesSetting: new RoutingRulesSetting(
-          workspace,
-          c.resolve<LaneRoutingLogger>(LANE_ROUTING_TOKENS.LOGGER),
-        ),
+        routingRulesSetting: resolveRoutingRulesSetting(c),
+        routingGuidanceSetting: new RoutingGuidanceSetting(workspace, logger, overridesReader),
+        burnRatePenaltySetting: new BurnRatePenaltySetting(workspace, logger, overridesReader),
+        laneHealthBreakerSetting: new LaneHealthBreakerSetting(workspace, logger),
         rotationSetting: new LaneRotationSetting(
           workspace,
           c.resolve<LaneRoutingLogger>(LANE_ROUTING_TOKENS.LOGGER),

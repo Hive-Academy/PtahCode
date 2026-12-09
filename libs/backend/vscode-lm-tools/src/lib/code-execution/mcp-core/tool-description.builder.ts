@@ -1079,12 +1079,14 @@ export function buildAgentMessageTool(): MCPToolDefinition {
           type: 'string',
           enum: ['queue', 'now', 'steer'],
           description:
-            'queue (default) waits for the next turn; now requests immediate delivery; steer requires live steering.',
+            'queue (default) waits for the next turn; now requests immediate delivery; steer requires live steering. ' +
+            'A lane writing a declared deliverable (Kimi, Antigravity, Grok interrupt-only lanes) is never interrupted: now queues until its turn ends.',
         },
         allowPartialTurnLoss: {
           type: 'boolean',
           description:
-            'Confirm loss of partial turn work when immediate delivery requires interrupt and resume.',
+            'Confirm loss of partial turn work when immediate delivery requires interrupt and resume. ' +
+            'A lane writing a declared deliverable queues anyway; this flag cannot interrupt it.',
         },
         idempotencyKey: {
           type: 'string',

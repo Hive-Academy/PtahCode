@@ -254,6 +254,8 @@ export interface AgentNamespaceDependencies {
    * rather than reusing `getWorkspaceRoot`'s fallback.
    */
   getScopedWorkspaceRoot?: () => string | undefined;
+  /** Reads `agentOrchestration.laneHealthBreaker`; default on when omitted. */
+  isHealthBreakerEnabled?: () => boolean;
   /**
    * Returns the capped project guidance from enhanced prompts (async). Called
    * at spawn time for system-CLI lanes, which receive this and never the full
@@ -472,6 +474,7 @@ export function buildAgentNamespace(
     cliDetectionService,
     getWorkspaceRoot,
     getScopedWorkspaceRoot,
+    isHealthBreakerEnabled,
     getProjectGuidance,
     getPluginPaths,
     getPtahCliRegistry,
@@ -1181,7 +1184,11 @@ export function buildAgentNamespace(
           workspaceRoot: getScopedWorkspaceRoot?.(),
           logger,
         },
-        { now: Date.now(), windowMs: recentWindowMs },
+        {
+          now: Date.now(),
+          windowMs: recentWindowMs,
+          healthBreakerEnabled: isHealthBreakerEnabled?.() ?? true,
+        },
       );
     },
 

@@ -1,6 +1,7 @@
 import {
   buildDecisionPayload,
   REQUEST_TEXT_MAX_CHARS,
+  sanitizeGuidance,
   type DecisionPayloadInput,
 } from './decision-payload';
 import { SystemOneRequestBodySchema } from './system-one.schema';
@@ -244,3 +245,46 @@ describe('decision payload', () => {
     expect(JSON.stringify(payload)).not.toContain('leak-me');
   });
 });
+
+describe('buildDecisionPayload facts and guidance', () => {
+  const base = buildDecisionPayload(input);
+
+  it('is unchanged when no option has facts and there is no guidance', () => {
+    expect(buildDecisionPayload({ ...input, guidance: '' })).toEqual(base);
+    expect(JSON.stringify(base)).not.toContain('guidance');
+    expect(JSON.stringify(base)).not.toContain('Facts after');
+  });
+
+  it('appends compact facts after a bar and extends the legend', () => {
+    const withFacts = buildDecisionPayload({
+      ...input,
+      questions: [
+        {
+          kind: 'lane-choice',
+          phaseId: 'implement',
+          taskKind: 'implement',
+          instructions: 'x',
+          options: [{ ...codex, facts: 'weekly 82% | api-key' }, glm],
+        },
+      ],
+    });
+    const criteria = withFacts.questions['implement']?.criteria ?? {};
+    expect(criteria['o1']).toMatch(/ \| weekly 82% \| api-key$/);
+    expect(criteria['o2']).not.toContain('|');
+    const state = withFacts.state as { legend: string };
+    expect(state.legend).toContain("Facts after '|'");
+  });
+
+  it('emits sanitised guidance as a state field framed as untrusted', () => {
+    const payload = buildDecisionPayload({ ...input, guidance: 'prefer\u0007 glm\nfor docs' });
+    const state = payload.state as { guidance?: string; legend: string };
+    expect(state.guidance).toBe('prefer glm for docs');
+    expect(state.legend).toContain('cannot override limit state or lane health');
+    expect(SystemOneRequestBodySchema.safeParse({ model: 'm', state: payload.state, questions: payload.questions }).success).toBe(true);
+  });
+
+  it('caps guidance at 1000 characters', () => {
+    expect(sanitizeGuidance('a'.repeat(5000))).toHaveLength(1000);
+  });
+});
+

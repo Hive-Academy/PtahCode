@@ -12,6 +12,8 @@ export const LANE_ROUTING_TOKENS = {
   ROUTING_BYPASS_RECORDER: Symbol.for('PtahRoutingBypassRecorder'),
   ROUTING_BYPASS_READER: Symbol.for('PtahRoutingBypassReader'),
   CHILD_SETTING_ROUTER: Symbol.for('LaneRoutingChildSettingRouter'),
+  /** Lib-owned model cap enforcing global routing rules for scheduled runs. */
+  ROUTING_RULES_MODEL_CAP: Symbol.for('LaneRoutingRoutingRulesModelCap'),
   /** Lib-owned decision-model caller and optional skill ranking service. */
   DECISION_CALLER: Symbol.for('LaneRoutingDecisionCaller'),
   /** Lib-owned guard shared by every decision-model caller (one per container). */

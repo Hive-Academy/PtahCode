@@ -298,8 +298,8 @@ export class AgentToolDispatcher {
       const targetRows = spawn
         ? rowsWithSpawnModel(listed, spawn.target, spawn.model)
         : listed;
-      // T6: the list gets local evidence, never the CLI fallback; a spawn
-      // passes no options, so the gate's lookup is unchanged.
+      // T6: the list and the spawn gate get local evidence, never the CLI
+      // fallback, so the gate sees error-derived blocks and lane health.
       return await (options?.includeLocalEvidence
         ? this.ptahAPI.agent.limits(targetRows, { includeLocalEvidence: true })
         : this.ptahAPI.agent.limits(targetRows));
@@ -548,10 +548,11 @@ export class AgentToolDispatcher {
                 target,
                 p.force,
                 (namedTarget) =>
-                  this.lookupAgentLimits(undefined, {
-                    target: namedTarget,
-                    model,
-                  }),
+                  this.lookupAgentLimits(
+                    undefined,
+                    { target: namedTarget, model },
+                    { includeLocalEvidence: true },
+                  ),
                 { model, alternative: routing?.alternative },
               );
               if (gate.refusal) throw new StdioSpawnGateRefusal(gate.refusal);

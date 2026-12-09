@@ -6,6 +6,7 @@
  */
 import {
   currentLaneLimitVerdict,
+  deriveLaneHealth,
   formatToolInstant,
   formatToolUtc,
   formatUsed,
@@ -151,7 +152,8 @@ export interface LaneBlock {
     | 'owner'
     | 'cooldown'
     | 'full-window'
-    | 'recent-failure';
+    | 'recent-failure'
+    | 'health';
   readonly resetsAt?: number;
   readonly detail: string;
 }
@@ -214,7 +216,7 @@ function evidenceVerdict(
   if (!evidence || 'unavailable' in evidence) return undefined;
   const verdict =
     'poolKey' in limit.state
-      ? evidence.pools?.[(limit.state as LanePoolState).poolKey]
+      ? (evidence.pools?.[(limit.state as LanePoolState).poolKey] ?? evidence.lane)
       : evidence.lane;
   // Re-read at `now`: a known reset may have passed since the evidence was
   // derived (PR #1680 review).
@@ -276,6 +278,37 @@ export function laneBlock(
     };
   }
   return undefined;
+}
+
+const HEALTH_CAUSE_WORDS = {
+  crash: 'crashes',
+  auth: 'auth failures',
+  'fast-failure': 'fast failures',
+} as const;
+
+/**
+ * The health-breaker block (item 3): the lane's recent outcome rows show a
+ * streak of crash, auth or fast failures still inside its cooldown. Separate
+ * from `laneBlock` on purpose: an unhealthy lane is not at its plan limit, so
+ * `effectiveLaneState` and the router's limit state must not change. Absent
+ * without attached local evidence (the spawn gate and plain list do not read
+ * outcomes).
+ */
+export function laneHealthBlock(
+  limit: AgentLimit,
+  now: number,
+): LaneBlock | undefined {
+  if (limit.healthBreakerEnabled === false) return undefined;
+  const evidence = limit.localEvidence;
+  if (!evidence || 'unavailable' in evidence) return undefined;
+  const health = deriveLaneHealth({ outcomes: evidence.recentOutcomes, now });
+  if (health.state !== 'unhealthy') return undefined;
+  const cause = health.cause === undefined ? 'failures' : HEALTH_CAUSE_WORDS[health.cause];
+  return {
+    kind: 'health',
+    ...(health.until === undefined ? {} : { resetsAt: health.until }),
+    detail: `${health.failures} ${cause}`,
+  };
 }
 
 /**
@@ -347,6 +380,13 @@ export function unknownCause(limit: AgentLimit): string {
 
 /** The `AT LIMIT (...)` text of a lane block, as the list's column prints it. */
 export function blockedColumn(block: LaneBlock): string {
+  if (block.kind === 'health') {
+    const retry =
+      block.resetsAt === undefined
+        ? 'retry time unknown'
+        : `retry ${formatToolUtc(block.resetsAt).slice(11)}`;
+    return `UNHEALTHY (${block.detail}, ${retry})`;
+  }
   if (block.kind === 'cooldown') {
     return `AT LIMIT (cooldown, retry after ${block.resetsAt === undefined ? 'an unknown time' : formatToolUtc(block.resetsAt)})`;
   }

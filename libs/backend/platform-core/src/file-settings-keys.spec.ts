@@ -419,6 +419,21 @@ describe('isFileBasedSettingKey', () => {
     expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe('advise');
   });
 
+  describe('lane routing burn/health settings (TASK_2026_2430)', () => {
+    const expected: Record<string, unknown> = {
+      'agentOrchestration.burnRatePenalty': true,
+      'agentOrchestration.laneHealthBreaker': true,
+      'agentOrchestration.routingGuidance': '',
+      'agentOrchestration.childKeywordPromotion': false,
+      'cron.defaultModel': '',
+    };
+    it.each(Object.entries(expected))('registers %s with its default', (key, value) => {
+      expect(FILE_BASED_SETTINGS_KEYS.has(key)).toBe(true);
+      expect(isFileBasedSettingKey(key)).toBe(true);
+      expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe(value);
+    });
+  });
+
   describe('host routing setting', () => {
     const key = 'agentOrchestration.hostRouting';
 

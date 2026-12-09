@@ -19,6 +19,7 @@
  * the usage source left it. Quality cells are never touched (R21.3).
  */
 import {
+  deriveLaneHealth,
   deriveLaneLimitVerdict,
   type LaneLimitEvidenceInput,
 } from '@ptah-extension/shared';
@@ -72,6 +73,32 @@ export function applyRecentLimits(
     const laneInputs = inputs.get(lane.id);
     if (laneInputs === undefined) return lane;
     const recentLimit = recentLimitOf(lane, laneInputs, nowMs);
-    return recentLimit === undefined ? lane : { ...lane, limitState: 'near-limit', recentLimit };
+    return recentLimit === undefined
+      ? lane
+      : { ...lane, limitState: 'near-limit', recentLimit, facts: { ...lane.facts, limitState: 'near-limit' } };
+  });
+}
+
+/**
+ * Apply the lane health breaker. The ONLY writer of `facts.health`:
+ * `toLaneCandidate` leaves the healthy default. Derived from the same outcome
+ * rows the usage-limit pass reads; `deriveLaneHealth` applies its own lookback.
+ * With the breaker off, a null input or a lane without rows, the lane is
+ * returned unchanged (same object).
+ */
+export function applyLaneHealth(
+  lanes: readonly LaneCandidate[],
+  inputs: ReadonlyMap<string, RouteRecentLimitInputs> | null,
+  nowMs: number,
+  enabled: boolean,
+): LaneCandidate[] {
+  if (!enabled || inputs === null) return [...lanes];
+  return lanes.map((lane) => {
+    const laneInputs = inputs.get(lane.id);
+    if (laneInputs === undefined) return lane;
+    const health = deriveLaneHealth({ outcomes: laneInputs.outcomes, now: nowMs });
+    return health.state === 'healthy' && health.failures === 0
+      ? lane
+      : { ...lane, facts: { ...lane.facts, health } };
   });
 }

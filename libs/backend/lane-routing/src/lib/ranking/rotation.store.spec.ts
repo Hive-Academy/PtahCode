@@ -6,7 +6,7 @@ import {
 import type { LaneRoutingLogger } from '../lane-routing-logger';
 import { MISSING_INPUT_REASON } from '../reasons/compile-reasons';
 import { ROTATION_MAX_KEYS, ROTATION_STORAGE_KEY } from '../routing-constants';
-import type { LaneCandidate } from './candidate.types';
+import { type LaneCandidate, defaultLaneFacts } from './candidate.types';
 import { spread, type RankedCandidate } from './spread';
 import {
   ROTATION_DOCUMENT_VERSION,
@@ -75,7 +75,7 @@ function lane(
     cli: 'codex',
     family: 'codex',
     installed: true,
-    disabled: false,
+    facts: defaultLaneFacts(), disabled: false,
     limitState,
   };
 }

@@ -55,6 +55,9 @@ const ROUTING_KEYS = new Set([
   'agentOrchestration.laneRotation',
   'agentOrchestration.performanceRouting',
   'agentOrchestration.routingRules',
+  'agentOrchestration.burnRatePenalty',
+  'agentOrchestration.laneHealthBreaker',
+  'agentOrchestration.routingGuidance',
 ]);
 
 /**

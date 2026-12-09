@@ -62,6 +62,7 @@ export interface IRunStore {
     errorMessage: string,
     endedAt?: number,
     missingOutputs?: string[],
+    resultSummary?: string,
   ): void;
   markSkipped(
     id: RunId,
@@ -157,17 +158,19 @@ export class RunStore implements IRunStore {
     errorMessage: string,
     endedAt: number = Date.now(),
     missingOutputs?: string[],
+    resultSummary?: string,
   ): void {
     this.sqlite.db
       .prepare(
         `UPDATE job_runs SET status = 'failed', ended_at = ?,
-           error_message = ?, missing_outputs = ?
+           error_message = ?, missing_outputs = ?, result_summary = ?
          WHERE id = ?`,
       )
       .run(
         endedAt,
         errorMessage,
         missingOutputs ? JSON.stringify(missingOutputs) : null,
+        resultSummary ?? null,
         id,
       );
   }

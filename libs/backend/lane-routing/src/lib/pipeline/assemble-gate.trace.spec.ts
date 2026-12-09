@@ -1,4 +1,4 @@
-import type { LaneCandidate } from '../ranking/candidate.types';
+import { type LaneCandidate, defaultLaneFacts } from '../ranking/candidate.types';
 import { assembleGateResult } from './assemble-gate';
 import type { GatheredCall } from './gather';
 import type { ModelRequestOutcome } from './model-refine';
@@ -7,7 +7,7 @@ import { resolvePhase } from './phase-resolve';
 
 it('places the ranked runner-up ahead of the tied pruned trace for MCP compaction', () => {
   const lanes = (['codex', 'grok', 'opencode'] as const).map((cli): LaneCandidate => ({
-    kind: 'lane', id: cli, cli, family: cli, installed: true, disabled: false,
+    kind: 'lane', id: cli, cli, family: cli, installed: true, facts: defaultLaneFacts(), disabled: false,
     limitState: 'confirmed-room',
   }));
   const gathered: GatheredCall = {

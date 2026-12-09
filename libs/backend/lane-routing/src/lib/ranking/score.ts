@@ -29,6 +29,7 @@ import {
   EXPLORATION_MIN_SAMPLES,
   EXPLORATION_PERIOD,
   LEARNED_DELTA_CAP,
+  BURN_ADJUST,
   LIMIT_ADJUST,
   NEUTRAL_SCORE,
   PREFERENCE_BOOST,
@@ -533,7 +534,20 @@ export function limitAdjustment(candidate: RoutingCandidate): number {
   if (!Object.hasOwn(LIMIT_ADJUST, state)) {
     throw new Error(`invalid limit state for candidate ${candidate.id}`);
   }
-  return LIMIT_ADJUST[state];
+  return LIMIT_ADJUST[state] + burnAdjustment(candidate);
+}
+
+/**
+ * Burn-rate penalty (never positive). Non-zero only for a subscription lane
+ * whose burn is derivable; api-key and unknown lanes, subagents and lanes
+ * without a known window length get 0. The `burnRatePenalty` setting is applied
+ * at gather time by dropping `facts.burn`, so every scoring path agrees.
+ */
+export function burnAdjustment(candidate: RoutingCandidate): number {
+  if (candidate.kind !== 'lane') return 0;
+  const { billing, burn } = candidate.facts;
+  if (billing !== 'subscription' || burn === undefined) return 0;
+  return BURN_ADJUST[burn.pressure];
 }
 
 function scoreLayers({ cell, layers }: ScoreCell): ScoreLayers {

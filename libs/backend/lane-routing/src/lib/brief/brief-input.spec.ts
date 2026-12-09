@@ -1,10 +1,10 @@
-import type { LaneCandidate } from '../ranking/candidate.types';
+import { type LaneCandidate, defaultLaneFacts } from '../ranking/candidate.types';
 import type { CandidateScore } from '../ranking/score';
 import type { BriefOption } from './brief.types';
 import { optionOf, rankedWithChosen } from './brief-input';
 
 function lane(cli: LaneCandidate['cli']): LaneCandidate {
-  return { kind: 'lane', id: cli, cli, family: cli, installed: true, disabled: false, limitState: 'unknown' };
+  return { kind: 'lane', id: cli, cli, family: cli, installed: true, facts: defaultLaneFacts(), disabled: false, limitState: 'unknown' };
 }
 
 function scored(candidate: LaneCandidate, model = 'some-model'): CandidateScore {

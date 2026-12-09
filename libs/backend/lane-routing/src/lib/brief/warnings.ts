@@ -2,6 +2,7 @@
  * Typed card and route warnings (R6). Every `detail` is built from ids, enums
  * and numbers only (R6.9) and capped at `WARNING_DETAIL_MAX`.
  */
+import { formatLaneFactsCompact } from '@ptah-extension/shared';
 import type {
   BriefWarning,
   ConfidenceBrief,
@@ -88,6 +89,10 @@ function laneWarnings(
     out.push(warning('near-limit', candidate.id));
   }
   if (hasPartialLimit(candidate)) out.push(warning('partial-limit', candidate.id));
+  // Subscription window consumed faster than time passes; scoring applies the same fact.
+  if (candidate.facts.billing === 'subscription' && (candidate.facts.burn?.pressure ?? 'none') !== 'none') {
+    out.push(warning('burn-rate', candidate.id, formatLaneFactsCompact(candidate.facts, input.nowMs)));
+  }
   if (input.modelListFailures.includes(candidate.id)) out.push(warning('model-list-timeout', candidate.id));
   return out;
 }

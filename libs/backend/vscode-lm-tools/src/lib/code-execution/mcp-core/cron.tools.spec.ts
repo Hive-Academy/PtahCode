@@ -146,6 +146,23 @@ describe('cronTools', () => {
         expect.arrayContaining(['name', 'cronExpression', 'prompt']),
       );
     });
+
+    it('documents requiredOutputs and verdict marker prefix matching on create and update', () => {
+      const createTool = toolNamed(CRON_CREATE_TOOL_NAME).definition;
+      const updateTool = toolNamed(CRON_UPDATE_TOOL_NAME).definition;
+
+      expect(createTool.description).toContain('requiredOutputs');
+      expect(createTool.description).toContain("whitespace/':'");
+      expect(createTool.description).toContain('not inspected');
+      expect(createTool.description).toContain('pass-only token');
+      expect(updateTool.description).toContain('requiredOutputs');
+
+      const createSchemaJson = JSON.stringify(createTool.inputSchema);
+      expect(createSchemaJson).toContain('PREP-DONE');
+      expect(createSchemaJson).toContain('PREP-DONEX');
+      expect(createSchemaJson).toContain('not inspected');
+      expect(createSchemaJson).toContain('pass-only token');
+    });
   });
 
   describe('handlers', () => {
@@ -269,6 +286,34 @@ describe('cronTools', () => {
 
       expect(output).toBe(JSON.stringify(refusal));
       expect(JSON.parse(output)).toEqual(refusal);
+    });
+
+    it('returns resultSummary on failed runs from ptah_cron_runs', async () => {
+      const { cron, api, logger } = createHarness();
+      const failedRun = {
+        status: 'ok',
+        runs: [
+          {
+            id: 'run-failed-1',
+            status: 'failed',
+            scheduledFor: '2026-12-08T10:00:00.000Z',
+            startedAt: '2026-12-08T10:00:01.000Z',
+            endedAt: '2026-12-08T10:00:12.000Z',
+            resultSummary: 'tail of final agent message',
+            errorMessage: 'missing required outputs: PREP-DONE',
+            sessionId: 'sdk-session-1',
+          },
+        ],
+      };
+      cron.runs.mockResolvedValue(failedRun);
+
+      const output = await toolNamed(CRON_RUNS_TOOL_NAME).handler(
+        { id: 'job-1' },
+        api,
+        logger,
+      );
+
+      expect(JSON.parse(output)).toEqual(failedRun);
     });
   });
 });

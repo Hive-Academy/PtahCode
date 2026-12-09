@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { AgentId, type AgentMessageOutcome } from '@ptah-extension/shared';
-import { AgentInterruptedDeliveryError, AgentMessageRouter } from '../agent-message-router.service';
+import { AgentInterruptedDeliveryError, AgentMessageRouter, DELIVERABLE_REPORT_QUEUE_DETAIL, type RouteTurnInput } from '../agent-message-router.service';
 import type { SdkHandle } from '../cli-adapters/cli-adapter.interface';
 import { LaneAccountResumeError } from '../lane-resume-gate';
 import { AgentLaneResumeService } from './agent-lane-resume.service';
@@ -523,6 +523,41 @@ describe('AgentMessageCoordinator', () => {
       h.sendToAgent.mockRejectedValueOnce(new AgentInterruptedDeliveryError('continuation failed'));
       const result = await h.coordinator.send({ agentId: h.agentId, message: 'change', delivery: 'now', allowPartialTurnLoss: true }, anonymousParent);
       expect(result.receipt).toMatchObject({ state: 'interrupted-undelivered', partialTurnLost: true, hasRecoverableBody: true });
+    });
+
+    it('queues a Send now on a lane writing a declared deliverable; the router never plans interrupt-resume for it', async () => {
+      const h = harness();
+      h.tracked.sdkHandle = { ...h.tracked.sdkHandle, steer: undefined } as SdkHandle;
+      h.setInfo({ deliverables: ['report.md'] });
+      const router = new AgentMessageRouter(createLogger(), createDetection());
+      const dispatcher = { continueConversation: jest.fn(async () => undefined) };
+      h.sendToAgent.mockImplementation(
+        (id: string, text: string, delivery?: string, messageId?: string, allowLoss?: boolean, input?: RouteTurnInput) =>
+          router.route(id, h.tracked, text, dispatcher, (delivery ?? 'queue') as 'queue' | 'now' | 'steer',
+            messageId, allowLoss ?? false, input ?? {}),
+      );
+
+      const outcome = await h.coordinator.send({ agentId: h.agentId, message: 'redirect', delivery: 'now', allowPartialTurnLoss: true }, anonymousParent);
+
+      expect(outcome.mode).toBe('queue-next-turn');
+      expect(outcome.detail).toContain(DELIVERABLE_REPORT_QUEUE_DETAIL);
+      expect(outcome.receipt).toMatchObject({ state: 'accepted', mode: 'queue-next-turn' });
+      expect(outcome.receipt?.partialTurnLost).toBeUndefined();
+      expect(h.tracked.sdkHandle?.interrupt).not.toHaveBeenCalled();
+      expect(dispatcher.continueConversation).not.toHaveBeenCalled();
+      expect(h.tracked.pendingMessages.map((entry) => entry.messageId)).toEqual([idOf(outcome)]);
+    });
+
+    it('does not ask for partial-loss confirmation on a Send now to a deliverable lane (M5)', async () => {
+      const h = harness();
+      h.tracked.sdkHandle = { ...h.tracked.sdkHandle, steer: undefined } as SdkHandle;
+      h.setInfo({ deliverables: ['report.md'] });
+      h.sendToAgent.mockResolvedValue({ mode: 'queue-next-turn', detail: 'queued' });
+
+      const outcome = await h.coordinator.send({ agentId: h.agentId, message: 'redirect', delivery: 'now' }, anonymousParent);
+
+      expect(outcome.reasonCode).not.toBe('confirmation-required');
+      expect(h.sendToAgent).toHaveBeenCalledTimes(1);
     });
 
     it('preserves the account refusal code through cold resume as a pre-acceptance failure', async () => {

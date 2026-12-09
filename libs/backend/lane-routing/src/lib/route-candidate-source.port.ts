@@ -1,9 +1,11 @@
 import type {
   CliDetectionResult,
+  LaneBillingMode,
   LaneLimitEvidenceInput,
   LaneLimitState,
   LaneStateContext,
   PlanLimitOwnerSnapshot,
+  PlanWindowKind,
   QuotaOwnerRef,
 } from '@ptah-extension/shared';
 import type { LimitEvidence } from './contracts/route-decide-result.schema';
@@ -19,11 +21,19 @@ export interface RouteLimitWindow {
   readonly usedPct: number | null;
   /** Epoch milliseconds of the window reset, or null when not reported. */
   readonly resetsAt: number | null;
+  /** Plan window kind, when the usage source reports it (burn needs the window length). */
+  readonly kind?: PlanWindowKind;
+  /** Window length in minutes, when the usage source reports it. */
+  readonly durationMins?: number;
 }
 
 export interface RouteLimitEvidence extends LimitEvidence {
   /** Present only when the usage source reports a used percentage or a reset time. */
   readonly window?: RouteLimitWindow;
+  /** How the lane is paid for; absent reads as `unknown`. */
+  readonly billing?: LaneBillingMode;
+  /** Recent API-key spend in USD, display only; never scored. */
+  readonly recentSpendUsd?: number;
   readonly modelLimits?: {
     readonly owner: QuotaOwnerRef;
     readonly snapshot: PlanLimitOwnerSnapshot;

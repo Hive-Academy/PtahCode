@@ -39,11 +39,7 @@ export const RECENT_FAILURE_BLOCK_MS = 60 * 60 * 1000;
 
 /** What a verdict rests on. */
 export type LaneLimitBasis =
-  | 'windows'
-  | 'owner-evidence'
-  | 'cooldown'
-  | 'recent-failure'
-  | 'none';
+  'windows' | 'owner-evidence' | 'cooldown' | 'recent-failure' | 'none';
 
 /** One recorded lane stop (an agent process record's stop fields). */
 export interface LaneStopSignal {
@@ -70,7 +66,7 @@ export interface LaneLimitEvidenceInput {
     readonly basis: Exclude<LaneLimitBasis, 'recent-failure'>;
     readonly resetsAt?: number;
   };
-  readonly outcomes: readonly Pick<
+  readonly outcomes: readonly (Pick<
     LaneOutcomeSummary,
     | 'verdict'
     | 'failureClass'
@@ -78,7 +74,10 @@ export interface LaneLimitEvidenceInput {
     | 'model'
     | 'limitWindowKind'
     | 'limitResetAt'
-  >[];
+  > & {
+    /** Optional: missing or null means "not a fast failure" (lane health). */
+    readonly durationMs?: number | null;
+  })[];
   readonly stops: readonly LaneStopSignal[];
   readonly now: number;
   /** How far back an outcome or stop counts, in ms. */
@@ -113,7 +112,10 @@ export interface LaneLimitVerdict {
   readonly expired?: 'reset-passed' | 'success-since' | 'block-elapsed';
 }
 
-const SUCCESS_VERDICTS: ReadonlySet<string> = new Set(['delivered', 'unverified']);
+const SUCCESS_VERDICTS: ReadonlySet<string> = new Set([
+  'delivered',
+  'unverified',
+]);
 const USAGE_LIMIT = 'usage-limit';
 
 function finite(value: number | undefined | null): value is number {
@@ -135,9 +137,7 @@ interface TimedEvidence {
  * does not: a restored stop without `stopWindowKind` must not shadow the
  * same run's outcome row, which carries `limitWindowKind`.
  */
-function latest(
-  entries: readonly TimedEvidence[],
-): TimedEvidence | undefined {
+function latest(entries: readonly TimedEvidence[]): TimedEvidence | undefined {
   let best: TimedEvidence | undefined;
   for (const entry of entries) {
     if (
@@ -288,7 +288,9 @@ export function deriveLaneLimitVerdict(
     }
   }
   const anyFutureReset = latest(futureResets);
-  const parsedFutureReset = latest(futureResets.filter((reset) => reset.parsed));
+  const parsedFutureReset = latest(
+    futureResets.filter((reset) => reset.parsed),
+  );
 
   if (engine.state === 'confirmed-room' || engine.state === 'near-limit') {
     // R1 (no freshness gate) / R2.

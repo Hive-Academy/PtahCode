@@ -31,6 +31,7 @@ import {
   formatLimitColumn,
   formatLimitStatusLines,
   laneBlock,
+  laneHealthBlock,
   rowName,
   unknownCause,
   type AgentLimit,
@@ -244,6 +245,19 @@ function verdictOf(
  * `unknownCause`, plus a note when local evidence has expired.
  */
 function whyOf(
+  limit: AgentLimit,
+  verdict: LaneLimitState,
+  evidenceVerdict: LaneLimitVerdict | undefined,
+  now: number,
+): string {
+  const base = limitWhyOf(limit, verdict, evidenceVerdict, now);
+  const health = laneHealthBlock(limit, now);
+  const text = health ? blockedColumn(health) : undefined;
+  // The unblocked branch renders `formatLimitColumn`, which already carries it.
+  return text && !base.includes(text) ? `${base} · ${text}` : base;
+}
+
+function limitWhyOf(
   limit: AgentLimit,
   verdict: LaneLimitState,
   evidenceVerdict: LaneLimitVerdict | undefined,
