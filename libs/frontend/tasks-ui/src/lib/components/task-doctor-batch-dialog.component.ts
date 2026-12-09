@@ -75,7 +75,7 @@ const RETIREMENT_GROUP_SPECS: ReadonlyArray<{
     key: 'merged',
     kind: 'merged',
     title: 'Merged on main',
-    hint: 'A commit on main cites the task ID. The board already shows these as Done; retiring only archives them. Not selected by default.',
+    hint: 'A commit on main cites the task ID. Retiring marks the task cancelled and archived. Not selected by default.',
   },
   {
     key: 'superseded',
@@ -315,10 +315,13 @@ export class TaskDoctorBatchDialogComponent {
     },
   );
 
-  /** Selected rows that move a task into `done` or `cancelled` (X1). */
-  protected readonly terminalCount = computed(
-    () => this.closeOutBreakdown().terminalRowIds.length,
-  );
+  /** Selected rows that move a task into `done` or `cancelled` in this batch (X1). */
+  protected readonly terminalCount = computed(() => {
+    const breakdown = this.closeOutBreakdown();
+    return (
+      breakdown.terminalRowIds.length - breakdown.deferredRunRowIds.length
+    );
+  });
 
   /** Selected terminal rows whose task-end journals `retired` (0 close-out runs). */
   protected readonly retiredTerminalCount = computed(
@@ -339,10 +342,10 @@ export class TaskDoctorBatchDialogComponent {
   protected readonly x1Sentence = computed(() => {
     const plan = this.plan();
     const breakdown = this.closeOutBreakdown();
-    const terminal = breakdown.terminalRowIds.length;
+    const deferred = breakdown.deferredRunRowIds.length;
+    const terminal = breakdown.terminalRowIds.length - deferred;
     const retired = breakdown.retiredTerminalRowIds.length;
     const runs = breakdown.admittedRunRowIds.length;
-    const deferred = breakdown.deferredRunRowIds.length;
     const eligibleRuns = runs + deferred;
 
     const retiredPart =
@@ -594,6 +597,9 @@ function tryInjectTasksStore(): TasksStore | null {
   try {
     return inject(TasksStore, { optional: true });
   } catch {
+    // degradation-audit: optional-capability - inject() throws only outside an
+    // injection context (isolated component tests); the component then runs
+    // without store-backed actions.
     return null;
   }
 }

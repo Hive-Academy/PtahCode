@@ -19,6 +19,7 @@
 import * as path from 'node:path';
 import { realpath } from 'node:fs/promises';
 import {
+  HYGIENE_BRANCH_PREFIX,
   HYGIENE_STAMP_RE,
   HYGIENE_TRAILER_KEY,
   HygieneError,
@@ -182,6 +183,18 @@ export function parseHygieneTrailer(
   return { taskId, kind, fromStatus };
 }
 
+function isSingleTaskRestoreCommit(trailers: readonly string[], taskId: string): boolean {
+  if (trailers.length !== 1) return false;
+  const tokens = trailers[0].trim().split(/\s+/);
+  return (
+    tokens.length === 3 &&
+    tokens[0] === taskId &&
+    tokens[1] === 'restore' &&
+    tokens[2].startsWith('from=') &&
+    TRAILER_STATUS_RE.test(tokens[2].slice(5))
+  );
+}
+
 export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
   /** Tokens of worktrees `prepare` created in this process and not yet settled. */
   private readonly liveTokens = new Set<symbol>();
@@ -318,6 +331,60 @@ export class TaskHygieneGitAdapter implements TaskHygieneGitPort {
         // null so restore infers `backlog`.
         return null;
       }
+    }
+    return null;
+  }
+
+  async findExistingRestoreBranch(
+    mainRoot: string,
+    taskId: string,
+    baseSha: string,
+  ): ReturnType<TaskHygieneGitPort['findExistingRestoreBranch']> {
+    if (!TASK_ID_RE.test(taskId) || taskId === '.' || taskId === '..') return null;
+    if (!SHA_RE.test(baseSha)) return null;
+    const refs = await this.git(
+      [
+        'for-each-ref',
+        '--sort=-committerdate',
+        '--format=%(refname:short)%09%(objectname)%09%(parent)',
+        `refs/heads/${HYGIENE_BRANCH_PREFIX}*`,
+      ],
+      mainRoot,
+    );
+    if (refs.exitCode !== 0) {
+      throw this.failure('PREPARE_FAILED', 'Could not read hygiene branches.', refs.stderr);
+    }
+    const lines = refs.stdout.split(/\r?\n/).filter((line) => line.length > 0);
+    for (const line of lines) {
+      const [branch, commitSha, parentsRaw = ''] = line.split('\t');
+      if (!branch || !branch.startsWith(HYGIENE_BRANCH_PREFIX)) continue;
+      const stamp = branch.slice(HYGIENE_BRANCH_PREFIX.length);
+      if (!HYGIENE_STAMP_RE.test(stamp) || !SHA_RE.test(commitSha ?? '')) continue;
+      const parents = parentsRaw.trim().split(/\s+/).filter(Boolean);
+      if (parents.length !== 1 || parents[0] !== baseSha) continue;
+
+      const message = await this.git(['log', '-1', '--format=%B', commitSha], mainRoot);
+      if (message.exitCode !== 0) continue;
+      const { subject, trailers } = parseHygieneMessage(message.stdout);
+      if (subject !== hygieneCommitSubject(stamp)) continue;
+      if (!isSingleTaskRestoreCommit(trailers, taskId)) continue;
+
+      const entry = await this.findHygieneWorktree(mainRoot, stamp);
+      const relPath = `${SPECS_PREFIX}${taskId}/task.md`;
+      // degradation-audit: optional-capability - the carrier snapshot is display
+      // detail for an existing restore receipt; the receipt stays valid without it.
+      const shown = await this.run(['show', `${commitSha}:${relPath}`], mainRoot, {
+        maxOutputBytes: HYGIENE_SHOW_MAX_BYTES,
+      }).catch(() => null);
+      const carrierText = shown !== null && shown.exitCode === 0 ? shown.stdout : null;
+      return {
+        stamp,
+        branch,
+        commitSha,
+        baseSha,
+        worktreePath: entry ? path.resolve(entry.path) : hygieneWorktreePath(mainRoot, stamp),
+        carrierText,
+      };
     }
     return null;
   }

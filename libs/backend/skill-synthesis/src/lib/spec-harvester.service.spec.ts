@@ -673,6 +673,36 @@ describe('SpecHarvesterService', () => {
     expect(marker).toMatchObject({ version: 3, taskId: 'TASK_2026_330' });
   });
 
+  it('skips reconcile and grade for a strong-merged retired cancelled carrier (U-P4-1, 0e.6)', async () => {
+    const grades = {
+      findAttributions: jest.fn().mockReturnValue([]),
+      writeGrades: jest.fn().mockReturnValue(0),
+      removeAbsent: jest.fn().mockReturnValue(0),
+      hasGradeForTask: jest.fn().mockReturnValue(false),
+    };
+    svc = new SpecHarvesterService(
+      makeLogger() as never, { getWorkspaceRoot: () => root } as never, store as never, grades as never,
+    );
+    // Shape written by strong-merged retirement under U-P4-1: cancelled + archived label, no superseded_by.
+    const dir = await writeSpec('TASK_2026_333', {
+      status: 'cancelled',
+      review: 'Verdict: APPROVED',
+      frontmatter: ['labels:', '  - backend', '  - archived'],
+    });
+
+    const result = await svc.harvest();
+
+    expect(result).toMatchObject({
+      scanned: 1, harvested: 0, reconciled: 0, pending: 0,
+      reasons: { 'skipped-retired': 1 }, failedTaskIds: [],
+    });
+    expect(store.reconcileTaskEvents).not.toHaveBeenCalled();
+    expect(grades.findAttributions).not.toHaveBeenCalled();
+    expect(grades.writeGrades).not.toHaveBeenCalled();
+    const marker = JSON.parse(await readFile(join(dir, HARVEST_MARKER_FILE), 'utf8'));
+    expect(marker).toMatchObject({ version: 3, taskId: 'TASK_2026_333' });
+  });
+
   it('keeps today\'s failed verdict for a cancelled carrier without the mark (0e.6)', async () => {
     await writeSpec('TASK_2026_331', {
       status: 'cancelled',

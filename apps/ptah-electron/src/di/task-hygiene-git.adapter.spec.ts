@@ -1,7 +1,7 @@
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import {
   HygieneError,
@@ -468,6 +468,107 @@ describe('TaskHygieneGitAdapter.latestHygieneTrailer (0e.9)', () => {
         fromStatus: 'in_review',
       });
       await expect(adapter.latestHygieneTrailer(repoDir, 'TASK_2026_999', secondRetireSha)).resolves.toBeNull();
+    } finally {
+      await rm(repoDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('TaskHygieneGitAdapter.findExistingRestoreBranch (r3 B)', () => {
+  it('returns null without running git for invalid taskId or non-SHA baseSha', async () => {
+    const t = makeAdapter(scenario());
+    await expect(t.adapter.findExistingRestoreBranch(MAIN, '../TASK_2026_1', BASE)).resolves.toBeNull();
+    await expect(t.adapter.findExistingRestoreBranch(MAIN, 'TASK_2026_1', 'main')).resolves.toBeNull();
+    expect(t.calls).toEqual([]);
+  });
+
+  it('finds an existing host restore branch for (taskId, baseSha) and returns null once deleted in a real temp git repo', async () => {
+    const repoDir = await mkdtemp(path.join(os.tmpdir(), 'ptah-hygiene-restore-find-'));
+    const git = async (args: string[], cwd: string) => {
+      try {
+        const { stdout, stderr } = await execFileAsync('git', args, { cwd });
+        return { stdout, stderr, exitCode: 0 };
+      } catch (err: unknown) {
+        const e = err as { stdout?: string; stderr?: string; code?: number };
+        return { stdout: e.stdout ?? '', stderr: e.stderr ?? '', exitCode: typeof e.code === 'number' ? e.code : 1 };
+      }
+    };
+    const commitFile = async (relPath: string, content: string, message: string) => {
+      const fullPath = path.join(repoDir, relPath);
+      await mkdir(path.dirname(fullPath), { recursive: true });
+      await writeFile(fullPath, content, 'utf8');
+      await git(['add', relPath], repoDir);
+      const res = await git(
+        ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', message],
+        repoDir,
+      );
+      if (res.exitCode !== 0) throw new Error(`commit failed: ${res.stderr}`);
+      const sha = await git(['rev-parse', 'HEAD'], repoDir);
+      return sha.stdout.trim();
+    };
+    try {
+      await git(['init', '-b', 'main'], repoDir);
+      const baseSha = await commitFile(
+        '.ptah/specs/TASK_2026_700/task.md',
+        '---\nid: TASK_2026_700\nstatus: cancelled\ntitle: Archived\nlabels:\n  - archived\n---\n',
+        'chore: seed archived task',
+      );
+
+      const adapter = new TaskHygieneGitAdapter({
+        run: git,
+        readSettings: () => ({ enabled: true, queueCap: 5 }),
+        logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+      });
+
+      // No hygiene branches yet.
+      await expect(adapter.findExistingRestoreBranch(repoDir, 'TASK_2026_700', baseSha)).resolves.toBeNull();
+
+      // Create a non-restore hygiene batch branch off baseSha (must be ignored).
+      const batchStamp = '20261209-100000';
+      await git(['checkout', '-b', `chore/task-hygiene-${batchStamp}`, baseSha], repoDir);
+      await commitFile(
+        '.ptah/specs/TASK_2026_700/task.md',
+        '---\nid: TASK_2026_700\nstatus: cancelled\ntitle: Archived\nupdated: 2026-12-09T10:00:00.000Z\nlabels:\n  - archived\n---\n',
+        `${hygieneCommitSubject(batchStamp)}\n\nPtah-Hygiene: TASK_2026_700 merged from=in_review\n`,
+      );
+
+      // Create a restore branch for another task off baseSha (must be ignored).
+      const otherStamp = '20261209-100001';
+      await git(['checkout', '-b', `chore/task-hygiene-${otherStamp}`, baseSha], repoDir);
+      await commitFile(
+        '.ptah/specs/TASK_2026_701/task.md',
+        '---\nid: TASK_2026_701\nstatus: backlog\ntitle: Other\n---\n',
+        `${hygieneCommitSubject(otherStamp)}\n\nPtah-Hygiene: TASK_2026_701 restore from=cancelled\n`,
+      );
+
+      // Create the matching restore branch for TASK_2026_700 off baseSha.
+      const restoreStamp = '20261209-100002';
+      const restoredCarrier = '---\nid: TASK_2026_700\nstatus: in_review\ntitle: Archived\n---\n';
+      await git(['checkout', '-b', `chore/task-hygiene-${restoreStamp}`, baseSha], repoDir);
+      const restoreSha = await commitFile(
+        '.ptah/specs/TASK_2026_700/task.md',
+        restoredCarrier,
+        `${hygieneCommitSubject(restoreStamp)}\n\nPtah-Hygiene: TASK_2026_700 restore from=cancelled\n`,
+      );
+      await git(['checkout', 'main'], repoDir);
+
+      const found = await adapter.findExistingRestoreBranch(repoDir, 'TASK_2026_700', baseSha);
+      expect(found).toEqual({
+        stamp: restoreStamp,
+        branch: `chore/task-hygiene-${restoreStamp}`,
+        commitSha: restoreSha,
+        baseSha,
+        worktreePath: hygieneWorktreePath(repoDir, restoreStamp),
+        carrierText: restoredCarrier,
+      });
+
+      // Different baseSha must not match.
+      const nextBaseSha = await commitFile('README.md', 'advance main\n', 'chore: advance main');
+      await expect(adapter.findExistingRestoreBranch(repoDir, 'TASK_2026_700', nextBaseSha)).resolves.toBeNull();
+
+      // Once the user deletes the restore branch, lookup returns null so a replacement can be created.
+      await git(['branch', '-D', `chore/task-hygiene-${restoreStamp}`], repoDir);
+      await expect(adapter.findExistingRestoreBranch(repoDir, 'TASK_2026_700', baseSha)).resolves.toBeNull();
     } finally {
       await rm(repoDir, { recursive: true, force: true });
     }

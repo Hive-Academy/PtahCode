@@ -1004,6 +1004,9 @@ function tryInjectTasksStore(): TasksStore | null {
   try {
     return inject(TasksStore, { optional: true });
   } catch {
+    // degradation-audit: optional-capability - inject() throws only outside an
+    // injection context (isolated component tests); the component then runs
+    // without store-backed actions.
     return null;
   }
 }

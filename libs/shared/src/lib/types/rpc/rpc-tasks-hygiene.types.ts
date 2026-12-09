@@ -176,6 +176,11 @@ export const TasksHygieneRestoreParamsSchema = z
   .object({
     workspaceRoot,
     taskId: z.string().min(1).max(128),
+    /**
+     * Optional client-generated operation id reused across transport-timeout
+     * retries so the host can deduplicate without creating a second branch.
+     */
+    requestId: z.string().min(1).max(128).optional(),
   })
   .strict();
 

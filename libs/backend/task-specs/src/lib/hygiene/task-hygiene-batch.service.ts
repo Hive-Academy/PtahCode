@@ -70,6 +70,9 @@ import {
   hygieneCommitSubject,
   hygieneWorktreePath,
   isHygieneError,
+  type ExistingHygieneRestoreBranch,
+  type HygieneBaseTarget,
+  type HygieneBatchDescription,
   type PreparedHygieneWorktree,
   type TaskHygieneGitPort,
 } from './task-hygiene-git.port';
@@ -77,6 +80,7 @@ import {
 /** Plans expire so a stale preview can never be applied (plan Comp 9). */
 export const HYGIENE_PLAN_TTL_MS = 15 * 60_000;
 const MAX_HELD_PLANS = 8;
+const MAX_REMEMBERED_RESTORES = 128;
 const DAY_MS = 86_400_000;
 const TERMINAL: ReadonlySet<TaskStatus> = new Set<TaskStatus>(['done', 'cancelled']);
 const VALID_STATUSES: ReadonlySet<string> = new Set<string>(TASK_STATUSES);
@@ -86,8 +90,8 @@ const TRAILER_VALUE_RE = /^\S+ (repair|adopt|merged|superseded|artifacts|restore
 /** Retirement mutation planned for one carrier; applied with `notify: false`. */
 interface RetireProposal {
   currentText: string;
-  /** `null` for strong-merged archive-only rows (status stays untouched, U3/F9.1). */
-  nextStatus: 'cancelled' | null;
+  /** U-P4-1: every confirmed retirement row transitions to `cancelled` + `archived`. */
+  nextStatus: 'cancelled';
   supersededBy?: string;
   supersededRelation?: 'duplicates' | 'relates_to';
 }
@@ -113,6 +117,15 @@ interface HeldPlan {
 }
 
 export type HygieneOutcome<T> = { ok: true; value: T } | { ok: false; error: TasksHygieneError };
+
+export interface HygieneRestoreReceipt {
+  taskId: string;
+  status: TaskStatus;
+  statusInferred: boolean;
+  targetBranch: string;
+  targetWorktree: string;
+  commitSha: string;
+}
 
 export type HygieneProgressListener = (progress: {
   batchId: string;
@@ -218,6 +231,13 @@ function extractContradictionArtifacts(message: string): string[] {
     .filter(Boolean);
 }
 
+function hasStatusInferredFlag(raw: string): boolean {
+  const normalized = raw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+  const match = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(normalized);
+  if (!match) return false;
+  return /^status_inferred:\s*true\s*$/m.test(match[1]);
+}
+
 @injectable()
 export class TaskHygieneBatchService {
   private readonly plans = new Map<string, HeldPlan>();
@@ -225,6 +245,15 @@ export class TaskHygieneBatchService {
   private readonly reservedStamps = new Set<string>();
   /** batchId → delivery, for Undo/diff in this process. */
   private readonly batches = new Map<string, { mainRoot: string; commitSha: string }>();
+  /** In-flight restores keyed by `${mainRoot}\0${taskId}` so concurrent/retry calls share one branch. */
+  private readonly inFlightRestores = new Map<string, Promise<HygieneOutcome<HygieneRestoreReceipt>>>();
+  /** Committed restore receipts keyed by `${mainRoot}\0${taskId}\0${requestId}` (verified live against git). */
+  private readonly completedRestoreRequests = new Map<
+    string,
+    { mainRoot: string; stamp: string; receipt: HygieneRestoreReceipt }
+  >();
+  /** Committed restore receipts keyed by commitSha so re-restore on an existing branch preserves exact statusInferred. */
+  private readonly restoreReceiptsByCommit = new Map<string, HygieneRestoreReceipt>();
 
   constructor(
     @inject(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER)
@@ -337,7 +366,6 @@ export class TaskHygieneBatchService {
             if (!ev || ev.verdict !== 'merged' || ev.strength === null) continue;
             const commit = ev.mergedBy ?? ev.commits[0];
             if (!commit) continue;
-            const isStrong = ev.strength === 'strong';
             const evidence: DoctorBatchEvidence = {
               kind: 'merged',
               strength: ev.strength,
@@ -352,10 +380,8 @@ export class TaskHygieneBatchService {
               taskId: folderName,
               title: task.title,
               evidence,
-              changes: isStrong
-                ? ['+ archive tag']
-                : [`status: ${task.status} → cancelled`, '+ archive tag'],
-              becomesTerminal: !isStrong,
+              changes: [`status: ${task.status} → cancelled`, '+ archive tag'],
+              becomesTerminal: true,
               defaultSelected: false,
               proposedText: null,
               ageDays: await this.taskAgeDays(task, path.join(specsDir, folderName, CARRIER_FILE)),
@@ -367,12 +393,12 @@ export class TaskHygieneBatchService {
               fromStatus: task.status,
               retire: {
                 currentText: raw,
-                nextStatus: isStrong ? null : 'cancelled',
+                nextStatus: 'cancelled',
               },
             });
           }
         } else {
-          // degradation-audit: reported — merged evidence failed; logged and
+          // Merged evidence failed; logged and
           // planning continues with repair, adopt, superseded and artifacts rows.
           this.logger.warn('[task-specs] hygiene plan git merged evidence unavailable', {
             code: evidenceResult.error.code,
@@ -660,6 +686,12 @@ export class TaskHygieneBatchService {
     }
     this.batches.delete(batchId);
     this.reservedStamps.delete(batchId);
+    this.restoreReceiptsByCommit.delete(target.commitSha);
+    for (const [key, entry] of this.completedRestoreRequests) {
+      if (entry.stamp === batchId && entry.mainRoot === target.mainRoot) {
+        this.completedRestoreRequests.delete(key);
+      }
+    }
     this.logger.info('[task-specs] hygiene batch discarded by user Undo', {
       batchId,
       commitSha: target.commitSha,
@@ -687,20 +719,79 @@ export class TaskHygieneBatchService {
   async restore(
     workspaceRoot: string,
     taskId: string,
-  ): Promise<
-    HygieneOutcome<{
-      taskId: string;
-      status: TaskStatus;
-      statusInferred: boolean;
-      targetBranch: string;
-      targetWorktree: string;
-      commitSha: string;
-    }>
-  > {
+    requestId?: string,
+  ): Promise<HygieneOutcome<HygieneRestoreReceipt>> {
     if (!isSingleTaskPathSegment(taskId)) {
       return fail('SCAN_FAILED', 'Task id must be a single folder name.');
     }
     const openRoot = normalizeWorkspaceRoot(workspaceRoot);
+    let base: HygieneBaseTarget;
+    try {
+      base = await this.git.resolveBase(openRoot);
+    } catch (error: unknown) {
+      return this.gitFailure(error, 'PREPARE_FAILED', 'Could not create the hygiene worktree.');
+    }
+
+    const opKey = `${base.mainRoot}\0${taskId}`;
+    const inFlight = this.inFlightRestores.get(opKey);
+    if (inFlight !== undefined) {
+      return inFlight;
+    }
+
+    const run = this.executeRestore(openRoot, base, taskId, requestId);
+    this.inFlightRestores.set(opKey, run);
+    try {
+      return await run;
+    } finally {
+      if (this.inFlightRestores.get(opKey) === run) {
+        this.inFlightRestores.delete(opKey);
+      }
+    }
+  }
+
+  private async executeRestore(
+    openRoot: string,
+    base: HygieneBaseTarget,
+    taskId: string,
+    requestId?: string,
+  ): Promise<HygieneOutcome<HygieneRestoreReceipt>> {
+    const reqKey = requestId !== undefined ? `${base.mainRoot}\0${taskId}\0${requestId}` : null;
+    if (reqKey !== null) {
+      const previous = this.completedRestoreRequests.get(reqKey);
+      if (previous !== undefined) {
+        let description: HygieneBatchDescription | null;
+        try {
+          description = await this.git.describeBatch(previous.mainRoot, previous.stamp);
+        } catch {
+          description = null;
+        }
+        if (description !== null && description.commitSha === previous.receipt.commitSha) {
+          return { ok: true, value: previous.receipt };
+        }
+        // Branch was deleted or moved; discard stale entry and allow a fresh restore.
+        this.completedRestoreRequests.delete(reqKey);
+      }
+    }
+
+    let existing: ExistingHygieneRestoreBranch | null;
+    try {
+      existing = await this.git.findExistingRestoreBranch(base.mainRoot, taskId, base.baseSha);
+    } catch (error: unknown) {
+      return this.gitFailure(error, 'GIT_HISTORY_UNREADABLE', 'Could not read git history.');
+    }
+    if (existing !== null) {
+      const receipt = this.receiptFromExistingRestoreBranch(taskId, existing);
+      this.batches.set(existing.stamp, { mainRoot: base.mainRoot, commitSha: existing.commitSha });
+      if (reqKey !== null) {
+        this.rememberCompletedRestoreRequest(reqKey, {
+          mainRoot: base.mainRoot,
+          stamp: existing.stamp,
+          receipt,
+        });
+      }
+      return { ok: true, value: receipt };
+    }
+
     const stamp = this.reserveStamp();
     let prepared: PreparedHygieneWorktree;
     try {
@@ -713,16 +804,7 @@ export class TaskHygieneBatchService {
     const abortAndFail = async (
       code: TasksHygieneErrorCode,
       message: string,
-    ): Promise<
-      HygieneOutcome<{
-        taskId: string;
-        status: TaskStatus;
-        statusInferred: boolean;
-        targetBranch: string;
-        targetWorktree: string;
-        commitSha: string;
-      }>
-    > => {
+    ): Promise<HygieneOutcome<HygieneRestoreReceipt>> => {
       try {
         await this.git.abortPrepared(prepared);
         this.reservedStamps.delete(prepared.stamp);
@@ -837,17 +919,82 @@ export class TaskHygieneBatchService {
       return this.gitFailure(error, 'COMMIT_FAILED', 'The restore commit failed.');
     }
 
+    const receipt: HygieneRestoreReceipt = {
+      taskId,
+      status: nextStatus,
+      statusInferred,
+      targetBranch: prepared.branch,
+      targetWorktree: prepared.worktreePath,
+      commitSha,
+    };
+    this.rememberRestoreReceiptByCommit(commitSha, receipt);
+    if (reqKey !== null) {
+      this.rememberCompletedRestoreRequest(reqKey, {
+        mainRoot: prepared.mainRoot,
+        stamp,
+        receipt,
+      });
+    }
+
     return {
       ok: true,
-      value: {
-        taskId,
-        status: nextStatus,
-        statusInferred,
-        targetBranch: prepared.branch,
-        targetWorktree: prepared.worktreePath,
-        commitSha,
-      },
+      value: receipt,
     };
+  }
+
+  private receiptFromExistingRestoreBranch(
+    taskId: string,
+    existing: ExistingHygieneRestoreBranch,
+  ): HygieneRestoreReceipt {
+    const cached = this.restoreReceiptsByCommit.get(existing.commitSha);
+    if (
+      cached !== undefined &&
+      cached.taskId === taskId &&
+      cached.targetBranch === existing.branch
+    ) {
+      return cached;
+    }
+    let status: TaskStatus = 'backlog';
+    let statusInferred = true;
+    if (existing.carrierText !== null) {
+      const parsed = parseTaskFile(taskId, existing.carrierText);
+      if (parsed.kind === 'task') {
+        status = parsed.task.status;
+        statusInferred = hasStatusInferredFlag(existing.carrierText);
+      }
+    }
+    return {
+      taskId,
+      status,
+      statusInferred,
+      targetBranch: existing.branch,
+      targetWorktree: existing.worktreePath,
+      commitSha: existing.commitSha,
+    };
+  }
+
+  private rememberCompletedRestoreRequest(
+    key: string,
+    entry: { mainRoot: string; stamp: string; receipt: HygieneRestoreReceipt },
+  ): void {
+    this.completedRestoreRequests.delete(key);
+    this.completedRestoreRequests.set(key, entry);
+    if (this.completedRestoreRequests.size > MAX_REMEMBERED_RESTORES) {
+      const oldest = this.completedRestoreRequests.keys().next().value;
+      if (oldest !== undefined) this.completedRestoreRequests.delete(oldest);
+    }
+  }
+
+  private rememberRestoreReceiptByCommit(
+    commitSha: string,
+    receipt: HygieneRestoreReceipt,
+  ): void {
+    this.restoreReceiptsByCommit.delete(commitSha);
+    this.restoreReceiptsByCommit.set(commitSha, receipt);
+    if (this.restoreReceiptsByCommit.size > MAX_REMEMBERED_RESTORES) {
+      const oldest = this.restoreReceiptsByCommit.keys().next().value;
+      if (oldest !== undefined) this.restoreReceiptsByCommit.delete(oldest);
+    }
   }
 
   /**
@@ -979,12 +1126,10 @@ export class TaskHygieneBatchService {
           ? [...rawLabels.labels]
           : [...rawLabels.labels, ARCHIVED_LABEL];
         const patch: Partial<TaskFrontmatter> = {
+          status: held.retire.nextStatus,
           labels: nextLabels,
           updated: new Date().toISOString(),
         };
-        if (held.retire.nextStatus !== null) {
-          patch.status = held.retire.nextStatus;
-        }
         if (held.retire.supersededBy !== undefined) {
           patch.superseded_by = held.retire.supersededBy;
         }
@@ -1039,6 +1184,9 @@ export class TaskHygieneBatchService {
     try {
       successorRaw = await this.fs.readFile(successorCarrier);
     } catch {
+      // degradation-audit: optional-capability - an unreadable successor fails
+      // verification, so the row is skipped as "evidence changed" and the user
+      // refreshes the preview.
       return false;
     }
     const successorParsed = parseTaskFile(supersededBy, successorRaw);

@@ -88,6 +88,9 @@ function makeHarness(
       async (_mainRoot: string, _taskId: string, _baseSha: string) =>
         null as { commitSha: string; kind: string; fromStatus: string } | null,
     ),
+    findExistingRestoreBranch: jest.fn(
+      async (_mainRoot: string, _taskId: string, _baseSha: string) => null,
+    ),
     closeOutPolicy: jest.fn(() => policy),
   };
   const service = new TaskHygieneBatchService(fs, logger, doctor, writer, port, mergedEvidence ?? null);
@@ -691,7 +694,7 @@ describe('TaskHygieneBatchService.restore (0e.9, F9.2)', () => {
       '---',
       'id: TASK_2026_052',
       'status: in_review',
-      'title: Strong-merged archive-only',
+      'title: Manually archived in_review',
       'labels:',
       '  - archived',
       '---',
@@ -886,6 +889,178 @@ describe('TaskHygieneBatchService.restore (0e.9, F9.2)', () => {
     expect(port.commit).not.toHaveBeenCalled();
     expect(await fs.readFile(carrierPath(WORKTREE, 'TASK_2026_059'))).toBe(malformedRaw);
   });
+
+  it('returns an existing restore branch receipt for (task, base) without creating a new branch, and creates a new branch once deleted (r3 B)', async () => {
+    const { fs, port, service } = makeHarness();
+    const retiredRaw = [
+      '---',
+      'id: TASK_2026_060',
+      'status: cancelled',
+      'title: Retired task for re-restore',
+      'labels:',
+      '  - archived',
+      '---',
+      'Body.',
+      '',
+    ].join('\n');
+    const restoredCarrier = [
+      '---',
+      'id: TASK_2026_060',
+      'status: in_review',
+      'title: Retired task for re-restore',
+      '---',
+      'Body.',
+      '',
+    ].join('\n');
+    const existingBranch = {
+      stamp: STAMP,
+      branch: `chore/task-hygiene-${STAMP}`,
+      commitSha: 'c'.repeat(40),
+      baseSha: 'b'.repeat(40),
+      worktreePath: WORKTREE,
+      carrierText: restoredCarrier,
+    };
+
+    // Case 1: restore branch already exists in git (e.g. re-restore or after restart) -> reuse it.
+    port.findExistingRestoreBranch.mockResolvedValueOnce(existingBranch);
+    const reused = await service.restore(OPEN, 'TASK_2026_060', 'op-re-restore-1');
+
+    expect(reused).toEqual({
+      ok: true,
+      value: {
+        taskId: 'TASK_2026_060',
+        status: 'in_review',
+        statusInferred: false,
+        targetBranch: existingBranch.branch,
+        targetWorktree: WORKTREE,
+        commitSha: existingBranch.commitSha,
+      },
+    });
+    expect(port.prepare).not.toHaveBeenCalled();
+    expect(port.commit).not.toHaveBeenCalled();
+
+    // Case 2: the user deleted the unmerged hygiene branch -> git reports null -> create a new branch.
+    port.findExistingRestoreBranch.mockResolvedValueOnce(null);
+    const stamp2 = '20261206-101113';
+    const wt2 = hygieneWorktreePath(OPEN, stamp2);
+    port.prepare.mockImplementationOnce(async () => {
+      await fs.writeFile(carrierPath(wt2, 'TASK_2026_060'), retiredRaw);
+      return {
+        mainRoot: OPEN,
+        base: 'main',
+        baseSha: 'b'.repeat(40),
+        branch: `chore/task-hygiene-${stamp2}`,
+        worktreePath: wt2,
+        stamp: stamp2,
+        token: Symbol('r-replacement'),
+      };
+    });
+    port.latestHygieneTrailer.mockResolvedValueOnce({
+      commitSha: 'd'.repeat(40),
+      kind: 'merged',
+      fromStatus: 'in_review',
+    });
+    port.commit.mockResolvedValueOnce({ commitSha: 'e'.repeat(40) });
+
+    const replaced = await service.restore(OPEN, 'TASK_2026_060', 'op-re-restore-2');
+
+    expect(replaced).toEqual({
+      ok: true,
+      value: {
+        taskId: 'TASK_2026_060',
+        status: 'in_review',
+        statusInferred: false,
+        targetBranch: `chore/task-hygiene-${stamp2}`,
+        targetWorktree: wt2,
+        commitSha: 'e'.repeat(40),
+      },
+    });
+    expect(port.prepare).toHaveBeenCalledTimes(1);
+    expect(port.commit).toHaveBeenCalledTimes(1);
+  });
+
+  it('deduplicates a timeout-then-retry with the same requestId so only one branch is created (r3 C)', async () => {
+    const { fs, port, service } = makeHarness();
+    const retiredRaw = [
+      '---',
+      'id: TASK_2026_061',
+      'status: cancelled',
+      'title: Timeout retry task',
+      'labels:',
+      '  - archived',
+      '---',
+      'Body.',
+      '',
+    ].join('\n');
+    port.prepare.mockImplementationOnce(async () => {
+      await fs.writeFile(carrierPath(WORKTREE, 'TASK_2026_061'), retiredRaw);
+      return {
+        mainRoot: OPEN,
+        base: 'main',
+        baseSha: 'b'.repeat(40),
+        branch: `chore/task-hygiene-${STAMP}`,
+        worktreePath: WORKTREE,
+        stamp: STAMP,
+        token: Symbol('r-timeout'),
+      };
+    });
+    port.latestHygieneTrailer.mockResolvedValueOnce({
+      commitSha: 'd'.repeat(40),
+      kind: 'merged',
+      fromStatus: 'in_review',
+    });
+
+    // First call commits on the host (imagine transport timed out before the reply reached the renderer).
+    const first = await service.restore(OPEN, 'TASK_2026_061', 'req-timeout-1');
+    expect(first.ok).toBe(true);
+    expect(port.prepare).toHaveBeenCalledTimes(1);
+    expect(port.commit).toHaveBeenCalledTimes(1);
+
+    // Retry arrives with the same requestId (even if baseSha moved forward on main meanwhile).
+    port.resolveBase.mockResolvedValueOnce({ mainRoot: OPEN, base: 'main', baseSha: '9'.repeat(40) });
+    port.describeBatch.mockResolvedValueOnce({
+      commitSha: 'c'.repeat(40),
+      baseSha: 'b'.repeat(40),
+      worktreePath: WORKTREE,
+      published: false,
+      subject: hygieneCommitSubject(STAMP),
+      trailers: ['TASK_2026_061 restore from=cancelled'],
+    });
+
+    const retried = await service.restore(OPEN, 'TASK_2026_061', 'req-timeout-1');
+
+    expect(retried).toEqual(first);
+    expect(port.prepare).toHaveBeenCalledTimes(1);
+    expect(port.commit).toHaveBeenCalledTimes(1);
+
+    // If the branch was actually deleted before retry, describeBatch returns null and a fresh branch is created.
+    port.describeBatch.mockResolvedValueOnce(null);
+    port.findExistingRestoreBranch.mockResolvedValueOnce(null);
+    const stamp2 = '20261206-101114';
+    const wt2 = hygieneWorktreePath(OPEN, stamp2);
+    port.prepare.mockImplementationOnce(async () => {
+      await fs.writeFile(carrierPath(wt2, 'TASK_2026_061'), retiredRaw);
+      return {
+        mainRoot: OPEN,
+        base: 'main',
+        baseSha: 'b'.repeat(40),
+        branch: `chore/task-hygiene-${stamp2}`,
+        worktreePath: wt2,
+        stamp: stamp2,
+        token: Symbol('r-after-delete'),
+      };
+    });
+    port.commit.mockResolvedValueOnce({ commitSha: 'f'.repeat(40) });
+
+    const recreated = await service.restore(OPEN, 'TASK_2026_061', 'req-timeout-1');
+    expect(recreated.ok).toBe(true);
+    if (recreated.ok) {
+      expect(recreated.value.targetBranch).toBe(`chore/task-hygiene-${stamp2}`);
+      expect(recreated.value.commitSha).toBe('f'.repeat(40));
+    }
+    expect(port.prepare).toHaveBeenCalledTimes(2);
+    expect(port.commit).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('TaskHygieneBatchService retirement rows (0e.1-0e.4, 0e.10, 0e.11, F9.1)', () => {
@@ -906,7 +1081,7 @@ describe('TaskHygieneBatchService retirement rows (0e.1-0e.4, 0e.10, 0e.11, F9.1
     };
   }
 
-  it('plans strong-merged in_review as archive-only, weak-merged/superseded/artifacts as cancel+archive, all defaultSelected: false', async () => {
+  it('plans strong-merged in_review and weak-merged/superseded/artifacts as cancel+archive, all defaultSelected: false (U-P4-1)', async () => {
     const strongInReview = [
       '---',
       'id: TASK_2026_100',
@@ -1052,8 +1227,8 @@ describe('TaskHygieneBatchService retirement rows (0e.1-0e.4, 0e.10, 0e.11, F9.1
     const strongRow = planned.value.rows.find((r) => r.id === 'merged:TASK_2026_100');
     expect(strongRow).toMatchObject({
       kind: 'merged',
-      changes: ['+ archive tag'],
-      becomesTerminal: false,
+      changes: ['status: in_review → cancelled', '+ archive tag'],
+      becomesTerminal: true,
       defaultSelected: false,
       proposedText: null,
       evidence: { kind: 'merged', strength: 'strong', shortSha: '1234567', prNumber: 1700 },
@@ -1116,12 +1291,12 @@ describe('TaskHygieneBatchService retirement rows (0e.1-0e.4, 0e.10, 0e.11, F9.1
     expect(fs.delete).not.toHaveBeenCalled();
     expect(fs.rename).not.toHaveBeenCalled();
 
-    // Strong-merged in_review: status untouched, archive label added, body preserved (0e.4, F9.1).
+    // Strong-merged in_review: status cancelled, archive label added, body preserved (U-P4-1, 0e.4).
     const strongWritten = await fs.readFile(carrierPath(WORKTREE, 'TASK_2026_100'));
     const strongParsed = parseTaskFile('TASK_2026_100', strongWritten);
     expect(strongParsed.kind).toBe('task');
     if (strongParsed.kind === 'task') {
-      expect(strongParsed.task.status).toBe('in_review');
+      expect(strongParsed.task.status).toBe('cancelled');
       expect(strongParsed.task.labels).toEqual(['backend', 'archived']);
       expect(strongParsed.task.archived).toBe(true);
       expect(strongParsed.task).not.toHaveProperty('supersededBy');
@@ -1143,7 +1318,7 @@ describe('TaskHygieneBatchService retirement rows (0e.1-0e.4, 0e.10, 0e.11, F9.1
     // Deselected rows stay untouched in the worktree too.
     expect(await fs.readFile(carrierPath(WORKTREE, 'TASK_2026_101'))).toBe(weakBacklog);
 
-    // Trailers record prior status for both archive-only and cancel+archive rows.
+    // Trailers record prior status for every retirement row so restore returns it.
     expect(port.commit).toHaveBeenCalledWith(
       expect.anything(),
       ['.ptah/specs/TASK_2026_100/task.md', '.ptah/specs/TASK_2026_102/task.md'],

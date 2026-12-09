@@ -72,6 +72,17 @@ export interface HygieneTrailerRecord {
   fromStatus: string;
 }
 
+/** Existing unmerged hygiene restore branch for one `(taskId, baseSha)` pair. */
+export interface ExistingHygieneRestoreBranch {
+  stamp: string;
+  branch: string;
+  commitSha: string;
+  baseSha: string;
+  worktreePath: string;
+  /** Raw `task.md` from the restore commit, or null if unreadable. */
+  carrierText: string | null;
+}
+
 export interface HygieneCloseOutPolicy {
   queueCap: number;
   hookEnabled: boolean;
@@ -140,6 +151,16 @@ export interface TaskHygieneGitPort {
     taskId: string,
     baseSha: string,
   ): Promise<HygieneTrailerRecord | null>;
+  /**
+   * Find an existing hygiene restore branch for `taskId` branched directly off
+   * `baseSha` (one host restore commit ahead of `baseSha`). Returns null when
+   * no such branch exists (never created, or deleted by the user).
+   */
+  findExistingRestoreBranch(
+    mainRoot: string,
+    taskId: string,
+    baseSha: string,
+  ): Promise<ExistingHygieneRestoreBranch | null>;
   closeOutPolicy(): HygieneCloseOutPolicy;
 }
 
@@ -194,6 +215,14 @@ export class UnavailableTaskHygieneGitPort implements TaskHygieneGitPort {
     _taskId: string,
     _baseSha: string,
   ): Promise<HygieneTrailerRecord | null> {
+    return this.unavailable();
+  }
+
+  async findExistingRestoreBranch(
+    _mainRoot: string,
+    _taskId: string,
+    _baseSha: string,
+  ): Promise<ExistingHygieneRestoreBranch | null> {
     return this.unavailable();
   }
 

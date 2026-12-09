@@ -132,8 +132,12 @@ export class TasksHygieneRpcHandlers {
       async (params) => {
         const parsed = this.parse(TasksHygieneRestoreParamsSchema, params);
         const root = this.resolveOpenRoot(parsed.workspaceRoot);
-        return this.guard('tasks:hygieneRestore', async () =>
-          this.toWire(await this.hygiene.restore(root, parsed.taskId), (value) => ({
+        return this.guard('tasks:hygieneRestore', async () => {
+          const outcome =
+            parsed.requestId !== undefined
+              ? await this.hygiene.restore(root, parsed.taskId, parsed.requestId)
+              : await this.hygiene.restore(root, parsed.taskId);
+          return this.toWire(outcome, (value) => ({
             ok: true as const,
             taskId: value.taskId,
             status: value.status,
@@ -141,8 +145,8 @@ export class TasksHygieneRpcHandlers {
             targetBranch: value.targetBranch,
             targetWorktree: value.targetWorktree,
             commitSha: value.commitSha,
-          })),
-        );
+          }));
+        });
       },
     );
   }

@@ -204,6 +204,35 @@ describe('TasksHygieneRpcHandlers', () => {
     expect(hygiene.restore).toHaveBeenCalledTimes(1);
   });
 
+  it('tasks:hygieneRestore passes optional requestId through and rejects empty requestId (r3 C)', async () => {
+    const { call, hygiene } = makeHarness();
+    const receipt = {
+      taskId: 'TASK_2026_050',
+      status: 'in_progress',
+      statusInferred: false,
+      targetBranch: 'chore/task-hygiene-20261206-101112',
+      targetWorktree: 'D:/work/repo/.claude-worktrees/task-hygiene-20261206-101112',
+      commitSha: 'c'.repeat(40),
+    };
+    hygiene.restore.mockResolvedValueOnce({ ok: true, value: receipt });
+
+    await expect(
+      call('tasks:hygieneRestore', {
+        taskId: 'TASK_2026_050',
+        requestId: 'restore-op-123',
+      }),
+    ).resolves.toEqual({ ok: true, ...receipt });
+    expect(hygiene.restore).toHaveBeenCalledWith(
+      expect.stringMatching(/repo$/i),
+      'TASK_2026_050',
+      'restore-op-123',
+    );
+
+    await expect(
+      call('tasks:hygieneRestore', { taskId: 'TASK_2026_050', requestId: '' }),
+    ).rejects.toThrow('Invalid task hygiene request parameters.');
+  });
+
   it('sanitizes an unexpected failure and logs it server-side', async () => {
     const { call, hygiene, logger } = makeHarness();
     const original = new Error('ENOENT D:/secret/path');

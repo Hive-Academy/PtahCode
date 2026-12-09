@@ -5598,7 +5598,11 @@ describe('TasksStore — archived rows and restore', () => {
     expect(outcome).toEqual(restoreReply);
     expect(rpcCall).toHaveBeenCalledWith(
       'tasks:hygieneRestore',
-      { taskId: 'TASK_2026_200', workspaceRoot: OPEN_ROOT },
+      {
+        taskId: 'TASK_2026_200',
+        workspaceRoot: OPEN_ROOT,
+        requestId: expect.any(String),
+      },
       expect.objectContaining({ timeout: expect.any(Number) }),
     );
     expect(store.archivedCount()).toBe(1);
@@ -5618,7 +5622,7 @@ describe('TasksStore — archived rows and restore', () => {
     });
   });
 
-  it('restoreTask deduplicates concurrent pending calls and repeated clicks before merge (Finding 2)', async () => {
+  it('restoreTask deduplicates concurrent pending calls and re-verifies with host rather than blocking on a stale receipt (Finding 2, r3 B)', async () => {
     const restoreReply = {
       ok: true as const,
       taskId: 'TASK_2026_200',
@@ -5627,6 +5631,15 @@ describe('TasksStore — archived rows and restore', () => {
       targetBranch: 'chore/task-hygiene-20261209-120001',
       targetWorktree: `${OPEN_ROOT}/.claude-worktrees/task-hygiene-20261209-120001`,
       commitSha: 'abcdef1234567890abcdef1234567890abcdef12',
+    };
+    const replacementReply = {
+      ok: true as const,
+      taskId: 'TASK_2026_200',
+      status: 'backlog' as const,
+      statusInferred: false,
+      targetBranch: 'chore/task-hygiene-20261209-120500',
+      targetWorktree: `${OPEN_ROOT}/.claude-worktrees/task-hygiene-20261209-120500`,
+      commitSha: 'fedcba0987654321fedcba0987654321fedcba09',
     };
     rpcCall.mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })));
     await store.loadBoard();
@@ -5648,13 +5661,35 @@ describe('TasksStore — archived rows and restore', () => {
     expect(r2).toEqual(restoreReply);
     expect(rpcCall).toHaveBeenCalledTimes(2); // 1 restore + 1 board refresh
 
-    // A third click while committed but not yet merged re-shows the existing receipt without another RPC.
+    // A later click re-verifies with the host: when the branch still exists, host returns the same receipt.
     store.clearActionMessage();
+    rpcCall
+      .mockResolvedValueOnce(ok(restoreReply))
+      .mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })));
     const third = await store.restoreTask('TASK_2026_200');
     expect(third).toEqual(restoreReply);
-    expect(rpcCall).toHaveBeenCalledTimes(2);
+    expect(store.restoreReceipt('TASK_2026_200')?.targetBranch).toBe(
+      restoreReply.targetBranch,
+    );
     expect(store.actionMessage()).toContain(restoreReply.targetBranch);
     expect(store.actionMessage()).toContain('pending merge');
+
+    // If the user abandoned and deleted the unmerged hygiene branch, calling restoreTaskAgain
+    // clears the cached receipt and records the replacement branch returned by the host.
+    let receiptClearedDuringHostCall = false;
+    rpcCall
+      .mockImplementationOnce(async () => {
+        receiptClearedDuringHostCall =
+          store.restoreReceipt('TASK_2026_200') === null;
+        return ok(replacementReply);
+      })
+      .mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })));
+    const fourth = await store.restoreTaskAgain('TASK_2026_200');
+    expect(receiptClearedDuringHostCall).toBe(true);
+    expect(fourth).toEqual(replacementReply);
+    expect(store.restoreReceipt('TASK_2026_200')?.targetBranch).toBe(
+      replacementReply.targetBranch,
+    );
 
     // Once the branch merges and the board paints the task unarchived, the receipt clears.
     const mergedTask = makeTask('TASK_2026_200', 'backlog', {
@@ -5705,18 +5740,53 @@ describe('TasksStore — archived rows and restore', () => {
     expect(store.error()).toContain('Index scan failed');
   });
 
-  it('restoreTask surfaces uncertainty on transport timeout rather than claiming rollback (Finding 2)', async () => {
+  it('restoreTask surfaces uncertainty on transport timeout and reuses requestId on retry so host produces one branch (Finding 2, r3 C)', async () => {
+    const restoreReply = {
+      ok: true as const,
+      taskId: 'TASK_2026_200',
+      status: 'in_review' as const,
+      statusInferred: false,
+      targetBranch: 'chore/task-hygiene-20261209-120999',
+      targetWorktree: `${OPEN_ROOT}/.claude-worktrees/task-hygiene-20261209-120999`,
+      commitSha: '1111111222222233333334444444555555566666',
+    };
     rpcCall.mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })));
     await store.loadBoard();
     rpcCall.mockClear();
+
+    // First attempt times out on transport.
     rpcCall.mockResolvedValueOnce(err('Request timed out'));
+    const first = await store.restoreTask('TASK_2026_200');
 
-    const outcome = await store.restoreTask('TASK_2026_200');
-
-    expect(outcome.ok).toBe(false);
+    expect(first.ok).toBe(false);
     expect(store.error()).toContain('did not report back');
     expect(store.error()).toContain('chore/task-hygiene-*');
     expect(store.restoreReceipt('TASK_2026_200')).toBeNull();
+
+    const firstParams = rpcCall.mock.calls[0]?.[1] as { requestId?: string };
+    expect(typeof firstParams?.requestId).toBe('string');
+    expect((firstParams.requestId ?? '').length).toBeGreaterThan(0);
+
+    // Retry reuses the exact same requestId so host deduplicates to the single branch.
+    rpcCall
+      .mockResolvedValueOnce(ok(restoreReply))
+      .mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })));
+    const retried = await store.restoreTask('TASK_2026_200');
+
+    expect(retried).toEqual(restoreReply);
+    const retryParams = rpcCall.mock.calls[1]?.[1] as { requestId?: string };
+    expect(retryParams?.requestId).toBe(firstParams.requestId);
+    expect(store.restoreReceipt('TASK_2026_200')?.targetBranch).toBe(
+      restoreReply.targetBranch,
+    );
+
+    // Once confirmed, a later restoreAgain uses a fresh requestId.
+    rpcCall
+      .mockResolvedValueOnce(ok(restoreReply))
+      .mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })));
+    await store.restoreTaskAgain('TASK_2026_200');
+    const laterParams = rpcCall.mock.calls[3]?.[1] as { requestId?: string };
+    expect(laterParams?.requestId).not.toBe(firstParams.requestId);
   });
 
   it('restoreTask surfaces typed host failures without reloading the board', async () => {

@@ -874,6 +874,13 @@ export class TasksStore {
     string,
     Promise<TasksHygieneRestoreResult>
   >();
+  /**
+   * Operation ids for restore calls whose outcome was unconfirmed (e.g.
+   * transport timeout), keyed by `(workspaceRoot, taskId)` so retries reuse
+   * the same `requestId` and the host deduplicates to one branch (r3 C).
+   */
+  private readonly pendingRestoreRequestIds = new Map<string, string>();
+  private restoreRequestSeq = 0;
   private readonly _selectedTaskId = signal<string | null>(null);
   private readonly _taskDetail = signal<TaskSpecDetail | null>(null);
   private readonly _detailLoading = signal(false);
@@ -2333,15 +2340,33 @@ export class TasksStore {
   }
 
   /**
+   * Explicitly clear any cached restore receipt (and pending retry identity)
+   * for `taskId` and ask the host to restore again (r3 B).
+   *
+   * If a hygiene restore branch for `(task, base)` still exists, the host
+   * returns that existing receipt; if the user deleted it, the host creates a
+   * replacement branch.
+   */
+  public async restoreTaskAgain(
+    taskId: string,
+  ): Promise<TasksHygieneRestoreResult> {
+    return this.restoreTask(taskId, { force: true });
+  }
+
+  /**
    * Restore one archived/retired task (TASK_2026_2412 0e.9).
    *
    * Calls `tasks:hygieneRestore` to commit the restore on a separate hygiene
-   * branch (pending merge). Deduplicates per `(workspaceRoot, taskId)` while a
-   * restore is in flight or already committed and not yet merged in this
-   * session, and attaches the board-refresh status to the receipt so even a
-   * non-throwing refresh failure keeps its restore context (Findings 2 & 8).
+   * branch (pending merge). Deduplicates concurrent in-flight calls per
+   * `(workspaceRoot, taskId)`, reuses a stable `requestId` across retries after
+   * an unconfirmed transport error, and delegates post-commit deduplication to
+   * the host so a stale receipt for a deleted branch never blocks a replacement
+   * restore (Findings 2 & 8, r3 B & C).
    */
-  public async restoreTask(taskId: string): Promise<TasksHygieneRestoreResult> {
+  public async restoreTask(
+    taskId: string,
+    options?: { readonly force?: boolean },
+  ): Promise<TasksHygieneRestoreResult> {
     const target = this.captureActionTarget(taskId);
     const rootParam = this.rootParamFor(target);
     const key = this.restoreKey(rootParam.workspaceRoot, taskId);
@@ -2352,25 +2377,16 @@ export class TasksStore {
       return inFlight;
     }
 
-    // Deduplicate repeated clicks after a restore has already committed in this
-    // session and has not yet merged onto the open checkout.
-    const existing = this._restoreReceipts().get(key);
-    if (existing !== undefined) {
-      const message = formatRestoreReceiptMessage(existing);
-      this._actionMessage.set(message);
-      this._error.set(existing.refresh.state === 'failed' ? message : null);
-      return {
-        ok: true,
-        taskId: existing.taskId,
-        status: existing.status,
-        statusInferred: existing.statusInferred,
-        targetBranch: existing.targetBranch,
-        targetWorktree: existing.targetWorktree,
-        commitSha: existing.commitSha,
-      };
+    if (options?.force) {
+      this.clearRestoreReceiptByKey(key);
+      this.pendingRestoreRequestIds.delete(key);
     }
 
-    const run = this.executeRestore(taskId, target, rootParam, key);
+    const requestId =
+      this.pendingRestoreRequestIds.get(key) ?? this.nextRestoreRequestId();
+    this.pendingRestoreRequestIds.set(key, requestId);
+
+    const run = this.executeRestore(taskId, target, rootParam, key, requestId);
     this.pendingRestores.set(key, run);
     try {
       return await run;
@@ -2386,6 +2402,7 @@ export class TasksStore {
     target: TaskCheckoutTarget,
     rootParam: { workspaceRoot?: string },
     key: string,
+    requestId: string,
   ): Promise<TasksHygieneRestoreResult> {
     this._busy.set(true);
     this._error.set(null);
@@ -2394,11 +2411,12 @@ export class TasksStore {
     try {
       const result = await this.rpc.call(
         'tasks:hygieneRestore',
-        { taskId, ...rootParam },
+        { taskId, ...rootParam, requestId },
         { timeout: HYGIENE_TIMEOUT_MS },
       );
       const data = result.isSuccess() ? result.data : undefined;
       if (data?.ok) {
+        this.pendingRestoreRequestIds.delete(key);
         let refresh: TaskRestoreRefreshStatus = { state: 'skipped' };
         if (sameOptionalRoot(this.activeRoot(), target.workspaceRoot)) {
           try {
@@ -2446,18 +2464,35 @@ export class TasksStore {
         }
         return data;
       }
-      const error: TasksHygieneError = data
-        ? data.error
-        : this.unconfirmedRestoreError(taskId, result.error);
+      if (data !== undefined) {
+        // Definitive typed host failure: operation settled without committing.
+        this.pendingRestoreRequestIds.delete(key);
+        this.clearRestoreReceiptByKey(key);
+        this._error.set(data.error.message);
+        return { ok: false, error: data.error };
+      }
+      // Transport timeout or drop: retain `requestId` for retry deduplication
+      // and clear any previously cached receipt so a deleted branch is not
+      // falsely reported as still pending merge.
+      this.clearRestoreReceiptByKey(key);
+      const error = this.unconfirmedRestoreError(taskId, result.error);
       this._error.set(error.message);
       return { ok: false, error };
     } catch (error: unknown) {
+      this.clearRestoreReceiptByKey(key);
       const failure = this.unconfirmedRestoreError(taskId, error);
       this._error.set(failure.message);
       return { ok: false, error: failure };
     } finally {
       this._busy.set(false);
     }
+  }
+
+  private nextRestoreRequestId(): string {
+    const randomUuid = globalThis.crypto?.randomUUID?.bind(globalThis.crypto);
+    if (randomUuid) return randomUuid();
+    this.restoreRequestSeq += 1;
+    return `restore-${Date.now()}-${this.restoreRequestSeq}`;
   }
 
   private restoreKey(
@@ -2471,6 +2506,14 @@ export class TasksStore {
   private recordRestoreReceipt(key: string, receipt: TaskRestoreReceipt): void {
     const next = new Map(this._restoreReceipts());
     next.set(key, receipt);
+    this._restoreReceipts.set(next);
+  }
+
+  private clearRestoreReceiptByKey(key: string): void {
+    const current = this._restoreReceipts();
+    if (!current.has(key)) return;
+    const next = new Map(current);
+    next.delete(key);
     this._restoreReceipts.set(next);
   }
 
@@ -4014,28 +4057,47 @@ export class TasksStore {
   }
 
   /**
-   * Drop pending-merge restore receipts for the active workspace once the
-   * board shows the open-root task as no longer archived (restore branch merged).
+   * Drop pending-merge restore receipts (and unconfirmed retry ids) for the
+   * active workspace on every board load whenever the board no longer shows
+   * the open-root task as archived (restore branch merged, task edited, or
+   * task removed).
    */
   private pruneRestoreReceipts(
     columns: Record<TaskStatus, TaskSpecSummary[]>,
   ): void {
     const current = this._restoreReceipts();
-    if (current.size === 0) return;
+    if (current.size === 0 && this.pendingRestoreRequestIds.size === 0) return;
     const activeRoot = this.activeRoot();
-    let next: Map<string, TaskRestoreReceipt> | null = null;
+    const archivedKeys = new Set<string>();
     for (const status of TASK_STATUSES) {
       for (const task of columns[status]) {
-        if (task.worktree !== undefined || task.archived === true) continue;
-        const key = this.restoreKey(activeRoot, task.id);
-        if (current.has(key)) {
+        if (task.worktree === undefined && task.archived === true) {
+          archivedKeys.add(this.restoreKey(activeRoot, task.id));
+        }
+      }
+    }
+    if (current.size > 0) {
+      let next: Map<string, TaskRestoreReceipt> | null = null;
+      for (const [key, receipt] of current) {
+        if (
+          sameOptionalRoot(receipt.workspaceRoot, activeRoot) &&
+          !archivedKeys.has(key)
+        ) {
           next ??= new Map(current);
           next.delete(key);
         }
       }
+      if (next !== null) {
+        this._restoreReceipts.set(next);
+      }
     }
-    if (next !== null) {
-      this._restoreReceipts.set(next);
+    if (this.pendingRestoreRequestIds.size > 0) {
+      const rootPrefix = `${activeRoot ? normalizeRootKey(activeRoot) : ''}\0`;
+      for (const key of this.pendingRestoreRequestIds.keys()) {
+        if (key.startsWith(rootPrefix) && !archivedKeys.has(key)) {
+          this.pendingRestoreRequestIds.delete(key);
+        }
+      }
     }
   }
 

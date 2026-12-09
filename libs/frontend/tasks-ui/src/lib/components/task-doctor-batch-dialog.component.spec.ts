@@ -184,9 +184,10 @@ describe('TaskDoctorBatchDialogComponent', () => {
     expect(q(fixture, 'tasks-doctor-group-merged')).not.toBeNull();
     expect(q(fixture, 'tasks-doctor-group-superseded')).toBeNull();
     expect(q(fixture, 'tasks-doctor-group-artifacts')).not.toBeNull();
-    expect(q(fixture, 'tasks-doctor-group-hint-merged')?.textContent).toContain(
-      'Not selected by default.',
-    );
+    const mergedHint = q(fixture, 'tasks-doctor-group-hint-merged')?.textContent ?? '';
+    expect(mergedHint).toContain('cancelled and archived');
+    expect(mergedHint).toContain('Not selected by default.');
+    expect(mergedHint).not.toContain('only archives');
     expect(
       (q(fixture, 'tasks-doctor-apply') as HTMLButtonElement).disabled,
     ).toBe(true);
@@ -677,7 +678,7 @@ describe('TaskDoctorBatchDialogComponent', () => {
     fixture.detectChanges();
 
     expect(q(fixture, 'tasks-doctor-x1-line')?.textContent).toBe(
-      '3 task(s) move to a finished status. 1 retired (no close-out run). Close-out runs this starts: 1 (at most 1 at a time; 1 deferred to a later batch).',
+      '2 task(s) move to a finished status. 1 retired (no close-out run). Close-out runs this starts: 1 (at most 1 at a time; 1 deferred to a later batch).',
     );
   });
 });
