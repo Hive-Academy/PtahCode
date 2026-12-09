@@ -782,6 +782,25 @@ describe('SdkModelService', () => {
       h.authEnv.ANTHROPIC_API_KEY = 'sk-second';
       expect(h.service.hasCachedModels()).toBe(false);
     });
+
+    it('reports no applicable catalog for a session env on another endpoint', async () => {
+      const h = makeHarness(apiKeyHarnessOpts('sk-first'));
+      await h.service.getSupportedModels();
+
+      // Same endpoint as the global auth (normalized): the catalog applies.
+      expect(
+        h.service.hasCachedModels({
+          ANTHROPIC_BASE_URL: 'HTTP://127.0.0.1:58306/',
+        }),
+      ).toBe(true);
+      // A workspace/profile on another provider (e.g. Z.AI while the global
+      // catalog is Anthropic-proxy) must not be checked against it.
+      expect(
+        h.service.hasCachedModels({
+          ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic',
+        }),
+      ).toBe(false);
+    });
   });
 
   describe('off-thread bridge spawn', () => {

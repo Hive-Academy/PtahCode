@@ -1513,7 +1513,6 @@ export class SdkQueryOptionsBuilder {
     await this.validateModelAvailability(
       model,
       effectiveAuthEnv,
-      this.isProfiledCrossProvider(authEnvOverride, sessionAuthView),
       input.accountRoute,
       abortController.signal,
       named?.launch,
@@ -2387,30 +2386,6 @@ export class SdkQueryOptionsBuilder {
   }
 
   /**
-   * Whether a per-session `authEnvOverride` (from a `ProviderProfile`) points at
-   * a DIFFERENT provider than the process-global active provider — detected by
-   * comparing normalized `ANTHROPIC_BASE_URL`s. Base URL is the reliable signal
-   * across all provider families (direct Anthropic, native third-party like
-   * Ollama Cloud, and translation-proxy endpoints), whereas `getActiveProviderId`
-   * returns null for some direct/local endpoints. When true, the global model
-   * cache does not describe the session's provider and the pre-flight is skipped.
-   */
-  private isProfiledCrossProvider(
-    authEnvOverride: AuthEnv | undefined,
-    sessionAuthView: Readonly<AuthEnv> | null,
-  ): boolean {
-    if (!authEnvOverride || !sessionAuthView) {
-      return false;
-    }
-    const normalize = (url: string | undefined): string =>
-      (url ?? '').trim().replace(/\/+$/, '').toLowerCase();
-    return (
-      normalize(authEnvOverride.ANTHROPIC_BASE_URL) !==
-      normalize(sessionAuthView.ANTHROPIC_BASE_URL)
-    );
-  }
-
-  /**
    * Cache-only pre-flight check that the resolved model ID is in the
    * third-party provider's advertised list. No-op for direct Anthropic connections.
    *
@@ -2419,7 +2394,6 @@ export class SdkQueryOptionsBuilder {
   private async validateModelAvailability(
     resolvedModel: string,
     env: AuthEnv,
-    skipCrossProvider: boolean,
     accountRoute?: ClaudeAccountRoute,
     signal?: AbortSignal,
     accountLaunch?: ClaudeCertifiedLaunchContext,
@@ -2438,27 +2412,17 @@ export class SdkQueryOptionsBuilder {
       }
       return;
     }
-    // A profiled session whose provider differs from the process-global active
-    // provider must NOT be validated against the global provider's model cache
-    // — that cache belongs to a different provider and would spuriously reject
-    // a model that is valid for the session's own provider (the reported
-    // ModelNotAvailableError). Trust the model resolved from the profile's
-    // persisted tiers instead. The global (non-profiled) path keeps the
-    // pre-flight so stale-selection detection still works there.
-    if (skipCrossProvider) {
-      this.logger.debug(
-        '[SdkQueryOptionsBuilder] Skipping model pre-flight: profiled session targets a different provider than the global active provider',
-        { resolvedModel },
-      );
-      return;
-    }
     const baseUrl = env.ANTHROPIC_BASE_URL?.trim();
     if (isFirstPartyAnthropicBaseUrl(baseUrl)) {
       return;
     }
-    if (!this.modelService.hasCachedModels()) {
+    // The cached catalog is keyed on the process-global auth. A session whose
+    // env (workspace provider or profile override) targets another endpoint
+    // has no applicable catalog, and checking it against the global one would
+    // spuriously reject a model valid for the session's own provider.
+    if (!this.modelService.hasCachedModels(env)) {
       this.logger.debug(
-        '[SdkQueryOptionsBuilder] Skipping model pre-flight: no cached models yet',
+        '[SdkQueryOptionsBuilder] Skipping model pre-flight: no cached models for this session env',
         { resolvedModel },
       );
       return;

@@ -2055,6 +2055,29 @@ describe('SdkQueryOptionsBuilder.validateModelAvailability (pre-flight, via buil
     );
   });
 
+  it('asks for the catalog of the SESSION env and does not reject when none applies', async () => {
+    // Global catalog belongs to another provider: hasCachedModels(sessionEnv)
+    // answers false, so a model absent from that catalog must not block start.
+    const modelService = {
+      resolveModelId: jest
+        .fn()
+        .mockImplementation((m: string) => m || 'glm-4.6'),
+      hasCachedModels: jest.fn().mockReturnValue(false),
+      getSupportedModels: jest
+        .fn()
+        .mockResolvedValue([{ value: 'claude-sonnet-4-5' }]),
+    };
+    const builder = makeBuilderWithModelService(modelService);
+
+    await expect(buildWithModel(builder, 'glm-4.6')).resolves.not.toThrow();
+    expect(modelService.hasCachedModels).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ANTHROPIC_BASE_URL: 'https://api.kimi.ai/coding/',
+      }),
+    );
+    expect(modelService.getSupportedModels).not.toHaveBeenCalled();
+  });
+
   it('falls through gracefully when getSupportedModels() throws (never blocks the query)', async () => {
     const modelService = {
       resolveModelId: jest
