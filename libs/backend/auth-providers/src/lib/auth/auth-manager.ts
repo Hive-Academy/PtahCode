@@ -26,6 +26,8 @@ import {
 import type { AuthEnv, AuthStrategyType } from '@ptah-extension/shared';
 import {
   PROVIDER_IDENTITY_ENV_VARS,
+  formatRedactedEnv,
+  redactResolvedEnv,
   resolveStrategy,
   type LegacyAuthMethod,
 } from '@ptah-extension/shared';
@@ -621,14 +623,11 @@ export class AuthManager implements IAuthEnvProvider {
   }
 
   /**
-   * Log boolean presence of all auth + tier env vars (no secrets).
+   * Log which provider names the configured env sets, and the base URL host.
+   * Presence and host only: never a value (B15, `redactResolvedEnv`).
    */
   private logEnvSummary(): void {
-    const env = this.configuredEnv();
-    const authSummary = PROVIDER_IDENTITY_ENV_VARS.map(
-      (v) => `${v}=${env[v] ? 'set' : 'unset'}`,
-    ).join(', ');
-
-    this.logger.debug(`[AuthManager] Env summary: ${authSummary}`);
+    const summary = formatRedactedEnv(redactResolvedEnv(this.configuredEnv()));
+    this.logger.debug(`[AuthManager] Env summary: ${summary}`);
   }
 }

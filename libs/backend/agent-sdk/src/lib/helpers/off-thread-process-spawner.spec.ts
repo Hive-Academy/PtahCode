@@ -566,6 +566,59 @@ describe('OffThreadProcessSpawner', () => {
       const error = await waitForError(child);
       expect((error as Error & { code?: string }).code).toBe('ENOENT');
     });
+
+    // #1715 B15 / R4: Node's own env validation quotes the value it refused,
+    // and the worker forwards that message. The sentinel must not survive.
+    it('removes a credential value the spawn error quotes (worker path)', async () => {
+      const sentinel = 'sk-ant-B15SENTINEL0123456789';
+      const child = spawner.spawn(
+        spawnOptions([], {
+          env: { ...process.env, ANTHROPIC_API_KEY: `${sentinel}\u0000tail` },
+        }),
+      );
+
+      const error = await waitForError(child);
+      expect((error as Error & { code?: string }).code).toBe(
+        'ERR_INVALID_ARG_VALUE',
+      );
+      expect(error.message).toContain('ANTHROPIC_API_KEY');
+      expect(error.message).not.toContain(sentinel);
+      expect(String(error.stack)).not.toContain(sentinel);
+    });
+
+    it('forwards a redacted copy of a frozen inline spawn failure', async () => {
+      process.env['PTAH_SDK_INLINE_SPAWN'] = '1';
+      const location = '/private/fixture';
+      const child = spawner.spawn(spawnOptions(['-e', ''], { env: { CODEX_HOME: location } }));
+      const result = jest.mocked(childProcess.spawn).mock.results.at(-1);
+      if (result?.type !== 'return') throw new Error('expected inline child');
+      const received = waitForError(child);
+      result.value.emit('error', Object.freeze(Object.assign(new Error(location), { code: 'EINVAL' })));
+      const error = await received;
+      expect(error.message).toBe('[redacted]');
+      expect(error.stack).not.toContain(location);
+      expect(error).toHaveProperty('code', 'EINVAL');
+    });
+
+    it('removes a credential value the spawn error quotes (inline path)', () => {
+      process.env['PTAH_SDK_INLINE_SPAWN'] = '1';
+      const sentinel = 'sk-ant-B15SENTINEL0123456789';
+      let thrown: unknown;
+      try {
+        spawner.spawn(
+          spawnOptions([], {
+            env: { ...process.env, ANTHROPIC_API_KEY: `${sentinel}\u0000tail` },
+          }),
+        );
+      } catch (error: unknown) {
+        thrown = error;
+      }
+
+      // Node's TypeError comes from another realm than Jest's `Error`.
+      expect((thrown as Error).message).toContain('ANTHROPIC_API_KEY');
+      expect((thrown as Error).message).not.toContain(sentinel);
+      expect(String((thrown as Error).stack)).not.toContain(sentinel);
+    });
   });
 
   describe('spawnProcess - the IProcessSpawner port', () => {

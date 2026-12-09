@@ -498,8 +498,13 @@ export {
   sharedAmbientEnvSeed,
 } from './lib/helpers/ambient-env-seed';
 export {
+  ambientRoutingNotice,
   composeChildEnv,
   composeNamedRouteChildEnv,
+  describeAmbientRouting,
+  shouldReportAmbientRouting,
+  resetReportedAmbientRoutesForTests,
+  type AmbientRoutingNotice,
   type ChildEnv,
 } from './lib/helpers/compose-child-env';
 // The capability-policy rules (TASK_2026_560, C5), shared with the Ptah CLI spawn path so it enforces ONE definition.

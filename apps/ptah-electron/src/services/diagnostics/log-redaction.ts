@@ -4,7 +4,13 @@
  * is untrusted: it can carry OAuth callback URLs, headers, or keys.
  */
 
+import {
+  isProviderIdentityEnvName,
+  redactProviderEnvAssignments,
+} from '@ptah-extension/shared';
+
 export const REDACTED = '[REDACTED]';
+
 
 /**
  * Credential shapes stripped from log text: OAuth/API-key query parameters
@@ -17,7 +23,10 @@ const SECRET_TEXT_PATTERNS: ReadonlyArray<[RegExp, string]> = [
     `$1${REDACTED}`,
   ],
   [
-    /\b((?:[a-z_]*token|[a-z_]*secret|password|passwd|pwd|api[_-]?key)\s*[=:]\s*)(?!\[REDACTED\])[^\s&#"',;]+/gi,
+    // `[a-z_]*` also prefixes `api_key` and `password`: `\b` cannot match
+    // after the `_` in `OPENAI_API_KEY`, so the bare form missed every
+    // prefixed key.
+    /\b((?:[a-z_]*token|[a-z_]*secret|[a-z_]*password|passwd|pwd|[a-z_]*api[_-]?key)[ \t]*[=:][ \t]*)(?!\[REDACTED\])[^\s&#"',;]+/gi,
     `$1${REDACTED}`,
   ],
   [/\b((?:Bearer|Basic)\s+)[\w.~+/=-]+/gi, `$1${REDACTED}`],
@@ -44,14 +53,17 @@ const SECRET_FIELD_NAME =
 
 /** Strip credential-shaped substrings from log text. */
 export function redactSecrets(text: string): string {
-  let redacted = text;
+  let redacted = redactProviderEnvAssignments(text, REDACTED);
   for (const [pattern, replacement] of SECRET_TEXT_PATTERNS) {
     redacted = redacted.replace(pattern, replacement);
   }
   return redacted;
 }
 
-/** True when a structured field of this name holds a credential. */
+/**
+ * True when a structured field of this name holds a credential, or a provider
+ * route or config location (`ANTHROPIC_BASE_URL`, `CLAUDE_CONFIG_DIR`, ...).
+ */
 export function isSecretFieldName(name: string): boolean {
-  return SECRET_FIELD_NAME.test(name);
+  return SECRET_FIELD_NAME.test(name) || isProviderIdentityEnvName(name);
 }

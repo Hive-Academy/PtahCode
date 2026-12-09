@@ -11,6 +11,7 @@
 import {
   ANTHROPIC_ROUTING_ENV_VAR,
   PROVIDER_CREDENTIAL_ENV_VARS,
+  baseUrlHost,
   type ResolvedProviderEnv,
 } from '@ptah-extension/shared';
 import type { AmbientEnvSeed } from './ambient-env-seed';
@@ -214,6 +215,64 @@ export function composeChildEnv(
   // 3. Ptah's value for THIS scope wins.
   applyOver(child, resolved.vars, platform);
   return child;
+}
+
+/** A user's own `ANTHROPIC_BASE_URL` that step 2 restores into a child. */
+export interface AmbientRoutingNotice {
+  readonly variable: typeof ANTHROPIC_ROUTING_ENV_VAR;
+  /** Host only (B15); `null` when the value is not a URL. */
+  readonly host: string | null;
+  readonly source: 'user-shell';
+}
+
+/**
+ * Whether {@link composeChildEnv} restores the user's own
+ * `ANTHROPIC_BASE_URL` for this resolution, and to which host.
+ *
+ * The visible half of D-016: an ambient gateway can carry Ptah's traffic
+ * (O-7, kept by the user), so the fact is reported rather than silent. This
+ * only **describes** the composition; it never removes or rewrites the
+ * value, and the composed env still carries it in full.
+ */
+export function ambientRoutingNotice(
+  ambientSeed: AmbientEnvSeed,
+  resolved: ResolvedProviderEnv,
+  platform: NodeJS.Platform = process.platform,
+): AmbientRoutingNotice | null {
+  const value = ambientSeed.value(ANTHROPIC_ROUTING_ENV_VAR);
+  if (!value) return null;
+  const fold = (name: string) =>
+    platform === 'win32' ? name.toUpperCase() : name;
+  if (ambientNamesWithheld(resolved, platform).has(fold(ANTHROPIC_ROUTING_ENV_VAR))) {
+    return null;
+  }
+  return {
+    variable: ANTHROPIC_ROUTING_ENV_VAR,
+    host: baseUrlHost(value),
+    source: 'user-shell',
+  };
+}
+
+const reportedAmbientRoutes = new Set<string>();
+
+export function shouldReportAmbientRouting(notice: AmbientRoutingNotice, scope: string): boolean {
+  const key = JSON.stringify([scope, notice.host]);
+  if (reportedAmbientRoutes.has(key)) return false;
+  reportedAmbientRoutes.add(key);
+  return true;
+}
+
+export function resetReportedAmbientRoutesForTests(): void {
+  reportedAmbientRoutes.clear();
+}
+
+/** Describe the inherited base without claiming it is the final route. */
+export function describeAmbientRouting(
+  notice: AmbientRoutingNotice,
+  scope: string,
+): string {
+  return `The ${scope} carries ${notice.variable} from the user's shell ` +
+    `(${notice.host ?? 'unparseable host'}) unless the child sets its own route.`;
 }
 
 /**

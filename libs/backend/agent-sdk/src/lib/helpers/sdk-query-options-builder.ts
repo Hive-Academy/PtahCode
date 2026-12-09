@@ -78,7 +78,12 @@ import {
 } from '@ptah-extension/auth-providers-tokens';
 import type { IProviderEnvResolver } from '../auth/provider-env-resolver.port';
 import type { IAuthEnvProvider } from '../auth-env.port';
-import { composeChildEnv } from './compose-child-env';
+import {
+  ambientRoutingNotice,
+  composeChildEnv,
+  describeAmbientRouting,
+  shouldReportAmbientRouting,
+} from './compose-child-env';
 import { AmbientEnvSeed } from './ambient-env-seed';
 import { authViewOf } from './auth-view';
 import {
@@ -2106,6 +2111,17 @@ export class SdkQueryOptionsBuilder {
                 ambientSeed,
                 resolvedProviderEnv as ResolvedProviderEnv,
               );
+              // D-016's visible diagnostic: report, never remove.
+              const routing = ambientRoutingNotice(
+                ambientSeed,
+                resolvedProviderEnv as ResolvedProviderEnv,
+              );
+              if (routing && shouldReportAmbientRouting(routing, 'chat')) {
+                this.logger.warn(
+                  `[SdkQueryOptionsBuilder] ${describeAmbientRouting(routing, 'chat')}`,
+                  { sessionId, host: routing.host, source: routing.source },
+                );
+              }
               return {
                 ...composed,
                 NO_PROXY: '127.0.0.1,localhost',
