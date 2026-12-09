@@ -74,6 +74,7 @@ const FILTER_FIELD_EQUALS: FilterFieldComparators = {
   relations: (a, b) => sameValues(a.relations, b.relations),
   hasValidationIssues: (a, b) =>
     a.hasValidationIssues === b.hasValidationIssues,
+  showArchived: (a, b) => a.showArchived === b.showArchived,
 };
 
 const FILTER_FIELDS = Object.keys(FILTER_FIELD_EQUALS) as ReadonlyArray<

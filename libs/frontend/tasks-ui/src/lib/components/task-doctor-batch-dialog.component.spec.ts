@@ -1,5 +1,6 @@
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import type {
+  DoctorBatchEvidence,
   DoctorBatchPlan,
   DoctorBatchResult,
   DoctorBatchRow,
@@ -7,6 +8,7 @@ import type {
 } from '@ptah-extension/shared';
 import {
   TaskDoctorBatchDialogComponent,
+  formatDoctorBatchEvidence,
   hygieneErrorText,
 } from './task-doctor-batch-dialog.component';
 import type { TaskHygieneState } from '../services/tasks-store.service';
@@ -54,14 +56,61 @@ describe('TaskDoctorBatchDialogComponent', () => {
     proposedText: '---\nstatus: backlog\n---\n',
     ageDays: 10,
   };
-  const retire = {
-    ...repair,
+  const mergedRow: DoctorBatchRow = {
     id: 'merged:TASK_C',
     kind: 'merged',
     taskId: 'TASK_C',
+    title: 'Merged C',
+    evidence: {
+      kind: 'merged',
+      strength: 'weak',
+      shortSha: '4f2a91c',
+      date: '2026-11-02',
+      subject: 'fix(chat): keep scroll (TASK_C)',
+      prNumber: 1490,
+    },
+    changes: ['status: backlog → cancelled', '+ archive tag'],
+    becomesTerminal: true,
     defaultSelected: false,
     proposedText: null,
-  } as unknown as DoctorBatchRow;
+    ageDays: 20,
+  };
+  const supersededRow: DoctorBatchRow = {
+    id: 'superseded:TASK_D',
+    kind: 'superseded',
+    taskId: 'TASK_D',
+    title: 'Superseded D',
+    evidence: {
+      kind: 'superseded',
+      supersededBy: 'TASK_2026_2413',
+      supersededByTitle: 'Kanban columns use the board width',
+      relation: 'duplicates',
+    },
+    changes: [
+      'status: backlog → cancelled',
+      '+ superseded_by: TASK_2026_2413',
+      '+ archive tag',
+    ],
+    becomesTerminal: true,
+    defaultSelected: false,
+    proposedText: null,
+    ageDays: 15,
+  };
+  const artifactsRow: DoctorBatchRow = {
+    id: 'artifacts:TASK_E',
+    kind: 'artifacts',
+    taskId: 'TASK_E',
+    title: 'Artifacts E',
+    evidence: {
+      kind: 'artifacts',
+      artifacts: ['code-logic-review.md (APPROVED)', 'test-report.md (pass)'],
+    },
+    changes: ['status: in_progress → cancelled', '+ archive tag'],
+    becomesTerminal: true,
+    defaultSelected: false,
+    proposedText: null,
+    ageDays: 12,
+  };
   const result: DoctorBatchResult = {
     batchId: '20261207-101010',
     applied: [{ rowId: repair.id, taskId: 'TASK_A', kind: 'repair' }],
@@ -128,32 +177,90 @@ describe('TaskDoctorBatchDialogComponent', () => {
     expect(q(fixture, 'tasks-doctor-close')).not.toBeNull();
   });
 
-  it('only rows a later update handles: neutral line, no Apply', () => {
-    const fixture = render(state({ plan: plan([retire]) }));
-    expect(
-      q(fixture, 'tasks-doctor-none-fixable')?.textContent?.trim(),
-    ).toMatch(
-      /^No task file needs fixing\. Other cleanup arrives in a later\s+update\.$/,
-    );
+  it('retirement-only plan: renders only non-empty retirement groups, unselected by default', () => {
+    const fixture = render(state({ plan: plan([mergedRow, artifactsRow]) }));
     expect(q(fixture, 'tasks-doctor-empty')).toBeNull();
-    expect(q(fixture, 'tasks-doctor-apply')).toBeNull();
-    expect(q(fixture, 'tasks-doctor-close')).not.toBeNull();
+    expect(q(fixture, 'tasks-doctor-group-fix')).toBeNull();
+    expect(q(fixture, 'tasks-doctor-group-merged')).not.toBeNull();
+    expect(q(fixture, 'tasks-doctor-group-superseded')).toBeNull();
+    expect(q(fixture, 'tasks-doctor-group-artifacts')).not.toBeNull();
+    expect(q(fixture, 'tasks-doctor-group-hint-merged')?.textContent).toContain(
+      'Not selected by default.',
+    );
+    expect(
+      (q(fixture, 'tasks-doctor-apply') as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(q(fixture, 'tasks-doctor-selected')?.textContent?.trim()).toBe(
+      '0 of 2 selected',
+    );
   });
 
-  it('populated: renders only Fix task files rows, repairs first', () => {
-    const fixture = render(state({ plan: plan([adopt, retire, repair]) }));
+  it('populated: renders Fix task files (repairs first) followed by retirement groups with per-row evidence', () => {
+    const fixture = render(
+      state({
+        plan: plan([adopt, artifactsRow, mergedRow, repair, supersededRow]),
+      }),
+    );
+    const groups = Array.from(
+      el(fixture).querySelectorAll('[data-testid^="tasks-doctor-group-"]'),
+    )
+      .map((g) => g.getAttribute('data-testid'))
+      .filter(
+        (id) =>
+          id !== null &&
+          !id.includes('toggle') &&
+          !id.includes('count') &&
+          !id.includes('hint'),
+      );
+    expect(groups).toEqual([
+      'tasks-doctor-group-fix',
+      'tasks-doctor-group-merged',
+      'tasks-doctor-group-superseded',
+      'tasks-doctor-group-artifacts',
+    ]);
     const rows = Array.from(
       el(fixture).querySelectorAll('[data-testid^="tasks-doctor-row-TASK"]'),
     ).map((r) => r.getAttribute('data-testid'));
     expect(rows).toEqual([
       'tasks-doctor-row-TASK_A',
       'tasks-doctor-row-TASK_B',
+      'tasks-doctor-row-TASK_C',
+      'tasks-doctor-row-TASK_D',
+      'tasks-doctor-row-TASK_E',
     ]);
     expect(q(fixture, 'tasks-doctor-lead')?.textContent).toContain(
       'chore/task-hygiene-20261207-101010',
     );
     expect(q(fixture, 'tasks-doctor-row-preview')?.textContent).toContain(
       'status: done',
+    );
+    // Retirement rows render no task.md preview and show their typed evidence.
+    expect(
+      q(fixture, 'tasks-doctor-row-TASK_C')?.querySelector(
+        '[data-testid="tasks-doctor-row-preview"]',
+      ),
+    ).toBeNull();
+    expect(q(fixture, 'tasks-doctor-row-TASK_C')?.textContent).toContain(
+      'merged (git)',
+    );
+    expect(q(fixture, 'tasks-doctor-row-TASK_C')?.textContent).toContain(
+      '4f2a91c',
+    );
+    expect(q(fixture, 'tasks-doctor-row-TASK_C')?.textContent).toContain(
+      'PR #1490',
+    );
+    expect(q(fixture, 'tasks-doctor-row-TASK_D')?.textContent).toContain(
+      'Replaced by',
+    );
+    expect(q(fixture, 'tasks-doctor-row-TASK_D')?.textContent).toContain(
+      'TASK_2026_2413',
+    );
+    expect(q(fixture, 'tasks-doctor-row-TASK_E')?.textContent).toContain(
+      'code-logic-review.md (APPROVED)',
+    );
+    // Only repair + adopt start selected; retirement rows are opt-in.
+    expect(q(fixture, 'tasks-doctor-selected')?.textContent?.trim()).toBe(
+      '2 of 5 selected',
     );
   });
 
@@ -402,5 +509,127 @@ describe('TaskDoctorBatchDialogComponent', () => {
         message: 'host says',
       }),
     ).toEqual({ title: 'The batch failed', body: 'host says' });
+  });
+
+  it('keeps keyboard focus on the toggled group checkbox and row checkbox across retirement groups', () => {
+    const fixture = render(
+      state({ plan: plan([repair, mergedRow, supersededRow]) }),
+    );
+    const groupToggles = all(fixture, 'tasks-doctor-group-toggle');
+    expect(groupToggles).toHaveLength(3);
+
+    const mergedGroupToggle = groupToggles[1];
+    expect(mergedGroupToggle.getAttribute('aria-label')).toBe(
+      'Select all in Merged on main',
+    );
+    mergedGroupToggle.focus();
+    mergedGroupToggle.click();
+    fixture.detectChanges();
+    expect(document.activeElement).toBe(mergedGroupToggle);
+    expect(mergedGroupToggle.checked).toBe(true);
+    expect(q(fixture, 'tasks-doctor-selected')?.textContent?.trim()).toBe(
+      '2 of 3 selected',
+    );
+    expect(q(fixture, 'tasks-doctor-x1-line')?.textContent).toContain(
+      '2 task(s) move to a finished status.',
+    );
+
+    // Toggling a retirement row checkbox keeps focus on it and updates its group count.
+    const rowToggles = all(fixture, 'tasks-doctor-row-toggle');
+    const mergedRowToggle = rowToggles[1];
+    expect(mergedRowToggle.getAttribute('aria-label')).toBe('Retire TASK_C');
+    mergedRowToggle.focus();
+    mergedRowToggle.click();
+    fixture.detectChanges();
+    expect(document.activeElement).toBe(mergedRowToggle);
+    expect(mergedRowToggle.checked).toBe(false);
+    expect(mergedGroupToggle.checked).toBe(false);
+  });
+
+  it('emits openTask when clicking a superseded target link in a retirement row', () => {
+    const fixture = render(state({ plan: plan([supersededRow]) }));
+    const opened: string[] = [];
+    fixture.componentInstance.openTask.subscribe((id) => opened.push(id));
+
+    const link = q(fixture, 'tasks-doctor-superseded-link');
+    expect(link?.textContent?.trim()).toBe('TASK_2026_2413');
+    link?.click();
+    expect(opened).toEqual(['TASK_2026_2413']);
+  });
+
+  it('uses num tabular-nums on dialog counts', () => {
+    const fixture = render(state({ plan: plan([repair, mergedRow]) }));
+    const groupCounts = el(fixture).querySelectorAll(
+      '[data-testid="tasks-doctor-group-count"]',
+    );
+    expect(groupCounts.length).toBe(2);
+    for (const node of Array.from(groupCounts)) {
+      expect(node.classList.contains('num')).toBe(true);
+      expect(node.classList.contains('tabular-nums')).toBe(true);
+    }
+    const footerCount = q(fixture, 'tasks-doctor-selected');
+    expect(footerCount?.classList.contains('num')).toBe(true);
+    expect(footerCount?.classList.contains('tabular-nums')).toBe(true);
+  });
+
+  it('success: reports retired and fixed counts separately and shows the Show archived note', () => {
+    const fixture = render(
+      state({
+        phase: 'applied',
+        plan: plan([repair, mergedRow]),
+        result: {
+          ...result,
+          applied: [
+            { rowId: repair.id, taskId: 'TASK_A', kind: 'repair' },
+            { rowId: mergedRow.id, taskId: 'TASK_C', kind: 'merged' },
+          ],
+        },
+      }),
+    );
+    expect(q(fixture, 'tasks-doctor-applied-line')?.textContent).toMatch(
+      /2 applied ·\s*1 tasks retired,\s*1 task files fixed/,
+    );
+    expect(q(fixture, 'tasks-doctor-archived-note')?.textContent).toContain(
+      'Show archived',
+    );
+  });
+
+  it('formatDoctorBatchEvidence handles every DoctorBatchEvidence variant exhaustively (Finding 1)', () => {
+    const variants: DoctorBatchEvidence[] = [
+      {
+        kind: 'carrier-defects',
+        defects: ['bom', 'status-alias'],
+        declaredStatus: 'completed',
+      },
+      {
+        kind: 'adoption',
+        inferredStatus: 'in_progress',
+        inferredFrom: ['implementation-plan.md'],
+      },
+      {
+        kind: 'merged',
+        strength: 'strong',
+        shortSha: 'abc1234',
+        date: '2026-12-01',
+        subject: 'feat: ship it',
+        prNumber: 42,
+      },
+      {
+        kind: 'superseded',
+        supersededBy: 'TASK_2026_999',
+        supersededByTitle: 'Newer task',
+        relation: 'relates_to',
+      },
+      {
+        kind: 'artifacts',
+        artifacts: ['test-report.md (pass)'],
+      },
+    ];
+    const outputs = variants.map((v) => formatDoctorBatchEvidence(v));
+    expect(outputs[0]).toContain('byte order mark');
+    expect(outputs[1]).toContain('implementation-plan.md');
+    expect(outputs[2]).toContain('merged (git) abc1234 2026-12-01 feat: ship it · PR #42');
+    expect(outputs[3]).toContain('Replaced by TASK_2026_999 (Newer task)');
+    expect(outputs[4]).toContain('Found test-report.md (pass)');
   });
 });

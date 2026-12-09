@@ -20,6 +20,7 @@ import {
   AlertTriangle,
   CirclePause,
   GitBranch,
+  GitMerge,
   LucideAngularModule,
 } from 'lucide-angular';
 import {
@@ -29,14 +30,16 @@ import {
 } from '@ptah-extension/ui';
 import type {
   DoctorBatchCarrierDefect,
+  DoctorBatchEvidence,
   DoctorBatchRow,
   DoctorBatchRowKind,
   TasksHygieneErrorCode,
 } from '@ptah-extension/shared';
 import { TASK_STATUS_LABELS } from '../task-presentation';
-import type {
-  TaskHygieneError,
-  TaskHygieneState,
+import {
+  TasksStore,
+  type TaskHygieneError,
+  type TaskHygieneState,
 } from '../services/tasks-store.service';
 
 /**
@@ -48,8 +51,79 @@ import type {
 const DIALOG_FOCUSABLE =
   'button:not([disabled]), input:not([disabled]), [href], summary, [tabindex]:not([tabindex="-1"])';
 
-/** The row kinds the "Fix task files" group holds (P3); P4 adds retirement. */
+/** The row kinds the "Fix task files" group holds. */
 const FIX_KINDS: ReadonlySet<DoctorBatchRowKind> = new Set(['repair', 'adopt']);
+
+export type DoctorBatchGroupKey = 'fix' | 'merged' | 'superseded' | 'artifacts';
+
+export interface DoctorBatchGroup {
+  readonly key: DoctorBatchGroupKey;
+  readonly title: string;
+  readonly hint: string | null;
+  readonly rows: readonly DoctorBatchRow[];
+}
+
+const RETIREMENT_GROUP_SPECS: ReadonlyArray<{
+  readonly key: Exclude<DoctorBatchGroupKey, 'fix'>;
+  readonly kind: Extract<DoctorBatchRowKind, 'merged' | 'superseded' | 'artifacts'>;
+  readonly title: string;
+  readonly hint: string;
+}> = [
+  {
+    key: 'merged',
+    kind: 'merged',
+    title: 'Merged on main',
+    hint: 'A commit on main cites the task ID. The board already shows these as Done; retiring only archives them. Not selected by default.',
+  },
+  {
+    key: 'superseded',
+    kind: 'superseded',
+    title: 'Replaced by another task',
+    hint: 'A newer task covers the same work. Not selected by default.',
+  },
+  {
+    key: 'artifacts',
+    kind: 'artifacts',
+    title: 'Work already complete',
+    hint: 'The folder holds a passing review and test report, but the status was never moved. Not selected by default.',
+  },
+];
+
+/**
+ * Exhaustive plain-text summary for every {@link DoctorBatchEvidence} variant.
+ * Checked with a `never` default so widening the union fails typecheck here.
+ */
+export function formatDoctorBatchEvidence(evidence: DoctorBatchEvidence): string {
+  switch (evidence.kind) {
+    case 'carrier-defects': {
+      const defects = evidence.defects.map((d) => DEFECT_LABELS[d] ?? d);
+      const declared =
+        evidence.declaredStatus !== null
+          ? ` · declared status "${evidence.declaredStatus}"`
+          : '';
+      return `Found ${defects.join(', ')}${declared}`;
+    }
+    case 'adoption': {
+      const status = TASK_STATUS_LABELS[evidence.inferredStatus];
+      return evidence.inferredFrom.length > 0
+        ? `No task.md. Status ${status}, inferred from ${evidence.inferredFrom.join(', ')}.`
+        : `No task.md and no artifacts, so it starts in ${status}.`;
+    }
+    case 'merged': {
+      const pr =
+        evidence.prNumber !== null ? ` · PR #${evidence.prNumber}` : '';
+      return `merged (git) ${evidence.shortSha} ${evidence.date} ${evidence.subject}${pr}`;
+    }
+    case 'superseded':
+      return `Replaced by ${evidence.supersededBy} (${evidence.supersededByTitle})`;
+    case 'artifacts':
+      return `Found ${evidence.artifacts.join(', ')}`;
+    default: {
+      const exhaustive: never = evidence;
+      return String(exhaustive);
+    }
+  }
+}
 
 const DEFECT_LABELS: Record<DoctorBatchCarrierDefect, string> = {
   bom: 'byte order mark',
@@ -131,13 +205,12 @@ const HTTP_URL = /^https?:\/\//i;
 /**
  * TaskDoctorBatchDialogComponent
  *
- * "Review stale tasks…" (design-spec §3.1, TASK_2026_2412 0c + X1). Previews
- * the host's doctor batch plan and applies the selected rows. Nothing is
- * written into the open checkout: the host commits on a new branch in its own
- * worktree, and Undo discards that commit while it is unpublished.
- *
- * P3 renders only the "Fix task files" group (carrier repairs, then
- * adoptions). Retirement rows a later host may return are not rendered.
+ * "Review stale tasks…" (design-spec §3.1, TASK_2026_2412 0c + 0e + X1).
+ * Previews the host's doctor batch plan across task-file repairs/adoptions
+ * and the three retirement groups (merged, superseded, artifacts), and
+ * applies the selected rows. Nothing is written into the open checkout: the
+ * host commits on a new branch in its own worktree, and Undo discards that
+ * commit while it is unpublished.
  *
  * Presentational: every phase comes from the store's {@link TaskHygieneState};
  * the only local state is the row selection, which resets per plan.
@@ -164,44 +237,73 @@ export class TaskDoctorBatchDialogComponent {
   public readonly undo = output<string>();
   public readonly viewChanges = output<string>();
   public readonly rescan = output<void>();
+  /** Navigate to a replacing task named in a `superseded` evidence line. */
+  public readonly openTask = output<string>();
 
   protected readonly phase = computed(() => this.state().phase);
   /** Reference-stable across progress pushes (the store keeps the object). */
   protected readonly plan = computed(() => this.state().plan);
 
-  /** Repairs first, then adoptions; oldest first within each (0e.1). */
-  protected readonly fixRows = computed<readonly DoctorBatchRow[]>(() => {
+  /**
+   * Non-empty groups in design-spec §3.1 order: Fix task files (repairs then
+   * adoptions, oldest first within each), then Merged on main, Replaced by
+   * another task, and Work already complete (oldest first within each).
+   *
+   * Depends only on `plan()`, never on `selected()`, so toggling checkboxes
+   * never recreates group or row DOM nodes and preserves keyboard focus.
+   */
+  protected readonly groups = computed<readonly DoctorBatchGroup[]>(() => {
     const rows = this.plan()?.rows ?? [];
+    const result: DoctorBatchGroup[] = [];
     const rank = (row: DoctorBatchRow) => (row.kind === 'repair' ? 0 : 1);
-    return rows
+    const fixRows = rows
       .filter((row) => FIX_KINDS.has(row.kind))
       .sort((a, b) => rank(a) - rank(b) || b.ageDays - a.ageDays);
+    if (fixRows.length > 0) {
+      result.push({
+        key: 'fix',
+        title: 'Fix task files',
+        hint: null,
+        rows: fixRows,
+      });
+    }
+    for (const spec of RETIREMENT_GROUP_SPECS) {
+      const groupRows = rows
+        .filter((row) => row.kind === spec.kind)
+        .sort((a, b) => b.ageDays - a.ageDays);
+      if (groupRows.length > 0) {
+        result.push({
+          key: spec.key,
+          title: spec.title,
+          hint: spec.hint,
+          rows: groupRows,
+        });
+      }
+    }
+    return result;
   });
+
+  /** Flat rows across all rendered groups, in display order. */
+  protected readonly allRows = computed<readonly DoctorBatchRow[]>(() =>
+    this.groups().flatMap((group) => group.rows),
+  );
 
   /** Row selection; resets to the plan's `defaultSelected` per plan. */
   protected readonly selected = linkedSignal<ReadonlySet<string>>(
     () =>
       new Set(
-        this.fixRows()
+        this.allRows()
           .filter((row) => row.defaultSelected)
           .map((row) => row.id),
       ),
   );
 
   protected readonly selectedCount = computed(() => this.selected().size);
-  protected readonly allSelected = computed(
-    () =>
-      this.fixRows().length > 0 &&
-      this.selectedCount() === this.fixRows().length,
-  );
-  protected readonly someSelected = computed(
-    () => this.selectedCount() > 0 && !this.allSelected(),
-  );
 
   /** Selected rows that move a task into `done` or `cancelled` (X1). */
   protected readonly terminalCount = computed(() => {
     const selected = this.selected();
-    return this.fixRows().filter(
+    return this.allRows().filter(
       (row) => row.becomesTerminal && selected.has(row.id),
     ).length;
   });
@@ -264,10 +366,27 @@ export class TaskDoctorBatchDialogComponent {
     return HTTP_URL.test(result.prUrl) ? result.prUrl : null;
   });
 
+  protected readonly appliedFixedCount = computed(
+    () =>
+      (this.state().result?.applied ?? []).filter((item) =>
+        FIX_KINDS.has(item.kind),
+      ).length,
+  );
+
+  protected readonly appliedRetiredCount = computed(
+    () =>
+      (this.state().result?.applied ?? []).filter(
+        (item) => !FIX_KINDS.has(item.kind),
+      ).length,
+  );
+
   protected readonly skeletonRows = [0, 1, 2, 3, 4];
   protected readonly AlertTriangleIcon = AlertTriangle;
   protected readonly CirclePauseIcon = CirclePause;
   protected readonly GitBranchIcon = GitBranch;
+  protected readonly GitMergeIcon = GitMerge;
+
+  private readonly store = tryInjectTasksStore();
 
   /**
    * Changes only when the focus target can change: a new phase, or Undo
@@ -306,35 +425,65 @@ export class TaskDoctorBatchDialogComponent {
     });
   }
 
-  protected toggleAll(): void {
-    const selectAll = !this.allSelected();
-    this.selected.set(
-      selectAll ? new Set(this.fixRows().map((row) => row.id)) : new Set(),
+  protected groupSelectedCount(group: DoctorBatchGroup): number {
+    const selected = this.selected();
+    let count = 0;
+    for (const row of group.rows) {
+      if (selected.has(row.id)) count++;
+    }
+    return count;
+  }
+
+  protected isGroupAllSelected(group: DoctorBatchGroup): boolean {
+    return (
+      group.rows.length > 0 &&
+      this.groupSelectedCount(group) === group.rows.length
     );
+  }
+
+  protected isGroupSomeSelected(group: DoctorBatchGroup): boolean {
+    const count = this.groupSelectedCount(group);
+    return count > 0 && count < group.rows.length;
+  }
+
+  protected toggleGroup(groupKey: DoctorBatchGroupKey): void {
+    const group = this.groups().find((candidate) => candidate.key === groupKey);
+    if (!group) return;
+    const selectAll = !this.isGroupAllSelected(group);
+    this.selected.update((current) => {
+      const next = new Set(current);
+      for (const row of group.rows) {
+        if (selectAll) next.add(row.id);
+        else next.delete(row.id);
+      }
+      return next;
+    });
+  }
+
+  protected rowAriaLabel(row: DoctorBatchRow): string {
+    return FIX_KINDS.has(row.kind)
+      ? `Fix ${row.taskId}`
+      : `Retire ${row.taskId}`;
+  }
+
+  protected onOpenTask(taskId: string): void {
+    this.openTask.emit(taskId);
+    if (this.store !== null) {
+      void this.store.openTask(taskId);
+      this.closed.emit();
+    }
   }
 
   protected apply(): void {
     const selected = this.selected();
-    const ids = this.fixRows()
+    const ids = this.allRows()
       .filter((row) => selected.has(row.id))
       .map((row) => row.id);
     if (ids.length > 0) this.applied.emit(ids);
   }
 
   protected evidenceText(row: DoctorBatchRow): string {
-    const evidence = row.evidence;
-    if (evidence.kind === 'carrier-defects') {
-      const defects = evidence.defects.map((d) => DEFECT_LABELS[d] ?? d);
-      const declared =
-        evidence.declaredStatus !== null
-          ? ` · declared status "${evidence.declaredStatus}"`
-          : '';
-      return `Found ${defects.join(', ')}${declared}`;
-    }
-    const status = TASK_STATUS_LABELS[evidence.inferredStatus];
-    return evidence.inferredFrom.length > 0
-      ? `No task.md. Status ${status}, inferred from ${evidence.inferredFrom.join(', ')}.`
-      : `No task.md and no artifacts, so it starts in ${status}.`;
+    return formatDoctorBatchEvidence(row.evidence);
   }
 
   protected errorText(error: TaskHygieneError): {
@@ -408,5 +557,13 @@ export class TaskDoctorBatchDialogComponent {
         '[data-doctor-footer] button:not([disabled]), [data-doctor-footer] [href]',
       );
     target?.focus();
+  }
+}
+
+function tryInjectTasksStore(): TasksStore | null {
+  try {
+    return inject(TasksStore, { optional: true });
+  } catch {
+    return null;
   }
 }

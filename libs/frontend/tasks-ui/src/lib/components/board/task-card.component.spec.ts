@@ -9,6 +9,7 @@ import {
   type TaskSpecSummary,
 } from '@ptah-extension/shared';
 import { TaskSessionLinksService } from '../../services/task-session-links.service';
+import { TasksStore } from '../../services/tasks-store.service';
 import { LABEL_CHIP_CLASSES, labelChipClass } from '../../task-presentation';
 import { TASK_STATUS_INK } from '../../task-stage';
 import {
@@ -1876,5 +1877,138 @@ describe('TaskCardComponent — sibling worktree markers', () => {
     expect(starts).toEqual([
       { taskId: 'TASK_2026_200', isolate: false, targetAgent: undefined },
     ]);
+  });
+});
+
+describe('TaskCardComponent — archived card and restore (0e.7, 0e.9)', () => {
+  const query = (host: HTMLElement, id: string): HTMLElement | null =>
+    host.querySelector(`[data-testid="${id}"]`);
+
+  it('gives an archived card a dashed border, neutral outline archived badge, and no opacity drop', () => {
+    TestBed.configureTestingModule({ imports: [TaskCardComponent] });
+    const fixture = TestBed.createComponent(TaskCardComponent);
+    fixture.componentRef.setInput(
+      'task',
+      makeTask({
+        status: 'cancelled',
+        labels: ['archived'],
+        archived: true,
+      }),
+    );
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    const article = query(host, 'task-card');
+    const badge = query(host, 'task-card-archived');
+
+    expect(article?.classList.contains('border-dashed')).toBe(true);
+    expect(
+      Array.from(article?.classList ?? []).some((cls) =>
+        cls.startsWith('opacity-'),
+      ),
+    ).toBe(false);
+    expect(badge?.textContent?.trim()).toBe('archived');
+    expect(badge?.getAttribute('title')).toBe(
+      'Retired: hidden from the board unless Show archived is on. task.md stays in .ptah/specs.',
+    );
+  });
+
+  it('renders a navigable "Replaced by" crumb when supersededBy resolves and emits selectTask', () => {
+    const target = makeTask({ id: 'TASK_2026_2413', folderName: 'TASK_2026_2413' });
+    const archived = makeTask({
+      id: 'TASK_2026_702',
+      folderName: 'TASK_2026_702',
+      status: 'cancelled',
+      archived: true,
+      supersededBy: 'TASK_2026_2413',
+    });
+    const graph = buildTaskGraph([target, archived]);
+
+    TestBed.configureTestingModule({ imports: [TaskCardComponent] });
+    const fixture = TestBed.createComponent(TaskCardComponent);
+    fixture.componentRef.setInput('task', archived);
+    fixture.componentRef.setInput('graph', graph);
+    fixture.detectChanges();
+
+    const opens: string[] = [];
+    fixture.componentInstance.selectTask.subscribe((id) => opens.push(id));
+
+    const host = fixture.nativeElement as HTMLElement;
+    const crumb = query(host, 'task-card-superseded-by');
+    const link = query(host, 'task-card-superseded-by-link') as HTMLButtonElement;
+    expect(crumb?.textContent).toContain('Replaced by');
+    expect(link?.textContent?.trim()).toBe('TASK_2026_2413');
+    expect(link?.getAttribute('aria-label')).toBe(
+      'Open replacing task TASK_2026_2413',
+    );
+
+    link.click();
+    expect(opens).toEqual(['TASK_2026_2413']);
+  });
+
+  it('renders a non-interactive "Replaced by" crumb when supersededBy is dangling', () => {
+    const archived = makeTask({
+      id: 'TASK_2026_702',
+      status: 'cancelled',
+      archived: true,
+      supersededBy: 'TASK_2026_MISSING',
+    });
+    const graph = buildTaskGraph([archived]);
+
+    TestBed.configureTestingModule({ imports: [TaskCardComponent] });
+    const fixture = TestBed.createComponent(TaskCardComponent);
+    fixture.componentRef.setInput('task', archived);
+    fixture.componentRef.setInput('graph', graph);
+    fixture.detectChanges();
+
+    const host = fixture.nativeElement as HTMLElement;
+    expect(query(host, 'task-card-superseded-by')?.textContent).toContain(
+      'TASK_2026_MISSING',
+    );
+    expect(query(host, 'task-card-superseded-by-link')).toBeNull();
+  });
+
+  it('offers "Restore from archive" only on archived cards and invokes TasksStore.restoreTask', () => {
+    const restoreTask = jest.fn(async () => ({
+      ok: true as const,
+      taskId: 'TASK_2026_702',
+      status: 'backlog' as const,
+      statusInferred: false,
+    }));
+    TestBed.configureTestingModule({
+      imports: [TaskCardComponent],
+      providers: [{ provide: TasksStore, useValue: { restoreTask } }],
+    });
+
+    const regularFixture = TestBed.createComponent(TaskCardComponent);
+    regularFixture.componentRef.setInput('task', makeTask());
+    regularFixture.detectChanges();
+    expect(
+      query(regularFixture.nativeElement as HTMLElement, 'task-card-restore'),
+    ).toBeNull();
+
+    const archivedFixture = TestBed.createComponent(TaskCardComponent);
+    archivedFixture.componentRef.setInput(
+      'task',
+      makeTask({
+        id: 'TASK_2026_702',
+        status: 'cancelled',
+        archived: true,
+      }),
+    );
+    archivedFixture.detectChanges();
+
+    const restored: string[] = [];
+    archivedFixture.componentInstance.restoreTask.subscribe((id) =>
+      restored.push(id),
+    );
+    const btn = query(
+      archivedFixture.nativeElement as HTMLElement,
+      'task-card-restore',
+    ) as HTMLButtonElement;
+    expect(btn?.textContent?.trim()).toBe('Restore from archive');
+
+    btn.click();
+    expect(restored).toEqual(['TASK_2026_702']);
+    expect(restoreTask).toHaveBeenCalledWith('TASK_2026_702');
   });
 });

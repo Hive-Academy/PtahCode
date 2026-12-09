@@ -47,11 +47,15 @@ import {
   type TasksCreateResult,
   type TasksHygieneDiffResult,
   type TasksHygieneError,
+  type TasksHygieneRestoreResult,
   type TasksPrScanStatusResult,
   type TasksRowsResult,
   type TasksUpdateMetadataResult,
 } from '@ptah-extension/shared';
-import { isTaskExclusionReason } from '../task-presentation';
+import {
+  TASK_STATUS_LABELS,
+  isTaskExclusionReason,
+} from '../task-presentation';
 import {
   TaskFolderStore,
   type TaskDocumentState,
@@ -763,8 +767,8 @@ export function normalizeRootKey(root: string): string {
  */
 @Injectable({ providedIn: 'root' })
 export class TasksStore {
-  private readonly rpc = inject(ClaudeRpcService);
   private readonly fileLinkOpener = inject(FILE_LINK_OPENER);
+  private readonly rpc = inject(ClaudeRpcService);
   private readonly appState = inject(AppStateManager);
   /** Document and folder-browser state, exposed only through this facade. */
   private readonly folder = inject(TaskFolderStore);
@@ -1399,23 +1403,42 @@ export class TasksStore {
   );
 
   /**
+   * How many archived tasks exist in the loaded board payload (unfiltered).
+   * Always counts the full payload so the filter bar can advertise "(N)" even
+   * while `showArchived` is off and archived rows are excluded from board counts.
+   */
+  public readonly archivedCount = computed(
+    () => this.allTasks().filter((task) => task.archived === true).length,
+  );
+
+  /**
+   * Memoized projection of `filter().showArchived` so typing in the search box
+   * does not invalidate the board's non-text count signals.
+   */
+  private readonly showArchived = computed(() => this._filter().showArchived);
+
+  /**
    * Ordered board columns (canonical `TASK_STATUSES` / B1 order), narrowed to
    * the filter and sorted by the active sort.
    *
    * Each column keeps its INDEXED total beside its filtered task list — the
-   * per-column half of the `23 of 181` contract (FR-C1.2).
+   * per-column half of the `23 of 181` contract (FR-C1.2). While `showArchived`
+   * is off, archived rows are excluded from the column total (design §3.3).
    */
   public readonly board = computed<TaskBoardColumn[]>(() => {
     const columns = this._columns();
     const keep = this.filteredIds();
     const sort = this._sort();
+    const showArchived = this.showArchived();
     return TASK_STATUSES.map((status) => ({
       status,
       tasks: sortTasks(
         columns[status].filter((task) => keep.has(task.id)),
         sort,
       ),
-      total: columns[status].length,
+      total: showArchived
+        ? columns[status].length
+        : columns[status].filter((task) => !task.archived).length,
     }));
   });
 
@@ -1465,7 +1488,11 @@ export class TasksStore {
    * report FILTERED counts. That asymmetry is the contract, not an oversight —
    * "23 of 181" is unsayable if both halves move together.
    */
-  public readonly totalIndexed = computed(() => this.allTasks().length);
+  public readonly totalIndexed = computed(() =>
+    this.showArchived()
+      ? this.allTasks().length
+      : this.allTasks().filter((task) => !task.archived).length,
+  );
 
   /** True when the active spec would exclude anything at all (FR-C1.6). */
   public readonly filterActive = computed(() =>
@@ -1489,7 +1516,9 @@ export class TasksStore {
       {} as Record<TaskEstimate, number>,
     );
     let unestimated = 0;
+    const showArchived = this.showArchived();
     for (const task of this.allTasks()) {
+      if (!showArchived && task.archived) continue;
       const estimate = task.estimate;
       if (estimate === undefined) unestimated++;
       else sized[estimate]++;
@@ -1510,20 +1539,18 @@ export class TasksStore {
       this._loaded() && this.totalIndexed() > 0 && this.matchedCount() === 0,
   );
 
-  /** Total number of included (board-visible) tasks. */
-  public readonly totalCount = computed(() =>
-    TASK_STATUSES.reduce(
-      (sum, status) => sum + this._columns()[status].length,
-      0,
-    ),
-  );
+  /** Total number of included (board-visible) tasks; excludes archived while `showArchived` is off. */
+  public readonly totalCount = computed(() => this.totalIndexed());
 
-  /** Per-status task counts (all six keys always present). */
+  /** Per-status task counts (all six keys always present); excludes archived while `showArchived` is off. */
   public readonly statusCounts = computed<Record<TaskStatus, number>>(() => {
     const columns = this._columns();
+    const showArchived = this.showArchived();
     return TASK_STATUSES.reduce(
       (acc, status) => {
-        acc[status] = columns[status].length;
+        acc[status] = showArchived
+          ? columns[status].length
+          : columns[status].filter((task) => !task.archived).length;
         return acc;
       },
       {} as Record<TaskStatus, number>,
@@ -1531,11 +1558,11 @@ export class TasksStore {
   });
 
   /** Count of completed (done) tasks — surfaced in the header summary. */
-  public readonly doneCount = computed(() => this._columns().done.length);
+  public readonly doneCount = computed(() => this.statusCounts().done);
 
   /** Count of actively-worked tasks (in progress + in review). */
   public readonly activeCount = computed(
-    () => this._columns().in_progress.length + this._columns().in_review.length,
+    () => this.statusCounts().in_progress + this.statusCounts().in_review,
   );
 
   /**
@@ -2236,6 +2263,75 @@ export class TasksStore {
       };
     }
     this.patchHygiene(session, { ...update, diffLoading: false });
+  }
+
+  /**
+   * Restore one archived/retired task (TASK_2026_2412 0e.9).
+   *
+   * Calls `tasks:hygieneRestore` to remove the `archived` label, clear
+   * `superseded_by`, and restore the prior status when currently `cancelled`.
+   * Refreshes the board (and the open detail panel when it displays this task
+   * on the same checkout) after a successful restore.
+   */
+  public async restoreTask(taskId: string): Promise<TasksHygieneRestoreResult> {
+    const target = this.captureActionTarget(taskId);
+    const rootParam = this.rootParamFor(target);
+    this._busy.set(true);
+    this._error.set(null);
+    this._actionMessage.set(null);
+    this.detailErrorMessage = null;
+    try {
+      const result = await this.rpc.call(
+        'tasks:hygieneRestore',
+        { taskId, ...rootParam },
+        { timeout: HYGIENE_TIMEOUT_MS },
+      );
+      const data = result.isSuccess() ? result.data : undefined;
+      if (data?.ok) {
+        const statusLabel = TASK_STATUS_LABELS[data.status];
+        this._actionMessage.set(
+          data.statusInferred
+            ? `Restored ${data.taskId} to ${statusLabel} (inferred)`
+            : `Restored ${data.taskId} to ${statusLabel}`,
+        );
+        if (sameOptionalRoot(this.activeRoot(), target.workspaceRoot)) {
+          try {
+            await this.loadBoard();
+            if (this.matchesOpenDetailTarget(taskId, target)) {
+              await this.loadTaskDetail(taskId, target);
+            }
+          } catch (refreshError: unknown) {
+            const detail =
+              refreshError instanceof Error
+                ? refreshError.message
+                : String(refreshError);
+            this._error.set(
+              `Restored ${data.taskId}, but failed to refresh the board (${detail})`,
+            );
+          }
+        }
+        return data;
+      }
+      const error: TasksHygieneError = data
+        ? data.error
+        : hygieneTransportError(
+            'COMMIT_FAILED',
+            result.error,
+            `Failed to restore ${taskId}.`,
+          );
+      this._error.set(error.message);
+      return { ok: false, error };
+    } catch (error: unknown) {
+      const failure = hygieneTransportError(
+        'COMMIT_FAILED',
+        error,
+        `Failed to restore ${taskId}.`,
+      );
+      this._error.set(failure.message);
+      return { ok: false, error: failure };
+    } finally {
+      this._busy.set(false);
+    }
   }
 
   /**

@@ -2,6 +2,7 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  inject,
   input,
   output,
 } from '@angular/core';
@@ -24,7 +25,10 @@ import {
   type TaskSortField,
   type TaskSortSpec,
 } from '@ptah-extension/shared';
-import type { TaskEstimateBuckets } from '../../services/tasks-store.service';
+import {
+  TasksStore,
+  type TaskEstimateBuckets,
+} from '../../services/tasks-store.service';
 import {
   TASK_ESTIMATE_LABELS,
   TASK_STATUS_LABELS,
@@ -383,6 +387,28 @@ export class TaskFacetMenuComponent {
           <span class="text-sm">Warnings only</span>
         </label>
 
+        <label
+          class="flex cursor-pointer items-center gap-1"
+          title="Show tasks retired in Review stale tasks. They stay hidden by default."
+        >
+          <input
+            type="checkbox"
+            ptahCheckbox
+            size="sm"
+            data-testid="task-filter-archived"
+            [checked]="filter().showArchived"
+            (change)="onShowArchivedToggle($event)"
+          />
+          <span class="text-sm">Show archived</span>
+          @if (!filter().showArchived && resolvedArchivedCount() > 0) {
+            <span
+              class="text-xs tabular-nums text-base-content-muted"
+              data-testid="task-filter-archived-count"
+              >({{ resolvedArchivedCount() }})</span
+            >
+          }
+        </label>
+
         <label class="flex items-center gap-1">
           <span class="text-sm text-base-content-muted">Sort</span>
           <select
@@ -525,9 +551,21 @@ export class TaskFilterBarComponent {
   });
   public readonly matchedCount = input(0);
   public readonly totalIndexed = input(0);
+  /**
+   * Unfiltered count of archived tasks. Falls back to `TasksStore.archivedCount()`
+   * when omitted so callers that do not pass the input still advertise hidden
+   * archived tasks.
+   */
+  public readonly archivedCount = input<number | null>(null);
 
   public readonly filterChange = output<TaskFilterSpec>();
   public readonly sortChange = output<TaskSortSpec>();
+
+  private readonly store = tryInjectTasksStore();
+
+  protected readonly resolvedArchivedCount = computed(
+    () => this.archivedCount() ?? this.store?.archivedCount() ?? 0,
+  );
 
   protected readonly EMPTY_FILTER = EMPTY_TASK_FILTER;
   protected readonly FilterIcon = Filter;
@@ -848,6 +886,12 @@ export class TaskFilterBarComponent {
         hasValidationIssues: false,
       });
     }
+    if (filter.showArchived) {
+      add('archived', 'Include', 'archived', {
+        ...filter,
+        showArchived: false,
+      });
+    }
     return chips;
   });
 
@@ -911,6 +955,14 @@ export class TaskFilterBarComponent {
     });
   }
 
+  protected onShowArchivedToggle(event: Event): void {
+    const checked = (event.target as HTMLInputElement).checked;
+    this.filterChange.emit({
+      ...this.filter(),
+      showArchived: checked,
+    });
+  }
+
   protected onLabelsMode(mode: TaskLabelMatchMode): void {
     if (this.filter().labelsMode === mode) return;
     this.filterChange.emit({ ...this.filter(), labelsMode: mode });
@@ -946,4 +998,12 @@ function toggle<T>(current: readonly T[], value: T): readonly T[] {
   return current.includes(value)
     ? current.filter((entry) => entry !== value)
     : [...current, value];
+}
+
+function tryInjectTasksStore(): TasksStore | null {
+  try {
+    return inject(TasksStore, { optional: true });
+  } catch {
+    return null;
+  }
 }

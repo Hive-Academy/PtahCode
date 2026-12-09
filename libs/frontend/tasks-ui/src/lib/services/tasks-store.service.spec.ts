@@ -5463,3 +5463,177 @@ describe('TasksStore — sibling worktree rows', () => {
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// TasksStore — archived rows and restore (TASK_2026_2412 0e.7, 0e.8, 0e.9, F10)
+// ---------------------------------------------------------------------------
+describe('TasksStore — archived rows and restore', () => {
+  let store: TasksStore;
+  let rpcCall: jest.Mock;
+  let workspaceInfo: ReturnType<
+    typeof signal<{ path: string; name: string; type: string }>
+  >;
+
+  const OPEN_ROOT = 'D:/repo';
+  const activeTask = makeTask('TASK_2026_100', 'backlog', {
+    title: 'Active work',
+    estimate: 'M',
+  });
+  const archivedTask = makeTask('TASK_2026_200', 'cancelled', {
+    title: 'Retired needle',
+    labels: ['archived'],
+    archived: true,
+    supersededBy: 'TASK_2026_100',
+    estimate: 'S',
+  });
+
+  beforeEach(() => {
+    rpcCall = jest.fn();
+    workspaceInfo = signal({ path: OPEN_ROOT, name: 'repo', type: 'git' });
+    TestBed.configureTestingModule({
+      providers: [
+        TasksStore,
+        {
+          provide: ClaudeRpcService,
+          useValue: { call: rpcCall as unknown as ClaudeRpcService['call'] },
+        },
+        { provide: FILE_LINK_OPENER, useValue: fileLinkOpener },
+        { provide: AppStateManager, useValue: { workspaceInfo } },
+      ],
+    });
+    store = TestBed.inject(TasksStore);
+  });
+
+  it('excludes archived rows from counts and board totals while showArchived is off (F10)', async () => {
+    rpcCall.mockResolvedValueOnce(
+      ok(makeBoard({ backlog: [activeTask], cancelled: [archivedTask] })),
+    );
+    await store.loadBoard();
+
+    expect(store.archivedCount()).toBe(1);
+    expect(store.totalIndexed()).toBe(1);
+    expect(store.totalCount()).toBe(1);
+    expect(store.matchedCount()).toBe(1);
+    expect(store.filteredEmpty()).toBe(false);
+    expect(store.statusCounts().cancelled).toBe(0);
+    expect(store.estimateBuckets().sized.S).toBe(0);
+    expect(store.estimateBuckets().sized.M).toBe(1);
+    const cancelledCol = store.board().find((c) => c.status === 'cancelled');
+    expect(cancelledCol?.total).toBe(0);
+    expect(cancelledCol?.tasks).toEqual([]);
+
+    // Text facet matching an archived task stays hidden until showArchived is on.
+    store.setFilter({ ...EMPTY_TASK_FILTER, text: 'needle' });
+    expect(store.matchedCount()).toBe(0);
+    expect(store.filteredEmpty()).toBe(true);
+
+    // Turning showArchived on reveals archived rows, marks filter active, and includes them in counts.
+    store.setFilter({ ...EMPTY_TASK_FILTER, showArchived: true });
+    expect(store.filterActive()).toBe(true);
+    expect(store.archivedCount()).toBe(1);
+    expect(store.totalIndexed()).toBe(2);
+    expect(store.totalCount()).toBe(2);
+    expect(store.matchedCount()).toBe(2);
+    expect(store.statusCounts().cancelled).toBe(1);
+    expect(store.estimateBuckets().sized.S).toBe(1);
+    const shownCancelled = store.board().find((c) => c.status === 'cancelled');
+    expect(shownCancelled?.total).toBe(1);
+    expect(shownCancelled?.tasks.map((t) => t.id)).toEqual(['TASK_2026_200']);
+  });
+
+  it('treats an all-archived workspace as empty rather than filteredEmpty while showArchived is off', async () => {
+    rpcCall.mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })));
+    await store.loadBoard();
+
+    expect(store.archivedCount()).toBe(1);
+    expect(store.totalIndexed()).toBe(0);
+    expect(store.totalCount()).toBe(0);
+    expect(store.matchedCount()).toBe(0);
+    expect(store.filteredEmpty()).toBe(false);
+    expect(store.isEmpty()).toBe(true);
+
+    // Turning showArchived on reveals the archived task and exits isEmpty.
+    store.setFilter({ ...EMPTY_TASK_FILTER, showArchived: true });
+    expect(store.totalIndexed()).toBe(1);
+    expect(store.totalCount()).toBe(1);
+    expect(store.matchedCount()).toBe(1);
+    expect(store.isEmpty()).toBe(false);
+    expect(store.filteredEmpty()).toBe(false);
+  });
+
+  it('keeps archived tasks in the derived graph so relations pointing at them resolve (0e.8)', async () => {
+    const pointing = makeTask('TASK_2026_300', 'backlog', {
+      relatesTo: ['TASK_2026_200'],
+    });
+    rpcCall.mockResolvedValueOnce(
+      ok(makeBoard({ backlog: [pointing], cancelled: [archivedTask] })),
+    );
+    await store.loadBoard();
+
+    expect(store.graph().byId.has('TASK_2026_200')).toBe(true);
+    expect(store.graph().related.get('TASK_2026_300')).toContain(
+      'TASK_2026_200',
+    );
+  });
+
+  it('restoreTask calls tasks:hygieneRestore and refreshes the board on success (0e.9)', async () => {
+    const restoredTask = makeTask('TASK_2026_200', 'backlog', {
+      title: 'Retired needle',
+      labels: [],
+      archived: false,
+      supersededBy: null,
+    });
+    rpcCall
+      .mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })))
+      .mockResolvedValueOnce(
+        ok({
+          ok: true,
+          taskId: 'TASK_2026_200',
+          status: 'backlog',
+          statusInferred: false,
+        }),
+      )
+      .mockResolvedValueOnce(ok(makeBoard({ backlog: [restoredTask] })));
+
+    await store.loadBoard();
+    const outcome = await store.restoreTask('TASK_2026_200');
+
+    expect(outcome).toEqual({
+      ok: true,
+      taskId: 'TASK_2026_200',
+      status: 'backlog',
+      statusInferred: false,
+    });
+    expect(rpcCall).toHaveBeenCalledWith(
+      'tasks:hygieneRestore',
+      { taskId: 'TASK_2026_200', workspaceRoot: OPEN_ROOT },
+      expect.objectContaining({ timeout: expect.any(Number) }),
+    );
+    expect(store.archivedCount()).toBe(0);
+    expect(store.totalCount()).toBe(1);
+    expect(store.actionMessage()).toContain('Restored TASK_2026_200 to Backlog');
+    expect(store.error()).toBeNull();
+  });
+
+  it('restoreTask surfaces typed host failures without reloading the board', async () => {
+    rpcCall.mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })));
+
+    await store.loadBoard();
+    rpcCall.mockClear();
+    rpcCall.mockResolvedValueOnce(
+      ok({
+        ok: false,
+        error: { code: 'COMMIT_FAILED', message: 'Worktree dirty.' },
+      }),
+    );
+
+    const outcome = await store.restoreTask('TASK_2026_200');
+
+    expect(outcome).toEqual({
+      ok: false,
+      error: { code: 'COMMIT_FAILED', message: 'Worktree dirty.' },
+    });
+    expect(rpcCall).toHaveBeenCalledTimes(1);
+    expect(store.error()).toBe('Worktree dirty.');
+  });
+});

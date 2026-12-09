@@ -775,6 +775,18 @@ describe('taskFilterEquals / taskSortEquals', () => {
     expect(
       taskFilterEquals(EMPTY_TASK_FILTER, { ...EMPTY_TASK_FILTER, text: 'x' }),
     ).toBe(false);
+    expect(
+      taskFilterEquals(EMPTY_TASK_FILTER, {
+        ...EMPTY_TASK_FILTER,
+        showArchived: true,
+      }),
+    ).toBe(false);
+    expect(
+      taskFilterEquals(
+        { ...EMPTY_TASK_FILTER, showArchived: true },
+        { ...EMPTY_TASK_FILTER, showArchived: true },
+      ),
+    ).toBe(true);
   });
 
   it('separates field from direction', () => {
