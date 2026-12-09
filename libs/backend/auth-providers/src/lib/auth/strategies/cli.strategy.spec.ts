@@ -18,7 +18,7 @@
 import 'reflect-metadata';
 
 import type { Logger, SentryService } from '@ptah-extension/vscode-core';
-import type { AuthEnv, ClaudeCliHealth } from '@ptah-extension/shared';
+import type { ClaudeCliHealth } from '@ptah-extension/shared';
 import { findModelPricing } from '@ptah-extension/shared';
 import {
   createMockLogger,
@@ -75,8 +75,7 @@ function createMockProviderModels(): jest.Mocked<ProviderModelsSurface> {
 }
 
 function makeContext(providerId = 'anthropic'): AuthConfigureContext {
-  const authEnv: AuthEnv = {};
-  return { providerId, authEnv };
+  return { providerId };
 }
 
 interface Harness {
@@ -146,7 +145,7 @@ describe('CliStrategy', () => {
       expect(providerModels.clearAllTierEnvVars).toHaveBeenCalledTimes(1);
     });
 
-    it('does NOT mutate the shared AuthEnv — the CLI owns credentials', async () => {
+    it('returns no provider env — the CLI owns credentials', async () => {
       const { strategy } = makeStrategy(
         makeHealth({
           available: true,
@@ -156,11 +155,11 @@ describe('CliStrategy', () => {
       );
 
       const ctx = makeContext();
-      await strategy.configure(ctx);
+      const result = await strategy.configure(ctx);
 
-      expect(ctx.authEnv.ANTHROPIC_API_KEY).toBeUndefined();
-      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBeUndefined();
-      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+      expect(result.providerEnv?.ANTHROPIC_API_KEY).toBeUndefined();
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBeUndefined();
+      expect(result.providerEnv?.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
     });
 
     it("falls back to 'unknown' in the detail string when version is missing", async () => {

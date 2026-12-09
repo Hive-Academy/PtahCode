@@ -66,7 +66,10 @@ import type { ProviderProxyPool } from './provider-proxy-pool';
 import type { AuthManager } from './auth-manager';
 import type { ActiveAuth } from './active-provider-resolver';
 import type { IOpenRouterAuthService } from '../providers/openrouter';
-import { AuthRequiredError } from '@ptah-extension/agent-sdk';
+import {
+  AuthRequiredError,
+  resetSharedAmbientEnvSeedForTests,
+} from '@ptah-extension/agent-sdk';
 import type { ActiveAuthEnvView } from '@ptah-extension/auth-providers-tokens';
 /** An active auth view over a live env object the spec mutates in place. */
 function liveView(env: AuthEnv): ActiveAuthEnvView {
@@ -172,7 +175,6 @@ function createHarness(opts: {
   const providerModels = new ProviderModelsService(
     logger,
     config,
-    globalAuthEnv,
     activeProviderResolver,
   );
   const modelResolver = new ModelResolver(logger, liveView(globalAuthEnv));
@@ -745,10 +747,12 @@ describe('WorkspaceProviderProfileResolver — default auth method', () => {
   const envApiKey = process.env['ANTHROPIC_API_KEY'];
   beforeEach(() => {
     delete process.env['ANTHROPIC_API_KEY'];
+    resetSharedAmbientEnvSeedForTests();
   });
   afterEach(() => {
     if (envApiKey === undefined) delete process.env['ANTHROPIC_API_KEY'];
     else process.env['ANTHROPIC_API_KEY'] = envApiKey;
+    resetSharedAmbientEnvSeedForTests();
   });
 
   it.each([
@@ -1589,6 +1593,7 @@ describe('WorkspaceProviderProfileResolver — Setup profile builder', () => {
 
   beforeEach(() => {
     delete process.env['ANTHROPIC_API_KEY'];
+    resetSharedAmbientEnvSeedForTests();
   });
 
   afterEach(() => {
@@ -1597,6 +1602,7 @@ describe('WorkspaceProviderProfileResolver — Setup profile builder', () => {
     } else {
       process.env['ANTHROPIC_API_KEY'] = savedEnvKey;
     }
+    resetSharedAmbientEnvSeedForTests();
   });
 
   describe('resolveDirectApiKey & isConcreteModelId', () => {
@@ -1607,6 +1613,7 @@ describe('WorkspaceProviderProfileResolver — Setup profile builder', () => {
       expect(await resolveDirectApiKey(emptySecrets)).toBeNull();
 
       process.env['ANTHROPIC_API_KEY'] = '  sk-ant-env  ';
+      resetSharedAmbientEnvSeedForTests();
       expect(await resolveDirectApiKey(emptySecrets)).toBe('sk-ant-env');
 
       const storedSecrets = createMockAuthSecretsService({
@@ -1652,6 +1659,7 @@ describe('WorkspaceProviderProfileResolver — Setup profile builder', () => {
   describe('direct Anthropic (apiKey and claudeCli)', () => {
     it('builds isolated apiKey profile from env-only ANTHROPIC_API_KEY and aligns probe with builder', async () => {
       process.env['ANTHROPIC_API_KEY'] = 'sk-ant-env-only';
+      resetSharedAmbientEnvSeedForTests();
       const { resolver } = createHarness({ ambientState: 'signed-out' });
 
       expect(

@@ -12,6 +12,7 @@ import {
 import {
   SDK_TOKENS,
   parseQuotaOwnerRef,
+  resetSharedAmbientEnvSeedForTests,
   type SessionQuotaProbe,
   type SessionQuotaRoute,
 } from '@ptah-extension/agent-sdk';
@@ -271,10 +272,12 @@ describe('ProviderOwnerResolver', () => {
     afterEach(() => {
       if (envApiKey === undefined) delete process.env['ANTHROPIC_API_KEY'];
       else process.env['ANTHROPIC_API_KEY'] = envApiKey;
+      resetSharedAmbientEnvSeedForTests();
     });
 
     it('reads the dedicated apiKey credential, not a provider-key slot', async () => {
       delete process.env['ANTHROPIC_API_KEY'];
+      resetSharedAmbientEnvSeedForTests();
       const { resolver, getProviderKey, getCredential } = harness({
         apiKeyCredential: SECRET,
       });
@@ -288,9 +291,10 @@ describe('ProviderOwnerResolver', () => {
 
     it('gives a different stored key a different owner', async () => {
       delete process.env['ANTHROPIC_API_KEY'];
-      const first = await harness({ apiKeyCredential: SECRET }).resolver.ownerForProviderKey(
-        'anthropic',
-      );
+      resetSharedAmbientEnvSeedForTests();
+      const first = await harness({
+        apiKeyCredential: SECRET,
+      }).resolver.ownerForProviderKey('anthropic');
       const second = await harness({
         apiKeyCredential: 'sk-ant-a-different-key',
       }).resolver.ownerForProviderKey('anthropic');
@@ -299,15 +303,21 @@ describe('ProviderOwnerResolver', () => {
 
     it('is unknown, never a provider-key-slot placeholder, when no key is configured anywhere', async () => {
       delete process.env['ANTHROPIC_API_KEY'];
+      resetSharedAmbientEnvSeedForTests();
       const { resolver } = harness({ apiKeyCredential: undefined });
       const ref = await resolver.ownerForProviderKey('anthropic');
       expect(ref.identityKind).toBe('unknown');
-      expect(ref.key).toBe(unknownOwnerKey('anthropic', 'provider-key:anthropic'));
+      expect(ref.key).toBe(
+        unknownOwnerKey('anthropic', 'provider-key:anthropic'),
+      );
     });
 
     it('falls back to a bare ANTHROPIC_API_KEY when no credential is stored', async () => {
       process.env['ANTHROPIC_API_KEY'] = SECRET;
-      const { resolver, getCredential } = harness({ apiKeyCredential: undefined });
+      resetSharedAmbientEnvSeedForTests();
+      const { resolver, getCredential } = harness({
+        apiKeyCredential: undefined,
+      });
       const ref = await resolver.ownerForProviderKey('anthropic');
       expect(getCredential).toHaveBeenCalledWith('apiKey');
       expect(ref.identityKind).toBe('credential');
@@ -316,6 +326,7 @@ describe('ProviderOwnerResolver', () => {
 
     it('prefers the stored credential over the environment variable', async () => {
       process.env['ANTHROPIC_API_KEY'] = 'sk-ant-env-key';
+      resetSharedAmbientEnvSeedForTests();
       const { resolver } = harness({ apiKeyCredential: SECRET });
       const ref = await resolver.ownerForProviderKey('anthropic');
       expect(ref.key).toBe(credentialOwnerKey('anthropic', SECRET));
@@ -323,6 +334,7 @@ describe('ProviderOwnerResolver', () => {
 
     it('never logs or returns the raw key', async () => {
       delete process.env['ANTHROPIC_API_KEY'];
+      resetSharedAmbientEnvSeedForTests();
       const { resolver, logger } = harness({ apiKeyCredential: SECRET });
       const ref = await resolver.ownerForProviderKey('anthropic');
       const loggedCalls = [
@@ -350,7 +362,10 @@ describe('ProviderOwnerResolver', () => {
     it('gives a different credential a different owner', () => {
       const { resolver } = harness();
       const first = resolver.ownerForCredential('anthropic', SECRET);
-      const second = resolver.ownerForCredential('anthropic', 'sk-ant-a-different-key');
+      const second = resolver.ownerForCredential(
+        'anthropic',
+        'sk-ant-a-different-key',
+      );
       expect(first.key).not.toBe(second.key);
     });
 
@@ -516,10 +531,14 @@ describe('ProviderOwnerResolver', () => {
       expect(grok.label).toBe('Grok CLI login');
       const kimi = resolver.ownerForCliStore('kimi');
       expect(kimi.key).toBe(
-        cliStoreOwnerKey('kimi', join(require('node:os').homedir(), '.kimi-code')),
+        cliStoreOwnerKey(
+          'kimi',
+          join(require('node:os').homedir(), '.kimi-code'),
+        ),
       );
       expect(kimi.identityKind).toBe('cli-store');
-      for (const ref of [opencode, antigravity, grok, kimi]) expectRestorable(ref);
+      for (const ref of [opencode, antigravity, grok, kimi])
+        expectRestorable(ref);
     } finally {
       if (previous === undefined) delete process.env['XDG_DATA_HOME'];
       else process.env['XDG_DATA_HOME'] = previous;
@@ -600,7 +619,9 @@ describe('ProviderOwnerResolver', () => {
 
   describe('ownerForAntigravity', () => {
     it('uses the stable CLI-store key without reading account metadata', () => {
-      const h = harness({ fileContent: JSON.stringify({ active: 'first@example.test' }) });
+      const h = harness({
+        fileContent: JSON.stringify({ active: 'first@example.test' }),
+      });
       h.readFile.mockClear();
       const owner = h.resolver.ownerForAntigravity();
       expect(owner).toEqual(h.resolver.ownerForCliStore('antigravity'));

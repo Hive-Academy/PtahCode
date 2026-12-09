@@ -179,19 +179,18 @@ function createMockProviderModels(): jest.Mocked<ProviderModelsSurface> {
 
 function makeContext(
   providerId: string,
-  authEnv: AuthEnv = {},
   envSnapshot?: {
     ANTHROPIC_API_KEY?: string;
     ANTHROPIC_AUTH_TOKEN?: string;
     ANTHROPIC_BASE_URL?: string;
   },
 ): AuthConfigureContext {
-  return { providerId, authEnv, envSnapshot };
+  return { providerId, envSnapshot };
 }
 
 /**
  * The three auth variables the strategy must never write globally
- * (GitHub issues #1582, #1715). `authEnv` is the only carrier; a
+ * (GitHub issues #1582, #1715). `result.providerEnv` is the only channel; a
  * `process.env` write would export the credential to every child process
  * the host spawns.
  */
@@ -218,7 +217,6 @@ interface Harness {
   sakanaProxy: jest.Mocked<ITranslationProxy>;
   zenProxy: jest.Mocked<ITranslationProxy>;
   goProxy: jest.Mocked<ITranslationProxy>;
-  authEnv: AuthEnv;
 }
 
 function makeStrategy(
@@ -240,14 +238,12 @@ function makeStrategy(
   const zenProxy = createMockProxy();
   const goProxy = createMockProxy();
   const sentry = createMockSentryService();
-  const authEnv: AuthEnv = {};
 
   const strategy = new ApiKeyStrategy(
     asLogger(logger),
     asConfig(config),
     authSecrets as unknown as IAuthSecretsService,
     providerModels as unknown as ProviderModelsService,
-    authEnv,
     [
       {
         providerId: 'openrouter',
@@ -283,7 +279,6 @@ function makeStrategy(
     sakanaProxy,
     zenProxy,
     goProxy,
-    authEnv,
   };
 }
 
@@ -301,18 +296,18 @@ describe('ApiKeyStrategy', () => {
           port: 3456,
           url: 'http://127.0.0.1:3456',
         });
-        expect(
-          (await h.strategy.configure(makeContext(providerId, h.authEnv)))
-            .configured,
-        ).toBe(true);
+        const result = await h.strategy.configure(makeContext(providerId));
+        expect(result.configured).toBe(true);
         expect(proxy.start).toHaveBeenCalledTimes(1);
-        expect(h.authEnv.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:3456');
-        expect(h.authEnv.ANTHROPIC_AUTH_TOKEN).toBe(
+        expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBe(
+          'http://127.0.0.1:3456',
+        );
+        expect(result.providerEnv?.ANTHROPIC_AUTH_TOKEN).toBe(
           providerId === 'openrouter'
             ? OPENROUTER_PROXY_TOKEN_PLACEHOLDER
             : SAKANA_PROXY_TOKEN_PLACEHOLDER,
         );
-        expect(h.authEnv.ANTHROPIC_API_KEY).toBe('');
+        expect(result.providerEnv?.ANTHROPIC_API_KEY).toBe('');
         expect(h.providerModels.switchActiveProvider).toHaveBeenCalledWith(
           providerId,
           { apiKey: 'stored-key' },
@@ -329,14 +324,16 @@ describe('ApiKeyStrategy', () => {
           providerKeys: { [providerId]: 'stored-key' },
         });
         expect(getAnthropicProvider(providerId)?.requiresProxy).not.toBe(true);
-        expect(
-          (await h.strategy.configure(makeContext(providerId, h.authEnv)))
-            .configured,
-        ).toBe(true);
-        expect(h.authEnv.ANTHROPIC_BASE_URL).toBe(
+        const result = await h.strategy.configure(makeContext(providerId));
+        expect(result.configured).toBe(true);
+        expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBe(
           getAnthropicProvider(providerId)?.baseUrl,
         );
-        expect(h.authEnv[getProviderAuthEnvVar(providerId)]).toBe('stored-key');
+        expect(
+          result.providerEnv?.[
+            getProviderAuthEnvVar(providerId) as keyof AuthEnv
+          ],
+        ).toBe('stored-key');
         for (const proxy of [
           h.openRouterProxy,
           h.sakanaProxy,
@@ -359,15 +356,15 @@ describe('ApiKeyStrategy', () => {
         port: 3457,
         url: 'http://127.0.0.1:3457',
       });
-      expect(
-        (await h.strategy.configure(makeContext(providerId, h.authEnv)))
-          .configured,
-      ).toBe(true);
-      expect(h.authEnv.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:3457');
-      expect(h.authEnv.ANTHROPIC_AUTH_TOKEN).toBe(
+      const result = await h.strategy.configure(makeContext(providerId));
+      expect(result.configured).toBe(true);
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBe(
+        'http://127.0.0.1:3457',
+      );
+      expect(result.providerEnv?.ANTHROPIC_AUTH_TOKEN).toBe(
         OPENCODE_PROXY_TOKEN_PLACEHOLDER,
       );
-      expect(h.authEnv.ANTHROPIC_API_KEY).toBe('');
+      expect(result.providerEnv?.ANTHROPIC_API_KEY).toBe('');
       expect(h.authSecrets.getProviderKey).toHaveBeenCalledWith(providerId);
       expect(h.providerModels.switchActiveProvider).toHaveBeenCalledWith(
         providerId,
@@ -382,16 +379,14 @@ describe('ApiKeyStrategy', () => {
       const other =
         providerId === 'opencode-zen' ? 'opencode-go' : 'opencode-zen';
       const h = makeStrategy({ providerKeys: { [other]: 'other-key' } });
-      const result = await h.strategy.configure(
-        makeContext(providerId, h.authEnv),
-      );
+      const result = await h.strategy.configure(makeContext(providerId));
       expect(result.configured).toBe(false);
       expect(result.errorMessage).toBe(
         `No ${getAnthropicProvider(providerId)?.name} API key configured. Add one in Settings.`,
       );
       expect(h.zenProxy.start).not.toHaveBeenCalled();
       expect(h.goProxy.start).not.toHaveBeenCalled();
-      expect(h.authEnv.ANTHROPIC_BASE_URL).toBeUndefined();
+      expect(result.providerEnv).toBeUndefined();
     },
   );
 
@@ -402,7 +397,7 @@ describe('ApiKeyStrategy', () => {
       port: 3458,
       url: 'http://127.0.0.1:3458',
     });
-    await h.strategy.configure(makeContext('opencode-go', h.authEnv));
+    await h.strategy.configure(makeContext('opencode-go'));
     expect(h.zenProxy.stop).toHaveBeenCalledTimes(1);
     expect(h.goProxy.stop).not.toHaveBeenCalled();
     expect(h.openRouterProxy.stop).not.toHaveBeenCalled();
@@ -471,10 +466,12 @@ describe('ApiKeyStrategy', () => {
 
       const result = await harness.strategy.configure(ctx);
 
-      expect(ctx.authEnv.ANTHROPIC_API_KEY).toBe('sk-ant-api03-valid-key-xyz');
-      // Scoped to authEnv only (#1582): never leaked to the global process env.
+      expect(result.providerEnv?.ANTHROPIC_API_KEY).toBe(
+        'sk-ant-api03-valid-key-xyz',
+      );
+      // Returned as providerEnv only (#1582): never leaked to the global process env.
       expect(process.env['ANTHROPIC_API_KEY']).toBeUndefined();
-      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBeUndefined();
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBeUndefined();
       // Direct Anthropic path clears tier env vars (native SDK tier logic).
       expect(harness.providerModels.clearAllTierEnvVars).toHaveBeenCalledTimes(
         1,
@@ -485,18 +482,14 @@ describe('ApiKeyStrategy', () => {
 
     it('falls back to the env snapshot when SecretStorage is empty', async () => {
       const harness = makeStrategy({ credentials: {} });
-      const ctx = makeContext(
-        'anthropic',
-        {},
-        {
-          ANTHROPIC_API_KEY: 'sk-ant-api-from-env',
-        },
-      );
+      const ctx = makeContext('anthropic', {
+        ANTHROPIC_API_KEY: 'sk-ant-api-from-env',
+      });
 
       const result = await harness.strategy.configure(ctx);
 
-      expect(ctx.authEnv.ANTHROPIC_API_KEY).toBe('sk-ant-api-from-env');
-      // Scoped to authEnv only (#1582): never leaked to the global process env.
+      expect(result.providerEnv?.ANTHROPIC_API_KEY).toBe('sk-ant-api-from-env');
+      // Returned as providerEnv only (#1582): never leaked to the global process env.
       expect(process.env['ANTHROPIC_API_KEY']).toBeUndefined();
       expect(result.configured).toBe(true);
       expect(result.details[0]).toContain('API key from environment');
@@ -510,7 +503,7 @@ describe('ApiKeyStrategy', () => {
 
       expect(result.configured).toBe(false);
       expect(result.details).toEqual([]);
-      expect(ctx.authEnv.ANTHROPIC_API_KEY).toBeUndefined();
+      expect(result.providerEnv?.ANTHROPIC_API_KEY).toBeUndefined();
       expect(process.env['ANTHROPIC_API_KEY']).toBeUndefined();
       expect(harness.providerModels.clearAllTierEnvVars).not.toHaveBeenCalled();
     });
@@ -560,16 +553,18 @@ describe('ApiKeyStrategy', () => {
       const result = await harness.strategy.configure(ctx);
 
       expect(harness.openRouterProxy.start).toHaveBeenCalledTimes(1);
-      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:9400');
-      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe(
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBe(
+        'http://127.0.0.1:9400',
+      );
+      expect(result.providerEnv?.ANTHROPIC_AUTH_TOKEN).toBe(
         OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
       );
       // Critical: direct API_KEY must be blanked so it doesn't leak past proxy.
-      expect(ctx.authEnv.ANTHROPIC_API_KEY).toBe('');
+      expect(result.providerEnv?.ANTHROPIC_API_KEY).toBe('');
       expect(process.env['ANTHROPIC_API_KEY']).toBeUndefined();
 
       // The REAL key travels with the switch, not the proxy placeholder that
-      // just went into authEnv: a provider whose tiers can only come from its
+      // just went into providerEnv: a provider whose tiers can only come from its
       // live catalogue needs an authenticated /v1/models call (TASK_2026_262).
       expect(harness.providerModels.switchActiveProvider).toHaveBeenCalledWith(
         'openrouter',
@@ -590,7 +585,9 @@ describe('ApiKeyStrategy', () => {
       const result = await harness.strategy.configure(ctx);
 
       expect(harness.openRouterProxy.start).not.toHaveBeenCalled();
-      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:9500');
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBe(
+        'http://127.0.0.1:9500',
+      );
       expect(result.configured).toBe(true);
     });
 
@@ -681,11 +678,13 @@ describe('ApiKeyStrategy', () => {
       expect(harness.sakanaProxy.start).toHaveBeenCalledTimes(1);
       // The OpenRouter proxy must NOT be touched for a Sakana configure.
       expect(harness.openRouterProxy.start).not.toHaveBeenCalled();
-      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:9600');
-      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe(
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBe(
+        'http://127.0.0.1:9600',
+      );
+      expect(result.providerEnv?.ANTHROPIC_AUTH_TOKEN).toBe(
         SAKANA_PROXY_TOKEN_PLACEHOLDER,
       );
-      expect(ctx.authEnv.ANTHROPIC_API_KEY).toBe('');
+      expect(result.providerEnv?.ANTHROPIC_API_KEY).toBe('');
       expect(process.env['ANTHROPIC_API_KEY']).toBeUndefined();
       expect(harness.providerModels.switchActiveProvider).toHaveBeenCalledWith(
         'sakana',
@@ -734,13 +733,13 @@ describe('ApiKeyStrategy', () => {
 
       const result = await harness.strategy.configure(ctx);
 
-      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBe(
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBe(
         'https://api.z.ai/api/anthropic',
       );
       // Z.AI's authEnvVar is ANTHROPIC_AUTH_TOKEN (bearer) per registry.
-      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe('zai-key-xyz');
-      expect(ctx.authEnv.ANTHROPIC_API_KEY).toBeUndefined();
-      // The stored key and the base URL ride `authEnv` only (#1715).
+      expect(result.providerEnv?.ANTHROPIC_AUTH_TOKEN).toBe('zai-key-xyz');
+      expect(result.providerEnv?.ANTHROPIC_API_KEY).toBeUndefined();
+      // The stored key and the base URL ride `providerEnv` only (#1715).
       expectNoGlobalAuthEnvWrites();
 
       expect(harness.providerModels.switchActiveProvider).toHaveBeenCalledWith(
@@ -788,11 +787,9 @@ describe('ApiKeyStrategy', () => {
       const harness = makeStrategy({
         providerKeys: { moonshot: 'stale-moonshot-key' },
       });
-      const ctx = makeContext(
-        'moonshot',
-        {},
-        { ANTHROPIC_AUTH_TOKEN: 'env-token-should-be-ignored' },
-      );
+      const ctx = makeContext('moonshot', {
+        ANTHROPIC_AUTH_TOKEN: 'env-token-should-be-ignored',
+      });
 
       const result = await harness.strategy.configure(ctx);
 
@@ -802,9 +799,9 @@ describe('ApiKeyStrategy', () => {
         "Provider 'moonshot' is not available in this version of Ptah",
       );
       expect(harness.authSecrets.getProviderKey).not.toHaveBeenCalled();
-      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBeUndefined();
-      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
-      expect(ctx.authEnv.ANTHROPIC_API_KEY).toBeUndefined();
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBeUndefined();
+      expect(result.providerEnv?.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+      expect(result.providerEnv?.ANTHROPIC_API_KEY).toBeUndefined();
       expect(
         harness.providerModels.switchActiveProvider,
       ).not.toHaveBeenCalled();
@@ -830,21 +827,17 @@ describe('ApiKeyStrategy', () => {
   describe('third-party provider env-var fallback', () => {
     it('falls back to envSnapshot.ANTHROPIC_AUTH_TOKEN when SecretStorage is empty', async () => {
       const harness = makeStrategy({ providerKeys: {} });
-      const ctx = makeContext(
-        'z-ai',
-        {},
-        {
-          ANTHROPIC_AUTH_TOKEN: 'env-zai-token',
-        },
-      );
+      const ctx = makeContext('z-ai', {
+        ANTHROPIC_AUTH_TOKEN: 'env-zai-token',
+      });
 
       const result = await harness.strategy.configure(ctx);
 
       expect(result.configured).toBe(true);
       expect(result.details[0]).toContain('API key (from environment)');
       expect(result.details[0]).toContain('Z.AI');
-      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe('env-zai-token');
-      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBe(
+      expect(result.providerEnv?.ANTHROPIC_AUTH_TOKEN).toBe('env-zai-token');
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBe(
         'https://api.z.ai/api/anthropic',
       );
       // The snapshot is honoured, but nothing is written back globally: the
@@ -865,22 +858,18 @@ describe('ApiKeyStrategy', () => {
       // key the bearer token Ptah sent to Z.AI's host — and logged a success.
       // Only the registry's authEnvVar for this provider may configure it.
       const harness = makeStrategy({ providerKeys: {} });
-      const ctx = makeContext(
-        'z-ai',
-        {},
-        {
-          ANTHROPIC_API_KEY: 'fake-shell-anthropic-key',
-        },
-      );
+      const ctx = makeContext('z-ai', {
+        ANTHROPIC_API_KEY: 'fake-shell-anthropic-key',
+      });
 
       const result = await harness.strategy.configure(ctx);
 
       expect(result.configured).toBe(false);
       expect(result.details).toEqual([]);
       expect(result.errorMessage).toContain('Z.AI');
-      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
-      expect(ctx.authEnv.ANTHROPIC_API_KEY).toBeUndefined();
-      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBeUndefined();
+      expect(result.providerEnv?.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+      expect(result.providerEnv?.ANTHROPIC_API_KEY).toBeUndefined();
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBeUndefined();
       expectNoGlobalAuthEnvWrites();
       expect(
         harness.providerModels.switchActiveProvider,
@@ -900,17 +889,15 @@ describe('ApiKeyStrategy', () => {
         'ANTHROPIC_AUTH_TOKEN',
       );
       const harness = makeStrategy({ providerKeys: {} });
-      const ctx = makeContext(
-        'custom-bearer-entry',
-        {},
-        { ANTHROPIC_API_KEY: 'fake-shell-anthropic-key' },
-      );
+      const ctx = makeContext('custom-bearer-entry', {
+        ANTHROPIC_API_KEY: 'fake-shell-anthropic-key',
+      });
 
       const result = await harness.strategy.configure(ctx);
 
       expect(result.configured).toBe(false);
-      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
-      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBeUndefined();
+      expect(result.providerEnv?.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBeUndefined();
       expectNoGlobalAuthEnvWrites();
     });
 
@@ -918,18 +905,14 @@ describe('ApiKeyStrategy', () => {
       const harness = makeStrategy({
         providerKeys: { 'z-ai': 'secret-store-key' },
       });
-      const ctx = makeContext(
-        'z-ai',
-        {},
-        {
-          ANTHROPIC_AUTH_TOKEN: 'env-token-should-be-ignored',
-        },
-      );
+      const ctx = makeContext('z-ai', {
+        ANTHROPIC_AUTH_TOKEN: 'env-token-should-be-ignored',
+      });
 
       const result = await harness.strategy.configure(ctx);
 
       expect(result.configured).toBe(true);
-      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe('secret-store-key');
+      expect(result.providerEnv?.ANTHROPIC_AUTH_TOKEN).toBe('secret-store-key');
       expect(result.details[0]).not.toContain('from environment');
     });
 
@@ -950,16 +933,16 @@ describe('ApiKeyStrategy', () => {
           authEnvVar: 'ANTHROPIC_API_KEY',
         });
         const harness = makeStrategy({ providerKeys: {} });
-        const ctx = makeContext('x-api-key-gateway', {}, { ...envSnapshot });
+        const ctx = makeContext('x-api-key-gateway', { ...envSnapshot });
 
         const result = await harness.strategy.configure(ctx);
 
         expect(result.configured).toBe(false);
         expect(result.details).toEqual([]);
         expect(result.errorMessage).toContain('Header Gateway');
-        expect(ctx.authEnv.ANTHROPIC_API_KEY).toBeUndefined();
-        expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
-        expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBeUndefined();
+        expect(result.providerEnv?.ANTHROPIC_API_KEY).toBeUndefined();
+        expect(result.providerEnv?.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+        expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBeUndefined();
         expect(process.env['ANTHROPIC_BASE_URL']).not.toBe(
           'https://gw.example.com',
         );
@@ -971,7 +954,7 @@ describe('ApiKeyStrategy', () => {
 
     it('still returns configured=false when both SecretStorage AND envSnapshot are empty', async () => {
       const harness = makeStrategy({ providerKeys: {} });
-      const ctx = makeContext('z-ai', {}, {});
+      const ctx = makeContext('z-ai', {});
 
       const result = await harness.strategy.configure(ctx);
 
@@ -1023,8 +1006,10 @@ describe('ApiKeyStrategy', () => {
 
       expect(result.configured).toBe(true);
       // The credential reached the carrier the SDK query path reads...
-      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe('real-stored-zai-key');
-      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBe(
+      expect(result.providerEnv?.ANTHROPIC_AUTH_TOKEN).toBe(
+        'real-stored-zai-key',
+      );
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBe(
         'https://api.z.ai/api/anthropic',
       );
       // ...and nowhere else.
@@ -1076,8 +1061,10 @@ describe('ApiKeyStrategy', () => {
 
       expect(result.configured).toBe(true);
       // The proxy routing reached the carrier...
-      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:3456');
-      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe(
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBe(
+        'http://127.0.0.1:3456',
+      );
+      expect(result.providerEnv?.ANTHROPIC_AUTH_TOKEN).toBe(
         OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
       );
       // ...while every global keeps the value this test set, including the
@@ -1108,7 +1095,7 @@ describe('ApiKeyStrategy', () => {
         ANTHROPIC_API_KEY: '',
       });
       for (const [name, value] of Object.entries(result.providerEnv ?? {})) {
-        expect(ctx.authEnv[name as keyof typeof ctx.authEnv]).toBe(value);
+        expect(result.providerEnv?.[name as keyof AuthEnv]).toBe(value);
       }
     });
 
@@ -1129,17 +1116,17 @@ describe('ApiKeyStrategy', () => {
     it('leaves the global env intact on the env-fallback path', async () => {
       seedForeignGlobalEnv();
       const harness = makeStrategy({ providerKeys: {} });
-      const ctx = makeContext(
-        'z-ai',
-        {},
-        { ANTHROPIC_AUTH_TOKEN: 'snapshot-zai-token' },
-      );
+      const ctx = makeContext('z-ai', {
+        ANTHROPIC_AUTH_TOKEN: 'snapshot-zai-token',
+      });
 
       const result = await harness.strategy.configure(ctx);
 
       expect(result.configured).toBe(true);
-      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe('snapshot-zai-token');
-      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBe(
+      expect(result.providerEnv?.ANTHROPIC_AUTH_TOKEN).toBe(
+        'snapshot-zai-token',
+      );
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBe(
         'https://api.z.ai/api/anthropic',
       );
       expectForeignGlobalEnvIntact();
@@ -1165,7 +1152,7 @@ describe('ApiKeyStrategy', () => {
       const result = await harness.strategy.configure(ctx);
 
       expect(result.configured).toBe(true);
-      expect(ctx.authEnv.ANTHROPIC_API_KEY).toBe('real-gw-key');
+      expect(result.providerEnv?.ANTHROPIC_API_KEY).toBe('real-gw-key');
       expectForeignGlobalEnvIntact();
     });
   });
@@ -1220,11 +1207,13 @@ describe('ApiKeyStrategy', () => {
       );
       expect(customProxyFor(VLLM_ID).start).toHaveBeenCalledTimes(1);
 
-      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:9700');
-      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe(
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBe(
+        'http://127.0.0.1:9700',
+      );
+      expect(result.providerEnv?.ANTHROPIC_AUTH_TOKEN).toBe(
         CUSTOM_PROXY_TOKEN_PLACEHOLDER,
       );
-      expect(ctx.authEnv.ANTHROPIC_API_KEY).toBe('');
+      expect(result.providerEnv?.ANTHROPIC_API_KEY).toBe('');
       expect(process.env['ANTHROPIC_API_KEY']).toBeUndefined();
 
       expect(harness.providerModels.switchActiveProvider).toHaveBeenCalledWith(
@@ -1394,7 +1383,7 @@ describe('ApiKeyStrategy', () => {
       expect(result.configured).toBe(false);
       expect(result.errorMessage).toContain('My vLLM Box');
       // The OpenAI-lane entry must NOT be handed to the Anthropic passthrough.
-      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBeUndefined();
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBeUndefined();
       expect(
         harness.providerModels.switchActiveProvider,
       ).not.toHaveBeenCalled();
@@ -1435,10 +1424,10 @@ describe('ApiKeyStrategy', () => {
       const result = await harness.strategy.configure(ctx);
 
       expect(mockCustomProxyFactory).not.toHaveBeenCalled();
-      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBe(
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBe(
         'https://router.eu.requesty.ai',
       );
-      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe('requesty-key');
+      expect(result.providerEnv?.ANTHROPIC_AUTH_TOKEN).toBe('requesty-key');
       expectNoGlobalAuthEnvWrites();
       expect(harness.providerModels.switchActiveProvider).toHaveBeenCalledWith(
         REQUESTY_ID,
@@ -1461,10 +1450,10 @@ describe('ApiKeyStrategy', () => {
       });
 
       const ctx = makeContext('x-api-key-gateway');
-      await harness.strategy.configure(ctx);
+      const result = await harness.strategy.configure(ctx);
 
-      expect(ctx.authEnv.ANTHROPIC_API_KEY).toBe('gw-key');
-      // ...on `authEnv` only. The former global write exported the real
+      expect(result.providerEnv?.ANTHROPIC_API_KEY).toBe('gw-key');
+      // ...on `providerEnv` only. The former global write exported the real
       // gateway key to every spawned child process (#1715).
       expectNoGlobalAuthEnvWrites();
     });
@@ -1484,9 +1473,11 @@ describe('ApiKeyStrategy', () => {
       });
 
       const ctx = makeContext(REQUESTY_ID);
-      await harness.strategy.configure(ctx);
+      const result = await harness.strategy.configure(ctx);
 
-      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBe('https://router.requesty.ai');
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBe(
+        'https://router.requesty.ai',
+      );
     });
 
     it('stops a running built-in proxy when switching to a custom passthrough entry', async () => {

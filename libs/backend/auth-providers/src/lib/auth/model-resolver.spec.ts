@@ -388,15 +388,20 @@ describe('ModelResolver', () => {
           (configValues as Record<string, unknown>)[key] !== undefined,
       } as unknown as WorkspaceScopeResolver;
 
-      // One env object, shared — exactly as the DI container binds it.
+      // The strategy's provider env plus the service's active tier values,
+      // the merge AuthManager publishes to the active view on a tier apply.
       const env = openRouterEnv();
       const models = new ProviderModelsService(
         makeLogger(),
         config as unknown as ConfigManager,
-        env,
         new ActiveProviderResolver(scope),
       );
-      const resolver = new ModelResolver(makeLogger(), liveView(env));
+      const published = (): AuthEnv => ({ ...models.activeTierEnv(), ...env });
+      const resolver = new ModelResolver(makeLogger(), {
+        get: published,
+        active: published,
+        revision: () => 0,
+      });
 
       // Before: `chat-session.service.ts:418` substitutes `'default'` for an
       // empty selection, `'default'` recurses to `'opus'`, and `'opus'` is

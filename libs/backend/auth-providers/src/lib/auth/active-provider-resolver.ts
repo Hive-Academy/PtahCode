@@ -29,20 +29,25 @@ export interface AuthCredentialProbe {
 }
 
 /**
- * The probe every host uses: the stored `apiKey` credential or
- * `ANTHROPIC_API_KEY` (what `ApiKeyStrategy` can configure), and the cached,
- * bounded ambient login read (`ClaudeAmbientLoginStatusReader.read()` never
- * throws).
+ * The probe every host uses: the stored `apiKey` credential or the user's
+ * ambient `ANTHROPIC_API_KEY` (what `ApiKeyStrategy` can configure), and the
+ * cached, bounded ambient login read (`ClaudeAmbientLoginStatusReader.read()`
+ * never throws).
+ *
+ * @param readAmbientApiKey the ambient key from the startup seed, not live
+ *   `process.env`: the auth names are scrubbed from it at startup (D-1), and
+ *   the seed honours a credential removal.
  */
 export function createAuthCredentialProbe(
   authSecrets: Pick<IAuthSecretsService, 'getCredential'>,
   ambientLogin: Pick<ClaudeAmbientLoginStatusReader, 'read'>,
+  readAmbientApiKey: () => string | undefined,
 ): AuthCredentialProbe {
   return {
     hasAnthropicApiKey: async () =>
       Boolean(
         (await authSecrets.getCredential('apiKey'))?.trim() ||
-        process.env['ANTHROPIC_API_KEY']?.trim(),
+        readAmbientApiKey()?.trim(),
       ),
     isClaudeCliConnected: async () =>
       (await ambientLogin.read()).state === 'connected',

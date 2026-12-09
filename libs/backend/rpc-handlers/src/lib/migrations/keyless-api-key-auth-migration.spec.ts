@@ -1,4 +1,6 @@
+import 'reflect-metadata';
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
+import { resetSharedAmbientEnvSeedForTests } from '@ptah-extension/agent-sdk';
 import { migrateKeylessApiKeyAuthMethod } from './keyless-api-key-auth-migration';
 
 function makeHarness(
@@ -33,10 +35,12 @@ describe('migrateKeylessApiKeyAuthMethod', () => {
   const envKey = process.env['ANTHROPIC_API_KEY'];
   beforeEach(() => {
     delete process.env['ANTHROPIC_API_KEY'];
+    resetSharedAmbientEnvSeedForTests();
   });
   afterAll(() => {
     if (envKey === undefined) delete process.env['ANTHROPIC_API_KEY'];
     else process.env['ANTHROPIC_API_KEY'] = envKey;
+    resetSharedAmbientEnvSeedForTests();
   });
 
   it('sets a key-less global apiKey auth method to claudeCli', async () => {
@@ -77,6 +81,7 @@ describe('migrateKeylessApiKeyAuthMethod', () => {
 
   it('keeps apiKey when ANTHROPIC_API_KEY is set in the environment', async () => {
     process.env['ANTHROPIC_API_KEY'] = 'env-key';
+    resetSharedAmbientEnvSeedForTests();
     const h = makeHarness('apiKey');
     expect(await h.migrate()).toBe('none');
     expect(h.workspace.setConfiguration).not.toHaveBeenCalled();

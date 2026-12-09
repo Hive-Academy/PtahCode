@@ -5,7 +5,7 @@
  * Tests here focus on the orchestration contract documented in the source
  * header:
  *   1. Concurrency guard — one configure call in flight at a time.
- *   2. Clean-slate wipe of auth env vars before every reconfiguration.
+ *   2. Clean slate (configured env and tiers forgotten) before every reconfiguration.
  *   3. Strategy selection via resolveStrategy(legacyMethod, provider).
  *   4. Delegation to the resolved strategy's configure() method.
  *   5. Active-strategy tracking for later teardown.
@@ -85,17 +85,55 @@ function createMockStrategy(name: string): jest.Mocked<IAuthStrategy> {
   };
 }
 
+type ProviderModelsSurface = Pick<
+  ProviderModelsService,
+  'clearAllTierEnvVars' | 'activeTierEnv' | 'onTiersApplied'
+>;
+
 /**
- * Build a ProviderModelsService stub that only exposes `clearAllTierEnvVars`
- * — the single method AuthManager invokes on it. A full jest.Mocked of the
- * real class is unnecessary and noisy; this keeps the spec honest about what
- * it actually depends on.
+ * A ProviderModelsService stub exposing only what AuthManager calls: the
+ * tier wipe, the active tier read and the tier-apply subscription. `tierEnv`
+ * is the stub's own tier state; `applyTiers` fires the subscribers the way a
+ * real tier apply does.
  */
-function createMockProviderModels(): jest.Mocked<
-  Pick<ProviderModelsService, 'clearAllTierEnvVars'>
-> {
+interface MockProviderModels extends jest.Mocked<ProviderModelsSurface> {
+  tierEnv: AuthEnv;
+  applyTiers: () => void;
+}
+
+function createMockProviderModels(): MockProviderModels {
+  const tierEnv: AuthEnv = {};
+  const listeners: Array<() => void> = [];
   return {
-    clearAllTierEnvVars: jest.fn<void, []>(),
+    tierEnv,
+    clearAllTierEnvVars: jest.fn<void, []>(() => {
+      for (const key of Object.keys(tierEnv) as Array<keyof AuthEnv>) {
+        delete tierEnv[key];
+      }
+    }),
+    activeTierEnv: jest.fn(() => Object.freeze({ ...tierEnv })),
+    onTiersApplied: jest.fn((listener: () => void) => {
+      listeners.push(listener);
+      return { dispose: () => undefined };
+    }) as unknown as jest.Mocked<ProviderModelsSurface>['onTiersApplied'],
+    applyTiers: () => {
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+/**
+ * A fake ambient seed: `value` reads `ambient`. A name deleted from the map
+ * is what the real seed reports for a forgotten (or never set) credential.
+ */
+function createFakeSeed(): {
+  ambient: Map<string, string>;
+  seed: { value: jest.Mock<string | undefined, [string]> };
+} {
+  const ambient = new Map<string, string>();
+  return {
+    ambient,
+    seed: { value: jest.fn((name: string) => ambient.get(name)) },
   };
 }
 
@@ -107,10 +145,9 @@ interface ManagerHarness {
   ambientRead: jest.Mock<Promise<ProviderAmbientClaudeStatus>, []>;
   logger: MockLogger;
   scopeResolver: MockScopeResolver;
-  providerModels: jest.Mocked<
-    Pick<ProviderModelsService, 'clearAllTierEnvVars'>
-  >;
-  authEnv: AuthEnv;
+  providerModels: MockProviderModels;
+  /** The fake ambient seed's values (the user's own env at startup). */
+  ambient: Map<string, string>;
   /** The real active-view store AuthManager publishes to. */
   activeView: ActiveAuthEnvStore;
   strategies: {
@@ -129,12 +166,17 @@ function makeManager(
     storedApiKey?: string;
     /** What the ambient Claude CLI login reader answers (default signed-out). */
     ambientState?: 'connected' | 'signed-out';
+    /** The ambient seed's values at construction. */
+    ambientEnv?: Record<string, string>;
   } = {},
 ): ManagerHarness {
   const logger = createMockLogger();
   const scopeResolver = createMockScopeResolver(options.config);
   const providerModels = createMockProviderModels();
-  const authEnv: AuthEnv = {};
+  const { ambient, seed } = createFakeSeed();
+  for (const [name, value] of Object.entries(options.ambientEnv ?? {})) {
+    ambient.set(name, value);
+  }
   const activeView = new ActiveAuthEnvStore();
 
   const strategies = {
@@ -162,7 +204,7 @@ function makeManager(
   const manager = new AuthManager(
     asLogger(logger),
     providerModels as unknown as ProviderModelsService,
-    authEnv,
+    seed,
     strategies.apiKey,
     strategies.oauthProxy,
     strategies.localNative,
@@ -182,7 +224,7 @@ function makeManager(
     logger,
     scopeResolver,
     providerModels,
-    authEnv,
+    ambient,
     activeView,
     strategies,
   };
@@ -277,7 +319,7 @@ describe('AuthManager', () => {
       expect(strategies.apiKey.configure).toHaveBeenCalledTimes(1);
       const ctx = strategies.apiKey.configure.mock.calls[0][0];
       expect(ctx.providerId).toBe('anthropic');
-      expect(ctx.authEnv).toBeDefined();
+      expect(ctx).not.toHaveProperty('authEnv');
       // All other strategies sit idle.
       expect(strategies.oauthProxy.configure).not.toHaveBeenCalled();
       expect(strategies.cli.configure).not.toHaveBeenCalled();
@@ -378,10 +420,10 @@ describe('AuthManager', () => {
     });
 
     it('leaves ANTHROPIC_BASE_URL and the auth token untouched for the claude-cli tile', async () => {
-      const { manager, strategies, authEnv } = makeManager({
+      const { manager, strategies } = makeManager({
         config: { anthropicProviderId: 'claude-cli' },
       });
-      // CliStrategy writes nothing to authEnv — assert the orchestrator does
+      // CliStrategy returns no providerEnv — assert the orchestrator does
       // not inject anything either, so the SDK keeps its default credential
       // chain (`~/.claude`).
       strategies.cli.configure.mockImplementationOnce(async () => ({
@@ -391,9 +433,10 @@ describe('AuthManager', () => {
 
       await manager.configureAuthentication('thirdParty');
 
-      expect(authEnv.ANTHROPIC_BASE_URL).toBeUndefined();
-      expect(authEnv.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
-      expect(authEnv.ANTHROPIC_API_KEY).toBeUndefined();
+      const env = manager.getAuthEnv();
+      expect(env.ANTHROPIC_BASE_URL).toBeUndefined();
+      expect(env.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+      expect(env.ANTHROPIC_API_KEY).toBeUndefined();
       expect(process.env['ANTHROPIC_BASE_URL']).toBeUndefined();
       expect(process.env['ANTHROPIC_AUTH_TOKEN']).toBeUndefined();
     });
@@ -661,9 +704,9 @@ describe('AuthManager', () => {
       });
 
       it('keeps the API key when ANTHROPIC_API_KEY is set and the login is signed out', async () => {
-        process.env['ANTHROPIC_API_KEY'] = 'test-env-key';
         const { manager, strategies } = makeManager({
           ambientState: 'signed-out',
+          ambientEnv: { ANTHROPIC_API_KEY: 'test-env-key' },
         });
         strategies.apiKey.configure.mockResolvedValueOnce(configured);
 
@@ -730,24 +773,22 @@ describe('AuthManager', () => {
   // -------------------------------------------------------------------------
 
   describe('clean slate and delegation', () => {
-    it('clears auth env vars and tier env vars on every configure call', async () => {
-      const { manager, strategies, providerModels, authEnv } = makeManager();
-      // Pre-seed both the shared AuthEnv and process.env so we can observe
-      // the wipe.
-      authEnv.ANTHROPIC_API_KEY = 'leftover';
-      authEnv.ANTHROPIC_BASE_URL = 'https://stale.example.com';
-      authEnv.ANTHROPIC_AUTH_TOKEN = 'stale-token';
-      process.env['ANTHROPIC_API_KEY'] = 'leftover';
-      process.env['ANTHROPIC_BASE_URL'] = 'https://stale.example.com';
-      process.env['ANTHROPIC_AUTH_TOKEN'] = 'stale-token';
+    it('clears the configured env and tier values on every configure call', async () => {
+      const { manager, strategies, providerModels } = makeManager();
+      strategies.apiKey.configure.mockResolvedValueOnce({
+        configured: true,
+        details: [],
+        providerEnv: { ANTHROPIC_API_KEY: 'leftover' },
+      });
+      await manager.configureAuthentication('apiKey');
+      providerModels.tierEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL = 'stale-tier';
+      providerModels.clearAllTierEnvVars.mockClear();
 
       strategies.apiKey.configure.mockImplementationOnce(
-        async (ctx): Promise<AuthConfigureResult> => {
-          // When the strategy runs, the shared AuthEnv must already be blank.
-          expect(ctx.authEnv.ANTHROPIC_API_KEY).toBeUndefined();
-          expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBeUndefined();
-          expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
-          expect(process.env['ANTHROPIC_API_KEY']).toBeUndefined();
+        async (): Promise<AuthConfigureResult> => {
+          // When the strategy runs, nothing of the previous config remains.
+          expect(manager.getAuthEnv()).toEqual({});
+          expect(providerModels.tierEnv).toEqual({});
           return { configured: true, details: [] };
         },
       );
@@ -758,35 +799,61 @@ describe('AuthManager', () => {
       expect(providerModels.clearAllTierEnvVars).toHaveBeenCalledTimes(1);
     });
 
-    it('captures ANTHROPIC_API_KEY snapshot BEFORE wiping so strategy can restore', async () => {
-      const { manager, strategies } = makeManager();
-      process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api-env-key';
-
-      strategies.apiKey.configure.mockImplementationOnce(
-        async (ctx): Promise<AuthConfigureResult> => {
-          // Snapshot preserves the pre-wipe value for the strategy's fallback.
-          expect(ctx.envSnapshot?.ANTHROPIC_API_KEY).toBe('sk-ant-api-env-key');
-          // But the live env var was cleared.
-          expect(process.env['ANTHROPIC_API_KEY']).toBeUndefined();
-          return { configured: true, details: [] };
+    it('hands the strategy the ambient seed values as envSnapshot', async () => {
+      const { manager, strategies } = makeManager({
+        ambientEnv: {
+          ANTHROPIC_API_KEY: 'sk-ant-api-env-key',
+          ANTHROPIC_BASE_URL: 'https://api.example.test',
         },
-      );
+      });
+      strategies.apiKey.configure.mockResolvedValueOnce({
+        configured: true,
+        details: [],
+      });
 
       await manager.configureAuthentication('apiKey');
-      expect(strategies.apiKey.configure).toHaveBeenCalledTimes(1);
+
+      expect(strategies.apiKey.configure.mock.calls[0][0].envSnapshot).toEqual({
+        ANTHROPIC_API_KEY: 'sk-ant-api-env-key',
+        ANTHROPIC_BASE_URL: 'https://api.example.test',
+      });
+    });
+
+    it('never reads or mutates process.env', async () => {
+      process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api-process';
+      process.env['ANTHROPIC_AUTH_TOKEN'] = 'process-token';
+      process.env['ANTHROPIC_BASE_URL'] = 'https://process.example.test';
+      const { manager, strategies } = makeManager();
+      strategies.apiKey.configure.mockResolvedValue({
+        configured: true,
+        details: [],
+        providerEnv: { ANTHROPIC_API_KEY: 'sk-ant-stored' },
+      });
+
+      await manager.configureAuthentication('apiKey');
+      await manager.configureAuthentication('apiKey');
+      manager.clearAuthentication();
+
+      // The snapshot comes from the seed alone (empty here), not process.env.
+      expect(strategies.apiKey.configure.mock.calls[0][0].envSnapshot).toEqual(
+        {},
+      );
+      expect(process.env['ANTHROPIC_API_KEY']).toBe('sk-ant-api-process');
+      expect(process.env['ANTHROPIC_AUTH_TOKEN']).toBe('process-token');
+      expect(process.env['ANTHROPIC_BASE_URL']).toBe(
+        'https://process.example.test',
+      );
     });
 
     // -----------------------------------------------------------------------
-    // Ambient env capture across reconfigurations (GitHub issue #1715)
+    // Ambient env across reconfigurations (GitHub issue #1715)
     //
-    // The clean-slate wipe deletes the auth vars from process.env, and no
-    // strategy writes them back any more. Re-reading process.env on a later
-    // configure would therefore come back empty, so the ambient values are
-    // captured once before the first wipe and reused. Without that, a
-    // headless caller that supplies credentials through the environment
-    // (the openclaw bridge pre-sets ANTHROPIC_AUTH_TOKEN +
-    // ANTHROPIC_BASE_URL instead of populating SecretStorage) would work on
-    // the first configure and fail on every provider switch or refresh.
+    // The ambient values come from the startup seed, so every configure —
+    // a provider switch or a refresh — sees them, except a credential the
+    // seed reports as forgotten. Without that, a headless caller that
+    // supplies credentials through the environment (the openclaw bridge
+    // pre-sets ANTHROPIC_AUTH_TOKEN + ANTHROPIC_BASE_URL instead of
+    // populating SecretStorage) would fail on every later configure.
     // -----------------------------------------------------------------------
 
     /**
@@ -796,7 +863,9 @@ describe('AuthManager', () => {
     function envFallbackStrategy(
       variable: 'ANTHROPIC_API_KEY' | 'ANTHROPIC_AUTH_TOKEN',
     ) {
-      return async (ctx: AuthConfigureContext): Promise<AuthConfigureResult> => {
+      return async (
+        ctx: AuthConfigureContext,
+      ): Promise<AuthConfigureResult> => {
         const ambient = ctx.envSnapshot?.[variable]?.trim();
         return ambient
           ? { configured: true, details: [`key from environment (${ambient})`] }
@@ -807,18 +876,16 @@ describe('AuthManager', () => {
     it('configures an env-fallback third-party provider twice in a row', async () => {
       const { manager, strategies } = makeManager({
         config: { anthropicProviderId: 'z-ai' },
+        ambientEnv: {
+          ANTHROPIC_AUTH_TOKEN: 'ambient-zai-token',
+          ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic',
+        },
       });
-      process.env['ANTHROPIC_AUTH_TOKEN'] = 'ambient-zai-token';
-      process.env['ANTHROPIC_BASE_URL'] = 'https://api.z.ai/api/anthropic';
       strategies.apiKey.configure.mockImplementation(
         envFallbackStrategy('ANTHROPIC_AUTH_TOKEN'),
       );
 
       const first = await manager.configureAuthentication('thirdParty');
-      // The first configure wiped the live variables...
-      expect(process.env['ANTHROPIC_AUTH_TOKEN']).toBeUndefined();
-      expect(process.env['ANTHROPIC_BASE_URL']).toBeUndefined();
-      // ...so this second one can only succeed from the captured snapshot.
       const second = await manager.configureAuthentication('thirdParty');
 
       expect(first.configured).toBe(true);
@@ -833,26 +900,10 @@ describe('AuthManager', () => {
       );
     });
 
-    it('configures an env-only direct Anthropic key twice in a row', async () => {
-      const { manager, strategies } = makeManager();
-      process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api-ambient';
-      strategies.apiKey.configure.mockImplementation(
-        envFallbackStrategy('ANTHROPIC_API_KEY'),
-      );
-
-      const first = await manager.configureAuthentication('apiKey');
-      expect(process.env['ANTHROPIC_API_KEY']).toBeUndefined();
-      const second = await manager.configureAuthentication('apiKey');
-
-      expect(first.configured).toBe(true);
-      expect(second.configured).toBe(true);
-    });
-
-    it('hands each configure its own snapshot copy, so a strategy cannot corrupt the capture', async () => {
-      const { manager, strategies } = makeManager();
-      process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api-ambient';
-      // What each call saw on entry, recorded before that call scribbles on
-      // the snapshot it was handed.
+    it('hands each configure its own snapshot copy, so a strategy cannot corrupt the seed read', async () => {
+      const { manager, strategies } = makeManager({
+        ambientEnv: { ANTHROPIC_API_KEY: 'sk-ant-api-ambient' },
+      });
       const observed: Array<string | undefined> = [];
       strategies.apiKey.configure.mockImplementation(
         async (ctx): Promise<AuthConfigureResult> => {
@@ -865,160 +916,90 @@ describe('AuthManager', () => {
       await manager.configureAuthentication('apiKey');
       await manager.configureAuthentication('apiKey');
 
-      // The second call still sees the ambient value, not the first call's
-      // scribble, because each gets its own copy of the capture.
       expect(observed).toEqual(['sk-ant-api-ambient', 'sk-ant-api-ambient']);
     });
 
-    it('captures the ambient values even when a clear precedes the first configure', async () => {
-      const { manager, strategies } = makeManager();
-      process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api-ambient';
+    it('omits a credential the seed reports as forgotten from the next snapshot', async () => {
+      const { manager, strategies, ambient } = makeManager({
+        ambientEnv: { ANTHROPIC_API_KEY: 'sk-ant-api-ambient' },
+      });
       strategies.apiKey.configure.mockImplementation(
         envFallbackStrategy('ANTHROPIC_API_KEY'),
       );
 
-      // `clearAuthentication` wipes process.env too; the capture has to
-      // happen there as well or the ambient key is gone for good.
-      manager.clearAuthentication();
-      expect(process.env['ANTHROPIC_API_KEY']).toBeUndefined();
-
-      const result = await manager.configureAuthentication('apiKey');
-
-      expect(result.configured).toBe(true);
-    });
-
-    // -----------------------------------------------------------------------
-    // Removing a credential must invalidate the capture (#1715)
-    //
-    // The capture outliving the wipe is what makes a refresh work, but it
-    // would also outlive a removal: a host launched with ANTHROPIC_API_KEY=K
-    // would keep authenticating from K after the user deleted the key,
-    // because a removal handler can delete the live variable and both
-    // credential slots but not the capture.
-    // -----------------------------------------------------------------------
-
-    it('does not restore a removed ambient key on the next configure', async () => {
-      const { manager, strategies, authEnv } = makeManager();
-      process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api-ambient';
-      strategies.apiKey.configure.mockImplementation(
-        envFallbackStrategy('ANTHROPIC_API_KEY'),
-      );
-
-      // The user authenticates from the shell key...
       expect((await manager.configureAuthentication('apiKey')).configured).toBe(
         true,
       );
+      // The seed forgets the key (`AmbientEnvSeed.forgetAmbientCredential`).
+      ambient.delete('ANTHROPIC_API_KEY');
 
-      // ...then removes it. The handler clears the slots and the live
-      // variable; this is the part only AuthManager can do.
-      manager.forgetAmbientCredential(['ANTHROPIC_API_KEY']);
-
-      const after = await manager.configureAuthentication('apiKey');
-
-      expect(after.configured).toBe(false);
+      expect((await manager.configureAuthentication('apiKey')).configured).toBe(
+        false,
+      );
       expect(
-        strategies.apiKey.configure.mock.calls[1][0].envSnapshot
-          ?.ANTHROPIC_API_KEY,
-      ).toBeUndefined();
-      expect(authEnv.ANTHROPIC_API_KEY).toBeUndefined();
+        strategies.apiKey.configure.mock.calls[1][0].envSnapshot,
+      ).not.toHaveProperty('ANTHROPIC_API_KEY');
+      expect(manager.getAuthEnv().ANTHROPIC_API_KEY).toBeUndefined();
     });
 
-    it('keeps the removal in force for every later configure', async () => {
-      const { manager, strategies } = makeManager();
-      process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api-ambient';
-      strategies.apiKey.configure.mockImplementation(
-        envFallbackStrategy('ANTHROPIC_API_KEY'),
-      );
-
-      await manager.configureAuthentication('apiKey');
-      manager.forgetAmbientCredential(['ANTHROPIC_API_KEY']);
-
-      expect((await manager.configureAuthentication('apiKey')).configured).toBe(
-        false,
-      );
-      expect((await manager.configureAuthentication('apiKey')).configured).toBe(
-        false,
-      );
-    });
-
-    it('honours a removal that arrives before the first configure', async () => {
-      const { manager, strategies } = makeManager();
-      // `auth:deleteStoredKey` does not touch process.env, so the variable is
-      // still live when the removal lands and no capture exists yet.
-      process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api-ambient';
-      strategies.apiKey.configure.mockImplementation(
-        envFallbackStrategy('ANTHROPIC_API_KEY'),
-      );
-
-      manager.forgetAmbientCredential(['ANTHROPIC_API_KEY']);
-
-      expect((await manager.configureAuthentication('apiKey')).configured).toBe(
-        false,
-      );
-    });
-
-    it('forgets only the named variable, and only credentials', async () => {
-      const { manager, strategies } = makeManager({
+    it('keeps the other ambient names when one is forgotten', async () => {
+      const { manager, strategies, ambient } = makeManager({
         config: { anthropicProviderId: 'z-ai' },
+        ambientEnv: {
+          ANTHROPIC_API_KEY: 'sk-ant-api-ambient',
+          ANTHROPIC_AUTH_TOKEN: 'ambient-zai-token',
+          ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic',
+        },
       });
-      process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api-ambient';
-      process.env['ANTHROPIC_AUTH_TOKEN'] = 'ambient-zai-token';
-      process.env['ANTHROPIC_BASE_URL'] = 'https://api.z.ai/api/anthropic';
       strategies.apiKey.configure.mockResolvedValue({
         configured: true,
         details: [],
       });
 
       await manager.configureAuthentication('thirdParty');
-      // Removing the direct Anthropic key must not disturb the third-party
-      // bearer token or the routing hint.
-      manager.forgetAmbientCredential(['ANTHROPIC_API_KEY']);
+      ambient.delete('ANTHROPIC_API_KEY');
       await manager.configureAuthentication('thirdParty');
 
-      const snapshot =
-        strategies.apiKey.configure.mock.calls[1][0].envSnapshot;
-      expect(snapshot?.ANTHROPIC_API_KEY).toBeUndefined();
-      expect(snapshot?.ANTHROPIC_AUTH_TOKEN).toBe('ambient-zai-token');
-      expect(snapshot?.ANTHROPIC_BASE_URL).toBe(
-        'https://api.z.ai/api/anthropic',
-      );
+      expect(strategies.apiKey.configure.mock.calls[1][0].envSnapshot).toEqual({
+        ANTHROPIC_AUTH_TOKEN: 'ambient-zai-token',
+        ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic',
+      });
     });
 
-    it("leaves the configured provider's live credential alone", async () => {
+    it("keeps the configured provider's resolved credential when the ambient one is forgotten", async () => {
       // Providers share `ANTHROPIC_AUTH_TOKEN`: Z.AI is configured from its
-      // stored key and holds the live bearer slot, while the key the user
-      // removes belongs to OpenRouter. The removal names the same variable,
-      // so touching the live AuthEnv here would strip Z.AI's credential with
-      // nothing left to reconfigure it (CodeRabbit review on #1719).
-      const { manager, strategies, authEnv } = makeManager({
+      // stored key, while the removed key is the ambient one. The configured
+      // env is the strategy's own result, so it stays (CodeRabbit on #1719).
+      const { manager, strategies, ambient } = makeManager({
         config: { anthropicProviderId: 'z-ai' },
+        ambientEnv: { ANTHROPIC_AUTH_TOKEN: 'ambient-token' },
       });
-      strategies.apiKey.configure.mockImplementation(async (ctx) => {
-        ctx.authEnv.ANTHROPIC_AUTH_TOKEN = 'stored-zai-key';
-        ctx.authEnv.ANTHROPIC_BASE_URL = 'https://api.z.ai/api/anthropic';
-        return { configured: true, details: [] };
+      strategies.apiKey.configure.mockResolvedValue({
+        configured: true,
+        details: [],
+        providerEnv: {
+          ANTHROPIC_AUTH_TOKEN: 'stored-zai-key',
+          ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic',
+        },
       });
 
       await manager.configureAuthentication('thirdParty');
-      expect(authEnv.ANTHROPIC_AUTH_TOKEN).toBe('stored-zai-key');
+      ambient.delete('ANTHROPIC_AUTH_TOKEN');
 
-      manager.forgetAmbientCredential(['ANTHROPIC_AUTH_TOKEN']);
-
-      expect(authEnv.ANTHROPIC_AUTH_TOKEN).toBe('stored-zai-key');
-      expect(authEnv.ANTHROPIC_BASE_URL).toBe(
+      expect(manager.getAuthEnv().ANTHROPIC_AUTH_TOKEN).toBe('stored-zai-key');
+      expect(manager.getAuthEnv().ANTHROPIC_BASE_URL).toBe(
         'https://api.z.ai/api/anthropic',
       );
     });
 
     it('an ordinary refresh keeps the ambient key', async () => {
-      const { manager, strategies } = makeManager();
-      process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api-ambient';
+      const { manager, strategies } = makeManager({
+        ambientEnv: { ANTHROPIC_API_KEY: 'sk-ant-api-ambient' },
+      });
       strategies.apiKey.configure.mockImplementation(
         envFallbackStrategy('ANTHROPIC_API_KEY'),
       );
 
-      // No removal anywhere: repeated configures are refreshes and must all
-      // still authenticate from the captured shell key.
       for (let i = 0; i < 3; i++) {
         expect(
           (await manager.configureAuthentication('apiKey')).configured,
@@ -1030,22 +1011,22 @@ describe('AuthManager', () => {
       ).toBe('sk-ant-api-ambient');
     });
 
-    it('passes the same shared AuthEnv instance to every configure call', async () => {
-      const { manager, strategies, authEnv } = makeManager();
+    it('hands out a fresh frozen env object per getAuthEnv call', async () => {
+      const { manager, strategies } = makeManager();
+      expect(Object.isFrozen(manager.getAuthEnv())).toBe(true);
       strategies.apiKey.configure.mockResolvedValue({
         configured: true,
         details: [],
+        providerEnv: { ANTHROPIC_API_KEY: 'sk-ant-stored' },
       });
 
       await manager.configureAuthentication('apiKey');
-      await manager.configureAuthentication('apiKey');
 
-      expect(strategies.apiKey.configure.mock.calls[0][0].authEnv).toBe(
-        authEnv,
-      );
-      expect(strategies.apiKey.configure.mock.calls[1][0].authEnv).toBe(
-        authEnv,
-      );
+      const a = manager.getAuthEnv();
+      const b = manager.getAuthEnv();
+      expect(a).not.toBe(b);
+      expect(a).toEqual(b);
+      expect(Object.isFrozen(a)).toBe(true);
     });
   });
 
@@ -1055,7 +1036,7 @@ describe('AuthManager', () => {
 
   describe('active auth view publishing (#1715, B14a)', () => {
     it('publishes a frozen copy of the configured provider env', async () => {
-      const { manager, strategies, activeView, authEnv } = makeManager({
+      const { manager, strategies, activeView, providerModels } = makeManager({
         config: { anthropicProviderId: 'openrouter' },
       });
       strategies.apiKey.configure.mockResolvedValueOnce({
@@ -1069,9 +1050,9 @@ describe('AuthManager', () => {
       const view = activeView.get('openrouter');
       expect(view).toEqual({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:4100' });
       expect(Object.isFrozen(view)).toBe(true);
-      // A later carrier write does not reach the published value.
-      authEnv.ANTHROPIC_BASE_URL = 'http://elsewhere';
-      expect(view?.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:4100');
+      // A later tier write does not reach the published value.
+      providerModels.tierEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL = 'later-tier';
+      expect(view).toEqual({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:4100' });
     });
 
     it('never shows provider B values under provider A after a switch', async () => {
@@ -1147,8 +1128,9 @@ describe('AuthManager', () => {
       const { manager, strategies, activeView } = makeManager({
         config: { anthropicProviderId: 'openrouter' },
       });
-      let finish: (r: Awaited<ReturnType<IAuthStrategy['configure']>>) => void =
-        () => undefined;
+      let finish: (
+        r: Awaited<ReturnType<IAuthStrategy['configure']>>,
+      ) => void = () => undefined;
       strategies.apiKey.configure
         .mockResolvedValueOnce({
           configured: true,
@@ -1225,7 +1207,7 @@ describe('AuthManager', () => {
     });
 
     it('republishes the configured provider after a tier edit, and nothing when unconfigured', async () => {
-      const { manager, strategies, activeView, authEnv } = makeManager();
+      const { manager, strategies, activeView, providerModels } = makeManager();
       manager.republishActiveAuthEnvView();
       expect(activeView.revision()).toBe(0);
 
@@ -1235,12 +1217,32 @@ describe('AuthManager', () => {
         providerEnv: { ANTHROPIC_API_KEY: 'sk-ant-stored' },
       });
       await manager.configureAuthentication('apiKey');
-      authEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL = 'claude-haiku-edited';
+      providerModels.tierEnv.ANTHROPIC_DEFAULT_HAIKU_MODEL =
+        'claude-haiku-edited';
       manager.republishActiveAuthEnvView();
 
       expect(activeView.get('anthropic')).toEqual({
         ANTHROPIC_API_KEY: 'sk-ant-stored',
         ANTHROPIC_DEFAULT_HAIKU_MODEL: 'claude-haiku-edited',
+      });
+    });
+
+    it('republishes through its own tier-apply subscription', async () => {
+      const { manager, strategies, activeView, providerModels } = makeManager();
+      expect(providerModels.onTiersApplied).toHaveBeenCalledTimes(1);
+      strategies.apiKey.configure.mockResolvedValueOnce({
+        configured: true,
+        details: [],
+        providerEnv: { ANTHROPIC_API_KEY: 'sk-ant-stored' },
+      });
+      await manager.configureAuthentication('apiKey');
+
+      providerModels.tierEnv.ANTHROPIC_DEFAULT_OPUS_MODEL = 'claude-opus-new';
+      providerModels.applyTiers();
+
+      expect(activeView.get('anthropic')).toEqual({
+        ANTHROPIC_API_KEY: 'sk-ant-stored',
+        ANTHROPIC_DEFAULT_OPUS_MODEL: 'claude-opus-new',
       });
     });
   });
@@ -1310,20 +1312,22 @@ describe('AuthManager', () => {
     });
 
     it('clearAuthentication() tears down the active strategy and clears env', async () => {
-      const { manager, strategies, providerModels, authEnv } = makeManager();
+      const { manager, strategies, providerModels } = makeManager();
       strategies.apiKey.configure.mockResolvedValueOnce({
         configured: true,
         details: [],
+        providerEnv: { ANTHROPIC_API_KEY: 'sk-ant-api-seeded' },
       });
 
       await manager.configureAuthentication('apiKey');
-      authEnv.ANTHROPIC_API_KEY = 'sk-ant-api-seeded';
-      process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api-seeded';
+      process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api-process';
 
       manager.clearAuthentication();
 
-      expect(authEnv.ANTHROPIC_API_KEY).toBeUndefined();
-      expect(process.env['ANTHROPIC_API_KEY']).toBeUndefined();
+      expect(manager.getAuthEnv()).toEqual({});
+      expect(manager.getConfiguredAuth()).toBeNull();
+      // The user's own process env is never touched.
+      expect(process.env['ANTHROPIC_API_KEY']).toBe('sk-ant-api-process');
       expect(strategies.apiKey.teardown).toHaveBeenCalledTimes(1);
       expect(providerModels.clearAllTierEnvVars).toHaveBeenCalled();
     });
@@ -1411,16 +1415,16 @@ describe('AuthManager', () => {
       'reauth',
       'auth-file-changed',
     ] as const)(
-      'tears down managed Claude auth and process env on native provider switch for %s',
+      'tears down managed Claude auth on native provider switch for %s',
       async (reason) => {
-        const { manager, strategies, authEnv, providerModels } = makeManager();
+        const { manager, strategies, providerModels } = makeManager();
         strategies.apiKey.configure.mockResolvedValue({
           configured: true,
           details: [],
+          providerEnv: { ANTHROPIC_API_KEY: 'test-key' },
         });
         await manager.configureAuthentication('apiKey');
-        authEnv.ANTHROPIC_API_KEY = 'test-key';
-        process.env['ANTHROPIC_API_KEY'] = 'test-key';
+        process.env['ANTHROPIC_API_KEY'] = 'process-key';
         providerModels.clearAllTierEnvVars.mockClear();
         const result = await manager.configureAuthentication('thirdParty', {
           ...context,
@@ -1428,8 +1432,8 @@ describe('AuthManager', () => {
         });
         expect(result.configured).toBe(false);
         expect(manager.getConfiguredAuth()).toBeNull();
-        expect(authEnv.ANTHROPIC_API_KEY).toBeUndefined();
-        expect(process.env['ANTHROPIC_API_KEY']).toBeUndefined();
+        expect(manager.getAuthEnv().ANTHROPIC_API_KEY).toBeUndefined();
+        expect(process.env['ANTHROPIC_API_KEY']).toBe('process-key');
         expect(providerModels.clearAllTierEnvVars).toHaveBeenCalledTimes(1);
         expect(strategies.apiKey.teardown).toHaveBeenCalledTimes(1);
         expect(strategies.oauthProxy.configure).not.toHaveBeenCalled();
@@ -1472,7 +1476,10 @@ describe('AuthManager', () => {
         strategies.oauthProxy.configure
           .mockReturnValueOnce(gate.promise)
           .mockResolvedValue({ configured: true, details: ['second'] });
-        strategies.apiKey.configure.mockResolvedValue({ configured: true, details: ['second'] });
+        strategies.apiKey.configure.mockResolvedValue({
+          configured: true,
+          details: ['second'],
+        });
         const intent = { ...context, hostNativeCodex: false };
         const first = manager.configureAuthentication('thirdParty', intent);
         const second = manager.configureAuthentication('thirdParty', {
@@ -1528,7 +1535,10 @@ describe('AuthManager', () => {
       });
       const gate = deferred<AuthConfigureResult>();
       strategies.oauthProxy.configure.mockReturnValueOnce(gate.promise);
-      strategies.apiKey.configure.mockResolvedValueOnce({ configured: true, details: ['openrouter'] });
+      strategies.apiKey.configure.mockResolvedValueOnce({
+        configured: true,
+        details: ['openrouter'],
+      });
       const first = manager.configureAuthentication('thirdParty');
       scopeResolver.read.mockImplementation((key) =>
         key === 'anthropicProviderId' ? 'openrouter' : undefined,
@@ -1563,24 +1573,26 @@ describe('AuthManager', () => {
     });
 
     it('switches legacy proxy to native and back without stale proxy or Claude env', async () => {
-      const { manager, strategies, authEnv } = makeManager({
+      const { manager, strategies } = makeManager({
         config: { anthropicProviderId: 'openai-codex' },
       });
-      strategies.oauthProxy.configure.mockImplementation(async () => {
-        authEnv.ANTHROPIC_BASE_URL = 'http://localhost:1234';
-        process.env['ANTHROPIC_BASE_URL'] = 'http://localhost:1234';
-        return { configured: true, details: [] };
-      });
+      strategies.oauthProxy.configure.mockImplementation(async () => ({
+        configured: true,
+        details: [],
+        providerEnv: { ANTHROPIC_BASE_URL: 'http://localhost:1234' },
+      }));
       await manager.configureAuthentication('thirdParty');
       await manager.configureAuthentication('thirdParty', context);
       expect(strategies.oauthProxy.teardown).toHaveBeenCalledTimes(1);
-      expect(authEnv.ANTHROPIC_BASE_URL).toBeUndefined();
+      expect(manager.getAuthEnv().ANTHROPIC_BASE_URL).toBeUndefined();
       expect(process.env['ANTHROPIC_BASE_URL']).toBeUndefined();
       expect(manager.getConfiguredAuth()).toBeNull();
       await manager.configureAuthentication('thirdParty');
       expect(strategies.oauthProxy.configure).toHaveBeenCalledTimes(2);
       expect(strategies.oauthProxy.teardown).toHaveBeenCalledTimes(1);
-      expect(authEnv.ANTHROPIC_BASE_URL).toBe('http://localhost:1234');
+      expect(manager.getAuthEnv().ANTHROPIC_BASE_URL).toBe(
+        'http://localhost:1234',
+      );
     });
 
     it('rejects mismatched provider intent before disturbing auth', async () => {
@@ -1650,17 +1662,13 @@ describe('AuthManager', () => {
   // ---------------------------------------------------------------------------
   // The strategy's return value is the authoritative env channel (issue #1715).
   //
-  // Strategies no longer write `process.env`; they return what they resolved
-  // and mirror it into the carrier. These tests pin the manager's half of that
-  // contract, so the strategy-side mirror writes can be deleted later without
-  // any consumer of `getAuthEnv()` noticing.
+  // Strategies write no shared state; they return what they resolved as
+  // `providerEnv`. These tests pin the manager's half of that contract.
   // ---------------------------------------------------------------------------
 
   describe('resolved provider env', () => {
-    it('merges the strategy return value into the carrier it hands out', async () => {
+    it('merges the strategy return value into the env it hands out', async () => {
       const { manager, strategies } = makeManager();
-      // Note this mock writes NOTHING into `context.authEnv` — it only
-      // returns. If the manager relied on the mirror write, this fails.
       strategies.apiKey.configure.mockResolvedValueOnce({
         configured: true,
         details: ['API key from SecretStorage'],
@@ -1678,34 +1686,9 @@ describe('AuthManager', () => {
       expect(manager.getAuthEnv().ANTHROPIC_AUTH_TOKEN).toBe('stored-zai-key');
     });
 
-    it('agrees with the mirror write rather than fighting it', async () => {
-      const { manager, strategies } = makeManager();
-      // What a real strategy does: mirror AND return the same values. The
-      // merge must be idempotent, not order-dependent.
-      //
-      // The placeholder deliberately avoids Anthropic's real `sk-ant-api03-`
-      // prefix: the repository's secret scanner reads a high-entropy string
-      // behind that prefix as a leaked credential, and a test fixture is not
-      // worth a security finding a reviewer has to triage.
-      strategies.apiKey.configure.mockImplementationOnce(async (ctx) => {
-        ctx.authEnv.ANTHROPIC_API_KEY = 'stored-anthropic-key';
-        return {
-          configured: true,
-          details: ['API key from SecretStorage'],
-          providerEnv: { ANTHROPIC_API_KEY: 'stored-anthropic-key' },
-        };
-      });
-
-      await manager.configureAuthentication('apiKey');
-
-      expect(manager.getAuthEnv().ANTHROPIC_API_KEY).toBe(
-        'stored-anthropic-key',
-      );
-    });
-
-    it('leaves the carrier alone when a strategy resolves no variables', async () => {
+    it('leaves the env empty when a strategy resolves no variables', async () => {
       // The Claude CLI reads its own credential store, so it returns no
-      // `providerEnv` at all. Absence must not be read as "clear the carrier".
+      // `providerEnv` at all. Absence must not inject anything.
       const { manager, strategies } = makeManager();
       strategies.cli.configure.mockResolvedValueOnce({
         configured: true,
@@ -1734,18 +1717,12 @@ describe('AuthManager', () => {
       // the manager has already wiped the slate and read its generation, and
       // has not yet merged anything.
       //
-      // The mock MIRRORS into `ctx.authEnv` as well as returning, because
-      // that is what every real strategy does (`api-key.strategy.ts:685`) and
-      // it happens after the strategy's own await — so the clear has already
-      // been undone before the manager looks. A mock that only returned
-      // would let a discard that merely skips the merge pass.
-      strategies.apiKey.configure.mockImplementationOnce(async (ctx) => {
+      strategies.apiKey.configure.mockImplementationOnce(async () => {
         manager.clearAuthentication();
         const resolved = {
           ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic',
           ANTHROPIC_AUTH_TOKEN: 'stored-zai-key',
         };
-        Object.assign(ctx.authEnv, resolved);
         return {
           configured: true,
           details: ['API key from SecretStorage'],
@@ -1757,7 +1734,7 @@ describe('AuthManager', () => {
 
       expect(result.configured).toBe(false);
       expect(result.errorMessage).toMatch(/cleared while/i);
-      // The carrier stays cleared: this is the regression itself.
+      // The env stays cleared: this is the regression itself.
       expect(manager.getAuthEnv().ANTHROPIC_BASE_URL).toBeUndefined();
       expect(manager.getAuthEnv().ANTHROPIC_AUTH_TOKEN).toBeUndefined();
       expect(manager.getConfiguredAuth()).toBeNull();

@@ -39,7 +39,7 @@ export class LocalProxyStrategy implements IAuthStrategy {
   ) {}
 
   async configure(context: AuthConfigureContext): Promise<AuthConfigureResult> {
-    const { providerId, authEnv } = context;
+    const { providerId } = context;
 
     this.logger.info(`[${this.name}] Configuring local provider: LM Studio`);
     const proxy = this.lmStudioProxy;
@@ -94,7 +94,6 @@ export class LocalProxyStrategy implements IAuthStrategy {
       ANTHROPIC_BASE_URL: proxyUrl,
       ANTHROPIC_AUTH_TOKEN: LOCAL_PROXY_TOKEN_PLACEHOLDER,
     };
-    Object.assign(authEnv, resolved);
     this.providerModels.switchActiveProvider(providerId);
     this.providerModels.registerDynamicFetcher(providerId, () =>
       proxy.listModels(),
