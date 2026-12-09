@@ -746,7 +746,9 @@ describe.each([
       h.spawn.mock.invocationCallOrder[0],
     );
     expect(h.limits).toHaveBeenCalledTimes(1);
-    expect(h.limits).toHaveBeenCalledWith([CODEX_ROW, GLM_ROW]);
+    expect(h.limits).toHaveBeenCalledWith([CODEX_ROW, GLM_ROW], {
+      includeLocalEvidence: true,
+    });
   });
 
   it('checks the protocol-ranked lane before spawn and the stdio auto-detected lane after spawn', async () => {
@@ -771,7 +773,7 @@ describe.each([
     expect(h.limits).toHaveBeenCalledWith([
       { ...CODEX_ROW, model: 'm-1' },
       GLM_ROW,
-    ]);
+    ], { includeLocalEvidence: true });
   });
 
   it('keeps the text byte-identical when agent.limits is absent', async () => {

@@ -300,3 +300,35 @@ describe('host routing multi-turn acceptance', () => {
     expect(h.queue.take(SDK)).toBeNull();
   });
 });
+
+describe('host routing roster TTL (issue #1734)', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  async function routeFirstScope(h: ReturnType<typeof harness>) {
+    h.answers.push(answer('yes', 'continuation', 'no'));
+    h.coordinator.admitUserTurn({ tabId: TAB, sessionId: null, prompt: TURN_1 });
+    h.resolveSession();
+    await flush();
+    expect(h.decide).toHaveBeenCalledTimes(1);
+  }
+
+  it('keeps the delivered roster inside 60 s', async () => {
+    const h = harness();
+    await routeFirstScope(h);
+    h.answers.push(answer('yes', 'continuation', 'no'));
+    h.coordinator.admitUserTurn({ tabId: TAB, sessionId: SDK, prompt: TURN_2 });
+    await flush();
+    expect(h.decide).toHaveBeenCalledTimes(1);
+  });
+
+  it('ranks the roster again for a settled turn after 60 s', async () => {
+    const h = harness();
+    await routeFirstScope(h);
+    const base = Date.now();
+    jest.spyOn(Date, 'now').mockReturnValue(base + 61_000);
+    h.answers.push(answer('yes', 'continuation', 'no'));
+    h.coordinator.admitUserTurn({ tabId: TAB, sessionId: SDK, prompt: TURN_2 });
+    await flush();
+    expect(h.decide).toHaveBeenCalledTimes(2);
+  });
+});

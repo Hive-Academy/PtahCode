@@ -22,6 +22,7 @@ import {
   formatAlternatives,
   formatSpawnLimitBlock,
   laneBlock,
+  laneHealthBlock,
   rowName,
   targetRowKey,
   unknownCause,
@@ -78,7 +79,9 @@ export function spawnGateVerdict(
         now, nearLimitPercent: NEAR_LIMIT_PERCENT, freshnessMs: FRESHNESS_MS,
       }) }
     : found;
-  const block = laneBlock(limit, now);
+  // An unhealthy lane (item 3) is refused like a limit block; the same
+  // `force` override applies. It needs local evidence on the lookup.
+  const block = laneBlock(limit, now) ?? laneHealthBlock(limit, now);
   if (block) return { kind: 'blocked', limit, block };
   return limit.state.state === 'unknown'
     ? { kind: 'unknown', reason: unknownCause(limit) }
@@ -202,9 +205,13 @@ export function formatSpawnRefusal(
     block.resetsAt === undefined
       ? 'Reset time unknown'
       : `Free again ${formatToolInstant(block.resetsAt, now)}`;
+  const state =
+    block.kind === 'health'
+      ? `is unhealthy (${block.detail})`
+      : `is at its plan limit (${block.detail})`;
   const refusal =
-    `agent_spawn refused: ${rowName(limit)} is at its plan limit (${block.detail}). ` +
-    `${reset}. Nothing was spawned. ` +
+    `agent_spawn refused: ${rowName(limit)} ${state}. ` +
+    `${block.kind === 'health' ? reset.replace('Free again', 'Retry') : reset}. Nothing was spawned. ` +
     'Pass "force": true to spawn anyway, or pick a lane with room below.';
   const alternatives = formatAlternatives(limits, {
     targetRowKey: targetRowKey(limit.row),

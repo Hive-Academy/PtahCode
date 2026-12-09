@@ -102,6 +102,7 @@ function compactOutcome(outcome: LaneOutcomeSummary): LaneLocalOutcome {
     inputTokens: outcome.inputTokens,
     outputTokens: outcome.outputTokens,
     costUsd: outcome.costUsd,
+    durationMs: outcome.durationMs,
     limitWindowKind: outcome.limitWindowKind,
     limitResetAt: outcome.limitResetAt,
   };

@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import type { LaneLimitResult } from '@ptah-extension/cli-agent-runtime';
+import type { AgentLimitWithEvidence } from '../agent-limit-evidence.types';
 import {
   LANE_ROUTING_TOKENS,
   type RouteCandidateSource,
@@ -276,7 +277,10 @@ describe('buildRouteNamespace', () => {
         ['ptah-cli', 'confirmed-room'],
       ]),
     );
-    expect(rows.limits).toHaveBeenCalledWith([codex, glm, bare], { allowCliFallback: true });
+    expect(rows.limits).toHaveBeenCalledWith([codex, glm, bare], {
+      allowCliFallback: true,
+      includeLocalEvidence: true,
+    });
   });
 
   it('forwards the singleton limit budget and signal through both port methods', async () => {
@@ -287,8 +291,8 @@ describe('buildRouteNamespace', () => {
     await source.limitEvidence?.([row], options);
     await source.limits([row], options);
     expect(limits.mock.calls).toEqual([
-      [[row], { ...options, allowCliFallback: true }],
-      [[row], { ...options, allowCliFallback: true }],
+      [[row], { ...options, allowCliFallback: true, includeLocalEvidence: true }],
+      [[row], { ...options, allowCliFallback: true, includeLocalEvidence: true }],
     ]);
   });
 
@@ -323,7 +327,7 @@ describe('buildRouteNamespace', () => {
       ['glm', { state: 'unknown', lookup: 'failed', status: null, readAt: null }],
     ]));
     expect(lookup).toHaveBeenCalledTimes(1);
-    expect(lookup).toHaveBeenCalledWith([codex, glm], { allowCliFallback: true });
+    expect(lookup).toHaveBeenCalledWith([codex, glm], { allowCliFallback: true, includeLocalEvidence: true });
   });
 
   it('forwards separate unofficial Antigravity pool summaries and lookup status', async () => {
@@ -394,7 +398,7 @@ describe('buildRouteNamespace', () => {
     const source = buildRouteCandidateSource(agent({ limits: async () => [entry] }), undefined, undefined, () => 1000);
 
     expect((await source.limitEvidence?.([codex]))?.get('codex')?.window)
-      .toEqual({ name: 'Weekly', usedPct: 91, resetsAt: 9000 });
+      .toEqual({ name: 'Weekly', usedPct: 91, resetsAt: 9000, kind: 'weekly' });
   });
 
   it('never estimates a window: none without a used percent or a reset time', () => {
@@ -404,7 +408,89 @@ describe('buildRouteNamespace', () => {
       .toBeUndefined();
     expect(laneLimitWindow({
       state: { state: 'unknown', reasons: [], windows: [{ state: 'usage-unknown', window: { ...bare, resetsAt: 5000 } }] },
-    })).toEqual({ name: 'Weekly', usedPct: null, resetsAt: 5000 });
+    })).toEqual({ name: 'Weekly', usedPct: null, resetsAt: 5000, kind: 'weekly' });
+  });
+
+  it('adds window kind and length, billing mode and API-key spend (issue #1734 items 2, 3)', async () => {
+    const codex = cliRow('codex');
+    const weekly = {
+      key: 'weekly', kind: 'weekly', label: 'Weekly', durationMins: 10_080,
+      used: { kind: 'percent', percent: 50 }, observedAt: 900, resetsAt: 9000,
+    } as const;
+    const owner = { key: 'codex', providerId: 'codex', identityKind: 'account', label: 'Codex' } as const;
+    const subscription: LaneLimitResult<CliDetectionResult> = {
+      ...limitEntry(codex, 'confirmed-room'),
+      state: { state: 'confirmed-room', reasons: [], windows: [{ state: 'ok', window: weekly }] },
+      snapshot: {
+        owner, status: 'available', fetchedAt: 900, readAt: 900,
+        windowSetEstablished: true, windows: [weekly], ownerEvidence: [],
+      },
+    };
+    const metered: LaneLimitResult<CliDetectionResult> = {
+      ...limitEntry(cliRow('grok'), 'unknown'),
+      snapshot: {
+        owner: { ...owner, key: 'grok', providerId: 'grok' }, status: 'unavailable', statusReason: 'api-key-no-subscription-quota',
+        fetchedAt: 900, readAt: 900, windowSetEstablished: false, windows: [], ownerEvidence: [],
+        apiKeyUsage: {
+          kind: 'api-spend', availability: 'available', revision: 1, asOf: 900, cumulative: null,
+          coverage: 'complete', budget: null, creditEvidence: [],
+          periods: {
+            today: { startAt: 0, endAt: 1, knownCostMicroUsd: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 },
+            '7d': { startAt: 0, endAt: 1, knownCostMicroUsd: 2_500_000, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 },
+            '30d': { startAt: 0, endAt: 1, knownCostMicroUsd: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 },
+          },
+        },
+      } as unknown as NonNullable<LaneLimitResult<CliDetectionResult>['snapshot']>,
+    };
+    const source = buildRouteCandidateSource(
+      agent({ limits: async () => [subscription, metered] }), undefined, undefined, () => 1000,
+    );
+    const evidence = await source.limitEvidence?.([codex, cliRow('grok')]);
+
+    expect(evidence?.get('codex')).toMatchObject({
+      billing: 'subscription',
+      window: { kind: 'weekly', durationMins: 10_080, usedPct: 50, resetsAt: 9000 },
+    });
+    expect(evidence?.get('grok')).toMatchObject({ billing: 'api-key', recentSpendUsd: 2.5 });
+  });
+
+  it('reads the same at-limit state as the list for an error-derived block (O1)', async () => {
+    const codex = cliRow('codex');
+    const entry: AgentLimitWithEvidence = {
+      ...limitEntry(codex, 'unknown'),
+      localEvidence: {
+        lane: { verdict: 'at-limit', basis: 'recent-failure', provenance: 'error-derived', resetsAt: 9000, usageLimitFailures: 2 },
+        recentOutcomes: [],
+      },
+    };
+    const limits = jest.fn(async (_rows: unknown, options?: { includeLocalEvidence?: boolean }) =>
+      options?.includeLocalEvidence ? [entry] : [limitEntry(codex, 'unknown')]);
+    const source = buildRouteCandidateSource(agent({ limits: limits as never }), undefined, undefined, () => 1000);
+
+    await expect(source.limits([codex])).resolves.toEqual(new Map([['codex', 'at-limit']]));
+  });
+
+  it('passes recent outcomes with their duration for the health breaker', async () => {
+    const codex = cliRow('codex');
+    const outcome = {
+      runId: 'r1', laneId: 'codex', model: 'm', verdict: 'no-deliverable', failureClass: null,
+      endedAt: 900, inputTokens: null, outputTokens: null, costUsd: null, durationMs: 14_000,
+      limitWindowKind: null, limitResetAt: null,
+    } as const;
+    const entry: AgentLimitWithEvidence = {
+      ...limitEntry(codex, 'unknown'),
+      localEvidence: {
+        lane: { verdict: 'unknown', basis: 'none', usageLimitFailures: 0 },
+        recentOutcomes: [outcome],
+      },
+    };
+    const limits = jest.fn().mockResolvedValue([entry]);
+    const source = buildRouteCandidateSource(agent({ limits }), undefined, undefined, () => 1000);
+    const inputs = await source.recentLimitInputs?.([codex], { windowMs: 6 * 60_000 });
+
+    expect(inputs?.get('codex')?.outcomes[0]).toMatchObject({ durationMs: 14_000 });
+    // The lookback is at least the health breaker's own.
+    expect(limits.mock.calls[0][1].recentWindowMs).toBeGreaterThanOrEqual(60 * 60_000);
   });
 
   it('blocks only the Ptah CLI id with an active cooldown', async () => {
@@ -539,7 +625,7 @@ describe('spawn routing namespace', () => {
     const source = sourceOf(rankForSpawn);
     await expect(source.rows()).resolves.toEqual(rows);
     await source.limits(rows);
-    expect(host.limits).toHaveBeenCalledWith(rows, { allowCliFallback: true });
+    expect(host.limits).toHaveBeenCalledWith(rows, { allowCliFallback: true, includeLocalEvidence: true });
   });
 
   it('reads recorded facts without listing lanes', () => {

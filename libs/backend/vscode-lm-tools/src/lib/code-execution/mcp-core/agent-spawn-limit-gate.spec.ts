@@ -438,3 +438,63 @@ it('offers a confirmed same-owner sibling pool first and clears an explicit retr
     now.mockRestore();
   }
 });
+
+describe('unhealthy lane (issue #1734 item 3)', () => {
+  const failure = (minutesAgo: number) => ({
+    runId: `r${minutesAgo}`,
+    laneId: 'copilot',
+    model: 'm',
+    verdict: 'no-deliverable' as const,
+    failureClass: null,
+    endedAt: NOW - minutesAgo * MIN,
+    inputTokens: null,
+    outputTokens: null,
+    costUsd: null,
+    durationMs: 15_000,
+    limitWindowKind: null,
+    limitResetAt: null,
+  });
+  const withOutcomes = (outcomes: Array<Omit<ReturnType<typeof failure>, 'verdict'> & { verdict: 'delivered' | 'no-deliverable' }>): AgentLimit => ({
+    ...ROOM,
+    localEvidence: {
+      lane: { verdict: 'confirmed-room', basis: 'windows', usageLimitFailures: 0 },
+      recentOutcomes: outcomes,
+    },
+  });
+  const target = { cli: 'copilot' } as const;
+
+  it('blocks a lane with three fast failures, with the health reason', () => {
+    const verdict = blocked(
+      spawnGateVerdict([withOutcomes([failure(1), failure(2), failure(3)])], target, NOW),
+    );
+    expect(verdict.block.kind).toBe('health');
+    expect(verdict.block.detail).toBe('3 fast failures');
+    const text = formatSpawnRefusal([verdict.limit], verdict, NOW);
+    expect(text).toContain('is unhealthy (3 fast failures)');
+    expect(text).toContain('"force": true');
+    expect(text).not.toContain('plan limit');
+  });
+
+  it('keeps the lane clear with two failures, after a delivery, or without evidence', () => {
+    expect(spawnGateVerdict([withOutcomes([failure(1), failure(2)])], target, NOW).kind).toBe('clear');
+    const delivered = { ...failure(1), verdict: 'delivered' as const };
+    expect(
+      spawnGateVerdict([withOutcomes([delivered, failure(2), failure(3), failure(4)])], target, NOW).kind,
+    ).toBe('clear');
+    expect(spawnGateVerdict([ROOM], target, NOW).kind).toBe('clear');
+  });
+
+  it('lets force spawn an unhealthy lane (existing override)', async () => {
+    const limit = withOutcomes([failure(1), failure(2), failure(3)]);
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(NOW);
+    try {
+      const forced = await evaluateSpawnLimitGate(target, true, async () => [limit]);
+      expect(forced.refusal).toBeUndefined();
+      expect(forced.forced).toBe(true);
+      const refused = await evaluateSpawnLimitGate(target, false, async () => [limit]);
+      expect(refused.refusal?.verdict.block.kind).toBe('health');
+    } finally {
+      clock.mockRestore();
+    }
+  });
+});

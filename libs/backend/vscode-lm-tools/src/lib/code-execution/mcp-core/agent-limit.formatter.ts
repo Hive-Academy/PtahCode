@@ -29,6 +29,7 @@ import {
   findAgentLimit,
   hasNoUsageSource,
   laneBlock,
+  laneHealthBlock,
   ownerLimitEvidence,
   reasonText,
   resetPhrase,
@@ -47,6 +48,7 @@ export {
   effectiveLaneState,
   findAgentLimit,
   laneBlock,
+  laneHealthBlock,
   rowName,
   spawnRequestTarget,
   targetRowKey,
@@ -98,8 +100,11 @@ export function formatLimitColumn(limit: AgentLimit, now = Date.now()): string {
 
 export function formatLimitStatusLines(limit: AgentLimit, now = Date.now()): readonly string[] {
   const source = readingSourceText(limit, now);
+  const health = laneHealthBlock(limit, now);
+  // Health is lane-wide, so it follows every line, beside any AT LIMIT text.
+  const unhealthy = health ? ` · ${blockedColumn(health)}` : '';
   const pools = limit.state.poolAlternatives;
-  if (!pools) return [formatLimitColumnBase(limit, now) + source];
+  if (!pools) return [formatLimitColumnBase(limit, now) + unhealthy + source];
 
   return pools.map((pool) => {
     const scoped = { ...limit, state: pool };
@@ -108,7 +113,7 @@ export function formatLimitStatusLines(limit: AgentLimit, now = Date.now()): rea
     const reset = effectiveLaneState(scoped, now) === 'at-limit' || resets.length === 0
       ? ''
       : ' (' + resets.join('; ') + ')';
-    return pool.label + ': ' + state + reset + source;
+    return pool.label + ': ' + state + reset + unhealthy + source;
   });
 }
 
@@ -533,6 +538,10 @@ export function formatSpawnLimitBlock(
     notice = blockWarning(limit, block, outcome, now);
   } else {
     notice = estimateNote(limit, now);
+  }
+  const unhealthy = laneHealthBlock(limit, now);
+  if (!notice && unhealthy) {
+    notice = `> WARNING: ${rowName(limit)} is unhealthy (${unhealthy.detail}). ${outcome}`;
   }
   if (notice) lines.push(notice);
   if (!block && limit.state.state === 'unknown') {

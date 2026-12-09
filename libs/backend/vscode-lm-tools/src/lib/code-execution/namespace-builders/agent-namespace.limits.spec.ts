@@ -485,6 +485,17 @@ describe('buildAgentNamespace — limits with local evidence (TASK_2026_2405)', 
     });
   });
 
+  it('carries durationMs through compactOutcome() so the health breaker can read it', async () => {
+    const reader = {
+      recentOutcomes: jest.fn(async () => [outcome('grok', { durationMs: 14_000 })]),
+    };
+    const agent = buildAgentNamespace(evidenceDeps({ limits: [grokLimit], reader }));
+
+    const limits = await agent.limits?.([GROK_ROW], { includeLocalEvidence: true });
+
+    expect(present(limits?.[0].localEvidence).recentOutcomes[0]).toMatchObject({ durationMs: 14_000 });
+  });
+
   it('drops another workspace\'s stop record, consistent with the outcome reader\'s own workspace scoping (PR #1680 follow-up)', async () => {
     const reader = { recentOutcomes: jest.fn(async () => []) };
     const agent = buildAgentNamespace(

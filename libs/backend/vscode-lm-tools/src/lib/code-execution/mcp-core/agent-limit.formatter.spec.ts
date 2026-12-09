@@ -13,6 +13,8 @@ import {
 import type { LaneLimitVerdict } from '@ptah-extension/shared';
 import {
   blockedColumn,
+  effectiveLaneState,
+  laneHealthBlock,
   findAgentLimit,
   laneBlock,
   formatAlternatives,
@@ -1186,5 +1188,52 @@ describe('recent usage-limit evidence (TASK_2026_2405, U6/U7, F1)', () => {
       ],
     ]);
     expect(rows[2].slice(4)).toEqual(['reset unknown', 'error-derived']);
+  });
+});
+
+describe('unhealthy lane display (issue #1734 item 3)', () => {
+  const failure = (minutesAgo: number) => ({
+    runId: `r${minutesAgo}`,
+    laneId: 'copilot',
+    model: 'm',
+    verdict: 'failed' as const,
+    failureClass: 'crash' as const,
+    endedAt: NOW - minutesAgo * MIN,
+    inputTokens: null,
+    outputTokens: null,
+    costUsd: null,
+    durationMs: 900_000,
+    limitWindowKind: null,
+    limitResetAt: null,
+  });
+  const unhealthy: AgentLimit = {
+    ...roomLane,
+    localEvidence: {
+      lane: { verdict: 'confirmed-room', basis: 'windows', usageLimitFailures: 0 },
+      recentOutcomes: [failure(1), failure(2), failure(3)],
+    },
+  };
+
+  it('prints UNHEALTHY with the cause count and the retry time beside the state', () => {
+    // The newest crash was 1 min ago, so the 15 min cooldown ends 14 min later.
+    expect(formatLimitColumn(unhealthy, NOW)).toContain(
+      'confirmed room · UNHEALTHY (3 crashes, retry 12:14 UTC)',
+    );
+    expect(laneHealthBlock(unhealthy, NOW)?.kind).toBe('health');
+  });
+
+  it('adds nothing without evidence and keeps the lane state unchanged', () => {
+    expect(formatLimitColumn(roomLane, NOW)).not.toContain('UNHEALTHY');
+    expect(effectiveLaneState(unhealthy, NOW)).toBe('confirmed-room');
+  });
+
+  it('prints UNHEALTHY once the cooldown has passed as healthy again', () => {
+    expect(formatLimitColumn(unhealthy, NOW + 20 * MIN)).not.toContain('UNHEALTHY');
+  });
+
+  it('warns in the spawn block for a forced spawn', () => {
+    const block = formatSpawnLimitBlock([unhealthy], { cli: 'codex' }, false, NOW, { forced: true });
+    expect(block).toContain('> WARNING:');
+    expect(block).toContain('is unhealthy (3 crashes)');
   });
 });
