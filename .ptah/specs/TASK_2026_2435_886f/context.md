@@ -57,3 +57,4 @@ in the Kanban." The screenshot shows the header `TASK` + badge `TASK_2026_2434_e
 - **Same-tab session bounce** (code review r2 finding 4, Moderate, partial): a coalesced
   session-ID-only A→B→A bounce on one tab needs a session-assignment revision from
   `TabManagerService` (`libs/frontend/chat-state`), outside this task's write set. Deferred (D-3).
+| PR | coordinator | #1747 | in review |
