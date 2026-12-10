@@ -582,6 +582,12 @@ describe('CodexChatAdapter', () => {
     await started;
     await h.adapter.interruptSession(id, 'user-stop');
     await cancelled;
+    // The host sees the open's signal aborted, so it can tell shutdown from failure.
+    expect(h.ports.resolveBilling).toHaveBeenCalledWith(
+      h.context,
+      expect.anything(),
+      expect.objectContaining({ aborted: true }),
+    );
     expect(release).toHaveBeenCalledTimes(1);
     expect(h.context.close).toHaveBeenCalledTimes(1);
     expect(h.dispose).toHaveBeenCalledTimes(1);

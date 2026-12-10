@@ -224,11 +224,16 @@ export async function resolveBillingMode(
   auth: CodexChatHostPortsDeps['billingAuth'],
   logger: Pick<CodexChatHostPortsDeps['logger'], 'error'>,
   context?: CodexContext,
+  signal?: AbortSignal,
 ): Promise<'api-key' | 'subscription' | 'unknown'> {
   try {
     if (context?.readBillingMode) return await context.readBillingMode();
     return (await auth?.forHome(home).getBillingMode()) ?? 'unknown';
   } catch {
+    // degradation-audit: reported - a cancelled open closes its context, which
+    // rejects the pending account read; the adapter already discards this result,
+    // so that rejection is not an account-status failure and is not logged.
+    if (signal?.aborted) return 'unknown';
     // degradation-audit: reported - billing falls back to unknown and the failure is logged.
     logger.error(
       '[CodexChatHostPorts] Native billing mode resolution failed.',
@@ -289,9 +294,9 @@ export function createCodexChatHostPorts(
     metadata: deps.metadata,
     approvals: deps.approvals,
     callbacks: (id, turn) => deps.callbacks(id, turn),
-    async resolveBilling(context, home) {
+    async resolveBilling(context, home, signal) {
       const billingMode = await resolveBillingMode(
-        home, deps.billingAuth, deps.logger, context,
+        home, deps.billingAuth, deps.logger, context, signal,
       );
       const ownerKey = resolveApiKeyOwnerKey(
         home, billingMode, deps.codexOwner, deps.logger,

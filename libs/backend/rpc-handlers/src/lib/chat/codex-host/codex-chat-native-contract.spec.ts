@@ -152,6 +152,32 @@ it('keeps billing unknown when the account reader rejects', async () => {
   expect(logger.error).toHaveBeenCalledTimes(1);
 });
 
+it('logs a failed native account read only when the open was not cancelled', async () => {
+  const server = new ScriptedAppServer();
+  server.readBillingMode = jest.fn().mockRejectedValue(new Error('App Server exited'));
+  const context = server.context();
+  const home = resolve('synthetic-home');
+
+  // Stopping an open closes its context, which rejects the pending account read.
+  const cancelled = new AbortController();
+  cancelled.abort();
+  const quietLogger = createMockLogger();
+  await expect(
+    resolveBillingMode(home, undefined, quietLogger, context, cancelled.signal),
+  ).resolves.toBe('unknown');
+  expect(quietLogger.error).not.toHaveBeenCalled();
+
+  const logger = createMockLogger();
+  await expect(
+    resolveBillingMode(home, undefined, logger, context, new AbortController().signal),
+  ).resolves.toBe('unknown');
+  expect(logger.error).toHaveBeenCalledTimes(1);
+  expect(logger.error).toHaveBeenCalledWith(
+    '[CodexChatHostPorts] Native billing mode resolution failed.',
+    expect.any(Error),
+  );
+});
+
 const THREAD = SessionId.from('11111111-1111-4111-8111-111111111111');
 const TAB = SessionId.from('22222222-2222-4222-8222-222222222222');
 const CLAUDE_SESSION = SessionId.from('33333333-3333-4333-8333-333333333333');

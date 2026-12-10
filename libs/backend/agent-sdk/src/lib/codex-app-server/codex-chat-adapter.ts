@@ -108,8 +108,14 @@ export interface CodexChatAdapterPorts {
   /** Injectable filesystem lookup for approval containment. Defaults to node realpath. */
   readonly resolveApprovalPath?: (value: string) => Promise<string>;
   readonly info: ProviderInfo;
-  /** Resolve attribution from the App Server that owns the opened thread. */
-  resolveBilling?(context: CodexContext, home: string): Promise<{
+  /** Resolve attribution from the App Server that owns the opened thread.
+   * `signal` aborts when the open is cancelled; a read that fails after it
+   * aborted is shutdown fallout, not an account-status failure. */
+  resolveBilling?(
+    context: CodexContext,
+    home: string,
+    signal?: AbortSignal,
+  ): Promise<{
     readonly billingMode: 'api-key' | 'subscription' | 'unknown';
     readonly ownerKey?: string;
   }>;
@@ -662,7 +668,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
         aborted,
         Promise.resolve().then(() => {
           if (signal.aborted) throw cancellation;
-          return resolveBilling.call(this.ports, context, home);
+          return resolveBilling.call(this.ports, context, home, signal);
         }),
       ]);
     } finally {
