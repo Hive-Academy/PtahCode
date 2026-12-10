@@ -18,9 +18,11 @@ Written 2026-12-10. Point the new machine's session at this PR and say
 4. Not transferred: worktrees, `.ptah/tmp` files, local Ptah memory/session history.
    Everything below is reconstructable from GitHub.
 
-## 2. Open PRs to finish first
+## 2. PRs from this session — DONE
 
-Both had real PtahCode Review findings fixed and pushed on 2026-12-10. Check them first.
+Update 2026-12-10: both PRs below are **merged** (#1748 as `9a01dbe560`, #1749 as
+`0d81dca081`); their worktrees and branches are deleted. Nothing to do here; the table is kept
+for history. Start at section 3.
 
 | PR | Issue | Branch | Head | State at handoff |
 | --- | --- | --- | --- | --- |
