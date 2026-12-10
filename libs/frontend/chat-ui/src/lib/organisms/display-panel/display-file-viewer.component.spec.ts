@@ -141,6 +141,30 @@ describe('DisplayFileViewerComponent', () => {
     fixture.destroy();
   });
 
+  it('reads guarded task text with registration required and hides unguarded editor launch', async () => {
+    call.mockResolvedValue(textReply('guarded task document'));
+    const fixture = TestBed.createComponent(DisplayFileViewerComponent);
+    fixture.componentRef.setInput('file', {
+      ...file,
+      kind: 'text-file',
+      path: '/root/src/big.ts',
+      requireRegisteredTaskRoot: true,
+    });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const host: HTMLElement = fixture.nativeElement;
+    expect(host.textContent).toContain('guarded task document');
+    expect(host.querySelector('[data-testid="open-in-button"]')).toBeNull();
+    expect(call).toHaveBeenCalledWith('file:viewContent', expect.objectContaining({
+      path: '/root/src/big.ts',
+      workspaceRoot: '/root',
+      requireRegisteredTaskRoot: true,
+    }));
+    fixture.destroy();
+  });
+
   it('shows the backend message and an Open-in-editor button for an unreadable text-file', async () => {
     call.mockResolvedValue({
       success: true,

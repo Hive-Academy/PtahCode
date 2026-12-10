@@ -284,6 +284,7 @@ const FileWireSchema = z.strictObject({
   path: z.string().min(1),
   workspaceRoot: z.string().min(1).optional(),
   documentPath: z.string().optional(),
+  requireRegisteredTaskRoot: z.literal(true).optional(),
   title: z.string(),
   readStatus: z.literal('unread'),
   line: z.number().int().positive().optional(),

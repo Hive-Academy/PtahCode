@@ -117,7 +117,15 @@ describe('SessionOrganizationCache', () => {
     logger = { warn: jest.fn(), error: jest.fn() };
     TestBed.configureTestingModule({
       providers: [
-        { provide: ChatStore, useValue: { sessions, organizationAvailable } },
+        {
+          provide: ChatStore,
+          useValue: {
+            sessions, organizationAvailable,
+            invalidateTaskLinkRows: (stale: ReadonlySet<SessionOrganizationSummary>) =>
+              sessions.update(rows => rows.map(r => r.organization && stale.has(r.organization)
+                ? { ...r, organization: undefined } : r)),
+          },
+        },
         { provide: ClaudeRpcService, useValue: { call } },
         { provide: LoggingService, useValue: logger },
       ],
@@ -141,6 +149,102 @@ describe('SessionOrganizationCache', () => {
     expect(view()).toBeNull();
     expect(cache.organizationFor(A)()).toBeNull();
     expect(call).not.toHaveBeenCalled();
+  });
+
+  it('drops a removed worktree row before the replacement read settles', async () => {
+    const stale = organization({ tasks: [{
+      taskId: 'TASK_A', role: 'primary', source: 'user', createdAt: 1, missing: false,
+      resolution: { resolvedFrom: 'worktree', root: '/wt/a', branch: null, searchedWorktrees: 1 },
+    }] });
+    sessions.set([row(A, stale)]);
+    const view = cache.organizationFor(A);
+    expect(view()).toBe(stale);
+    const fresh = organization();
+    call.mockResolvedValue(okRead(fresh));
+    cache.onWorktreeRemoved();
+    expect(view()).toBeNull();
+    TestBed.tick();
+    await settle();
+    expect(view()).toBe(fresh);
+  });
+
+  it('clears a retained fetched view after its session is evicted', async () => {
+    const stale = organization({ tasks: [{
+      taskId: 'TASK_A', role: 'primary', source: 'user', createdAt: 1, missing: false,
+      resolution: { resolvedFrom: 'worktree', root: '/wt/a', branch: null, searchedWorktrees: 1 },
+    }] });
+    call.mockResolvedValue(okRead(stale));
+    const retained = cache.organizationFor(A);
+    await settle();
+    expect(retained()).toBe(stale);
+    for (let i = 0; i < SESSION_ORGANIZATION_CACHE_MAX; i++) {
+      cache.organizationFor(SessionId.create());
+    }
+    cache.onWorktreeRemoved('/wt/a');
+    expect(retained()).toBeNull();
+    await settle();
+  });
+
+  it('invalidates main and unresolved task links when a removal path could be an alias', async () => {
+    const task = {
+      taskId: 'TASK_A', role: 'primary', source: 'user', createdAt: 1, missing: false,
+    } as const;
+    const main = organization({ tasks: [{
+      ...task,
+      resolution: { resolvedFrom: 'main', root: 'C:/real-worktree', branch: null, searchedWorktrees: 1 },
+    }] });
+    const legacy = organization({ tasks: [task] });
+    sessions.set([row(A, main)]);
+    call.mockResolvedValue(okRead(legacy));
+    const loaded = cache.organizationFor(A);
+    const fetched = cache.organizationFor(B);
+    await settle();
+    expect(loaded()).toBe(main);
+    expect(fetched()).toBe(legacy);
+
+    cache.onWorktreeRemoved('C:/worktree-junction');
+
+    expect(loaded()).toBeNull();
+    expect(fetched()).toBeNull();
+  });
+
+  it('fences a queued read from an evicted slot even when its session id is reused', async () => {
+    call.mockResolvedValue(okRead(organization()));
+    cache.organizationFor(A);
+    let readBeforeReplacement = false;
+    queueMicrotask(() => {
+      readBeforeReplacement = call.mock.calls.some(([, params]) => params.sessionId === A);
+    });
+    for (let i = 0; i < SESSION_ORGANIZATION_CACHE_MAX; i++) {
+      cache.organizationFor(SessionId.create());
+    }
+    cache.organizationFor(A);
+    await settle();
+
+    expect(readBeforeReplacement).toBe(false);
+    expect(call.mock.calls.filter(([, params]) => params.sessionId === A)).toHaveLength(1);
+  });
+
+  it('lazily revalidates observed views with one generation per name-only notice', async () => {
+    const stale = organization({ tasks: [{
+      taskId: 'TASK_A', role: 'primary', source: 'user', createdAt: 1, missing: false,
+      resolution: { resolvedFrom: 'worktree', root: '/wt/a', branch: null, searchedWorktrees: 1 },
+    }] });
+    call.mockResolvedValue(okRead(stale));
+    const views = [A, B, SessionId.create()].map(id => cache.organizationFor(id));
+    await settle();
+    call.mockClear();
+    cache.onWorktreeRemoved();
+    TestBed.tick();
+    await settle();
+    expect(call).not.toHaveBeenCalled();
+    expect(views[0]()).toBeNull();
+    expect(views[1]()).toBeNull();
+    await settle();
+    expect(call).toHaveBeenCalledTimes(2);
+    const generation = expect.any(String);
+    expect(call.mock.calls[0][1]).toMatchObject({ taskLinkRefreshGeneration: generation });
+    expect(call.mock.calls[1][1]).toEqual({ ...call.mock.calls[0][1], sessionId: B });
   });
 
   it('reads the loaded session:list row first, without an RPC call', async () => {

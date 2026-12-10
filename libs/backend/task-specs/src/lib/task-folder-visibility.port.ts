@@ -35,12 +35,19 @@ export interface ITaskFolderVisibility {
    * NEVER THROWS: when git cannot list the worktrees the result is
    * `{ listed: false, worktrees: [] }`, so a caller can tell "no other
    * worktree" apart from "could not check". `refresh: true` skips the cache
-   * once, for a worktree created after the cache filled.
+   * once, for a worktree created after the cache filled. A refresh generation
+   * also skips the cache and can share a scan already started for that notice.
    */
   describeWorktrees(
     workspaceRoot: string,
     options?: DescribeWorktreesOptions,
   ): Promise<WorktreeTaskFolders>;
+
+  /** Verify Git registration for a task read, using the repositories open in the host. */
+  verifyTaskRootRegistration?(
+    candidate: string,
+    openRoots: readonly string[],
+  ): Promise<'registered' | 'removed' | 'ordinary'>;
 
   /** Find a canonical checkout. `refresh: true` rechecks Git registration alone. */
   findWorktreeRegistration?(
@@ -54,6 +61,8 @@ export interface ITaskFolderVisibility {
 export interface DescribeWorktreesOptions {
   /** Bypass the cached answer even when it is still fresh. */
   readonly refresh?: boolean;
+  /** Bypass the cache and share an in-flight scan with requests from the same notice. */
+  readonly refreshGeneration?: string;
 }
 
 /** One registered worktree and the task folders on its disk. */
@@ -79,6 +88,8 @@ export interface WorktreeTaskFolders {
   /** `false` when `git worktree list` failed, so `worktrees` says nothing. */
   readonly listed: boolean;
   readonly worktrees: readonly WorktreeTaskFolderEntry[];
+  /** True when this inventory was reused from a previous call. */
+  readonly fromCache?: boolean;
 }
 
 /** DI token — defined beside the port (the `TASK_INDEX_NOTIFIER_TOKEN` pattern). */

@@ -4,6 +4,7 @@ import { TabManagerService } from '@ptah-extension/chat-state';
 import {
   AppStateManager,
   ClaudeRpcService,
+  ElectronLayoutService,
   FILE_LINK_OPENER,
   LoggingService,
   RpcResult,
@@ -180,7 +181,8 @@ describe('SessionTaskReader workspace identity', () => {
             }),
           },
         },
-        { provide: AppStateManager, useValue: { workspaceInfo: () => null } },
+        { provide: AppStateManager, useValue: { workspaceInfo: () => ({ path: workspace() }) } },
+        { provide: ElectronLayoutService, useValue: { workspaceFolders: () => [] } },
         { provide: VSCodeService, useValue: {} },
         { provide: TasksChangedFeed, useValue: { changes: () => null } },
         { provide: FILE_LINK_OPENER, useValue: { open } },
@@ -223,12 +225,14 @@ describe('SessionTaskReader workspace identity', () => {
     const opening = reader.openDocument('task.md');
     expect(rpc).toHaveBeenLastCalledWith(expect.anything(), 'tasks:readFolderMarkdown', {
       workspaceRoot: 'C:/second', taskId: 'TASK_1', file: 'task.md',
+      requireRegisteredTaskRoot: true,
     });
     reads[3](markdown('TASK_1', 'task.md'));
     await opening;
     expect(open).toHaveBeenCalledWith({
       path: 'C:/second/.ptah/specs/TASK_1/task.md',
       workspaceRoot: 'C:/second',
+      requireRegisteredTaskRoot: true,
       origin: undefined,
     });
   });
@@ -276,7 +280,8 @@ describe('SessionTaskReader organization cache', () => {
             }),
           },
         },
-        { provide: AppStateManager, useValue: { workspaceInfo: () => null } },
+        { provide: AppStateManager, useValue: { workspaceInfo: () => ({ path: 'C:/ws' }) } },
+        { provide: ElectronLayoutService, useValue: { workspaceFolders: () => [] } },
         { provide: VSCodeService, useValue: {} },
         { provide: TasksChangedFeed, useValue: { changes: () => null } },
         { provide: FILE_LINK_OPENER, useValue: { open: jest.fn() } },
@@ -401,7 +406,8 @@ describe('SessionTaskReader digest and documents', () => {
       { provide: TabManagerService, useValue: { findTabByIdAcrossWorkspaces: (id: string) => ({
         tab: { claudeSessionId: id === 'tab-a' ? 'session-a' : 'session-b' }, workspacePath: 'C:/ws',
       }) } },
-      { provide: AppStateManager, useValue: { workspaceInfo: () => null } },
+      { provide: AppStateManager, useValue: { workspaceInfo: () => ({ path: 'C:/ws' }) } },
+      { provide: ElectronLayoutService, useValue: { workspaceFolders: () => [] } },
       { provide: VSCodeService, useValue: {} },
       { provide: TasksChangedFeed, useValue: { changes } },
       { provide: FILE_LINK_OPENER, useValue: { open } },
@@ -423,6 +429,7 @@ describe('SessionTaskReader digest and documents', () => {
     expect(rpcCall).toHaveBeenCalledTimes(1);
     expect(rpcCall).toHaveBeenCalledWith(expect.anything(), 'tasks:getDigest', {
       workspaceRoot: 'C:/ws', taskId: 'TASK_A',
+      requireRegisteredTaskRoot: true,
     });
     expect(reader.state()).toEqual({
       status: 'ready',
@@ -516,7 +523,7 @@ describe('SessionTaskReader digest and documents', () => {
     take('tasks:getDigest').resolve(new RpcResult(false, undefined, 'Invalid task.md at C:/private/workspace', 'INVALID_PARAMS'));
     await settle();
     const listing = take('tasks:listFolderEntries');
-    expect(listing.params).toEqual({ workspaceRoot: 'C:/ws', taskId: 'TASK_A', directory: '' });
+    expect(listing.params).toEqual({ workspaceRoot: 'C:/ws', taskId: 'TASK_A', directory: '', requireRegisteredTaskRoot: true });
     listing.resolve(folderEntries([
       { name: 'task.md', kind: 'file' },
       { name: 'extra.md', kind: 'file' },
@@ -540,12 +547,13 @@ describe('SessionTaskReader digest and documents', () => {
 
     const opening = reader.openDocument('extra.md');
     const check = take('tasks:readFolderMarkdown');
-    expect(check.params).toEqual({ workspaceRoot: 'C:/ws', taskId: 'TASK_A', file: 'extra.md' });
+    expect(check.params).toEqual({ workspaceRoot: 'C:/ws', taskId: 'TASK_A', file: 'extra.md', requireRegisteredTaskRoot: true });
     expect(open).not.toHaveBeenCalled();
     check.resolve(markdown('TASK_A', 'extra.md'));
     await opening;
     expect(open).toHaveBeenCalledWith({
       path: 'C:/ws/.ptah/specs/TASK_A/extra.md', workspaceRoot: 'C:/ws', origin: undefined,
+      requireRegisteredTaskRoot: true,
     });
 
     reader.retry();
@@ -685,13 +693,13 @@ describe('SessionTaskReader digest and documents', () => {
       const opening = reader.openDocument(file, origin);
       expect(open).toHaveBeenCalledTimes(priorOpenCount);
       const check = take('tasks:readFolderMarkdown');
-      expect(check.params).toEqual({ workspaceRoot: 'C:/ws', taskId: 'TASK_A', file });
+      expect(check.params).toEqual({ workspaceRoot: 'C:/ws', taskId: 'TASK_A', file, requireRegisteredTaskRoot: true });
       check.resolve(markdown('TASK_A', file));
       await opening;
       expect(open).toHaveBeenCalledTimes(priorOpenCount + 1);
     }
     expect(open).toHaveBeenLastCalledWith({
-      path: 'C:/ws/.ptah/specs/TASK_A/implementation-plan.md', workspaceRoot: 'C:/ws', origin,
+      path: 'C:/ws/.ptah/specs/TASK_A/implementation-plan.md', workspaceRoot: 'C:/ws', origin, requireRegisteredTaskRoot: true,
     });
     expect(jest.mocked(rpcCall).mock.calls.map(([, method]) => method)).toEqual([
       'tasks:getDigest', 'tasks:readFolderMarkdown', 'tasks:readFolderMarkdown',
@@ -823,6 +831,7 @@ describe('SessionTaskReader resolved task root (TASK_2026_2412 0f-S1)', () => {
   let pending: Pending[];
   let reader: SessionTaskReader;
   let lead: WritableSignal<SessionTaskLinkSummary>;
+  let listed: WritableSignal<boolean>;
   let changes: WritableSignal<{ seq: number; change: Change } | null>;
   let open: jest.Mock;
 
@@ -833,6 +842,7 @@ describe('SessionTaskReader resolved task root (TASK_2026_2412 0f-S1)', () => {
   }
 
   let activeTab: WritableSignal<string | null>;
+  let tabRoot: WritableSignal<string>;
 
   function leadLink(fields: Partial<SessionTaskLinkSummary> = {}): SessionTaskLinkSummary {
     return { taskId: 'TASK_A', role: 'primary', source: 'user', createdAt: 1, missing: false, ...fields };
@@ -842,7 +852,9 @@ describe('SessionTaskReader resolved task root (TASK_2026_2412 0f-S1)', () => {
     jest.useFakeTimers();
     pending = [];
     lead = signal(leadLink({ resolution: worktreeResolution }));
+    listed = signal(true);
     activeTab = signal<string | null>('tab-a');
+    tabRoot = signal('C:/repo');
     changes = signal<{ seq: number; change: Change } | null>(null);
     open = jest.fn().mockResolvedValue(undefined);
     jest.mocked(rpcCall).mockClear().mockImplementation((_vscode, method, params) => new Promise(resolve => {
@@ -854,17 +866,20 @@ describe('SessionTaskReader resolved task root (TASK_2026_2412 0f-S1)', () => {
         provide: ChatStore,
         useValue: {
           organizationAvailable: () => true,
-          sessions: () => [{ id: 'session-a', organization: { tasks: [lead()] } }],
+          sessions: () => listed() ? [{ id: 'session-a', organization: { tasks: [lead()] } }] : [],
+          invalidateTaskLinkRows: () => listed.set(false),
         },
       },
-      { provide: LoggingService, useValue: { error: jest.fn() } },
+      { provide: ClaudeRpcService, useValue: { call: async () => okRead(organization({ tasks: [lead()] })) } },
+      { provide: LoggingService, useValue: { error: jest.fn(), warn: jest.fn() } },
       { provide: TabManagerService, useValue: {
         activeTabId: activeTab,
         findTabByIdAcrossWorkspaces: () => ({
-          tab: { claudeSessionId: 'session-a' }, workspacePath: 'C:/repo',
+          tab: { claudeSessionId: 'session-a' }, workspacePath: tabRoot(),
         }),
       } },
-      { provide: AppStateManager, useValue: { workspaceInfo: () => null } },
+      { provide: AppStateManager, useValue: { workspaceInfo: () => ({ path: 'C:/repo' }) } },
+      { provide: ElectronLayoutService, useValue: { workspaceFolders: () => [] } },
       { provide: VSCodeService, useValue: {} },
       { provide: TasksChangedFeed, useValue: { changes } },
       { provide: FILE_LINK_OPENER, useValue: { open } },
@@ -881,7 +896,7 @@ describe('SessionTaskReader resolved task root (TASK_2026_2412 0f-S1)', () => {
 
   it('reads the digest, previews and opens documents from the worktree that resolved the link', async () => {
     const digest = take('tasks:getDigest');
-    expect(digest.params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A' });
+    expect(digest.params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A', requireRegisteredTaskRoot: true });
     digest.resolve(ok({ digest: digestFor('TASK_A') }));
     await settle();
     expect(reader.state()).toMatchObject({
@@ -893,18 +908,19 @@ describe('SessionTaskReader resolved task root (TASK_2026_2412 0f-S1)', () => {
     // context.md is a known document, so the preview reads it as an artifact.
     expect(pending).toHaveLength(1);
     const read = pending.splice(0, 1)[0];
-    expect(read.params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A', file: 'context.md' });
+    expect(read.params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A', file: 'context.md', requireRegisteredTaskRoot: true });
     read.resolve(markdown('TASK_A', 'context.md'));
     await preview;
 
     const opening = reader.openDocument('context.md');
     const check = take('tasks:readFolderMarkdown');
-    expect(check.params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A', file: 'context.md' });
+    expect(check.params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A', file: 'context.md', requireRegisteredTaskRoot: true });
     check.resolve(markdown('TASK_A', 'context.md'));
     await opening;
     expect(open).toHaveBeenCalledWith({
       path: `${WORKTREE}/.ptah/specs/TASK_A/context.md`,
       workspaceRoot: WORKTREE,
+      requireRegisteredTaskRoot: true,
       origin: undefined,
     });
   });
@@ -925,8 +941,54 @@ describe('SessionTaskReader resolved task root (TASK_2026_2412 0f-S1)', () => {
     expect(open).toHaveBeenCalledWith({
       path: 'D:\\wt\\feature\\.ptah\\specs\\TASK_A\\context.md',
       workspaceRoot: root,
+      requireRegisteredTaskRoot: true,
       origin: undefined,
     });
+  });
+
+  it('requires current registration on initial mount and Retry before the first poll', async () => {
+    const rejected = { success: false, error: 'Workspace root is no longer registered' };
+    for (const retry of [false, true]) {
+      if (retry) reader.retry();
+      const digest = take('tasks:getDigest');
+      expect(digest.params).toEqual({
+        workspaceRoot: WORKTREE, taskId: 'TASK_A', requireRegisteredTaskRoot: true,
+      });
+      digest.resolve(rejected);
+      await settle();
+      const listing = take('tasks:listFolderEntries');
+      expect(listing.params).toEqual({
+        workspaceRoot: WORKTREE, taskId: 'TASK_A', directory: '', requireRegisteredTaskRoot: true,
+      });
+      listing.resolve(rejected);
+      await settle();
+      expect(reader.state()).toMatchObject({ status: 'error', data: { task: null, documents: [] } });
+    }
+    expect(pending).toHaveLength(0);
+  });
+
+  it('requires current registration for direct preview and Open before the first poll', async () => {
+    take('tasks:getDigest').resolve(ok({ digest: digestFor('TASK_A') }));
+    await settle();
+    const first = reader.previewDocument('context.md');
+    take('tasks:getArtifact').resolve(markdown('TASK_A', 'context.md'));
+    await first;
+    expect(reader.preview()?.status).toBe('ready');
+
+    reader.closePreview();
+    const preview = reader.previewDocument('context.md');
+    const opening = reader.openDocument('context.md');
+    for (const method of ['tasks:getArtifact', 'tasks:readFolderMarkdown']) {
+      const read = take(method);
+      expect(read.params).toEqual({
+        workspaceRoot: WORKTREE, taskId: 'TASK_A', file: 'context.md', requireRegisteredTaskRoot: true,
+      });
+      read.resolve({ success: false, error: 'Workspace root is no longer registered' });
+    }
+    await Promise.all([preview, opening]);
+    expect(reader.preview()).toMatchObject({ status: 'error', reason: 'unavailable' });
+    expect(reader.openError()).toEqual({ file: 'context.md', reason: 'unavailable' });
+    expect(open).not.toHaveBeenCalled();
   });
 
   it('ignores the old root\'s digest when it resolves after the root changed', async () => {
@@ -941,7 +1003,7 @@ describe('SessionTaskReader resolved task root (TASK_2026_2412 0f-S1)', () => {
     expect(reader.state()).toMatchObject({ status: 'loading', data: { digest: null } });
 
     const next = take('tasks:getDigest');
-    expect(next.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A' });
+    expect(next.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A', requireRegisteredTaskRoot: true });
     next.resolve(ok({ digest: digestFor('TASK_A') }));
     await settle();
     expect(reader.state()?.status).toBe('ready');
@@ -955,6 +1017,49 @@ describe('SessionTaskReader resolved task root (TASK_2026_2412 0f-S1)', () => {
     TestBed.tick();
     expect(pending).toHaveLength(0);
   });
+
+  it('keeps an unlisted inspector and its preview mounted through 65 cache lookups', async () => {
+    take('tasks:getDigest').resolve(ok({ digest: digestFor('TASK_A') }));
+    await settle();
+    listed.set(false);
+    TestBed.tick();
+    jest.runAllTicks();
+    await settle();
+    TestBed.tick();
+
+    take('tasks:getDigest').resolve(ok({ digest: digestFor('TASK_A') }));
+    await settle();
+    const showing = reader.previewDocument('context.md');
+    take('tasks:getArtifact').resolve(markdown('TASK_A', 'context.md'));
+    await showing;
+    const cache = TestBed.inject(SessionOrganizationCache);
+    const view = cache.organizationFor('session-a');
+    for (let i = 0; i < 65; i++) cache.organizationFor(`other-${i}`);
+    TestBed.tick();
+    expect(cache.organizationFor('session-a')).toBe(view);
+    expect(reader.state()?.status).toBe('ready');
+    expect(reader.preview()).toMatchObject({ file: 'context.md', status: 'ready' });
+    expect(pending).toHaveLength(0);
+  });
+
+  it.each(['C:/repo-junction', 'c:/REPO'])(
+    'dispatches a legacy fallback for %s through guarded host admission',
+    async root => {
+      take('tasks:getDigest').resolve(ok({ digest: digestFor('TASK_A') }));
+      await settle();
+      tabRoot.set(root);
+      lead.set(leadLink());
+      reader.bind(signal('tab-b'));
+      TestBed.tick();
+      const read = take('tasks:getDigest');
+      expect(read.params).toEqual({
+        workspaceRoot: root, taskId: 'TASK_A', requireRegisteredTaskRoot: true,
+      });
+      read.resolve(ok({ digest: digestFor('TASK_A') }));
+      await settle();
+      expect(reader.state()?.status).toBe('ready');
+    },
+  );
 
   describe('worktree refresh without tasks:changed (design D18)', () => {
     const MAIN: SessionTaskLinkResolution = {
@@ -972,17 +1077,16 @@ describe('SessionTaskReader resolved task root (TASK_2026_2412 0f-S1)', () => {
       jest.advanceTimersByTime(WORKTREE_REFRESH_MS - 1);
       expect(pending).toHaveLength(0);
       jest.advanceTimersByTime(1);
+      await settle();
       const poll = take('tasks:getDigest');
-      expect(poll.params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A' });
+      expect(poll.params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A', requireRegisteredTaskRoot: true });
       expect(reader.state()?.status).toBe('ready');
       poll.resolve(ok({ digest: digestFor('TASK_A', { entryCount: 7 }) }));
       await settle();
       expect(reader.state()?.data?.digest?.entryCount).toBe(7);
     });
 
-    // PR #1697 review: `tasks:changed` drops cached previews and reloads the
-    // open one; a worktree refresh must do the same, without flashing loading.
-    it('reloads the open preview and drops cached previews on a worktree refresh', async () => {
+    it('reloads the open preview without flashing loading on a worktree refresh', async () => {
       await ready();
       const first = reader.previewDocument('context.md');
       take('tasks:getArtifact').resolve(markdown('TASK_A', 'context.md', 'ready', 'Version A'));
@@ -990,21 +1094,166 @@ describe('SessionTaskReader resolved task root (TASK_2026_2412 0f-S1)', () => {
       expect(reader.preview()).toEqual({ file: 'context.md', status: 'ready', content: 'Version A' });
 
       jest.advanceTimersByTime(WORKTREE_REFRESH_MS);
+      await settle();
       const reload = take('tasks:getArtifact');
-      expect(reload.params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A', file: 'context.md' });
+      expect(reload.params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A', file: 'context.md', requireRegisteredTaskRoot: true });
       // The shown excerpt stays while the background reload runs.
       expect(reader.preview()).toEqual({ file: 'context.md', status: 'ready', content: 'Version A' });
       reload.resolve(markdown('TASK_A', 'context.md', 'ready', 'Version B'));
       take('tasks:getDigest').resolve(ok({ digest: digestFor('TASK_A') }));
       await settle();
       expect(reader.preview()).toEqual({ file: 'context.md', status: 'ready', content: 'Version B' });
-
-      // Reopening serves the refreshed excerpt, not the pre-refresh cache.
-      reader.closePreview();
-      await reader.previewDocument('context.md');
-      expect(pending).toHaveLength(0);
-      expect(reader.preview()).toEqual({ file: 'context.md', status: 'ready', content: 'Version B' });
     });
+
+    it('re-resolves a silently removed worktree before the next poll reads task files', async () => {
+      await ready();
+      jest.spyOn(TestBed.inject(ClaudeRpcService), 'call').mockResolvedValueOnce(
+        okRead(organization({ tasks: [leadLink({ resolution: MAIN })] })),
+      );
+      jest.advanceTimersByTime(WORKTREE_REFRESH_MS);
+      await settle();
+      TestBed.tick();
+      expect(take('tasks:getDigest').params).toEqual({ workspaceRoot: MAIN.root, taskId: 'TASK_A', requireRegisteredTaskRoot: true });
+      expect(pending).toHaveLength(0);
+    });
+
+    it('requires registration at digest dispatch after the poll resolves the worktree', async () => {
+      await ready();
+      const refresh = jest.spyOn(TestBed.inject(ClaudeRpcService), 'call');
+      jest.advanceTimersByTime(WORKTREE_REFRESH_MS);
+      await settle();
+      expect(refresh).toHaveBeenCalledTimes(1);
+      const digest = take('tasks:getDigest');
+      expect(digest.params).toEqual({
+        workspaceRoot: WORKTREE, taskId: 'TASK_A', requireRegisteredTaskRoot: true,
+      });
+      digest.resolve({ success: false, error: 'Workspace root is no longer registered' });
+      await settle();
+      expect(reader.state()?.status).toBe('error');
+      expect(pending).toHaveLength(0);
+    });
+
+    it.each([true, false])('skips file reads for a stale tab after a fresh result with missing=%s', async (missing) => {
+      tabRoot.set(WORKTREE);
+      await ready();
+      const showing = reader.previewDocument('context.md');
+      take('tasks:getArtifact').resolve(markdown('TASK_A', 'context.md'));
+      await showing;
+      jest.spyOn(TestBed.inject(ClaudeRpcService), 'call').mockResolvedValueOnce(
+        okRead(organization({ tasks: [leadLink({ missing })] })),
+      );
+
+      jest.advanceTimersByTime(WORKTREE_REFRESH_MS);
+      await settle();
+      TestBed.tick();
+      expect(reader.state()).toMatchObject({
+        status: 'unknown',
+        data: { lead: { missing, resolution: null }, digest: null, documents: [] },
+      });
+      expect(reader.preview()).toBeNull();
+      reader.retry();
+      await reader.previewDocument('context.md');
+      await reader.openDocument('context.md');
+      expect(open).not.toHaveBeenCalled();
+      expect(pending).toHaveLength(0);
+    });
+
+    it('settles Re-check without a digest or listing when the stale tab has no resolved root', async () => {
+      tabRoot.set(WORKTREE);
+      await ready();
+      jest.spyOn(TestBed.inject(ClaudeRpcService), 'call').mockResolvedValueOnce(
+        okRead(organization({ tasks: [leadLink({ missing: true })] })),
+      );
+      expect(await reader.recheck()).toBe('confirmed-missing');
+      TestBed.tick();
+      expect(reader.state()).toMatchObject({ status: 'unknown', data: { digest: null, documents: [] } });
+      expect(pending).toHaveLength(0);
+    });
+
+    it.each([
+      ['unresolved', {}],
+      ['main-worktrees-unchecked', { resolution: { ...MAIN, resolvedFrom: 'main-worktrees-unchecked' } }],
+    ] as const)(
+      'automatically recovers from an inconclusive worktree lookup (%s)',
+      async (_kind, fields) => {
+        tabRoot.set(WORKTREE);
+        await ready();
+        const refresh = jest.spyOn(TestBed.inject(ClaudeRpcService), 'call')
+          .mockResolvedValueOnce(okRead(organization({ tasks: [leadLink(fields)] })));
+
+        jest.advanceTimersByTime(WORKTREE_REFRESH_MS);
+        await settle();
+        TestBed.tick();
+        expect(reader.state()).toMatchObject({ status: 'unknown', data: { digest: null } });
+        expect(pending).toHaveLength(0);
+
+        jest.advanceTimersByTime(WORKTREE_REFRESH_MS);
+        expect(refresh).toHaveBeenCalledTimes(1);
+        jest.advanceTimersByTime(WORKTREE_REFRESH_MS);
+        await settle();
+        TestBed.tick();
+        expect(refresh).toHaveBeenCalledTimes(2);
+        await ready();
+      },
+    );
+
+    it('retries an inconclusive lookup after the removal notice briefly clears the row', async () => {
+      tabRoot.set(WORKTREE);
+      await ready();
+      const refresh = jest.spyOn(TestBed.inject(ClaudeRpcService), 'call')
+        .mockResolvedValueOnce(okRead(organization({ tasks: [leadLink()] })));
+      TestBed.inject(SessionOrganizationCache).onWorktreeRemoved(WORKTREE);
+      TestBed.tick();
+      expect(reader.link()).toBeNull();
+      jest.runAllTicks();
+      await settle();
+      TestBed.tick();
+      expect(reader.state()?.status).toBe('unknown');
+      expect(pending).toHaveLength(0);
+      jest.advanceTimersByTime(WORKTREE_REFRESH_MS * 2);
+      await settle();
+      TestBed.tick();
+      expect(refresh).toHaveBeenCalledTimes(2);
+      await ready();
+    });
+
+    it.each(['recovered', 'unlinked'])(
+      'retries a rejected removal refresh without a list update until %s',
+      async outcome => {
+        await ready();
+        const refresh = jest.spyOn(TestBed.inject(ClaudeRpcService), 'call')
+          .mockRejectedValueOnce(new Error('Host temporarily unavailable'))
+          .mockResolvedValueOnce(okRead(organization({
+            tasks: outcome === 'recovered' ? [lead()] : [],
+          })));
+
+        TestBed.inject(SessionOrganizationCache).onWorktreeRemoved('C:/worktree-junction');
+        TestBed.tick();
+        jest.runAllTicks();
+        await settle();
+        TestBed.tick();
+        expect(reader.link()).toBeNull();
+        expect(reader.state()).toMatchObject({
+          status: 'unknown',
+          data: { lead: { taskId: 'TASK_A', resolution: null }, digest: null, documents: [] },
+        });
+        expect(pending).toHaveLength(0);
+        expect(refresh).toHaveBeenCalledTimes(1);
+
+        jest.advanceTimersByTime(WORKTREE_REFRESH_MS * 2);
+        await settle();
+        TestBed.tick();
+        expect(refresh).toHaveBeenCalledTimes(2);
+        if (outcome === 'recovered') {
+          await ready();
+        } else {
+          expect(reader.state()).toBeNull();
+          jest.advanceTimersByTime(WORKTREE_REFRESH_MS * 4);
+          expect(refresh).toHaveBeenCalledTimes(2);
+          expect(pending).toHaveLength(0);
+        }
+      },
+    );
 
     it('stops the period when the resolution leaves the worktree', async () => {
       await ready();
@@ -1031,7 +1280,8 @@ describe('SessionTaskReader resolved task root (TASK_2026_2412 0f-S1)', () => {
       expect(pending).toHaveLength(0);
       activeTab.set('tab-a');
       TestBed.tick();
-      expect(take('tasks:getDigest').params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A' });
+      await settle();
+      expect(take('tasks:getDigest').params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A', requireRegisteredTaskRoot: true });
     });
 
     it('re-reads when the window becomes visible', async () => {
@@ -1039,7 +1289,8 @@ describe('SessionTaskReader resolved task root (TASK_2026_2412 0f-S1)', () => {
       const visibility = jest.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
       try {
         document.dispatchEvent(new Event('visibilitychange'));
-        expect(take('tasks:getDigest').params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A' });
+        await settle();
+        expect(take('tasks:getDigest').params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A', requireRegisteredTaskRoot: true });
       } finally {
         visibility.mockRestore();
       }
@@ -1067,6 +1318,7 @@ describe('SessionTaskReader resolved task root (TASK_2026_2412 0f-S1)', () => {
     await settle();
     expect(take('tasks:listFolderEntries').params).toEqual({
       workspaceRoot: WORKTREE, taskId: 'TASK_A', directory: '',
+      requireRegisteredTaskRoot: true,
     });
   });
 
@@ -1081,7 +1333,7 @@ describe('SessionTaskReader resolved task root (TASK_2026_2412 0f-S1)', () => {
     changes.set({ seq: 2, change: { workspaceRoot: WORKTREE } });
     TestBed.tick();
     jest.advanceTimersByTime(300);
-    expect(take('tasks:getDigest').params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A' });
+    expect(take('tasks:getDigest').params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A', requireRegisteredTaskRoot: true });
   });
 
   it('re-reads from the main checkout when the worktree is removed, and shows the new resolution', async () => {
@@ -1092,7 +1344,7 @@ describe('SessionTaskReader resolved task root (TASK_2026_2412 0f-S1)', () => {
     };
     lead.set(leadLink({ resolution: removed }));
     TestBed.tick();
-    expect(take('tasks:getDigest').params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A' });
+    expect(take('tasks:getDigest').params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A', requireRegisteredTaskRoot: true });
     expect(reader.state()?.data?.lead.resolution).toEqual(removed);
   });
 
@@ -1112,23 +1364,15 @@ describe('SessionTaskReader resolved task root (TASK_2026_2412 0f-S1)', () => {
     expect(reader.state()?.data?.lead.resolution?.resolvedFrom).toBe('main-worktree-removed');
   });
 
-  it('marks the lead missing only when the host says so, reading the tab workspace', async () => {
+  it('shows a confirmed miss after the previous checkout disappears without another file read', async () => {
     take('tasks:getDigest').resolve(ok({ digest: digestFor('TASK_A') }));
     await settle();
     lead.set(leadLink({ missing: true }));
     TestBed.tick();
-    const digest = take('tasks:getDigest');
-    expect(digest.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A' });
-    digest.resolve(ok({ digest: null }));
-    await settle();
-    take('tasks:listFolderEntries').resolve(ok({
-      taskId: 'TASK_A', directory: '', state: 'missing', entries: [],
-    } satisfies TasksListFolderEntriesResult));
-    await settle();
     expect(reader.state()).toMatchObject({
-      status: 'unknown',
-      data: { lead: { missing: true, resolution: null }, nullDigestOutcome: 'listing-missing' },
+      status: 'unknown', data: { lead: { missing: true, resolution: null } },
     });
+    expect(pending).toHaveLength(0);
   });
 });
 
@@ -1237,7 +1481,8 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
             }),
           },
         },
-        { provide: AppStateManager, useValue: { workspaceInfo: () => null } },
+        { provide: AppStateManager, useValue: { workspaceInfo: () => ({ path: 'C:/repo' }) } },
+        { provide: ElectronLayoutService, useValue: { workspaceFolders: () => [] } },
         { provide: VSCodeService, useValue: {} },
         { provide: TasksChangedFeed, useValue: { changes } },
         { provide: FILE_LINK_OPENER, useValue: { open } },
@@ -1271,7 +1516,7 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
     // Exactly one forced digest read against the same root.
     expect(pending.filter((p) => p.method === 'tasks:getDigest')).toHaveLength(1);
     const forced = take('tasks:getDigest');
-    expect(forced.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A' });
+    expect(forced.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A', requireRegisteredTaskRoot: true });
     forced.resolve(ok({ digest: digestFor('TASK_A') }));
     const outcome = await rechecking;
 
@@ -1281,7 +1526,10 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
     expect(pending).toHaveLength(0);
   });
 
-  it('runs exactly one digest read on the new root when recheck moves the link', async () => {
+  it.each([0, 65])('reads the new Re-check root after viewing %i other sessions', async (count) => {
+    const others = Array.from({ length: count }, (_, i) => sessionRow('other-' + i, []));
+    sessions.update(rows => [...rows, ...others]);
+    for (const other of others) cache.organizationFor(other.id);
     take('tasks:getDigest').resolve(ok({ digest: null }));
     await settle();
     take('tasks:listFolderEntries').resolve(ok({
@@ -1305,7 +1553,7 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
     // Even after Angular effects run, only one digest RPC targets the new root.
     expect(pending.filter((p) => p.method === 'tasks:getDigest')).toHaveLength(1);
     const forced = take('tasks:getDigest');
-    expect(forced.params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A' });
+    expect(forced.params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A', requireRegisteredTaskRoot: true });
     forced.resolve(ok({ digest: digestFor('TASK_A') }));
     expect(await rechecking).toBe('loaded');
     expect(reader.rechecking()).toBe(false);
@@ -1354,7 +1602,7 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
     // The pushed link triggers a read on OTHER_WORKTREE and clears rechecking.
     expect(reader.rechecking()).toBe(false);
     const pushedRead = take('tasks:getDigest');
-    expect(pushedRead.params).toEqual({ workspaceRoot: OTHER_WORKTREE, taskId: 'TASK_A' });
+    expect(pushedRead.params).toEqual({ workspaceRoot: OTHER_WORKTREE, taskId: 'TASK_A', requireRegisteredTaskRoot: true });
     pushedRead.resolve(ok({ digest: digestFor('TASK_A', { entryCount: 19 }) }));
     await settle();
 
@@ -1399,7 +1647,7 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
     TestBed.tick();
     expect(reader.rechecking()).toBe(false);
     const tabBRead = take('tasks:getDigest');
-    expect(tabBRead.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_B' });
+    expect(tabBRead.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_B', requireRegisteredTaskRoot: true });
 
     tabId.set('tab-a');
     TestBed.tick();
@@ -1408,7 +1656,7 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
 
     // Normal read for tab-a after returning.
     const returnedRead = take('tasks:getDigest');
-    expect(returnedRead.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A' });
+    expect(returnedRead.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A', requireRegisteredTaskRoot: true });
     returnedRead.resolve(ok({ digest: digestFor('TASK_A', { entryCount: 8 }) }));
     await settle();
     expect(pending).toHaveLength(0);
@@ -1452,7 +1700,7 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
 
     expect(pending.filter((p) => p.method === 'tasks:getDigest')).toHaveLength(1);
     const forced = take('tasks:getDigest');
-    expect(forced.params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A' });
+    expect(forced.params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A', requireRegisteredTaskRoot: true });
     forced.resolve(ok({ digest: digestFor('TASK_A', { entryCount: 5 }) }));
     expect(await rechecking).toBe('loaded');
     expect(reader.rechecking()).toBe(false);
@@ -1485,7 +1733,7 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
     await settle();
 
     const forced = take('tasks:getDigest');
-    expect(forced.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A' });
+    expect(forced.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A', requireRegisteredTaskRoot: true });
     forced.resolve(ok({ digest: digestFor('TASK_A') }));
     expect(await rechecking).toBe('loaded');
     expect(reader.rechecking()).toBe(false);
@@ -1523,12 +1771,12 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
     take('tasks:getDigest').resolve(ok({ digest: null }));
     await settle();
     const wtDigest = take('tasks:getDigest');
-    expect(wtDigest.params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A' });
+    expect(wtDigest.params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A', requireRegisteredTaskRoot: true });
     wtDigest.resolve(ok({ digest: null }));
     await settle();
 
     const listing = take('tasks:listFolderEntries');
-    expect(listing.params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A', directory: '' });
+    expect(listing.params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A', directory: '', requireRegisteredTaskRoot: true });
     listing.resolve(ok({
       taskId: 'TASK_A',
       directory: '',
@@ -1555,7 +1803,7 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
     // Preview works on the resolved worktree root.
     const previewing = reader.previewDocument('notes.md');
     const previewCall = take('tasks:readFolderMarkdown');
-    expect(previewCall.params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A', file: 'notes.md' });
+    expect(previewCall.params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A', file: 'notes.md', requireRegisteredTaskRoot: true });
     previewCall.resolve(markdown('TASK_A', 'notes.md', 'ready', '# Notes\nBody'));
     await previewing;
     expect(reader.preview()).toEqual({ file: 'notes.md', status: 'ready', content: '# Notes\nBody' });
@@ -1563,7 +1811,7 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
     // Open verifies via tasks:readFolderMarkdown and exercises the real opener on WORKTREE.
     const opening = reader.openDocument('notes.md');
     const verifyCall = take('tasks:readFolderMarkdown');
-    expect(verifyCall.params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A', file: 'notes.md' });
+    expect(verifyCall.params).toEqual({ workspaceRoot: WORKTREE, taskId: 'TASK_A', file: 'notes.md', requireRegisteredTaskRoot: true });
     verifyCall.resolve(markdown('TASK_A', 'notes.md', 'ready', '# Notes\nBody'));
     await opening;
 
@@ -1571,6 +1819,7 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
     expect(open).toHaveBeenCalledWith({
       path: `${WORKTREE}/.ptah/specs/TASK_A/notes.md`,
       workspaceRoot: WORKTREE,
+      requireRegisteredTaskRoot: true,
       origin: undefined,
     });
   });
@@ -1607,6 +1856,7 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
     expect(open).toHaveBeenCalledWith({
       path: 'C:/repo/.ptah/specs/TASK_A/context.md',
       workspaceRoot: 'C:/repo',
+      requireRegisteredTaskRoot: true,
       origin: undefined,
     });
   });
@@ -1714,7 +1964,7 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
     await settle();
     expect(pending.filter((p) => p.method === 'tasks:getDigest')).toHaveLength(1);
     const forced = take('tasks:getDigest');
-    expect(forced.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A' });
+    expect(forced.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A', requireRegisteredTaskRoot: true });
 
     // Forced digest settles FIRST with fresh data.
     forced.resolve(ok({ digest: digestFor('TASK_A', { entryCount: 42 }) }));
@@ -1778,7 +2028,7 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
     // Queued live update drained in background (card remains unknown, not stuck loading).
     expect(pending.filter((p) => p.method === 'tasks:getDigest')).toHaveLength(1);
     const drained = take('tasks:getDigest');
-    expect(drained.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A' });
+    expect(drained.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A', requireRegisteredTaskRoot: true });
 
     // Late pre-click foreground read settles -> dropped silently.
     preClickRead.resolve(ok({ digest: digestFor('TASK_A', { entryCount: 99 }) }));
@@ -1840,7 +2090,7 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
 
     expect(pending.filter((p) => p.method === 'tasks:getDigest')).toHaveLength(1);
     const drained = take('tasks:getDigest');
-    expect(drained.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A' });
+    expect(drained.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A', requireRegisteredTaskRoot: true });
     drained.resolve(ok({ digest: digestFor('TASK_A', { entryCount: 12 }) }));
     await settle();
     expect(reader.state()?.status).toBe('ready');
@@ -1892,7 +2142,7 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
     TestBed.tick();
     expect(pending.filter((p) => p.method === 'tasks:getDigest')).toHaveLength(1);
     const nextRead = take('tasks:getDigest');
-    expect(nextRead.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A' });
+    expect(nextRead.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A', requireRegisteredTaskRoot: true });
     nextRead.resolve(ok({ digest: digestFor('TASK_A', { entryCount: 16 }) }));
     await settle();
     expect(reader.state()?.data?.digest?.entryCount).toBe(16);
@@ -2027,7 +2277,7 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
     await settle();
     expect(pending.filter((p) => p.method === 'tasks:getDigest')).toHaveLength(1);
     const forced = take('tasks:getDigest');
-    expect(forced.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A' });
+    expect(forced.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A', requireRegisteredTaskRoot: true });
 
     forced.resolve(ok({ digest: digestFor('TASK_A', { entryCount: 55 }) }));
     expect(await rechecking).toBe('loaded');
@@ -2054,7 +2304,7 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
     await settle();
     expect(reader.rechecking()).toBe(true);
     const forcedOld = take('tasks:getDigest');
-    expect(forcedOld.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A' });
+    expect(forcedOld.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A', requireRegisteredTaskRoot: true });
 
     // While the forced digest is pending — BEFORE Angular effects flush — a list update
     // changes the digest root to OTHER_WORKTREE (with missing: true on the new lead).
@@ -2088,7 +2338,7 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
     TestBed.tick();
     expect(pending.filter((p) => p.method === 'tasks:getDigest')).toHaveLength(1);
     const nextRootRead = take('tasks:getDigest');
-    expect(nextRootRead.params).toEqual({ workspaceRoot: OTHER_WORKTREE, taskId: 'TASK_A' });
+    expect(nextRootRead.params).toEqual({ workspaceRoot: OTHER_WORKTREE, taskId: 'TASK_A', requireRegisteredTaskRoot: true });
     nextRootRead.resolve(ok({ digest: digestFor('TASK_A', { entryCount: 19 }) }));
     await settle();
     expect(reader.state()?.status).toBe('ready');
@@ -2110,7 +2360,7 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
     const rechecking = reader.recheck();
     await settle();
     const forced = take('tasks:getDigest');
-    expect(forced.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A' });
+    expect(forced.params).toEqual({ workspaceRoot: 'C:/repo', taskId: 'TASK_A', requireRegisteredTaskRoot: true });
 
     // Let the forced read publish "ready" on C:/repo, and stop in the
     // microtask gap before the Re-check continuation clears `rechecking`.
@@ -2148,7 +2398,7 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
 
     TestBed.tick();
     const next = take('tasks:getDigest');
-    expect(next.params).toEqual({ workspaceRoot: OTHER_WORKTREE, taskId: 'TASK_A' });
+    expect(next.params).toEqual({ workspaceRoot: OTHER_WORKTREE, taskId: 'TASK_A', requireRegisteredTaskRoot: true });
   });
 
   it('marks the Re-check target current when nothing moves (r3 F5)', async () => {
@@ -2272,6 +2522,7 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
       workspaceRoot: 'C:/repo',
       taskId: 'TASK_A',
       file: 'context.md',
+      requireRegisteredTaskRoot: true,
     });
 
     // Click Re-check on the same target while verification is still pending.
@@ -2288,6 +2539,7 @@ describe('SessionTaskReader recheck, carrierless and display metadata (TASK_2026
     expect(open).toHaveBeenCalledWith({
       path: 'C:/repo/.ptah/specs/TASK_A/context.md',
       workspaceRoot: 'C:/repo',
+      requireRegisteredTaskRoot: true,
       origin: undefined,
     });
 

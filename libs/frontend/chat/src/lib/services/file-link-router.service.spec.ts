@@ -240,6 +240,27 @@ describe('FileLinkRouterService', () => {
   });
 
   describe('Electron branch', () => {
+    it('routes guarded task documents to the Electron dock', async () => {
+      const router = configure();
+      const dock = registerDock('tab-1');
+      const root = 'D:/tasks-worktree';
+      const path = `${root}/.ptah/specs/TASK_A/context.md`;
+
+      await router.open({
+        path,
+        workspaceRoot: root,
+        requireRegisteredTaskRoot: true,
+      });
+
+      expect(mockRpcCall).not.toHaveBeenCalled();
+      expect(dock.tab('tab-1').files).toMatchObject([{
+        kind: 'markdown-file',
+        path,
+        workspaceRoot: root,
+        requireRegisteredTaskRoot: true,
+      }]);
+    });
+
     it('opens the file in the display dock, read-only, and never reveals the Git panel', async () => {
       const router = configure();
       const dock = registerDock('tab-1');
@@ -334,6 +355,17 @@ describe('FileLinkRouterService', () => {
         workspaceRoot: 'D:/ws-1',
       });
       expect(mockOpenFile).not.toHaveBeenCalled();
+    });
+
+    it('forwards guarded task Open and its explicit root to VS Code', async () => {
+      const router = configure();
+      const path = 'D:/wt/.ptah/specs/TASK_A/context.md';
+      await router.open({ path, workspaceRoot: 'D:/wt', requireRegisteredTaskRoot: true });
+
+      expect(mockRpcCall).toHaveBeenCalledWith(
+        expect.anything(), 'file:open',
+        expect.objectContaining({ path, workspaceRoot: 'D:/wt', requireRegisteredTaskRoot: true }),
+      );
     });
 
     it('rejects with the host reason when the RPC refuses the path', async () => {

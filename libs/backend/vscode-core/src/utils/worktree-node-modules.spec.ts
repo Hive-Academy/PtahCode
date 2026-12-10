@@ -9,6 +9,7 @@ import {
   unlinkWorktreeNodeModules,
 } from './worktree-node-modules';
 import { readPendingWorktreeCheckout } from './worktree-mutation';
+import { isWorktreeBeingRemoved, knownWorktreeOwner, worktreeRemovalEpoch } from './worktree-registration';
 import type { GitWriteRunner } from '../services/git/git-write-lock';
 
 let root: string;
@@ -157,12 +158,15 @@ it('leaves the managed dependency link intact when the checkout is dirty', async
 });
 
 it('allows unforced removal when only the verified dependency link is untracked', async () => {
+  const before = worktreeRemovalEpoch();
   await fs.mkdir(source);
   await linkWorktreeNodeModules(root, child, run);
   const clean: GitWriteRunner = async (args, cwd, options) => {
     if (args[0] === 'rev-parse') return { stdout: root, stderr: '', exitCode: 0 };
     if (args[0] === 'status') return { stdout: '?? node_modules\0', stderr: '', exitCode: 0 };
     if (args[1] === 'remove') {
+      expect(isWorktreeBeingRemoved(child)).toBe(true);
+      expect(worktreeRemovalEpoch()).toBeGreaterThan(before);
       await expect(fs.lstat(leaf)).rejects.toMatchObject({ code: 'ENOENT' });
       return { stdout: '', stderr: '', exitCode: 0 };
     }
@@ -170,6 +174,9 @@ it('allows unforced removal when only the verified dependency link is untracked'
   };
   await expect(removeManagedWorktree(root, child, false, clean))
     .resolves.toMatchObject({ status: 'removed' });
+  expect(isWorktreeBeingRemoved(child)).toBe(false);
+  expect(worktreeRemovalEpoch()).toBe(before + 2);
+  expect(knownWorktreeOwner(child)).toBe(root);
 });
 
 it.each([

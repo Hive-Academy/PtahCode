@@ -168,6 +168,7 @@ export class ChatMessageHandler implements MessageHandler {
     MESSAGE_TYPES.PERMISSION_PROMPT_CANCELLED,
     MESSAGE_TYPES.PERMISSION_SESSION_CLEANUP,
     MESSAGE_TYPES.SESSION_METADATA_CHANGED,
+    'git:worktreeChanged',
     MESSAGE_TYPES.SESSION_ORGANIZATION_CHANGED,
     MESSAGE_TYPES.SESSION_COMPACTION_COMPLETE,
     MESSAGE_TYPES.SESSION_TURN_ENDED,
@@ -232,6 +233,15 @@ export class ChatMessageHandler implements MessageHandler {
       case MESSAGE_TYPES.SESSION_METADATA_CHANGED:
         this.handleSessionMetadataChanged();
         break;
+      // Worktree notices may carry just a name.
+      case 'git:worktreeChanged': {
+        const payload = message.payload as { action?: string; success?: boolean; path?: unknown } | undefined;
+        if (payload?.action === 'removed' && payload.success !== false) {
+          this.organizationCache.onWorktreeRemoved(typeof payload.path === 'string' ? payload.path : undefined);
+          this.handleSessionMetadataChanged();
+        }
+        break;
+      }
       // Organization pushes carry ids only; they share the debounced
       // session-list refresh (TASK_2026_580), and the organization editor
       // re-reads a session it shows from outside the loaded list

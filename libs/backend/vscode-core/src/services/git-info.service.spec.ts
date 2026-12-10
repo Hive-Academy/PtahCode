@@ -106,6 +106,7 @@ import {
 } from '../utils/exec-git';
 import { STAGED_PATCH_TRUNCATED_NOTE } from './git/git-staged-patch.reader';
 import { GIT_DIFF_MAX_SIDE_BYTES } from '@ptah-extension/shared';
+import { knownWorktreeOwner } from '../utils/worktree-registration';
 
 // ---------------------------------------------------------------------------
 // Minimal logger double
@@ -231,6 +232,21 @@ describe('GitInfoService — new git methods (TASK_2026_111)', () => {
     });
 
     const fixtureDirectories: string[] = [];
+
+    it('retains Git-panel provenance when a listed checkout is removed and recreated', async () => {
+      const main = await realpath(await mkdtemp(path.join(os.tmpdir(), 'ptah-panel-')));
+      const child = path.join(main, 'checkout');
+      fixtureDirectories.push(main, child);
+      mkdirSync(child);
+      mockSpawn.mockImplementation(() => makeSpawnResult({
+        stdout: [main, child].map(entry => `worktree ${entry}\0\0`).join(''),
+        exitCode: 0,
+      }));
+      await service.getWorktrees(main);
+      await rmdir(child);
+      mkdirSync(child);
+      expect(knownWorktreeOwner(await realpath(child))).toBe(main);
+    });
 
     afterEach(async () => {
       for (const directory of fixtureDirectories.splice(0).reverse()) {

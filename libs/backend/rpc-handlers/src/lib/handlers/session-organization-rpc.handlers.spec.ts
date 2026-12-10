@@ -706,11 +706,8 @@ describe('SessionOrganizationRpcHandlers', () => {
           { sessionId: SESSION_A, taskId: TASK_1, role: 'primary' },
         );
         expect(fakes.taskIndex.list).toHaveBeenCalledTimes(1);
-        // TASK_1 is in no candidate, so the cached list is re-checked once.
-        expect(describeWorktrees).toHaveBeenCalledTimes(2);
-        expect(describeWorktrees).toHaveBeenLastCalledWith(expect.any(String), {
-          refresh: true,
-        });
+        // This page's inventory is fresh. Its hit and miss use the same listing.
+        expect(describeWorktrees).toHaveBeenCalledTimes(1);
         expect(result.ok && result.organization.tasks).toEqual([
           expect.objectContaining({
             taskId: TASK_1,
@@ -1402,7 +1399,7 @@ describe('SessionOrganizationRpcHandlers', () => {
         ]);
       });
 
-      it('threads refreshTaskLinks: true into TaskLinkResolver.resolve({ refresh: true }) and defaults to cached', async () => {
+      it('threads explicit refreshes and removal generations through to worktree visibility', async () => {
         const fakes = createFakes();
         fakes.organization.queryWorkspace.mockReturnValue(
           new Map([
@@ -1498,6 +1495,16 @@ describe('SessionOrganizationRpcHandlers', () => {
             }),
           }),
         ]);
+
+        describeWorktrees.mockClear();
+        await call<SessionOrganizationMutationResult>(fakes, 'session:getOrganization', {
+          sessionId: SESSION_A,
+          taskLinkRefreshGeneration: 'name-only-removal',
+        });
+        expect(describeWorktrees).toHaveBeenCalledTimes(1);
+        expect(describeWorktrees).toHaveBeenCalledWith(WORKSPACE, {
+          refreshGeneration: 'name-only-removal',
+        });
       });
 
       it('answers session-not-found for a session without metadata (not persisted yet)', async () => {

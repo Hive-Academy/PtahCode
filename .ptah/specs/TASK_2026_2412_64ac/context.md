@@ -59,14 +59,14 @@ fields (phases 1–4).
 | 0 / P2.B4 renderer half (merged (git) badge) | – | #1725 | merged / done |
 | 0 / P3 doctor batch + hygiene (B1–B3) | TASK_2026_2418_e311 | #1704 | merged / done |
 | 0 / P3.B4 doctor dialog | – | #1725 | merged / done |
-| 0 / P5a follow-up: removed worktree cache | TASK_2026_2420_ca52 | – | in review |
+| 0 / P5a follow-up: removed worktree cache | TASK_2026_2420_ca52 | #1752 | merged |
 | 0 / P5a follow-up: nested hygiene worktree admitted as `scope: 'open'` (#1698 review) | TASK_2026_2432_0585 | #1741 | merged (refused on write and read paths) |
 | 0 / P3 follow-up: doctor lists only `TASK_*` folders (#1698 review) | TASK_2026_2433_642b | #1743 | merged (folded into P4.B2) |
 | Side: path containment treats `\` per host OS (#1703 review) | TASK_2026_2424_9350 | – | done (672af21338 on main) |
 | 0 / P5b sibling worktrees, routed writes, D15 guard | TASK_2026_2432_0585 | #1741 | merged |
-| 0 / P5b follow-up: sibling board staleness, multi-root refresh | TASK_2026_2434_eb52 | this PR | in review |
+| 0 / P5b follow-up: sibling board staleness, multi-root refresh | TASK_2026_2434_eb52 | #1750 | merged |
 | 0 / P4 retirement queue | TASK_2026_2433_642b | #1743 | merged |
-| 0 / P4 follow-up: retirement edge cases (r2-5, r2-7, r4) | TASK_2026_2436_9ec6 | – | in review |
+| 0 / P4 follow-up: retirement edge cases (r2-5, r2-7, r4) | TASK_2026_2436_9ec6 | #1751 | merged |
 | 1 TaskSource port + overlay store | – | – | not started |
 | 2 GitHub Issues | – | – | not started |
 | 3 GitHub Projects v2 | – | – | not started |

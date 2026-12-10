@@ -22,6 +22,7 @@ export interface DisplayFileItem {
   readonly path: string;
   readonly workspaceRoot?: string;
   readonly documentPath?: string;
+  readonly requireRegisteredTaskRoot?: true;
   readonly title: string;
   readonly readStatus: 'unread';
   /** 1-based line to scroll to and highlight, for a `text-file` link. */

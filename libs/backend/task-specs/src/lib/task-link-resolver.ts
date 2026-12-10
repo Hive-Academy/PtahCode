@@ -16,14 +16,14 @@
  *
  * Cost per call, whatever the number of links: one `index.list(workspaceRoot)`
  * (as before), one `describeWorktrees(workspaceRoot)` (local, 60 s cache), a
- * second, refreshed listing only when a link would otherwise be missing or
+ * second, refreshed listing when a link resolves to a worktree, is missing or
  * answered from main because its session worktree is not listed, and
  * at most one `realpath` per distinct path.
  * A worktree "has" a task when its `.ptah/specs` folder names, from that same
  * scan, contain the id. No worktree root is ever indexed or started.
  */
 import { inject, injectable } from 'tsyringe';
-import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
+import { TOKENS, worktreeRemovalEpoch, type Logger } from '@ptah-extension/vscode-core';
 import type {
   SessionTaskLinkMissing,
   SessionTaskLinkResolution,
@@ -32,6 +32,7 @@ import type {
 import { canonicalPath, pathIdentity } from './canonical-path';
 import {
   TASK_FOLDER_VISIBILITY_TOKEN,
+  type DescribeWorktreesOptions,
   type ITaskFolderVisibility,
   type WorktreeTaskFolderEntry,
   type WorktreeTaskFolders,
@@ -79,45 +80,57 @@ export class TaskLinkResolver {
    * root does not have it — S1.6; or a listed worktree's `.ptah/specs` could
    * not be read).
    *
-   * When `options?.refresh === true`, the first worktree listing bypasses the
-   * cache (`{ refresh: true }`) and no second redundant refresh is run.
+   * A forced refresh or removal generation bypasses the cached listing and
+   * resolves every link from one fresh scan.
    */
   async resolve(
     workspaceRoot: string,
     links: ReadonlyArray<TaskLinkRequest>,
-    options?: { readonly refresh?: boolean },
+    options?: DescribeWorktreesOptions,
   ): Promise<TaskLinkLookup> {
     if (links.length === 0) return () => undefined;
 
-    const forceRefresh = options?.refresh === true;
+    const epoch = worktreeRemovalEpoch();
+    const registration = await this.visibility.verifyTaskRootRegistration?.(
+      workspaceRoot, [workspaceRoot],
+    );
+    if (registration === 'removed' || worktreeRemovalEpoch() !== epoch) return () => undefined;
+
+    const forceRefresh = options?.refresh === true || options?.refreshGeneration !== undefined;
     const keyOf = pathKeyer();
-    const [mainIds, cached] = await Promise.all([
+    const [mainIds, inventory] = await Promise.all([
       this.readMainIds(workspaceRoot),
       forceRefresh
-        ? this.visibility.describeWorktrees(workspaceRoot, { refresh: true })
+        ? this.visibility.describeWorktrees(workspaceRoot, options)
         : this.visibility.describeWorktrees(workspaceRoot),
     ]);
-    const results = await this.decide(workspaceRoot, links, mainIds, cached, keyOf);
+    const results = await this.decide(workspaceRoot, links, mainIds, inventory, keyOf);
 
     // The worktree list is cached (60 s), so a folder or a worktree created
     // inside that window is invisible to it: the link reads as missing, or
     // its session worktree reads as removed and main answers in its place
-    // (PR #1703 review). Before accepting either, ask git once more — once per
+    // (PR #1703 review). A cached positive may point at a removed checkout. Ask git once more — once per
     // call, not per link, so a page costs at most two listings. A fresh list
-    // that fails says nothing, so the cached answer stands; a fresh list that
+    // that fails cannot confirm a cached worktree target; a fresh list that
     // still omits the worktree confirms the removal and keeps main first.
     // Skip this pass when the caller already requested a forced refresh.
-    if (!forceRefresh) {
+    if (!forceRefresh && inventory.fromCache === true) {
       const unsettled = links.filter((link) => {
         const result = results.get(linkKey(link.taskId, link.sessionWorktreePath));
         if (result === undefined) return false;
-        return isMissingResult(result) || result.resolvedFrom === 'main-worktree-removed';
+        return isMissingResult(result) || result.resolvedFrom === 'main-worktree-removed' ||
+          result.resolvedFrom === 'worktree';
       });
       if (unsettled.length > 0) {
         const fresh = await this.visibility.describeWorktrees(workspaceRoot, { refresh: true });
-        if (fresh.listed) {
-          const retried = await this.decide(workspaceRoot, unsettled, mainIds, fresh, keyOf);
-          for (const link of unsettled) {
+        // A cached positive is unsafe when git cannot confirm registration.
+        const retryLinks = fresh.listed ? unsettled : unsettled.filter(link => {
+          const result = results.get(linkKey(link.taskId, link.sessionWorktreePath));
+          return result && !isMissingResult(result) && result.resolvedFrom === 'worktree';
+        });
+        if (retryLinks.length > 0) {
+          const retried = await this.decide(workspaceRoot, retryLinks, mainIds, fresh, keyOf);
+          for (const link of retryLinks) {
             const key = linkKey(link.taskId, link.sessionWorktreePath);
             const updated = retried.get(key);
             if (updated !== undefined) results.set(key, updated);
@@ -127,8 +140,30 @@ export class TaskLinkResolver {
       }
     }
 
+    const verified = new Map<string, Promise<string | null>>();
+    await Promise.all([...results].map(async ([key, result]) => {
+      if (isMissingResult(result)) return;
+      const verify = this.visibility.verifyTaskRootRegistration;
+      if (!verify) return;
+      let root = verified.get(result.root);
+      if (!root) {
+        root = (async () => {
+          const canonical = await canonicalPath(result.root);
+          if (result.resolvedFrom === 'worktree' || registration === 'registered') {
+            if (await verify.call(this.visibility, result.root, [workspaceRoot]) !== 'registered' ||
+                await canonicalPath(result.root) !== canonical) return null;
+          }
+          return canonical;
+        })();
+        verified.set(result.root, root);
+      }
+      const canonical = await root;
+      if (canonical) results.set(key, { ...result, root: canonical });
+      else results.delete(key);
+    }));
+
     return (taskId, sessionWorktreePath) =>
-      results.get(linkKey(taskId, sessionWorktreePath));
+      worktreeRemovalEpoch() === epoch ? results.get(linkKey(taskId, sessionWorktreePath)) : undefined;
   }
 
   /** Decide every link against one worktree listing. */

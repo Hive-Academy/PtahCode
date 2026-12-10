@@ -1,5 +1,8 @@
 import 'reflect-metadata';
 import * as path from 'node:path';
+import * as os from 'node:os';
+import * as fs from 'node:fs/promises';
+import type { ITaskFolderVisibility } from '@ptah-extension/task-specs';
 import { ElectronFileOpenRpcHandlers } from './file-open-rpc.handlers';
 import { FileType } from '@ptah-extension/platform-core';
 
@@ -27,6 +30,7 @@ describe('ElectronFileOpenRpcHandlers - file:open through IEditorLauncher', () =
       remembered?: string;
       workspaceFolders?: string[];
       openFile?: jest.Mock;
+      verifyTaskRootRegistration?: ITaskFolderVisibility['verifyTaskRootRegistration'];
       realpath?: (value: string) => Promise<string>;
     } = {},
   ) {
@@ -58,11 +62,39 @@ describe('ElectronFileOpenRpcHandlers - file:open through IEditorLauncher', () =
         }),
         realpath: options.realpath ?? (async (value: string) => value),
       } as never,
+      options.verifyTaskRootRegistration
+        ? { verifyTaskRootRegistration: options.verifyTaskRootRegistration } as ITaskFolderVisibility
+        : undefined,
     ).register();
     const method = methods.get('file:open');
     if (!method) throw new Error('file:open was not registered');
     return { method, launcher, openFile, notifyFileOpened };
   }
+
+  it('rechecks task registration after path resolution before launching the editor', async () => {
+    const folder = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'ptah-task-open-')));
+    const document = path.join(folder, 'context.md');
+    try {
+      await fs.writeFile(document, 'task document');
+      const verifyTaskRootRegistration = jest.fn()
+        .mockResolvedValueOnce('registered')
+        .mockResolvedValueOnce('removed');
+      const { method, openFile, notifyFileOpened } = build({
+        workspaceFolders: [folder],
+        verifyTaskRootRegistration,
+      });
+      await expect(method({
+        path: document,
+        workspaceRoot: folder,
+        requireRegisteredTaskRoot: true,
+      })).resolves.toMatchObject({ success: false });
+      expect(verifyTaskRootRegistration).toHaveBeenCalledTimes(2);
+      expect(openFile).not.toHaveBeenCalled();
+      expect(notifyFileOpened).not.toHaveBeenCalled();
+    } finally {
+      await fs.rm(folder, { recursive: true, force: true });
+    }
+  });
 
   it('keeps VS Code as the default when no preference is stored', async () => {
     const { method, openFile, notifyFileOpened } = build();

@@ -60,6 +60,7 @@ import {
 } from '@ptah-extension/session-organization';
 import {
   TASK_SPECS_TOKENS,
+  type DescribeWorktreesOptions,
   type TaskIndexService,
   type TaskLinkResolver,
 } from '@ptah-extension/task-specs';
@@ -322,11 +323,12 @@ export class SessionOrganizationRpcHandlers {
           stored.get(parsed.sessionId),
           childCounts.get(parsed.sessionId) ?? 0,
         );
+        const refreshOptions = parsed.taskLinkRefreshGeneration !== undefined
+          ? { refreshGeneration: parsed.taskLinkRefreshGeneration }
+          : parsed.refreshTaskLinks ? { refresh: true } : undefined;
         return {
           ok: true,
-          organization: await this.withMissingTasks(root, summary, {
-            refresh: parsed.refreshTaskLinks === true,
-          }),
+          organization: await this.withMissingTasks(root, summary, refreshOptions),
         };
       } catch (error: unknown) {
         throw this.sanitize(error, method);
@@ -395,7 +397,7 @@ export class SessionOrganizationRpcHandlers {
   private async withMissingTasks(
     workspaceRoot: string,
     summary: SessionOrganizationSummary,
-    options?: { readonly refresh?: boolean },
+    options?: DescribeWorktreesOptions,
   ): Promise<SessionOrganizationSummary> {
     if (summary.tasks.length === 0) return summary;
     if (this.taskLinkResolver) {
@@ -407,10 +409,8 @@ export class SessionOrganizationRpcHandlers {
       let lookup: TaskLinkLookup;
       try {
         lookup =
-          options?.refresh === true
-            ? await this.taskLinkResolver.resolve(workspaceRoot, links, {
-                refresh: true,
-              })
+          options
+            ? await this.taskLinkResolver.resolve(workspaceRoot, links, options)
             : await this.taskLinkResolver.resolve(workspaceRoot, links);
       } catch (error: unknown) {
         // degradation-audit: optional-capability - the resolver promises never

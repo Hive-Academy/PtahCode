@@ -21,6 +21,8 @@ export interface FileLinkOpenRequest {
    * handler never does. The backend still authorizes it as a hint.
    */
   readonly workspaceRoot?: string;
+  /** Revalidate the task workspace in the host before reading or opening the file. */
+  readonly requireRegisteredTaskRoot?: true;
   /**
    * The element the click came from. The implementation reads link context
    * (session tab, previewed document, workspace root) from its ancestors.

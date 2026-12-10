@@ -8,6 +8,7 @@ import {
 } from '@ptah-extension/platform-core';
 import {
   TOKENS,
+  rememberRemovedTaskWorktree,
   type BackgroundWorkAdmission,
   type Logger,
 } from '@ptah-extension/vscode-core';
@@ -527,6 +528,7 @@ export function createHeavyServicesBooter(
           logger,
           workspaceWatcher,
           (path) => {
+            rememberRemovedTaskWorktree(path);
             const cleanup = organization?.clearRemovedWorktree?.(path);
             if (cleanup && 'error' in cleanup) logger.warn('[GitWatcher] Worktree removed but session link cleanup failed', { error: cleanup.error.message });
           },
@@ -553,7 +555,7 @@ export function createHeavyServicesBooter(
         if (pool instanceof GitRootWatcherPool) {
           pool.attach({
             createWatcher: () =>
-              new GitWatcherService(gitInfoSvc, logger, workspaceWatcher),
+              new GitWatcherService(gitInfoSvc, logger, workspaceWatcher, rememberRemovedTaskWorktree),
             broadcast,
             primaryRoot: () => watcher.watchedRoot(),
           });

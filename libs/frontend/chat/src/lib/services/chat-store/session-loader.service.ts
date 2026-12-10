@@ -30,6 +30,7 @@ import {
   type ChatResumeResult,
   type FlatStreamEventUnion,
   type SessionListParams,
+  type SessionOrganizationSummary,
   normalizeModelKey,
   trustedContextWindow,
 } from '@ptah-extension/shared';
@@ -72,6 +73,7 @@ interface CachedSessionState {
   sessionsOffset: number;
   /** {@link sessionListQueryKey} of the query these rows were loaded with. */
   queryKey: string;
+  generation: number;
 }
 
 /**
@@ -264,10 +266,11 @@ export class SessionLoaderService {
   private readonly _organizationAvailable = signal(false);
 
   /**
-   * Bumped by every query change. A list read that started under an older
+   * Bumped by every query change or worktree removal. A read under an older
    * generation discards its result: its rows answer a query nobody shows.
    */
-  private listQueryGeneration = 0;
+  private listGeneration = 0;
+  private displayedGeneration = 0;
 
   /**
    * Tracks which session ID the current _resumableSubagents belong to.
@@ -544,7 +547,7 @@ export class SessionLoaderService {
       return;
     }
     this._listQuery.set(query);
-    this.listQueryGeneration++;
+    this.listGeneration++;
     this._sessionsOffset.set(0);
     this.startSessionsRead().catch((error: unknown) => {
       console.error(
@@ -592,7 +595,7 @@ export class SessionLoaderService {
         currentOffset,
       );
 
-      const generation = this.listQueryGeneration;
+      const generation = this.listGeneration;
       const readSequence = ++this.listReadSequence;
       const result = await this.claudeRpcService.call('session:list', {
         workspacePath,
@@ -609,12 +612,13 @@ export class SessionLoaderService {
       ) {
         return;
       }
-      if (generation !== this.listQueryGeneration) {
+      if (generation !== this.listGeneration) {
         return;
       }
 
       if (result.success && result.data) {
         if (!this.claimListReply(workspacePath, readSequence)) return;
+        this.displayedGeneration = generation;
         const page = readSessionListPage(result.data);
         this._organizationAvailable.set(page.organizationAvailable);
         this._sessions.set(page.sessions);
@@ -652,7 +656,7 @@ export class SessionLoaderService {
       }
 
       const currentOffset = this._sessionsOffset();
-      const generation = this.listQueryGeneration;
+      const generation = this.listGeneration;
 
       const { success, data, error } = await this.claudeRpcService.call(
         'session:list',
@@ -664,7 +668,7 @@ export class SessionLoaderService {
         },
       );
       // A page of the old query must not be appended to the new one's rows.
-      if (generation !== this.listQueryGeneration) {
+      if (generation !== this.listGeneration) {
         return;
       }
 
@@ -781,7 +785,7 @@ export class SessionLoaderService {
     // Rows cached under another query would show filters the list does not
     // honour; treat them as a miss and read again.
     const cached = this.sessionCache.get(normalizedNew);
-    if (cached && cached.queryKey === sessionListQueryKey(this._listQuery())) {
+    if (cached?.generation === this.listGeneration && cached.queryKey === sessionListQueryKey(this._listQuery())) {
       this.sessionCache.delete(normalizedNew);
       this.sessionCache.set(normalizedNew, cached);
       this._sessions.set(cached.sessions);
@@ -800,6 +804,16 @@ export class SessionLoaderService {
         err,
       );
     });
+  }
+
+  /** Reject old replies and clear affected organizations before reloading. */
+  invalidateTaskLinkRows(stale: ReadonlySet<SessionOrganizationSummary>): void {
+    this.listGeneration++;
+    if (stale.size) {
+      this._sessions.update(rows => rows.map(row => row.organization && stale.has(row.organization)
+        ? { ...row, organization: undefined }
+        : row));
+    }
   }
 
   /**
@@ -828,6 +842,7 @@ export class SessionLoaderService {
       totalSessions: this._totalSessions(),
       hasMoreSessions: this._hasMoreSessions(),
       sessionsOffset: this._sessionsOffset(),
+      generation: this.displayedGeneration,
       queryKey: sessionListQueryKey(this._listQuery()),
     });
     while (
@@ -856,7 +871,7 @@ export class SessionLoaderService {
       const normalizedPath =
         SessionLoaderService.normalizeCacheKey(workspacePath);
 
-      const generation = this.listQueryGeneration;
+      const generation = this.listGeneration;
       const readSequence = ++this.listReadSequence;
       const result = await this.claudeRpcService.call('session:list', {
         workspacePath,
@@ -865,10 +880,11 @@ export class SessionLoaderService {
         ...this.listQueryParams(),
       });
       if (this.currentWorkspacePath !== normalizedPath) return;
-      if (generation !== this.listQueryGeneration) return;
+      if (generation !== this.listGeneration) return;
 
       if (result.success && result.data) {
         if (!this.claimListReply(workspacePath, readSequence)) return;
+        this.displayedGeneration = generation;
         const page = readSessionListPage(result.data);
         this._organizationAvailable.set(page.organizationAvailable);
         this._sessions.set(page.sessions);
