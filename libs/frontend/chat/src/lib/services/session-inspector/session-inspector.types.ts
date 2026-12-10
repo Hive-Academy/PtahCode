@@ -2,7 +2,6 @@ import type {
   TaskSpecDetail,
   TaskStatus,
 } from '@ptah-extension/shared';
-import type { TaskStage } from '@ptah-extension/tasks-ui/presentation';
 import type { SessionAgent } from '../session-agents/session-agent-roster';
 
 /** Load state of one inspector section. */
@@ -90,7 +89,6 @@ export interface SessionInspectorModel {
 export interface TaskSectionData {
   readonly lead: { readonly taskId: string; readonly missing: boolean };
   readonly task: TaskSpecDetail | null;
-  readonly stage: TaskStage | null;
   readonly documents: readonly string[];
   readonly related: readonly {
     readonly taskId: string;

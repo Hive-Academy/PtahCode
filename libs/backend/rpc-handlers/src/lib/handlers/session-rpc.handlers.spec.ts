@@ -1616,6 +1616,11 @@ describe('SessionRpcHandlers', () => {
           expect.objectContaining({ taskId: 'TASK_2026_001', missing: false }),
           expect.objectContaining({ taskId: 'TASK_2026_GONE', missing: true }),
         ]);
+        // Without a TaskLinkResolver, open-root fallback omits searchedWorktrees and resolution.
+        for (const task of result.sessions[0].organization?.tasks ?? []) {
+          expect(task).not.toHaveProperty('searchedWorktrees');
+          expect(task).not.toHaveProperty('resolution');
+        }
       });
 
       it('S1: a task that lives only in the session worktree is not missing and resolves there', async () => {
@@ -1674,6 +1679,76 @@ describe('SessionRpcHandlers', () => {
             },
           }),
         ]);
+      });
+
+      it('maps confirmed miss searchedWorktrees and resolution otherWorktrees consistently on session:list', async () => {
+        const worktreeA = '/repos/ptah-worktrees/feat-a';
+        const worktreeB = '/repos/ptah-worktrees/feat-b';
+        const { organization } = fakeOrganization();
+        const stored = organization.queryWorkspace(WORKSPACE as never) as Map<
+          string,
+          StoredOrganization
+        >;
+        const existing = stored.get(LINKED);
+        if (!existing) throw new Error('Expected seeded LINKED organization row');
+        stored.set(LINKED, { ...existing, worktreePath: worktreeA });
+        const taskIndex = fakeTaskIndex();
+        const describeWorktrees = jest.fn().mockResolvedValue({
+          listed: true,
+          worktrees: [
+            {
+              path: worktreeA,
+              branch: 'feat/a',
+              isMain: false,
+              folderNames: ['TASK_2026_001'],
+            },
+            {
+              path: worktreeB,
+              branch: 'feat/b',
+              isMain: false,
+              folderNames: ['TASK_2026_001'],
+            },
+          ],
+        });
+        const visibility: ITaskFolderVisibility = {
+          listBeyondWorkspace: jest.fn().mockResolvedValue([]),
+          describeWorktrees,
+        };
+        const taskLinkResolver = new TaskLinkResolver(
+          taskIndex as unknown as TaskIndexService,
+          visibility,
+          createMockLogger() as unknown as Logger,
+        );
+        const h = makeHarness({ organization, taskIndex, taskLinkResolver });
+        seedRows(h);
+        h.handlers.register();
+
+        const result = await call<ListResult>(h, 'session:list', {
+          workspacePath: WORKSPACE,
+        });
+
+        const tasks = result.sessions[0].organization?.tasks ?? [];
+        expect(tasks).toEqual([
+          expect.objectContaining({
+            taskId: 'TASK_2026_001',
+            missing: false,
+            resolution: {
+              resolvedFrom: 'worktree',
+              root: worktreeA,
+              branch: 'feat/a',
+              searchedWorktrees: 2,
+              otherWorktreeCount: 1,
+              otherWorktrees: ['feat/b'],
+            },
+          }),
+          expect.objectContaining({
+            taskId: 'TASK_2026_GONE',
+            missing: true,
+            searchedWorktrees: 2,
+          }),
+        ]);
+        expect(tasks[0]).not.toHaveProperty('searchedWorktrees');
+        expect(tasks[1]).not.toHaveProperty('resolution');
       });
 
       it('does not read the task index when no page row has links', async () => {
