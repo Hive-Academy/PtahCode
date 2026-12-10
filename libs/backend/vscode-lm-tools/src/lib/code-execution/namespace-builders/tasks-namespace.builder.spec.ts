@@ -1591,7 +1591,7 @@ describe('default-root guard (D15, 0f.7)', () => {
   }
 
   it('refuses create without worktreePath when the session is linked to another worktree', async () => {
-    const lookup = jest.fn().mockReturnValue(worktree);
+    const lookup = jest.fn().mockResolvedValue(worktree);
     const { tasks, writer } = guarded(lookup);
     const result = await tasks.create({ title: 'Misplaced', type: 'FEATURE' }, 'session-1');
     expect(result).toMatchObject({
@@ -1628,23 +1628,21 @@ describe('default-root guard (D15, 0f.7)', () => {
   });
 
   it('stays inactive when the linked worktree is the workspace root itself', async () => {
-    const { tasks, writer } = guarded(jest.fn().mockReturnValue(root));
+    const { tasks, writer } = guarded(jest.fn().mockResolvedValue(root));
     await expect(tasks.create({ title: 'In root', type: 'FEATURE' }, 'session-1')).resolves.toMatchObject({ ok: true });
     expect(writer.create).toHaveBeenCalledWith(root, expect.anything(), expect.anything());
   });
 
   it('stays inactive when the session has no linked worktree or the store is unbound', async () => {
-    for (const lookup of [jest.fn().mockReturnValue(null), undefined]) {
+    for (const lookup of [jest.fn().mockResolvedValue(null), undefined]) {
       const { tasks } = guarded(lookup);
       await expect(tasks.create({ title: 'Plain', type: 'FEATURE' }, 'session-1')).resolves.toMatchObject({ ok: true });
       await expect(tasks.update({ taskId: 'TASK_2026_400', status: 'done' }, 'session-1')).resolves.toMatchObject({ ok: true });
     }
   });
 
-  it('refuses with WORKTREE_REQUIRED when the bound session store lookup throws', async () => {
-    const lookup = jest.fn().mockImplementation(() => {
-      throw new Error('store down');
-    });
+  it('refuses with WORKTREE_REQUIRED when the bound session store lookup rejects', async () => {
+    const lookup = jest.fn().mockRejectedValue(new Error('store down'));
     const { tasks, writer } = guarded(lookup);
 
     const createResult = await tasks.create({ title: 'Store down', type: 'FEATURE' }, 'session-1');

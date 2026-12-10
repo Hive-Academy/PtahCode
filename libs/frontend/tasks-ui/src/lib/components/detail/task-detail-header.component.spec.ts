@@ -71,6 +71,13 @@ describe('TaskDetailHeaderComponent', () => {
     );
   });
 
+  it('names the enabled Start button with its visible phrase', () => {
+    const { at } = render(makeDetail());
+    const start = at('task-detail-start');
+    expect(start?.hasAttribute('disabled')).toBe(false);
+    expect(start?.getAttribute('aria-label') ?? start?.textContent?.trim()).toBe('Start in chat');
+  });
+
   it('moves focus to Back when the page opens', () => {
     const { at } = render(makeDetail());
     TestBed.inject(ApplicationRef).tick();
@@ -415,17 +422,27 @@ describe('TaskDetailHeaderComponent', () => {
     const { fixture, at } = render(makeDetail({ status: 'backlog' }), {
       isSibling: true,
     });
+    fixture.componentRef.setInput('worktree', {
+      path: 'C:/repo/.claude-worktrees/feature-x',
+      branch: 'feature/x',
+    });
+    fixture.detectChanges();
+
     const startBtn = at('task-detail-start') as HTMLButtonElement | null;
     const reason = at('task-detail-start-disabled-reason');
 
     expect(startBtn).not.toBeNull();
     expect(startBtn?.disabled).toBe(true);
     expect(startBtn?.getAttribute('title')).toBe(
-      'Open this worktree to start the task.',
+      'Open worktree "feature/x" to start the task.',
     );
     expect(reason?.textContent?.trim()).toBe(
-      'Open this worktree to start the task.',
+      'Open worktree "feature/x" to start the task.',
     );
+    expect(reason?.parentElement).toBe(startBtn?.parentElement);
+    expect(
+      startBtn?.parentElement?.contains(at('task-detail-status-trigger')),
+    ).toBe(false);
     const reasonId = reason?.getAttribute('id');
     expect(reasonId).toBeTruthy();
     expect(startBtn?.getAttribute('aria-describedby')).toBe(reasonId);
@@ -438,6 +455,15 @@ describe('TaskDetailHeaderComponent', () => {
     // Status trigger remains enabled for sibling details.
     expect(at('task-detail-status-trigger')?.hasAttribute('disabled')).toBe(
       false,
+    );
+
+    fixture.componentRef.setInput('worktree', {
+      path: 'C:/repo/.claude-worktrees/detached-copy/',
+      branch: null,
+    });
+    fixture.detectChanges();
+    expect(reason?.textContent?.trim()).toBe(
+      'Open worktree "detached-copy" to start the task.',
     );
 
     // Non-startable sibling tasks omit both the Start button and its disabled reason.

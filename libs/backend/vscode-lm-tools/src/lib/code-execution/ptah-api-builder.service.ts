@@ -189,6 +189,8 @@ import {
  * @warning Keep Symbol.for() string value in sync with the canonical definition
  */
 const SDK_SESSION_LIFECYCLE_MANAGER = Symbol.for('SdkSessionLifecycleManager');
+/** Canonical token is SDK_TOKENS.SDK_SESSION_METADATA_STORE; kept local to avoid a cycle. */
+const SDK_SESSION_METADATA_STORE = Symbol.for('SdkSessionMetadataStore');
 /** Canonical token is SDK_TOKENS.CODEX_CHAT_ADAPTER; kept local to avoid a cycle. */
 const CODEX_CHAT_ADAPTER = Symbol.for('CodexChatAdapter');
 /** Canonical token is SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER; kept local to avoid a cycle. */
@@ -642,6 +644,10 @@ export class PtahAPIBuilder {
     private readonly providerSessionChatSessions?: NativeChatSessionReader | null,
     @inject(TASK_SPECS_TOKENS.TASK_STATUS_TRANSITION_REGISTRY, { isOptional: true })
     private readonly taskTransitions?: TaskStatusTransitionRegistry,
+    @inject(SDK_SESSION_METADATA_STORE, { isOptional: true })
+    private readonly sessionMetadata?: {
+      get(sessionId: string): Promise<{ workspaceId?: string } | null>;
+    },
   ) {
     diagnosticsCacheInvalidator.start();
     this.logger.info('PtahAPIBuilder initialized with 23 namespaces');
@@ -1372,8 +1378,12 @@ export class PtahAPIBuilder {
     }
   }
 
-  /** Resolve the authenticated caller to a canonical id for recorders. */
   private resolveCallerLiveSessionId(): string | undefined {
+    return this.resolveCallerLiveSession()?.sessionId;
+  }
+
+  /** Resolve the authenticated caller and retain the host's workspace attribution. */
+  private resolveCallerLiveSession(): { sessionId: string; workspaceRoot?: string } | undefined {
     const callerId = getCallerSessionId();
     if (!callerId) {
       return undefined;
@@ -1383,15 +1393,19 @@ export class PtahAPIBuilder {
       if (this.liveChatSessions) {
         const result = this.liveChatSessions.resolve(callerId);
         if (result.kind === 'resolved') {
-          if (!result.session.sessionIdIsProvisional) return result.session.sessionId;
+          if (!result.session.sessionIdIsProvisional) return result.session;
           this.logger.debug(`[PtahAPIBuilder] MCP caller ${callerId} is awaiting a session id`);
           return undefined;
         }
         this.logger.debug(`[PtahAPIBuilder] MCP caller ${callerId} is ${result.kind}`);
         return undefined;
       }
+      const sdk = this.sdkSessionLifecycleManager;
+      const sdkSessionId = sdk?.find(callerId)?.realSessionId;
+      if (sdk && sdkSessionId) {
+        return { sessionId: sdkSessionId, workspaceRoot: sdk.getSessionWorkspace(callerId) };
+      }
       realSessionId =
-        this.sdkSessionLifecycleManager?.find(callerId)?.realSessionId ??
         this.codexChatSessions?.resolveLiveSessionId?.(callerId) ??
         this.providerSessionChatSessions?.resolveLiveSessionId?.(callerId) ??
         undefined;
@@ -1410,7 +1424,7 @@ export class PtahAPIBuilder {
       );
       return undefined;
     }
-    return realSessionId;
+    return { sessionId: realSessionId };
   }
 
   /**
@@ -1469,27 +1483,37 @@ export class PtahAPIBuilder {
 
   /**
    * The worktree the calling session is linked to, for the tasks namespace's
-   * D15 default-root guard (0f.7). Resolves the caller to its canonical
-   * session id from the request context (the raw id is a fallback: it can be
-   * absent or a native tab id the store does not key rows by) and reads the
-   * row under the same normalized root `linkTaskForCaller` uses. Store
-   * unbound (VS Code / CLI) or no row → `null`, which leaves the guard
-   * inactive. When the bound store fails, the error is logged and rethrown so
-   * the guard fails closed rather than silently writing to the default root.
+   * D15 default-root guard (0f.7). Uses the authenticated caller's canonical
+   * session id and verifies the persisted organization partition against the
+   * host-attributed workspace. An unbound store, a caller without a session
+   * identity, or a confirmed absent link leaves the guard inactive. Failed
+   * attribution or lookup throws so the guard requires an explicit worktree path.
    */
-  private resolveCallerWorktreePath(
+  private async resolveCallerWorktreePath(
     callerSessionId: string | undefined,
-  ): string | null {
+  ): Promise<string | null> {
     const store = this.taskSessionStore;
     if (!store) return null;
+    if (!getCallerSessionId() && !callerSessionId?.trim()) return null;
     try {
-      const sessionId =
-        this.resolveCallerLiveSessionId() ?? (callerSessionId?.trim() || undefined);
-      if (!sessionId) return null;
-      const sessionRoot = this.resolveSessionWorkspaceRoot();
-      if (!sessionRoot) return null;
+      const session = this.resolveCallerLiveSession();
+      if (!session?.sessionId) throw new Error('Could not attribute the caller to a live session');
+      if (!session.workspaceRoot?.trim()) {
+        throw new Error('Could not resolve the caller session workspace');
+      }
+      const metadata = await this.sessionMetadata?.get(session.sessionId);
+      const persistedRoot = metadata?.workspaceId;
+      if (
+        !persistedRoot?.trim() ||
+        this.canonicalWorktreePath(persistedRoot) !==
+          this.canonicalWorktreePath(session.workspaceRoot)
+      ) {
+        throw new Error('Could not verify the caller session organization partition');
+      }
+      // The writer keys by the persisted spelling, even when the live runtime
+      // supplies an equivalent Windows path with different directory casing.
       return (
-        store.getOrganization(normalizeWorkspaceRoot(sessionRoot), sessionId)
+        store.getOrganization(normalizeWorkspaceRoot(persistedRoot), session.sessionId)
           ?.worktreePath ?? null
       );
     } catch (error: unknown) {
@@ -1502,7 +1526,7 @@ export class PtahAPIBuilder {
   }
 
   /**
-   * Canonicalize a worktree path for the `linkTaskForCaller` identity check.
+   * Canonicalize paths for caller workspace and worktree identity checks.
    * `normalizeWorkspaceRoot` only lower-cases the drive letter, so on Windows
    * a worktree path differing from the registered one purely in
    * directory-name case (or via a symlink/junction) would wrongly compare as
@@ -1515,7 +1539,7 @@ export class PtahAPIBuilder {
     try {
       resolved = fs.realpathSync.native(value);
     } catch {
-      resolved = path.resolve(value);
+      resolved = (process.platform === 'win32' ? path.win32 : path).resolve(value);
     }
     resolved = resolved.replace(/[\\/]+$/, '');
     return process.platform === 'win32' ? resolved.toLowerCase() : resolved;

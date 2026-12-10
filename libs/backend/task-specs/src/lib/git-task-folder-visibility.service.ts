@@ -63,6 +63,8 @@ import type {
   WorktreeTaskFolders,
 } from './task-folder-visibility.port';
 
+type WorktreeRegistration = Pick<WorktreeTaskFolderEntry, 'path' | 'branch' | 'isMain'>;
+
 /** How long one workspace's union is reused before git is consulted again. */
 export const VISIBILITY_CACHE_TTL_MS = 60_000;
 const SCAN_CONCURRENCY = 8;
@@ -294,6 +296,10 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
     string,
     Promise<WorktreeTaskFolders>
   >();
+  private readonly registrationInFlight = new Map<
+    string,
+    Promise<readonly WorktreeRegistration[] | null>
+  >();
   /** Per root: how many worktree scans have started (the scan's generation). */
   private readonly worktreeScanCount = new Map<string, number>();
   /** Per root: the generation whose result {@link worktreeCache} holds. */
@@ -372,6 +378,42 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
     }
   }
 
+  async findWorktreeRegistration(
+    workspaceRoot: string,
+    canonicalTarget: string,
+    options?: DescribeWorktreesOptions,
+  ): Promise<WorktreeRegistration | null> {
+    const root = normalizeWorkspaceRoot(workspaceRoot);
+    const cached = options?.refresh ? undefined : this.worktreeCache.get(root);
+    if (cached && Date.now() - cached.at < VISIBILITY_CACHE_TTL_MS) {
+      for (const entry of cached.value.worktrees) {
+        if ((await canonicalPath(entry.path)) === canonicalTarget) return entry;
+      }
+    }
+
+    let running = this.registrationInFlight.get(root);
+    if (!running) {
+      running = this.readWorktreeRegistrations(root).finally(() => {
+        this.registrationInFlight.delete(root);
+      });
+      this.registrationInFlight.set(root, running);
+    }
+    for (const entry of (await running) ?? []) {
+      if ((await canonicalPath(entry.path)) === canonicalTarget) return entry;
+    }
+    return null;
+  }
+
+  private async readWorktreeRegistrations(
+    root: string,
+  ): Promise<readonly WorktreeRegistration[] | null> {
+    const stdout = await this.worktreeListOutput(root);
+    if (stdout === null) return null;
+    return parseWorktreeList(stdout)
+      .filter((worktree) => worktree.path !== '' && !worktree.isBare)
+      .map(({ path, branch, isMain }) => ({ path, branch: branchOrNull(branch), isMain }));
+  }
+
   /**
    * The worktree half of the scan only: `git worktree list` plus one
    * `.ptah/specs` read per other worktree. No `fetch`, no `ls-tree`.
@@ -380,8 +422,8 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
     root: string,
     generation: number,
   ): Promise<WorktreeTaskFolders> {
-    const stdout = await this.worktreeListOutput(root);
-    if (stdout === null) {
+    const listed = await this.readWorktreeRegistrations(root);
+    if (listed === null) {
       const value: WorktreeTaskFolders = { listed: false, worktrees: [] };
       this.publishWorktrees(root, generation, value);
       return value;
@@ -391,9 +433,6 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
     // spelling: opened through a symlink or junction, git still lists its
     // real path, which must not be reported as another worktree (PR #1703).
     const ownKey = await pathKey(root);
-    const listed = parseWorktreeList(stdout).filter(
-      (worktree) => worktree.path !== '' && !worktree.isBare,
-    );
     const listedKeys = await Promise.all(
       listed.map((worktree) => pathKey(worktree.path)),
     );
@@ -405,16 +444,11 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
         const folderNames = await this.readSpecsDir(
           path.join(worktree.path, '.ptah', 'specs'),
         );
-        const entry = {
-          path: worktree.path,
-          branch: branchOrNull(worktree.branch),
-          isMain: worktree.isMain,
-        };
         // A failed read is not "no folders": the link resolver must not call
         // a task missing on the strength of a worktree it could not read.
         return folderNames === null
-          ? { ...entry, folderNames: [], unreadable: true }
-          : { ...entry, folderNames };
+          ? { ...worktree, folderNames: [], unreadable: true }
+          : { ...worktree, folderNames };
       },
     );
     const value: WorktreeTaskFolders = { listed: true, worktrees };

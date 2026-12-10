@@ -25,10 +25,37 @@ function makeLogger(): Logger {
 const OPEN = normalizeWorkspaceRoot('d:/tmp/sib-open');
 const WT_A = normalizeWorkspaceRoot('d:/tmp/sib-wt-a');
 const WT_B = normalizeWorkspaceRoot('d:/tmp/sib-wt-b');
+const WT_C = normalizeWorkspaceRoot('d:/tmp/sib-wt-c');
 const WT_HYGIENE = normalizeWorkspaceRoot('d:/tmp/sib-wt-hygiene');
 
 function carrier(root: string, folder: string): string {
   return path.join(root, '.ptah', 'specs', folder, 'task.md');
+}
+
+function caseInsensitiveSpecs(...roots: string[]) {
+  const fs = createMockFileSystemProvider();
+  const stat = fs.stat.getMockImplementation();
+  if (!stat) throw new Error('Mock filesystem must implement stat');
+  const specsDirectories = new Set(roots.map((root) => path.join(root, '.ptah', 'specs')));
+  fs.stat.mockImplementation(async (target) => {
+    const parent = path.dirname(target);
+    if (specsDirectories.has(parent)) {
+      const entry = (await fs.readDirectory(parent)).find(
+        ({ name }) => name.toLowerCase() === path.basename(target).toLowerCase(),
+      );
+      if (entry) return stat(path.join(parent, entry.name));
+    }
+    return stat(target);
+  });
+  fs.exists.mockImplementation(async (target) => {
+    try {
+      await fs.stat(target);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  return fs;
 }
 
 function validTask(title: string, status = 'in_progress'): string {
@@ -112,7 +139,7 @@ describe('SiblingTaskReader', () => {
         listed: true,
         worktrees: [
           worktree(WT_A, 'feat/a', ['TASK_2026_001']),
-          worktree(WT_B, null, ['task_2026_001']),
+          worktree(WT_B, null, ['TASK_2026_001']),
         ],
       },
       fs,
@@ -130,6 +157,147 @@ describe('SiblingTaskReader', () => {
       ],
     });
     expect(view.tasks[1].siblingCopies).toBeUndefined();
+  });
+
+  it('preserves distinct case-sensitive folder ids beside an open task', async () => {
+    const fs = createMockFileSystemProvider();
+    const lower = 'task_2026_001';
+    const upper = 'TASK_2026_001';
+    await fs.writeFile(carrier(WT_A, lower), validTask('Distinct'));
+    await fs.writeFile(carrier(WT_A, upper), validTask('Exact copy'));
+    const { reader } = build({
+      listed: true, worktrees: [worktree(WT_A, null, [lower, upper])],
+    }, fs);
+    const view = await reader.read(OPEN, [openTask(upper)]);
+    expect(view.tasks[0].siblingCopies).toHaveLength(1);
+    expect(view.siblings.map((row) => row.id)).toEqual([lower]);
+  });
+
+  it('reads a fallback holder with its own spelling on case-insensitive volumes', async () => {
+    const fs = caseInsensitiveSpecs(WT_A, WT_B);
+    const upper = 'TASK_2026_001';
+    const lower = 'task_2026_001';
+    await fs.createDirectory(path.dirname(carrier(WT_A, upper)));
+    await fs.writeFile(carrier(WT_B, lower), validTask('Fallback'));
+    const { reader } = build({ listed: true, worktrees: [
+      worktree(WT_A, 'a', [upper]), worktree(WT_B, 'b', [lower]),
+    ] }, fs);
+    const view = await reader.read(OPEN, []);
+    expect(view.siblings).toMatchObject([{ id: lower, worktree: { path: WT_B },
+      siblingCopies: [{ path: WT_A }] }]);
+  });
+
+  it('merges the insensitive pair and keeps the sensitive spelling separate', async () => {
+    const mixed = 'Task_2026_001';
+    const lower = 'task_2026_001';
+    const upper = 'TASK_2026_001';
+    const fs = caseInsensitiveSpecs(OPEN, WT_A);
+    await fs.writeFile(carrier(OPEN, mixed), validTask('Open'));
+    await fs.writeFile(carrier(WT_A, lower), validTask('Insensitive copy'));
+    await fs.writeFile(carrier(WT_B, upper), validTask('Sensitive sibling'));
+    const { reader } = build({ listed: true, worktrees: [
+      worktree(WT_B, 'b', [upper]), worktree(WT_A, 'a', [lower]),
+    ] }, fs);
+
+    const view = await reader.read(OPEN, [openTask(mixed)]);
+
+    expect(view.tasks).toMatchObject([{ id: mixed, siblingCopies: [{ path: WT_A }] }]);
+    expect(view.siblings).toMatchObject([
+      { id: upper, folderName: upper, worktree: { path: WT_B } },
+    ]);
+  });
+
+  it('attaches an exact sensitive copy after grouping sibling-only insensitive aliases', async () => {
+    const mixed = 'Task_2026_001';
+    const lower = 'task_2026_001';
+    const fs = caseInsensitiveSpecs(WT_A, WT_B);
+    await fs.writeFile(carrier(WT_C, mixed), validTask('First in git order'));
+    await fs.writeFile(carrier(WT_A, mixed), validTask('Insensitive exact copy'));
+    await fs.writeFile(carrier(WT_B, lower), validTask('Insensitive alias'));
+    const { reader } = build({ listed: true, worktrees: [
+      worktree(WT_C, 'c', [mixed]), worktree(WT_A, 'a', [mixed]), worktree(WT_B, 'b', [lower]),
+    ] }, fs);
+
+    const view = await reader.read(OPEN, []);
+
+    expect(view.siblings).toMatchObject([
+      { id: mixed, worktree: { path: WT_C }, siblingCopies: [{ path: WT_A }, { path: WT_B }] },
+    ]);
+  });
+
+  it('keeps both sibling-only spellings in a sensitive directory with their exact copies', async () => {
+    const mixed = 'Task_2026_001';
+    const lower = 'task_2026_001';
+    const fs = caseInsensitiveSpecs(WT_A, WT_B);
+    await fs.writeFile(carrier(WT_C, mixed), validTask('Sensitive mixed'));
+    await fs.writeFile(carrier(WT_C, lower), validTask('Sensitive lower'));
+    await fs.writeFile(carrier(WT_A, mixed), validTask('Insensitive mixed'));
+    await fs.writeFile(carrier(WT_B, lower), validTask('Insensitive lower'));
+    const { reader } = build({ listed: true, worktrees: [
+      worktree(WT_C, 'c', [mixed, lower]), worktree(WT_A, 'a', [mixed]), worktree(WT_B, 'b', [lower]),
+    ] }, fs);
+
+    const view = await reader.read(OPEN, []);
+
+    expect(view.siblings).toMatchObject([
+      { id: mixed, worktree: { path: WT_C }, siblingCopies: [{ path: WT_A }] },
+      { id: lower, worktree: { path: WT_C }, siblingCopies: [{ path: WT_B }] },
+    ]);
+  });
+
+  it.each([false, true])('keeps a three-spelling conflict separate (reversed: %s)', async (reversed) => {
+    const mixed = 'Task_2026_001';
+    const lower = 'task_2026_001';
+    const upper = 'TASK_2026_001';
+    const wtUpper = normalizeWorkspaceRoot('d:/tmp/sib-wt-upper');
+    const fs = caseInsensitiveSpecs(WT_A, WT_B, wtUpper);
+    await fs.writeFile(carrier(WT_C, mixed), validTask('Sensitive mixed'));
+    await fs.writeFile(carrier(WT_C, lower), validTask('Sensitive lower'));
+    await fs.writeFile(carrier(WT_A, mixed), validTask('Insensitive mixed'));
+    await fs.writeFile(carrier(WT_B, lower), validTask('Insensitive lower'));
+    await fs.writeFile(carrier(wtUpper, upper), validTask('Ambiguous uppercase'));
+    const worktrees = [
+      worktree(WT_C, 'c', [mixed, lower]),
+      worktree(WT_A, 'a', [mixed]),
+      worktree(WT_B, 'b', [lower]),
+      worktree(wtUpper, 'upper', [upper]),
+    ];
+    const { reader } = build({ listed: true, worktrees: reversed ? worktrees.reverse() : worktrees }, fs);
+
+    const view = await reader.read(OPEN, []);
+
+    expect(Object.fromEntries(view.siblings.map(({ id, worktree, siblingCopies }) => [
+      id, [worktree?.path, ...(siblingCopies ?? []).map((copy) => copy.path)],
+    ]))).toEqual({
+      [mixed]: reversed ? [WT_A, WT_C] : [WT_C, WT_A],
+      [lower]: reversed ? [WT_B, WT_C] : [WT_C, WT_B],
+      [upper]: [wtUpper],
+    });
+  });
+
+  it('drops a removed holder still in the cached listing without splitting the insensitive pair', async () => {
+    const mixed = 'Task_2026_001';
+    const lower = 'task_2026_001';
+    const upper = 'TASK_2026_001';
+    const fs = caseInsensitiveSpecs(WT_A, WT_B, WT_C);
+    await fs.writeFile(carrier(WT_A, mixed), validTask('First'));
+    await fs.writeFile(carrier(WT_B, lower), validTask('Copy'));
+    await fs.writeFile(carrier(WT_C, upper), validTask('Removed'));
+    const cached = { listed: true, worktrees: [
+      worktree(WT_A, 'a', [mixed]), worktree(WT_B, 'b', [lower]), worktree(WT_C, 'c', [upper]),
+    ] };
+    const { reader } = build(cached, fs);
+    const before = await reader.read(OPEN, []);
+    expect(before.siblings).toMatchObject([
+      { id: mixed, siblingCopies: [{ path: WT_B }, { path: WT_C }] },
+    ]);
+
+    await fs.delete(path.join(WT_C, '.ptah', 'specs'), { recursive: true });
+    const after = await reader.read(OPEN, []);
+
+    expect(after.siblings).toMatchObject([
+      { id: mixed, folderName: mixed, worktree: { path: WT_A }, siblingCopies: [{ path: WT_B }] },
+    ]);
   });
 
   it('a folder the open root holds but could not parse gets no sibling row', async () => {
