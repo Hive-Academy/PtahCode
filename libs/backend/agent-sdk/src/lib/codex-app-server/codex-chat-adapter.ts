@@ -475,9 +475,8 @@ export class CodexChatAdapter implements NativeChatAdapter {
         if (!catalogReady)
           throw new CodexChatAdapterError('ptah-mcp-unavailable', 'open');
       }
-      const billing = (await this.ports.resolveBilling?.(
-        context,
-        prepared.profile.normalizedHome,
+      const billing = (await this.resolveOpeningBilling(
+        context, prepared.profile.normalizedHome, opening.abortController.signal,
       )) ?? prepared;
       this.checkOpening(opening, generation);
       const text = config.prompt ?? '';
@@ -642,6 +641,33 @@ export class CodexChatAdapter implements NativeChatAdapter {
       throw new CodexChatAdapterError('identity-mismatch', 'identity');
     }
     return prepared;
+  }
+
+  private async resolveOpeningBilling(
+    context: CodexContext,
+    home: string,
+    signal: AbortSignal,
+  ) {
+    const { resolveBilling } = this.ports;
+    if (!resolveBilling) return undefined;
+    const cancellation = new CodexChatAdapterError('cancelled', 'open');
+    if (signal.aborted) throw cancellation;
+    let onAbort: () => void = () => undefined;
+    const aborted = new Promise<never>((_resolve, reject) => {
+      onAbort = () => reject(cancellation);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    try {
+      return await Promise.race([
+        aborted,
+        Promise.resolve().then(() => {
+          if (signal.aborted) throw cancellation;
+          return resolveBilling.call(this.ports, context, home);
+        }),
+      ]);
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+    }
   }
 
   private checkOpening(

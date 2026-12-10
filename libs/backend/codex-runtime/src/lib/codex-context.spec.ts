@@ -1246,7 +1246,9 @@ describe('RuntimeContext readBillingMode', () => {
       process: { request },
     }) as RuntimeContext;
     await expect(context.readBillingMode()).resolves.toBe(mode);
-    expect(request).toHaveBeenCalledWith('account/read', { refreshToken: false }, 10_000);
+    expect(request).toHaveBeenCalledWith(
+      'account/read', { refreshToken: false }, 10_000, { timeoutScope: 'request' },
+    );
   });
 });
 

@@ -1350,6 +1350,29 @@ describe('CodexRuntime', () => {
     ).resolves.toMatchObject({ turnId: 'turn-1' });
   });
 
+  it('starts the first turn after a billing timeout and ignores the late account reply', async () => {
+    const context = await runtime.open(profile);
+    const child = children[0];
+    child.holdMethod = 'account/read';
+    jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'setImmediate', 'nextTick'] });
+    try {
+      const billing = expect(context.readBillingMode?.()).rejects.toThrow('timed out');
+      const requestId = child.frames.find((frame) => frame['method'] === 'account/read')?.['id'];
+      expect(requestId).toEqual(expect.any(Number));
+      await jest.advanceTimersByTimeAsync(10_000);
+      await billing;
+
+      await expect(context.startTurn({ text: 'first' })).resolves.toMatchObject({ turnId: 'turn-1' });
+      child.send({ id: requestId, result: { account: { type: 'apiKey' }, requiresOpenaiAuth: true } });
+      child.complete();
+      await expect(context.startTurn({ text: 'next' })).resolves.toMatchObject({ turnId: 'turn-2' });
+      expect(child.stdin.writableEnded).toBe(false);
+    } finally {
+      jest.useRealTimers();
+      await context.close();
+    }
+  });
+
   it('sanitizes model request rejections', async () => {
     const context = await runtime.open(profile);
     children[0].failMethod = 'model/list';

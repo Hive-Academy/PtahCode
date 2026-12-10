@@ -567,6 +567,34 @@ describe('CodexChatAdapter', () => {
     await h.adapter.closeSession(id);
   });
 
+  it('releases the resume lease on stop while billing is still pending', async () => {
+    const h = setup();
+    const release = jest.fn();
+    h.ports.driver.admit = jest.fn(async () => ({ release }));
+    let billingStarted!: () => void;
+    const started = new Promise<void>((resolve) => { billingStarted = resolve; });
+    h.ports.resolveBilling = jest.fn(() => {
+      billingStarted();
+      return new Promise<never>(() => undefined);
+    });
+    const cancelled = expect(h.adapter.resumeSession(id, { tabId, prompt: 'cancel me' }))
+      .rejects.toMatchObject({ code: 'cancelled' });
+    await started;
+    await h.adapter.interruptSession(id, 'user-stop');
+    await cancelled;
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(h.context.close).toHaveBeenCalledTimes(1);
+    expect(h.dispose).toHaveBeenCalledTimes(1);
+    expect(h.context.startTurn).not.toHaveBeenCalled();
+
+    h.ports.resolveBilling = undefined;
+    // The test scope was disposed on cancellation. Give the retry a fresh scope.
+    h.ports.createScope = setup().ports.createScope;
+    await h.adapter.resumeSession(id, { tabId });
+    expect(h.ports.driver.admit).toHaveBeenCalledTimes(2);
+    await h.adapter.closeSession(id);
+  });
+
   it('rethrows an admission refusal unchanged and skips native context creation', async () => {
     const h = setup();
     const refusal = new Error('locked');

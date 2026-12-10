@@ -1596,7 +1596,7 @@ class RuntimeContext implements CodexContext {
 
   async readBillingMode(): Promise<'api-key' | 'subscription' | 'unknown'> {
     const { account } = await this.process.request(
-      'account/read', { refreshToken: false }, 10_000,
+      'account/read', { refreshToken: false }, 10_000, { timeoutScope: 'request' },
     );
     if (account?.type === 'apiKey') return 'api-key';
     if (account?.type === 'chatgpt') return 'subscription';
