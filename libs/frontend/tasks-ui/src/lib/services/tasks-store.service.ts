@@ -3443,6 +3443,7 @@ export class TasksStore {
       // Issue a fresh fetch even if a pre-write refresh is still in flight.
       await this.reloadBoardFor(key, root);
     } catch (error: unknown) {
+      // degradation-audit: reported - the active board shows the refresh error; an inactive board reloads on its next focus or reconcile tick.
       if (key === this.activeKey()) {
         this._error.set(TasksStore.refreshFailedMessage(error));
       }
@@ -3989,7 +3990,7 @@ export class TasksStore {
     const key = this.activeKey();
     if (this.boardInFlight.has(key)) return;
     if (background) {
-      // Timer and detail-return failures are retried on the next tick.
+      // degradation-audit: optional-capability - a background reconcile failure is retried on the next tick.
       void this.trackFetch(key, this.activeRoot(), true).catch(() => undefined);
     } else {
       void this.refreshBoard(key, this.activeRoot());

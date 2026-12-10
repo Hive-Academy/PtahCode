@@ -1041,13 +1041,13 @@ export class TasksRpcHandlers {
 
   /** An indexed write can also change sibling rows on other open boards. */
   private invalidateOtherBoards(root: string): void {
+    // degradation-audit: reported - the indexed write already landed; the failure is logged.
     void this.refreshOtherBoards(root).catch((error: unknown) => {
       this.logBoardInvalidationFailure(error);
     });
   }
 
   private logBoardInvalidationFailure(error: unknown): void {
-    // degradation-audit: reported - the indexed write already landed.
     this.logger.warn('[TasksRpc] sibling board invalidation after an open write failed', {
       error: error instanceof Error ? error.message : String(error),
     });
