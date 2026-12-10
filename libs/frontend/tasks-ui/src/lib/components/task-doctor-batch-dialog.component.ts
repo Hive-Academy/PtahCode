@@ -30,6 +30,7 @@ import {
 } from '@ptah-extension/ui';
 import {
   computeDoctorBatchCloseOut,
+  retirementSuccessors,
   type DoctorBatchCarrierDefect,
   type DoctorBatchCloseOutBreakdown,
   type DoctorBatchEvidence,
@@ -300,20 +301,42 @@ export class TaskDoctorBatchDialogComponent {
       ),
   );
 
+  private readonly selectedRows = computed(() => this.allRows().filter(row => this.selected().has(row.id)));
+  private readonly successors = computed(() => retirementSuccessors(this.selectedRows()));
+  private readonly resolvedRows = computed(() =>
+    this.selectedRows().filter(row => this.successors().get(row.taskId) !== null),
+  );
+
+  protected readonly previewChanges = computed(() => {
+    const selected = this.selectedRows();
+    const changes = new Map<string, string[]>();
+    const successors = this.successors();
+    for (const row of selected) {
+      const direct = row.evidence.kind === 'superseded' ? row.evidence.supersededBy : row.supersededBy;
+      if (!direct) continue;
+      const effective = successors.get(row.taskId);
+      if (effective === direct) continue;
+      changes.set(row.id, effective
+        ? row.changes.map(change => change === `+ superseded_by: ${direct}` ? `+ superseded_by: ${effective}` : change)
+        : ['Deferred: no surviving successor in this selection']);
+    }
+    return changes;
+  });
+
   protected readonly selectedCount = computed(() => this.selected().size);
 
   /** Shared X1.1 / X1.2 terminal + close-out breakdown for the live selection. */
   protected readonly closeOutBreakdown = computed<DoctorBatchCloseOutBreakdown>(
     () => {
       const plan = this.plan();
-      const selected = this.selected();
-      const selectedRows = this.allRows().filter((row) => selected.has(row.id));
-      return computeDoctorBatchCloseOut(selectedRows, {
+      return computeDoctorBatchCloseOut(this.resolvedRows(), {
         closeOutHookEnabled: plan?.closeOutHookEnabled ?? false,
         queueCap: plan?.queueCap ?? 0,
       });
     },
   );
+
+  protected readonly changeCount = computed(() => this.closeOutBreakdown().applicableCount);
 
   /** Selected rows that move a task into `done` or `cancelled` in this batch (X1). */
   protected readonly terminalCount = computed(() => {
@@ -508,10 +531,8 @@ export class TaskDoctorBatchDialogComponent {
   }
 
   protected apply(): void {
-    const selected = this.selected();
-    const ids = this.allRows()
-      .filter((row) => selected.has(row.id))
-      .map((row) => row.id);
+    if (this.changeCount() === 0) return;
+    const ids = this.resolvedRows().map(row => row.id);
     if (ids.length > 0) this.applied.emit(ids);
   }
 

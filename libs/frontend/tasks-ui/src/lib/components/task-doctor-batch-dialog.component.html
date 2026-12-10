@@ -267,7 +267,7 @@
                           [id]="'task-doctor-changes-' + group.key + '-' + i"
                           data-testid="tasks-doctor-row-changes"
                         >
-                          @for (change of row.changes; track $index) {
+                          @for (change of previewChanges().get(row.id) ?? row.changes; track $index) {
                             <span>{{ change }}</span>
                           }
                         </p>
@@ -585,10 +585,10 @@
               variant="primary"
               aria-describedby="task-doctor-x1"
               data-testid="tasks-doctor-apply"
-              [disabled]="selectedCount() === 0"
+              [disabled]="changeCount() === 0"
               (click)="apply()"
             >
-              Apply {{ selectedCount() }} change(s)
+              Apply {{ changeCount() }} change(s)
             </button>
           }
         }
