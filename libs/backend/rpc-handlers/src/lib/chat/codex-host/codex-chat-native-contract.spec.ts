@@ -312,6 +312,11 @@ class ScriptedAppServer {
   turnId = TURN;
   readonly interrupt = jest.fn(async (_turnId: string) => true);
   readonly close = jest.fn(async () => undefined);
+  readBillingMode?: NonNullable<CodexContext['readBillingMode']>;
+
+  setModel(model: string): void {
+    this.translator.setThreadModel(THREAD, model);
+  }
 
   notify(...notifications: { method: string; params: unknown }[]): void {
     for (const notification of notifications)
@@ -331,6 +336,7 @@ class ScriptedAppServer {
         return turnPermissionLevel;
       },
       listModels: async () => [],
+      readBillingMode: this.readBillingMode,
       events,
       startTurn: async () => {
         this.onTurnStart();
@@ -598,6 +604,30 @@ function codexHarness() {
     },
   };
 }
+
+it('prices Luna tokens in main chat using the billing mode from its App Server', async () => {
+  const h = codexHarness();
+  const stats = jest.fn();
+  h.adapter.setResultStatsCallback(stats);
+  h.server.readBillingMode = jest.fn().mockResolvedValue('api-key');
+  h.server.setModel('gpt-6-luna');
+  h.scriptTurn(TURN, 'hello');
+  try {
+    await h.start();
+    expect(h.server.readBillingMode).toHaveBeenCalledTimes(1);
+    // 12 input tokens and 3 output tokens at Luna's rates, rounded to microdollars.
+    const expected = 0.000003;
+    expect(stats).toHaveBeenCalledWith(expect.objectContaining({
+      turnCost: expected,
+      sessionStats: expect.objectContaining({
+        totalCost: expected,
+        costBasis: 'estimated',
+      }),
+    }));
+  } finally {
+    h.dispose();
+  }
+});
 
 /** Recorded-shape Claude SDK messages for one text turn with usage. */
 const CLAUDE_TURN: readonly SDKMessage[] = JSON.parse(

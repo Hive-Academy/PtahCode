@@ -452,6 +452,8 @@ export interface CodexContext {
   readonly turnPermissionLevel: CodexPermissionLevel;
   /** Settings reported by the app server. */
   reportedSettings?(): { model: string | null; effort: string | null };
+  /** Billing mode of this App Server connection, from account/read. */
+  readBillingMode?(): Promise<'api-key' | 'subscription' | 'unknown'>;
   listModels(): Promise<readonly CodexModelInfo[]>;
   events(signal: AbortSignal): AsyncIterable<CodexRuntimeEvent>;
   resolveSkillCommand?(

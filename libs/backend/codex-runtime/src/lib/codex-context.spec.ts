@@ -1234,6 +1234,22 @@ describe('CodexContext thread frame boundary', () => {
   });
 });
 
+describe('RuntimeContext readBillingMode', () => {
+  it.each([
+    [{ type: 'apiKey' }, 'api-key'],
+    [{ type: 'chatgpt' }, 'subscription'],
+    [{ type: 'amazonBedrock' }, 'unknown'],
+    [null, 'unknown'],
+  ])('maps account %j to %s', async (account, mode) => {
+    const request = jest.fn().mockResolvedValue({ account });
+    const context = Object.assign(Object.create(RuntimeContext.prototype), {
+      process: { request },
+    }) as RuntimeContext;
+    await expect(context.readBillingMode()).resolves.toBe(mode);
+    expect(request).toHaveBeenCalledWith('account/read', { refreshToken: false }, 10_000);
+  });
+});
+
 describe('RuntimeContext listModels', () => {
   it('preserves native entries, explicit empty effort lists, and omitted effort fields', async () => {
     const request = jest.fn().mockResolvedValue({
