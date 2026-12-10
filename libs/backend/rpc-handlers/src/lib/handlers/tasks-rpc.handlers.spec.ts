@@ -4325,7 +4325,7 @@ describe('tasks: per-task reads admit a registered sibling worktree', () => {
     expect(index.ensureStarted).not.toHaveBeenCalled();
   });
 
-  it('excludes a nested hygiene worktree from sibling admission even after the fresh registration check', async () => {
+  it('refuses a nested hygiene worktree instead of falling through to open scope', async () => {
     const nestedHygiene = path.join(openRoot, '.claude-worktrees', 'hygiene-batch');
     mkdirSync(nestedHygiene, { recursive: true });
     const describeWorktrees = jest.fn().mockResolvedValue({
@@ -4341,15 +4341,16 @@ describe('tasks: per-task reads admit a registered sibling worktree', () => {
     } satisfies WorktreeTaskFolders);
     const { rpc, index, digest } = buildSiblingSuite(describeWorktrees);
 
-    await getHandler(rpc, 'tasks:getDigest')({ taskId, workspaceRoot: nestedHygiene });
+    // A hygiene worktree nested inside the open folder is refused outright.
+    // Falling through to the lexical "inside an open folder" rule would admit
+    // it as `open` (PR #1698 review, enforced since P5b #1741).
+    await expect(
+      getHandler(rpc, 'tasks:getDigest')({ taskId, workspaceRoot: nestedHygiene }),
+    ).rejects.toMatchObject({ errorCode: 'UNAUTHORIZED_WORKSPACE' });
 
-    expect(describeWorktrees).toHaveBeenCalledTimes(2);
-    expect(describeWorktrees).toHaveBeenNthCalledWith(1, openRoot, undefined);
-    expect(describeWorktrees).toHaveBeenNthCalledWith(2, openRoot, { refresh: true });
-    // Excluded from sibling admission; because it is an authorized descendant
-    // inside openRoot, it falls through to open scope rather than sibling scope.
-    expect(index.ensureStarted).toHaveBeenCalledWith(normalizeWorkspaceRoot(nestedHygiene));
-    expect(digest.getDigest).toHaveBeenCalledWith(normalizeWorkspaceRoot(nestedHygiene), taskId);
+    expect(describeWorktrees).toHaveBeenCalledWith(openRoot, undefined);
+    expect(index.ensureStarted).not.toHaveBeenCalled();
+    expect(digest.getDigest).not.toHaveBeenCalled();
   });
 
   it('keeps an ordinary subdirectory of the open folder on the open path', async () => {
