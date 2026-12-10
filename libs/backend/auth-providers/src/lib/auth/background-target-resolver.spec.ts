@@ -42,7 +42,7 @@ function harness(active = 'z-ai') {
   });
   const activeProvider = new ActiveProviderResolver(settings);
   const getModelTiers = jest.fn(() => ({}));
-  const resolveEffectiveTiers = jest.fn((): { opus?: string; sonnet?: string } => ({}));
+  const resolveEffectiveTiers = jest.fn((): { opus?: string; sonnet?: string; haiku?: string } => ({}));
   const getCachedModelIds = jest.fn((): string[] | null => null);
   const models = {
     resolveActiveProviderId: () => activeProvider.resolveActiveAuth().providerId,
@@ -194,6 +194,32 @@ describe('BackgroundTargetResolver', () => {
     resolveEffectiveTiers.mockReturnValue({ sonnet: 'kimi-model' });
     await expect(resolver.resolveTarget({ ...request, providerId: 'kimi-cli' }))
       .resolves.toMatchObject({ model: 'kimi-model', modelSource: 'tier' });
+  });
+
+  it('resolves a saved inherited SDK tier alias against the catalogue before considering fallback tiers', async () => {
+    const { resolver, settings, getCachedModelIds, resolveEffectiveTiers } = harness('z-ai');
+    await settings.writeForPath('skills.enhancement.model', workspaceRoot, 'haiku');
+    getCachedModelIds.mockReturnValue(['sdk-opus', 'sdk-haiku']);
+    resolveEffectiveTiers.mockReturnValue({ opus: 'sdk-opus', haiku: 'sdk-haiku' });
+
+    await expect(resolver.resolveInheritedTarget('enhancement', workspaceRoot)).resolves.toEqual({
+      providerId: 'z-ai', model: 'sdk-haiku', modelSource: 'pinned',
+    });
+    await expect(resolver.resolveTarget({ ...request, role: 'enhancement', providerId: '', model: 'haiku' }))
+      .resolves.toMatchObject({ providerId: 'z-ai', model: 'sdk-haiku', modelSource: 'pinned' });
+  });
+
+  it.each([
+    ['', ['sdk-opus', 'sdk-haiku'], 'sdk-haiku'],
+    ['', ['sdk-opus'], 'sdk-opus'],
+    ['retired-model', ['sdk-opus', 'sdk-haiku'], 'sdk-opus'],
+  ] as Array<[string, string[], string]>)('validates the pinned-provider Enhancement model %j', async (model, ids, expected) => {
+    const { resolver, getCachedModelIds, resolveEffectiveTiers } = harness('z-ai');
+    getCachedModelIds.mockReturnValue(ids);
+    resolveEffectiveTiers.mockReturnValue({ opus: 'sdk-opus', haiku: 'sdk-haiku' });
+
+    await expect(resolver.resolveTarget({ ...request, role: 'enhancement', providerId: 'z-ai', model }))
+      .resolves.toMatchObject({ model: expected, modelSource: 'tier' });
   });
 
   it('keeps the strict SDK Setup snapshot with the supplied model-only pin', async () => {

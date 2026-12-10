@@ -77,7 +77,6 @@ import {
   SKILL_FILE_WRITER_TOKEN,
   type SkillFileWriterPort,
 } from './skill-file-writer.port';
-const ENHANCE_DEFAULT_MODEL_TIER = 'haiku';
 const ENHANCE_MAX_TOOL_EVENTS = 48;
 
 const RUN_FAILURE_REASONS = {
@@ -1089,8 +1088,7 @@ export class SkillEnhancerService {
       };
       const result = await backgroundRunner.runWithResolution(request, async signal => {
         const target = await targetResolver.resolveTarget(request, signal);
-        if (target.runtime !== 'claude-sdk') return target;
-        if (!request.providerId) {
+        if (target.runtime === 'claude-sdk' && !request.providerId.trim()) {
           if (!target.auth) throw new BackgroundRunError('auth', { providerId: target.providerId });
           // Attribute submission to the resolved provider even with a custom base URL.
           return Object.freeze({
@@ -1098,12 +1096,7 @@ export class SkillEnhancerService {
             auth: Object.freeze({ ...target.auth, providerId: target.providerId }),
           });
         }
-        // Preserve the pinned SDK Enhancement lane's model default.
-        return Object.freeze({
-          ...target,
-          model: request.model || ENHANCE_DEFAULT_MODEL_TIER,
-          modelSource: request.model ? 'pinned' : 'tier',
-        });
+        return target;
       });
       const body = this.cleanCandidate(result.text);
       if (!body) return { skipReason: 'empty-candidate' };

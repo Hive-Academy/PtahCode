@@ -71,8 +71,10 @@ export class BackgroundTargetResolver implements IBackgroundTargetResolver {
     }
 
     const scope = request.scope;
+    const runtime = providerRuntimeFor(providerId);
+    const preferredTier = request.role === 'enhancement' && runtime === 'claude-sdk' ? 'haiku' : undefined;
     const { model, modelSource } = this.workspace.selectBackgroundModel(
-      providerId, scope, request.workspaceRoot.trim(), request.model,
+      providerId, scope, request.workspaceRoot.trim(), request.model, undefined, preferredTier,
     );
     const selection = { model, modelSource };
     this.workspace.assertBackgroundQuota(providerId);
@@ -84,7 +86,6 @@ export class BackgroundTargetResolver implements IBackgroundTargetResolver {
       throw new ProviderAuthError(providerId, unavailableProviderMessage(providerId));
     }
 
-    const runtime = providerRuntimeFor(providerId);
     const authSource = request.authSource ?? 'pinned';
     if (runtime !== 'claude-sdk') {
       return Object.freeze({ runtime, providerId, scope, authSource, ...selection });

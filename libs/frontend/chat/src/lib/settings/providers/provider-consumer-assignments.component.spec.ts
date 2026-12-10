@@ -688,6 +688,29 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     expect(button(fixture, 'setup-use-workspace')).toBeNull();
   });
 
+  it('shows the strict Setup assignment in the cell and accessible name when the eligibility preview differs', async () => {
+    mockState.publishSetup(null, {
+      kind: 'unset', effective: { provider: 'anthropic', model: 'workspace-sonnet' },
+    });
+    const eligibility = makeEligibility();
+    mockState.backgroundEligibility.set({
+      status: 'ready',
+      error: null,
+      data: {
+        ...eligibility,
+        inherited: {
+          ...eligibility.inherited,
+          setup: { providerId: 'anthropic', model: 'preview-opus', modelSource: 'tier', rejectedModel: 'preview-retired' },
+        },
+      },
+    });
+    await settle();
+
+    const summary = 'Workspace model: anthropic / workspace-sonnet';
+    expect(query(fixture, 'consumer-summary-setup')?.textContent?.trim()).toBe(summary);
+    expect(button(fixture, 'consumer-edit-setup')?.getAttribute('aria-label')).toBe(`Setup: ${summary}. Reassign`);
+  });
+
   it('shows the fallback and rejected model on an inherited enhancement route', async () => {
     const eligibility = makeEligibility();
     mockState.backgroundEligibility.set({

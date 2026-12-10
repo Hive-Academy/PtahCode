@@ -468,15 +468,12 @@ export function buildConsumerRows(
       : state?.kind === 'set'
         ? state.pair
         : state;
-  const inheritedSetup = eligibility?.inherited.setup;
-  const effectivePair = state?.kind === 'unset' && inheritedSetup
-    ? { provider: inheritedSetup.providerId, model: inheritedSetup.model }
-    : pair;
-  const providerName = effectivePair?.provider
-    ? formatProviderDisplayName(effectivePair.provider)
+  const providerName = pair?.provider
+    ? formatProviderDisplayName(pair.provider)
     : '(no provider)';
-  const modelName = effectivePair?.model ||
-    (followsWorkspace && inheritedSetup?.modelSource === 'runtime-default' ? 'Runtime default' : '(no model chosen)');
+  // Setup's own resolution decides the label; a resolved pair without a model runs the runtime default.
+  const modelName = pair?.model ||
+    (state?.kind === 'unset' || state?.kind === 'set' ? 'Runtime default' : '(no model chosen)');
   const summary = `${followsWorkspace ? 'Workspace model: ' : ''}${providerName} / ${modelName}`;
   const setupRow: BackgroundConsumerRow = {
     ...makeRow(
@@ -503,9 +500,7 @@ export function buildConsumerRows(
     resolvedSummary: summary,
     cellLabel: state?.kind === 'invalid' && state.cause === 'model-stale'
       ? `${summary} (model unavailable)`
-      : followsWorkspace && inheritedSetup?.rejectedModel
-        ? `${summary} (${inheritedSetup.rejectedModel} unavailable)`
-        : summary,
+      : summary,
     followsMain: followsWorkspace,
     tierLabel: followsWorkspace ? 'Following workspace' : 'direct model',
   };

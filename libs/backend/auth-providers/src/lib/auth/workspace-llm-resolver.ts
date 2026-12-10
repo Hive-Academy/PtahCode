@@ -227,30 +227,43 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
     authMethod = providerId === 'apiKey' ? 'apiKey'
       : providerId === 'claudeCli' || providerId === 'claude-cli' ? 'claudeCli'
       : 'thirdParty',
+    preferredTier?: 'haiku',
   ): BackgroundModel {
-    const pinned = requestedModel.trim();
-    if (pinned && this.isBackgroundModelOffered(providerId, pinned)) {
-      return { model: pinned, modelSource: 'pinned' };
-    }
-    let rejectedModel = pinned;
-    const accepts = (model: string): boolean => {
-      if (!model) return false;
-      if (this.isBackgroundModelOffered(providerId, model)) return true;
-      rejectedModel ||= model;
-      return false;
-    };
+    const sdk = providerRuntimeFor(providerId) === 'claude-sdk';
     const tierProviderId = authMethod === 'thirdParty' ? providerId : ANTHROPIC_DIRECT_PROVIDER_ID;
     const tiers = this.providerModels.resolveEffectiveTiers(
       tierProviderId,
       this.providerModels.getModelTiers(tierProviderId, scope),
     );
-    for (const tier of [tiers.opus, tiers.sonnet, tiers.haiku]) {
-      const model = tier?.trim() ?? '';
-      if (accepts(model)) return { model, modelSource: 'tier', ...(rejectedModel && { rejectedModel }) };
+    const resolveAlias = (model: string): string => {
+      if (!sdk || !isTierAliasModelId(model)) return model;
+      const alias = model.toLowerCase();
+      if (tierProviderId === ANTHROPIC_DIRECT_PROVIDER_ID) return alias;
+      const tier = alias === 'default' ? 'opus' : alias as 'opus' | 'sonnet' | 'haiku';
+      const mapped = tiers[tier]?.trim();
+      return mapped && isConcreteModelId(mapped) ? mapped : model;
+    };
+    const pinned = requestedModel.trim();
+    const preferred = resolveAlias(pinned || preferredTier || '');
+    if (preferred && this.isBackgroundModelOffered(providerId, preferred)) {
+      return { model: preferred, modelSource: pinned ? 'pinned' : 'tier' };
     }
-    const model = this.readBackgroundWorkspaceModel(providerId, authMethod, path);
-    if (accepts(model)) return { model, modelSource: 'workspace', ...(rejectedModel && { rejectedModel }) };
-    const sdk = providerRuntimeFor(providerId) === 'claude-sdk';
+    let rejectedModel = pinned;
+    const select = (candidate: string, modelSource: 'tier' | 'workspace'): BackgroundModel | undefined => {
+      if (!candidate) return undefined;
+      const model = resolveAlias(candidate);
+      if (this.isBackgroundModelOffered(providerId, model)) {
+        return { model, modelSource, ...(rejectedModel && { rejectedModel }) };
+      }
+      rejectedModel ||= candidate;
+      return undefined;
+    };
+    for (const tier of [tiers.opus, tiers.sonnet, tiers.haiku]) {
+      const selection = select(tier?.trim() ?? '', 'tier');
+      if (selection) return selection;
+    }
+    const workspace = select(this.readBackgroundWorkspaceModel(providerId, authMethod, path), 'workspace');
+    if (workspace) return workspace;
     const catalogueDefault = sdk && authMethod === 'thirdParty'
       ? this.providerModels.getCachedModelIds(providerId)?.[0]
       : undefined;
