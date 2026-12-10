@@ -230,11 +230,10 @@ export async function resolveBillingMode(
     if (context?.readBillingMode) return await context.readBillingMode();
     return (await auth?.forHome(home).getBillingMode()) ?? 'unknown';
   } catch {
-    // degradation-audit: reported - a cancelled open closes its context, which
-    // rejects the pending account read; the adapter already discards this result,
-    // so that rejection is not an account-status failure and is not logged.
-    if (signal?.aborted) return 'unknown';
     // degradation-audit: reported - billing falls back to unknown and the failure is logged.
+    // A cancelled open closes its context, which rejects the pending account read;
+    // the adapter discards that result, so it is not an account-status failure.
+    if (signal?.aborted) return 'unknown';
     logger.error(
       '[CodexChatHostPorts] Native billing mode resolution failed.',
       new Error('Codex App Server account status is unavailable.'),
