@@ -41,6 +41,24 @@ export type DoctorBatchEvidence =
       inferredStatus: TaskStatus;
       /** Artifact file names the status was inferred from; empty ⇒ `backlog`. */
       inferredFrom: string[];
+    }
+  | {
+      kind: 'merged';
+      strength: 'strong' | 'weak';
+      shortSha: string;
+      date: string;
+      subject: string;
+      prNumber: number | null;
+    }
+  | {
+      kind: 'superseded';
+      supersededBy: string;
+      supersededByTitle: string;
+      relation: 'duplicates' | 'relates_to';
+    }
+  | {
+      kind: 'artifacts';
+      artifacts: string[];
     };
 
 export interface DoctorBatchRow {
@@ -149,11 +167,28 @@ export const TasksHygieneApplyParamsSchema = z
   .strict();
 export const TasksHygieneUndoParamsSchema = z.object({ workspaceRoot, batchId }).strict();
 export const TasksHygieneDiffParamsSchema = z.object({ workspaceRoot, batchId }).strict();
+/**
+ * Restore one archived/retired task (TASK_2026_2412 0e.9): remove the archived
+ * label and clear superseded_by. Status is only rewritten when the carrier is
+ * currently cancelled (to the trailer's from-status, else backlog/inferred).
+ */
+export const TasksHygieneRestoreParamsSchema = z
+  .object({
+    workspaceRoot,
+    taskId: z.string().min(1).max(128),
+    /**
+     * Optional client-generated operation id reused across transport-timeout
+     * retries so the host can deduplicate without creating a second branch.
+     */
+    requestId: z.string().min(1).max(128).optional(),
+  })
+  .strict();
 
 export type TasksHygienePlanParams = z.infer<typeof TasksHygienePlanParamsSchema>;
 export type TasksHygieneApplyParams = z.infer<typeof TasksHygieneApplyParamsSchema>;
 export type TasksHygieneUndoParams = z.infer<typeof TasksHygieneUndoParamsSchema>;
 export type TasksHygieneDiffParams = z.infer<typeof TasksHygieneDiffParamsSchema>;
+export type TasksHygieneRestoreParams = z.infer<typeof TasksHygieneRestoreParamsSchema>;
 
 export type TasksHygienePlanResult = { ok: true; plan: DoctorBatchPlan } | TasksHygieneFailure;
 export type TasksHygieneApplyResult = { ok: true; result: DoctorBatchResult } | TasksHygieneFailure;
@@ -163,6 +198,123 @@ export type TasksHygieneUndoResult =
 export type TasksHygieneDiffResult =
   | { ok: true; files: Array<{ path: string; patch: string }>; truncated: boolean }
   | TasksHygieneFailure;
+export interface TasksHygieneRestoreSuccess {
+  ok: true;
+  taskId: string;
+  status: TaskStatus;
+  statusInferred: boolean;
+  /** Hygiene branch carrying the restore commit (pending merge). */
+  targetBranch: string;
+  /** Worktree path where the restore branch is checked out. */
+  targetWorktree: string;
+  /** Full SHA of the restore commit on `targetBranch`. */
+  commitSha: string;
+}
+
+export type TasksHygieneRestoreResult =
+  | TasksHygieneRestoreSuccess
+  | TasksHygieneFailure;
+
+/**
+ * Whether a doctor batch row kind is a retirement action (`merged`,
+ * `superseded`, `artifacts`). A retirement row that moves a task to
+ * `cancelled` also applies a retirement mark (`archived` / `superseded_by`),
+ * so task-end journaling records `no_run_reason = 'retired'` and starts zero
+ * close-out runs (X1).
+ */
+export function isDoctorBatchRetirementKind(kind: DoctorBatchRowKind): boolean {
+  return kind === 'merged' || kind === 'superseded' || kind === 'artifacts';
+}
+
+/**
+ * Whether applying `row` produces a close-out run when the close-out hook is
+ * enabled: only non-retirement rows that enter a terminal status (`done` or
+ * `cancelled`). Retired cancellations journal `retired` instead of starting a
+ * close-out run.
+ */
+export function rowStartsCloseOutRun(
+  row: Pick<DoctorBatchRow, 'kind' | 'becomesTerminal'>,
+): boolean {
+  return row.becomesTerminal && !isDoctorBatchRetirementKind(row.kind);
+}
+
+/**
+ * Shared terminal-transition, close-out admission, and `queueCap` deferral
+ * breakdown for a selection of doctor batch rows (X1.1 / X1.2).
+ */
+export interface DoctorBatchCloseOutBreakdown {
+  /** Selected rows that move a task into a terminal status (`done` or `cancelled`). */
+  readonly terminalRowIds: readonly string[];
+  /** Selected terminal rows whose task-end journals `retired` (0 close-out runs). */
+  readonly retiredTerminalRowIds: readonly string[];
+  /** Selected non-retired terminal rows that admit a close-out run (capped by `queueCap`). */
+  readonly admittedRunRowIds: readonly string[];
+  /** Selected non-retired terminal rows deferred to a later batch by `queueCap`. */
+  readonly deferredRunRowIds: readonly string[];
+  /** Rows written in this batch (selected minus deferred). */
+  readonly applicableCount: number;
+}
+
+/**
+ * Compute terminal transitions, actual close-out admissions, and `queueCap`
+ * deferrals for a selection of doctor batch rows (X1.1 / X1.2).
+ *
+ * Shared across backend plan/apply, store progress estimation, and the
+ * confirmation dialog so preview counts, apply chunking, and progress totals
+ * never diverge. Deferred rows follow the host's oldest-first rule (`ageDays`
+ * descending, then `taskId` ascending).
+ */
+export function computeDoctorBatchCloseOut(
+  selectedRows: readonly Pick<
+    DoctorBatchRow,
+    'id' | 'kind' | 'taskId' | 'becomesTerminal' | 'ageDays'
+  >[],
+  policy: { readonly closeOutHookEnabled: boolean; readonly queueCap: number },
+): DoctorBatchCloseOutBreakdown {
+  const terminalRowIds: string[] = [];
+  const retiredTerminalRowIds: string[] = [];
+  const runCandidates: Pick<
+    DoctorBatchRow,
+    'id' | 'kind' | 'taskId' | 'becomesTerminal' | 'ageDays'
+  >[] = [];
+
+  for (const row of selectedRows) {
+    if (!row.becomesTerminal) continue;
+    terminalRowIds.push(row.id);
+    if (rowStartsCloseOutRun(row)) {
+      runCandidates.push(row);
+    } else {
+      retiredTerminalRowIds.push(row.id);
+    }
+  }
+
+  if (!policy.closeOutHookEnabled) {
+    return {
+      terminalRowIds,
+      retiredTerminalRowIds,
+      admittedRunRowIds: [],
+      deferredRunRowIds: [],
+      applicableCount: selectedRows.length,
+    };
+  }
+
+  const cap = Math.max(0, policy.queueCap);
+  const ordered = [...runCandidates].sort(
+    (a, b) =>
+      (b.ageDays ?? 0) - (a.ageDays ?? 0) ||
+      (a.taskId ?? a.id).localeCompare(b.taskId ?? b.id),
+  );
+  const admittedRunRowIds = ordered.slice(0, cap).map((row) => row.id);
+  const deferredRunRowIds = ordered.slice(cap).map((row) => row.id);
+
+  return {
+    terminalRowIds,
+    retiredTerminalRowIds,
+    admittedRunRowIds,
+    deferredRunRowIds,
+    applicableCount: selectedRows.length - deferredRunRowIds.length,
+  };
+}
 
 /** Payload of the `tasks:hygieneProgress` webview push. */
 export interface TasksHygieneProgressEvent {

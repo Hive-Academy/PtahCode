@@ -99,7 +99,17 @@ export interface TaskHarvestResult {
 }
 
 /** How the shared per-spec body ended for one finished spec. */
-type SpecHarvestExit = 'already-harvested' | 'grades-held' | 'grades-failed' | 'marker-failed' | 'harvested';
+type SpecHarvestExit =
+  | 'already-harvested'
+  | 'grades-held'
+  | 'grades-failed'
+  | 'marker-failed'
+  | 'harvested'
+  /**
+   * A retired `cancelled` carrier: the mark (TASK_2026_2412 0e.6) suppresses
+   * reconciliation and grading, so neither a success nor a failure is recorded.
+   */
+  | 'skipped-retired';
 
 const TASK_OUTCOME_BY_EXIT: Readonly<Record<SpecHarvestExit, TaskHarvestResult['outcome']>> = {
   'already-harvested': 'already-harvested',
@@ -107,6 +117,8 @@ const TASK_OUTCOME_BY_EXIT: Readonly<Record<SpecHarvestExit, TaskHarvestResult['
   'grades-held': 'harvest-failed',
   'grades-failed': 'harvest-failed',
   'marker-failed': 'harvest-failed',
+  // Retirement is not a verdict on the work: the task is simply not graded.
+  'skipped-retired': 'not-completed',
 };
 
 export type HarvestTrigger = 'manual' | 'auto';
@@ -236,6 +248,9 @@ export class SpecHarvesterService implements SpecFindingsPort {
         const result = await this.harvestCompletedSpec(spec, workspace, now, read?.repositoryRoots, merged !== null, state, countReason);
         reconciled += result.reconciled;
         if (result.exit === 'already-harvested') alreadyHarvested += 1;
+        // Retired specs are neither harvested nor failed; the reason count keeps
+        // them visible in the run's `reasons`.
+        if (result.exit === 'skipped-retired') countReason('skipped-retired');
         if (TASK_OUTCOME_BY_EXIT[result.exit] === 'harvest-failed') failedTaskIds.push(spec.taskId);
         // Bulk harvest counts grade writes even if writing the marker failed.
         if (result.exit === 'harvested' || result.exit === 'marker-failed') harvested += 1;
@@ -280,7 +295,8 @@ export class SpecHarvesterService implements SpecFindingsPort {
    * same per-spec body as {@link harvest}. No other folder is read or written.
    *
    * Outcomes: `no-carrier` (no folder, or no valid `task.md`), `not-completed`
-   * (completion is still pending), `already-harvested` (the
+   * (completion is still pending, or the carrier is a retired `cancelled` task
+   * that is deliberately not graded), `already-harvested` (the
    * current marker matches the artifacts), `harvested`, and `harvest-failed`
    * (invalid arguments, a specs root outside the workspace, grades that could
    * not be written, or a marker that was not written). `reconciled` counts the
@@ -359,6 +375,22 @@ export class SpecHarvesterService implements SpecFindingsPort {
     ledgerState: LedgerState,
     countReason: (reason: string, count?: number) => void,
   ): Promise<{ readonly exit: SpecHarvestExit; readonly reconciled: number }> {
+    if (spec.retired && spec.taskStatus === 'cancelled') {
+      // 0e.6: a retired carrier is not a failed one. Scoring it `failed` would
+      // call reconcileTaskEvents with `succeeded: false` and write a failed
+      // grade against every lane of the retired task. The marker still records
+      // the artifacts it was written for, so withdrawing the mark (restore)
+      // changes task.md's digest and re-harvests normally.
+      const marker = await this.readMarker(spec.dir);
+      const current = marker?.version === MARKER_VERSION;
+      if (current && marker?.artifactDigest === spec.artifactDigest) {
+        return { exit: 'skipped-retired', reconciled: 0 };
+      }
+      await this.writeMarker(
+        spec, now, current ? marker?.reconciledCount ?? 0 : 0,
+      );
+      return { exit: 'skipped-retired', reconciled: 0 };
+    }
     const workVerdict = taskVerdict(spec.reviews);
     const verdict = spec.taskStatus === 'cancelled' && (!merged || workVerdict !== 'succeeded')
       ? 'failed'

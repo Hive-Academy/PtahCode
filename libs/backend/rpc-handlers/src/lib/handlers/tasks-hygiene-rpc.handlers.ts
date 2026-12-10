@@ -6,7 +6,9 @@
  *                          worktree, committed once; pushes
  *                          `tasks:hygieneProgress` while it runs
  *   - tasks:hygieneUndo  - user-clicked Undo of a committed, unpublished batch
- *   - tasks:hygieneDiff  - the batch commit's patch ("View changes")
+ *   - tasks:hygieneDiff    - the batch commit's patch ("View changes")
+ *   - tasks:hygieneRestore - restore one archived/retired task on its own
+ *                            hygiene branch (0e.9)
  *
  * Every method Zod-parses params with the schemas in `@ptah-extension/shared`
  * and resolves the root to the OPEN folder only (D17): a caller-supplied root
@@ -30,6 +32,7 @@ import {
   TasksHygieneApplyParamsSchema,
   TasksHygieneDiffParamsSchema,
   TasksHygienePlanParamsSchema,
+  TasksHygieneRestoreParamsSchema,
   TasksHygieneUndoParamsSchema,
   type RpcMethodName,
   type TasksHygieneApplyParams,
@@ -39,10 +42,12 @@ import {
   type TasksHygienePlanParams,
   type TasksHygienePlanResult,
   type TasksHygieneProgressEvent,
+  type TasksHygieneRestoreParams,
+  type TasksHygieneRestoreResult,
   type TasksHygieneUndoParams,
   type TasksHygieneUndoResult,
 } from '@ptah-extension/shared';
-import { isAuthorizedWorkspace } from '../utils/workspace-authorization';
+import { findOpenWorkspaceRoot, isAuthorizedWorkspace } from '../utils/workspace-authorization';
 
 @injectable()
 export class TasksHygieneRpcHandlers {
@@ -52,6 +57,7 @@ export class TasksHygieneRpcHandlers {
     'tasks:hygieneApply',
     'tasks:hygieneUndo',
     'tasks:hygieneDiff',
+    'tasks:hygieneRestore',
   ] as const satisfies readonly RpcMethodName[];
 
   constructor(
@@ -120,6 +126,29 @@ export class TasksHygieneRpcHandlers {
         );
       },
     );
+
+    this.rpcHandler.registerMethod<TasksHygieneRestoreParams, TasksHygieneRestoreResult>(
+      'tasks:hygieneRestore',
+      async (params) => {
+        const parsed = this.parse(TasksHygieneRestoreParamsSchema, params);
+        const root = this.resolveOpenRoot(parsed.workspaceRoot);
+        return this.guard('tasks:hygieneRestore', async () => {
+          const outcome =
+            parsed.requestId !== undefined
+              ? await this.hygiene.restore(root, parsed.taskId, parsed.requestId)
+              : await this.hygiene.restore(root, parsed.taskId);
+          return this.toWire(outcome, (value) => ({
+            ok: true as const,
+            taskId: value.taskId,
+            status: value.status,
+            statusInferred: value.statusInferred,
+            targetBranch: value.targetBranch,
+            targetWorktree: value.targetWorktree,
+            commitSha: value.commitSha,
+          }));
+        });
+      },
+    );
   }
 
   private toWire<T, W>(
@@ -139,6 +168,29 @@ export class TasksHygieneRpcHandlers {
           error instanceof Error ? error : new Error(String(error)),
         );
       });
+  }
+
+  /**
+   * Exact open workspace root only (never a child path such as a sibling
+   * worktree inside `.claude-worktrees/`). Used by `tasks:hygieneRestore` so a
+   * sibling checkout path cannot silently restore the repo base copy instead.
+   */
+  private resolveOpenRoot(requested: string | undefined): string {
+    if (requested === undefined) {
+      const root = this.workspace.getWorkspaceRoot();
+      if (!root) {
+        throw new RpcUserError('No workspace folder open.', 'WORKSPACE_NOT_OPEN');
+      }
+      return normalizeWorkspaceRoot(root);
+    }
+    const openRoot = findOpenWorkspaceRoot(requested, this.workspace);
+    if (!openRoot) {
+      throw new RpcUserError(
+        'Access denied: workspace path is not an open folder.',
+        'UNAUTHORIZED_WORKSPACE',
+      );
+    }
+    return normalizeWorkspaceRoot(openRoot);
   }
 
   /** Open folder only (D17); a caller-supplied root must be authorized. */

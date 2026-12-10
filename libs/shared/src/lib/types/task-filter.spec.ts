@@ -81,6 +81,11 @@ describe('EMPTY_TASK_FILTER', () => {
     expect(tasks).toHaveLength(2);
   });
 
+  it('hides archived tasks by default (showArchived defaults to false)', () => {
+    const mixed = [task({ id: id(1) }), task({ id: id(2), archived: true })];
+    expect(ids(filterTasks(mixed, EMPTY_TASK_FILTER))).toEqual([id(1)]);
+  });
+
   it('preserves input order rather than imposing one', () => {
     const reversed = [task({ id: id(9) }), task({ id: id(2) })];
     expect(ids(filterTasks(reversed, EMPTY_TASK_FILTER))).toEqual([
@@ -101,6 +106,7 @@ describe('EMPTY_TASK_FILTER', () => {
     ['childrenOf', spec({ childrenOf: [id(1)] })],
     ['relations', spec({ relations: ['duplicate'] })],
     ['hasValidationIssues', spec({ hasValidationIssues: true })],
+    ['showArchived', spec({ showArchived: true })],
   ])('reports the %s facet as active', (_facet, value) => {
     expect(isTaskFilterActive(value)).toBe(true);
   });
@@ -1020,5 +1026,53 @@ describe('filterTasks — scale', () => {
 
     expect(result.length).toBeGreaterThan(0);
     expect(elapsed).toBeLessThan(SCALE_CEILING_MS);
+  });
+});
+
+
+describe('filterTasks - archived (TASK_2026_2412 0e)', () => {
+  const tasks = [
+    task({ id: id(1), status: 'backlog', title: 'active' }),
+    task({ id: id(2), status: 'cancelled', title: 'retired', archived: true, labels: ['archived'] }),
+    task({ id: id(3), status: 'done', title: 'done archived', archived: true, labels: ['archived'] }),
+  ];
+
+  it('hides archived rows when filter is neutral (fast path)', () => {
+    expect(ids(filterTasks(tasks, EMPTY_TASK_FILTER))).toEqual([id(1)]);
+  });
+
+  it('shows archived rows when showArchived is true', () => {
+    expect(ids(filterTasks(tasks, spec({ showArchived: true })))).toEqual([id(1), id(2), id(3)]);
+  });
+
+  it('treats showArchived alone as active so Clear resets it', () => {
+    expect(isTaskFilterActive(spec({ showArchived: true }))).toBe(true);
+  });
+
+  it('hides archived rows when a text facet matches them but showArchived is off', () => {
+    expect(ids(filterTasks(tasks, spec({ text: 'retired' })))).toEqual([]);
+  });
+
+  it('shows archived rows when a text facet matches and showArchived is on', () => {
+    expect(ids(filterTasks(tasks, spec({ text: 'retired', showArchived: true })))).toEqual([id(2)]);
+  });
+
+  it('hides archived rows when another facet matches and showArchived is off', () => {
+    expect(ids(filterTasks(tasks, spec({ statuses: ['cancelled'] })))).toEqual([]);
+  });
+
+  it('returns only non-archived when showArchived is false even with matching facets', () => {
+    expect(ids(filterTasks(tasks, spec({ statuses: ['done', 'cancelled', 'backlog'] })))).toEqual([id(1)]);
+  });
+});
+
+describe('TaskFilterSpecSchema - showArchived', () => {
+  it('defaults showArchived to false (saved views / callers without the field)', () => {
+    const parsed = TaskFilterSpecSchema.parse({});
+    expect(parsed.showArchived).toBe(false);
+  });
+
+  it('accepts showArchived true', () => {
+    expect(TaskFilterSpecSchema.parse({ showArchived: true }).showArchived).toBe(true);
   });
 });

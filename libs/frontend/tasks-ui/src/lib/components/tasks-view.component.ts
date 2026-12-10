@@ -173,8 +173,9 @@ import {
 
       <!-- Saved views + filter. Rendered whenever the board holds anything:
            hiding it once a filter empties the board would remove the only
-           control that can undo that (FR-C1.3). -->
-      @if (store.totalIndexed() > 0) {
+           control that can undo that (FR-C1.3). Archived rows count too: an
+           all-archived board still needs the "Show archived" toggle. -->
+      @if (store.totalIndexed() > 0 || store.archivedCount() > 0) {
         <!-- Hidden (not destroyed) under an open task, so its drafts and open
              menus survive Back. -->
         <div

@@ -20,6 +20,7 @@ import {
   TASK_ESTIMATES,
   TASK_STATUSES,
   buildTaskGraph,
+  computeDoctorBatchCloseOut,
   filterTasks,
   isTaskFilterActive,
   sortTasks,
@@ -47,11 +48,15 @@ import {
   type TasksCreateResult,
   type TasksHygieneDiffResult,
   type TasksHygieneError,
+  type TasksHygieneRestoreResult,
   type TasksPrScanStatusResult,
   type TasksRowsResult,
   type TasksUpdateMetadataResult,
 } from '@ptah-extension/shared';
-import { isTaskExclusionReason } from '../task-presentation';
+import {
+  TASK_STATUS_LABELS,
+  isTaskExclusionReason,
+} from '../task-presentation';
 import {
   TaskFolderStore,
   type TaskDocumentState,
@@ -169,22 +174,63 @@ function parseHygieneProgress(
   return { batchId, done: Math.max(0, Math.min(done, total)), total };
 }
 
+/** Board-refresh outcome recorded on a restore receipt (Finding 8). */
+export type TaskRestoreRefreshStatus =
+  | { readonly state: 'ok' }
+  | { readonly state: 'skipped' }
+  | { readonly state: 'failed'; readonly message: string };
+
+/**
+ * Delivery receipt for one committed, pending-merge restore (Finding 2 + 8).
+ *
+ * Restore writes its commit on a separate `chore/task-hygiene-*` branch in a
+ * dedicated worktree; the open checkout stays archived until that branch
+ * merges. Keeping this receipt per `(workspaceRoot, taskId)` lets the store
+ * report the exact branch/commit, preserve non-throwing board-refresh failures,
+ * and deduplicate repeated Restore clicks before merge.
+ */
+export interface TaskRestoreReceipt {
+  readonly taskId: string;
+  readonly workspaceRoot: string | undefined;
+  readonly status: TaskStatus;
+  readonly statusInferred: boolean;
+  readonly targetBranch: string;
+  readonly targetWorktree: string;
+  readonly commitSha: string;
+  readonly refresh: TaskRestoreRefreshStatus;
+}
+
+/** Format a restore receipt banner — always states committed branch + pending merge. */
+export function formatRestoreReceiptMessage(receipt: TaskRestoreReceipt): string {
+  const statusLabel = TASK_STATUS_LABELS[receipt.status];
+  const statusText = receipt.statusInferred
+    ? `${statusLabel} (inferred)`
+    : statusLabel;
+  const shortSha = receipt.commitSha.slice(0, 7);
+  const base = `Restore for ${receipt.taskId} (${statusText}) committed on ${receipt.targetBranch} (${shortSha}) — pending merge.`;
+  if (receipt.refresh.state === 'failed') {
+    return `${base} Board refresh failed: ${receipt.refresh.message}`;
+  }
+  return base;
+}
+
 /**
  * How many rows the host will write for `rowIds`: every selected row, minus
- * the finishing rows over `queueCap` when the close-out hook is on (the
- * host's X1.2 rule, `TaskHygieneBatchService.apply`). Progress pushes carry
- * this as `total`, so a push with another total belongs to another batch.
+ * the non-retired finishing rows over `queueCap` when the close-out hook is on
+ * (the host's X1.2 rule, `TaskHygieneBatchService.apply`). Progress pushes
+ * carry this as `total`, so a push with another total belongs to another batch.
  */
 function expectedHygieneTotal(
   plan: DoctorBatchPlan,
   rowIds: readonly string[],
 ): number {
-  if (!plan.closeOutHookEnabled) return rowIds.length;
   const selected = new Set(rowIds);
-  const terminal = plan.rows.filter(
-    (row) => row.becomesTerminal && selected.has(row.id),
-  ).length;
-  return rowIds.length - Math.max(0, terminal - Math.max(0, plan.queueCap));
+  const selectedRows = plan.rows.filter((row) => selected.has(row.id));
+  const { deferredRunRowIds } = computeDoctorBatchCloseOut(selectedRows, {
+    closeOutHookEnabled: plan.closeOutHookEnabled,
+    queueCap: plan.queueCap,
+  });
+  return rowIds.length - deferredRunRowIds.length;
 }
 
 /**
@@ -763,8 +809,8 @@ export function normalizeRootKey(root: string): string {
  */
 @Injectable({ providedIn: 'root' })
 export class TasksStore {
-  private readonly rpc = inject(ClaudeRpcService);
   private readonly fileLinkOpener = inject(FILE_LINK_OPENER);
+  private readonly rpc = inject(ClaudeRpcService);
   private readonly appState = inject(AppStateManager);
   /** Document and folder-browser state, exposed only through this facade. */
   private readonly folder = inject(TaskFolderStore);
@@ -819,6 +865,22 @@ export class TasksStore {
    */
   private readonly _noWorkspace = signal(false);
   private readonly _actionMessage = signal<string | null>(null);
+  /** Committed, pending-merge restore receipts keyed by `(workspaceRoot, taskId)`. */
+  private readonly _restoreReceipts = signal<ReadonlyMap<string, TaskRestoreReceipt>>(
+    new Map(),
+  );
+  /** In-flight restore RPCs keyed by `(workspaceRoot, taskId)` for dedupe. */
+  private readonly pendingRestores = new Map<
+    string,
+    Promise<TasksHygieneRestoreResult>
+  >();
+  /**
+   * Operation ids for restore calls whose outcome was unconfirmed (e.g.
+   * transport timeout), keyed by `(workspaceRoot, taskId)` so retries reuse
+   * the same `requestId` and the host deduplicates to one branch (r3 C).
+   */
+  private readonly pendingRestoreRequestIds = new Map<string, string>();
+  private restoreRequestSeq = 0;
   private readonly _selectedTaskId = signal<string | null>(null);
   private readonly _taskDetail = signal<TaskSpecDetail | null>(null);
   private readonly _detailLoading = signal(false);
@@ -1155,6 +1217,8 @@ export class TasksStore {
    */
   public readonly canWriteSpecs = computed(() => !this._noWorkspace());
   public readonly actionMessage = this._actionMessage.asReadonly();
+  /** Committed, pending-merge restore receipts for this session. */
+  public readonly restoreReceipts = this._restoreReceipts.asReadonly();
   public readonly selectedTaskId = this._selectedTaskId.asReadonly();
   /**
    * True while the open task detail is displaying a sibling-worktree checkout.
@@ -1399,23 +1463,42 @@ export class TasksStore {
   );
 
   /**
+   * How many archived tasks exist in the loaded board payload (unfiltered).
+   * Always counts the full payload so the filter bar can advertise "(N)" even
+   * while `showArchived` is off and archived rows are excluded from board counts.
+   */
+  public readonly archivedCount = computed(
+    () => this.allTasks().filter((task) => task.archived === true).length,
+  );
+
+  /**
+   * Memoized projection of `filter().showArchived` so typing in the search box
+   * does not invalidate the board's non-text count signals.
+   */
+  private readonly showArchived = computed(() => this._filter().showArchived);
+
+  /**
    * Ordered board columns (canonical `TASK_STATUSES` / B1 order), narrowed to
    * the filter and sorted by the active sort.
    *
    * Each column keeps its INDEXED total beside its filtered task list — the
-   * per-column half of the `23 of 181` contract (FR-C1.2).
+   * per-column half of the `23 of 181` contract (FR-C1.2). While `showArchived`
+   * is off, archived rows are excluded from the column total (design §3.3).
    */
   public readonly board = computed<TaskBoardColumn[]>(() => {
     const columns = this._columns();
     const keep = this.filteredIds();
     const sort = this._sort();
+    const showArchived = this.showArchived();
     return TASK_STATUSES.map((status) => ({
       status,
       tasks: sortTasks(
         columns[status].filter((task) => keep.has(task.id)),
         sort,
       ),
-      total: columns[status].length,
+      total: showArchived
+        ? columns[status].length
+        : columns[status].filter((task) => !task.archived).length,
     }));
   });
 
@@ -1465,7 +1548,11 @@ export class TasksStore {
    * report FILTERED counts. That asymmetry is the contract, not an oversight —
    * "23 of 181" is unsayable if both halves move together.
    */
-  public readonly totalIndexed = computed(() => this.allTasks().length);
+  public readonly totalIndexed = computed(() =>
+    this.showArchived()
+      ? this.allTasks().length
+      : this.allTasks().filter((task) => !task.archived).length,
+  );
 
   /** True when the active spec would exclude anything at all (FR-C1.6). */
   public readonly filterActive = computed(() =>
@@ -1489,7 +1576,9 @@ export class TasksStore {
       {} as Record<TaskEstimate, number>,
     );
     let unestimated = 0;
+    const showArchived = this.showArchived();
     for (const task of this.allTasks()) {
+      if (!showArchived && task.archived) continue;
       const estimate = task.estimate;
       if (estimate === undefined) unestimated++;
       else sized[estimate]++;
@@ -1510,20 +1599,18 @@ export class TasksStore {
       this._loaded() && this.totalIndexed() > 0 && this.matchedCount() === 0,
   );
 
-  /** Total number of included (board-visible) tasks. */
-  public readonly totalCount = computed(() =>
-    TASK_STATUSES.reduce(
-      (sum, status) => sum + this._columns()[status].length,
-      0,
-    ),
-  );
+  /** Total number of included (board-visible) tasks; excludes archived while `showArchived` is off. */
+  public readonly totalCount = computed(() => this.totalIndexed());
 
-  /** Per-status task counts (all six keys always present). */
+  /** Per-status task counts (all six keys always present); excludes archived while `showArchived` is off. */
   public readonly statusCounts = computed<Record<TaskStatus, number>>(() => {
     const columns = this._columns();
+    const showArchived = this.showArchived();
     return TASK_STATUSES.reduce(
       (acc, status) => {
-        acc[status] = columns[status].length;
+        acc[status] = showArchived
+          ? columns[status].length
+          : columns[status].filter((task) => !task.archived).length;
         return acc;
       },
       {} as Record<TaskStatus, number>,
@@ -1531,11 +1618,11 @@ export class TasksStore {
   });
 
   /** Count of completed (done) tasks — surfaced in the header summary. */
-  public readonly doneCount = computed(() => this._columns().done.length);
+  public readonly doneCount = computed(() => this.statusCounts().done);
 
   /** Count of actively-worked tasks (in progress + in review). */
   public readonly activeCount = computed(
-    () => this._columns().in_progress.length + this._columns().in_review.length,
+    () => this.statusCounts().in_progress + this.statusCounts().in_review,
   );
 
   /**
@@ -2236,6 +2323,217 @@ export class TasksStore {
       };
     }
     this.patchHygiene(session, { ...update, diffLoading: false });
+  }
+
+  /**
+   * Look up an outstanding (committed, pending-merge) restore receipt for
+   * `(workspaceRoot, taskId)`, defaulting to the active workspace root.
+   */
+  public restoreReceipt(
+    taskId: string,
+    workspaceRoot: string | undefined = this.activeRoot(),
+  ): TaskRestoreReceipt | null {
+    return (
+      this._restoreReceipts().get(this.restoreKey(workspaceRoot, taskId)) ??
+      null
+    );
+  }
+
+  /**
+   * Explicitly clear any cached restore receipt (and pending retry identity)
+   * for `taskId` and ask the host to restore again (r3 B).
+   *
+   * If a hygiene restore branch for `(task, base)` still exists, the host
+   * returns that existing receipt; if the user deleted it, the host creates a
+   * replacement branch.
+   */
+  public async restoreTaskAgain(
+    taskId: string,
+  ): Promise<TasksHygieneRestoreResult> {
+    return this.restoreTask(taskId, { force: true });
+  }
+
+  /**
+   * Restore one archived/retired task (TASK_2026_2412 0e.9).
+   *
+   * Calls `tasks:hygieneRestore` to commit the restore on a separate hygiene
+   * branch (pending merge). Deduplicates concurrent in-flight calls per
+   * `(workspaceRoot, taskId)`, reuses a stable `requestId` across retries after
+   * an unconfirmed transport error, and delegates post-commit deduplication to
+   * the host so a stale receipt for a deleted branch never blocks a replacement
+   * restore (Findings 2 & 8, r3 B & C).
+   */
+  public async restoreTask(
+    taskId: string,
+    options?: { readonly force?: boolean },
+  ): Promise<TasksHygieneRestoreResult> {
+    const target = this.captureActionTarget(taskId);
+    const rootParam = this.rootParamFor(target);
+    const key = this.restoreKey(rootParam.workspaceRoot, taskId);
+
+    // Deduplicate concurrent calls while a restore for this task/checkout is in flight.
+    const inFlight = this.pendingRestores.get(key);
+    if (inFlight !== undefined) {
+      return inFlight;
+    }
+
+    if (options?.force) {
+      this.clearRestoreReceiptByKey(key);
+      this.pendingRestoreRequestIds.delete(key);
+    }
+
+    const requestId =
+      this.pendingRestoreRequestIds.get(key) ?? this.nextRestoreRequestId();
+    this.pendingRestoreRequestIds.set(key, requestId);
+
+    const run = this.executeRestore(taskId, target, rootParam, key, requestId);
+    this.pendingRestores.set(key, run);
+    try {
+      return await run;
+    } finally {
+      if (this.pendingRestores.get(key) === run) {
+        this.pendingRestores.delete(key);
+      }
+    }
+  }
+
+  private async executeRestore(
+    taskId: string,
+    target: TaskCheckoutTarget,
+    rootParam: { workspaceRoot?: string },
+    key: string,
+    requestId: string,
+  ): Promise<TasksHygieneRestoreResult> {
+    this._busy.set(true);
+    this._error.set(null);
+    this._actionMessage.set(null);
+    this.detailErrorMessage = null;
+    try {
+      const result = await this.rpc.call(
+        'tasks:hygieneRestore',
+        { taskId, ...rootParam, requestId },
+        { timeout: HYGIENE_TIMEOUT_MS },
+      );
+      const data = result.isSuccess() ? result.data : undefined;
+      if (data?.ok) {
+        this.pendingRestoreRequestIds.delete(key);
+        let refresh: TaskRestoreRefreshStatus = { state: 'skipped' };
+        if (sameOptionalRoot(this.activeRoot(), target.workspaceRoot)) {
+          try {
+            await this.loadBoard();
+            // `loadBoard` records non-throwing RPC errors into `_error` (or
+            // `_noWorkspace`) instead of rejecting; inspect both so the
+            // receipt always carries accurate refresh status (Finding 8).
+            const boardError = this._error();
+            if (boardError !== null) {
+              refresh = { state: 'failed', message: boardError };
+            } else if (this._noWorkspace()) {
+              refresh = { state: 'failed', message: 'No workspace folder open.' };
+            } else {
+              refresh = { state: 'ok' };
+              if (this.matchesOpenDetailTarget(taskId, target)) {
+                await this.loadTaskDetail(taskId, target);
+                if (this.detailErrorMessage !== null) {
+                  refresh = { state: 'failed', message: this.detailErrorMessage };
+                }
+              }
+            }
+          } catch (refreshError: unknown) {
+            const detail =
+              refreshError instanceof Error
+                ? refreshError.message
+                : String(refreshError);
+            refresh = { state: 'failed', message: detail };
+          }
+        }
+        const receipt: TaskRestoreReceipt = {
+          taskId: data.taskId,
+          workspaceRoot: rootParam.workspaceRoot,
+          status: data.status,
+          statusInferred: data.statusInferred,
+          targetBranch: data.targetBranch,
+          targetWorktree: data.targetWorktree,
+          commitSha: data.commitSha,
+          refresh,
+        };
+        this.recordRestoreReceipt(key, receipt);
+        const message = formatRestoreReceiptMessage(receipt);
+        this._actionMessage.set(message);
+        if (refresh.state === 'failed') {
+          this._error.set(message);
+        }
+        return data;
+      }
+      if (data !== undefined) {
+        // Definitive typed host failure: operation settled without committing.
+        this.pendingRestoreRequestIds.delete(key);
+        this.clearRestoreReceiptByKey(key);
+        this._error.set(data.error.message);
+        return { ok: false, error: data.error };
+      }
+      // Transport timeout or drop: retain `requestId` for retry deduplication
+      // and clear any previously cached receipt so a deleted branch is not
+      // falsely reported as still pending merge.
+      this.clearRestoreReceiptByKey(key);
+      const error = this.unconfirmedRestoreError(taskId, result.error);
+      this._error.set(error.message);
+      return { ok: false, error };
+    } catch (error: unknown) {
+      this.clearRestoreReceiptByKey(key);
+      const failure = this.unconfirmedRestoreError(taskId, error);
+      this._error.set(failure.message);
+      return { ok: false, error: failure };
+    } finally {
+      this._busy.set(false);
+    }
+  }
+
+  private nextRestoreRequestId(): string {
+    const randomUuid = globalThis.crypto?.randomUUID?.bind(globalThis.crypto);
+    if (randomUuid) return randomUuid();
+    this.restoreRequestSeq += 1;
+    return `restore-${Date.now()}-${this.restoreRequestSeq}`;
+  }
+
+  private restoreKey(
+    workspaceRoot: string | undefined,
+    taskId: string,
+  ): string {
+    const rootKey = workspaceRoot ? normalizeRootKey(workspaceRoot) : '';
+    return `${rootKey}\0${taskId}`;
+  }
+
+  private recordRestoreReceipt(key: string, receipt: TaskRestoreReceipt): void {
+    const next = new Map(this._restoreReceipts());
+    next.set(key, receipt);
+    this._restoreReceipts.set(next);
+  }
+
+  private clearRestoreReceiptByKey(key: string): void {
+    const current = this._restoreReceipts();
+    if (!current.has(key)) return;
+    const next = new Map(current);
+    next.delete(key);
+    this._restoreReceipts.set(next);
+  }
+
+  /**
+   * Transport drop or timeout on restore is not a rollback: the host may still
+   * have committed on a hygiene branch, so surface that uncertainty clearly.
+   */
+  private unconfirmedRestoreError(
+    taskId: string,
+    error: unknown,
+  ): TasksHygieneError {
+    const detail = hygieneTransportError(
+      'COMMIT_FAILED',
+      error,
+      'No reply.',
+    ).message;
+    return {
+      code: 'COMMIT_FAILED',
+      message: `Restore for ${taskId} did not report back (${detail}). A restore commit may still have been created on a chore/task-hygiene-* branch — check git branches before retrying.`,
+    };
   }
 
   /**
@@ -3755,6 +4053,52 @@ export class TasksStore {
     this._specsDirExists.set(slice.specsDirExists);
     this._loaded.set(true);
     this.pruneSelection(slice.columns);
+    this.pruneRestoreReceipts(slice.columns);
+  }
+
+  /**
+   * Drop pending-merge restore receipts (and unconfirmed retry ids) for the
+   * active workspace on every board load whenever the board no longer shows
+   * the open-root task as archived (restore branch merged, task edited, or
+   * task removed).
+   */
+  private pruneRestoreReceipts(
+    columns: Record<TaskStatus, TaskSpecSummary[]>,
+  ): void {
+    const current = this._restoreReceipts();
+    if (current.size === 0 && this.pendingRestoreRequestIds.size === 0) return;
+    const activeRoot = this.activeRoot();
+    const archivedKeys = new Set<string>();
+    for (const status of TASK_STATUSES) {
+      for (const task of columns[status]) {
+        if (task.worktree === undefined && task.archived === true) {
+          archivedKeys.add(this.restoreKey(activeRoot, task.id));
+        }
+      }
+    }
+    if (current.size > 0) {
+      let next: Map<string, TaskRestoreReceipt> | null = null;
+      for (const [key, receipt] of current) {
+        if (
+          sameOptionalRoot(receipt.workspaceRoot, activeRoot) &&
+          !archivedKeys.has(key)
+        ) {
+          next ??= new Map(current);
+          next.delete(key);
+        }
+      }
+      if (next !== null) {
+        this._restoreReceipts.set(next);
+      }
+    }
+    if (this.pendingRestoreRequestIds.size > 0) {
+      const rootPrefix = `${activeRoot ? normalizeRootKey(activeRoot) : ''}\0`;
+      for (const key of this.pendingRestoreRequestIds.keys()) {
+        if (key.startsWith(rootPrefix) && !archivedKeys.has(key)) {
+          this.pendingRestoreRequestIds.delete(key);
+        }
+      }
+    }
   }
 
   /**

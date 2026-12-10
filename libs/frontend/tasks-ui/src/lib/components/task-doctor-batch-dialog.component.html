@@ -84,19 +84,14 @@
       }
       @case ('ready') {
         @if (plan(); as p) {
-          @if (fixRows().length === 0 && p.rows.length > 0) {
-            <p class="text-sm" data-testid="tasks-doctor-none-fixable">
-              No task file needs fixing. Other cleanup arrives in a later
-              update.
-            </p>
-          } @else if (fixRows().length === 0) {
+          @if (groups().length === 0) {
             <div class="flex flex-col gap-1" data-testid="tasks-doctor-empty">
               <p class="text-sm">
                 Nothing to retire and no task file needs fixing.
               </p>
               <p class="text-sm text-base-content-muted">
                 Checked
-                <span class="tabular-nums">{{ p.openTasksChecked }}</span>
+                <span class="num tabular-nums">{{ p.openTasksChecked }}</span>
                 open tasks against {{ p.base }} at
                 <span class="font-mono">{{ shortSha(p.baseSha) }}</span
                 >. Tasks with no evidence stay as they are.
@@ -106,124 +101,202 @@
             <div
               class="max-h-[26rem] overflow-y-auto rounded-box border border-surface-border bg-surface-1"
             >
-              <div
-                role="group"
-                aria-labelledby="task-doctor-group-fix"
-                data-testid="tasks-doctor-group-fix"
-              >
+              @for (group of groups(); track group.key) {
                 <div
-                  class="sticky top-0 z-10 flex items-center gap-2 border-b border-surface-border bg-surface-1 px-3 py-2"
+                  role="group"
+                  [attr.aria-labelledby]="'task-doctor-group-' + group.key"
+                  [attr.data-testid]="'tasks-doctor-group-' + group.key"
                 >
-                  <span
-                    class="flex h-6 w-6 shrink-0 items-center justify-center"
-                  >
-                    <input
-                      type="checkbox"
-                      ptahCheckbox
-                      size="sm"
-                      data-testid="tasks-doctor-group-toggle"
-                      aria-label="Select all in Fix task files"
-                      [checked]="allSelected()"
-                      [indeterminate]="someSelected()"
-                      (change)="toggleAll()"
-                    />
-                  </span>
-                  <h4
-                    id="task-doctor-group-fix"
-                    class="flex-1 text-sm font-semibold"
-                  >
-                    Fix task files
-                  </h4>
-                  <span
-                    class="num text-xs tabular-nums text-base-content-muted"
-                    data-testid="tasks-doctor-group-count"
-                    >{{ selectedCount() }} of
-                    {{ fixRows().length }} selected</span
-                  >
-                </div>
-                @for (row of fixRows(); track row.id; let i = $index) {
                   <div
-                    class="grid grid-cols-[24px_1fr] gap-x-2 border-b border-surface-border px-3 py-2 last:border-b-0"
-                    [attr.data-testid]="'tasks-doctor-row-' + row.taskId"
+                    class="sticky top-0 z-10 flex items-center gap-2 border-b border-surface-border bg-surface-1 px-3 py-2"
                   >
-                    <span class="flex h-6 w-6 items-center justify-center">
+                    <span
+                      class="flex h-6 w-6 shrink-0 items-center justify-center"
+                    >
                       <input
                         type="checkbox"
                         ptahCheckbox
                         size="sm"
-                        data-testid="tasks-doctor-row-toggle"
-                        [attr.aria-label]="'Fix ' + row.taskId"
-                        [attr.aria-describedby]="
-                          'task-doctor-changes-' +
-                          i +
-                          ' task-doctor-evidence-' +
-                          i
-                        "
-                        [checked]="selected().has(row.id)"
-                        (change)="toggle(row.id)"
+                        data-testid="tasks-doctor-group-toggle"
+                        [attr.data-group]="group.key"
+                        [attr.aria-label]="'Select all in ' + group.title"
+                        [checked]="isGroupAllSelected(group)"
+                        [indeterminate]="isGroupSomeSelected(group)"
+                        (change)="toggleGroup(group.key)"
                       />
                     </span>
-                    <div class="flex min-w-0 flex-col gap-0.5">
-                      <div class="flex min-w-0 items-center gap-2">
-                        <span class="shrink-0 font-mono text-xs">{{
-                          row.taskId
-                        }}</span>
-                        <span class="truncate text-sm" [title]="row.title">{{
-                          row.title
-                        }}</span>
-                        @if (row.kind === 'adopt') {
-                          <span
-                            ptahBadge
-                            tone="neutral"
-                            appearance="outline"
-                            size="xs"
-                            class="shrink-0"
-                            >new task.md</span
-                          >
+                    <h4
+                      [id]="'task-doctor-group-' + group.key"
+                      class="flex-1 text-sm font-semibold"
+                    >
+                      {{ group.title }}
+                    </h4>
+                    <span
+                      class="num text-xs tabular-nums text-base-content-muted"
+                      data-testid="tasks-doctor-group-count"
+                      >{{ groupSelectedCount(group) }} of
+                      {{ group.rows.length }} selected</span
+                    >
+                  </div>
+                  @if (group.hint; as hint) {
+                    <p
+                      class="px-3 pt-1.5 text-xs text-base-content-muted"
+                      [attr.data-testid]="'tasks-doctor-group-hint-' + group.key"
+                    >
+                      {{ hint }}
+                    </p>
+                  }
+                  @for (row of group.rows; track row.id; let i = $index) {
+                    <div
+                      class="grid grid-cols-[24px_1fr] gap-x-2 border-b border-surface-border px-3 py-2 last:border-b-0"
+                      [attr.data-testid]="'tasks-doctor-row-' + row.taskId"
+                    >
+                      <span class="flex h-6 w-6 items-center justify-center">
+                        <input
+                          type="checkbox"
+                          ptahCheckbox
+                          size="sm"
+                          data-testid="tasks-doctor-row-toggle"
+                          [attr.aria-label]="rowAriaLabel(row)"
+                          [attr.aria-describedby]="
+                            'task-doctor-changes-' +
+                            group.key +
+                            '-' +
+                            i +
+                            ' task-doctor-evidence-' +
+                            group.key +
+                            '-' +
+                            i
+                          "
+                          [checked]="selected().has(row.id)"
+                          (change)="toggle(row.id)"
+                        />
+                      </span>
+                      <div class="flex min-w-0 flex-col gap-0.5">
+                        <div class="flex min-w-0 items-center gap-2">
+                          <span class="shrink-0 font-mono text-xs">{{
+                            row.taskId
+                          }}</span>
+                          <span class="truncate text-sm" [title]="row.title">{{
+                            row.title
+                          }}</span>
+                          @if (row.kind === 'adopt') {
+                            <span
+                              ptahBadge
+                              tone="neutral"
+                              appearance="outline"
+                              size="xs"
+                              class="shrink-0"
+                              >new task.md</span
+                            >
+                          }
+                        </div>
+                        <div
+                          class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-base-content-muted"
+                          [id]="'task-doctor-evidence-' + group.key + '-' + i"
+                          data-testid="tasks-doctor-row-evidence"
+                        >
+                          @switch (row.evidence.kind) {
+                            @case ('merged') {
+                              <span
+                                ptahBadge
+                                tone="ok"
+                                appearance="outline"
+                                size="xs"
+                                class="shrink-0 gap-1"
+                              >
+                                <lucide-angular
+                                  [img]="GitMergeIcon"
+                                  class="h-2.5 w-2.5 shrink-0"
+                                  aria-hidden="true"
+                                />
+                                merged (git)
+                              </span>
+                              <span class="shrink-0 font-mono text-base-content">{{
+                                row.evidence.shortSha
+                              }}</span>
+                              <span class="shrink-0 num tabular-nums">{{
+                                row.evidence.date
+                              }}</span>
+                              <span
+                                class="min-w-0 truncate text-base-content"
+                                [title]="row.evidence.subject"
+                                >{{ row.evidence.subject }}</span
+                              >
+                              @if (row.evidence.prNumber !== null) {
+                                <span class="shrink-0 num tabular-nums"
+                                  >PR #{{ row.evidence.prNumber }}</span
+                                >
+                              }
+                            }
+                            @case ('superseded') {
+                              <span class="shrink-0">Replaced by</span>
+                              <button
+                                type="button"
+                                class="inline-flex min-h-6 min-w-6 shrink-0 items-center font-mono text-xs text-base-content underline hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+                                data-testid="tasks-doctor-superseded-link"
+                                [attr.aria-label]="
+                                  'Open replacing task ' +
+                                  row.evidence.supersededBy
+                                "
+                                [title]="'Open ' + row.evidence.supersededBy"
+                                (click)="onOpenTask(row.evidence.supersededBy)"
+                              >
+                                {{ row.evidence.supersededBy }}
+                              </button>
+                              <span
+                                class="min-w-0 truncate text-base-content"
+                                [title]="row.evidence.supersededByTitle"
+                                >{{ row.evidence.supersededByTitle }}</span
+                              >
+                            }
+                            @case ('artifacts') {
+                              <span class="shrink-0">Found</span>
+                              <span class="text-base-content">{{
+                                row.evidence.artifacts.join(', ')
+                              }}</span>
+                            }
+                            @default {
+                              <span>{{ evidenceText(row) }}</span>
+                            }
+                          }
+                        </div>
+                        <p
+                          class="flex flex-wrap gap-x-2 font-mono text-[11px] text-base-content-muted"
+                          aria-label="What will change"
+                          [id]="'task-doctor-changes-' + group.key + '-' + i"
+                          data-testid="tasks-doctor-row-changes"
+                        >
+                          @for (change of row.changes; track $index) {
+                            <span>{{ change }}</span>
+                          }
+                        </p>
+                        @if (row.proposedText !== null) {
+                          <details class="group">
+                            <summary
+                              class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded text-xs text-base-content-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+                            >
+                              <span aria-hidden="true" class="group-open:hidden"
+                                >▸</span
+                              >
+                              <span
+                                aria-hidden="true"
+                                class="hidden group-open:inline"
+                                >▾</span
+                              >
+                              Preview task.md
+                            </summary>
+                            <pre
+                              class="mt-1 whitespace-pre-wrap break-words rounded-box border border-surface-border bg-surface-2 p-2 font-mono text-[11px]"
+                              data-testid="tasks-doctor-row-preview"
+                              >{{ row.proposedText }}</pre>
+                          </details>
                         }
                       </div>
-                      <p
-                        class="flex flex-wrap gap-x-1 text-xs text-base-content-muted"
-                        [id]="'task-doctor-evidence-' + i"
-                        data-testid="tasks-doctor-row-evidence"
-                      >
-                        {{ evidenceText(row) }}
-                      </p>
-                      <p
-                        class="flex flex-wrap gap-x-2 font-mono text-[11px] text-base-content-muted"
-                        aria-label="What will change"
-                        [id]="'task-doctor-changes-' + i"
-                        data-testid="tasks-doctor-row-changes"
-                      >
-                        @for (change of row.changes; track $index) {
-                          <span>{{ change }}</span>
-                        }
-                      </p>
-                      @if (row.proposedText !== null) {
-                        <details class="group">
-                          <summary
-                            class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded text-xs text-base-content-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
-                          >
-                            <span aria-hidden="true" class="group-open:hidden"
-                              >▸</span
-                            >
-                            <span
-                              aria-hidden="true"
-                              class="hidden group-open:inline"
-                              >▾</span
-                            >
-                            Preview task.md
-                          </summary>
-                          <pre
-                            class="mt-1 whitespace-pre-wrap break-words rounded-box border border-surface-border bg-surface-2 p-2 font-mono text-[11px]"
-                            data-testid="tasks-doctor-row-preview"
-                            >{{ row.proposedText }}</pre>
-                        </details>
-                      }
                     </div>
-                  </div>
-                }
-              </div>
+                  }
+                </div>
+              }
             </div>
             <div
               id="task-doctor-x1"
@@ -237,7 +310,7 @@
               />
               <div class="flex flex-col gap-0.5">
                 <span
-                  class="font-semibold tabular-nums"
+                  class="num font-semibold tabular-nums"
                   data-testid="tasks-doctor-x1-line"
                   >{{ x1Sentence() }}</span
                 >
@@ -253,7 +326,7 @@
       }
       @case ('applying') {
         <div class="flex flex-col gap-2" data-testid="tasks-doctor-applying">
-          <p class="text-sm tabular-nums" role="status" aria-live="polite">
+          <p class="num text-sm tabular-nums" role="status" aria-live="polite">
             Applying {{ progressDone() }} of {{ progressTotal() }}…
           </p>
           <div
@@ -286,7 +359,7 @@
                   data-testid="tasks-doctor-applied-line"
                 >
                   <span class="text-state-done" aria-hidden="true">●</span>
-                  <span class="tabular-nums"
+                  <span class="num tabular-nums"
                     >{{ result.applied.length }} applied</span
                   >
                 </li>
@@ -297,7 +370,7 @@
                   >
                     <span class="text-state-idle" aria-hidden="true">○</span>
                     <div class="flex flex-col">
-                      <span class="tabular-nums"
+                      <span class="num tabular-nums"
                         >{{ result.skipped.length }} skipped</span
                       >
                       @for (item of result.skipped; track item.rowId) {
@@ -318,7 +391,7 @@
                   >
                     <span class="text-state-err" aria-hidden="true">■</span>
                     <div class="flex flex-col">
-                      <span class="tabular-nums"
+                      <span class="num tabular-nums"
                         >{{ result.failed.length }} failed</span
                       >
                       @for (item of result.failed; track item.rowId) {
@@ -335,12 +408,21 @@
               </ul>
             } @else {
               <p
-                class="flex items-center gap-2 text-sm tabular-nums"
+                class="num flex items-center gap-2 text-sm tabular-nums"
                 data-testid="tasks-doctor-applied-line"
               >
                 <span class="text-state-done" aria-hidden="true">●</span>
-                {{ result.applied.length }} applied ·
-                {{ result.applied.length }} task files fixed
+                @if (appliedRetiredCount() > 0 && appliedFixedCount() > 0) {
+                  {{ result.applied.length }} applied ·
+                  {{ appliedRetiredCount() }} tasks retired,
+                  {{ appliedFixedCount() }} task files fixed
+                } @else if (appliedRetiredCount() > 0) {
+                  {{ result.applied.length }} applied ·
+                  {{ appliedRetiredCount() }} tasks retired
+                } @else {
+                  {{ result.applied.length }} applied ·
+                  {{ appliedFixedCount() }} task files fixed
+                }
               </p>
             }
 
@@ -392,12 +474,22 @@
                     >. Your main checkout has no uncommitted changes. The board
                     shows these changes after the branch merges into main.
                   </span>
-                  <span class="tabular-nums">
+                  <span class="num tabular-nums">
                     Close-out runs started:
                     {{ result.closeOutRunsStarted }}.
                   </span>
                 </div>
               </div>
+              @if (appliedRetiredCount() > 0) {
+                <p
+                  class="text-xs text-base-content-muted"
+                  data-testid="tasks-doctor-archived-note"
+                >
+                  After the merge, archived tasks are hidden from the board.
+                  Turn on <span class="font-semibold">Show archived</span> in
+                  the filter bar to see them.
+                </p>
+              }
             } @else {
               <p
                 class="text-xs text-base-content-muted"
@@ -462,7 +554,7 @@
     <div class="mt-4 flex items-center justify-end gap-2" data-doctor-footer>
       @switch (phase()) {
         @case ('ready') {
-          @if (fixRows().length === 0) {
+          @if (groups().length === 0) {
             <button
               type="button"
               ptahButton
@@ -476,7 +568,7 @@
             <span
               class="num mr-auto text-xs tabular-nums text-base-content-muted"
               data-testid="tasks-doctor-selected"
-              >{{ selectedCount() }} of {{ fixRows().length }} selected</span
+              >{{ selectedCount() }} of {{ allRows().length }} selected</span
             >
             <button
               type="button"

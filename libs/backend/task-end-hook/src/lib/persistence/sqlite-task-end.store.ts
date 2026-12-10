@@ -12,6 +12,7 @@ import {
   type TaskEndRunStatus,
   type TaskEndStepKind,
   type TaskEndStepOutcome,
+  type TaskEndStoredNoRunReason,
   type TaskStatus,
 } from '@ptah-extension/shared';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
@@ -754,7 +755,14 @@ export class SqliteTaskEndStore implements ITaskEndStore, ITaskCloseOutStore {
     const episode = (current?.episode ?? 0) + 1;
     const fromStatus = current?.last_status ?? null;
     this.writeJournal(repoId, taskId, status, episode, now);
-    const noRunReason = policy.hookEnabled ? null : 'hook-disabled';
+    // A retirement-marked terminal entry never starts a run (X1): the reason
+    // outranks `hook-disabled` because it explains the suppression even when
+    // the hook is enabled. The 0094 CHECK admits it.
+    const noRunReason: TaskEndStoredNoRunReason | null = observation.retired === true
+      ? 'retired'
+      : policy.hookEnabled
+        ? null
+        : 'hook-disabled';
     const transitionId = this.insertTransition(
       {
         repoId,

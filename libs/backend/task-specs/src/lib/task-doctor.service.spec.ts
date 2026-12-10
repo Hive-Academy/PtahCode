@@ -767,12 +767,13 @@ describe('TaskDoctorService.planCarrierRepairs (0c.1, 0c.5, 0c.6)', () => {
       title: 'No status anywhere',
     },
     {
-      folder: 'mcp-handshake-fixes',
+      // A carrier with no heading: the folder name becomes the title.
+      folder: 'TASK_2026_706',
       raw: 'Plain notes, no heading.\n\n**Status:** in_review  \n**Type:** BUGFIX\n',
       defects: ['no-frontmatter', 'status-in-body'],
       status: 'in_review',
       inferred: false,
-      title: 'mcp-handshake-fixes',
+      title: 'TASK_2026_706',
     },
     {
       folder: 'TASK_2026_893_6b26',
@@ -903,5 +904,105 @@ describe('TaskDoctorService.planCarrierRepairs (0c.1, 0c.5, 0c.6)', () => {
     expect(fs.writeFile).not.toHaveBeenCalled();
     expect(fs.rename).not.toHaveBeenCalled();
     expect(snapshot(fs)).toEqual(before);
+  });
+
+  it('lists only TASK_* folders: README, registry and plain folders are never findings (#1698 review)', async () => {
+    const { fs, doctor } = makeDoctor();
+    await fs.writeFile(path.join(SPECS, 'README.md'), '# Specs\n\n**Status:** draft\n');
+    await fs.writeFile(path.join(SPECS, 'registry.md'), '| id | status |\n');
+    await fs.writeFile(specPath('microsoft-store', 'task.md'), '# Store notes\n\n**Status:** in_progress\n');
+    await fs.writeFile(specPath('microsoft-store', 'test-report.md'), '# report\n');
+    await fs.writeFile(specPath('mcp-handshake-fixes', 'task.md'), 'Plain notes.\n\n**Status:** in_review\n');
+    await fs.writeFile(specPath('plain-folder', 'context.md'), '# Not a task\n');
+    await fs.writeFile(specPath('TASK_2026_707', 'task.md'), '# Real task\n\n**Status:** backlog\n');
+
+    const proposals = await doctor.planCarrierRepairs(ROOT);
+    const planned = await doctor.plan(ROOT);
+
+    expect(proposals.map((p) => p.folderName)).toEqual(['TASK_2026_707']);
+    expect(planned.ok).toBe(true);
+    if (!planned.ok) return;
+    const named = [
+      ...planned.plan.actions.map((a) => a.folderName),
+      ...planned.plan.warnings.map((w) => w.folderName),
+    ];
+    expect(named.every((name) => name.startsWith('TASK_'))).toBe(true);
+  });
+});
+
+describe('TaskDoctorService retirement relations (0e.5, 0e.8, 0e.10)', () => {
+  it('0e.5: reports dangling_relation when superseded_by targets a missing task or itself', async () => {
+    const { fs, doctor } = makeDoctor();
+    await fs.writeFile(
+      specPath('TASK_2026_800', 'task.md'),
+      ['---', 'id: TASK_2026_800', 'status: cancelled', 'title: Missing target', 'labels: [archived]', 'superseded_by: TASK_2026_404', '---', ''].join('\n'),
+    );
+    await fs.writeFile(
+      specPath('TASK_2026_801', 'task.md'),
+      ['---', 'id: TASK_2026_801', 'status: cancelled', 'title: Self target', 'labels: [archived]', 'superseded_by: TASK_2026_801', '---', ''].join('\n'),
+    );
+    await fs.writeFile(
+      specPath('TASK_2026_802', 'task.md'),
+      ['---', 'id: TASK_2026_802', 'status: done', 'title: Real successor', '---', ''].join('\n'),
+    );
+    await fs.writeFile(
+      specPath('TASK_2026_803', 'task.md'),
+      ['---', 'id: TASK_2026_803', 'status: cancelled', 'title: Valid target', 'labels: [archived]', 'superseded_by: TASK_2026_802', '---', ''].join('\n'),
+    );
+
+    const planned = await doctor.plan(ROOT);
+    expect(planned.ok).toBe(true);
+    if (!planned.ok) return;
+
+    expect(planned.plan.warnings).toEqual([
+      expect.objectContaining({
+        folderName: 'TASK_2026_800',
+        code: 'dangling_relation',
+        message: expect.stringContaining('TASK_2026_404'),
+      }),
+      expect.objectContaining({
+        folderName: 'TASK_2026_801',
+        code: 'dangling_relation',
+        message: expect.stringContaining('refers to this task itself'),
+      }),
+    ]);
+  });
+
+  it('0e.8/0e.10: relations pointing at an archived task never raise any dangling_* finding', async () => {
+    const { fs, doctor } = makeDoctor();
+    await fs.writeFile(
+      specPath('TASK_2026_810', 'task.md'),
+      ['---', 'id: TASK_2026_810', 'status: cancelled', 'title: Archived target', 'labels: [archived]', 'superseded_by: TASK_2026_812', '---', ''].join('\n'),
+    );
+    await fs.writeFile(
+      specPath('TASK_2026_811', 'task.md'),
+      [
+        '---',
+        'id: TASK_2026_811',
+        'status: in_progress',
+        'title: Referrer',
+        'parent: TASK_2026_810',
+        'depends_on: [TASK_2026_810]',
+        'relates_to: [TASK_2026_810]',
+        'duplicates: [TASK_2026_810]',
+        '---',
+        '',
+      ].join('\n'),
+    );
+    await fs.writeFile(
+      specPath('TASK_2026_812', 'task.md'),
+      ['---', 'id: TASK_2026_812', 'status: in_progress', 'title: Successor', '---', ''].join('\n'),
+    );
+    await fs.writeFile(
+      specPath('TASK_2026_813', 'task.md'),
+      ['---', 'id: TASK_2026_813', 'status: cancelled', 'title: Points at archived', 'labels: [archived]', 'superseded_by: TASK_2026_810', '---', ''].join('\n'),
+    );
+
+    const planned = await doctor.plan(ROOT);
+    expect(planned.ok).toBe(true);
+    if (!planned.ok) return;
+
+    const dangling = planned.plan.warnings.filter((w) => w.code.startsWith('dangling_'));
+    expect(dangling).toEqual([]);
   });
 });

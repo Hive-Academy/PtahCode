@@ -876,7 +876,8 @@ describe('tasks:board exclusions â€” SqliteTaskIndexStore', () => {
       // invisible because this block self-skips whenever the native addon's ABI
       // does not match the runner. Same fix, same reason, as
       // `task-index.store.spec.ts`.
-      for (const version of [29, 31, 91]) {
+      // 93 adds task_specs.superseded_by, which the store writes (TASK_2026_2412 P4).
+      for (const version of [29, 31, 91, 93]) {
         db.exec(MIGRATIONS.find((m) => m.version === version)?.sql ?? '');
       }
       return new SqliteTaskIndexStore(
@@ -2030,7 +2031,8 @@ describe('tasks:list filter parity (FR-C1.5) â€” SqliteTaskIndexStore', () 
       const db = new (Database as BetterSqlite3Ctor)(':memory:');
       // 0031 adds the five metadata columns the parity fixture exercises, so
       // both are applied â€” 0029 alone cannot hold `labels` or `estimate`.
-      for (const version of [29, 31, 91]) {
+      // 93 adds task_specs.superseded_by, which the store writes (TASK_2026_2412 P4).
+      for (const version of [29, 31, 91, 93]) {
         db.exec(MIGRATIONS.find((m) => m.version === version)?.sql ?? '');
       }
       return new SqliteTaskIndexStore(
@@ -4323,7 +4325,7 @@ describe('tasks: per-task reads admit a registered sibling worktree', () => {
     expect(index.ensureStarted).not.toHaveBeenCalled();
   });
 
-  it('excludes a nested hygiene worktree from sibling admission even after the fresh registration check', async () => {
+  it('refuses a nested hygiene worktree instead of falling through to open scope', async () => {
     const nestedHygiene = path.join(openRoot, '.claude-worktrees', 'hygiene-batch');
     mkdirSync(nestedHygiene, { recursive: true });
     const describeWorktrees = jest.fn().mockResolvedValue({
@@ -4339,15 +4341,16 @@ describe('tasks: per-task reads admit a registered sibling worktree', () => {
     } satisfies WorktreeTaskFolders);
     const { rpc, index, digest } = buildSiblingSuite(describeWorktrees);
 
-    await getHandler(rpc, 'tasks:getDigest')({ taskId, workspaceRoot: nestedHygiene });
+    // A hygiene worktree nested inside the open folder is refused outright.
+    // Falling through to the lexical "inside an open folder" rule would admit
+    // it as `open` (PR #1698 review, enforced since P5b #1741).
+    await expect(
+      getHandler(rpc, 'tasks:getDigest')({ taskId, workspaceRoot: nestedHygiene }),
+    ).rejects.toMatchObject({ errorCode: 'UNAUTHORIZED_WORKSPACE' });
 
-    expect(describeWorktrees).toHaveBeenCalledTimes(2);
-    expect(describeWorktrees).toHaveBeenNthCalledWith(1, openRoot, undefined);
-    expect(describeWorktrees).toHaveBeenNthCalledWith(2, openRoot, { refresh: true });
-    // Excluded from sibling admission; because it is an authorized descendant
-    // inside openRoot, it falls through to open scope rather than sibling scope.
-    expect(index.ensureStarted).toHaveBeenCalledWith(normalizeWorkspaceRoot(nestedHygiene));
-    expect(digest.getDigest).toHaveBeenCalledWith(normalizeWorkspaceRoot(nestedHygiene), taskId);
+    expect(describeWorktrees).toHaveBeenCalledWith(openRoot, undefined);
+    expect(index.ensureStarted).not.toHaveBeenCalled();
+    expect(digest.getDigest).not.toHaveBeenCalled();
   });
 
   it('keeps an ordinary subdirectory of the open folder on the open path', async () => {

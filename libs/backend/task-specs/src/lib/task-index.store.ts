@@ -34,6 +34,7 @@ import type {
   TaskType,
   TaskValidationIssue,
 } from '@ptah-extension/shared';
+import { hasArchivedLabel } from './task-frontmatter';
 
 /** Optional filters applied to a workspace listing (list/board RPCs). */
 export interface TaskIndexFilters {
@@ -245,6 +246,8 @@ interface RawTaskRow {
   duplicates: string;
   relates_to: string;
   claim: string | null;
+  /** Successor folder name (migration 0093), NULL when none. */
+  superseded_by: string | null;
   created_at: string | null;
   updated_at: string | null;
   frontmatter_valid: number;
@@ -390,9 +393,10 @@ export class SqliteTaskIndexStore implements ITaskIndexStore {
         workspace_root, folder_name, task_id, status, type, title,
         description, assignee, depends_on, executor,
         labels, estimate, parent, duplicates, relates_to, claim,
+        superseded_by,
         created_at, updated_at, frontmatter_valid, validation_issues,
         last_indexed_at
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(workspace_root, folder_name) DO UPDATE SET
         task_id = excluded.task_id,
         status = excluded.status,
@@ -408,6 +412,7 @@ export class SqliteTaskIndexStore implements ITaskIndexStore {
         duplicates = excluded.duplicates,
         relates_to = excluded.relates_to,
         claim = excluded.claim,
+        superseded_by = excluded.superseded_by,
         created_at = excluded.created_at,
         updated_at = excluded.updated_at,
         frontmatter_valid = excluded.frontmatter_valid,
@@ -452,6 +457,7 @@ export class SqliteTaskIndexStore implements ITaskIndexStore {
       // Always JSON, so a string claim that looks like JSON still reads back
       // as the string it was.
       task.claim === undefined ? null : JSON.stringify(task.claim),
+      task.supersededBy ?? null,
       task.created,
       task.updated,
       task.frontmatterValid ? 1 : 0,
@@ -488,6 +494,12 @@ export class SqliteTaskIndexStore implements ITaskIndexStore {
       const claim = this.parseClaim(row.claim);
       if (claim !== undefined) summary.claim = claim;
     }
+    // 0e: absent keys when never retired, matching `parseTaskFile`. `archived`
+    // is derived from the labels column, never stored on its own.
+    if (row.superseded_by !== null && row.superseded_by !== undefined) {
+      summary.supersededBy = row.superseded_by;
+    }
+    if (hasArchivedLabel(summary.labels)) summary.archived = true;
     return summary;
   }
 

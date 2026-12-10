@@ -9,6 +9,7 @@ import {
   parseReviewVerdict,
   parseVerdict,
   parseBatchVerdicts,
+  retiredMark,
   taskVerdict,
   HARVEST_MARKER_FILE,
   type SpecReviewVerdict,
@@ -31,13 +32,13 @@ const TASKS_MD = `# Development Tasks - TASK_2026_001
 `;
 
 /** Build a valid `task.md` frontmatter carrier for the given status. */
-function taskMd(id: string, status: string): string {
+function taskMd(id: string, status: string, extra: readonly string[] = []): string {
   return `---
 id: ${id}
 status: ${status}
 type: FEATURE
 title: Example task ${id}
-created: 2026-07-14T10:00:00.000Z
+${extra.length ? `${extra.join('\n')}\n` : ''}created: 2026-07-14T10:00:00.000Z
 updated: 2026-07-14T10:00:00.000Z
 ---
 
@@ -218,7 +219,38 @@ describe('spec-extractor pure parsers', () => {
       }
     });
   });
-  describe('normalizeExecutor', () => {
+  describe('retiredMark', () => {
+  const carrier = (
+    overrides: Partial<{ labels: string[]; archived: boolean; supersededBy: string | null }> = {},
+  ) => ({ labels: [], archived: false, ...overrides });
+
+  it('marks a carrier with a non-empty superseded_by relation', () => {
+    expect(retiredMark(carrier({ supersededBy: 'TASK_2026_2412' }))).toBe(true);
+  });
+
+  it('ignores a blank or null superseded_by relation', () => {
+    expect(retiredMark(carrier({ supersededBy: '   ' }))).toBe(false);
+    expect(retiredMark(carrier({ supersededBy: null }))).toBe(false);
+  });
+
+  it('marks a carrier carrying the reserved archived label', () => {
+    expect(retiredMark(carrier({ labels: ['archived'] }))).toBe(true);
+  });
+
+  it('matches the archived label case- and whitespace-insensitively (labelKey)', () => {
+    expect(retiredMark(carrier({ labels: ['  Archived '] }))).toBe(true);
+  });
+
+  it('trusts a host-derived archived flag', () => {
+    expect(retiredMark(carrier({ archived: true }))).toBe(true);
+  });
+
+  it('leaves a carrier without the mark un-retired', () => {
+    expect(retiredMark(carrier({ labels: ['frontend', 'retirement'] }))).toBe(false);
+  });
+});
+
+describe('normalizeExecutor', () => {
     it('reduces a decorated executor to a single slug', () => {
       expect(normalizeExecutor('**backend-developer**')).toBe(
         'backend-developer',
@@ -323,6 +355,41 @@ describe('extractSpec', () => {
     expect(spec?.completed).toBe(true);
     expect(spec?.taskStatus).toBe('cancelled');
     expect(spec && taskVerdict(spec)).toBe('failed');
+  });
+
+  it('flags a cancelled carrier carrying the archived label as retired (0e.6)', async () => {
+    const specDir = await makeSpec('TASK_2026_005');
+    await writeFile(
+      join(specDir, 'task.md'),
+      taskMd('TASK_2026_005', 'cancelled', ['labels:', '  - Archived', 'superseded_by: TASK_2026_099']),
+      'utf8',
+    );
+    const spec = await extractSpec(specDir);
+    expect(spec?.retired).toBe(true);
+    expect(spec?.completed).toBe(true);
+  });
+
+  it('keeps a cancelled carrier without the mark un-retired (0e.6)', async () => {
+    const specDir = await makeSpec('TASK_2026_006');
+    await writeFile(
+      join(specDir, 'task.md'),
+      taskMd('TASK_2026_006', 'cancelled', ['labels:', '  - maintenance']),
+      'utf8',
+    );
+    const spec = await extractSpec(specDir);
+    expect(spec?.retired).toBe(false);
+  });
+
+  it('flags an archived done carrier with the mark but never treats it as cancelled', async () => {
+    const specDir = await makeSpec('TASK_2026_007');
+    await writeFile(
+      join(specDir, 'task.md'),
+      taskMd('TASK_2026_007', 'done', ['labels:', '  - archived']),
+      'utf8',
+    );
+    const spec = await extractSpec(specDir);
+    expect(spec?.retired).toBe(true);
+    expect(spec?.taskStatus).toBe('done');
   });
 
   it('treats an in-progress task.md as not completed', async () => {

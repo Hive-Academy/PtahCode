@@ -833,6 +833,44 @@ describe('ptah_task_list — paging and summary rows', () => {
     expect(page.tasks.every((row) => row['status'] === 'done')).toBe(true);
   });
 
+  it('includes archived tasks by default to preserve agent inventory semantics and honours explicit showArchived: false (Finding 6)', async () => {
+    const harness = build([
+      summary({ id: 'TASK_2026_001', status: 'backlog', created: '2026-10-02' }),
+      summary({
+        id: 'TASK_2026_002',
+        status: 'cancelled',
+        labels: ['archived'],
+        archived: true,
+        created: '2026-10-01',
+      }),
+    ]);
+
+    const defaultPage = asPage(await harness.tasks.list({}));
+    expect(defaultPage.ok).toBe(true);
+    expect(defaultPage.total).toBe(2);
+    expect(defaultPage.tasks.map((row) => row['id'])).toEqual([
+      'TASK_2026_001',
+      'TASK_2026_002',
+    ]);
+
+    const statusFiltered = asPage(
+      await harness.tasks.list({ status: ['cancelled'] }),
+    );
+    expect(statusFiltered.ok).toBe(true);
+    expect(statusFiltered.tasks.map((row) => row['id'])).toEqual([
+      'TASK_2026_002',
+    ]);
+
+    const hideArchived = asPage(
+      await harness.tasks.list({ showArchived: false }),
+    );
+    expect(hideArchived.ok).toBe(true);
+    expect(hideArchived.total).toBe(1);
+    expect(hideArchived.tasks.map((row) => row['id'])).toEqual([
+      'TASK_2026_001',
+    ]);
+  });
+
   it('returns an empty page, not an error, for a cursor past the end', async () => {
     const harness = build(manyTasks());
 

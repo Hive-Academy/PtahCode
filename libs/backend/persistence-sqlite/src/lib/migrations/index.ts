@@ -119,6 +119,8 @@ import { sql as sql0088MemoryOwner } from './0088_memory_owner';
 import { sql as sql0089LaneOutcomeLimitReset } from './0089_lane_outcome_limit_reset';
 import { sql as sql0090TaskCloseOutLinked } from './0090_task_close_out_linked';
 import { sql as sql0091TaskSpecsExcluded } from './0091_task_specs_excluded';
+import { sql as sql0093TaskSpecsSupersededBy } from './0093_task_specs_superseded_by';
+import { run as run0094TaskEndRetiredReason } from './0094_task_end_retired_reason';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 
 export interface Migration {
@@ -594,5 +596,15 @@ export const MIGRATIONS: readonly Migration[] = [
     version: 91,
     name: '0091_task_specs_excluded',
     sql: sql0091TaskSpecsExcluded,
+  },
+  {
+    version: 93,
+    name: '0093_task_specs_superseded_by',
+    sql: sql0093TaskSpecsSupersededBy,
+  },
+  {
+    version: 94,
+    name: '0094_task_end_retired_reason',
+    run: run0094TaskEndRetiredReason,
   },
 ];

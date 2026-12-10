@@ -65,6 +65,24 @@ export interface HygieneCommitPatch {
   truncated: boolean;
 }
 
+/** Parsed `Ptah-Hygiene: <taskId> <kind> from=<status>` trailer from git log. */
+export interface HygieneTrailerRecord {
+  commitSha: string;
+  kind: string;
+  fromStatus: string;
+}
+
+/** Existing unmerged hygiene restore branch for one `(taskId, baseSha)` pair. */
+export interface ExistingHygieneRestoreBranch {
+  stamp: string;
+  branch: string;
+  commitSha: string;
+  baseSha: string;
+  worktreePath: string;
+  /** Raw `task.md` from the restore commit, or null if unreadable. */
+  carrierText: string | null;
+}
+
 export interface HygieneCloseOutPolicy {
   queueCap: number;
   hookEnabled: boolean;
@@ -123,6 +141,27 @@ export interface TaskHygieneGitPort {
   showCommit(target: HygieneBatchTarget): Promise<HygieneCommitPatch>;
   /** Re-derive a batch after restart from its stamp. null = branch gone. */
   describeBatch(mainRoot: string, stamp: string): Promise<HygieneBatchDescription | null>;
+  /**
+   * Restore (Comp 12): newest retirement `Ptah-Hygiene: <taskId> ...` trailer
+   * reachable from `baseSha` (the prepared base commit, not a moving ref).
+   * null = none or malformed.
+   */
+  latestHygieneTrailer(
+    mainRoot: string,
+    taskId: string,
+    baseSha: string,
+  ): Promise<HygieneTrailerRecord | null>;
+  /**
+   * Find the pending hygiene restore branch for `taskId`: one host restore
+   * commit whose parent is `baseSha` or an ancestor of it, and which has not
+   * landed on `baseSha` yet. The returned `baseSha` is that parent. Returns
+   * null when no such branch exists (never created, merged, or deleted).
+   */
+  findExistingRestoreBranch(
+    mainRoot: string,
+    taskId: string,
+    baseSha: string,
+  ): Promise<ExistingHygieneRestoreBranch | null>;
   closeOutPolicy(): HygieneCloseOutPolicy;
 }
 
@@ -169,6 +208,22 @@ export class UnavailableTaskHygieneGitPort implements TaskHygieneGitPort {
   }
 
   async describeBatch(): Promise<HygieneBatchDescription | null> {
+    return this.unavailable();
+  }
+
+  async latestHygieneTrailer(
+    _mainRoot: string,
+    _taskId: string,
+    _baseSha: string,
+  ): Promise<HygieneTrailerRecord | null> {
+    return this.unavailable();
+  }
+
+  async findExistingRestoreBranch(
+    _mainRoot: string,
+    _taskId: string,
+    _baseSha: string,
+  ): Promise<ExistingHygieneRestoreBranch | null> {
     return this.unavailable();
   }
 

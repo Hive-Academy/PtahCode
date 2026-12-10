@@ -5463,3 +5463,351 @@ describe('TasksStore — sibling worktree rows', () => {
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// TasksStore — archived rows and restore (TASK_2026_2412 0e.7, 0e.8, 0e.9, F10)
+// ---------------------------------------------------------------------------
+describe('TasksStore — archived rows and restore', () => {
+  let store: TasksStore;
+  let rpcCall: jest.Mock;
+  let workspaceInfo: ReturnType<
+    typeof signal<{ path: string; name: string; type: string }>
+  >;
+
+  const OPEN_ROOT = 'D:/repo';
+  const activeTask = makeTask('TASK_2026_100', 'backlog', {
+    title: 'Active work',
+    estimate: 'M',
+  });
+  const archivedTask = makeTask('TASK_2026_200', 'cancelled', {
+    title: 'Retired needle',
+    labels: ['archived'],
+    archived: true,
+    supersededBy: 'TASK_2026_100',
+    estimate: 'S',
+  });
+
+  beforeEach(() => {
+    rpcCall = jest.fn();
+    workspaceInfo = signal({ path: OPEN_ROOT, name: 'repo', type: 'git' });
+    TestBed.configureTestingModule({
+      providers: [
+        TasksStore,
+        {
+          provide: ClaudeRpcService,
+          useValue: { call: rpcCall as unknown as ClaudeRpcService['call'] },
+        },
+        { provide: FILE_LINK_OPENER, useValue: fileLinkOpener },
+        { provide: AppStateManager, useValue: { workspaceInfo } },
+      ],
+    });
+    store = TestBed.inject(TasksStore);
+  });
+
+  it('excludes archived rows from counts and board totals while showArchived is off (F10)', async () => {
+    rpcCall.mockResolvedValueOnce(
+      ok(makeBoard({ backlog: [activeTask], cancelled: [archivedTask] })),
+    );
+    await store.loadBoard();
+
+    expect(store.archivedCount()).toBe(1);
+    expect(store.totalIndexed()).toBe(1);
+    expect(store.totalCount()).toBe(1);
+    expect(store.matchedCount()).toBe(1);
+    expect(store.filteredEmpty()).toBe(false);
+    expect(store.statusCounts().cancelled).toBe(0);
+    expect(store.estimateBuckets().sized.S).toBe(0);
+    expect(store.estimateBuckets().sized.M).toBe(1);
+    const cancelledCol = store.board().find((c) => c.status === 'cancelled');
+    expect(cancelledCol?.total).toBe(0);
+    expect(cancelledCol?.tasks).toEqual([]);
+
+    // Text facet matching an archived task stays hidden until showArchived is on.
+    store.setFilter({ ...EMPTY_TASK_FILTER, text: 'needle' });
+    expect(store.matchedCount()).toBe(0);
+    expect(store.filteredEmpty()).toBe(true);
+
+    // Turning showArchived on reveals archived rows, marks filter active, and includes them in counts.
+    store.setFilter({ ...EMPTY_TASK_FILTER, showArchived: true });
+    expect(store.filterActive()).toBe(true);
+    expect(store.archivedCount()).toBe(1);
+    expect(store.totalIndexed()).toBe(2);
+    expect(store.totalCount()).toBe(2);
+    expect(store.matchedCount()).toBe(2);
+    expect(store.statusCounts().cancelled).toBe(1);
+    expect(store.estimateBuckets().sized.S).toBe(1);
+    const shownCancelled = store.board().find((c) => c.status === 'cancelled');
+    expect(shownCancelled?.total).toBe(1);
+    expect(shownCancelled?.tasks.map((t) => t.id)).toEqual(['TASK_2026_200']);
+  });
+
+  it('treats an all-archived workspace as empty rather than filteredEmpty while showArchived is off', async () => {
+    rpcCall.mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })));
+    await store.loadBoard();
+
+    expect(store.archivedCount()).toBe(1);
+    expect(store.totalIndexed()).toBe(0);
+    expect(store.totalCount()).toBe(0);
+    expect(store.matchedCount()).toBe(0);
+    expect(store.filteredEmpty()).toBe(false);
+    expect(store.isEmpty()).toBe(true);
+
+    // Turning showArchived on reveals the archived task and exits isEmpty.
+    store.setFilter({ ...EMPTY_TASK_FILTER, showArchived: true });
+    expect(store.totalIndexed()).toBe(1);
+    expect(store.totalCount()).toBe(1);
+    expect(store.matchedCount()).toBe(1);
+    expect(store.isEmpty()).toBe(false);
+    expect(store.filteredEmpty()).toBe(false);
+  });
+
+  it('keeps archived tasks in the derived graph so relations pointing at them resolve (0e.8)', async () => {
+    const pointing = makeTask('TASK_2026_300', 'backlog', {
+      relatesTo: ['TASK_2026_200'],
+    });
+    rpcCall.mockResolvedValueOnce(
+      ok(makeBoard({ backlog: [pointing], cancelled: [archivedTask] })),
+    );
+    await store.loadBoard();
+
+    expect(store.graph().byId.has('TASK_2026_200')).toBe(true);
+    expect(store.graph().related.get('TASK_2026_300')).toContain(
+      'TASK_2026_200',
+    );
+  });
+
+  it('restoreTask returns a pending-merge receipt on the hygiene branch and does not claim "Restored" (0e.9, Finding 2)', async () => {
+    const restoreReply = {
+      ok: true as const,
+      taskId: 'TASK_2026_200',
+      status: 'backlog' as const,
+      statusInferred: false,
+      targetBranch: 'chore/task-hygiene-20261209-120000',
+      targetWorktree: `${OPEN_ROOT}/.claude-worktrees/task-hygiene-20261209-120000`,
+      commitSha: '1234567abcdef0123456789abcdef01234567890',
+    };
+    rpcCall
+      .mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })))
+      .mockResolvedValueOnce(ok(restoreReply))
+      // Open checkout remains archived until the hygiene branch is merged.
+      .mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })));
+
+    await store.loadBoard();
+    const outcome = await store.restoreTask('TASK_2026_200');
+
+    expect(outcome).toEqual(restoreReply);
+    expect(rpcCall).toHaveBeenCalledWith(
+      'tasks:hygieneRestore',
+      {
+        taskId: 'TASK_2026_200',
+        workspaceRoot: OPEN_ROOT,
+        requestId: expect.any(String),
+      },
+      expect.objectContaining({ timeout: expect.any(Number) }),
+    );
+    expect(store.archivedCount()).toBe(1);
+    expect(store.actionMessage()).toContain('chore/task-hygiene-20261209-120000');
+    expect(store.actionMessage()).toContain('pending merge');
+    expect(store.actionMessage()).not.toContain('Restored');
+    expect(store.error()).toBeNull();
+    expect(store.restoreReceipt('TASK_2026_200')).toEqual({
+      taskId: 'TASK_2026_200',
+      workspaceRoot: OPEN_ROOT,
+      status: 'backlog',
+      statusInferred: false,
+      targetBranch: restoreReply.targetBranch,
+      targetWorktree: restoreReply.targetWorktree,
+      commitSha: restoreReply.commitSha,
+      refresh: { state: 'ok' },
+    });
+  });
+
+  it('restoreTask deduplicates concurrent pending calls and re-verifies with host rather than blocking on a stale receipt (Finding 2, r3 B)', async () => {
+    const restoreReply = {
+      ok: true as const,
+      taskId: 'TASK_2026_200',
+      status: 'backlog' as const,
+      statusInferred: false,
+      targetBranch: 'chore/task-hygiene-20261209-120001',
+      targetWorktree: `${OPEN_ROOT}/.claude-worktrees/task-hygiene-20261209-120001`,
+      commitSha: 'abcdef1234567890abcdef1234567890abcdef12',
+    };
+    const replacementReply = {
+      ok: true as const,
+      taskId: 'TASK_2026_200',
+      status: 'backlog' as const,
+      statusInferred: false,
+      targetBranch: 'chore/task-hygiene-20261209-120500',
+      targetWorktree: `${OPEN_ROOT}/.claude-worktrees/task-hygiene-20261209-120500`,
+      commitSha: 'fedcba0987654321fedcba0987654321fedcba09',
+    };
+    rpcCall.mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })));
+    await store.loadBoard();
+    rpcCall.mockClear();
+
+    let resolveRestore!: (value: unknown) => void;
+    rpcCall
+      .mockReturnValueOnce(new Promise((r) => (resolveRestore = r)))
+      .mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })));
+
+    // Two concurrent calls while pending share a single RPC.
+    const first = store.restoreTask('TASK_2026_200');
+    const second = store.restoreTask('TASK_2026_200');
+    expect(rpcCall).toHaveBeenCalledTimes(1);
+
+    resolveRestore(ok(restoreReply));
+    const [r1, r2] = await Promise.all([first, second]);
+    expect(r1).toEqual(restoreReply);
+    expect(r2).toEqual(restoreReply);
+    expect(rpcCall).toHaveBeenCalledTimes(2); // 1 restore + 1 board refresh
+
+    // A later click re-verifies with the host: when the branch still exists, host returns the same receipt.
+    store.clearActionMessage();
+    rpcCall
+      .mockResolvedValueOnce(ok(restoreReply))
+      .mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })));
+    const third = await store.restoreTask('TASK_2026_200');
+    expect(third).toEqual(restoreReply);
+    expect(store.restoreReceipt('TASK_2026_200')?.targetBranch).toBe(
+      restoreReply.targetBranch,
+    );
+    expect(store.actionMessage()).toContain(restoreReply.targetBranch);
+    expect(store.actionMessage()).toContain('pending merge');
+
+    // If the user abandoned and deleted the unmerged hygiene branch, calling restoreTaskAgain
+    // clears the cached receipt and records the replacement branch returned by the host.
+    let receiptClearedDuringHostCall = false;
+    rpcCall
+      .mockImplementationOnce(async () => {
+        receiptClearedDuringHostCall =
+          store.restoreReceipt('TASK_2026_200') === null;
+        return ok(replacementReply);
+      })
+      .mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })));
+    const fourth = await store.restoreTaskAgain('TASK_2026_200');
+    expect(receiptClearedDuringHostCall).toBe(true);
+    expect(fourth).toEqual(replacementReply);
+    expect(store.restoreReceipt('TASK_2026_200')?.targetBranch).toBe(
+      replacementReply.targetBranch,
+    );
+
+    // Once the branch merges and the board paints the task unarchived, the receipt clears.
+    const mergedTask = makeTask('TASK_2026_200', 'backlog', {
+      title: 'Retired needle',
+      labels: [],
+      archived: false,
+      supersededBy: null,
+    });
+    rpcCall.mockResolvedValueOnce(ok(makeBoard({ backlog: [mergedTask] })));
+    await store.loadBoard();
+    expect(store.restoreReceipt('TASK_2026_200')).toBeNull();
+  });
+
+  it('restoreTask attaches non-throwing board refresh failure to the receipt with restore context (Finding 8)', async () => {
+    const restoreReply = {
+      ok: true as const,
+      taskId: 'TASK_2026_200',
+      status: 'in_progress' as const,
+      statusInferred: false,
+      targetBranch: 'chore/task-hygiene-20261209-120002',
+      targetWorktree: `${OPEN_ROOT}/.claude-worktrees/task-hygiene-20261209-120002`,
+      commitSha: '9876543abcdef0123456789abcdef01234567890',
+    };
+    rpcCall
+      .mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })))
+      .mockResolvedValueOnce(ok(restoreReply))
+      // Non-throwing board fetch failure (`err(...)` resolves rather than rejects).
+      .mockResolvedValueOnce(err('Index scan failed'));
+
+    await store.loadBoard();
+    const outcome = await store.restoreTask('TASK_2026_200');
+
+    expect(outcome).toEqual(restoreReply);
+    expect(store.restoreReceipt('TASK_2026_200')).toEqual({
+      taskId: 'TASK_2026_200',
+      workspaceRoot: OPEN_ROOT,
+      status: 'in_progress',
+      statusInferred: false,
+      targetBranch: restoreReply.targetBranch,
+      targetWorktree: restoreReply.targetWorktree,
+      commitSha: restoreReply.commitSha,
+      refresh: { state: 'failed', message: 'Index scan failed' },
+    });
+    expect(store.actionMessage()).toContain(restoreReply.targetBranch);
+    expect(store.actionMessage()).toContain('pending merge');
+    expect(store.actionMessage()).toContain('Board refresh failed: Index scan failed');
+    expect(store.error()).toContain(restoreReply.targetBranch);
+    expect(store.error()).toContain('Index scan failed');
+  });
+
+  it('restoreTask surfaces uncertainty on transport timeout and reuses requestId on retry so host produces one branch (Finding 2, r3 C)', async () => {
+    const restoreReply = {
+      ok: true as const,
+      taskId: 'TASK_2026_200',
+      status: 'in_review' as const,
+      statusInferred: false,
+      targetBranch: 'chore/task-hygiene-20261209-120999',
+      targetWorktree: `${OPEN_ROOT}/.claude-worktrees/task-hygiene-20261209-120999`,
+      commitSha: '1111111222222233333334444444555555566666',
+    };
+    rpcCall.mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })));
+    await store.loadBoard();
+    rpcCall.mockClear();
+
+    // First attempt times out on transport.
+    rpcCall.mockResolvedValueOnce(err('Request timed out'));
+    const first = await store.restoreTask('TASK_2026_200');
+
+    expect(first.ok).toBe(false);
+    expect(store.error()).toContain('did not report back');
+    expect(store.error()).toContain('chore/task-hygiene-*');
+    expect(store.restoreReceipt('TASK_2026_200')).toBeNull();
+
+    const firstParams = rpcCall.mock.calls[0]?.[1] as { requestId?: string };
+    expect(typeof firstParams?.requestId).toBe('string');
+    expect((firstParams.requestId ?? '').length).toBeGreaterThan(0);
+
+    // Retry reuses the exact same requestId so host deduplicates to the single branch.
+    rpcCall
+      .mockResolvedValueOnce(ok(restoreReply))
+      .mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })));
+    const retried = await store.restoreTask('TASK_2026_200');
+
+    expect(retried).toEqual(restoreReply);
+    const retryParams = rpcCall.mock.calls[1]?.[1] as { requestId?: string };
+    expect(retryParams?.requestId).toBe(firstParams.requestId);
+    expect(store.restoreReceipt('TASK_2026_200')?.targetBranch).toBe(
+      restoreReply.targetBranch,
+    );
+
+    // Once confirmed, a later restoreAgain uses a fresh requestId.
+    rpcCall
+      .mockResolvedValueOnce(ok(restoreReply))
+      .mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })));
+    await store.restoreTaskAgain('TASK_2026_200');
+    const laterParams = rpcCall.mock.calls[3]?.[1] as { requestId?: string };
+    expect(laterParams?.requestId).not.toBe(firstParams.requestId);
+  });
+
+  it('restoreTask surfaces typed host failures without reloading the board', async () => {
+    rpcCall.mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })));
+
+    await store.loadBoard();
+    rpcCall.mockClear();
+    rpcCall.mockResolvedValueOnce(
+      ok({
+        ok: false,
+        error: { code: 'COMMIT_FAILED', message: 'Worktree dirty.' },
+      }),
+    );
+
+    const outcome = await store.restoreTask('TASK_2026_200');
+
+    expect(outcome).toEqual({
+      ok: false,
+      error: { code: 'COMMIT_FAILED', message: 'Worktree dirty.' },
+    });
+    expect(rpcCall).toHaveBeenCalledTimes(1);
+    expect(store.error()).toBe('Worktree dirty.');
+  });
+});

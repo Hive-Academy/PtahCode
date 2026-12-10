@@ -210,6 +210,17 @@ export interface TaskSpecSummary {
    */
   relatesTo: string[];
   /**
+   * Folder name of the successor task that superseded this one (TASK_2026_2412
+   * 0e retirement). AS DECLARED in frontmatter; null/absent when none. Kept
+   * verbatim so a broken pointer remains visible to the doctor.
+   */
+  supersededBy?: string | null;
+  /**
+   * True when the task is archived (the reserved `archived` label is present).
+   * Derived from `labels` - never written to frontmatter as its own field.
+   */
+  archived?: boolean;
+  /**
    * Frontmatter `claim`, AS DECLARED: a string or a plain object. Absent when
    * the carrier has none or the value has the wrong shape (warning, not
    * exclusion). Optional so existing summary literals stay valid.

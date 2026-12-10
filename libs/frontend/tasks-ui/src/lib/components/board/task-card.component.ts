@@ -10,6 +10,7 @@ import {
 } from '@angular/core';
 import {
   AlertTriangle,
+  Archive,
   CircleDashed,
   CircleX,
   Copy,
@@ -31,7 +32,11 @@ import {
   type TaskSpecSummary,
   type TaskStatus,
 } from '@ptah-extension/shared';
-import type { TaskBulkOutcome } from '../../services/tasks-store.service';
+import {
+  TasksStore,
+  type TaskBulkOutcome,
+  type TaskRestoreReceipt,
+} from '../../services/tasks-store.service';
 import { TaskSessionLinksService } from '../../services/task-session-links.service';
 import type {
   TaskAgentTarget,
@@ -88,8 +93,16 @@ export interface TaskSelectionToggle {
  */
 const SIBLING_START_DISABLED_REASON = 'Open this worktree to start the task.';
 
-/** Module-scoped counter so each card's disabled-reason element gets a unique id. */
+/**
+ * Accessible reason shown on a sibling card's disabled Restore control.
+ * Hygiene restore operates on the open workspace's base branch only.
+ */
+const SIBLING_RESTORE_DISABLED_REASON =
+  'Open this worktree to restore the task.';
+
+/** Module-scoped counters so each card's disabled/pending-reason element gets a unique id. */
 let nextStartReasonId = 0;
+let nextRestoreReasonId = 0;
 
 /** Visible word for a session's live phase. `none`: not loaded in this host. */
 const SESSION_PHASE_LABELS: Record<SessionTurnPhase | 'none', string> = {
@@ -188,6 +201,7 @@ function worktreeFolderName(path: string): string {
          because the primary ring alone is 1.25:1 on anubis-light. -->
     <article
       class="relative rounded-box border border-surface-border bg-surface-2 p-2.5 text-base-content shadow-[var(--elev-shadow)] transition-colors hover:bg-surface-3"
+      [class.border-dashed]="isArchived()"
       [class.ring-2]="selected()"
       [class.ring-primary]="selected()"
       [class.outline]="selected()"
@@ -195,6 +209,7 @@ function worktreeFolderName(path: string): string {
       [class.outline-offset-2]="selected()"
       [class.outline-base-content]="selected()"
       [class.bg-surface-3]="checked()"
+      [attr.data-archived]="isArchived() ? 'true' : null"
       [attr.aria-label]="task().title"
       data-testid="task-card"
     >
@@ -356,7 +371,7 @@ function worktreeFolderName(path: string): string {
               </button>
               <ul
                 [attr.tabindex]="rovingTabIndex()"
-                class="dropdown-content menu menu-xs z-20 w-40 rounded-box border border-surface-border bg-surface-2 p-1 shadow-[var(--elev-shadow-raised)]"
+                class="dropdown-content menu menu-xs z-20 w-44 rounded-box border border-surface-border bg-surface-2 p-1 shadow-[var(--elev-shadow-raised)]"
               >
                 @for (option of statusOptions(); track option) {
                   <li>
@@ -370,6 +385,58 @@ function worktreeFolderName(path: string): string {
                       {{ statusLabel(option) }}
                     </button>
                   </li>
+                }
+                @if (isArchived()) {
+                  <li
+                    class="my-1 border-t border-surface-border"
+                    aria-hidden="true"
+                  ></li>
+                  <li
+                    [class.disabled]="isSibling()"
+                    [title]="
+                      isSibling() ? siblingRestoreDisabledReason : null
+                    "
+                  >
+                    <button
+                      type="button"
+                      class="justify-between"
+                      [class.opacity-60]="isSibling()"
+                      [class.cursor-not-allowed]="isSibling()"
+                      data-testid="task-card-restore"
+                      [attr.tabindex]="rovingTabIndex()"
+                      [disabled]="restoring() || isSibling()"
+                      [title]="restoreButtonTitle()"
+                      [attr.aria-describedby]="restoreDescribedBy()"
+                      (click)="$event.stopPropagation(); onRestore()"
+                    >
+                      @if (pendingRestoreReceipt()) {
+                        Restore pending merge
+                      } @else {
+                        Restore from archive
+                      }
+                    </button>
+                  </li>
+                  @if (isSibling()) {
+                    <li class="pointer-events-none px-2 py-0.5">
+                      <p
+                        [id]="siblingRestoreReasonId"
+                        class="p-0 text-[10px] leading-tight text-base-content-muted whitespace-normal"
+                        data-testid="task-card-restore-disabled-reason"
+                      >
+                        {{ siblingRestoreDisabledReason }}
+                      </p>
+                    </li>
+                  } @else if (pendingRestoreReceipt(); as receipt) {
+                    <li class="pointer-events-none px-2 py-0.5">
+                      <p
+                        [id]="pendingRestoreReasonId"
+                        class="p-0 text-[10px] leading-tight text-base-content-muted whitespace-normal"
+                        data-testid="task-card-restore-pending"
+                      >
+                        Committed on {{ receipt.targetBranch }} — pending merge.
+                      </p>
+                    </li>
+                  }
                 }
               </ul>
             </div>
@@ -420,6 +487,42 @@ function worktreeFolderName(path: string): string {
           </div>
         }
 
+        @if (supersededByCrumb(); as crumb) {
+          <div
+            class="flex items-center gap-1 min-w-0 text-[10px]"
+            data-testid="task-card-superseded-by"
+            [attr.role]="crumb.navigable ? null : 'note'"
+            [attr.aria-label]="crumb.navigable ? null : crumb.ariaLabel"
+          >
+            <lucide-angular
+              [img]="CornerLeftUpIcon"
+              class="w-2.5 h-2.5 shrink-0 text-base-content-muted"
+              aria-hidden="true"
+            />
+            <span class="shrink-0 text-base-content-muted">Replaced by</span>
+            @if (crumb.navigable) {
+              <button
+                type="button"
+                class="inline-flex min-h-6 min-w-6 items-center font-mono text-base-content-muted hover:text-primary hover:underline truncate focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+                data-testid="task-card-superseded-by-link"
+                [attr.tabindex]="rovingTabIndex()"
+                [attr.aria-label]="'Open replacing task ' + crumb.id"
+                [title]="'Open replacing task ' + crumb.id"
+                (click)="$event.stopPropagation(); selectTask.emit(crumb.id)"
+              >
+                {{ crumb.id }}
+              </button>
+            } @else {
+              <span
+                class="font-mono text-base-content-muted truncate"
+                [title]="crumb.reason"
+              >
+                {{ crumb.id }}
+              </span>
+            }
+          </div>
+        }
+
         <!-- Title: the card's keyboard open target (Enter opens, Space
              toggles selection) and its roving focus root. The clamp lives on
              an inner span: line-clamp sets overflow:hidden, and on the button
@@ -450,15 +553,37 @@ function worktreeFolderName(path: string): string {
           </span>
         </div>
 
-        <!-- Meta row: type, estimate, executor, duplicate and merged (git)
-             (TaskCardBadgesComponent). -->
-        <ptah-task-card-badges
-          [type]="task().type"
-          [estimate]="task().estimate"
-          [executor]="task().executor"
-          [duplicates]="task().duplicates"
-          [mergedEvidence]="task().mergedEvidence"
-        />
+        <!-- Meta row: type, estimate, executor, duplicate, merged (git), and
+             archived marker (0e.7; design-spec §3.3). -->
+        <div class="flex flex-wrap items-center gap-1 min-w-0">
+          <ptah-task-card-badges
+            [type]="task().type"
+            [estimate]="task().estimate"
+            [executor]="task().executor"
+            [duplicates]="task().duplicates"
+            [mergedEvidence]="task().mergedEvidence"
+          />
+          @if (isArchived()) {
+            <span
+              ptahBadge
+              tone="neutral"
+              appearance="outline"
+              size="xs"
+              class="gap-0.5 text-base-content"
+              role="note"
+              data-testid="task-card-archived"
+              title="Retired: hidden from the board unless Show archived is on. task.md stays in .ptah/specs."
+              aria-label="archived. Retired: hidden from the board unless Show archived is on. task.md stays in .ptah/specs."
+            >
+              <lucide-angular
+                [img]="ArchiveIcon"
+                class="w-2.5 h-2.5 shrink-0"
+                aria-hidden="true"
+              />
+              archived
+            </span>
+          }
+        </div>
 
         <!-- Worktree markers (0f.1, 0f.2; design-spec 3.4). Neutral outline
              badges, non-interactive: info ink fails AA on the hover surface.
@@ -961,11 +1086,16 @@ export class TaskCardComponent {
    * shared `childrenOf` facet is keyed by.
    */
   public readonly filterChildren = output<string>();
+  /** Emitted when the user picks "Restore from archive" in the status menu (0e.9). */
+  public readonly restoreTask = output<string>();
 
   /** Local UI state: whether the Start action should request isolation. */
   public readonly isolate = signal(false);
+  /** True while a restore RPC triggered from this card is in flight. */
+  protected readonly restoring = signal(false);
 
   private readonly sessionLinks = inject(TaskSessionLinksService);
+  private readonly store = tryInjectTasksStore();
 
   public constructor() {
     inject(DestroyRef).onDestroy(this.sessionLinks.retain());
@@ -1212,6 +1342,43 @@ export class TaskCardComponent {
     );
   });
 
+  /** True when the task carries the reserved `archived` label (0e.7). */
+  protected readonly isArchived = computed(
+    () => this.task().archived === true,
+  );
+
+  /**
+   * "Replaced by <id>" crumb (0e.7; design-spec §3.3). Navigable when the
+   * target exists in the board graph (or when no graph was supplied in
+   * standalone rendering); non-interactive with a reason when dangling.
+   */
+  protected readonly supersededByCrumb = computed<{
+    readonly id: string;
+    readonly navigable: boolean;
+    readonly reason: string;
+    readonly ariaLabel: string;
+  } | null>(() => {
+    const task = this.task();
+    const id = task.supersededBy?.trim();
+    if (!id) return null;
+    const graph = this.graph();
+    if (graph === null || graph.byId.has(id)) {
+      return { id, navigable: true, reason: '', ariaLabel: '' };
+    }
+    const issue = task.validationIssues.find(
+      (candidate) => candidate.field === 'superseded_by',
+    );
+    const reason =
+      issue?.message ??
+      `Task '${id}' does not exist in this workspace, so there is nothing to open.`;
+    return {
+      id,
+      navigable: false,
+      reason,
+      ariaLabel: `Replaced by ${id}, not found. ${reason}`,
+    };
+  });
+
   /** Only backlog / blocked are startable — see `isStartableStatus`. */
   protected readonly canStart = computed(() =>
     isStartableStatus(this.task().status),
@@ -1222,6 +1389,34 @@ export class TaskCardComponent {
   );
   protected readonly siblingStartDisabledReason = SIBLING_START_DISABLED_REASON;
   protected readonly siblingStartReasonId = `ptah-task-card-start-reason-${nextStartReasonId++}`;
+  protected readonly siblingRestoreDisabledReason =
+    SIBLING_RESTORE_DISABLED_REASON;
+  protected readonly siblingRestoreReasonId = `ptah-task-card-restore-reason-${nextRestoreReasonId++}`;
+  protected readonly pendingRestoreReasonId = `ptah-task-card-restore-pending-${nextRestoreReasonId++}`;
+  /** Outstanding committed-but-unmerged restore receipt for this open-root archived card. */
+  protected readonly pendingRestoreReceipt = computed<TaskRestoreReceipt | null>(
+    () => {
+      if (this.isSibling() || !this.isArchived() || this.store === null) {
+        return null;
+      }
+      return this.store.restoreReceipt?.(this.task().id) ?? null;
+    },
+  );
+  protected readonly restoreButtonTitle = computed<string | null>(() => {
+    if (this.isSibling()) return this.siblingRestoreDisabledReason;
+    const receipt = this.pendingRestoreReceipt();
+    if (receipt !== null) {
+      return `Restore committed on ${receipt.targetBranch} — pending merge.`;
+    }
+    return null;
+  });
+  protected readonly restoreDescribedBy = computed<string | null>(() => {
+    if (this.isSibling()) return this.siblingRestoreReasonId;
+    if (this.pendingRestoreReceipt() !== null) {
+      return this.pendingRestoreReasonId;
+    }
+    return null;
+  });
   protected readonly orchestratorAgents = computed(() =>
     this.agentTargets().filter((target) => target.category === 'orchestrator'),
   );
@@ -1233,6 +1428,7 @@ export class TaskCardComponent {
   );
 
   protected readonly AlertTriangleIcon = AlertTriangle;
+  protected readonly ArchiveIcon = Archive;
   protected readonly MoreVerticalIcon = MoreVertical;
   protected readonly UserIcon = User;
   protected readonly PlayIcon = Play;
@@ -1431,6 +1627,18 @@ export class TaskCardComponent {
     this.statusChange.emit({ taskId: this.task().id, status });
   }
 
+  protected onRestore(): void {
+    if (!this.isArchived() || this.isSibling() || this.restoring()) return;
+    const id = this.task().id;
+    this.restoreTask.emit(id);
+    if (this.store !== null) {
+      this.restoring.set(true);
+      void this.store.restoreTask(id).finally(() => {
+        this.restoring.set(false);
+      });
+    }
+  }
+
   protected onStart(targetAgent?: TaskAgentTarget): void {
     if (this.isSibling()) return;
     this.startTask.emit({
@@ -1438,5 +1646,16 @@ export class TaskCardComponent {
       isolate: this.isolate(),
       targetAgent,
     });
+  }
+}
+
+function tryInjectTasksStore(): TasksStore | null {
+  try {
+    return inject(TasksStore, { optional: true });
+  } catch {
+    // degradation-audit: optional-capability - inject() throws only outside an
+    // injection context (isolated component tests); the component then runs
+    // without store-backed actions.
+    return null;
   }
 }
