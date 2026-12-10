@@ -48,11 +48,18 @@ export interface ITaskFolderVisibility {
     candidate: string,
     openRoots: readonly string[],
   ): Promise<'registered' | 'removed' | 'ordinary'>;
+
+  /** Find a canonical checkout. `refresh: true` rechecks Git registration alone. */
+  findWorktreeRegistration?(
+    workspaceRoot: string,
+    canonicalTarget: string,
+    options?: DescribeWorktreesOptions,
+  ): Promise<Pick<WorktreeTaskFolderEntry, 'path' | 'branch'> | null>;
 }
 
-/** Options for {@link ITaskFolderVisibility.describeWorktrees}. */
+/** Freshness options for worktree discovery. */
 export interface DescribeWorktreesOptions {
-  /** Read git and the disk again even when a cached answer is still fresh. */
+  /** Bypass the cached answer even when it is still fresh. */
   readonly refresh?: boolean;
   /** Bypass the cache and share an in-flight scan with requests from the same notice. */
   readonly refreshGeneration?: string;

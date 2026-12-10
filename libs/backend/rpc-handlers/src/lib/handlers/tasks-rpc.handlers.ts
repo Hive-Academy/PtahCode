@@ -169,11 +169,18 @@ interface PrScanStatusReader {
 interface TaskRootAdmission {
   readonly root: string;
   readonly scope: 'open' | 'sibling';
-  /** The open workspace folder that admitted the request. */
-  readonly openRoot: string;
-  /** The sibling worktree's checked-out branch (`scope: 'sibling'` only). */
-  readonly branch?: string | null;
   readonly assertCurrent?: () => void;
+}
+
+type RoutedTaskRootAdmission =
+  | { readonly root: string; readonly scope: 'open' }
+  | SiblingRootAdmission;
+
+interface SiblingRootAdmission extends TaskRootAdmission {
+  readonly scope: 'sibling';
+  /** Board roots that list this worktree. Writes collect every match. */
+  readonly openRoots: ReadonlySet<string>;
+  readonly branch: string | null;
 }
 
 /** Branch prefix of task-hygiene batch worktrees; never admitted as a root. */
@@ -979,6 +986,7 @@ export class TasksRpcHandlers {
           parsed.taskId,
           parsed.status,
         );
+        if (result.success) this.invalidateOtherBoards(root);
         return result.success
           ? { success: true, task: result.task }
           : { success: false, error: result.error };
@@ -1001,7 +1009,7 @@ export class TasksRpcHandlers {
    * does. The board learns of it through {@link afterSiblingWrite}.
    */
   private async updateSiblingStatus(
-    admission: TaskRootAdmission,
+    admission: SiblingRootAdmission,
     taskId: string,
     status: TaskStatus,
   ): Promise<TasksUpdateStatusResult> {
@@ -1022,37 +1030,112 @@ export class TasksRpcHandlers {
   }
 
   /**
-   * After a sibling write: drop the cached worktree list for the open root,
-   * then tell every webview that the OPEN root's board changed (no folder
-   * names), so it refetches `tasks:board` including `siblings`. The sibling
-   * root has no index and gets no event of its own (0f.6).
+   * Refresh each admitting board's worktree list before notifying its webviews
+   * to refetch `tasks:board` with siblings. Events use the open board roots.
    */
-  private async afterSiblingWrite(admission: TaskRootAdmission): Promise<void> {
-    try {
-      await this.visibility?.describeWorktrees(admission.openRoot, { refresh: true });
-    } catch (error: unknown) {
-      // degradation-audit: reported - the port never throws by contract; if a
-      // binding does, the write already landed and the board refetch below
-      // still runs against the cached list.
-      this.logger.warn('[TasksRpc] worktree refresh after a sibling write failed', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-    await this.broadcastChanged({
-      workspaceRoot: admission.openRoot,
-      reason: 'write',
-      folderNames: [],
+  private async afterSiblingWrite(admission: SiblingRootAdmission): Promise<void> {
+    await Promise.all(
+      Array.from(admission.openRoots, async (openRoot) => {
+        try {
+          await this.visibility?.describeWorktrees(openRoot, { refresh: true });
+        } catch (error: unknown) {
+          // degradation-audit: reported - the write already landed, so still
+          // notify the board if a binding throws while refreshing its list.
+          this.logger.warn('[TasksRpc] worktree refresh after a sibling write failed', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+        await this.broadcastChanged({
+          workspaceRoot: openRoot,
+          reason: 'write',
+          folderNames: [],
+        });
+      }),
+    );
+  }
+
+  /** An indexed write can also change sibling rows on other open boards. */
+  private invalidateOtherBoards(root: string): void {
+    // degradation-audit: reported - the indexed write already landed; the failure is logged.
+    void this.refreshOtherBoards(root).catch((error: unknown) => {
+      this.logBoardInvalidationFailure(error);
     });
+  }
+
+  private logBoardInvalidationFailure(error: unknown): void {
+    this.logger.warn('[TasksRpc] sibling board invalidation after an open write failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+
+  private async refreshOtherBoards(root: string): Promise<void> {
+    const visibility = this.visibility;
+    if (visibility === null) return;
+    const boards = new Set(
+      this.workspace.getWorkspaceFolders().map(normalizeWorkspaceRoot),
+    );
+    boards.delete(root);
+    if (boards.size === 0) return;
+
+    const target = await canonicalPath(root);
+    if (target === null) return;
+    await Promise.all(
+      Array.from(boards, async (board) => {
+        try {
+          if ((await canonicalPath(board)) === target) return;
+          if (visibility.findWorktreeRegistration) {
+            let candidate = await visibility.findWorktreeRegistration(board, target);
+            if (candidate?.branch?.startsWith(HYGIENE_BRANCH_PREFIX)) {
+              // A cached hygiene registration can outlive a branch switch.
+              candidate = await visibility.findWorktreeRegistration(board, target, { refresh: true });
+            }
+            if (!candidate || (candidate.branch ?? '').startsWith(HYGIENE_BRANCH_PREFIX)) {
+              return;
+            }
+          } else {
+            const cached = await visibility.describeWorktrees(board);
+            if (!cached.listed || !(await this.boardListsSibling(cached.worktrees, target))) {
+              return;
+            }
+          }
+
+          const refreshed = await visibility.describeWorktrees(board, {
+            refresh: true,
+          });
+          if (!refreshed.listed || !(await this.boardListsSibling(refreshed.worktrees, target))) {
+            return;
+          }
+          await this.broadcastChanged({
+            workspaceRoot: board,
+            reason: 'write',
+            folderNames: [],
+          });
+        } catch (error: unknown) {
+          this.logBoardInvalidationFailure(error);
+        }
+      }),
+    );
+  }
+
+  private async boardListsSibling(
+    worktrees: readonly { path: string; branch: string | null }[],
+    target: string,
+  ): Promise<boolean> {
+    for (const worktree of worktrees) {
+      if ((worktree.branch ?? '').startsWith(HYGIENE_BRANCH_PREFIX)) continue;
+      if ((await canonicalPath(worktree.path)) === target) return true;
+    }
+    return false;
   }
 
   /** A written task as a sibling row: it carries the worktree it lives in. */
   private asSiblingRow(
     task: TaskSpecSummary,
-    admission: TaskRootAdmission,
+    admission: SiblingRootAdmission,
   ): TaskSpecSummary {
     return {
       ...task,
-      worktree: { path: admission.root, branch: admission.branch ?? null },
+      worktree: { path: admission.root, branch: admission.branch },
     };
   }
 
@@ -1100,6 +1183,7 @@ export class TasksRpcHandlers {
             ? undefined
             : { expectLabels: parsed.expectLabels },
         );
+        if (result.success) this.invalidateOtherBoards(root);
         return result.success
           ? { success: true, task: result.task }
           : { success: false, error: result.error };
@@ -1746,7 +1830,7 @@ export class TasksRpcHandlers {
    * Task-hygiene worktrees are batch deliveries, not tasks, and never match.
    *
    * A match is `scope: 'sibling'` with the REGISTERED path as `root` (never
-   * the caller's spelling) and the admitting open folder as `openRoot`.
+   * the caller's spelling).
    * Callers must keep sibling reads index-free (D18). This also holds for a
    * worktree nested INSIDE an open folder (the default `.claude-worktrees/`
    * layout): it is classified before the lexical "inside an open folder"
@@ -1777,20 +1861,20 @@ export class TasksRpcHandlers {
       this.isOpenFolder(requested)
     ) {
       const root = this.resolveRoot(requested);
-      return { root, scope: 'open', openRoot: root };
+      return { root, scope: 'open' };
     }
 
     const inside = isAuthorizedWorkspace(requested, this.workspace);
     const target = await canonicalPath(requested);
     if (target !== null) {
       const match =
-        (await this.findSiblingWorktree(target, false)) ??
-        (await this.findSiblingWorktree(target, true));
+        (await this.findSiblingWorktree(target, 'cached-read')) ??
+        (await this.findSiblingWorktree(target, 'fresh-read'));
       if (match) return match;
     }
     if (inside) {
       const root = this.resolveRoot(requested);
-      return { root, scope: 'open', openRoot: root };
+      return { root, scope: 'open' };
     }
     throw new RpcUserError(
       'Access denied: workspace path is not an open folder.',
@@ -1816,10 +1900,10 @@ export class TasksRpcHandlers {
    */
   private async resolveRegisteredTaskRoot(
     requested: string | undefined,
-  ): Promise<TaskRootAdmission> {
+  ): Promise<RoutedTaskRootAdmission> {
     if (requested === undefined) {
       const root = this.resolveRoot(undefined);
-      return { root, scope: 'open', openRoot: root };
+      return { root, scope: 'open' };
     }
 
     const target = await canonicalPath(requested);
@@ -1827,11 +1911,11 @@ export class TasksRpcHandlers {
       for (const folder of this.workspace.getWorkspaceFolders()) {
         if ((await canonicalPath(folder)) === target) {
           const root = normalizeWorkspaceRoot(folder);
-          return { root, scope: 'open', openRoot: root };
+          return { root, scope: 'open' };
         }
       }
 
-      const match = await this.findSiblingWorktree(target, true);
+      const match = await this.findSiblingWorktree(target, 'write');
       if (match) return match;
     }
 
@@ -1849,16 +1933,18 @@ export class TasksRpcHandlers {
       .some((folder) => pathIdentity(folder) === identity);
   }
 
-  /** One pass over every open folder's registered worktrees. */
+  /** Reads stop at the first match. Writes collect every admitting board. */
   private async findSiblingWorktree(
     target: string,
-    refresh: boolean,
-  ): Promise<TaskRootAdmission | null> {
+    mode: 'cached-read' | 'fresh-read' | 'write',
+  ): Promise<SiblingRootAdmission | null> {
     if (this.visibility === null) return null;
+    const openRoots = new Set<string>();
+    let admission: SiblingRootAdmission | null = null;
     for (const folder of this.workspace.getWorkspaceFolders()) {
       const described = await this.visibility.describeWorktrees(
         folder,
-        refresh ? { refresh: true } : undefined,
+        mode === 'cached-read' ? undefined : { refresh: true },
       );
       if (!described.listed) continue;
       for (const worktree of described.worktrees) {
@@ -1872,15 +1958,17 @@ export class TasksRpcHandlers {
             'UNAUTHORIZED_WORKSPACE',
           );
         }
-        return {
+        openRoots.add(normalizeWorkspaceRoot(folder));
+        admission ??= {
           root: normalizeWorkspaceRoot(worktree.path),
           scope: 'sibling',
-          openRoot: normalizeWorkspaceRoot(folder),
+          openRoots,
           branch: worktree.branch,
         };
+        if (mode !== 'write') return admission;
       }
     }
-    return null;
+    return admission;
   }
 
   /** Zod-parse or throw a structured INVALID_PARAMS user error. */

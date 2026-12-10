@@ -1818,6 +1818,28 @@ describe('TasksViewComponent', () => {
       ).toBeNull();
     });
 
+    it('skips scheduled scans behind detail and reconciles on Back', async () => {
+      const timers = jest.spyOn(window, 'setInterval');
+      try {
+        const { fixture, host } = await openDetail();
+        const tick = timers.mock.calls.find(([, delay]) => delay === 60_000)?.[0];
+        expect(typeof tick).toBe('function');
+        timers.mockClear();
+        rpcCall.mockClear();
+        (tick as () => void)();
+        expect(rpcCall).not.toHaveBeenCalledWith('tasks:board', {});
+        host.querySelector<HTMLElement>('[data-testid="task-detail-back"]')?.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        expect(rpcCall.mock.calls.filter(([method]) => method === 'tasks:board')).toHaveLength(1);
+        // A quick round-trip through detail may have hit the host cache.
+        // Keep the already-armed scan deadline in that case.
+        expect(timers.mock.calls.filter(([, delay]) => delay === 60_000)).toHaveLength(0);
+      } finally {
+        timers.mockRestore();
+      }
+    });
+
     it('Back closes the task and shows the same board again', async () => {
       const { fixture, store, host } = await openDetail();
 
@@ -1959,7 +1981,14 @@ describe('TasksViewComponent', () => {
       const fallback = rpcCall.getMockImplementation();
       rpcCall.mockImplementation(async (method: string, params: unknown) =>
         method === 'tasks:get'
-          ? ok({ task: { ...siblingTask, body: '', artifacts: [] } })
+          ? ok({
+              task: {
+                ...siblingTask,
+                worktree: undefined,
+                body: '',
+                artifacts: [],
+              },
+            })
           : fallback?.(method, params),
       );
 
@@ -1977,10 +2006,10 @@ describe('TasksViewComponent', () => {
       expect(store.selectedTaskIsSibling()).toBe(true);
       expect(startBtn?.disabled).toBe(true);
       expect(startBtn?.getAttribute('title')).toBe(
-        'Open this worktree to start the task.',
+        'Open worktree "feature/x" to start the task.',
       );
       expect(reason?.textContent?.trim()).toBe(
-        'Open this worktree to start the task.',
+        'Open worktree "feature/x" to start the task.',
       );
       expect(startBtn?.getAttribute('aria-describedby')).toBe(
         reason?.getAttribute('id'),

@@ -127,10 +127,11 @@ export interface TaskHygieneGitPort {
   resolveBase(openRoot: string): Promise<HygieneBaseTarget>;
   /** Create the hygiene branch and worktree from the base tip. */
   prepare(openRoot: string, stamp: string): Promise<PreparedHygieneWorktree>;
-  /** Stage exactly `paths` (relative to the worktree) and commit once. */
+  readBaseCarrier(prepared: PreparedHygieneWorktree, folder: string): Promise<string | null>;
+  /** Commit the supplied carrier text at each worktree-relative path. */
   commit(
     prepared: PreparedHygieneWorktree,
-    paths: readonly string[],
+    carriers: ReadonlyMap<string, string>,
     message: string,
   ): Promise<{ commitSha: string }>;
   /** Internal rollback inside the same apply call: nothing committed. */
@@ -192,6 +193,10 @@ export class UnavailableTaskHygieneGitPort implements TaskHygieneGitPort {
   }
 
   async commit(): Promise<{ commitSha: string }> {
+    return this.unavailable();
+  }
+
+  async readBaseCarrier(): Promise<string | null> {
     return this.unavailable();
   }
 

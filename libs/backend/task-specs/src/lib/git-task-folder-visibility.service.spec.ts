@@ -34,7 +34,7 @@ import {
 } from '@ptah-extension/vscode-core';
 import type { DegradationReporter, Logger } from '@ptah-extension/vscode-core';
 import { normalizeWorkspaceRoot } from './normalize-workspace-root';
-import { pathIdentity } from './canonical-path';
+import { canonicalPath, pathIdentity } from './canonical-path';
 import {
   NoOpTaskFolderVisibility,
   TASK_FOLDER_VISIBILITY_TOKEN,
@@ -149,7 +149,9 @@ function makeService(
     if (backlink) return backlink;
     if (path.basename(file) !== '.git') throw new Error('No such Git file');
     const admin = path.join(ROOT, '.git', 'worktrees', path.basename(path.dirname(file)));
-    backlinks.set(path.join(admin, 'gitdir'), file);
+    // Git writes a host-absolute backlink. The Windows-style listing fixture
+    // is a relative path on POSIX, so resolve it before writing the backlink.
+    backlinks.set(path.join(admin, 'gitdir'), path.resolve(file));
     return `gitdir: ${admin}`;
   });
 
@@ -953,6 +955,20 @@ describe('GitTaskFolderVisibility.describeWorktrees', () => {
     expect(subcommands()).toEqual(['worktree']);
   });
 
+  it('skips the task directory when the Git backlink points to a different checkout', async () => {
+    const { service, fs } = makeService({ worktree: { stdout: WORKTREE_LIST } });
+    const admin = path.join(ROOT, '.git', 'worktrees', 'feature');
+    fs.readFile
+      .mockResolvedValueOnce(`gitdir: ${admin}\n`)
+      .mockResolvedValueOnce(path.join(ROOT, '.git'));
+
+    const result = await service.describeWorktrees(ROOT);
+
+    expect(result.worktrees[0]).toMatchObject({ folderNames: [], unreadable: true });
+    expect(fs.readFile).toHaveBeenCalledWith(path.join(admin, 'gitdir'));
+    expect(fs.readDirectory).not.toHaveBeenCalled();
+  });
+
   it('keeps the main worktree, flagged isMain, when called from a linked worktree', async () => {
     const { service } = makeService({ worktree: { stdout: WORKTREE_LIST } });
 
@@ -1096,6 +1112,58 @@ describe('GitTaskFolderVisibility.describeWorktrees', () => {
       const result = await service.describeWorktrees(alias);
 
       expect(result.worktrees.map((w) => w.path)).toEqual([SIBLING]);
+    });
+
+    it('coalesces cold registration lookups without reading specs and reuses a cached match', async () => {
+      const listing = [
+        `worktree ${ROOT}`,
+        'HEAD 1111111111111111111111111111111111111111',
+        'branch refs/heads/main',
+        '',
+        `worktree ${real.split(path.sep).join('/')}`,
+        'HEAD 2222222222222222222222222222222222222222',
+        'branch refs/heads/feature',
+        '',
+      ].join('\n');
+      const worktree = { stdout: listing };
+      const { service, fs, subcommands } = makeService({ worktree });
+      const target = await canonicalPath(alias);
+      if (target === null) throw new Error('Expected the fixture alias to resolve');
+
+      const matches = await Promise.all([
+        service.findWorktreeRegistration(ROOT, target),
+        service.findWorktreeRegistration(ROOT, target),
+      ]);
+
+      for (const match of matches) expect(match).toMatchObject({ branch: 'feature' });
+      expect(subcommands()).toEqual(['worktree']);
+      expect(fs.readDirectory).not.toHaveBeenCalled();
+
+      await service.describeWorktrees(ROOT);
+      await expect(service.findWorktreeRegistration(ROOT, target)).resolves.toMatchObject({
+        branch: 'feature',
+      });
+      expect(subcommands()).toEqual(['worktree', 'worktree']);
+
+      const refreshOnly = path.join(real, 'refresh-only').split(path.sep).join('/');
+      expect(knownWorktreeOwner(refreshOnly)).toBeUndefined();
+      worktree.stdout = [
+        listing.replace('refs/heads/feature', 'refs/heads/next'),
+        '',
+        `worktree ${refreshOnly}`,
+        'HEAD 3333333333333333333333333333333333333333',
+        'branch refs/heads/refresh-only',
+        '',
+      ].join('\n');
+      fs.readDirectory.mockClear();
+      const refreshed = await Promise.all([
+        service.findWorktreeRegistration(ROOT, target, { refresh: true }),
+        service.findWorktreeRegistration(ROOT, target, { refresh: true }),
+      ]);
+      for (const match of refreshed) expect(match).toMatchObject({ branch: 'next' });
+      expect(knownWorktreeOwner(refreshOnly)).toBe(ROOT);
+      expect(subcommands()).toEqual(['worktree', 'worktree', 'worktree']);
+      expect(fs.readDirectory).not.toHaveBeenCalled();
     });
   });
 

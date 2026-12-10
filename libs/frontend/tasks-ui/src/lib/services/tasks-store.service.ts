@@ -1,6 +1,7 @@
 import {
   DestroyRef,
   Injectable,
+  NgZone,
   computed,
   effect,
   inject,
@@ -815,6 +816,7 @@ export class TasksStore {
   /** Document and folder-browser state, exposed only through this facade. */
   private readonly folder = inject(TaskFolderStore);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly zone = inject(NgZone);
   private readonly changedFeed = inject(TasksChangedFeed);
 
   private readonly _columns =
@@ -985,15 +987,8 @@ export class TasksStore {
    */
   private readonly _bulkRequest = signal<BulkOperation | null>(null);
 
-  /**
-   * A `tasks:changed` push arrived while a bulk run was suppressing them.
-   *
-   * NOT a signal: nothing renders it. It records that the store was TOLD about
-   * a change it chose not to act on, which is a different thing from merely
-   * being older than disk — see {@link handleMessage} for the suppression and
-   * {@link reconcileAfterBulk} for what is owed once the run ends.
-   */
-  private missedPush = false;
+  /** Workspace roots with suppressed `tasks:changed` pushes during this bulk run. */
+  private readonly missedPushRoots = new Map<string, string | undefined>();
 
   /**
    * Last-known board per workspace, keyed by {@link normalizeRootKey}. Used to
@@ -1086,6 +1081,11 @@ export class TasksStore {
    * after it appeared.
    */
   private surfaceCount = 0;
+  private boardReconcileTimer: number | undefined;
+  private boardReconcileDueAt = 0;
+
+  /** Match the host worktree visibility cache TTL. */
+  private static readonly BOARD_RECONCILE_INTERVAL_MS = 60_000;
 
   /**
    * Per-task write queue: the tail of the promise chain currently outstanding
@@ -1653,6 +1653,15 @@ export class TasksStore {
     () => this._excludedCount() > 0 && this._excludedFolders().length === 0,
   );
 
+  /** The detail page covers either the populated board or filtered-empty state. */
+  public readonly detailPageVisible = computed(
+    () =>
+      this._selectedTaskId() !== null &&
+      !(this._loading() && !this._loaded()) &&
+      !this._noWorkspace() &&
+      !this.isEmpty(),
+  );
+
   public constructor() {
     this.setupVisibilityReconcile();
     this.setupWorkspaceSwitch();
@@ -1682,11 +1691,34 @@ export class TasksStore {
    */
   public attachSurface(): void {
     this.surfaceCount++;
+    if (this.surfaceCount === 1 && this._loaded()) this.restartBoardTimer();
+  }
+
+  /** Start the next TTL window after the host has answered the board scan. */
+  private restartBoardTimer(): void {
+    if (!this.surfaceOpen || this.destroyRef.destroyed || typeof window === 'undefined') {
+      return;
+    }
+    this.stopBoardReconcileTimer();
+    this.boardReconcileDueAt = Date.now() + TasksStore.BOARD_RECONCILE_INTERVAL_MS;
+    this.boardReconcileTimer = this.zone.runOutsideAngular(() =>
+      window.setInterval(
+        () => this.zone.run(() => this.reconcileVisibleBoard(true)),
+        TasksStore.BOARD_RECONCILE_INTERVAL_MS,
+      ),
+    );
   }
 
   /** The Tasks surface was destroyed. See {@link attachSurface}. */
   public detachSurface(): void {
     this.surfaceCount = Math.max(0, this.surfaceCount - 1);
+    if (!this.surfaceOpen) this.stopBoardReconcileTimer();
+  }
+
+  private stopBoardReconcileTimer(): void {
+    if (this.boardReconcileTimer === undefined) return;
+    window.clearInterval(this.boardReconcileTimer);
+    this.boardReconcileTimer = undefined;
   }
 
   /** Whether any Tasks surface is currently mounted. */
@@ -1708,16 +1740,9 @@ export class TasksStore {
    * owes, and the first front (the loop never calling `loadBoard`) would be
    * bypassed entirely without a single line of the loop being wrong.
    *
-   * So the whole handler short-circuits while a run is in flight. What is
-   * dropped is recovered rather than forgotten:
-   *
-   *  - the ACTIVE board is covered by the one `loadBoard()` the run's `finally`
-   *    issues, which is strictly newer than any push it suppressed;
-   *  - the OPEN DETAIL is not — `loadBoard` does not touch it — so
-   *    {@link reconcileAfterBulk} refreshes it when {@link missedPush} says a
-   *    push was dropped;
-   *  - a BACKGROUND workspace's cached slice goes stale, which costs nothing:
-   *    `onWorkspaceSwitch` revalidates on every switch regardless.
+   * During a run, record the workspace each push targets. The final reload
+   * covers the bulk workspace's pushes, and {@link reconcileAfterBulk} reloads
+   * each other affected workspace once and refreshes affected open detail.
    *
    * ## The third front: no surface, no fetch
    *
@@ -1732,15 +1757,18 @@ export class TasksStore {
   public handleMessage(message: { type: string; payload?: unknown }): void {
     if (message.type !== TASKS_CHANGED_MESSAGE_TYPE) return;
 
+    const payload = message.payload as TasksChangedNotification | undefined;
+    const changedRoot = payload?.workspaceRoot;
     if (this._bulk() !== null) {
-      this.missedPush = true;
+      // Rootless pushes belong to the workspace active when they arrive.
+      const root = changedRoot || this.activeRoot();
+      const key = root ? normalizeRootKey(root) : '';
+      this.missedPushRoots.set(key, root);
       return;
     }
 
     if (!this.surfaceOpen) return;
 
-    const payload = message.payload as TasksChangedNotification | undefined;
-    const changedRoot = payload?.workspaceRoot;
     // A short list of named folders is answered by `tasks:rows`; anything
     // else by one full board fetch (0a.1, 0a.2).
     const names = deltaFolderNames(payload);
@@ -1941,9 +1969,27 @@ export class TasksStore {
    * The entry is removed only if it is still this fetch's — a newer fetch that
    * replaced it owns the slot and must survive this one settling.
    */
-  private trackFetch(key: string, root: string | undefined): Promise<void> {
-    const run = this.fetchBoard(key, root).finally(() => {
-      if (this.boardInFlight.get(key) === run) this.boardInFlight.delete(key);
+  private trackFetch(
+    key: string,
+    root: string | undefined,
+    background = false,
+  ): Promise<void> {
+    const startedAt = Date.now();
+    const wasLoading = this._loading();
+    const run = this.fetchBoard(key, root, background).finally(() => {
+      if (this.boardInFlight.get(key) !== run) return;
+      this.boardInFlight.delete(key);
+      if (key !== this.activeKey()) return;
+
+      if (this.boardReconcileTimer === undefined || startedAt >= this.boardReconcileDueAt) {
+        this.restartBoardTimer();
+      } else if (Date.now() >= this.boardReconcileDueAt) {
+        // The host could have answered from cache before expiry. After releasing
+        // the in-flight slot, let one eligible request observe the expired cache.
+        this.reconcileVisibleBoard(true);
+      } else if (wasLoading) {
+        this.restartBoardTimer();
+      }
     });
     this.boardInFlight.set(key, run);
     return run;
@@ -3164,7 +3210,6 @@ export class TasksStore {
     this._bulkRequest.set(null);
     this._bulkSummary.set(null);
     this._error.set(null);
-    this.missedPush = false;
     this._bulk.set({
       operation,
       done: 0,
@@ -3366,54 +3411,65 @@ export class TasksStore {
     };
   }
 
-  /**
-   * The single board reload a bulk run owes, plus the one thing it does not
-   * cover.
-   *
-   * `loadBoard()` here is the ONLY board fetch the whole run issues (FR-C4.10 /
-   * R5) — the loop issues none, and the pushes that would have were dropped by
-   * {@link handleMessage}.
-   *
-   * It refreshes the board and nothing else, so the open detail panel is
-   * refreshed explicitly, for either of two independent reasons: the run may
-   * have rewritten the open task's own carrier, or a suppressed push may have
-   * carried a change to it from somewhere else entirely. Both leave the panel
-   * showing a status that is no longer true, and the second is precisely what
-   * {@link missedPush} is for — without it, a push dropped during a run would
-   * have no path back at all.
-   *
-   * A failed reload is reported as a refresh failure, never as a write failure:
-   * the writes have already landed, and telling a user their bulk move failed
-   * when 40 carriers are on disk invites them to run it again.
-   */
+  /** Reload the bulk workspace and each workspace with suppressed pushes once. */
   private async reconcileAfterBulk(
     ids: readonly string[],
     workspaceRoot: string | undefined,
   ): Promise<void> {
-    const missed = this.missedPush;
-    this.missedPush = false;
+    const missed = new Map(this.missedPushRoots);
+    this.missedPushRoots.clear();
+    const bulkKey = workspaceRoot ? normalizeRootKey(workspaceRoot) : '';
+    const roots = new Map(missed);
+    roots.set(bulkKey, workspaceRoot);
+    await Promise.all(
+      [...roots].map(([key, root]) =>
+        this.reconcileBulkWorkspace(
+          key,
+          root,
+          missed.has(key),
+          key === bulkKey ? ids : [],
+        ),
+      ),
+    );
+  }
 
-    const targetKey = workspaceRoot ? normalizeRootKey(workspaceRoot) : '';
-    let boardRefreshed = true;
+  private async reconcileBulkWorkspace(
+    key: string,
+    root: string | undefined,
+    missedPush: boolean,
+    writtenIds: readonly string[],
+  ): Promise<void> {
     try {
-      await this.reloadBoardFor(targetKey, workspaceRoot);
+      // Issue a fresh fetch even if a pre-write refresh is still in flight.
+      await this.reloadBoardFor(key, root);
     } catch (error: unknown) {
-      // Reported, not swallowed: the visible error says the refresh failed.
-      if (targetKey === this.activeKey()) {
+      // degradation-audit: reported - the active board shows the refresh error; an inactive board reloads on its next focus or reconcile tick.
+      if (key === this.activeKey()) {
         this._error.set(TasksStore.refreshFailedMessage(error));
       }
-      boardRefreshed = false;
+      return;
     }
-    if (!boardRefreshed) return;
 
+    if (key !== this.activeKey()) return;
     const selected = this._selectedTaskId();
     if (selected === null) return;
-    if (!missed && !ids.includes(selected)) return;
+    if (!missedPush && !writtenIds.includes(selected)) return;
     const openDetail = this._openDetailTarget();
     const detailTarget =
       openDetail !== null && openDetail.taskId === selected
         ? openDetail.target
         : this.captureBoardTarget(selected);
+    if (!sameOptionalRoot(detailTarget.workspaceRoot, root)) return;
+    if (missedPush) {
+      const pushSeq = ++this.pushRefreshSeq;
+      const isNewest = (): boolean => pushSeq === this.pushRefreshSeq;
+      try {
+        await this.refreshDetailPreservingReader(selected, detailTarget, isNewest);
+      } finally {
+        if (isNewest()) this.pendingRestore = null;
+      }
+      return;
+    }
     const seq = this.detailReqSeq + 1;
     try {
       await this.loadTaskDetail(selected, detailTarget);
@@ -3814,6 +3870,7 @@ export class TasksStore {
   private async fetchBoard(
     key: string,
     root: string | undefined,
+    background = false,
   ): Promise<void> {
     const seq = (this.boardReqSeq.get(key) ?? 0) + 1;
     this.boardReqSeq.set(key, seq);
@@ -3830,7 +3887,7 @@ export class TasksStore {
         this.cacheBoard(key, slice);
         if (isActive()) {
           this.applySlice(slice);
-          this._error.set(null);
+          if (!background) this._error.set(null);
           this._noWorkspace.set(false);
         }
       } else if (isActive()) {
@@ -3848,11 +3905,13 @@ export class TasksStore {
         // workspace" would hide a broken host behind a calm empty state.
         if (result.errorCode === 'WORKSPACE_NOT_OPEN') {
           this._noWorkspace.set(true);
-          this._error.set(null);
+          if (!background) this._error.set(null);
         } else {
           this._noWorkspace.set(false);
-          this.detailErrorMessage = null;
-          this._error.set(result.error ?? 'Failed to load tasks');
+          if (!background) {
+            this.detailErrorMessage = null;
+            this._error.set(result.error ?? 'Failed to load tasks');
+          }
         }
       }
     } finally {
@@ -3896,45 +3955,16 @@ export class TasksStore {
       return;
     }
 
-    const reconcile = (): void => {
-      // Only refetch when actually visible, after an initial load, and when no
-      // load is already in flight — the guard doubles as the debounce.
-      if (document.visibilityState === 'hidden') return;
-      if (!this._loaded() || this._loading()) return;
-      // Nothing is rendering the board, so there is nothing to reconcile. This
-      // store outlives the surface (it is root-provided), and `_loaded` latches true for the rest of the
-      // session after the first visit — so without this guard, every window
-      // focus for the rest of the session paid for a board scan whose only
-      // consumer had been destroyed views ago. The surface fetches on mount.
-      if (!this.surfaceOpen) return;
-      // The host REFUSED the board because no folder is open. Focus cannot
-      // change that answer — only opening a folder can, and that arrives as an
-      // `AppStateManager.workspaceInfo` change, which `setupWorkspaceSwitch`
-      // already turns into a fetch. So the board still loads by itself the
-      // moment a folder appears; it just stops asking in the meantime.
-      //
-      // This guard is the whole fix, and it is deliberately NOT "stop setting
-      // `_loaded` on the error path". `_loaded` means "a fetch resolved, stop
-      // showing the first-visit spinner", and it is correct on every non-
-      // success too — a genuine failure SHOULD leave this loop armed so the
-      // next focus retries it. What was missing is that one refusal is
-      // permanent until an external event, and nothing said so: with `_loaded`
-      // latched, every `focus` and `visibilitychange` bought one more rejected
-      // round trip. Nine of them in the captured session.
-      if (this._noWorkspace()) return;
-      // A bulk run owes exactly one board reload and issues it itself (R5). A
-      // window regaining focus mid-run must not add a second — the run's own
-      // reload lands after every write and is strictly fresher than anything
-      // this could fetch now. Same reasoning as the push suppression in
-      // `handleMessage`, on the other input that can re-enter `loadBoard`.
-      if (this._bulk() !== null) return;
-      // Coalescing and silent, like the other refresh triggers: a focus that
-      // lands while a push-triggered refresh is already on the wire joins it
-      // rather than issuing a second scan of the same tree. The `_loading`
-      // guard above stays — it is what keeps an EXPLICIT reload (which does
-      // show a spinner) from being interrupted by a stray focus event.
-      void this.refreshBoard(this.activeKey(), this.activeRoot());
-    };
+    let wasInDetail = false;
+    effect(() => {
+      const inDetail = this.detailPageVisible();
+      if (wasInDetail && !inDetail) {
+        untracked(() => this.reconcileVisibleBoard(true));
+      }
+      wasInDetail = inDetail;
+    });
+
+    const reconcile = (): void => this.reconcileVisibleBoard();
     const onVisibilityChange = (): void => {
       if (document.visibilityState === 'visible') reconcile();
     };
@@ -3944,63 +3974,46 @@ export class TasksStore {
     this.destroyRef.onDestroy(() => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('focus', reconcile);
+      this.stopBoardReconcileTimer();
     });
+  }
+
+  /** Refresh sibling metadata even when the visible surface stays focused. */
+  private reconcileVisibleBoard(background = false): void {
+    if (!this.surfaceOpen || this.detailPageVisible() || document.visibilityState === 'hidden') {
+      return;
+    }
+    if (!this._loaded() || this._loading()) return;
+    // A workspace change retries a host refusal. Bulk completion reloads the
+    // affected boards after the writes, so skip scans while a run is active.
+    if (this._noWorkspace() || this._bulk() !== null) return;
+    const key = this.activeKey();
+    if (this.boardInFlight.has(key)) return;
+    if (background) {
+      // degradation-audit: optional-capability - a background reconcile failure is retried on the next tick.
+      void this.trackFetch(key, this.activeRoot(), true).catch(() => undefined);
+    } else {
+      void this.refreshBoard(key, this.activeRoot());
+    }
   }
 
   private async refreshActiveFromPush(
     names: readonly string[] | null = null,
   ): Promise<void> {
+    const key = this.activeKey();
     const seq = ++this.pushRefreshSeq;
     const isNewest = (): boolean => seq === this.pushRefreshSeq;
     try {
-      await this.refreshChanged(this.activeKey(), this.activeRoot(), names);
+      await this.refreshChanged(key, this.activeRoot(), names);
+      if (!isNewest() || key !== this.activeKey()) return;
       const selected = this._selectedTaskId();
       if (selected === null) return;
-      // Re-reading the task resets the reader and the browser. Remember what
-      // the user had open AFTER the (slow) board scan, so a document opened
-      // during it is the one kept, and with no await before `openTask`. An
-      // overlapping push that already remembered a target for this task
-      // keeps it: pushes in a burst share one board fetch, and by the time a
-      // later one resumes, the first one's re-read has emptied the reader.
-      if (this.pendingRestore?.taskId !== selected) {
-        this.pendingRestore = {
-          taskId: selected,
-          file: this.folder.openFile(),
-          directory: this.folder.directory(),
-        };
-      }
       const openDetail = this._openDetailTarget();
       const boundTarget =
         openDetail !== null && openDetail.taskId === selected
           ? openDetail.target
           : this.captureBoardTarget(selected);
-      await this.openTaskWithTarget(selected, boundTarget);
-      // Only the newest push restores; an older one leaves the target pending.
-      if (!isNewest()) return;
-      const target = this.pendingRestore;
-      this.pendingRestore = null;
-      if (
-        target === null ||
-        target.taskId !== selected ||
-        this._selectedTaskId() !== selected ||
-        this._taskDetail() === null
-      ) {
-        return;
-      }
-      // Restore re-read from disk, so a change on disk refreshes the open
-      // document instead of closing it. Only into an untouched reader: a file
-      // or directory the user opened while the task re-read is newer. This
-      // goes to the folder store directly, NOT through `readFolderFile` /
-      // `openFolderDirectory`, which treat the call as the user's choice.
-      const { file, directory } = target;
-      await Promise.all([
-        directory === '' || this.folder.directory() !== ''
-          ? Promise.resolve()
-          : this.folder.openDirectory(directory),
-        file === null || this.folder.openFile() !== null
-          ? Promise.resolve()
-          : this.folder.readFile(file),
-      ]);
+      await this.refreshDetailPreservingReader(selected, boundTarget, isNewest);
     } catch (error: unknown) {
       // Callers fire this with `void`; surface a transport failure on the
       // board error slot, as a failed board load does, instead of rejecting.
@@ -4013,6 +4026,54 @@ export class TasksStore {
       // The newest call owns the target: whatever happened, it is spent.
       if (isNewest()) this.pendingRestore = null;
     }
+  }
+
+  private async refreshDetailPreservingReader(
+    selected: string,
+    boundTarget: TaskCheckoutTarget,
+    isNewest: () => boolean,
+  ): Promise<void> {
+    // Re-reading the task resets the reader and the browser. Remember what
+    // the user had open AFTER the (slow) board scan, so a document opened
+    // during it is the one kept, and with no await before `openTask`. An
+    // overlapping push that already remembered a target for this task
+    // keeps it: pushes in a burst share one board fetch, and by the time a
+    // later one resumes, the first one's re-read has emptied the reader.
+    if (this.pendingRestore?.taskId !== selected) {
+      this.pendingRestore = {
+        taskId: selected,
+        file: this.folder.openFile(),
+        directory: this.folder.directory(),
+      };
+    }
+    const detailSeq = this.detailReqSeq + 1;
+    await this.openTaskWithTarget(selected, boundTarget);
+    // Only the newest push restores; an older one leaves the target pending.
+    if (!isNewest() || detailSeq !== this.detailReqSeq) return;
+    const target = this.pendingRestore;
+    this.pendingRestore = null;
+    if (
+      target === null ||
+      target.taskId !== selected ||
+      this._selectedTaskId() !== selected ||
+      this._taskDetail() === null
+    ) {
+      return;
+    }
+    // Restore re-read from disk, so a change on disk refreshes the open
+    // document instead of closing it. Only into an untouched reader: a file
+    // or directory the user opened while the task re-read is newer. This
+    // goes to the folder store directly, NOT through `readFolderFile` /
+    // `openFolderDirectory`, which treat the call as the user's choice.
+    const { file, directory } = target;
+    await Promise.all([
+      directory === '' || this.folder.directory() !== ''
+        ? Promise.resolve()
+        : this.folder.openDirectory(directory),
+      file === null || this.folder.openFile() !== null
+        ? Promise.resolve()
+        : this.folder.readFile(file),
+    ]);
   }
 
   /** Snapshot RPC board data into a cache slice (all six keys guaranteed). */

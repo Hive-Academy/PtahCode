@@ -1,6 +1,8 @@
+import * as path from 'node:path';
 import { inject, injectable } from 'tsyringe';
 import {
   PLATFORM_TOKENS,
+  FileType,
   type IFileSystemProvider,
 } from '@ptah-extension/platform-core';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
@@ -28,25 +30,60 @@ export interface SiblingBoardView {
   readonly siblings: TaskSpecSummary[];
 }
 
-/** One worktree that holds a given folder, and every folder name it holds. */
-interface FolderHolder {
+interface FolderIdentity {
+  readonly folderName: string;
+  readonly aliases: readonly string[];
+}
+
+/** One worktree holding this folder, in Git listing order. */
+interface FolderHolder extends FolderIdentity {
   readonly ref: TaskWorktreeRef;
   readonly folderNames: readonly string[];
+  readonly order: number;
 }
 
-/** Every worktree that holds one folder id, in git's worktree order. */
-interface HeldFolder {
-  readonly folderName: string;
-  readonly holders: FolderHolder[];
+function compatibleSpellings(left: FolderHolder[], right: FolderHolder[]): boolean {
+  const acceptsRight = (holder: FolderHolder) => holder.aliases.includes(right[0].folderName);
+  const acceptsLeft = (holder: FolderHolder) => holder.aliases.includes(left[0].folderName);
+  // Each spelling needs a witness for the other. An exact-only copy on one
+  // side can join that pair. Exact-only holders on both sides distinguish
+  // the IDs, including when a sensitive checkout contains both spellings.
+  return (left.every(acceptsRight) && right.some(acceptsLeft)) ||
+    (right.every(acceptsLeft) && left.some(acceptsRight));
 }
 
-/**
- * Folder identity across worktrees. Folder names are compared case-folded:
- * the primary platform's file system is case-insensitive, and the same rule
- * already dedupes bulk task ids (`tasks-rpc.handlers.ts` `dedupeTaskIds`).
- */
-function folderKey(folderName: string): string {
-  return folderName.toLowerCase();
+function groupSiblingHolders(holders: FolderHolder[]): FolderHolder[][] {
+  const bySpelling = new Map<string, FolderHolder[]>();
+  for (const holder of holders) {
+    const copies = bySpelling.get(holder.folderName) ?? [];
+    copies.push(holder);
+    bySpelling.set(holder.folderName, copies);
+  }
+
+  const spellings = [...bySpelling.values()];
+  const compatible = new Map(spellings.map((copies) => [
+    copies,
+    new Set(spellings.filter((other) => other !== copies && compatibleSpellings(copies, other))),
+  ]));
+  // A spelling that could join two distinct tasks stays in its own group.
+  const unambiguous = new Set(spellings.filter((copies) => {
+    const matches = [...(compatible.get(copies) ?? [])];
+    return matches.every((left) =>
+      matches.every((right) => left === right || compatible.get(left)?.has(right)),
+    );
+  }));
+
+  const groups: FolderHolder[][] = [];
+  const grouped = new Set<FolderHolder[]>();
+  for (const copies of spellings) {
+    if (grouped.has(copies)) continue;
+    const aliases = unambiguous.has(copies)
+      ? [...(compatible.get(copies) ?? [])].filter((other) => unambiguous.has(other))
+      : [];
+    for (const alias of aliases) grouped.add(alias);
+    groups.push([copies, ...aliases].flat().sort((left, right) => left.order - right.order));
+  }
+  return groups;
 }
 
 /** `items` mapped through `fn` with at most `limit` calls in flight; order kept. */
@@ -115,39 +152,60 @@ export class SiblingTaskReader {
     const described = await this.visibility.describeWorktrees(openRoot);
     if (!described.listed) return { tasks: [...openTasks], siblings: [] };
 
-    const held = new Map<string, HeldFolder>();
-    for (const worktree of described.worktrees) {
-      if ((worktree.branch ?? '').startsWith(HYGIENE_BRANCH_PREFIX)) continue;
-      const holder: FolderHolder = {
-        ref: { path: normalizeWorkspaceRoot(worktree.path), branch: worktree.branch },
-        folderNames: worktree.folderNames,
-      };
-      const seen = new Set<string>();
-      for (const folderName of worktree.folderNames) {
-        const key = folderKey(folderName);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const entry = held.get(key);
-        if (entry) entry.holders.push(holder);
-        else held.set(key, { folderName, holders: [holder] });
+    const worktrees = described.worktrees.filter(
+      (worktree) => !(worktree.branch ?? '').startsWith(HYGIENE_BRANCH_PREFIX),
+    );
+    // Only probe the filesystem for names whose spelling actually differs.
+    const spellings = new Map<string, Set<string>>();
+    const openNames = [...openTasks.map((task) => task.folderName), ...openExcludedFolders];
+    const directories = [{ path: openRoot, folderNames: openNames }, ...worktrees];
+    for (const { folderNames } of directories) {
+      for (const name of folderNames) {
+        const folded = name.toLowerCase();
+        const names = spellings.get(folded) ?? new Set<string>();
+        names.add(name);
+        spellings.set(folded, names);
       }
     }
-    if (held.size === 0) return { tasks: [...openTasks], siblings: [] };
+    const [openFolders, ...siblingFolders] = await mapBounded(
+      directories,
+      SIBLING_READ_CONCURRENCY,
+      (directory) => this.identifyFolders(directory.path, directory.folderNames, spellings),
+    );
+    const openBySpelling = new Map(openFolders.map((folder) => [folder.folderName, folder]));
+    const openExact = new Set(openNames);
+    const held = new Map<string, FolderHolder[]>();
+    const openCopies = new Map<string, TaskWorktreeRef[]>();
+    let order = 0;
+    for (const [index, worktree] of worktrees.entries()) {
+      const ref = { path: normalizeWorkspaceRoot(worktree.path), branch: worktree.branch };
+      for (const folder of siblingFolders[index]) {
+        const openMatch = openExact.has(folder.folderName)
+          ? folder.folderName
+          : folder.aliases.find((alias) =>
+            openBySpelling.get(alias)?.aliases.includes(folder.folderName),
+          );
+        if (openMatch !== undefined) {
+          const copies = openCopies.get(openMatch) ?? [];
+          copies.push(ref);
+          openCopies.set(openMatch, copies);
+          continue;
+        }
+        const key = folder.folderName.toLowerCase();
+        const holders = held.get(key) ?? [];
+        holders.push({ ...folder, ref, folderNames: worktree.folderNames, order: order++ });
+        held.set(key, holders);
+      }
+    }
 
-    const present = new Set<string>();
     const tasks = openTasks.map((task) => {
-      const key = folderKey(task.id);
-      present.add(key);
-      const entry = held.get(key);
-      return entry
-        ? { ...task, siblingCopies: entry.holders.map((h) => ({ ...h.ref })) }
-        : task;
+      const copies = openCopies.get(task.folderName);
+      return copies ? { ...task, siblingCopies: copies.map((ref) => ({ ...ref })) } : task;
     });
-    for (const folderName of openExcludedFolders) present.add(folderKey(folderName));
 
-    const onlyInSiblings = [...held]
-      .filter(([key]) => !present.has(key))
-      .map(([, entry]) => entry);
+    const onlyInSiblings = [...held.values()]
+      .flatMap(groupSiblingHolders)
+      .sort(([left], [right]) => left.order - right.order);
     const rows = await mapBounded(onlyInSiblings, SIBLING_READ_CONCURRENCY, (entry) =>
       this.readRow(entry),
     );
@@ -157,12 +215,58 @@ export class SiblingTaskReader {
     };
   }
 
+  private async identifyFolders(
+    root: string,
+    folderNames: readonly string[],
+    spellings: ReadonlyMap<string, ReadonlySet<string>>,
+  ): Promise<FolderIdentity[]> {
+    const names = [...new Set(folderNames)];
+    const hasVariants = (name: string): boolean => (spellings.get(name.toLowerCase())?.size ?? 0) > 1;
+    if (!names.some(hasVariants)) return names.map((folderName) => ({ folderName, aliases: [] }));
+
+    const specs = path.join(root, '.ptah', 'specs');
+    let entries: Map<string, FileType>;
+    try {
+      entries = new Map((await this.fs.readDirectory(specs)).map((entry) => [entry.name, entry.type]));
+    } catch (error: unknown) {
+      // degradation-audit: reported - this directory supplies no case evidence.
+      this.logger.debug('[task-specs] cannot confirm sibling folder spellings', {
+        root,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      entries = new Map();
+    }
+
+    const folders: FolderIdentity[] = [];
+    for (const folderName of names) {
+      const variants = spellings.get(folderName.toLowerCase());
+      const aliases: string[] = [];
+      if (variants && variants.size > 1) {
+        // The cached listing may outlive the folder. A fresh directory entry
+        // verifies the original spelling and rules out a distinct alternate.
+        if (entries.get(folderName) !== FileType.Directory) continue;
+        for (const variant of variants) {
+          if (entries.has(variant)) continue;
+          try {
+            if ((await this.fs.stat(path.join(specs, variant))).type === FileType.Directory) {
+              aliases.push(variant);
+            }
+          } catch {
+            // An alternate spelling can legitimately be absent on sensitive storage.
+          }
+        }
+      }
+      folders.push({ folderName, aliases });
+    }
+    return folders;
+  }
+
   /** The row for a sibling-only folder: the first holder whose carrier parses. */
-  private async readRow(entry: HeldFolder): Promise<TaskSpecSummary | null> {
-    for (const [index, holder] of entry.holders.entries()) {
-      const task = await this.parseCarrier(holder, entry.folderName);
+  private async readRow(holders: FolderHolder[]): Promise<TaskSpecSummary | null> {
+    for (const [index, holder] of holders.entries()) {
+      const task = await this.parseCarrier(holder, holder.folderName);
       if (task === null) continue;
-      const copies = entry.holders
+      const copies = holders
         .filter((_, other) => other !== index)
         .map((h) => ({ ...h.ref }));
       return {

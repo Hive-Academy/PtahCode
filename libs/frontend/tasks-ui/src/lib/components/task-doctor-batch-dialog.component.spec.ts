@@ -159,6 +159,37 @@ describe('TaskDoctorBatchDialogComponent', () => {
       el(fixture).querySelectorAll<HTMLInputElement>(`[data-testid="${id}"]`),
     );
 
+  it('previews the surviving successor when the intermediate row is selected', () => {
+    const intermediate = { ...mergedRow, taskId: 'TASK_2026_2413', supersededBy: 'TASK_LAST' };
+    const fixture = render(state({ plan: plan([supersededRow, intermediate]) }));
+    const boxes = all(fixture, 'tasks-doctor-row-toggle');
+    for (const box of boxes) box.click();
+    fixture.detectChanges();
+    const changes = all(fixture, 'tasks-doctor-row-changes').map(node => node.textContent);
+    expect(changes.some(text => text?.includes('+ superseded_by: TASK_LAST'))).toBe(true);
+    boxes[0].click();
+    fixture.detectChanges();
+    expect(el(fixture).textContent).toContain('+ superseded_by: TASK_2026_2413');
+  });
+
+  it.each([false, true])('counts only resolved retirements in the footer and terminal breakdown (cycle=%s)', cycle => {
+    const merged = { ...mergedRow, taskId: 'TASK_2026_2413', supersededBy: cycle ? supersededRow.taskId : undefined };
+    const fixture = render(state({ plan: plan([supersededRow, merged]) }));
+    for (const box of all(fixture, 'tasks-doctor-row-toggle')) box.click();
+    fixture.detectChanges();
+    const apply = q(fixture, 'tasks-doctor-apply') as HTMLButtonElement;
+    expect(apply.disabled).toBe(cycle);
+    expect(apply.textContent).toContain('Apply ' + (cycle ? 0 : 2) + ' change(s)');
+    const changes = all(fixture, 'tasks-doctor-row-changes').map(node => node.textContent);
+    if (cycle) {
+      expect(changes.every(text => text?.includes('Deferred'))).toBe(true);
+      expect(q(fixture, 'tasks-doctor-x1-line')?.textContent ?? '').not.toContain('2 retired');
+    } else {
+      expect(changes.some(text => text?.includes('+ superseded_by: TASK_2026_2413'))).toBe(true);
+      expect(q(fixture, 'tasks-doctor-x1-line')?.textContent).toContain('2 retired');
+    }
+  });
+
   it('scanning: announces the scan and offers only Cancel', () => {
     const fixture = render(state({ phase: 'scanning' }));
     expect(q(fixture, 'tasks-doctor-scanning')?.getAttribute('role')).toBe(
@@ -677,6 +708,7 @@ describe('TaskDoctorBatchDialogComponent', () => {
     toggles[2].click();
     fixture.detectChanges();
 
+    expect(q(fixture, 'tasks-doctor-apply')?.textContent).toContain('Apply 2 change(s)');
     expect(q(fixture, 'tasks-doctor-x1-line')?.textContent).toBe(
       '2 task(s) move to a finished status. 1 retired (no close-out run). Close-out runs this starts: 1 (at most 1 at a time; 1 deferred to a later batch).',
     );

@@ -1717,6 +1717,81 @@ describe('TasksStore — workspace awareness', () => {
     expect(store.columns().done).toHaveLength(1);
   });
 
+  it('reconciles suppressed pushes once per workspace after a bulk run and switch', async () => {
+    configure();
+    TestBed.tick();
+    const taskId = 'TASK_2026_200';
+    rpcCall.mockResolvedValue(
+      ok(makeBoard({ backlog: [makeTask(taskId, 'backlog')] })),
+    );
+    await store.loadBoard();
+    store.toggleSelection(taskId);
+
+    let finishBulk!: () => void;
+    const bulkPending = new Promise<void>((resolve) => {
+      finishBulk = resolve;
+    });
+    rpcCall.mockImplementationOnce(async () => {
+      await bulkPending;
+      return ok({ results: [{ taskId, ok: true }] });
+    });
+    const run = store.runBulk({ kind: 'status', status: 'done' });
+    expect(rpcCall).toHaveBeenLastCalledWith('tasks:bulkUpdateStatus', {
+      workspaceRoot: wsA.path,
+      taskIds: [taskId],
+      status: 'done',
+    });
+
+    workspaceInfo.set(wsB);
+    TestBed.tick();
+    await flush();
+    const detailB = {
+      id: 'B', folderName: 'B', artifacts: ['context.md'],
+      entries: [{ name: 'context.md', kind: 'file' }, { name: 'prototype', kind: 'directory' }],
+    };
+    const folderB = { taskId: 'B', directory: 'prototype', state: 'ready', entries: [] };
+    rpcCall.mockResolvedValueOnce(ok({ task: detailB }))
+      .mockResolvedValueOnce(ok(folderB))
+      .mockResolvedValueOnce(ok({ file: 'context.md', content: '# Before' }));
+    await store.openTask('B');
+    await store.openFolderDirectory('prototype');
+    await store.readDocument('context.md');
+    expect(store.openFile()).toBe('context.md');
+    rpcCall.mockClear();
+    for (const workspaceRoot of [wsA.path, wsB.path]) {
+      store.handleMessage({
+        type: TASKS_CHANGED_MESSAGE_TYPE,
+        payload: { workspaceRoot },
+      });
+    }
+    store.handleMessage({ type: TASKS_CHANGED_MESSAGE_TYPE });
+    expect(rpcCall).not.toHaveBeenCalled();
+
+    rpcCall.mockImplementation(
+      async (method: string, params: { workspaceRoot: string }) => {
+        if (method === 'tasks:get') return ok({ task: detailB });
+        if (method === 'tasks:listFolderEntries') return ok(folderB);
+        if (method === 'tasks:getArtifact') return ok({ file: 'context.md', content: '# After' });
+        const id = params.workspaceRoot === wsB.path ? 'B' : taskId;
+        return ok(makeBoard({ done: [makeTask(id, 'done')] }));
+      },
+    );
+    finishBulk();
+    await run;
+
+    expect(store.openFile()).toBe('context.md');
+    expect(store.folderDirectory()).toBe('prototype');
+    expect(store.documentContent()).toBe('# After');
+    expect(rpcCall.mock.calls.filter(([method]) => method === 'tasks:board')).toHaveLength(2);
+    expect(rpcCall).toHaveBeenCalledWith('tasks:board', {
+      workspaceRoot: wsA.path,
+    });
+    expect(rpcCall).toHaveBeenCalledWith('tasks:board', {
+      workspaceRoot: wsB.path,
+    });
+    expect(store.columns().done.map((task) => task.id)).toEqual(['B']);
+  });
+
   it('re-asks for the PR scan status on switch while it is watched', async () => {
     configure();
     TestBed.tick();
@@ -4597,6 +4672,116 @@ describe('TasksStore — sibling worktree rows', () => {
   });
 
   describe('0f.1 / 0f.2 board merge', () => {
+    it('refreshes once after a pre-expiry focus request settles across the deadline', async () => {
+      store.detachSurface();
+      jest.useFakeTimers();
+      store.attachSurface();
+      try {
+        rpcCall.mockClear();
+        rpcCall.mockImplementationOnce(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 2));
+          return ok(board);
+        });
+        rpcCall.mockResolvedValue(ok(boardWithSiblings([])));
+
+        await jest.advanceTimersByTimeAsync(59_999);
+        window.dispatchEvent(new Event('focus'));
+        await jest.advanceTimersByTimeAsync(1);
+        expect(rpcCall).toHaveBeenCalledTimes(1);
+        expect(store.siblingTaskIds().has(siblingRow.id)).toBe(true);
+        await jest.advanceTimersByTimeAsync(1);
+        expect(rpcCall).toHaveBeenCalledTimes(2);
+        expect(store.siblingTaskIds().size).toBe(0);
+        await jest.advanceTimersByTimeAsync(59_999);
+        expect(rpcCall).toHaveBeenCalledTimes(2);
+        await jest.advanceTimersByTimeAsync(1);
+        expect(rpcCall).toHaveBeenCalledTimes(3);
+      } finally {
+        store.detachSurface();
+        jest.useRealTimers();
+      }
+    });
+
+    it('reconciles sibling rows and copy metadata while the board stays visible', async () => {
+      store.detachSurface();
+      jest.useFakeTimers();
+      const visibility = jest
+        .spyOn(document, 'visibilityState', 'get')
+        .mockReturnValue('visible');
+      store.attachSurface();
+      try {
+        const withCopies = makeTask(openRow.id, 'backlog', {
+          siblingCopies: [WORKTREE],
+        });
+        // The host starts its TTL when the initial scan finishes. A change
+        // immediately afterwards stays invisible to cached requests for 60s.
+        const initial = boardWithSiblings([siblingRow], { backlog: [withCopies] });
+        const changed = boardWithSiblings([
+          makeTask(siblingRow.id, 'done', { worktree: WORKTREE }),
+        ]);
+        let cacheExpires = 0;
+        rpcCall.mockImplementationOnce(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 5_000));
+          cacheExpires = Date.now() + 60_000;
+          return ok(initial);
+        });
+        const loading = store.loadBoard();
+        await jest.advanceTimersByTimeAsync(5_000);
+        await loading;
+        expect(store.columns().backlog[0].siblingCopies).toEqual([WORKTREE]);
+        rpcCall.mockClear();
+        rpcCall.mockImplementation(async () => ok(Date.now() < cacheExpires ? initial : changed));
+
+        await jest.advanceTimersByTimeAsync(59_999);
+        expect(rpcCall).not.toHaveBeenCalled();
+        await jest.advanceTimersByTimeAsync(1);
+        expect(rpcCall).toHaveBeenCalledTimes(1);
+        expect(store.columns().done.map((task) => task.id)).toEqual([
+          siblingRow.id,
+        ]);
+        expect(store.columns().backlog[0].siblingCopies).toBeUndefined();
+
+        rpcCall.mockResolvedValue(ok(boardWithSiblings([])));
+        visibility.mockReturnValue('hidden');
+        await jest.advanceTimersByTimeAsync(60_000);
+        expect(rpcCall).toHaveBeenCalledTimes(1);
+        visibility.mockReturnValue('visible');
+        await jest.advanceTimersByTimeAsync(60_000);
+        expect(rpcCall).toHaveBeenCalledTimes(2);
+        expect(store.siblingTaskIds().size).toBe(0);
+
+        store.detachSurface();
+        await jest.advanceTimersByTimeAsync(60_000);
+        expect(rpcCall).toHaveBeenCalledTimes(2);
+      } finally {
+        store.detachSurface();
+        visibility.mockRestore();
+        jest.useRealTimers();
+      }
+    });
+
+    it('preserves a failed write banner across successful and failed scheduled scans', async () => {
+      store.detachSurface();
+      jest.useFakeTimers();
+      store.attachSurface();
+      try {
+        rpcCall.mockResolvedValueOnce(err('Task title conflict'));
+        await store.createTask({ title: 'Conflicting task', type: 'FEATURE' });
+        rpcCall.mockClear();
+        rpcCall.mockResolvedValueOnce(ok(board))
+          .mockResolvedValueOnce(err('scan failed'))
+          .mockRejectedValueOnce(new Error('transport failed'));
+        for (let tick = 1; tick <= 3; tick++) {
+          await jest.advanceTimersByTimeAsync(60_000);
+          expect(rpcCall).toHaveBeenCalledTimes(tick);
+          expect(store.error()).toBe('Task title conflict');
+        }
+      } finally {
+        store.detachSurface();
+        jest.useRealTimers();
+      }
+    });
+
     it('0f.1: puts a sibling row in its status column with its worktree', () => {
       const row = store
         .columns()

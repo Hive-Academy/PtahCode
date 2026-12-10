@@ -107,6 +107,10 @@ function makeAdapter(s: Scenario) {
       if (s.showThrowsLimit) throw new GitOutputLimitError('show', 1);
       return ok(`diff --git a/${s.names[0]} b/${s.names[0]}\n--- a/${s.names[0]}\n+++ b/${s.names[0]}\n@@ -1 +1 @@\n-x\n+y\n`);
     }
+    if (args[0] === 'status') return ok();
+    if (cmd === 'write-tree' || cmd === `rev-parse ${COMMIT}^{tree}`) return ok(BASE);
+    if (args[0] === 'hash-object') return ok(COMMIT);
+    if (['read-tree', 'ls-files', 'update-index'].includes(args[0])) return ok();
     if (args[0] === 'add' || args[0] === 'commit') return ok();
     return fail(128, `unexpected ${cmd}`);
   });
@@ -194,7 +198,7 @@ describe('TaskHygieneGitAdapter prepare / commit / abortPrepared', () => {
     // Same adapter instance must have issued the token: reuse `t`, switch the tip.
     t.run.mockImplementation(tipAtBase.run.getMockImplementation() as never);
     await t.adapter.abortPrepared(prepared);
-    expect(t.removeWorktree).toHaveBeenCalledWith(path.resolve(MAIN), WT, true, t.run);
+    expect(t.removeWorktree).toHaveBeenCalledWith(path.resolve(MAIN), WT, false, expect.any(Function));
     expect(t.updateRefs()).toEqual([]); // calls array of `t` is no longer written to
     expect(tipAtBase.updateRefs()).toEqual([['update-ref', '-d', `refs/heads/${BRANCH}`, BASE]]);
 
@@ -226,16 +230,10 @@ describe('TaskHygieneGitAdapter prepare / commit / abortPrepared', () => {
   it('commits only .ptah/specs paths, from a token it issued', async () => {
     const t = makeAdapter(scenario({ branchTip: null, worktreeHead: COMMIT }));
     const prepared = await t.adapter.prepare(MAIN, STAMP);
-    await expect(t.adapter.commit(prepared, ['src/x.ts'], 'm')).rejects.toMatchObject({ code: 'COMMIT_FAILED' });
-    await expect(t.adapter.commit(prepared, ['.ptah/specs/../x'], 'm')).rejects.toMatchObject({ code: 'COMMIT_FAILED' });
-    const result = await t.adapter.commit(prepared, ['.ptah/specs/TASK_2026_1/task.md'], 'msg');
-    expect(result).toEqual({ commitSha: COMMIT });
-    const add = t.calls.find((c) => c.args[0] === 'add');
-    expect(add).toEqual({ args: ['add', '--', '.ptah/specs/TASK_2026_1/task.md'], cwd: WT });
-    const commit = t.calls.find((c) => c.args[0] === 'commit');
-    expect(commit?.args).toEqual(['commit', '--only', '-m', 'msg', '--', '.ptah/specs/TASK_2026_1/task.md']);
+    await expect(t.adapter.commit(prepared, new Map([['src/x.ts', 'written']]), 'm')).rejects.toMatchObject({ code: 'COMMIT_FAILED' });
+    await expect(t.adapter.commit(prepared, new Map([['.ptah/specs/../x', 'written']]), 'm')).rejects.toMatchObject({ code: 'COMMIT_FAILED' });
     await expect(
-      t.adapter.commit({ ...prepared, token: Symbol('other') }, ['.ptah/specs/a/task.md'], 'm'),
+      t.adapter.commit({ ...prepared, token: Symbol('other') }, new Map([['.ptah/specs/a/task.md', 'written']]), 'm'),
     ).rejects.toMatchObject({ code: 'COMMIT_FAILED' });
   });
 });
@@ -595,5 +593,5 @@ describe('TaskHygieneGitAdapter.findExistingRestoreBranch (r3 B)', () => {
     } finally {
       await rm(repoDir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });

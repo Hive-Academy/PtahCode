@@ -58,7 +58,7 @@ import {
   type ExecGitResult,
   type Logger,
 } from '@ptah-extension/vscode-core';
-import { parseWorktreeList } from '@ptah-extension/shared';
+import { parseWorktreeList, type GitWorktreeInfo } from '@ptah-extension/shared';
 import { normalizeWorkspaceRoot } from './normalize-workspace-root';
 import { canonicalPath, pathIdentity } from './canonical-path';
 import type {
@@ -67,6 +67,8 @@ import type {
   WorktreeTaskFolderEntry,
   WorktreeTaskFolders,
 } from './task-folder-visibility.port';
+
+type WorktreeRegistration = Pick<WorktreeTaskFolderEntry, 'path' | 'branch' | 'isMain'>;
 
 /** How long one workspace's union is reused before git is consulted again. */
 export const VISIBILITY_CACHE_TTL_MS = 60_000;
@@ -286,8 +288,12 @@ export function specFolderNamesFromLsTree(stdout: string): string[] {
  * `path.join` normalises them to the separator the file-system provider uses.
  */
 export function specDirsFromWorktreeList(stdout: string): string[] {
+  return specDirsFromWorktrees(parseWorktreeList(stdout));
+}
+
+function specDirsFromWorktrees(worktrees: readonly GitWorktreeInfo[]): string[] {
   const dirs = new Set<string>();
-  for (const worktree of parseWorktreeList(stdout)) {
+  for (const worktree of worktrees) {
     if (!worktree.path) continue;
     dirs.add(path.join(worktree.path, '.ptah', 'specs'));
   }
@@ -307,6 +313,10 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
   private readonly worktreeRefreshInFlight = new Map<
     string,
     Promise<WorktreeTaskFolders>
+  >();
+  private readonly boardRegistrationInFlight = new Map<
+    string,
+    ReturnType<GitTaskFolderVisibility['readWorktreeRegistrations']>
   >();
   /** Per root: how many worktree scans have started (the scan's generation). */
   private readonly worktreeScanCount = new Map<string, number>();
@@ -462,11 +472,11 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
     const key = `${repository}\0${epoch}`;
     const running = this.registrationInFlight.get(key);
     if (running) return running;
-    const scan = this.worktreeListOutput(root, undefined, true).then(async stdout => {
-      const listed = stdout === null ? [] : parseWorktreeList(stdout).filter(row => row.path && !row.isBare);
-      const keys = await Promise.all(listed.map(row => pathKey(row.path)));
-      await rememberWorktreeListing(listed, keys);
-      return new Set(keys.filter((_, i) => !listed[i].prunable && !listed[i].branch.startsWith('chore/task-hygiene-')));
+    const scan = this.readWorktreeRegistrations(root, true).then(listing => {
+      const eligible = (listing?.checkouts ?? []).filter(({ row }) =>
+        !row.prunable && !row.branch.startsWith('chore/task-hygiene-'),
+      );
+      return new Set(eligible.map(({ key }) => key));
     });
     this.registrationInFlight.set(key, scan);
     try {
@@ -537,6 +547,52 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
     }
   }
 
+  async findWorktreeRegistration(
+    workspaceRoot: string,
+    canonicalTarget: string,
+    options?: DescribeWorktreesOptions,
+  ): Promise<WorktreeRegistration | null> {
+    const root = normalizeWorkspaceRoot(workspaceRoot);
+    const cached = options?.refresh ? undefined : this.worktreeCache.get(root);
+    if (cached && Date.now() - cached.at < VISIBILITY_CACHE_TTL_MS) {
+      for (const entry of cached.value.worktrees) {
+        if ((await canonicalPath(entry.path)) === canonicalTarget) return entry;
+      }
+    }
+
+    const key = JSON.stringify([root, worktreeRemovalEpoch()]);
+    let running = this.boardRegistrationInFlight.get(key);
+    if (!running) {
+      running = this.readWorktreeRegistrations(root).finally(() => {
+        this.boardRegistrationInFlight.delete(key);
+      });
+      this.boardRegistrationInFlight.set(key, running);
+    }
+    const listing = await running;
+    for (const { row } of listing?.checkouts ?? []) {
+      if ((await canonicalPath(row.path)) === canonicalTarget) {
+        return { path: row.path, branch: branchOrNull(row.branch), isMain: row.isMain };
+      }
+    }
+    return null;
+  }
+
+  private async readWorktreeRegistrations(
+    root: string,
+    nulDelimited = false,
+  ): Promise<{
+    rows: readonly GitWorktreeInfo[];
+    checkouts: readonly { row: GitWorktreeInfo; key: string }[];
+  } | null> {
+    const stdout = await this.worktreeListOutput(root, undefined, nulDelimited);
+    if (stdout === null) return null;
+    const rows = parseWorktreeList(stdout);
+    const listed = rows.filter((row) => row.path !== '' && !row.isBare);
+    const keys = await Promise.all(listed.map((row) => pathKey(row.path)));
+    await rememberWorktreeListing(listed, keys);
+    return { rows, checkouts: listed.map((row, index) => ({ row, key: keys[index] })) };
+  }
+
   /**
    * The worktree half of the scan only: `git worktree list` plus one
    * `.ptah/specs` read per other worktree. No `fetch`, no `ls-tree`.
@@ -546,8 +602,8 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
     generation: number,
   ): Promise<WorktreeTaskFolders> {
     const epoch = worktreeRemovalEpoch();
-    const stdout = await this.worktreeListOutput(root);
-    if (stdout === null) {
+    const listing = await this.readWorktreeRegistrations(root);
+    if (listing === null) {
       const value: WorktreeTaskFolders = { listed: false, worktrees: [] };
       this.publishWorktrees(root, generation, value);
       return value;
@@ -557,20 +613,12 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
     // spelling: opened through a symlink or junction, git still lists its
     // real path, which must not be reported as another worktree (PR #1703).
     const ownKey = await pathKey(root);
-    const rows = parseWorktreeList(stdout);
-    const main = rows.find(row => row.isMain);
-    const listed = rows.filter(
-      (worktree) => worktree.path !== '' && !worktree.isBare,
-    );
-    const listedKeys = await Promise.all(
-      listed.map((worktree) => pathKey(worktree.path)),
-    );
-    await rememberWorktreeListing(listed, listedKeys);
-    const others = listed.filter((_, i) => listedKeys[i] !== ownKey);
+    const main = listing.rows.find((row) => row.isMain);
+    const others = listing.checkouts.filter(({ key }) => key !== ownKey);
     const worktrees = await mapWithConcurrency(
       others,
       SCAN_CONCURRENCY,
-      async (worktree): Promise<WorktreeTaskFolderEntry> => {
+      async ({ row: worktree }): Promise<WorktreeTaskFolderEntry> => {
         const live = !worktree.prunable && (worktree.isMain ||
           (main && await this.matchesLinkedCheckout(worktree.path, main.path)));
         const folderNames = live && epoch === worktreeRemovalEpoch() && !isWorktreeBeingRemoved(worktree.path)
@@ -777,7 +825,16 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
     options?: TaskVisibilityCreateOptions,
   ): Promise<string[] | null> {
     const stdout = await this.worktreeListOutput(root, options);
-    return stdout === null ? null : specDirsFromWorktreeList(stdout);
+    if (stdout === null) return null;
+    const rows = parseWorktreeList(stdout);
+    const checkouts = rows.filter((row) => row.path !== '' && !row.isBare);
+    // degradation-audit: reported — provenance is independent of allocation's deadline-bound scan.
+    void rememberWorktreeListing(checkouts).catch((error: unknown) => {
+      this.logger.warn('[task-specs] could not record worktree provenance', {
+        error: describe(error),
+      });
+    });
+    return specDirsFromWorktrees(rows);
   }
 
   /**

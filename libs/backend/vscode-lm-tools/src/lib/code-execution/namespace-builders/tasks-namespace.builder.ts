@@ -205,7 +205,7 @@ export interface TasksNamespaceDependencies extends TaskCloseOutDeps {
    * default root. Optional: hosts without a session-organization store omit
    * it, which leaves the default-root guard inactive.
    */
-  getSessionWorktree?: (callerSessionId: string | undefined) => string | null;
+  getSessionWorktree?: (callerSessionId: string | undefined) => Promise<string | null> | string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -965,7 +965,7 @@ export function buildTasksNamespace(
     if (!deps.getSessionWorktree) return { allow: true };
     let sessionWorktree: string | null;
     try {
-      sessionWorktree = deps.getSessionWorktree(callerSessionId);
+      sessionWorktree = await deps.getSessionWorktree(callerSessionId);
     } catch {
       return {
         allow: false,
