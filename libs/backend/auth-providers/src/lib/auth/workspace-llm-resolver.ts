@@ -58,6 +58,7 @@ import {
   type WorkspaceProviderProfileResolver,
 } from './workspace-provider-profile-resolver';
 import type { ProviderQuotaStore } from './provider-quota.store';
+import { isClaudeModel, isStoredModelOffered } from './stored-model-offer';
 import { ProviderQuotaError } from './provider-quota.error';
 import {
   ProviderAuthError,
@@ -79,7 +80,9 @@ type WorkspaceSetupResolution =
   | UnsetSetupResolution
   | (ResolvedSetup & { kind: 'set'; storedPair: ModelPair });
 
-type BackgroundModel = Pick<BackgroundRunTarget, 'model' | 'modelSource'>;
+type BackgroundModel = Pick<BackgroundRunTarget, 'model' | 'modelSource'> & {
+  readonly rejectedModel?: string;
+};
 type BackgroundWorkspaceSnapshot = BackgroundModel & (
   | { kind: 'sdk'; snapshot: WorkspaceLlmSnapshot }
   | { kind: 'native'; providerId: string }
@@ -201,6 +204,9 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
     if (!profile || profile.providerId !== providerId) {
       throw new BackgroundRunError('auth', { providerId });
     }
+    if (!this.isBackgroundModelOffered(providerId, profile.model)) {
+      throw new BackgroundRunError('model-unavailable', { providerId, code: 'model-not-in-catalogue' });
+    }
     const snapshot = {
       providerId,
       model: profile.model,
@@ -221,23 +227,69 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
     authMethod = providerId === 'apiKey' ? 'apiKey'
       : providerId === 'claudeCli' || providerId === 'claude-cli' ? 'claudeCli'
       : 'thirdParty',
+    preferredTier?: 'haiku',
   ): BackgroundModel {
-    const pinned = requestedModel.trim();
-    if (pinned) return { model: pinned, modelSource: 'pinned' };
+    const sdk = providerRuntimeFor(providerId) === 'claude-sdk';
     const tierProviderId = authMethod === 'thirdParty' ? providerId : ANTHROPIC_DIRECT_PROVIDER_ID;
     const tiers = this.providerModels.resolveEffectiveTiers(
       tierProviderId,
       this.providerModels.getModelTiers(tierProviderId, scope),
     );
-    for (const tier of [tiers.opus, tiers.sonnet, tiers.haiku]) {
-      if (tier?.trim()) return { model: tier.trim(), modelSource: 'tier' };
-    }
-    const model = this.readBackgroundWorkspaceModel(providerId, authMethod, path);
-    if (model) return { model, modelSource: 'workspace' };
-    return {
-      model: providerRuntimeFor(providerId) === 'claude-sdk' ? 'default' : '',
-      modelSource: 'runtime-default',
+    const resolveAlias = (model: string): string => {
+      if (!sdk || !isTierAliasModelId(model)) return model;
+      const alias = model.toLowerCase();
+      if (tierProviderId === ANTHROPIC_DIRECT_PROVIDER_ID) return alias;
+      const tier = alias === 'default' ? 'opus' : alias as 'opus' | 'sonnet' | 'haiku';
+      const mapped = tiers[tier]?.trim();
+      return mapped && isConcreteModelId(mapped) ? mapped : model;
     };
+    const pinned = requestedModel.trim();
+    const preferred = resolveAlias(pinned || preferredTier || '');
+    if (preferred && this.isBackgroundModelOffered(providerId, preferred)) {
+      return { model: preferred, modelSource: pinned ? 'pinned' : 'tier' };
+    }
+    let rejectedModel = pinned;
+    const select = (candidate: string, modelSource: 'tier' | 'workspace'): BackgroundModel | undefined => {
+      if (!candidate) return undefined;
+      const model = resolveAlias(candidate);
+      if (this.isBackgroundModelOffered(providerId, model)) {
+        return { model, modelSource, ...(rejectedModel && { rejectedModel }) };
+      }
+      rejectedModel ||= candidate;
+      return undefined;
+    };
+    for (const tier of [tiers.opus, tiers.sonnet, tiers.haiku]) {
+      const selection = select(tier?.trim() ?? '', 'tier');
+      if (selection) return selection;
+    }
+    const workspace = select(this.readBackgroundWorkspaceModel(providerId, authMethod, path), 'workspace');
+    if (workspace) return workspace;
+    const catalogueDefault = sdk && authMethod === 'thirdParty'
+      ? this.providerModels.getCachedModelIds(providerId)?.[0]
+      : undefined;
+    return {
+      model: catalogueDefault ?? (sdk ? 'default' : ''),
+      modelSource: 'runtime-default',
+      ...(rejectedModel && { rejectedModel }),
+    };
+  }
+
+  isBackgroundModelOffered(providerId: string, model: string): boolean {
+    if (['apiKey', 'claudeCli', 'claude-cli', ANTHROPIC_DIRECT_PROVIDER_ID].includes(providerId)) {
+      return isClaudeModel(model);
+    }
+    const cached = (id: string) => this.providerModels.getCachedModelIds(id);
+    return cached(providerId)?.includes(model) ?? isStoredModelOffered(model, providerId, cached);
+  }
+
+  readInheritedRoleModel(role: BackgroundRole, path: string): string {
+    if (role === 'setup') return '';
+    const [providerKey, modelKey] = role === 'enhancement'
+      ? ['skills.enhancement.provider', 'skills.enhancement.model']
+      : ['memory.curatorProvider', 'memory.curatorModel'];
+    if (this.scope.readForPath<string>(providerKey, path, true)?.trim()) return '';
+    const model = this.scope.readForPath<string>(modelKey, path, true)?.trim();
+    return model === 'inherit' ? '' : model ?? '';
   }
 
   readBackgroundWorkspaceModel(providerId: string, authMethod: string, path: string): string {
@@ -594,12 +646,7 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
       };
     }
 
-    const catalog = this.providerModels.getCachedModelIds(catalogueProviderId);
-    if (
-      catalog !== null &&
-      !isTierAliasModelId(concreteModel) &&
-      !catalog.includes(concreteModel)
-    ) {
+    if (!this.isBackgroundModelOffered(activeAuth.providerId, concreteModel)) {
       return {
         kind: 'invalid',
         source: 'workspace',
@@ -699,19 +746,9 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
     const catalog = this.providerModels.getCachedModelIds(catalogueProviderId);
     const isDirectAnthropic = catalogueProviderId === ANTHROPIC_DIRECT_PROVIDER_ID;
 
-    // A third party with no cached catalogue yet still trusts the stored id
-    // as-is (nothing to check it against), same as every other admission
-    // path in this class. Direct Anthropic is different: its catalogue is
-    // ALWAYS null (no live catalogue at all, by design — see the comment
-    // below), so "no catalogue" never means "not fetched yet" there, only
-    // "unverifiable". A model saved under a different (e.g. third-party)
-    // provider could otherwise reach Anthropic unverified once the active
-    // provider changes; a `claude-` shape is required instead, the same
-    // check `acceptRequestedModel` uses for a requested override.
+    // Use the same provider check for the saved model and its tier fallback.
     const verifiedForCurrentProvider = (id: string): boolean =>
-      catalog !== null
-        ? catalog.includes(id)
-        : !isDirectAnthropic || id.startsWith('claude-');
+      this.isBackgroundModelOffered(activeAuth.providerId, id);
 
     const tierFallback = (): string | undefined => {
       const persistedTiers = this.providerModels.getModelTiers(
@@ -736,7 +773,7 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
         (candidate): candidate is string =>
           typeof candidate === 'string' &&
           isConcreteModelId(candidate) &&
-          (catalog === null || catalog.includes(candidate)),
+          verifiedForCurrentProvider(candidate),
       );
     };
 
@@ -942,7 +979,8 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
     const catalog = this.providerModels.getCachedModelIds(
       mapped.catalogueProviderId,
     );
-    if (catalog !== null && !tierAlias && !catalog.includes(model)) {
+    if ((directAnthropic && !isClaudeModel(model)) ||
+        (catalog !== null && !tierAlias && !catalog.includes(model))) {
       return {
         kind: 'invalid',
         source: 'setup',

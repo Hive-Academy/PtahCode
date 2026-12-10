@@ -497,15 +497,16 @@ describe('SkillEnhancerService â€” preview-before-apply', () => {
   });
 
   it.each([
-    ['', 'haiku', 'tier'],
+    ['', 'validated-haiku-model', 'tier'],
+    ['retired-model', 'validated-fallback-model', 'workspace'],
     ['explicit-model', 'explicit-model', 'pinned'],
   ] as const)('uses the SDK lane model for saved Enhancement model "%s"', async (savedModel, model, modelSource) => {
     const target: BackgroundRunTarget = {
       ...AMBIENT_SDK_TARGET,
       providerId: 'openrouter',
       authSource: 'pinned',
-      model: savedModel || 'opus-mapping',
-      modelSource: savedModel ? 'pinned' : 'tier',
+      model,
+      modelSource,
     };
     const h = makeHarness({
       judgeDecision: PASS,
@@ -514,7 +515,7 @@ describe('SkillEnhancerService â€” preview-before-apply', () => {
       configSeed: { 'skills.enhancement.provider': target.providerId, 'skills.enhancement.model': savedModel },
     });
     await expect(h.svc.generateProposal('deep-research', makeSettings())).resolves.toMatchObject({ proposed: true });
-    expect(h.assertTargetDispatchable).toHaveBeenCalledWith({ ...target, model, modelSource });
+    expect(h.assertTargetDispatchable).toHaveBeenCalledWith(target);
     expect(h.internalQuery.execute).toHaveBeenCalledWith(expect.objectContaining({ model }));
   });
 
