@@ -68,13 +68,19 @@ export const TasksListParamsSchema = z.object({
   filter: TaskFilterSpecSchema.optional(),
 });
 
-export const TasksGetParamsSchema = z.object({
+const taskReadScope = {
   workspaceRoot,
+  // Apply live host admission to linked checkouts and ordinary workspace paths.
+  requireRegisteredTaskRoot: z.boolean().optional(),
+};
+
+export const TasksGetParamsSchema = z.object({
+  ...taskReadScope,
   taskId: taskIdRef,
 });
 
 export const TasksGetDigestParamsSchema = z.object({
-  workspaceRoot,
+  ...taskReadScope,
   taskId: taskIdRef,
 });
 
@@ -89,14 +95,18 @@ export const TasksGetDigestParamsSchema = z.object({
  * cannot drift from the contract it is enforcing.
  */
 export const TasksReadFolderMarkdownParamsSchema = z.object({
-  workspaceRoot, taskId: taskIdRef, file: z.string().min(1).max(255),
+  ...taskReadScope,
+  taskId: taskIdRef,
+  file: z.string().min(1).max(255),
 });
 export const TasksListFolderEntriesParamsSchema = z.object({
-  workspaceRoot, taskId: taskIdRef, directory: z.string().max(512),
+  ...taskReadScope,
+  taskId: taskIdRef,
+  directory: z.string().max(512),
 });
 
 export const TasksGetArtifactParamsSchema = z.object({
-  workspaceRoot,
+  ...taskReadScope,
   taskId: taskIdRef,
   file: z.enum(DOC_FILES),
 });

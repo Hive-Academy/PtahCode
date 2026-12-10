@@ -43,14 +43,17 @@ interface CacheOverride {
 
 /** One cached session id. */
 interface CacheEntry {
-  /** The `session:getOrganization` result; null until read or when unknown. */
-  readonly fetched: WritableSignal<SessionOrganizationSummary | null>;
+  /** The `session:getOrganization` result; undefined until a lookup answers. */
+  readonly fetched: WritableSignal<SessionOrganizationSummary | null | undefined>;
   /** Explicit `refreshOrganization` override that supersedes a stale `session:list` row. */
   readonly override: WritableSignal<CacheOverride | null>;
   /** Monotonic push epoch for this id; incremented on every `onOrganizationChanged` push. */
   readonly pushEpoch: WritableSignal<number>;
   /** What {@link SessionOrganizationCache.organizationFor} returns. */
   readonly view: Signal<SessionOrganizationSummary | null>;
+  readonly resolution: Signal<SessionOrganizationSummary | null | undefined>;
+  readonly retired: WritableSignal<boolean>;
+  pins: number;
   /**
    * `idle`: no read done, due again, or the last read failed; `loading`: in
    * flight; `read`: done.
@@ -60,6 +63,8 @@ interface CacheEntry {
   stale: boolean;
   /** Monotonic sequence for `refreshOrganization` calls on this entry. */
   refreshSeq: number;
+  /** Shared by reads triggered by one removal notice. */
+  pendingRemoval?: string;
   /** Monotonic counter incremented whenever an ordinary or forced read applies to `fetched`. */
   appliedEpoch: number;
   /** The `pushEpoch` for which the last accepted result was applied, or -1 if none. */
@@ -80,8 +85,7 @@ interface CacheEntry {
  *   the cached ids it names and invalidates any override; loaded rows refresh
  *   with the list reload.
  * - When the host does not serve organization (VS Code) no RPC call is made.
- * - At most {@link SESSION_ORGANIZATION_CACHE_MAX} ids are kept (LRU). No
- *   timer runs.
+ * - Unpinned entries are evicted by recency. No timer runs.
  */
 @Injectable({ providedIn: 'root' })
 export class SessionOrganizationCache {
@@ -92,11 +96,15 @@ export class SessionOrganizationCache {
   /** Insertion order is recency: the first key is the least recently asked. */
   private readonly entries = new Map<string, CacheEntry>();
 
+  private readonly removalRevision = signal(0);
+
   /** Organization of each loaded `session:list` row, keyed by session id. */
   private readonly loadedRows = computed(() => {
     const rows = new Map<string, SessionOrganizationSummary>();
     for (const session of this.chatStore.sessions()) {
-      if (session.organization) rows.set(session.id, session.organization);
+      if (session.organization) {
+        rows.set(session.id, session.organization);
+      }
     }
     return rows;
   });
@@ -118,14 +126,36 @@ export class SessionOrganizationCache {
    * returned for an id while it stays cached.
    */
   organizationFor(sessionId: string): Signal<SessionOrganizationSummary | null> {
+    this.removalRevision();
     if (!sessionId) return UNKNOWN;
+    return this.entryForRead(sessionId).view;
+  }
+
+  /** Undefined means pending or retryable. Null means an answered lookup without organization. */
+  resolutionFor(sessionId: string): SessionOrganizationSummary | null | undefined {
+    const entry = this.entryForRead(sessionId);
+    return entry.retired() ? undefined : entry.resolution();
+  }
+
+  pin(sessionId: string): () => void {
+    const entry = this.entryForRead(sessionId);
+    entry.pins++;
+    return () => {
+      entry.pins--;
+      this.evict();
+    };
+  }
+
+  private entryForRead(sessionId: string): CacheEntry {
     const { entry, created } = this.ensureEntry(sessionId);
     if (created) {
       // Callers may ask from a computed or a template, where a read must not
       // start synchronously; the read runs once that pass has finished.
-      queueMicrotask(() => this.readIfMissing(sessionId));
+      queueMicrotask(() => {
+        if (this.entries.get(sessionId) === entry) this.readIfMissing(sessionId);
+      });
     }
-    return entry.view;
+    return entry;
   }
 
   /**
@@ -165,6 +195,7 @@ export class SessionOrganizationCache {
     if (!result.ok) {
       return { kind: 'failed', error: result.error };
     }
+    entry.pendingRemoval = undefined;
     entry.override.set({
       summary: result.summary,
       listRow: startListRow,
@@ -176,6 +207,27 @@ export class SessionOrganizationCache {
     entry.stale = false;
     if (entry.state !== 'loading') entry.state = 'read';
     return { kind: 'applied', summary: result.summary };
+  }
+
+  /** Lexical paths cannot rule out junction aliases or tab-root fallbacks. */
+  onWorktreeRemoved(_path?: string): void {
+    const hasTaskLinks = (org: SessionOrganizationSummary | null | undefined) =>
+      (org?.tasks.length ?? 0) > 0;
+    const generation = crypto.randomUUID();
+    const rows = this.loadedRows();
+    this.chatStore.invalidateTaskLinkRows(new Set([...rows.values()].filter(hasTaskLinks)));
+    for (const [id, entry] of this.entries) {
+      entry.refreshSeq++;
+      if (entry.state === 'loading' || entry.pendingRemoval ||
+          hasTaskLinks(rows.get(id)) || hasTaskLinks(entry.fetched()) ||
+          hasTaskLinks(entry.override()?.summary)) {
+        entry.fetched.set(undefined);
+        entry.override.set(null);
+        entry.state = 'idle';
+        entry.pendingRemoval = generation;
+      }
+    }
+    this.removalRevision.update(n => n + 1);
   }
 
   /** A `session:organizationChanged` push for these ids. */
@@ -209,11 +261,18 @@ export class SessionOrganizationCache {
       this.entries.set(sessionId, existing);
       return { entry: existing, created: false };
     }
-    const fetched = signal<SessionOrganizationSummary | null>(null);
+    const fetched = signal<SessionOrganizationSummary | null | undefined>(undefined);
     const override = signal<CacheOverride | null>(null);
     const pushEpoch = signal(0);
-    const view = computed(() => {
+    const resolution = computed(() => {
+      this.removalRevision();
       if (!this.chatStore.organizationAvailable()) return null;
+      if (entry.pendingRemoval && this.entries.get(sessionId) === entry) {
+        // Re-resolve only views that are actually read after the notice.
+        queueMicrotask(() => {
+          if (this.entries.get(sessionId) === entry) this.readIfMissing(sessionId, true);
+        });
+      }
       const listRow = this.loadedRows().get(sessionId);
       const ov = override();
       if (
@@ -229,7 +288,10 @@ export class SessionOrganizationCache {
       fetched,
       override,
       pushEpoch,
-      view,
+      view: computed(() => resolution() ?? null),
+      resolution,
+      retired: signal(false),
+      pins: 0,
       state: 'idle',
       stale: false,
       refreshSeq: 0,
@@ -237,18 +299,28 @@ export class SessionOrganizationCache {
       lastAppliedPushEpoch: -1,
     };
     this.entries.set(sessionId, entry);
-    while (this.entries.size > SESSION_ORGANIZATION_CACHE_MAX) {
-      const oldest = this.entries.keys().next().value;
-      if (oldest === undefined) break;
-      this.entries.delete(oldest);
-    }
+    this.evict(sessionId);
     return { entry, created: true };
   }
 
+  private evict(keepId?: string): void {
+    for (const [id, retired] of this.entries) {
+      if (this.entries.size <= SESSION_ORGANIZATION_CACHE_MAX) break;
+      if (id === keepId || retired.pins > 0) continue;
+      this.entries.delete(id);
+      // A view can outlive its slot. Eviction can happen inside a caller's computed.
+      untracked(() => {
+        retired.retired.set(true);
+        retired.fetched.set(undefined);
+        retired.override.set(null);
+      });
+    }
+  }
+
   /** Read an idle cached id the loaded list does not carry. */
-  private readIfMissing(sessionId: string): void {
+  private readIfMissing(sessionId: string, observed = false): void {
     const entry = this.entries.get(sessionId);
-    if (!entry || entry.state !== 'idle') return;
+    if (!entry || entry.state !== 'idle' || (entry.pendingRemoval && !observed)) return;
     if (!this.chatStore.organizationAvailable()) return;
     if (this.loadedRows().has(sessionId)) return;
     void this.read(sessionId, entry);
@@ -259,7 +331,11 @@ export class SessionOrganizationCache {
     entry.stale = false;
     const startAppliedEpoch = entry.appliedEpoch;
     const startPushEpoch = untracked(entry.pushEpoch);
-    const result = await this.fetch(sessionId);
+    const removalRevision = untracked(this.removalRevision);
+    const generation = entry.pendingRemoval;
+    entry.pendingRemoval = undefined;
+    const result = await this.fetch(sessionId, generation !== undefined, generation);
+    if (untracked(this.removalRevision) !== removalRevision) return;
     // Evicted while in flight: nothing shows this entry any more.
     if (this.entries.get(sessionId) !== entry) return;
 
@@ -289,6 +365,7 @@ export class SessionOrganizationCache {
       // Keep the last good value; the id stays retryable (the next push, list
       // change or availability change reads it again).
       entry.state = 'idle';
+      if (generation !== undefined) entry.pendingRemoval = generation;
       return;
     }
 
@@ -306,10 +383,11 @@ export class SessionOrganizationCache {
   private async fetch(
     sessionId: string,
     refreshTaskLinks = false,
+    taskLinkRefreshGeneration?: string,
   ): Promise<FetchResult> {
     try {
       const params = refreshTaskLinks
-        ? { sessionId, refreshTaskLinks: true }
+        ? { sessionId, refreshTaskLinks: true, ...(taskLinkRefreshGeneration && { taskLinkRefreshGeneration }) }
         : { sessionId };
       const response = await this.rpc.call('session:getOrganization', params);
       if (!response.isSuccess()) {

@@ -53,14 +53,19 @@ export interface TasksListResult {
   specsDirExists: boolean;
 }
 
-export interface TasksGetParams extends TasksWorkspaceScopedParams {
+export interface TasksReadScopedParams extends TasksWorkspaceScopedParams {
+  /** Require an exact open folder or a worktree freshly verified by the host. */
+  requireRegisteredTaskRoot?: boolean;
+}
+
+export interface TasksGetParams extends TasksReadScopedParams {
   taskId: string;
 }
 export interface TasksGetResult {
   task: TaskSpecDetail | null;
 }
 
-export interface TasksGetDigestParams extends TasksWorkspaceScopedParams {
+export interface TasksGetDigestParams extends TasksReadScopedParams {
   taskId: string;
 }
 export interface TasksGetDigestResult {
@@ -80,7 +85,7 @@ export interface TasksGetDigestResult {
  * keeps this method a document reader rather than an arbitrary-file read
  * primitive pointed at the user's disk (R4.4, BR-10).
  */
-export interface TasksGetArtifactParams extends TasksWorkspaceScopedParams {
+export interface TasksGetArtifactParams extends TasksReadScopedParams {
   taskId: string;
   file: DocFile;
 }
@@ -97,13 +102,13 @@ export interface TasksGetArtifactResult {
   content: string | null;
 }
 
-export interface TasksReadFolderMarkdownParams extends TasksWorkspaceScopedParams { taskId: string; file: string; }
+export interface TasksReadFolderMarkdownParams extends TasksReadScopedParams { taskId: string; file: string; }
 export interface TasksReadFolderMarkdownResult {
   taskId: string; file: string;
   state: 'ready' | 'missing' | 'unreadable' | 'binary' | 'directory' | 'too_large' | 'rejected';
   content: string | null;
 }
-export interface TasksListFolderEntriesParams extends TasksWorkspaceScopedParams { taskId: string; directory: string; }
+export interface TasksListFolderEntriesParams extends TasksReadScopedParams { taskId: string; directory: string; }
 export interface TasksListFolderEntriesResult {
   taskId: string; directory: string;
   state: 'ready' | 'missing' | 'unreadable' | 'rejected' | 'too_many';

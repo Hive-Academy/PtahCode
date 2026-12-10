@@ -145,8 +145,16 @@ export class FileLinkRouterService
     const resolved = this.resolveContext(request.origin ?? null);
     // A caller-resolved root (a task read from a worktree) wins over the tab
     // root; the backend still authorizes it (`resolveForView`).
-    const context: LinkContext = request.workspaceRoot
-      ? { ...resolved, workspaceRoot: request.workspaceRoot }
+    const workspaceRoot = request.workspaceRoot;
+    if (request.requireRegisteredTaskRoot && !workspaceRoot) {
+      throw new Error('This task document needs a workspace root.');
+    }
+    const context: LinkContext = workspaceRoot
+      ? {
+          ...resolved,
+          workspaceRoot,
+          documentPath: request.requireRegisteredTaskRoot ? undefined : resolved.documentPath,
+        }
       : resolved;
     if (this.vscode.isElectron) {
       const activeTabId = context.tabId ?? this.tabManager.activeTabId();
@@ -161,6 +169,7 @@ export class FileLinkRouterService
         documentPath: context.documentPath,
         title: request.path.replace(/\\/g, '/').split('/').pop() ?? request.path,
         ...(request.line ? { line: request.line } : {}),
+        ...(request.requireRegisteredTaskRoot && { requireRegisteredTaskRoot: true }),
       });
       return;
     }
@@ -190,8 +199,7 @@ export class FileLinkRouterService
   }
 
   /**
-   * VS Code opens the file natively. `documentPath` has no VS Code producer —
-   * the markdown preview is an Electron dock surface — so it is not sent.
+   * The native editor opens the file after the host authorizes the path.
    */
   private async openInVsCode(
     request: FileLinkOpenRequest,
@@ -202,6 +210,7 @@ export class FileLinkRouterService
       line: request.line,
       column: request.column,
       workspaceRoot: context.workspaceRoot,
+      ...(request.requireRegisteredTaskRoot && { requireRegisteredTaskRoot: true }),
     });
     // L-8: success is asserted, never assumed. A transport envelope whose
     // `data` is undefined (handler unregistered, response-shape drift) used to

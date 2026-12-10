@@ -4,6 +4,7 @@ import {
   computed,
   effect,
   inject,
+  linkedSignal,
   signal,
   untracked,
   type Signal,
@@ -89,7 +90,9 @@ export function classifyTaskAbsence(
     return 'listing-error';
   }
   if (lead.missing) return 'confirmed-missing';
-  if (!lead.resolution) return 'search-incomplete';
+  if (!lead.resolution || lead.resolution.resolvedFrom === 'main-worktrees-unchecked') {
+    return 'search-incomplete';
+  }
   return 'stale-positive';
 }
 
@@ -142,14 +145,16 @@ const REFRESH_DEBOUNCE_MS = 300;
  * arrives for them.
  */
 export const WORKTREE_REFRESH_MS = 30_000;
+const WORKTREE_RETRY_MS = WORKTREE_REFRESH_MS * 2;
+const REQUIRE_REGISTERED_TASK_ROOT = { requireRegisteredTaskRoot: true } as const;
 
 /** The session's resolved task link; `null` = unknown (section not rendered). */
 interface TaskLink {
   readonly lead: SessionTaskLinkSummary;
   readonly related: readonly SessionTaskLinkSummary[];
   /**
-   * The root every task read uses: the checkout the host resolved the lead
-   * folder from (a worktree, 0f-S1.1-S1.3), else the tab's workspace.
+   * The resolved checkout or an open workspace for a legacy link. Null when
+   * there is no eligible read target.
    */
   readonly workspaceRoot: string | null;
 }
@@ -410,36 +415,92 @@ export class SessionTaskReader {
   /** Monotonic revision that advances synchronously on every tab or session change. */
   readonly contextRevision = computed(() => this.contextSnapshot().transitionId);
 
-  readonly link = computed<TaskLink | null>(
+  private readonly organization = computed(() => {
+    const sessionId = this.contextSnapshot().sessionId;
+    if (!sessionId || !this.chatStore.organizationAvailable()) return null;
+    return this.organizationCache.resolutionFor(sessionId);
+  });
+
+  private readonly organizationLink = computed<TaskLink | null>(
     () => {
       const tabId = this.tabIdSource()?.();
       if (!tabId || !this.chatStore.organizationAvailable()) return null;
       const found = this.tabs.findTabByIdAcrossWorkspaces(tabId);
       const sessionId = found?.tab.claudeSessionId;
       if (!sessionId) return null;
-      // The cache serves the loaded `session:list` row and, for a session
-      // outside it (paging, filters), one `session:getOrganization` read that
-      // `session:organizationChanged` refreshes — so the link also resolves
-      // for tabs whose session row is not loaded (TASK_2026_854).
-      const tasks = this.organizationCache.organizationFor(sessionId)()?.tasks;
+      const tasks = this.organization()?.tasks;
       if (!tasks) return null;
-      return resolveLink(
-        tasks,
-        found.workspacePath ?? this.appState.workspaceInfo()?.path ?? null,
-      );
+      // The guarded host read verifies aliases and current checkout registration.
+      return resolveLink(tasks, found.workspacePath ?? this.appState.workspaceInfo()?.path ?? null);
     },
     { equal: sameDisplayLink },
   );
+
+  // An inconclusive search retains the last worktree task for retry scheduling.
+  private readonly lastWorktreeTaskId = linkedSignal({
+    source: () => ({
+      link: this.organizationLink(),
+      unknown: this.organization() === undefined,
+      context: this.contextRevision(),
+    }),
+    computation: ({ link, unknown, context }, previous): string | null => {
+      const prior = previous?.source.context === context ? previous.value : null;
+      // Removal can clear the organization while its replacement is in flight.
+      if (!link) return unknown ? prior : null;
+      const resolution = link.lead.resolution;
+      if (resolution?.resolvedFrom === 'worktree') {
+        return link.lead.taskId;
+      }
+      if (resolution && resolution.resolvedFrom !== 'main-worktrees-unchecked') return null;
+      return prior === link.lead.taskId ? prior : null;
+    },
+  });
+
+  readonly link = computed<TaskLink | null>(() => {
+    const link = this.organizationLink();
+    const prior = this.lastWorktreeTaskId();
+    if (!link || !prior || isWorktreeRead(link)) return link;
+    return !link.lead.missing || !link.lead.resolution ? { ...link, workspaceRoot: null } : link;
+  }, { equal: sameDisplayLink });
+
+  private readonly recoveringLink = linkedSignal({
+    source: () => ({
+      link: this.link(),
+      unknown: this.organization() === undefined,
+      context: this.contextRevision(),
+    }),
+    computation: ({ link, unknown, context }, previous): TaskLink | null => {
+      if (link) return {
+        ...link,
+        lead: { ...link.lead, missing: false, resolution: undefined },
+        workspaceRoot: null,
+      };
+      return unknown && previous?.source.context === context ? previous.value : null;
+    },
+  });
+
+  private readonly worktreeRefreshPeriod = computed(() => {
+    const link = this.link();
+    const recovering = this.recoveringLink();
+    if (isWorktreeRead(link)) return WORKTREE_REFRESH_MS;
+    if (!link && recovering) return WORKTREE_RETRY_MS;
+    return link && !link.lead.missing && this.lastWorktreeTaskId() ? WORKTREE_RETRY_MS : 0;
+  });
 
   /** Only emits when the digest target (`workspaceRoot`, `taskId`, `missing`) changes. */
   private readonly digestTarget = computed<TaskLink | null>(() => this.link(), {
     equal: sameDigestTarget,
   });
 
-  /** Section state; `null` while the link is unknown (no section, D27). */
+  /** Section state, including a recoverable card while a known link is revalidated. */
   readonly state = computed<SectionState<TaskSectionData> | null>(() => {
     const link = this.link();
-    if (!link) return null;
+    if (!link) {
+      const recovering = this.recoveringLink();
+      return recovering
+        ? { status: 'unknown', data: this.sectionData(recovering, null) }
+        : null;
+    }
     const ctxTransitionId = this.contextSnapshot().transitionId;
     const key = linkKey(link);
     const held = this.settled();
@@ -482,6 +543,12 @@ export class SessionTaskReader {
   });
 
   constructor() {
+    effect(onCleanup => {
+      const sessionId = this.contextSnapshot().sessionId;
+      if (!sessionId || !this.chatStore.organizationAvailable()) return;
+      onCleanup(untracked(() => this.organizationCache.pin(sessionId)));
+    });
+
     // Re-read on every change of the tab/session context or digest target
     // (lead, root, missing). Display-only metadata updates bypass this effect.
     effect(() => {
@@ -512,6 +579,7 @@ export class SessionTaskReader {
         this.previewTaskKey = key;
         this.previewContextTransitionId = ctx.transitionId;
         this.closePreview();
+        if (!target) this.previewCache.clear();
         this._openError.set(null);
         this.settled.set(null);
         this.foregroundLoading.set(null);
@@ -600,17 +668,18 @@ export class SessionTaskReader {
     // shown: on a modest period, and when the session is selected again or
     // the window becomes visible. Main-checkout reads rely on the event.
     effect((onCleanup) => {
-      if (!isWorktreeRead(this.link())) return;
+      const period = this.worktreeRefreshPeriod();
+      if (!period) return;
       const timer = setInterval(() => {
         if (document.visibilityState !== 'hidden') this.refreshWorktreeRead();
-      }, WORKTREE_REFRESH_MS);
+      }, period);
       onCleanup(() => clearInterval(timer));
     });
 
     let selected: { readonly tabId: string; readonly active: boolean } | null = null;
     effect(() => {
       const tabId = this.tabIdSource()?.();
-      if (!tabId || !isWorktreeRead(this.link())) {
+      if (!tabId || !this.worktreeRefreshPeriod()) {
         selected = null;
         return;
       }
@@ -621,7 +690,7 @@ export class SessionTaskReader {
     });
 
     const onVisibility = () => {
-      if (document.visibilityState === 'visible' && isWorktreeRead(untracked(this.link))) {
+      if (document.visibilityState === 'visible' && untracked(this.worktreeRefreshPeriod)) {
         this.refreshWorktreeRead();
       }
     };
@@ -641,6 +710,10 @@ export class SessionTaskReader {
 
   /** `Retry loading task`. */
   retry(): void {
+    if (!this.link() && this.recoveringLink()) {
+      void this.recheck();
+      return;
+    }
     void this.read();
   }
 
@@ -692,7 +765,7 @@ export class SessionTaskReader {
       return 'failed';
     }
 
-    // `applied`: recompute link synchronously from the fresh override.
+    // The pinned cache entry exposes the fresh override synchronously.
     const nextLink = untracked(this.link);
     if (!nextLink) {
       this.targetChangeEpoch++;
@@ -850,7 +923,7 @@ export class SessionTaskReader {
     const sequence = ++this.previewSequence;
     if (this.destroyed) return;
     const taskId = this.openableTaskId(file);
-    if (!link || !taskId) {
+    if (!link?.workspaceRoot || !taskId) {
       this._preview.set({ file, status: 'error', content: '', reason: 'not-openable' });
       return;
     }
@@ -858,7 +931,7 @@ export class SessionTaskReader {
     const key = linkKey(link);
     const cacheKey = `${key}\0${file}`;
     const cached = this.previewCache.get(cacheKey);
-    if (cached !== undefined) {
+    if (cached !== undefined && !isWorktreeRead(link)) {
       this._preview.set({ file, status: 'ready', content: cached });
       return;
     }
@@ -867,7 +940,7 @@ export class SessionTaskReader {
     if (!(background && shown?.file === file && shown.status === 'ready')) {
       this._preview.set({ file, status: 'loading', content: '' });
     }
-    const params = { workspaceRoot: link.workspaceRoot ?? undefined, taskId, file };
+    const params = { workspaceRoot: link.workspaceRoot, taskId, file, ...REQUIRE_REGISTERED_TASK_ROOT };
     try {
       const result = isDocFile(file)
         ? await rpcCall<TasksGetArtifactResult>(this.vscode, 'tasks:getArtifact', params)
@@ -887,7 +960,7 @@ export class SessionTaskReader {
           reason = document.state;
         } else if (document.content !== null) {
           const excerpt = documentExcerpt(document.content);
-          this.previewCache.set(cacheKey, excerpt);
+          if (!isWorktreeRead(link)) this.previewCache.set(cacheKey, excerpt);
           this._preview.set({ file, status: 'ready', content: excerpt });
           return;
         }
@@ -926,7 +999,7 @@ export class SessionTaskReader {
     this._openError.set(null);
     try {
       const response = await rpcCall<TasksReadFolderMarkdownResult>(this.vscode, 'tasks:readFolderMarkdown', {
-        workspaceRoot: root, taskId, file,
+        workspaceRoot: root, taskId, file, ...REQUIRE_REGISTERED_TASK_ROOT,
       });
       if (!this.isOpenRequestCurrent(myOpenSeq, myContextTransitionId)) {
         return;
@@ -952,11 +1025,13 @@ export class SessionTaskReader {
         return;
       }
 
-      // The editor reopens this path for reading. The file can change between
-      // the contained backend check and the editor's own path open. The
-      // root goes along so the opener does not fall back to the tab root.
       const path = taskDocumentPath(root, taskId, file);
-      await this.opener.open({ path, workspaceRoot: root, origin });
+      await this.opener.open({
+        path,
+        workspaceRoot: root,
+        origin,
+        ...REQUIRE_REGISTERED_TASK_ROOT,
+      });
     } catch (error: unknown) {
       if (!this.isOpenRequestCurrent(myOpenSeq, myContextTransitionId)) {
         return;
@@ -1021,21 +1096,33 @@ export class SessionTaskReader {
     }));
   }
 
+  private validatingSession: string | null = null;
+
   /**
    * The worktree stand-in for a `tasks:changed` event (D18 sends none): drop
    * this task's cached previews, reload the open preview in place, and re-read
    * the digest in the background.
    */
-  private refreshWorktreeRead(): void {
+  private async refreshWorktreeRead(): Promise<void> {
+    const previous = untracked(this.link);
+    const context = untracked(this.contextSnapshot);
+    if (!context.sessionId || !untracked(this.worktreeRefreshPeriod) || this._rechecking()) return;
+    if (this.validatingSession === context.sessionId) return;
+    this.validatingSession = context.sessionId;
+    const result = await this.organizationCache.refreshOrganization(context.sessionId).finally(() => {
+      if (this.validatingSession === context.sessionId) this.validatingSession = null;
+    });
+    if (result.kind !== 'applied' || this.destroyed || this._rechecking() ||
+        untracked(this.contextSnapshot).transitionId !== context.transitionId) return;
     const link = untracked(this.link);
-    if (link) {
-      const prefix = `${linkKey(link)}\0`;
-      for (const cacheKey of [...this.previewCache.keys()]) {
-        if (cacheKey.startsWith(prefix)) this.previewCache.delete(cacheKey);
-      }
-      const shown = untracked(this._preview);
-      if (shown && shown.status !== 'loading') void this.loadPreview(shown.file, true);
+    // A new target is read by the digestTarget effect.
+    if (!link?.workspaceRoot || !sameDigestTarget(link, previous)) return;
+    const prefix = `${linkKey(link)}\0`;
+    for (const cacheKey of [...this.previewCache.keys()]) {
+      if (cacheKey.startsWith(prefix)) this.previewCache.delete(cacheKey);
     }
+    const shown = untracked(this._preview);
+    if (shown && shown.status !== 'loading') void this.loadPreview(shown.file, true);
     void this.read(true);
   }
 
@@ -1158,6 +1245,16 @@ export class SessionTaskReader {
     }
     const taskId = link.lead.taskId;
     const key = linkKey(link);
+    if (!link.workspaceRoot) {
+      this.inFlightReadGen = null;
+      const state: SectionState<TaskSectionData> = {
+        status: 'unknown',
+        data: this.sectionData(link, null),
+      };
+      this.settled.set({ contextTransitionId: myContextTransitionId, key, state });
+      this.foregroundLoading.set(null);
+      return { published: true, state };
+    }
     const held = untracked(this.settled);
     const matchingSettled =
       held &&
@@ -1182,8 +1279,9 @@ export class SessionTaskReader {
     }
     try {
       const params = {
-        workspaceRoot: link.workspaceRoot ?? undefined,
+        workspaceRoot: link.workspaceRoot,
         taskId,
+        ...REQUIRE_REGISTERED_TASK_ROOT,
       } satisfies TasksGetDigestParams;
       const response = await rpcCall<TasksGetDigestResult>(
         this.vscode,
@@ -1230,23 +1328,15 @@ export class SessionTaskReader {
         // `{ digest: null }`: inspect the same resolved root once to distinguish
         // a carrierless folder (Bug B) from a confirmed miss, incomplete search,
         // or listing failure (R2-3).
-        let latestLink = currentLink;
-        let outcome: TaskNullDigestOutcome | null = null;
-        let documents: readonly string[] = [];
-        if (link.workspaceRoot !== null) {
-          const inspected = await this.inspectNullDigestFolder(link);
-          const afterInspect = this.currentReadLink(
-            myReadGen,
-            myToken,
-            myContextTransitionId,
-            link,
-          );
-          if (!afterInspect) {
-            return { published: false };
-          }
-          latestLink = afterInspect;
-          outcome = inspected.outcome;
-          documents = inspected.documents;
+        const { outcome, documents } = await this.inspectNullDigestFolder(link);
+        const latestLink = this.currentReadLink(
+          myReadGen,
+          myToken,
+          myContextTransitionId,
+          link,
+        );
+        if (!latestLink) {
+          return { published: false };
         }
         const next: TaskSectionData = {
           ...this.sectionData(latestLink, null, outcome),
@@ -1431,6 +1521,7 @@ export class SessionTaskReader {
       workspaceRoot: link.workspaceRoot ?? undefined,
       taskId: link.lead.taskId,
       directory: '',
+      ...REQUIRE_REGISTERED_TASK_ROOT,
     } satisfies TasksListFolderEntriesParams;
     try {
       const response = await rpcCall<TasksListFolderEntriesResult>(
@@ -1495,6 +1586,7 @@ export class SessionTaskReader {
       workspaceRoot: link.workspaceRoot ?? undefined,
       taskId: link.lead.taskId,
       directory: '',
+      ...REQUIRE_REGISTERED_TASK_ROOT,
     } satisfies TasksListFolderEntriesParams;
     try {
       const response = await rpcCall<TasksListFolderEntriesResult>(this.vscode, 'tasks:listFolderEntries', params);

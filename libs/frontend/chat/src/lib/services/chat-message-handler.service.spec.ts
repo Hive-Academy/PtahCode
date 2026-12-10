@@ -101,7 +101,7 @@ describe('ChatMessageHandler — payload validation (TASK_2026_120 Phase B)', ()
   let turnStateApplier: { apply: jest.Mock };
   let agentSessionAdoption: { adopt: jest.Mock; adoptHandoff: jest.Mock };
   let organizer: { onOrganizationChanged: jest.Mock };
-  let organizationCache: { onOrganizationChanged: jest.Mock };
+  let organizationCache: { onOrganizationChanged: jest.Mock; onWorktreeRemoved: jest.Mock };
   let handoffChain: { onLinked: jest.Mock };
   let claims: WorkflowSessionClaimService;
   let surfaceRegistry: StreamingSurfaceRegistry;
@@ -156,7 +156,7 @@ describe('ChatMessageHandler — payload validation (TASK_2026_120 Phase B)', ()
     turnStateApplier = { apply: jest.fn() };
     agentSessionAdoption = { adopt: jest.fn(), adoptHandoff: jest.fn() };
     organizer = { onOrganizationChanged: jest.fn() };
-    organizationCache = { onOrganizationChanged: jest.fn() };
+    organizationCache = { onOrganizationChanged: jest.fn(), onWorktreeRemoved: jest.fn() };
     handoffChain = { onLinked: jest.fn() };
 
     TestBed.configureTestingModule({
@@ -1177,6 +1177,16 @@ describe('ChatMessageHandler — payload validation (TASK_2026_120 Phase B)', ()
   // ----- TASK_2026_580: organization push ----------------------------------
 
   describe('session organization (TASK_2026_580)', () => {
+    it('invalidates task links for successful path and name removal notices', () => {
+      const type = 'git:worktreeChanged';
+      expect(handler.handledMessageTypes).toContain(type);
+      handler.handleMessage({ type, payload: { action: 'removed', success: false } });
+      handler.handleMessage({ type, payload: { action: 'created' } });
+      expect(organizationCache.onWorktreeRemoved).not.toHaveBeenCalled();
+      handler.handleMessage({ type, payload: { action: 'removed', path: '/wt/a' } });
+      handler.handleMessage({ type, payload: { action: 'removed', name: 'a' } });
+      expect(organizationCache.onWorktreeRemoved).toHaveBeenCalledTimes(2);
+    });
     it('handles session:organizationChanged', () => {
       expect(handler.handledMessageTypes).toContain(
         MESSAGE_TYPES.SESSION_ORGANIZATION_CHANGED,

@@ -15,6 +15,7 @@ import {
   worktreePathKey,
 } from './worktree-mutation';
 import type { GitWriteRunner } from '../services/git/git-write-lock';
+import { beginWorktreeRemoval } from './worktree-registration';
 
 export type WorktreeNodeModulesState =
   | { readonly status: 'linked'; readonly linkPath: string }
@@ -436,11 +437,16 @@ export async function removeManagedWorktree(
         const checked = await inspectWorktreeNodeModules(root, target, run);
         if (checked.status !== 'absent')
           throw new Error(`Dependency link reappeared at ${checked.linkPath}`);
-        const result = await run(args, root, {
-          timeoutMs: WORKTREE_GIT_TIMEOUT_MS,
-        });
-        if (result.exitCode !== 0)
-          throw new Error(result.stderr.trim() || 'Failed to remove worktree');
+        const finishRemoval = beginWorktreeRemoval(await fs.realpath(target).catch(() => target), entries[0].path);
+        try {
+          const result = await run(args, root, {
+            timeoutMs: WORKTREE_GIT_TIMEOUT_MS,
+          });
+          if (result.exitCode !== 0)
+            throw new Error(result.stderr.trim() || 'Failed to remove worktree');
+        } finally {
+          finishRemoval();
+        }
       } catch (error) {
         if (link.status !== 'removed') throw error;
         const detail = error instanceof Error ? error.message : String(error);

@@ -49,8 +49,10 @@ import {
   isPathWithinRoots,
   type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
-import { TOKENS, type GitInfoService } from '@ptah-extension/vscode-core';
+import { RpcUserError, TOKENS, type GitInfoService } from '@ptah-extension/vscode-core';
+import { TASK_FOLDER_VISIBILITY_TOKEN, type ITaskFolderVisibility } from '@ptah-extension/task-specs';
 import { FILE_VIEW_MAX_BYTES } from '@ptah-extension/shared';
+import { admitGuardedTaskRoot } from './task-root-admission';
 
 import {
   checkLinkedPathForm,
@@ -280,6 +282,50 @@ export function isCredentialPath(
   );
 }
 
+/**
+ * Scope the target to the admitted task workspace, then revalidate registration
+ * after resolving its path. The final assertion fences host removals at use.
+ */
+export async function resolveGuardedTaskFile(
+  request: LinkedFileRequest,
+  workspace: IWorkspaceProvider,
+  visibility: ITaskFolderVisibility | null | undefined,
+  options: { maxBytes?: number } = {},
+): Promise<{ resolution: LinkedFileResolution; assertCurrent?: () => void }> {
+  if (!visibility?.verifyTaskRootRegistration) {
+    return { resolution: { kind: 'rejected', reason: 'root-not-open' } };
+  }
+  const hint = request.workspaceRoot;
+  if (!hint || !path.isAbsolute(hint)) {
+    return { resolution: { kind: 'rejected', reason: 'no-base-root' } };
+  }
+  if (![hint, request.path].every((value) => checkLinkedPathForm(value).ok)) {
+    return { resolution: { kind: 'rejected', reason: 'unsupported-path' } };
+  }
+  try {
+    const admitted = await admitGuardedTaskRoot(hint, workspace, visibility);
+    const target = path.isAbsolute(request.path) && isPathWithinRoots(request.path, [hint])
+      ? path.resolve(admitted.root, path.relative(hint, request.path))
+      : request.path;
+    const resolution = await resolveLinkedFilePath(
+      { path: target, workspaceRoot: admitted.root },
+      { registered: [admitted.root], listWorktrees: async () => [] },
+      options,
+    );
+    if (resolution.kind !== 'file') return { resolution };
+
+    const current = await admitGuardedTaskRoot(hint, workspace, visibility);
+    admitted.assertCurrent();
+    if (current.root !== admitted.root) {
+      return { resolution: { kind: 'rejected', reason: 'root-not-open' } };
+    }
+    return { resolution, assertCurrent: current.assertCurrent };
+  } catch (error: unknown) {
+    if (!(error instanceof RpcUserError)) throw error;
+    return { resolution: { kind: 'rejected', reason: 'root-not-open' } };
+  }
+}
+
 @injectable()
 export class FileLinkRootPolicy {
   constructor(
@@ -287,7 +333,13 @@ export class FileLinkRootPolicy {
     private readonly workspace: IWorkspaceProvider,
     @inject(TOKENS.GIT_INFO_SERVICE)
     private readonly gitInfo: GitInfoService,
+    @inject(TASK_FOLDER_VISIBILITY_TOKEN, { isOptional: true })
+    private readonly taskVisibility?: ITaskFolderVisibility,
   ) {}
+
+  resolveForGuardedTask(request: LinkedFileRequest, maxBytes: number) {
+    return resolveGuardedTaskFile(request, this.workspace, this.taskVisibility, { maxBytes });
+  }
 
   /**
    * Roots for the in-app viewer: open folders and their worktrees only.

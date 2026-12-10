@@ -81,6 +81,7 @@ export interface FileViewBinaryParams {
   workspaceRoot?: string;
   /** Absolute path of the document that contained the link. */
   documentPath?: string;
+  requireRegisteredTaskRoot?: true;
 }
 
 export type FileViewBinaryResult =

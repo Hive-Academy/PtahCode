@@ -42,6 +42,7 @@ import type { DependencyContainer } from 'tsyringe';
 import {
   TOKENS,
   RpcUserError,
+  rememberOpenedTaskWorktree,
   WorkspaceContextManager,
 } from '@ptah-extension/vscode-core';
 import type { Logger, RpcHandler } from '@ptah-extension/vscode-core';
@@ -239,6 +240,7 @@ export class WorkspaceRpcHandlers {
 
         const folderPath = filePaths[0];
         const folderName = folderPath.split(/[/\\]/).pop() ?? folderPath;
+        await rememberOpenedTaskWorktree(folderPath);
         const createResult =
           await this.workspaceContextManager.createWorkspace(folderPath);
         if ('error' in createResult) {
@@ -284,6 +286,7 @@ export class WorkspaceRpcHandlers {
           const folderPath = params.path;
           const folderName = folderPath.split(/[/\\]/).pop() ?? folderPath;
 
+          await rememberOpenedTaskWorktree(folderPath);
           const createResult =
             await this.workspaceContextManager.createWorkspace(folderPath);
           if ('error' in createResult) {

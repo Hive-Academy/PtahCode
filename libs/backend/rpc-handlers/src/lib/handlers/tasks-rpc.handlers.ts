@@ -84,6 +84,7 @@ import {
   type TasksGetDigestResult,
   type TasksGetArtifactParams,
   type TasksGetArtifactResult,
+  type TasksReadScopedParams,
   type TasksReadFolderMarkdownParams,
   type TasksReadFolderMarkdownResult,
   type TasksListFolderEntriesParams,
@@ -147,6 +148,7 @@ import {
   TasksPrScanStatusParamsSchema,
 } from './tasks-rpc.schema';
 import { isAuthorizedWorkspace } from '../utils/workspace-authorization';
+import { admitGuardedTaskRoot } from './task-root-admission';
 
 /**
  * `TASK_END_TOKENS.PR_SCAN_STATUS` from `@ptah-extension/task-end-hook`,
@@ -171,6 +173,7 @@ interface TaskRootAdmission {
   readonly openRoot: string;
   /** The sibling worktree's checked-out branch (`scope: 'sibling'` only). */
   readonly branch?: string | null;
+  readonly assertCurrent?: () => void;
 }
 
 /** Branch prefix of task-hygiene batch worktrees; never admitted as a root. */
@@ -781,11 +784,13 @@ export class TasksRpcHandlers {
       'tasks:get',
       async (params) => {
         const parsed = this.parse(TasksGetParamsSchema, params);
-        const { root, scope } = await this.resolveTaskRoot(parsed.workspaceRoot);
+        const { root, scope, assertCurrent } = await this.resolveTaskRoot(parsed);
         try {
           // A sibling worktree is read from disk only: starting its index
           // would watch it and write a README into a checkout we only read.
+          assertCurrent?.();
           if (scope === 'open') await this.index.ensureStarted(root);
+          assertCurrent?.();
           const task = await this.index.getDetail(root, parsed.taskId);
           return { task };
         } catch (error: unknown) {
@@ -800,9 +805,11 @@ export class TasksRpcHandlers {
       'tasks:getDigest',
       async (params) => {
         const parsed = this.parse(TasksGetDigestParamsSchema, params);
-        const { root, scope } = await this.resolveTaskRoot(parsed.workspaceRoot);
+        const { root, scope, assertCurrent } = await this.resolveTaskRoot(parsed);
         try {
+          assertCurrent?.();
           if (scope === 'open') await this.index.ensureStarted(root);
+          assertCurrent?.();
           const digest = await this.digest.getDigest(root, parsed.taskId);
           return { digest };
         } catch (error: unknown) {
@@ -830,9 +837,11 @@ export class TasksRpcHandlers {
       TasksGetArtifactResult
     >('tasks:getArtifact', async (params) => {
       const parsed = this.parse(TasksGetArtifactParamsSchema, params);
-      const { root, scope } = await this.resolveTaskRoot(parsed.workspaceRoot);
+      const { root, scope, assertCurrent } = await this.resolveTaskRoot(parsed);
       try {
+        assertCurrent?.();
         if (scope === 'open') await this.index.ensureStarted(root);
+        assertCurrent?.();
         const content = await this.index.readArtifact(
           root,
           parsed.taskId,
@@ -853,7 +862,8 @@ export class TasksRpcHandlers {
     this.rpcHandler.registerMethod<TasksReadFolderMarkdownParams, TasksReadFolderMarkdownResult>(
       'tasks:readFolderMarkdown', async (params) => {
         const parsed = this.parse(TasksReadFolderMarkdownParamsSchema, params);
-        const { root } = await this.resolveTaskRoot(parsed.workspaceRoot);
+        const { root, assertCurrent } = await this.resolveTaskRoot(parsed);
+        assertCurrent?.();
         return this.index.readFolderMarkdown(root, parsed.taskId, parsed.file);
       },
     );
@@ -863,7 +873,8 @@ export class TasksRpcHandlers {
     this.rpcHandler.registerMethod<TasksListFolderEntriesParams, TasksListFolderEntriesResult>(
       'tasks:listFolderEntries', async (params) => {
         const parsed = this.parse(TasksListFolderEntriesParamsSchema, params);
-        const { root } = await this.resolveTaskRoot(parsed.workspaceRoot);
+        const { root, assertCurrent } = await this.resolveTaskRoot(parsed);
+        assertCurrent?.();
         return this.index.listFolderEntries(root, parsed.taskId, parsed.directory);
       },
     );
@@ -952,7 +963,7 @@ export class TasksRpcHandlers {
       TasksUpdateStatusResult
     >('tasks:updateStatus', async (params) => {
       const parsed = this.parse(TasksUpdateStatusParamsSchema, params);
-      const admission = await this.resolveWriteTaskRoot(parsed.workspaceRoot);
+        const admission = await this.resolveRegisteredTaskRoot(parsed.workspaceRoot);
       const { root } = admission;
       try {
         if (admission.scope === 'sibling') {
@@ -1059,7 +1070,7 @@ export class TasksRpcHandlers {
       TasksUpdateMetadataResult
     >('tasks:updateMetadata', async (params) => {
       const parsed = this.parse(TasksUpdateMetadataParamsSchema, params);
-      const admission = await this.resolveWriteTaskRoot(parsed.workspaceRoot);
+        const admission = await this.resolveRegisteredTaskRoot(parsed.workspaceRoot);
       const { root } = admission;
       try {
         if (admission.scope === 'sibling') {
@@ -1749,12 +1760,17 @@ export class TasksRpcHandlers {
    * before falling through to `scope: 'open'` or refusing the path. Hygiene
    * worktrees remain excluded from sibling admission.
    *
-   * Every workspace-level or bulk method keeps {@link resolveRoot}; routed
-   * per-task writes use {@link resolveWriteTaskRoot} (no lexical fallback).
+   * Flagged reads use {@link admitGuardedTaskRoot} to check current
+   * registration before touching task files or starting an index.
    */
-  private async resolveTaskRoot(
-    requested: string | undefined,
-  ): Promise<TaskRootAdmission> {
+  private async resolveTaskRoot({
+    workspaceRoot: requested,
+    requireRegisteredTaskRoot,
+  }: TasksReadScopedParams): Promise<TaskRootAdmission> {
+    if (requireRegisteredTaskRoot) {
+      return admitGuardedTaskRoot(requested, this.workspace, this.visibility);
+    }
+
     if (
       requested === undefined ||
       this.visibility === null ||
@@ -1783,25 +1799,22 @@ export class TasksRpcHandlers {
   }
 
   /**
-   * Strict root admission for routed per-task WRITES (`tasks:updateStatus`,
-   * `tasks:updateMetadata`).
+   * Strict root admission for routed writes.
    *
-   * Unlike {@link resolveTaskRoot} (which preserves the lexical "inside an
-   * open folder" fallback for compatible reads), an explicit write root must
-   * match either:
+   * An explicit root must match either:
    *  1. An open workspace folder itself by exact canonical (`realpath`)
    *     identity — never a descendant, symlinked subdirectory or sibling sub;
    *  2. A fresh Git worktree registration of an open folder's repository
    *     (`describeWorktrees(openRoot, { refresh: true })`), rejecting
-   *     `chore/task-hygiene-` branches before any write or index start.
+   *     `chore/task-hygiene-` branches before any task file I/O or index start.
    *
-   * Refreshing on every explicit non-open write ensures a newly created nested
+   * Refreshing on every explicit non-open request ensures a newly created nested
    * hygiene worktree cannot miss a warm cache and a deregistered worktree
    * cannot outlive removal. The returned `root` is always the host-selected
    * open folder or registered worktree path, never the renderer-supplied
    * string.
    */
-  private async resolveWriteTaskRoot(
+  private async resolveRegisteredTaskRoot(
     requested: string | undefined,
   ): Promise<TaskRootAdmission> {
     if (requested === undefined) {

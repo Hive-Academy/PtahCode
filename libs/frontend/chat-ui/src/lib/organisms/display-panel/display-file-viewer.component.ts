@@ -327,7 +327,12 @@ export class DisplayFileViewerComponent {
     this.releaseUrl();
     this.loading.set(true);
     this.error.set(null);
-    const params = { path: file.path, ...(file.workspaceRoot ? { workspaceRoot: file.workspaceRoot } : {}), documentPath: file.documentPath };
+    const params = {
+      path: file.path,
+      ...(file.workspaceRoot ? { workspaceRoot: file.workspaceRoot } : {}),
+      documentPath: file.documentPath,
+      ...(file.requireRegisteredTaskRoot && { requireRegisteredTaskRoot: true as const }),
+    };
     try {
       if (file.kind === 'text-file') {
         const reply = await this.rpc.call('file:viewContent', params);
@@ -339,11 +344,13 @@ export class DisplayFileViewerComponent {
             status: 'ready',
             lines: data.content.split(/\r\n|\r|\n/),
           });
-          this.textOpenInfo.set({
-            absolutePath: data.absolutePath,
-            workspaceRoot: data.workspaceRoot,
-            needsConfirm: false,
-          });
+          if (!file.requireRegisteredTaskRoot) {
+            this.textOpenInfo.set({
+              absolutePath: data.absolutePath,
+              workspaceRoot: data.workspaceRoot,
+              needsConfirm: false,
+            });
+          }
         } else {
           this.textState.set({
             status: 'blocked',
@@ -351,7 +358,7 @@ export class DisplayFileViewerComponent {
             retryable: data?.reason === 'unreadable',
           });
           this.textOpenInfo.set(
-            data?.externalOpenAllowed && data.absolutePath
+            !file.requireRegisteredTaskRoot && data?.externalOpenAllowed && data.absolutePath
               ? {
                   absolutePath: data.absolutePath,
                   needsConfirm: data.reason === 'outside-roots',

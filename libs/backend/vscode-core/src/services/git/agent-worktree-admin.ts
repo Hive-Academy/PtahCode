@@ -15,6 +15,7 @@ import {
   removeManagedWorktree,
 } from '../../utils/worktree-node-modules';
 import { resolveWorktreePath } from '../../utils/worktree-path';
+import { rememberWorktreeListing } from '../../utils/worktree-registration';
 import type { GitRepoWriteLock, GitWriteRunner } from './git-write-lock';
 import { assertSafeRef } from './git-ref-guard';
 import { isNotAGitRepository } from './git-probe-outcome';
@@ -85,7 +86,11 @@ export class AgentWorktreeAdmin {
       workspacePath,
       { timeoutMs: DEFAULT_GIT_TIMEOUT_MS },
     );
-    if (exitCode === 0) return parseWorktreeList(stdout);
+    if (exitCode === 0) {
+      const rows = parseWorktreeList(stdout);
+      await rememberWorktreeListing(rows);
+      return rows;
+    }
     if (isNotAGitRepository(exitCode, stderr)) return [];
     throw new Error(`git worktree list exited ${exitCode}: ${stderr.trim()}`);
   }

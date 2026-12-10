@@ -167,6 +167,8 @@ export interface SessionGetOrganizationParams {
    * (TASK_2026_2435).
    */
   refreshTaskLinks?: boolean;
+  /** Unique per removal notice. Requests from one notice may share a fresh scan. */
+  taskLinkRefreshGeneration?: string;
 }
 
 /**

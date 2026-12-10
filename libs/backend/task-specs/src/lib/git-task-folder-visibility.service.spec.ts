@@ -26,9 +26,15 @@ import {
   type IProcessSpawner,
 } from '@ptah-extension/platform-core';
 import { createMockFileSystemProvider } from '@ptah-extension/platform-core/testing';
-import { DEFAULT_GIT_TIMEOUT_MS, TOKENS } from '@ptah-extension/vscode-core';
+import {
+  DEFAULT_GIT_TIMEOUT_MS,
+  knownWorktreeOwner,
+  TOKENS,
+  worktreeRemovalEpoch,
+} from '@ptah-extension/vscode-core';
 import type { DegradationReporter, Logger } from '@ptah-extension/vscode-core';
 import { normalizeWorkspaceRoot } from './normalize-workspace-root';
+import { pathIdentity } from './canonical-path';
 import {
   NoOpTaskFolderVisibility,
   TASK_FOLDER_VISIBILITY_TOKEN,
@@ -47,6 +53,12 @@ import {
 
 const ROOT = normalizeWorkspaceRoot('D:/repos/ptah');
 const SIBLING = 'D:/repos/ptah-worktrees/feature';
+
+jest.mock('@ptah-extension/vscode-core', () => ({
+  ...jest.requireActual('@ptah-extension/vscode-core'),
+  knownWorktreeOwner: jest.fn(),
+  worktreeRemovalEpoch: jest.fn(() => 0),
+}));
 
 function makeLogger(): Logger {
   return {
@@ -68,6 +80,7 @@ const WORKTREE_LIST = [
   'branch refs/heads/feature',
   '',
 ].join('\n');
+const MAIN_ONLY_WORKTREE_LIST = WORKTREE_LIST.split('\n').slice(0, 3).join('\n');
 
 /** `git ls-tree --name-only -z` output — NUL-separated, trailing NUL included. */
 const LS_TREE = [
@@ -130,6 +143,16 @@ function makeService(
     { name: 'registry.md', type: FileType.File },
   ];
 
+  const backlinks = new Map<string, string>();
+  fs.readFile.mockImplementation(async file => {
+    const backlink = backlinks.get(file);
+    if (backlink) return backlink;
+    if (path.basename(file) !== '.git') throw new Error('No such Git file');
+    const admin = path.join(ROOT, '.git', 'worktrees', path.basename(path.dirname(file)));
+    backlinks.set(path.join(admin, 'gitdir'), file);
+    return `gitdir: ${admin}`;
+  });
+
   fs.exists.mockImplementation(async (target: string) =>
     target === siblingSpecs ? true : false,
   );
@@ -150,6 +173,133 @@ function makeService(
   );
   return { service, fs, calls, subcommands, degradation, siblingSpecs, logger };
 }
+
+describe('verifyTaskRootRegistration', () => {
+  let base: string;
+
+  beforeEach(() => {
+    base = realFs.realpathSync(realFs.mkdtempSync(path.join(os.tmpdir(), 'task-registration-')));
+    jest.mocked(knownWorktreeOwner).mockImplementation(jest.requireActual('@ptah-extension/vscode-core').knownWorktreeOwner);
+    jest.mocked(worktreeRemovalEpoch).mockReturnValue(0);
+  });
+
+  afterEach(() => realFs.rmSync(base, { recursive: true, force: true }));
+
+  function repository() {
+    const main = path.join(base, 'main');
+    const common = path.join(main, '.git');
+    const a = path.join(main, 'nested-worktree');
+    const b = path.join(base, 'sibling');
+    const adminDirs = new Map<string, string>([[pathIdentity(main), common]]);
+    for (const [name, checkout] of [['a', a], ['b', b]]) {
+      const admin = path.join(common, 'worktrees', name);
+      const marker = path.join(checkout, '.git');
+      realFs.mkdirSync(admin, { recursive: true });
+      realFs.mkdirSync(checkout, { recursive: true });
+      realFs.writeFileSync(marker, `gitdir: ${admin}\n`);
+      realFs.writeFileSync(path.join(admin, 'gitdir'), `${marker}\n`);
+      adminDirs.set(pathIdentity(checkout), admin);
+    }
+    const listing = [main, a, b].map((root, i) =>
+      `worktree ${root}\0HEAD ${'1'.repeat(40)}\0branch refs/heads/branch-${i}\0\0`,
+    ).join('');
+    const gitList = jest.fn(async () => listing);
+    const exec: ExecGitFn = async ([command], root) => {
+      if (command === 'worktree') return { stdout: await gitList(), stderr: '', exitCode: 0 };
+      const admin = adminDirs.get(pathIdentity(root));
+      return admin
+        ? { stdout: `${admin}\n${common}\n`, stderr: '', exitCode: 0 }
+        : { stdout: '', stderr: '', exitCode: 128 };
+    };
+    const fs = createMockFileSystemProvider();
+    const service = new GitTaskFolderVisibility(fs, makeLogger(), null, null, exec);
+    return { main, common, a, b, gitList, fs, service };
+  }
+
+  it('uses one checkout identity for a junction alias and the real path', async () => {
+    const { a, gitList, main, service } = repository();
+    const alias = path.join(base, 'alias');
+    realFs.symlinkSync(a, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    await expect(service.verifyTaskRootRegistration(alias, [main, a])).resolves.toBe('registered');
+    expect(gitList).toHaveBeenCalledTimes(1);
+  });
+
+  it('matches case-only Windows spellings of a registered checkout', async () => {
+    if (process.platform !== 'win32') return;
+    const { a, main, service } = repository();
+    await expect(service.verifyTaskRootRegistration(a.toUpperCase(), [main, a])).resolves.toBe('registered');
+  });
+
+  it('admits an ordinary descendant and rejects a recreated nested worktree still open in the layout', async () => {
+    const { a, main, service } = repository();
+    const ordinary = path.join(main, 'app');
+    realFs.mkdirSync(ordinary);
+    await expect(service.verifyTaskRootRegistration(ordinary, [main])).resolves.toBe('ordinary');
+    await expect(service.verifyTaskRootRegistration(a, [main, a])).resolves.toBe('registered');
+    realFs.rmSync(a, { recursive: true });
+    realFs.mkdirSync(a);
+    await expect(service.verifyTaskRootRegistration(a, [main, a])).resolves.toBe('removed');
+  });
+
+  it('uses Git panel provenance for a worktree the task inventory never saw', async () => {
+    const { a, main, gitList, service } = repository();
+    jest.mocked(knownWorktreeOwner).mockImplementation(candidate =>
+      candidate === pathIdentity(a) ? main : undefined,
+    );
+    realFs.rmSync(path.join(a, '.git'));
+    await expect(service.verifyTaskRootRegistration(a, [main, a])).resolves.toBe('removed');
+    expect(gitList).not.toHaveBeenCalled();
+  });
+
+  it('rejects a replacement when Git emitted the old registration', async () => {
+    const { a, fs, gitList, main, service } = repository();
+    const snapshot = await gitList();
+    gitList.mockImplementationOnce(async () => {
+      realFs.renameSync(a, path.join(base, 'old-worktree'));
+      realFs.mkdirSync(a);
+      return snapshot;
+    });
+    await expect(service.verifyTaskRootRegistration(a, [main, a])).resolves.toBe('removed');
+    expect(fs.readDirectory).not.toHaveBeenCalled();
+  });
+
+  it('shares overlapping registration scans across open folders and fences the removal epoch', async () => {
+    const { a, b, fs, gitList, main, service } = repository();
+    const roots = [main, a, b];
+    const snapshot = await gitList();
+    gitList.mockClear();
+    let release = () => { /* replaced when Git starts */ };
+    gitList.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve(snapshot);
+    }));
+
+    // Hold Git until both callers reach the repository's shared listing.
+    type RegistrationReader = { readRegistration(...args: string[]): Promise<ReadonlySet<string>> };
+    const reader = service as unknown as RegistrationReader;
+    const original = reader.readRegistration.bind(service);
+    let bothStarted = () => { /* replaced by the promise executor */ };
+    const started = new Promise<void>(resolve => { bothStarted = resolve; });
+    const read = jest.spyOn(reader, 'readRegistration').mockImplementation((...args) => {
+      const result = original(...args);
+      if (read.mock.calls.length === 2) bothStarted();
+      return result;
+    });
+    const first = service.verifyTaskRootRegistration(a, roots);
+    const second = service.verifyTaskRootRegistration(b, roots);
+    await started;
+    expect(gitList).toHaveBeenCalledTimes(1);
+    jest.mocked(worktreeRemovalEpoch).mockReturnValue(1);
+    const current = service.verifyTaskRootRegistration(a, roots);
+    try {
+      await expect(current).resolves.toBe('registered');
+    } finally {
+      release();
+    }
+    await expect(Promise.all([first, second])).resolves.toEqual(['removed', 'removed']);
+    expect(gitList).toHaveBeenCalledTimes(2);
+    expect(fs.readDirectory).not.toHaveBeenCalled();
+  });
+});
 
 // ---------------------------------------------------------------------------
 // The two pure parsers
@@ -790,6 +940,19 @@ describe('GitTaskFolderVisibility.describeWorktrees', () => {
     expect(subcommands()).not.toContain('ls-tree');
   });
 
+  it('skips the task directory of a replaced checkout during a forced inventory', async () => {
+    const { service, fs, subcommands } = makeService({ worktree: { stdout: WORKTREE_LIST } });
+    fs.readFile.mockRejectedValue(new Error('linked Git marker was removed'));
+    const [first, second] = await Promise.all([
+      service.describeWorktrees(ROOT, { refresh: true }),
+      service.describeWorktrees(ROOT, { refresh: true }),
+    ]);
+    expect(first).toBe(second);
+    expect(first.worktrees[0]).toMatchObject({ folderNames: [], unreadable: true });
+    expect(fs.readDirectory).not.toHaveBeenCalled();
+    expect(subcommands()).toEqual(['worktree']);
+  });
+
   it('keeps the main worktree, flagged isMain, when called from a linked worktree', async () => {
     const { service } = makeService({ worktree: { stdout: WORKTREE_LIST } });
 
@@ -941,13 +1104,14 @@ describe('GitTaskFolderVisibility.describeWorktrees', () => {
   it('keeps a completed refresh when an older overlapping scan finishes later', async () => {
     const { service, fs } = makeService({ worktree: { stdout: WORKTREE_LIST } });
     let releaseOld: (entries: Array<{ name: string; type: FileType }>) => void = () => undefined;
+    let started!: () => void;
+    const firstRead = new Promise<void>(resolve => { started = resolve; });
     fs.readDirectory
-      .mockImplementationOnce(() => new Promise((resolve) => { releaseOld = resolve; }))
+      .mockImplementationOnce(() => new Promise((resolve) => { releaseOld = resolve; started(); }))
       .mockImplementationOnce(async () => [{ name: 'TASK_NEW', type: FileType.Directory }]);
 
     const older = service.describeWorktrees(ROOT);
-    // Let the older scan reach its directory read before the refresh starts.
-    await new Promise((resolve) => setImmediate(resolve));
+    await firstRead;
     const newer = await service.describeWorktrees(ROOT, { refresh: true });
     releaseOld([{ name: 'TASK_OLD', type: FileType.Directory }]);
     await older;
@@ -963,7 +1127,7 @@ describe('GitTaskFolderVisibility.describeWorktrees', () => {
 
     const first = await service.describeWorktrees(ROOT);
     const second = await service.describeWorktrees(ROOT);
-    expect(second).toBe(first);
+    expect(second).toEqual({ ...first, fromCache: true });
     expect(subcommands()).toEqual(['worktree']);
 
     jest.setSystemTime(Date.now() + VISIBILITY_CACHE_TTL_MS + 1);
@@ -991,6 +1155,60 @@ describe('GitTaskFolderVisibility.describeWorktrees', () => {
 
     expect(a).toBe(b);
     expect(subcommands()).toEqual(['worktree']);
+  });
+
+  it('shares one fresh scan across concurrent requests from the same name-only notice', async () => {
+    const outcomes = { worktree: { stdout: WORKTREE_LIST } };
+    const { service, fs, subcommands } = makeService(outcomes);
+    const cached = await service.describeWorktrees(ROOT);
+    expect(cached.worktrees).toHaveLength(1);
+    fs.readDirectory.mockClear();
+    const remaining = 'D:/repos/ptah-worktrees/remaining';
+    outcomes.worktree.stdout = WORKTREE_LIST.replace(SIBLING, remaining);
+
+    const requests = Array.from({ length: 8 }, () =>
+      service.describeWorktrees(ROOT, { refreshGeneration: 'name-only-removal' }),
+    );
+    const results = await Promise.all(requests);
+
+    expect(results[0].worktrees.map(({ path }) => path)).toEqual([remaining]);
+    for (const result of results) expect(result).toBe(results[0]);
+    expect(subcommands()).toEqual(['worktree', 'worktree']);
+    expect(fs.readDirectory).toHaveBeenCalledTimes(1);
+
+    await service.describeWorktrees(ROOT, { refreshGeneration: 'name-only-removal' });
+    expect(subcommands()).toEqual(['worktree', 'worktree', 'worktree']);
+  });
+
+  it('starts a new scan after a newer removal even while the previous generation is reading', async () => {
+    const outcomes = { worktree: { stdout: WORKTREE_LIST } };
+    const { service, fs, subcommands } = makeService(outcomes);
+    let releaseOld: (entries: Array<{ name: string; type: FileType }>) => void = () => undefined;
+    let signalReading: () => void = () => undefined;
+    const reading = new Promise<void>((resolve) => {
+      signalReading = () => resolve();
+    });
+    fs.readDirectory.mockImplementationOnce(() => new Promise((resolve) => {
+      releaseOld = resolve;
+      signalReading();
+    }));
+
+    const older = service.describeWorktrees(ROOT, { refreshGeneration: 'first-removal' });
+    await reading;
+    outcomes.worktree.stdout = MAIN_ONLY_WORKTREE_LIST;
+
+    const newer = service.describeWorktrees(ROOT, { refreshGeneration: 'second-removal' });
+    try {
+      expect(subcommands()).toEqual(['worktree', 'worktree']);
+      await expect(newer).resolves.toEqual({ listed: true, worktrees: [] });
+    } finally {
+      releaseOld([{ name: 'TASK_OLD', type: FileType.Directory }]);
+    }
+
+    await expect(older).resolves.toMatchObject({
+      worktrees: [{ path: SIBLING, folderNames: ['TASK_OLD'] }],
+    });
+    await expect(service.describeWorktrees(ROOT)).resolves.toEqual({ ...await newer, fromCache: true });
   });
 
   it('keeps its cache apart from listBeyondWorkspace, whose behaviour is unchanged', async () => {

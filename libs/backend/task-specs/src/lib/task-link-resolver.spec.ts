@@ -7,13 +7,14 @@
  * asserts the lookup value, because "not missing" and "resolved" differ.
  */
 import 'reflect-metadata';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { container as rootContainer } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import type { TaskSpecSummary } from '@ptah-extension/shared';
 import { TaskLinkResolver } from './task-link-resolver';
+import { pathIdentity } from './canonical-path';
 import {
   TASK_FOLDER_VISIBILITY_TOKEN,
   type ITaskFolderVisibility,
@@ -50,6 +51,7 @@ function makeResolver(options: {
   excluded?: string[];
   indexThrows?: boolean;
   described?: WorktreeTaskFolders;
+  verifyTaskRootRegistration?: ITaskFolderVisibility['verifyTaskRootRegistration'];
 }) {
   const list = jest.fn(async () => {
     if (options.indexThrows) throw new Error('index offline');
@@ -60,11 +62,12 @@ function makeResolver(options: {
   });
   const describeWorktrees = jest.fn(
     async (): Promise<WorktreeTaskFolders> =>
-      options.described ?? { listed: true, worktrees: [] },
+      ({ fromCache: true, ...(options.described ?? { listed: true, worktrees: [] }) }),
   );
   const visibility: ITaskFolderVisibility = {
     listBeyondWorkspace: jest.fn(async () => []),
     describeWorktrees,
+    verifyTaskRootRegistration: options.verifyTaskRootRegistration,
   };
   const logger = makeLogger();
   const resolver = new TaskLinkResolver(
@@ -76,6 +79,57 @@ function makeResolver(options: {
 }
 
 describe('TaskLinkResolver', () => {
+  it('does not read local task IDs from a removed workspace listed as main', async () => {
+    const verifyTaskRootRegistration = jest.fn().mockResolvedValue('removed');
+    const { resolver, list, describeWorktrees } = makeResolver({
+      mainIds: ['TASK_1'], verifyTaskRootRegistration,
+    });
+    const lookup = await resolver.resolve(MAIN, [{ taskId: 'TASK_1', sessionWorktreePath: MAIN }]);
+    expect(lookup('TASK_1', MAIN)).toBeUndefined();
+    expect(verifyTaskRootRegistration).toHaveBeenCalledWith(MAIN, [MAIN]);
+    expect(list).not.toHaveBeenCalled();
+    expect(describeWorktrees).not.toHaveBeenCalled();
+  });
+
+  it('reuses a fresh inventory for every link on the page', async () => {
+    const { resolver, describeWorktrees } = makeResolver({
+      described: {
+        listed: true, worktrees: [worktree(WT_A, 'feat/a', ['TASK_1'])], fromCache: false,
+      },
+    });
+    const lookup = await resolver.resolve(MAIN, [
+      { taskId: 'TASK_1', sessionWorktreePath: WT_A },
+      { taskId: 'TASK_2', sessionWorktreePath: WT_A },
+    ]);
+    expect(lookup('TASK_1', WT_A)).toMatchObject({ root: WT_A, resolvedFrom: 'worktree' });
+    expect(lookup('TASK_2', WT_A)).toEqual({ missing: true, searchedWorktrees: 1 });
+    expect(describeWorktrees).toHaveBeenCalledTimes(1);
+  });
+
+  it('publishes a canonical sibling root only while registration can be confirmed', async () => {
+    const base = realpathSync(mkdtempSync(path.join(tmpdir(), 'task-link-admission-')));
+    try {
+      const sibling = path.join(base, 'sibling');
+      const alias = path.join(base, 'alias');
+      mkdirSync(sibling);
+      symlinkSync(sibling, alias, process.platform === 'win32' ? 'junction' : 'dir');
+      let registered = true;
+      const { resolver } = makeResolver({
+        described: { listed: true, worktrees: [worktree(alias, 'feat/a', ['TASK_1'])] },
+        verifyTaskRootRegistration: async candidate =>
+          candidate === MAIN ? 'ordinary' : registered ? 'registered' : 'removed',
+      });
+      const links = [{ taskId: 'TASK_1', sessionWorktreePath: sibling }];
+      const available = await resolver.resolve(MAIN, links, { refresh: true });
+      expect(available('TASK_1', sibling)).toMatchObject({ root: pathIdentity(sibling) });
+      registered = false;
+      const removed = await resolver.resolve(MAIN, links, { refresh: true });
+      expect(removed('TASK_1', sibling)).toBeUndefined();
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   it('S1.1: resolves a task that exists only in the session worktree', async () => {
     const { resolver } = makeResolver({
       mainIds: [],
@@ -251,7 +305,7 @@ describe('TaskLinkResolver', () => {
   it('refreshes once before accepting main-worktree-removed for an unlisted session worktree', async () => {
     const { resolver, describeWorktrees } = makeResolver({ mainIds: ['TASK_5', 'TASK_6'] });
     describeWorktrees
-      .mockResolvedValueOnce({ listed: true, worktrees: [worktree(WT_B, 'feat/b', [])] })
+      .mockResolvedValueOnce({ fromCache: true, listed: true, worktrees: [worktree(WT_B, 'feat/b', [])] })
       .mockResolvedValueOnce({
         listed: true,
         worktrees: [worktree(WT_B, 'feat/b', []), worktree(WT_A, 'feat/a', ['TASK_5', 'TASK_6'])],
@@ -278,7 +332,7 @@ describe('TaskLinkResolver', () => {
   it('keeps main first when the refreshed listing confirms the removal', async () => {
     const { resolver, describeWorktrees } = makeResolver({ mainIds: ['TASK_5'] });
     describeWorktrees
-      .mockResolvedValueOnce({ listed: true, worktrees: [worktree(WT_B, 'feat/b', ['TASK_5'])] })
+      .mockResolvedValueOnce({ fromCache: true, listed: true, worktrees: [worktree(WT_B, 'feat/b', ['TASK_5'])] })
       .mockResolvedValueOnce({ listed: true, worktrees: [worktree(WT_B, 'feat/b', ['TASK_5'])] });
 
     const lookup = await resolver.resolve(MAIN, [
@@ -299,7 +353,7 @@ describe('TaskLinkResolver', () => {
   it('keeps main-worktree-removed when the refreshed listing fails', async () => {
     const { resolver, describeWorktrees } = makeResolver({ mainIds: ['TASK_5'] });
     describeWorktrees
-      .mockResolvedValueOnce({ listed: true, worktrees: [worktree(WT_B, 'feat/b', [])] })
+      .mockResolvedValueOnce({ fromCache: true, listed: true, worktrees: [worktree(WT_B, 'feat/b', [])] })
       .mockResolvedValueOnce({ listed: false, worktrees: [] });
 
     const lookup = await resolver.resolve(MAIN, [
@@ -427,24 +481,27 @@ describe('TaskLinkResolver', () => {
     });
   });
 
-  it('does not refresh the worktree list when no link is missing', async () => {
+  it('revalidates a cached positive before returning the worktree root', async () => {
     const { resolver, describeWorktrees } = makeResolver({
       mainIds: ['TASK_0'],
       described: { listed: true, worktrees: [worktree(WT_A, 'feat/a', ['TASK_1'])] },
     });
 
-    await resolver.resolve(MAIN, [
-      { taskId: 'TASK_0', sessionWorktreePath: null },
+    describeWorktrees.mockResolvedValueOnce({
+      fromCache: true,
+      listed: true, worktrees: [worktree(WT_A, 'feat/a', ['TASK_1'])],
+    }).mockResolvedValueOnce({ listed: true, worktrees: [] });
+    const lookup = await resolver.resolve(MAIN, [
       { taskId: 'TASK_1', sessionWorktreePath: WT_A },
     ]);
-
-    expect(describeWorktrees).toHaveBeenCalledTimes(1);
+    expect(lookup('TASK_1', WT_A)).toEqual({ missing: true, searchedWorktrees: 0 });
+    expect(describeWorktrees).toHaveBeenCalledTimes(2);
   });
 
   it('Finding 1: a folder created after the cached list resolves through one refresh', async () => {
     const { resolver, describeWorktrees } = makeResolver({ mainIds: [] });
     describeWorktrees
-      .mockResolvedValueOnce({ listed: true, worktrees: [worktree(WT_A, 'feat/a', [])] })
+      .mockResolvedValueOnce({ fromCache: true, listed: true, worktrees: [worktree(WT_A, 'feat/a', [])] })
       .mockResolvedValueOnce({
         listed: true,
         worktrees: [worktree(WT_A, 'feat/a', ['TASK_NEW', 'TASK_NEW2'])],
@@ -473,7 +530,7 @@ describe('TaskLinkResolver', () => {
   it('keeps the cached answer when the refreshed list fails', async () => {
     const { resolver, describeWorktrees } = makeResolver({ mainIds: [] });
     describeWorktrees
-      .mockResolvedValueOnce({ listed: true, worktrees: [worktree(WT_A, 'feat/a', [])] })
+      .mockResolvedValueOnce({ fromCache: true, listed: true, worktrees: [worktree(WT_A, 'feat/a', [])] })
       .mockResolvedValueOnce({ listed: false, worktrees: [] });
 
     const lookup = await resolver.resolve(MAIN, [
@@ -627,7 +684,7 @@ describe('TaskLinkResolver', () => {
     it('drops a cached missing verdict to undefined when the refresh finds an unreadable worktree', async () => {
       const { resolver, describeWorktrees } = makeResolver({ mainIds: [] });
       describeWorktrees
-        .mockResolvedValueOnce({ listed: true, worktrees: [worktree(WT_A, 'feat/a', [])] })
+      .mockResolvedValueOnce({ fromCache: true, listed: true, worktrees: [worktree(WT_A, 'feat/a', [])] })
         .mockResolvedValueOnce({
           listed: true,
           worktrees: [{ ...worktree(WT_A, 'feat/a', []), unreadable: true }],

@@ -36,6 +36,7 @@
  *  - One worktree's `readDirectory` fails (a deleted worktree still listed, a
  *    permission error) → that worktree alone contributes nothing.
  */
+import { lstat, readFile, stat } from 'node:fs/promises';
 import * as path from 'path';
 import { inject, injectable } from 'tsyringe';
 import {
@@ -48,6 +49,10 @@ import {
   DEFAULT_GIT_TIMEOUT_MS,
   TOKENS,
   execGit,
+  isWorktreeBeingRemoved,
+  knownWorktreeOwner,
+  rememberWorktreeListing,
+  worktreeRemovalEpoch,
   type DegradationReporter,
   type ExecGitOptions,
   type ExecGitResult,
@@ -230,6 +235,11 @@ async function pathKey(value: string): Promise<string> {
   return (await canonicalPath(value)) ?? pathIdentity(value);
 }
 
+async function fileIdentity(file: string): Promise<string> {
+  const value = await stat(file, { bigint: true });
+  return `${value.dev}:${value.ino}:${value.birthtimeNs}`;
+}
+
 /**
  * Confirmed absence of a directory: Node's `ENOENT`/`ENOTDIR` and
  * `vscode.workspace.fs`'s `FileNotFound`/`FileNotADirectory`. Any other
@@ -294,10 +304,15 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
     string,
     Promise<WorktreeTaskFolders>
   >();
+  private readonly worktreeRefreshInFlight = new Map<
+    string,
+    Promise<WorktreeTaskFolders>
+  >();
   /** Per root: how many worktree scans have started (the scan's generation). */
   private readonly worktreeScanCount = new Map<string, number>();
   /** Per root: the generation whose result {@link worktreeCache} holds. */
   private readonly worktreePublished = new Map<string, number>();
+  private readonly registrationInFlight = new Map<string, Promise<ReadonlySet<string>>>();
 
   constructor(
     @inject(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER)
@@ -317,6 +332,148 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
     exec: ExecGitFn = execGit,
   ) {
     this.exec = exec;
+  }
+
+  async verifyTaskRootRegistration(
+    candidate: string,
+    openRoots: readonly string[],
+  ): Promise<'registered' | 'removed' | 'ordinary'> {
+    const epoch = worktreeRemovalEpoch();
+    const spelling = pathIdentity(candidate);
+    const canonical = await canonicalPath(candidate);
+    if (!canonical) return 'removed';
+    try {
+      const before = await fileIdentity(canonical);
+      const result = await this.checkRegistration(canonical, spelling, openRoots, epoch);
+      if (await canonicalPath(candidate) !== canonical || await fileIdentity(canonical) !== before
+          || worktreeRemovalEpoch() !== epoch) return 'removed';
+      return result;
+    } catch {
+      // degradation-audit: optional-capability — inaccessible roots cannot be admitted.
+      return 'removed';
+    }
+  }
+
+  private async checkRegistration(
+    candidate: string,
+    spelling: string,
+    openRoots: readonly string[],
+    epoch: number,
+  ): Promise<'registered' | 'removed' | 'ordinary'> {
+    try {
+      const spelledOwner = knownWorktreeOwner(spelling);
+      if (isWorktreeBeingRemoved(spelling) ||
+          (spelledOwner !== undefined && knownWorktreeOwner(candidate) !== spelledOwner)) return 'removed';
+
+      let checkout = candidate;
+      let owner = knownWorktreeOwner(checkout);
+      while (!owner && !await this.hasGitMarker(checkout)) {
+        const parent = path.dirname(checkout);
+        if (parent === checkout) return 'ordinary';
+        checkout = parent;
+        owner = knownWorktreeOwner(checkout);
+      }
+      if (isWorktreeBeingRemoved(checkout) || worktreeRemovalEpoch() !== epoch) return 'removed';
+
+      const marker = path.join(checkout, '.git');
+      const roots = await Promise.all(openRoots.map(canonicalPath));
+      if (!owner &&
+          (checkout !== candidate || roots.includes(checkout)) && (await lstat(marker)).isDirectory()) {
+        return 'ordinary';
+      }
+      const before = await Promise.all([fileIdentity(checkout), fileIdentity(marker)]);
+      const gitFile = (await lstat(marker)).isFile() ? await readFile(marker, 'utf8') : undefined;
+      const git = await this.checkoutGitDirs(checkout);
+      if (!git) return 'removed';
+      const linked = git.admin !== git.repository;
+      if (owner && (!linked || (await this.checkoutGitDirs(owner))?.repository !== git.repository)) {
+        return 'removed';
+      }
+
+      // An ordinary open main checkout uses the normal workspace admission path.
+      if (!linked &&
+          (checkout !== candidate || roots.includes(checkout))) return 'ordinary';
+
+      if (!roots.includes(checkout)) {
+        const repositories = await Promise.all(
+          roots.filter((root): root is string => root !== null).map(root => this.checkoutGitDirs(root)),
+        );
+        if (!repositories.some(repo => repo?.repository === git.repository)) {
+          return linked ? 'removed' : 'ordinary';
+        }
+      }
+
+      const adminIdentity = await fileIdentity(git.admin);
+      const listing = await this.readRegistration(checkout, git.repository, epoch);
+      if (!listing.has(checkout)) return 'removed';
+
+      // A list can still contain an entry for a vanished or replaced directory.
+      // The linked admin record must still exist and point back to this checkout.
+      if (linked) {
+        const backlink = (await readFile(path.join(git.admin, 'gitdir'), 'utf8')).trimEnd();
+        const markerPath = await canonicalPath(marker);
+        if (!markerPath || await canonicalPath(path.resolve(git.admin, backlink)) !== markerPath ||
+            gitFile !== await readFile(marker, 'utf8')) {
+          return 'removed';
+        }
+      }
+      const after = await Promise.all([fileIdentity(checkout), fileIdentity(marker), fileIdentity(git.admin)]);
+      if (before[0] !== after[0] || before[1] !== after[1] || adminIdentity !== after[2]
+          || isWorktreeBeingRemoved(checkout) || worktreeRemovalEpoch() !== epoch) return 'removed';
+      return checkout === candidate ? 'registered' : 'ordinary';
+    } catch {
+      // degradation-audit: optional-capability — failed checkout verification
+      // leaves the caller without permission to access the candidate.
+      return 'removed';
+    }
+  }
+
+  private async hasGitMarker(checkout: string): Promise<boolean> {
+    try {
+      await lstat(path.join(checkout, '.git'));
+      return true;
+    } catch (error) {
+      if (isMissingDirectoryError(error)) return false;
+      throw error;
+    }
+  }
+
+  private async checkoutGitDirs(root: string): Promise<{ admin: string; repository: string } | null> {
+    const result = await this.exec(
+      ['rev-parse', '--path-format=absolute', '--absolute-git-dir', '--git-common-dir'],
+      root,
+      this.gitOptions(DEFAULT_GIT_TIMEOUT_MS),
+    );
+    if (result.exitCode !== 0) return null;
+    const [adminPath, commonPath] = result.stdout.trimEnd().split(/\r?\n/);
+    if (!adminPath || !commonPath) return null;
+    const [admin, repository] = await Promise.all([
+      canonicalPath(path.resolve(root, adminPath)),
+      canonicalPath(path.resolve(root, commonPath)),
+    ]);
+    return admin && repository ? { admin, repository } : null;
+  }
+
+  private async readRegistration(
+    root: string,
+    repository: string,
+    epoch: number,
+  ): Promise<ReadonlySet<string>> {
+    const key = `${repository}\0${epoch}`;
+    const running = this.registrationInFlight.get(key);
+    if (running) return running;
+    const scan = this.worktreeListOutput(root, undefined, true).then(async stdout => {
+      const listed = stdout === null ? [] : parseWorktreeList(stdout).filter(row => row.path && !row.isBare);
+      const keys = await Promise.all(listed.map(row => pathKey(row.path)));
+      await rememberWorktreeListing(listed, keys);
+      return new Set(keys.filter((_, i) => !listed[i].prunable && !listed[i].branch.startsWith('chore/task-hygiene-')));
+    });
+    this.registrationInFlight.set(key, scan);
+    try {
+      return await scan;
+    } finally {
+      this.registrationInFlight.delete(key);
+    }
   }
 
   async listBeyondWorkspace(
@@ -348,11 +505,17 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
     options?: DescribeWorktreesOptions,
   ): Promise<WorktreeTaskFolders> {
     const root = normalizeWorkspaceRoot(workspaceRoot);
+    const refreshKey = options?.refreshGeneration !== undefined || options?.refresh
+      ? JSON.stringify([root, worktreeRemovalEpoch(), options.refreshGeneration])
+      : undefined;
 
-    if (!options?.refresh) {
+    if (refreshKey !== undefined) {
+      const running = this.worktreeRefreshInFlight.get(refreshKey);
+      if (running) return running;
+    } else if (!options?.refresh) {
       const cached = this.worktreeCache.get(root);
       if (cached && Date.now() - cached.at < VISIBILITY_CACHE_TTL_MS) {
-        return cached.value;
+        return { ...cached.value, fromCache: true };
       }
       const running = this.worktreeInFlight.get(root);
       if (running) return running;
@@ -362,9 +525,11 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
     this.worktreeScanCount.set(root, generation);
     const scan = this.scanWorktrees(root, generation);
     this.worktreeInFlight.set(root, scan);
+    if (refreshKey !== undefined) this.worktreeRefreshInFlight.set(refreshKey, scan);
     try {
       return await scan;
     } finally {
+      if (refreshKey !== undefined) this.worktreeRefreshInFlight.delete(refreshKey);
       // A refresh that overlapped an older scan must not drop the newer entry.
       if (this.worktreeInFlight.get(root) === scan) {
         this.worktreeInFlight.delete(root);
@@ -380,6 +545,7 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
     root: string,
     generation: number,
   ): Promise<WorktreeTaskFolders> {
+    const epoch = worktreeRemovalEpoch();
     const stdout = await this.worktreeListOutput(root);
     if (stdout === null) {
       const value: WorktreeTaskFolders = { listed: false, worktrees: [] };
@@ -391,20 +557,25 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
     // spelling: opened through a symlink or junction, git still lists its
     // real path, which must not be reported as another worktree (PR #1703).
     const ownKey = await pathKey(root);
-    const listed = parseWorktreeList(stdout).filter(
+    const rows = parseWorktreeList(stdout);
+    const main = rows.find(row => row.isMain);
+    const listed = rows.filter(
       (worktree) => worktree.path !== '' && !worktree.isBare,
     );
     const listedKeys = await Promise.all(
       listed.map((worktree) => pathKey(worktree.path)),
     );
+    await rememberWorktreeListing(listed, listedKeys);
     const others = listed.filter((_, i) => listedKeys[i] !== ownKey);
     const worktrees = await mapWithConcurrency(
       others,
       SCAN_CONCURRENCY,
       async (worktree): Promise<WorktreeTaskFolderEntry> => {
-        const folderNames = await this.readSpecsDir(
-          path.join(worktree.path, '.ptah', 'specs'),
-        );
+        const live = !worktree.prunable && (worktree.isMain ||
+          (main && await this.matchesLinkedCheckout(worktree.path, main.path)));
+        const folderNames = live && epoch === worktreeRemovalEpoch() && !isWorktreeBeingRemoved(worktree.path)
+          ? await this.readSpecsDir(path.join(worktree.path, '.ptah', 'specs'))
+          : null;
         const entry = {
           path: worktree.path,
           branch: branchOrNull(worktree.branch),
@@ -420,6 +591,30 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
     const value: WorktreeTaskFolders = { listed: true, worktrees };
     this.publishWorktrees(root, generation, value);
     return value;
+  }
+
+  /** A delayed inventory must not inspect a replacement directory at a listed path. */
+  private async matchesLinkedCheckout(root: string, main: string): Promise<boolean> {
+    const marker = path.join(root, '.git');
+    try {
+      const pointer = (await this.fs.readFile(marker)).trimEnd();
+      if (!pointer.startsWith('gitdir: ')) return false;
+      const admin = path.resolve(root, pointer.slice(8));
+      const parent = path.dirname(admin);
+      if (path.basename(parent) !== 'worktrees') return false;
+      const common = await pathKey(path.dirname(parent));
+      if (common !== await pathKey(path.join(main, '.git')) && common !== await pathKey(main)) {
+        // The primary checkout may itself have a separate Git directory.
+        const mainPointer = (await this.fs.readFile(path.join(main, '.git'))).trimEnd();
+        if (!mainPointer.startsWith('gitdir: ') ||
+            common !== await pathKey(path.resolve(main, mainPointer.slice(8)))) return false;
+      }
+      const backlink = (await this.fs.readFile(path.join(admin, 'gitdir'))).trimEnd();
+      return await pathKey(path.resolve(admin, backlink)) === await pathKey(marker);
+    } catch {
+      // An unreadable checkout contributes no trusted task folders.
+      return false;
+    }
   }
 
   /**
@@ -595,6 +790,7 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
   private async worktreeListOutput(
     root: string,
     options?: TaskVisibilityCreateOptions,
+    nulDelimited = false,
   ): Promise<string | null> {
     return this.tracePhase(options, 'gitDiscovery', async () => {
       try {
@@ -603,7 +799,7 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
           'gitDiscovery',
           () =>
             this.exec(
-              ['worktree', 'list', '--porcelain'],
+              nulDelimited ? ['worktree', 'list', '--porcelain', '-z'] : ['worktree', 'list', '--porcelain'],
               root,
               this.gitOptions(DEFAULT_GIT_TIMEOUT_MS, options, 'gitDiscovery'),
             ),

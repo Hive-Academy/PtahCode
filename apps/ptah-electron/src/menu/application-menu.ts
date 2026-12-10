@@ -19,6 +19,7 @@ import {
   shell,
   type BrowserWindow,
 } from 'electron';
+import { rememberOpenedTaskWorktree } from '@ptah-extension/vscode-core';
 import type { DependencyContainer } from 'tsyringe';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import type { IWorkspaceLifecycleProvider } from '@ptah-extension/platform-core';
@@ -257,6 +258,7 @@ async function handleOpenFolder(
     const workspaceLifecycle = container.resolve<IWorkspaceLifecycleProvider>(
       PLATFORM_TOKENS.WORKSPACE_LIFECYCLE_PROVIDER,
     );
+    await rememberOpenedTaskWorktree(folderPath);
     workspaceLifecycle.addFolder(folderPath);
   } catch (error) {
     console.error(

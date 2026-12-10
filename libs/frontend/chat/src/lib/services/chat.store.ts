@@ -10,6 +10,7 @@ import type {
   AskUserQuestionRequest,
   AskUserQuestionResponse,
   ChatSessionSummary,
+  SessionOrganizationSummary,
   SdkCompactionCompletePayload,
   SdkSubagentEndedPayload,
   SdkTurnEndedPayload,
@@ -219,6 +220,10 @@ export class ChatStore {
    */
   clearCurrentSession(): void {
     this.sessionManager.clearSession();
+  }
+
+  invalidateTaskLinkRows(stale: ReadonlySet<SessionOrganizationSummary>): void {
+    this.sessionLoader.invalidateTaskLinkRows(stale);
   }
 
   async loadSessions(): Promise<void> {
