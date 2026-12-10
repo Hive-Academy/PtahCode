@@ -152,6 +152,32 @@ it('keeps billing unknown when the account reader rejects', async () => {
   expect(logger.error).toHaveBeenCalledTimes(1);
 });
 
+it('logs a failed native account read only when the open was not cancelled', async () => {
+  const server = new ScriptedAppServer();
+  server.readBillingMode = jest.fn().mockRejectedValue(new Error('App Server exited'));
+  const context = server.context();
+  const home = resolve('synthetic-home');
+
+  // Stopping an open closes its context, which rejects the pending account read.
+  const cancelled = new AbortController();
+  cancelled.abort();
+  const quietLogger = createMockLogger();
+  await expect(
+    resolveBillingMode(home, undefined, quietLogger, context, cancelled.signal),
+  ).resolves.toBe('unknown');
+  expect(quietLogger.error).not.toHaveBeenCalled();
+
+  const logger = createMockLogger();
+  await expect(
+    resolveBillingMode(home, undefined, logger, context, new AbortController().signal),
+  ).resolves.toBe('unknown');
+  expect(logger.error).toHaveBeenCalledTimes(1);
+  expect(logger.error).toHaveBeenCalledWith(
+    '[CodexChatHostPorts] Native billing mode resolution failed.',
+    expect.any(Error),
+  );
+});
+
 const THREAD = SessionId.from('11111111-1111-4111-8111-111111111111');
 const TAB = SessionId.from('22222222-2222-4222-8222-222222222222');
 const CLAUDE_SESSION = SessionId.from('33333333-3333-4333-8333-333333333333');
@@ -312,6 +338,11 @@ class ScriptedAppServer {
   turnId = TURN;
   readonly interrupt = jest.fn(async (_turnId: string) => true);
   readonly close = jest.fn(async () => undefined);
+  readBillingMode?: NonNullable<CodexContext['readBillingMode']>;
+
+  setModel(model: string): void {
+    this.translator.setThreadModel(THREAD, model);
+  }
 
   notify(...notifications: { method: string; params: unknown }[]): void {
     for (const notification of notifications)
@@ -331,6 +362,7 @@ class ScriptedAppServer {
         return turnPermissionLevel;
       },
       listModels: async () => [],
+      readBillingMode: this.readBillingMode,
       events,
       startTurn: async () => {
         this.onTurnStart();
@@ -598,6 +630,30 @@ function codexHarness() {
     },
   };
 }
+
+it('prices Luna tokens in main chat using the billing mode from its App Server', async () => {
+  const h = codexHarness();
+  const stats = jest.fn();
+  h.adapter.setResultStatsCallback(stats);
+  h.server.readBillingMode = jest.fn().mockResolvedValue('api-key');
+  h.server.setModel('gpt-6-luna');
+  h.scriptTurn(TURN, 'hello');
+  try {
+    await h.start();
+    expect(h.server.readBillingMode).toHaveBeenCalledTimes(1);
+    // 12 input tokens and 3 output tokens at Luna's rates, rounded to microdollars.
+    const expected = 0.000003;
+    expect(stats).toHaveBeenCalledWith(expect.objectContaining({
+      turnCost: expected,
+      sessionStats: expect.objectContaining({
+        totalCost: expected,
+        costBasis: 'estimated',
+      }),
+    }));
+  } finally {
+    h.dispose();
+  }
+});
 
 /** Recorded-shape Claude SDK messages for one text turn with usage. */
 const CLAUDE_TURN: readonly SDKMessage[] = JSON.parse(

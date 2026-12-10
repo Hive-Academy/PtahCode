@@ -108,6 +108,17 @@ export interface CodexChatAdapterPorts {
   /** Injectable filesystem lookup for approval containment. Defaults to node realpath. */
   readonly resolveApprovalPath?: (value: string) => Promise<string>;
   readonly info: ProviderInfo;
+  /** Resolve attribution from the App Server that owns the opened thread.
+   * `signal` aborts when the open is cancelled; a read that fails after it
+   * aborted is shutdown fallout, not an account-status failure. */
+  resolveBilling?(
+    context: CodexContext,
+    home: string,
+    signal?: AbortSignal,
+  ): Promise<{
+    readonly billingMode: 'api-key' | 'subscription' | 'unknown';
+    readonly ownerKey?: string;
+  }>;
   /** Throws the host's coded option error for unreviewed keys; strips ambient keys. */
   checkOptions(config: AgentSessionResumeConfig): void;
   /** Build a validated profile from this session (never focused provider state).
@@ -470,6 +481,10 @@ export class CodexChatAdapter implements NativeChatAdapter {
         if (!catalogReady)
           throw new CodexChatAdapterError('ptah-mcp-unavailable', 'open');
       }
+      const billing = (await this.resolveOpeningBilling(
+        context, prepared.profile.normalizedHome, opening.abortController.signal,
+      )) ?? prepared;
+      this.checkOpening(opening, generation);
       const text = config.prompt ?? '';
       const command = !resumeId && consumer === 'chat'
         ? /^\/([a-z][\w:@.-]*)(?=\s|$)/i.exec(text.trimStart())?.[1]
@@ -560,8 +575,8 @@ export class CodexChatAdapter implements NativeChatAdapter {
         scope,
         prepared.profile,
         usageOwner,
-        prepared.billingMode ?? 'unknown',
-        prepared.ownerKey,
+        billing.billingMode ?? 'unknown',
+        billing.ownerKey,
         savedUsage?.messageCount ?? 0,
         lease,
         config.tabId,
@@ -632,6 +647,33 @@ export class CodexChatAdapter implements NativeChatAdapter {
       throw new CodexChatAdapterError('identity-mismatch', 'identity');
     }
     return prepared;
+  }
+
+  private async resolveOpeningBilling(
+    context: CodexContext,
+    home: string,
+    signal: AbortSignal,
+  ) {
+    const { resolveBilling } = this.ports;
+    if (!resolveBilling) return undefined;
+    const cancellation = new CodexChatAdapterError('cancelled', 'open');
+    if (signal.aborted) throw cancellation;
+    let onAbort: () => void = () => undefined;
+    const aborted = new Promise<never>((_resolve, reject) => {
+      onAbort = () => reject(cancellation);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    try {
+      return await Promise.race([
+        aborted,
+        Promise.resolve().then(() => {
+          if (signal.aborted) throw cancellation;
+          return resolveBilling.call(this.ports, context, home, signal);
+        }),
+      ]);
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+    }
   }
 
   private checkOpening(

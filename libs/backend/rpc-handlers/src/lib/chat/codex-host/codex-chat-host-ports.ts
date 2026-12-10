@@ -21,6 +21,7 @@ import {
   CODEX_PTAH_TOOL_TIMEOUT_SEC,
   normalizeCodexWorkspaceKey,
   ptahMcpSessionUrl,
+  type CodexContext,
   type CodexExecutionProfileInput,
   type CodexMcpServer,
   type CodexThreadIdentity,
@@ -65,6 +66,7 @@ export interface CodexChatHostPortsDeps
     sessionId: SessionId,
   ): Promise<CodexThreadIdentity | undefined>;
   readSavedPermissionLevel(workspacePath: string): PermissionLevel;
+  /** Compatibility for contexts without a connection-scoped account read. */
   readonly billingAuth?: Pick<CodexHomeAuthService, 'forHome'>;
   /**
    * Names the owner an API-key home bills, so its usage reaches the spend
@@ -221,11 +223,17 @@ export async function resolveBillingMode(
   home: string,
   auth: CodexChatHostPortsDeps['billingAuth'],
   logger: Pick<CodexChatHostPortsDeps['logger'], 'error'>,
+  context?: CodexContext,
+  signal?: AbortSignal,
 ): Promise<'api-key' | 'subscription' | 'unknown'> {
   try {
+    if (context?.readBillingMode) return await context.readBillingMode();
     return (await auth?.forHome(home).getBillingMode()) ?? 'unknown';
   } catch {
     // degradation-audit: reported - billing falls back to unknown and the failure is logged.
+    // A cancelled open closes its context, which rejects the pending account read;
+    // the adapter discards that result, so it is not an account-status failure.
+    if (signal?.aborted) return 'unknown';
     logger.error(
       '[CodexChatHostPorts] Native billing mode resolution failed.',
       new Error('Codex App Server account status is unavailable.'),
@@ -285,6 +293,15 @@ export function createCodexChatHostPorts(
     metadata: deps.metadata,
     approvals: deps.approvals,
     callbacks: (id, turn) => deps.callbacks(id, turn),
+    async resolveBilling(context, home, signal) {
+      const billingMode = await resolveBillingMode(
+        home, deps.billingAuth, deps.logger, context, signal,
+      );
+      const ownerKey = resolveApiKeyOwnerKey(
+        home, billingMode, deps.codexOwner, deps.logger,
+      );
+      return { billingMode, ...(ownerKey && { ownerKey }) };
+    },
     checkOptions(config) {
       const { rejected } = classifyCodexChatOptions(
         withoutRuntimeConsumer(config),
@@ -591,17 +608,6 @@ export function createCodexChatHostPorts(
             resume.providerId !== profile.providerId)
         )
           throw new Error('Native resume identity mismatch');
-        const billingMode = await resolveBillingMode(
-          profile.normalizedHome,
-          deps.billingAuth,
-          deps.logger,
-        );
-        const ownerKey = resolveApiKeyOwnerKey(
-          profile.normalizedHome,
-          billingMode,
-          deps.codexOwner,
-          deps.logger,
-        );
         const catalogSubject = ptahCredentialSubject;
         const awaitPtahCatalog =
           consumer === 'chat' &&
@@ -630,16 +636,12 @@ export function createCodexChatHostPorts(
               profile,
               resume,
               secrets,
-              billingMode,
-              ...(ownerKey && { ownerKey }),
               ...(awaitPtahCatalog && { awaitPtahCatalog }),
               ...(releasePtahCredential && { releasePtahCredential }),
             }
           : {
               profile,
               resume,
-              billingMode,
-              ...(ownerKey && { ownerKey }),
               ...(awaitPtahCatalog && { awaitPtahCatalog }),
               ...(releasePtahCredential && { releasePtahCredential }),
             };
