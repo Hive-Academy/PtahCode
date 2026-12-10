@@ -683,8 +683,30 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     expect(mockState.commitSetupPair).toHaveBeenCalledWith(null);
     mockState.publishSetup(null, { ...stale, kind: 'invalid', source: 'workspace', cause: 'model-stale' });
     await settle();
+    expect(query(fixture, 'consumer-summary-setup')?.textContent).toContain('retired (model unavailable)');
     expect(query(fixture, 'setup-model-issue')?.textContent).toContain('The workspace model uses retired');
     expect(button(fixture, 'setup-use-workspace')).toBeNull();
+  });
+
+  it('shows the fallback and rejected model on an inherited enhancement route', async () => {
+    const eligibility = makeEligibility();
+    mockState.backgroundEligibility.set({
+      status: 'ready',
+      error: null,
+      data: {
+        ...eligibility,
+        inherited: {
+          ...eligibility.inherited,
+          enhancement: {
+            providerId: 'anthropic', model: 'sonnet', modelSource: 'tier',
+            rejectedModel: 'gpt-6.1-sol',
+          },
+        },
+      },
+    });
+    await settle();
+    expect(query(fixture, 'consumer-summary-enhancement')?.textContent)
+      .toContain('sonnet (gpt-6.1-sol unavailable)');
   });
 
   it('routes the sign-in recovery action without opening the Setup picker', async () => {

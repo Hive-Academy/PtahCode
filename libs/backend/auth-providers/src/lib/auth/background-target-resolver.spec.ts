@@ -69,6 +69,8 @@ function harness(active = 'z-ai') {
     providerId, model, authEnv: { ANTHROPIC_AUTH_TOKEN: 'test-workspace' },
   });
   const profile = {
+    buildProfileForPath: jest.fn(async (_path: string, model: string) =>
+      profileFor(activeProvider.resolveActiveAuthForPath(_path).providerId, model)),
     getSetupCredentialProbe: () => ({
       hasAnthropicApiKey: async () => true,
       isClaudeCliConnected: async () => true,
@@ -160,6 +162,38 @@ describe('BackgroundTargetResolver', () => {
         saved: { provider: null, model: 'setup-kimi', provenance: 'set' },
         target: { providerId: 'kimi-cli', model: 'setup-kimi', modelSource: 'pinned', authSource: 'inherited-workspace' },
       });
+  });
+
+  it('revalidates saved secondary models when switching from Codex to Anthropic', async () => {
+    const { resolver, settings, resolveEffectiveTiers, profile } = harness('openai-codex');
+    const foreignModel = 'gpt-6.1-sol';
+    await settings.writeForPath('provider.apiKey.selectedModel', workspaceRoot, foreignModel);
+    await settings.writeForPath('skills.enhancement.model', workspaceRoot, foreignModel);
+    await settings.writeForPath('authMethod', workspaceRoot, 'apiKey');
+
+    await expect(resolver.resolveSetupTarget(workspaceRoot, { provider: null, model: null }))
+      .resolves.toMatchObject({
+        kind: 'state', state: {
+          kind: 'invalid', cause: 'model-stale', source: 'workspace',
+          provider: 'anthropic', model: foreignModel,
+        },
+      });
+    expect(profile.buildSetupProfile).not.toHaveBeenCalled();
+
+    resolveEffectiveTiers.mockReturnValue({ opus: foreignModel, sonnet: 'sonnet' });
+    await expect(resolver.resolveInheritedTarget('enhancement', workspaceRoot)).resolves.toEqual({
+      providerId: 'anthropic', model: 'sonnet', modelSource: 'tier', rejectedModel: foreignModel,
+    });
+    await expect(resolver.resolveTarget({ ...request, providerId: '', model: foreignModel }))
+      .resolves.toMatchObject({ providerId: 'anthropic', model: 'sonnet', modelSource: 'tier' });
+  });
+
+  it('skips a saved model missing from the pinned provider catalogue', async () => {
+    const { resolver, getCachedModelIds, resolveEffectiveTiers } = harness('kimi-cli');
+    getCachedModelIds.mockReturnValue(['kimi-model']);
+    resolveEffectiveTiers.mockReturnValue({ sonnet: 'kimi-model' });
+    await expect(resolver.resolveTarget({ ...request, providerId: 'kimi-cli' }))
+      .resolves.toMatchObject({ model: 'kimi-model', modelSource: 'tier' });
   });
 
   it('keeps the strict SDK Setup snapshot with the supplied model-only pin', async () => {

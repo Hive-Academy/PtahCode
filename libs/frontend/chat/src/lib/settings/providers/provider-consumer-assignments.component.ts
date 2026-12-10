@@ -211,10 +211,10 @@ const TIMEOUT_DEFAULT_SEC = 120;
                     [class]="cell + (row.followsMain ? ' font-medium' : '')"
                     [attr.aria-disabled]="(row.id === 'setup' ? setupActionsDisabled() : busy()) ? 'true' : null"
                     [attr.aria-label]="
-                      row.name + ': ' + row.resolvedSummary + '. Reassign'
+                       row.name + ': ' + row.cellLabel + '. Reassign'
                     "
                     [attr.aria-expanded]="activeEditId() === row.id"
-                    [title]="row.resolvedSummary"
+                     [title]="row.cellLabel"
                     aria-haspopup="dialog"
                     (click)="toggleEdit(row.id)"
                     [attr.data-testid]="'consumer-edit-' + row.id"

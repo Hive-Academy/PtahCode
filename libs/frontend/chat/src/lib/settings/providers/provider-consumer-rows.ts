@@ -360,7 +360,8 @@ function makeRow(
     readiness?.cause === 'signed-out' && inheritedDecision.dispatchable
       ? activeProvider
       : null;
-  const inheritedModel = model || inherited?.model ||
+  const rejectedModel = (!provider || fallbackProvider) ? inherited?.rejectedModel : undefined;
+  const inheritedModel = (rejectedModel ? inherited?.model : model || inherited?.model) ||
     (inherited?.modelSource === 'runtime-default' ? 'Runtime default' : `Default (${tier} tier)`);
   const inheritedSummary = `Follows main agent → ${activeProvider?.name ?? 'Active provider'} → ${inheritedModel}`;
   const resolvedSummary = fallbackProvider
@@ -401,7 +402,7 @@ function makeRow(
     model,
     fallbackProvider,
     resolvedSummary,
-    cellLabel: resolvedSummary,
+    cellLabel: rejectedModel ? `${resolvedSummary} (${rejectedModel} unavailable)` : resolvedSummary,
     followsMain: !provider,
     tierLabel: model ? 'direct model' : `${tier} tier`,
     providerFieldName: `${name} provider`,
@@ -468,7 +469,7 @@ export function buildConsumerRows(
         ? state.pair
         : state;
   const inheritedSetup = eligibility?.inherited.setup;
-  const effectivePair = followsWorkspace && inheritedSetup
+  const effectivePair = state?.kind === 'unset' && inheritedSetup
     ? { provider: inheritedSetup.providerId, model: inheritedSetup.model }
     : pair;
   const providerName = effectivePair?.provider
@@ -500,7 +501,11 @@ export function buildConsumerRows(
       setupInheritedProvider(state, route),
     ),
     resolvedSummary: summary,
-    cellLabel: summary,
+    cellLabel: state?.kind === 'invalid' && state.cause === 'model-stale'
+      ? `${summary} (model unavailable)`
+      : followsWorkspace && inheritedSetup?.rejectedModel
+        ? `${summary} (${inheritedSetup.rejectedModel} unavailable)`
+        : summary,
     followsMain: followsWorkspace,
     tierLabel: followsWorkspace ? 'Following workspace' : 'direct model',
   };

@@ -16,6 +16,7 @@ export interface BackgroundEligibilityCell {
 export interface InheritedBackgroundTarget {
   readonly providerId: string;
   readonly model: string | null;
+  readonly rejectedModel?: string;
   readonly modelSource: 'pin' | 'tier' | 'workspace' | 'runtime-default';
 }
 

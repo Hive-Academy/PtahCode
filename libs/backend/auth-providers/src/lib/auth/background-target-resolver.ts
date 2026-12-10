@@ -21,6 +21,7 @@ import {
   providerRuntimeFor,
   toBackgroundMatrixProviderId,
   type BackgroundRole,
+  type InheritedBackgroundTarget,
   type SetupPairState,
 } from '@ptah-extension/shared';
 import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
@@ -52,7 +53,7 @@ export class BackgroundTargetResolver implements IBackgroundTargetResolver {
     @inject(SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER)
     private readonly workspace: WorkspaceLlmResolver,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS)
-    private readonly providerModels: Pick<ProviderModelsService, 'getCachedModelIds' | 'resolveActiveProviderId'>,
+    private readonly providerModels: Pick<ProviderModelsService, 'resolveActiveProviderId'>,
     @inject(SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY, { isOptional: true })
     private readonly nativeRunners?: Pick<IBackgroundNativeRunnerRegistry, 'get'>,
   ) {}
@@ -70,9 +71,10 @@ export class BackgroundTargetResolver implements IBackgroundTargetResolver {
     }
 
     const scope = request.scope;
-    const selection = this.workspace.selectBackgroundModel(
+    const { model, modelSource } = this.workspace.selectBackgroundModel(
       providerId, scope, request.workspaceRoot.trim(), request.model,
     );
+    const selection = { model, modelSource };
     this.workspace.assertBackgroundQuota(providerId);
     const matrixProviderId = toBackgroundMatrixProviderId(providerId);
     if (BACKGROUND_ROLE_CELLS[request.role].some(cell => getBackgroundRoleCell(cell, matrixProviderId)?.status === 'deferred')) {
@@ -154,8 +156,7 @@ export class BackgroundTargetResolver implements IBackgroundTargetResolver {
         if (pinnedProvider && !pinnedModel) {
           return state({ kind: 'invalid', ...attempt, cause: 'model-missing' });
         }
-        const catalogue = pinnedModel ? this.providerModels.getCachedModelIds(providerId) : null;
-        const stale = pinnedModel && catalogue !== null && !catalogue.includes(pinnedModel);
+        const stale = pinnedModel && !this.workspace.isBackgroundModelOffered(providerId, pinnedModel);
         if (stale && pinnedProvider) {
           return state({ kind: 'invalid', ...attempt, cause: 'model-stale' });
         }
@@ -229,15 +230,17 @@ export class BackgroundTargetResolver implements IBackgroundTargetResolver {
 
   /** Pair-only preview for eligibility. SDK credentials are built at target resolution. */
   async resolveInheritedTarget(
-    _role: BackgroundRole,
+    role: BackgroundRole,
     workspaceRoot: string | undefined,
     signal?: AbortSignal,
-  ): Promise<Pick<BackgroundRunTarget, 'providerId' | 'model' | 'modelSource'> | null> {
-    const { providerId, model, modelSource } = await this.workspace.selectBackgroundWorkspace(
-      workspaceRoot?.trim() ?? '', 'mainAgent', '', signal,
+  ): Promise<(Pick<BackgroundRunTarget, 'providerId' | 'model' | 'modelSource'> & Pick<InheritedBackgroundTarget, 'rejectedModel'>) | null> {
+    const path = workspaceRoot?.trim() ?? '';
+    const requestedModel = this.workspace.readInheritedRoleModel(role, path);
+    const { providerId, model, modelSource, rejectedModel } = await this.workspace.selectBackgroundWorkspace(
+      path, role === 'enhancement' ? 'lane' : 'mainAgent', requestedModel, signal,
     );
     checkBackgroundSignal(signal);
-    return isKnownProvider(providerId) ? { providerId, model, modelSource } : null;
+    return isKnownProvider(providerId) ? { providerId, model, modelSource, ...(rejectedModel && { rejectedModel }) } : null;
   }
 
   async assertTargetDispatchable(target: BackgroundRunTarget): Promise<void> {
