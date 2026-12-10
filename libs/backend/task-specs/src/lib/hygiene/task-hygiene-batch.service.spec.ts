@@ -63,6 +63,7 @@ function makeHarness(
     token: Symbol('prepared'),
   };
   const port: FakePort = {
+    readBaseCarrier: jest.fn(async (_prepared: PreparedHygieneWorktree, folder: string) => fs.readFile(carrierPath(WORKTREE, folder))),
     resolveBase: jest.fn(async (_openRoot: string) => ({ mainRoot: OPEN, base: 'main', baseSha: 'b'.repeat(40) })),
     // The worktree is a checkout of base: the carriers exist there already.
     prepare: jest.fn(async (_openRoot: string, _stamp: string) => {
@@ -72,7 +73,7 @@ function makeHarness(
       await fs.createDirectory(path.join(WORKTREE, '.ptah', 'specs', 'TASK_2026_010'));
       return prepared;
     }),
-    commit: jest.fn(async (_p: PreparedHygieneWorktree, _paths: readonly string[], _message: string) => ({ commitSha: 'c'.repeat(40) })),
+    commit: jest.fn(async (_p: PreparedHygieneWorktree, _carriers: ReadonlyMap<string, string>, _message: string) => ({ commitSha: 'c'.repeat(40) })),
     abortPrepared: jest.fn(async (_p: PreparedHygieneWorktree) => undefined),
     discardCommitted: jest.fn(async (_t: HygieneBatchTarget) => undefined),
     showCommit: jest.fn(async (_t: HygieneBatchTarget) => ({ files: [{ path: '.ptah/specs/x/task.md', patch: '+x' }], truncated: false })),
@@ -270,7 +271,7 @@ describe('TaskHygieneBatchService.apply', () => {
 
     expect(harness.port.commit).toHaveBeenCalledTimes(1);
     const [, paths, message] = harness.port.commit.mock.calls[0];
-    expect([...paths].sort()).toEqual([
+    expect([...paths.keys()].sort()).toEqual([
       '.ptah/specs/TASK_2026_001/task.md',
       '.ptah/specs/TASK_2026_003/task.md',
     ]);
@@ -613,7 +614,7 @@ describe('TaskHygieneBatchService.restore (0e.9, F9.2)', () => {
     expect(updated.endsWith('Body stays intact.\n')).toBe(true);
     expect(port.commit).toHaveBeenCalledWith(
       expect.anything(),
-      ['.ptah/specs/TASK_2026_050/task.md'],
+      new Map([['.ptah/specs/TASK_2026_050/task.md', updated]]),
       expect.stringContaining('Ptah-Hygiene: TASK_2026_050 restore from=cancelled'),
     );
   });
@@ -1081,7 +1082,7 @@ describe('TaskHygieneBatchService retirement rows (0e.1-0e.4, 0e.10, 0e.11, F9.1
     };
   }
 
-  it('plans strong-merged in_review and weak-merged/superseded/artifacts as cancel+archive, all defaultSelected: false (U-P4-1)', async () => {
+  it.each([false, true])('plans and applies cancelled + archived retirement with an optional strong-merged successor (known=%s)', async (known) => {
     const strongInReview = [
       '---',
       'id: TASK_2026_100',
@@ -1122,6 +1123,7 @@ describe('TaskHygieneBatchService retirement rows (0e.1-0e.4, 0e.10, 0e.11, F9.1
       'created: 2026-11-01T00:00:00.000Z',
       'duplicates:',
       '  - TASK_2026_102',
+      ...(known ? ['  - TASK_2026_100'] : []),
       '---',
       'Successor body.',
       '',
@@ -1227,7 +1229,7 @@ describe('TaskHygieneBatchService retirement rows (0e.1-0e.4, 0e.10, 0e.11, F9.1
     const strongRow = planned.value.rows.find((r) => r.id === 'merged:TASK_2026_100');
     expect(strongRow).toMatchObject({
       kind: 'merged',
-      changes: ['status: in_review → cancelled', '+ archive tag'],
+      changes: ['status: in_review → cancelled', ...(known ? ['+ superseded_by: TASK_2026_105'] : []), '+ archive tag'],
       becomesTerminal: true,
       defaultSelected: false,
       proposedText: null,
@@ -1299,7 +1301,7 @@ describe('TaskHygieneBatchService retirement rows (0e.1-0e.4, 0e.10, 0e.11, F9.1
       expect(strongParsed.task.status).toBe('cancelled');
       expect(strongParsed.task.labels).toEqual(['backend', 'archived']);
       expect(strongParsed.task.archived).toBe(true);
-      expect(strongParsed.task).not.toHaveProperty('supersededBy');
+      expect(strongParsed.task.supersededBy).toBe(known ? 'TASK_2026_105' : undefined);
     }
     expect(strongWritten.endsWith('Review body stays verbatim.\n')).toBe(true);
 
@@ -1321,7 +1323,10 @@ describe('TaskHygieneBatchService retirement rows (0e.1-0e.4, 0e.10, 0e.11, F9.1
     // Trailers record prior status for every retirement row so restore returns it.
     expect(port.commit).toHaveBeenCalledWith(
       expect.anything(),
-      ['.ptah/specs/TASK_2026_100/task.md', '.ptah/specs/TASK_2026_102/task.md'],
+      new Map([
+        ['.ptah/specs/TASK_2026_100/task.md', strongWritten],
+        ['.ptah/specs/TASK_2026_102/task.md', supWritten],
+      ]),
       expect.stringContaining('Ptah-Hygiene: TASK_2026_100 merged from=in_review'),
     );
     expect(port.commit).toHaveBeenCalledWith(
@@ -1394,6 +1399,97 @@ describe('TaskHygieneBatchService retirement rows (0e.1-0e.4, 0e.10, 0e.11, F9.1
         message: expect.stringContaining('non-retired'),
       }),
     ]);
+  });
+
+  it.each([false, true])('retires the whole chain to the surviving successor and replans after merge (reverse=%s)', async (reverse) => {
+    const { fs, service } = makeHarness();
+    const ids = ['TASK_2026_301', 'TASK_2026_302', 'TASK_2026_303'];
+    for (const [i, id] of ids.entries()) {
+      const raw = ['---', `id: ${id}`, 'status: backlog', `title: Task ${i}`,
+        `created: 2026-08-0${i + 1}T00:00:00.000Z`,
+        ...(i ? ['duplicates:', `  - ${ids[i - 1]}`] : []), '---', ''].join('\n');
+      for (const root of [OPEN, WORKTREE]) await fs.writeFile(carrierPath(root, id), raw);
+    }
+    const planned = await service.plan(OPEN);
+    if (!planned.ok) throw new Error('plan failed');
+    const selection = ids.slice(0, 2).map(id => `superseded:${id}`);
+    const applied = await service.apply(OPEN, planned.value.planId, reverse ? selection.reverse() : selection);
+    if (!applied.ok) throw new Error('apply failed');
+    expect(applied.value.applied.map(row => row.taskId).sort()).toEqual(ids.slice(0, 2));
+    expect(applied.value.skipped).toEqual([]);
+    for (const id of ids.slice(0, 2)) {
+      const raw = await fs.readFile(carrierPath(WORKTREE, id));
+      expect(parseTaskFile(id, raw)).toMatchObject({ task: { status: 'cancelled', archived: true, supersededBy: ids[2] } });
+      await fs.writeFile(carrierPath(OPEN, id), raw);
+    }
+    const replanned = await service.plan(OPEN);
+    expect(replanned).toMatchObject({ ok: true, value: { rows: [] } });
+  });
+
+  it.each([false, true])('retires a predecessor to its sole strong-merged successor and replans (reverse=%s)', async reverse => {
+    const predecessor = 'TASK_2026_301';
+    const successor = 'TASK_2026_302';
+    const commit = { shortSha: '1234567', date: '2026-11-10', subject: 'land '+successor, prNumber: 1700, kind: 'implementation' as const };
+    const evidence = evidenceOf([[successor, { taskId: successor, verdict: 'merged', strength: 'strong', commits: [commit], mergedBy: commit }]]);
+    const { fs, service } = makeHarness({ queueCap: 10, hookEnabled: true }, evidence);
+    for (const id of [predecessor, successor]) {
+      const raw = ['---', 'id: ' + id, 'status: backlog', 'title: ' + id,
+        ...(id === successor ? ['duplicates:', '  - ' + predecessor] : []), '---', ''].join('\n');
+      for (const root of [OPEN, WORKTREE]) await fs.writeFile(carrierPath(root, id), raw);
+    }
+    const planned = await service.plan(OPEN);
+    if (!planned.ok) throw new Error('plan failed');
+    const selection = ['superseded:' + predecessor, 'merged:' + successor];
+    const result = await service.apply(OPEN, planned.value.planId, reverse ? selection.reverse() : selection);
+    expect(result).toMatchObject({ ok: true, value: { skipped: [], failed: [], applied: expect.any(Array) } });
+    for (const id of [predecessor, successor]) {
+      const raw = await fs.readFile(carrierPath(WORKTREE, id));
+      expect(parseTaskFile(id, raw)).toMatchObject({
+        task: { status: 'cancelled', archived: true, ...(id === predecessor ? { supersededBy: successor } : {}) },
+      });
+      await fs.writeFile(carrierPath(OPEN, id), raw);
+    }
+    expect(await service.plan(OPEN)).toMatchObject({ ok: true, value: { rows: [] } });
+  });
+
+  it.each([false, true])('defers a sole successor when the predecessor carrier is stale (reverse=%s)', async reverse => {
+    const predecessor = 'TASK_2026_301';
+    const successor = 'TASK_2026_302';
+    const commit = { shortSha: '1234567', date: '2026-11-10', subject: 'land ' + successor, prNumber: 1700, kind: 'implementation' as const };
+    const evidence = evidenceOf([[successor, { taskId: successor, verdict: 'merged', strength: 'strong', commits: [commit], mergedBy: commit }]]);
+    const { fs, port, service } = makeHarness(undefined, evidence);
+    const predecessorRaw = `---\nid: ${predecessor}\nstatus: backlog\ntitle: Predecessor\n---\nOriginal body.\n`;
+    const successorRaw = `---\nid: ${successor}\nstatus: backlog\ntitle: Successor\nduplicates:\n  - ${predecessor}\n---\n`;
+    await fs.writeFile(carrierPath(OPEN, predecessor), predecessorRaw);
+    await fs.writeFile(carrierPath(OPEN, successor), successorRaw);
+    const planned = await service.plan(OPEN);
+    if (!planned.ok) throw new Error('plan failed');
+
+    const editedPredecessor = predecessorRaw.replace('Original body.', 'Edited on base.');
+    await fs.writeFile(carrierPath(WORKTREE, predecessor), editedPredecessor);
+    await fs.writeFile(carrierPath(WORKTREE, successor), successorRaw);
+    const selection = ['superseded:' + predecessor, 'merged:' + successor];
+    const result = await service.apply(OPEN, planned.value.planId, reverse ? selection.reverse() : selection);
+    expect(result).toMatchObject({
+      ok: true,
+      value: {
+        applied: [], failed: [], commitSha: null,
+        skipped: [
+          { taskId: predecessor, reason: 'changed-since-preview', message: expect.stringContaining('differs from the preview') },
+          { taskId: successor, reason: 'changed-since-preview', message: expect.stringContaining(`${predecessor} could not be updated`) },
+        ],
+      },
+    });
+    expect(port.commit).not.toHaveBeenCalled();
+    expect(port.abortPrepared).toHaveBeenCalledTimes(1);
+
+    await fs.writeFile(carrierPath(OPEN, predecessor), editedPredecessor);
+    expect(await service.plan(OPEN)).toMatchObject({
+      ok: true,
+      value: { rows: expect.arrayContaining([
+        expect.objectContaining({ id: 'superseded:' + predecessor, evidence: expect.objectContaining({ supersededBy: successor }) }),
+      ]) },
+    });
   });
 
   it('re-verifies successor and qualifying relation on the prepared base before cancelling (Finding 2)', async () => {
@@ -1480,7 +1576,9 @@ describe('TaskHygieneBatchService retirement rows (0e.1-0e.4, 0e.10, 0e.11, F9.1
 
       port.prepare.mockImplementationOnce(async () => {
         await fs.writeFile(carrierPath(WORKTREE, 'TASK_2026_301'), candidate);
-        await fs.writeFile(carrierPath(WORKTREE, 'TASK_2026_305'), successorWithoutRelation);
+        await fs.writeFile(carrierPath(WORKTREE, 'TASK_2026_305'), successorInOpen);
+        port.readBaseCarrier.mockImplementation(async (_prepared, folder) =>
+          folder === 'TASK_2026_305' ? successorWithoutRelation : candidate);
         return {
           mainRoot: OPEN,
           base: 'main',

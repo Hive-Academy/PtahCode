@@ -69,6 +69,8 @@ export interface DoctorBatchRow {
   taskId: string;
   title: string;
   evidence: DoctorBatchEvidence;
+  /** Explicit successor when a merged row also has successor evidence. */
+  supersededBy?: string;
   /** One token per change, e.g. `strip BOM`, `status: completed → done`. */
   changes: string[];
   /** The row moves the task into `done` or `cancelled`. */
@@ -79,6 +81,35 @@ export interface DoctorBatchRow {
   proposedText: string | null;
   /** Days since the carrier's `updated`/`created`, 0 when unknown. */
   ageDays: number;
+}
+
+/** Effective links for the confirmed selection. Null means the chain is cyclic or contains an unverified edge. */
+export function retirementSuccessors(
+  rows: readonly DoctorBatchRow[],
+  invalidEdges: ReadonlySet<string> = new Set(),
+): Map<string, string | null> {
+  const links = new Map<string, string>();
+  for (const row of rows) {
+    if (!isDoctorBatchRetirementKind(row.kind)) continue;
+    const successor = row.evidence.kind === 'superseded' ? row.evidence.supersededBy : row.supersededBy;
+    // A selected retirement without an outgoing edge remains a durable destination.
+    if (successor) links.set(row.taskId, successor);
+  }
+  const resolved = new Map<string, string | null>();
+  for (const origin of links.keys()) {
+    if (resolved.has(origin)) continue;
+    const visited = new Set<string>();
+    let current = origin;
+    while (links.has(current) && !resolved.has(current) && !visited.has(current)) {
+      visited.add(current);
+      const next = links.get(current);
+      if (!next || invalidEdges.has(current)) break;
+      current = next;
+    }
+    const survivor = links.has(current) ? resolved.get(current) ?? null : current;
+    for (const id of visited) resolved.set(id, survivor);
+  }
+  return resolved;
 }
 
 export interface DoctorBatchPlan {

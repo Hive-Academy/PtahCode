@@ -109,7 +109,7 @@ export interface AdoptFolderInput {
 }
 
 export type AdoptFolderResult =
-  | { success: true; task: TaskSpecSummary }
+  | { success: true; task: TaskSpecSummary; content: string }
   | {
       success: false;
       error: {
@@ -970,21 +970,18 @@ export class TaskWriterService {
         };
       }
 
-      return await this.writeCarrier(
-        root,
-        folderName,
-        renderTaskMd({
-          id: folderName,
-          title: input.title,
-          type: input.type,
-          status: input.status,
-          description: input.description,
-          dependsOn: input.dependsOn,
-          executor: input.executor,
-          statusInferred: input.statusInferred,
-        }),
-        notify,
-      );
+      const content = renderTaskMd({
+        id: folderName,
+        title: input.title,
+        type: input.type,
+        status: input.status,
+        description: input.description,
+        dependsOn: input.dependsOn,
+        executor: input.executor,
+        statusInferred: input.statusInferred,
+      });
+      const written = await this.writeCarrier(root, folderName, content, notify);
+      return written.success ? { ...written, content } : written;
     } catch (error: unknown) {
       this.logger.error(
         '[task-specs] adoptFolder failed',
