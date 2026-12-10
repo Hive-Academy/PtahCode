@@ -80,7 +80,6 @@ function makeHarness(): Harness {
   const transformer = new StreamTransformer(
     logger,
     messageTransformer,
-    {} as AuthEnv,
     modelResolver,
     pricing,
     { notifyAll: jest.fn() } as unknown as SessionMcpStatusCallbackRegistry,

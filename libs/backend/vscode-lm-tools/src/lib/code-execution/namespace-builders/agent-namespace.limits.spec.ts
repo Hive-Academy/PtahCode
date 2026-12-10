@@ -485,6 +485,17 @@ describe('buildAgentNamespace — limits with local evidence (TASK_2026_2405)', 
     });
   });
 
+  it('carries durationMs through compactOutcome() so the health breaker can read it', async () => {
+    const reader = {
+      recentOutcomes: jest.fn(async () => [outcome('grok', { durationMs: 14_000 })]),
+    };
+    const agent = buildAgentNamespace(evidenceDeps({ limits: [grokLimit], reader }));
+
+    const limits = await agent.limits?.([GROK_ROW], { includeLocalEvidence: true });
+
+    expect(present(limits?.[0].localEvidence).recentOutcomes[0]).toMatchObject({ durationMs: 14_000 });
+  });
+
   it('drops another workspace\'s stop record, consistent with the outcome reader\'s own workspace scoping (PR #1680 follow-up)', async () => {
     const reader = { recentOutcomes: jest.fn(async () => []) };
     const agent = buildAgentNamespace(
@@ -650,6 +661,32 @@ describe('buildAgentNamespace — limits with local evidence (TASK_2026_2405)', 
     expect(evidence.pools?.['antigravity/claude-gpt']?.verdict).toBe('at-limit');
     expect(evidence.pools?.['antigravity/gemini']?.verdict).toBe('unknown');
     expect(evidence.lane.verdict).toBe('at-limit');
+  });
+
+  it('FA F1: a model-scoped row reads only its own pool for the verdict', async () => {
+    const base = antigravity(undefined);
+    const scoped: AgentLimitWithEvidence = {
+      ...base,
+      row: { ...ANTIGRAVITY_ROW, model: 'gemini-2.5-pro' } as CliDetectionResult,
+      state: { ...base.state, poolAlternatives: undefined },
+    };
+    const agent = buildAgentNamespace(
+      evidenceDeps({
+        limits: [scoped],
+        reader: {
+          recentOutcomes: jest.fn(async () => [
+            outcome('antigravity', { model: 'claude-sonnet-4-5' }),
+          ]),
+        },
+      }),
+    );
+
+    const limits = await agent.limits?.([scoped.row], { includeLocalEvidence: true });
+
+    const evidence = present(limits?.[0].localEvidence);
+    expect(evidence.lane.verdict).not.toBe('at-limit');
+    expect(evidence.pools?.['antigravity/gemini']).toBeDefined();
+    expect(evidence.pools?.['antigravity/claude-gpt']).toBeUndefined();
   });
 
   it('F3: a near-limit pool does not hide an at-limit pool in the lane verdict', async () => {

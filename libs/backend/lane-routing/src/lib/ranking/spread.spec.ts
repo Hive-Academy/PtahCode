@@ -1,6 +1,6 @@
 import type { LaneLimitState, OutcomeTaskKind } from '@ptah-extension/shared';
 import { CLOSENESS_BAND, TIE_BREAK_STEPS } from '../routing-constants';
-import { toSubagentCandidate, type LaneCandidate } from './candidate.types';
+import { toSubagentCandidate, type LaneCandidate, defaultLaneFacts } from './candidate.types';
 import {
   emptyRotationState,
   lastCandidateId,
@@ -28,7 +28,7 @@ function lane(
     cli: 'codex',
     family: 'codex',
     installed: true,
-    disabled: false,
+    facts: defaultLaneFacts(), disabled: false,
     limitState,
     ...(preferredRank !== undefined ? { preferredRank } : {}),
   };

@@ -92,6 +92,7 @@ import {
   type MockReasoningSettings,
 } from '../../test-utils/mock-settings';
 import { ConfigRpcHandlers } from './config-rpc.handlers';
+import type { ActiveAuthEnvView } from '@ptah-extension/auth-providers-tokens';
 
 // ---------------------------------------------------------------------------
 // Narrow mock surfaces — only what the handler touches
@@ -201,6 +202,8 @@ interface Harness {
   reasoningSettings: MockReasoningSettings;
   /** The object the handler copies for either scope. */
   authEnv: AuthEnv;
+  /** Publish a new active entry (`null` = none), as a provider switch does. */
+  setActiveAuthEnv: (env: AuthEnv | null) => void;
 }
 
 function makeHarness(
@@ -254,6 +257,12 @@ function makeHarness(
   };
 
   const authEnv = opts.authEnv ?? {};
+  let activeAuthEnv: AuthEnv | null = authEnv;
+  const activeAuthView: ActiveAuthEnvView = {
+    get: () => activeAuthEnv,
+    active: () => activeAuthEnv,
+    revision: () => 0,
+  };
   const handlers = new ConfigRpcHandlers(
     logger as unknown as Logger,
     rpcHandler as unknown as import('@ptah-extension/vscode-core').RpcHandler,
@@ -269,7 +278,7 @@ function makeHarness(
     lifecycle as unknown as SessionLifecycleManager,
     null,
     opts.scopeResolver ?? null,
-    authEnv,
+    activeAuthView,
     nativePermissions,
   );
 
@@ -289,6 +298,9 @@ function makeHarness(
     modelSettings,
     reasoningSettings,
     authEnv,
+    setActiveAuthEnv: (env: AuthEnv | null) => {
+      activeAuthEnv = env;
+    },
   };
 }
 
@@ -1605,6 +1617,37 @@ describe('ConfigRpcHandlers', () => {
           expect(args[1]).not.toBe(authEnv);
           expect(args[1]?.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBeUndefined();
           expect(args[1]?.ANTHROPIC_BASE_URL).toBeUndefined();
+        }
+      });
+
+      it('resolves against the active view per request, so a provider switch is visible', async () => {
+        const h = makeHarness({
+          modelSelected: 'haiku',
+          authEnv: { ANTHROPIC_BASE_URL: 'https://first.example' },
+        });
+        h.sdkAdapter.getSupportedModels.mockResolvedValue([]);
+        h.sdkAdapter.getApiModels.mockResolvedValue([]);
+        h.handlers.register();
+        const baseUrls = () =>
+          new Set(
+            h.modelResolver.resolve.mock.calls.map(
+              (args) => args[1]?.ANTHROPIC_BASE_URL,
+            ),
+          );
+
+        await call(h, 'config:models-list', { workspacePath: null });
+        expect(baseUrls()).toEqual(new Set(['https://first.example']));
+
+        h.modelResolver.resolve.mockClear();
+        h.setActiveAuthEnv({ ANTHROPIC_BASE_URL: 'https://second.example' });
+        await call(h, 'config:models-list', { workspacePath: null });
+        expect(baseUrls()).toEqual(new Set(['https://second.example']));
+
+        h.modelResolver.resolve.mockClear();
+        h.setActiveAuthEnv(null);
+        await call(h, 'config:models-list', { workspacePath: null });
+        for (const args of h.modelResolver.resolve.mock.calls) {
+          expect(args[1]).toEqual({});
         }
       });
 

@@ -1,5 +1,6 @@
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
 import type { IAuthSecretsService } from '@ptah-extension/vscode-core';
+import { sharedAmbientEnvSeed } from '@ptah-extension/agent-sdk';
 
 /**
  * Repair a global `authMethod` of `'apiKey'` that has no API key behind it.
@@ -30,7 +31,9 @@ export async function migrateKeylessApiKeyAuthMethod(
   ) {
     return 'none';
   }
-  if (process.env['ANTHROPIC_API_KEY']?.trim()) return 'none';
+  // The startup seed, not live `process.env`: the auth names are scrubbed
+  // from it at startup (D-1).
+  if (sharedAmbientEnvSeed().value('ANTHROPIC_API_KEY')?.trim()) return 'none';
   if (await secrets.hasCredential('apiKey')) return 'none';
   await workspace.setConfiguration('ptah', 'authMethod', 'claudeCli');
   return 'migrated';

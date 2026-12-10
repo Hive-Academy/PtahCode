@@ -1,4 +1,4 @@
-import type { LaneCandidate } from '../ranking/candidate.types';
+import { type LaneCandidate, defaultLaneFacts } from '../ranking/candidate.types';
 import { DECISION_QUESTIONS_PER_CALL } from '../routing-constants';
 import type { ChosenResolution, GateArgs, PhasePlan, PhaseResolution } from './phase-plan';
 import { byStakes, questionGap, stakesOf } from './question-order';
@@ -10,7 +10,7 @@ type GatePhase = GateArgs['phases'][number];
 function lane(id: string): LaneCandidate {
   return {
     kind: 'lane', id, cli: 'codex', family: id,
-    installed: true, disabled: false, limitState: 'confirmed-room',
+    installed: true, facts: defaultLaneFacts(), disabled: false, limitState: 'confirmed-room',
   };
 }
 

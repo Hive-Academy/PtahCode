@@ -102,6 +102,7 @@ function compactOutcome(outcome: LaneOutcomeSummary): LaneLocalOutcome {
     inputTokens: outcome.inputTokens,
     outputTokens: outcome.outputTokens,
     costUsd: outcome.costUsd,
+    durationMs: outcome.durationMs,
     limitWindowKind: outcome.limitWindowKind,
     limitResetAt: outcome.limitResetAt,
   };
@@ -265,13 +266,19 @@ function laneEvidence(
         (stop.stopResetAt !== undefined && stop.stopResetAt > now)),
   );
   const pools = limit.state.poolAlternatives;
+  const providerId =
+    limit.owner?.providerId ??
+    limit.snapshot?.owner.providerId ??
+    limit.row.cli;
+  // A model-scoped row (a spawn naming a model) has no pool alternatives; its
+  // verdict must still read only that model's pool (review finding 1).
+  const scopedPool = modelPoolKeyForModel(
+    providerId,
+    'model' in limit.row && typeof limit.row.model === 'string' ? limit.row.model : undefined,
+  );
   let lane: LaneLimitVerdict;
   let poolVerdicts: Record<string, LaneLimitVerdict> | undefined;
   if (pools && pools.length > 0) {
-    const providerId =
-      limit.owner?.providerId ??
-      limit.snapshot?.owner.providerId ??
-      limit.row.cli;
     poolVerdicts = {};
     for (const pool of pools) {
       poolVerdicts[pool.poolKey] = deriveLaneLimitVerdict({
@@ -288,6 +295,15 @@ function laneEvidence(
     // lane and its pools never disagree.
     const verdicts = poolVerdicts;
     lane = worstLaneLimitVerdict(pools.map((pool) => verdicts[pool.poolKey]));
+  } else if (scopedPool !== undefined) {
+    lane = deriveLaneLimitVerdict({
+      engine: engineOf(limit, now),
+      outcomes: sorted.filter((o) => inPool(providerId, scopedPool, poolModel(o))),
+      stops: stops.filter((s) => inPool(providerId, scopedPool, s.model)),
+      now,
+      windowMs,
+    });
+    poolVerdicts = { [scopedPool]: lane };
   } else {
     lane = deriveLaneLimitVerdict({
       engine: engineOf(limit, now),
@@ -364,7 +380,12 @@ function laneTotals(
 export async function attachLaneEvidence(
   limits: readonly AgentLimitWithEvidence[],
   sources: LaneEvidenceSources,
-  options: { readonly now: number; readonly windowMs?: number },
+  options: {
+    readonly now: number;
+    readonly windowMs?: number;
+    /** `laneHealthBreaker` setting; default true. Off marks every lane. */
+    readonly healthBreakerEnabled?: boolean;
+  },
 ): Promise<AgentLimitWithEvidence[]> {
   const { now } = options;
   const windowMs =
@@ -396,7 +417,13 @@ export async function attachLaneEvidence(
               now,
               windowMs,
             );
-      return { ...limit, localEvidence };
+      return {
+        ...limit,
+        localEvidence,
+        ...(options.healthBreakerEnabled === false && {
+          healthBreakerEnabled: false,
+        }),
+      };
     }),
   );
 }

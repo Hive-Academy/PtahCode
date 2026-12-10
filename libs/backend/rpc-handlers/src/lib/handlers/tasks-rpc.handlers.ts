@@ -1743,10 +1743,11 @@ export class TasksRpcHandlers {
    * write there.
    *
    * Any other path inside an open folder keeps `scope: 'open'`, as before.
-   * Only a path outside every open folder is retried against a fresh worktree
-   * list, for a worktree created after the cached list; a nested path uses the
-   * cached list, which the link resolver refreshes before it names a worktree.
-   * Everything else is refused.
+   * When a path misses the cached worktree list (whether outside or nested
+   * inside an open folder — e.g. a `.claude-worktrees/` worktree created while
+   * the 60 s visibility cache is warm), one fresh registration check runs
+   * before falling through to `scope: 'open'` or refusing the path. Hygiene
+   * worktrees remain excluded from sibling admission.
    *
    * Every workspace-level or bulk method keeps {@link resolveRoot}; routed
    * per-task writes use {@link resolveWriteTaskRoot} (no lexical fallback).
@@ -1768,7 +1769,7 @@ export class TasksRpcHandlers {
     if (target !== null) {
       const match =
         (await this.findSiblingWorktree(target, false)) ??
-        (inside ? null : await this.findSiblingWorktree(target, true));
+        (await this.findSiblingWorktree(target, true));
       if (match) return match;
     }
     if (inside) {

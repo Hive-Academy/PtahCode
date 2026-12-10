@@ -4,7 +4,7 @@
  * Pure: no clock, no I/O, no randomness. The same input returns the same
  * result, and candidate order is the caller's order.
  *
- * A lane matches the first rule that applies: `at-limit`, then `disabled`,
+ * A lane matches the first rule that applies: `at-limit`, then `unhealthy`, then `disabled`,
  * then `not-installed`, required capabilities, then `reviewer-family`.
  * `pruned` is a later ranking cut (Requirement 12.2), not
  * a hard constraint.
@@ -35,6 +35,7 @@ export type ExclusionRule = (typeof EXCLUSION_RULES)[number] | UserRuleExclusion
 /** Rules this filter can emit. `pruned` is intentionally absent. */
 export const HARD_CONSTRAINT_RULES = [
   'at-limit',
+  'unhealthy',
   'disabled',
   'not-installed',
   'missing-capability',
@@ -49,6 +50,7 @@ export type HardConstraintRule = (typeof HARD_CONSTRAINT_RULES)[number];
 export const REVIEW_PHASE_KINDS = [
   'review',
   'document-review',
+  'visual-review',
 ] as const satisfies readonly PhaseKind[];
 
 export const PHASE_EXCLUSION_REASONS = [
@@ -145,6 +147,10 @@ function exclusionRule(
   if (candidate.kind === 'lane') {
     if (candidate.limitState === EXCLUDED_LIMIT_STATE) {
       return 'at-limit';
+    }
+    // The breaker writes `facts.health` only when `laneHealthBreaker` is on.
+    if (candidate.facts.health.state === 'unhealthy') {
+      return 'unhealthy';
     }
     if (candidate.disabled) {
       return 'disabled';

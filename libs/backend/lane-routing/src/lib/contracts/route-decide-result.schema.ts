@@ -33,6 +33,7 @@ export const FALLBACK_CAUSES = [
 ] as const;
 export const EXCLUSION_RULES = [
   'at-limit',
+  'unhealthy',
   'disabled',
   'not-installed',
   'missing-capability',

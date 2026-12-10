@@ -11,6 +11,7 @@ import { CAPABILITY_SEED_ASSET } from '../matrix/seed/capability-seed.asset';
 import { matchSeedToCatalog, type SeedCatalogLane } from '../matrix/seed-catalog-match';
 import { parseSeedDocument } from '../matrix/seed-document';
 import type { PhaseDefinitionReader } from '../phase-definition-reader.port';
+import { defaultLaneFacts } from '../ranking/candidate.types';
 import { emptyRotationState } from '../ranking/rotation.store';
 import { constrainPhase } from '../ranking/hard-constraints';
 import type { RouteCandidateSource, RouteLimitEvidence } from '../route-candidate-source.port';
@@ -1046,7 +1047,7 @@ describe('readCandidateTools', () => {
             cli: 'codex',
             family: 'codex',
             installed: true,
-            disabled: false,
+            facts: defaultLaneFacts(), disabled: false,
             limitState: 'confirmed-room',
           },
           {
@@ -1055,7 +1056,7 @@ describe('readCandidateTools', () => {
             cli: 'grok',
             family: 'grok',
             installed: true,
-            disabled: false,
+            facts: defaultLaneFacts(), disabled: false,
             limitState: 'confirmed-room',
           },
           {
@@ -1064,7 +1065,7 @@ describe('readCandidateTools', () => {
             cli: 'opencode',
             family: 'opencode',
             installed: true,
-            disabled: false,
+            facts: defaultLaneFacts(), disabled: false,
             limitState: 'confirmed-room',
           },
         ],
@@ -1111,6 +1112,7 @@ describe('readCandidateTools', () => {
       family: 'codex',
       installed: true,
       disabled: false,
+      facts: defaultLaneFacts(),
       limitState: 'confirmed-room' as const,
     };
 

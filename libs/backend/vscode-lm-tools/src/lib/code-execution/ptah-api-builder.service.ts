@@ -810,6 +810,22 @@ export class PtahAPIBuilder {
           // matches `resolveLaneOutcomeReader()`'s own root below, so local
           // limit evidence scopes stop records and outcome rows the same way.
           getScopedWorkspaceRoot: () => this.resolveSessionWorkspaceRoot(),
+          // Same key and default as the router's `LaneHealthBreakerSetting`:
+          // only an explicit `false` turns the breaker off.
+          isHealthBreakerEnabled: () => {
+            try {
+              return (
+                this.workspaceProvider.getConfiguration<unknown>(
+                  'ptah',
+                  'agentOrchestration.laneHealthBreaker',
+                ) !== false
+              );
+            } catch {
+              // degradation-audit: optional-capability - unreadable settings keep the
+              // breaker at its default (on), the same as the router.
+              return true;
+            }
+          },
           resolveSessionId: (tabIdOrSessionId: string) => {
             try {
               if (this.liveChatSessions) {

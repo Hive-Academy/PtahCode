@@ -3,7 +3,7 @@ import {
   GateResultSchema,
   type LimitEvidence,
 } from '../contracts/route-decide-result.schema';
-import type { LaneCandidate } from '../ranking/candidate.types';
+import { type LaneCandidate, defaultLaneFacts } from '../ranking/candidate.types';
 import type { UnavailablePhase } from '../ranking/hard-constraints';
 import { assembleGateResult, missingCapabilityLabel } from './assemble-gate';
 import type { GatheredCall } from './gather';
@@ -40,7 +40,7 @@ function makeLane(
     ...(id === 'kimi-cli' ? { ptahCliId: id, displayName: 'Kimi Code' } : {}),
     family: id,
     installed: true,
-    disabled: false,
+    facts: defaultLaneFacts(), disabled: false,
     limitState: 'confirmed-room',
     ...overrides,
   };

@@ -32,6 +32,7 @@ import {
 import { SDK_TOKENS } from '../di/tokens';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
 import type {
+  ActiveAuthEnvView,
   ClaudeAccountRoute,
   ClaudeAccountNamedRoute,
   ClaudeCertifiedLaunchContext,
@@ -396,6 +397,19 @@ const AUTH_FINGERPRINT_SECRET_KEYS: ReadonlySet<keyof AuthEnv> = new Set<
   keyof AuthEnv
 >(['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']);
 
+
+/**
+ * What the service reads while no provider entry is published (before the
+ * first configure, or after a failed or cleared one). It classifies exactly
+ * like the empty carrier did before the view existed.
+ */
+const NO_PUBLISHED_AUTH_ENV: Readonly<AuthEnv> = Object.freeze({});
+
+/** Base URL in the form two envs are compared by (trim, no trailing `/`, lower case). */
+function normalizeBaseUrl(url: string | undefined): string {
+  return (url ?? '').trim().replace(/\/+$/, '').toLowerCase();
+}
+
 /** Short, non-reversible marker for a credential value. */
 function hashSecret(value: string): string {
   return createHash('sha256').update(value).digest('hex').slice(0, 12);
@@ -486,8 +500,8 @@ export class SdkModelService {
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
     @inject(SDK_TOKENS.SDK_MODULE_LOADER)
     private readonly moduleLoader: SdkModuleLoader,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV)
-    private readonly authEnv: AuthEnv,
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW)
+    private readonly activeAuthView: ActiveAuthEnvView,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_MODEL_RESOLVER)
     private readonly modelResolver: IModelResolver,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER)
@@ -502,6 +516,17 @@ export class SdkModelService {
     @inject(PLATFORM_TOKENS.STATE_STORAGE, { isOptional: true })
     private readonly stateStorage?: IStateStorage,
   ) {}
+
+  /**
+   * The env the last successful configure published for the active provider.
+   *
+   * Read per call, so a provider switch is visible here without any
+   * notification wiring. Each read is a frozen snapshot: a later publish
+   * replaces the entry and never mutates a value already read.
+   */
+  private get authEnv(): Readonly<AuthEnv> {
+    return this.activeAuthView.active() ?? NO_PUBLISHED_AUTH_ENV;
+  }
 
   /**
    * Catalog for a named account route. Without a certified launch the catalog
@@ -705,9 +730,13 @@ export class SdkModelService {
    * method and provider, plus every AuthEnv key that changes which catalog
    * comes back.
    *
-   * `this.authEnv` is the process-global env object the auth strategies MUTATE
-   * IN PLACE, so reading it per call is what makes a provider switch visible
-   * here without any notification wiring.
+   * `this.authEnv` is the active provider's published entry, read per call,
+   * so a provider switch is visible here without any notification wiring.
+   * The view's revision is deliberately NOT part of the key. Every value that
+   * changes the answer (base URL, hashed credentials, every tier variable) is
+   * keyed below, so a republish with identical values keeps its catalog and a
+   * return to an earlier provider (A -> B -> A) hits A's catalog again
+   * instead of spawning a probe (TASK_2026_353).
    *
    * `providerId` is in the key even though it never reaches the spawn env,
    * because it changes the ANSWER by a second route: `applyTierMapping` resolves
@@ -721,7 +750,10 @@ export class SdkModelService {
    */
   private authFingerprint(): string {
     const { authMethod, providerId } = this.authProvider.resolveActiveAuth();
-    const parts = [`method=${authMethod}`, `provider=${providerId}`];
+    const parts = [
+      `method=${authMethod}`,
+      `provider=${providerId}`,
+    ];
     for (const key of AUTH_FINGERPRINT_KEYS) {
       const value = this.authEnv[key];
       if (!value) continue;
@@ -991,9 +1023,10 @@ export class SdkModelService {
     if (!isPersistableCatalogKey(key)) return null;
     if (!this.stateStorage) return null;
     const store = this.readPersistedStore();
-    if (!store || !(key in store)) return null;
+    const storeKey = key;
+    if (!store || !(storeKey in store)) return null;
 
-    const parsed = persistedRecordSchema.safeParse(store[key]);
+    const parsed = persistedRecordSchema.safeParse(store[storeKey]);
     if (!parsed.success) {
       // Ignored, not repaired: a partially valid catalog is a wrong answer,
       // while a miss is one fetch. An unstamped entry (an older release's
@@ -1050,8 +1083,9 @@ export class SdkModelService {
     for (const storedKey of Object.keys(next)) {
       if (!isPersistableCatalogKey(storedKey)) delete next[storedKey];
     }
-    delete next[key];
-    next[key] = {
+    const storeKey = key;
+    delete next[storeKey];
+    next[storeKey] = {
       schema: PERSISTED_CATALOG_SCHEMA,
       origin: 'live',
       savedAt: Date.now(),
@@ -1201,9 +1235,9 @@ export class SdkModelService {
   ): Promise<ModelInfo[]> {
     const generation = this.cacheGeneration;
     const { authMethod } = this.authProvider.resolveActiveAuth();
-    // `this.authEnv` is mutated in place by the auth strategies. The cache
-    // key was taken from it in this same tick, so the probe, the tier mapping
-    // and the key describe one identity only if they all read this snapshot.
+    // A publish can replace the active entry between awaits. The cache key
+    // was taken from it in this same tick, so the probe, the tier mapping and
+    // the key describe one identity only if they all read this snapshot.
     const env: AuthEnv = { ...this.authEnv };
 
     this.logger.info('[SdkModelService] Fetching models', {
@@ -1809,8 +1843,20 @@ export class SdkModelService {
    * `SdkQueryOptionsBuilder` uses this to decide whether its model pre-flight
    * can run for free, so it must answer for the auth the next query would run
    * under — not "has any catalog ever been fetched".
+   *
+   * With `forEnv`, also answers `false` when that env targets a different
+   * endpoint than the one the catalog is keyed on (the process-global auth):
+   * a workspace or profile on another provider must not be checked against
+   * this catalog. Compared by normalized `ANTHROPIC_BASE_URL`.
    */
-  hasCachedModels(): boolean {
+  hasCachedModels(forEnv?: Readonly<AuthEnv>): boolean {
+    if (
+      forEnv &&
+      normalizeBaseUrl(forEnv.ANTHROPIC_BASE_URL) !==
+        normalizeBaseUrl(this.authEnv.ANTHROPIC_BASE_URL)
+    ) {
+      return false;
+    }
     const key = this.authFingerprint();
     if (this.memoryCatalog(key)) return true;
     // A persisted catalog is just as free as an in-memory one, and answering

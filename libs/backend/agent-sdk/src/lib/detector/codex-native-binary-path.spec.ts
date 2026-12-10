@@ -36,21 +36,22 @@ describe('resolveCodexNativeBinaryPath', () => {
     }
   });
 
-  it('falls back to the CLI package node_modules root', () => {
-    const platformPkgJsonPath = require.resolve(
-      `@openai/${platformPackage}/package.json`,
+  // Ptah ships no Codex of its own (`.ptah/specs/drop-bundled-codex-sdk/`), so
+  // the installed CLI is the only source. This is the `which codex` path: the
+  // platform package sits in the node_modules next to the CLI shim. The probe
+  // order is deliberately not asserted by index — the earlier
+  // `require.resolve` candidates exist only if some other dependency happens to
+  // pull the Codex packages in, which differs between a developer's
+  // node_modules and CI.
+  it('resolves the platform binary next to a detected CLI shim', () => {
+    const cliDir = path.join(path.sep, 'npm-prefix', 'bin');
+    const detectedCliPath = path.join(
+      cliDir,
+      process.platform === 'win32' ? 'codex.cmd' : 'codex',
     );
-    const platformCandidate = path.join(
-      path.dirname(platformPkgJsonPath),
-      'vendor',
-      triple,
-      'bin',
-      binaryName,
-    );
-    const cliPkgJsonPath = require.resolve('@openai/codex/package.json');
-    const nodeModulesRoot = path.resolve(cliPkgJsonPath, '..', '..', '..');
-    const cliCandidate = path.join(
-      nodeModulesRoot,
+    const expected = path.join(
+      cliDir,
+      'node_modules',
       '@openai',
       platformPackage,
       'vendor',
@@ -58,16 +59,19 @@ describe('resolveCodexNativeBinaryPath', () => {
       'bin',
       binaryName,
     );
-    mockExistsSync
-      .mockReturnValueOnce(false)
-      .mockImplementation((candidate: string) => candidate === cliCandidate);
+    mockExistsSync.mockImplementation(
+      (candidate: string) => candidate === expected,
+    );
 
-    expect(resolveCodexNativeBinaryPath()).toBe(cliCandidate);
-    const probed = mockExistsSync.mock.calls.map(([candidate]) => candidate);
-    expect(probed[0]).toBe(platformCandidate);
-    // The platform package's legacy vendor layout is probed before the CLI
-    // root, so the CLI candidate is found later in the probe order.
-    expect(probed.indexOf(cliCandidate, 1)).toBeGreaterThan(0);
+    expect(resolveCodexNativeBinaryPath(detectedCliPath)).toBe(expected);
+    expect(mockExistsSync.mock.calls.map(([c]) => c)).toContain(expected);
+  });
+
+  it('returns undefined when no candidate exists on disk', () => {
+    mockExistsSync.mockReturnValue(false);
+
+    expect(resolveCodexNativeBinaryPath()).toBeUndefined();
+    expect(mockExistsSync).toHaveBeenCalled();
   });
 
   it('resolves only the direct CLI and platform packages', () => {

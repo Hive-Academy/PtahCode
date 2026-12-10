@@ -15,9 +15,9 @@ import {
   OUTPUT_STYLE_SELECTED_NAME_DEF,
   type WorkspaceScopeResolver,
 } from '@ptah-extension/settings-core';
-import type { OutputStyleEntry } from '@ptah-extension/shared';
+import type { AuthEnv, OutputStyleEntry } from '@ptah-extension/shared';
 
-import type { ClaudeAccountNamedResolvedResourceContext, ClaudeAccountNamedRoute } from '@ptah-extension/auth-providers-tokens';
+import type { ActiveAuthEnvView, ClaudeAccountNamedResolvedResourceContext, ClaudeAccountNamedRoute } from '@ptah-extension/auth-providers-tokens';
 
 import { OutputStyleAccountResourceError } from './output-style-discovery.service';
 import { OutputStyleSessionActivationService } from './output-style-session-activation.service';
@@ -42,6 +42,8 @@ interface Harness {
   service: OutputStyleSessionActivationService;
   discover: jest.Mock;
   warn: jest.Mock;
+  /** Publish a new active entry (`null` = none published), as a configure does. */
+  setActive: (env: AuthEnv | null) => void;
 }
 
 function makeService(options: {
@@ -50,6 +52,8 @@ function makeService(options: {
   styles?: readonly OutputStyleEntry[];
   discoveryThrows?: boolean;
   baseUrl?: string;
+  /** Build the service with no active auth view registered at all. */
+  noView?: boolean;
   scopeResolver?: Pick<WorkspaceScopeResolver, 'read' | 'readForPath'>;
 }): Harness {
   const warn = jest.fn();
@@ -67,18 +71,31 @@ function makeService(options: {
     }),
   };
 
+  let active: AuthEnv | null =
+    options.baseUrl === undefined
+      ? null
+      : { ANTHROPIC_BASE_URL: options.baseUrl };
+  const activeAuthView: ActiveAuthEnvView | undefined = options.noView
+    ? undefined
+    : { get: () => active, active: () => active, revision: () => 0 };
+
   const service = new OutputStyleSessionActivationService(
     logger as never,
     { discover } as never,
     new OutputStyleActivationResolver(),
     settingsStore as never,
     options.scopeResolver as WorkspaceScopeResolver | undefined,
-    options.baseUrl === undefined
-      ? undefined
-      : ({ ANTHROPIC_BASE_URL: options.baseUrl } as never),
+    activeAuthView,
   );
 
-  return { service, discover, warn };
+  return {
+    service,
+    discover,
+    warn,
+    setActive: (env) => {
+      active = env;
+    },
+  };
 }
 
 describe('OutputStyleSessionActivationService.resolveSessionFields', () => {
@@ -278,6 +295,35 @@ describe('OutputStyleSessionActivationService.resolveSessionFields', () => {
       // R3: the two paths are complements of one boolean and must stay
       // physically disjoint all the way to the SDK.
       expect('outputStyleName' in fields).toBe(false);
+    });
+
+    it('follows an active provider switch published after construction', async () => {
+      const { service, setActive } = makeService({
+        selected: 'Terse',
+        styles: [entry({ tier: 'user', body: 'Answer tersely.' })],
+        baseUrl: 'https://api.anthropic.com',
+      });
+      await expect(
+        service.resolveSessionFields({ workspaceRoot: '/repo' }),
+      ).resolves.toEqual({ outputStyleName: 'Terse' });
+
+      setActive({ ANTHROPIC_BASE_URL: LOCALHOST });
+
+      await expect(
+        service.resolveSessionFields({ workspaceRoot: '/repo' }),
+      ).resolves.toEqual({ outputStyleBody: 'Answer tersely.' });
+    });
+
+    it('decides a missing active entry exactly like no auth view', async () => {
+      const styles = [entry({ tier: 'user', body: 'Answer tersely.' })];
+      const missing = makeService({ selected: 'Terse', styles });
+      missing.setActive(null);
+      const noView = makeService({ selected: 'Terse', styles, noView: true });
+
+      const options = { workspaceRoot: '/repo' };
+      expect(await missing.service.resolveSessionFields(options)).toEqual(
+        await noView.service.resolveSessionFields(options),
+      );
     });
 
     it('also matches a literal "localhost" base URL', async () => {

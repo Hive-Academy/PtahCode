@@ -13,7 +13,14 @@
 import 'reflect-metadata';
 import { createResolvedProviderEnv } from '@ptah-extension/shared';
 import { AmbientEnvSeed } from './ambient-env-seed';
-import { composeChildEnv, composeNamedRouteChildEnv } from './compose-child-env';
+import {
+  ambientRoutingNotice,
+  composeChildEnv,
+  composeNamedRouteChildEnv,
+  describeAmbientRouting,
+  resetReportedAmbientRoutesForTests,
+  shouldReportAmbientRouting,
+} from './compose-child-env';
 import { hostEnvAllowlist } from './host-env-allowlist';
 
 const resolvedFor = (
@@ -445,5 +452,52 @@ describe('composeNamedRouteChildEnv', () => {
     const base = { PATH: '/bin' };
     composeNamedRouteChildEnv(base, resolvedFor('p', { A: '1' }), 'linux');
     expect(base).toEqual({ PATH: '/bin' });
+  });
+});
+
+// B15 / D-016: the user's own gateway is reported, never removed.
+describe('ambientRoutingNotice', () => {
+  const gateway = 'https://u:sk-B15-SENTINEL-0123456789@gateway.corp:8443/v1';
+
+  it('fires for a seed-sourced base URL, host only, and does not remove it', () => {
+    const userShell = { ANTHROPIC_BASE_URL: gateway };
+    const seed = seedFrom(userShell);
+    const resolved = resolvedFor('anthropic', {
+      ANTHROPIC_API_KEY: 'sk-ptah-resolved-key',
+    });
+
+    const notice = ambientRoutingNotice(seed, resolved, 'linux');
+    const child = composeChildEnv(userShell, seed, resolved, 'linux');
+
+    expect(notice).toEqual({
+      variable: 'ANTHROPIC_BASE_URL',
+      host: 'gateway.corp',
+      source: 'user-shell',
+    });
+    if (!notice) throw new Error('expected routing notice');
+    resetReportedAmbientRoutesForTests();
+    expect(shouldReportAmbientRouting(notice, 'chat')).toBe(true);
+    expect(shouldReportAmbientRouting(notice, 'chat')).toBe(false);
+    expect(shouldReportAmbientRouting(notice, 'codex lane base')).toBe(true);
+    expect(shouldReportAmbientRouting({ ...notice, host: 'other.example' }, 'chat')).toBe(true);
+    const line = describeAmbientRouting(notice, 'chat');
+    expect(line).toContain('gateway.corp');
+    expect(line).not.toContain('SENTINEL');
+    expect(line).not.toContain('8443');
+    // Non-removing: the child still carries the full value.
+    expect(child['ANTHROPIC_BASE_URL']).toBe(gateway);
+  });
+
+  it('stays silent when the resolution declares its own route', () => {
+    const seed = seedFrom({ ANTHROPIC_BASE_URL: gateway });
+    const resolved = resolvedFor('openrouter', {
+      ANTHROPIC_BASE_URL: 'https://openrouter.ai/api',
+    });
+    expect(ambientRoutingNotice(seed, resolved, 'linux')).toBeNull();
+  });
+
+  it('stays silent when the user exported no base URL', () => {
+    const seed = seedFrom({ ANTHROPIC_API_KEY: 'sk-user-own' });
+    expect(ambientRoutingNotice(seed, resolvedFor('anthropic'), 'linux')).toBeNull();
   });
 });

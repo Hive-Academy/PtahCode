@@ -134,7 +134,6 @@ function createMockSentry(): jest.Mocked<
 function createMockIAuthEnvProvider(): jest.Mocked<
   Pick<
     IAuthEnvProvider,
-    | 'getAuthEnv'
     | 'configureAuthentication'
     | 'clearAuthentication'
     | 'resolveActiveAuth'
@@ -146,7 +145,6 @@ function createMockIAuthEnvProvider(): jest.Mocked<
     .fn()
     .mockReturnValue({ authMethod: 'apiKey', providerId: 'anthropic' });
   return {
-    getAuthEnv: jest.fn().mockReturnValue({}),
     configureAuthentication: jest.fn().mockResolvedValue({
       configured: true,
       details: [],
@@ -385,6 +383,8 @@ interface AdapterHarness {
   sentry: ReturnType<typeof createMockSentry>;
   metadataStore: ReturnType<typeof createMockMetadataStore>;
   authManager: ReturnType<typeof createMockIAuthEnvProvider>;
+  /** What the last configure published; `null` = nothing configured. */
+  activeAuthView: { active: jest.Mock<Readonly<AuthEnv> | null, []> };
   sessionLifecycle: ReturnType<typeof createMockSessionLifecycle>;
   cliDetector: ReturnType<typeof createMockCliDetector>;
   streamTransformer: ReturnType<typeof createMockStreamTransformer>;
@@ -433,6 +433,9 @@ function makeAdapter(
   const sentry = createMockSentry();
   const metadataStore = createMockMetadataStore();
   const authManager = createMockIAuthEnvProvider();
+  const activeAuthView = {
+    active: jest.fn<Readonly<AuthEnv> | null, []>().mockReturnValue(null),
+  };
   const sessionLifecycle = createMockSessionLifecycle();
   const cliDetector = createMockCliDetector();
   const streamTransformer = createMockStreamTransformer();
@@ -478,6 +481,7 @@ function makeAdapter(
     statsOwner,
     historyReader as unknown as SessionHistoryReaderService,
     sessionBudget,
+    activeAuthView,
     {
       getConfig: () => ({
         enabled: true,
@@ -498,6 +502,7 @@ function makeAdapter(
     sentry,
     metadataStore,
     authManager,
+    activeAuthView,
     sessionLifecycle,
     cliDetector,
     streamTransformer,
@@ -1333,7 +1338,7 @@ describe('SdkAgentAdapter', () => {
     it('keeps the shared proxy configured until its stale owner retires', async () => {
       const h = makeAdapter();
       const authEnv = { ANTHROPIC_BASE_URL: 'http://127.0.0.1:8455' };
-      h.authManager.getAuthEnv.mockReturnValue(authEnv);
+      h.activeAuthView.active.mockReturnValue(authEnv);
       await h.adapter.initialize();
       const registry = new SessionRegistry(h.logger as unknown as Logger);
       const record = registry.register('tab_a', {}, new AbortController(), undefined, {
@@ -1367,7 +1372,7 @@ describe('SdkAgentAdapter', () => {
     it('does not wait for an idle session of an unaffected workspace on the shared proxy', async () => {
       const h = makeAdapter();
       const authEnv = { ANTHROPIC_BASE_URL: 'http://127.0.0.1:8455' };
-      h.authManager.getAuthEnv.mockReturnValue(authEnv);
+      h.activeAuthView.active.mockReturnValue(authEnv);
       await h.adapter.initialize();
       const registry = new SessionRegistry(h.logger as unknown as Logger);
       const options = { usageCostSource: 'reported' as const, authEnv };

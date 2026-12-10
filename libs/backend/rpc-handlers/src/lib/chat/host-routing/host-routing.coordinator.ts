@@ -87,6 +87,8 @@ const TURN_TEXT_CAP = 2000;
 const PREVIOUS_TURN_CAP = 800;
 const ASSISTANT_REPLY_CAP = 1500;
 const ROUTED_SCOPE_CAP = 1200;
+/** A delivered reminder roster is ranked again after this long (issue #1734). */
+const ROSTER_TTL_MS = 60_000;
 /** Owner tag of this coordinator's entries in the next-turn reminder queue. */
 const REMINDER_OWNER = 'host-routing';
 const GATE_OWNER = 'host-routing-gate';
@@ -134,6 +136,10 @@ interface TabRoutingState {
   revision: number;
   pendingScope: string | null;
   routedRevision: number | null;
+  /** Epoch ms of the last delivered roster; the roster is stale after `ROSTER_TTL_MS`. */
+  routedAt: number | null;
+  /** Last roster refresh attempt; throttles retries after a failed refresh. */
+  lastRefreshAttemptAt: number | null;
   routedScope: string | null;
   nudgedRevision: number | null;
   attemptedRevision: number | null;
@@ -618,7 +624,22 @@ export class HostRoutingCoordinator {
     settled: boolean,
   ): void {
     const revision = state.revision;
-    if (revision === state.routedRevision) return;
+    let refresh = false;
+    if (revision === state.routedRevision) {
+      // A lane can hit its limit or turn unhealthy after the roster was built:
+      // past the TTL a settled turn ranks the roster again.
+      const stale = state.routedAt === null || Date.now() - state.routedAt >= ROSTER_TTL_MS;
+      if (!settled || !stale) return;
+      // routedRevision stays intact: a failed or gate-blocked refresh leaves the
+      // scope routed (no nudge) and the next settled turn retries.
+      if (
+        state.lastRefreshAttemptAt !== null &&
+        Date.now() - state.lastRefreshAttemptAt < ROSTER_TTL_MS
+      ) {
+        return;
+      }
+      refresh = true;
+    }
     if (settled) {
       this.startPreflight(
         tabId,
@@ -627,6 +648,7 @@ export class HostRoutingCoordinator {
         configGeneration,
         revision,
         conversation,
+        refresh,
       );
       return;
     }
@@ -642,10 +664,12 @@ export class HostRoutingCoordinator {
     configGeneration: number,
     revision: number,
     conversation: ScopeConversation,
+    refresh = false,
   ): void {
     if (state.gate?.blocksPreflight || state.gateTicket !== undefined) return;
     if (state.inFlight?.revision === revision) return;
-    if (state.attemptedRevision === revision) return;
+    if (state.attemptedRevision === revision && !refresh) return;
+    if (refresh) state.lastRefreshAttemptAt = Date.now();
     state.attemptedRevision = revision;
 
     const request = buildPreflightScopeSummary(conversation);
@@ -740,6 +764,7 @@ export class HostRoutingCoordinator {
         return;
       }
       state.routedRevision = revision;
+      state.routedAt = Date.now();
       state.routedScope = outcome.request.slice(0, ROUTED_SCOPE_CAP);
       this.cache?.put(tabId, {
         revision,
@@ -852,6 +877,8 @@ export class HostRoutingCoordinator {
     state.inFlight = null;
     state.attemptedRevision = null;
     state.routedRevision = null;
+    state.routedAt = null;
+    state.lastRefreshAttemptAt = null;
     state.nudgedRevision = null;
   }
 
@@ -914,6 +941,8 @@ export class HostRoutingCoordinator {
       revision: 0,
       pendingScope: null,
       routedRevision: null,
+      routedAt: null,
+      lastRefreshAttemptAt: null,
       routedScope: null,
       nudgedRevision: null,
       attemptedRevision: null,

@@ -22,7 +22,11 @@ export type {
   SkillRankingCallerItem,
   SkillRankingCallerResult,
 } from './lib/decision-model/skill-ranking-caller.types';
-export { ChildSettingRouterService } from './lib/child-session/child-setting-router.service';
+export {
+  ChildSettingRouterService,
+  type ChildSettingRouterSettings,
+} from './lib/child-session/child-setting-router.service';
+export type { ChildModelTier } from './lib/child-session/child-model-tier';
 export type { ChildSettingInput, ChildSettingChoice, ChildSettingRuleId, ChildWorkKind } from './lib/child-session/child-setting-rule';
 export { rankChildSettings } from './lib/child-session/child-setting-rule';
 export type {
@@ -170,6 +174,7 @@ export type {
 } from './lib/lane-model-listing.port';
 export type { RouteCandidateSource, RouteLimitEvidence } from './lib/route-candidate-source.port';
 export { HostRoutingSetting } from './lib/scope/host-routing-setting';
+export { RoutingRulesModelCap } from './lib/scope/routing-rules-model-cap';
 export { DEFAULT_SPAWN_ROUTING_POLICY, SpawnRoutingPolicySetting } from './lib/scope/spawn-routing-policy-setting';
 export {
   classifyByRules,

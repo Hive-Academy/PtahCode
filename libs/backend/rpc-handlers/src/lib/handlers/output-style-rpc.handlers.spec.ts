@@ -71,6 +71,7 @@ import type {
   OutputStyleSaveResult,
   RpcMethodName,
 } from '@ptah-extension/shared';
+import type { ActiveAuthEnvView } from '@ptah-extension/auth-providers-tokens';
 import { RPC_METHOD_NAMES } from '@ptah-extension/shared';
 
 import { RPC_HANDLER_MANIFEST } from '../host-profile';
@@ -167,10 +168,15 @@ function makeHarness(options: HarnessOptions = {}): Harness {
   const fileWriter = new OutputStyleFileWriter(fs, workspace, logger);
   const activation = new OutputStyleActivationResolver();
   const settingsWriter = new ClaudeSettingsWriter(fs, workspace, logger);
-  const authEnv =
+  const active: AuthEnv | null =
     options.baseUrl === undefined
-      ? undefined
-      : ({ ANTHROPIC_BASE_URL: options.baseUrl } as unknown as AuthEnv);
+      ? null
+      : { ANTHROPIC_BASE_URL: options.baseUrl };
+  const activeAuthView: ActiveAuthEnvView = {
+    get: () => active,
+    active: () => active,
+    revision: () => 0,
+  };
 
   const handlers = new OutputStyleRpcHandlers(
     logger,
@@ -181,7 +187,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
     settingsWriter,
     settings,
     undefined,
-    authEnv,
+    activeAuthView,
   );
   handlers.register();
 

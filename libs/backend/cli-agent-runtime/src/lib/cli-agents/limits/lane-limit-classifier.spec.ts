@@ -237,6 +237,40 @@ describe('classifyLaneLimit', () => {
     });
   });
 
+  describe('Kimi 5-hour quota (APIProviderQuotaExhaustedError)', () => {
+    /** Sanitised `turn.ended` error text of the real quota wire turns. */
+    const QUOTA_MESSAGE =
+      "429 You've reached your 5-hour usage limit. Your quota will reset when the current 5-hour window ends. To continue now, purchase extra usage or upgrade your plan: https://www.kimi.com/settings/subscription?tab=quota";
+
+    it('classifies the quota text as the five-hour window, with no reset stated', () => {
+      expect(classify('kimi', QUOTA_MESSAGE)).toEqual({
+        failureKind: 'quota',
+        windowKey: 'five_hour',
+        resetSource: 'error-derived',
+        pattern: 'kimi-5-hour-usage-limit',
+      });
+    });
+
+    it('matches the step-interruption form and the bare error name', () => {
+      expect(
+        classify('kimi', `[provider.api_error] ${QUOTA_MESSAGE}`),
+      ).toMatchObject({ pattern: 'kimi-5-hour-usage-limit', windowKey: 'five_hour' });
+      expect(
+        classify('kimi', 'APIProviderQuotaExhaustedError'),
+      ).toMatchObject({ pattern: 'kimi-5-hour-usage-limit', windowKey: 'five_hour' });
+    });
+
+    it('leaves a generic Kimi 429 without quota wording unclassified', () => {
+      expect(classify('kimi', '429 Too Many Requests')).toBeNull();
+      expect(classify('kimi', 'Error: request failed with status 429')).toBeNull();
+    });
+
+    it('is not matched on another lane', () => {
+      expect(classify('grok', QUOTA_MESSAGE)).toBeNull();
+      expect(classify('antigravity', 'APIProviderQuotaExhaustedError')).toBeNull();
+    });
+  });
+
   describe('F38 — Ollama 429 (provisional)', () => {
     it('classifies a 429 with a limit wording', () => {
       expect(

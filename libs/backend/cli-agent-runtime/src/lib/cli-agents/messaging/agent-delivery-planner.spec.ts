@@ -51,6 +51,18 @@ describe('planAgentDelivery', () => {
     expect(preview.lossDisclosure?.confirmationRequired).toBe(true);
   });
 
+  it('plans queue-next-turn, not interrupt-resume, for a lane with declared deliverables (M5)', () => {
+    const noSteer = { ...caps, messaging: { ...caps.messaging, steer: no } };
+    for (const cli of ['codex', 'claude'] as const) {
+      const preview = planAgentDelivery({
+        agentId, info: { ...info, cli, deliverables: ['report.md'] }, delivery: 'now',
+        effectiveCapabilities: noSteer, hasLiveHandle: true,
+      });
+      expect(preview).toMatchObject({ mode: 'queue-next-turn', supported: true });
+      expect(preview.lossDisclosure).toBeUndefined();
+    }
+  });
+
   it('resumes an idle released session for queue', () => {
     const preview = planAgentDelivery({ agentId, info: { ...info, status: 'completed' }, delivery: 'queue', effectiveCapabilities: caps, hasLiveHandle: false });
     expect(preview).toMatchObject({ mode: 'start-turn', usesResume: true });

@@ -2,16 +2,18 @@
 /**
  * patch-windows-hide-deps.js (postinstall, TASK_2026_625)
  *
- * Three dependencies start Windows console programs with no spawn-options
+ * Two dependencies start Windows console programs with no spawn-options
  * hook. From Electron's console-less main process each such spawn opens a new,
  * VISIBLE console window that flashes open and closed:
  *
- *   - `@openai/codex-sdk`  — `codex exec`, once per agent turn.
  *   - `@cursor/sdk`        — git, the shell tool, ffmpeg and the sandbox probe
  *                            of the local runtime.
  *   - `chrome-launcher`    — `taskkill` in `kill()` on browser close.
  *
- * The SDKs get their `child_process` import pointed at
+ * (`@openai/codex-sdk` was a third one until that dependency was dropped; see
+ * `.ptah/specs/drop-bundled-codex-sdk/`.)
+ *
+ * `@cursor/sdk` gets its `child_process` import pointed at
  * `ptah-windows-hide-child-process.{cjs,mjs}` (copied next to the patched
  * file), which defaults `windowsHide: true` on every spawn. `chrome-launcher`
  * gets the key added to its one `taskkill` call: a blanket default there would
@@ -44,21 +46,6 @@ const SHIM_MJS = `./${SHIM_BASENAME}.mjs`;
 
 /** @type {PackagePatch[]} */
 const PATCHES = [
-  {
-    name: '@openai/codex-sdk',
-    files: [
-      {
-        file: 'dist/index.js',
-        edits: [
-          {
-            from: 'import { spawn } from "child_process";',
-            to: `import { spawn } from "${SHIM_MJS}";`,
-          },
-        ],
-      },
-    ],
-    shimDirs: ['dist'],
-  },
   {
     // Webpack bundle: every chunk reaches `child_process` through the module
     // table in index.js, so the table entries are the only edits.

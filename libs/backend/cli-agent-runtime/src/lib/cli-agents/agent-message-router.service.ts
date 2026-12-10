@@ -45,6 +45,7 @@ import {
 } from './messaging/agent-message-dispatch-journal.port';
 import { classifyContinuationFailureDetail } from './messaging/continuation-failure.classifier';
 import { CLAUDE_INTERRUPT_RESUME_REFUSAL } from './messaging/agent-delivery-planner';
+import { hasUndeliveredDeliverable } from './messaging/lane-deliverables';
 import { resolveEffectiveLaneCapabilities } from './messaging/agent-effective-capabilities';
 
 /**
@@ -60,6 +61,13 @@ import { resolveEffectiveLaneCapabilities } from './messaging/agent-effective-ca
  * it after the next settle.
  */
 export const MAX_PENDING_MESSAGES = 8;
+
+/**
+ * The queued outcome's detail when `delivery:'now'` asked for an interrupt on
+ * a lane that still owes a declared deliverable.
+ */
+export const DELIVERABLE_REPORT_QUEUE_DETAIL =
+  'Queued: this lane is writing a deliverable report; interrupting would discard it.';
 
 /** Record states that no messaging mechanism can serve. */
 export type AgentMessageErrorCode = 'not_found' | 'restored' | 'not_running';
@@ -367,6 +375,19 @@ export class AgentMessageRouter {
         }
       }
       if (turnInFlight && caps.interrupt && caps.continuation && handle?.interrupt) {
+        // A lane that still owes a declared deliverable is never interrupted,
+        // even with `allowPartialTurnLoss: true` (issue #1734 item 9): the
+        // aborted turn's partial work is discarded, and the report the
+        // spawner waits for is exactly what would be lost. Steer (above) is
+        // lossless, so this guard sits only on the interrupt path.
+        if (hasUndeliveredDeliverable(tracked.info)) {
+          this.logger.info('[AgentMessageRouter] Immediate delivery downgraded to queued', {
+            agentId,
+            cli: tracked.info.cli,
+            reason: 'deliverable-report-pending',
+          });
+          return this.queueDeliverableReportLane(tracked, message, messageId, input);
+        }
         if (tracked.info.cli === 'claude' || handle.isRootBusy) {
           this.logger.info('[AgentMessageRouter] Automatic action refused', {
             origin: 'interrupt-resume', sessionId: tracked.info.cliSessionId ?? agentId,
@@ -511,6 +532,24 @@ export class AgentMessageRouter {
       detail:
         `Message ${messageId} is pending at position ${tracked.pendingMessages.length}. Check its status for delivery.`,
     };
+  }
+
+  /**
+   * Park the message for a lane writing a declared deliverable, in place of
+   * the interrupt `delivery:'now'` asked for. The queued outcome is the normal
+   * one; its detail leads with {@link DELIVERABLE_REPORT_QUEUE_DETAIL} so the
+   * caller sees the downgrade happened on purpose, not as a queue-full or a
+   * refusal.
+   */
+  private queueDeliverableReportLane(
+    tracked: MessageRoutableAgent,
+    message: string,
+    messageId: string | undefined,
+    input: RouteTurnInput,
+  ): AgentMessageOutcome {
+    const parked = this.park(tracked, message, messageId, input);
+    if (parked.mode !== 'queue-next-turn') return parked;
+    return { ...parked, detail: `${DELIVERABLE_REPORT_QUEUE_DETAIL} ${parked.detail}` };
   }
 
   /** Queue a message on a paused lane; the outcome carries the Ptah hold text. */

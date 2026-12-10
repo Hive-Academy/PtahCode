@@ -60,6 +60,7 @@ import {
   ALL_TIER_ENV_KEYS,
   AuthRequiredError,
   buildTierCapabilityEnv,
+  sharedAmbientEnvSeed,
 } from '@ptah-extension/agent-sdk';
 import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
 import {
@@ -98,7 +99,9 @@ export async function resolveDirectApiKey(
 ): Promise<string | null> {
   const stored = (await authSecrets.getCredential('apiKey'))?.trim();
   if (stored) return stored;
-  const envKey = process.env['ANTHROPIC_API_KEY']?.trim();
+  // The startup seed, not live `process.env`: the auth names are scrubbed
+  // from it at startup (D-1), and the seed honours a credential removal.
+  const envKey = sharedAmbientEnvSeed().value('ANTHROPIC_API_KEY')?.trim();
   return envKey || null;
 }
 

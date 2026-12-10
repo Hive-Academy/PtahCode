@@ -7,7 +7,7 @@ import {
 import { deriveChoiceEvidence } from '../matrix/choice-evidence';
 import { FAMILY_PROFILE_MODEL, type MatrixProfile, type ValueMatrixCell } from '../matrix/matrix.types';
 import { NEUTRAL_SCORE } from '../routing-constants';
-import type { LaneCandidate } from './candidate.types';
+import { type LaneCandidate, defaultLaneFacts } from './candidate.types';
 import type { ChoiceInput } from './choice.types';
 import { score, type ListedModel, type ScoreCell, type ScoreInput, type ScoreMatrix } from './score';
 
@@ -15,7 +15,7 @@ const NOW = Date.parse('2026-10-15T00:00:00.000Z');
 const AS_OF = new Date(NOW).toISOString();
 const CODEX: LaneCandidate = {
   kind: 'lane', id: 'codex', cli: 'codex', family: 'codex',
-  installed: true, disabled: false, limitState: 'confirmed-room',
+  installed: true, facts: defaultLaneFacts(), disabled: false, limitState: 'confirmed-room',
 };
 
 function runs(count: number, fields: Partial<LaneOutcomeSummary> = {}): LaneOutcomeSummary[] {

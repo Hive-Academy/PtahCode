@@ -16,6 +16,7 @@
  */
 
 import 'reflect-metadata';
+import { fakeProviderEnvResolver } from '../auth/testing/fake-provider-env-resolver';
 import {
   mkdirSync,
   mkdtempSync,
@@ -296,7 +297,7 @@ function makeBuilder(): BuilderWithMerge {
     /* compactionConfig    */ undefined,
     /* compactionHooks     */ undefined,
     /* worktreeHooks       */ undefined,
-    /* authEnv             */ undefined,
+    /* providerEnvResolver */ undefined,
     /* modelService        */ undefined,
   );
   return instance as unknown as BuilderWithMerge;
@@ -524,7 +525,7 @@ describe('SdkQueryOptionsBuilder.build — file checkpointing wiring', () => {
         compactionConfigProvider,
         compactionHookHandler,
         worktreeHookHandler,
-        authEnv,
+        fakeProviderEnvResolver(authEnv),
         modelService,
         memoryPromptInjector,
         postToolUseHookHandler,
@@ -1025,7 +1026,7 @@ describe('SdkQueryOptionsBuilder.build — activityHold forwarded to subagent ho
       },
       noopHooks(),
       noopHooks(),
-      {} as AuthEnv,
+      fakeProviderEnvResolver({} as AuthEnv),
       {
         resolveModelId: jest
           .fn()
@@ -1148,7 +1149,7 @@ describe('SdkQueryOptionsBuilder.build — auto-compact control', () => {
       { getConfig: jest.fn().mockReturnValue(compactionConfig) },
       noopHooks,
       noopHooks,
-      (baseUrl ? { ANTHROPIC_BASE_URL: baseUrl } : {}) as AuthEnv,
+      fakeProviderEnvResolver((baseUrl ? { ANTHROPIC_BASE_URL: baseUrl } : {}) as AuthEnv),
       {
         resolveModelId: jest.fn().mockImplementation((m: string) => m),
         hasCachedModels: jest.fn().mockReturnValue(false),
@@ -1343,7 +1344,7 @@ describe('SdkQueryOptionsBuilder.build — dropped user-tier disclosure', () => 
       },
       noopHooks,
       noopHooks,
-      (baseUrl ? { ANTHROPIC_BASE_URL: baseUrl } : {}) as AuthEnv,
+      fakeProviderEnvResolver((baseUrl ? { ANTHROPIC_BASE_URL: baseUrl } : {}) as AuthEnv),
       {
         resolveModelId: jest.fn().mockImplementation((m: string) => m),
         hasCachedModels: jest.fn().mockReturnValue(false),
@@ -1517,7 +1518,7 @@ describe('SdkQueryOptionsBuilder.buildSystemPrompt — prepend order', () => {
       compactionConfigProvider,
       compactionHookHandler,
       worktreeHookHandler,
-      authEnv,
+      fakeProviderEnvResolver(authEnv),
       modelService,
       injector,
       { createHooks: jest.fn().mockReturnValue({}) },
@@ -1958,7 +1959,9 @@ describe('SdkQueryOptionsBuilder.validateModelAvailability (pre-flight, via buil
       compactionHookHandler,
       worktreeHookHandler,
       // Third-party provider: non-Anthropic base URL triggers model validation.
-      { ANTHROPIC_BASE_URL: 'https://api.kimi.ai/coding/' } as AuthEnv,
+      fakeProviderEnvResolver({
+        ANTHROPIC_BASE_URL: 'https://api.kimi.ai/coding/',
+      } as AuthEnv),
       modelService,
       memoryPromptInjector,
       postToolUseHookHandler,
@@ -2052,6 +2055,29 @@ describe('SdkQueryOptionsBuilder.validateModelAvailability (pre-flight, via buil
     );
   });
 
+  it('asks for the catalog of the SESSION env and does not reject when none applies', async () => {
+    // Global catalog belongs to another provider: hasCachedModels(sessionEnv)
+    // answers false, so a model absent from that catalog must not block start.
+    const modelService = {
+      resolveModelId: jest
+        .fn()
+        .mockImplementation((m: string) => m || 'glm-4.6'),
+      hasCachedModels: jest.fn().mockReturnValue(false),
+      getSupportedModels: jest
+        .fn()
+        .mockResolvedValue([{ value: 'claude-sonnet-4-5' }]),
+    };
+    const builder = makeBuilderWithModelService(modelService);
+
+    await expect(buildWithModel(builder, 'glm-4.6')).resolves.not.toThrow();
+    expect(modelService.hasCachedModels).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ANTHROPIC_BASE_URL: 'https://api.kimi.ai/coding/',
+      }),
+    );
+    expect(modelService.getSupportedModels).not.toHaveBeenCalled();
+  });
+
   it('falls through gracefully when getSupportedModels() throws (never blocks the query)', async () => {
     const modelService = {
       resolveModelId: jest
@@ -2122,7 +2148,7 @@ describe('SdkQueryOptionsBuilder.validateModelAvailability (pre-flight, via buil
       compactionConfigProvider,
       compactionHookHandler,
       worktreeHookHandler,
-      { ANTHROPIC_BASE_URL: 'https://api.anthropic.com' } as AuthEnv,
+      fakeProviderEnvResolver({ ANTHROPIC_BASE_URL: 'https://api.anthropic.com' } as AuthEnv),
       modelService,
       memoryPromptInjector,
       postToolUseHookHandler,
@@ -2267,7 +2293,7 @@ describe('SdkQueryOptionsBuilder.build — permission routing safeParse fallback
       compactionConfigProvider,
       compactionHookHandler,
       worktreeHookHandler,
-      authEnv,
+      fakeProviderEnvResolver(authEnv),
       modelService,
       memoryPromptInjector,
       postToolUseHookHandler,
@@ -2586,7 +2612,7 @@ describe('SdkQueryOptionsBuilder.build — workflows.disabled env injection', ()
       },
       noopHooks,
       noopHooks,
-      {} as AuthEnv, // empty → Anthropic-direct, no model validation
+      fakeProviderEnvResolver({} as AuthEnv), // empty → Anthropic-direct, no model validation
       { resolveModelId: jest.fn().mockImplementation((m: string) => m) },
       {
         buildBlock: jest.fn().mockResolvedValue(''),
@@ -2757,7 +2783,7 @@ describe('SdkQueryOptionsBuilder.createHooks — PostToolUse + UserPromptSubmit 
       compactionConfigProvider,
       compactionHookHandler,
       worktreeHookHandler,
-      authEnv,
+      fakeProviderEnvResolver(authEnv),
       modelService,
       memoryPromptInjector,
       postToolUseHookHandler,
@@ -3352,7 +3378,7 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
       },
       noopHooks,
       noopHooks,
-      {},
+      fakeProviderEnvResolver({}),
       {
         resolveModelId: jest.fn().mockImplementation((m: string) => m),
         hasCachedModels: jest.fn().mockReturnValue(false),

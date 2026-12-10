@@ -895,7 +895,7 @@ describe('named SDK bootstrap and final admission', () => {
     type Args = ConstructorParameters<typeof SdkQueryRunner>;
     const log: Partial<Args[0]> = { warn: jest.fn(), info: jest.fn(), debug: jest.fn(), error: jest.fn() };
     const runner = new SdkQueryRunner(log as Args[0], {} as Args[1], {} as Args[2], {} as Args[3],
-      {} as Args[4], {}, {} as Args[6], {} as Args[7], {} as Args[8]);
+      {} as Args[4], {} as Args[5], {} as Args[6], {} as Args[7], {} as Args[8]);
     const partialQuery: Partial<ReturnType<QueryFunction>> = { accountInfo: jest.fn() };
     const query = partialQuery as ReturnType<QueryFunction>;
     const fn = jest.fn(() => query);
@@ -1110,7 +1110,7 @@ it('builds with the certified named resources and passes the builder prompt to l
     { getQueryFunction: async () => f.queryFn },
     { build },
     {},
-    {},
+    () => null,
     { ...f.runner, accountAdmission: f.admission, accountPersistence: f.persistence },
   );
   try {
@@ -1148,7 +1148,7 @@ describe('SessionQueryExecutor named run without account ports', () => {
     const registry = { register: jest.fn(() => ({ messageQueue: [] })), remove: jest.fn(), recordAbort: jest.fn() };
     const logger = { info: jest.fn(), warn: jest.fn(), debug: jest.fn(), error: jest.fn() };
     const Ctor = SessionQueryExecutor as unknown as new (...args: unknown[]) => SessionQueryExecutor;
-    const executor = new Ctor(logger, registry, {}, {}, moduleLoader, builder, { createUserMessage: jest.fn() }, {},
+    const executor = new Ctor(logger, registry, {}, {}, moduleLoader, builder, { createUserMessage: jest.fn() }, () => null,
       queryRunner);
     const execute = () => executor.executeQuery({ sessionId: 'tab-a', sessionConfig: {
       model: 'claude-sonnet-4-5', tabId: 'tab-a', projectPath,

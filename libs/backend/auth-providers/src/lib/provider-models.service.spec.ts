@@ -6,12 +6,12 @@
  *   - `setModelTier(p, tier, modelId, 'mainAgent')`:
  *     - Persists to the scoped config key (`provider.<p>.mainAgent.modelTier.<tier>`)
  *     - Writes to `process.env[envVar]`
- *     - Writes to the injected `authEnv[envVar]`
+ *     - Writes to the service's `tierEnv[envVar]`
  *
  *   - `setModelTier(p, tier, modelId, 'cliAgent')`:
  *     - Persists to the scoped config key (`provider.<p>.cliAgent.modelTier.<tier>`)
  *     - Does NOT touch `process.env[envVar]`
- *     - Does NOT touch the injected `authEnv[envVar]`
+ *     - Does NOT touch the service's `tierEnv[envVar]`
  *
  *   - `getModelTiers(p, 'mainAgent')` reads from the mainAgent scoped key.
  *     Falls back to the legacy unscoped key (`provider.<p>.modelTier.<tier>`)
@@ -22,11 +22,11 @@
  *
  *   - `clearModelTier(p, tier, 'mainAgent')`:
  *     - Clears the scoped config key
- *     - Removes authEnv[envVar]
+ *     - Removes tierEnv[envVar]
  *
  *   - `clearModelTier(p, tier, 'cliAgent')`:
  *     - Clears the scoped config key
- *     - Does NOT remove authEnv[envVar]
+ *     - Does NOT remove tierEnv[envVar]
  *
  * Source-under-test:
  *   `libs/backend/agent-sdk/src/lib/provider-models.service.ts`
@@ -212,7 +212,6 @@ function makeService(opts: {
 } {
   const logger = createMockLogger();
   const config = createMockConfigManager({ values: opts.configValues });
-  const authEnv: AuthEnv = { ...(opts.authEnv ?? {}) };
   const configValues = opts.configValues ?? {};
   const resolverValues =
     'authMethod' in configValues
@@ -226,9 +225,12 @@ function makeService(opts: {
   const service = new ProviderModelsService(
     logger as unknown as Logger,
     config as unknown as import('@ptah-extension/vscode-core').ConfigManager,
-    authEnv,
     makeActiveProviderResolver(resolverValues),
   );
+  // The service's own tier state (#1715, B14d): read live, and pre-seeded
+  // through the private field the service never reassigns.
+  const authEnv = service['tierEnv'];
+  Object.assign(authEnv, opts.authEnv ?? {});
 
   return { service, config, authEnv, logger };
 }
@@ -550,7 +552,7 @@ describe('ProviderModelsService.setModelTier', () => {
       expect(process.env[ENV_HAIKU]).toBeUndefined();
     });
 
-    it('writes to the injected authEnv', async () => {
+    it('writes to the service tier env', async () => {
       const { service, authEnv } = makeService({});
       await service.setModelTier(PROVIDER, 'haiku', 'kimi-k2', 'mainAgent');
       expect(authEnv[ENV_HAIKU as keyof AuthEnv]).toBe('kimi-k2');
@@ -624,7 +626,7 @@ describe('ProviderModelsService.setModelTier', () => {
       expect(process.env[ENV_HAIKU]).toBeUndefined();
     });
 
-    it('does NOT write to the injected authEnv', async () => {
+    it('does NOT write to the service tier env', async () => {
       const { service, authEnv } = makeService({});
       await service.setModelTier(PROVIDER, 'haiku', 'kimi-k2', 'cliAgent');
       expect(authEnv[ENV_HAIKU as keyof AuthEnv]).toBeUndefined();
@@ -655,6 +657,59 @@ describe('ProviderModelsService.setModelTier', () => {
       expect(mainAgentCalls[0][1]).toBe('model-a');
       expect(cliAgentCalls).toHaveLength(1);
       expect(cliAgentCalls[0][1]).toBe('model-b');
+    });
+  });
+
+  // A direct tier edit must reach the per-scope env cache and the active auth
+  // view the same way applyPersistedTiers does (register.ts wires both to
+  // onTiersApplied): invalidate, then republish the carrier.
+  describe('onTiersApplied after a direct edit', () => {
+    function wireListeners(
+      service: ProviderModelsService,
+      authEnv: AuthEnv,
+    ): { invalidate: jest.Mock; published: AuthEnv[] } {
+      const invalidate = jest.fn();
+      const published: AuthEnv[] = [];
+      service.onTiersApplied(invalidate);
+      service.onTiersApplied(() => published.push({ ...authEnv }));
+      return { invalidate, published };
+    }
+
+    it('saving M2 after M1 invalidates the resolver and publishes M2', async () => {
+      const { service, authEnv } = makeService({});
+      const { invalidate, published } = wireListeners(service, authEnv);
+
+      await service.setModelTier(PROVIDER, 'sonnet', 'model-m1', 'mainAgent');
+      await service.setModelTier(PROVIDER, 'sonnet', 'model-m2', 'mainAgent');
+
+      expect(invalidate).toHaveBeenCalledTimes(2);
+      expect(published.at(-1)?.[ENV_SONNET as keyof AuthEnv]).toBe('model-m2');
+    });
+
+    it('clearing a tier invalidates the resolver and publishes the cleared carrier', async () => {
+      const { service, authEnv } = makeService({});
+      const { invalidate, published } = wireListeners(service, authEnv);
+
+      await service.setModelTier(PROVIDER, 'haiku', 'model-m1', 'mainAgent');
+      await service.clearModelTier(PROVIDER, 'haiku', 'mainAgent');
+
+      expect(invalidate).toHaveBeenCalledTimes(2);
+      expect(published.at(-1)?.[ENV_HAIKU as keyof AuthEnv]).not.toBe(
+        'model-m1',
+      );
+    });
+
+    it('a cliAgent or inactive-provider edit invalidates but leaves the carrier', async () => {
+      const { service, authEnv } = makeService({
+        activeProvider: 'openrouter',
+      });
+      const { invalidate, published } = wireListeners(service, authEnv);
+
+      await service.setModelTier(PROVIDER, 'haiku', 'model-x', 'mainAgent');
+      await service.setModelTier(PROVIDER, 'haiku', 'model-y', 'cliAgent');
+
+      expect(invalidate).toHaveBeenCalledTimes(2);
+      expect(published.at(-1)?.[ENV_HAIKU as keyof AuthEnv]).toBeUndefined();
     });
   });
 });
@@ -1462,8 +1517,7 @@ describe('ProviderModelsService live-catalog tier derivation', () => {
     it('keeps tier preferences for providers with filtered catalogues', () => {
       const { service } = makeService({});
       const read = jest.spyOn(service, 'getCachedModelIds');
-      const expected =
-        getAnthropicProvider('openai-codex')?.defaultTiers?.opus;
+      const expected = getAnthropicProvider('openai-codex')?.defaultTiers?.opus;
       expect(service.resolveEffectiveTiers('openai-codex', {}).opus).toBe(
         expected,
       );
@@ -2050,7 +2104,6 @@ describe('ProviderModelsService.reapplyTiersForWarmedCatalog', () => {
     // successful model list into an RPC failure.
     const logger = createMockLogger();
     const config = createMockConfigManager({ values: {} });
-    const authEnv: AuthEnv = {};
     // An unreadable store fails every lookup, including the stored-value check.
     const unreadable = (): never => {
       throw new Error('settings store unreadable');
@@ -2063,14 +2116,15 @@ describe('ProviderModelsService.reapplyTiersForWarmedCatalog', () => {
     const service = new ProviderModelsService(
       logger as unknown as Logger,
       config as unknown as import('@ptah-extension/vscode-core').ConfigManager,
-      authEnv,
       new ActiveProviderResolver(throwingScope),
     );
 
     expect(() =>
       service.reapplyTiersForWarmedCatalog('openrouter'),
     ).not.toThrow();
-    expect(authEnv.ANTHROPIC_DEFAULT_OPUS_MODEL).toBeUndefined();
+    expect(
+      service.activeTierEnv().ANTHROPIC_DEFAULT_OPUS_MODEL,
+    ).toBeUndefined();
   });
 
   it('replaces a tier preference the warmed catalog retired', async () => {

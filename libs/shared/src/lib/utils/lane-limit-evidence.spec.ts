@@ -154,7 +154,12 @@ describe('deriveLaneLimitVerdict', () => {
     const verdict = derive({
       outcomes: [
         usageLimitOutcome(NOW - 10 * MIN),
-        { verdict: 'unverified', failureClass: null, endedAt: NOW - MIN, model: 'm' },
+        {
+          verdict: 'unverified',
+          failureClass: null,
+          endedAt: NOW - MIN,
+          model: 'm',
+        },
       ],
     });
     expect(verdict.verdict).toBe('unknown');
@@ -162,7 +167,9 @@ describe('deriveLaneLimitVerdict', () => {
   });
 
   it('a passed stopResetAt leaves unknown with expired reset-passed', () => {
-    const verdict = derive({ stops: [usageLimitStop(NOW - 3 * HOUR, NOW - HOUR)] });
+    const verdict = derive({
+      stops: [usageLimitStop(NOW - 3 * HOUR, NOW - HOUR)],
+    });
     expect(verdict).toMatchObject({
       verdict: 'unknown',
       expired: 'reset-passed',
@@ -210,8 +217,18 @@ describe('deriveLaneLimitVerdict', () => {
   it('ignores user stops, auth failures and other stop reasons', () => {
     const verdict = derive({
       outcomes: [
-        { verdict: 'failed', failureClass: 'user-stop', endedAt: NOW - MIN, model: 'm' },
-        { verdict: 'failed', failureClass: 'auth', endedAt: NOW - MIN, model: 'm' },
+        {
+          verdict: 'failed',
+          failureClass: 'user-stop',
+          endedAt: NOW - MIN,
+          model: 'm',
+        },
+        {
+          verdict: 'failed',
+          failureClass: 'auth',
+          endedAt: NOW - MIN,
+          model: 'm',
+        },
       ],
       stops: [
         { stopReason: 'auth', at: NOW - MIN },
@@ -247,7 +264,10 @@ describe('deriveLaneLimitVerdict', () => {
   it('skips non-finite times', () => {
     const verdict = derive({
       outcomes: [usageLimitOutcome(Number.NaN)],
-      stops: [usageLimitStop(Number.NaN), usageLimitStop(NOW - DAY * 2, Number.NaN)],
+      stops: [
+        usageLimitStop(Number.NaN),
+        usageLimitStop(NOW - DAY * 2, Number.NaN),
+      ],
     });
     expect(verdict).toEqual({
       verdict: 'unknown',
@@ -410,7 +430,11 @@ describe('deriveLaneLimitVerdict', () => {
 
     it('R3: engine at-limit with a later engine reset reports the earlier local reset and keeps its basis', () => {
       const verdict = derive({
-        engine: { state: 'at-limit', basis: 'windows', resetsAt: NOW + 5 * HOUR },
+        engine: {
+          state: 'at-limit',
+          basis: 'windows',
+          resetsAt: NOW + 5 * HOUR,
+        },
         stops: [parsedStop(NOW - 5 * MIN, NOW + 2 * HOUR, 'five_hour')],
       });
       expect(verdict).toEqual({
@@ -426,7 +450,11 @@ describe('deriveLaneLimitVerdict', () => {
 
     it('R3: engine at-limit with an earlier engine reset keeps the engine reset', () => {
       const verdict = derive({
-        engine: { state: 'at-limit', basis: 'owner-evidence', resetsAt: NOW + HOUR },
+        engine: {
+          state: 'at-limit',
+          basis: 'owner-evidence',
+          resetsAt: NOW + HOUR,
+        },
         stops: [parsedStop(NOW - 5 * MIN, NOW + 2 * HOUR, 'weekly')],
       });
       expect(verdict).toEqual({
@@ -477,7 +505,11 @@ describe('deriveLaneLimitVerdict', () => {
 
     it('R4: engine at-limit with only a ledger reset is the engine verdict', () => {
       const verdict = derive({
-        engine: { state: 'at-limit', basis: 'windows', resetsAt: NOW + 5 * HOUR },
+        engine: {
+          state: 'at-limit',
+          basis: 'windows',
+          resetsAt: NOW + 5 * HOUR,
+        },
         stops: [ledgerStop(NOW - 5 * MIN, NOW + 2 * HOUR)],
       });
       expect(verdict.resetsAt).toBe(NOW + 5 * HOUR);
@@ -532,8 +564,13 @@ describe('deriveLaneLimitVerdict', () => {
     });
 
     it('a ledger stop reset still blocks an unknown engine (any source)', () => {
-      const verdict = derive({ stops: [ledgerStop(NOW - 5 * MIN, NOW + HOUR)] });
-      expect(verdict).toMatchObject({ verdict: 'at-limit', resetsAt: NOW + HOUR });
+      const verdict = derive({
+        stops: [ledgerStop(NOW - 5 * MIN, NOW + HOUR)],
+      });
+      expect(verdict).toMatchObject({
+        verdict: 'at-limit',
+        resetsAt: NOW + HOUR,
+      });
     });
 
     it('Requirement 6: an outcome row older than the window that still blocks is not counted', () => {
@@ -597,7 +634,10 @@ describe('deriveLaneLimitVerdict', () => {
           parsedStop(NOW - 10 * MIN, NOW + 3 * DAY, 'weekly'),
         ],
       });
-      expect(verdict).toMatchObject({ resetsAt: NOW + 3 * DAY, windowKind: 'weekly' });
+      expect(verdict).toMatchObject({
+        resetsAt: NOW + 3 * DAY,
+        windowKind: 'weekly',
+      });
     });
 
     it('the estimated branch takes windowKind from the newest active signal', () => {
@@ -615,9 +655,12 @@ describe('deriveLaneLimitVerdict', () => {
     });
 
     it('no windowKind when the record names none', () => {
-      expect(derive({ stops: [usageLimitStop(NOW - 5 * MIN)] }).windowKind).toBeUndefined();
       expect(
-        derive({ outcomes: [parsedOutcome(NOW - 5 * MIN, NOW + HOUR)] }).windowKind,
+        derive({ stops: [usageLimitStop(NOW - 5 * MIN)] }).windowKind,
+      ).toBeUndefined();
+      expect(
+        derive({ outcomes: [parsedOutcome(NOW - 5 * MIN, NOW + HOUR)] })
+          .windowKind,
       ).toBeUndefined();
     });
 
@@ -664,7 +707,9 @@ describe('currentLaneLimitVerdict (PR #1680 review)', () => {
   describe('D5: an estimated verdict re-read later', () => {
     // Derived from a failure 10 minutes before NOW: estimated reset at +5 min.
     const estimated = derive({
-      stops: [{ ...usageLimitStop(NOW - 10 * MIN), stopWindowKind: 'five_hour' }],
+      stops: [
+        { ...usageLimitStop(NOW - 10 * MIN), stopWindowKind: 'five_hour' },
+      ],
     });
 
     it('inside the block with the estimate behind now: still at-limit, resetsAt clamped to now', () => {
@@ -688,7 +733,9 @@ describe('currentLaneLimitVerdict (PR #1680 review)', () => {
       // The same answer deriveLaneLimitVerdict gives at that time.
       expect(
         derive({
-          stops: [{ ...usageLimitStop(NOW - 10 * MIN), stopWindowKind: 'five_hour' }],
+          stops: [
+            { ...usageLimitStop(NOW - 10 * MIN), stopWindowKind: 'five_hour' },
+          ],
           now: later,
         }),
       ).toMatchObject({ verdict: 'unknown', expired: 'block-elapsed' });
@@ -696,8 +743,12 @@ describe('currentLaneLimitVerdict (PR #1680 review)', () => {
 
     it('the block boundary is inclusive (<=)', () => {
       const atBoundary = NOW - 10 * MIN + RECENT_FAILURE_BLOCK_MS;
-      expect(currentLaneLimitVerdict(estimated, atBoundary).expired).toBe('block-elapsed');
-      expect(currentLaneLimitVerdict(estimated, atBoundary - 1).verdict).toBe('at-limit');
+      expect(currentLaneLimitVerdict(estimated, atBoundary).expired).toBe(
+        'block-elapsed',
+      );
+      expect(currentLaneLimitVerdict(estimated, atBoundary - 1).verdict).toBe(
+        'at-limit',
+      );
     });
   });
 
@@ -720,14 +771,22 @@ describe('currentLaneLimitVerdict (PR #1680 review)', () => {
 });
 
 describe('worstLaneLimitVerdict', () => {
-  const verdict = (state: LaneLimitState, basis: LaneLimitVerdict['basis'] = 'windows'): LaneLimitVerdict => ({
+  const verdict = (
+    state: LaneLimitState,
+    basis: LaneLimitVerdict['basis'] = 'windows',
+  ): LaneLimitVerdict => ({
     verdict: state,
     basis,
     usageLimitFailures: 0,
   });
 
   it('orders at-limit > near-limit > unknown > confirmed-room', () => {
-    const order: LaneLimitState[] = ['confirmed-room', 'unknown', 'near-limit', 'at-limit'];
+    const order: LaneLimitState[] = [
+      'confirmed-room',
+      'unknown',
+      'near-limit',
+      'at-limit',
+    ];
     for (let low = 0; low < order.length; low += 1) {
       for (let high = low + 1; high < order.length; high += 1) {
         const a = verdict(order[low]);
@@ -747,7 +806,9 @@ describe('worstLaneLimitVerdict', () => {
 
   it('rolls a pooled lane up: a recent-failure pool beats a near-limit pool (F3)', () => {
     const claudeGpt = verdict('near-limit', 'windows');
-    const gemini = derive({ outcomes: [usageLimitOutcome(NOW - 5 * MIN, 'gemini')] });
+    const gemini = derive({
+      outcomes: [usageLimitOutcome(NOW - 5 * MIN, 'gemini')],
+    });
     expect(worstLaneLimitVerdict([claudeGpt, gemini])).toBe(gemini);
   });
 

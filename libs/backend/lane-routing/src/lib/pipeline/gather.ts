@@ -60,7 +60,7 @@ import {
   NEUTRAL_SCORE,
   RECENT_USAGE_LIMIT_WINDOW_MS,
 } from '../routing-constants';
-import { applyRecentLimits } from './recent-limit';
+import { applyLaneHealth, applyRecentLimits } from './recent-limit';
 import {
   readCandidateToolsIncremental,
   sanitizeGatherReason,
@@ -133,6 +133,10 @@ export async function gatherRouteCall(input: {
   readonly source: RouteCandidateSource;
   readonly listing: LaneModelListing | undefined;
   readonly choice?: boolean;
+  /** `burnRatePenalty` setting; default true (D8). Off drops `facts.burn` from every lane. */
+  readonly burnRatePenalty?: boolean;
+  /** `laneHealthBreaker` setting; default true. Off leaves every lane healthy. */
+  readonly laneHealthBreaker?: boolean;
   readonly catalog?: Pick<LaneCatalogSnapshotReader, 'get'> & LaneCatalogRefresher;
   readonly matrix: RouteMatrix;
   readonly rotation: RouteRotation;
@@ -288,10 +292,21 @@ export async function gatherRouteCall(input: {
     recentPromise,
   ]);
 
-  const lanes = applyRecentLimits(
-    rowSnapshot.map((row) => toLaneCandidate(row, limits.map, limits.evidence)),
+  const burnOn = input.burnRatePenalty ?? true;
+  const lanes = applyLaneHealth(
+    applyRecentLimits(
+      rowSnapshot.map((row) => {
+        const lane = toLaneCandidate(row, limits.map, limits.evidence, input.nowMs);
+        if (burnOn || lane.facts.burn === undefined) return lane;
+        const { burn: _burn, ...facts } = lane.facts;
+        return { ...lane, facts };
+      }),
+      recentInputs,
+      input.nowMs,
+    ),
     recentInputs,
     input.nowMs,
+    input.laneHealthBreaker ?? true,
   );
 
   const catalogReason = diagnoseCatalog(loadedMatrix, lanes, listed.byLaneId);

@@ -4,7 +4,6 @@ import {
   SessionId,
   HarnessStreamId,
   WizardPhaseId,
-  AuthEnv,
   type BackgroundTasksSnapshotEvent,
 } from '@ptah-extension/shared';
 import {
@@ -182,8 +181,6 @@ export class SdkMessageTransformer implements TransformerState {
 
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV)
-    private readonly authEnv: AuthEnv,
     @inject(TOKENS.SUBAGENT_REGISTRY_SERVICE)
     private readonly subagentRegistry: SubagentRegistryService,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_MODEL_RESOLVER)
@@ -223,7 +220,6 @@ export class SdkMessageTransformer implements TransformerState {
   createIsolated(): SdkMessageTransformer {
     const isolated = new SdkMessageTransformer(
       this.logger,
-      this.authEnv,
       this.subagentRegistry,
       this.modelResolver,
       this.sessionLifecycle,

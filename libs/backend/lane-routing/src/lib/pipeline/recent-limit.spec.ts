@@ -1,8 +1,9 @@
 import { RECENT_FAILURE_BLOCK_MS } from '@ptah-extension/shared';
-import type { LaneCandidate } from '../ranking/candidate.types';
+import { type LaneCandidate, defaultLaneFacts } from '../ranking/candidate.types';
 import { antigravityLimits } from './model-pool.test-support';
 import { laneForModel } from './phase-pool';
-import { applyRecentLimits, recentLimitOf } from './recent-limit';
+import type { RouteRecentLimitInputs } from '../route-candidate-source.port';
+import { applyLaneHealth, applyRecentLimits, recentLimitOf } from './recent-limit';
 
 const NOW = 100 * 60 * 60_000;
 const MIN = 60_000;
@@ -10,7 +11,7 @@ const failure = (ago: number) => ({ verdict: 'failed' as const, failureClass: 'u
 const success = (ago: number) => ({ verdict: 'delivered' as const, failureClass: null, endedAt: NOW - ago, model: 'm' });
 
 function lane(id: string, limitState: LaneCandidate['limitState']): LaneCandidate {
-  return { kind: 'lane', id, cli: 'grok', family: 'xai', installed: true, disabled: false, limitState };
+  return { kind: 'lane', id, cli: 'grok', family: 'xai', installed: true, facts: defaultLaneFacts(), disabled: false, limitState };
 }
 
 describe('recentLimitOf (R21)', () => {
@@ -127,5 +128,75 @@ describe('laneForModel keeps the recent usage-limit failure (PR #1684 review)', 
   it('keeps a full pool at-limit', () => {
     const recent = { ...pooled, recentLimit: { usageLimitFailures: 1 } };
     expect(laneForModel(recent, 'claude-sonnet-4-6').limitState).toBe('at-limit');
+  });
+});
+
+describe('laneForModel keeps a pool at-limit from local evidence (issue #1734 FA F2)', () => {
+  it('reads the adapter pool state, not a bare re-classification, and syncs facts', () => {
+    const base = antigravityLimits(10).modelLimits;
+    if (base === undefined) throw new Error('fixture has pools');
+    const modelLimits = {
+      ...base,
+      pools: base.pools.map((pool) => (pool.key === 'antigravity/gemini' ? { ...pool, state: 'at-limit' as const } : pool)),
+    };
+    const pooled: LaneCandidate = { ...lane('antigravity', 'confirmed-room'), cli: 'antigravity', modelLimits };
+    const seen = laneForModel(pooled, 'gemini-3-pro');
+    expect(seen.limitState).toBe('at-limit');
+    expect(seen.facts.limitState).toBe('at-limit');
+  });
+});
+
+describe('laneForModel with no pool for the model (R2 N1)', () => {
+  it('reads the worst pool state for lane-default and unmapped models', () => {
+    const base = antigravityLimits(10).modelLimits;
+    if (base === undefined) throw new Error('fixture has pools');
+    const modelLimits = {
+      ...base,
+      pools: base.pools.map((pool) => ({ ...pool, state: pool.key === 'antigravity/claude-gpt' ? ('at-limit' as const) : ('confirmed-room' as const) })),
+    };
+    const pooled: LaneCandidate = { ...lane('antigravity', 'at-limit'), cli: 'antigravity', modelLimits };
+    for (const model of ['lane-default', 'o3-mini']) {
+      const seen = laneForModel(pooled, model);
+      expect(seen.limitState).toBe('at-limit');
+      expect(seen.facts.limitState).toBe('at-limit');
+    }
+  });
+});
+
+describe('applyLaneHealth (TASK_2026_2430)', () => {
+  const crash = (ago: number) => ({
+    verdict: 'failed' as const, failureClass: 'crash' as const, endedAt: NOW - ago, model: 'm', durationMs: 5_000,
+  });
+  const fast = (ago: number) => ({
+    verdict: 'no-deliverable' as const, failureClass: null, endedAt: NOW - ago, model: 'm', durationMs: 10_000,
+  });
+  const slow = (ago: number) => ({
+    verdict: 'no-deliverable' as const, failureClass: null, endedAt: NOW - ago, model: 'm',
+  });
+  const inputs = (outcomes: RouteRecentLimitInputs['outcomes']) =>
+    new Map([['grok', { outcomes, stops: [] }]]);
+
+  it('marks the lane unhealthy after three consecutive fast failures and keeps other fields', () => {
+    const base = lane('grok', 'confirmed-room');
+    const [out] = applyLaneHealth([base], inputs([fast(MIN), crash(2 * MIN), fast(3 * MIN)]), NOW, true);
+    expect(out.facts.health).toMatchObject({ state: 'unhealthy', failures: 3 });
+    expect(out.limitState).toBe('confirmed-room');
+    expect(base.facts.health.state).toBe('healthy');
+  });
+
+  it('returns the same object when the breaker is off, inputs are null or the lane has no rows', () => {
+    const base = lane('grok', 'confirmed-room');
+    const rows = inputs([fast(MIN), fast(2 * MIN), fast(3 * MIN)]);
+    expect(applyLaneHealth([base], rows, NOW, false)[0]).toBe(base);
+    expect(applyLaneHealth([base], null, NOW, true)[0]).toBe(base);
+    expect(applyLaneHealth([lane('other', 'unknown')], rows, NOW, true)[0].facts.health.state).toBe('healthy');
+  });
+
+  it('does not count slow failures, a delivered run ends the streak, and the cooldown expires', () => {
+    const base = lane('grok', 'confirmed-room');
+    expect(applyLaneHealth([base], inputs([slow(MIN), slow(2 * MIN), slow(3 * MIN)]), NOW, true)[0]).toBe(base);
+    const delivered = { verdict: 'delivered' as const, failureClass: null, endedAt: NOW - MIN, model: 'm', durationMs: 9_000 };
+    expect(applyLaneHealth([base], inputs([delivered, fast(2 * MIN), fast(3 * MIN), fast(4 * MIN)]), NOW, true)[0].facts.health.state).toBe('healthy');
+    expect(applyLaneHealth([base], inputs([fast(20 * MIN), fast(21 * MIN), fast(22 * MIN)]), NOW, true)[0].facts.health.state).toBe('healthy');
   });
 });

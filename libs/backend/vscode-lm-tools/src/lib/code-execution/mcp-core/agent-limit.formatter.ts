@@ -29,6 +29,7 @@ import {
   findAgentLimit,
   hasNoUsageSource,
   laneBlock,
+  laneHealthBlock,
   ownerLimitEvidence,
   reasonText,
   resetPhrase,
@@ -47,6 +48,7 @@ export {
   effectiveLaneState,
   findAgentLimit,
   laneBlock,
+  laneHealthBlock,
   rowName,
   spawnRequestTarget,
   targetRowKey,
@@ -98,8 +100,11 @@ export function formatLimitColumn(limit: AgentLimit, now = Date.now()): string {
 
 export function formatLimitStatusLines(limit: AgentLimit, now = Date.now()): readonly string[] {
   const source = readingSourceText(limit, now);
+  const health = laneHealthBlock(limit, now);
+  // Health is lane-wide, so it follows every line, beside any AT LIMIT text.
+  const unhealthy = health ? ` · ${blockedColumn(health)}` : '';
   const pools = limit.state.poolAlternatives;
-  if (!pools) return [formatLimitColumnBase(limit, now) + source];
+  if (!pools) return [formatLimitColumnBase(limit, now) + unhealthy + source];
 
   return pools.map((pool) => {
     const scoped = { ...limit, state: pool };
@@ -108,7 +113,7 @@ export function formatLimitStatusLines(limit: AgentLimit, now = Date.now()): rea
     const reset = effectiveLaneState(scoped, now) === 'at-limit' || resets.length === 0
       ? ''
       : ' (' + resets.join('; ') + ')';
-    return pool.label + ': ' + state + reset + source;
+    return pool.label + ': ' + state + reset + unhealthy + source;
   });
 }
 
@@ -379,8 +384,20 @@ function alternativeLine(limit: AgentLimit, now: number, pool?: LanePoolState): 
   if (effectiveLaneState(limit, now) === 'unknown' && windows.length > 0) {
     parts.unshift(`not confirmed: ${unknownCause(limit)}`);
   }
+  // A spawn of an unhealthy lane is refused, so say so beside its limit data.
+  const unhealthy = laneHealthBlock(limit, now);
+  if (unhealthy) parts.unshift(`UNHEALTHY (${unhealthy.detail}), a spawn is refused unless forced`);
   const name = pool ? rowName(limit) + ' · ' + pool.label : rowName(limit);
   return `- ${name}: ${parts.join('. ')}`;
+}
+
+/**
+ * The group an alternative is listed under. An unhealthy lane with room is
+ * refused by the spawn gate, so it never reads as confirmed room.
+ */
+function alternativeState(limit: AgentLimit, now: number): LaneLimitState {
+  const state = effectiveLaneState(limit, now);
+  return state === 'confirmed-room' && laneHealthBlock(limit, now) ? 'at-limit' : state;
 }
 
 const NO_LANES_GROUPS = [
@@ -411,8 +428,8 @@ export function formatAlternatives(
       const pools = limit.state.poolAlternatives;
       return pools?.map((pool) => {
         const scoped = { ...limit, state: pool };
-        return { limit: scoped, pool, state: effectiveLaneState(scoped, now) };
-      }) ?? [{ limit, pool: undefined, state: effectiveLaneState(limit, now) }];
+        return { limit: scoped, pool, state: alternativeState(scoped, now) };
+      }) ?? [{ limit, pool: undefined, state: alternativeState(limit, now) }];
     }),
   );
   const who = hasTarget ? 'other lane' : 'lane';
@@ -535,6 +552,10 @@ export function formatSpawnLimitBlock(
     notice = estimateNote(limit, now);
   }
   if (notice) lines.push(notice);
+  const unhealthy = laneHealthBlock(limit, now);
+  if (unhealthy) {
+    lines.push(`> WARNING: ${rowName(limit)} is unhealthy (${unhealthy.detail}). ${outcome}`);
+  }
   if (!block && limit.state.state === 'unknown') {
     lines.push(
       `> Note: limit state unknown (${unknownCause(limit)}); ${attempted ? 'attempted' : 'spawned'} without a limit check.`,

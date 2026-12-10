@@ -57,7 +57,16 @@ function parseArgs(argv) {
 
 function loadSanitizerModule() {
   const createJiti = require('jiti');
-  const jiti = createJiti(__filename, { interopDefault: true });
+  // The sanitizer's log redactor imports `@ptah-extension/shared` (#1715,
+  // B15). Without a build there is no package to resolve, so point the
+  // alias at the source, as `scripts/dev/seed-lane-outcomes.mjs` does.
+  const alias = {
+    '@ptah-extension/shared': path.resolve(
+      __dirname,
+      '../../../libs/shared/src/index.ts',
+    ),
+  };
+  const jiti = createJiti(__filename, { interopDefault: true, alias });
   const sanitizerPath = path.resolve(
     __dirname,
     '../src/replay/scenario-sanitizer.ts',

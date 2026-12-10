@@ -15,7 +15,7 @@ import 'reflect-metadata';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { AuthEnv } from '@ptah-extension/shared';
+import type { ActiveAuthEnvView } from '@ptah-extension/auth-providers-tokens';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import type { Logger } from '@ptah-extension/vscode-core';
 
@@ -170,7 +170,7 @@ describe('SessionHistoryReaderService.readCarryOverTranscript', () => {
       {} as SessionReplayService,
       new HistoryEventFactory(),
       {} as IModelResolver,
-      {} as AuthEnv,
+      { get: () => null, active: () => null, revision: () => 0 } satisfies ActiveAuthEnvView,
       {} as IPricingProvider,
       new LiveUsageTracker(),
       new CompactionBoundaryGenerationRegistry(),

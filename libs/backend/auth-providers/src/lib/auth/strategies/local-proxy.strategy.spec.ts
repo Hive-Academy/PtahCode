@@ -20,7 +20,6 @@
 import 'reflect-metadata';
 
 import type { Logger, SentryService } from '@ptah-extension/vscode-core';
-import type { AuthEnv } from '@ptah-extension/shared';
 import {
   createMockLogger,
   type MockLogger,
@@ -86,8 +85,7 @@ function createMockProviderModels(): jest.Mocked<ProviderModelsSurface> {
 }
 
 function makeContext(providerId = 'lm-studio'): AuthConfigureContext {
-  const authEnv: AuthEnv = {};
-  return { providerId, authEnv };
+  return { providerId };
 }
 
 interface Harness {
@@ -148,8 +146,10 @@ describe('LocalProxyStrategy', () => {
       const result = await harness.strategy.configure(ctx);
 
       expect(harness.lmStudioProxy.start).toHaveBeenCalledTimes(1);
-      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:9501');
-      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe(
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBe(
+        'http://127.0.0.1:9501',
+      );
+      expect(result.providerEnv?.ANTHROPIC_AUTH_TOKEN).toBe(
         LOCAL_PROXY_TOKEN_PLACEHOLDER,
       );
       // Returned as well as mirrored into the carrier.
@@ -189,7 +189,9 @@ describe('LocalProxyStrategy', () => {
       const result = await harness.strategy.configure(ctx);
 
       expect(harness.lmStudioProxy.start).not.toHaveBeenCalled();
-      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:8080');
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBe(
+        'http://127.0.0.1:8080',
+      );
       expect(result.configured).toBe(true);
     });
   });

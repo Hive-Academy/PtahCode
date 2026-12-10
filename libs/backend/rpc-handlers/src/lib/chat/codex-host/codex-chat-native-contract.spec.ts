@@ -707,14 +707,13 @@ async function claudeReferenceTurn() {
   const turnState = new SessionTurnStateRegistry();
   const transformer = new SdkMessageTransformer(
     mockLogger(),
-    {},
-    double<TransformerDeps[2]>({
+    double<TransformerDeps[1]>({
       pruneSession: jest.fn(),
       markPendingBackground: jest.fn(),
       setTaskId: jest.fn(),
       hasHeldUnboundStarts: () => false,
     }),
-    double<TransformerDeps[3]>({
+    double<TransformerDeps[2]>({
       resolveForPricing: (model: string) => model,
       resolveForCost: (model: string) => ({
         modelId: model,
@@ -723,8 +722,8 @@ async function claudeReferenceTurn() {
       }),
       isSubscriptionCovered: () => false,
     }),
-    double<TransformerDeps[4]>({ getActiveSessionIds: () => [CLAUDE_SESSION] }),
-    double<TransformerDeps[5]>({
+    double<TransformerDeps[3]>({ getActiveSessionIds: () => [CLAUDE_SESSION] }),
+    double<TransformerDeps[4]>({
       recordSessionUsage: jest.fn(),
       getCumulativeTokens: () => 0,
       clearSessionTokenSnapshot: jest.fn(),

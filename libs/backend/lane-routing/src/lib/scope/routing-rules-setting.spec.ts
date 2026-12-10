@@ -500,7 +500,7 @@ describe('matchRoutingRule', () => {
 });
 
 describe('RoutingRulesSetting', () => {
-  it('reads and validates rules from ptah.agentOrchestration.routingRules', () => {
+  it('reads and validates rules from ptah.agentOrchestration.routingRules', async () => {
     const getConfiguration = jest.fn().mockReturnValue([
       {
         id: 'ui-opus',
@@ -512,7 +512,7 @@ describe('RoutingRulesSetting', () => {
     const { logger } = createLogger();
 
     const setting = new RoutingRulesSetting(workspace, logger);
-    const result = setting.read();
+    const result = await setting.read();
 
     expect(getConfiguration).toHaveBeenCalledWith(
       'ptah',
@@ -530,7 +530,7 @@ describe('RoutingRulesSetting', () => {
     });
   });
 
-  it('returns zero rules and one diagnostic without throwing when configuration read fails', () => {
+  it('returns zero rules and one diagnostic without throwing when configuration read fails', async () => {
     const getConfiguration = jest.fn().mockImplementation(() => {
       throw new TypeError('settings backend unavailable');
     });
@@ -538,13 +538,85 @@ describe('RoutingRulesSetting', () => {
     const { logger, warn } = createLogger();
 
     const setting = new RoutingRulesSetting(workspace, logger);
-    const result = setting.read();
+    const result = await setting.read();
 
     expect(result).toEqual({
       rules: [],
       diagnostics: ['routing rules setting could not be read'],
     });
     expect(warn).toHaveBeenCalledWith('Routing rules setting read failed', {
+      code: 'TypeError',
+    });
+  });
+});
+
+describe('RoutingRulesSetting workspace overlay', () => {
+  const globalRules = [
+    { id: 'g-one', match: { kind: 'design' }, set: { minTier: 'opus' } },
+    { id: 'shared', match: { kind: 'plan' }, set: { minTier: 'sonnet' } },
+  ];
+  const workspace = {
+    getConfiguration: jest.fn().mockReturnValue(globalRules),
+    getWorkspaceRoot: jest.fn().mockReturnValue('/repo'),
+  } as unknown as IWorkspaceProvider;
+
+  it('puts workspace rules first and drops global rules with a shadowed id', async () => {
+    const { logger } = createLogger();
+    const overrides = {
+      read: jest.fn().mockResolvedValue({
+        overrides: {
+          version: 1,
+          routingRules: [{ id: 'shared', match: { kind: 'plan' }, set: { maxTier: 'haiku' } }],
+        },
+        diagnostics: [],
+      }),
+    };
+    const result = await new RoutingRulesSetting(workspace, logger, overrides).read();
+    expect(result.rules.map((rule) => rule.id)).toEqual(['shared', 'g-one']);
+    expect(result.rules[0]?.set).toEqual({ maxTier: 'haiku' });
+    expect(overrides.read).toHaveBeenCalledWith('/repo');
+  });
+
+  it('keeps global rules and reports the diagnostic when the overlay was rejected', async () => {
+    const { logger } = createLogger();
+    const overrides = {
+      read: jest.fn().mockResolvedValue({
+        overrides: undefined,
+        diagnostics: ['workspace routing overrides is invalid; ignored'],
+      }),
+    };
+    const result = await new RoutingRulesSetting(workspace, logger, overrides).read('/other');
+    expect(result.rules.map((rule) => rule.id)).toEqual(['g-one', 'shared']);
+    expect(result.diagnostics).toEqual(['workspace routing overrides is invalid; ignored']);
+    expect(overrides.read).toHaveBeenCalledWith('/other');
+  });
+
+  it('truncates the merged list to the cap with the existing diagnostic', async () => {
+    const { logger } = createLogger();
+    const many = Array.from({ length: MAX_ROUTING_RULES }, (_, index) => ({
+      id: `w-${index}`,
+      match: { kind: 'plan' },
+      set: { minTier: 'sonnet' },
+    }));
+    const overrides = {
+      read: jest.fn().mockResolvedValue({
+        overrides: { version: 1, routingRules: many },
+        diagnostics: [],
+      }),
+    };
+    const result = await new RoutingRulesSetting(workspace, logger, overrides).read();
+    expect(result.rules).toHaveLength(MAX_ROUTING_RULES);
+    expect(result.diagnostics).toContain(
+      `routing rules list truncated to ${MAX_ROUTING_RULES} entries`,
+    );
+  });
+
+  it('falls back to the global rules when the overlay reader throws', async () => {
+    const { logger, warn } = createLogger();
+    const overrides = { read: jest.fn().mockRejectedValue(new TypeError('boom')) };
+    const result = await new RoutingRulesSetting(workspace, logger, overrides).read();
+    expect(result.rules.map((rule) => rule.id)).toEqual(['g-one', 'shared']);
+    expect(warn).toHaveBeenCalledWith('Workspace routing overrides read failed', {
       code: 'TypeError',
     });
   });

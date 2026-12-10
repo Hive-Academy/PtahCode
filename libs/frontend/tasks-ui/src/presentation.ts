@@ -2,23 +2,31 @@
  * Tasks UI Library - presentation-only entry point
  *
  * The narrow surface code outside the board needs to show ONE task: status
- * labels and ink, the derived Stage, document ordering, the workflow artifact
- * list, and a board-free `tasks:changed` feed. Nothing here reaches
- * `TasksStore` or a board component, so importing this entry from the chat
- * graph (the session inspector's TASK section) adds neither to its bundle:
+ * labels and ink, store-free leaf presentational primitives (including
+ * `TaskCardBadgesComponent` and `labelChipClass`), the derived Stage, document
+ * ordering, the workflow artifact list, and a board-free `tasks:changed` feed.
+ * Nothing here reaches `TasksStore` or stateful board components, so importing
+ * this entry from the chat graph (the session inspector's TASK section) keeps
+ * the lazy board bundle out of chat:
  *
- *   import { deriveTaskStage, TasksChangedFeed } from '@ptah-extension/tasks-ui/presentation';
+ *   import {
+ *     TaskCardBadgesComponent,
+ *     labelChipClass,
+ *     TasksChangedFeed,
+ *   } from '@ptah-extension/tasks-ui/presentation';
  *
- * Board components stay behind the main entry, reached only via `import()`;
- * eager message-handler registration of the store uses
- * `@ptah-extension/tasks-ui/services`.
+ * Stateful board components and `TasksStore` stay behind the main entry,
+ * reached only via `import()`; eager message-handler registration of the store
+ * uses `@ptah-extension/tasks-ui/services`.
  */
 
 export {
   TASK_STATUS_LABELS,
   WORKFLOW_ARTIFACTS,
+  labelChipClass,
   type WorkflowArtifact,
 } from './lib/task-presentation';
+export { TaskCardBadgesComponent } from './lib/components/board/task-card-badges.component';
 export {
   TASK_STATUS_INK,
   deriveTaskStage,

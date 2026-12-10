@@ -61,11 +61,13 @@ import type {
   SessionOrganizationSummary,
   SessionPrLinkSource,
   SessionPrState,
-  TaskLinkLookup,
   SessionRemovePrLinkParams,
   SessionSetOrganizationParams,
   SessionTaskLinkSource,
+  SessionTaskLinkSummary,
   SessionUnlinkTaskParams,
+  TaskLinkLookup,
+  TaskLinkLookupResult,
 } from '@ptah-extension/shared';
 import { SESSION_ORGANIZATION_TOKENS } from './di/tokens';
 import type {
@@ -170,10 +172,12 @@ const DROP_REASONS: Record<'no-metadata' | 'no-root', string> = {
 
 /**
  * Map a stored record (or none: defaults, lane L12) to the wire summary.
- * `taskLinks` (TASK_2026_2412 S1) answers where each linked task folder lives:
- * `'missing'` sets `missing: true`, a resolution is passed through, and an
- * absent lookup or an `undefined` answer leaves `missing: false` with no
- * resolution. The service has no task index and passes no lookup.
+ * `taskLinks` (TASK_2026_2412 S1, TASK_2026_2435) answers where each linked
+ * task folder lives: `{ missing: true, searchedWorktrees }` sets `missing: true`
+ * and `searchedWorktrees`; legacy `'missing'` sets `missing: true` without
+ * `searchedWorktrees`; a resolution sets `missing: false` and `resolution`;
+ * and an absent lookup or an `undefined` answer leaves `missing: false` with
+ * neither field. The service has no task index and passes no lookup.
  */
 export function toSessionOrganizationSummary(
   stored: StoredOrganization | undefined,
@@ -190,23 +194,44 @@ export function toSessionOrganizationSummary(
     parentSessionId: stored?.parentSessionId ?? null,
     forkOfSessionId: stored?.forkOfSessionId ?? null,
     startedBy: stored?.startedBy ?? SESSION_ORGANIZATION_DEFAULTS.startedBy,
-    // Explicit fields: the stored rule columns never reach the wire.
-    tasks: (stored?.tasks ?? []).map((task) => {
-      const link = taskLinks?.(task.taskId, worktreePath);
-      return {
-        taskId: task.taskId,
-        role: task.role,
-        source: task.source,
-        createdAt: task.createdAt,
-        missing: link === 'missing',
-        ...(link !== undefined && link !== 'missing' ? { resolution: link } : {}),
-      };
-    }),
+    // Explicit fields: the stored rule columns and any stale link metadata
+    // never reach the wire.
+    tasks: (stored?.tasks ?? []).map((task): SessionTaskLinkSummary =>
+      mapTaskLinkSummary(
+        {
+          taskId: task.taskId,
+          role: task.role,
+          source: task.source,
+          createdAt: task.createdAt,
+        },
+        taskLinks?.(task.taskId, worktreePath),
+      ),
+    ),
     prLinks: (stored?.prLinks ?? []).map((pr) => ({ ...pr })),
     childCount,
     updatedAt: stored?.updatedAt ?? null,
     todos: stored?.todos ? { ...stored.todos } : null,
   };
+}
+
+function mapTaskLinkSummary(
+  base: Pick<SessionTaskLinkSummary, 'taskId' | 'role' | 'source' | 'createdAt'>,
+  link: TaskLinkLookupResult,
+): SessionTaskLinkSummary {
+  if (link === undefined) {
+    return { ...base, missing: false };
+  }
+  if (link === 'missing') {
+    return { ...base, missing: true };
+  }
+  if ('missing' in link) {
+    return {
+      ...base,
+      missing: true,
+      searchedWorktrees: link.searchedWorktrees,
+    };
+  }
+  return { ...base, missing: false, resolution: link };
 }
 
 @injectable()

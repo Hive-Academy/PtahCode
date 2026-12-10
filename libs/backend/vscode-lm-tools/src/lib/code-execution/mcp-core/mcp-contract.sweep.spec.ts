@@ -2693,10 +2693,10 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
       // Issue #1400 Part 1, measured 2026-11-18: ceil(length * 1.1) + 10.
       ptah_cron_list: 258,
       ptah_cron_get: 98,
-      // #1531 Phase A: maxTurns/providerId/model sentences added. Measured
-      // 556 and 246 chars; ceil(len * 1.1) + 10.
-      ptah_cron_create: 622,
-      ptah_cron_update: 281,
+      // TASK_2026_2430 B6a + F-C S3: requiredOutputs sentence notes trailing
+      // text is not inspected. Measured 784 and 263 chars; ceil(len * 1.1) + 10.
+      ptah_cron_create: 873,
+      ptah_cron_update: 300,
       ptah_cron_toggle: 212,
       ptah_cron_delete: 218,
       ptah_cron_run_now: 235,
@@ -2783,8 +2783,9 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
     // ptah_session_* tools moved it to 130,357 bytes; follow-ups F2/F3
     // (measured 2026-10-01) to 130,469: +111 for the ptah_agent_report
     // child-session sentence, +1 for ptah_session_read's 40768-char
-    // maxResultSizeChars.
-    const PINNED_TOOLS_LIST_BYTES_AT_HEAD = 130_469;
+    // maxResultSizeChars. TASK_2026_2430 B6c (2026-12-09): +223 for the
+    // ptah_agent_message deliverable-report queue sentences, to 130,692.
+    const PINNED_TOOLS_LIST_BYTES_AT_HEAD = 130_692;
     const bytes = Buffer.byteLength(payloads[0], 'utf8');
     expect(bytes).toBeLessThanOrEqual(
       Math.ceil(PINNED_TOOLS_LIST_BYTES_AT_HEAD * 1.05),

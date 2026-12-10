@@ -10,13 +10,17 @@
 import {
   applicableLimits,
   classifyOwnerModelLimits,
+  DEFAULT_LANE_HEALTH_POLICY,
   FRESHNESS_MS,
+  laneBillingMode,
   MODEL_POOLS,
   modelPoolKeys,
   NEAR_LIMIT_PERCENT,
   usedPercent,
   type CliDetectionResult,
   type LaneLimitState,
+  type LanePoolState,
+  type LaneStateContext,
   type RoutingBypassEvent,
 } from '@ptah-extension/shared';
 import {
@@ -126,9 +130,40 @@ export function laneLimitWindow(entry: Pick<AgentLimit, 'state'>): RouteLimitWin
     if (usedPct === null && resetsAt === null) continue;
     const better = best === undefined ||
       (usedPct !== null && (best.usedPct === null || usedPct > best.usedPct));
-    if (better) best = { name: window.label, usedPct, resetsAt };
+    if (better) {
+      best = {
+        name: window.label,
+        usedPct,
+        resetsAt,
+        kind: window.kind,
+        ...(window.durationMins === undefined ? {} : { durationMins: window.durationMins }),
+      };
+    }
   }
   return best;
+}
+
+/** Last-7-day API-key spend in USD (display only), or undefined when not known. */
+function recentSpendOf(
+  snapshot: Pick<AgentLimit, 'snapshot'>['snapshot'],
+): number | undefined {
+  const spend = snapshot?.apiKeyUsage;
+  if (spend?.availability !== 'available' || !spend.periods) return undefined;
+  return spend.periods['7d'].knownCostMicroUsd / 1_000_000;
+}
+
+/** One model pool's state, tagged so its own local evidence verdict applies. */
+function poolState(
+  owner: NonNullable<AgentLimit['owner']>,
+  snapshot: NonNullable<AgentLimit['snapshot']>,
+  key: string,
+  context: LaneStateContext,
+): LanePoolState {
+  return {
+    ...classifyOwnerModelLimits(owner, snapshot, key, context),
+    poolKey: key,
+    label: MODEL_POOLS[owner.providerId]?.[key]?.label ?? key,
+  };
 }
 
 export function buildRouteCandidateSource(
@@ -141,7 +176,14 @@ export function buildRouteCandidateSource(
   now: () => number = Date.now,
 ): RouteCandidateSource {
   const limitEvidence: NonNullable<RouteCandidateSource['limitEvidence']> = async (rows, options) => {
-    const listed = await agent.limits?.(rows, { ...options, allowCliFallback: true });
+    // Local evidence on, like `ptah_agent_list`: a lane that list shows AT
+    // LIMIT from a recent usage-limit failure (error-derived) must read the
+    // same state here, or spawn and roster ranking offer it (issue #1734, O1).
+    const listed = await agent.limits?.(rows, {
+      ...options,
+      allowCliFallback: true,
+      includeLocalEvidence: true,
+    });
     if (listed === undefined) return null;
     const map = new Map<string, RouteLimitEvidence>();
     const checkedAt = now();
@@ -156,11 +198,18 @@ export function buildRouteCandidateSource(
             pools: modelPoolKeys(owner.providerId).map((key) => ({
               key,
               label: MODEL_POOLS[owner.providerId]?.[key]?.label ?? key,
-              state: classifyOwnerModelLimits(owner, snapshot, key, context).state,
+              // Local evidence counts per pool: an error-derived at-limit on this
+              // pool must reach the router (issue #1734 review finding 2).
+              state: effectiveLaneState(
+                { ...entry, state: poolState(owner, snapshot, key, context) },
+                checkedAt,
+              ),
             })),
           }
         : undefined;
       const window = laneLimitWindow(entry);
+      const billing = laneBillingMode(entry.snapshot);
+      const recentSpendUsd = recentSpendOf(entry.snapshot);
       map.set(limitKey(entry.row), {
         state: effectiveLaneState(entry, checkedAt),
         lookup: entry.lookup,
@@ -168,6 +217,8 @@ export function buildRouteCandidateSource(
         readAt: entry.snapshot?.readAt ?? null,
         ...(modelLimits === undefined ? {} : { modelLimits }),
         ...(window === undefined ? {} : { window }),
+        ...(billing === 'unknown' ? {} : { billing }),
+        ...(recentSpendUsd === undefined ? {} : { recentSpendUsd }),
       });
     }
     return map;
@@ -182,7 +233,8 @@ export function buildRouteCandidateSource(
       ...options,
       allowCliFallback: true,
       includeLocalEvidence: true,
-      recentWindowMs: windowMs,
+      // Health reads its own lookback: ask for the longer of the two.
+      recentWindowMs: Math.max(windowMs, DEFAULT_LANE_HEALTH_POLICY.lookbackMs),
     });
     if (listed === undefined) return null;
     const map = new Map<string, RecentLimitInputs>();

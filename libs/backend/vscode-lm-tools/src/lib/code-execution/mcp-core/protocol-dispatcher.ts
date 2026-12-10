@@ -367,8 +367,8 @@ async function lookupAgentLimits(
     const targetRows = spawn
       ? rowsWithSpawnModel(listed, spawn.target, spawn.model)
       : listed;
-    // A spawn passes no options, so the gate's lookup is unchanged and never
-    // sees local evidence.
+    // A spawn asks for local evidence (never the CLI fallback), so the gate
+    // sees the same error-derived blocks and lane health as ptah_agent_list.
     return await (options.allowCliFallback || options.includeLocalEvidence
       ? ptahAPI.agent.limits(targetRows, {
           ...(options.allowCliFallback && { allowCliFallback: true }),
@@ -1520,10 +1520,12 @@ async function handleIndividualTool(
                       target,
                       spawnArgs.force,
                       (namedTarget) => {
-                        const lookup = lookupAgentLimits(ptahAPI, undefined, {
-                          target: namedTarget,
-                          model,
-                        });
+                        const lookup = lookupAgentLimits(
+                          ptahAPI,
+                          undefined,
+                          { target: namedTarget, model },
+                          { includeLocalEvidence: true },
+                        );
                         void lookup.then(
                           () => {
                             limitLookupSettled = true;

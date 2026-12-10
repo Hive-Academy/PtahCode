@@ -1,4 +1,4 @@
-import { toSubagentCandidate, type LaneCandidate } from '../ranking/candidate.types';
+import { toSubagentCandidate, type LaneCandidate, defaultLaneFacts } from '../ranking/candidate.types';
 import type { PhasePlan } from './phase-plan';
 import {
   BUILTIN_VISUAL_DESIGN_OVERRIDE_LABEL,
@@ -226,6 +226,7 @@ it('ranks reported alternates before capping and keeps the system CLI default ro
     family: 'codex',
     installed: true,
     disabled: false,
+    facts: defaultLaneFacts(),
     limitState: 'confirmed-room' as const,
   };
   const gathered: GatheredCall = {
@@ -484,6 +485,7 @@ it('scores a subagent with the policy tier and keeps a lane configured model', (
     family: 'codex',
     installed: true,
     disabled: false,
+    facts: defaultLaneFacts(),
     limitState: 'unknown' as const,
   };
   const gathered: GatheredCall = {
@@ -787,7 +789,7 @@ describe('B07 additive totals, routing rules, AM3 override, and AM4 model refine
       ...(id === 'kimi-cli' ? { ptahCliId: id, displayName: 'Kimi Code' } : {}),
       family: id,
       installed: true,
-      disabled: false,
+      facts: defaultLaneFacts(), disabled: false,
       limitState: 'confirmed-room',
       ...overrides,
     };
@@ -972,6 +974,24 @@ describe('B07 additive totals, routing rules, AM3 override, and AM4 model refine
       'codex',
       'opencode',
     ]);
+  });
+
+  it('drops the builtin visual-review subagent override when the author is Claude and falls back to a lane', () => {
+    const lanes = [makeLane('codex')];
+    const gathered = makeGathered(lanes, { codex: 85 });
+    const args: GateArgs = {
+      stage: 'gate-0.1', request: 'Review screenshots', taskType: 'FEATURE', depth: 'Full',
+      phases: [{ id: 'look', kind: 'visual-review' }],
+    };
+    const plan = planRoutePhases(
+      args.phases, args, gathered, gathered.rotation, false,
+      [{ phaseId: 'build', kind: 'implement', family: 'claude' }],
+      () => undefined, false,
+    ).plans[0];
+    expect(plan.constraint).toMatchObject({ status: 'eligible' });
+    expect(plan.constraint.excluded).toEqual([{ candidate: 'subagent:visual-review', rule: 'reviewer-family' }]);
+    expect(plan.ranked.some((row) => row.candidate.kind === 'subagent')).toBe(false);
+    expect(plan.spread?.pick?.candidate.id).toBe('codex');
   });
 
   it('expresses AM3 builtin design/visual-review override as named part reaching total 100 and yields to a rule or pin', () => {

@@ -84,6 +84,8 @@ import {
 import { withLanePlanModeInstruction } from './lane-reporting-contract';
 import {
   claudeModelFamily,
+  describeAmbientRouting,
+  shouldReportAmbientRouting,
   SDK_TOKENS,
   SESSION_USAGE_SINK,
   type HostAttentionCoordinator,
@@ -97,6 +99,7 @@ import {
   unknownOwnerKey,
 } from '@ptah-extension/auth-providers';
 import { CliDetectionService } from './cli-detection.service';
+import { laneAmbientRoutingNotice } from './cli-adapters/cli-adapter.utils';
 import {
   AgentMessageError,
   AgentLanePausedError,
@@ -966,6 +969,16 @@ export class AgentProcessManager {
       detectedVersion: detection.version,
       detectedPath: detection.path,
     });
+    // D-016's visible diagnostic: the user's own gateway reaches the lane
+    // base. Reported, never removed.
+    const ambientRouting = laneAmbientRoutingNotice();
+    const routingScope = `${cli} lane base`;
+    if (ambientRouting && shouldReportAmbientRouting(ambientRouting, routingScope)) {
+      this.logger.warn(
+        `[AgentProcessManager] ${describeAmbientRouting(ambientRouting, routingScope)}`,
+        { cli, host: ambientRouting.host, source: ambientRouting.source },
+      );
+    }
     const workingDirectory =
       request.workingDirectory ?? this.spawnEnvironment.workspaceRoot();
     await this.spawnEnvironment.validateWorkingDirectory(workingDirectory);
@@ -4372,7 +4385,17 @@ export class AgentProcessManager {
         exitCode: code ?? undefined,
         completedAt: new Date(observedAt).toISOString(),
         lastActivityAt: new Date(observedAt).toISOString(),
-        failureKind: copilotLimit?.kind === 'quota' ? 'quota' : limit?.failureKind,
+        // A structured provider quota line (402-shaped) that no CLI wording
+        // claims is still quota, not a plain failure; a transient 429
+        // (`rateLimited`) or any 429-shaped line keeps its undefined kind.
+        failureKind: copilotLimit?.kind === 'quota'
+          ? 'quota'
+          : (limit?.failureKind ??
+            (usageMatched && !rateLimited && !structuredLimitTexts.some(
+              (text) => STRUCTURED_EXIT_ZERO_LIMIT_ERROR.test(text) && /\b429\b/.test(text),
+            )
+              ? 'quota'
+              : undefined)),
         stopReason,
         stopResetAt: parsedResetAt ?? ledgerResetAt,
         stopWindowKind,

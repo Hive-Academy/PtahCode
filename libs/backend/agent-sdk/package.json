@@ -17,7 +17,6 @@
     "@ptah-extension/tool-output-reducers": "0.0.1",
     "tsyringe": "*",
     "@anthropic-ai/claude-agent-sdk": "*",
-    "@openai/codex": "*",
     "rxjs": "*",
     "eventemitter3": "*",
     "gray-matter": "*",

@@ -13,7 +13,6 @@
     "@agentclientprotocol/sdk": "*",
     "@anthropic-ai/claude-agent-sdk": "*",
     "@cursor/sdk": "*",
-    "@openai/codex-sdk": "*",
     "@parcel/watcher": "*",
     "@sentry/node": "*",
     "@slack/bolt": "*",

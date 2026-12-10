@@ -48,12 +48,11 @@
  * 3-name seed would silently delete every third-party ambient key — the
  * capability the user explicitly refused to remove (O-5).
  *
- * The two coexist deliberately in PR-1: this class is **additive and not yet
- * wired**, so `AuthManager` remains the live capture and the live
- * `AMBIENT_CREDENTIAL_INVALIDATOR` binding (`register.ts:163-165`). Because
- * that binding is already a `useToken` alias, the later relocation re-points
- * one DI line and no consumer of the port changes. This class implements the
- * same port so that re-point is type-checked rather than hoped for.
+ * Since #1715 B14d this class is the only ambient capture: `AuthManager`
+ * reads its strategies' `envSnapshot` from here, and the
+ * `AMBIENT_CREDENTIAL_INVALIDATOR` fan-out reaches this seed and the per-scope
+ * resolver cache only. This class implements that port so the wiring is
+ * type-checked rather than hoped for.
  */
 
 import type { AmbientCredentialInvalidatorPort } from '@ptah-extension/auth-providers-tokens';
@@ -144,6 +143,18 @@ export class AmbientEnvSeed implements AmbientCredentialInvalidatorPort {
       if (this.fold(name) === this.fold(ANTHROPIC_ROUTING_ENV_VAR)) continue;
       this.forgotten.add(this.fold(name));
     }
+  }
+
+  /**
+   * One ambient value by name, case-folded as on this platform, or
+   * `undefined` when the user did not export it or has since removed it.
+   */
+  value(name: string): string | undefined {
+    const wanted = this.fold(name);
+    for (const [key, value] of Object.entries(this.values())) {
+      if (this.fold(key) === wanted) return value;
+    }
+    return undefined;
   }
 
   /** Whether a name has been forgotten. For diagnostics and tests. */

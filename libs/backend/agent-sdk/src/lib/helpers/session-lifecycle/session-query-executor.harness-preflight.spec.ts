@@ -108,7 +108,7 @@ function buildExecutor(opts: {
     { getQueryFunction } as never,
     { build } as never,
     { createUserMessage: jest.fn() } as never,
-    {} as AuthEnv,
+    (): AuthEnv => ({}),
     { invokeWithLoadedQuery: jest.fn() } as never,
     resolve === null ? null : ({ resolve } as unknown as ICapabilityResolver),
     apply === null ? null : { apply },

@@ -57,7 +57,7 @@ export class LocalNativeStrategy implements IAuthStrategy {
   ) {}
 
   async configure(context: AuthConfigureContext): Promise<AuthConfigureResult> {
-    const { providerId, authEnv } = context;
+    const { providerId } = context;
 
     this.logger.info(
       `[${this.name}] Configuring Ollama provider: ${providerId} (Anthropic-native)`,
@@ -71,7 +71,7 @@ export class LocalNativeStrategy implements IAuthStrategy {
         (await this.authSecrets.getProviderKey('ollama-cloud')) ?? ''
       ).trim();
       if (apiKey.length > 0) {
-        return this.configureCloudDirect(apiKey, authEnv);
+        return this.configureCloudDirect(apiKey);
       }
     }
 
@@ -147,7 +147,6 @@ export class LocalNativeStrategy implements IAuthStrategy {
       ANTHROPIC_BASE_URL: baseUrl,
       ANTHROPIC_AUTH_TOKEN: OLLAMA_AUTH_TOKEN_PLACEHOLDER,
     };
-    Object.assign(authEnv, resolved);
     this.providerModels.switchActiveProvider(providerId);
     if (providerId === 'ollama-cloud') {
       this.providerModels.registerDynamicFetcher(providerId, () =>
@@ -209,11 +208,8 @@ export class LocalNativeStrategy implements IAuthStrategy {
    * are skipped. A custom `provider.ollama-cloud.baseUrl` override disables
    * this branch (escape hatch back to a daemon-proxied setup).
    */
-  private configureCloudDirect(
-    apiKey: string,
-    authEnv: AuthConfigureContext['authEnv'],
-  ): AuthConfigureResult {
-    // Scoped to `authEnv` only (GitHub issues #1582, #1715). `apiKey` is the
+  private configureCloudDirect(apiKey: string): AuthConfigureResult {
+    // Returned as `providerEnv` only (GitHub issues #1582, #1715). `apiKey` is the
     // user's real ollama.com key, so the former global write exported it to
     // every child process the host spawns, and left it where a later
     // configuration of an unrelated third-party provider could pick it up
@@ -223,7 +219,6 @@ export class LocalNativeStrategy implements IAuthStrategy {
       ANTHROPIC_BASE_URL: OLLAMA_CLOUD_DIRECT_BASE_URL,
       ANTHROPIC_AUTH_TOKEN: apiKey,
     };
-    Object.assign(authEnv, resolved);
 
     this.providerModels.switchActiveProvider('ollama-cloud');
     this.providerModels.registerDynamicFetcher('ollama-cloud', () =>

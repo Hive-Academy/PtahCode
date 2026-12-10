@@ -1,5 +1,6 @@
+import { buildLaneFacts } from '@ptah-extension/shared';
 import type { ConfidenceBrief } from '../contracts/decision-brief.schema';
-import type { LaneCandidate, RecentUsageLimit } from '../ranking/candidate.types';
+import { type LaneCandidate, type RecentUsageLimit, defaultLaneFacts } from '../ranking/candidate.types';
 import type { BriefPhaseFacts } from './brief.types';
 import { chosenCardWarnings } from './warnings';
 import { referenceRouteBriefInput } from './__fixtures__/reference-route';
@@ -38,7 +39,7 @@ describe('recent-usage-limit detail (R6.9, R21.1)', () => {
     const facts = planWithSupported(null);
     if (facts.chosen === null) throw new Error('no chosen option');
     const candidate: LaneCandidate = {
-      kind: 'lane', id: 'grok', cli: 'grok', family: 'xai', installed: true, disabled: false,
+      kind: 'lane', id: 'grok', cli: 'grok', family: 'xai', installed: true, facts: defaultLaneFacts(), disabled: false,
       limitState: 'near-limit', recentLimit,
     };
     const input = { modelListFailures: [], passes: { asked: [], notAsked: [] }, nowMs };
@@ -67,5 +68,37 @@ describe('effort-below-policy (R14.4, PR #1684 review)', () => {
   it('stays silent for an unknown list or one that reaches the floor', () => {
     expect(belowPolicy(planWithSupported(null))).toBeUndefined();
     expect(belowPolicy(planWithSupported(['high', 'xhigh']))).toBeUndefined();
+  });
+});
+
+describe('burn-rate warning (TASK_2026_2430)', () => {
+  const nowMs = 1_000_000_000_000;
+  const WEEK = 7 * 24 * 60 * 60_000;
+  function warningsFor(billing: 'subscription' | 'api-key', usedPct: number): string[] {
+    const facts = planWithSupported(null);
+    if (facts.chosen === null) throw new Error('no chosen option');
+    const candidate: LaneCandidate = {
+      kind: 'lane', id: 'grok', cli: 'grok', family: 'xai', installed: true, disabled: false,
+      limitState: 'confirmed-room',
+      facts: buildLaneFacts({
+        limitState: 'confirmed-room', billing, outcomes: [], now: nowMs,
+        window: { name: 'weekly', usedPct, resetsAt: nowMs + WEEK * 0.5, kind: 'weekly' },
+      }),
+    };
+    const input = { modelListFailures: [], passes: { asked: [], notAsked: [] }, nowMs };
+    return chosenCardWarnings(facts, { ...facts.chosen, candidate }, confidence, [], input)
+      .filter((entry) => entry.code === 'burn-rate')
+      .map((entry) => entry.detail ?? '');
+  }
+
+  it('warns for a subscription lane burning fast, with the compact fact text', () => {
+    const [detail] = warningsFor('subscription', 80);
+    expect(detail).toContain('weekly 80%');
+    expect(detail).toContain('burn high');
+  });
+
+  it('stays silent for api-key lanes and for no pressure', () => {
+    expect(warningsFor('api-key', 80)).toEqual([]);
+    expect(warningsFor('subscription', 10)).toEqual([]);
   });
 });

@@ -1,5 +1,13 @@
 import { replaceProviderContextWindows } from '@ptah-extension/shared';
-import { childModelCandidates, childModelTier, childModelWindow, compareChildModelVersions, preferredChildModels } from './child-model-tier';
+import {
+  MODEL_TIER_TO_CHILD_TIER,
+  childModelCandidates,
+  childModelTier,
+  childModelWindow,
+  compareChildModelVersions,
+  modelTierToChildTier,
+  preferredChildModels,
+} from './child-model-tier';
 
 describe('child model tiers', () => {
   // The windows a live `claude-cli` catalogue reports; no repository list supplies them.
@@ -106,6 +114,27 @@ describe('child model tiers', () => {
     } finally {
       replaceProviderContextWindows('openrouter', []);
     }
+  });
+
+  it('maps ModelTier names to numeric child tiers', () => {
+    expect(MODEL_TIER_TO_CHILD_TIER).toEqual({ haiku: 0, sonnet: 1, opus: 2 });
+    expect(modelTierToChildTier('haiku')).toBe(0);
+    expect(modelTierToChildTier('sonnet')).toBe(1);
+    expect(modelTierToChildTier('opus')).toBe(2);
+  });
+
+  it('clamps both floor and fallback tiers to maxTier and falls back downward in childModelCandidates', () => {
+    const catalog = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2', 'gpt-astra-1'];
+    expect(childModelCandidates(catalog, 2, 1)).toEqual(['claude-sonnet-5-5', 'claude-haiku-5-5']);
+    expect(childModelCandidates(catalog, 2, 2)).toEqual(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']);
+    expect(childModelCandidates(catalog, 1, 2)).toEqual(['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5']);
+    expect(childModelCandidates(catalog, 2, 0)).toEqual(['claude-haiku-5-5']);
+    expect(childModelCandidates(catalog, 0, 1)).toEqual(['claude-haiku-5-5', 'claude-sonnet-5-5']);
+    expect(childModelCandidates(catalog, 0, 0)).toEqual(['claude-haiku-5-5']);
+    expect(childModelCandidates(catalog, 3, 1)).toEqual(['claude-sonnet-5-5', 'claude-haiku-5-5']);
+    expect(childModelCandidates(['claude-haiku-5-5', 'claude-opus-5-5', 'claude-fable-5-2'], 1, 1)).toEqual(['claude-haiku-5-5']);
+    expect(childModelCandidates(['claude-haiku-5-5', 'claude-fable-5-2'], 2, 2)).toEqual(['claude-haiku-5-5']);
+    expect(childModelCandidates(['claude-sonnet-5-5', 'claude-opus-5-5'], 2, 0)).toEqual([]);
   });
 
 });

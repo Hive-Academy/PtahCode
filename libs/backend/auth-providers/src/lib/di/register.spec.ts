@@ -204,7 +204,7 @@ describe('required auth registration without the memory curator', () => {
     ledger.dispose();
   });
 
-  it('fans the ambient-credential invalidator out to both live captures', () => {
+  it('fans the ambient-credential invalidator out to the seed and the env resolver only', () => {
     const { c } = setup();
     // Host boundaries the strategies need; not part of this contract.
     c.registerInstance(TOKENS.SENTRY_SERVICE, {
@@ -214,29 +214,68 @@ describe('required auth registration without the memory curator', () => {
     c.registerInstance(SDK_TOKENS.SDK_CLI_DETECTOR, {
       findExecutable: jest.fn(),
     });
-    const manager = c.resolve<AuthManager>(
-      AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER,
-    );
-    expect(manager).toBeInstanceOf(AuthManager);
     const seed = c.resolve<AmbientEnvSeed>(
       AUTH_PROVIDERS_TOKENS.AMBIENT_ENV_SEED,
     );
+    const resolver = c.resolve<ProviderEnvResolver>(
+      AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ENV_RESOLVER,
+    );
+    const resolverForget = jest.spyOn(resolver, 'forgetAmbientCredential');
+    const resolve = jest.spyOn(c, 'resolve');
     const invalidator = c.resolve<AmbientCredentialInvalidatorPort>(
       AUTH_PROVIDERS_TOKENS.AMBIENT_CREDENTIAL_INVALIDATOR,
     );
     expect(invalidator).toBeInstanceOf(CompositeAmbientCredentialInvalidator);
-    // Both captures are live and each feeds a different spawn path: the
-    // manager's rebuilds the chat `AuthEnv` carrier, the seed composes every
-    // CLI lane child (B9). A removal that reached only one kept serving the
-    // deleted credential from the other (#1715, CodeRabbit Major on #1723).
-    const managerForget = jest.spyOn(manager, 'forgetAmbientCredential');
+    // The seed composes every spawn path's ambient env, and the resolver
+    // caches per-scope env built from it. AuthManager holds no capture of
+    // its own any more (#1715, B14d), so it is not a target, and building
+    // the fan-out must not construct it.
+    const targets = (
+      invalidator as unknown as {
+        targets: readonly AmbientCredentialInvalidatorPort[];
+      }
+    ).targets;
+    expect(targets).toEqual([seed, resolver]);
+    expect(targets.some((t) => t instanceof AuthManager)).toBe(false);
+    expect(resolve).not.toHaveBeenCalledWith(
+      AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER,
+    );
     invalidator.forgetAmbientCredential(['ANTHROPIC_API_KEY']);
-    expect(managerForget).toHaveBeenCalledWith(['ANTHROPIC_API_KEY']);
     expect(seed.isForgotten('ANTHROPIC_API_KEY')).toBe(true);
+    expect(resolverForget).toHaveBeenCalledWith(['ANTHROPIC_API_KEY']);
     // One instance, so the fan-out cannot be rebuilt around a stale target.
     expect(
       c.resolve(AUTH_PROVIDERS_TOKENS.AMBIENT_CREDENTIAL_INVALIDATOR),
     ).toBe(invalidator);
+  });
+
+  it("republishes the active view on a tier apply through AuthManager's own subscription", () => {
+    const { c } = setup();
+    c.registerInstance(TOKENS.SENTRY_SERVICE, {
+      captureException: jest.fn(),
+      captureMessage: jest.fn(),
+    });
+    c.registerInstance(SDK_TOKENS.SDK_CLI_DETECTOR, {
+      findExecutable: jest.fn(),
+    });
+    const providerModels = c.resolve<ProviderModelsService>(
+      AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS,
+    );
+    const resolve = jest.spyOn(c, 'resolve');
+    // Before AuthManager exists, a tier apply must not make the composition
+    // root resolve (and so construct) it from inside the callback.
+    providerModels.applyPersistedTiers('anthropic', 'mainAgent');
+    expect(resolve).not.toHaveBeenCalledWith(
+      AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER,
+    );
+    resolve.mockRestore();
+
+    const manager = c.resolve<AuthManager>(
+      AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER,
+    );
+    const republish = jest.spyOn(manager, 'republishActiveAuthEnvView');
+    providerModels.applyPersistedTiers('anthropic', 'mainAgent');
+    expect(republish).toHaveBeenCalled();
   });
 
   it('registers the ambient env seed as one already-captured singleton (#1715)', () => {

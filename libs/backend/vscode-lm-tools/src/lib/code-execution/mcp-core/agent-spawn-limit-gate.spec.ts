@@ -13,6 +13,7 @@ import {
   effectiveLaneState,
   formatAlternatives,
   formatLimitColumn,
+  formatSpawnLimitBlock,
   laneBlock,
   type AgentLimit,
 } from './agent-limit.formatter';
@@ -437,4 +438,206 @@ it('offers a confirmed same-owner sibling pool first and clears an explicit retr
   } finally {
     now.mockRestore();
   }
+});
+
+describe('unhealthy lane (issue #1734 item 3)', () => {
+  const failure = (minutesAgo: number) => ({
+    runId: `r${minutesAgo}`,
+    laneId: 'copilot',
+    model: 'm',
+    verdict: 'no-deliverable' as const,
+    failureClass: null,
+    endedAt: NOW - minutesAgo * MIN,
+    inputTokens: null,
+    outputTokens: null,
+    costUsd: null,
+    durationMs: 15_000,
+    limitWindowKind: null,
+    limitResetAt: null,
+  });
+  const withOutcomes = (outcomes: Array<Omit<ReturnType<typeof failure>, 'verdict'> & { verdict: 'delivered' | 'no-deliverable' }>): AgentLimit => ({
+    ...ROOM,
+    localEvidence: {
+      lane: { verdict: 'confirmed-room', basis: 'windows', usageLimitFailures: 0 },
+      recentOutcomes: outcomes,
+    },
+  });
+  const target = { cli: 'copilot' } as const;
+
+  it('blocks a lane with three fast failures, with the health reason', () => {
+    const verdict = blocked(
+      spawnGateVerdict([withOutcomes([failure(1), failure(2), failure(3)])], target, NOW),
+    );
+    expect(verdict.block.kind).toBe('health');
+    expect(verdict.block.detail).toBe('3 fast failures');
+    const text = formatSpawnRefusal([verdict.limit], verdict, NOW);
+    expect(text).toContain('is unhealthy (3 fast failures)');
+    expect(text).toContain('"force": true');
+    expect(text).not.toContain('plan limit');
+  });
+
+  it('treats an unhealthy lane as clear when the health breaker setting is off', () => {
+    const off = { ...withOutcomes([failure(1), failure(2), failure(3)]), healthBreakerEnabled: false };
+    expect(spawnGateVerdict([off], target, NOW).kind).toBe('clear');
+    expect(formatAlternatives([off], { now: NOW })).not.toContain('UNHEALTHY');
+  });
+
+  it('keeps the lane clear with two failures, after a delivery, or without evidence', () => {
+    expect(spawnGateVerdict([withOutcomes([failure(1), failure(2)])], target, NOW).kind).toBe('clear');
+    const delivered = { ...failure(1), verdict: 'delivered' as const };
+    expect(
+      spawnGateVerdict([withOutcomes([delivered, failure(2), failure(3), failure(4)])], target, NOW).kind,
+    ).toBe('clear');
+    expect(spawnGateVerdict([ROOM], target, NOW).kind).toBe('clear');
+  });
+
+  it('lets force spawn an unhealthy lane (existing override)', async () => {
+    const limit = withOutcomes([failure(1), failure(2), failure(3)]);
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(NOW);
+    try {
+      const forced = await evaluateSpawnLimitGate(target, true, async () => [limit]);
+      expect(forced.refusal).toBeUndefined();
+      expect(forced.forced).toBe(true);
+      const refused = await evaluateSpawnLimitGate(target, false, async () => [limit]);
+      expect(refused.refusal?.verdict.block.kind).toBe('health');
+    } finally {
+      clock.mockRestore();
+    }
+  });
+});
+
+describe('pooled lane evidence and unhealthy alternatives (issue #1734 fix round FA)', () => {
+  const POOL_OWNER = {
+    key: 'antigravity#account:fingerprint',
+    providerId: 'antigravity',
+    identityKind: 'account' as const,
+    label: 'Account',
+  };
+  const poolWindow = (group: string): PlanLimitWindow =>
+    ({ ...window(20), group }) as PlanLimitWindow;
+  const pooled = (): AgentLimit => {
+    const base = lane(
+      cliRow('antigravity'),
+      snapshot({
+        owner: POOL_OWNER,
+        windows: [poolWindow('Claude and GPT models'), poolWindow('Gemini Models')],
+      }),
+    );
+    return {
+      ...base,
+      localEvidence: {
+        lane: {
+          verdict: 'at-limit',
+          basis: 'recent-failure',
+          usageLimitFailures: 1,
+          resetsAt: NOW + HOUR,
+        },
+        pools: {
+          'antigravity/claude-gpt': {
+            verdict: 'at-limit',
+            basis: 'recent-failure',
+            usageLimitFailures: 1,
+            resetsAt: NOW + HOUR,
+          },
+          'antigravity/gemini': {
+            verdict: 'confirmed-room',
+            basis: 'windows',
+            usageLimitFailures: 0,
+          },
+        },
+        recentOutcomes: [],
+      },
+    };
+  };
+  const target = { cli: 'antigravity' } as const;
+
+  it('F1: a failure in the claude-gpt pool does not block a gemini-model spawn', () => {
+    expect(spawnGateVerdict([pooled()], target, NOW, 'gemini-2.5-pro').kind).toBe('clear');
+  });
+
+  it('F1: the same failure still blocks a spawn on the failed pool', () => {
+    const verdict = spawnGateVerdict([pooled()], target, NOW, 'claude-sonnet-4-5');
+    expect(verdict.kind).toBe('blocked');
+  });
+
+  const crashes = Array.from({ length: 3 }, (_, i) => ({
+    runId: `r${i}`,
+    laneId: 'copilot',
+    model: 'm',
+    verdict: 'no-deliverable' as const,
+    failureClass: null,
+    endedAt: NOW - (i + 1) * MIN,
+    inputTokens: null,
+    outputTokens: null,
+    costUsd: null,
+    durationMs: 15_000,
+    limitWindowKind: null,
+    limitResetAt: null,
+  }));
+  const unhealthyRoom: AgentLimit = {
+    ...ROOM,
+    localEvidence: {
+      lane: { verdict: 'confirmed-room', basis: 'windows', usageLimitFailures: 0 },
+      recentOutcomes: crashes,
+    },
+  };
+
+  it('F6: an unhealthy lane with room is not listed under Confirmed room and is labelled', () => {
+    const text = formatAlternatives([EXHAUSTED, unhealthyRoom], {
+      targetRowKey: 'codex',
+      now: NOW,
+    });
+    expect(text).toContain('**Confirmed room:** none');
+    expect(text).toContain('UNHEALTHY (3 fast failures)');
+  });
+
+  it('F6: no sibling-pool retry hint for an unhealthy refusal', () => {
+    const base = pooled();
+    const evidence = base.localEvidence;
+    if (!evidence || 'unavailable' in evidence) throw new Error('fixture has evidence');
+    const limit: AgentLimit = { ...base, localEvidence: { ...evidence, recentOutcomes: crashes } };
+    const verdict = blocked(spawnGateVerdict([limit], target, NOW, 'claude-sonnet-4-5'));
+    // The lane-wide check is health or the pool block; force health only.
+    const health = { ...verdict, block: { kind: 'health' as const, detail: '3 fast failures' } };
+    const text = formatSpawnRefusal([limit], health, NOW, {
+      model: 'claude-sonnet-4-5',
+      alternative: { laneId: 'antigravity', model: 'gemini-2.5-pro' } as never,
+    });
+    expect(text).not.toContain('Retry this lane with');
+  });
+
+  it('R2 N3: a pool-tagged gate state falls back to the lane verdict when evidence has no pools', () => {
+    const base = pooled();
+    const evidence = base.localEvidence;
+    if (!evidence || 'unavailable' in evidence) throw new Error('fixture has evidence');
+    const { pools: _pools, ...withoutPools } = evidence;
+    const limit: AgentLimit = { ...base, localEvidence: withoutPools };
+    expect(spawnGateVerdict([limit], target, NOW, 'gemini-2.5-pro').kind).toBe('blocked');
+  });
+
+  it('R2 N5: no sibling retry hint when a limit-blocked lane is also unhealthy', () => {
+    const base = pooled();
+    const evidence = base.localEvidence;
+    if (!evidence || 'unavailable' in evidence) throw new Error('fixture has evidence');
+    const limit: AgentLimit = { ...base, localEvidence: { ...evidence, recentOutcomes: crashes } };
+    const verdict = blocked(spawnGateVerdict([limit], target, NOW, 'claude-sonnet-4-5'));
+    expect(verdict.block.kind).not.toBe('health');
+    const alternative = { laneId: 'antigravity', model: 'gemini-2.5-pro' } as never;
+    const text = formatSpawnRefusal([limit], verdict, NOW, { model: 'claude-sonnet-4-5', alternative });
+    expect(text).not.toContain('Retry this lane with');
+    const healthy = formatSpawnRefusal([pooled()], blocked(spawnGateVerdict([pooled()], target, NOW, 'claude-sonnet-4-5')), NOW, {
+      model: 'claude-sonnet-4-5',
+      alternative,
+    });
+    expect(healthy).toContain('Retry this lane with');
+  });
+
+  it('F6: a forced spawn of an unhealthy near-limit lane still warns about health', () => {
+    const near: AgentLimit = {
+      ...unhealthyRoom,
+      state: { ...unhealthyRoom.state, state: 'near-limit' },
+    };
+    const text = formatSpawnLimitBlock([near], { cli: 'copilot' }, false, NOW, { forced: true });
+    expect(text).toContain('is unhealthy (3 fast failures)');
+  });
 });

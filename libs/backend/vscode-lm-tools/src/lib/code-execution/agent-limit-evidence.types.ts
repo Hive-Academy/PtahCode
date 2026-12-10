@@ -32,6 +32,7 @@ export type LaneLocalOutcome = Pick<
   | 'inputTokens'
   | 'outputTokens'
   | 'costUsd'
+  | 'durationMs'
   | 'limitWindowKind'
   | 'limitResetAt'
 >;
@@ -93,6 +94,12 @@ export type LaneLocalEvidence =
 /** A lane's limit lookup plus the local evidence, when it was requested. */
 export type AgentLimitWithEvidence = LaneLimitResult<CliDetectionResult> & {
   readonly localEvidence?: LaneLocalEvidence;
+  /**
+   * `agentOrchestration.laneHealthBreaker`. `false` means the setting is off:
+   * the lane's failure streak is not an unhealthy block anywhere (spawn gate,
+   * list, lane usage). Absent reads as on.
+   */
+  readonly healthBreakerEnabled?: boolean;
 };
 
 /** `ptah.agent.limits` options: the lookup's own plus the evidence opt-in. */

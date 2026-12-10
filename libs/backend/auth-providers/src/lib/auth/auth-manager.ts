@@ -6,7 +6,7 @@
  *
  * This class is responsible ONLY for:
  * 1. Concurrency guard (one configuration at a time)
- * 2. Clean slate (clear env vars before each reconfiguration)
+ * 2. Clean slate (forget the configured env and tiers before each reconfiguration)
  * 3. Strategy selection via resolveStrategy()
  * 4. Delegating to the selected strategy's configure() method
  * 5. Tracking the active strategy for teardown
@@ -23,12 +23,14 @@ import {
   TOKENS,
   type IAuthSecretsService,
 } from '@ptah-extension/vscode-core';
-import type {
-  AuthEnv,
-  AuthStrategyType,
-  ProviderAuthEnvVar,
+import type { AuthEnv, AuthStrategyType } from '@ptah-extension/shared';
+import {
+  PROVIDER_IDENTITY_ENV_VARS,
+  formatRedactedEnv,
+  redactResolvedEnv,
+  resolveStrategy,
+  type LegacyAuthMethod,
 } from '@ptah-extension/shared';
-import { resolveStrategy, type LegacyAuthMethod } from '@ptah-extension/shared';
 import {
   authOperationContextSchema,
   type AuthConfigureContext,
@@ -41,9 +43,9 @@ import {
   nativeRuntimeOwnedDetail,
 } from './codex-native-runtime-refusal';
 import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
-import type { AmbientCredentialInvalidatorPort } from '@ptah-extension/auth-providers-tokens';
 import type { ProviderModelsService } from '../provider-models.service';
 import type {
+  AmbientEnvSeed,
   IAuthEnvProvider,
   IProviderEnvResolver,
 } from '@ptah-extension/agent-sdk';
@@ -59,6 +61,7 @@ import {
   type AuthCredentialProbe,
 } from './active-provider-resolver';
 import { ClaudeAmbientLoginStatusReader } from '../accounts/claude-ambient-login-status';
+import type { ActiveAuthEnvStore } from './active-auth-env-store';
 
 export interface AuthResult {
   configured: boolean;
@@ -70,80 +73,53 @@ export interface AuthConfig {
   method: 'apiKey' | 'claudeCli' | 'thirdParty';
 }
 
-/** All auth-related environment variable names (single source of truth) */
-const AUTH_ENV_VARS = [
-  'ANTHROPIC_API_KEY',
-  'ANTHROPIC_BASE_URL',
-  'ANTHROPIC_AUTH_TOKEN',
-] as const;
-
-/** The pre-wipe auth variables handed to a strategy as `envSnapshot`. */
+/** The user's own auth variables handed to a strategy as `envSnapshot`. */
 type AmbientAuthEnv = NonNullable<AuthConfigureContext['envSnapshot']>;
+
+/** What {@link AuthManager.configuredEnv} reports while nothing is configured. */
+const NO_AUTH_ENV: Readonly<AuthEnv> = Object.freeze({});
 
 /**
  * Manages SDK authentication setup and validation.
  *
  * Delegates all provider-specific logic to IAuthStrategy implementations.
+ *
+ * Writes no shared or process-global state (#1715, B14d): the configured
+ * provider's env is the strategy's returned `providerEnv` plus the active
+ * tier values `ProviderModelsService` owns, published as that provider's
+ * active-view entry. The ambient capture is the startup `AmbientEnvSeed`.
  */
 @injectable()
-export class AuthManager
-  implements IAuthEnvProvider, AmbientCredentialInvalidatorPort
-{
+export class AuthManager implements IAuthEnvProvider {
   private readonly authFlights = new Map<string, Promise<AuthResult>>();
   private configInProgress: Promise<AuthResult> | null = null;
   private activeStrategy: IAuthStrategy | null = null;
 
   /**
-   * The provider the shared AuthEnv currently holds credentials for: set when
-   * a configuration succeeds, `null` while one runs, after a failed one and
-   * after {@link clearAuthentication}.
+   * The provider the active view is configured for: set when a configuration
+   * succeeds, `null` while one runs, after a failed one and after
+   * {@link clearAuthentication}.
    */
   private configuredAuth: ActiveAuth | null = null;
 
   /**
-   * The ambient auth variables the host process was launched with, captured
-   * once before the first clean-slate wipe and reused by every configuration
-   * after that.
-   *
-   * {@link clearAllAuthEnvVars} deletes these from `process.env`, so reading
-   * `process.env` again on a later configuration would come back empty and
-   * silently drop an ambient credential a headless caller supplied. The
-   * openclaw bridge pre-sets `ANTHROPIC_AUTH_TOKEN` + `ANTHROPIC_BASE_URL`
-   * instead of populating SecretStorage, so without this capture its first
-   * configuration would succeed and every later one — a provider switch or a
-   * refresh — would fail.
-   *
-   * Capturing once is correct only because no strategy writes these
-   * variables globally any more (GitHub issues #1582, #1715): whatever
-   * `process.env` holds before the first wipe is purely shell-provided and
-   * cannot be a value Ptah round-tripped from an earlier configuration.
+   * The `providerEnv` the configuration of {@link configuredAuth} returned,
+   * frozen. Empty whenever {@link configuredAuth} is `null`. A tier edit
+   * republishes it with the new tier values.
    */
-  private ambientAuthEnv: AmbientAuthEnv | null = null;
+  private configuredProviderEnv: Readonly<AuthEnv> = NO_AUTH_ENV;
 
   /**
-   * Ambient credentials the user has since removed, stripped from every
-   * snapshot {@link captureAmbientAuthEnv} hands out.
-   *
-   * Kept separately from {@link ambientAuthEnv} so a removal works whether it
-   * arrives before or after the first capture: a removal before any
-   * configuration has nothing to delete yet, but must still not be
-   * resurrected when the capture is finally taken.
-   */
-  private readonly forgottenAmbient = new Set<ProviderAuthEnvVar>();
-
-  /**
-   * Bumped by every clean-slate wipe ({@link clearAllAuthEnvVars}), so a
-   * configuration can tell whether its own result is still wanted by the time
-   * the strategy resolves.
+   * Bumped by every clean slate (a configure start or
+   * {@link clearAuthentication}), so a configuration can tell whether its own
+   * result is still wanted by the time the strategy resolves.
    *
    * {@link configureAuthentication} serialises configurations against each
    * other, but {@link clearAuthentication} is synchronous and takes no part in
    * that mutex — `SdkAgentAdapter.dispose()` can call it in the middle of an
-   * `await strategy.configure()`. Without this counter the merge of
-   * `result.providerEnv` below would put the just-cleared base URL and token
-   * straight back into the carrier (CodeRabbit on PR #1723): before the
-   * strategies started returning their env, nothing wrote those values after
-   * the await, so the race had nothing to restore.
+   * `await strategy.configure()`. Without this counter the result would
+   * publish the just-cleared base URL and token again (CodeRabbit on
+   * PR #1723).
    */
   private authGeneration = 0;
 
@@ -160,8 +136,12 @@ export class AuthManager
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS)
     private readonly providerModels: ProviderModelsService,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV)
-    private readonly authEnv: AuthEnv,
+    /**
+     * The process-wide ambient capture (#1715, D-036). The only source of a
+     * strategy's `envSnapshot`; it honours every credential removal.
+     */
+    @inject(AUTH_PROVIDERS_TOKENS.AMBIENT_ENV_SEED)
+    private readonly ambientSeed: Pick<AmbientEnvSeed, 'value'>,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_API_KEY_STRATEGY)
     apiKeyStrategy: IAuthStrategy,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_OAUTH_PROXY_STRATEGY)
@@ -191,8 +171,22 @@ export class AuthManager
       isOptional: true,
     })
     private readonly providerEnvResolver?: IProviderEnvResolver,
+    /**
+     * The provider-keyed active view (#1715, B14a): the configured provider's
+     * `providerEnv` plus tier values after each successful configure,
+     * dropped when the provider changes or the configuration fails or is
+     * cleared. Optional for the same reason as the resolver above.
+     */
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW, {
+      isOptional: true,
+    })
+    private readonly activeAuthEnvView?: ActiveAuthEnvStore,
   ) {
-    this.credentialProbe = createAuthCredentialProbe(authSecrets, ambientLogin);
+    this.credentialProbe = createAuthCredentialProbe(
+      authSecrets,
+      ambientLogin,
+      () => this.ambientSeed.value('ANTHROPIC_API_KEY'),
+    );
     this.strategyRegistry = new Map<AuthStrategyType, IAuthStrategy>([
       ['api-key', apiKeyStrategy],
       ['oauth-proxy', oauthProxyStrategy],
@@ -200,11 +194,25 @@ export class AuthManager
       ['local-proxy', localProxyStrategy],
       ['cli', cliStrategy],
     ]);
+    // A tier edit changes the configured provider's env, so its view entry
+    // is republished. Subscribed here rather than from the composition root
+    // so the listener never has to resolve (and so construct) this manager
+    // inside a tier-apply callback.
+    providerModels.onTiersApplied(() => this.republishActiveAuthEnvView());
   }
 
-  /** Exposes the AuthEnv singleton to agent-sdk via the IAuthEnvProvider port. */
-  getAuthEnv(): AuthEnv {
-    return this.authEnv;
+  /**
+   * The configured provider's env (its resolved `providerEnv` plus the
+   * active tier values), or an empty frozen object while nothing is
+   * configured. A fresh frozen object per call; nothing shared is returned.
+   * Read only to publish the active-view entry and for the presence log.
+   */
+  private configuredEnv(): AuthEnv {
+    if (!this.configuredAuth) return NO_AUTH_ENV;
+    return Object.freeze({
+      ...this.providerModels.activeTierEnv(),
+      ...this.configuredProviderEnv,
+    });
   }
 
   /**
@@ -212,7 +220,7 @@ export class AuthManager
    * Returns auth status and details for logging
    *
    * Uses the "Clean Slate" pattern:
-   * 1. Clear ALL auth + tier env vars (single source of truth)
+   * 1. Forget the configured env and the active tier values
    * 2. Teardown previous active strategy
    * 3. Resolve strategy from legacy auth method + provider metadata
    * 4. Delegate to strategy.configure()
@@ -273,7 +281,7 @@ export class AuthManager
         providerId,
         strategyType,
         operationContext,
-      );
+      ).finally(() => this.dropUnpublishedEntry(providerId));
     // Capture provider and intent at submission, even if settings change while queued.
     const flight = this.configInProgress
       ? this.configInProgress.then(run, run)
@@ -319,6 +327,47 @@ export class AuthManager
   }
 
   /**
+   * Republish the configured provider's entry in the active view with the
+   * current tier values. Called when a tier edit changed them after the
+   * configure that published it. A no-op while no configuration holds,
+   * including during a configure: that configure publishes its own result.
+   */
+  republishActiveAuthEnvView(): void {
+    if (!this.configuredAuth) return;
+    this.activeAuthEnvView?.publish(
+      this.configuredAuth.providerId,
+      this.configuredEnv(),
+    );
+  }
+
+  /**
+   * The user's own auth variables from the ambient seed, as a fresh object.
+   * A removed credential is absent; `ANTHROPIC_BASE_URL` is routing and is
+   * never forgotten.
+   */
+  private ambientAuthSnapshot(): AmbientAuthEnv {
+    const snapshot: AmbientAuthEnv = {};
+    for (const name of PROVIDER_IDENTITY_ENV_VARS) {
+      const value = this.ambientSeed.value(name);
+      if (value !== undefined) snapshot[name] = value;
+    }
+    return snapshot;
+  }
+
+  /**
+   * After a configure of `providerId` settles, drop that provider's entry
+   * unless the configure published it. A same-provider reconfigure keeps
+   * the old entry while it runs, so an exit that did not configure (a
+   * failure, a throw, a native-runtime return, a missing strategy) must not
+   * leave it behind.
+   */
+  private dropUnpublishedEntry(providerId: string): void {
+    if (this.configuredAuth?.providerId !== providerId) {
+      this.activeAuthEnvView?.drop(providerId);
+    }
+  }
+
+  /**
    * Internal implementation of configureAuthentication (guarded by concurrency mutex above)
    */
   private async doConfigureAuthentication(
@@ -336,10 +385,10 @@ export class AuthManager
     }
 
     this.logger.debug(`[AuthManager] Configuring auth method: ${authMethod}`);
-    const envSnapshot = this.captureAmbientAuthEnv();
-    this.configuredAuth = null;
-    this.clearAllAuthEnvVars();
-    // Read AFTER the wipe above, so this configuration owns its generation.
+    const envSnapshot = this.ambientAuthSnapshot();
+    const previousProviderId = this.configuredAuth?.providerId ?? null;
+    this.resetConfiguredEnv();
+    // Read AFTER the reset above, so this configuration owns its generation.
     // Anything that wipes again before the strategy resolves — only
     // `clearAuthentication` can; see {@link authGeneration} — makes the
     // result that arrives afterwards stale.
@@ -356,6 +405,16 @@ export class AuthManager
         );
       }
       this.activeStrategy = null;
+    }
+    // A provider CHANGE drops the previous provider's entry here, whether or
+    // not a strategy was active (the env was reset above either way). A
+    // same-provider reconfigure keeps its entry until this configure resolves,
+    // so a session registered meanwhile still reads the provider it will run
+    // on: success overwrites the entry, and every other exit drops it (see
+    // `dropUnpublishedEntry`). The entry only labels cost and capacity; no
+    // launch reads its (possibly torn-down) proxy URL.
+    if (previousProviderId && previousProviderId !== providerId) {
+      this.activeAuthEnvView?.drop(previousProviderId);
     }
 
     if (nativeReturn) {
@@ -388,33 +447,28 @@ export class AuthManager
     }
     const result = await strategy.configure({
       providerId,
-      authEnv: this.authEnv,
       envSnapshot,
       ...(operationContext ? { operationContext } : {}),
     });
     if (this.authGeneration !== generation) {
       return this.discardClearedConfiguration(strategy, result, providerId);
     }
-    // Consume the strategy's RETURN VALUE, which is the authoritative channel
-    // now that no strategy writes `process.env` (GitHub issue #1715). The
-    // strategy also mirrors the same values into the carrier it was handed, so
-    // this merge is idempotent by construction — deliberately. It is the seam
-    // that lets the mirror writes, `AuthConfigureContext.authEnv` and this
-    // singleton be deleted together once every consumer reads the per-scope
-    // resolver, without a second change here.
-    //
-    // Merged rather than replaced: the carrier is cleared for the credential
-    // names in `clearAllAuthEnvVars` above, and rebuilding it wholesale here
-    // would also drop the tier keys that `ProviderModelsService` owns, which
-    // is a behaviour change this batch does not make.
-    if (result.providerEnv) Object.assign(this.authEnv, result.providerEnv);
+    // The strategy's RETURN VALUE is the only channel (GitHub issue #1715).
+    // Published with the tier values the strategy applied through
+    // `ProviderModelsService` — the same key set the retired carrier held.
     if (result.configured) {
       this.activeStrategy = strategy;
       this.configuredAuth = { authMethod, providerId };
+      this.configuredProviderEnv = Object.freeze({
+        ...(result.providerEnv ?? {}),
+      });
       // A fresh credential/base-URL for this provider id must not be served
       // from a resolution the per-scope resolver cached before this
       // configure (#1715, criterion 4/D-036).
       this.providerEnvResolver?.invalidate();
+      this.activeAuthEnvView?.publish(providerId, this.configuredEnv());
+    } else {
+      this.activeAuthEnvView?.drop(providerId);
     }
     if (result.configured) {
       this.logger.info(
@@ -446,13 +500,11 @@ export class AuthManager
    * Throw away a configuration whose result arrived after
    * {@link clearAuthentication} had already wiped the slate.
    *
-   * **The wipe is redone, not merely skipped.** Declining to merge
-   * `result.providerEnv` is not enough: the strategy is handed the shared
-   * carrier itself and mirrors its resolved values straight into it
-   * (`api-key.strategy.ts:685`), and `ProviderModelsService.
-   * switchActiveProvider` writes the tier ids there too — all of that happens
-   * after the strategy's own await, so a clear that landed during it has
-   * already been undone by the time this runs.
+   * **The tier values are cleared again, not merely left.**
+   * `ProviderModelsService.switchActiveProvider` writes the tier ids after
+   * the strategy's own await, so a clear that landed during it has already
+   * been undone by the time this runs. `result.providerEnv` is never
+   * published.
    *
    * Nothing of the result survives: neither `activeStrategy` nor
    * `configuredAuth` is set, so the manager still reports no configuration.
@@ -469,8 +521,8 @@ export class AuthManager
     result: AuthResult,
     providerId: string,
   ): Promise<AuthResult> {
-    this.clearAllAuthEnvVars();
     this.providerModels.clearAllTierEnvVars();
+    this.activeAuthEnvView?.drop(providerId);
     if (result.configured) {
       try {
         await strategy.teardown();
@@ -506,9 +558,10 @@ export class AuthManager
    * Clear all authentication environment variables and tear down active strategy.
    */
   clearAuthentication(): void {
-    this.configuredAuth = null;
-    this.clearAllAuthEnvVars();
+    this.resetConfiguredEnv();
     this.providerModels.clearAllTierEnvVars();
+    // Nothing is configured any more, so the view is emptied whole.
+    this.activeAuthEnvView?.dropAll();
     if (this.activeStrategy) {
       const strategyName = this.activeStrategy.name;
       this.activeStrategy.teardown().catch((err) => {
@@ -560,81 +613,21 @@ export class AuthManager
   }
 
   /**
-   * The ambient auth variables ({@link ambientAuthEnv}), taking the snapshot
-   * on first use.
-   *
-   * Returns a copy, so a strategy that mutates the `envSnapshot` it is given
-   * cannot corrupt the captured values for later configurations.
+   * Forget the configured provider's env, and invalidate any configuration
+   * still awaiting its strategy. Writes nothing shared or process-global.
    */
-  private captureAmbientAuthEnv(): AmbientAuthEnv {
-    this.ambientAuthEnv ??= {
-      ANTHROPIC_API_KEY: process.env['ANTHROPIC_API_KEY'],
-      ANTHROPIC_AUTH_TOKEN: process.env['ANTHROPIC_AUTH_TOKEN'],
-      ANTHROPIC_BASE_URL: process.env['ANTHROPIC_BASE_URL'],
-    };
-    const snapshot = { ...this.ambientAuthEnv };
-    for (const name of this.forgottenAmbient) delete snapshot[name];
-    return snapshot;
-  }
-
-  /**
-   * Drop the named ambient credentials, so no later configuration can
-   * resurrect them. Call this from every path that removes a stored
-   * credential.
-   *
-   * {@link ambientAuthEnv} deliberately outlives the clean-slate wipe so an
-   * ordinary refresh or provider switch keeps working — but that also means
-   * it would outlive a removal. A host launched with `ANTHROPIC_API_KEY=K`
-   * would keep authenticating from `K` after the user deleted the key,
-   * because a removal handler can delete the live variable and both
-   * credential slots but not this capture (CodeRabbit reviews on #1719).
-   *
-   * Takes credential variables only; `ANTHROPIC_BASE_URL` is routing, not a
-   * credential, and an ordinary refresh must keep the whole snapshot.
-   *
-   * Touches the capture only, never the live {@link authEnv}. Several
-   * providers share `ANTHROPIC_AUTH_TOKEN`, so the variable named for the
-   * provider being removed can be holding the stored key of a *different*,
-   * currently configured provider — deleting it here would strip the active
-   * credential with nothing to reconfigure it. Blocking recapture is enough:
-   * the next configuration wipes `authEnv` wholesale in
-   * {@link clearAllAuthEnvVars} and rebuilds it from the snapshot this
-   * removal has already been applied to.
-   */
-  forgetAmbientCredential(names: readonly ProviderAuthEnvVar[]): void {
-    for (const name of names) {
-      this.forgottenAmbient.add(name);
-      if (this.ambientAuthEnv) delete this.ambientAuthEnv[name];
-    }
-    this.logger.debug(
-      `[AuthManager] Forgot ambient credential(s): ${names.join(', ')}`,
-    );
-  }
-
-  /**
-   * Delete ALL auth env vars from the AuthEnv singleton - single source of truth for cleanup.
-   */
-  private clearAllAuthEnvVars(): void {
-    // Capture before the first delete, wherever that delete comes from
-    // (`clearAuthentication` can run before any configuration): once these
-    // are gone from `process.env` the ambient values are unrecoverable.
-    this.captureAmbientAuthEnv();
-    // Every wipe invalidates any configuration still awaiting its strategy.
+  private resetConfiguredEnv(): void {
+    this.configuredAuth = null;
+    this.configuredProviderEnv = NO_AUTH_ENV;
     this.authGeneration++;
-    for (const varName of AUTH_ENV_VARS) {
-      delete this.authEnv[varName as keyof AuthEnv];
-      delete process.env[varName];
-    }
   }
 
   /**
-   * Log boolean presence of all auth + tier env vars (no secrets).
+   * Log which provider names the configured env sets, and the base URL host.
+   * Presence and host only: never a value (B15, `redactResolvedEnv`).
    */
   private logEnvSummary(): void {
-    const authSummary = AUTH_ENV_VARS.map(
-      (v) => `${v}=${this.authEnv[v as keyof AuthEnv] ? 'set' : 'unset'}`,
-    ).join(', ');
-
-    this.logger.debug(`[AuthManager] Env summary: ${authSummary}`);
+    const summary = formatRedactedEnv(redactResolvedEnv(this.configuredEnv()));
+    this.logger.debug(`[AuthManager] Env summary: ${summary}`);
   }
 }

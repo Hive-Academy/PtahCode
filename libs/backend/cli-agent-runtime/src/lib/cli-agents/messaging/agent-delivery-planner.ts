@@ -7,6 +7,7 @@ import type {
   LaneTurnSettings,
 } from '@ptah-extension/shared';
 import { blockedLaneCommand, blockedLaneCommandReason } from '../cli-adapters/lane-command-filter';
+import { hasUndeliveredDeliverable } from './lane-deliverables';
 import { LANE_IMAGES_NEED_RUNNING_TEXT } from './agent-effective-capabilities';
 
 export interface AgentDeliveryPlanInput {
@@ -48,6 +49,10 @@ export function planAgentDelivery(input: AgentDeliveryPlanInput): AgentMessagePr
   }
   if (!running) return refuse('There is no active turn to steer.');
   if (has('steer')) return { ...base, mode: 'steer', supported: true, usesResume: false };
+  // Mirrors the router: a lane that owes a declared deliverable is never
+  // interrupted, so the plan is a queued turn with no loss to confirm.
+  if (has('interrupt') && has('continuation') && hasUndeliveredDeliverable(info))
+    return { ...base, mode: 'queue-next-turn', supported: true, usesResume: false };
   if (info.cli === 'claude' && has('interrupt') && has('continuation'))
     return refuse(CLAUDE_INTERRUPT_RESUME_REFUSAL);
   if (has('interrupt') && has('continuation')) return {
