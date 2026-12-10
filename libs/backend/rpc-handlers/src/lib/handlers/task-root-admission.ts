@@ -18,6 +18,7 @@ async function directoryIdentity(root: string): Promise<string | null> {
     const info = await stat(root, { bigint: true });
     return info.isDirectory() ? `${info.dev}:${info.ino}:${info.birthtimeNs}` : null;
   } catch {
+    // degradation-audit: optional-capability - fail closed: a missing or unreadable root has no identity and is denied.
     return null;
   }
 }
@@ -48,6 +49,7 @@ export async function admitGuardedTaskRoot(
     const currentOpenRoots = workspace.getWorkspaceFolders();
     if (openRoots.some((folder) => !currentOpenRoots.includes(folder))) denied();
   };
+  // degradation-audit: optional-capability - fail closed: an unresolvable path is denied by the caller.
   const physicalPath = (value: string): Promise<string | null> =>
     realpath(normalizeWorkspaceRoot(value)).catch(() => null);
   const [root, ...physicalOpenRoots] = await Promise.all([

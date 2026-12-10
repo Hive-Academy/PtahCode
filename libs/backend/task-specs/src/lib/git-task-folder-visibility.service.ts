@@ -612,7 +612,7 @@ export class GitTaskFolderVisibility implements ITaskFolderVisibility {
       const backlink = (await this.fs.readFile(path.join(admin, 'gitdir'))).trimEnd();
       return await pathKey(path.resolve(admin, backlink)) === await pathKey(marker);
     } catch {
-      // An unreadable checkout contributes no trusted task folders.
+      // degradation-audit: optional-capability - fail closed: an unreadable checkout contributes no trusted task folders.
       return false;
     }
   }
