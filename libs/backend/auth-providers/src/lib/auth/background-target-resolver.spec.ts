@@ -90,7 +90,7 @@ function harness(active = 'z-ai') {
     })),
   };
   const resolveAuth = jest.spyOn(providerAuth, 'resolve');
-  const resolver = new BackgroundTargetResolver(providerAuth, workspace, models, registry);
+  const resolver = new BackgroundTargetResolver(providerAuth, workspace, models, logger, registry);
   return {
     resolver, workspace, providerAuth, profile, quota, settings, resolveAuth,
     resolveEffectiveTiers, getModelTiers, getCachedModelIds, logger, registry, availability,
@@ -194,6 +194,19 @@ describe('BackgroundTargetResolver', () => {
     resolveEffectiveTiers.mockReturnValue({ sonnet: 'kimi-model' });
     await expect(resolver.resolveTarget({ ...request, providerId: 'kimi-cli' }))
       .resolves.toMatchObject({ model: 'kimi-model', modelSource: 'tier' });
+  });
+
+  it('carries and logs a pinned model the cached catalogue does not offer', async () => {
+    const { resolver, getCachedModelIds, resolveEffectiveTiers, logger } = harness('kimi-cli');
+    getCachedModelIds.mockReturnValue(['kimi-model']);
+    resolveEffectiveTiers.mockReturnValue({ sonnet: 'kimi-model' });
+    const target = await resolver.resolveTarget({ ...request, providerId: 'kimi-cli', role: 'enhancement' });
+    expect(target).toMatchObject({ model: 'kimi-model', modelSource: 'tier', rejectedModel: 'pinned-model' });
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('not offered by kimi-cli'), {
+      providerId: 'kimi-cli', role: 'enhancement', rejectedModel: 'pinned-model',
+      model: 'kimi-model', modelSource: 'tier',
+    });
   });
 
   it('resolves a saved inherited SDK tier alias against the catalogue before considering fallback tiers', async () => {

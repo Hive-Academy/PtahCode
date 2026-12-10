@@ -24,6 +24,7 @@ import {
   type InheritedBackgroundTarget,
   type SetupPairState,
 } from '@ptah-extension/shared';
+import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
 import type { ProviderModelsService } from '../provider-models.service';
 import { ProviderAuthError, unavailableProviderMessage } from './provider-auth.error';
@@ -54,6 +55,7 @@ export class BackgroundTargetResolver implements IBackgroundTargetResolver {
     private readonly workspace: WorkspaceLlmResolver,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS)
     private readonly providerModels: Pick<ProviderModelsService, 'resolveActiveProviderId'>,
+    @inject(TOKENS.LOGGER) private readonly logger: Logger,
     @inject(SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY, { isOptional: true })
     private readonly nativeRunners?: Pick<IBackgroundNativeRunnerRegistry, 'get'>,
   ) {}
@@ -73,10 +75,16 @@ export class BackgroundTargetResolver implements IBackgroundTargetResolver {
     const scope = request.scope;
     const runtime = providerRuntimeFor(providerId);
     const preferredTier = request.role === 'enhancement' && runtime === 'claude-sdk' ? 'haiku' : undefined;
-    const { model, modelSource } = this.workspace.selectBackgroundModel(
+    const { model, modelSource, rejectedModel } = this.workspace.selectBackgroundModel(
       providerId, scope, request.workspaceRoot.trim(), request.model, undefined, preferredTier,
     );
-    const selection = { model, modelSource };
+    const selection = { model, modelSource, ...(rejectedModel && { rejectedModel }) };
+    if (rejectedModel && request.model.trim()) {
+      this.logger.warn(
+        `[BackgroundTargetResolver] Pinned ${request.role} model is not offered by ${providerId}; using fallback`,
+        { providerId, role: request.role, rejectedModel, model, modelSource },
+      );
+    }
     this.workspace.assertBackgroundQuota(providerId);
     const matrixProviderId = toBackgroundMatrixProviderId(providerId);
     if (BACKGROUND_ROLE_CELLS[request.role].some(cell => getBackgroundRoleCell(cell, matrixProviderId)?.status === 'deferred')) {
