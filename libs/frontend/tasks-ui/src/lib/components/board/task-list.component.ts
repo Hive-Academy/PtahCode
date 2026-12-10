@@ -113,6 +113,15 @@ const PAGE_SIZE = 25;
 const MAX_VISIBLE_LABELS = 3;
 
 /**
+ * Accessible reason shown on a sibling row's disabled Start controls.
+ * Launching a task requires the target checkout to be the open workspace.
+ */
+const SIBLING_START_DISABLED_REASON = 'Open this worktree to start the task.';
+
+/** Module-scoped counter so each list instance builds unique reason ids. */
+let nextListInstanceId = 0;
+
+/**
  * TaskListComponent
  *
  * The Tasks surface as ONE vertically-scrolling list of status groups, each a
@@ -529,12 +538,25 @@ const MAX_VISIBLE_LABELS = 3;
                           }
                         }
                       </div>
+
+                      @if (group.startable && isSibling(task)) {
+                        <p
+                          [id]="siblingStartReasonId(task.id)"
+                          class="mt-1 text-[10px] leading-tight text-base-content-muted"
+                          data-testid="task-row-start-disabled-reason"
+                        >
+                          {{ siblingStartDisabledReason }}
+                        </p>
+                      }
                     </div>
 
                     <!-- Start stays on the row because it is the ONLY launch
                          path in this lib — neither the detail panel nor the
                          bulk bar can start a task. -->
-                    <div class="flex shrink-0 items-center gap-0.5">
+                    <div
+                      class="flex shrink-0 items-center gap-0.5"
+                      data-testid="task-row-actions"
+                    >
                       @if (group.startable) {
                         <!-- btn-ghost with an explicit hover PAIR, not
                              hover:btn-primary. A daisyui component class
@@ -548,11 +570,21 @@ const MAX_VISIBLE_LABELS = 3;
                           variant="ghost"
                           size="xs"
                           [attr.tabindex]="rovingTabIndex(task.id)"
+                          [disabled]="isSibling(task)"
                           [attr.aria-label]="'Start task ' + task.id"
-                          [title]="'Start task ' + task.id"
+                          [attr.aria-describedby]="
+                            isSibling(task)
+                              ? siblingStartReasonId(task.id)
+                              : null
+                          "
+                          [title]="
+                            isSibling(task)
+                              ? siblingStartDisabledReason
+                              : 'Start task ' + task.id
+                          "
                           data-testid="task-row-start"
                           (click)="
-                            $event.stopPropagation(); onStart(task.id, false)
+                            $event.stopPropagation(); onStart(task, false)
                           "
                         >
                           <lucide-angular
@@ -584,118 +616,144 @@ const MAX_VISIBLE_LABELS = 3;
                           class="dropdown-content menu menu-xs z-40 w-52 rounded-box border border-surface-border bg-surface-2 p-1 shadow-[var(--elev-shadow-raised)]"
                         >
                           @if (group.startable) {
-                            <li>
+                            <li [class.disabled]="isSibling(task)">
                               <button
                                 type="button"
                                 [attr.tabindex]="rovingTabIndex(task.id)"
+                                [disabled]="isSibling(task)"
+                                [attr.aria-describedby]="
+                                  isSibling(task)
+                                    ? siblingStartReasonId(task.id)
+                                    : null
+                                "
                                 data-testid="task-row-start-isolated"
-                                title="Run implementation in an isolated git worktree — the agent delegates file-editing work to worktree-isolated subagents, keeping changes off the main working tree until reviewed"
+                                [title]="
+                                  isSibling(task)
+                                    ? siblingStartDisabledReason
+                                    : 'Run implementation in an isolated git worktree — the agent delegates file-editing work to worktree-isolated subagents, keeping changes off the main working tree until reviewed'
+                                "
                                 (click)="
                                   $event.stopPropagation();
-                                  onStart(task.id, true)
+                                  onStart(task, true)
                                 "
                               >
                                 Start isolated
                               </button>
                             </li>
-                            <li>
-                              <details>
-                                <summary
+                            <li [class.disabled]="isSibling(task)">
+                              @if (isSibling(task)) {
+                                <button
+                                  type="button"
                                   [attr.tabindex]="rovingTabIndex(task.id)"
+                                  [disabled]="true"
+                                  [title]="siblingStartDisabledReason"
+                                  [attr.aria-describedby]="
+                                    siblingStartReasonId(task.id)
+                                  "
+                                  data-testid="task-row-assign"
                                   (click)="$event.stopPropagation()"
                                 >
                                   Assign to agent…
-                                </summary>
-                                <ul class="w-60 bg-surface-2">
-                                  @if (orchestratorAgents().length > 0) {
-                                    <li
-                                      class="menu-title px-2 py-1 text-[10px]"
-                                    >
-                                      Orchestrator
-                                    </li>
-                                    @for (
-                                      target of orchestratorAgents();
-                                      track target.id
-                                    ) {
-                                      <li>
-                                        <button
-                                          type="button"
-                                          [attr.tabindex]="
-                                            rovingTabIndex(task.id)
-                                          "
-                                          [title]="
-                                            target.description ?? target.name
-                                          "
-                                          (click)="
-                                            $event.stopPropagation();
-                                            onStart(task.id, false, target)
-                                          "
-                                        >
-                                          {{ target.name }}
-                                        </button>
+                                </button>
+                              } @else {
+                                <details>
+                                  <summary
+                                    [attr.tabindex]="rovingTabIndex(task.id)"
+                                    (click)="$event.stopPropagation()"
+                                  >
+                                    Assign to agent…
+                                  </summary>
+                                  <ul class="w-60 bg-surface-2">
+                                    @if (orchestratorAgents().length > 0) {
+                                      <li
+                                        class="menu-title px-2 py-1 text-[10px]"
+                                      >
+                                        Orchestrator
                                       </li>
+                                      @for (
+                                        target of orchestratorAgents();
+                                        track target.id
+                                      ) {
+                                        <li>
+                                          <button
+                                            type="button"
+                                            [attr.tabindex]="
+                                              rovingTabIndex(task.id)
+                                            "
+                                            [title]="
+                                              target.description ?? target.name
+                                            "
+                                            (click)="
+                                              $event.stopPropagation();
+                                              onStart(task, false, target)
+                                            "
+                                          >
+                                            {{ target.name }}
+                                          </button>
+                                        </li>
+                                      }
                                     }
-                                  }
-                                  @if (specialistAgents().length > 0) {
-                                    <li
-                                      class="menu-title px-2 py-1 text-[10px]"
-                                    >
-                                      Specialists
-                                    </li>
-                                    @for (
-                                      target of specialistAgents();
-                                      track target.id
-                                    ) {
-                                      <li>
-                                        <button
-                                          type="button"
-                                          [attr.tabindex]="
-                                            rovingTabIndex(task.id)
-                                          "
-                                          [title]="
-                                            target.description ?? target.name
-                                          "
-                                          (click)="
-                                            $event.stopPropagation();
-                                            onStart(task.id, false, target)
-                                          "
-                                        >
-                                          {{ target.name }}
-                                        </button>
+                                    @if (specialistAgents().length > 0) {
+                                      <li
+                                        class="menu-title px-2 py-1 text-[10px]"
+                                      >
+                                        Specialists
                                       </li>
+                                      @for (
+                                        target of specialistAgents();
+                                        track target.id
+                                      ) {
+                                        <li>
+                                          <button
+                                            type="button"
+                                            [attr.tabindex]="
+                                              rovingTabIndex(task.id)
+                                            "
+                                            [title]="
+                                              target.description ?? target.name
+                                            "
+                                            (click)="
+                                              $event.stopPropagation();
+                                              onStart(task, false, target)
+                                            "
+                                          >
+                                            {{ target.name }}
+                                          </button>
+                                        </li>
+                                      }
                                     }
-                                  }
-                                  @if (laneAgents().length > 0) {
-                                    <li
-                                      class="menu-title px-2 py-1 text-[10px]"
-                                    >
-                                      CLI lanes
-                                    </li>
-                                    @for (
-                                      target of laneAgents();
-                                      track target.id
-                                    ) {
-                                      <li>
-                                        <button
-                                          type="button"
-                                          [attr.tabindex]="
-                                            rovingTabIndex(task.id)
-                                          "
-                                          [title]="
-                                            target.description ?? target.name
-                                          "
-                                          (click)="
-                                            $event.stopPropagation();
-                                            onStart(task.id, false, target)
-                                          "
-                                        >
-                                          {{ target.name }}
-                                        </button>
+                                    @if (laneAgents().length > 0) {
+                                      <li
+                                        class="menu-title px-2 py-1 text-[10px]"
+                                      >
+                                        CLI lanes
                                       </li>
+                                      @for (
+                                        target of laneAgents();
+                                        track target.id
+                                      ) {
+                                        <li>
+                                          <button
+                                            type="button"
+                                            [attr.tabindex]="
+                                              rovingTabIndex(task.id)
+                                            "
+                                            [title]="
+                                              target.description ?? target.name
+                                            "
+                                            (click)="
+                                              $event.stopPropagation();
+                                              onStart(task, false, target)
+                                            "
+                                          >
+                                            {{ target.name }}
+                                          </button>
+                                        </li>
+                                      }
                                     }
-                                  }
-                                </ul>
-                              </details>
+                                  </ul>
+                                </details>
+                              }
                             </li>
                           }
                           <li class="menu-title px-2 py-1 text-[10px]">
@@ -835,6 +893,8 @@ export class TaskListComponent {
   private readonly _limits = signal<ReadonlyMap<TaskStatus, number>>(new Map());
   private readonly _focusedTaskId = signal<string | null>(null);
 
+  private readonly listInstanceId = nextListInstanceId++;
+  protected readonly siblingStartDisabledReason = SIBLING_START_DISABLED_REASON;
   protected readonly statusOptions = TASK_STATUSES;
   protected readonly orchestratorAgents = computed(() =>
     this.agentTargets().filter((target) => target.category === 'orchestrator'),
@@ -921,6 +981,14 @@ export class TaskListComponent {
 
   protected rovingTabIndex(taskId: string): number {
     return this.focusedTaskId() === taskId ? 0 : -1;
+  }
+
+  protected isSibling(task: TaskSpecSummary): boolean {
+    return task.worktree !== undefined;
+  }
+
+  protected siblingStartReasonId(taskId: string): string {
+    return `ptah-task-list-${this.listInstanceId}-start-reason-${taskId}`;
   }
 
   protected statusLabel(status: TaskStatus): string {
@@ -1054,6 +1122,12 @@ export class TaskListComponent {
    * about what Ctrl-click means is worse than either choice.
    */
   protected onRowClick(taskId: string, event: MouseEvent): void {
+    if (
+      event.target instanceof Element &&
+      event.target.closest('[data-testid="task-row-actions"]') !== null
+    ) {
+      return;
+    }
     if (event.shiftKey || event.ctrlKey || event.metaKey) {
       event.preventDefault();
       this._focusedTaskId.set(taskId);
@@ -1100,11 +1174,12 @@ export class TaskListComponent {
   }
 
   protected onStart(
-    taskId: string,
+    task: TaskSpecSummary,
     isolate: boolean,
     targetAgent?: TaskAgentTarget,
   ): void {
-    this.startTask.emit({ taskId, isolate, targetAgent });
+    if (this.isSibling(task)) return;
+    this.startTask.emit({ taskId: task.id, isolate, targetAgent });
   }
 
   /**

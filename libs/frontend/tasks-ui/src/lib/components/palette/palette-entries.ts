@@ -47,6 +47,7 @@ import {
   type TaskSpecSummary,
   type TaskStatus,
   type TaskType,
+  type TaskWorktreeRef,
 } from '@ptah-extension/shared';
 import {
   TASK_ESTIMATE_LABELS,
@@ -56,6 +57,20 @@ import {
 // ---------------------------------------------------------------------------
 // Actions
 // ---------------------------------------------------------------------------
+
+/**
+ * Checkout identity carried alongside a selection-scoped palette action so the
+ * dispatcher writes to the exact copy (open root or sibling worktree) whose
+ * state produced the command's label, patch and precondition.
+ *
+ * Defined here rather than imported from `../../services/` to preserve the
+ * BR-8 / R12 boundary. Structurally identical to `TasksStore`'s
+ * `TaskCheckoutTarget`.
+ */
+export interface TaskPaletteCheckoutTarget {
+  readonly workspaceRoot: string | undefined;
+  readonly worktree: TaskWorktreeRef | undefined;
+}
 
 /**
  * What running an entry does.
@@ -71,12 +86,22 @@ export type TaskPaletteAction =
       readonly kind: 'setStatus';
       readonly taskId: string;
       readonly status: TaskStatus;
+      /** Captured checkout of the copy this command was built from. */
+      readonly target?: TaskPaletteCheckoutTarget;
     }
   /** Full label replacement, already computed — see {@link labelEntries}. */
   | {
       readonly kind: 'setLabels';
       readonly taskId: string;
       readonly labels: readonly string[];
+      /**
+       * Label baseline read from the SAME copy that {@link labels} was
+       * computed from, forwarded as `expectLabels` so a write cannot mix one
+       * copy's patch with another copy's precondition.
+       */
+      readonly expectLabels: readonly string[];
+      /** Captured checkout of the copy this command was built from. */
+      readonly target?: TaskPaletteCheckoutTarget;
     }
   /**
    * Move the whole MULTI-SELECTION to one status (FR-C6.7).
@@ -149,8 +174,28 @@ export interface TaskPaletteContext {
   readonly knownLabels: readonly string[];
   readonly knownExecutors: readonly string[];
   readonly estimatesInUse: readonly TaskEstimate[];
-  /** The task the detail panel is open on, or `null`. */
+  /**
+   * The task copy that selection-scoped commands act on, or `null`.
+   *
+   * When the detail panel is open this MUST be the displayed detail copy —
+   * never a promoted board row from another checkout. When no detail is open
+   * and a board row is targeted directly, this is that board row.
+   */
   readonly selectedTask: TaskSpecSummary | null;
+  /**
+   * Captured checkout identity for {@link selectedTask} (for an open detail,
+   * `TasksStore.selectedTaskSnapshot()?.target`). When omitted while
+   * `selectedTask` is non-null (a board-row context with no detail open),
+   * selection-scoped entries derive `{ workspaceRoot: context.workspaceRoot,
+   * worktree: selectedTask.worktree }` from that same row.
+   */
+  readonly selectedTaskTarget?: TaskPaletteCheckoutTarget | null;
+  /**
+   * Active workspace root used to build the checkout target when
+   * {@link selectedTask} is a board row and {@link selectedTaskTarget} is
+   * omitted.
+   */
+  readonly workspaceRoot?: string;
   /**
    * How many tasks are CHECKED (the multi-selection), which is a different
    * number from `selectedTask` being non-null. Only the count is needed: the
@@ -411,7 +456,21 @@ function filterEntries(context: TaskPaletteContext): TaskPaletteEntry[] {
 // Selection-scoped entries (FR-C6.6)
 // ---------------------------------------------------------------------------
 
-function statusEntries(selected: TaskSpecSummary | null): TaskPaletteEntry[] {
+function resolveSelectedTarget(
+  context: TaskPaletteContext,
+): TaskPaletteCheckoutTarget | undefined {
+  if (context.selectedTask === null) return undefined;
+  if (context.selectedTaskTarget != null) return context.selectedTaskTarget;
+  return {
+    workspaceRoot: context.workspaceRoot,
+    worktree: context.selectedTask.worktree,
+  };
+}
+
+function statusEntries(
+  selected: TaskSpecSummary | null,
+  target: TaskPaletteCheckoutTarget | undefined,
+): TaskPaletteEntry[] {
   return TASK_STATUSES.filter((status) => status !== selected?.status).map(
     (status) => ({
       id: `status:${status}`,
@@ -425,6 +484,7 @@ function statusEntries(selected: TaskSpecSummary | null): TaskPaletteEntry[] {
         // entries. It exists so the union stays total rather than optional.
         taskId: selected?.id ?? '',
         status,
+        ...(target === undefined ? {} : { target }),
       },
     }),
   );
@@ -472,8 +532,25 @@ function bulkStatusEntries(selectionCount: number): TaskPaletteEntry[] {
 function labelEntries(
   selected: TaskSpecSummary | null,
   knownLabels: readonly string[],
+  target: TaskPaletteCheckoutTarget | undefined,
 ): TaskPaletteEntry[] {
-  return knownLabels.map((label) => {
+  // Include labels held ONLY by the displayed copy (e.g. a sibling detail
+  // whose board row was later replaced by a promoted open-root copy with
+  // different labels), deduplicated by `labelKey` so every entry keeps a
+  // unique id and existing spellings in `knownLabels` stay first.
+  const labels: string[] = [...knownLabels];
+  if (selected !== null) {
+    const seen = new Set(knownLabels.map((label) => labelKey(label)));
+    for (const label of selected.labels) {
+      const key = labelKey(label);
+      if (!seen.has(key)) {
+        seen.add(key);
+        labels.push(label);
+      }
+    }
+  }
+
+  return labels.map((label) => {
     const held =
       selected?.labels.some(
         (candidate) => labelKey(candidate) === labelKey(label),
@@ -493,6 +570,8 @@ function labelEntries(
         kind: 'setLabels' as const,
         taskId: selected?.id ?? '',
         labels: next,
+        expectLabels: selected === null ? [] : [...selected.labels],
+        ...(target === undefined ? {} : { target }),
       },
     };
   });
@@ -555,8 +634,11 @@ export function buildPaletteEntries(
     });
   }
 
-  entries.push(...statusEntries(context.selectedTask));
-  entries.push(...labelEntries(context.selectedTask, context.knownLabels));
+  const selectedTarget = resolveSelectedTarget(context);
+  entries.push(...statusEntries(context.selectedTask, selectedTarget));
+  entries.push(
+    ...labelEntries(context.selectedTask, context.knownLabels, selectedTarget),
+  );
   entries.push(...bulkStatusEntries(context.selectionCount));
 
   for (const task of context.tasks) {

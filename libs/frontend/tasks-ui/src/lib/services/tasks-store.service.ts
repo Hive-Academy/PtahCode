@@ -38,6 +38,7 @@ import {
   type TaskSpecSummary,
   type TaskStatus,
   type TaskType,
+  type TaskWorktreeRef,
   type TasksBoardResult,
   type TasksBulkLabelMode,
   type TasksBulkResultItem,
@@ -268,10 +269,22 @@ function mergeRows(
   rows: readonly TaskSpecSummary[],
   owned: ReadonlySet<string>,
 ): Record<TaskStatus, TaskSpecSummary[]> {
+  const previous = new Map<string, TaskSpecSummary>();
+  for (const status of TASK_STATUSES) {
+    for (const task of columns[status]) {
+      if (owned.has(task.folderName)) previous.set(task.folderName, task);
+    }
+  }
   const incoming = new Map<string, TaskSpecSummary>();
   for (const row of rows) {
     if (owned.has(row.folderName) && TASK_STATUSES.includes(row.status)) {
-      incoming.set(row.folderName, withRelationArrays(row));
+      incoming.set(
+        row.folderName,
+        withSiblingIdentity(
+          withRelationArrays(row),
+          previous.get(row.folderName),
+        ),
+      );
     }
   }
   const placed = new Set<string>();
@@ -285,7 +298,11 @@ function mergeRows(
     next[status] = column.flatMap((task) => {
       if (!owned.has(task.folderName)) return [task];
       const row = incoming.get(task.folderName);
-      if (row === undefined || row.status !== status) return [];
+      // A delta asks the OPEN root, which never holds a sibling-only folder,
+      // so "missing" says nothing about it: the row keeps its sibling
+      // identity until the next full board fetch reads the worktrees again.
+      if (row === undefined) return task.worktree === undefined ? [] : [task];
+      if (row.status !== status) return [];
       placed.add(task.folderName);
       return [row];
     });
@@ -299,6 +316,64 @@ function mergeRows(
     next[row.status] = [...next[row.status], row];
   }
   return next;
+}
+
+/**
+ * Carry the sibling-worktree facts a `tasks:rows` delta cannot know onto the
+ * row it returns, so they last until the next full board fetch (0f.1, 0f.2).
+ *
+ * `tasks:rows` reads the open root only and never annotates `siblingCopies`.
+ * An open row keeps the copies it had. A sibling row whose folder now answers
+ * from the open root becomes that open row, and both the worktree it came from
+ * and any other sibling copies it carried remain copies of it (deduplicated).
+ * The row is returned unchanged when there is nothing to carry.
+ */
+function withSiblingIdentity(
+  row: TaskSpecSummary,
+  previous: TaskSpecSummary | undefined,
+): TaskSpecSummary {
+  if (previous === undefined || row.siblingCopies !== undefined) return row;
+  if (previous.worktree !== undefined) {
+    const copies: TaskWorktreeRef[] = [previous.worktree];
+    if (previous.siblingCopies !== undefined && previous.siblingCopies.length > 0) {
+      const seen = new Set<string>([normalizeRootKey(previous.worktree.path)]);
+      for (const copy of previous.siblingCopies) {
+        const key = normalizeRootKey(copy.path);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        copies.push(copy);
+      }
+    }
+    return { ...row, siblingCopies: copies };
+  }
+  if (previous.siblingCopies !== undefined) {
+    return { ...row, siblingCopies: previous.siblingCopies };
+  }
+  return row;
+}
+
+/**
+ * A `tasks:board` sibling row that is safe to render and to route writes by:
+ * its `worktree.path` is a non-empty string and its status is one of the six.
+ * The payload crosses the host bridge unvalidated (see `withRelationArrays`),
+ * and a sibling row with no usable path would send its writes to the open
+ * root, which is the one thing 0f.3 forbids.
+ */
+function isRoutableSiblingRow(row: unknown): row is TaskSpecSummary & {
+  worktree: TaskWorktreeRef;
+} {
+  if (typeof row !== 'object' || row === null) return false;
+  const { worktree, status, id } = row as Partial<TaskSpecSummary>;
+  return (
+    typeof id === 'string' &&
+    id !== '' &&
+    status !== undefined &&
+    TASK_STATUSES.includes(status) &&
+    typeof worktree === 'object' &&
+    worktree !== null &&
+    typeof worktree.path === 'string' &&
+    worktree.path !== ''
+  );
 }
 
 /**
@@ -382,6 +457,51 @@ function withRelationArrays(task: TaskSpecSummary): TaskSpecSummary {
   };
 }
 
+/**
+ * The checkout identity captured when a per-task action is issued (Finding 3).
+ *
+ * `workspaceRoot` is the open workspace root at issue time (`undefined` when
+ * no workspace was open). `worktree` is set when the target row or displayed
+ * detail lives in a sibling worktree, and `undefined` when it lives in the
+ * open root. Once captured, this identity is carried through the write queue,
+ * the RPC call and its refresh — never re-derived from the board at execution
+ * time.
+ */
+export interface TaskCheckoutTarget {
+  readonly workspaceRoot: string | undefined;
+  readonly worktree: TaskWorktreeRef | undefined;
+}
+
+/**
+ * A task copy paired with the checkout identity that owns it. Used by
+ * {@link TasksStore.selectedTaskSnapshot} so the command palette builds its
+ * displayed labels/status, computed patch, label precondition and write target
+ * from one copy and cannot mix a promoted board row with an open detail.
+ */
+export interface TaskSelectedSnapshot {
+  readonly task: TaskSpecSummary;
+  readonly target: TaskCheckoutTarget;
+}
+
+function sameOptionalRoot(
+  a: string | undefined,
+  b: string | undefined,
+): boolean {
+  if (a === undefined && b === undefined) return true;
+  if (a === undefined || b === undefined) return false;
+  return normalizeRootKey(a) === normalizeRootKey(b);
+}
+
+function sameCheckoutTarget(
+  a: TaskCheckoutTarget,
+  b: TaskCheckoutTarget,
+): boolean {
+  return (
+    sameOptionalRoot(a.workspaceRoot, b.workspaceRoot) &&
+    sameOptionalRoot(a.worktree?.path, b.worktree?.path)
+  );
+}
+
 /** Options for {@link TasksStore.applyMetadata}. */
 export interface ApplyMetadataOptions {
   /**
@@ -392,6 +512,20 @@ export interface ApplyMetadataOptions {
    * run instead of one per carrier.
    */
   readonly reload?: boolean;
+  /**
+   * Explicit checkout identity captured from the exact task copy the caller
+   * read when computing `patch` (e.g. a command-palette action built from the
+   * displayed detail or from a board row). When omitted, {@link TasksStore}
+   * captures the target at issue time via {@link captureActionTarget}.
+   */
+  readonly target?: TaskCheckoutTarget;
+  /**
+   * Explicit label baseline (`expectLabels`) taken from the same copy that
+   * `patch.labels` was computed from. Honoured only when `patch.labels` is
+   * defined; when omitted, {@link TasksStore} derives it from
+   * {@link believedLabels} against the resolved target.
+   */
+  readonly expectLabels?: readonly string[];
 }
 
 /**
@@ -482,7 +616,9 @@ export interface BulkFailure {
 }
 
 /**
- * One task the run never reached, because it was cancelled first.
+ * One task the run never reached, because it was cancelled first, or because
+ * it is a sibling-worktree row that bulk runs skip (0f.6; the row carries
+ * `worktree`, which is how the card tells the two apart).
  *
  * A THIRD group, kept apart from {@link BulkFailure} at every layer — the data
  * model, the summary panel, and the card. Nothing was attempted, nothing is on
@@ -523,7 +659,8 @@ export interface BulkSummary {
   /**
    * How many of them the client actually issued a write for. Equal to
    * `requested` unless the run was cancelled — cancellation is chunk-granular,
-   * so this lands on a chunk boundary.
+   * so this lands on a chunk boundary — or the selection held sibling rows,
+   * which are never written by a bulk run.
    */
   readonly attempted: number;
   readonly succeeded: number;
@@ -548,7 +685,8 @@ export interface BulkSummary {
   readonly noop: number;
   readonly failures: readonly BulkFailure[];
   /**
-   * The tasks the run never reached. Empty unless {@link cancelled}.
+   * The tasks the run never reached: the run was cancelled first, or the task
+   * is a sibling-worktree row, which bulk runs skip (0f.6). Empty otherwise.
    *
    * `succeeded + failures.length + untouched.length === requested` is the
    * invariant that makes this summary complete: every task the user selected is
@@ -921,6 +1059,21 @@ export class TasksStore {
   } | null = null;
 
   /**
+   * The task and checkout whose content the detail panel is displaying.
+   *
+   * Captured when {@link openTask} / {@link loadTaskDetail} begins, and cleared
+   * by {@link closeTask}. Records both sibling and open-root checkouts
+   * (`worktree: undefined` means the open root `workspaceRoot`), so detail
+   * actions stay bound to the checkout whose content is on screen even if a
+   * background board update promotes, removes or reassigns the board row for
+   * the same task id.
+   */
+  private readonly _openDetailTarget = signal<{
+    readonly taskId: string;
+    readonly target: TaskCheckoutTarget;
+  } | null>(null);
+
+  /**
    * The message a detail load last wrote into {@link _error}, or `null`. The
    * store has one error slot; this marks whether its current content belongs
    * to a detail load, so the next detail request can clear its own stale
@@ -1003,6 +1156,54 @@ export class TasksStore {
   public readonly canWriteSpecs = computed(() => !this._noWorkspace());
   public readonly actionMessage = this._actionMessage.asReadonly();
   public readonly selectedTaskId = this._selectedTaskId.asReadonly();
+  /**
+   * True while the open task detail is displaying a sibling-worktree checkout.
+   * Derived from {@link _openDetailTarget} so background board updates never
+   * flip Start availability while the detail panel is open.
+   */
+  public readonly selectedTaskIsSibling = computed(
+    () => this._openDetailTarget()?.target.worktree !== undefined,
+  );
+  /**
+   * The ONE task copy and captured checkout target the open detail panel is
+   * bound to, or `null` when no detail is open (or when the open detail has
+   * not resolved and no same-checkout board row matches it).
+   *
+   * Pairing the task copy and its {@link TaskCheckoutTarget} in one signal
+   * keeps selection-scoped palette commands from ever combining a promoted
+   * board winner's labels/status with the open detail's checkout target.
+   */
+  public readonly selectedTaskSnapshot = computed<TaskSelectedSnapshot | null>(
+    () => {
+      const id = this._selectedTaskId();
+      const open = this._openDetailTarget();
+      if (id === null || open === null || open.taskId !== id) {
+        return null;
+      }
+      const detail = this._taskDetail();
+      if (detail != null && detail.id === id) {
+        return { task: detail, target: open.target };
+      }
+      // Detail fetch still in flight: fall back to the board row ONLY when it
+      // belongs to the exact same workspace and checkout as the open detail
+      // (never a promoted open-root row for an open sibling detail, nor a
+      // stale row after a failed detail load).
+      if (!this._detailLoading()) {
+        return null;
+      }
+      if (!sameOptionalRoot(this.activeRoot(), open.target.workspaceRoot)) {
+        return null;
+      }
+      const row = this.allTasks().find((task) => task.id === id);
+      if (
+        row === undefined ||
+        !sameOptionalRoot(row.worktree?.path, open.target.worktree?.path)
+      ) {
+        return null;
+      }
+      return { task: row, target: open.target };
+    },
+  );
   public readonly taskDetail = this._taskDetail.asReadonly();
   public readonly detailLoading = this._detailLoading.asReadonly();
   /**
@@ -1101,6 +1302,19 @@ export class TasksStore {
   public readonly allTasks = computed<readonly TaskSpecSummary[]>(() => {
     const columns = this._columns();
     return TASK_STATUSES.flatMap((status) => columns[status]);
+  });
+
+  /**
+   * Ids of the board's sibling rows: tasks that live only in another worktree
+   * of the repository (0f.1). Bulk runs skip them, because a bulk write goes to
+   * the open root and 0f.6 keeps sibling rows out of open-root batches.
+   */
+  public readonly siblingTaskIds = computed<ReadonlySet<string>>(() => {
+    const ids = new Set<string>();
+    for (const task of this.allTasks()) {
+      if (task.worktree !== undefined) ids.add(task.id);
+    }
+    return ids;
   });
 
   /**
@@ -1658,9 +1872,22 @@ export class TasksStore {
    * detail (Issue 2).
    */
   public async openTask(taskId: string): Promise<void> {
+    const target = this.captureBoardTarget(taskId);
+    await this.openTaskWithTarget(taskId, target);
+  }
+
+  /**
+   * Open or refresh a task detail against an already-captured checkout target.
+   * Used by {@link openTask} and by {@link refreshActiveFromPush} so a push
+   * refresh keeps the open panel on the checkout it is already displaying.
+   */
+  private async openTaskWithTarget(
+    taskId: string,
+    target: TaskCheckoutTarget,
+  ): Promise<void> {
     const seq = this.detailReqSeq + 1;
     try {
-      await this.loadTaskDetail(taskId);
+      await this.loadTaskDetail(taskId, target);
     } catch (error: unknown) {
       // A transport failure is an outcome like any other: surface it on the
       // store-level error instead of rejecting into a template handler. A
@@ -1697,16 +1924,24 @@ export class TasksStore {
    * `tasks:get` propagates. Post-write refreshes call this directly so their
    * own catch can say the write itself succeeded.
    */
-  private async loadTaskDetail(taskId: string): Promise<void> {
+  private async loadTaskDetail(
+    taskId: string,
+    target: TaskCheckoutTarget,
+  ): Promise<void> {
     const seq = ++this.detailReqSeq;
     // This request now owns the detail error: a previous detail failure (for
     // this task or another) must not stay on screen once a newer load starts.
     this.clearDetailError();
+    // Bind the open detail panel to the checkout we are reading from (0f.3 /
+    // Finding 3): `tasks:get`, folder reads, artifact opens and detail-panel
+    // writes all stay on this checkout until closed or replaced by a new open.
+    this._openDetailTarget.set({ taskId, target });
+    const rootParam = this.rootParamFor(target);
     // Opening a different task must not leave the previous one's plan expanded
     // underneath the new task's heading. Cleared unconditionally: re-opening
     // the SAME task is a re-read, and it is cheaper to reopen a document than
     // to reason about when the old content is still the right content.
-    this.folder.selectTask(taskId, this.workspaceParam().workspaceRoot);
+    this.folder.selectTask(taskId, rootParam.workspaceRoot);
     this._selectedTaskId.set(taskId);
     // Drop the previous task's detail before awaiting, so no outcome of this
     // request (including a rejected RPC) can leave task A's detail rendered
@@ -1716,7 +1951,7 @@ export class TasksStore {
     try {
       const result = await this.rpc.call('tasks:get', {
         taskId,
-        ...this.workspaceParam(),
+        ...rootParam,
       });
       if (seq !== this.detailReqSeq) return;
       if (result.isSuccess() && result.data) {
@@ -1737,6 +1972,7 @@ export class TasksStore {
     // switch, which funnels through here).
     this.detailReqSeq++;
     this.pendingRestore = null;
+    this._openDetailTarget.set(null);
     this._selectedTaskId.set(null);
     this._taskDetail.set(null);
     this._detailLoading.set(false);
@@ -2066,7 +2302,13 @@ export class TasksStore {
     const detail = this._taskDetail();
     if (!detail || !isOpenableRootFile(detail, file)) return;
 
-    const root = this.appState.workspaceInfo()?.path;
+    // Bound to the checkout whose content the detail panel is displaying,
+    // never re-derived from the board row (Finding 3).
+    const bound = this._openDetailTarget();
+    const root =
+      bound !== null && bound.taskId === detail.id
+        ? (bound.target.worktree?.path ?? bound.target.workspaceRoot)
+        : this.appState.workspaceInfo()?.path;
     if (!root) {
       this._error.set('Cannot open file — no workspace root is available.');
       return;
@@ -2159,6 +2401,30 @@ export class TasksStore {
     patch: TaskMetadataPatch,
     options: ApplyMetadataOptions = {},
   ): Promise<TasksUpdateMetadataResult> {
+    // Capture the checkout identity (and label precondition) synchronously
+    // when the action is ISSUED, before awaiting the lazy schema import or
+    // entering the write queue. Nothing that happens to the board or active
+    // workspace while this edit waits can retarget it (Finding 3). Callers
+    // that already computed the patch against a specific copy (such as the
+    // command palette) may pass that copy's checkout target and label baseline
+    // together so patch, precondition and destination never split across copies.
+    const target: TaskCheckoutTarget =
+      options.target === undefined
+        ? this.captureActionTarget(taskId)
+        : {
+            workspaceRoot: options.target.workspaceRoot ?? this.activeRoot(),
+            worktree: options.target.worktree,
+          };
+    const hasLabels =
+      patch !== null &&
+      typeof patch === 'object' &&
+      patch.labels !== undefined;
+    const believed = hasLabels
+      ? options.expectLabels !== undefined
+        ? [...options.expectLabels]
+        : this.believedLabels(taskId, target)
+      : undefined;
+
     const { TaskMetadataPatchSchema } =
       await import('./metadata-patch-schema.lazy');
     const parsed = TaskMetadataPatchSchema.safeParse(patch);
@@ -2172,16 +2438,14 @@ export class TasksStore {
 
     this._error.set(null);
     const reload = options.reload ?? true;
-    // Derived HERE rather than passed by each caller — see
+    // Derived at issue time rather than passed by each caller — see
     // {@link believedLabels} for why this is the honest place to take it from,
     // and `TasksUpdateMetadataParams.expectLabels` for the lost update it
     // closes.
     const expectLabels =
-      parsed.data.labels === undefined
-        ? undefined
-        : this.believedLabels(taskId);
-    return this.enqueueWrite(taskId, () =>
-      this.writeMetadata(taskId, parsed.data, reload, expectLabels),
+      parsed.data.labels === undefined ? undefined : believed;
+    return this.enqueueWrite(this.writeQueueKey(taskId, target), () =>
+      this.writeMetadata(taskId, parsed.data, reload, expectLabels, target),
     );
   }
 
@@ -2217,10 +2481,23 @@ export class TasksStore {
    * this store has never seen the task — an empty array would ASSERT the task
    * carries no labels, which is a different and much stronger claim.
    */
-  private believedLabels(taskId: string): readonly string[] | undefined {
+  private believedLabels(
+    taskId: string,
+    target: TaskCheckoutTarget,
+  ): readonly string[] | undefined {
     const detail = this._taskDetail();
-    if (detail?.id === taskId) return detail.labels;
-    return this.allTasks().find((task) => task.id === taskId)?.labels;
+    if (detail?.id === taskId && this.matchesOpenDetailTarget(taskId, target)) {
+      return detail.labels;
+    }
+    if (!sameOptionalRoot(this.activeRoot(), target.workspaceRoot)) {
+      return undefined;
+    }
+    const row = this.allTasks().find((task) => task.id === taskId);
+    if (row === undefined) return undefined;
+    if (!sameOptionalRoot(row.worktree?.path, target.worktree?.path)) {
+      return undefined;
+    }
+    return row.labels;
   }
 
   /**
@@ -2232,8 +2509,12 @@ export class TasksStore {
    * path would mean two places to serialize, two places to surface a conflict,
    * and two places for Batches 7/9/12/14 to diverge from.
    */
-  public async updateStatus(taskId: string, status: TaskStatus): Promise<void> {
-    await this.applyMetadata(taskId, { status });
+  public async updateStatus(
+    taskId: string,
+    status: TaskStatus,
+    options: ApplyMetadataOptions = {},
+  ): Promise<void> {
+    await this.applyMetadata(taskId, { status }, options);
   }
 
   /** Create a new task folder + `task.md`, then reload the board. */
@@ -2574,12 +2855,24 @@ export class TasksStore {
     if (this._bulk() !== null) return;
     const ids = [...this._selection()];
     if (ids.length === 0) return;
+    // Sibling rows are never written by a bulk run: the run writes the open
+    // root, and 0f.6 keeps sibling rows out of open-root batches. They get no
+    // outcome below, so `settleBulk` reports them as "not attempted" and they
+    // stay selected.
+    const siblings = this.siblingTaskIds();
+    const writable = ids.filter((id) => !siblings.has(id));
+    const workspaceRoot = this.activeRoot();
 
     this._bulkRequest.set(null);
     this._bulkSummary.set(null);
     this._error.set(null);
     this.missedPush = false;
-    this._bulk.set({ operation, done: 0, total: ids.length, cancelled: false });
+    this._bulk.set({
+      operation,
+      done: 0,
+      total: writable.length,
+      cancelled: false,
+    });
 
     /**
      * Outcomes keyed by the SAME case-folded key the RPC boundary dedupes on
@@ -2593,15 +2886,19 @@ export class TasksStore {
     let attempted = 0;
 
     try {
-      for (let index = 0; index < ids.length; index += BULK_CHUNK_SIZE) {
+      for (let index = 0; index < writable.length; index += BULK_CHUNK_SIZE) {
         if (this._bulk()?.cancelled === true) break;
-        const chunk = ids.slice(index, index + BULK_CHUNK_SIZE);
+        const chunk = writable.slice(index, index + BULK_CHUNK_SIZE);
         // Replaced, not accumulated: chunks are issued strictly one at a time,
         // so the previous chunk is always finished by the time this runs.
         this._pending.set(new Set(chunk));
         attempted += chunk.length;
 
-        for (const item of await this.callBulkChunk(chunk, operation)) {
+        for (const item of await this.callBulkChunk(
+          chunk,
+          operation,
+          workspaceRoot,
+        )) {
           outcomes.set(item.taskId.toLowerCase(), item);
         }
 
@@ -2618,7 +2915,7 @@ export class TasksStore {
       this._bulkSummary.set(
         this.settleBulk(ids, operation, outcomes, attempted, cancelled),
       );
-      await this.reconcileAfterBulk(ids);
+      await this.reconcileAfterBulk(ids, workspaceRoot);
     }
   }
 
@@ -2642,6 +2939,7 @@ export class TasksStore {
   private async callBulkChunk(
     chunk: readonly string[],
     operation: BulkOperation,
+    workspaceRoot: string | undefined,
   ): Promise<readonly TasksBulkResultItem[]> {
     const fallback =
       operation.kind === 'status'
@@ -2654,19 +2952,21 @@ export class TasksStore {
         error: { code: 'WRITE_FAILED' as const, message },
       }));
 
+    const rootParam =
+      workspaceRoot !== undefined ? { workspaceRoot } : {};
     try {
       const result =
         operation.kind === 'status'
           ? await this.rpc.call('tasks:bulkUpdateStatus', {
               taskIds: [...chunk],
               status: operation.status,
-              ...this.workspaceParam(),
+              ...rootParam,
             })
           : await this.rpc.call('tasks:bulkUpdateLabel', {
               taskIds: [...chunk],
               label: operation.label,
               mode: operation.mode,
-              ...this.workspaceParam(),
+              ...rootParam,
             });
       if (!(result.isSuccess() && result.data)) {
         return failAll(result.error ?? fallback);
@@ -2729,8 +3029,9 @@ export class TasksStore {
     for (const taskId of ids) {
       const item = outcomes.get(taskId.toLowerCase());
       if (item === undefined) {
-        // Never attempted — the run stopped before reaching this chunk. It is
-        // recorded as its own group, not merged into the failures.
+        // Never attempted — the run stopped before reaching this chunk, or the
+        // task is a sibling row the run skips. It is recorded as its own
+        // group, not merged into the failures.
         nextSelection.add(taskId);
         untouched.push({ taskId, title: titles.get(taskId) ?? null });
         continue;
@@ -2787,16 +3088,22 @@ export class TasksStore {
    * the writes have already landed, and telling a user their bulk move failed
    * when 40 carriers are on disk invites them to run it again.
    */
-  private async reconcileAfterBulk(ids: readonly string[]): Promise<void> {
+  private async reconcileAfterBulk(
+    ids: readonly string[],
+    workspaceRoot: string | undefined,
+  ): Promise<void> {
     const missed = this.missedPush;
     this.missedPush = false;
 
+    const targetKey = workspaceRoot ? normalizeRootKey(workspaceRoot) : '';
     let boardRefreshed = true;
     try {
-      await this.loadBoard();
+      await this.reloadBoardFor(targetKey, workspaceRoot);
     } catch (error: unknown) {
       // Reported, not swallowed: the visible error says the refresh failed.
-      this._error.set(TasksStore.refreshFailedMessage(error));
+      if (targetKey === this.activeKey()) {
+        this._error.set(TasksStore.refreshFailedMessage(error));
+      }
       boardRefreshed = false;
     }
     if (!boardRefreshed) return;
@@ -2804,9 +3111,14 @@ export class TasksStore {
     const selected = this._selectedTaskId();
     if (selected === null) return;
     if (!missed && !ids.includes(selected)) return;
+    const openDetail = this._openDetailTarget();
+    const detailTarget =
+      openDetail !== null && openDetail.taskId === selected
+        ? openDetail.target
+        : this.captureBoardTarget(selected);
     const seq = this.detailReqSeq + 1;
     try {
-      await this.loadTaskDetail(selected);
+      await this.loadTaskDetail(selected, detailTarget);
     } catch (error: unknown) {
       // Superseded by a newer open (or a close): the user is looking at
       // another task, so this refresh's failure is not theirs to see.
@@ -2845,6 +3157,98 @@ export class TasksStore {
   private workspaceParam(): { workspaceRoot?: string } {
     const root = this.appState.workspaceInfo()?.path;
     return root ? { workspaceRoot: root } : {};
+  }
+
+  /**
+   * Capture the checkout identity of a board row when opening it.
+   *
+   * Reads the current board row at issue time; if the row is absent (e.g. a
+   * direct open by id or a refetch that dropped it), falls back to the open
+   * detail's checkout when it matches `taskId`, otherwise the open root.
+   */
+  private captureBoardTarget(taskId: string): TaskCheckoutTarget {
+    const workspaceRoot = this.activeRoot();
+    const row = this.allTasks().find((task) => task.id === taskId);
+    if (row !== undefined) {
+      return { workspaceRoot, worktree: row.worktree };
+    }
+    const open = this._openDetailTarget();
+    if (open !== null && open.taskId === taskId) {
+      return open.target;
+    }
+    return { workspaceRoot, worktree: undefined };
+  }
+
+  /**
+   * Capture the checkout identity for a per-task mutation when it is ISSUED
+   * (Finding 3).
+   *
+   * When the detail panel is displaying `taskId`, detail-panel actions stay
+   * bound to the checkout whose content is on screen ({@link _openDetailTarget})
+   * even if the hidden board underneath has promoted, removed or reassigned
+   * that row. Otherwise (board/list/palette actions, or an inverse relation
+   * write onto another task), captures the board row's checkout at issue time.
+   */
+  private captureActionTarget(taskId: string): TaskCheckoutTarget {
+    const open = this._openDetailTarget();
+    if (open !== null && open.taskId === taskId) {
+      return open.target;
+    }
+    return this.captureBoardTarget(taskId);
+  }
+
+  /**
+   * `{ workspaceRoot }` for a PER-TASK call from a captured checkout target:
+   * the sibling worktree's path for a sibling target (admitted by the host),
+   * otherwise the captured open workspace root (omitted only when none was open
+   * at issue time).
+   */
+  private rootParamFor(target: TaskCheckoutTarget): { workspaceRoot?: string } {
+    const root = target.worktree?.path ?? target.workspaceRoot;
+    return root !== undefined ? { workspaceRoot: root } : {};
+  }
+
+  /** True when the detail panel is currently displaying `(taskId, target)`. */
+  private matchesOpenDetailTarget(
+    taskId: string,
+    target: TaskCheckoutTarget,
+  ): boolean {
+    const open = this._openDetailTarget();
+    return (
+      open !== null &&
+      open.taskId === taskId &&
+      sameCheckoutTarget(open.target, target)
+    );
+  }
+
+  /**
+   * Per-carrier queue key for {@link writeTails}: pairs the captured checkout
+   * root with `taskId` so writes to one carrier serialize without aliasing a
+   * different checkout's copy of the same task id.
+   */
+  private writeQueueKey(taskId: string, target: TaskCheckoutTarget): string {
+    const root = target.worktree?.path ?? target.workspaceRoot;
+    const rootKey = root !== undefined ? normalizeRootKey(root) : '';
+    return `${rootKey}\0${taskId}`;
+  }
+
+  /**
+   * Reload the board for a captured workspace root after a write. If that
+   * workspace is still active, drives the visible loading/error state exactly
+   * like {@link loadBoard}; if the user switched workspaces while the write was
+   * in flight, refreshes only the captured workspace's cached slice.
+   */
+  private async reloadBoardFor(
+    key: string,
+    root: string | undefined,
+  ): Promise<void> {
+    if (key === this.activeKey()) {
+      this._loading.set(true);
+      this._error.set(null);
+      // The board now owns the banner; a later detail load must not clear it.
+      this.detailErrorMessage = null;
+    }
+    await this.trackFetch(key, root);
   }
 
   /**
@@ -2917,6 +3321,7 @@ export class TasksStore {
     patch: TaskMetadataPatch,
     reload: boolean,
     expectLabels: readonly string[] | undefined,
+    target: TaskCheckoutTarget,
   ): Promise<TasksUpdateMetadataResult> {
     // The RPC service resolves with a failed `RpcResult` on timeout and abort,
     // but a broken transport can still throw. A throw here would escape through
@@ -2934,7 +3339,7 @@ export class TasksStore {
         // the wire, and a `labels` patch for a task this store has never seen
         // has no belief to state.
         ...(expectLabels === undefined ? {} : { expectLabels }),
-        ...this.workspaceParam(),
+        ...this.rootParamFor(target),
       });
     } catch (error: unknown) {
       const message =
@@ -2957,6 +3362,19 @@ export class TasksStore {
       return data;
     }
 
+    // Carry the captured checkout identity into the refresh. If a sibling write
+    // answered with updated worktree metadata for the same path (e.g. branch),
+    // adopt that metadata without ever dropping or switching checkouts.
+    const refreshTarget: TaskCheckoutTarget =
+      target.worktree !== undefined &&
+      data.task?.worktree !== undefined &&
+      sameOptionalRoot(data.task.worktree.path, target.worktree.path)
+        ? { workspaceRoot: target.workspaceRoot, worktree: data.task.worktree }
+        : target;
+    if (this.matchesOpenDetailTarget(taskId, target)) {
+      this._openDetailTarget.set({ taskId, target: refreshTarget });
+    }
+
     if (reload) {
       // The write has ALREADY LANDED by this point. A failure from here on is a
       // refresh failure, not a write failure, and the two must not be conflated:
@@ -2970,17 +3388,27 @@ export class TasksStore {
       // it is caught and named here rather than left to the caller.
       // `null` while the board reload runs; the detail request's stamp once
       // the detail refresh fires, so a superseded refresh stays silent.
+      const targetBoardKey = target.workspaceRoot
+        ? normalizeRootKey(target.workspaceRoot)
+        : '';
       let detailSeq: number | null = null;
       try {
-        await this.loadBoard();
-        if (this._selectedTaskId() === taskId && data.task) {
-          // Refresh the open detail with the authoritative row (not a guess).
+        await this.reloadBoardFor(targetBoardKey, target.workspaceRoot);
+        if (
+          this._selectedTaskId() === taskId &&
+          data.task &&
+          this.matchesOpenDetailTarget(taskId, refreshTarget)
+        ) {
+          // Refresh the open detail from the captured checkout (never re-derived
+          // from the refetched board).
           detailSeq = this.detailReqSeq + 1;
-          await this.loadTaskDetail(taskId);
+          await this.loadTaskDetail(taskId, refreshTarget);
         }
       } catch (error: unknown) {
         if (detailSeq === null) {
-          this._error.set(TasksStore.refreshFailedMessage(error));
+          if (targetBoardKey === this.activeKey()) {
+            this._error.set(TasksStore.refreshFailedMessage(error));
+          }
         } else if (detailSeq === this.detailReqSeq) {
           this.setDetailError(TasksStore.refreshFailedMessage(error));
         }
@@ -3243,7 +3671,12 @@ export class TasksStore {
           directory: this.folder.directory(),
         };
       }
-      await this.openTask(selected);
+      const openDetail = this._openDetailTarget();
+      const boundTarget =
+        openDetail !== null && openDetail.taskId === selected
+          ? openDetail.target
+          : this.captureBoardTarget(selected);
+      await this.openTaskWithTarget(selected, boundTarget);
       // Only the newest push restores; an older one leaves the target pending.
       if (!isNewest()) return;
       const target = this.pendingRestore;
@@ -3287,8 +3720,21 @@ export class TasksStore {
   /** Snapshot RPC board data into a cache slice (all six keys guaranteed). */
   private toSlice(data: TasksBoardResult): BoardSlice {
     const normalized = emptyColumns();
+    const openIds = new Set<string>();
     for (const status of TASK_STATUSES) {
       normalized[status] = (data.columns[status] ?? []).map(withRelationArrays);
+      for (const task of normalized[status]) openIds.add(task.id);
+    }
+    // Sibling rows (0f.1) join their status column after the open rows. An
+    // older host omits `siblings`: that is "no siblings". An id the open root
+    // also holds stays the open row (0f.2), so a sibling never duplicates it.
+    const siblings: unknown = data.siblings;
+    if (Array.isArray(siblings)) {
+      for (const row of siblings) {
+        if (!isRoutableSiblingRow(row) || openIds.has(row.id)) continue;
+        openIds.add(row.id);
+        normalized[row.status].push(withRelationArrays(row));
+      }
     }
     const excluded = readExcludedFolders(data);
     return {

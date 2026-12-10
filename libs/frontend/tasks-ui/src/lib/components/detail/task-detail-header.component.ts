@@ -34,6 +34,15 @@ import { PtahBadgeDirective, PtahButtonDirective } from '@ptah-extension/ui';
 let nextMenuId = 0;
 
 /**
+ * Accessible reason shown on a sibling detail header's disabled Start button.
+ * Launching a task requires the target checkout to be the open workspace.
+ */
+const SIBLING_START_DISABLED_REASON = 'Open this worktree to start the task.';
+
+/** Module-scoped counter so each header's disabled-reason element gets a unique id. */
+let nextStartReasonId = 0;
+
+/**
  * The full-page task detail's header (design-spec "Task detail"): a
  * "← Board" back control, the `.ptah / specs / <folder>` breadcrumb, the title
  * with status, type and stage badges, the folder path, and the two task
@@ -96,7 +105,11 @@ let nextMenuId = 0;
                 type="button"
                 ptahButton
                 data-testid="task-detail-start"
-                [disabled]="starting()"
+                [disabled]="starting() || isSibling()"
+                [attr.title]="isSibling() ? siblingStartDisabledReason : null"
+                [attr.aria-describedby]="
+                  isSibling() ? siblingStartReasonId : null
+                "
                 [attr.aria-label]="'Start task ' + task.id + ' in chat'"
                 (click)="onStart(task)"
               >
@@ -171,6 +184,16 @@ let nextMenuId = 0;
         }
       </div>
 
+      @if (startable() && isSibling()) {
+        <p
+          [id]="siblingStartReasonId"
+          class="-mt-1 self-end text-[10px] leading-tight text-base-content-muted"
+          data-testid="task-detail-start-disabled-reason"
+        >
+          {{ siblingStartDisabledReason }}
+        </p>
+      }
+
       @if (detail(); as task) {
         <div class="flex flex-wrap items-center gap-2">
           <h2
@@ -218,6 +241,8 @@ export class TaskDetailHeaderComponent {
   public readonly busy = input(false);
   /** This task is launching; Start waits for it. */
   public readonly starting = input(false);
+  /** True when the open task detail belongs to a sibling worktree checkout. */
+  public readonly isSibling = input(false);
 
   public readonly back = output<void>();
   public readonly startTask = output<TaskStartRequest>();
@@ -237,6 +262,8 @@ export class TaskDetailHeaderComponent {
     () => this.menuOpen() && !this.busy() && this.detail() !== null,
   );
   protected readonly menuId = `ptah-task-detail-status-menu-${nextMenuId++}`;
+  protected readonly siblingStartDisabledReason = SIBLING_START_DISABLED_REASON;
+  protected readonly siblingStartReasonId = `ptah-task-detail-start-reason-${nextStartReasonId++}`;
 
   protected readonly specRoot = SPEC_ROOT;
   protected readonly statusOptions: readonly TaskStatus[] = TASK_STATUSES;
@@ -244,7 +271,7 @@ export class TaskDetailHeaderComponent {
 
   protected readonly startable = computed(() => {
     const task = this.detail();
-    return task !== null && isStartableStatus(task.status);
+    return task != null && isStartableStatus(task.status);
   });
   protected readonly statusInk = computed(() => {
     const task = this.detail();
@@ -270,6 +297,7 @@ export class TaskDetailHeaderComponent {
   }
 
   protected onStart(task: TaskSpecDetail): void {
+    if (this.isSibling() || this.starting()) return;
     this.startTask.emit({ taskId: task.id, isolate: false });
   }
 

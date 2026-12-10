@@ -423,6 +423,8 @@ describe('buildPaletteEntries', () => {
       kind: 'setLabels',
       taskId: 'TASK_2026_200',
       labels: ['existing', 'licensing'],
+      expectLabels: ['existing'],
+      target: { workspaceRoot: undefined, worktree: undefined },
     });
   });
 
@@ -443,6 +445,109 @@ describe('buildPaletteEntries', () => {
       kind: 'setLabels',
       taskId: 'TASK_2026_200',
       labels: ['keep'],
+      expectLabels: [' Licensing ', 'keep'],
+      target: { workspaceRoot: undefined, worktree: undefined },
+    });
+  });
+
+  it('carries the captured checkout target and label baseline from the displayed copy on add, remove and status commands', () => {
+    const siblingTarget = {
+      workspaceRoot: 'C:/repo',
+      worktree: {
+        path: 'C:/repo/.claude-worktrees/feature-x',
+        branch: 'feature/x',
+      },
+    };
+    const displayedDetail = task('TASK_2026_900', {
+      status: 'in_progress',
+      labels: ['sib-keep', 'sib-drop'],
+    });
+    // Board has a promoted open-root copy with completely different labels,
+    // so `knownLabels` no longer contains `sib-keep` or `sib-drop`.
+    const entries = buildPaletteEntries(
+      context({
+        tasks: [task('TASK_2026_900', { status: 'backlog', labels: ['open-only'] })],
+        knownLabels: ['open-only', 'urgent'],
+        selectedTask: displayedDetail,
+        selectedTaskTarget: siblingTarget,
+      }),
+    );
+
+    const addUrgent = byId(entries, 'label:urgent');
+    expect(addUrgent.label).toBe('Add label: urgent');
+    expect(addUrgent.action).toEqual({
+      kind: 'setLabels',
+      taskId: 'TASK_2026_900',
+      labels: ['sib-keep', 'sib-drop', 'urgent'],
+      expectLabels: ['sib-keep', 'sib-drop'],
+      target: siblingTarget,
+    });
+
+    // Labels carried only by the open detail remain removable even when the
+    // board's `knownLabels` no longer includes them after promotion.
+    const removeSibDrop = byId(entries, 'label:sib-drop');
+    expect(removeSibDrop.label).toBe('Remove label: sib-drop');
+    expect(removeSibDrop.action).toEqual({
+      kind: 'setLabels',
+      taskId: 'TASK_2026_900',
+      labels: ['sib-keep'],
+      expectLabels: ['sib-keep', 'sib-drop'],
+      target: siblingTarget,
+    });
+
+    // Promoted open-root label is NOT treated as held by the sibling copy.
+    const addOpenOnly = byId(entries, 'label:open-only');
+    expect(addOpenOnly.label).toBe('Add label: open-only');
+    expect(addOpenOnly.action).toEqual({
+      kind: 'setLabels',
+      taskId: 'TASK_2026_900',
+      labels: ['sib-keep', 'sib-drop', 'open-only'],
+      expectLabels: ['sib-keep', 'sib-drop'],
+      target: siblingTarget,
+    });
+
+    // Status omits the displayed copy's status and carries the captured target.
+    expect(entries.find((e) => e.id === 'status:in_progress')).toBeUndefined();
+    const setBacklog = byId(entries, 'status:backlog');
+    expect(setBacklog.action).toEqual({
+      kind: 'setStatus',
+      taskId: 'TASK_2026_900',
+      status: 'backlog',
+      target: siblingTarget,
+    });
+  });
+
+  it('derives a board row checkout target and label baseline together when no explicit detail target is passed', () => {
+    const worktree = {
+      path: 'C:/repo/.claude-worktrees/feature-y',
+      branch: 'feature/y',
+    };
+    const boardRow = task('TASK_2026_901', {
+      status: 'backlog',
+      labels: ['row-a'],
+      worktree,
+    });
+    const entries = buildPaletteEntries(
+      context({
+        tasks: [boardRow],
+        knownLabels: ['row-a', 'row-b'],
+        selectedTask: boardRow,
+        workspaceRoot: 'C:/repo',
+      }),
+    );
+
+    expect(byId(entries, 'label:row-b').action).toEqual({
+      kind: 'setLabels',
+      taskId: 'TASK_2026_901',
+      labels: ['row-a', 'row-b'],
+      expectLabels: ['row-a'],
+      target: { workspaceRoot: 'C:/repo', worktree },
+    });
+    expect(byId(entries, 'status:done').action).toEqual({
+      kind: 'setStatus',
+      taskId: 'TASK_2026_901',
+      status: 'done',
+      target: { workspaceRoot: 'C:/repo', worktree },
     });
   });
 

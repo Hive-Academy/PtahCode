@@ -12,7 +12,9 @@ import {
   AlertTriangle,
   CircleDashed,
   CircleX,
+  Copy,
   CornerLeftUp,
+  GitBranch,
   GitPullRequest,
   LucideAngularModule,
   MessagesSquare,
@@ -80,6 +82,15 @@ export interface TaskSelectionToggle {
   readonly range: boolean;
 }
 
+/**
+ * Accessible reason shown on a sibling card's disabled Start controls.
+ * Launching a task requires the target checkout to be the open workspace.
+ */
+const SIBLING_START_DISABLED_REASON = 'Open this worktree to start the task.';
+
+/** Module-scoped counter so each card's disabled-reason element gets a unique id. */
+let nextStartReasonId = 0;
+
 /** Visible word for a session's live phase. `none`: not loaded in this host. */
 const SESSION_PHASE_LABELS: Record<SessionTurnPhase | 'none', string> = {
   generating: 'running',
@@ -127,6 +138,12 @@ function todoSummary(session: TaskLinkedSession): string {
 
 /** A PR URL rendered as a link must be http(s); anything else is not linked. */
 const HTTP_URL = /^https?:\/\//i;
+
+/** Last segment of a worktree path, either separator, trailing ones ignored. */
+function worktreeFolderName(path: string): string {
+  const segments = path.split(/[\\/]+/).filter((part) => part !== '');
+  return segments[segments.length - 1] ?? path;
+}
 
 /**
  * Presentational task card. `@Input`/`@Output` for everything the board owns;
@@ -443,6 +460,69 @@ const HTTP_URL = /^https?:\/\//i;
           [mergedEvidence]="task().mergedEvidence"
         />
 
+        <!-- Worktree markers (0f.1, 0f.2; design-spec 3.4). Neutral outline
+             badges, non-interactive: info ink fails AA on the hover surface.
+             A sibling row names the branch it lives on; an open row with
+             copies elsewhere says how many. The title, repeated as the
+             accessible name, says where and what the card's actions act on. -->
+        @if (worktreeBadge() || siblingCopiesBadge()) {
+          <div
+            class="flex flex-wrap items-center gap-1 min-w-0"
+            data-testid="task-card-worktree-row"
+          >
+            @if (worktreeBadge(); as badge) {
+              <span
+                ptahBadge
+                tone="neutral"
+                size="xs"
+                appearance="outline"
+                class="gap-0.5 max-w-full text-base-content"
+                role="note"
+                data-testid="task-card-worktree"
+                [title]="badge.title"
+                [attr.aria-label]="badge.title"
+              >
+                <lucide-angular
+                  [img]="GitBranchIcon"
+                  class="w-2.5 h-2.5 shrink-0"
+                  aria-hidden="true"
+                />
+                <span class="ptah-badge-text font-mono" aria-hidden="true">{{
+                  badge.text
+                }}</span>
+              </span>
+            }
+            @if (siblingCopiesBadge(); as badge) {
+              <span
+                ptahBadge
+                tone="neutral"
+                size="xs"
+                appearance="outline"
+                class="gap-0.5 text-base-content"
+                role="note"
+                data-testid="task-card-sibling-copies"
+                [title]="badge.title"
+                [attr.aria-label]="badge.title"
+              >
+                <lucide-angular
+                  [img]="CopyIcon"
+                  class="w-2.5 h-2.5 shrink-0"
+                  aria-hidden="true"
+                />
+                <span aria-hidden="true"
+                  >also in
+                  <span
+                    class="tabular-nums"
+                    data-testid="task-card-sibling-copies-count"
+                    >{{ badge.count }}</span
+                  >
+                  {{ badge.count === 1 ? 'worktree' : 'worktrees' }}</span
+                >
+              </span>
+            }
+          </div>
+        }
+
         <!-- Label chips. Colour is hashed from the label text and is never the
              sole carrier of meaning — every chip renders the text the author
              typed, verbatim, as an interpolation (NFR-4 / NFR-13).
@@ -637,8 +717,15 @@ const HTTP_URL = /^https?:\/\//i;
             data-testid="task-card-actions"
           >
             <label
-              class="flex min-w-0 cursor-pointer items-center gap-1"
-              [title]="'Run implementation in an isolated git worktree — the agent delegates file-editing work to worktree-isolated subagents, keeping changes off the main working tree until reviewed'"
+              class="flex min-w-0 items-center gap-1"
+              [class.cursor-pointer]="!isSibling()"
+              [class.cursor-not-allowed]="isSibling()"
+              [class.opacity-60]="isSibling()"
+              [title]="
+                isSibling()
+                  ? siblingStartDisabledReason
+                  : 'Run implementation in an isolated git worktree — the agent delegates file-editing work to worktree-isolated subagents, keeping changes off the main working tree until reviewed'
+              "
             >
               <input
                 type="checkbox"
@@ -646,6 +733,10 @@ const HTTP_URL = /^https?:\/\//i;
                 size="xs"
                 [attr.tabindex]="rovingTabIndex()"
                 [checked]="isolate()"
+                [disabled]="isSibling()"
+                [attr.aria-describedby]="
+                  isSibling() ? siblingStartReasonId : null
+                "
                 (click)="$event.stopPropagation()"
                 (change)="onIsolateToggle($event)"
                 aria-label="Run implementation in an isolated git worktree"
@@ -654,7 +745,11 @@ const HTTP_URL = /^https?:\/\//i;
                 >Isolate</span
               >
             </label>
-            <div class="join shrink-0" data-testid="task-card-start-group">
+            <div
+              class="join shrink-0"
+              data-testid="task-card-start-group"
+              [attr.title]="isSibling() ? siblingStartDisabledReason : null"
+            >
               <button
                 type="button"
                 ptahButton
@@ -662,6 +757,11 @@ const HTTP_URL = /^https?:\/\//i;
                 size="xs"
                 class="join-item gap-1"
                 [attr.tabindex]="rovingTabIndex()"
+                [disabled]="isSibling()"
+                [attr.title]="isSibling() ? siblingStartDisabledReason : null"
+                [attr.aria-describedby]="
+                  isSibling() ? siblingStartReasonId : null
+                "
                 (click)="$event.stopPropagation(); onStart()"
                 [attr.aria-label]="'Start task ' + task().id"
               >
@@ -676,76 +776,98 @@ const HTTP_URL = /^https?:\/\//i;
                   size="xs"
                   class="join-item px-0"
                   [attr.tabindex]="rovingTabIndex()"
+                  [disabled]="isSibling()"
                   [attr.aria-label]="
                     'Assign task ' + task().id + ' to an agent'
                   "
-                  title="Assign to agent…"
+                  [attr.aria-describedby]="
+                    isSibling() ? siblingStartReasonId : null
+                  "
+                  [title]="
+                    isSibling()
+                      ? siblingStartDisabledReason
+                      : 'Assign to agent…'
+                  "
                   (click)="$event.stopPropagation()"
                 >
                   <lucide-angular [img]="UserIcon" class="w-3 h-3" />
                 </button>
-                <ul
-                  [attr.tabindex]="rovingTabIndex()"
-                  class="dropdown-content menu menu-xs z-30 mt-1 w-64 rounded-box border border-surface-border bg-surface-2 p-1 shadow-[var(--elev-shadow-raised)]"
-                  aria-label="Available task agents"
-                >
-                  @if (orchestratorAgents().length > 0) {
-                    <li class="menu-title px-2 py-1 text-[10px]">
-                      Orchestrator
-                    </li>
-                    @for (target of orchestratorAgents(); track target.id) {
-                      <li>
-                        <button
-                          type="button"
-                          [attr.tabindex]="rovingTabIndex()"
-                          [title]="target.description ?? target.name"
-                          (click)="$event.stopPropagation(); onStart(target)"
-                        >
-                          {{ target.name }}
-                        </button>
+                @if (!isSibling()) {
+                  <ul
+                    [attr.tabindex]="rovingTabIndex()"
+                    class="dropdown-content menu menu-xs z-30 mt-1 w-64 rounded-box border border-surface-border bg-surface-2 p-1 shadow-[var(--elev-shadow-raised)]"
+                    aria-label="Available task agents"
+                  >
+                    @if (orchestratorAgents().length > 0) {
+                      <li class="menu-title px-2 py-1 text-[10px]">
+                        Orchestrator
                       </li>
+                      @for (target of orchestratorAgents(); track target.id) {
+                        <li>
+                          <button
+                            type="button"
+                            [attr.tabindex]="rovingTabIndex()"
+                            [title]="target.description ?? target.name"
+                            (click)="$event.stopPropagation(); onStart(target)"
+                          >
+                            {{ target.name }}
+                          </button>
+                        </li>
+                      }
                     }
-                  }
-                  @if (specialistAgents().length > 0) {
-                    <li class="menu-title px-2 py-1 text-[10px]">
-                      Specialists
-                    </li>
-                    @for (target of specialistAgents(); track target.id) {
-                      <li>
-                        <button
-                          type="button"
-                          [attr.tabindex]="rovingTabIndex()"
-                          [title]="target.description ?? target.name"
-                          (click)="$event.stopPropagation(); onStart(target)"
-                        >
-                          {{ target.name }}
-                        </button>
+                    @if (specialistAgents().length > 0) {
+                      <li class="menu-title px-2 py-1 text-[10px]">
+                        Specialists
                       </li>
+                      @for (target of specialistAgents(); track target.id) {
+                        <li>
+                          <button
+                            type="button"
+                            [attr.tabindex]="rovingTabIndex()"
+                            [title]="target.description ?? target.name"
+                            (click)="$event.stopPropagation(); onStart(target)"
+                          >
+                            {{ target.name }}
+                          </button>
+                        </li>
+                      }
                     }
-                  }
-                  @if (laneAgents().length > 0) {
-                    <li class="menu-title px-2 py-1 text-[10px]">CLI lanes</li>
-                    @for (target of laneAgents(); track target.id) {
-                      <li>
-                        <button
-                          type="button"
-                          [attr.tabindex]="rovingTabIndex()"
-                          [title]="target.description ?? target.name"
-                          (click)="$event.stopPropagation(); onStart(target)"
-                        >
-                          {{ target.name }}
-                        </button>
+                    @if (laneAgents().length > 0) {
+                      <li class="menu-title px-2 py-1 text-[10px]">
+                        CLI lanes
                       </li>
+                      @for (target of laneAgents(); track target.id) {
+                        <li>
+                          <button
+                            type="button"
+                            [attr.tabindex]="rovingTabIndex()"
+                            [title]="target.description ?? target.name"
+                            (click)="$event.stopPropagation(); onStart(target)"
+                          >
+                            {{ target.name }}
+                          </button>
+                        </li>
+                      }
                     }
-                  }
-                </ul>
+                  </ul>
+                }
               </div>
             </div>
           </div>
 
+          @if (isSibling()) {
+            <p
+              [id]="siblingStartReasonId"
+              class="text-[10px] leading-tight text-base-content-muted mt-0.5"
+              data-testid="task-card-start-disabled-reason"
+            >
+              {{ siblingStartDisabledReason }}
+            </p>
+          }
+
           <!-- Isolation hint (F-D1): the agent isolates its own implementation
                work in a worktree inside the workspace — the host creates nothing. -->
-          @if (isolate()) {
+          @if (isolate() && !isSibling()) {
             <p class="text-[10px] leading-tight text-base-content-muted mt-0.5">
               The agent isolates implementation in a dedicated git worktree,
               keeping changes off the main working tree until reviewed.
@@ -1094,6 +1216,12 @@ export class TaskCardComponent {
   protected readonly canStart = computed(() =>
     isStartableStatus(this.task().status),
   );
+  /** True when this card's row lives in a sibling worktree rather than the open root. */
+  protected readonly isSibling = computed(
+    () => this.task().worktree !== undefined,
+  );
+  protected readonly siblingStartDisabledReason = SIBLING_START_DISABLED_REASON;
+  protected readonly siblingStartReasonId = `ptah-task-card-start-reason-${nextStartReasonId++}`;
   protected readonly orchestratorAgents = computed(() =>
     this.agentTargets().filter((target) => target.category === 'orchestrator'),
   );
@@ -1113,6 +1241,61 @@ export class TaskCardComponent {
   protected readonly CircleDashedIcon = CircleDashed;
   protected readonly MessagesSquareIcon = MessagesSquare;
   protected readonly GitPullRequestIcon = GitPullRequest;
+  protected readonly GitBranchIcon = GitBranch;
+  protected readonly CopyIcon = Copy;
+
+  /**
+   * The sibling-row marker (0f.1): set only when the row lives in another
+   * worktree. The badge shows the branch, or the worktree folder name when
+   * the worktree has a detached HEAD.
+   */
+  protected readonly worktreeBadge = computed<{
+    readonly text: string;
+    readonly title: string;
+  } | null>(() => {
+    const worktree = this.task().worktree;
+    if (worktree === undefined) return null;
+    const where =
+      worktree.branch === null
+        ? `Lives in worktree ${worktree.path} (detached HEAD).`
+        : `Lives in worktree ${worktree.path} on branch ${worktree.branch}.`;
+    return {
+      text: worktree.branch ?? worktreeFolderName(worktree.path),
+      title: `${where} Opening, editing and status changes act on that worktree.`,
+    };
+  });
+
+  /**
+   * The "also in N worktrees" badge (0f.2): the open-root row of a task that
+   * other worktrees also hold. The title lists every copy.
+   */
+  protected readonly siblingCopiesBadge = computed<{
+    readonly count: number;
+    readonly title: string;
+  } | null>(() => {
+    const copies = this.task().siblingCopies ?? [];
+    if (copies.length === 0) return null;
+    const places = copies
+      .map((copy) =>
+        copy.branch === null
+          ? `${copy.path} (detached HEAD)`
+          : `${copy.path} (branch ${copy.branch})`,
+      )
+      .join('; ');
+    const lead =
+      copies.length === 1
+        ? `A copy also exists in ${places}.`
+        : `Copies also exist in: ${places}.`;
+    const worktree = this.task().worktree;
+    const shown =
+      worktree === undefined
+        ? 'the copy in this checkout'
+        : `the copy in ${worktree.path}`;
+    return {
+      count: copies.length,
+      title: `${lead} This card shows ${shown}.`,
+    };
+  });
 
   protected statusLabel(status: TaskStatus): string {
     return TASK_STATUS_LABELS[status];
@@ -1124,6 +1307,7 @@ export class TaskCardComponent {
   }
 
   protected onIsolateToggle(event: Event): void {
+    if (this.isSibling()) return;
     this.isolate.set((event.target as HTMLInputElement).checked);
   }
 
@@ -1143,9 +1327,12 @@ export class TaskCardComponent {
   protected readonly outcomeTitle = computed(() => {
     const outcome = this.bulkOutcome();
     if (outcome === null) return '';
-    return outcome === 'failed'
-      ? `The last bulk change was refused for ${this.task().id}. It is still selected — see the summary above for the reason.`
-      : `The last bulk change never reached ${this.task().id} — it was cancelled first, so nothing was written. It is still selected.`;
+    if (outcome === 'failed') {
+      return `The last bulk change was refused for ${this.task().id}. It is still selected — see the summary above for the reason.`;
+    }
+    return this.task().worktree === undefined
+      ? `The last bulk change never reached ${this.task().id} — it was cancelled first, so nothing was written. It is still selected.`
+      : `The last bulk change skipped ${this.task().id} — it lives in another worktree and bulk changes only write this checkout, so nothing was written. It is still selected.`;
   });
 
   protected readonly selectAriaLabel = computed(() =>
@@ -1183,6 +1370,12 @@ export class TaskCardComponent {
    * asked for.
    */
   protected onCardClick(event: MouseEvent): void {
+    if (
+      event.target instanceof Element &&
+      event.target.closest('[data-testid="task-card-actions"]') !== null
+    ) {
+      return;
+    }
     if (event.shiftKey || event.ctrlKey || event.metaKey) {
       event.preventDefault();
       this.selectionToggle.emit({
@@ -1239,6 +1432,7 @@ export class TaskCardComponent {
   }
 
   protected onStart(targetAgent?: TaskAgentTarget): void {
+    if (this.isSibling()) return;
     this.startTask.emit({
       taskId: this.task().id,
       isolate: this.isolate(),

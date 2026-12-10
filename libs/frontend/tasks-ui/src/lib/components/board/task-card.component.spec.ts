@@ -1658,3 +1658,246 @@ describe('TaskCardComponent — linked sessions (TASK_2026_580)', () => {
     });
   });
 });
+
+// ---------------------------------------------------------------------------
+// Sibling-worktree rows (TASK_2026_2412 0f.1-0f.3, design-spec 3.4)
+// ---------------------------------------------------------------------------
+describe('TaskCardComponent — sibling worktree markers', () => {
+  beforeEach(() => {
+    TestBed.configureTestingModule({ imports: [TaskCardComponent] });
+  });
+
+  function render(task: TaskSpecSummary) {
+    const fixture = TestBed.createComponent(TaskCardComponent);
+    fixture.componentRef.setInput('task', task);
+    fixture.detectChanges();
+    return fixture;
+  }
+
+  const query = (host: HTMLElement, id: string) =>
+    host.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+
+  it('0f.1: a sibling row shows its branch with the worktree path and routing in its accessible name', () => {
+    const host = render(
+      makeTask({
+        worktree: {
+          path: 'C:/repo/.claude-worktrees/feature-x',
+          branch: 'feature/x',
+        },
+      }),
+    ).nativeElement as HTMLElement;
+    const badge = query(host, 'task-card-worktree');
+
+    expect(badge?.textContent?.trim()).toBe('feature/x');
+    expect(badge?.getAttribute('role')).toBe('note');
+    expect(badge?.getAttribute('aria-label')).toBe(
+      'Lives in worktree C:/repo/.claude-worktrees/feature-x on branch feature/x. Opening, editing and status changes act on that worktree.',
+    );
+    expect(badge?.getAttribute('title')).toBe(
+      badge?.getAttribute('aria-label'),
+    );
+    // Existing badge family, neutral outline (info ink fails AA here).
+    expect(badge?.hasAttribute('ptahbadge')).toBe(true);
+    expect(badge?.classList.contains('max-w-full')).toBe(true);
+    expect(query(host, 'task-card-sibling-copies')).toBeNull();
+  });
+
+  it('0f.1: a detached sibling worktree is named by its folder', () => {
+    const host = render(
+      makeTask({
+        worktree: {
+          path: 'C:\\repo\\.claude-worktrees\\spike\\',
+          branch: null,
+        },
+      }),
+    ).nativeElement as HTMLElement;
+    const badge = query(host, 'task-card-worktree');
+
+    expect(badge?.textContent?.trim()).toBe('spike');
+    expect(badge?.getAttribute('aria-label')).toContain('(detached HEAD)');
+  });
+
+  it('0f.2: an open row with one sibling copy says "also in 1 worktree" and names it', () => {
+    const host = render(
+      makeTask({
+        siblingCopies: [{ path: 'C:/repo-wt/a', branch: 'feat/a' }],
+      }),
+    ).nativeElement as HTMLElement;
+    const badge = query(host, 'task-card-sibling-copies');
+
+    expect(badge?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'also in 1 worktree',
+    );
+    expect(badge?.getAttribute('aria-label')).toBe(
+      'A copy also exists in C:/repo-wt/a (branch feat/a). This card shows the copy in this checkout.',
+    );
+    const count = query(host, 'task-card-sibling-copies-count');
+    expect(count?.classList.contains('tabular-nums')).toBe(true);
+    expect(query(host, 'task-card-worktree')).toBeNull();
+  });
+
+  it('0f.2: several copies are counted and every one is listed', () => {
+    const host = render(
+      makeTask({
+        siblingCopies: [
+          { path: 'C:/wt/a', branch: 'feat/a' },
+          { path: 'C:/wt/b', branch: null },
+        ],
+      }),
+    ).nativeElement as HTMLElement;
+    const badge = query(host, 'task-card-sibling-copies');
+
+    expect(badge?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'also in 2 worktrees',
+    );
+    expect(badge?.getAttribute('aria-label')).toBe(
+      'Copies also exist in: C:/wt/a (branch feat/a); C:/wt/b (detached HEAD). This card shows the copy in this checkout.',
+    );
+  });
+
+  it('visual review 3: a sibling row with copies names the worktree it shows, not this checkout', () => {
+    const host = render(
+      makeTask({
+        worktree: { path: 'C:/wt/a', branch: 'feat/a' },
+        siblingCopies: [{ path: 'C:/wt/b', branch: 'feat/b' }],
+      }),
+    ).nativeElement as HTMLElement;
+    expect(query(host, 'task-card-sibling-copies')?.getAttribute('aria-label')).toBe(
+      'A copy also exists in C:/wt/b (branch feat/b). This card shows the copy in C:/wt/a.',
+    );
+  });
+
+  it('visual review 4: open-root Start controls carry no title attribute at all', () => {
+    const host = render(makeTask({ status: 'backlog' }))
+      .nativeElement as HTMLElement;
+    const group = query(host, 'task-card-start-group');
+    expect(group?.querySelectorAll('button').length).toBeGreaterThan(0);
+    const titled = Array.from(host.querySelectorAll('button')).filter(
+      (button) => button.getAttribute('title') === 'null',
+    );
+    expect(titled).toHaveLength(0);
+  });
+
+  it('renders no worktree row for an ordinary open-root card', () => {
+    const host = render(makeTask({ siblingCopies: [] }))
+      .nativeElement as HTMLElement;
+    expect(query(host, 'task-card-worktree-row')).toBeNull();
+  });
+
+  it('bulk skip: a sibling card left by a bulk run says "not attempted" and why', () => {
+    const fixture = render(
+      makeTask({ worktree: { path: 'C:/wt/a', branch: 'feat/a' } }),
+    );
+    fixture.componentRef.setInput('checked', true);
+    fixture.componentRef.setInput('bulkOutcome', 'untouched');
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    const badge = query(host, 'task-card-outcome-untouched');
+
+    expect(badge?.textContent).toContain('not attempted');
+    expect(badge?.getAttribute('aria-label')).toContain(
+      'it lives in another worktree',
+    );
+    expect(badge?.getAttribute('aria-label')).not.toContain('cancelled');
+  });
+
+  it('0f.3: the status menu on a sibling card keeps all items and emits the change', () => {
+    const fixture = render(
+      makeTask({ worktree: { path: 'C:/wt/a', branch: 'feat/a' } }),
+    );
+    const changes: TaskStatusChange[] = [];
+    fixture.componentInstance.statusChange.subscribe((c) => changes.push(c));
+    const items = (fixture.nativeElement as HTMLElement).querySelectorAll(
+      '.dropdown-content.menu li button',
+    );
+    expect(items.length).toBe(TASK_STATUSES.length);
+    (items[TASK_STATUSES.indexOf('done')] as HTMLButtonElement).click();
+    expect(changes).toEqual([{ taskId: 'TASK_2026_200', status: 'done' }]);
+  });
+
+  it('Finding 8: disables Start, Assign and Isolate on a sibling card with an accessible reason and never emits startTask', () => {
+    const fixture = render(
+      makeTask({
+        status: 'backlog',
+        worktree: {
+          path: 'C:/repo/.claude-worktrees/feature-x',
+          branch: 'feature/x',
+        },
+      }),
+    );
+    fixture.componentRef.setInput('agentTargets', [
+      { id: 'orch-1', name: 'Orchestrator', category: 'orchestrator' },
+    ]);
+    fixture.detectChanges();
+
+    const host = fixture.nativeElement as HTMLElement;
+    const startBtn = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Start task TASK_2026_200"]',
+    );
+    const assignBtn = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Assign task TASK_2026_200 to an agent"]',
+    );
+    const isolateToggle = host.querySelector<HTMLInputElement>(
+      'input[aria-label="Run implementation in an isolated git worktree"]',
+    );
+    const reason = query(host, 'task-card-start-disabled-reason');
+
+    expect(startBtn).not.toBeNull();
+    expect(startBtn?.disabled).toBe(true);
+    expect(startBtn?.getAttribute('title')).toBe(
+      'Open this worktree to start the task.',
+    );
+    expect(assignBtn?.disabled).toBe(true);
+    expect(assignBtn?.getAttribute('title')).toBe(
+      'Open this worktree to start the task.',
+    );
+    expect(isolateToggle?.disabled).toBe(true);
+    expect(
+      host.querySelector('ul[aria-label="Available task agents"]'),
+    ).toBeNull();
+
+    expect(reason?.textContent?.trim()).toBe(
+      'Open this worktree to start the task.',
+    );
+    const reasonId = reason?.getAttribute('id');
+    expect(reasonId).toBeTruthy();
+    expect(startBtn?.getAttribute('aria-describedby')).toBe(reasonId);
+    expect(assignBtn?.getAttribute('aria-describedby')).toBe(reasonId);
+    expect(isolateToggle?.getAttribute('aria-describedby')).toBe(reasonId);
+
+    const starts: TaskStartRequest[] = [];
+    const opens: string[] = [];
+    fixture.componentInstance.startTask.subscribe((r) => starts.push(r));
+    fixture.componentInstance.selectTask.subscribe((id) => opens.push(id));
+
+    startBtn?.click();
+    assignBtn?.click();
+    query(host, 'task-card-start-group')?.click();
+    expect(starts).toEqual([]);
+    expect(opens).toEqual([]);
+  });
+
+  it('Finding 8: keeps Start enabled on an open-root card that also has sibling copies', () => {
+    const fixture = render(
+      makeTask({
+        status: 'backlog',
+        siblingCopies: [{ path: 'C:/repo-wt/a', branch: 'feat/a' }],
+      }),
+    );
+    const host = fixture.nativeElement as HTMLElement;
+    const startBtn = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Start task TASK_2026_200"]',
+    );
+
+    expect(startBtn?.disabled).toBe(false);
+    expect(startBtn?.getAttribute('aria-describedby')).toBeNull();
+    expect(query(host, 'task-card-start-disabled-reason')).toBeNull();
+
+    const starts: TaskStartRequest[] = [];
+    fixture.componentInstance.startTask.subscribe((r) => starts.push(r));
+    startBtn?.click();
+    expect(starts).toEqual([
+      { taskId: 'TASK_2026_200', isolate: false, targetAgent: undefined },
+    ]);
+  });
+});

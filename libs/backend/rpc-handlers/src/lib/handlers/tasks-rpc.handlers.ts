@@ -57,6 +57,7 @@ import {
   type TaskSweepService,
   type DoctorAction,
   type RegistryGeneratorService,
+  type SiblingTaskReader,
   type UpdateMetadataResult,
 } from '@ptah-extension/task-specs';
 import { SETTINGS_TOKENS } from '@ptah-extension/settings-core';
@@ -162,12 +163,14 @@ interface PrScanStatusReader {
   } | null;
 }
 
-/** Which checkout a per-task read was admitted for (see `resolveTaskRoot`). */
+/** Which checkout a per-task request was admitted for (see `resolveTaskRoot`). */
 interface TaskRootAdmission {
   readonly root: string;
   readonly scope: 'open' | 'sibling';
   /** The open workspace folder that admitted the request. */
   readonly openRoot: string;
+  /** The sibling worktree's checked-out branch (`scope: 'sibling'` only). */
+  readonly branch?: string | null;
 }
 
 /** Branch prefix of task-hygiene batch worktrees; never admitted as a root. */
@@ -366,6 +369,13 @@ export class TasksRpcHandlers {
      */
     @inject(PR_SCAN_STATUS_TOKEN, { isOptional: true })
     private readonly prScanStatus: PrScanStatusReader | null = null,
+    /**
+     * Board rows for tasks that exist only in a sibling worktree
+     * (TASK_2026_2412 0f.1, 0f.2). Optional and trailing: unbound, the board
+     * sends `siblings: []`.
+     */
+    @inject(TASK_SPECS_TOKENS.SIBLING_TASK_READER, { isOptional: true })
+    private readonly siblingReader: SiblingTaskReader | null = null,
   ) {
     // Push every derived-index change to all webviews.
     this.index.onDidChangeIndex((event) => {
@@ -942,8 +952,16 @@ export class TasksRpcHandlers {
       TasksUpdateStatusResult
     >('tasks:updateStatus', async (params) => {
       const parsed = this.parse(TasksUpdateStatusParamsSchema, params);
-      const root = this.resolveRoot(parsed.workspaceRoot);
+      const admission = await this.resolveWriteTaskRoot(parsed.workspaceRoot);
+      const { root } = admission;
       try {
+        if (admission.scope === 'sibling') {
+          return await this.updateSiblingStatus(
+            admission,
+            parsed.taskId,
+            parsed.status,
+          );
+        }
         await this.index.ensureStarted(root);
         const result = await this.writer.updateStatus(
           root,
@@ -964,6 +982,70 @@ export class TasksRpcHandlers {
   }
 
   /**
+   * A status write routed to the sibling worktree that owns the task (0f.3).
+   *
+   * Goes through `updateMetadata` with `deferNotify` (PI-3, decision 1), so
+   * the writer never notifies an index for the sibling root, and maps
+   * `INVALID_PARAMS` to `WRITE_FAILED` exactly as `TaskWriterService.updateStatus`
+   * does. The board learns of it through {@link afterSiblingWrite}.
+   */
+  private async updateSiblingStatus(
+    admission: TaskRootAdmission,
+    taskId: string,
+    status: TaskStatus,
+  ): Promise<TasksUpdateStatusResult> {
+    const result = await this.writer.updateMetadata(
+      admission.root,
+      taskId,
+      { status },
+      { deferNotify: true },
+    );
+    if (!result.success) {
+      const { code, message } = result.error;
+      return code === 'INVALID_PARAMS'
+        ? { success: false, error: { code: 'WRITE_FAILED', message } }
+        : { success: false, error: { code, message } };
+    }
+    await this.afterSiblingWrite(admission);
+    return { success: true, task: this.asSiblingRow(result.task, admission) };
+  }
+
+  /**
+   * After a sibling write: drop the cached worktree list for the open root,
+   * then tell every webview that the OPEN root's board changed (no folder
+   * names), so it refetches `tasks:board` including `siblings`. The sibling
+   * root has no index and gets no event of its own (0f.6).
+   */
+  private async afterSiblingWrite(admission: TaskRootAdmission): Promise<void> {
+    try {
+      await this.visibility?.describeWorktrees(admission.openRoot, { refresh: true });
+    } catch (error: unknown) {
+      // degradation-audit: reported - the port never throws by contract; if a
+      // binding does, the write already landed and the board refetch below
+      // still runs against the cached list.
+      this.logger.warn('[TasksRpc] worktree refresh after a sibling write failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    await this.broadcastChanged({
+      workspaceRoot: admission.openRoot,
+      reason: 'write',
+      folderNames: [],
+    });
+  }
+
+  /** A written task as a sibling row: it carries the worktree it lives in. */
+  private asSiblingRow(
+    task: TaskSpecSummary,
+    admission: TaskRootAdmission,
+  ): TaskSpecSummary {
+    return {
+      ...task,
+      worktree: { path: admission.root, branch: admission.branch ?? null },
+    };
+  }
+
+  /**
    * `tasks:updateMetadata` — the one metadata write.
    *
    * Every field in `patch` is a FULL REPLACEMENT. Add/remove of a single label
@@ -977,8 +1059,22 @@ export class TasksRpcHandlers {
       TasksUpdateMetadataResult
     >('tasks:updateMetadata', async (params) => {
       const parsed = this.parse(TasksUpdateMetadataParamsSchema, params);
-      const root = this.resolveRoot(parsed.workspaceRoot);
+      const admission = await this.resolveWriteTaskRoot(parsed.workspaceRoot);
+      const { root } = admission;
       try {
+        if (admission.scope === 'sibling') {
+          const result = await this.writer.updateMetadata(
+            root,
+            parsed.taskId,
+            parsed.patch,
+            parsed.expectLabels === undefined
+              ? { deferNotify: true }
+              : { deferNotify: true, expectLabels: parsed.expectLabels },
+          );
+          if (!result.success) return { success: false, error: result.error };
+          await this.afterSiblingWrite(admission);
+          return { success: true, task: this.asSiblingRow(result.task, admission) };
+        }
         await this.index.ensureStarted(root);
         const result = await this.writer.updateMetadata(
           root,
@@ -1494,14 +1590,18 @@ export class TasksRpcHandlers {
           await this.index.ensureStarted(root);
           const { tasks, excluded, excludedCount, specsDirExists } =
             await this.index.list(root);
+          // Sibling rows are read from disk here and only returned: they never
+          // enter the index, so nothing that walks the index sees them (0f.6).
+          const view = await this.readSiblings(root, tasks, excluded);
           return {
-            columns: this.groupByStatus(tasks),
+            columns: this.groupByStatus(view.tasks),
             // Names + typed reasons, not just a magnitude: a folder that
             // vanished from the board is only actionable once the user can see
             // WHICH folder and WHY (TASK_2026_179, step 10).
             excluded,
             excludedCount,
             specsDirExists,
+            siblings: view.siblings,
           };
         } catch (error: unknown) {
           throw this.sanitize(error, 'tasks:board', 'Failed to load board.');
@@ -1529,6 +1629,32 @@ export class TasksRpcHandlers {
         }
       },
     );
+  }
+
+  /**
+   * Sibling-worktree rows for the board, plus the open rows with
+   * `siblingCopies`. A failure here costs the sibling rows, never the board.
+   */
+  private async readSiblings(
+    root: string,
+    tasks: TaskSpecSummary[],
+    excluded: readonly { folderName: string }[],
+  ): Promise<{ tasks: TaskSpecSummary[]; siblings: TaskSpecSummary[] }> {
+    if (this.siblingReader === null) return { tasks, siblings: [] };
+    try {
+      return await this.siblingReader.read(
+        root,
+        tasks,
+        excluded.map((entry) => entry.folderName),
+      );
+    } catch (error: unknown) {
+      // degradation-audit: reported - sibling rows are additive; the open
+      // root's board is still correct without them, so it is served as is.
+      this.logger.warn('[TasksRpc] sibling rows unavailable for tasks:board', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return { tasks, siblings: [] };
+    }
   }
 
   /** Group summaries into the six always-present status columns (B1 order). */
@@ -1623,7 +1749,8 @@ export class TasksRpcHandlers {
    * before falling through to `scope: 'open'` or refusing the path. Hygiene
    * worktrees remain excluded from sibling admission.
    *
-   * Every workspace-level, bulk or write method keeps {@link resolveRoot}.
+   * Every workspace-level or bulk method keeps {@link resolveRoot}; routed
+   * per-task writes use {@link resolveWriteTaskRoot} (no lexical fallback).
    */
   private async resolveTaskRoot(
     requested: string | undefined,
@@ -1655,6 +1782,52 @@ export class TasksRpcHandlers {
     );
   }
 
+  /**
+   * Strict root admission for routed per-task WRITES (`tasks:updateStatus`,
+   * `tasks:updateMetadata`).
+   *
+   * Unlike {@link resolveTaskRoot} (which preserves the lexical "inside an
+   * open folder" fallback for compatible reads), an explicit write root must
+   * match either:
+   *  1. An open workspace folder itself by exact canonical (`realpath`)
+   *     identity — never a descendant, symlinked subdirectory or sibling sub;
+   *  2. A fresh Git worktree registration of an open folder's repository
+   *     (`describeWorktrees(openRoot, { refresh: true })`), rejecting
+   *     `chore/task-hygiene-` branches before any write or index start.
+   *
+   * Refreshing on every explicit non-open write ensures a newly created nested
+   * hygiene worktree cannot miss a warm cache and a deregistered worktree
+   * cannot outlive removal. The returned `root` is always the host-selected
+   * open folder or registered worktree path, never the renderer-supplied
+   * string.
+   */
+  private async resolveWriteTaskRoot(
+    requested: string | undefined,
+  ): Promise<TaskRootAdmission> {
+    if (requested === undefined) {
+      const root = this.resolveRoot(undefined);
+      return { root, scope: 'open', openRoot: root };
+    }
+
+    const target = await canonicalPath(requested);
+    if (target !== null) {
+      for (const folder of this.workspace.getWorkspaceFolders()) {
+        if ((await canonicalPath(folder)) === target) {
+          const root = normalizeWorkspaceRoot(folder);
+          return { root, scope: 'open', openRoot: root };
+        }
+      }
+
+      const match = await this.findSiblingWorktree(target, true);
+      if (match) return match;
+    }
+
+    throw new RpcUserError(
+      'Access denied: workspace path is not an open folder.',
+      'UNAUTHORIZED_WORKSPACE',
+    );
+  }
+
   /** Whether `requested` names an open folder itself (not a path inside one). */
   private isOpenFolder(requested: string): boolean {
     const identity = pathIdentity(requested);
@@ -1676,12 +1849,21 @@ export class TasksRpcHandlers {
       );
       if (!described.listed) continue;
       for (const worktree of described.worktrees) {
-        if ((worktree.branch ?? '').startsWith(HYGIENE_BRANCH_PREFIX)) continue;
         if ((await canonicalPath(worktree.path)) !== target) continue;
+        // Refused outright, not skipped: a hygiene worktree nested inside the
+        // open folder would otherwise fall through to the lexical "inside an
+        // open folder" rule and be admitted as `open` (PR #1698 review).
+        if ((worktree.branch ?? '').startsWith(HYGIENE_BRANCH_PREFIX)) {
+          throw new RpcUserError(
+            'Access denied: task-hygiene worktrees hold no tasks.',
+            'UNAUTHORIZED_WORKSPACE',
+          );
+        }
         return {
           root: normalizeWorkspaceRoot(worktree.path),
           scope: 'sibling',
           openRoot: normalizeWorkspaceRoot(folder),
+          branch: worktree.branch,
         };
       }
     }
