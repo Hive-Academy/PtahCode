@@ -29,6 +29,7 @@ import { createMockFileSystemProvider } from '@ptah-extension/platform-core/test
 import { DEFAULT_GIT_TIMEOUT_MS, TOKENS } from '@ptah-extension/vscode-core';
 import type { DegradationReporter, Logger } from '@ptah-extension/vscode-core';
 import { normalizeWorkspaceRoot } from './normalize-workspace-root';
+import { canonicalPath } from './canonical-path';
 import {
   NoOpTaskFolderVisibility,
   TASK_FOLDER_VISIBILITY_TOKEN,
@@ -933,6 +934,48 @@ describe('GitTaskFolderVisibility.describeWorktrees', () => {
       const result = await service.describeWorktrees(alias);
 
       expect(result.worktrees.map((w) => w.path)).toEqual([SIBLING]);
+    });
+
+    it('coalesces cold registration lookups without reading specs and reuses a cached match', async () => {
+      const listing = [
+        `worktree ${ROOT}`,
+        'HEAD 1111111111111111111111111111111111111111',
+        'branch refs/heads/main',
+        '',
+        `worktree ${real.split(path.sep).join('/')}`,
+        'HEAD 2222222222222222222222222222222222222222',
+        'branch refs/heads/feature',
+        '',
+      ].join('\n');
+      const worktree = { stdout: listing };
+      const { service, fs, subcommands } = makeService({ worktree });
+      const target = await canonicalPath(alias);
+      if (target === null) throw new Error('Expected the fixture alias to resolve');
+
+      const matches = await Promise.all([
+        service.findWorktreeRegistration(ROOT, target),
+        service.findWorktreeRegistration(ROOT, target),
+      ]);
+
+      for (const match of matches) expect(match).toMatchObject({ branch: 'feature' });
+      expect(subcommands()).toEqual(['worktree']);
+      expect(fs.readDirectory).not.toHaveBeenCalled();
+
+      await service.describeWorktrees(ROOT);
+      await expect(service.findWorktreeRegistration(ROOT, target)).resolves.toMatchObject({
+        branch: 'feature',
+      });
+      expect(subcommands()).toEqual(['worktree', 'worktree']);
+
+      worktree.stdout = listing.replace('refs/heads/feature', 'refs/heads/next');
+      fs.readDirectory.mockClear();
+      const refreshed = await Promise.all([
+        service.findWorktreeRegistration(ROOT, target, { refresh: true }),
+        service.findWorktreeRegistration(ROOT, target, { refresh: true }),
+      ]);
+      for (const match of refreshed) expect(match).toMatchObject({ branch: 'next' });
+      expect(subcommands()).toEqual(['worktree', 'worktree', 'worktree']);
+      expect(fs.readDirectory).not.toHaveBeenCalled();
     });
   });
 

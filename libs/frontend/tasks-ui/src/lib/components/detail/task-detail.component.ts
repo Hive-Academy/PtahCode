@@ -12,6 +12,7 @@ import {
   type DocFile,
   type TaskGraph,
   type TaskSpecDetail,
+  type TaskWorktreeRef,
 } from '@ptah-extension/shared';
 import { isOpenableRootFile } from '../../services/task-folder-entries';
 import { TasksStore } from '../../services/tasks-store.service';
@@ -165,6 +166,7 @@ import { TaskRunPlaceholderComponent } from './task-run-placeholder.component';
         [busy]="busy()"
         [starting]="starting()"
         [isSibling]="isSibling()"
+        [worktree]="worktree()"
         (back)="closed.emit()"
         (startTask)="startTask.emit($event)"
         (statusChange)="statusChange.emit($event)"
@@ -339,6 +341,7 @@ export class TaskDetailComponent {
   public readonly starting = input(false);
   /** True when the open task detail belongs to a sibling worktree checkout. */
   public readonly isSibling = input(false);
+  public readonly worktree = input<TaskWorktreeRef>();
   /**
    * The derived board graph, for the inverse relations no single-task fetch can
    * see: Blocks, Duplicated by, and the derived half of Related.

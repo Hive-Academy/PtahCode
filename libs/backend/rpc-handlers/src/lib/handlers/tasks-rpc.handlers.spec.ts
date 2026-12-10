@@ -4520,9 +4520,11 @@ describe('tasks: sibling board rows and writes routed to the owning worktree', (
         worktrees: [{ path: sibling, branch: 'feat/x', isMain: false, folderNames: [taskId] }],
       },
     );
+    const findWorktreeRegistration = jest.fn().mockResolvedValue(null);
     const visibility: ITaskFolderVisibility = {
       listBeyondWorkspace: jest.fn().mockResolvedValue([]),
       describeWorktrees,
+      findWorktreeRegistration,
     };
     const siblingReader =
       options.siblingReader === undefined
@@ -4550,7 +4552,7 @@ describe('tasks: sibling board rows and writes routed to the owning worktree', (
       null,
       siblingReader as unknown as SiblingTaskReader | null,
     ).register();
-    return { ...suite, rpc, describeWorktrees, siblingReader };
+    return { ...suite, rpc, describeWorktrees, findWorktreeRegistration, siblingReader };
   }
 
   describe('tasks:board', () => {
@@ -4615,6 +4617,79 @@ describe('tasks: sibling board rows and writes routed to the owning worktree', (
   });
 
   describe('0f.3 routed writes', () => {
+    it.each([
+      { method: 'tasks:updateStatus', params: { status: 'done' } },
+      { method: 'tasks:updateMetadata', params: { patch: { status: 'done' } } },
+    ])('$method refreshes and invalidates every board that lists the sibling', async ({ method, params }) => {
+      const secondRoot = path.join(base, 'second-board');
+      const unrelatedRoot = path.join(base, 'unrelated-board');
+      mkdirSync(secondRoot, { recursive: true });
+      mkdirSync(unrelatedRoot, { recursive: true });
+      const { rpc, workspace, index, writer, describeWorktrees, webviewManager } = buildRoutedSuite();
+      workspace.getWorkspaceFolders.mockReturnValue([openRoot, secondRoot, unrelatedRoot]);
+      describeWorktrees.mockImplementation(async (root: string) => ({
+        listed: true,
+        worktrees: normalizeWorkspaceRoot(root) === normalizeWorkspaceRoot(unrelatedRoot)
+          ? []
+          : [{ path: sibling, branch: 'feat/x', isMain: false, folderNames: [taskId] }],
+      }));
+      writer.updateMetadata.mockResolvedValue({ success: true, task: row(taskId, { status: 'done' }) });
+
+      await expect(
+        getHandler(rpc, method)({ ...params, taskId, workspaceRoot: sibling }),
+      ).resolves.toMatchObject({ success: true });
+
+      expect(writer.updateMetadata).toHaveBeenCalledTimes(1);
+      expect(writer.updateMetadata).toHaveBeenCalledWith(
+        normalizeWorkspaceRoot(sibling),
+        taskId,
+        { status: 'done' },
+        { deferNotify: true },
+      );
+      expect(index.ensureStarted).not.toHaveBeenCalled();
+      expect(describeWorktrees.mock.calls).toEqual([
+        [openRoot, { refresh: true }],
+        [secondRoot, { refresh: true }],
+        [unrelatedRoot, { refresh: true }],
+        [normalizeWorkspaceRoot(openRoot), { refresh: true }],
+        [normalizeWorkspaceRoot(secondRoot), { refresh: true }],
+      ]);
+      expect(webviewManager.broadcastMessage).toHaveBeenCalledTimes(2);
+      for (const root of [openRoot, secondRoot]) {
+        expect(webviewManager.broadcastMessage).toHaveBeenCalledWith('tasks:changed', {
+          workspaceRoot: normalizeWorkspaceRoot(root),
+          reason: 'write',
+          folderNames: [],
+        });
+      }
+    });
+
+    it('refuses a sibling write when a later registration identifies a hygiene branch', async () => {
+      const { rpc, workspace, writer, index, describeWorktrees, webviewManager } = buildRoutedSuite();
+      workspace.getWorkspaceFolders.mockReturnValue([openRoot, path.join(base, 'second-board')]);
+      describeWorktrees
+        .mockResolvedValueOnce({
+          listed: true,
+          worktrees: [{ path: sibling, branch: 'feat/x', isMain: false, folderNames: [taskId] }],
+        })
+        .mockResolvedValueOnce({
+          listed: true,
+          worktrees: [{
+            path: sibling,
+            branch: 'chore/task-hygiene-20261201',
+            isMain: false,
+            folderNames: [taskId],
+          }],
+        });
+
+      await expect(
+        getHandler(rpc, 'tasks:updateStatus')({ taskId, status: 'done', workspaceRoot: sibling }),
+      ).rejects.toMatchObject({ errorCode: 'UNAUTHORIZED_WORKSPACE' });
+      expect(writer.updateMetadata).not.toHaveBeenCalled();
+      expect(index.ensureStarted).not.toHaveBeenCalled();
+      expect(webviewManager.broadcastMessage).not.toHaveBeenCalled();
+    });
+
     it('updateStatus on a sibling writes there with deferNotify, refreshes and broadcasts for the open root', async () => {
       const { rpc, index, writer, describeWorktrees, webviewManager } = buildRoutedSuite();
       writer.updateMetadata.mockResolvedValue({ success: true, task: row(taskId, { status: 'done' }) });
@@ -4716,6 +4791,158 @@ describe('tasks: sibling board rows and writes routed to the owning worktree', (
         { status: 'blocked' },
         { deferNotify: true },
       );
+    });
+
+    it.each(['tasks:updateStatus', 'tasks:updateMetadata'])(
+      '%s invalidates matching boards without waiting for an unrelated board',
+      async (method) => {
+        const siblingRoot = normalizeWorkspaceRoot(sibling);
+        const registration = {
+          path: siblingRoot,
+          branch: 'feat/x',
+          isMain: false,
+          folderNames: [taskId],
+        };
+        const siblingRow = row(taskId, {
+          worktree: { path: siblingRoot, branch: registration.branch },
+        });
+        const read = jest.fn().mockResolvedValue({ tasks: [], siblings: [siblingRow] });
+        const { rpc, workspace, index, writer, describeWorktrees, findWorktreeRegistration, webviewManager } =
+          buildRoutedSuite({ siblingReader: { read } });
+        const secondBoard = path.join(base, 'second-board');
+        const unrelated = path.join(base, 'unrelated');
+        const hygieneBoard = path.join(base, 'hygiene-board');
+        for (const board of [secondBoard, unrelated, hygieneBoard]) {
+          mkdirSync(board, { recursive: true });
+        }
+        const root = normalizeWorkspaceRoot(openRoot);
+        const secondRoot = normalizeWorkspaceRoot(secondBoard);
+        const hygieneRoot = normalizeWorkspaceRoot(hygieneBoard);
+        const unrelatedRoot = normalizeWorkspaceRoot(unrelated);
+        workspace.getWorkspaceFolders.mockReturnValue([
+          openRoot, sibling, secondBoard, unrelated, hygieneBoard,
+        ]);
+        const worktreesByBoard = new Map([
+          [root, [registration]],
+          [secondRoot, [registration]],
+          [siblingRoot, [registration]],
+          [hygieneRoot, [{ ...registration, branch: 'chore/task-hygiene-20261201' }]],
+        ]);
+        let startUnrelatedLookup!: () => void;
+        const unrelatedLookupStarted = new Promise<void>((resolve) => {
+          startUnrelatedLookup = resolve;
+        });
+        let finishUnrelatedLookup!: () => void;
+        const unrelatedLookup = new Promise<null>((resolve) => {
+          finishUnrelatedLookup = () => resolve(null);
+        });
+        let confirmHygieneLookup!: () => void;
+        const hygieneLookupRefreshed = new Promise<void>((resolve) => {
+          confirmHygieneLookup = resolve;
+        });
+        findWorktreeRegistration.mockImplementation(async (board: string, _target: string, options?: { refresh?: boolean }) => {
+          if (board === unrelatedRoot) {
+            startUnrelatedLookup();
+            return unrelatedLookup;
+          }
+          if (board === hygieneRoot && options?.refresh) confirmHygieneLookup();
+          return worktreesByBoard.get(board)?.[0] ?? null;
+        });
+        describeWorktrees.mockImplementation(async (board: string) => {
+          if (board === unrelatedRoot) await unrelatedLookup;
+          return { listed: true, worktrees: worktreesByBoard.get(board) ?? [] };
+        });
+        const pendingNotifications = new Set([root, secondRoot]);
+        const matchingBoardsNotified = new Promise<void>((resolve) => {
+          webviewManager.broadcastMessage.mockImplementation(async (_event, payload) => {
+            pendingNotifications.delete(payload.workspaceRoot);
+            if (pendingNotifications.size === 0) resolve();
+          });
+        });
+        const board = (await getHandler(rpc, 'tasks:board')({ workspaceRoot: openRoot })) as {
+          siblings: typeof siblingRow[];
+        };
+        const [selected] = board.siblings;
+        const task = row(taskId, { status: 'done' });
+        const write = method === 'tasks:updateStatus' ? writer.updateStatus : writer.updateMetadata;
+        write.mockImplementation(async () => {
+          index.fire({ workspaceRoot: siblingRoot, reason: 'write', folderNames: [taskId] });
+          return { success: true, task };
+        });
+        index.ensureStarted.mockClear();
+
+        const change = method === 'tasks:updateStatus'
+          ? { status: 'done' }
+          : { patch: { status: 'done' } };
+        try {
+          await expect(getHandler(rpc, method)({
+            taskId: selected.id,
+            workspaceRoot: selected.worktree?.path,
+            ...change,
+          })).resolves.toEqual({ success: true, task });
+          await Promise.all([unrelatedLookupStarted, matchingBoardsNotified, hygieneLookupRefreshed]);
+        } finally {
+          finishUnrelatedLookup();
+        }
+
+        expect(index.ensureStarted.mock.calls).toEqual([[siblingRoot]]);
+        if (method === 'tasks:updateStatus') {
+          expect(write).toHaveBeenCalledWith(siblingRoot, taskId, 'done');
+        } else {
+          expect(write).toHaveBeenCalledWith(siblingRoot, taskId, { status: 'done' }, undefined);
+        }
+        expect(webviewManager.broadcastMessage).toHaveBeenCalledTimes(3);
+        expect(describeWorktrees.mock.calls.filter(([, options]) => options?.refresh)).toEqual(
+          expect.arrayContaining([[root, { refresh: true }], [secondRoot, { refresh: true }]]),
+        );
+        expect(describeWorktrees).not.toHaveBeenCalledWith(unrelatedRoot, expect.anything());
+        expect(describeWorktrees).not.toHaveBeenCalledWith(hygieneRoot, expect.anything());
+        expect(webviewManager.broadcastMessage).toHaveBeenCalledWith('tasks:changed', {
+          workspaceRoot: siblingRoot,
+          reason: 'write',
+          folderNames: [taskId],
+        });
+        for (const workspaceRoot of [root, secondRoot]) {
+          expect(webviewManager.broadcastMessage).toHaveBeenCalledWith('tasks:changed', {
+            workspaceRoot,
+            reason: 'write',
+            folderNames: [],
+          });
+        }
+      },
+    );
+
+    it('invalidates a receiving board after its cached hygiene worktree switches branches', async () => {
+      const { rpc, workspace, writer, describeWorktrees, findWorktreeRegistration, webviewManager } =
+        buildRoutedSuite();
+      const root = normalizeWorkspaceRoot(openRoot);
+      const siblingRoot = normalizeWorkspaceRoot(sibling);
+      const registration = { path: siblingRoot, branch: 'feat/x', isMain: false, folderNames: [taskId] };
+      const cached = { ...registration, branch: 'chore/task-hygiene-20261201' };
+      workspace.getWorkspaceFolders.mockReturnValue([openRoot, sibling]);
+      findWorktreeRegistration.mockImplementation(async (_board, _target, options) =>
+        options?.refresh ? registration : cached,
+      );
+      describeWorktrees.mockResolvedValue({ listed: true, worktrees: [registration] });
+      const task = row(taskId, { status: 'done' });
+      writer.updateStatus.mockResolvedValue({ success: true, task });
+      const receivingBoardNotified = new Promise<void>((resolve) => {
+        webviewManager.broadcastMessage.mockImplementation(async (_event, payload) => {
+          if (payload.workspaceRoot === root) resolve();
+        });
+      });
+
+      await expect(getHandler(rpc, 'tasks:updateStatus')({
+        taskId, status: 'done', workspaceRoot: siblingRoot,
+      })).resolves.toEqual({ success: true, task });
+      await receivingBoardNotified;
+
+      expect(findWorktreeRegistration).toHaveBeenNthCalledWith(1, root, expect.any(String));
+      expect(findWorktreeRegistration).toHaveBeenNthCalledWith(2, root, expect.any(String), { refresh: true });
+      expect(describeWorktrees).toHaveBeenCalledWith(root, { refresh: true });
+      expect(webviewManager.broadcastMessage).toHaveBeenCalledWith('tasks:changed', {
+        workspaceRoot: root, reason: 'write', folderNames: [],
+      });
     });
 
     it('writes for the open root keep the indexed path and the writer\'s own notify', async () => {

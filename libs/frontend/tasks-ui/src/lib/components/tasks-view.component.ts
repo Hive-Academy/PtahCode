@@ -330,6 +330,7 @@ import {
             [busy]="writing()"
             [starting]="detailStarting()"
             [isSibling]="store.selectedTaskIsSibling()"
+            [worktree]="store.selectedTaskSnapshot()?.target.worktree ?? undefined"
             [loading]="store.detailLoading()"
             [openDocument]="store.openDocument()"
             [documentContent]="store.documentContent()"
@@ -434,19 +435,7 @@ export class TasksViewComponent {
     return null;
   });
 
-  /** A task can open over the lanes, or over a filtered-empty board. */
-  protected readonly detailAllowed = computed(() => {
-    const state = this.boardState();
-    return state === null || state === 'filtered-empty';
-  });
-
-  /**
-   * An open task replaces the view bar, status rail and board with the
-   * full-page detail, in Kanban and list mode alike.
-   */
-  protected readonly detailOpen = computed(
-    () => this.store.selectedTaskId() !== null && this.detailAllowed(),
-  );
+  protected readonly detailOpen = this.store.detailPageVisible;
 
   /** The open task is launching from the detail header's Start in chat. */
   protected readonly detailStarting = computed(() => {

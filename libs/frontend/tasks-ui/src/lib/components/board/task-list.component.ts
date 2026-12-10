@@ -40,11 +40,13 @@ import {
   isStartableStatus,
   labelChipClass,
 } from '../../task-presentation';
+import { siblingTaskStartReason } from '../../task-worktree-presentation';
 import { isTextEntryTarget } from '../keyboard-target';
 import type {
   TaskSelectionToggle,
   TaskStatusChange,
 } from './task-card.component';
+import { TaskWorktreeBadgesComponent } from './task-worktree-badges.component';
 import type {
   TaskAgentTarget,
   TaskStartRequest,
@@ -112,12 +114,6 @@ const PAGE_SIZE = 25;
  */
 const MAX_VISIBLE_LABELS = 3;
 
-/**
- * Accessible reason shown on a sibling row's disabled Start controls.
- * Launching a task requires the target checkout to be the open workspace.
- */
-const SIBLING_START_DISABLED_REASON = 'Open this worktree to start the task.';
-
 /** Module-scoped counter so each list instance builds unique reason ids. */
 let nextListInstanceId = 0;
 
@@ -172,6 +168,7 @@ let nextListInstanceId = 0;
     PtahIconButtonDirective,
     PtahMeterComponent,
     LucideAngularModule,
+    TaskWorktreeBadgesComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
@@ -258,6 +255,8 @@ let nextListInstanceId = 0;
                 [attr.aria-label]="group.label + ' tasks'"
               >
                 @for (task of group.tasks; track task.id) {
+                  @let startDisabledReason =
+                    siblingTaskStartReason(task.worktree);
                   <!-- Open and checked are shown on DIFFERENT properties, on
                        the same rule TaskCardComponent documents: a left
                        accent for the task whose detail panel is open, a
@@ -537,6 +536,12 @@ let nextListInstanceId = 0;
                             </button>
                           }
                         }
+                        @if (task.worktree || task.siblingCopies?.length) {
+                          <ptah-task-worktree-badges
+                            [task]="task"
+                            surface="task-row"
+                          />
+                        }
                       </div>
 
                       @if (group.startable && isSibling(task)) {
@@ -545,7 +550,7 @@ let nextListInstanceId = 0;
                           class="mt-1 text-[10px] leading-tight text-base-content-muted"
                           data-testid="task-row-start-disabled-reason"
                         >
-                          {{ siblingStartDisabledReason }}
+                          {{ startDisabledReason }}
                         </p>
                       }
                     </div>
@@ -579,7 +584,7 @@ let nextListInstanceId = 0;
                           "
                           [title]="
                             isSibling(task)
-                              ? siblingStartDisabledReason
+                              ? startDisabledReason
                               : 'Start task ' + task.id
                           "
                           data-testid="task-row-start"
@@ -629,7 +634,7 @@ let nextListInstanceId = 0;
                                 data-testid="task-row-start-isolated"
                                 [title]="
                                   isSibling(task)
-                                    ? siblingStartDisabledReason
+                                    ? startDisabledReason
                                     : 'Run implementation in an isolated git worktree — the agent delegates file-editing work to worktree-isolated subagents, keeping changes off the main working tree until reviewed'
                                 "
                                 (click)="
@@ -646,7 +651,7 @@ let nextListInstanceId = 0;
                                   type="button"
                                   [attr.tabindex]="rovingTabIndex(task.id)"
                                   [disabled]="true"
-                                  [title]="siblingStartDisabledReason"
+                                  [title]="startDisabledReason"
                                   [attr.aria-describedby]="
                                     siblingStartReasonId(task.id)
                                   "
@@ -849,12 +854,12 @@ export class TaskListComponent {
   /** Forwarded to the rollup and nothing else; see `TaskCardComponent.graph`. */
   public readonly graph = input<TaskGraph | null>(null);
   /**
-   * Render the narrow variant: id, title, type and the actions, nothing else.
+   * Render the narrow variant with the title, essential metadata and actions.
    *
    * Set while the detail panel is open, where the list is a navigation rail
    * beside the task being read rather than the list being scanned. The
-   * description and the metadata line are dropped, because a 380px rail is for
-   * finding the next task, not reading this one.
+   * description and secondary metadata are dropped to keep the 380px rail
+   * focused on navigation.
    */
   public readonly compact = input(false);
   public readonly agentTargets = input<readonly TaskAgentTarget[]>([]);
@@ -894,7 +899,7 @@ export class TaskListComponent {
   private readonly _focusedTaskId = signal<string | null>(null);
 
   private readonly listInstanceId = nextListInstanceId++;
-  protected readonly siblingStartDisabledReason = SIBLING_START_DISABLED_REASON;
+  protected readonly siblingTaskStartReason = siblingTaskStartReason;
   protected readonly statusOptions = TASK_STATUSES;
   protected readonly orchestratorAgents = computed(() =>
     this.agentTargets().filter((target) => target.category === 'orchestrator'),
