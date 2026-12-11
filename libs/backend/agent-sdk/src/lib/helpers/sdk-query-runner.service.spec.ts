@@ -1807,6 +1807,47 @@ describe('SdkQueryRunner — concrete dispatch provenance', () => {
     },
   );
 
+  // The Anthropic draft-key probe passes a key and no provider id. With a
+  // Claude CLI login active it must not resolve as the CLI login, or the CLI
+  // would answer for the key (CodeRabbit on #1757).
+  it.each([
+    ['a key', { ANTHROPIC_API_KEY: 'draft-key' }, 'anthropic'],
+    ['an auth token', { ANTHROPIC_AUTH_TOKEN: 'draft-token' }, 'anthropic'],
+    ['no credential', { ANTHROPIC_API_KEY: '' }, 'claudeCli'],
+  ])(
+    'resolves an override with %s and no provider id, under a CLI login, for provider %s',
+    async (_label, env, expected) => {
+      const resolver = fakeProviderEnvResolver((scope) => ({
+        providerId: scope.providerId,
+        scopeKind: scope.kind,
+        vars: {},
+      }));
+      const h = makeRunner({
+        providerEnvResolver: resolver,
+        authEnvProvider: {
+          resolveActiveAuth: () => ({
+            authMethod: 'claudeCli',
+            providerId: 'anthropic',
+          }),
+        },
+      });
+
+      await h.runner.runOneShot({
+        mode: 'oneShot',
+        cwd: '/work/project',
+        model: 'claude-sonnet-4-20250514',
+        prompt: 'hi',
+        mcpServerRunning: true,
+        auth: { env: env as AuthEnv },
+        dispatch: ride('memory-curator', 'curator'),
+      });
+
+      expect(resolver.scopes).toEqual([
+        { kind: 'one-shot', providerId: expected },
+      ]);
+    },
+  );
+
   // A workspace snapshot (harness, background roles) names a Claude CLI
   // login as `anthropic` with its credential slots blanked.
   it.each([
