@@ -1,6 +1,7 @@
 # Task: Compact provider cards with vendor logos on the Get ready step
 
-**Status:** in_progress  
+**Status:** in_review  
+**PR:** https://github.com/Hive-Academy/PtahCode/pull/1759  
 **Type:** FEATURE  
 **Branch:** feat/setup-wizard-compact-cards  
 **Stacked on:** fix/claude-cli-auth-scope (#1757)
