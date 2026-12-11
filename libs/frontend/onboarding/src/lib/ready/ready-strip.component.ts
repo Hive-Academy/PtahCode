@@ -15,6 +15,9 @@ import {
   TriangleAlert,
   type LucideIconData,
 } from 'lucide-angular';
+import { NgTemplateOutlet } from '@angular/common';
+import { RouterLink } from '@angular/router';
+import { onboardingReadyTarget } from '@ptah-extension/core';
 import type { ChosenConnectionView, ProviderReadinessState } from './provider-readiness.derive';
 import type { ReadyStripSettingsWord } from './ready-strip-state';
 
@@ -28,7 +31,14 @@ interface ReadyStripItem {
   readonly marker: ReadyStripMarker;
   readonly icon: LucideIconData;
   readonly current: boolean;
+  /** Router commands of the step's page; null when the item is not a link. */
+  readonly link: readonly string[] | null;
 }
+
+const STEP_LINKS: Record<1 | 2, readonly string[]> = {
+  1: ['/onboarding', ...onboardingReadyTarget('claude').subPath],
+  2: ['/onboarding', ...onboardingReadyTarget('settings').subPath],
+};
 
 const CONNECTION_WORDS: Record<ProviderReadinessState, string> = {
   checking: 'Checking', slow: 'Taking longer', ready: 'Ready',
@@ -63,12 +73,15 @@ const BADGE: Record<ReadyStripMarker, string> = {
 
 /**
  * The Get ready progress strip (spec §12.6): three labelled items with real
- * state words. Not a lock and not links; purely presentational.
+ * state words. Not a lock: steps 1 and 2 are links to their pages when they
+ * are not the current step, so the user can move between them freely. The
+ * current step and step 3 ("Choose a path") are plain text. A link only
+ * navigates; it records nothing about the step it leaves.
  */
 @Component({
   selector: 'ptah-ready-strip',
   standalone: true,
-  imports: [LucideAngularModule],
+  imports: [LucideAngularModule, NgTemplateOutlet, RouterLink],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
@@ -79,7 +92,7 @@ const BADGE: Record<ReadyStripMarker, string> = {
     >
       @for (item of items(); track item.step) {
         <li
-          class="flex items-center gap-2.5 rounded-full px-2.5 py-1.5"
+          class="rounded-full"
           [class.border]="item.current"
           [class.border-primary]="item.current"
           [attr.data-glass-surface]="item.current ? 'chrome' : null"
@@ -87,53 +100,74 @@ const BADGE: Record<ReadyStripMarker, string> = {
           [attr.data-step]="item.step"
           [attr.data-marker]="item.marker"
         >
-          <span
-            class="relative grid size-6 flex-none place-items-center rounded-full border-2"
-            [class]="
-              item.current
-                ? 'ring-2 ring-primary ring-offset-1 ring-offset-base-100 ' +
-                  ring(item.marker)
-                : ring(item.marker)
-            "
-            data-testid="ready-strip-marker"
-            aria-hidden="true"
-          >
-            <lucide-angular
-              [img]="item.icon"
-              class="size-3.5"
-              aria-hidden="true"
-            />
-            @if (item.marker !== 'idle') {
-              <span
-                class="absolute -right-1.5 -top-1.5 grid size-[17px] place-items-center rounded-full"
-                [class]="badge(item.marker)"
-              >
-                <lucide-angular
-                  [img]="badgeIcon(item.marker)"
-                  [strokeWidth]="3"
-                  [class]="
-                    item.marker === 'checking'
-                      ? 'size-2.5 animate-spin'
-                      : 'size-2.5'
-                  "
-                  aria-hidden="true"
-                />
-              </span>
-            }
-          </span>
-          <span
-            class="flex flex-col leading-tight"
-            [class]="item.current ? '' : 'max-[720px]:sr-only'"
-            data-testid="ready-strip-text"
-          >
-            <span class="text-sm font-medium"
-              >{{ item.step }} {{ item.label }}</span
+          @if (item.link; as link) {
+            <a
+              class="flex items-center gap-2.5 rounded-full px-2.5 py-1.5 hover:bg-base-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+              [routerLink]="link"
+              data-testid="ready-strip-link"
             >
-            <span class="text-xs text-base-content-muted">{{ item.word }}</span>
-          </span>
+              <ng-container
+                [ngTemplateOutlet]="content"
+                [ngTemplateOutletContext]="{ $implicit: item }"
+              />
+            </a>
+          } @else {
+            <span class="flex items-center gap-2.5 px-2.5 py-1.5">
+              <ng-container
+                [ngTemplateOutlet]="content"
+                [ngTemplateOutletContext]="{ $implicit: item }"
+              />
+            </span>
+          }
         </li>
       }
     </ol>
+    <ng-template #content let-item>
+      <span
+        class="relative grid size-6 flex-none place-items-center rounded-full border-2"
+        [class]="
+          item.current
+            ? 'ring-2 ring-primary ring-offset-1 ring-offset-base-100 ' +
+              ring(item.marker)
+            : ring(item.marker)
+        "
+        data-testid="ready-strip-marker"
+        aria-hidden="true"
+      >
+        <lucide-angular
+          [img]="item.icon"
+          class="size-3.5"
+          aria-hidden="true"
+        />
+        @if (item.marker !== 'idle') {
+          <span
+            class="absolute -right-1.5 -top-1.5 grid size-[17px] place-items-center rounded-full"
+            [class]="badge(item.marker)"
+          >
+            <lucide-angular
+              [img]="badgeIcon(item.marker)"
+              [strokeWidth]="3"
+              [class]="
+                item.marker === 'checking'
+                  ? 'size-2.5 animate-spin'
+                  : 'size-2.5'
+              "
+              aria-hidden="true"
+            />
+          </span>
+        }
+      </span>
+      <span
+        class="flex flex-col leading-tight"
+        [class]="item.current ? '' : 'max-[720px]:sr-only'"
+        data-testid="ready-strip-text"
+      >
+        <span class="text-sm font-medium"
+          >{{ item.step }} {{ item.label }}</span
+        >
+        <span class="text-xs text-base-content-muted">{{ item.word }}</span>
+      </span>
+    </ng-template>
   `,
 })
 export class ReadyStripComponent {
@@ -160,6 +194,7 @@ export class ReadyStripComponent {
         step: 1,
         ...first,
         current: current === 1,
+        link: current === 1 ? null : STEP_LINKS[1],
       },
       {
         step: 2,
@@ -168,6 +203,7 @@ export class ReadyStripComponent {
         marker: settings === 'done' ? 'done' : 'idle',
         icon: PlugZap,
         current: current === 2,
+        link: current === 2 ? null : STEP_LINKS[2],
       },
       {
         step: 3,
@@ -176,6 +212,7 @@ export class ReadyStripComponent {
         marker: 'idle',
         icon: Route,
         current: current === 3,
+        link: null,
       },
     ];
   });

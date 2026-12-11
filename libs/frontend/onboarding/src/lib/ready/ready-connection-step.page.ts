@@ -21,8 +21,8 @@ import { OnboardingAnnouncerService } from '../shell/onboarding-announcer.servic
 import { ConnectionChoiceComponent } from './connection-choice.component';
 import {
   CONNECTION_OPTION_LIST,
-  connectionColumns,
   connectionRole,
+  type ConnectionOption,
 } from './connection-options';
 import { ConnectionChoiceStore } from './connection-choice.store';
 import { ProviderPanelComponent } from './provider-panel.component';
@@ -85,14 +85,11 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
         others are optional, and you can change this later in Providers. If you
         skip this step, you can fix it later.
       </p>
-      <ptah-connection-choice class="mt-5" />
-      <div
-        class="mt-5 items-stretch gap-[var(--ptah-gap-field)] grid grid-cols-1 lg:grid-cols-[repeat(var(--connection-cols),minmax(0,1fr))]"
-        [style.--connection-cols]="columns()"
-        data-testid="ready-provider-panels"
-      >
-        @for (panel of panels(); track panel.option.id) {
+      <ptah-connection-choice class="mt-5">
+        <ng-template #card let-option>
+          @let panel = panelOf(option);
           <ptah-provider-panel
+            [embedded]="true"
             [option]="panel.option"
             [view]="panel.view"
             [role]="panel.role"
@@ -102,8 +99,8 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
             (recheck)="recheck()"
             (recheckProvider)="recheckProvider(panel.option.id, panel.option.name)"
           />
-        }
-      </div>
+        </ng-template>
+      </ptah-connection-choice>
       @if (!chosenReady()) {
         <p class="mt-5 text-sm text-base-content-muted">
           You can continue without it. A warning stays on the next screens until
@@ -180,10 +177,6 @@ export class ReadyConnectionStepPage {
     return readiness?.state === 'ready' || readiness?.authenticationCheckedOnOpen === true;
   });
   private readonly options = inject(CONNECTION_OPTION_LIST);
-  /** One grid column per option, up to three. */
-  protected readonly columns = computed(() =>
-    connectionColumns(this.options().length),
-  );
   /** "Claude Code or Codex", from the option list. */
   protected readonly optionNames = computed(() =>
     joinOr(this.options().map((option) => option.name)),
@@ -198,6 +191,12 @@ export class ReadyConnectionStepPage {
       signInCheck: this.signInCheck(option.id),
     }));
   });
+  /** The detail card of one option, for the choice's card template. */
+  protected panelOf(option: ConnectionOption) {
+    const panel = this.panels().find((entry) => entry.option.id === option.id);
+    if (!panel) throw new Error(`No panel for ${option.id}`);
+    return panel;
+  }
   private readonly signInChecks = new Map<ProviderKind, () => Promise<boolean>>();
   protected readonly mountReading = computed(() =>
     this.panels().some((panel) => panel.view.state === 'checking'),
