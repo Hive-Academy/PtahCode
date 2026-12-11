@@ -166,9 +166,29 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
     expect(document.activeElement).toBe(recheckButton);
   });
   it('Codex sign-in success starts a Codex recheck', async () => { render('missing', 'signed-out', { kind: 'openai-codex' }); signIn.set({ status: 'succeeded' }); fixture.detectChanges(); await fixture.whenStable(); expect(recheckCodex).toHaveBeenCalledTimes(1); });
-  it('detail cards share the column count and keep their own height', () => { const el = render('ready', 'missing'); const grid = el.querySelector<HTMLElement>('[data-testid="ready-provider-panels"]'); expect(grid?.style.getPropertyValue('--connection-cols')).toBe('3'); expect(grid?.classList.contains('items-start')).toBe(true); expect(el.querySelector('ptah-provider-panel')?.classList.contains('h-full')).toBe(false); expect(panel(el, 'claude')?.classList.contains('h-full')).toBe(false); });
-  it('builds one detail card per option, in list order', () => { const el = render('ready', 'missing'); expect([...el.querySelectorAll('[data-testid="ready-provider-panels"] [data-testid$="-panel"]')].map(node => node.getAttribute('data-testid'))).toEqual(CONNECTION_OPTIONS.map((option) => option.panelTestId)); });
-  it('radio cards and detail cards share each option name and description', () => { const el = render('ready', 'ready'); const texts = (root: Element | null) => [...(root?.querySelectorAll('[data-testid="connection-option-name"], [data-testid="connection-option-description"]') ?? [])].map((node) => node.textContent?.trim()); const expected = CONNECTION_OPTIONS.flatMap((option) => [option.name, option.description]); expect(texts(el.querySelector('[data-testid="connection-choice-cards"]'))).toEqual(expected); expect(texts(el.querySelector('[data-testid="ready-provider-panels"]'))).toEqual(expected); });
+  it('cards share the column count and keep their own height', () => { const el = render('ready', 'missing'); const grid = el.querySelector<HTMLElement>('[data-testid="connection-choice-cards"]'); expect(grid?.style.getPropertyValue('--connection-cols')).toBe('3'); expect(grid?.classList.contains('items-start')).toBe(true); expect(el.querySelector('ptah-provider-panel')?.classList.contains('h-full')).toBe(false); expect(panel(el, 'claude')?.classList.contains('h-full')).toBe(false); });
+  it('builds one detail card per option, in list order', () => { const el = render('ready', 'missing'); expect([...el.querySelectorAll('[data-testid="connection-choice-cards"] [data-testid$="-panel"]')].map(node => node.getAttribute('data-testid'))).toEqual(CONNECTION_OPTIONS.map((option) => option.panelTestId)); });
+  it('shows each option once: one card holds the radio, the name and the details', () => {
+    const el = render('ready', 'ready');
+    const cards = [...el.querySelectorAll<HTMLElement>('[data-testid="connection-choice-card"]')];
+    expect(cards.map((card) => card.getAttribute('data-option'))).toEqual(CONNECTION_OPTIONS.map((option) => option.id));
+    for (const [index, option] of CONNECTION_OPTIONS.entries()) {
+      const card = cards[index];
+      expect(card.querySelectorAll('input[type="radio"]')).toHaveLength(1);
+      expect(card.querySelector<HTMLInputElement>('input[type="radio"]')?.value).toBe(option.id);
+      expect(card.querySelector('label')?.textContent?.trim()).toBe(option.name);
+      expect([...card.querySelectorAll('[data-testid="connection-option-name"]')].map((node) => node.textContent?.trim())).toEqual([option.name]);
+      expect(card.querySelector(`[data-testid="${option.panelTestId}"]`)).not.toBeNull();
+    }
+    expect(el.querySelectorAll('[data-testid="connection-option-name"]')).toHaveLength(CONNECTION_OPTIONS.length);
+  });
+  it('keeps the radio outside the card header, so opening a card does not choose it', () => {
+    const el = render('ready', 'ready');
+    expect(el.querySelector('[data-testid="ready-panel-header"] input[type="radio"]')).toBeNull();
+    expand(el, 'kimi');
+    expect(el.querySelector('[data-testid="ready-kimi-panel"] [data-testid="ready-panel-details"]')).not.toBeNull();
+    expect(el.querySelector<HTMLInputElement>('input[value="kimi-cli"]')?.checked).toBe(false);
+  });
   it('offers a card and a radio for every catalog CLI provider, with or without a host row', () => {
     const el = render('ready', 'ready');
     for (const id of ['antigravity', 'copilot', 'kimi']) {
@@ -206,7 +226,7 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
     const card = el.querySelector<HTMLElement>('[data-testid="ready-antigravity-panel"]');
     expect(card).not.toBeNull();
     expect(el.querySelector('input[value="antigravity-cli"]')).not.toBeNull();
-        expect(el.querySelector<HTMLElement>('[data-testid="ready-provider-panels"]')?.style.getPropertyValue('--connection-cols')).toBe('3');
+        expect(el.querySelector<HTMLElement>('[data-testid="connection-choice-cards"]')?.style.getPropertyValue('--connection-cols')).toBe('3');
     expand(el, 'antigravity');
     expect(card?.textContent).toContain('agy');
   });

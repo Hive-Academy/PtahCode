@@ -3,10 +3,13 @@ import {
   Component,
   ElementRef,
   Injector,
+  TemplateRef,
   afterNextRender,
   computed,
+  contentChild,
   inject,
 } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import { RouterLink } from '@angular/router';
 import { ConnectionChoiceStore } from './connection-choice.store';
 import { ConnectionOptionHeadingComponent } from './connection-option-heading.component';
@@ -15,6 +18,7 @@ import {
   connectionColumns,
   connectionRole,
   isConnectionOptionId,
+  type ConnectionOption,
   type ConnectionRole,
 } from './connection-options';
 import { PtahButtonDirective, PtahStatePanelComponent } from '@ptah-extension/ui';
@@ -24,6 +28,7 @@ import { PtahButtonDirective, PtahStatePanelComponent } from '@ptah-extension/ui
   standalone: true,
   imports: [
     RouterLink,
+    NgTemplateOutlet,
     ConnectionOptionHeadingComponent,
     PtahButtonDirective,
     PtahStatePanelComponent,
@@ -49,7 +54,7 @@ import { PtahButtonDirective, PtahStatePanelComponent } from '@ptah-extension/ui
           information. Choose one to switch.
         </p>
       }
-      @if (store.saved().kind === 'loading') {
+      @if (store.saved().kind === 'loading' && !card()) {
         <div
           class="mt-3 gap-[var(--ptah-gap-heading)] grid grid-cols-1 lg:grid-cols-[repeat(var(--connection-cols),minmax(0,1fr))]"
           [style.--connection-cols]="columns()"
@@ -62,36 +67,58 @@ import { PtahButtonDirective, PtahStatePanelComponent } from '@ptah-extension/ui
         </div>
       } @else {
         <div
-          role="radiogroup"
+          [attr.role]="store.saved().kind === 'loading' ? null : 'radiogroup'"
           aria-labelledby="connection-choice-label"
           [attr.aria-describedby]="
             store.saved().kind === 'other' ? 'connection-choice-help' : null
           "
-          class="mt-3 gap-[var(--ptah-gap-heading)] grid grid-cols-1 lg:grid-cols-[repeat(var(--connection-cols),minmax(0,1fr))]"
+          class="mt-3 items-start gap-[var(--ptah-gap-heading)] grid grid-cols-1 lg:grid-cols-[repeat(var(--connection-cols),minmax(0,1fr))]"
           [style.--connection-cols]="columns()"
           data-testid="connection-choice-cards"
         >
-          @for (card of options(); track card.id) {
-            <label
-              class="flex cursor-pointer items-start gap-[var(--ptah-gap-heading)] rounded-[14px] border bg-base-200 px-[var(--ptah-surface-pad)] py-3 focus-within:ring-2 focus-within:ring-base-content focus-within:ring-offset-2"
-              [class.border-primary]="selected() === card.id"
-              [class.border-base-300]="selected() !== card.id"
-              [attr.aria-disabled]="store.phase() === 'saving'"
+          @for (option of options(); track option.id) {
+            <div
+              class="flex min-w-0 items-start gap-[var(--ptah-gap-heading)] rounded-[14px] border bg-base-200 px-[var(--ptah-surface-pad)] py-3"
+              [class.border-primary]="selected() === option.id"
+              [class.border-base-300]="selected() !== option.id"
+              [attr.data-option]="option.id"
+              data-testid="connection-choice-card"
             >
-              <input
-                type="radio"
-                class="radio radio-primary mt-2"
-                name="main-connection"
-                [value]="card.id"
-                [checked]="selected() === card.id"
-                [disabled]="store.phase() === 'saving'"
-                (change)="store.choose(card.id)"
-              />
-              <ptah-connection-option-heading
-                [option]="card"
-                [connectionRole]="roles()[card.id]"
-              />
-            </label>
+              @if (store.saved().kind !== 'loading') {
+                <label
+                  class="flex cursor-pointer items-start gap-[var(--ptah-gap-heading)] rounded-lg focus-within:ring-2 focus-within:ring-base-content focus-within:ring-offset-2"
+                  [class.min-w-0]="!card()"
+                  [class.flex-1]="!card()"
+                  [attr.aria-disabled]="store.phase() === 'saving'"
+                >
+                  <input
+                    type="radio"
+                    class="radio radio-primary mt-2"
+                    name="main-connection"
+                    [value]="option.id"
+                    [checked]="selected() === option.id"
+                    [disabled]="store.phase() === 'saving'"
+                    (change)="store.choose(option.id)"
+                  />
+                  @if (card()) {
+                    <span class="sr-only">{{ option.name }}</span>
+                  } @else {
+                    <ptah-connection-option-heading
+                      [option]="option"
+                      [connectionRole]="roles()[option.id]"
+                    />
+                  }
+                </label>
+              }
+              @if (card(); as template) {
+                <div class="min-w-0 flex-1">
+                  <ng-container
+                    [ngTemplateOutlet]="template"
+                    [ngTemplateOutletContext]="{ $implicit: option }"
+                  />
+                </div>
+              }
+            </div>
           }
         </div>
       }
@@ -221,6 +248,15 @@ import { PtahButtonDirective, PtahStatePanelComponent } from '@ptah-extension/ui
 })
 export class ConnectionChoiceComponent {
   readonly store = inject(ConnectionChoiceStore);
+  /**
+   * The body of each option card, from an `<ng-template #card let-option>`
+   * child. With it, a card is the radio plus that body, and the body names the
+   * option; the cards stay visible while the saved connection loads, without
+   * radios. Without it, a card is the radio and the option heading.
+   */
+  protected readonly card = contentChild<
+    TemplateRef<{ $implicit: ConnectionOption }>
+  >('card');
   private readonly injector = inject(Injector);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   protected readonly options = inject(CONNECTION_OPTION_LIST);

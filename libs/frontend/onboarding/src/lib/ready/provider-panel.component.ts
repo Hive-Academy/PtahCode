@@ -175,11 +175,7 @@ export function panelFacts(view: ProviderReadinessView): readonly PanelFact[] {
   host: { class: 'block' },
   template: `
     <section
-      class="rounded-[22px] border p-4"
-      [class.border-primary]="role() === 'main'"
-      [class.bg-base-200]="role() === 'main'"
-      [class.border-base-300]="role() !== 'main'"
-      [class.bg-base-100]="role() !== 'main'"
+      [class]="surface()"
       [attr.data-testid]="option().panelTestId"
       [attr.data-state]="view().state"
       [attr.aria-busy]="view().state === 'checking' || view().state === 'slow'"
@@ -559,6 +555,18 @@ export class ProviderPanelComponent {
   readonly view = input.required<ProviderReadinessView>();
   readonly role = input.required<ConnectionRole>();
   readonly platform = input.required<string>();
+  /**
+   * The card sits inside another card (the main-connection radio card), which
+   * draws the border, the background and the padding.
+   */
+  readonly embedded = input(false);
+  protected readonly surface = computed(() =>
+    this.embedded()
+      ? ''
+      : this.role() === 'main'
+        ? 'rounded-[22px] border p-4 border-primary bg-base-200'
+        : 'rounded-[22px] border p-4 border-base-300 bg-base-100',
+  );
   /**
    * Re-reads this provider and resolves true once it is signed in; the CLI
    * setup guide polls it after "Sign in" opens a terminal.

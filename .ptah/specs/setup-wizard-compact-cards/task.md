@@ -28,3 +28,8 @@ icons on the compact card, and use the vendor logo as the settings page does.
 - `ready-strip`: steps 1 and 2 are links to their pages when they are not the
   current step. Step 3 and the current step stay plain text. A link only
   navigates; it does not record the step it leaves as done or skipped.
+- One card per provider: the main-connection radio cards and the detail cards
+  are merged. `connection-choice` renders the radio and takes the card body
+  from an `<ng-template #card>`; the page passes the provider panel
+  (`embedded`). The cards stay visible, without radios, while the saved
+  connection loads.
