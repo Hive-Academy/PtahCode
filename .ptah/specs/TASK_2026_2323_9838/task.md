@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2323_9838
-status: in_review
+status: done
 type: BUGFIX
 title: Fix duplicated and growing context in main-chat prompts
 depends_on: []

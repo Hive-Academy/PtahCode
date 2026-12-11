@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2304_winlock
-status: in_review
+status: done
 type: BUGFIX
 title: platform-core session-driver-lock specs fail on Windows (handle cannot be sent)
 depends_on: []

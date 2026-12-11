@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2288_acp1
-status: in_review
+status: done
 type: RESEARCH
 title: Study t3code unified ACP adapters for Antigravity, Grok, OpenCode
 depends_on: []

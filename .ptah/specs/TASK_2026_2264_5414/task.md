@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2264_5414
-status: in_review
+status: done
 type: BUGFIX
 title: Expose compact threshold in Settings and unset the 200k Claude default
 depends_on: []

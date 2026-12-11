@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2435_886f
-status: in_review
+status: done
 type: FEATURE
 title: Redesign the chat inspector Task section like the Kanban card
 depends_on: []

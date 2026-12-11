@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_975_b61e
-status: backlog
+status: done
 type: FEATURE
 title: "Add timer owners: ClockService, helpers, timer components, gallery"
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_978_4b9a
-status: backlog
+status: done
 type: REFACTORING
 title: "Form controls adoption batch 10 (machines-ui, messaging-gateway-ui, declarative-dashboard)"
 depends_on: []

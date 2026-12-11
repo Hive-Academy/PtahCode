@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_974_c7d2
-status: in_progress
+status: done
 type: DOCS
 title: Add charts and timers families to the design system plan
 depends_on: []

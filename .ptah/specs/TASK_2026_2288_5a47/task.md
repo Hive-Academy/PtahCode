@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2288_5a47
-status: in_progress
+status: done
 type: RESEARCH
 title: Investigate handoff successor early stop and false interrupt
 depends_on: []

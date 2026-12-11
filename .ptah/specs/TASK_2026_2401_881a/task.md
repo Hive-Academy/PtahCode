@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2401_881a
-status: in_review
+status: done
 type: BUGFIX
 title: "Fix provider pricing, usage and Claude API model list"
 depends_on: []

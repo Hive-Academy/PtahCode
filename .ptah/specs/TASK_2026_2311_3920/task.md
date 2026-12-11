@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2311_3920
-status: in_review
+status: done
 type: BUGFIX
 title: Fix subagent gate scoping and child report delivery
 depends_on: []

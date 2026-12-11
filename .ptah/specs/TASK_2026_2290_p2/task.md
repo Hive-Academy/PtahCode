@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2290_p2
-status: in_review
+status: done
 type: FEATURE
 title: Harden acp-runtime for lanes and chat (P2)
 depends_on: [TASK_2026_2289_p1]

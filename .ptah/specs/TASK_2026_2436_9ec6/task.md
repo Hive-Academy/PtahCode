@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2436_9ec6
-status: in_review
+status: done
 type: BUGFIX
 title: Fix retirement queue edge cases deferred from P4 review
 depends_on: []

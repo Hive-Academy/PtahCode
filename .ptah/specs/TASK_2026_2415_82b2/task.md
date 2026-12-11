@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2415_82b2
-status: in_review
+status: done
 type: BUGFIX
 title: Link tasks to sessions so close-out can reconcile merged work
 depends_on: []

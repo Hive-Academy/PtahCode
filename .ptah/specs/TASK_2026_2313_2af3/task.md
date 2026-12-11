@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2313_2af3
-status: in_review
+status: done
 type: BUGFIX
 title: "Fix agy plan usage startup kill; check grok and Kimi readers"
 depends_on: []

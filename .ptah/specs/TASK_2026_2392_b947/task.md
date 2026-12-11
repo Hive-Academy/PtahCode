@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2392_b947
-status: in_review
+status: done
 type: FEATURE
 title: Run background roles on every main provider
 description: >-

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2285_304a
-status: in_review
+status: done
 type: REFACTORING
 title: Review and polish the Settings pages UI
 depends_on: []

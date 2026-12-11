@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2434_eb52
-status: in_review
+status: done
 type: BUGFIX
 title: Sibling board staleness and multi-root refresh (P5b follow-up)
 depends_on: []

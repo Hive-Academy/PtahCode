@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2262_2da9
-status: in_review
+status: done
 type: BUGFIX
 title: Fix named Claude lane refusal from task worktrees
 depends_on: []

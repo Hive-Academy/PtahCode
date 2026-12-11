@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2329_7f4a
-status: in_review
+status: done
 type: BUGFIX
 title: Fix Full Auto (YOLO) permission enforcement for Antigravity and Codex main chat
 description: >-

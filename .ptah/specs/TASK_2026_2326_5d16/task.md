@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2326_5d16
-status: in_review
+status: done
 type: BUGFIX
 title: Make lane routing decisions correct and predictable
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2332_tcpar
-status: in_review
+status: done
 type: FEATURE
 title: Give Codex and agy tool cards parity with the Claude tree
 depends_on: []

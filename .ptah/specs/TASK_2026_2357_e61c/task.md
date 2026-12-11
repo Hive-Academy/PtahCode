@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2357_e61c
-status: in_review
+status: done
 type: RESEARCH
 title: Reproduce false "user doesn't want" tool cancellation in hosted sessions
 description: >-

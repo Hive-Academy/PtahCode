@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2336_7019
-status: in_review
+status: done
 type: FEATURE
 title: Render /usage and /context as inline dashboard cards
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2301_agyfu
-status: in_review
+status: done
 type: BUGFIX
 title: Antigravity chat follow-ups after PR 1462 (resume instructions, review moderates)
 depends_on: [TASK_2026_2297_agy]

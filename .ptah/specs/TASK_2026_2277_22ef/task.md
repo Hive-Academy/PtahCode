@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2277_22ef
-status: in_review
+status: done
 type: FEATURE
 title: Probe grok and antigravity usage and improve Claude API and second-account usage
 depends_on: []

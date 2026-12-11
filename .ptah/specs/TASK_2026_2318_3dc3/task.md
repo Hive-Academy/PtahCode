@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2318_3dc3
-status: in_review
+status: done
 type: BUGFIX
 title: Emit full outer-class chain for nested class members in ptah_ast_analyze
 depends_on: []

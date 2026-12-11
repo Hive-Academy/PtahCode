@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2391_6671
-status: in_review
+status: done
 type: BUGFIX
 title: Fix CLI lane MCP and instruction parity
 depends_on: []

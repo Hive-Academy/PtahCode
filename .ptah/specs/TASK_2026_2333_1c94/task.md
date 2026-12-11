@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2333_1c94
-status: in_review
+status: done
 type: DOCUMENTATION
 title: Make CI the full verification gate in CLAUDE.md
 depends_on: []

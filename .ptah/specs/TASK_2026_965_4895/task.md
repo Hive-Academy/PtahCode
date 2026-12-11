@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_965_4895
-status: in_review
+status: done
 type: BUGFIX
 title: Fix unintended user-stop of working child sessions
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2267_be46
-status: in_review
+status: done
 type: FEATURE
 title: Move decision-model settings to Decision matrix and match the prototype
 depends_on: []

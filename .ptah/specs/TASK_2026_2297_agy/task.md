@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2297_agy
-status: in_review
+status: done
 type: FEATURE
 title: Antigravity as a main-chat provider (P8 + P7b + P9 for agy)
 depends_on: [TASK_2026_2296_p7]

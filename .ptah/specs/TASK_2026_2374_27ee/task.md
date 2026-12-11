@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2374_27ee
-status: in_review
+status: done
 type: BUGFIX
 title: Fix provider/pricing dashboard bugs before v2.0.0 release
 depends_on: []

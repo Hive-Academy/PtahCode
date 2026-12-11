@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2322_7ad7
-status: backlog
+status: done
 type: BUGFIX
 title: Harden the code index after PR 1491 and benchmark findings
 depends_on: []

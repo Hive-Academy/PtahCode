@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2280_d807
-status: in_review
+status: done
 type: FEATURE
 title: 'Claude API lane: pricing and spend'
 depends_on: []

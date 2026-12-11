@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2310_rvlns
-status: in_review
+status: done
 type: FEATURE
 title: Review lane pool with per-role pins and family diversity (closes #1481)
 depends_on: []

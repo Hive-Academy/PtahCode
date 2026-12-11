@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2266_a6fd
-status: in_review
+status: done
 type: BUGFIX
 title: Bring Settings > Providers lanes to the prototype and fix system lane Test
 depends_on: []

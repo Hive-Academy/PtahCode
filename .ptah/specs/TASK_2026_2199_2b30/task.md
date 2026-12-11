@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2199_2b30
-status: in_review
+status: done
 type: BUGFIX
 title: Fix raw lane completion envelope in chat transcript
 depends_on: []

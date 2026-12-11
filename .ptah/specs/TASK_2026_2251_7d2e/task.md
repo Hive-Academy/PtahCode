@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2251_7d2e
-status: in_review
+status: done
 type: FEATURE
 title: Add a live Windows test for root exit cleanup of P3 batches 5 and 6
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2402_3d80
-status: in_review
+status: done
 type: BUGFIX
 title: Live-verify Kimi/Grok/agy usage and redesign plan limits
 depends_on: []

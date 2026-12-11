@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_1168_7335
-status: in_review
+status: done
 type: BUGFIX
 title: Agent permissions program (phases A, B, C)
 depends_on: []

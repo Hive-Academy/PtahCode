@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_668_dd07
-status: backlog
+status: done
 type: BUGFIX
 title: "Remove prompt excerpt from chat:continue stop log"
 depends_on: []

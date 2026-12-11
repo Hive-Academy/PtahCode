@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_1167_ca65
-status: in_review
+status: done
 type: BUGFIX
 title: Keep turns alive while a background SDK task works
 depends_on: []

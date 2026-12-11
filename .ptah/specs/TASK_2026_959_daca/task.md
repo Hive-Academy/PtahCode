@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_959_daca
-status: in_review
+status: done
 type: BUGFIX
 title: Task close-out done status without main checkout dirt
 depends_on: []

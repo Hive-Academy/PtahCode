@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_969_3aab
-status: in_review
+status: done
 type: BUGFIX
 title: Correct the look defects of the form controls
 depends_on: []

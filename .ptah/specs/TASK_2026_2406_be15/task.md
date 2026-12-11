@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2406_be15
-status: in_review
+status: done
 type: BUGFIX
 title: "Fix stale handoff work status, readable blockers and handoff cards"
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_971_5702
-status: backlog
+status: done
 type: BUGFIX
 title: Align and restyle the list and detail pattern
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2411_9a3b
-status: in_review
+status: done
 type: RESEARCH
 title: Evaluate task manager external sources and file-sync model
 depends_on: []

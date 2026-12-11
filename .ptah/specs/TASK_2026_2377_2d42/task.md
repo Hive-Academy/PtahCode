@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2377_2d42
-status: in_review
+status: done
 type: REFACTORING
 title: Remove ptah_agent_wait and fix stale lane notifications
 depends_on: []

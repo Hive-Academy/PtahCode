@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2282_5d12
-status: in_review
+status: done
 type: BUGFIX
 title: Stop TypeScript diagnostics workers from exhausting the main-process V8 cage
 depends_on: []

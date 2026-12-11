@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2335_55be
-status: in_review
+status: done
 type: REFACTORING
 title: Remove membership/license system and reorder main navigation
 depends_on: []

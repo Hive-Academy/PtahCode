@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_1165_2766
-status: in_review
+status: done
 type: BUGFIX
 title: Fix false user-stop end of child sessions
 depends_on: []

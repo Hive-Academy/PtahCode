@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2261_63e3
-status: in_review
+status: done
 type: FEATURE
 title: Define bots (Phase 7) and close the phase table of the program
 depends_on: []

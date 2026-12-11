@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2201_af94
-status: in_review
+status: done
 type: BUGFIX
 title: Stop the OpenRouter pricing fetch storm after a failed catalog fetch
 depends_on: []

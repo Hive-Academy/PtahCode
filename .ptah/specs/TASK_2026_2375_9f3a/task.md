@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2375_9f3a
-status: in_review
+status: done
 type: BUGFIX
 title: Route child questions/plan to parent tab; lanes respect parent full-auto level
 depends_on: []

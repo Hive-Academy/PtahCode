@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_1195_7222
-status: in_review
+status: done
 type: BUGFIX
 title: Fix UI lint boundary errors and enable CI detection
 depends_on: []

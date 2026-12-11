@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2403_92eb
-status: in_review
+status: done
 type: FEATURE
 title: 'Elevate Command Center: live speaker, narration controls, intake'
 depends_on: []

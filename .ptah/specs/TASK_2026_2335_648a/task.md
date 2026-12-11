@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2335_648a
-status: in_review
+status: done
 type: REFACTORING
 title: Trim the first-request prompt of Ptah sessions
 depends_on: []

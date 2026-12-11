@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2325_lvrf
-status: in_review
+status: done
 type: FEATURE
 title: Live test the lane parity follow-ups and flip Claude steer
 description: >-

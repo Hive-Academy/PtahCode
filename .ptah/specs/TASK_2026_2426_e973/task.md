@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2426_e973
-status: in_review
+status: done
 type: FEATURE
 title: Show usage and cost for Claude and Codex API-key providers
 depends_on: []

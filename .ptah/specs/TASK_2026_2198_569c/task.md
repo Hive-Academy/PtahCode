@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2198_569c
-status: in_review
+status: done
 type: BUGFIX
 title: Stop main-loop stalls from usage summary and repository backfill
 depends_on: []

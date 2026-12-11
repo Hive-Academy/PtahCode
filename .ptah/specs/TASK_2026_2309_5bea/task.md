@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2309_5bea
-status: in_review
+status: done
 type: FEATURE
 title: Redesign session stats sidebar around session totals
 depends_on: []

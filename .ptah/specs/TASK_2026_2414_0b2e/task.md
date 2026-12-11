@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2414_0b2e
-status: in_review
+status: done
 type: BUGFIX
 title: "Fix sidebar \"Task folder not found\" for worktree tasks (P5a)"
 depends_on: []

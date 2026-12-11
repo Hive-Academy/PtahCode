@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_922_d4ad
-status: backlog
+status: cancelled
 type: REFACTORING
 title: Adopt settings field shell in Search and Voice tab
 depends_on: []

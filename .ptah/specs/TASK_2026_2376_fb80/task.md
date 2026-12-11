@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2376_fb80
-status: in_review
+status: done
 type: FEATURE
 title: Machine security profiles in Add machine (Step 1)
 depends_on: []

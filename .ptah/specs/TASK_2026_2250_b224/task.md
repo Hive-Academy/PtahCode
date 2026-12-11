@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2250_b224
-status: in_review
+status: done
 type: RESEARCH
 title: Plan a Windows job object for orphan cleanup of lane process trees
 depends_on: []

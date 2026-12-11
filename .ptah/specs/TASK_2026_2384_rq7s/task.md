@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2384_rq7s
-status: in_review
+status: done
 type: BUGFIX
 title: >-
   Review queue: FIFO, parallel PRs, transient retries, re-steer on new commits

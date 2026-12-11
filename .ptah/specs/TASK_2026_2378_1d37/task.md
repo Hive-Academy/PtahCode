@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2378_1d37
-status: in_review
+status: done
 type: BUGFIX
 title: Harden review GitHub requests and fix thread sync
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2278_5790
-status: in_review
+status: done
 type: BUGFIX
 title: Move long Settings field hints into the ptah-field info popover
 depends_on: []

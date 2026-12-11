@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2291_p3
-status: in_progress
+status: done
 type: FEATURE
 title: Run the Antigravity lane on agy acp (P3)
 depends_on: [TASK_2026_2290_p2]

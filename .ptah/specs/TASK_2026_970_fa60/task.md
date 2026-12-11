@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_970_fa60
-status: backlog
+status: done
 type: RESEARCH
 title: Charts and timers library proposal
 depends_on: []

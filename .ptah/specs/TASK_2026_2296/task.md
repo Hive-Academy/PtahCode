@@ -1,5 +1,5 @@
 ---
-status: in_review
+status: done
 type: bugfix
 title: One predictable queued-message flow
 description: >-

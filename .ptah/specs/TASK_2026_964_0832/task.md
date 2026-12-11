@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_964_0832
-status: in_review
+status: done
 type: BUGFIX
 title: 'Fix sidebar missing child sessions after a stale joined session:list read'
 depends_on: []

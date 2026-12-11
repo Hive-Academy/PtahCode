@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_961_f230
-status: backlog
+status: done
 type: BUGFIX
 title: "Fix skill store scope, dev isolation and gitignore of synced skills"
 depends_on: []

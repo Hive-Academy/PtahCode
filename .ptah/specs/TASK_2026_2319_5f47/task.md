@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2319_5f47
-status: in_review
+status: done
 type: BUGFIX
 title: Fix watchdog race with SDK first-byte wait and close P2 follow-ups
 depends_on: []

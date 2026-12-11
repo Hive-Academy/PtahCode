@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2293_onboard
-status: in_review
+status: done
 type: FEATURE
 title: Onboarding main-connection step ready for more providers
 relatesTo: [TASK_2026_2288_acp1]

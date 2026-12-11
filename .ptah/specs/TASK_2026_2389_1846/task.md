@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2389_1846
-status: in_review
+status: done
 type: BUGFIX
 title: Fix resume/offline-parent activation race (#1580)
 depends_on: []

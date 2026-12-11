@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2391_c203
-status: in_review
+status: done
 type: FEATURE
 title: "Bots phase 2a: bot-private memory ownership"
 depends_on:

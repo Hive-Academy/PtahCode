@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2195_7cdf
-status: in_review
+status: done
 type: FEATURE
 title: Build missing shared UI components used by product
 depends_on: []

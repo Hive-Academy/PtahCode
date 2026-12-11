@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_1161_9efb
-status: in_progress
+status: done
 type: FEATURE
 title: "Phase 2: Executor neutrality"
 depends_on: []

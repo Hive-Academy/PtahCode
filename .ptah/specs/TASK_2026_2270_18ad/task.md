@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2270_18ad
-status: in_review
+status: done
 type: REFACTORING
 title: Remove the display sidebar and make the detached display window the default
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_HIGGSFIELD
-status: in_review
+status: done
 type: BUGFIX
 title: Custom connector OAuth requests unsupported scopes; add Higgsfield connector
 description: >-

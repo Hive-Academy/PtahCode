@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2398_d365
-status: in_review
+status: done
 type: RESEARCH
 title: Find why the task index cold start takes 30-40 s
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2328_8419
-status: in_review
+status: done
 type: BUGFIX
 title: Stats sidebar tweaks and multi-scope plan limits
 depends_on: []

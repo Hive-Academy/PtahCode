@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2252_a91c
-status: in_review
+status: done
 type: FEATURE
 title: Add a Windows job object spawn adapter for managed roots
 depends_on: []

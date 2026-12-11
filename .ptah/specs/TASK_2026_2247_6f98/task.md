@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2247_6f98
-status: in_review
+status: done
 type: REFACTORING
 title: Let writer triggers join the task index watcher debounce
 depends_on: []

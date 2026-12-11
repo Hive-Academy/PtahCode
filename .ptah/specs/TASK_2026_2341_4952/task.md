@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2341_4952
-status: in_progress
+status: done
 type: BUGFIX
 title: 'Antigravity/Grok: remove private quota endpoints, use official CLI usage'
 depends_on: []

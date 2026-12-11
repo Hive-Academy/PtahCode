@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2392_adc9
-status: in_review
+status: done
 type: BUGFIX
 title: Keep MCP bearer tokens out of child-process argv
 depends_on: []

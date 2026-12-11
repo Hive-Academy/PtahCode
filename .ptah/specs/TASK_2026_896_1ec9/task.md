@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_896_1ec9
-status: backlog
+status: done
 type: BUGFIX
 title: Make review lanes honor lane settings and providers
 depends_on: []

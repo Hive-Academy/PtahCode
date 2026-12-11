@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_937_7e2e
-status: backlog
+status: done
 type: REFACTORING
 title: "Family 1 button: make approved look the default (PR A)"
 depends_on: []
