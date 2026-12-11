@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import type { IProviderEnvResolver } from '../auth/provider-env-resolver.port';
 import { fakeProviderEnvResolver } from '../auth/testing/fake-provider-env-resolver';
+import type { IAuthEnvProvider } from '../auth-env.port';
 
 import { spawnSync } from 'node:child_process';
 import * as os from 'os';
@@ -159,6 +160,7 @@ function makeRunner(
     provenanceTap?: ModelDispatchProvenanceTap | null;
     resolveModelId?: (model: string, envOverride?: AuthEnv) => string;
     providerEnvResolver?: IProviderEnvResolver;
+    authEnvProvider?: Pick<IAuthEnvProvider, 'resolveActiveAuth'>;
   } = {},
 ): RunnerHarness {
   const logger = createMockLogger();
@@ -241,6 +243,9 @@ function makeRunner(
     null,
     null,
     credentials,
+    undefined,
+    undefined,
+    opts.authEnvProvider as IAuthEnvProvider | undefined,
   );
 
   const runOneShot = runner.runOneShot.bind(runner);
@@ -1766,6 +1771,72 @@ describe('SdkQueryRunner — concrete dispatch provenance', () => {
     expect(seen).toEqual(['sakana']);
     expect(resolver.scopes).toEqual([{ kind: 'one-shot', providerId: 'claudeCli' }]);
   });
+
+  // The active-auth reader names both `apiKey` and `claudeCli` as
+  // `anthropic`; a Claude CLI login must not resolve as direct Anthropic.
+  it.each([
+    ['claudeCli', 'claudeCli'],
+    ['apiKey', 'anthropic'],
+  ])(
+    'resolves an inherited %s one-shot for provider %s',
+    async (authMethod, expected) => {
+      const resolver = fakeProviderEnvResolver((scope) => ({
+        providerId: scope.providerId,
+        scopeKind: scope.kind,
+        vars: {},
+      }));
+      const h = makeRunner({
+        providerEnvResolver: resolver,
+        authEnvProvider: {
+          resolveActiveAuth: () => ({ authMethod, providerId: 'anthropic' }),
+        },
+      });
+
+      await h.runner.runOneShot({
+        mode: 'oneShot',
+        cwd: '/work/project',
+        model: 'claude-sonnet-4-20250514',
+        prompt: 'hi',
+        mcpServerRunning: true,
+        dispatch: ride('memory-curator', 'curator'),
+      });
+
+      expect(resolver.scopes).toEqual([
+        { kind: 'one-shot', providerId: expected },
+      ]);
+    },
+  );
+
+  // A workspace snapshot (harness, background roles) names a Claude CLI
+  // login as `anthropic` with its credential slots blanked.
+  it.each([
+    ['a blanked CLI snapshot', { ANTHROPIC_API_KEY: '' }, 'claudeCli'],
+    ['a direct API key', { ANTHROPIC_API_KEY: 'key-direct' }, 'anthropic'],
+  ])(
+    'resolves an explicit anthropic override with %s for provider %s',
+    async (_label, env, expected) => {
+      const resolver = fakeProviderEnvResolver((scope) => ({
+        providerId: scope.providerId,
+        scopeKind: scope.kind,
+        vars: {},
+      }));
+      const h = makeRunner({ providerEnvResolver: resolver });
+
+      await h.runner.runOneShot({
+        mode: 'oneShot',
+        cwd: '/work/project',
+        model: 'claude-sonnet-4-20250514',
+        prompt: 'hi',
+        mcpServerRunning: true,
+        auth: { env: env as AuthEnv, providerId: 'anthropic' },
+        dispatch: ride('memory-curator', 'curator'),
+      });
+
+      expect(resolver.scopes).toEqual([
+        { kind: 'one-shot', providerId: expected },
+      ]);
+    },
+  );
 
   it("resolves the model against the one-shot's own resolution, not the global carrier (review #4)", async () => {
     const resolver = fakeProviderEnvResolver(() => ({
