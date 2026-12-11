@@ -25,6 +25,7 @@ import {
   CodexSignInBlockComponent,
 } from '@ptah-extension/chat';
 import {
+  ChevronDown,
   CircleAlert,
   CircleCheck,
   CircleMinus,
@@ -36,7 +37,14 @@ import {
   Loader,
   LogIn,
   LucideAngularModule,
+  Package,
+  PackageCheck,
+  PackageX,
   RefreshCw,
+  Tag,
+  User,
+  UserCheck,
+  UserX,
   type LucideIconData,
 } from 'lucide-angular';
 import { CommandCopyRowComponent } from './command-copy-row.component';
@@ -72,6 +80,83 @@ const CHIP: Record<
   },
 };
 
+/** One at-a-glance fact on the compact card. */
+export interface PanelFact {
+  readonly id: 'installed' | 'version' | 'signed-in';
+  readonly icon: LucideIconData;
+  readonly label: string;
+  /** True when the fact is good news; it is drawn in the "done" colour. */
+  readonly ok: boolean;
+}
+
+let nextPanelId = 0;
+
+/**
+ * The compact card's facts. None while the check runs: the status chip
+ * already says "Checking", and a guess here would be wrong.
+ */
+export function panelFacts(view: ProviderReadinessView): readonly PanelFact[] {
+  if (view.state === 'checking' || view.state === 'slow') return [];
+  const facts: PanelFact[] = [];
+  if (view.state === 'missing') {
+    facts.push({
+      id: 'installed',
+      icon: PackageX,
+      label: 'Not installed',
+      ok: false,
+    });
+    return facts;
+  }
+  // A failed binary check may still carry a path from an older read; that is
+  // not evidence the provider is installed now.
+  const installed =
+    view.failedFact !== 'binary' &&
+    (view.path !== null || view.source !== null);
+  facts.push({
+    id: 'installed',
+    icon: installed ? PackageCheck : Package,
+    label: installed
+      ? view.source === 'bundled'
+        ? 'Bundled'
+        : 'Installed'
+      : 'Install unknown',
+    ok: installed,
+  });
+  if (view.version) {
+    facts.push({ id: 'version', icon: Tag, label: view.version, ok: false });
+  }
+  if (view.authenticationCheckedOnOpen) {
+    facts.push({
+      id: 'signed-in',
+      icon: User,
+      label: 'Sign-in not verified',
+      ok: false,
+    });
+  } else if (view.state === 'ready') {
+    facts.push({
+      id: 'signed-in',
+      icon: UserCheck,
+      label: 'Signed in',
+      ok: true,
+    });
+  } else if (view.state === 'signed-out' || view.state === 'stale') {
+    facts.push({
+      id: 'signed-in',
+      icon: UserX,
+      label: 'Not signed in',
+      ok: false,
+    });
+  } else {
+    facts.push({
+      id: 'signed-in',
+      icon: User,
+      label: 'Sign-in unknown',
+      ok: false,
+    });
+  }
+  return facts;
+}
+
 @Component({
   selector: 'ptah-provider-panel',
   standalone: true,
@@ -87,10 +172,10 @@ const CHIP: Record<
     PtahButtonDirective,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { class: 'block h-full' },
+  host: { class: 'block' },
   template: `
     <section
-      class="h-full rounded-[22px] border p-5 max-[480px]:p-4"
+      class="rounded-[22px] border p-4"
       [class.border-primary]="role() === 'main'"
       [class.bg-base-200]="role() === 'main'"
       [class.border-base-300]="role() !== 'main'"
@@ -99,12 +184,33 @@ const CHIP: Record<
       [attr.data-state]="view().state"
       [attr.aria-busy]="view().state === 'checking' || view().state === 'slow'"
     >
-      <header class="flex flex-col gap-3">
-        <ptah-connection-option-heading
-          [option]="option()"
-          [connectionRole]="role()"
-          [headingLevel]="2"
-        />
+      <header
+        class="flex cursor-pointer flex-col gap-3"
+        data-testid="ready-panel-header"
+        (click)="toggle()"
+      >
+        <div class="flex items-start gap-[var(--ptah-gap-controls)]">
+          <ptah-connection-option-heading
+            [option]="option()"
+            [connectionRole]="role()"
+            [headingLevel]="2"
+          />
+          <button
+            type="button"
+            class="grid size-8 flex-none place-items-center rounded-lg text-base-content-muted hover:bg-base-300 hover:text-base-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
+            [attr.aria-expanded]="expanded()"
+            [attr.aria-controls]="detailsId"
+            [attr.aria-label]="'Details for ' + name()"
+            data-testid="ready-panel-toggle"
+          >
+            <lucide-angular
+              [img]="icons.chevron"
+              class="size-4 transition-transform motion-reduce:transition-none"
+              [class.rotate-180]="expanded()"
+              aria-hidden="true"
+            />
+          </button>
+        </div>
         <div
           class="flex flex-wrap items-center gap-[var(--ptah-gap-controls)]"
           data-testid="ready-panel-status-row"
@@ -138,7 +244,7 @@ const CHIP: Record<
               type="button"
               aria-haspopup="dialog"
               data-testid="ready-install-open"
-              (click)="installOpen.set(true)"
+              (click)="$event.stopPropagation(); installOpen.set(true)"
             >
               <lucide-angular
                 [img]="icons.install"
@@ -147,8 +253,33 @@ const CHIP: Record<
               />How to install
             </button>
           }
+          @if (!expanded() && facts().length > 0) {
+            <ul
+              class="contents"
+              [attr.aria-label]="'Summary of ' + name()"
+              data-testid="ready-panel-facts"
+            >
+              @for (fact of facts(); track fact.id) {
+                <li
+                  class="inline-flex min-w-0 items-center gap-1 text-xs"
+                  [class]="fact.ok ? 'text-state-done' : 'text-base-content-muted'"
+                  [attr.data-fact]="fact.id"
+                >
+                  <lucide-angular
+                    [img]="fact.icon"
+                    class="size-4 flex-none"
+                    aria-hidden="true"
+                  /><span class="truncate" [class.font-mono]="fact.id === 'version'">{{
+                    fact.label
+                  }}</span>
+                </li>
+              }
+            </ul>
+          }
         </div>
       </header>
+      @if (expanded()) {
+      <div [id]="detailsId" data-testid="ready-panel-details">
       <dl
         class="mt-4 grid grid-cols-[8rem_1fr] gap-x-4 gap-y-2 text-sm max-[480px]:grid-cols-1 max-[480px]:gap-y-1"
       >
@@ -202,6 +333,8 @@ const CHIP: Record<
         } @else {
           <ng-container [ngTemplateOutlet]="help" />
         }
+      }
+      </div>
       }
       <ng-template #help>
         @if (view().state === 'missing') {
@@ -446,7 +579,45 @@ export class ProviderPanelComponent {
     info: Info,
     minus: CircleMinus,
     install: ListChecks,
+    chevron: ChevronDown,
   } as const;
+  /** Id of the details region the toggle button controls. */
+  protected readonly detailsId = `ready-panel-details-${++nextPanelId}`;
+  /**
+   * The user's own choice, with the automatic state it was made under. It
+   * stops applying once that automatic state changes, so a main card the user
+   * closed while it was ready opens again when it later needs a sign-in.
+   */
+  private readonly userChoice = signal<{
+    readonly open: boolean;
+    readonly auto: boolean;
+  } | null>(null);
+  /**
+   * The card opens by itself only when its help asks the user to act: on the
+   * main connection, or (before a main connection is chosen) on a provider
+   * that is installed but cannot be used. A missing provider stays compact
+   * there, because its header already offers "How to install".
+   */
+  private readonly opensByItself = computed(() => {
+    if (!this.helpVisible()) return false;
+    const role = this.role();
+    if (role === 'main') return true;
+    return role === 'neutral' && this.view().state !== 'missing';
+  });
+  /** The details below the header are shown. */
+  protected readonly expanded = computed(() => {
+    const auto = this.opensByItself();
+    const choice = this.userChoice();
+    return choice !== null && choice.auto === auto ? choice.open : auto;
+  });
+  /** Installed, version and sign-in at a glance, for the compact card. */
+  protected readonly facts = computed(() => panelFacts(this.view()));
+  protected toggle(): void {
+    this.userChoice.set({
+      open: !this.expanded(),
+      auto: this.opensByItself(),
+    });
+  }
   protected readonly chip = computed(() => CHIP[this.view().state]);
   /** The host OS for the setup guide; undefined lets the guide read it itself. */
   protected readonly setupPlatform = computed(() => {

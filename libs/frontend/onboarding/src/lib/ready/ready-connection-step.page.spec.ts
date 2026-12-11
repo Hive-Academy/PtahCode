@@ -96,6 +96,11 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
     return fixture.nativeElement as HTMLElement;
   }
   const panel = (el: HTMLElement, provider: 'claude' | 'codex') => el.querySelector<HTMLElement>(`[data-testid="ready-${provider}-panel"]`);
+  /** Open a compact card, as a click on its header toggle does. */
+  const expand = (el: HTMLElement, provider: 'claude' | 'codex' | 'antigravity' | 'copilot' | 'kimi') => {
+    el.querySelector<HTMLElement>(`[data-testid="ready-${provider}-panel"] [data-testid="ready-panel-toggle"]`)?.click();
+    fixture.detectChanges();
+  };
   /** Opens the provider's "How to install" dialog and returns it. */
   const openInstall = (el: HTMLElement, provider: 'claude' | 'codex') => { panel(el, provider)?.querySelector<HTMLButtonElement>('[data-testid="ready-install-open"]')?.click(); fixture.detectChanges(); return overlay().querySelector<HTMLElement>('[role="dialog"]'); };
   const button = (el: HTMLElement, label: string) => [...el.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === label);
@@ -106,7 +111,7 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
   it('row 22: provider-neutral lead explains the main connection and later fix', () => { const el = render(); const intro = el.querySelector('[data-testid="ready-connection-intro"]')?.textContent?.replace(/\s+/g, ' '); expect(intro).toContain('Ptah uses your main connection for chat and agents'); expect(intro).toContain('Pick Claude Code, Codex, Antigravity, GitHub Copilot or Kimi Code'); expect(intro).toContain('change this later in Providers'); expect(intro).toContain('fix it later'); });
   it('the intro carries the former subtitle, so the choice repeats no heading', () => { const el = render(); expect(el.querySelector('[data-testid="connection-choice-cards"]')).not.toBeNull(); expect(el.querySelector('#connection-choice-help')).toBeNull(); expect(el.querySelector('legend')?.classList.contains('sr-only')).toBe(true); });
   it('row 23: each provider has a status chip', () => { const el = render('ready', 'missing'); expect(panel(el, 'claude')?.textContent).toContain('Ready'); expect(panel(el, 'codex')?.textContent).toContain('Not installed'); });
-  it('row 24: each provider keeps installed, version and signed-in facts', () => { const el = render('ready', 'ready'); for (const name of ['claude', 'codex'] as const) { expect(panel(el, name)?.textContent).toContain('Installed'); expect(panel(el, name)?.textContent).toContain('Version'); expect(panel(el, name)?.textContent).toContain('Signed in'); } });
+  it('row 24: each provider keeps installed, version and signed-in facts', () => { const el = render('ready', 'ready'); for (const name of ['claude', 'codex'] as const) { expand(el, name); expect(panel(el, name)?.textContent).toContain('Installed'); expect(panel(el, name)?.textContent).toContain('Version'); expect(panel(el, name)?.textContent).toContain('Signed in'); } });
   it('row 25: local error preserves a signed-in cause line', () => { const el = render('error'); expect(panel(el, 'claude')?.textContent).toContain('Ptah could not'); });
   it('row 26: checking panel is busy and exposes state', () => { const el = render(); expect(panel(el, 'claude')?.getAttribute('aria-busy')).toBe('true'); expect(panel(el, 'claude')?.dataset['state']).toBe('checking'); });
   it('row 27: Claude install help retains OS tabs, in the How to install dialog', () => { const el = render('missing'); expect(overlay().querySelector('[role="dialog"]')).toBeNull(); expect(openInstall(el, 'claude')?.querySelector('[role="tablist"]')).not.toBeNull(); });
@@ -161,7 +166,7 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
     expect(document.activeElement).toBe(recheckButton);
   });
   it('Codex sign-in success starts a Codex recheck', async () => { render('missing', 'signed-out', { kind: 'openai-codex' }); signIn.set({ status: 'succeeded' }); fixture.detectChanges(); await fixture.whenStable(); expect(recheckCodex).toHaveBeenCalledTimes(1); });
-  it('detail cards share the column count and stretch to equal height', () => { const el = render('ready', 'missing'); const grid = el.querySelector<HTMLElement>('[data-testid="ready-provider-panels"]'); expect(grid?.style.getPropertyValue('--connection-cols')).toBe('3'); expect(grid?.classList.contains('items-stretch')).toBe(true); expect(el.querySelector('ptah-provider-panel')?.classList.contains('h-full')).toBe(true); expect(panel(el, 'claude')?.classList.contains('h-full')).toBe(true); });
+  it('detail cards share the column count and keep their own height', () => { const el = render('ready', 'missing'); const grid = el.querySelector<HTMLElement>('[data-testid="ready-provider-panels"]'); expect(grid?.style.getPropertyValue('--connection-cols')).toBe('3'); expect(grid?.classList.contains('items-start')).toBe(true); expect(el.querySelector('ptah-provider-panel')?.classList.contains('h-full')).toBe(false); expect(panel(el, 'claude')?.classList.contains('h-full')).toBe(false); });
   it('builds one detail card per option, in list order', () => { const el = render('ready', 'missing'); expect([...el.querySelectorAll('[data-testid="ready-provider-panels"] [data-testid$="-panel"]')].map(node => node.getAttribute('data-testid'))).toEqual(CONNECTION_OPTIONS.map((option) => option.panelTestId)); });
   it('radio cards and detail cards share each option name and description', () => { const el = render('ready', 'ready'); const texts = (root: Element | null) => [...(root?.querySelectorAll('[data-testid="connection-option-name"], [data-testid="connection-option-description"]') ?? [])].map((node) => node.textContent?.trim()); const expected = CONNECTION_OPTIONS.flatMap((option) => [option.name, option.description]); expect(texts(el.querySelector('[data-testid="connection-choice-cards"]'))).toEqual(expected); expect(texts(el.querySelector('[data-testid="ready-provider-panels"]'))).toEqual(expected); });
   it('offers a card and a radio for every catalog CLI provider, with or without a host row', () => {
@@ -175,6 +180,7 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
     const el = render('ready', 'ready');
     copilot.set({ ...view('copilot-cli', 'missing'), path: null, source: null });
     fixture.detectChanges();
+    expand(el, 'copilot');
     const card = el.querySelector<HTMLElement>('[data-testid="ready-copilot-panel"]');
     expect(card?.querySelector('[data-testid="cli-setup-install"]')?.textContent).toContain('Install for me');
     expect(card?.querySelector('[data-testid="cli-setup-manual"]')?.textContent).toContain('curl -fsSL https://gh.io/copilot-install | bash');
@@ -185,6 +191,7 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
     kimi.set({ ...view('kimi-cli', 'signed-out'), path: null });
     fixture.detectChanges();
     const service = TestBed.inject(CliSetupService) as unknown as ReturnType<typeof cliSetupStub>;
+    expand(el, 'kimi');
     el.querySelector<HTMLElement>('[data-testid="ready-kimi-panel"] [data-testid="cli-setup-sign-in"]')?.click();
     await fixture.whenStable();
     expect(service.openSignIn).toHaveBeenCalledWith('kimi-cli');
@@ -200,6 +207,7 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
     expect(card).not.toBeNull();
     expect(el.querySelector('input[value="antigravity-cli"]')).not.toBeNull();
         expect(el.querySelector<HTMLElement>('[data-testid="ready-provider-panels"]')?.style.getPropertyValue('--connection-cols')).toBe('3');
+    expand(el, 'antigravity');
     expect(card?.textContent).toContain('agy');
   });
   it('shows Antigravity as unverified when sign-in is deferred to ACP', () => {
@@ -210,6 +218,7 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
     });
     antigravity.set({ ...view('antigravity-cli', 'unverified'), authenticationCheckedOnOpen: true });
     fixture.detectChanges();
+    expand(el, 'antigravity');
     const card = el.querySelector('[data-testid="ready-antigravity-panel"]');
     expect(card?.querySelector('[data-testid="ready-panel-status"]')?.textContent).toContain('Not verified');
     expect(card?.textContent).toContain('Sign-in not verified.');
@@ -237,6 +246,7 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
     const el = render('ready', 'ready');
     kimi.set({ ...view('kimi-cli', 'error'), errorCause: 'local', failedFact: 'binary', path: null, source: null });
     fixture.detectChanges();
+    expand(el, 'kimi');
     recheckProvider.mockImplementation(async () => { kimi.set({ ...view('kimi-cli', 'ready'), path: null }); return true; });
     el.querySelector<HTMLElement>('[data-testid="ready-kimi-panel"]')
       ?.querySelector<HTMLButtonElement>('[data-testid="ready-error-recheck"]')?.click();
@@ -251,6 +261,7 @@ describe('ReadyConnectionStepPage parity rows 20–38', () => {
     kimi.set({ ...view('kimi-cli', 'error'), errorCause: 'local', failedFact: 'binary', path: null, source: null });
     rechecking.set(true);
     fixture.detectChanges();
+    expand(el, 'kimi');
     const card = el.querySelector<HTMLElement>('[data-testid="ready-kimi-panel"]');
     const own = card?.querySelector<HTMLButtonElement>('[data-testid="ready-error-recheck"]');
     expect(own?.textContent?.trim()).toBe('Checking...');

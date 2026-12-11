@@ -87,7 +87,7 @@ import { PtahButtonDirective } from '@ptah-extension/ui';
       </p>
       <ptah-connection-choice class="mt-5" />
       <div
-        class="mt-5 items-stretch gap-[var(--ptah-gap-field)] grid grid-cols-1 lg:grid-cols-[repeat(var(--connection-cols),minmax(0,1fr))]"
+        class="mt-5 items-start gap-[var(--ptah-gap-field)] grid grid-cols-1 lg:grid-cols-[repeat(var(--connection-cols),minmax(0,1fr))]"
         [style.--connection-cols]="columns()"
         data-testid="ready-provider-panels"
       >
