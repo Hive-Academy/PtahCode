@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2388_2db8
-status: in_review
+status: done
 type: BUGFIX
 title: Notify host when a tab closes while another tab shows the session
 depends_on: []

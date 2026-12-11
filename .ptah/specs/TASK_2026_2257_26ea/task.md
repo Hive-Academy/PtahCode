@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2257_26ea
-status: in_review
+status: done
 type: DOCUMENTATION
 title: Put the settings prototype and visual gate in git
 depends_on: []

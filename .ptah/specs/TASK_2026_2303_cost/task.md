@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2303_cost
-status: in_review
+status: done
 type: BUGFIX
 title: Session sidebar cost and time labels for non-Claude main agents
 depends_on: []

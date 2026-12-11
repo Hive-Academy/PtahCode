@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2412_64ac
-status: in_progress
+status: done
 type: FEATURE
 title: Retire stale tasks and fix worktree drift (task sources phase 0)
 depends_on: []

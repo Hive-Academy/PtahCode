@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2276_af6c
-status: in_review
+status: done
 type: FEATURE
 title: Give the dashboard provider and plan-limit section a clear visual hierarchy
 depends_on: []

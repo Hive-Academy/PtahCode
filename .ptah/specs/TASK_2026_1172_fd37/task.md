@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_1172_fd37
-status: in_review
+status: done
 type: BUGFIX
 title: Fix lane permission propagation and approval routing (Phase A)
 depends_on: []

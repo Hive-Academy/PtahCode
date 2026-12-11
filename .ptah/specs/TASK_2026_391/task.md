@@ -1,5 +1,5 @@
 ---
-status: backlog
+status: done
 type: BUGFIX
 title: >-
   Stop the curator from reading an unparseable final message as an empty extraction

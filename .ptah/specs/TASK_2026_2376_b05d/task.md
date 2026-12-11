@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2376_b05d
-status: in_review
+status: done
 type: BUGFIX
 title: Fix first-frame misplacement of all CDK overlays
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2292_p4
-status: in_progress
+status: done
 type: FEATURE
 title: Chat foundation A for provider sessions (P4)
 depends_on: [TASK_2026_2289_p1]

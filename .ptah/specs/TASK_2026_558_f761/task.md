@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_558_f761
-status: backlog
+status: cancelled
 type: BUGFIX
 title: Keep Electron e2e runs from writing the developer's real ~/.gemini MCP config
 depends_on: []

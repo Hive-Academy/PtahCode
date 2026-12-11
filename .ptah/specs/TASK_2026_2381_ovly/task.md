@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2381_ovly
-status: in_progress
+status: done
 type: BUGFIX
 title: Fix overlay backdrop mismatch and popover resize shift
 created: '2026-12-02T09:56:37.000Z'

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2394_6a2a
-status: in_review
+status: done
 type: BUGFIX
 title: Stop false user-denial tool cancellations from halting agents
 description: >-

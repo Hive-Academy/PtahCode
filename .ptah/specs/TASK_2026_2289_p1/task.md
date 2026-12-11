@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2289_p1
-status: in_review
+status: done
 type: REFACTORING
 title: Extract provider-session contracts and acp-runtime libs (P1)
 depends_on: [TASK_2026_2288_acp1]

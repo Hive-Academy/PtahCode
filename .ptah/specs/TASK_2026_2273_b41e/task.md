@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2273_b41e
-status: in_review
+status: done
 type: FEATURE
 title: Implement the Thoth Memory graph panel and the memory:graph RPC
 depends_on: []

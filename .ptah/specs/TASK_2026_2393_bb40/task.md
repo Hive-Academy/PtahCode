@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2393_bb40
-status: in_review
+status: done
 type: FEATURE
 title: Restore retired v1 MCP servers in Marketplace
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2269_0334
-status: in_review
+status: done
 type: FEATURE
 title: Redesign the skills page of the setup wizard
 depends_on:

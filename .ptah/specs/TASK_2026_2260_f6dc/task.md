@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2260_f6dc
-status: in_review
+status: done
 type: BUGFIX
 title: Fix the skills step of the setup wizard
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2330_2fc3
-status: in_review
+status: done
 type: FEATURE
 title: Run setup workflows in the background from a Setup-owned store
 depends_on: []

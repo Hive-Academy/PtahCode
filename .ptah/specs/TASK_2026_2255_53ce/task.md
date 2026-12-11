@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2255_53ce
-status: in_review
+status: done
 type: RESEARCH
 title: 'Gap analysis: merged Settings redesign vs agreed prototype'
 depends_on: []

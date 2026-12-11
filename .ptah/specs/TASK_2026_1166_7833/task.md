@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_1166_7833
-status: in_review
+status: done
 type: BUGFIX
 title: Stop idle child sessions from handing off without need
 depends_on: []

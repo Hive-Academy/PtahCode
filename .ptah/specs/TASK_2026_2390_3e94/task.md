@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2390_3e94
-status: backlog
+status: done
 type: BUGFIX
 title: "Fix Kimi Code tier model mapping (#1587)"
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2263_a62e
-status: in_review
+status: done
 type: BUGFIX
 title: Set idle compaction default to off
 depends_on: []

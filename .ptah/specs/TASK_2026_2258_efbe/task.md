@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2258_efbe
-status: in_review
+status: done
 type: FEATURE
 title: ptah-table column priority and a wide detail row
 depends_on: []

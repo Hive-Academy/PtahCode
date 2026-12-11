@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2382_878f
-status: in_review
+status: done
 type: BUGFIX
 title: >-
   Classify provider lane failures correctly (agy quota, review deadline, inspect

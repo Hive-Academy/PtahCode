@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2417_5971
-status: in_review
+status: done
 type: FEATURE
 title: Git merged evidence and reconcile report (phase 0 P2)
 depends_on: []

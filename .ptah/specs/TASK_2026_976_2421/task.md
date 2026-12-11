@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_976_2421
-status: in_review
+status: done
 type: FEATURE
 title: 'Add C1 chart owners: meter, ring, sparkline, stat'
 depends_on: []

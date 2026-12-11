@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2294_p5
-status: in_review
+status: done
 type: FEATURE
 title: Native chat core and router arms (P5)
 depends_on: [TASK_2026_2292_p4]

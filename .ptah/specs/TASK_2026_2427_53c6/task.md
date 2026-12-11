@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2427_53c6
-status: in_review
+status: done
 type: FEATURE
 title: "Task cleanup screens: git reconcile report and doctor batch dialog"
 depends_on: []

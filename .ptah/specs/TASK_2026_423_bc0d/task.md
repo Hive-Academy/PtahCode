@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_423_bc0d
-status: backlog
+status: done
 type: BUGFIX
 title: Codex long-lived PowerShell child survives the codex.exe kill on Windows
 updated: 2026-11-07T00:00:00.000Z

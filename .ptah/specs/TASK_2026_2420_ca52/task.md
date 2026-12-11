@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2420_ca52
-status: in_review
+status: done
 type: BUGFIX
 title: Drop a removed worktree root from cached task links
 depends_on: []

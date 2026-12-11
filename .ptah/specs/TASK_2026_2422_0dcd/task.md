@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2422_0dcd
-status: in_review
+status: done
 type: FEATURE
 title: Record all provider usage in the ledger; compact worktree list; coverage hints
 depends_on: []

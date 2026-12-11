@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2259_f0db
-status: in_review
+status: done
 type: BUGFIX
 title: Fix settings lanes matrix partial data and saved order
 depends_on: []

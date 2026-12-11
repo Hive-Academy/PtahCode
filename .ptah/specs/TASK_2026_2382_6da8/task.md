@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2382_6da8
-status: in_review
+status: done
 type: BUGFIX
 title: Fix skill preview timeout and redesign Choose skills tables
 depends_on: []

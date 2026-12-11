@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2425_57ed
-status: in_review
+status: done
 type: FEATURE
 title: Ptah-managed API keys for Codex and Antigravity providers
 depends_on: []

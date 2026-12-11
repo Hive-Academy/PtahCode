@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2400_3cce
-status: in_progress
+status: done
 type: BUGFIX
 title: Surface MCP intent recovery and redact parse diagnostics
 depends_on: []

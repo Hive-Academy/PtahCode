@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2329_dd39
-status: in_review
+status: done
 type: BUGFIX
 title: "Fix settings modals, popovers, dropdowns and routing evidence UI"
 depends_on: []

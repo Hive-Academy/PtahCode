@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2287_5be4
-status: in_review
+status: done
 type: BUGFIX
 title: Show plan usage for a named Claude account and accept an unknown plan
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2325_899d
-status: in_review
+status: done
 type: FEATURE
 title: Add AI judge for onboarding skill recommendations
 depends_on: []

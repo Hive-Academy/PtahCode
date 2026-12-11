@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2202_e873
-status: in_review
+status: done
 type: FEATURE
 title: Show the masked account email and fix the first sign-in identity reference
 depends_on: []

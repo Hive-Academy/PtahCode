@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2339_2b84
-status: in_review
+status: done
 type: BUGFIX
 title: 'Codex/OpenCode/Pi: remove private endpoints, fix opencode --auto bug'
 depends_on: []

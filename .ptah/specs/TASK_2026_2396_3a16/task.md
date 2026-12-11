@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2396_3a16
-status: in_review
+status: done
 type: BUGFIX
 title: Remove lookahead regex from MCP tool schemas so antigravity lanes start
 description: >-

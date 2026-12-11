@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_672_af5a
-status: backlog
+status: cancelled
 type: FEATURE
 title: Add compaction.subagentAutoStop setting
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2310_c669
-status: backlog
+status: done
 type: FEATURE
 title: Show hidden handoff notices in the Electron UI
 depends_on: []

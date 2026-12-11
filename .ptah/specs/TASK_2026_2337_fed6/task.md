@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2337_fed6
-status: in_review
+status: done
 type: FEATURE
 title: Restore a supported start for Setup agent generation
 depends_on: []

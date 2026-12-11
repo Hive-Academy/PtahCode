@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_289
-status: backlog
+status: cancelled
 type: feature
 title: >-
   Decide whether to add Smithery skills as a second Marketplace skills provider

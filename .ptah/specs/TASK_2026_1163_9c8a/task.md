@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_1163_9c8a
-status: in_review
+status: done
 type: DEVOPS
 title: Add a two-level verify workflow and one-coordinator rule
 depends_on: []

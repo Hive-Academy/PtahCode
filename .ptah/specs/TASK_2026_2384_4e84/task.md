@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2384_4e84
-status: in_review
+status: done
 type: BUGFIX
 title: Refuse plan+deliverables on the Ptah CLI spawn path
 depends_on: []

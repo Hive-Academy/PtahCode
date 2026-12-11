@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2245_49ac
-status: in_review
+status: done
 type: REFACTORING
 title: Rebuild only changed task folders in the task index
 depends_on: []

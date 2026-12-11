@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2397_c4d1
-status: in_review
+status: done
 type: BUGFIX
 title: ptah_task_create with worktreePath always times out in readiness
 description: >-

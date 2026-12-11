@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2358_0833
-status: in_progress
+status: done
 type: BUGFIX
 title: Fix five Setup first-run bugs before v2.0.0 release
 description: >-

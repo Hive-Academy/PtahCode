@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_1193_1e41
-status: backlog
+status: done
 type: BUGFIX
 title: Fix MCP handshake race and Antigravity adapter
 depends_on: []

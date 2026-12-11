@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2360_a543
-status: in_review
+status: done
 type: BUGFIX
 title: Fix false Connected status for Claude and Antigravity on a clean profile
 depends_on: []

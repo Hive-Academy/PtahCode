@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2413_6a32
-status: in_review
+status: done
 type: BUGFIX
 title: Make Kanban columns fill the board width
 depends_on: []

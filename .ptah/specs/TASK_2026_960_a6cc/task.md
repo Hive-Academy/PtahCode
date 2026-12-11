@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_960_a6cc
-status: backlog
+status: done
 type: BUGFIX
 title: "Stop analytics:spendSummary from blocking the host"
 depends_on: []

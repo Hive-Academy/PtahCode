@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2320_15a6
-status: in_review
+status: done
 type: RESEARCH
 title: Rerun the navigation benchmark on current main
 depends_on: []

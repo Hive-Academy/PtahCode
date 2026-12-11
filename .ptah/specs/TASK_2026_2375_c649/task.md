@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2375_c649
-status: in_review
+status: done
 type: BUGFIX
 title: Fix provider settings bugs and CDK overlay glass styling
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2400_bdea
-status: in_review
+status: done
 type: RESEARCH
 title: Find the trigger of phantom tool cancellations
 depends_on: []

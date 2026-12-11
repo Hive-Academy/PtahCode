@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2306_a1d6
-status: backlog
+status: done
 type: REFACTORING
 title: Single source of truth for ptah tool substitution guidance
 depends_on: []

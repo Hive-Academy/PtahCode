@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2416_66fe
-status: in_review
+status: done
 type: FEATURE
 title: Task index and UI hygiene (phase 0 P1)
 depends_on: []

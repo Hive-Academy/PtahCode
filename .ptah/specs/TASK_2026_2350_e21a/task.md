@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2350_e21a
-status: in_review
+status: done
 type: REFACTORING
 title: Kimi Code -- run via official kimi acp agent, remove CLI OAuth reuse
 depends_on: []

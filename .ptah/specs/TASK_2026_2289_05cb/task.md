@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2289_05cb
-status: in_review
+status: done
 type: BUGFIX
 title: 'Fix watchdog stop labels, recovery and session attach refusal'
 depends_on: []

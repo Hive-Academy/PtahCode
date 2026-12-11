@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_886_cae4
-status: backlog
+status: done
 type: FEATURE
 title: Add a task-end hook that disposes the worktree and runs background curation
 depends_on: []

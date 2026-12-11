@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2254_b94b
-status: in_review
+status: done
 type: BUGFIX
 title: Stop the usage transcript scan from blocking the main process
 depends_on: []

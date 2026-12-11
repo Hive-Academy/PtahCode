@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2256_159f
-status: in_review
+status: done
 type: FEATURE
 title: 'Settings wide layout: fluid content, all lane columns, in-card loading'
 depends_on: []

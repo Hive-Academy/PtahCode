@@ -2,7 +2,7 @@
 id: TASK_2026_2370_7f3c
 title: Replace Codex auth.json reads with App Server account/read
 type: BUGFIX
-status: in_review
+status: done
 estimate: M
 relatesTo:
   - TASK_2026_2337_6d89

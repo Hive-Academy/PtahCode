@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2394_6f2b
-status: in_review
+status: done
 type: REFACTORING
 title: Retire Smithery connector support
 depends_on: []

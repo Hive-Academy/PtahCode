@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_917_bfa3
-status: backlog
+status: done
 type: BUGFIX
 title: Make canvas lane composer wrapper transparent
 depends_on: []

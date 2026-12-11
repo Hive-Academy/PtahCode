@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2419_9bd2
-status: in_review
+status: done
 type: BUGFIX
 title: Fix spurious SEND_TIMEOUT when steering a running subagent
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2302_usage
-status: in_review
+status: done
 type: BUGFIX
 title: Antigravity usage on the analytics page and repricing (rest of issue 1459)
 depends_on: [TASK_2026_2297_agy]

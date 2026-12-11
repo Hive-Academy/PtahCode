@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2431_9b4b
-status: in_review
+status: done
 type: REFACTORING
 title: 'Retire AuthEnv singleton (PR-3b: B14a-e + B15)'
 depends_on: []

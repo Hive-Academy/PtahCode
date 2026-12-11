@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_1012_b1dc
-status: backlog
+status: done
 type: FEATURE
 title: "Card, panel surface, section header family: research, component, gallery, look sheet"
 depends_on: []

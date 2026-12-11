@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2432_0585
-status: in_review
+status: done
 type: FEATURE
 title: Show sibling worktree tasks on the board (phase 0 P5b)
 depends_on: []

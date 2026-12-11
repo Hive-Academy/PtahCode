@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2424_9350
-status: in_review
+status: done
 type: BUGFIX
 title: Make path containment treat backslash per host OS
 depends_on: []

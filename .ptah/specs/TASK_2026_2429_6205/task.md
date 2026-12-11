@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2429_6205
-status: in_review
+status: done
 type: BUGFIX
 title: Stop leaking provider keys via shell env in ApiKeyStrategy
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_1161_64ef
-status: in_review
+status: done
 type: BUGFIX
 title: Back off review status sync on GitHub permission errors
 depends_on: []

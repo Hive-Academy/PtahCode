@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_966_40ea
-status: backlog
+status: done
 type: BUGFIX
 title: Stop watches and reads for removed worktree folders
 depends_on: []

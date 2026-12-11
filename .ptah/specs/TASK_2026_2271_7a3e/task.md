@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2271_7a3e
-status: in_review
+status: done
 type: FEATURE
 title: Redesign the Thoth Memory and Skills panels with a memory graph
 depends_on: []

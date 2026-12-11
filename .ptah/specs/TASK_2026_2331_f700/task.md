@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2331_f700
-status: in_review
+status: done
 type: BUGFIX
 title: Resolve live chat callers for Codex and ACP tools
 depends_on: []

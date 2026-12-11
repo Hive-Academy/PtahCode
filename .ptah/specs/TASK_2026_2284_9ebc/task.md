@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2284_9ebc
-status: in_review
+status: done
 type: BUGFIX
 title: Map new model family names to child-session tiers
 depends_on: []

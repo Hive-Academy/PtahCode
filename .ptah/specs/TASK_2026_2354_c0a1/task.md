@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2354_c0a1
-status: in_review
+status: done
 type: BUGFIX
 title: 'Copilot: official copilot --acp; remove proxy and private auth'
 depends_on: []

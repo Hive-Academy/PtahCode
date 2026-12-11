@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_958_7243
-status: in_review
+status: done
 type: BUGFIX
 title: "Clear the main checkout: task statuses and leaked skill folders"
 depends_on: []

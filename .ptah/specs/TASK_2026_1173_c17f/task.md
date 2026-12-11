@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_1173_c17f
-status: in_review
+status: done
 type: BUGFIX
 title: Show native Codex subagents in the subagent UI
 depends_on: []

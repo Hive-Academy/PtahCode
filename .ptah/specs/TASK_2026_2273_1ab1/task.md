@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2273_1ab1
-status: in_review
+status: done
 type: BUGFIX
 title: Send the automatic session hand-off command only once
 depends_on: []

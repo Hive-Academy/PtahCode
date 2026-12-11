@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2398_52a5
-status: in_review
+status: done
 type: BUGFIX
 title: Close MCP follow-up gaps
 depends_on: []

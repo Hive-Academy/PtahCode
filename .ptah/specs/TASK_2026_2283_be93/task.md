@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2283_be93
-status: in_review
+status: done
 type: DOCUMENTATION
 title: Replace the CLAUDE.md analysis imports with an index
 depends_on: []

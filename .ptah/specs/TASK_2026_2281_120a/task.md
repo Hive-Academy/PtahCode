@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2281_120a
-status: in_review
+status: done
 type: BUGFIX
 title: Choose a capable model for child sessions that do code work
 depends_on: []

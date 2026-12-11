@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_1178_9339
-status: in_review
+status: done
 type: BUGFIX
 title: Fix axe color contrast on err-solid-text
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2272_4859
-status: backlog
+status: done
 type: FEATURE
 title: Add skill ranking with decision model support
 depends_on: []

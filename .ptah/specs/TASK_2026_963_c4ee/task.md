@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_963_c4ee
-status: backlog
+status: done
 type: BUGFIX
 title: Fix child session model and effort dropdown
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2380_ccfc
-status: in_review
+status: done
 type: BUGFIX
 title: Restore Kimi plan usage meter via official kimi web API
 depends_on: []

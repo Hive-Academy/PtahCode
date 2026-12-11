@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2421_a636
-status: in_review
+status: done
 type: FEATURE
 title: Guided CLI install and login onboarding
 depends_on: []

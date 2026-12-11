@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2275_9410
-status: in_review
+status: done
 type: BUGFIX
 title: Do not auto hand off a reopened idle session at its limit
 depends_on: []

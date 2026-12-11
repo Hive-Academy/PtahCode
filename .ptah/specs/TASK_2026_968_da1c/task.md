@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_968_da1c
-status: backlog
+status: done
 type: BUGFIX
 title: Self-host fonts to fix CI inline stylesheet flake
 depends_on: []

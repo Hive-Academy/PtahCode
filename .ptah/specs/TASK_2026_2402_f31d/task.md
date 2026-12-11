@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2402_f31d
-status: in_progress
+status: done
 type: BUGFIX
 title: Verify and fix Ptah tool adherence across CLI lanes
 depends_on: []

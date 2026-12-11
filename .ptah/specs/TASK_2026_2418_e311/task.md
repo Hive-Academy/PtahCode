@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2418_e311
-status: in_review
+status: done
 type: FEATURE
 title: Task doctor batch and hygiene delivery (phase 0 P3)
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2407_9e83
-status: in_review
+status: done
 type: BUGFIX
 title: Recover from phantom tool cancellations after CLI stream exit
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2242_f87b
-status: in_review
+status: done
 type: DEVOPS
 title: Run verify checks in worktrees without the Nx daemon
 depends_on: []

@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2398_efcf
-status: backlog
+status: done
 type: BUGFIX
 title: Stop review runs timing out on partial-clone lazy fetch
 depends_on: []

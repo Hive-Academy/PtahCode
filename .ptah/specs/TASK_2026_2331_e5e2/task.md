@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2331_e5e2
-status: backlog
+status: done
 type: BUGFIX
 title: Fix Antigravity tool-size drop and Codex MCP approval routing
 depends_on: []
