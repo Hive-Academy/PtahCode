@@ -11,6 +11,7 @@ import type { IProviderAuthResolver } from '@ptah-extension/agent-sdk';
 import type { AuthEnv, ProviderTierScope } from '@ptah-extension/shared';
 import {
   ANTHROPIC_DIRECT_PROVIDER_ID,
+  OLLAMA_AUTH_TOKEN_PLACEHOLDER,
   getAnthropicProvider,
   getProviderAuthEnvVar,
   isProviderSessionProviderId,
@@ -313,8 +314,13 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
     scope: ProviderTierScope,
   ): OneShotAuthOverride {
     const baseUrl = this.resolveProviderBaseUrl(providerId);
+    // A local server needs no real credential, but the Anthropic client
+    // refuses to send a request with none at all. The override is used as
+    // the child's provider env as it stands, so it carries the placeholder
+    // itself, as `ProviderEnvResolver.resolveLocalNative` does.
     const values: AuthEnv = {
       ANTHROPIC_BASE_URL: baseUrl,
+      ANTHROPIC_AUTH_TOKEN: OLLAMA_AUTH_TOKEN_PLACEHOLDER,
       ...this.buildTierValues(providerId, scope),
     };
     return { env: this.buildLaneEnv(values), baseUrl };
@@ -549,12 +555,14 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
       const values: AuthEnv = {
         ANTHROPIC_BASE_URL: baseUrl,
         ...this.buildTierValues(providerId, 'mainAgent'),
+        // Without a typed credential the child still needs one to send a
+        // request at all; see `resolveLocalNative`.
         ...(draft.credential?.value.trim()
           ? {
               [getProviderAuthEnvVar(providerId)]:
                 draft.credential.value.trim(),
             }
-          : {}),
+          : { ANTHROPIC_AUTH_TOKEN: OLLAMA_AUTH_TOKEN_PLACEHOLDER }),
       };
       return { env: this.buildLaneEnv(values), baseUrl };
     }

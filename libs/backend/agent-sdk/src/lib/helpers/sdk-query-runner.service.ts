@@ -50,6 +50,8 @@ import {
   type ModelPair,
   type ResolvedProviderEnv,
   ANTHROPIC_DIRECT_PROVIDER_ID,
+  createResolvedProviderEnv,
+  emptyResolvedProviderEnv,
 } from '@ptah-extension/shared';
 import {
   PLATFORM_TOKENS,
@@ -98,6 +100,7 @@ import {
   describeAmbientRouting,
   shouldReportAmbientRouting,
 } from './compose-child-env';
+import { providerEnvStripSet } from './host-env-allowlist';
 import { AmbientEnvSeed } from './ambient-env-seed';
 import { authViewOf } from './auth-view';
 import { PTAH_CORE_SYSTEM_PROMPT } from '../prompt-harness';
@@ -175,22 +178,46 @@ export function explicitOneShotProviderId(
 }
 
 /**
- * The provider id of a one-shot that names no provider of its own, from the
- * active auth.
+ * The provider env of an override that names no provider.
  *
- * A Claude CLI login resolves as `claudeCli` (see `authScopeProviderId`),
- * with one exception: an override that carries an API credential but no
- * provider id (the Anthropic draft-key probe of the setup wizard). That
- * one-shot is about a key, so it must not be answered by the CLI login: it
- * keeps the active provider id, as it did before the `claudeCli` mapping.
+ * Such an override is self-contained: a draft connection the setup wizard is
+ * verifying, or a workspace snapshot, whose env already holds the route and
+ * the credential to use. The per-scope resolver cannot stand in for it. It
+ * resolves from a provider id alone and answers from the STORED credentials
+ * of that provider, so a draft key probe ran with the stored key (or failed
+ * when none was stored), and a draft endpoint lost its base URL.
+ *
+ * The override's own non-blank provider variables are the child's provider
+ * env. Only provider names are taken ({@link providerEnvStripSet}): an
+ * override built by `ProviderAuthResolver` is a copy of the whole host env
+ * with the provider slots set, and the rest of that copy (PATH, tokens of
+ * other tools) is not provider env and may be stale. Blank slots are
+ * dropped: a resolved env is positive only, and {@link composeChildEnv}
+ * already strips every provider name from the host env. The provider id is
+ * a label for provenance, from the same heuristic the override-less fallback
+ * uses.
  */
-export function inheritedOneShotProviderId(
-  active: { authMethod: string; providerId: string },
-  auth: OneShotAuthOverride | undefined,
-): string {
-  return auth && hasApiCredential(auth.env)
-    ? active.providerId
-    : authScopeProviderId(active);
+export function selfContainedOverrideEnv(
+  auth: OneShotAuthOverride,
+  platform: NodeJS.Platform = process.platform,
+): ResolvedProviderEnv {
+  const providerNames = providerEnvStripSet(platform);
+  const vars: Record<string, string> = {};
+  for (const [name, value] of Object.entries(auth.env)) {
+    const folded = platform === 'win32' ? name.toUpperCase() : name;
+    if (!providerNames.has(folded)) continue;
+    if (typeof value === 'string' && value.trim().length > 0) {
+      vars[name] = value;
+    }
+  }
+  const providerId = authEnvProviderId(auth.env);
+  return Object.keys(vars).length > 0
+    ? createResolvedProviderEnv({ providerId, scopeKind: 'one-shot', vars })
+    : emptyResolvedProviderEnv(
+        providerId,
+        'one-shot',
+        'The override carries no provider variables, so the child uses its own credential store.',
+      );
 }
 
 /**
@@ -761,14 +788,14 @@ export class SdkQueryRunner {
   private async resolveOneShotProviderEnv(
     input: OneShotRunInput,
   ): Promise<ResolvedProviderEnv> {
+    if (input.auth && !input.auth.providerId) {
+      return selfContainedOverrideEnv(input.auth);
+    }
     const providerId =
       explicitOneShotProviderId(input.auth) ??
       (this.authEnvProvider
-        ? inheritedOneShotProviderId(
-            this.authEnvProvider.resolveActiveAuth(),
-            input.auth,
-          )
-        : authEnvProviderId(input.auth?.env ?? {}));
+        ? authScopeProviderId(this.authEnvProvider.resolveActiveAuth())
+        : authEnvProviderId({}));
     const oneShotScope: AuthScope = { kind: 'one-shot', providerId };
     return this.providerEnvResolver.resolve(oneShotScope);
   }
