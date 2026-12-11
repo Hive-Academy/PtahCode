@@ -1,6 +1,7 @@
 # Task: Claude CLI login fails with "Anthropic API key is not configured"
 
-**Status:** in_progress  
+**Status:** in_review  
+**PR:** https://github.com/Hive-Academy/PtahCode/pull/1757  
 **Type:** BUGFIX  
 **Branch:** fix/claude-cli-auth-scope
 
