@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import type { IProviderEnvResolver } from '../auth/provider-env-resolver.port';
 import { fakeProviderEnvResolver } from '../auth/testing/fake-provider-env-resolver';
+import type { IAuthEnvProvider } from '../auth-env.port';
 
 import { spawnSync } from 'node:child_process';
 import * as os from 'os';
@@ -159,6 +160,7 @@ function makeRunner(
     provenanceTap?: ModelDispatchProvenanceTap | null;
     resolveModelId?: (model: string, envOverride?: AuthEnv) => string;
     providerEnvResolver?: IProviderEnvResolver;
+    authEnvProvider?: Pick<IAuthEnvProvider, 'resolveActiveAuth'>;
   } = {},
 ): RunnerHarness {
   const logger = createMockLogger();
@@ -241,6 +243,9 @@ function makeRunner(
     null,
     null,
     credentials,
+    undefined,
+    undefined,
+    opts.authEnvProvider as IAuthEnvProvider | undefined,
   );
 
   const runOneShot = runner.runOneShot.bind(runner);
@@ -1365,7 +1370,7 @@ describe('SdkQueryRunner', () => {
       return params.options.env as Record<string, string | undefined>;
     }
 
-    it('yields the 3 chat auth keys as present-with-undefined and preserves PATH through the full chain', async () => {
+    it('keeps the 3 chat auth keys out of the child and preserves PATH through the full chain', async () => {
       const saved = {
         ANTHROPIC_API_KEY: process.env['ANTHROPIC_API_KEY'],
         ANTHROPIC_AUTH_TOKEN: process.env['ANTHROPIC_AUTH_TOKEN'],
@@ -1380,8 +1385,11 @@ describe('SdkQueryRunner', () => {
           env: buildLaneEnvLike({} as AuthEnv),
         });
 
+        // The host's own values must not reach the child. A blank override
+        // slot is dropped rather than carried as a present-undefined key: a
+        // resolved env is positive only, and the host values are stripped
+        // by composeChildEnv.
         for (const key of CHAT_AUTH_KEYS) {
-          expect(key in env).toBe(true);
           expect(env[key]).toBeUndefined();
         }
         expect(env['PATH'] ?? env['Path']).toBeDefined();
@@ -1766,6 +1774,152 @@ describe('SdkQueryRunner — concrete dispatch provenance', () => {
     expect(seen).toEqual(['sakana']);
     expect(resolver.scopes).toEqual([{ kind: 'one-shot', providerId: 'claudeCli' }]);
   });
+
+  // The active-auth reader names both `apiKey` and `claudeCli` as
+  // `anthropic`; a Claude CLI login must not resolve as direct Anthropic.
+  it.each([
+    ['claudeCli', 'claudeCli'],
+    ['apiKey', 'anthropic'],
+  ])(
+    'resolves an inherited %s one-shot for provider %s',
+    async (authMethod, expected) => {
+      const resolver = fakeProviderEnvResolver((scope) => ({
+        providerId: scope.providerId,
+        scopeKind: scope.kind,
+        vars: {},
+      }));
+      const h = makeRunner({
+        providerEnvResolver: resolver,
+        authEnvProvider: {
+          resolveActiveAuth: () => ({ authMethod, providerId: 'anthropic' }),
+        },
+      });
+
+      await h.runner.runOneShot({
+        mode: 'oneShot',
+        cwd: '/work/project',
+        model: 'claude-sonnet-4-20250514',
+        prompt: 'hi',
+        mcpServerRunning: true,
+        dispatch: ride('memory-curator', 'curator'),
+      });
+
+      expect(resolver.scopes).toEqual([
+        { kind: 'one-shot', providerId: expected },
+      ]);
+    },
+  );
+
+  // An override that names no provider is self-contained: its env is what the
+  // child must run with. The stand-in resolver here behaves like the real
+  // one, which never sees the override and answers from the STORED
+  // credentials of the provider id it is asked for.
+  describe('an override that names no provider', () => {
+    const storedOnly = () =>
+      fakeProviderEnvResolver((scope) => ({
+        providerId: scope.providerId,
+        scopeKind: scope.kind,
+        vars: { ANTHROPIC_API_KEY: 'stored-key' },
+      }));
+    const childEnv = async (
+      env: Record<string, string>,
+      authMethod: string,
+    ): Promise<{ env: Record<string, string | undefined>; scopes: number }> => {
+      const resolver = storedOnly();
+      const h = makeRunner({
+        providerEnvResolver: resolver,
+        authEnvProvider: {
+          resolveActiveAuth: () => ({ authMethod, providerId: 'anthropic' }),
+        },
+      });
+      await h.runner.runOneShot({
+        mode: 'oneShot',
+        cwd: '/work/project',
+        model: 'claude-sonnet-4-20250514',
+        prompt: 'hi',
+        mcpServerRunning: true,
+        auth: { env: env as AuthEnv },
+        dispatch: ride('memory-curator', 'curator'),
+      });
+      const options = h.queryFn.mock.calls[0][0].options;
+      return {
+        env: options.env as Record<string, string | undefined>,
+        scopes: resolver.scopes.length,
+      };
+    };
+
+    it.each(['claudeCli', 'apiKey'])(
+      'runs a draft key probe with the draft key, not the stored one (active: %s)',
+      async (authMethod) => {
+        const child = await childEnv({ ANTHROPIC_API_KEY: 'draft-key' }, authMethod);
+        expect(child.env['ANTHROPIC_API_KEY']).toBe('draft-key');
+        expect(child.scopes).toBe(0);
+      },
+    );
+
+    it('runs a draft endpoint with its own base URL and token', async () => {
+      const child = await childEnv(
+        {
+          ANTHROPIC_BASE_URL: 'https://draft.example/v1',
+          ANTHROPIC_AUTH_TOKEN: 'draft-token',
+          ANTHROPIC_API_KEY: '',
+        },
+        'apiKey',
+      );
+      expect(child.env['ANTHROPIC_BASE_URL']).toBe('https://draft.example/v1');
+      expect(child.env['ANTHROPIC_AUTH_TOKEN']).toBe('draft-token');
+      expect(child.env['ANTHROPIC_API_KEY']).not.toBe('stored-key');
+    });
+
+    it('takes only provider variables from an override that copies the host env', async () => {
+      const child = await childEnv(
+        {
+          ANTHROPIC_API_KEY: 'draft-key',
+          PTAH_SPEC_STALE_HOST_VALUE: 'from-the-override-copy',
+        },
+        'apiKey',
+      );
+      expect(child.env['ANTHROPIC_API_KEY']).toBe('draft-key');
+      expect(child.env['PTAH_SPEC_STALE_HOST_VALUE']).toBeUndefined();
+    });
+
+    it('runs a blank (Claude CLI) override without the stored key', async () => {
+      const child = await childEnv({ ANTHROPIC_API_KEY: '' }, 'apiKey');
+      expect(child.env['ANTHROPIC_API_KEY']).not.toBe('stored-key');
+      expect(child.scopes).toBe(0);
+    });
+  });
+
+  // A workspace snapshot (harness, background roles) names a Claude CLI
+  // login as `anthropic` with its credential slots blanked.
+  it.each([
+    ['a blanked CLI snapshot', { ANTHROPIC_API_KEY: '' }, 'claudeCli'],
+    ['a direct API key', { ANTHROPIC_API_KEY: 'key-direct' }, 'anthropic'],
+  ])(
+    'resolves an explicit anthropic override with %s for provider %s',
+    async (_label, env, expected) => {
+      const resolver = fakeProviderEnvResolver((scope) => ({
+        providerId: scope.providerId,
+        scopeKind: scope.kind,
+        vars: {},
+      }));
+      const h = makeRunner({ providerEnvResolver: resolver });
+
+      await h.runner.runOneShot({
+        mode: 'oneShot',
+        cwd: '/work/project',
+        model: 'claude-sonnet-4-20250514',
+        prompt: 'hi',
+        mcpServerRunning: true,
+        auth: { env: env as AuthEnv, providerId: 'anthropic' },
+        dispatch: ride('memory-curator', 'curator'),
+      });
+
+      expect(resolver.scopes).toEqual([
+        { kind: 'one-shot', providerId: expected },
+      ]);
+    },
+  );
 
   it("resolves the model against the one-shot's own resolution, not the global carrier (review #4)", async () => {
     const resolver = fakeProviderEnvResolver(() => ({

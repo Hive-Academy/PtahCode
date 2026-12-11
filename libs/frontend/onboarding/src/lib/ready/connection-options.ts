@@ -5,14 +5,6 @@ import {
   type CliManualCommand,
   type CliSetupProviderId,
 } from '@ptah-extension/shared';
-import {
-  Bot,
-  Code,
-  Github,
-  Orbit,
-  Terminal,
-  type LucideIconData,
-} from 'lucide-angular';
 import type { ProviderKind } from './provider-readiness.derive';
 
 /** One copyable install command inside an install guide. */
@@ -52,7 +44,6 @@ export interface ConnectionOption {
   readonly description: string;
   /** The terminal command Ptah looks for. */
   readonly commandName: string;
-  readonly icon: LucideIconData;
   /** `data-testid` of the detail card. */
   readonly panelTestId: string;
   readonly install: ConnectionInstallGuide;
@@ -61,10 +52,12 @@ export interface ConnectionOption {
 /** Whether a card is the saved main connection, another option, or neither is known. */
 export type ConnectionRole = 'main' | 'information' | 'neutral';
 
-/** What the catalog does not hold: the card's look and the dialog's wording. */
+/**
+ * What the catalog does not hold: the card's wording and the dialog's wording.
+ * The logo comes from the provider id (`ptah-provider-mark`).
+ */
 interface OptionPresentation {
   readonly description: string;
-  readonly icon: LucideIconData;
   readonly panelTestId: string;
   readonly intro: string;
   readonly tablistLabel: string;
@@ -76,7 +69,6 @@ interface OptionPresentation {
 const PRESENTATION: Record<CliSetupProviderId, OptionPresentation> = {
   'claude-cli': {
     description: "Anthropic's coding agent",
-    icon: Terminal,
     panelTestId: 'ready-claude-panel',
     intro:
       'Open a terminal, paste the command for your system, press Enter. The installer prints nothing while it downloads. When the prompt returns, press Re-check.',
@@ -85,7 +77,6 @@ const PRESENTATION: Record<CliSetupProviderId, OptionPresentation> = {
   },
   'openai-codex': {
     description: "OpenAI's coding agent",
-    icon: Code,
     panelTestId: 'ready-codex-panel',
     intro:
       'Open a terminal, paste the command for your system or the tool you use, press Enter. When the prompt returns, press Re-check.',
@@ -94,7 +85,6 @@ const PRESENTATION: Record<CliSetupProviderId, OptionPresentation> = {
   },
   'antigravity-cli': {
     description: "Google's coding agent",
-    icon: Orbit,
     panelTestId: 'ready-antigravity-panel',
     intro:
       'Open a terminal, paste the command for your system, press Enter. Then run agy once to sign in with your Google account. When the prompt returns, press Re-check.',
@@ -104,7 +94,6 @@ const PRESENTATION: Record<CliSetupProviderId, OptionPresentation> = {
   },
   'copilot-cli': {
     description: "GitHub's coding agent",
-    icon: Github,
     panelTestId: 'ready-copilot-panel',
     intro:
       'Open a terminal, paste the command for your system or the tool you use, press Enter. Then run copilot once and type /login to sign in. When the prompt returns, press Re-check.',
@@ -114,7 +103,6 @@ const PRESENTATION: Record<CliSetupProviderId, OptionPresentation> = {
   },
   'kimi-cli': {
     description: "Moonshot AI's coding agent",
-    icon: Bot,
     panelTestId: 'ready-kimi-panel',
     intro:
       'Open a terminal, paste the command for your system, press Enter. Then run kimi once and type /login to sign in. When the prompt returns, press Re-check.',
@@ -187,7 +175,6 @@ function buildOption(id: CliSetupProviderId): ConnectionOption {
     name: entry.displayName,
     description: look.description,
     commandName: entry.startCommand,
-    icon: look.icon,
     panelTestId: look.panelTestId,
     install: {
       title: `Install ${entry.displayName}`,

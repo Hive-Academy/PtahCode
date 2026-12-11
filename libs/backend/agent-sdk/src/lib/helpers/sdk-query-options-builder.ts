@@ -290,7 +290,7 @@ export function getActiveProviderId(authEnv: AuthEnv): string | null {
  * `ANTHROPIC_API_KEY = ''` to clear it rather than deleting the key, so a
  * presence check on the key alone would read a cleared slot as a credential.
  */
-function hasApiCredential(authEnv: AuthEnv): boolean {
+export function hasApiCredential(authEnv: AuthEnv): boolean {
   return Boolean(
     authEnv.ANTHROPIC_API_KEY?.trim() || authEnv.ANTHROPIC_AUTH_TOKEN?.trim(),
   );
@@ -320,6 +320,27 @@ export function authEnvProviderId(authEnv: AuthEnv): string {
     getActiveProviderId(authEnv) ??
     (hasApiCredential(authEnv) ? ANTHROPIC_DIRECT_PROVIDER_ID : 'claudeCli')
   );
+}
+
+/**
+ * The provider id an `AuthScope` is built from, given the declared active
+ * auth (`IAuthEnvProvider.resolveActiveAuth[ForPath]`).
+ *
+ * The active-auth reader names BOTH `apiKey` and `claudeCli` as the direct
+ * Anthropic provider (`anthropic`): they share a catalogue. The per-scope env
+ * resolver tells them apart by provider id alone, and reads `anthropic` as
+ * "inject the stored API key". Passing `providerId` straight through
+ * therefore made a Claude CLI login fail with "Anthropic API key is not
+ * configured" when no key was stored, and bill a stored key instead of the
+ * CLI subscription when one was. A `claudeCli` auth method must reach the
+ * resolver as `claudeCli`, which resolves to an empty env so the child
+ * authenticates from the CLI's own credential store.
+ */
+export function authScopeProviderId(active: {
+  authMethod: string;
+  providerId: string;
+}): string {
+  return active.authMethod === 'claudeCli' ? 'claudeCli' : active.providerId;
 }
 
 /**
@@ -1479,10 +1500,13 @@ export class SdkQueryOptionsBuilder {
         kind: 'chat-session',
         sessionId: String(sessionId),
         workspacePath: sessionConfig.projectPath,
-        providerId:
-          this.authEnvProvider?.resolveActiveAuthForPath(
-            sessionConfig.projectPath,
-          ).providerId ?? authEnvProviderId(authEnvOverride ?? {}),
+        providerId: this.authEnvProvider
+          ? authScopeProviderId(
+              this.authEnvProvider.resolveActiveAuthForPath(
+                sessionConfig.projectPath,
+              ),
+            )
+          : authEnvProviderId(authEnvOverride ?? {}),
       };
       resolvedProviderEnv = await this.providerEnvResolver.resolve(chatScope);
     }

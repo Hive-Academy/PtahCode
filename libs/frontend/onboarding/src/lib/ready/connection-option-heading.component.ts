@@ -3,18 +3,18 @@ import {
   Component,
   input,
 } from '@angular/core';
-import { LucideAngularModule } from 'lucide-angular';
+import { ProviderMarkComponent } from '@ptah-extension/ui';
 import type { ConnectionOption, ConnectionRole } from './connection-options';
 
 /**
- * The icon, name, description and role badge of one connection option. The
+ * The vendor logo, name, description and role badge of one connection option. The
  * radio card and the detail card both render it, so every provider reads the
  * same way in both places. Phrasing content only: it sits inside a `<label>`.
  */
 @Component({
   selector: 'ptah-connection-option-heading',
   standalone: true,
-  imports: [LucideAngularModule],
+  imports: [ProviderMarkComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'flex min-w-0 flex-1 items-start gap-[var(--ptah-gap-heading)]' },
   template: `
@@ -23,7 +23,11 @@ import type { ConnectionOption, ConnectionRole } from './connection-options';
       data-glass-surface="tile"
       aria-hidden="true"
     >
-      <lucide-angular [img]="option().icon" class="size-5" aria-hidden="true" />
+      <ptah-provider-mark
+        [providerId]="option().id"
+        fallback="Terminal"
+        data-testid="connection-option-mark"
+      />
     </span>
     <span class="min-w-0 flex-1">
       <span
