@@ -175,6 +175,25 @@ export function explicitOneShotProviderId(
 }
 
 /**
+ * The provider id of a one-shot that names no provider of its own, from the
+ * active auth.
+ *
+ * A Claude CLI login resolves as `claudeCli` (see `authScopeProviderId`),
+ * with one exception: an override that carries an API credential but no
+ * provider id (the Anthropic draft-key probe of the setup wizard). That
+ * one-shot is about a key, so it must not be answered by the CLI login: it
+ * keeps the active provider id, as it did before the `claudeCli` mapping.
+ */
+export function inheritedOneShotProviderId(
+  active: { authMethod: string; providerId: string },
+  auth: OneShotAuthOverride | undefined,
+): string {
+  return auth && hasApiCredential(auth.env)
+    ? active.providerId
+    : authScopeProviderId(active);
+}
+
+/**
  * Which tools a one-shot's model may call.
  *
  * - `'claude-code'` (the default): the Claude Code tool preset plus the MCP
@@ -745,7 +764,10 @@ export class SdkQueryRunner {
     const providerId =
       explicitOneShotProviderId(input.auth) ??
       (this.authEnvProvider
-        ? authScopeProviderId(this.authEnvProvider.resolveActiveAuth())
+        ? inheritedOneShotProviderId(
+            this.authEnvProvider.resolveActiveAuth(),
+            input.auth,
+          )
         : authEnvProviderId(input.auth?.env ?? {}));
     const oneShotScope: AuthScope = { kind: 'one-shot', providerId };
     return this.providerEnvResolver.resolve(oneShotScope);
