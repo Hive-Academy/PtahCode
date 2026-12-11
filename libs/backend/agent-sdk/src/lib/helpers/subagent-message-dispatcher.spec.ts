@@ -180,12 +180,74 @@ describe('SubagentMessageDispatcher.sendToSubagent — Fix 3', () => {
 });
 
 // ---------------------------------------------------------------------------
-// sendToSubagent — SEND_TIMEOUT bound on a push that never settles
+// sendToSubagent — acceptance is the SDK READING the message (TASK_2026_2419)
 //
-// `streamInput` resolves only when the CLI reads the message off its input
-// channel. A stalled transport never reads, so the push never settles and the
-// RPC handler blocks (measured 180 018 ms on 2026-08-31). The push is bounded
-// by SUBAGENT_SEND_TIMEOUT_MS and reports a typed SEND_TIMEOUT instead.
+// The promise `Query.streamInput()` returns is not a delivery receipt: with
+// bidirectional needs (always, for a Ptah session) the SDK awaits the run end
+// after writing, so it cannot settle while the parent turn is running — which
+// is exactly when a user steers a running subagent. A delivered steer was
+// still reported as SEND_TIMEOUT. The push now resolves when the SDK comes
+// back for a next message, and the input stream is never completed so the SDK
+// cannot follow it with `transport.endInput()`.
+// ---------------------------------------------------------------------------
+
+describe('SubagentMessageDispatcher.sendToSubagent — input-stream contract', () => {
+  /** Drive the generator by hand so the test controls each read. */
+  function manualReader(): {
+    streamInput: jest.Mock;
+    next: () => Promise<IteratorResult<unknown>>;
+  } {
+    let iterator: AsyncIterator<unknown> | undefined;
+    const streamInput = jest.fn(async (iter: AsyncIterable<unknown>) => {
+      iterator = iter[Symbol.asyncIterator]();
+      await iterator.next();
+    });
+    return {
+      streamInput,
+      next: () => {
+        if (!iterator) throw new Error('streamInput was never called');
+        return iterator.next();
+      },
+    };
+  }
+
+  it('resolves once the SDK reads the message, without waiting for the run to end', async () => {
+    // Mirrors the real SDK: it reads the message, writes it, comes back for
+    // the next one, and its own promise stays pending until the run ends.
+    const streamInput = jest.fn(async (iter: AsyncIterable<unknown>) => {
+      const iterator = iter[Symbol.asyncIterator]();
+      await iterator.next();
+      await iterator.next();
+    });
+    const dispatcher = buildDispatcher(makeLifecycleWithQuery({ streamInput }));
+
+    await expect(
+      dispatcher.sendToSubagent('sess-read', 'toolu_live', 'are you there?'),
+    ).resolves.toBeUndefined();
+  });
+
+  it('never completes the input stream, so the SDK cannot end the CLI stdin', async () => {
+    const { streamInput, next } = manualReader();
+    const dispatcher = buildDispatcher(makeLifecycleWithQuery({ streamInput }));
+
+    await dispatcher.sendToSubagent('sess-open', 'toolu_live', 'hello');
+
+    const settled = jest.fn();
+    void next().then(settled);
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(settled).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// sendToSubagent — SEND_TIMEOUT bound on a push the SDK never reads
+//
+// A stalled transport never reads the input stream, so nothing acknowledges
+// the push and the RPC handler blocks (measured 180 018 ms on 2026-08-31).
+// The push is bounded by SUBAGENT_SEND_TIMEOUT_MS and reports a typed
+// SEND_TIMEOUT instead.
 // ---------------------------------------------------------------------------
 
 describe('SubagentMessageDispatcher.sendToSubagent — send timeout', () => {
@@ -311,6 +373,18 @@ describe('SubagentMessageDispatcher.pushParentMessage', () => {
     expect(consumed[1].origin).toEqual({ kind: 'coordinator' });
     expect(consumed[1].priority).toBe('later');
     expect(consumed[1].parent_tool_use_id).toBeNull();
+  });
+
+  it('passes through the explicit peer origin with parent-message priority', async () => {
+    const { streamInput, consumed } = recordingQuery(Promise.resolve());
+    const dispatcher = buildDispatcher(makeLifecycleWithQuery({ streamInput }));
+    const origin = { kind: 'peer', from: 'lane-1', name: 'Lane one' } as const;
+
+    await dispatcher.pushParentMessage('sess-peer', 'handoff', origin);
+
+    expect(consumed).toEqual([
+      expect.objectContaining({ origin, priority: 'later', parent_tool_use_id: null }),
+    ]);
   });
 
   it('throws SESSION_NOT_FOUND when the session is not active', async () => {

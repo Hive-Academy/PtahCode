@@ -336,3 +336,102 @@ describe('CodexLoginService', () => {
     expect(requests).toHaveLength(1);
   });
 });
+
+describe('CodexLoginService API-key sign-in', () => {
+  const home = '/test/codex-home';
+  const apiKey = 'private-codex-key';
+
+  type LoginResult =
+    | { readonly ok: true }
+    | { readonly ok: false; readonly stage: 'start' | 'home' | 'request' };
+
+  function makeService(withClient = true) {
+    const clearCache = jest.fn();
+    const onSignedIn = jest.fn();
+    const apiKeyLogin = {
+      loginWithApiKey: jest.fn<Promise<LoginResult>, [string, string]>(
+        async () => ({ ok: true }),
+      ),
+      logout: jest.fn<Promise<LoginResult>, [string]>(async () => ({
+        ok: true,
+      })),
+    };
+    const service = new CodexLoginService({
+      onSignedIn,
+      selection: jest.fn(async () => selection),
+      codexAuth: {
+        clearCache,
+        getSignInOutcome: jest.fn(async () => 'signed-in' as const),
+      },
+      spawner: { spawnProcess: jest.fn() },
+      userInteraction: { openExternal: jest.fn(async () => true) },
+      logger: { info: jest.fn(), warn: jest.fn() },
+      platform: 'linux',
+      ...(withClient && { apiKeyLogin }),
+    });
+    return { service, clearCache, onSignedIn, apiKeyLogin };
+  }
+
+  it.each(['loginWithApiKey', 'logout'] as const)(
+    '%s reports unavailable without an API-key login client',
+    async (method) => {
+      const h = makeService(false);
+      const result =
+        method === 'logout'
+          ? await h.service.logout(home)
+          : await h.service.loginWithApiKey(home, apiKey);
+
+      expect(result).toEqual({
+        success: false,
+        error: 'Codex API-key sign-in is unavailable.',
+      });
+      expect(h.clearCache).not.toHaveBeenCalled();
+      expect(h.onSignedIn).not.toHaveBeenCalled();
+    },
+  );
+
+  it('loginWithApiKey delegates, clears the auth cache and reports sign-in on the home', async () => {
+    const h = makeService();
+
+    await expect(h.service.loginWithApiKey(home, apiKey)).resolves.toEqual({
+      success: true,
+    });
+
+    expect(h.apiKeyLogin.loginWithApiKey).toHaveBeenCalledWith(home, apiKey);
+    expect(h.clearCache).toHaveBeenCalledTimes(1);
+    expect(h.clearCache).toHaveBeenCalledWith();
+    expect(h.onSignedIn).toHaveBeenCalledWith(home);
+  });
+
+  it('logout delegates and clears the auth cache without reporting sign-in', async () => {
+    const h = makeService();
+
+    await expect(h.service.logout(home)).resolves.toEqual({ success: true });
+
+    expect(h.apiKeyLogin.logout).toHaveBeenCalledWith(home);
+    expect(h.clearCache).toHaveBeenCalledTimes(1);
+    expect(h.onSignedIn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['start', 'Could not start the Codex App Server to send the key.'],
+    ['home', 'The Codex App Server opened a different Codex home than requested.'],
+    ['request', 'Codex rejected the request.'],
+  ] as const)(
+    'maps the %s failure stage to fixed copy for login and logout',
+    async (stage, error) => {
+      const h = makeService();
+      h.apiKeyLogin.loginWithApiKey.mockResolvedValueOnce({ ok: false, stage });
+      h.apiKeyLogin.logout.mockResolvedValueOnce({ ok: false, stage });
+
+      const login = await h.service.loginWithApiKey(home, apiKey);
+      const logout = await h.service.logout(home);
+
+      expect(login).toEqual({ success: false, error });
+      expect(logout).toEqual({ success: false, error });
+      expect(JSON.stringify(login)).not.toContain(apiKey);
+      expect(h.clearCache).not.toHaveBeenCalled();
+      expect(h.onSignedIn).not.toHaveBeenCalled();
+    },
+  );
+});

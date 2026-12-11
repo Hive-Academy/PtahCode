@@ -11,17 +11,27 @@ import {
   viewChild,
 } from '@angular/core';
 import { DOCUMENT } from '@angular/common';
-import { NativeDrawerComponent, PtahButtonDirective } from '@ptah-extension/ui';
+import {
+  NativeDrawerComponent,
+  PtahButtonDirective,
+  PtahRelativeTimeComponent,
+} from '@ptah-extension/ui';
 import {
   SPEC_ROOT,
+  TASK_PR_SKIP_REASONS,
   type ExcludedTaskFolder,
+  type TaskPrSkipReason,
   type TaskStatus,
   type TasksSweepResult,
 } from '@ptah-extension/shared';
 import {
   TASK_STATUS_LABELS,
   taskExclusionReasonLabel,
+  taskPrSkipReasonLabel,
+  taskPrSkipReasonSentence,
 } from '../task-presentation';
+import type { TaskHygieneState } from '../services/tasks-store.service';
+import { TaskDoctorBatchDialogComponent } from './task-doctor-batch-dialog.component';
 
 const FOCUSABLE = 'button:not([disabled])';
 
@@ -214,6 +224,21 @@ export class TaskSweepDialogComponent {
   }
 }
 
+/** One pull-request check skip reason with its count and copy. */
+interface PrSkipRow {
+  readonly reason: TaskPrSkipReason;
+  readonly count: number;
+  readonly label: string;
+  readonly sentence: string;
+}
+
+/** `HH:mm` in local time, zero-padded, independent of the locale. */
+function clockTime(ms: number): string {
+  const at = new Date(ms);
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return `${pad(at.getHours())}:${pad(at.getMinutes())}`;
+}
+
 /** One excluded folder plus the sentence explaining its typed reason. */
 interface ExcludedFolderRow extends ExcludedTaskFolder {
   readonly reasonLabel: string;
@@ -222,8 +247,13 @@ interface ExcludedFolderRow extends ExcludedTaskFolder {
 /**
  * TaskMaintenanceDialogComponent
  *
- * The maintenance surfaces the Manage menu opens: the retention-sweep dialog
- * and the excluded-folders drawer.
+ * The maintenance surfaces the Manage menu opens: the retention-sweep dialog,
+ * the doctor batch dialog ("Review stale tasks…") and the excluded-folders
+ * drawer.
+ *
+ * The drawer also carries the pull-request check block (0a.7): how many tasks
+ * the last reconcile scan skipped, per reason, and when it ran. Zero counts
+ * stay visible so the layout is stable; no scan yet says so in words.
  *
  * The drawer lists EVERY skipped folder by name with its typed reason. A count
  * alone tells a user that folders vanished without telling them which, or why.
@@ -234,7 +264,9 @@ interface ExcludedFolderRow extends ExcludedTaskFolder {
   imports: [
     PtahButtonDirective,
     NativeDrawerComponent,
+    PtahRelativeTimeComponent,
     TaskSweepDialogComponent,
+    TaskDoctorBatchDialogComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -245,6 +277,17 @@ interface ExcludedFolderRow extends ExcludedTaskFolder {
         [sweeping]="sweeping()"
         (closed)="sweepClosed.emit()"
         (confirmed)="sweepConfirmed.emit()"
+      />
+    }
+
+    @if (hygiene(); as state) {
+      <ptah-task-doctor-batch-dialog
+        [state]="state"
+        (closed)="hygieneClosed.emit()"
+        (applied)="hygieneApplied.emit($event)"
+        (undo)="hygieneUndo.emit($event)"
+        (viewChanges)="hygieneDiff.emit($event)"
+        (rescan)="hygieneRescan.emit()"
       />
     }
 
@@ -264,6 +307,88 @@ interface ExcludedFolderRow extends ExcludedTaskFolder {
           reach the board.
         </p>
       </div>
+
+      <section
+        class="mb-4 flex flex-col gap-2"
+        aria-labelledby="tasks-pr-check-title"
+        data-testid="tasks-pr-check"
+      >
+        <h3
+          id="tasks-pr-check-title"
+          class="text-sm font-semibold text-base-content"
+        >
+          Pull-request check
+        </h3>
+        @if (prScanPending()) {
+          <p
+            class="text-xs text-base-content-muted"
+            role="status"
+            data-testid="tasks-pr-check-loading"
+          >
+            Reading the pull-request check status…
+          </p>
+        } @else if (prScanError(); as message) {
+          <p
+            class="text-xs text-base-content-muted"
+            data-testid="tasks-pr-check-error"
+          >
+            The pull-request check status could not be read ({{ message }}).
+          </p>
+        } @else if (prLastScanAt() === null || prSkipCounts() === null) {
+          <p
+            class="text-xs text-base-content-muted"
+            data-testid="tasks-pr-check-never"
+          >
+            The pull-request check has not run since the app started. It runs
+            after the next reindex.
+          </p>
+        } @else if (prSkippedTotal() === 0) {
+          <p
+            class="text-xs text-base-content-muted"
+            data-testid="tasks-pr-check-clean"
+          >
+            Every open task was checked. Last check {{ prLastScanTime() }}.
+          </p>
+        } @else {
+          <p
+            class="text-xs text-base-content-muted"
+            data-testid="tasks-pr-check-summary"
+          >
+            Last check {{ prLastScanTime() }}
+            @if (prLastScanAt(); as at) {
+              (<ptah-relative-time [value]="at" />)
+            }
+            . These tasks were not checked for a merged pull request.
+          </p>
+        }
+        @if (prSkipRows().length > 0) {
+          <dl class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            @for (row of prSkipRows(); track row.reason) {
+              <div
+                class="flex flex-col gap-1 rounded-box border border-surface-border bg-surface-2 px-3 py-2"
+                [attr.data-testid]="'tasks-pr-skip-' + row.reason"
+              >
+                <dt class="flex items-baseline justify-between gap-2">
+                  <span class="text-xs font-semibold text-base-content">{{
+                    row.label
+                  }}</span>
+                  <span
+                    class="font-mono text-sm tabular-nums text-base-content"
+                    data-testid="tasks-pr-skip-count"
+                    >{{ row.count }}</span
+                  >
+                </dt>
+                <dd class="text-xs text-base-content-muted">
+                  {{ row.sentence }}
+                </dd>
+                <dd class="font-mono text-[10px] text-base-content-muted">
+                  {{ row.reason }}
+                </dd>
+              </div>
+            }
+          </dl>
+        }
+      </section>
 
       @if (rows().length > 0) {
         <ul class="flex flex-col gap-2" data-testid="tasks-excluded-list">
@@ -315,17 +440,56 @@ export class TaskMaintenanceDialogComponent {
   public readonly sweep = input<TasksSweepResult | null>(null);
   public readonly sweepDays = input(7);
   public readonly sweeping = input(false);
+  /** The doctor batch session; `null` keeps its dialog closed. */
+  public readonly hygiene = input<TaskHygieneState | null>(null);
   public readonly exclusionsOpen = input(false);
   public readonly excludedCount = input(0);
   public readonly excludedFolders = input<readonly ExcludedTaskFolder[]>([]);
   /** The host reported a count but no names (pre-contract host). */
   public readonly namesUnavailable = input(false);
+  /** Last PR reconcile scan's skip counts per reason; `null` = never scanned. */
+  public readonly prSkipCounts = input<Readonly<
+    Record<TaskPrSkipReason, number>
+  > | null>(null);
+  /** Epoch ms of the last PR reconcile scan; `null` = never scanned. */
+  public readonly prLastScanAt = input<number | null>(null);
+  /** Why the scan status could not be read; `null` when it was (or is pending). */
+  public readonly prScanError = input<string | null>(null);
+  /** A scan status request is in flight; `null` status does not mean "never". */
+  public readonly prScanPending = input(false);
 
   public readonly sweepClosed = output<void>();
   public readonly sweepConfirmed = output<void>();
+  public readonly hygieneClosed = output<void>();
+  public readonly hygieneApplied = output<readonly string[]>();
+  public readonly hygieneUndo = output<string>();
+  public readonly hygieneDiff = output<string>();
+  public readonly hygieneRescan = output<void>();
   public readonly exclusionsClosed = output<void>();
 
   protected readonly specRoot = SPEC_ROOT;
+
+  /** One row per known reason, zeros included; empty when never scanned. */
+  protected readonly prSkipRows = computed<readonly PrSkipRow[]>(() => {
+    const counts = this.prSkipCounts();
+    if (counts === null || this.prLastScanAt() === null) return [];
+    if (this.prScanError() !== null || this.prScanPending()) return [];
+    return TASK_PR_SKIP_REASONS.map((reason) => ({
+      reason,
+      count: counts[reason] ?? 0,
+      label: taskPrSkipReasonLabel(reason),
+      sentence: taskPrSkipReasonSentence(reason),
+    }));
+  });
+
+  protected readonly prSkippedTotal = computed(() =>
+    this.prSkipRows().reduce((sum, row) => sum + row.count, 0),
+  );
+
+  protected readonly prLastScanTime = computed(() => {
+    const at = this.prLastScanAt();
+    return at === null ? '' : clockTime(at);
+  });
 
   protected readonly rows = computed<readonly ExcludedFolderRow[]>(() =>
     this.excludedFolders().map((folder) => ({

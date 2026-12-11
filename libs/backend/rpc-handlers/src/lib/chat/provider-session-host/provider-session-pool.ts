@@ -65,6 +65,8 @@ export interface ProviderSessionPoolRequest {
   readonly nativeSessionId?: string;
   /** False: the session attaches no Ptah MCP, so no credential is minted. */
   readonly ptahMcp?: boolean;
+  /** Main chat must not open a tool-less process when Ptah MCP was requested. */
+  readonly requirePtahMcp?: boolean;
   /** Bound into the credential; `apps` limits the caller to the Apps tools. */
   readonly toolProfile?: McpCallerToolProfile;
   /**
@@ -140,6 +142,8 @@ interface PoolEntry {
   readonly session: ProviderSession;
   readonly method: 'new' | 'resume' | 'load';
   readonly initialPermission: ProviderSessionOpenRequest['policy']['permission'];
+  /** What this process actually received, which may differ from requested options. */
+  readonly ptahAttached: boolean;
   /** Revoke key of this process's MCP credential; unique per open. */
   readonly credentialSubject: string;
   /** The open options it started with (`ProviderSessionPoolRequest.openOptionsKey`). */
@@ -193,7 +197,10 @@ export class ProviderSessionPool {
   ): Promise<ProviderSession> {
     return this.withLock(sessionId, async () => {
       const live = this.entries.get(sessionId);
-      if (live && !mustReopen(live, request)) return this.touch(live).session;
+      if (live && request.requirePtahMcp && !live.ptahAttached && live.session.isTurnRunning())
+        throw new ProviderSessionChatAdapterError('unavailable', 'mcp-attachment');
+      if (live && (!request.requirePtahMcp || live.ptahAttached) && !mustReopen(live, request))
+        return this.touch(live).session;
       // The runtime is checked before the close: an unbound profile keeps
       // the live entry rather than leaving the tab with nothing.
       const runtime = this.runtimeOf(request.profile, 'acquire');
@@ -369,6 +376,10 @@ export class ProviderSessionPool {
         ),
         signal,
       );
+      const ptahAttached = openRequest.mcp.some((server) => server.name === 'ptah');
+      if (request.requirePtahMcp && !ptahAttached) {
+        throw new ProviderSessionChatAdapterError('unavailable', 'mcp-attachment');
+      }
       await this.reserveSlot();
       reserved = true;
       opening = Promise.resolve().then(() =>
@@ -383,6 +394,7 @@ export class ProviderSessionPool {
         session,
         method: attach?.method ?? 'new',
         initialPermission: openRequest.policy.permission,
+        ptahAttached,
         credentialSubject,
         openOptionsKey: request.openOptionsKey,
         row,

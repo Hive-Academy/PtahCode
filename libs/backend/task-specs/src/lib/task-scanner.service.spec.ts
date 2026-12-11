@@ -81,6 +81,20 @@ describe('TaskScannerService', () => {
     expect(result).toEqual({ tasks: [], excluded: [], specsDirExists: false });
   });
 
+  it('flags an existing .ptah/specs that cannot be enumerated or checked as unreadable', async () => {
+    const fs = createMockFileSystemProvider();
+    await fs.writeFile(carrier('TASK_2026_001'), validTask('TASK_2026_001'));
+    const scanner = new TaskScannerService(fs, makeLogger());
+    jest.spyOn(fs, 'readDirectory').mockRejectedValueOnce(new Error('EACCES'));
+    expect(await scanner.scan(ROOT)).toEqual({
+      tasks: [], excluded: [], specsDirExists: true, specsDirUnreadable: true,
+    });
+    jest.spyOn(fs, 'exists').mockRejectedValueOnce(new Error('EIO'));
+    expect(await scanner.scan(ROOT)).toEqual({
+      tasks: [], excluded: [], specsDirExists: false, specsDirUnreadable: true,
+    });
+  });
+
   it('classifies a mixed tree into included tasks and typed exclusions', async () => {
     const fs = createMockFileSystemProvider();
     await fs.writeFile(carrier('TASK_2026_001'), validTask('TASK_2026_001'));

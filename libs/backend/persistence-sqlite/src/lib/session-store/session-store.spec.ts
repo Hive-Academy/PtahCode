@@ -167,6 +167,81 @@ describeDb('SessionStoreDatabase', () => {
     store.close();
   });
 
+  it('creates the S0012 import status table and nullable live coverage columns on a fresh store', async () => {
+    const store = new SessionStoreDatabase(path.join(dir, 'fresh.sqlite'), logger, openDb);
+    const db = await store.ready();
+    const status = db.prepare('PRAGMA table_info(usage_import_status)').all() as { name: string; notnull: number; pk: number }[];
+    expect(status.map((column) => column.name)).toEqual([
+      'source_id', 'state', 'window_start_ms', 'first_pass_started_at_ms', 'caught_up_at_ms',
+      'last_pass_at_ms', 'last_error', 'malformed_records', 'skipped_records', 'updated_at_ms',
+    ]);
+    expect(status.find((column) => column.name === 'source_id')?.pk).toBe(1);
+    const coverage = db.prepare('PRAGMA table_info(session_usage_coverage)').all() as { name: string; notnull: number }[];
+    expect(coverage).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: 'first_captured_at_ms', notnull: 1 }),
+      expect.objectContaining({ name: 'last_captured_at_ms', notnull: 1 }),
+      expect.objectContaining({ name: 'live_first_captured_at_ms', notnull: 0 }),
+      expect.objectContaining({ name: 'live_last_captured_at_ms', notnull: 0 }),
+    ]));
+    expect(() => db.prepare(`INSERT INTO usage_import_status (source_id, state, updated_at_ms)
+      VALUES ('grok-updates', 'done', 1)`).run()).toThrow();
+    store.close();
+  });
+
+  it('upgrades a populated version 11 store: live-only coverage and native ids from detail_json', async () => {
+    const file = path.join(dir, 'upgrade-v11.sqlite');
+    const oldDb = openDb(file);
+    await new SqliteMigrationRunner(oldDb, logger).applyAll(SESSION_STORE_MIGRATIONS.filter((migration) => migration.version <= 11), { vecExtensionLoaded: false });
+    oldDb.exec(`INSERT INTO sessions
+      (session_id, workspace_key, workspace_path, host, name, created_at, last_active_at,
+       summary_json, detail_json, updated_at, ledger_workspace_key) VALUES
+      ('ps-1', '/ws/a', '/ws/a', 'electron', 'A', 1, 1, '{}',
+        '{"providerSessionThread":{"nativeSessionId":"native-1"}}', 1, '/ws/a'),
+      ('ps-bad', '/ws/a', '/ws/a', 'electron', 'B', 1, 1, '{}', 'not json', 1, '/ws/a'),
+      ('ps-kept', '/ws/a', '/ws/a', 'electron', 'C', 1, 1, '{}',
+        '{"providerSessionThread":{"nativeSessionId":"other"}}', 1, '/ws/a'),
+      ('lane-1', '/ws/a', '/ws/a', 'electron', 'D', 1, 1, '{}',
+        '{"providerSessionThread":{"nativeSessionId":"lane-native"}}', 1, '/ws/a');
+      INSERT INTO session_usage_turns
+        (session_id, producer, run_id, native_thread_id, turn_id, model_id, event_key,
+         occurred_at_ms, provider_id, cost_authority, source, revision, workspace_key, billable) VALUES
+      ('ps-1', 'provider-session', 'r', NULL, 't', 'm', 'live-a', 200, 'grok', 'unpriced', 'live', 1, '/ws/a', 1),
+      ('ps-bad', 'provider-session', 'r', NULL, 't', 'm', 'live-b', 300, 'grok', 'unpriced', 'live', 1, '/ws/a', 1),
+      ('ps-kept', 'provider-session', 'r', 'kept', 't', 'm', 'live-c', 250, 'grok', 'unpriced', 'live', 1, '/ws/a', 1),
+      ('lane-1', 'cli-lane', 'r', NULL, 't', 'm', 'live-d', 150, 'grok', 'unpriced', 'live', 1, NULL, 1),
+      ('lane-1', 'cli-lane', 'r', NULL, 't', 'm', 'live-unbilled', 10, 'grok', 'unpriced', 'live', 1, '/ws/a', 0),
+      ('replay-1', 'transcript-replay', 'r', 'replay-1', 't', 'm', 'replay-a', 50, 'grok', 'unpriced', 'replay', 1, '/ws/a', 1),
+      ('replay-2', 'transcript-replay', 'r', 'replay-2', 't', 'm', 'replay-b', 900, 'grok', 'unpriced', 'replay', 1, '/ws/a', 1),
+      ('replay-3', 'transcript-replay', 'r', 'replay-3', 't', 'm', 'replay-c', 70, 'codex', 'unpriced', 'replay', 1, '/ws/replay-only', 1);
+      INSERT INTO session_usage_coverage (workspace_key, first_captured_at_ms, last_captured_at_ms) VALUES
+      ('/ws/a', 50, 900), ('/ws/replay-only', 70, 70);`);
+    oldDb.close();
+
+    const store = new SessionStoreDatabase(file, logger, openDb);
+    const db = await store.ready();
+    const versions = (db.prepare('SELECT version FROM schema_migrations ORDER BY version').all() as { version: number }[])
+      .map((row) => row.version);
+    expect(versions).toContain(12);
+    expect(db.prepare(`SELECT workspace_key, first_captured_at_ms, last_captured_at_ms,
+      live_first_captured_at_ms, live_last_captured_at_ms FROM session_usage_coverage ORDER BY workspace_key`).all())
+      .toEqual([
+        { workspace_key: '/ws/a', first_captured_at_ms: 50, last_captured_at_ms: 900,
+          live_first_captured_at_ms: 150, live_last_captured_at_ms: 300 },
+        { workspace_key: '/ws/replay-only', first_captured_at_ms: 70, last_captured_at_ms: 70,
+          live_first_captured_at_ms: null, live_last_captured_at_ms: null },
+      ]);
+    expect(db.prepare(`SELECT event_key, native_thread_id FROM session_usage_turns
+      WHERE event_key IN ('live-a', 'live-b', 'live-c', 'live-d') ORDER BY event_key`).all())
+      .toEqual([
+        { event_key: 'live-a', native_thread_id: 'native-1' },
+        { event_key: 'live-b', native_thread_id: null },
+        { event_key: 'live-c', native_thread_id: 'kept' },
+        { event_key: 'live-d', native_thread_id: null },
+      ]);
+    expect(db.prepare('SELECT COUNT(*) AS count FROM usage_import_status').get()).toEqual({ count: 0 });
+    store.close();
+  });
+
   it('is independent of ptah.sqlite: a newer main schema does not block it', async () => {
     const main = openDb(path.join(dir, 'ptah.sqlite'));
     main.exec(
@@ -182,6 +257,28 @@ describeDb('SessionStoreDatabase', () => {
     );
     await expect(store.ready()).resolves.toBeDefined();
     store.close();
+  });
+  it('never reopens after close, also when close races the first open', async () => {
+    const file = path.join(dir, 'sessions.sqlite');
+    const opened: RawDatabase[] = [];
+    const tracking = (dbPath: string) => {
+      const db = openDb(dbPath);
+      opened.push(db as unknown as RawDatabase);
+      return db;
+    };
+    const store = new SessionStoreDatabase(file, logger, tracking);
+    await store.ready();
+    store.close();
+    await expect(store.ready()).rejects.toThrow('Session store is closed');
+    expect(opened).toHaveLength(1);
+
+    const racing = new SessionStoreDatabase(path.join(dir, 'racing.sqlite'), logger, tracking);
+    const pending = racing.ready();
+    racing.close();
+    await expect(pending).rejects.toThrow('Session store is closed');
+    expect(opened).toHaveLength(2);
+    // The connection the racing open made was closed, not kept.
+    expect(() => opened[1].prepare('SELECT 1')).toThrow();
   });
 });
 

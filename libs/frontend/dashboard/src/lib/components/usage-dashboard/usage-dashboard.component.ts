@@ -4,7 +4,8 @@
  * Smart container for the Usage tab of the analytics card (TASK_2026_707
  * PR 2, T3-Code-style): range segmented control (7/30/90 days), refresh, the
  * raw-token-cost summary with provider share rows, the daily stacked bar
- * chart with a cost/tokens toggle, the KPI strip, the full-width cost-quality
+ * chart with a cost/tokens toggle and not-yet-recorded day markers, the
+ * source status notes (actionable list, collapsed notes), the KPI strip, the full-width cost-quality
  * row, the model/day breakdown table and the top sessions table.
  *
  * Data flow: `AnalyticsUsageStore` owns the RPC request, range and
@@ -33,7 +34,6 @@ import {
   formatCompactTokens,
   formatCount,
   formatTableUsd,
-  providerDisplayName,
 } from './usage-formatting';
 import {
   StackedBarChartComponent,
@@ -45,7 +45,11 @@ import { UsageKpiStripComponent } from './usage-kpi-strip.component';
 import { UsageBreakdownTableComponent } from './usage-breakdown-table.component';
 import { UsageCostQualityComponent } from './usage-cost-quality.component';
 import { UsageTopSessionsComponent } from './usage-top-sessions.component';
-import { PtahBadgeDirective, PtahButtonDirective, PtahSectionHeaderComponent, PtahStatePanelComponent, PtahSurfaceDirective } from '@ptah-extension/ui';
+import { UsageWorktreeListComponent } from './usage-worktree-list.component';
+import {
+  PtahBadgeDirective, PtahButtonDirective, PtahSectionHeaderComponent, PtahStatePanelComponent, PtahSurfaceDirective,
+  PtahTooltipDirective,
+} from '@ptah-extension/ui';
 
 @Component({
   selector: 'ptah-usage-dashboard',
@@ -58,12 +62,14 @@ import { PtahBadgeDirective, PtahButtonDirective, PtahSectionHeaderComponent, Pt
     UsageBreakdownTableComponent,
     UsageCostQualityComponent,
     UsageTopSessionsComponent,
+    UsageWorktreeListComponent,
     LucideAngularModule,
     PtahButtonDirective,
     PtahBadgeDirective,
     PtahSectionHeaderComponent,
     PtahStatePanelComponent,
     PtahSurfaceDirective,
+    PtahTooltipDirective,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './usage-dashboard.component.html',
@@ -109,10 +115,13 @@ export class UsageDashboardComponent {
     ),
   );
 
+  /**
+   * Partial-badge tooltip: the actionable sources with their plain reasons.
+   * Informational caveats never reach it, so a healthy state has no badge.
+   */
   protected readonly sourceTip = computed(() =>
-    (this.viewModel()?.sources ?? [])
-      .filter((source) => source.status !== 'complete')
-      .map((source) => `${providerDisplayName(source.sourceId)}: ${source.reason ?? source.status}`)
+    (this.viewModel()?.actionableSources ?? [])
+      .map((note) => `${note.displayName}: ${note.text}`)
       .join('; '),
   );
 
@@ -173,7 +182,12 @@ export class UsageDashboardComponent {
       this.usageStore.workspacePath();
       untracked(() => void this.usageStore.load());
     });
-    inject(DestroyRef).onDestroy(() => this.usageStore.cancelLoad());
+    // While the view is open, `usage:ledgerChanged` re-reads the summary.
+    const detach = this.usageStore.attachView();
+    inject(DestroyRef).onDestroy(() => {
+      detach();
+      this.usageStore.cancelLoad();
+    });
   }
 
   protected retry(): void {

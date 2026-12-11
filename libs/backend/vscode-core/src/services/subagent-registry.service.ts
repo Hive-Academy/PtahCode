@@ -50,6 +50,11 @@ export type SubagentRegistration = Omit<
   | 'lastActivityAt'
 >;
 
+// Keep the registration clock on the stored record so it survives copies and
+// leaves the registry with the record, including during lazy TTL cleanup.
+const registeredAt = Symbol('registeredAt');
+type RegisteredSubagentRecord = SubagentRecord & { [registeredAt]?: number };
+
 /**
  * Subagent Registry Service Implementation (coordinator)
  *
@@ -69,6 +74,7 @@ export type SubagentRegistration = Omit<
  */
 @injectable()
 export class SubagentRegistryService {
+  private readonly backgroundLevels = new Map<string, ReadonlySet<string>>();
   private readonly store: SubagentStateStore;
   private readonly historyRegistrar: SubagentHistoryRegistrar;
 
@@ -109,18 +115,20 @@ export class SubagentRegistryService {
       registration.taskId ??
       this.store.consumePendingTaskId(registration.toolCallId);
 
-    const record: SubagentRecord = {
+    const now = this.store.now();
+    const record: RegisteredSubagentRecord = {
       ...registration,
+      [registeredAt]: now,
       status: isPendingBackground
         ? ('background' as SubagentStatus)
         : ('running' as SubagentStatus),
       ...(isPendingBackground && {
         isBackground: true,
-        backgroundStartedAt: Date.now(),
+        backgroundStartedAt: now,
       }),
       ...(teammateName ? { teammateName } : {}),
       ...(taskId ? { taskId } : {}),
-      lastActivityAt: this.store.now(),
+      lastActivityAt: now,
     };
 
     this.store.set(registration.toolCallId, record);
@@ -921,6 +929,46 @@ export class SubagentRegistryService {
     this.store.holdUnboundStart({ ...start, startedAt: Date.now() });
   }
 
+  /** Complete older background records absent from the parent's local-agent snapshot. */
+  reconcileBackground(
+    parentSessionId: string,
+    liveAgentIds: ReadonlySet<string>,
+    now = this.store.now(),
+  ): string[] {
+    if (!parentSessionId.trim()) return [];
+    this.backgroundLevels.set(parentSessionId, new Set(liveAgentIds));
+    return this.recheckBackground(parentSessionId, now);
+  }
+
+  recheckBackground(parentSessionId: string, now = this.store.now()): string[] {
+    const liveAgentIds = this.backgroundLevels.get(parentSessionId);
+    if (!liveAgentIds) return [];
+    const changed: string[] = [];
+    for (const [toolCallId, record] of this.store.entries()) {
+      if (record.parentSessionId !== parentSessionId || record.status !== 'background') {
+        continue;
+      }
+      const { taskId } = record;
+      if (record.teammateName || record.isCliAgent) {
+        continue;
+      }
+      const graceStartedAt =
+        record.backgroundStartedAt ??
+        (record as RegisteredSubagentRecord)[registeredAt] ??
+        record.startedAt;
+      if (
+        now - graceStartedAt <= 15_000 ||
+        liveAgentIds.has(record.agentId) ||
+        (taskId !== undefined && liveAgentIds.has(taskId))
+      ) {
+        continue;
+      }
+      this.update(toolCallId, { status: 'completed' });
+      changed.push(toolCallId);
+    }
+    return changed;
+  }
+
   /** Check a held foreground start without consuming it. */
   hasHeldUnboundStart(agentId: string, parentSessionId: string): boolean {
     return this.store.getHeldUnboundStarts(agentId).some((held) => held.parentSessionId === parentSessionId);
@@ -1094,15 +1142,16 @@ export class SubagentRegistryService {
     }
 
     const toRemove: string[] = [];
+    let retainsBackground = false;
     for (const [toolCallId, record] of this.store.entries()) {
-      if (
-        record.parentSessionId === parentSessionId &&
-        !record.isBackground &&
-        record.status !== 'background'
-      ) {
+      if (record.parentSessionId !== parentSessionId) continue;
+      if (record.isBackground || record.status === 'background') {
+        retainsBackground = true;
+      } else {
         toRemove.push(toolCallId);
       }
     }
+    if (!retainsBackground) this.backgroundLevels.delete(parentSessionId);
 
     for (const toolCallId of toRemove) {
       this.store.delete(toolCallId);
@@ -1137,6 +1186,7 @@ export class SubagentRegistryService {
       return;
     }
 
+    this.backgroundLevels.delete(parentSessionId);
     const toRemove: string[] = [];
 
     for (const [toolCallId, record] of this.store.entries()) {
@@ -1173,6 +1223,7 @@ export class SubagentRegistryService {
    * Clear all records (for testing/cleanup).
    */
   clear(): void {
+    this.backgroundLevels.clear();
     this.store.clear();
     this.logger.debug('[SubagentRegistryService.clear] Registry cleared', {
       clearedToolCallIdsAlsoCleared: true,

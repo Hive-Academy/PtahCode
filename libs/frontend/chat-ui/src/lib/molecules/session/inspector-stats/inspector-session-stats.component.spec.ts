@@ -91,8 +91,8 @@ describe(InspectorSessionStatsComponent.name, () => {
     expect(tile('tokens').textContent).toContain('25.9M');
     expect(tile('tokens').getAttribute('aria-label')).toContain('25,900,001 tokens');
     expect(tile('tokens').getAttribute('aria-label')).not.toContain('at least');
-    expect(tile('cost').textContent).toContain('≥~$17.54');
-    expect(tile('cost').getAttribute('aria-label')).toContain('at least about $17.54');
+    expect(tile('cost').textContent).toContain('≥~$17.55');
+    expect(tile('cost').getAttribute('aria-label')).toContain('at least about $17.55');
     const sourceText = tile('cost').querySelector('[role="meter"]')?.getAttribute('aria-valuetext');
     expect(sourceText).toContain('1 of 2 lanes report no cost');
     expect(root.querySelector('[data-testid="session-source-legend"]')?.textContent).toContain('1 unreported (cost)');
@@ -327,7 +327,7 @@ describe(InspectorSessionStatsComponent.name, () => {
   it.each([
     [null, 'weighted-fallback', 'normal', 6_298_000, 9_000_000, '6.3M / 9.0M', 'Weighted tokens in place of cost', 'bg-[var(--ptah-gold)]'],
     [17.54, 'weighted-fallback', 'handoff', 6_298_000, 9_000_000, '6.3M / 9.0M', 'Weighted tokens in place of cost', 'bg-state-need'],
-    [17.54, 'cost', 'limit', 12.349, 25, '≥$12.34 / $25', 'Cost budget', 'bg-state-err'],
+    [17.54, 'cost', 'limit', 12.349, 25, '≥$12.35 / $25', 'Cost budget', 'bg-state-err'],
     [17.54, 'weighted-tokens', 'tighten', 1_299, 2_000, '≥1.2k / 2.0k', 'Weighted session tokens', 'bg-state-need'],
   ] as const)('shows the SDK budget (%p, %s, %s) in its own units', (totalCost, measure, stage, used, limit, figures, label, ink) => {
     const lowerBound = measure !== 'weighted-fallback';

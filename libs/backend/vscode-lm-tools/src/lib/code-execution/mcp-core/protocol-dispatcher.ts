@@ -242,6 +242,11 @@ import {
   type OutcomeReportDependencies,
 } from './tools/outcome-report.tool';
 import { handleOutcomeReportToolCall } from './tools/outcome-report.handler';
+import {
+  LANE_USAGE_TOOL_NAME,
+  LaneUsageArgsSchema,
+} from './tools/lane-usage.tool';
+import { handleLaneUsageToolCall } from './tools/lane-usage.handler';
 import { executeCode, serializeResult } from './code-execution.engine';
 import { handleApprovalPrompt } from './approval-prompt.handler';
 import { buildServerInstructions } from './server-instructions';
@@ -351,7 +356,10 @@ async function lookupAgentLimits(
   ptahAPI: PtahAPI,
   rows?: readonly CliDetectionResult[],
   spawn?: { readonly target: AgentLimitTarget; readonly model?: string },
-  allowCliFallback = false,
+  options: {
+    readonly allowCliFallback?: boolean;
+    readonly includeLocalEvidence?: boolean;
+  } = {},
 ) {
   try {
     if (!ptahAPI.agent.limits) return undefined;
@@ -359,8 +367,13 @@ async function lookupAgentLimits(
     const targetRows = spawn
       ? rowsWithSpawnModel(listed, spawn.target, spawn.model)
       : listed;
-    return await (allowCliFallback
-      ? ptahAPI.agent.limits(targetRows, { allowCliFallback: true })
+    // A spawn asks for local evidence (never the CLI fallback), so the gate
+    // sees the same error-derived blocks and lane health as ptah_agent_list.
+    return await (options.allowCliFallback || options.includeLocalEvidence
+      ? ptahAPI.agent.limits(targetRows, {
+          ...(options.allowCliFallback && { allowCliFallback: true }),
+          ...(options.includeLocalEvidence && { includeLocalEvidence: true }),
+        })
       : ptahAPI.agent.limits(targetRows));
   } catch {
     // degradation-audit: optional-capability - limit fields only enrich the
@@ -1464,7 +1477,7 @@ async function handleIndividualTool(
                     ? (deps.getSessionTabId?.(callerSessionId) ?? callerSessionId)
                     : undefined),
                 });
-                const { spawnArgs, routing, routingBypass, refusal, audit } = resolution;
+                const { spawnArgs, routing, routingBypass, routingWarnings, refusal, audit } = resolution;
                 if (refusal) throw new SpawnRouteRefusal(refusal, audit);
                 target = spawnRequestTarget(spawnArgs);
                 spawnCli = spawnArgs.cli ?? (spawnArgs.ptahCliId ? 'ptah-cli' : 'auto-detect');
@@ -1507,10 +1520,12 @@ async function handleIndividualTool(
                       target,
                       spawnArgs.force,
                       (namedTarget) => {
-                        const lookup = lookupAgentLimits(ptahAPI, undefined, {
-                          target: namedTarget,
-                          model,
-                        });
+                        const lookup = lookupAgentLimits(
+                          ptahAPI,
+                          undefined,
+                          { target: namedTarget, model },
+                          { includeLocalEvidence: true },
+                        );
                         void lookup.then(
                           () => {
                             limitLookupSettled = true;
@@ -1542,6 +1557,7 @@ async function handleIndividualTool(
                         ...spawned,
                         routing: spawned.routing ?? publicSpawnRouting(routing),
                         routingBypass: spawned.status === 'running' ? routingBypass : undefined,
+                        routingWarnings: spawned.status === 'running' ? routingWarnings : undefined,
                       };
                     } finally {
                       spawnedAt = performance.now();
@@ -1564,6 +1580,7 @@ async function handleIndividualTool(
                     ptahCliId: spawnRequest.ptahCliId,
                     routing: publicSpawnRouting(routing),
                     routingBypass,
+                    routingWarnings,
                     status: 'starting' as const,
                     startedAt: admission.startedAt,
                     ...(admission.waitingForMemory && {
@@ -1593,7 +1610,7 @@ async function handleIndividualTool(
             spawnedAt = performance.now();
             agentId = result.agentId;
             if (deduped.replay) {
-              return await createToolSuccessResponse(
+              const replay = await createToolSuccessResponse(
                 request,
                 `Replay of earlier spawn: ${result.agentId}\n` +
                   'An identical ptah_agent_spawn call started this lane less than 120 s ago, so no second lane was started. ' +
@@ -1606,6 +1623,11 @@ async function handleIndividualTool(
                       : '\nNo parent session or exclusive external owner: completion delivery is unavailable. Re-check with ptah_agent_status / ptah_agent_read at most 5 times, each at least 60 s apart.'),
                 deps,
               );
+              // A lost first reply must not lose its warning (e.g. pinned-at-limit).
+              if (result.routingWarnings) {
+                attachStructuredContent(replay, { routingWarnings: result.routingWarnings });
+              }
+              return replay;
             }
           } catch (error: unknown) {
             const failure =
@@ -1724,10 +1746,11 @@ async function handleIndividualTool(
                   : '\nNo parent session or exclusive external owner: completion delivery is unavailable. Re-check with ptah_agent_status / ptah_agent_read at most 5 times, each at least 60 s apart.'),
             deps,
           );
-          if (result.routing || result.routingBypass) {
+          if (result.routing || result.routingBypass || result.routingWarnings) {
             attachStructuredContent(response, {
               ...(result.routing && { routing: result.routing }),
               ...(result.routingBypass && { routingBypass: result.routingBypass }),
+              ...(result.routingWarnings && { routingWarnings: result.routingWarnings }),
             });
           }
           return response;
@@ -2025,12 +2048,10 @@ async function handleIndividualTool(
       case 'ptah_agent_list': {
         logger.info('[MCP] ptah_agent_list called', 'CodeExecutionMCP');
         const agents = await ptahAPI.agent.list();
-        const limits = await lookupAgentLimits(
-          ptahAPI,
-          agents,
-          undefined,
-          true,
-        );
+        const limits = await lookupAgentLimits(ptahAPI, agents, undefined, {
+          allowCliFallback: true,
+          includeLocalEvidence: true,
+        });
         let roles: string[] = [];
         try {
           roles = await ptahAPI.agent.listRoles();
@@ -2958,6 +2979,9 @@ async function handleIndividualTool(
       case OUTCOME_REPORT_TOOL_NAME:
         return outcomeReportResponse(request, args, deps);
 
+      case LANE_USAGE_TOOL_NAME:
+        return await laneUsageResponse(request, args, ptahAPI, deps);
+
       case 'ptah_ast_analyze': {
         const { file, workspaceRoot } = args as {
           file: string;
@@ -3253,7 +3277,10 @@ async function handleIndividualTool(
       // typed `{ ok: false, error }` object, so these cases stay thin and the
       // agent gets a machine-readable refusal rather than a thrown string.
       case 'ptah_task_create': {
-        const result = await ptahAPI.tasks.create(args);
+        const sessionId = getCallerSessionId()?.trim();
+        const result = sessionId
+          ? await ptahAPI.tasks.create(args, sessionId)
+          : await ptahAPI.tasks.create(args);
         return await createToolSuccessResponse(
           request,
           JSON.stringify(result),
@@ -3444,6 +3471,28 @@ async function routeDecideResponse(
     logger,
     sessionKey ? { sessionKey } : undefined,
   );
+  return reply.isError
+    ? toolErrorResponse(request, reply.text)
+    : createToolSuccessResponse(request, reply.text, deps);
+}
+
+/**
+ * One-line delegation for `ptah_lane_usage` (TASK_2026_2405). A tool error
+ * only for invalid arguments or a host with no limit lookup; every source
+ * failure is a per-lane `unknown` inside the report.
+ */
+async function laneUsageResponse(
+  request: MCPRequest,
+  args: unknown,
+  ptahAPI: PtahAPI,
+  deps: ProtocolHandlerDependencies,
+): Promise<MCPResponse> {
+  const parsed = LaneUsageArgsSchema.safeParse(args ?? {});
+  deps.logger.info('[MCP] ptah_lane_usage called', 'CodeExecutionMCP', {
+    lanes: parsed.success ? (parsed.data.lanes?.length ?? 'all') : 'invalid',
+    refresh: parsed.success && parsed.data.refresh,
+  });
+  const reply = await handleLaneUsageToolCall(args, ptahAPI.agent);
   return reply.isError
     ? toolErrorResponse(request, reply.text)
     : createToolSuccessResponse(request, reply.text, deps);

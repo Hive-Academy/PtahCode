@@ -21,8 +21,14 @@
  *   `mcpCapabilities`, yet it connects to the entry, sends the header, lists
  *   the tools (`mcp_<server>_<tool>`) and calls them; it writes nothing to
  *   `~/.gemini/config/mcp_config.json` (P3 live run).
- * - No `authenticate` on the shared profile (PF-4: `session/new` succeeds
- *   without it); a signed-out profile gets the sign-in hint.
+ * - `authenticate`: PF-4 (1.5.13/1.5.14) found a warm, signed-in profile's
+ *   `session/new` succeeding without it; PF-4-cold (1.5.26) found a cold
+ *   `agy acp` answering auth-required on that same signed-in profile until
+ *   one `authenticate` (`gemini-api-key` with a stored key, else
+ *   `oauth-personal`) warms it up, as `agy -p`'s own silent auth does. The
+ *   runner retries once on auth-required from `session/new`,
+ *   `session/resume` and `session/load` and keeps the sign-in hint when the
+ *   retry (or an unadvertised method) still fails.
  * - Modes (`session/new.modes`): plan -> `plan`, auto-edit -> `accept-edits`,
  *   ask -> `default` (lane) or `plan` (chat, see {@link ANTIGRAVITY_CHAT_ASK_MODE};
  *   re-set before every chat prompt), yolo -> `auto`.
@@ -55,6 +61,18 @@ import type {
 const SIGN_IN_HINT = 'Run agy once in a terminal to sign in.';
 const JSONRPC_INVALID_PARAMS = -32602;
 const EFFORT_CONFIG_ID = 'thought_level';
+/** The env var agy reads a Gemini Developer API key from. */
+const GEMINI_API_KEY_ENV = 'GEMINI_API_KEY';
+/** agy's advertised ACP auth method for {@link GEMINI_API_KEY_ENV}. */
+const GEMINI_API_KEY_AUTH_METHOD = 'gemini-api-key';
+/**
+ * agy's advertised ACP auth method for the user's own OAuth sign-in,
+ * the fallback when no Gemini key is configured (PF-4-cold, 1.5.26: a cold
+ * `agy acp` answers `session/new` with auth-required even when `agy` is
+ * already signed in; `authenticate { methodId: 'oauth-personal' }` then
+ * `session/new` succeeds).
+ */
+const OAUTH_PERSONAL_AUTH_METHOD = 'oauth-personal';
 
 /** The effort suffix of an `agy models` id; such an id needs no `thought_level`. */
 const MODEL_EFFORT_SUFFIX = /-(?:low|medium|high|xhigh|max)$/;
@@ -280,6 +298,18 @@ export function antigravityInstructionsMeta(
   return { antigravity: { systemPrompt: { append: instructions } } };
 }
 
+/**
+ * The {@link AcpSessionOptions.apiKeyEnv} for a Gemini API key the user
+ * stored for Antigravity, or `undefined` when there is none (blank counts as
+ * none), so agy keeps its own sign-in.
+ */
+export function antigravityApiKeyEnv(
+  key: string | null | undefined,
+): Readonly<Record<string, string>> | undefined {
+  const trimmed = key?.trim();
+  return trimmed ? { [GEMINI_API_KEY_ENV]: trimmed } : undefined;
+}
+
 export const antigravityAcpProfile: AcpVendorProfile = {
   vendor: 'antigravity',
   displayName: 'Antigravity',
@@ -287,8 +317,26 @@ export const antigravityAcpProfile: AcpVendorProfile = {
   cancelBehavior: 'await-reply',
   effortConfigId: EFFORT_CONFIG_ID,
 
+  /**
+   * `gemini-api-key` (advertised by agy 1.5.13, `antigravity-p2-handshake.ndjson`)
+   * when the caller supplied a stored Gemini key, else `oauth-personal`
+   * (agy 1.5.26, `antigravity-p4-cold-start-auth.ndjson`): a cold `agy acp`
+   * answers `session/new` with auth-required even on a signed-in profile
+   * (PF-4-cold), and the runner only sends this when `initialize` advertised
+   * the chosen method, so an older agy without `oauth-personal` keeps PF-4's
+   * original "no authenticate" behaviour.
+   */
+  authMethod: (options: AcpSessionOptions): string | undefined =>
+    options.apiKeyEnv?.[GEMINI_API_KEY_ENV]
+      ? GEMINI_API_KEY_AUTH_METHOD
+      : OAUTH_PERSONAL_AUTH_METHOD,
+
   buildSpawn(options: AcpSessionOptions): AcpSpawnSpec {
     const windows = process.platform === 'win32';
+    const set: Record<string, string> = {
+      ...(options.apiKeyEnv ?? {}),
+      ...(windows ? { NODE_PTY_USE_CONPTY: '0' } : {}),
+    };
     return {
       args: [
         'acp',
@@ -299,12 +347,10 @@ export const antigravityAcpProfile: AcpVendorProfile = {
           ? ['--add-dir', options.workingDirectory]
           : []),
       ],
-      ...(windows
-        ? {
-            env: { mode: 'merge' as const, set: { NODE_PTY_USE_CONPTY: '0' } },
-            needsConsole: true,
-          }
+      ...(Object.keys(set).length > 0
+        ? { env: { mode: 'merge' as const, set } }
         : {}),
+      ...(windows ? { needsConsole: true } : {}),
     };
   },
 

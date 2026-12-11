@@ -172,7 +172,7 @@ interface Harness {
 
 function makeHarness(
   globalPermissionLevel: PermissionLevel,
-  authEnv: AuthEnv = {} as AuthEnv,
+  activeAuth: AuthEnv | (() => Readonly<AuthEnv> | null) = {} as AuthEnv,
   compaction: {
     coordinator?: CompactionCoordinatorSink;
     port?: IContextUsagePort;
@@ -183,10 +183,14 @@ function makeHarness(
     idle?: IdleCompactionSignals;
     canUseTool?: CanUseTool;
     hooks?: Options['hooks'];
+    stderr?: Options['stderr'];
   } = {},
 ): Harness {
   const logger = compaction.logger ?? makeLogger();
   const registry = new SessionRegistry(logger);
+  const readActiveAuthEnv =
+    typeof activeAuth === 'function' ? activeAuth : () => activeAuth;
+  const authEnv: AuthEnv = typeof activeAuth === 'function' ? {} : activeAuth;
 
   const getPermissionLevelSpy = jest
     .fn()
@@ -215,6 +219,7 @@ function makeHarness(
           permissionMode: input.permissionMode,
           canUseTool: compaction.canUseTool,
           hooks: compaction.hooks,
+          stderr: compaction.stderr,
           settingSources: ['project', 'local'],
           env: { ...authEnv, ...input.authEnvOverride },
         },
@@ -252,7 +257,7 @@ function makeHarness(
     moduleLoader,
     queryOptionsBuilder,
     messageFactory,
-    authEnv,
+    readActiveAuthEnv,
     queryRunner,
     null,
     null,
@@ -497,8 +502,39 @@ describe('hosted Claude runtime cancellation', () => {
     expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Permission callback disposition', {
       sessionId: session_id, tabId: tab, turnId: expect.any(String), turnSequence: 0,
       toolUseIds: [toolUseId], operationId: expect.any(String), disposition: 'policy-deny', origin: 'pre-tool-use',
+      callback: 'pre-tool-use', elapsedMs: expect.any(Number),
     });
     expect(JSON.stringify(jest.mocked(logger.info).mock.calls)).not.toMatch(/private-hook-input|private-hook-reason/);
+  });
+
+  it.each([
+    ['the main chat opt-in', { continuationRedelivery: true }, true],
+    ['no opt-in (Ptah CLI, Apps, surface, other hosts)', {}, false],
+    ['an opt-in with a caller-supplied level', { continuationRedelivery: true, permissionLevel: 'yolo' as const }, false],
+  ])('marks continuation redelivery for %s', async (_name, overrides, expected) => {
+    const h = makeHarness('ask');
+    await h.executor.executeQuery(makeConfig(tab, overrides));
+    expect(h.registry.find(tab)?.redeliversContinuation).toBe(expected);
+  });
+
+  it('keeps CLI stderr as cancellation evidence and still forwards it to the builder handler', async () => {
+    const logger = makeLogger();
+    const stderr = jest.fn();
+    const h = makeHarness('ask', {}, { logger, stderr });
+    const run = await h.executor.executeQuery(makeConfig(tab));
+    const options = jest.mocked(h.queryRunner.invokeWithLoadedQuery).mock.calls[0]?.[2];
+    if (!options?.stderr || !run.onMessage) throw new Error('Expected a hosted stream with stderr');
+    expect(options.debugFile).toBeUndefined();
+    options.stderr('[WARN] control request timed out\n');
+    expect(stderr).toHaveBeenCalledWith('[WARN] control request timed out\n');
+    await run.onMessage(assistant);
+    await run.onMessage(cancellation);
+    await run.onMessage(result);
+    expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Cancellation result classified', expect.objectContaining({
+      classification: 'ambiguous',
+      callbacks: [{ toolUseId, reachedCallback: false }],
+      cliStderrTail: ['[WARN] control request timed out'],
+    }));
   });
 
   it.each([
@@ -586,6 +622,7 @@ describe('hosted Claude runtime cancellation', () => {
         expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Permission callback disposition', {
           sessionId: session_id, tabId: tab, turnId: expect.any(String), turnSequence: 0,
           toolUseIds: [toolUseId], operationId: 'test', disposition: permissionDisposition, origin: permissionOrigin,
+          callback: 'can-use-tool', elapsedMs: expect.any(Number),
         });
       }
       if (scenario === 'host interrupt' || scenario === 'user stop' || scenario === 'send now' ||
@@ -772,10 +809,11 @@ describe('SessionQueryExecutor — permission-level seeding (F1, Task 1.2)', () 
     expect(Object.isFrozen(result.capacityRoute)).toBe(true);
   });
 
-  it('builds the SDK query from the same auth snapshot that classified its capacity route', async () => {
-    // The global env object is mutated in place on an auth change; one that
-    // lands while the query is still initialising must not split the recorded
-    // capacity route from the provider the SDK query actually talks to.
+  it('freezes the capacity route at registration and leaves the launch env to the builder', async () => {
+    // U-1: the active entry is read once, synchronously, at registration. A
+    // later change cannot re-label the running session, and the builder gets
+    // no active-provider snapshot: it decides the launch from the session's
+    // own resolution (B14b).
     const globalAuthEnv: AuthEnv = {
       ANTHROPIC_BASE_URL: 'http://127.0.0.1:418',
       ANTHROPIC_AUTH_TOKEN: 'openrouter-proxy-token',
@@ -783,10 +821,7 @@ describe('SessionQueryExecutor — permission-level seeding (F1, Task 1.2)', () 
     const { executor, buildSpy } = makeHarness('ask', globalAuthEnv);
     buildSpy.mockImplementationOnce(
       async (input: { authEnvOverride?: AuthEnv }) => {
-        expect(input.authEnvOverride).toEqual({
-          ANTHROPIC_BASE_URL: 'http://127.0.0.1:418',
-          ANTHROPIC_AUTH_TOKEN: 'openrouter-proxy-token',
-        });
+        expect(input.authEnvOverride).toBeUndefined();
         return {
           options: { model: 'test-model', cwd: '/tmp/test' },
           prompt: emptyAsyncIterable<SDKUserMessage>(),
@@ -803,8 +838,11 @@ describe('SessionQueryExecutor — permission-level seeding (F1, Task 1.2)', () 
     const buildInput = buildSpy.mock.calls[0][0] as {
       authEnvOverride?: AuthEnv;
     };
-    expect(buildInput.authEnvOverride).toBe(result.accountingAuthEnv);
-    expect(Object.isFrozen(buildInput.authEnvOverride)).toBe(true);
+    expect(buildInput.authEnvOverride).toBeUndefined();
+    expect(Object.isFrozen(result.accountingAuthEnv)).toBe(true);
+    expect(result.accountingAuthEnv.ANTHROPIC_BASE_URL).toBe(
+      'http://127.0.0.1:418',
+    );
     expect(result.capacityRoute).toEqual({
       kind: 'proxy',
       providerId: 'openrouter',
@@ -904,6 +942,53 @@ describe('SessionQueryExecutor — permission-level seeding (F1, Task 1.2)', () 
 // ---------------------------------------------------------------------------
 // Cost authority frozen at query creation (TASK_2026_533)
 // ---------------------------------------------------------------------------
+
+describe('SessionQueryExecutor — cost and capacity follow the active provider (U-1, B14b)', () => {
+  it('labels each session from the active entry published when it registered', async () => {
+    const published = new Map<string, AuthEnv>();
+    let activeProviderId = 'anthropic';
+    const read = jest.fn(() => published.get(activeProviderId) ?? null);
+    const { executor, registry } = makeHarness('ask', read);
+
+    published.set('anthropic', { ANTHROPIC_API_KEY: 'k-a' } as AuthEnv);
+    const s1 = await executor.executeQuery(makeConfig('s1'));
+
+    published.set('openrouter', {
+      ANTHROPIC_BASE_URL: 'http://127.0.0.1:418',
+      ANTHROPIC_AUTH_TOKEN: 'openrouter-proxy-token',
+    } as AuthEnv);
+    activeProviderId = 'openrouter';
+    const s2 = await executor.executeQuery(makeConfig('s2'));
+
+    expect(s1.usageCostSource).toBe('reported');
+    expect(s1.capacityRoute).toEqual({ kind: 'native', providerId: 'anthropic' });
+    expect(s2.usageCostSource).toBe('unreported');
+    expect(s2.capacityRoute).toEqual({ kind: 'proxy', providerId: 'openrouter' });
+    // Records registered earlier are not rewritten by the switch.
+    expect(registry.find('s1')?.usageCostSource).toBe('reported');
+    // One synchronous read per registration; the executor has no resolver
+    // collaborator, so it cannot re-resolve the session's own env.
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  // U-1 "keep today's behaviour" (deviation from the plan's pricing guard):
+  // no entry (cold start, failed configure) classifies against an EMPTY env,
+  // as the wiped shared carrier did before the change.
+  it('classifies an empty env when the active provider has no entry (cold start)', async () => {
+    const { executor, registry } = makeHarness('ask', () => null);
+
+    const result = await executor.executeQuery(makeConfig('no-entry'));
+
+    expect(result.usageCostSource).toBe(
+      classifyUsageCostSource({} as AuthEnv),
+    );
+    expect(result.usageCostSource).toBe('reported');
+    expect(result.capacityRoute).toEqual(resolveCapacityRoute({}));
+    expect(result.accountingAuthEnv).toEqual({});
+    expect(registry.find('no-entry')?.usageCostSource).toBe('reported');
+  });
+
+});
 
 describe('SessionQueryExecutor — usage cost authority (TASK_2026_533)', () => {
   it('classifies the route: native SDK-priced -> reported; translated or custom -> unreported', () => {
@@ -1639,7 +1724,6 @@ describe('SessionQueryExecutor — compaction coordinator wiring (TASK_2026_597 
       return new StreamTransformer(
         logger,
         messageTransformer as unknown as SdkMessageTransformer,
-        {} as AuthEnv,
         {
           resolveForPricing: (m: string) => m,
           isSubscriptionCovered: () => false,

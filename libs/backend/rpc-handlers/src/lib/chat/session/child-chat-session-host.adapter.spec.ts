@@ -107,6 +107,7 @@ interface Harness {
   getActiveWebviews: jest.Mock;
   startAgentChildSession: jest.Mock;
   resolveAgentChildModel: jest.Mock;
+  isNamedAccountParent: jest.Mock;
   startHandoffSession: jest.Mock;
   logger: ReturnType<typeof createMockLogger>;
   order: string[];
@@ -133,6 +134,7 @@ function makeHarness(
     return { success: true };
   });
   const resolveAgentChildModel = jest.fn(async ({ model }: { model: string }) => ({ accepted: true, resolvedModel: model }));
+  const isNamedAccountParent = jest.fn(async () => false);
   const startHandoffSession = jest.fn(async () => {
     order.push('start-handoff');
     return { success: true };
@@ -144,6 +146,7 @@ function makeHarness(
     {
       startAgentChildSession,
       resolveAgentChildModel,
+      isNamedAccountParent,
       startHandoffSession,
     } as unknown as ChatSessionService,
     lifecycle as unknown as SessionLifecycleManager | null,
@@ -156,6 +159,7 @@ function makeHarness(
     getActiveWebviews,
     startAgentChildSession,
     resolveAgentChildModel,
+    isNamedAccountParent,
     startHandoffSession,
     logger,
     order,
@@ -388,6 +392,24 @@ describe('ChildChatSessionHostAdapter', () => {
 
       expect(outcome).toEqual({ started: false, error: 'string failure' });
       expect(chatErrorCalls(h)).toHaveLength(0);
+    });
+  });
+});
+
+describe('ChildChatSessionHostAdapter.isNamedAccountParent', () => {
+  it('delegates to ChatSessionService.isNamedAccountParent with the same input', async () => {
+    const h = makeHarness();
+    h.isNamedAccountParent.mockResolvedValueOnce(true);
+
+    const result = await h.adapter.isNamedAccountParent({
+      workspaceRoot: '/repo',
+      parentSessionId: 'session-1',
+    });
+
+    expect(result).toBe(true);
+    expect(h.isNamedAccountParent).toHaveBeenCalledWith({
+      workspaceRoot: '/repo',
+      parentSessionId: 'session-1',
     });
   });
 });

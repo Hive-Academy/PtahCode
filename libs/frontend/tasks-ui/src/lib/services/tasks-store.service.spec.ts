@@ -22,9 +22,12 @@ import {
   type TaskStatus,
   type TasksBoardResult,
   type TasksBulkResultItem,
+  type DoctorBatchPlan,
+  type DoctorBatchResult,
 } from '@ptah-extension/shared';
 import {
   BULK_CONFIRM_THRESHOLD,
+  DELTA_REFRESH_MAX,
   TasksStore,
   TASKS_CHANGED_MESSAGE_TYPE,
   normalizeRootKey,
@@ -1712,6 +1715,137 @@ describe('TasksStore — workspace awareness', () => {
       workspaceRoot: 'D:/ws-b',
     });
     expect(store.columns().done).toHaveLength(1);
+  });
+
+  it('reconciles suppressed pushes once per workspace after a bulk run and switch', async () => {
+    configure();
+    TestBed.tick();
+    const taskId = 'TASK_2026_200';
+    rpcCall.mockResolvedValue(
+      ok(makeBoard({ backlog: [makeTask(taskId, 'backlog')] })),
+    );
+    await store.loadBoard();
+    store.toggleSelection(taskId);
+
+    let finishBulk!: () => void;
+    const bulkPending = new Promise<void>((resolve) => {
+      finishBulk = resolve;
+    });
+    rpcCall.mockImplementationOnce(async () => {
+      await bulkPending;
+      return ok({ results: [{ taskId, ok: true }] });
+    });
+    const run = store.runBulk({ kind: 'status', status: 'done' });
+    expect(rpcCall).toHaveBeenLastCalledWith('tasks:bulkUpdateStatus', {
+      workspaceRoot: wsA.path,
+      taskIds: [taskId],
+      status: 'done',
+    });
+
+    workspaceInfo.set(wsB);
+    TestBed.tick();
+    await flush();
+    const detailB = {
+      id: 'B', folderName: 'B', artifacts: ['context.md'],
+      entries: [{ name: 'context.md', kind: 'file' }, { name: 'prototype', kind: 'directory' }],
+    };
+    const folderB = { taskId: 'B', directory: 'prototype', state: 'ready', entries: [] };
+    rpcCall.mockResolvedValueOnce(ok({ task: detailB }))
+      .mockResolvedValueOnce(ok(folderB))
+      .mockResolvedValueOnce(ok({ file: 'context.md', content: '# Before' }));
+    await store.openTask('B');
+    await store.openFolderDirectory('prototype');
+    await store.readDocument('context.md');
+    expect(store.openFile()).toBe('context.md');
+    rpcCall.mockClear();
+    for (const workspaceRoot of [wsA.path, wsB.path]) {
+      store.handleMessage({
+        type: TASKS_CHANGED_MESSAGE_TYPE,
+        payload: { workspaceRoot },
+      });
+    }
+    store.handleMessage({ type: TASKS_CHANGED_MESSAGE_TYPE });
+    expect(rpcCall).not.toHaveBeenCalled();
+
+    rpcCall.mockImplementation(
+      async (method: string, params: { workspaceRoot: string }) => {
+        if (method === 'tasks:get') return ok({ task: detailB });
+        if (method === 'tasks:listFolderEntries') return ok(folderB);
+        if (method === 'tasks:getArtifact') return ok({ file: 'context.md', content: '# After' });
+        const id = params.workspaceRoot === wsB.path ? 'B' : taskId;
+        return ok(makeBoard({ done: [makeTask(id, 'done')] }));
+      },
+    );
+    finishBulk();
+    await run;
+
+    expect(store.openFile()).toBe('context.md');
+    expect(store.folderDirectory()).toBe('prototype');
+    expect(store.documentContent()).toBe('# After');
+    expect(rpcCall.mock.calls.filter(([method]) => method === 'tasks:board')).toHaveLength(2);
+    expect(rpcCall).toHaveBeenCalledWith('tasks:board', {
+      workspaceRoot: wsA.path,
+    });
+    expect(rpcCall).toHaveBeenCalledWith('tasks:board', {
+      workspaceRoot: wsB.path,
+    });
+    expect(store.columns().done.map((task) => task.id)).toEqual(['B']);
+  });
+
+  it('re-asks for the PR scan status on switch while it is watched', async () => {
+    configure();
+    TestBed.tick();
+    const statusB = { lastScanAt: 2_000, skipped: null };
+    rpcCall.mockImplementation((method: string, params: unknown) =>
+      Promise.resolve(
+        method === 'tasks:prScanStatus'
+          ? ok(
+              (params as { workspaceRoot?: string }).workspaceRoot === 'D:/ws-b'
+                ? statusB
+                : { lastScanAt: 1_000, skipped: null },
+            )
+          : ok(makeBoard({})),
+      ),
+    );
+    await store.loadPrScanStatus();
+    expect(store.prScanStatus()?.lastScanAt).toBe(1_000);
+
+    rpcCall.mockClear();
+    workspaceInfo.set(wsB);
+    TestBed.tick();
+    expect(store.prScanPending()).toBe(true);
+    await flush();
+
+    expect(rpcCall).toHaveBeenCalledWith('tasks:prScanStatus', {
+      workspaceRoot: 'D:/ws-b',
+    });
+    expect(store.prScanStatus()).toEqual(statusB);
+    expect(store.prScanPending()).toBe(false);
+  });
+
+  it('does not re-ask for the PR scan status on switch once released', async () => {
+    configure();
+    TestBed.tick();
+    rpcCall.mockImplementation((method: string) =>
+      Promise.resolve(
+        method === 'tasks:prScanStatus'
+          ? ok({ lastScanAt: 1_000, skipped: null })
+          : ok(makeBoard({})),
+      ),
+    );
+    await store.loadPrScanStatus();
+    store.releasePrScanStatus();
+
+    rpcCall.mockClear();
+    workspaceInfo.set(wsB);
+    TestBed.tick();
+    await flush();
+
+    expect(
+      rpcCall.mock.calls.filter((call) => call[0] === 'tasks:prScanStatus'),
+    ).toHaveLength(0);
+    expect(store.prScanStatus()).toBeNull();
+    expect(store.prScanPending()).toBe(false);
   });
 
   it('paints the cached board instantly on switch-back, before the refetch resolves', async () => {
@@ -3759,5 +3893,2106 @@ describe('TasksStore — folder reader facade', () => {
     expect(open).toHaveBeenCalledWith({
       path: `D:/ws/.ptah/specs/${TASK}/decisions.md`,
     });
+  });
+});
+
+describe('TasksStore — delta row refresh (0a.1-0a.4)', () => {
+  let store: TasksStore;
+  let rpcCall: jest.Mock;
+
+  const callsOf = (method: string): unknown[][] =>
+    rpcCall.mock.calls.filter((call) => call[0] === method);
+
+  async function flush(): Promise<void> {
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+  }
+
+  function push(folderNames?: string[]): void {
+    store.handleMessage({
+      type: TASKS_CHANGED_MESSAGE_TYPE,
+      payload: { workspaceRoot: '', reason: 'watcher', folderNames },
+    });
+  }
+
+  /** Answer `tasks:board` with `board` and `tasks:rows` with `rows`. */
+  function install(
+    board: TasksBoardResult,
+    rows: (names: string[]) => unknown = () => ok({ rows: [], missing: [] }),
+  ): void {
+    rpcCall.mockImplementation(
+      (method: string, params: { folderNames?: string[] }) =>
+        Promise.resolve(
+          method === 'tasks:rows' ? rows(params.folderNames ?? []) : ok(board),
+        ),
+    );
+  }
+
+  beforeEach(async () => {
+    rpcCall = jest.fn();
+    TestBed.configureTestingModule({
+      providers: [
+        TasksStore,
+        {
+          provide: ClaudeRpcService,
+          useValue: { call: rpcCall as unknown as ClaudeRpcService['call'] },
+        },
+        { provide: FILE_LINK_OPENER, useValue: fileLinkOpener },
+      ],
+    });
+    store = TestBed.inject(TasksStore);
+    store.attachSurface();
+    install(
+      makeBoard({
+        backlog: [makeTask('TASK_A', 'backlog'), makeTask('TASK_B', 'backlog')],
+        in_progress: [makeTask('TASK_C', 'in_progress')],
+      }),
+    );
+    await store.loadBoard();
+    rpcCall.mockClear();
+  });
+
+  it('answers a named push with tasks:rows only and upserts the row', async () => {
+    install(makeBoard({}), () =>
+      ok({
+        rows: [makeTask('TASK_A', 'in_review', { title: 'Moved' })],
+        missing: [],
+      }),
+    );
+
+    push(['TASK_A']);
+    await flush();
+
+    expect(callsOf('tasks:board')).toHaveLength(0);
+    expect(callsOf('tasks:rows')).toEqual([
+      ['tasks:rows', { folderNames: ['TASK_A'] }],
+    ]);
+    expect(store.columns().backlog.map((t) => t.id)).toEqual(['TASK_B']);
+    expect(store.columns().in_review.map((t) => t.title)).toEqual(['Moved']);
+    expect(store.columns().in_progress.map((t) => t.id)).toEqual(['TASK_C']);
+  });
+
+  it('keeps an updated row at its position in the same column', async () => {
+    install(makeBoard({}), () =>
+      ok({
+        rows: [makeTask('TASK_A', 'backlog', { title: 'Renamed' })],
+        missing: [],
+      }),
+    );
+
+    push(['TASK_A']);
+    await flush();
+
+    expect(store.columns().backlog.map((t) => t.title)).toEqual([
+      'Renamed',
+      'Title TASK_B',
+    ]);
+  });
+
+  it('removes rows named in missing and adds new folders', async () => {
+    install(makeBoard({}), () =>
+      ok({ rows: [makeTask('TASK_NEW', 'backlog')], missing: ['TASK_C'] }),
+    );
+
+    push(['TASK_C', 'TASK_NEW']);
+    await flush();
+
+    expect(callsOf('tasks:board')).toHaveLength(0);
+    expect(store.columns().in_progress).toEqual([]);
+    expect(store.columns().backlog.map((t) => t.id)).toEqual([
+      'TASK_A',
+      'TASK_B',
+      'TASK_NEW',
+    ]);
+  });
+
+  it('drops a removed row from the selection', async () => {
+    store.toggleSelection('TASK_C');
+    install(makeBoard({}), () => ok({ rows: [], missing: ['TASK_C'] }));
+
+    push(['TASK_C']);
+    await flush();
+
+    expect(store.selection().has('TASK_C')).toBe(false);
+  });
+
+  it(`falls back to tasks:board above ${DELTA_REFRESH_MAX} names`, async () => {
+    install(makeBoard({}));
+    const names = Array.from(
+      { length: DELTA_REFRESH_MAX + 1 },
+      (_, i) => `TASK_${i}`,
+    );
+
+    push(names);
+    await flush();
+
+    expect(callsOf('tasks:rows')).toHaveLength(0);
+    expect(callsOf('tasks:board')).toHaveLength(1);
+  });
+
+  it(`uses the delta at exactly ${DELTA_REFRESH_MAX} names`, async () => {
+    install(makeBoard({}));
+    const names = Array.from(
+      { length: DELTA_REFRESH_MAX },
+      (_, i) => `TASK_${i}`,
+    );
+
+    push(names);
+    await flush();
+
+    expect(callsOf('tasks:rows')).toHaveLength(1);
+    expect(callsOf('tasks:board')).toHaveLength(0);
+  });
+
+  it('falls back to tasks:board without names or with an empty list', async () => {
+    install(makeBoard({}));
+
+    push();
+    await flush();
+    push([]);
+    await flush();
+
+    expect(callsOf('tasks:rows')).toHaveLength(0);
+    expect(callsOf('tasks:board')).toHaveLength(2);
+  });
+
+  it('falls back to one tasks:board when tasks:rows fails', async () => {
+    install(makeBoard({ done: [makeTask('TASK_A', 'done')] }), () =>
+      err('boom'),
+    );
+
+    push(['TASK_A']);
+    await flush();
+
+    expect(callsOf('tasks:rows')).toHaveLength(1);
+    expect(callsOf('tasks:board')).toHaveLength(1);
+    expect(store.columns().done.map((t) => t.id)).toEqual(['TASK_A']);
+  });
+
+  it('falls back to one tasks:board when tasks:rows throws', async () => {
+    rpcCall.mockImplementation((method: string) =>
+      method === 'tasks:rows'
+        ? Promise.reject(new Error('transport'))
+        : Promise.resolve(ok(makeBoard({}))),
+    );
+
+    push(['TASK_A']);
+    await flush();
+
+    expect(callsOf('tasks:board')).toHaveLength(1);
+    expect(store.error()).toBeNull();
+  });
+
+  it('drops a delta answer when a full board fetch was issued after it', async () => {
+    let answerRows: (value: unknown) => void = () => undefined;
+    rpcCall.mockImplementation((method: string) =>
+      method === 'tasks:rows'
+        ? new Promise((resolve) => (answerRows = resolve))
+        : Promise.resolve(
+            ok(makeBoard({ done: [makeTask('TASK_A', 'done')] })),
+          ),
+    );
+
+    push(['TASK_A']);
+    await flush();
+    await store.loadBoard();
+    answerRows(ok({ rows: [makeTask('TASK_A', 'blocked')], missing: [] }));
+    await flush();
+
+    expect(store.columns().done.map((t) => t.id)).toEqual(['TASK_A']);
+    expect(store.columns().blocked).toEqual([]);
+  });
+
+  it('lets the newer of two overlapping deltas win for the same folder', async () => {
+    const answers: ((value: unknown) => void)[] = [];
+    rpcCall.mockImplementation(
+      () => new Promise((resolve) => answers.push(resolve)),
+    );
+
+    push(['TASK_A']);
+    await flush();
+    push(['TASK_A']);
+    await flush();
+    expect(answers).toHaveLength(2);
+
+    answers[1](ok({ rows: [makeTask('TASK_A', 'done')], missing: [] }));
+    await flush();
+    answers[0](ok({ rows: [makeTask('TASK_A', 'blocked')], missing: [] }));
+    await flush();
+
+    expect(store.columns().done.map((t) => t.id)).toEqual(['TASK_A']);
+    expect(store.columns().blocked).toEqual([]);
+  });
+
+  it('does not fall back to tasks:board when a failed delta owns no folder', async () => {
+    const answers: ((value: unknown) => void)[] = [];
+    rpcCall.mockImplementation((method: string) =>
+      method === 'tasks:rows'
+        ? new Promise((resolve) => answers.push(resolve))
+        : Promise.resolve(ok(makeBoard({}))),
+    );
+
+    push(['TASK_A']);
+    await flush();
+    push(['TASK_A']);
+    await flush();
+    expect(answers).toHaveLength(2);
+
+    answers[1](ok({ rows: [makeTask('TASK_A', 'done')], missing: [] }));
+    await flush();
+    answers[0](err('boom'));
+    await flush();
+
+    expect(callsOf('tasks:board')).toHaveLength(0);
+    expect(store.columns().done.map((t) => t.id)).toEqual(['TASK_A']);
+  });
+
+  it('re-reads the open task after a delta, as after a full refresh', async () => {
+    const detail = {
+      task: { ...makeTask('TASK_A', 'backlog'), body: '', artifacts: [] },
+    };
+    rpcCall.mockImplementation((method: string) =>
+      Promise.resolve(
+        method === 'tasks:rows'
+          ? ok({ rows: [makeTask('TASK_A', 'backlog')], missing: [] })
+          : ok(detail),
+      ),
+    );
+    await store.openTask('TASK_A');
+    rpcCall.mockClear();
+
+    push(['TASK_B']);
+    await flush();
+
+    expect(callsOf('tasks:board')).toHaveLength(0);
+    expect(callsOf('tasks:get')).toHaveLength(1);
+  });
+
+  it('fetches nothing for a named push during a bulk run (0a.4 guard)', async () => {
+    const board = makeBoard({
+      backlog: [makeTask('TASK_A', 'backlog'), makeTask('TASK_B', 'backlog')],
+    });
+    let callsDuringRun = -1;
+    rpcCall.mockImplementation(
+      async (method: string, params: { taskIds?: string[] }) => {
+        if (method === 'tasks:bulkUpdateStatus') {
+          push(['TASK_A']);
+          await flush();
+          callsDuringRun =
+            callsOf('tasks:rows').length + callsOf('tasks:board').length;
+          return ok({
+            results: (params.taskIds ?? []).map((taskId) => ({
+              taskId,
+              ok: true,
+            })),
+          });
+        }
+        return ok(board);
+      },
+    );
+    await store.loadBoard();
+    store.selectAllMatching();
+    rpcCall.mockClear();
+
+    await store.runBulk({ kind: 'status', status: 'done' });
+
+    expect(callsDuringRun).toBe(0);
+    expect(callsOf('tasks:rows')).toHaveLength(0);
+    expect(callsOf('tasks:board')).toHaveLength(1);
+  });
+});
+
+describe('TasksStore — PR scan status (0a.7)', () => {
+  let store: TasksStore;
+  let rpcCall: jest.Mock;
+
+  beforeEach(() => {
+    rpcCall = jest.fn();
+    TestBed.configureTestingModule({
+      providers: [
+        TasksStore,
+        {
+          provide: ClaudeRpcService,
+          useValue: { call: rpcCall as unknown as ClaudeRpcService['call'] },
+        },
+        { provide: FILE_LINK_OPENER, useValue: fileLinkOpener },
+      ],
+    });
+    store = TestBed.inject(TasksStore);
+  });
+
+  it('stores the scan status answer', async () => {
+    const answer = {
+      lastScanAt: 1_000,
+      skipped: {
+        'no-session-link': 2,
+        'no-branch': 0,
+        'invalid-frontmatter': 1,
+        'ineligible-status': 0,
+      },
+    };
+    rpcCall.mockResolvedValue(ok(answer));
+
+    await store.loadPrScanStatus();
+
+    expect(rpcCall).toHaveBeenCalledWith('tasks:prScanStatus', {});
+    expect(store.prScanStatus()).toEqual(answer);
+    expect(store.prScanError()).toBeNull();
+  });
+
+  it('keeps a failure apart from "never scanned"', async () => {
+    rpcCall.mockResolvedValue(err('host gone'));
+
+    await store.loadPrScanStatus();
+
+    expect(store.prScanStatus()).toBeNull();
+    expect(store.prScanError()).toBe('host gone');
+  });
+
+  it('applies only the newest answer', async () => {
+    const answers: ((value: unknown) => void)[] = [];
+    rpcCall.mockImplementation(
+      () => new Promise((resolve) => answers.push(resolve)),
+    );
+
+    const first = store.loadPrScanStatus();
+    const second = store.loadPrScanStatus();
+    answers[1](ok({ lastScanAt: null, skipped: null }));
+    answers[0](err('late'));
+    await Promise.all([first, second]);
+
+    expect(store.prScanStatus()).toEqual({ lastScanAt: null, skipped: null });
+    expect(store.prScanError()).toBeNull();
+  });
+
+  it('is pending until the newest call answers', async () => {
+    const answers: ((value: unknown) => void)[] = [];
+    rpcCall.mockImplementation(
+      () => new Promise((resolve) => answers.push(resolve)),
+    );
+    expect(store.prScanPending()).toBe(false);
+
+    const first = store.loadPrScanStatus();
+    const second = store.loadPrScanStatus();
+    expect(store.prScanPending()).toBe(true);
+    answers[0](ok({ lastScanAt: 1, skipped: null }));
+    await first;
+    expect(store.prScanPending()).toBe(true);
+    answers[1](ok({ lastScanAt: 2, skipped: null }));
+    await second;
+
+    expect(store.prScanPending()).toBe(false);
+  });
+
+  it('clears pending on a failed answer', async () => {
+    rpcCall.mockRejectedValue(new Error('transport'));
+
+    await store.loadPrScanStatus();
+
+    expect(store.prScanPending()).toBe(false);
+    expect(store.prScanError()).toBe('transport');
+  });
+
+  it('clears pending and drops the late answer when released', async () => {
+    let answer: (value: unknown) => void = () => undefined;
+    rpcCall.mockImplementation(
+      () => new Promise((resolve) => (answer = resolve)),
+    );
+
+    const call = store.loadPrScanStatus();
+    store.releasePrScanStatus();
+    expect(store.prScanPending()).toBe(false);
+    answer(ok({ lastScanAt: 5, skipped: null }));
+    await call;
+
+    expect(store.prScanStatus()).toBeNull();
+  });
+});
+
+describe('TasksStore doctor batch (hygiene)', () => {
+  let store: TasksStore;
+  let rpcCall: jest.Mock;
+  let feed: TasksChangedFeed;
+
+  const plan: DoctorBatchPlan = {
+    planId: 'plan-1',
+    base: 'main',
+    baseSha: 'abcdef1234567',
+    commitsRead: 0,
+    openTasksChecked: 4,
+    rows: [],
+    targetRoot: '/wt/.ptah/specs',
+    targetBranch: 'chore/task-hygiene-20261207-101010',
+    targetWorktree: '/wt',
+    plannedCloseOutRuns: 0,
+    queueCap: 2,
+    closeOutHookEnabled: false,
+  };
+  const result: DoctorBatchResult = {
+    batchId: '20261207-101010',
+    applied: [{ rowId: 'repair:TASK_A', taskId: 'TASK_A', kind: 'repair' }],
+    skipped: [],
+    failed: [],
+    deliveredAs: 'commit',
+    commitSha: '1234567abcdef',
+    prNumber: null,
+    prUrl: null,
+    targetBranch: plan.targetBranch,
+    targetWorktree: '/wt',
+    closeOutRunsStarted: 0,
+  };
+
+  beforeEach(() => {
+    rpcCall = jest.fn();
+    TestBed.configureTestingModule({
+      providers: [
+        TasksStore,
+        {
+          provide: ClaudeRpcService,
+          useValue: { call: rpcCall as unknown as ClaudeRpcService['call'] },
+        },
+        { provide: FILE_LINK_OPENER, useValue: fileLinkOpener },
+      ],
+    });
+    store = TestBed.inject(TasksStore);
+    feed = TestBed.inject(TasksChangedFeed);
+  });
+
+  it('scans, then holds the plan for the dialog', async () => {
+    let resolve!: (value: unknown) => void;
+    rpcCall.mockReturnValueOnce(new Promise((r) => (resolve = r)));
+
+    const scan = store.planHygiene();
+    expect(store.hygiene()?.phase).toBe('scanning');
+    resolve(ok({ ok: true, plan }));
+    await scan;
+
+    expect(rpcCall).toHaveBeenCalledWith(
+      'tasks:hygienePlan',
+      {},
+      expect.objectContaining({ timeout: expect.any(Number) }),
+    );
+    expect(store.hygiene()).toMatchObject({ phase: 'ready', plan });
+  });
+
+  it('shows a typed refusal and a transport failure as the error phase', async () => {
+    rpcCall.mockResolvedValueOnce(
+      ok({
+        ok: false,
+        error: { code: 'GIT_HISTORY_UNREADABLE', message: 'no git' },
+      }),
+    );
+    await store.planHygiene();
+    expect(store.hygiene()).toMatchObject({
+      phase: 'error',
+      error: { code: 'GIT_HISTORY_UNREADABLE' },
+    });
+
+    rpcCall.mockResolvedValueOnce(err('transport down'));
+    await store.planHygiene();
+    expect(store.hygiene()).toMatchObject({
+      phase: 'error',
+      error: { code: 'SCAN_FAILED', message: 'transport down' },
+    });
+
+    rpcCall.mockRejectedValueOnce(new Error('boom'));
+    await store.planHygiene();
+    expect(store.hygiene()?.error?.message).toBe('boom');
+  });
+
+  it('applies the chosen rows, tracks progress pushes and keeps the plan reference', async () => {
+    rpcCall.mockResolvedValueOnce(ok({ ok: true, plan }));
+    await store.planHygiene();
+    let resolve!: (value: unknown) => void;
+    rpcCall.mockReturnValueOnce(new Promise((r) => (resolve = r)));
+
+    const run = store.applyHygiene(['repair:TASK_A', 'adopt:TASK_B']);
+    expect(store.hygiene()).toMatchObject({
+      phase: 'applying',
+      progress: { done: 0, total: 2 },
+    });
+    feed.handleMessage({
+      type: 'tasks:hygieneProgress',
+      payload: { batchId: result.batchId, done: 1, total: 2 },
+    });
+    feed.handleMessage({ type: 'tasks:hygieneProgress', payload: 'junk' });
+    expect(store.hygiene()?.progress).toEqual({ done: 1, total: 2 });
+    expect(store.hygiene()?.plan).toBe(plan);
+
+    resolve(ok({ ok: true, result }));
+    await run;
+
+    expect(rpcCall).toHaveBeenLastCalledWith(
+      'tasks:hygieneApply',
+      { planId: 'plan-1', rowIds: ['repair:TASK_A', 'adopt:TASK_B'] },
+      expect.objectContaining({ timeout: expect.any(Number) }),
+    );
+    expect(store.hygiene()).toMatchObject({
+      phase: 'applied',
+      result,
+      progress: null,
+    });
+  });
+
+  it('ignores progress of another batch: other total, then other batch id', async () => {
+    rpcCall.mockResolvedValueOnce(ok({ ok: true, plan }));
+    await store.planHygiene();
+    let resolve!: (value: unknown) => void;
+    rpcCall.mockReturnValueOnce(new Promise((r) => (resolve = r)));
+    const run = store.applyHygiene(['repair:TASK_A', 'adopt:TASK_B']);
+    const push = (payload: unknown) =>
+      feed.handleMessage({ type: 'tasks:hygieneProgress', payload });
+
+    push({ batchId: '20261207-090909', done: 4, total: 5 });
+    expect(store.hygiene()?.progress).toEqual({ done: 0, total: 2 });
+
+    push({ batchId: result.batchId, done: 1, total: 2 });
+    push({ batchId: '20261207-090909', done: 2, total: 2 });
+    expect(store.hygiene()?.progress).toEqual({ done: 1, total: 2 });
+
+    resolve(ok({ ok: true, result }));
+    await run;
+    push({ batchId: result.batchId, done: 2, total: 2 });
+    expect(store.hygiene()).toMatchObject({ phase: 'applied', progress: null });
+  });
+
+  it('expects the capped total when close-out caps finishing rows', async () => {
+    const terminal = (id: string) =>
+      ({ id, becomesTerminal: true }) as DoctorBatchPlan['rows'][number];
+    const capped: DoctorBatchPlan = {
+      ...plan,
+      closeOutHookEnabled: true,
+      queueCap: 1,
+      rows: [terminal('repair:T1'), terminal('repair:T2')],
+    };
+    rpcCall.mockResolvedValueOnce(ok({ ok: true, plan: capped }));
+    await store.planHygiene();
+    rpcCall.mockReturnValueOnce(new Promise(() => undefined));
+    void store.applyHygiene(['repair:T1', 'repair:T2']);
+
+    expect(store.hygiene()?.progress).toEqual({ done: 0, total: 1 });
+  });
+
+  it('an apply with no reply is unconfirmed and names the branch, not a rollback', async () => {
+    rpcCall.mockResolvedValueOnce(ok({ ok: true, plan }));
+    await store.planHygiene();
+    rpcCall.mockResolvedValueOnce(err('Request timed out'));
+    await store.applyHygiene(['repair:TASK_A']);
+    expect(store.hygiene()).toMatchObject({
+      phase: 'error',
+      error: {
+        code: 'APPLY_UNCONFIRMED',
+        message: 'Request timed out',
+        targetBranch: plan.targetBranch,
+      },
+    });
+
+    rpcCall.mockResolvedValueOnce(ok({ ok: true, plan }));
+    await store.planHygiene();
+    rpcCall.mockRejectedValueOnce(new Error('socket closed'));
+    await store.applyHygiene(['repair:TASK_A']);
+    expect(store.hygiene()?.error).toMatchObject({
+      code: 'APPLY_UNCONFIRMED',
+      targetBranch: plan.targetBranch,
+    });
+
+    rpcCall.mockResolvedValueOnce(ok({ ok: true, plan }));
+    await store.planHygiene();
+    rpcCall.mockResolvedValueOnce(
+      ok({ ok: false, error: { code: 'COMMIT_FAILED', message: 'hook' } }),
+    );
+    await store.applyHygiene(['repair:TASK_A']);
+    expect(store.hygiene()?.error).toEqual({
+      code: 'COMMIT_FAILED',
+      message: 'hook',
+    });
+  });
+
+  it('ignores progress when no batch is applying', () => {
+    feed.handleMessage({
+      type: 'tasks:hygieneProgress',
+      payload: { batchId: 'x', done: 1, total: 2 },
+    });
+    expect(store.hygiene()).toBeNull();
+  });
+
+  it('ignores rescan and close while applying', async () => {
+    rpcCall
+      .mockResolvedValueOnce(ok({ ok: true, plan }))
+      .mockReturnValueOnce(new Promise(() => undefined));
+    await store.planHygiene();
+    void store.applyHygiene(['repair:TASK_A']);
+    expect(store.hygiene()?.phase).toBe('applying');
+    await store.planHygiene();
+    store.closeHygiene();
+    expect(store.hygiene()?.phase).toBe('applying');
+  });
+
+  it('drops a reply that lands after the dialog closed', async () => {
+    let resolve!: (value: unknown) => void;
+    rpcCall.mockReturnValueOnce(new Promise((r) => (resolve = r)));
+
+    const scan = store.planHygiene();
+    store.closeHygiene();
+    resolve(ok({ ok: true, plan }));
+    await scan;
+
+    expect(store.hygiene()).toBeNull();
+  });
+
+  it('undoes and diffs an applied batch', async () => {
+    rpcCall
+      .mockResolvedValueOnce(ok({ ok: true, plan }))
+      .mockResolvedValueOnce(ok({ ok: true, result }))
+      .mockResolvedValueOnce(
+        ok({
+          ok: true,
+          files: [{ path: 'a/task.md', patch: '+x' }],
+          truncated: false,
+        }),
+      )
+      .mockResolvedValueOnce(
+        ok({ ok: false, error: { code: 'DIFF_FAILED', message: 'x' } }),
+      )
+      .mockResolvedValueOnce(
+        ok({ ok: true, batchId: result.batchId, commitSha: '1234567abcdef' }),
+      );
+    await store.planHygiene();
+    await store.applyHygiene(['repair:TASK_A']);
+
+    await store.hygieneDiff(result.batchId);
+    expect(rpcCall).toHaveBeenLastCalledWith('tasks:hygieneDiff', {
+      batchId: result.batchId,
+    });
+    expect(store.hygiene()?.diff?.files).toHaveLength(1);
+    await store.hygieneDiff(result.batchId);
+    expect(store.hygiene()?.diffError?.code).toBe('DIFF_FAILED');
+
+    await store.undoHygiene(result.batchId);
+    expect(rpcCall).toHaveBeenLastCalledWith('tasks:hygieneUndo', {
+      batchId: result.batchId,
+    });
+    expect(store.hygiene()).toMatchObject({
+      undoneCommitSha: '1234567abcdef',
+      undoing: false,
+      diff: null,
+      diffError: null,
+    });
+  });
+
+  it('keeps the result and reports a refused undo', async () => {
+    rpcCall
+      .mockResolvedValueOnce(ok({ ok: true, plan }))
+      .mockResolvedValueOnce(ok({ ok: true, result }))
+      .mockResolvedValueOnce(
+        ok({
+          ok: false,
+          error: {
+            code: 'DISCARD_REFUSED',
+            message: 'pushed',
+            guard: 'pushed',
+          },
+        }),
+      );
+    await store.planHygiene();
+    await store.applyHygiene(['repair:TASK_A']);
+    await store.undoHygiene(result.batchId);
+
+    expect(store.hygiene()).toMatchObject({
+      phase: 'applied',
+      undoneCommitSha: null,
+      undoError: { code: 'DISCARD_REFUSED' },
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// TasksStore — sibling-worktree rows (TASK_2026_2412 0f.1-0f.3, P5b.B4)
+//
+// `tasks:board` carries `siblings` (rows that live only in another worktree,
+// each with `worktree`) and open rows may carry `siblingCopies`. The store
+// merges siblings into their columns, routes a sibling row's per-task calls to
+// its worktree, keeps the sibling facts through a `tasks:rows` delta, and bulk
+// runs skip sibling rows as "not attempted".
+// ---------------------------------------------------------------------------
+describe('TasksStore — sibling worktree rows', () => {
+  let store: TasksStore;
+  let rpcCall: jest.Mock;
+  let open: jest.Mock;
+  let workspaceInfo: ReturnType<
+    typeof signal<{ path: string; name: string; type: string }>
+  >;
+
+  const OPEN_ROOT = 'D:/repo';
+  const OTHER_ROOT = 'D:/other-repo';
+  const WORKTREE = { path: 'D:/repo-wt/feature-x', branch: 'feature/x' };
+  const WORKTREE_B = { path: 'D:/repo-wt/feature-y', branch: 'feature/y' };
+
+  const openRow = makeTask('TASK_2026_001', 'backlog');
+  const siblingRow = makeTask('TASK_2026_900', 'in_progress', {
+    worktree: WORKTREE,
+  });
+
+  function boardWithSiblings(
+    siblings: unknown,
+    partial: Partial<Record<TaskStatus, TaskSpecSummary[]>> = {
+      backlog: [openRow],
+    },
+  ): TasksBoardResult {
+    return { ...makeBoard(partial), siblings } as TasksBoardResult;
+  }
+
+  const board = boardWithSiblings([siblingRow]);
+
+  beforeEach(async () => {
+    TestBed.resetTestingModule();
+    rpcCall = jest.fn().mockResolvedValue(ok(board));
+    open = jest.fn(async () => undefined);
+    workspaceInfo = signal({
+      path: OPEN_ROOT,
+      name: 'repo',
+      type: 'workspace',
+    });
+    TestBed.configureTestingModule({
+      providers: [
+        TasksStore,
+        {
+          provide: ClaudeRpcService,
+          useValue: { call: rpcCall as unknown as ClaudeRpcService['call'] },
+        },
+        { provide: FILE_LINK_OPENER, useValue: { open } },
+        {
+          provide: AppStateManager,
+          useValue: { workspaceInfo },
+        },
+      ],
+    });
+    store = TestBed.inject(TasksStore);
+    store.attachSurface();
+    await store.loadBoard();
+  });
+
+  describe('0f.1 / 0f.2 board merge', () => {
+    it('refreshes once after a pre-expiry focus request settles across the deadline', async () => {
+      store.detachSurface();
+      jest.useFakeTimers();
+      store.attachSurface();
+      try {
+        rpcCall.mockClear();
+        rpcCall.mockImplementationOnce(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 2));
+          return ok(board);
+        });
+        rpcCall.mockResolvedValue(ok(boardWithSiblings([])));
+
+        await jest.advanceTimersByTimeAsync(59_999);
+        window.dispatchEvent(new Event('focus'));
+        await jest.advanceTimersByTimeAsync(1);
+        expect(rpcCall).toHaveBeenCalledTimes(1);
+        expect(store.siblingTaskIds().has(siblingRow.id)).toBe(true);
+        await jest.advanceTimersByTimeAsync(1);
+        expect(rpcCall).toHaveBeenCalledTimes(2);
+        expect(store.siblingTaskIds().size).toBe(0);
+        await jest.advanceTimersByTimeAsync(59_999);
+        expect(rpcCall).toHaveBeenCalledTimes(2);
+        await jest.advanceTimersByTimeAsync(1);
+        expect(rpcCall).toHaveBeenCalledTimes(3);
+      } finally {
+        store.detachSurface();
+        jest.useRealTimers();
+      }
+    });
+
+    it('reconciles sibling rows and copy metadata while the board stays visible', async () => {
+      store.detachSurface();
+      jest.useFakeTimers();
+      const visibility = jest
+        .spyOn(document, 'visibilityState', 'get')
+        .mockReturnValue('visible');
+      store.attachSurface();
+      try {
+        const withCopies = makeTask(openRow.id, 'backlog', {
+          siblingCopies: [WORKTREE],
+        });
+        // The host starts its TTL when the initial scan finishes. A change
+        // immediately afterwards stays invisible to cached requests for 60s.
+        const initial = boardWithSiblings([siblingRow], { backlog: [withCopies] });
+        const changed = boardWithSiblings([
+          makeTask(siblingRow.id, 'done', { worktree: WORKTREE }),
+        ]);
+        let cacheExpires = 0;
+        rpcCall.mockImplementationOnce(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 5_000));
+          cacheExpires = Date.now() + 60_000;
+          return ok(initial);
+        });
+        const loading = store.loadBoard();
+        await jest.advanceTimersByTimeAsync(5_000);
+        await loading;
+        expect(store.columns().backlog[0].siblingCopies).toEqual([WORKTREE]);
+        rpcCall.mockClear();
+        rpcCall.mockImplementation(async () => ok(Date.now() < cacheExpires ? initial : changed));
+
+        await jest.advanceTimersByTimeAsync(59_999);
+        expect(rpcCall).not.toHaveBeenCalled();
+        await jest.advanceTimersByTimeAsync(1);
+        expect(rpcCall).toHaveBeenCalledTimes(1);
+        expect(store.columns().done.map((task) => task.id)).toEqual([
+          siblingRow.id,
+        ]);
+        expect(store.columns().backlog[0].siblingCopies).toBeUndefined();
+
+        rpcCall.mockResolvedValue(ok(boardWithSiblings([])));
+        visibility.mockReturnValue('hidden');
+        await jest.advanceTimersByTimeAsync(60_000);
+        expect(rpcCall).toHaveBeenCalledTimes(1);
+        visibility.mockReturnValue('visible');
+        await jest.advanceTimersByTimeAsync(60_000);
+        expect(rpcCall).toHaveBeenCalledTimes(2);
+        expect(store.siblingTaskIds().size).toBe(0);
+
+        store.detachSurface();
+        await jest.advanceTimersByTimeAsync(60_000);
+        expect(rpcCall).toHaveBeenCalledTimes(2);
+      } finally {
+        store.detachSurface();
+        visibility.mockRestore();
+        jest.useRealTimers();
+      }
+    });
+
+    it('preserves a failed write banner across successful and failed scheduled scans', async () => {
+      store.detachSurface();
+      jest.useFakeTimers();
+      store.attachSurface();
+      try {
+        rpcCall.mockResolvedValueOnce(err('Task title conflict'));
+        await store.createTask({ title: 'Conflicting task', type: 'FEATURE' });
+        rpcCall.mockClear();
+        rpcCall.mockResolvedValueOnce(ok(board))
+          .mockResolvedValueOnce(err('scan failed'))
+          .mockRejectedValueOnce(new Error('transport failed'));
+        for (let tick = 1; tick <= 3; tick++) {
+          await jest.advanceTimersByTimeAsync(60_000);
+          expect(rpcCall).toHaveBeenCalledTimes(tick);
+          expect(store.error()).toBe('Task title conflict');
+        }
+      } finally {
+        store.detachSurface();
+        jest.useRealTimers();
+      }
+    });
+
+    it('0f.1: puts a sibling row in its status column with its worktree', () => {
+      const row = store
+        .columns()
+        .in_progress.find((task) => task.id === 'TASK_2026_900');
+      expect(row?.worktree).toEqual(WORKTREE);
+      expect(store.columns().backlog.map((task) => task.id)).toEqual([
+        'TASK_2026_001',
+      ]);
+      expect([...store.siblingTaskIds()]).toEqual(['TASK_2026_900']);
+    });
+
+    it('0f.2: keeps the open row when a sibling repeats its id, with its siblingCopies', async () => {
+      const withCopies = makeTask('TASK_2026_001', 'backlog', {
+        siblingCopies: [WORKTREE],
+      });
+      rpcCall.mockResolvedValue(
+        ok(
+          boardWithSiblings(
+            [makeTask('TASK_2026_001', 'done', { worktree: WORKTREE })],
+            { backlog: [withCopies] },
+          ),
+        ),
+      );
+      await store.loadBoard();
+
+      expect(store.allTasks()).toHaveLength(1);
+      expect(store.allTasks()[0].worktree).toBeUndefined();
+      expect(store.allTasks()[0].siblingCopies).toEqual([WORKTREE]);
+    });
+
+    it('reads a payload without siblings (older host) as no siblings', async () => {
+      rpcCall.mockResolvedValue(ok(makeBoard({ backlog: [openRow] })));
+      await store.loadBoard();
+
+      expect(store.allTasks().map((task) => task.id)).toEqual([
+        'TASK_2026_001',
+      ]);
+      expect(store.siblingTaskIds().size).toBe(0);
+    });
+
+    it('drops a sibling row that has no usable worktree path', async () => {
+      rpcCall.mockResolvedValue(
+        ok(
+          boardWithSiblings([
+            makeTask('TASK_2026_901', 'backlog', {
+              worktree: { path: '', branch: 'x' },
+            }),
+            makeTask('TASK_2026_902', 'backlog'),
+            null,
+          ]),
+        ),
+      );
+      await store.loadBoard();
+
+      expect(store.allTasks().map((task) => task.id)).toEqual([
+        'TASK_2026_001',
+      ]);
+    });
+  });
+
+  describe('0f.3 per-task routing', () => {
+    it('0f.3: opens a sibling row from its worktree', async () => {
+      rpcCall.mockClear();
+      rpcCall.mockResolvedValueOnce(ok({ task: siblingRow }));
+      await store.openTask('TASK_2026_900');
+
+      expect(rpcCall).toHaveBeenCalledWith('tasks:get', {
+        taskId: 'TASK_2026_900',
+        workspaceRoot: WORKTREE.path,
+      });
+    });
+
+    it('0f.3: a sibling row status change sends the worktree root', async () => {
+      rpcCall.mockClear();
+      rpcCall.mockResolvedValueOnce(
+        ok({ success: true, task: { ...siblingRow, status: 'done' } }),
+      );
+      rpcCall.mockResolvedValue(ok(board));
+      await store.updateStatus('TASK_2026_900', 'done');
+
+      expect(rpcCall).toHaveBeenNthCalledWith(1, 'tasks:updateMetadata', {
+        taskId: 'TASK_2026_900',
+        patch: { status: 'done' },
+        workspaceRoot: WORKTREE.path,
+      });
+    });
+
+    it('0f.3: an open row status change still sends the open root', async () => {
+      rpcCall.mockClear();
+      rpcCall.mockResolvedValueOnce(ok({ success: true }));
+      rpcCall.mockResolvedValue(ok(board));
+      await store.updateStatus('TASK_2026_001', 'done');
+
+      expect(rpcCall).toHaveBeenNthCalledWith(1, 'tasks:updateMetadata', {
+        taskId: 'TASK_2026_001',
+        patch: { status: 'done' },
+        workspaceRoot: OPEN_ROOT,
+      });
+    });
+
+    it('0f.3: the open sibling task re-reads from its worktree after a write even when the refetched board lost its row', async () => {
+      rpcCall.mockResolvedValueOnce(ok({ task: siblingRow }));
+      await store.openTask('TASK_2026_900');
+
+      rpcCall.mockClear();
+      rpcCall.mockImplementation((method: string) => {
+        if (method === 'tasks:updateMetadata') {
+          return Promise.resolve(
+            ok({ success: true, task: { ...siblingRow, status: 'done' } }),
+          );
+        }
+        if (method === 'tasks:get') {
+          return Promise.resolve(ok({ task: siblingRow }));
+        }
+        // The board answers without the sibling (e.g. a failed worktree list).
+        return Promise.resolve(ok(makeBoard({ backlog: [openRow] })));
+      });
+      await store.updateStatus('TASK_2026_900', 'done');
+
+      expect(rpcCall).toHaveBeenCalledWith('tasks:get', {
+        taskId: 'TASK_2026_900',
+        workspaceRoot: WORKTREE.path,
+      });
+    });
+
+    it('0f.3: opens a sibling artifact under the worktree path', async () => {
+      rpcCall.mockResolvedValueOnce(
+        ok({
+          task: {
+            ...siblingRow,
+            body: '',
+            artifacts: ['implementation-plan.md'],
+          },
+        }),
+      );
+      await store.openTask('TASK_2026_900');
+      await store.openArtifact('implementation-plan.md');
+
+      expect(open).toHaveBeenCalledWith({
+        path: `${WORKTREE.path}/.ptah/specs/TASK_2026_900/implementation-plan.md`,
+      });
+    });
+  });
+
+  describe('sibling identity until refetch', () => {
+    const flush = async (): Promise<void> => {
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+    };
+
+    it('keeps a sibling row that an open-root delta reports missing', async () => {
+      rpcCall.mockClear();
+      rpcCall.mockImplementation((method: string) =>
+        Promise.resolve(
+          method === 'tasks:rows'
+            ? ok({ rows: [], missing: ['TASK_2026_900'] })
+            : ok(board),
+        ),
+      );
+      store.handleMessage({
+        type: TASKS_CHANGED_MESSAGE_TYPE,
+        payload: { workspaceRoot: OPEN_ROOT, folderNames: ['TASK_2026_900'] },
+      });
+      await flush();
+
+      expect(rpcCall.mock.calls.map((call) => call[0])).toEqual(['tasks:rows']);
+      expect(
+        store.allTasks().find((task) => task.id === 'TASK_2026_900')?.worktree,
+      ).toEqual(WORKTREE);
+    });
+
+    it('keeps siblingCopies on an open row a delta re-reads without them', async () => {
+      rpcCall.mockResolvedValue(
+        ok(
+          boardWithSiblings([], {
+            backlog: [
+              makeTask('TASK_2026_001', 'backlog', {
+                siblingCopies: [WORKTREE],
+              }),
+            ],
+          }),
+        ),
+      );
+      await store.loadBoard();
+      rpcCall.mockClear();
+      rpcCall.mockImplementation((method: string) =>
+        Promise.resolve(
+          method === 'tasks:rows'
+            ? ok({
+                rows: [makeTask('TASK_2026_001', 'in_review')],
+                missing: [],
+              })
+            : ok(board),
+        ),
+      );
+      store.handleMessage({
+        type: TASKS_CHANGED_MESSAGE_TYPE,
+        payload: { workspaceRoot: OPEN_ROOT, folderNames: ['TASK_2026_001'] },
+      });
+      await flush();
+
+      const row = store.columns().in_review[0];
+      expect(row?.id).toBe('TASK_2026_001');
+      expect(row?.siblingCopies).toEqual([WORKTREE]);
+    });
+
+    it('keeps a single-copy sibling worktree in siblingCopies when a delta promotes the row to the open root', async () => {
+      rpcCall.mockClear();
+      rpcCall.mockImplementation((method: string) =>
+        Promise.resolve(
+          method === 'tasks:rows'
+            ? ok({
+                rows: [makeTask('TASK_2026_900', 'in_review')],
+                missing: [],
+              })
+            : ok(board),
+        ),
+      );
+      store.handleMessage({
+        type: TASKS_CHANGED_MESSAGE_TYPE,
+        payload: { workspaceRoot: OPEN_ROOT, folderNames: ['TASK_2026_900'] },
+      });
+      await flush();
+
+      const row = store.columns().in_review[0];
+      expect(row?.id).toBe('TASK_2026_900');
+      expect(row?.worktree).toBeUndefined();
+      expect(row?.siblingCopies).toEqual([WORKTREE]);
+    });
+
+    it('preserves previous.worktree and deduplicated previous.siblingCopies when a multi-copy sibling row becomes an open-root row', async () => {
+      const worktreeC = { path: 'D:/repo-wt/feature-z', branch: 'feature/z' };
+      const duplicateOfPrimary = {
+        path: 'd:\\repo-wt\\feature-x\\',
+        branch: 'feature/x',
+      };
+      const duplicateOfB = {
+        path: 'd:/repo-wt/feature-y/',
+        branch: 'feature/y',
+      };
+      const multiCopySibling = makeTask('TASK_2026_900', 'in_progress', {
+        worktree: WORKTREE,
+        siblingCopies: [duplicateOfPrimary, WORKTREE_B, duplicateOfB, worktreeC],
+      });
+      rpcCall.mockResolvedValue(ok(boardWithSiblings([multiCopySibling])));
+      await store.loadBoard();
+      rpcCall.mockClear();
+      rpcCall.mockImplementation((method: string) =>
+        Promise.resolve(
+          method === 'tasks:rows'
+            ? ok({
+                rows: [makeTask('TASK_2026_900', 'in_review')],
+                missing: [],
+              })
+            : ok(board),
+        ),
+      );
+      store.handleMessage({
+        type: TASKS_CHANGED_MESSAGE_TYPE,
+        payload: { workspaceRoot: OPEN_ROOT, folderNames: ['TASK_2026_900'] },
+      });
+      await flush();
+
+      const row = store.columns().in_review[0];
+      expect(row?.id).toBe('TASK_2026_900');
+      expect(row?.worktree).toBeUndefined();
+      expect(row?.siblingCopies).toEqual([WORKTREE, WORKTREE_B, worktreeC]);
+    });
+
+    it('a full refetch replaces the sibling facts', async () => {
+      rpcCall.mockResolvedValue(ok(makeBoard({ backlog: [openRow] })));
+      await store.loadBoard();
+      expect(store.siblingTaskIds().size).toBe(0);
+    });
+  });
+
+  describe('bulk actions skip sibling rows', () => {
+    function installBulk(): void {
+      rpcCall.mockImplementation(
+        (method: string, params: { taskIds?: string[] }) => {
+          if (method === 'tasks:bulkUpdateStatus') {
+            return Promise.resolve(
+              ok({
+                results: (params.taskIds ?? []).map((taskId) => ({
+                  taskId,
+                  ok: true,
+                })),
+              }),
+            );
+          }
+          return Promise.resolve(ok(board));
+        },
+      );
+    }
+
+    it('writes only open rows and reports sibling rows as not attempted', async () => {
+      store.selectAllMatching();
+      expect(store.selectionCount()).toBe(2);
+      installBulk();
+      rpcCall.mockClear();
+
+      await store.runBulk({ kind: 'status', status: 'done' });
+
+      const bulk = rpcCall.mock.calls.filter(
+        (call) => call[0] === 'tasks:bulkUpdateStatus',
+      );
+      expect(bulk).toHaveLength(1);
+      expect((bulk[0][1] as { taskIds: string[] }).taskIds).toEqual([
+        'TASK_2026_001',
+      ]);
+      const summary = store.bulkSummary();
+      expect(summary).toEqual(
+        expect.objectContaining({
+          requested: 2,
+          attempted: 1,
+          succeeded: 1,
+          failures: [],
+          cancelled: false,
+          untouched: [
+            { taskId: 'TASK_2026_900', title: 'Title TASK_2026_900' },
+          ],
+        }),
+      );
+      expect(store.lastRunOutcomes().get('TASK_2026_900')).toBe('untouched');
+      expect([...store.selection()]).toEqual(['TASK_2026_900']);
+    });
+
+    it('issues no bulk write when only sibling rows are selected', async () => {
+      store.toggleSelection('TASK_2026_900');
+      installBulk();
+      rpcCall.mockClear();
+
+      await store.runBulk({ kind: 'label', label: 'x', mode: 'add' });
+
+      expect(
+        rpcCall.mock.calls.filter((call) =>
+          String(call[0]).startsWith('tasks:bulk'),
+        ),
+      ).toHaveLength(0);
+      expect(store.bulkSummary()?.attempted).toBe(0);
+      expect(store.bulkSummary()?.untouched.map((u) => u.taskId)).toEqual([
+        'TASK_2026_900',
+      ]);
+    });
+  });
+
+  describe('Finding 3 — checkout identity pinned at issue time', () => {
+    const flush = async (): Promise<void> => {
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+    };
+
+    function deferred<T>(): {
+      promise: Promise<T>;
+      resolve: (value: T) => void;
+    } {
+      let resolve!: (value: T) => void;
+      const promise = new Promise<T>((res) => {
+        resolve = res;
+      });
+      return { promise, resolve };
+    }
+
+    it('keeps a queued sibling edit on its captured worktree when an open-root copy appears before it runs', async () => {
+      const firstWrite = deferred<ReturnType<typeof ok>>();
+      const metadataCalls: Array<Record<string, unknown>> = [];
+      const openCopy = makeTask('TASK_2026_900', 'in_progress');
+      const promotedBoard = makeBoard({
+        backlog: [openRow],
+        in_progress: [openCopy],
+      });
+
+      rpcCall.mockClear();
+      rpcCall.mockImplementation(
+        (method: string, params: Record<string, unknown>) => {
+          if (method === 'tasks:updateMetadata') {
+            metadataCalls.push(params);
+            if (metadataCalls.length === 1) return firstWrite.promise;
+            return Promise.resolve(
+              ok({ success: true, task: { ...siblingRow, status: 'done' } }),
+            );
+          }
+          if (method === 'tasks:rows') {
+            return Promise.resolve(ok({ rows: [openCopy], missing: [] }));
+          }
+          return Promise.resolve(ok(promotedBoard));
+        },
+      );
+
+      // Issue two edits while TASK_2026_900 is a sibling row in WORKTREE.
+      const edit1 = store.applyMetadata(
+        'TASK_2026_900',
+        { estimate: 'S' },
+        { reload: false },
+      );
+      const edit2 = store.updateStatus('TASK_2026_900', 'done');
+      await flush();
+      expect(metadataCalls).toHaveLength(1);
+
+      // While edit1 is in flight and edit2 is queued, an open-root copy appears
+      // and promotes the board row away from WORKTREE.
+      store.handleMessage({
+        type: TASKS_CHANGED_MESSAGE_TYPE,
+        payload: { workspaceRoot: OPEN_ROOT, folderNames: ['TASK_2026_900'] },
+      });
+      await flush();
+      expect(
+        store.allTasks().find((task) => task.id === 'TASK_2026_900')?.worktree,
+      ).toBeUndefined();
+
+      firstWrite.resolve(
+        ok({ success: true, task: { ...siblingRow, estimate: 'S' } }),
+      );
+      await Promise.all([edit1, edit2]);
+
+      expect(metadataCalls).toHaveLength(2);
+      expect(metadataCalls[0]).toMatchObject({
+        taskId: 'TASK_2026_900',
+        patch: { estimate: 'S' },
+        workspaceRoot: WORKTREE.path,
+      });
+      expect(metadataCalls[1]).toMatchObject({
+        taskId: 'TASK_2026_900',
+        patch: { status: 'done' },
+        workspaceRoot: WORKTREE.path,
+      });
+    });
+
+    it('keeps a queued sibling edit on its captured worktree and fails visibly when the sibling disappears', async () => {
+      const firstWrite = deferred<ReturnType<typeof ok>>();
+      const metadataCalls: Array<Record<string, unknown>> = [];
+      const boardWithoutSibling = makeBoard({ backlog: [openRow] });
+
+      rpcCall.mockClear();
+      rpcCall.mockImplementation(
+        (method: string, params: Record<string, unknown>) => {
+          if (method === 'tasks:updateMetadata') {
+            metadataCalls.push(params);
+            if (metadataCalls.length === 1) return firstWrite.promise;
+            return Promise.resolve(
+              ok({
+                success: false,
+                error: {
+                  code: 'UNAUTHORIZED_WORKSPACE',
+                  message: 'Worktree is no longer registered.',
+                },
+              }),
+            );
+          }
+          return Promise.resolve(ok(boardWithoutSibling));
+        },
+      );
+
+      const edit1 = store.applyMetadata(
+        'TASK_2026_900',
+        { estimate: 'S' },
+        { reload: false },
+      );
+      const edit2 = store.applyMetadata('TASK_2026_900', { status: 'done' });
+      await flush();
+      expect(metadataCalls).toHaveLength(1);
+
+      // Sibling disappears from the board before edit2 runs.
+      await store.loadBoard();
+      expect(
+        store.allTasks().find((task) => task.id === 'TASK_2026_900'),
+      ).toBeUndefined();
+
+      firstWrite.resolve(
+        ok({ success: true, task: { ...siblingRow, estimate: 'S' } }),
+      );
+      const [, secondResult] = await Promise.all([edit1, edit2]);
+
+      expect(metadataCalls).toHaveLength(2);
+      expect(metadataCalls[1]).toMatchObject({
+        taskId: 'TASK_2026_900',
+        patch: { status: 'done' },
+        workspaceRoot: WORKTREE.path,
+      });
+      expect(secondResult).toEqual({
+        success: false,
+        error: {
+          code: 'UNAUTHORIZED_WORKSPACE',
+          message: 'Worktree is no longer registered.',
+        },
+      });
+      expect(store.error()).toBe('Worktree is no longer registered.');
+    });
+
+    it('never retargets a queued sibling edit when another worktree takes over the board row', async () => {
+      const firstWrite = deferred<ReturnType<typeof ok>>();
+      const metadataCalls: Array<Record<string, unknown>> = [];
+      const reassignedBoard = boardWithSiblings([
+        makeTask('TASK_2026_900', 'in_progress', { worktree: WORKTREE_B }),
+      ]);
+
+      rpcCall.mockClear();
+      rpcCall.mockImplementation(
+        (method: string, params: Record<string, unknown>) => {
+          if (method === 'tasks:updateMetadata') {
+            metadataCalls.push(params);
+            if (metadataCalls.length === 1) return firstWrite.promise;
+            return Promise.resolve(
+              ok({ success: true, task: { ...siblingRow, status: 'done' } }),
+            );
+          }
+          return Promise.resolve(ok(reassignedBoard));
+        },
+      );
+
+      const edit1 = store.applyMetadata(
+        'TASK_2026_900',
+        { estimate: 'S' },
+        { reload: false },
+      );
+      const edit2 = store.updateStatus('TASK_2026_900', 'done');
+      await flush();
+
+      await store.loadBoard();
+      expect(
+        store.allTasks().find((task) => task.id === 'TASK_2026_900')?.worktree,
+      ).toEqual(WORKTREE_B);
+
+      firstWrite.resolve(
+        ok({ success: true, task: { ...siblingRow, estimate: 'S' } }),
+      );
+      await Promise.all([edit1, edit2]);
+
+      expect(metadataCalls).toHaveLength(2);
+      expect(metadataCalls[1]).toMatchObject({
+        taskId: 'TASK_2026_900',
+        workspaceRoot: WORKTREE.path,
+      });
+    });
+
+    it('binds open detail-panel edits, artifact opens and post-write refreshes to the displayed sibling checkout even after an open-root copy appears', async () => {
+      rpcCall.mockResolvedValueOnce(
+        ok({
+          task: {
+            ...siblingRow,
+            body: '',
+            artifacts: ['implementation-plan.md'],
+          },
+        }),
+      );
+      await store.openTask('TASK_2026_900');
+
+      // An open-root copy appears on the board underneath the open detail panel.
+      const promotedBoard = makeBoard({
+        backlog: [openRow],
+        in_progress: [makeTask('TASK_2026_900', 'in_progress')],
+      });
+      rpcCall.mockResolvedValueOnce(ok(promotedBoard));
+      await store.loadBoard();
+      expect(
+        store.allTasks().find((task) => task.id === 'TASK_2026_900')?.worktree,
+      ).toBeUndefined();
+
+      rpcCall.mockClear();
+      open.mockClear();
+      rpcCall.mockImplementation((method: string) => {
+        if (method === 'tasks:updateMetadata') {
+          return Promise.resolve(
+            ok({ success: true, task: { ...siblingRow, status: 'done' } }),
+          );
+        }
+        if (method === 'tasks:get') {
+          return Promise.resolve(
+            ok({
+              task: {
+                ...siblingRow,
+                status: 'done',
+                body: '',
+                artifacts: ['implementation-plan.md'],
+              },
+            }),
+          );
+        }
+        return Promise.resolve(ok(promotedBoard));
+      });
+
+      await store.openArtifact('implementation-plan.md');
+      expect(open).toHaveBeenCalledWith({
+        path: `${WORKTREE.path}/.ptah/specs/TASK_2026_900/implementation-plan.md`,
+      });
+
+      await store.updateStatus('TASK_2026_900', 'done');
+      expect(rpcCall).toHaveBeenCalledWith('tasks:updateMetadata', {
+        taskId: 'TASK_2026_900',
+        patch: { status: 'done' },
+        workspaceRoot: WORKTREE.path,
+      });
+      expect(rpcCall).toHaveBeenCalledWith('tasks:get', {
+        taskId: 'TASK_2026_900',
+        workspaceRoot: WORKTREE.path,
+      });
+    });
+
+    it('binds open detail-panel actions to the displayed open-root checkout even if the board later shows a sibling row for the same id', async () => {
+      rpcCall.mockResolvedValueOnce(
+        ok({
+          task: {
+            ...openRow,
+            body: '',
+            artifacts: ['implementation-plan.md'],
+          },
+        }),
+      );
+      await store.openTask('TASK_2026_001');
+
+      // Board reloads with TASK_2026_001 only in WORKTREE (sibling row).
+      const siblingOnlyBoard = boardWithSiblings(
+        [makeTask('TASK_2026_001', 'backlog', { worktree: WORKTREE })],
+        {},
+      );
+      rpcCall.mockResolvedValueOnce(ok(siblingOnlyBoard));
+      await store.loadBoard();
+      expect(
+        store.allTasks().find((task) => task.id === 'TASK_2026_001')?.worktree,
+      ).toEqual(WORKTREE);
+
+      rpcCall.mockClear();
+      open.mockClear();
+      rpcCall.mockImplementation((method: string) => {
+        if (method === 'tasks:updateMetadata') {
+          return Promise.resolve(
+            ok({ success: true, task: { ...openRow, status: 'done' } }),
+          );
+        }
+        if (method === 'tasks:get') {
+          return Promise.resolve(
+            ok({
+              task: {
+                ...openRow,
+                status: 'done',
+                body: '',
+                artifacts: ['implementation-plan.md'],
+              },
+            }),
+          );
+        }
+        return Promise.resolve(ok(siblingOnlyBoard));
+      });
+
+      await store.openArtifact('implementation-plan.md');
+      expect(open).toHaveBeenCalledWith({
+        path: `${OPEN_ROOT}/.ptah/specs/TASK_2026_001/implementation-plan.md`,
+      });
+
+      await store.updateStatus('TASK_2026_001', 'done');
+      expect(rpcCall).toHaveBeenCalledWith('tasks:updateMetadata', {
+        taskId: 'TASK_2026_001',
+        patch: { status: 'done' },
+        workspaceRoot: OPEN_ROOT,
+      });
+      expect(rpcCall).toHaveBeenCalledWith('tasks:get', {
+        taskId: 'TASK_2026_001',
+        workspaceRoot: OPEN_ROOT,
+      });
+    });
+
+    it('keeps a queued edit and its board refresh on the captured workspace when the active workspace switches', async () => {
+      const firstWrite = deferred<ReturnType<typeof ok>>();
+      const metadataCalls: Array<Record<string, unknown>> = [];
+      const boardCalls: Array<Record<string, unknown>> = [];
+
+      rpcCall.mockClear();
+      rpcCall.mockImplementation(
+        (method: string, params: Record<string, unknown>) => {
+          if (method === 'tasks:updateMetadata') {
+            metadataCalls.push(params);
+            if (metadataCalls.length === 1) return firstWrite.promise;
+            return Promise.resolve(
+              ok({ success: true, task: { ...openRow, status: 'done' } }),
+            );
+          }
+          if (method === 'tasks:board') {
+            boardCalls.push(params);
+          }
+          return Promise.resolve(ok(board));
+        },
+      );
+
+      const edit1 = store.applyMetadata(
+        'TASK_2026_001',
+        { estimate: 'M' },
+        { reload: false },
+      );
+      const edit2 = store.updateStatus('TASK_2026_001', 'done');
+      await flush();
+
+      // Switch the active workspace while edit2 is waiting in the queue.
+      workspaceInfo.set({
+        path: OTHER_ROOT,
+        name: 'other-repo',
+        type: 'workspace',
+      });
+      TestBed.flushEffects();
+      await flush();
+
+      boardCalls.length = 0;
+      firstWrite.resolve(
+        ok({ success: true, task: { ...openRow, estimate: 'M' } }),
+      );
+      await Promise.all([edit1, edit2]);
+
+      expect(metadataCalls).toHaveLength(2);
+      expect(metadataCalls[1]).toMatchObject({
+        taskId: 'TASK_2026_001',
+        patch: { status: 'done' },
+        workspaceRoot: OPEN_ROOT,
+      });
+      expect(boardCalls).toEqual([{ workspaceRoot: OPEN_ROOT }]);
+    });
+
+    it('exposes selectedTaskIsSibling from the captured detail target across board updates and closeTask', async () => {
+      expect(store.selectedTaskIsSibling()).toBe(false);
+
+      // Opening a sibling row sets selectedTaskIsSibling = true.
+      rpcCall.mockResolvedValueOnce(
+        ok({ task: { ...siblingRow, body: '', artifacts: [] } }),
+      );
+      await store.openTask('TASK_2026_900');
+      expect(store.selectedTaskIsSibling()).toBe(true);
+
+      // Even if a background board delta promotes the row to an open-root copy,
+      // the detail panel is still displaying the sibling checkout.
+      rpcCall.mockImplementation((method: string) =>
+        Promise.resolve(
+          method === 'tasks:rows'
+            ? ok({ rows: [makeTask('TASK_2026_900', 'backlog')], missing: [] })
+            : ok(board),
+        ),
+      );
+      store.handleMessage({
+        type: TASKS_CHANGED_MESSAGE_TYPE,
+        payload: { workspaceRoot: OPEN_ROOT, folderNames: ['TASK_2026_900'] },
+      });
+      await flush();
+      expect(store.selectedTaskIsSibling()).toBe(true);
+
+      // Closing the detail panel resets selectedTaskIsSibling to false.
+      store.closeTask();
+      expect(store.selectedTaskIsSibling()).toBe(false);
+
+      // Opening an open-root row keeps selectedTaskIsSibling = false even if
+      // the board later replaces the row with a sibling copy.
+      rpcCall.mockResolvedValueOnce(
+        ok({ task: { ...openRow, body: '', artifacts: [] } }),
+      );
+      await store.openTask('TASK_2026_001');
+      expect(store.selectedTaskIsSibling()).toBe(false);
+
+      rpcCall.mockResolvedValueOnce(
+        ok(
+          boardWithSiblings([WORKTREE], {
+            backlog: [
+              makeTask('TASK_2026_001', 'backlog', { worktree: WORKTREE }),
+            ],
+          }),
+        ),
+      );
+      await store.loadBoard();
+      expect(store.selectedTaskIsSibling()).toBe(false);
+    });
+
+    it('keeps selectedTaskSnapshot bound to the displayed sibling detail across board-delta promotion and never leaks the promoted row while refetching', async () => {
+      const sibDetail = {
+        ...makeTask('TASK_2026_900', 'in_progress', {
+          labels: ['sib-only'],
+          worktree: WORKTREE,
+        }),
+        body: '',
+        artifacts: [],
+      };
+      rpcCall.mockResolvedValueOnce(ok({ task: sibDetail }));
+      await store.openTask('TASK_2026_900');
+
+      expect(store.selectedTaskSnapshot()).toEqual({
+        task: sibDetail,
+        target: { workspaceRoot: OPEN_ROOT, worktree: WORKTREE },
+      });
+
+      // A board delta promotes an open-root copy with DIFFERENT labels and
+      // status, while the sibling detail re-fetch is still in flight.
+      const detailRefetch = deferred<ReturnType<typeof ok>>();
+      const promotedOpenRow = makeTask('TASK_2026_900', 'backlog', {
+        labels: ['open-only'],
+      });
+      rpcCall.mockImplementation((method: string) => {
+        if (method === 'tasks:rows') {
+          return Promise.resolve(ok({ rows: [promotedOpenRow], missing: [] }));
+        }
+        if (method === 'tasks:get') {
+          return detailRefetch.promise;
+        }
+        return Promise.resolve(ok(board));
+      });
+
+      store.handleMessage({
+        type: TASKS_CHANGED_MESSAGE_TYPE,
+        payload: { workspaceRoot: OPEN_ROOT, folderNames: ['TASK_2026_900'] },
+      });
+      await flush();
+
+      // The board row is now the open-root winner, and the sibling detail
+      // refetch is still pending: selectedTaskSnapshot must NOT fall back to
+      // the mismatched open-root board row.
+      expect(
+        store.allTasks().find((t) => t.id === 'TASK_2026_900')?.labels,
+      ).toEqual(['open-only']);
+      expect(store.selectedTaskSnapshot()).toBeNull();
+
+      // Once the sibling detail refetch resolves, selectedTaskSnapshot exposes
+      // the sibling detail and captured sibling target — never the board row.
+      detailRefetch.resolve(ok({ task: sibDetail }));
+      await flush();
+      expect(store.selectedTaskSnapshot()).toEqual({
+        task: sibDetail,
+        target: { workspaceRoot: OPEN_ROOT, worktree: WORKTREE },
+      });
+    });
+
+    it('dispatches explicit target and expectLabels together for a board-row action when no detail is open', async () => {
+      // No detail is open, and a board delta promotes an open-root copy with
+      // different labels before the already-constructed sibling board-row
+      // action is dispatched.
+      const promotedBoard = makeBoard({
+        backlog: [openRow],
+        in_progress: [
+          makeTask('TASK_2026_900', 'in_progress', { labels: ['open-only'] }),
+        ],
+      });
+      rpcCall.mockResolvedValueOnce(ok(promotedBoard));
+      await store.loadBoard();
+      expect(store.selectedTaskId()).toBeNull();
+
+      rpcCall.mockClear();
+      rpcCall.mockImplementation((method: string) => {
+        if (method === 'tasks:updateMetadata') {
+          return Promise.resolve(
+            ok({
+              success: true,
+              task: { ...siblingRow, labels: ['sib-a', 'urgent'] },
+            }),
+          );
+        }
+        return Promise.resolve(ok(promotedBoard));
+      });
+
+      await store.applyMetadata(
+        'TASK_2026_900',
+        { labels: ['sib-a', 'urgent'] },
+        {
+          target: { workspaceRoot: OPEN_ROOT, worktree: WORKTREE },
+          expectLabels: ['sib-a'],
+        },
+      );
+
+      expect(rpcCall).toHaveBeenCalledWith('tasks:updateMetadata', {
+        taskId: 'TASK_2026_900',
+        patch: { labels: ['sib-a', 'urgent'] },
+        expectLabels: ['sib-a'],
+        workspaceRoot: WORKTREE.path,
+      });
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// TasksStore — archived rows and restore (TASK_2026_2412 0e.7, 0e.8, 0e.9, F10)
+// ---------------------------------------------------------------------------
+describe('TasksStore — archived rows and restore', () => {
+  let store: TasksStore;
+  let rpcCall: jest.Mock;
+  let workspaceInfo: ReturnType<
+    typeof signal<{ path: string; name: string; type: string }>
+  >;
+
+  const OPEN_ROOT = 'D:/repo';
+  const activeTask = makeTask('TASK_2026_100', 'backlog', {
+    title: 'Active work',
+    estimate: 'M',
+  });
+  const archivedTask = makeTask('TASK_2026_200', 'cancelled', {
+    title: 'Retired needle',
+    labels: ['archived'],
+    archived: true,
+    supersededBy: 'TASK_2026_100',
+    estimate: 'S',
+  });
+
+  beforeEach(() => {
+    rpcCall = jest.fn();
+    workspaceInfo = signal({ path: OPEN_ROOT, name: 'repo', type: 'git' });
+    TestBed.configureTestingModule({
+      providers: [
+        TasksStore,
+        {
+          provide: ClaudeRpcService,
+          useValue: { call: rpcCall as unknown as ClaudeRpcService['call'] },
+        },
+        { provide: FILE_LINK_OPENER, useValue: fileLinkOpener },
+        { provide: AppStateManager, useValue: { workspaceInfo } },
+      ],
+    });
+    store = TestBed.inject(TasksStore);
+  });
+
+  it('excludes archived rows from counts and board totals while showArchived is off (F10)', async () => {
+    rpcCall.mockResolvedValueOnce(
+      ok(makeBoard({ backlog: [activeTask], cancelled: [archivedTask] })),
+    );
+    await store.loadBoard();
+
+    expect(store.archivedCount()).toBe(1);
+    expect(store.totalIndexed()).toBe(1);
+    expect(store.totalCount()).toBe(1);
+    expect(store.matchedCount()).toBe(1);
+    expect(store.filteredEmpty()).toBe(false);
+    expect(store.statusCounts().cancelled).toBe(0);
+    expect(store.estimateBuckets().sized.S).toBe(0);
+    expect(store.estimateBuckets().sized.M).toBe(1);
+    const cancelledCol = store.board().find((c) => c.status === 'cancelled');
+    expect(cancelledCol?.total).toBe(0);
+    expect(cancelledCol?.tasks).toEqual([]);
+
+    // Text facet matching an archived task stays hidden until showArchived is on.
+    store.setFilter({ ...EMPTY_TASK_FILTER, text: 'needle' });
+    expect(store.matchedCount()).toBe(0);
+    expect(store.filteredEmpty()).toBe(true);
+
+    // Turning showArchived on reveals archived rows, marks filter active, and includes them in counts.
+    store.setFilter({ ...EMPTY_TASK_FILTER, showArchived: true });
+    expect(store.filterActive()).toBe(true);
+    expect(store.archivedCount()).toBe(1);
+    expect(store.totalIndexed()).toBe(2);
+    expect(store.totalCount()).toBe(2);
+    expect(store.matchedCount()).toBe(2);
+    expect(store.statusCounts().cancelled).toBe(1);
+    expect(store.estimateBuckets().sized.S).toBe(1);
+    const shownCancelled = store.board().find((c) => c.status === 'cancelled');
+    expect(shownCancelled?.total).toBe(1);
+    expect(shownCancelled?.tasks.map((t) => t.id)).toEqual(['TASK_2026_200']);
+  });
+
+  it('treats an all-archived workspace as empty rather than filteredEmpty while showArchived is off', async () => {
+    rpcCall.mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })));
+    await store.loadBoard();
+
+    expect(store.archivedCount()).toBe(1);
+    expect(store.totalIndexed()).toBe(0);
+    expect(store.totalCount()).toBe(0);
+    expect(store.matchedCount()).toBe(0);
+    expect(store.filteredEmpty()).toBe(false);
+    expect(store.isEmpty()).toBe(true);
+
+    // Turning showArchived on reveals the archived task and exits isEmpty.
+    store.setFilter({ ...EMPTY_TASK_FILTER, showArchived: true });
+    expect(store.totalIndexed()).toBe(1);
+    expect(store.totalCount()).toBe(1);
+    expect(store.matchedCount()).toBe(1);
+    expect(store.isEmpty()).toBe(false);
+    expect(store.filteredEmpty()).toBe(false);
+  });
+
+  it('keeps archived tasks in the derived graph so relations pointing at them resolve (0e.8)', async () => {
+    const pointing = makeTask('TASK_2026_300', 'backlog', {
+      relatesTo: ['TASK_2026_200'],
+    });
+    rpcCall.mockResolvedValueOnce(
+      ok(makeBoard({ backlog: [pointing], cancelled: [archivedTask] })),
+    );
+    await store.loadBoard();
+
+    expect(store.graph().byId.has('TASK_2026_200')).toBe(true);
+    expect(store.graph().related.get('TASK_2026_300')).toContain(
+      'TASK_2026_200',
+    );
+  });
+
+  it('restoreTask returns a pending-merge receipt on the hygiene branch and does not claim "Restored" (0e.9, Finding 2)', async () => {
+    const restoreReply = {
+      ok: true as const,
+      taskId: 'TASK_2026_200',
+      status: 'backlog' as const,
+      statusInferred: false,
+      targetBranch: 'chore/task-hygiene-20261209-120000',
+      targetWorktree: `${OPEN_ROOT}/.claude-worktrees/task-hygiene-20261209-120000`,
+      commitSha: '1234567abcdef0123456789abcdef01234567890',
+    };
+    rpcCall
+      .mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })))
+      .mockResolvedValueOnce(ok(restoreReply))
+      // Open checkout remains archived until the hygiene branch is merged.
+      .mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })));
+
+    await store.loadBoard();
+    const outcome = await store.restoreTask('TASK_2026_200');
+
+    expect(outcome).toEqual(restoreReply);
+    expect(rpcCall).toHaveBeenCalledWith(
+      'tasks:hygieneRestore',
+      {
+        taskId: 'TASK_2026_200',
+        workspaceRoot: OPEN_ROOT,
+        requestId: expect.any(String),
+      },
+      expect.objectContaining({ timeout: expect.any(Number) }),
+    );
+    expect(store.archivedCount()).toBe(1);
+    expect(store.actionMessage()).toContain('chore/task-hygiene-20261209-120000');
+    expect(store.actionMessage()).toContain('pending merge');
+    expect(store.actionMessage()).not.toContain('Restored');
+    expect(store.error()).toBeNull();
+    expect(store.restoreReceipt('TASK_2026_200')).toEqual({
+      taskId: 'TASK_2026_200',
+      workspaceRoot: OPEN_ROOT,
+      status: 'backlog',
+      statusInferred: false,
+      targetBranch: restoreReply.targetBranch,
+      targetWorktree: restoreReply.targetWorktree,
+      commitSha: restoreReply.commitSha,
+      refresh: { state: 'ok' },
+    });
+  });
+
+  it('restoreTask deduplicates concurrent pending calls and re-verifies with host rather than blocking on a stale receipt (Finding 2, r3 B)', async () => {
+    const restoreReply = {
+      ok: true as const,
+      taskId: 'TASK_2026_200',
+      status: 'backlog' as const,
+      statusInferred: false,
+      targetBranch: 'chore/task-hygiene-20261209-120001',
+      targetWorktree: `${OPEN_ROOT}/.claude-worktrees/task-hygiene-20261209-120001`,
+      commitSha: 'abcdef1234567890abcdef1234567890abcdef12',
+    };
+    const replacementReply = {
+      ok: true as const,
+      taskId: 'TASK_2026_200',
+      status: 'backlog' as const,
+      statusInferred: false,
+      targetBranch: 'chore/task-hygiene-20261209-120500',
+      targetWorktree: `${OPEN_ROOT}/.claude-worktrees/task-hygiene-20261209-120500`,
+      commitSha: 'fedcba0987654321fedcba0987654321fedcba09',
+    };
+    rpcCall.mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })));
+    await store.loadBoard();
+    rpcCall.mockClear();
+
+    let resolveRestore!: (value: unknown) => void;
+    rpcCall
+      .mockReturnValueOnce(new Promise((r) => (resolveRestore = r)))
+      .mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })));
+
+    // Two concurrent calls while pending share a single RPC.
+    const first = store.restoreTask('TASK_2026_200');
+    const second = store.restoreTask('TASK_2026_200');
+    expect(rpcCall).toHaveBeenCalledTimes(1);
+
+    resolveRestore(ok(restoreReply));
+    const [r1, r2] = await Promise.all([first, second]);
+    expect(r1).toEqual(restoreReply);
+    expect(r2).toEqual(restoreReply);
+    expect(rpcCall).toHaveBeenCalledTimes(2); // 1 restore + 1 board refresh
+
+    // A later click re-verifies with the host: when the branch still exists, host returns the same receipt.
+    store.clearActionMessage();
+    rpcCall
+      .mockResolvedValueOnce(ok(restoreReply))
+      .mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })));
+    const third = await store.restoreTask('TASK_2026_200');
+    expect(third).toEqual(restoreReply);
+    expect(store.restoreReceipt('TASK_2026_200')?.targetBranch).toBe(
+      restoreReply.targetBranch,
+    );
+    expect(store.actionMessage()).toContain(restoreReply.targetBranch);
+    expect(store.actionMessage()).toContain('pending merge');
+
+    // If the user abandoned and deleted the unmerged hygiene branch, calling restoreTaskAgain
+    // clears the cached receipt and records the replacement branch returned by the host.
+    let receiptClearedDuringHostCall = false;
+    rpcCall
+      .mockImplementationOnce(async () => {
+        receiptClearedDuringHostCall =
+          store.restoreReceipt('TASK_2026_200') === null;
+        return ok(replacementReply);
+      })
+      .mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })));
+    const fourth = await store.restoreTaskAgain('TASK_2026_200');
+    expect(receiptClearedDuringHostCall).toBe(true);
+    expect(fourth).toEqual(replacementReply);
+    expect(store.restoreReceipt('TASK_2026_200')?.targetBranch).toBe(
+      replacementReply.targetBranch,
+    );
+
+    // Once the branch merges and the board paints the task unarchived, the receipt clears.
+    const mergedTask = makeTask('TASK_2026_200', 'backlog', {
+      title: 'Retired needle',
+      labels: [],
+      archived: false,
+      supersededBy: null,
+    });
+    rpcCall.mockResolvedValueOnce(ok(makeBoard({ backlog: [mergedTask] })));
+    await store.loadBoard();
+    expect(store.restoreReceipt('TASK_2026_200')).toBeNull();
+  });
+
+  it('restoreTask attaches non-throwing board refresh failure to the receipt with restore context (Finding 8)', async () => {
+    const restoreReply = {
+      ok: true as const,
+      taskId: 'TASK_2026_200',
+      status: 'in_progress' as const,
+      statusInferred: false,
+      targetBranch: 'chore/task-hygiene-20261209-120002',
+      targetWorktree: `${OPEN_ROOT}/.claude-worktrees/task-hygiene-20261209-120002`,
+      commitSha: '9876543abcdef0123456789abcdef01234567890',
+    };
+    rpcCall
+      .mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })))
+      .mockResolvedValueOnce(ok(restoreReply))
+      // Non-throwing board fetch failure (`err(...)` resolves rather than rejects).
+      .mockResolvedValueOnce(err('Index scan failed'));
+
+    await store.loadBoard();
+    const outcome = await store.restoreTask('TASK_2026_200');
+
+    expect(outcome).toEqual(restoreReply);
+    expect(store.restoreReceipt('TASK_2026_200')).toEqual({
+      taskId: 'TASK_2026_200',
+      workspaceRoot: OPEN_ROOT,
+      status: 'in_progress',
+      statusInferred: false,
+      targetBranch: restoreReply.targetBranch,
+      targetWorktree: restoreReply.targetWorktree,
+      commitSha: restoreReply.commitSha,
+      refresh: { state: 'failed', message: 'Index scan failed' },
+    });
+    expect(store.actionMessage()).toContain(restoreReply.targetBranch);
+    expect(store.actionMessage()).toContain('pending merge');
+    expect(store.actionMessage()).toContain('Board refresh failed: Index scan failed');
+    expect(store.error()).toContain(restoreReply.targetBranch);
+    expect(store.error()).toContain('Index scan failed');
+  });
+
+  it('restoreTask surfaces uncertainty on transport timeout and reuses requestId on retry so host produces one branch (Finding 2, r3 C)', async () => {
+    const restoreReply = {
+      ok: true as const,
+      taskId: 'TASK_2026_200',
+      status: 'in_review' as const,
+      statusInferred: false,
+      targetBranch: 'chore/task-hygiene-20261209-120999',
+      targetWorktree: `${OPEN_ROOT}/.claude-worktrees/task-hygiene-20261209-120999`,
+      commitSha: '1111111222222233333334444444555555566666',
+    };
+    rpcCall.mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })));
+    await store.loadBoard();
+    rpcCall.mockClear();
+
+    // First attempt times out on transport.
+    rpcCall.mockResolvedValueOnce(err('Request timed out'));
+    const first = await store.restoreTask('TASK_2026_200');
+
+    expect(first.ok).toBe(false);
+    expect(store.error()).toContain('did not report back');
+    expect(store.error()).toContain('chore/task-hygiene-*');
+    expect(store.restoreReceipt('TASK_2026_200')).toBeNull();
+
+    const firstParams = rpcCall.mock.calls[0]?.[1] as { requestId?: string };
+    expect(typeof firstParams?.requestId).toBe('string');
+    expect((firstParams.requestId ?? '').length).toBeGreaterThan(0);
+
+    // Retry reuses the exact same requestId so host deduplicates to the single branch.
+    rpcCall
+      .mockResolvedValueOnce(ok(restoreReply))
+      .mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })));
+    const retried = await store.restoreTask('TASK_2026_200');
+
+    expect(retried).toEqual(restoreReply);
+    const retryParams = rpcCall.mock.calls[1]?.[1] as { requestId?: string };
+    expect(retryParams?.requestId).toBe(firstParams.requestId);
+    expect(store.restoreReceipt('TASK_2026_200')?.targetBranch).toBe(
+      restoreReply.targetBranch,
+    );
+
+    // Once confirmed, a later restoreAgain uses a fresh requestId.
+    rpcCall
+      .mockResolvedValueOnce(ok(restoreReply))
+      .mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })));
+    await store.restoreTaskAgain('TASK_2026_200');
+    const laterParams = rpcCall.mock.calls[3]?.[1] as { requestId?: string };
+    expect(laterParams?.requestId).not.toBe(firstParams.requestId);
+  });
+
+  it('restoreTask surfaces typed host failures without reloading the board', async () => {
+    rpcCall.mockResolvedValueOnce(ok(makeBoard({ cancelled: [archivedTask] })));
+
+    await store.loadBoard();
+    rpcCall.mockClear();
+    rpcCall.mockResolvedValueOnce(
+      ok({
+        ok: false,
+        error: { code: 'COMMIT_FAILED', message: 'Worktree dirty.' },
+      }),
+    );
+
+    const outcome = await store.restoreTask('TASK_2026_200');
+
+    expect(outcome).toEqual({
+      ok: false,
+      error: { code: 'COMMIT_FAILED', message: 'Worktree dirty.' },
+    });
+    expect(rpcCall).toHaveBeenCalledTimes(1);
+    expect(store.error()).toBe('Worktree dirty.');
   });
 });

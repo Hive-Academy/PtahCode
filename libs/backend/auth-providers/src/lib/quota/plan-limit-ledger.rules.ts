@@ -107,7 +107,7 @@ export function carryExhaustion(
   next: WindowEntry,
   now: number,
 ): PlanLimitWindow {
-  if (!prev || next.window.exhaustion !== undefined) return next.window;
+  if (!prev || next.window.disabled || next.window.exhaustion !== undefined) return next.window;
   const held = heldExhaustion(prev.window, now);
   if (!held || readingClears(next, held)) return next.window;
   return { ...next.window, exhaustion: held };
@@ -128,7 +128,7 @@ export function carryUsage(
   next: PlanLimitWindow,
 ): PlanLimitWindow {
   const held = prev?.window;
-  if (!held || held.used === undefined || next.used !== undefined) return next;
+  if (next.disabled || !held || held.used === undefined || next.used !== undefined) return next;
   if (held.resetsAt !== undefined && held.resetsAt <= next.observedAt) {
     return next;
   }

@@ -15,6 +15,7 @@ export { CapabilityMatrixRpcHandlers } from './capability-matrix-rpc.handlers';
 export { RoutingEvidenceRpcHandlers } from './routing-evidence-rpc.handlers';
 export { DecisionModelCatalogRpcHandlers } from './decision-model-catalog-rpc.handlers';
 export { LanePlanLimitsRpcHandlers } from './lane-plan-limits-rpc.handlers';
+export { CliSetupRpcHandlers } from './cli-setup-rpc.handlers';
 export { BootRpcHandlers } from './boot-rpc.handlers';
 export { PeerSessionRpcHandlers } from './peer-session-rpc.handlers';
 export { SurfaceRpcHandlers } from './surface-rpc.handlers';
@@ -90,6 +91,8 @@ export type {
 export { EmbedderRpcHandlers } from './embedder-rpc.handlers';
 export { AnalyticsRpcHandlers } from './analytics-rpc.handlers';
 export { TasksRpcHandlers } from './tasks-rpc.handlers';
+export { TasksHygieneRpcHandlers } from './tasks-hygiene-rpc.handlers';
+export { TasksEvidenceRpcHandlers } from './tasks-evidence-rpc.handlers';
 export { SessionOrganizationRpcHandlers } from './session-organization-rpc.handlers';
 export { SessionHandoffChainRpcHandlers } from './session-handoff-rpc.handlers';
 export { ElectronFileOpenRpcHandlers } from './file-open-rpc.handlers';

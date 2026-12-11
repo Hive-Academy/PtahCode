@@ -58,6 +58,21 @@ export interface SessionEndPayload {
   startedAt?: number;
   /** Whether the query ended without raw SDK work or a yielded event. */
   zeroOutwardEvents?: boolean;
+  /**
+   * Set only for `stream-exit`: the Claude Code process exited after Ptah
+   * yielded an automatic continuation for a cancellation the user did not
+   * make, and before the CLI answered it. The host may resume the session in
+   * `tabId` and deliver `text` once.
+   */
+  pendingContinuation?: SessionEndPendingContinuation;
+}
+
+/** An automatic continuation the ended query never answered. */
+export interface SessionEndPendingContinuation {
+  readonly tabId: string;
+  readonly text: string;
+  /** Epoch ms the continuation was yielded; a stop at or after it cancels redelivery. */
+  readonly yieldedAt: number;
 }
 
 /** Callback type accepted by `SessionEndCallbackRegistry.register()`. */
@@ -98,6 +113,7 @@ export class SessionEndCallbackRegistry {
     cause?: unknown;
     startedAt?: number;
     zeroOutwardEvents?: boolean;
+    pendingContinuation?: SessionEndPendingContinuation;
   }): void {
     const payload: SessionEndPayload = {
       sessionId: data.sessionId,
@@ -106,6 +122,9 @@ export class SessionEndCallbackRegistry {
       ...(data.startedAt !== undefined ? { startedAt: data.startedAt } : {}),
       ...(data.zeroOutwardEvents !== undefined
         ? { zeroOutwardEvents: data.zeroOutwardEvents }
+        : {}),
+      ...(data.pendingContinuation && parseSessionEndCause(data.cause) === 'stream-exit'
+        ? { pendingContinuation: data.pendingContinuation }
         : {}),
     };
     for (const cb of this.callbacks) {

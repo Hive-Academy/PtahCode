@@ -1,8 +1,8 @@
 import type { ClaudeAmbientStatusView, CodexReadinessView, ProvidersSettingsSection } from '@ptah-extension/core';
-import type { CliDetectionResult } from '@ptah-extension/shared';
+import { CLI_SETUP_PROVIDER_IDS, type CliDetectionResult } from '@ptah-extension/shared';
 import {
   deriveClaudeReadiness, deriveCodexReadiness, deriveSelection, deriveChosen,
-  deriveProviderSessionReadiness,
+  deriveProviderSessionReadiness, isProviderSessionKind, PROVIDER_SESSION_KINDS,
 } from './provider-readiness.derive';
 
 const row: CliDetectionResult = {
@@ -108,7 +108,10 @@ describe('provider readiness derivation', () => {
   describe('provider-session (Antigravity) readiness', () => {
     const row = (installed: boolean, authenticated: boolean, version?: string) =>
       ({ installed, authenticated, signInHint: 'run agy', ...(version ? { version } : {}) });
-    const base = { provider: 'antigravity-cli' as const, authLoaded: true, reading: false, readFailed: false };
+    const base = {
+      provider: 'antigravity-cli' as const, authLoaded: true, reading: false, readFailed: false,
+      readSettled: true,
+    };
 
     it('keeps the installed CLI unverified while authentication is deferred to ACP', () => {
       expect(deriveProviderSessionReadiness({
@@ -118,11 +121,18 @@ describe('provider readiness derivation', () => {
 
     it.each([
       ['auth not loaded', { ...base, authLoaded: false, row: row(true, true) }, 'checking'],
+      ['auth not loaded, no read yet', { ...base, authLoaded: false, readSettled: false, row: null }, 'checking'],
+      ['auth never loaded, read failed', { ...base, authLoaded: false, readFailed: true, row: null }, 'error'],
       ['first read running', { ...base, reading: true, row: null }, 'checking'],
       ['not installed', { ...base, row: row(false, false) }, 'missing'],
       ['installed, signed out', { ...base, row: row(true, false) }, 'signed-out'],
       ['installed, signed in', { ...base, row: row(true, true) }, 'ready'],
-      ['read failed', { ...base, readFailed: true, row: row(true, true) }, 'error'],
+      ['read failed, last row kept', { ...base, readFailed: true, row: row(true, true) }, 'ready'],
+      ['read failed, signed-out row kept', { ...base, readFailed: true, row: row(true, false) }, 'signed-out'],
+      ['row missing before any fresh read', { ...base, readSettled: false, row: null }, 'checking'],
+      ['row missing after a completed read', { ...base, row: null }, 'error'],
+      ['row missing after a failed first read', { ...base, readSettled: false, readFailed: true, row: null }, 'error'],
+      ['row present before any fresh read', { ...base, readSettled: false, row: row(true, true) }, 'ready'],
     ])('%s', (_name, input, state) => {
       expect(deriveProviderSessionReadiness(input).state).toBe(state);
     });
@@ -144,6 +154,29 @@ describe('provider readiness derivation', () => {
         { 'antigravity-cli': ready });
       expect(chosen).toMatchObject({ provider: 'antigravity-cli', name: 'Antigravity' });
       expect(chosen.readiness?.state).toBe('ready');
+    });
+
+    it.each([
+      ['copilot-cli', 'GitHub Copilot'],
+      ['kimi-cli', 'Kimi Code'],
+    ] as const)('maps %s from its status row and selects it as the main connection (A1)', (provider, name) => {
+      expect(deriveProviderSessionReadiness({ ...base, provider, row: row(false, false) }).state).toBe('missing');
+      const signedOut = deriveProviderSessionReadiness({ ...base, provider, row: row(true, false) });
+      expect(signedOut).toMatchObject({ provider, state: 'signed-out', source: 'installed' });
+      const selection = deriveSelection({ isLoading: false, isLoaded: true, authMethod: 'thirdParty',
+        providerId: provider, availableProviders: [] });
+      expect(selection).toEqual({ kind: provider });
+      const chosen = deriveChosen(selection,
+        deriveClaudeReadiness({ detection, ambient: ambient(null, { localFailure: true }) }),
+        deriveCodexReadiness(codex(response('signed-out'))),
+        { [provider]: signedOut });
+      expect(chosen).toMatchObject({ provider, name });
+      expect(chosen.readiness?.state).toBe('signed-out');
+    });
+
+    it('treats every non-native catalog CLI as a provider session', () => {
+      expect(PROVIDER_SESSION_KINDS).toEqual(['antigravity-cli', 'copilot-cli', 'kimi-cli']);
+      expect(CLI_SETUP_PROVIDER_IDS.filter(isProviderSessionKind)).toEqual([...PROVIDER_SESSION_KINDS]);
     });
   });
 });

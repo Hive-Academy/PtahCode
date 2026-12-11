@@ -30,7 +30,13 @@ import {
   type StoredOrganization,
   type StoredSessionTaskLink,
 } from '@ptah-extension/session-organization';
-import { TASK_SPECS_TOKENS } from '@ptah-extension/task-specs';
+import {
+  TASK_SPECS_TOKENS,
+  TaskLinkResolver,
+  type ITaskFolderVisibility,
+  type TaskIndexService,
+} from '@ptah-extension/task-specs';
+import type { Logger } from '@ptah-extension/vscode-core';
 import {
   MESSAGE_TYPES,
   type SessionOrganizationMutationResult,
@@ -154,7 +160,11 @@ function createFakes(): Fakes {
 /** Build in a child container; `withService: false` is the VS Code shape. */
 function build(
   fakes: Fakes,
-  opts: { withService: boolean; withTaskIndex?: boolean } = {
+  opts: {
+    withService: boolean;
+    withTaskIndex?: boolean;
+    taskLinkResolver?: TaskLinkResolver;
+  } = {
     withService: true,
   },
 ): SessionOrganizationRpcHandlers {
@@ -186,12 +196,46 @@ function build(
       fakes.taskIndex,
     );
   }
+  if (opts.taskLinkResolver) {
+    child.registerInstance(
+      TASK_SPECS_TOKENS.TASK_LINK_RESOLVER,
+      opts.taskLinkResolver,
+    );
+  }
   child.register(SessionOrganizationRpcHandlers, {
     useClass: SessionOrganizationRpcHandlers,
   });
   const handlers = child.resolve(SessionOrganizationRpcHandlers);
   handlers.register();
   return handlers;
+}
+
+const SESSION_WORKTREE = '/fake/worktrees/feat-s1';
+
+/**
+ * A real `TaskLinkResolver` over the fakes' task index and a worktree scan in
+ * which `SESSION_WORKTREE` holds `folderNames` (TASK_2026_2412 S1).
+ */
+function worktreeResolver(
+  fakes: Fakes,
+  folderNames: string[],
+): { resolver: TaskLinkResolver; describeWorktrees: jest.Mock } {
+  const describeWorktrees = jest.fn().mockResolvedValue({
+    listed: true,
+    worktrees: [
+      { path: SESSION_WORKTREE, branch: 'feat/s1', isMain: false, folderNames },
+    ],
+  });
+  const visibility: ITaskFolderVisibility = {
+    listBeyondWorkspace: jest.fn().mockResolvedValue([]),
+    describeWorktrees,
+  };
+  const resolver = new TaskLinkResolver(
+    fakes.taskIndex as unknown as TaskIndexService,
+    visibility,
+    fakes.logger as unknown as Logger,
+  );
+  return { resolver, describeWorktrees };
 }
 
 async function callRaw(
@@ -648,6 +692,260 @@ describe('SessionOrganizationRpcHandlers', () => {
         ],
       };
 
+      it('S1: a mutation result resolves a task found only in the session worktree', async () => {
+        const fakes = createFakes();
+        fakes.organization.linkSessionTask.mockResolvedValue(
+          okResult({ ...linkedSummary, worktreePath: SESSION_WORKTREE }),
+        );
+        fakes.taskIndex.list.mockResolvedValue({ tasks: [], excluded: [] });
+        const { resolver, describeWorktrees } = worktreeResolver(fakes, [TASK_2]);
+        build(fakes, { withService: true, taskLinkResolver: resolver });
+        const result = await call<SessionOrganizationMutationResult>(
+          fakes,
+          'session:linkTask',
+          { sessionId: SESSION_A, taskId: TASK_1, role: 'primary' },
+        );
+        expect(fakes.taskIndex.list).toHaveBeenCalledTimes(1);
+        // This page's inventory is fresh. Its hit and miss use the same listing.
+        expect(describeWorktrees).toHaveBeenCalledTimes(1);
+        expect(result.ok && result.organization.tasks).toEqual([
+          expect.objectContaining({
+            taskId: TASK_1,
+            missing: true,
+            searchedWorktrees: 1,
+          }),
+          expect.objectContaining({
+            taskId: TASK_2,
+            missing: false,
+            resolution: expect.objectContaining({
+              resolvedFrom: 'worktree',
+              root: SESSION_WORKTREE,
+            }),
+          }),
+        ]);
+        if (result.ok) {
+          expect(result.organization.tasks[0]).not.toHaveProperty('resolution');
+          expect(result.organization.tasks[1]).not.toHaveProperty(
+            'searchedWorktrees',
+          );
+        }
+      });
+
+      it('maps all TaskLinkLookupResult variants and strips stale resolution and searchedWorktrees', async () => {
+        const fakes = createFakes();
+        const staleResolution = {
+          resolvedFrom: 'worktree' as const,
+          root: '/stale/root',
+          branch: 'stale/branch',
+          searchedWorktrees: 9,
+        };
+        const freshResolution = {
+          resolvedFrom: 'worktree' as const,
+          root: SESSION_WORKTREE,
+          branch: 'feat/s1',
+          searchedWorktrees: 2,
+          otherWorktreeCount: 1,
+          otherWorktrees: ['feat/other'],
+        };
+        const TASK_3 = 'TASK_2026_003';
+        const TASK_4 = 'TASK_2026_004';
+        fakes.organization.setOrganization.mockResolvedValue(
+          okResult({
+            worktreePath: SESSION_WORKTREE,
+            tasks: [
+              {
+                taskId: TASK_1,
+                role: 'primary',
+                source: 'user',
+                createdAt: 1,
+                missing: true,
+                searchedWorktrees: 99,
+                resolution: staleResolution,
+              },
+              {
+                taskId: TASK_2,
+                role: 'related',
+                source: 'agent',
+                createdAt: 2,
+                missing: false,
+                searchedWorktrees: 99,
+                resolution: staleResolution,
+              },
+              {
+                taskId: TASK_3,
+                role: 'related',
+                source: 'user',
+                createdAt: 3,
+                missing: false,
+                searchedWorktrees: 99,
+                resolution: staleResolution,
+              },
+              {
+                taskId: TASK_4,
+                role: 'related',
+                source: 'user',
+                createdAt: 4,
+                missing: true,
+                searchedWorktrees: 99,
+                resolution: staleResolution,
+              },
+            ],
+          }),
+        );
+        const resolve = jest.fn().mockResolvedValue((taskId: string) => {
+          if (taskId === TASK_1) return freshResolution;
+          if (taskId === TASK_2) return { missing: true as const, searchedWorktrees: 2 };
+          if (taskId === TASK_3) return 'missing' as const;
+          return undefined;
+        });
+        build(fakes, {
+          withService: true,
+          taskLinkResolver: { resolve } as unknown as TaskLinkResolver,
+        });
+
+        const result = await call<SessionOrganizationMutationResult>(
+          fakes,
+          'session:setOrganization',
+          { sessionId: SESSION_A, pinned: true },
+        );
+
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+        expect(result.organization.tasks[0]).toEqual({
+          taskId: TASK_1,
+          role: 'primary',
+          source: 'user',
+          createdAt: 1,
+          missing: false,
+          resolution: freshResolution,
+        });
+        expect(result.organization.tasks[0]).not.toHaveProperty('searchedWorktrees');
+
+        expect(result.organization.tasks[1]).toEqual({
+          taskId: TASK_2,
+          role: 'related',
+          source: 'agent',
+          createdAt: 2,
+          missing: true,
+          searchedWorktrees: 2,
+        });
+        expect(result.organization.tasks[1]).not.toHaveProperty('resolution');
+
+        expect(result.organization.tasks[2]).toEqual({
+          taskId: TASK_3,
+          role: 'related',
+          source: 'user',
+          createdAt: 3,
+          missing: true,
+        });
+        expect(result.organization.tasks[2]).not.toHaveProperty('searchedWorktrees');
+        expect(result.organization.tasks[2]).not.toHaveProperty('resolution');
+
+        expect(result.organization.tasks[3]).toEqual({
+          taskId: TASK_4,
+          role: 'related',
+          source: 'user',
+          createdAt: 4,
+          missing: false,
+        });
+        expect(result.organization.tasks[3]).not.toHaveProperty('searchedWorktrees');
+        expect(result.organization.tasks[3]).not.toHaveProperty('resolution');
+      });
+
+      it('strips stale resolution and searchedWorktrees on the open-index-only fallback', async () => {
+        const fakes = createFakes();
+        const staleResolution = {
+          resolvedFrom: 'worktree' as const,
+          root: '/stale/root',
+          branch: 'stale/branch',
+          searchedWorktrees: 3,
+        };
+        fakes.organization.setOrganization.mockResolvedValue(
+          okResult({
+            tasks: [
+              {
+                taskId: TASK_1,
+                role: 'primary',
+                source: 'user',
+                createdAt: 1,
+                missing: true,
+                searchedWorktrees: 3,
+                resolution: staleResolution,
+              },
+              {
+                taskId: TASK_2,
+                role: 'related',
+                source: 'agent',
+                createdAt: 2,
+                missing: false,
+                searchedWorktrees: 3,
+                resolution: staleResolution,
+              },
+            ],
+          }),
+        );
+        fakes.taskIndex.list.mockResolvedValue({
+          tasks: [{ id: TASK_1 }],
+          excluded: [],
+        });
+        build(fakes);
+
+        const result = await call<SessionOrganizationMutationResult>(
+          fakes,
+          'session:setOrganization',
+          { sessionId: SESSION_A, pinned: true },
+        );
+
+        expect(result.ok).toBe(true);
+        if (!result.ok) return;
+        expect(result.organization.tasks).toEqual([
+          {
+            taskId: TASK_1,
+            role: 'primary',
+            source: 'user',
+            createdAt: 1,
+            missing: false,
+          },
+          {
+            taskId: TASK_2,
+            role: 'related',
+            source: 'agent',
+            createdAt: 2,
+            missing: true,
+          },
+        ]);
+        for (const task of result.organization.tasks) {
+          expect(task).not.toHaveProperty('resolution');
+          expect(task).not.toHaveProperty('searchedWorktrees');
+        }
+      });
+
+      it('a throwing task link resolver leaves links unresolved instead of failing the mutation', async () => {
+        const fakes = createFakes();
+        fakes.organization.linkSessionTask.mockResolvedValue(
+          okResult({ ...linkedSummary, worktreePath: SESSION_WORKTREE }),
+        );
+        const resolve = jest.fn().mockRejectedValue(new Error('resolver broke'));
+        build(fakes, {
+          withService: true,
+          taskLinkResolver: { resolve } as unknown as TaskLinkResolver,
+        });
+        const result = await call<SessionOrganizationMutationResult>(
+          fakes,
+          'session:linkTask',
+          { sessionId: SESSION_A, taskId: TASK_1, role: 'primary' },
+        );
+        expect(resolve).toHaveBeenCalledTimes(1);
+        expect(result.ok).toBe(true);
+        const tasks = result.ok ? result.organization.tasks : [];
+        expect(tasks.length).toBeGreaterThan(0);
+        expect(tasks.every((t) => !t.missing && t.resolution === undefined)).toBe(true);
+        expect(fakes.logger.warn).toHaveBeenCalledWith(
+          expect.stringContaining('could not resolve linked task folders'),
+          expect.objectContaining({ error: 'resolver broke' }),
+        );
+      });
+
       it('marks linked tasks absent from the task index (one read)', async () => {
         const fakes = createFakes();
         fakes.organization.linkSessionTask.mockResolvedValue(
@@ -1056,6 +1354,159 @@ describe('SessionOrganizationRpcHandlers', () => {
         ]);
       });
 
+      it('S1: resolves a task that lives only in the session worktree', async () => {
+        const fakes = createFakes();
+        fakes.organization.queryWorkspace.mockReturnValue(
+          new Map([
+            [
+              SESSION_A,
+              storedRow(SESSION_A, {
+                worktreePath: SESSION_WORKTREE,
+                branch: 'feat/s1',
+                tasks: [
+                  {
+                    taskId: TASK_2,
+                    role: 'primary',
+                    source: 'user',
+                    createdAt: 1,
+                    autoRule: null,
+                    autoEvidence: null,
+                  },
+                ],
+              }),
+            ],
+          ]),
+        );
+        fakes.taskIndex.list.mockResolvedValue({ tasks: [], excluded: [] });
+        const { resolver } = worktreeResolver(fakes, [TASK_2]);
+        build(fakes, { withService: true, taskLinkResolver: resolver });
+        const result = await call<SessionOrganizationMutationResult>(
+          fakes,
+          'session:getOrganization',
+          { sessionId: SESSION_A },
+        );
+        expect(result.ok && result.organization.tasks).toEqual([
+          expect.objectContaining({
+            taskId: TASK_2,
+            missing: false,
+            resolution: {
+              resolvedFrom: 'worktree',
+              root: SESSION_WORKTREE,
+              branch: 'feat/s1',
+              searchedWorktrees: 1,
+            },
+          }),
+        ]);
+      });
+
+      it('threads explicit refreshes and removal generations through to worktree visibility', async () => {
+        const fakes = createFakes();
+        fakes.organization.queryWorkspace.mockReturnValue(
+          new Map([
+            [
+              SESSION_A,
+              storedRow(SESSION_A, {
+                worktreePath: SESSION_WORKTREE,
+                branch: 'feat/s1',
+                tasks: [
+                  {
+                    taskId: TASK_1,
+                    role: 'primary',
+                    source: 'user',
+                    createdAt: 1,
+                    autoRule: null,
+                    autoEvidence: null,
+                  },
+                  {
+                    taskId: TASK_2,
+                    role: 'related',
+                    source: 'agent',
+                    createdAt: 2,
+                    autoRule: null,
+                    autoEvidence: null,
+                  },
+                ],
+              }),
+            ],
+          ]),
+        );
+        fakes.taskIndex.list.mockResolvedValue({ tasks: [], excluded: [] });
+        const { resolver, describeWorktrees } = worktreeResolver(fakes, [TASK_2]);
+        const resolveSpy = jest.spyOn(resolver, 'resolve');
+        build(fakes, { withService: true, taskLinkResolver: resolver });
+
+        const cachedResult = await call<SessionOrganizationMutationResult>(
+          fakes,
+          'session:getOrganization',
+          { sessionId: SESSION_A, refreshTaskLinks: false },
+        );
+        expect(resolveSpy).toHaveBeenNthCalledWith(1, WORKSPACE, [
+          { taskId: TASK_1, sessionWorktreePath: SESSION_WORKTREE },
+          { taskId: TASK_2, sessionWorktreePath: SESSION_WORKTREE },
+        ]);
+        expect(cachedResult.ok && cachedResult.organization.tasks).toEqual([
+          expect.objectContaining({
+            taskId: TASK_1,
+            missing: true,
+            searchedWorktrees: 1,
+          }),
+          expect.objectContaining({
+            taskId: TASK_2,
+            missing: false,
+            resolution: expect.objectContaining({
+              resolvedFrom: 'worktree',
+              root: SESSION_WORKTREE,
+            }),
+          }),
+        ]);
+
+        describeWorktrees.mockClear();
+        const refreshedResult = await call<SessionOrganizationMutationResult>(
+          fakes,
+          'session:getOrganization',
+          { sessionId: SESSION_A, refreshTaskLinks: true },
+        );
+        expect(resolveSpy).toHaveBeenNthCalledWith(
+          2,
+          WORKSPACE,
+          [
+            { taskId: TASK_1, sessionWorktreePath: SESSION_WORKTREE },
+            { taskId: TASK_2, sessionWorktreePath: SESSION_WORKTREE },
+          ],
+          { refresh: true },
+        );
+        // Forced refresh runs exactly once (no redundant second refresh on miss).
+        expect(describeWorktrees).toHaveBeenCalledTimes(1);
+        expect(describeWorktrees).toHaveBeenCalledWith(WORKSPACE, {
+          refresh: true,
+        });
+        expect(refreshedResult.ok && refreshedResult.organization.tasks).toEqual([
+          expect.objectContaining({
+            taskId: TASK_1,
+            missing: true,
+            searchedWorktrees: 1,
+          }),
+          expect.objectContaining({
+            taskId: TASK_2,
+            missing: false,
+            resolution: expect.objectContaining({
+              resolvedFrom: 'worktree',
+              root: SESSION_WORKTREE,
+            }),
+          }),
+        ]);
+
+        describeWorktrees.mockClear();
+        await call<SessionOrganizationMutationResult>(fakes, 'session:getOrganization', {
+          sessionId: SESSION_A,
+          taskLinkRefreshGeneration: 'name-only-removal',
+        });
+        expect(describeWorktrees).toHaveBeenCalledTimes(1);
+        expect(describeWorktrees).toHaveBeenCalledWith(WORKSPACE, {
+          refreshGeneration: 'name-only-removal',
+        });
+      });
+
       it('answers session-not-found for a session without metadata (not persisted yet)', async () => {
         const fakes = createFakes();
         build(fakes);
@@ -1093,6 +1544,9 @@ describe('SessionOrganizationRpcHandlers', () => {
         ['a non-UUID session id', { sessionId: 'tab_123' }],
         ['a missing session id', {}],
         ['a non-string session id', { sessionId: 42 }],
+        ['a string refreshTaskLinks', { sessionId: SESSION_A, refreshTaskLinks: 'true' }],
+        ['a numeric refreshTaskLinks', { sessionId: SESSION_A, refreshTaskLinks: 1 }],
+        ['a null refreshTaskLinks', { sessionId: SESSION_A, refreshTaskLinks: null }],
       ])('rejects %s with INVALID_PARAMS', async (_label, params) => {
         const fakes = createFakes();
         build(fakes);

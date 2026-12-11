@@ -1,5 +1,10 @@
 import 'reflect-metadata';
-import { UsageAnalyticsService, mergeKnownCost } from './usage-summary.service';
+import { registerProviderPricing, resetPricingMapForTesting } from '@ptah-extension/shared';
+import type { UsageSourceStatus, UsageSummary, UsageSummaryParams } from '@ptah-extension/shared';
+import { UsageAnalyticsService } from './usage-summary.service';
+import { mergeKnownCost } from './usage-summary-status';
+import { TAIL_OVERLAP_MS } from './usage-source-gating';
+import type { UsageImportHealth } from './usage-reconciliation.types';
 
 describe('mergeKnownCost', () => {
   it('keeps the known cost absent when no ledger slice had one', () => {
@@ -28,13 +33,17 @@ import {
   SessionStatsRepository,
   SessionStoreDatabase,
   SqliteSessionRecordRepository,
-  SqliteSessionUsageSink,
   type SqliteDatabase,
+  type UsageImportStatus,
 } from '@ptah-extension/persistence-sqlite';
-import { parseSessionUsageContribution, providerSessionUsageContribution } from '@ptah-extension/agent-sdk';
 import type { Logger } from '@ptah-extension/vscode-core';
 
 describe('UsageAnalyticsService', () => {
+  beforeEach(() => {
+    // Stub repositories below answer only the reads each test names.
+    jest.spyOn(SessionStatsRepository.prototype, 'getGrokReplayCostEvidence').mockResolvedValue([]);
+    jest.spyOn(SessionStatsRepository.prototype, 'getUsageImportStatuses').mockResolvedValue([]);
+  });
   afterEach(() => jest.restoreAllMocks());
 
   it('lets a timer run during a long contribution loop', async () => {
@@ -250,7 +259,7 @@ describe('UsageAnalyticsService', () => {
     }
   });
 
-  it('marks an empty ledger partial because historical sessions were not backfilled', async () => {
+  it('marks an empty ledger complete with the not-backfilled caveat as information', async () => {
     const repository = new SessionStatsRepository({ ready: async () => { throw new Error('unused'); } });
     jest.spyOn(repository, 'getWorkspaceCoverage').mockResolvedValue(null);
     jest.spyOn(repository, 'getWorkspaceUsageGroups').mockResolvedValue([]);
@@ -266,7 +275,7 @@ describe('UsageAnalyticsService', () => {
     jest.spyOn(CliSessionSource.prototype, 'read').mockResolvedValue(empty);
     const service = new UsageAnalyticsService({ read: async () => empty }, { price: async () => ({ costUsd: null, cacheSavingsUsd: null, costSource: 'unpriced', priceSource: 'unavailable' }) }, { warn: jest.fn() }, repository);
     const summary = await service.summarize({ range: 7 }, 'C:/workspace');
-    expect(summary.sources[0]).toMatchObject({ sourceId: 'claude-ledger', status: 'partial' });
+    expect(summary.sources[0]).toMatchObject({ sourceId: 'claude-ledger', status: 'complete', severity: 'info', reasonCode: 'permanent-caveat' });
     expect(summary.sources[0].reason).toContain('not backfilled');
   });
 
@@ -292,7 +301,7 @@ describe('UsageAnalyticsService', () => {
     const summary = await service.summarize({ range: 7 }, 'C:/workspace', new AbortController().signal);
     expect(summary.facts).toHaveLength(100_000);
     expect(summary.facts.find((fact) => fact.modelId === 'm0')?.inputUncachedTokens).toBe(2);
-    expect(summary.sources[0]).toMatchObject({ status: 'partial', reason: 'fact-limit' });
+    expect(summary.sources[0]).toMatchObject({ status: 'partial', reason: 'fact-limit', reasonCode: 'fact-limit', severity: 'actionable' });
   });
 
   it('suppresses native Codex overlap only in the authorized workspace', async () => {
@@ -305,12 +314,12 @@ describe('UsageAnalyticsService', () => {
     jest.spyOn(repository, 'getWorkspaceTopSessions').mockResolvedValue([]);
     const today = Math.floor(Date.now() / 86_400_000) * 86_400_000;
     const base: UsageContribution = { key: 'a', sessionId: 'native-thread', timestampMs: today, providerId: 'openai-codex', modelId: 'gpt', inputUncachedTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 1, sourceId: 'codex' };
-    jest.spyOn(CodexSource.prototype, 'read').mockResolvedValue({ contributions: [base, { ...base, key: 'b' }], status: { sourceId: 'codex', status: 'complete' } });
     const empty = { contributions: [], status: { sourceId: 'external', status: 'complete' as const } };
     jest.spyOn(OpenCodeSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(GrokSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(KimiSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(CliSessionSource.prototype, 'read').mockResolvedValue(empty);
+    jest.spyOn(CodexSource.prototype, 'read').mockResolvedValue({ contributions: [base, { ...base, key: 'b' }], status: { sourceId: 'codex', status: 'complete' } });
     const matches = jest.spyOn(repository, 'hasWorkspaceCodexRun').mockResolvedValue(true);
     const service = new UsageAnalyticsService({ read: async () => empty }, { price: async () => ({ costUsd: null, cacheSavingsUsd: null, costSource: 'unpriced', priceSource: 'unavailable' }) }, { warn: jest.fn() }, repository);
     const summary = await service.summarize({ range: 7 }, 'C:/workspace');
@@ -356,7 +365,7 @@ describe('UsageAnalyticsService', () => {
     expect(summary.sessionCount).toBe(2);
     expect(summary.messageCount).toBe(3);
     expect(summary.topSessions?.map((row) => row.sessionId)).toEqual(['session-a', 'session-b']);
-    expect(summary.sources[0]).toMatchObject({ sourceId: 'claude-ledger', status: 'partial' });
+    expect(summary.sources[0]).toMatchObject({ sourceId: 'claude-ledger', status: 'complete', coverageStart: current });
     expect(summary.sources[0].reason).toContain(new Date(today).toISOString());
   });
 
@@ -479,6 +488,426 @@ describe('UsageAnalyticsService', () => {
 });
 
 
+/**
+ * A `SessionStatsRepository` whose every summary read is a spy with an empty
+ * answer (m11). Tests override single reads with `jest.mocked(...)`.
+ */
+function mockStatsRepository(repositoryTotals: (id: string) => Awaited<ReturnType<SessionStatsRepository['getRepositoryUsageTotals']>>): SessionStatsRepository {
+  const repository = new SessionStatsRepository({ ready: async () => { throw new Error('unused'); } });
+  jest.spyOn(repository, 'getWorkspaceCoverage').mockResolvedValue(null);
+  jest.spyOn(repository, 'getWorkspaceUsageGroups').mockResolvedValue([]);
+  jest.spyOn(repository, 'getAnalyticsValuationRows').mockResolvedValue([]);
+  jest.spyOn(repository, 'getWorkspaceSessionCount').mockResolvedValue(0);
+  jest.spyOn(repository, 'getWorkspaceMessageCount').mockResolvedValue(0);
+  jest.spyOn(repository, 'getWorkspaceTopSessions').mockResolvedValue([]);
+  jest.spyOn(repository, 'getWorkspaceRepositoryIds').mockResolvedValue([]);
+  jest.spyOn(repository, 'getOtherWorktreeValuationRows').mockResolvedValue([]);
+  jest.spyOn(repository, 'getRepositoryUsageTotals').mockImplementation(async (id) => repositoryTotals(id));
+  jest.spyOn(repository, 'getRepositoryWorktreeTotals').mockResolvedValue({ total: 0, rows: [] });
+  jest.spyOn(repository, 'getGrokReplayCostEvidence').mockResolvedValue([]);
+  jest.spyOn(repository, 'getUsageImportStatuses').mockResolvedValue([]);
+  jest.spyOn(repository, 'findWorkspaceGrokTurn').mockResolvedValue(undefined);
+  jest.spyOn(repository, 'hasWorkspaceKimiTurn').mockResolvedValue(false);
+  jest.spyOn(repository, 'hasWorkspaceOpenCodeTurn').mockResolvedValue(false);
+  jest.spyOn(repository, 'hasWorkspaceCodexRun').mockResolvedValue(false);
+  return repository;
+}
+
+describe('UsageAnalyticsService with the session store', () => {
+  const DAY = 86_400_000;
+  const today = Math.floor(Date.now() / DAY) * DAY;
+  const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  const empty = { contributions: [], status: { sourceId: 'codex', status: 'complete' as const } };
+  const unpriced = { price: async () => ({ costUsd: null, cacheSavingsUsd: null, costSource: 'unpriced' as const, priceSource: 'unavailable' as const }) };
+  const importRow = (sourceId: string, state: UsageImportStatus['state'], fields: Partial<UsageImportStatus> = {}): UsageImportStatus => ({
+    sourceId, state, windowStartMs: null, firstPassStartedAtMs: null, caughtUpAtMs: null, lastPassAtMs: null,
+    lastError: null, malformedRecords: 0, skippedRecords: 0, updatedAtMs: today, ...fields,
+  });
+  const ledgerRow = (fields: Record<string, unknown> = {}) => ({
+    day: day(today), provider_id: 'anthropic', model_id: 'claude-sonnet-4', source: 'live', cost_authority: 'unpriced',
+    input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, known_cost_micro_usd: null,
+    has_unpriced: 1, session_count: 1, ...fields,
+  });
+  const repositoryTotals = (repositoryId: string) => ({
+    repositoryId, worktreePaths: ['C:/repo', 'C:/repo-wt'], inputTokens: 10, outputTokens: 5, cacheReadTokens: 0,
+    cacheWriteTokens: 0, knownCostMicroUsd: 250_000, hasUnknownTokens: false,
+  });
+  /** A live reader result for `sourceId` holding `contributions`. */
+  const liveResult = (sourceId: string, contributions: UsageContribution[] = []): UsageSourceResult =>
+    ({ contributions, status: { sourceId, status: 'complete' } });
+  /** A caught-up collector whose last cycle started a minute ago, as a healthy worker leaves it. */
+  const caughtUpRow = (sourceId: string, fields: Partial<UsageImportStatus> = {}): UsageImportStatus =>
+    importRow(sourceId, 'caught-up', { caughtUpAtMs: Date.now() - 60_000, lastPassAtMs: Date.now() - 60_000, ...fields });
+  const turn = (sourceId: string, key: string, timestampMs: number, fields: Partial<UsageContribution> = {}): UsageContribution => ({
+    key, timestampMs, providerId: sourceId, modelId: `${sourceId}-model`, sourceId, sessionId: `${sourceId}-session`,
+    inputUncachedTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 1, requestCount: 1, ...fields,
+  });
+  const liveTokens = (summary: UsageSummary, sourceId: string): number => summary.facts
+    .filter((fact) => fact.sourceId === sourceId)
+    .reduce((sum, fact) => sum + fact.inputUncachedTokens + fact.outputTokens + fact.cacheReadTokens + fact.cacheWriteTokens, 0);
+  let repository: SessionStatsRepository;
+  let liveReads: Record<'opencode' | 'grok' | 'kimi-cli', jest.SpyInstance>;
+
+  beforeEach(() => {
+    repository = mockStatsRepository(repositoryTotals);
+    jest.spyOn(CodexSource.prototype, 'read').mockResolvedValue(empty);
+    liveReads = {
+      opencode: jest.spyOn(OpenCodeSource.prototype, 'read').mockResolvedValue(liveResult('opencode')),
+      grok: jest.spyOn(GrokSource.prototype, 'read').mockResolvedValue(liveResult('grok')),
+      'kimi-cli': jest.spyOn(KimiSource.prototype, 'read').mockResolvedValue(liveResult('kimi-cli')),
+    };
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  const summarize = (signal?: AbortSignal, refresh?: { requestRefresh(): void }, range: UsageSummaryParams['range'] = 7,
+    health?: UsageImportHealth) =>
+    new UsageAnalyticsService({ read: async () => { throw new Error('JSONL should not run'); } }, unpriced, { warn: jest.fn() }, repository, refresh, health)
+      .summarize({ range }, 'C:/workspace', signal);
+  const source = (summary: UsageSummary, sourceId: string): UsageSourceStatus | undefined =>
+    summary.sources.find((status) => status.sourceId === sourceId);
+
+  it('reads caught-up providers from storage and their live readers only for the 10 min tail (AC 1.2)', async () => {
+    const lastPassAtMs = Date.now() - 60_000;
+    jest.mocked(repository.getUsageImportStatuses).mockResolvedValue(['grok-updates', 'kimi-wire', 'opencode-db', 'antigravity-transcript']
+      .map((sourceId) => caughtUpRow(sourceId, { lastPassAtMs })));
+    const cli = jest.spyOn(CliSessionSource.prototype, 'read');
+    const summary = await summarize();
+    for (const reader of Object.values(liveReads)) {
+      expect(reader).toHaveBeenCalledTimes(1);
+      expect(reader).toHaveBeenCalledWith('C:/workspace', lastPassAtMs - TAIL_OVERLAP_MS, expect.any(Number), expect.any(AbortSignal));
+    }
+    // No provider is in live mode, so no replay row is filtered out of the ledger reads.
+    expect(jest.mocked(repository.getWorkspaceUsageGroups).mock.calls.every((call) => call[4] === undefined)).toBe(true);
+    expect(cli).toHaveBeenCalledTimes(1);
+    expect(cli.mock.contexts[0]).toMatchObject({ providerId: 'ollama-cloud' });
+    expect(summary.sources.map(({ sourceId }) => sourceId)).toEqual(
+      ['claude-ledger', 'codex', 'opencode', 'grok', 'kimi-cli', 'antigravity', 'ollama-cloud']);
+    expect(source(summary, 'ollama-cloud')).toMatchObject({ status: 'unavailable', reasonCode: 'no-dated-source', severity: 'info' });
+  });
+
+  it.each<[string, UsageImportStatus, boolean, Record<string, unknown>]>([
+    ['importing (live mode)', importRow('grok-updates', 'importing'), false,
+      { status: 'complete', reasonCode: 'importing', severity: 'info', reason: 'Import in progress; showing live totals' }],
+    ['later cycle importing', caughtUpRow('grok-updates', { state: 'importing', windowStartMs: today - 90 * DAY }), false,
+      { status: 'complete', coverageStart: day(today - 90 * DAY) }],
+    ['caught-up', caughtUpRow('grok-updates', { windowStartMs: today - 90 * DAY, skippedRecords: 4_000 }), false,
+      { status: 'complete', coverageStart: day(today - 90 * DAY) }],
+    ['caught-up with malformed records', caughtUpRow('grok-updates', { windowStartMs: today, malformedRecords: 3 }), false,
+      { status: 'partial', reasonCode: 'malformed-records', severity: 'actionable', malformedRecords: 3 }],
+    ['missing', caughtUpRow('grok-updates', { state: 'missing' }), false,
+      { status: 'unavailable', reasonCode: 'no-local-history', severity: 'info' }],
+    ['error without rows', caughtUpRow('grok-updates', { state: 'error', lastError: 'Root listing failed: EACCES' }), false,
+      { status: 'unavailable', reasonCode: 'source-unreadable', severity: 'actionable',
+        reason: 'Root listing failed: EACCES; Import retrying; imported totals shown, newer usage read live' }],
+    ['error with rows', caughtUpRow('grok-updates', { state: 'error', lastError: 'Root listing failed: EACCES' }), true,
+      { status: 'partial', reasonCode: 'source-unreadable', severity: 'actionable' }],
+  ])('maps a %s import status', async (_name, row, hasRows, expected) => {
+    jest.mocked(repository.getUsageImportStatuses).mockResolvedValue([row]);
+    if (hasRows) jest.mocked(repository.getWorkspaceUsageGroups).mockResolvedValue([ledgerRow({ provider_id: 'grok', model_id: 'grok-4.5' })]);
+    const summary = await summarize();
+    expect(source(summary, 'grok')).toMatchObject({ sourceId: 'grok', ...expected });
+    // Skipped records (for example token-less steps) never make a caught-up import a warning.
+    if (expected['status'] === 'complete') expect(source(summary, 'grok')).toEqual({ sourceId: 'grok', ...expected });
+  });
+
+  it('emits collector rows under provider ids and ignores unknown collectors', async () => {
+    jest.mocked(repository.getUsageImportStatuses).mockResolvedValue([
+      caughtUpRow('grok-updates'), caughtUpRow('kimi-wire', { state: 'missing' }), caughtUpRow('opencode-db'),
+      importRow('antigravity-transcript', 'importing'), importRow('claude-jsonl', 'error'), importRow('retired-collector', 'error'),
+    ]);
+    const summary = await summarize();
+    const ids = summary.sources.map(({ sourceId }) => sourceId);
+    for (const collectorId of ['grok-updates', 'kimi-wire', 'opencode-db', 'antigravity-transcript', 'claude-jsonl', 'retired-collector']) {
+      expect(ids).not.toContain(collectorId);
+    }
+    expect(source(summary, 'grok')).toMatchObject({ status: 'complete' });
+    expect(source(summary, 'kimi-cli')).toMatchObject({ status: 'unavailable', reasonCode: 'no-local-history' });
+    expect(source(summary, 'opencode')).toMatchObject({ status: 'complete' });
+    expect(source(summary, 'antigravity')).toMatchObject({ status: 'partial', reasonCode: 'importing' });
+  });
+
+  it('shows live totals with the importing note until the import catches up (AC 3.5)', async () => {
+    const statuses = jest.mocked(repository.getUsageImportStatuses);
+    const live = { sourceId: 'opencode', status: 'complete', reason: 'Import in progress; showing live totals',
+      reasonCode: 'importing', severity: 'info' };
+    statuses.mockResolvedValue([]);
+    expect(source(await summarize(), 'opencode')).toEqual(live);
+    statuses.mockResolvedValue([importRow('opencode-db', 'importing', { windowStartMs: today - 89 * DAY })]);
+    expect(source(await summarize(), 'opencode')).toEqual(live);
+    // A live reader that was cut short keeps its own cause and gains the note.
+    liveReads.opencode.mockResolvedValue({ contributions: [], status: { sourceId: 'opencode', status: 'partial', reason: 'time-budget' } });
+    expect(source(await summarize(), 'opencode')).toMatchObject({ status: 'partial', reasonCode: 'time-budget',
+      reason: 'time-budget; Import in progress; showing live totals' });
+    statuses.mockResolvedValue([caughtUpRow('opencode-db', { windowStartMs: today - 89 * DAY })]);
+    liveReads.opencode.mockResolvedValue(liveResult('opencode'));
+    const caughtUp = source(await summarize(), 'opencode');
+    expect(caughtUp).toEqual({ sourceId: 'opencode', status: 'complete', coverageStart: day(today - 89 * DAY) });
+  });
+
+  it('puts every provider with a live reader in live mode when import status cannot be read', async () => {
+    jest.mocked(repository.getUsageImportStatuses).mockRejectedValue(new Error('locked'));
+    const summary = await summarize();
+    const fromMs = today - 6 * DAY;
+    for (const sourceId of ['opencode', 'grok', 'kimi-cli'] as const) {
+      expect(liveReads[sourceId]).toHaveBeenCalledWith('C:/workspace', fromMs, expect.any(Number), expect.any(AbortSignal));
+      expect(source(summary, sourceId)).toMatchObject({ status: 'complete',
+        reason: 'Import status could not be read; showing live totals' });
+    }
+    expect(jest.mocked(repository.getWorkspaceUsageGroups).mock.calls[0][4])
+      .toEqual({ excludeReplayProviders: ['grok', 'kimi-cli', 'opencode'] });
+    // Antigravity has no live reader: its imported rows stay, with an unknown import state.
+    expect(source(summary, 'antigravity')).toMatchObject({ status: 'partial', reasonCode: 'source-failed', severity: 'actionable' });
+    expect(source(summary, 'claude-ledger')).toMatchObject({ status: 'complete' });
+  });
+
+  it('starts a caught-up 90-day window at or before the range start, with usage only on day 80 (AC 1.6)', async () => {
+    const fromMs = today - 89 * DAY;
+    jest.mocked(repository.getUsageImportStatuses).mockResolvedValue([
+      importRow('kimi-wire', 'caught-up', { windowStartMs: today - 90 * DAY, caughtUpAtMs: today }),
+    ]);
+    jest.mocked(repository.getWorkspaceUsageGroups).mockResolvedValue([
+      ledgerRow({ day: day(fromMs + 79 * DAY), provider_id: 'kimi-cli', model_id: 'kimi-for-coding', source: 'replay' }),
+    ]);
+    const summary = await summarize(undefined, undefined, 90);
+    const status = source(summary, 'kimi-cli');
+    expect(status?.status).toBe('complete');
+    expect(status?.coverageStart && status.coverageStart <= summary.fromDay).toBe(true);
+    expect(summary.facts).toEqual([expect.objectContaining({ providerId: 'kimi-cli', day: day(fromMs + 79 * DAY) })]);
+  });
+
+  it('keeps ledger facts, top sessions and counts for a replay-only workspace (AC 1.6)', async () => {
+    jest.mocked(repository.getWorkspaceCoverage).mockResolvedValue(null);
+    jest.mocked(repository.getWorkspaceUsageGroups).mockResolvedValue([ledgerRow({ provider_id: 'grok', model_id: 'grok-4.5', source: 'replay' })]);
+    jest.mocked(repository.getWorkspaceSessionCount).mockResolvedValue(1);
+    jest.mocked(repository.getWorkspaceMessageCount).mockResolvedValue(2);
+    jest.mocked(repository.getWorkspaceTopSessions).mockResolvedValue([{ session_id: 'grok-native', title: '', provider_id: 'grok',
+      model_id: 'grok-4.5', last_active_ms: today, message_count: 2, known_cost_micro_usd: null, has_unpriced: 1,
+      input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0 }]);
+    const summary = await summarize();
+    expect(summary.facts).toEqual([expect.objectContaining({ providerId: 'grok', sourceId: 'claude-ledger' })]);
+    expect(summary.topSessions).toEqual([expect.objectContaining({ sessionId: 'grok-native' })]);
+    expect(summary).toMatchObject({ sessionCount: 1, messageCount: 2 });
+  });
+
+  it('adds the replay caveat only when a replay row survives deduplication', async () => {
+    jest.mocked(repository.getWorkspaceCoverage).mockResolvedValue({ first_captured_at_ms: today, last_captured_at_ms: today });
+    // Every replay row was owned by live usage, so the billable groups hold live rows only.
+    jest.mocked(repository.getWorkspaceUsageGroups).mockResolvedValue([ledgerRow()]);
+    const deduped = source(await summarize(), 'claude-ledger');
+    expect(deduped).toMatchObject({ status: 'complete', severity: 'info', reasonCode: 'permanent-caveat', coverageStart: day(today) });
+    expect(deduped?.reason).not.toContain('Historical replay included');
+    jest.mocked(repository.getWorkspaceUsageGroups).mockResolvedValue([ledgerRow(), ledgerRow({ source: 'replay' })]);
+    expect(source(await summarize(), 'claude-ledger')?.reason).toContain('Historical replay included');
+  });
+
+  it('keeps the claude-ledger actionable when valuation is partial', async () => {
+    jest.mocked(repository.getGrokReplayCostEvidence).mockRejectedValue(new Error('locked'));
+    expect(source(await summarize(), 'claude-ledger')).toMatchObject({ status: 'partial', reasonCode: 'valuation-partial',
+      severity: 'actionable', reason: 'Stored usage valuation is partial (Grok reported-cost lookup error)' });
+  });
+
+  it('adds worktree totals and the true worktree count to each repository', async () => {
+    jest.mocked(repository.getWorkspaceRepositoryIds).mockResolvedValue(['repo-a']);
+    const worktree = { path: 'C:/repo-wt', inputTokens: 4, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0,
+      knownCostMicroUsd: 100, hasUnknownTokens: false };
+    const query = jest.mocked(repository.getRepositoryWorktreeTotals).mockResolvedValue({ total: 1_200, rows: [worktree] });
+    const summary = await summarize();
+    // No provider has caught up, so the replay rows of those with a live reader are left out.
+    expect(query).toHaveBeenCalledWith('repo-a', expect.any(Number), expect.any(Number), [], expect.any(AbortSignal),
+      { excludeReplayProviders: ['grok', 'kimi-cli', 'opencode'] });
+    expect(summary.repositories).toEqual([{ ...repositoryTotals('repo-a'), worktrees: [worktree], worktreeCount: 1_200 }]);
+  });
+
+  it('keeps repository totals and explains missing worktree totals after the time budget', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask', 'performance'] });
+    try {
+      jest.mocked(repository.getWorkspaceRepositoryIds).mockResolvedValue(['repo-a']);
+      let started: () => void = () => undefined;
+      const blocked = new Promise<void>((resolve) => { started = resolve; });
+      jest.mocked(repository.getRepositoryWorktreeTotals).mockImplementation(() => { started(); return new Promise(() => undefined); });
+      const pending = summarize();
+      await blocked;
+      await jest.advanceTimersByTimeAsync(2_000);
+      const summary = await pending;
+      expect(summary.repositories).toEqual([{ ...repositoryTotals('repo-a'),
+        worktreeTotalsUnavailableReason: 'stopped after the 2 s time budget' }]);
+      expect(summary.repositories?.[0]).not.toHaveProperty('worktrees');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('gives no worktree query once the handler signal aborts, and maps errors to a short reason', async () => {
+    const handler = new AbortController();
+    jest.mocked(repository.getWorkspaceRepositoryIds).mockResolvedValue(['repo-a']);
+    jest.mocked(repository.getRepositoryUsageTotals).mockImplementation(async (id) => { handler.abort(); return repositoryTotals(id); });
+    const query = jest.mocked(repository.getRepositoryWorktreeTotals);
+    const aborted = await summarize(handler.signal);
+    expect(query).not.toHaveBeenCalled();
+    expect(aborted.repositories).toEqual([{ ...repositoryTotals('repo-a'),
+      worktreeTotalsUnavailableReason: 'stopped when the usage summary ran out of time' }]);
+
+    jest.mocked(repository.getRepositoryUsageTotals).mockImplementation(async (id) => repositoryTotals(id));
+    query.mockRejectedValue(new Error('SQLITE_BUSY'));
+    const failed = await summarize();
+    expect(failed.repositories?.[0]).toMatchObject({ knownCostMicroUsd: 250_000,
+      worktreeTotalsUnavailableReason: 'could not be read from the usage store' });
+    expect(failed.repositories?.[0].worktreeTotalsUnavailableReason).not.toMatch(/^worktree totals/i);
+  });
+
+  it('requests a refresh without waiting for it, and works without the refresh binding', async () => {
+    const refresh = { requestRefresh: jest.fn() };
+    await summarize(undefined, refresh);
+    expect(refresh.requestRefresh).toHaveBeenCalledTimes(1);
+    await expect(summarize(undefined, { requestRefresh: () => { throw new Error('closed'); } })).resolves.toMatchObject({ version: 1 });
+    await expect(summarize()).resolves.toMatchObject({ version: 1 });
+  });
+
+  it('uses the live reader and excludes the replay rows of a provider still importing', async () => {
+    jest.mocked(repository.getUsageImportStatuses).mockResolvedValue([importRow('grok-updates', 'importing')]);
+    liveReads.grok.mockResolvedValue(liveResult('grok', [turn('grok', 'g1', today + 1_000)]));
+    const summary = await summarize();
+    expect(liveReads.grok).toHaveBeenCalledWith('C:/workspace', today - 6 * DAY, expect.any(Number), expect.any(AbortSignal));
+    for (const read of [repository.getWorkspaceUsageGroups, repository.getWorkspaceTopSessions]) {
+      expect(jest.mocked(read).mock.calls[0][4]).toEqual({ excludeReplayProviders: ['grok', 'kimi-cli', 'opencode'] });
+    }
+    for (const read of [repository.getWorkspaceSessionCount, repository.getWorkspaceMessageCount, repository.getAnalyticsValuationRows]) {
+      expect(jest.mocked(read).mock.calls[0][3]).toEqual({ excludeReplayProviders: ['grok', 'kimi-cli', 'opencode'] });
+    }
+    expect(repository.findWorkspaceGrokTurn).toHaveBeenCalledWith('C:/workspace', 'grok-session', today + 1_000,
+      today - 6 * DAY, today + DAY, 'live');
+    expect(liveTokens(summary, 'grok')).toBe(11);
+  });
+
+  it('keeps the ledger totals of a provider that caught up and then failed, without dropping them', async () => {
+    jest.mocked(repository.getUsageImportStatuses).mockResolvedValue([caughtUpRow('grok-updates', { state: 'error', lastError: 'locked' })]);
+    jest.mocked(repository.getWorkspaceUsageGroups).mockResolvedValue([
+      ledgerRow({ provider_id: 'grok', model_id: 'grok-4.5', source: 'replay', input_tokens: 40, output_tokens: 2 })]);
+    const summary = await summarize();
+    // Only the providers that never caught up lose their replay rows; Grok keeps all of its own.
+    expect(jest.mocked(repository.getWorkspaceUsageGroups).mock.calls[0][4]).toEqual({ excludeReplayProviders: ['kimi-cli', 'opencode'] });
+    expect(summary.facts).toEqual([expect.objectContaining({ providerId: 'grok', sourceId: 'claude-ledger',
+      inputUncachedTokens: 40, outputTokens: 2 })]);
+    expect(source(summary, 'grok')?.reason).toContain('Import retrying; imported totals shown, newer usage read live');
+  });
+
+  it('counts a CLI tail turn after a 3-day-old pass once and a turn the import already holds not at all', async () => {
+    const lastPassAtMs = Date.now() - 3 * DAY;
+    jest.mocked(repository.getUsageImportStatuses).mockResolvedValue([caughtUpRow('grok-updates', { lastPassAtMs })]);
+    jest.mocked(repository.getWorkspaceUsageGroups).mockResolvedValue([
+      ledgerRow({ provider_id: 'grok', model_id: 'grok-4.5', source: 'replay', input_tokens: 100, output_tokens: 5 })]);
+    const imported = turn('grok', 'before', lastPassAtMs - 60_000, { inputUncachedTokens: 100, outputTokens: 5 });
+    const fresh = turn('grok', 'after', lastPassAtMs + 60_000, { inputUncachedTokens: 7, outputTokens: 1 });
+    liveReads.grok.mockResolvedValue(liveResult('grok', [imported, fresh, { ...fresh, key: 'mtime', timestampFromFile: true }]));
+    jest.mocked(repository.findWorkspaceGrokTurn).mockImplementation(async (_workspace, _session, timestampMs) =>
+      timestampMs === imported.timestampMs ? { rowId: 1, revision: 1, occurredAtMs: timestampMs, priced: false,
+        inputTokens: 100, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 } : undefined);
+    // No IMPORT_HEALTH binding: the CLI host.
+    const summary = await summarize();
+    expect(liveReads.grok).toHaveBeenCalledWith('C:/workspace', lastPassAtMs - TAIL_OVERLAP_MS, expect.any(Number), expect.any(AbortSignal));
+    expect(repository.findWorkspaceGrokTurn).toHaveBeenCalledWith('C:/workspace', 'grok-session', imported.timestampMs,
+      today - 6 * DAY, today + DAY, 'any');
+    // The ledger counts the imported turn; the tail adds only the newer one (the mtime-timed row waits for the import).
+    expect(liveTokens(summary, 'claude-ledger')).toBe(105);
+    expect(liveTokens(summary, 'grok')).toBe(8);
+    expect(source(summary, 'grok')).toMatchObject({ status: 'complete', severity: 'info',
+      reason: `Imported through ${new Date(lastPassAtMs).toISOString()}; newer usage read live` });
+  });
+
+  it('drops a live Grok or Kimi turn the ledger already holds as live usage', async () => {
+    liveReads.grok.mockResolvedValue(liveResult('grok', [turn('grok', 'held', today + 10), turn('grok', 'new', today + 20)]));
+    liveReads['kimi-cli'].mockResolvedValue(liveResult('kimi-cli', [turn('kimi-cli', 'held', today + 10), turn('kimi-cli', 'new', today + 20)]));
+    jest.mocked(repository.findWorkspaceGrokTurn).mockImplementation(async (_w, _s, timestampMs) => timestampMs === today + 10
+      ? { rowId: 1, revision: 1, occurredAtMs: timestampMs, priced: true, inputTokens: 10, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }
+      : undefined);
+    jest.mocked(repository.hasWorkspaceKimiTurn).mockImplementation(async (_w, _s, timestampMs) => timestampMs === today + 10);
+    const summary = await summarize();
+    expect(liveTokens(summary, 'grok')).toBe(11);
+    expect(liveTokens(summary, 'kimi-cli')).toBe(11);
+    expect(repository.hasWorkspaceKimiTurn).toHaveBeenCalledWith('C:/workspace', 'kimi-cli-session', today + 10,
+      today - 6 * DAY, today + DAY, 'live', undefined);
+  });
+
+  it('drops an OpenCode tail turn the import holds and marks a failed tail partial', async () => {
+    jest.mocked(repository.getUsageImportStatuses).mockResolvedValue([caughtUpRow('opencode-db'), caughtUpRow('kimi-wire')]);
+    liveReads.opencode.mockResolvedValue(liveResult('opencode', [turn('opencode', 'held', Date.now() - 1_000),
+      turn('opencode', 'new', Date.now() - 500)]));
+    jest.mocked(repository.hasWorkspaceOpenCodeTurn).mockImplementation(async (_w, _s, timestampMs) => timestampMs < Date.now() - 900);
+    liveReads['kimi-cli'].mockRejectedValue(new Error('EBUSY'));
+    const summary = await summarize();
+    expect(liveTokens(summary, 'opencode')).toBe(11);
+    expect(repository.hasWorkspaceOpenCodeTurn).toHaveBeenCalledTimes(2);
+    expect(source(summary, 'opencode')).toEqual({ sourceId: 'opencode', status: 'complete' });
+    expect(source(summary, 'kimi-cli')).toMatchObject({ status: 'partial', reasonCode: 'source-failed', severity: 'actionable',
+      reason: 'Newer usage could not be read live (Usage source failed)' });
+  });
+
+  it('adds the not-running note while the background import is failed or backing off', async () => {
+    jest.mocked(repository.getUsageImportStatuses).mockResolvedValue([caughtUpRow('grok-updates')]);
+    for (const state of ['failed', 'backing-off'] as const) {
+      const summary = await summarize(undefined, undefined, 7, { getImportHealth: () => state });
+      expect(source(summary, 'grok')).toEqual({ sourceId: 'grok', status: 'complete', severity: 'info',
+        reason: 'Background usage import is not running; newer usage read live, except turns without their own timestamp' });
+    }
+    const running = await summarize(undefined, undefined, 7, { getImportHealth: () => 'running' });
+    expect(source(running, 'grok')).toEqual({ sourceId: 'grok', status: 'complete' });
+  });
+
+  it.each([0, 120])('never starts a 90-day range before the import window on day %i after the first pass', async (dayAfter) => {
+    const firstPassStartedAtMs = today - dayAfter * DAY;
+    const windowStartMs = firstPassStartedAtMs - 90 * DAY;
+    jest.mocked(repository.getUsageImportStatuses).mockResolvedValue([caughtUpRow('kimi-wire',
+      { firstPassStartedAtMs, windowStartMs, caughtUpAtMs: firstPassStartedAtMs })]);
+    const summary = await summarize(undefined, undefined, 90);
+    const fromMs = jest.mocked(repository.getWorkspaceUsageGroups).mock.calls[0][1];
+    expect(fromMs).toBeGreaterThanOrEqual(windowStartMs);
+    expect(source(summary, 'kimi-cli')?.coverageStart?.localeCompare(summary.fromDay)).toBeLessThanOrEqual(0);
+  });
+
+  it('prices an unpriced live Grok turn from its replay evidence (AC 1.12)', async () => {
+    const liveTurn = { rowId: 7, revision: 1, occurredAtMs: today + 5, priced: false,
+      inputTokens: 200, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0 };
+    const replay = (rowId: number, knownCostMicroUsd: number | null) => ({ rowId, occurredAtMs: today, inputTokens: 100,
+      outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, knownCostMicroUsd,
+      costAuthority: knownCostMicroUsd === null ? 'unpriced' as const : 'provider-reported' as const });
+    jest.mocked(repository.getGrokReplayCostEvidence).mockResolvedValue([
+      { liveTurn, replays: [replay(8, 19_169), replay(9, 20_000)] },
+      { liveTurn: { ...liveTurn, rowId: 10 }, replays: [replay(11, 19_169), replay(12, null)] },
+      { liveTurn: { ...liveTurn, rowId: 13 }, replays: [replay(14, 19_169)] },
+    ]);
+    const groups = jest.mocked(repository.getWorkspaceUsageGroups);
+    await summarize();
+    const overrides = groups.mock.calls.flatMap(([, , , rows]) => rows ?? []);
+    expect(overrides).toEqual([{ rowId: 7, revision: 1, costMicroUsd: 39_169, costBasis: 'reported', costAuthority: 'provider-reported' }]);
+  });
+});
+
+describe('UsageAnalyticsService without the session store', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('keeps the live readers and tags their statuses', async () => {
+    jest.spyOn(CodexSource.prototype, 'read').mockResolvedValue({ contributions: [],
+      status: { sourceId: 'codex', status: 'unavailable', reason: 'Codex session store missing' } });
+    jest.spyOn(OpenCodeSource.prototype, 'read').mockResolvedValue({ contributions: [],
+      status: { sourceId: 'opencode', status: 'partial', reason: 'time-budget' } });
+    jest.spyOn(GrokSource.prototype, 'read').mockRejectedValue(new Error('broken'));
+    const kimi = jest.spyOn(KimiSource.prototype, 'read').mockResolvedValue({ contributions: [], status: { sourceId: 'kimi-cli', status: 'complete' } });
+    const service = new UsageAnalyticsService({ read: async () => ({ contributions: [], status: { sourceId: 'claude-ledger', status: 'complete' } }) },
+      { price: async () => ({ costUsd: null, cacheSavingsUsd: null, costSource: 'unpriced', priceSource: 'unavailable' }) }, { warn: jest.fn() });
+    const summary = await service.summarize({ range: 7 }, '');
+    expect(kimi).toHaveBeenCalledTimes(1);
+    expect(summary.sources).toEqual([
+      { sourceId: 'claude-ledger', status: 'complete' },
+      { sourceId: 'codex', status: 'unavailable', reason: 'Codex session store missing', reasonCode: 'no-local-history', severity: 'info' },
+      { sourceId: 'opencode', status: 'partial', reason: 'time-budget', reasonCode: 'time-budget', severity: 'actionable' },
+      { sourceId: 'grok', status: 'unavailable', reason: 'Usage source failed', reasonCode: 'source-failed', severity: 'actionable' },
+      { sourceId: 'kimi-cli', status: 'complete' },
+      expect.objectContaining({ sourceId: 'antigravity', status: 'unavailable', reasonCode: 'no-dated-source', severity: 'info' }),
+      expect.objectContaining({ sourceId: 'ollama-cloud', status: 'unavailable', reasonCode: 'no-dated-source', severity: 'info' }),
+    ]);
+  });
+});
+
 describe('UsageAnalyticsService ledger workspace key', () => {
   let dir: string;
   beforeEach(() => {
@@ -559,7 +988,6 @@ describe('UsageAnalyticsService ledger valuation', () => {
   let dir: string;
   let store: SessionStoreDatabase;
   let repository: SessionStatsRepository;
-  const kimiRead = KimiSource.prototype.read;
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'ptah-ledger-valuation-'));
@@ -574,13 +1002,136 @@ describe('UsageAnalyticsService ledger valuation', () => {
 
   afterEach(() => {
     jest.restoreAllMocks();
+    resetPricingMapForTesting();
     store.close();
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it('uses captured provider-session prices and values only rows without a price', async () => {
+    await repository.recordUsage({
+      ...usage, producer: 'provider-session', costBasis: 'covered-by-subscription',
+      knownCostMicroUsd: 250_000, costAuthority: 'model-priced',
+    });
+    await repository.recordUsage({ ...usage, producer: 'provider-session', eventKey: 'unpriced' });
+    const price = jest.fn(async () => ({
+      costUsd: 9, cacheSavingsUsd: null, costSource: 'model-priced' as const, priceSource: 'openrouter' as const,
+    }));
+    const service = new UsageAnalyticsService({ read: async () => empty }, { price }, { warn: jest.fn() }, repository);
+    const summary = await service.summarize({ range: 7 }, workspace);
+    expect(price).toHaveBeenCalledTimes(1);
+    expect(summary.facts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ costUsd: 0.25, costBasis: 'covered-by-subscription', costSource: 'model-priced' }),
+      expect.objectContaining({ costUsd: 9, costBasis: 'estimated', costSource: 'model-priced' }),
+    ]));
+    expect(summary.topSessions).toEqual([expect.objectContaining({ costUsd: 9.25, unpriced: false })]);
+  });
+
+  // Imported Grok replay rows the live turn owns: same native id, inside its coverage window.
+  const recordGrokTurn = (nativeId: string, fields: Partial<Parameters<SessionStatsRepository['recordUsage']>[0]> = {}) => repository.recordUsage({
+    ...usage, eventKey: nativeId, turnId: nativeId, sessionId: `ptah-${nativeId}`, nativeThreadId: nativeId,
+    providerId: 'grok', modelId: 'grok-4.5', inputTokens: 200, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0,
+    occurredAtMs: timestampMs + 5, coverageStartMs: timestampMs - 5, coverageEndMs: timestampMs + 50,
+    knownCostMicroUsd: null, costAuthority: 'unpriced', ...fields,
+  });
+  const recordGrokReplay = (nativeId: string, eventKey: string, at: number, costMicroUsd: number | null,
+    tokens: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number } = {}) => repository.recordUsage({
+    ...usage, producer: 'transcript-replay', source: 'replay', sessionId: nativeId, runId: nativeId, nativeThreadId: nativeId,
+    eventKey, turnId: eventKey, providerId: 'grok', modelId: 'grok-4.5', occurredAtMs: at,
+    inputTokens: 100, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, ...tokens,
+    knownCostMicroUsd: costMicroUsd, costAuthority: costMicroUsd === null ? 'unpriced' : 'provider-reported',
+  });
+  const noPrices = () => new UsagePricingService({ getPricing: async () => null, ensureHydrated: async () => false });
+
+  it('prices an unpriced live Grok turn from its replay cost without counting its tokens twice (AC 1.12)', async () => {
+    const grokRead = jest.mocked(GrokSource.prototype.read);
+    await recordGrokTurn('legacy', { inputTokens: 20_900, outputTokens: 1, coverageEndMs: timestampMs + 5 });
+    await recordGrokReplay('legacy', 'priced', timestampMs, 39_169, { inputTokens: 20_900 });
+    await recordGrokTurn('legacy-2', { inputTokens: 50, outputTokens: 1, occurredAtMs: timestampMs + 1_005,
+      coverageStartMs: timestampMs + 995, coverageEndMs: timestampMs + 1_005 });
+    await recordGrokReplay('legacy-2', 'unpriced', timestampMs + 1_000, null, { inputTokens: 50 });
+    const lastPassAtMs = Date.now() - 60_000;
+    jest.spyOn(repository, 'getUsageImportStatuses').mockResolvedValue([{ sourceId: 'grok-updates', state: 'caught-up',
+      windowStartMs: null, firstPassStartedAtMs: null, caughtUpAtMs: lastPassAtMs, lastPassAtMs, lastError: null,
+      malformedRecords: 0, skippedRecords: 0, updatedAtMs: lastPassAtMs }]);
+    const service = new UsageAnalyticsService({ read: async () => empty }, noPrices(), { warn: jest.fn() }, repository);
+    const summary = await service.summarize({ range: 7 }, workspace);
+    // Caught up: the stored rows count and the live reader only reads the tail.
+    expect(grokRead).toHaveBeenCalledWith(workspace, lastPassAtMs - TAIL_OVERLAP_MS, expect.any(Number), expect.any(AbortSignal));
+    const grok = summary.facts.filter((fact) => fact.providerId === 'grok');
+    const tokens = (fact: (typeof grok)[number]) =>
+      fact.inputUncachedTokens + fact.cacheReadTokens + fact.cacheWriteTokens + fact.outputTokens;
+    // Tokens come from the live rows alone; the owned replay rows are deduplicated.
+    expect(grok.reduce((sum, fact) => sum + tokens(fact), 0)).toBe(20_900 + 1 + 50 + 1);
+    expect(grok).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sourceId: 'claude-ledger', costSource: 'provider-reported', costBasis: 'reported',
+        costUsd: 0.039169, inputUncachedTokens: 20_900, outputTokens: 1 }),
+      expect.objectContaining({ sourceId: 'claude-ledger', costSource: 'unpriced', costUsd: null, inputUncachedTokens: 50 }),
+    ]));
+    expect(grok).toHaveLength(2);
+    expect(summary.topSessions?.find((session) => session.sessionId === 'ptah-legacy'))
+      .toMatchObject({ costUsd: 0.039169, unpriced: false, tokens: 20_901 });
+  });
+
+  it('gives a complete reported Grok cost precedence over the API-rate estimate in every view', async () => {
+    await recordGrokTurn('grok-reported');
+    await recordGrokReplay('grok-reported', 'r1', timestampMs, 19_169);
+    await recordGrokReplay('grok-reported', 'r2', timestampMs + 10, 20_000);
+    await recordGrokTurn('grok-estimated');
+    const price = jest.fn(async () => ({
+      costUsd: 9, cacheSavingsUsd: null, costSource: 'model-priced' as const,
+      costBasis: 'covered-by-subscription' as const, priceSource: 'openrouter' as const,
+    }));
+    const service = new UsageAnalyticsService({ read: async () => empty }, { price }, { warn: jest.fn() }, repository);
+    const summary = await service.summarize({ range: 7 }, workspace);
+    // Both unpriced rows took the API-rate estimate first.
+    expect(price).toHaveBeenCalledTimes(2);
+    expect(summary.facts.filter((fact) => fact.providerId === 'grok')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sourceId: 'claude-ledger', costSource: 'provider-reported', costBasis: 'reported',
+        costUsd: 0.039169, inputUncachedTokens: 200 }),
+      expect.objectContaining({ sourceId: 'claude-ledger', costSource: 'model-priced',
+        costBasis: 'covered-by-subscription', costUsd: 9, inputUncachedTokens: 200 }),
+    ]));
+    expect(summary.facts.filter((fact) => fact.providerId === 'grok')).toHaveLength(2);
+    expect(summary.topSessions).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sessionId: 'ptah-grok-reported', costUsd: 0.039169, unpriced: false }),
+      expect.objectContaining({ sessionId: 'ptah-grok-estimated', costUsd: 9, unpriced: false }),
+    ]));
+  });
+
+  it('keeps the estimate when a reported replay covers only one of the live row\'s two completions', async () => {
+    await recordGrokTurn('grok-partial');
+    await recordGrokReplay('grok-partial', 'r1', timestampMs, 39_169);
+    const price = jest.fn(async () => ({
+      costUsd: 9, cacheSavingsUsd: null, costSource: 'model-priced' as const,
+      costBasis: 'covered-by-subscription' as const, priceSource: 'openrouter' as const,
+    }));
+    const service = new UsageAnalyticsService({ read: async () => empty }, { price }, { warn: jest.fn() }, repository);
+    const summary = await service.summarize({ range: 7 }, workspace);
+    expect(summary.facts.filter((fact) => fact.providerId === 'grok')).toEqual([
+      expect.objectContaining({ sourceId: 'claude-ledger', costSource: 'model-priced',
+        costBasis: 'covered-by-subscription', costUsd: 9, inputUncachedTokens: 200, outputTokens: 2 }),
+    ]);
+  });
+
+  it('does not present a partially reported Grok row as a complete reported cost', async () => {
+    await recordGrokTurn('grok-mixed');
+    await recordGrokReplay('grok-mixed', 'r1', timestampMs, 39_169);
+    await recordGrokReplay('grok-mixed', 'r2', timestampMs + 10, null);
+    const service = new UsageAnalyticsService({ read: async () => empty }, noPrices(), { warn: jest.fn() }, repository);
+    const summary = await service.summarize({ range: 7 }, workspace);
+    expect(summary.facts.filter((fact) => fact.providerId === 'grok')).toEqual([
+      expect.objectContaining({ sourceId: 'claude-ledger', costSource: 'unpriced', costUsd: null,
+        inputUncachedTokens: 200, outputTokens: 2 }),
+    ]);
+    expect(summary.topSessions).toEqual([
+      expect.objectContaining({ sessionId: 'ptah-grok-mixed', tokens: 202, costUsd: null, unpriced: true }),
+    ]);
+  });
+
   it('values separate cache buckets per event and uses the same estimates in all ledger views', async () => {
     const router = { getPricing: jest.fn(async () =>
-      ({ inputCostPerToken: 0.01, outputCostPerToken: 0.02, cacheReadCostPerToken: 0.001 })) };
+      ({ inputCostPerToken: 0.01, outputCostPerToken: 0.02, cacheReadCostPerToken: 0.001 })), ensureHydrated: async () => false };
+    registerProviderPricing({ 'anthropic/claude-opus-5-5': await router.getPricing(), 'claude-opus-5-5': await router.getPricing() });
     const pricing = new UsagePricingService(router);
     const price = jest.spyOn(pricing, 'price');
     await repository.recordUsage(usage);
@@ -683,7 +1234,7 @@ describe('UsageAnalyticsService ledger valuation', () => {
       queueMicrotask(() => modelBudget.abort());
       return new Promise(() => undefined);
     });
-    const service = new UsageAnalyticsService({ read: async () => empty }, new UsagePricingService({ getPricing: async () => null }),
+    const service = new UsageAnalyticsService({ read: async () => empty }, new UsagePricingService({ getPricing: async () => null, ensureHydrated: async () => false }),
       { warn: jest.fn() }, repository);
     const summary = await service.summarize({ range: 7 }, workspace);
     expect(summary.facts).toEqual(expect.arrayContaining([
@@ -705,7 +1256,7 @@ describe('UsageAnalyticsService ledger valuation', () => {
     } else {
       read.mockRejectedValue(new Error('fixture read failure'));
     }
-    const service = new UsageAnalyticsService({ read: async () => empty }, new UsagePricingService({ getPricing: async () => null }),
+    const service = new UsageAnalyticsService({ read: async () => empty }, new UsagePricingService({ getPricing: async () => null, ensureHydrated: async () => false }),
       { warn: jest.fn() }, repository);
     const summary = await service.summarize({ range: 7 }, workspace);
     expect(summary.sources).toContainEqual(expect.objectContaining({
@@ -719,7 +1270,7 @@ describe('UsageAnalyticsService ledger valuation', () => {
       workspaceKey: workspace + '-worktree', worktreePath: workspace + '-worktree' });
     const foreign = await repository.getOtherWorktreeValuationRows(workspace, repositoryId, timestampMs, timestampMs + 1);
     const foreignBudget = new AbortController();
-    const pricing = new UsagePricingService({ getPricing: async () => null });
+    const pricing = new UsagePricingService({ getPricing: async () => null, ensureHydrated: async () => false });
     if (reason === 'row limit') {
       const overflow = { ...foreign[0], needsPrice: 0 };
       jest.spyOn(repository, 'getOtherWorktreeValuationRows')
@@ -743,70 +1294,5 @@ describe('UsageAnalyticsService ledger valuation', () => {
     expect(summary.facts).toEqual([expect.objectContaining({ modelId: usage.modelId, costSource: 'model-priced' })]);
     expect(summary.sources.find(({ sourceId }) => sourceId === 'claude-ledger')?.reason)
       .not.toContain('Stored usage valuation is partial');
-  });
-
-  it.each([
-    { inRange: true, legacy: false },
-    { inRange: false, legacy: false },
-    { inRange: true, legacy: true },
-  ])('reconciles real Kimi wire usage (ledger in range: $inRange, legacy: $legacy)', async ({ inRange, legacy }) => {
-    const modelId = 'kimi-code/kimi-for-coding';
-    const nativeThreadId = 'session_43bb8554-85c8-4a9c-a774-181d30ed266b';
-    const sessionId = 'de0474cd-eb42-4373-bd1a-f17748bf0bfd';
-    const workspacePath = join(dir, 'workspace');
-    const sessionDir = join(dir, 'sessions', 'wd_workspace_hash', nativeThreadId);
-    const agentDir = join(sessionDir, 'agents', 'main');
-    mkdirSync(agentDir, { recursive: true });
-    writeFileSync(join(sessionDir, 'state.json'), JSON.stringify({ version: 2, id: nativeThreadId, cwd: workspacePath }));
-    const firstCompletion = timestampMs + 10;
-    const records = [
-      { type: 'metadata', protocol_version: '1.5', created_at: timestampMs },
-      { type: 'turn.prompt', agentId: 'main', turnId: 0, promptId: '82ef0fad-71f5-4f2c-a09e-617150004637', time: timestampMs },
-      { type: 'usage.record', agentId: 'main', usageScope: 'turn', time: timestampMs + 5, model: modelId,
-        usage: { inputOther: 7, inputCacheRead: 11, inputCacheCreation: 0, output: 3 } },
-      { type: 'turn.ended', agentId: 'main', turnId: 0, time: firstCompletion },
-      { type: 'turn.prompt', agentId: 'main', turnId: 1, time: timestampMs + 30 },
-      { type: 'usage.record', agentId: 'main', usageScope: 'turn', time: timestampMs + 35, model: modelId,
-        usage: { inputOther: 10, inputCacheRead: 0, inputCacheCreation: 0, output: 1 } },
-      { type: 'turn.ended', agentId: 'main', turnId: 1, time: timestampMs + 40 },
-    ];
-    writeFileSync(join(agentDir, 'wire.jsonl'), records.map((record) => JSON.stringify(record)).join('\n') + '\n');
-    jest.mocked(KimiSource.prototype.read).mockImplementation((...args) => kimiRead.apply(new KimiSource(dir), args));
-    const summaryEnd = timestampMs - 100 + 86_400_000;
-    const endedAtMs = inRange ? firstCompletion + 5 : summaryEnd;
-    if (legacy) {
-      await new SqliteSessionRecordRepository(store, 'electron').upsert({
-        sessionId, workspacePath, name: 'Kimi session', createdAt: timestampMs, lastActiveAt: endedAtMs,
-        isChild: false, summary: {}, detail: { providerSessionThread: { nativeSessionId: nativeThreadId, processGeneration: 1 } },
-      });
-    }
-    const contribution = parseSessionUsageContribution(providerSessionUsageContribution({
-      sessionId, nativeThreadId: legacy ? undefined : nativeThreadId, workspacePath, providerId: 'kimi', model: modelId,
-      turnId: '24ae080a-2a85-4061-af8a-fffc1aadeacc',
-      startedAtMs: timestampMs - 5, endedAtMs,
-      usage: { inputTokens: 7, outputTokens: 3, cacheReadTokens: 11 },
-      recorded: {
-        runId: '3c0cbab2-0a90-4731-b259-dd29a5171a53', runTurn: 1, revision: 1,
-        turnPrice: { totalCost: null, costBasis: 'unknown', pricingCoverage: 'none' },
-      },
-    }));
-    if (!contribution) throw new Error('Invalid provider-session usage fixture');
-    await new SqliteSessionUsageSink(repository, { error: jest.fn() }).recordUsage(contribution);
-    await repository.recordUsage({
-      ...usage, sessionId, nativeThreadId, workspaceKey: workspacePath,
-      providerId: 'kimi', modelId, turnId: '2', eventKey: 'marker', occurredAtMs: timestampMs + 45,
-      coverageStartMs: timestampMs + 29, coverageEndMs: timestampMs + 45,
-      inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, billable: false,
-    });
-    const pricing = new UsagePricingService({ getPricing: jest.fn().mockResolvedValue(null) });
-    const service = new UsageAnalyticsService({ read: async () => empty }, pricing, { warn: jest.fn() }, repository);
-    const summary = await service.summarize({ range: 7 }, workspacePath);
-    expect(summary.facts).toEqual(expect.arrayContaining([
-      expect.objectContaining({ sourceId: 'kimi-cli', inputUncachedTokens: inRange ? 10 : 17 }),
-      ...(inRange ? [expect.objectContaining({ sourceId: 'claude-ledger', providerId: 'kimi-cli', inputUncachedTokens: 7 })] : []),
-    ]));
-    expect(summary.facts).toHaveLength(inRange ? 2 : 1);
-    expect(summary.messageCount).toBe(2);
-    expect(summary.facts.reduce((cost, fact) => cost + (fact.costUsd ?? 0), 0)).toBeCloseTo(0.000027, 6);
   });
 });

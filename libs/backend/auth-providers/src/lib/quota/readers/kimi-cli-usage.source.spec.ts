@@ -4,9 +4,13 @@ import { homedir } from 'node:os';
 import { join, posix, win32 } from 'node:path';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import type { Logger } from '@ptah-extension/vscode-core';
+import { SLOW_LIMIT_LOOKUP_DEADLINE_MS } from '@ptah-extension/shared';
+import { FALLBACK_COLD_TIMEOUT_BACKOFF_MS } from './fallback-usage.constants';
 import {
+  KIMI_CLI_COLD_TIMEOUT_MS,
   KIMI_CLI_MAX_STDOUT_BYTES,
   KIMI_CLI_TIMEOUT_MS,
+  resetKimiCliUsageForTests,
   createKimiCliExecutor,
   createKimiCliUsageReader,
   kimiCliArgs,
@@ -185,7 +189,7 @@ describe('parseKimiReadyLine', () => {
 describe('parseKimiUsageOutput', () => {
   const envelope = (body: string, status = 200) => JSON.stringify({ kind: 'usage', status, body });
 
-  it('maps every present window key with provider-api sources', () => {
+  it('maps windows with provider-api sources and collapses duplicate monthly quota', () => {
     const output = parseKimiUsageOutput(envelope(ALL_WINDOWS_BODY), 1_000);
     expect(output?.kind).toBe('windows');
     const windows = output?.kind === 'windows' ? output.windows : [];
@@ -193,7 +197,6 @@ describe('parseKimiUsageOutput', () => {
       ['five_hour', 'five_hour', '5 Hour'],
       ['weekly', 'weekly', 'Weekly'],
       ['monthly', 'monthly', 'Monthly'],
-      ['other:monthCode', 'other', 'Monthly (Code)'],
     ]);
     expect(windows[0]).toMatchObject({
       durationMins: 300,
@@ -206,8 +209,29 @@ describe('parseKimiUsageOutput', () => {
     });
     expect(windows[1]).toMatchObject({ durationMins: 10_080, used: { kind: 'percent', percent: 10 } });
     expect(windows[1]?.resetsAt).toBeUndefined();
-    // monthCode stays distinct from monthTotal even with the same value.
-    expect(windows[3]?.key).not.toBe(windows[2]?.key);
+    expect(windows[2]).toMatchObject({
+      used: { kind: 'percent', percent: 5 },
+      usedSource: 'provider-api',
+      resetsAt: Date.parse('2027-01-01T00:00:00Z'),
+      resetSource: 'provider-api',
+    });
+  });
+
+  it.each([
+    { usedRatio: 0.0501, resetAt: '2027-01-01T00:00:00Z' },
+    { usedRatio: 0.05, resetAt: '2027-01-02T00:00:00Z' },
+    { usedRatio: 0.05 },
+  ])('keeps a distinct code quota (%j)', (monthCode) => {
+    const monthTotal = { usedRatio: 0.05, resetAt: '2027-01-01T00:00:00Z' };
+    const output = parseKimiUsageOutput(envelope(usageBody({ monthTotal, monthCode })), 5);
+    expect(output?.kind === 'windows' && output.windows.map((window) => window.key))
+      .toEqual(['monthly', 'other:monthCode']);
+  });
+
+  it('keeps the code quota when it is the only monthly entry', () => {
+    const output = parseKimiUsageOutput(envelope(usageBody({ monthCode: { usedRatio: 0.05 } })), 5);
+    expect(output?.kind === 'windows' && output.windows.map((window) => window.key))
+      .toEqual(['other:monthCode']);
   });
 
   it('reads whichever keys are present and tolerates extraUsage: null', () => {
@@ -382,7 +406,7 @@ describe('readKimiCliUsage', () => {
       status: 'available', source: 'provider-cli', windowSetEstablished: true,
     });
     expect(reading.windows.map((window) => window.key)).toEqual([
-      'five_hour', 'weekly', 'monthly', 'other:monthCode',
+      'five_hour', 'weekly', 'monthly',
     ]);
     expect(h.calls).toHaveLength(1);
     const [{ executable, args, options: spawnOptions }] = h.calls;
@@ -449,13 +473,54 @@ describe('readKimiCliUsage', () => {
     try {
       const h = harness([hang]);
       const pending = readKimiCliUsage(undefined, h.options());
-      await jest.advanceTimersByTimeAsync(KIMI_CLI_TIMEOUT_MS + 1_000);
+      await jest.advanceTimersByTimeAsync(KIMI_CLI_COLD_TIMEOUT_MS + 1_000);
       expect(await pending).toMatchObject({ statusReason: 'cli-timeout' });
       expect(h.killTree).toHaveBeenCalledWith(5151);
       expect(h.children[0]?.kill).toHaveBeenCalled();
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('gives cold reads the longer window and carries the retry instant onto the reading', async () => {
+    resetKimiCliUsageForTests();
+    jest.useFakeTimers();
+    try {
+      const h = harness([hang]);
+      let settled = false;
+      const pending = readKimiCliUsage(undefined, h.options({ now: () => 5_000 }));
+      void pending.then(() => { settled = true; });
+      await jest.advanceTimersByTimeAsync(KIMI_CLI_TIMEOUT_MS + 100);
+      expect(settled).toBe(false);
+      await jest.advanceTimersByTimeAsync(KIMI_CLI_COLD_TIMEOUT_MS - KIMI_CLI_TIMEOUT_MS);
+      const retryAfter = 5_000 + FALLBACK_COLD_TIMEOUT_BACKOFF_MS;
+      expect(await pending).toMatchObject({ statusReason: 'cli-timeout', retryAfter });
+      expect(await readKimiCliUsage(undefined, h.options({ now: () => 6_000 })))
+        .toMatchObject({ status: 'service-unavailable', statusReason: 'cli-backoff', retryAfter });
+      expect(h.spawnProcess).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('returns to the normal window after a successful read', async () => {
+    resetKimiCliUsageForTests();
+    const warm = harness([readyThenClose]);
+    expect((await readKimiCliUsage(undefined, warm.options())).status).toBe('available');
+    jest.useFakeTimers();
+    try {
+      const h = harness([hang]);
+      const pending = readKimiCliUsage(undefined, h.options());
+      await jest.advanceTimersByTimeAsync(KIMI_CLI_TIMEOUT_MS + 100);
+      expect(await pending).toMatchObject({ statusReason: 'cli-timeout' });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('keeps the cold window inside the slow-lane lookup deadline', () => {
+    expect(KIMI_CLI_COLD_TIMEOUT_MS).toBeGreaterThan(KIMI_CLI_TIMEOUT_MS);
+    expect(KIMI_CLI_COLD_TIMEOUT_MS).toBeLessThan(SLOW_LIMIT_LOOKUP_DEADLINE_MS);
   });
 
   it('shares one spawned server between concurrent reads', async () => {

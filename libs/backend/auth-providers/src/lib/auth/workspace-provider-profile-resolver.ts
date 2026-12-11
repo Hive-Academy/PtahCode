@@ -46,6 +46,7 @@ import {
   type RuntimeConsumer,
   type CodexProfileSeed,
   type ProviderSessionSeed,
+  type ProviderSessionProfileId,
   sessionRuntimeIdentityMismatch,
   type AnthropicProvider,
   createEmptyAuthEnv,
@@ -59,6 +60,7 @@ import {
   ALL_TIER_ENV_KEYS,
   AuthRequiredError,
   buildTierCapabilityEnv,
+  sharedAmbientEnvSeed,
 } from '@ptah-extension/agent-sdk';
 import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
 import {
@@ -97,7 +99,9 @@ export async function resolveDirectApiKey(
 ): Promise<string | null> {
   const stored = (await authSecrets.getCredential('apiKey'))?.trim();
   if (stored) return stored;
-  const envKey = process.env['ANTHROPIC_API_KEY']?.trim();
+  // The startup seed, not live `process.env`: the auth names are scrubbed
+  // from it at startup (D-1), and the seed honours a credential removal.
+  const envKey = sharedAmbientEnvSeed().value('ANTHROPIC_API_KEY')?.trim();
   return envKey || null;
 }
 
@@ -269,6 +273,20 @@ export class WorkspaceProviderProfileResolver {
   }
 
   /**
+   * `api-key` when the provider session signs in with a key the user stored
+   * in Ptah: Antigravity with a Gemini key in its `getProviderKey` slot (the
+   * same slot the chat host puts in agy's `GEMINI_API_KEY`). Otherwise the
+   * profile's own billing applies.
+   */
+  private async providerSessionBillingBasis(
+    profile: ProviderSessionProfileId,
+  ): Promise<'api-key' | undefined> {
+    if (profile !== 'antigravity') return undefined;
+    const key = (await this.authSecrets.getProviderKey('antigravity'))?.trim();
+    return key ? 'api-key' : undefined;
+  }
+
+  /**
    * Resolve the workspace's active auth for Unset Setup resolution using the
    * unified credential probe.
    */
@@ -385,6 +403,7 @@ export class WorkspaceProviderProfileResolver {
         () =>
           this.activeProviderResolver.resolveActiveAuthForPath(workspacePath)
             .providerId,
+        await this.providerSessionBillingBasis(providerSession.profile),
       );
     }
     // A stored session keeps its own provider; only a new session follows the

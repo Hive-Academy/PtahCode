@@ -37,7 +37,6 @@ import type {
   SentryService,
   IAuthSecretsService,
 } from '@ptah-extension/vscode-core';
-import type { AuthEnv } from '@ptah-extension/shared';
 import {
   createMockLogger,
   type MockLogger,
@@ -131,8 +130,7 @@ function createMockProviderModels(): jest.Mocked<ProviderModelsSurface> {
 }
 
 function makeContext(providerId: string): AuthConfigureContext {
-  const authEnv: AuthEnv = {};
-  return { providerId, authEnv };
+  return { providerId };
 }
 
 interface Harness {
@@ -187,9 +185,23 @@ function makeStrategy(
 }
 
 describe('LocalNativeStrategy', () => {
+  const ENV_VARS = ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN'] as const;
+  /** The real shell values, so a developer's own exports survive the run. */
+  let savedEnv: Record<string, string | undefined> = {};
+
+  beforeEach(() => {
+    savedEnv = Object.fromEntries(ENV_VARS.map((v) => [v, process.env[v]]));
+    // Clean slate, so the "not written globally" assertions hold on a machine
+    // whose shell exports one of these for real.
+    for (const v of ENV_VARS) delete process.env[v];
+  });
+
   afterEach(() => {
-    delete process.env['ANTHROPIC_BASE_URL'];
-    delete process.env['ANTHROPIC_AUTH_TOKEN'];
+    for (const v of ENV_VARS) {
+      const saved = savedEnv[v];
+      if (saved === undefined) delete process.env[v];
+      else process.env[v] = saved;
+    }
     jest.clearAllMocks();
   });
 
@@ -210,17 +222,29 @@ describe('LocalNativeStrategy', () => {
         supported: true,
       });
 
+      // The user's own shell values, which this configure must not disturb
+      // (GitHub issue #1715). Before B6 the daemon branch overwrote both.
+      process.env['ANTHROPIC_BASE_URL'] = 'https://user-own.invalid';
+      process.env['ANTHROPIC_AUTH_TOKEN'] = 'user-own-token';
+
       const ctx = makeContext('ollama');
       const result = await harness.strategy.configure(ctx);
 
       // Pulls base URL from the registry (no custom override seeded).
-      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBeTruthy();
-      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe(
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBeTruthy();
+      expect(result.providerEnv?.ANTHROPIC_AUTH_TOKEN).toBe(
         OLLAMA_AUTH_TOKEN_PLACEHOLDER,
       );
-      expect(process.env['ANTHROPIC_AUTH_TOKEN']).toBe(
-        OLLAMA_AUTH_TOKEN_PLACEHOLDER,
+      // Returned as well as mirrored into the carrier.
+      expect(result.providerEnv).toEqual({
+        ANTHROPIC_BASE_URL: result.providerEnv?.ANTHROPIC_BASE_URL,
+        ANTHROPIC_AUTH_TOKEN: OLLAMA_AUTH_TOKEN_PLACEHOLDER,
+      });
+      // ...and the user's globals are untouched.
+      expect(process.env['ANTHROPIC_BASE_URL']).toBe(
+        'https://user-own.invalid',
       );
+      expect(process.env['ANTHROPIC_AUTH_TOKEN']).toBe('user-own-token');
 
       expect(harness.providerModels.switchActiveProvider).toHaveBeenCalledWith(
         'ollama',
@@ -249,9 +273,11 @@ describe('LocalNativeStrategy', () => {
       });
 
       const ctx = makeContext('ollama');
-      await harness.strategy.configure(ctx);
+      const result = await harness.strategy.configure(ctx);
 
-      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBe('http://my-ollama:11434');
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBe(
+        'http://my-ollama:11434',
+      );
       expect(harness.discovery.checkVersion).toHaveBeenCalledWith('ollama');
     });
 
@@ -278,11 +304,16 @@ describe('LocalNativeStrategy', () => {
       const ctx = makeContext('ollama-cloud');
       const result = await harness.strategy.configure(ctx);
 
-      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBe(OLLAMA_CLOUD_DIRECT_BASE_URL);
-      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe('oc_key_abc');
-      expect(process.env['ANTHROPIC_BASE_URL']).toBe(
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBe(
         OLLAMA_CLOUD_DIRECT_BASE_URL,
       );
+      expect(result.providerEnv?.ANTHROPIC_AUTH_TOKEN).toBe('oc_key_abc');
+      // ...on `providerEnv` only. `oc_key_abc` is the user's real ollama.com
+      // key; the former global write exported it to every spawned child
+      // process and left it in the environment where a later third-party
+      // configuration could take it as that provider's bearer token (#1715).
+      expect(process.env['ANTHROPIC_BASE_URL']).toBeUndefined();
+      expect(process.env['ANTHROPIC_AUTH_TOKEN']).toBeUndefined();
 
       // Direct mode has no local-daemon dependency.
       expect(harness.discovery.checkVersion).not.toHaveBeenCalled();
@@ -316,8 +347,10 @@ describe('LocalNativeStrategy', () => {
       const ctx = makeContext('ollama-cloud');
       const result = await harness.strategy.configure(ctx);
 
-      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:11435');
-      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe(
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBe(
+        'http://127.0.0.1:11435',
+      );
+      expect(result.providerEnv?.ANTHROPIC_AUTH_TOKEN).toBe(
         OLLAMA_AUTH_TOKEN_PLACEHOLDER,
       );
       expect(harness.discovery.checkVersion).toHaveBeenCalledWith(
@@ -378,7 +411,7 @@ describe('LocalNativeStrategy', () => {
       expect(
         harness.providerModels.registerDynamicFetcher,
       ).not.toHaveBeenCalled();
-      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBeUndefined();
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBeUndefined();
     });
 
     it('checkVersion throws (server unreachable) → reachability hint', async () => {

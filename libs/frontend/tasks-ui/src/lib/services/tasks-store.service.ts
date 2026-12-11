@@ -1,6 +1,7 @@
 import {
   DestroyRef,
   Injectable,
+  NgZone,
   computed,
   effect,
   inject,
@@ -20,9 +21,12 @@ import {
   TASK_ESTIMATES,
   TASK_STATUSES,
   buildTaskGraph,
+  computeDoctorBatchCloseOut,
   filterTasks,
   isTaskFilterActive,
   sortTasks,
+  type DoctorBatchPlan,
+  type DoctorBatchResult,
   type ExcludedTaskFolder,
   type TaskEstimate,
   type TaskFilterSpec,
@@ -36,15 +40,24 @@ import {
   type TaskSpecSummary,
   type TaskStatus,
   type TaskType,
+  type TaskWorktreeRef,
   type TasksBoardResult,
   type TasksBulkLabelMode,
   type TasksBulkResultItem,
   type TasksChangedNotification,
   type TasksCreateParams,
   type TasksCreateResult,
+  type TasksHygieneDiffResult,
+  type TasksHygieneError,
+  type TasksHygieneRestoreResult,
+  type TasksPrScanStatusResult,
+  type TasksRowsResult,
   type TasksUpdateMetadataResult,
 } from '@ptah-extension/shared';
-import { isTaskExclusionReason } from '../task-presentation';
+import {
+  TASK_STATUS_LABELS,
+  isTaskExclusionReason,
+} from '../task-presentation';
 import {
   TaskFolderStore,
   type TaskDocumentState,
@@ -69,6 +82,157 @@ const REINDEX_TIMEOUT_MS = 120_000;
 
 /** A sweep may delete dozens of folders; the 30s default is too tight. */
 const SWEEP_TIMEOUT_MS = 60_000;
+
+/** A hygiene scan reads git history and every carrier; apply commits once. */
+const HYGIENE_TIMEOUT_MS = 120_000;
+
+/** Where the doctor batch dialog is: see {@link TaskHygieneState}. */
+export type TaskHygienePhase =
+  'scanning' | 'ready' | 'applying' | 'applied' | 'error';
+
+/** The "View changes" diff of an applied batch. */
+export type TaskHygieneDiff = Extract<TasksHygieneDiffResult, { ok: true }>;
+
+/**
+ * Apply was sent but no reply came back (timeout or transport drop). Not a
+ * host code: the host may still have committed the batch, so the dialog must
+ * not claim a rollback the way `COMMIT_FAILED` does.
+ */
+export interface TaskHygieneApplyUnconfirmed {
+  readonly code: 'APPLY_UNCONFIRMED';
+  readonly message: string;
+  /** The branch the batch would be committed on, for the user to check. */
+  readonly targetBranch: string;
+}
+
+/** A failure the doctor dialog shows: a host refusal or a local one. */
+export type TaskHygieneError = TasksHygieneError | TaskHygieneApplyUnconfirmed;
+
+/**
+ * The doctor batch ("Review stale tasks…") session, or `null` when the
+ * dialog is closed. One immutable value per transition so the dialog reads one
+ * input; `plan` keeps its reference across transitions, which is what keeps
+ * the dialog's row selection from resetting on a progress push.
+ */
+export interface TaskHygieneState {
+  readonly phase: TaskHygienePhase;
+  readonly plan: DoctorBatchPlan | null;
+  readonly result: DoctorBatchResult | null;
+  /** Rows written so far, from `tasks:hygieneProgress` (applying only). */
+  readonly progress: { readonly done: number; readonly total: number } | null;
+  /** Why the scan or the apply failed (`phase === 'error'`). */
+  readonly error: TaskHygieneError | null;
+  readonly undoing: boolean;
+  /** The discarded commit once Undo succeeded. */
+  readonly undoneCommitSha: string | null;
+  readonly undoError: TasksHygieneError | null;
+  readonly diffLoading: boolean;
+  readonly diff: TaskHygieneDiff | null;
+  readonly diffError: TasksHygieneError | null;
+}
+
+const HYGIENE_IDLE: Omit<TaskHygieneState, 'phase'> = {
+  plan: null,
+  result: null,
+  progress: null,
+  error: null,
+  undoing: false,
+  undoneCommitSha: null,
+  undoError: null,
+  diffLoading: false,
+  diff: null,
+  diffError: null,
+};
+
+/** A transport failure, shaped like the host's typed refusal. */
+function hygieneTransportError(
+  code: TasksHygieneError['code'],
+  error: unknown,
+  fallback: string,
+): TasksHygieneError {
+  return {
+    code,
+    message:
+      typeof error === 'string' && error !== ''
+        ? error
+        : error instanceof Error
+          ? error.message
+          : fallback,
+  };
+}
+
+/** Narrow an untrusted `tasks:hygieneProgress` payload. */
+function parseHygieneProgress(
+  payload: unknown,
+): { batchId: string; done: number; total: number } | null {
+  if (typeof payload !== 'object' || payload === null) return null;
+  const { batchId, done, total } = payload as Record<string, unknown>;
+  if (typeof batchId !== 'string' || batchId === '') return null;
+  if (typeof done !== 'number' || typeof total !== 'number') return null;
+  if (!Number.isFinite(done) || !Number.isFinite(total) || total < 0) {
+    return null;
+  }
+  return { batchId, done: Math.max(0, Math.min(done, total)), total };
+}
+
+/** Board-refresh outcome recorded on a restore receipt (Finding 8). */
+export type TaskRestoreRefreshStatus =
+  | { readonly state: 'ok' }
+  | { readonly state: 'skipped' }
+  | { readonly state: 'failed'; readonly message: string };
+
+/**
+ * Delivery receipt for one committed, pending-merge restore (Finding 2 + 8).
+ *
+ * Restore writes its commit on a separate `chore/task-hygiene-*` branch in a
+ * dedicated worktree; the open checkout stays archived until that branch
+ * merges. Keeping this receipt per `(workspaceRoot, taskId)` lets the store
+ * report the exact branch/commit, preserve non-throwing board-refresh failures,
+ * and deduplicate repeated Restore clicks before merge.
+ */
+export interface TaskRestoreReceipt {
+  readonly taskId: string;
+  readonly workspaceRoot: string | undefined;
+  readonly status: TaskStatus;
+  readonly statusInferred: boolean;
+  readonly targetBranch: string;
+  readonly targetWorktree: string;
+  readonly commitSha: string;
+  readonly refresh: TaskRestoreRefreshStatus;
+}
+
+/** Format a restore receipt banner — always states committed branch + pending merge. */
+export function formatRestoreReceiptMessage(receipt: TaskRestoreReceipt): string {
+  const statusLabel = TASK_STATUS_LABELS[receipt.status];
+  const statusText = receipt.statusInferred
+    ? `${statusLabel} (inferred)`
+    : statusLabel;
+  const shortSha = receipt.commitSha.slice(0, 7);
+  const base = `Restore for ${receipt.taskId} (${statusText}) committed on ${receipt.targetBranch} (${shortSha}) — pending merge.`;
+  if (receipt.refresh.state === 'failed') {
+    return `${base} Board refresh failed: ${receipt.refresh.message}`;
+  }
+  return base;
+}
+
+/**
+ * How many rows the host will write for `rowIds`: every selected row, minus
+ * the non-retired finishing rows over `queueCap` when the close-out hook is on
+ * (the host's X1.2 rule, `TaskHygieneBatchService.apply`). Progress pushes
+ * carry this as `total`, so a push with another total belongs to another batch.
+ */
+function expectedHygieneTotal(
+  plan: DoctorBatchPlan,
+  rowIds: readonly string[],
+): number {
+  const selected = new Set(rowIds);
+  const selectedRows = plan.rows.filter((row) => selected.has(row.id));
+  const { deferredRunRowIds } = computeDoctorBatchCloseOut(selectedRows, {
+    closeOutHookEnabled: plan.closeOutHookEnabled,
+    queueCap: plan.queueCap,
+  });
+  return rowIds.length - deferredRunRowIds.length;
+}
 
 /**
  * One rendered board column: a status, the tasks currently visible in it, and
@@ -109,6 +273,154 @@ interface BoardSlice {
   excluded: readonly ExcludedTaskFolder[];
   excludedCount: number;
   specsDirExists: boolean;
+}
+
+/**
+ * Most folder names a `tasks:changed` push may carry and still be answered by a
+ * `tasks:rows` delta. A larger push (a reindex, a bulk write, a branch switch)
+ * touches enough of the board that one full `tasks:board` fetch is cheaper
+ * than merging, and it also refreshes the excluded-folders list, which the
+ * delta does not. Plan Component 1; below the host's `TASKS_ROWS_MAX_FOLDERS`.
+ */
+export const DELTA_REFRESH_MAX = 20;
+
+/**
+ * The folder names a push asks to refresh as a delta, or `null` when the push
+ * must be answered by a full board fetch: no names, an empty list, or more
+ * than {@link DELTA_REFRESH_MAX}. Non-string and empty entries are dropped and
+ * duplicates folded, since the payload crosses the host boundary untyped.
+ */
+export function deltaFolderNames(
+  payload: TasksChangedNotification | undefined,
+): readonly string[] | null {
+  const raw: unknown = payload?.folderNames;
+  if (!Array.isArray(raw)) return null;
+  const names = new Set<string>();
+  for (const name of raw) {
+    if (typeof name === 'string' && name !== '') names.add(name);
+  }
+  if (names.size === 0 || names.size > DELTA_REFRESH_MAX) return null;
+  return [...names];
+}
+
+/**
+ * Merge a `tasks:rows` answer into a board's columns. Every row whose folder is
+ * in `owned` is removed; each returned row for an owned folder is put back in
+ * its (effective) status column, at its old position when it stayed in the
+ * same column and at the end of the column otherwise. A folder named in
+ * `missing` therefore just disappears. Columns that did not change keep their
+ * array identity.
+ */
+function mergeRows(
+  columns: Record<TaskStatus, TaskSpecSummary[]>,
+  rows: readonly TaskSpecSummary[],
+  owned: ReadonlySet<string>,
+): Record<TaskStatus, TaskSpecSummary[]> {
+  const previous = new Map<string, TaskSpecSummary>();
+  for (const status of TASK_STATUSES) {
+    for (const task of columns[status]) {
+      if (owned.has(task.folderName)) previous.set(task.folderName, task);
+    }
+  }
+  const incoming = new Map<string, TaskSpecSummary>();
+  for (const row of rows) {
+    if (owned.has(row.folderName) && TASK_STATUSES.includes(row.status)) {
+      incoming.set(
+        row.folderName,
+        withSiblingIdentity(
+          withRelationArrays(row),
+          previous.get(row.folderName),
+        ),
+      );
+    }
+  }
+  const placed = new Set<string>();
+  const next = emptyColumns();
+  for (const status of TASK_STATUSES) {
+    const column = columns[status];
+    if (!column.some((task) => owned.has(task.folderName))) {
+      next[status] = column;
+      continue;
+    }
+    next[status] = column.flatMap((task) => {
+      if (!owned.has(task.folderName)) return [task];
+      const row = incoming.get(task.folderName);
+      // A delta asks the OPEN root, which never holds a sibling-only folder,
+      // so "missing" says nothing about it: the row keeps its sibling
+      // identity until the next full board fetch reads the worktrees again.
+      if (row === undefined) return task.worktree === undefined ? [] : [task];
+      if (row.status !== status) return [];
+      placed.add(task.folderName);
+      return [row];
+    });
+  }
+  // New rows and rows whose status moved are appended at the END of their
+  // column. This deviates from the host's canonical order (`orderSummaries`:
+  // newest `created` first) until the next full `tasks:board` fetch replaces
+  // the columns; accepted delta semantics, it self-heals.
+  for (const [folderName, row] of incoming) {
+    if (placed.has(folderName)) continue;
+    next[row.status] = [...next[row.status], row];
+  }
+  return next;
+}
+
+/**
+ * Carry the sibling-worktree facts a `tasks:rows` delta cannot know onto the
+ * row it returns, so they last until the next full board fetch (0f.1, 0f.2).
+ *
+ * `tasks:rows` reads the open root only and never annotates `siblingCopies`.
+ * An open row keeps the copies it had. A sibling row whose folder now answers
+ * from the open root becomes that open row, and both the worktree it came from
+ * and any other sibling copies it carried remain copies of it (deduplicated).
+ * The row is returned unchanged when there is nothing to carry.
+ */
+function withSiblingIdentity(
+  row: TaskSpecSummary,
+  previous: TaskSpecSummary | undefined,
+): TaskSpecSummary {
+  if (previous === undefined || row.siblingCopies !== undefined) return row;
+  if (previous.worktree !== undefined) {
+    const copies: TaskWorktreeRef[] = [previous.worktree];
+    if (previous.siblingCopies !== undefined && previous.siblingCopies.length > 0) {
+      const seen = new Set<string>([normalizeRootKey(previous.worktree.path)]);
+      for (const copy of previous.siblingCopies) {
+        const key = normalizeRootKey(copy.path);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        copies.push(copy);
+      }
+    }
+    return { ...row, siblingCopies: copies };
+  }
+  if (previous.siblingCopies !== undefined) {
+    return { ...row, siblingCopies: previous.siblingCopies };
+  }
+  return row;
+}
+
+/**
+ * A `tasks:board` sibling row that is safe to render and to route writes by:
+ * its `worktree.path` is a non-empty string and its status is one of the six.
+ * The payload crosses the host bridge unvalidated (see `withRelationArrays`),
+ * and a sibling row with no usable path would send its writes to the open
+ * root, which is the one thing 0f.3 forbids.
+ */
+function isRoutableSiblingRow(row: unknown): row is TaskSpecSummary & {
+  worktree: TaskWorktreeRef;
+} {
+  if (typeof row !== 'object' || row === null) return false;
+  const { worktree, status, id } = row as Partial<TaskSpecSummary>;
+  return (
+    typeof id === 'string' &&
+    id !== '' &&
+    status !== undefined &&
+    TASK_STATUSES.includes(status) &&
+    typeof worktree === 'object' &&
+    worktree !== null &&
+    typeof worktree.path === 'string' &&
+    worktree.path !== ''
+  );
 }
 
 /**
@@ -192,6 +504,51 @@ function withRelationArrays(task: TaskSpecSummary): TaskSpecSummary {
   };
 }
 
+/**
+ * The checkout identity captured when a per-task action is issued (Finding 3).
+ *
+ * `workspaceRoot` is the open workspace root at issue time (`undefined` when
+ * no workspace was open). `worktree` is set when the target row or displayed
+ * detail lives in a sibling worktree, and `undefined` when it lives in the
+ * open root. Once captured, this identity is carried through the write queue,
+ * the RPC call and its refresh — never re-derived from the board at execution
+ * time.
+ */
+export interface TaskCheckoutTarget {
+  readonly workspaceRoot: string | undefined;
+  readonly worktree: TaskWorktreeRef | undefined;
+}
+
+/**
+ * A task copy paired with the checkout identity that owns it. Used by
+ * {@link TasksStore.selectedTaskSnapshot} so the command palette builds its
+ * displayed labels/status, computed patch, label precondition and write target
+ * from one copy and cannot mix a promoted board row with an open detail.
+ */
+export interface TaskSelectedSnapshot {
+  readonly task: TaskSpecSummary;
+  readonly target: TaskCheckoutTarget;
+}
+
+function sameOptionalRoot(
+  a: string | undefined,
+  b: string | undefined,
+): boolean {
+  if (a === undefined && b === undefined) return true;
+  if (a === undefined || b === undefined) return false;
+  return normalizeRootKey(a) === normalizeRootKey(b);
+}
+
+function sameCheckoutTarget(
+  a: TaskCheckoutTarget,
+  b: TaskCheckoutTarget,
+): boolean {
+  return (
+    sameOptionalRoot(a.workspaceRoot, b.workspaceRoot) &&
+    sameOptionalRoot(a.worktree?.path, b.worktree?.path)
+  );
+}
+
 /** Options for {@link TasksStore.applyMetadata}. */
 export interface ApplyMetadataOptions {
   /**
@@ -202,6 +559,20 @@ export interface ApplyMetadataOptions {
    * run instead of one per carrier.
    */
   readonly reload?: boolean;
+  /**
+   * Explicit checkout identity captured from the exact task copy the caller
+   * read when computing `patch` (e.g. a command-palette action built from the
+   * displayed detail or from a board row). When omitted, {@link TasksStore}
+   * captures the target at issue time via {@link captureActionTarget}.
+   */
+  readonly target?: TaskCheckoutTarget;
+  /**
+   * Explicit label baseline (`expectLabels`) taken from the same copy that
+   * `patch.labels` was computed from. Honoured only when `patch.labels` is
+   * defined; when omitted, {@link TasksStore} derives it from
+   * {@link believedLabels} against the resolved target.
+   */
+  readonly expectLabels?: readonly string[];
 }
 
 /**
@@ -292,7 +663,9 @@ export interface BulkFailure {
 }
 
 /**
- * One task the run never reached, because it was cancelled first.
+ * One task the run never reached, because it was cancelled first, or because
+ * it is a sibling-worktree row that bulk runs skip (0f.6; the row carries
+ * `worktree`, which is how the card tells the two apart).
  *
  * A THIRD group, kept apart from {@link BulkFailure} at every layer — the data
  * model, the summary panel, and the card. Nothing was attempted, nothing is on
@@ -333,7 +706,8 @@ export interface BulkSummary {
   /**
    * How many of them the client actually issued a write for. Equal to
    * `requested` unless the run was cancelled — cancellation is chunk-granular,
-   * so this lands on a chunk boundary.
+   * so this lands on a chunk boundary — or the selection held sibling rows,
+   * which are never written by a bulk run.
    */
   readonly attempted: number;
   readonly succeeded: number;
@@ -358,7 +732,8 @@ export interface BulkSummary {
   readonly noop: number;
   readonly failures: readonly BulkFailure[];
   /**
-   * The tasks the run never reached. Empty unless {@link cancelled}.
+   * The tasks the run never reached: the run was cancelled first, or the task
+   * is a sibling-worktree row, which bulk runs skip (0f.6). Empty otherwise.
    *
    * `succeeded + failures.length + untouched.length === requested` is the
    * invariant that makes this summary complete: every task the user selected is
@@ -435,12 +810,13 @@ export function normalizeRootKey(root: string): string {
  */
 @Injectable({ providedIn: 'root' })
 export class TasksStore {
-  private readonly rpc = inject(ClaudeRpcService);
   private readonly fileLinkOpener = inject(FILE_LINK_OPENER);
+  private readonly rpc = inject(ClaudeRpcService);
   private readonly appState = inject(AppStateManager);
   /** Document and folder-browser state, exposed only through this facade. */
   private readonly folder = inject(TaskFolderStore);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly zone = inject(NgZone);
   private readonly changedFeed = inject(TasksChangedFeed);
 
   private readonly _columns =
@@ -491,6 +867,22 @@ export class TasksStore {
    */
   private readonly _noWorkspace = signal(false);
   private readonly _actionMessage = signal<string | null>(null);
+  /** Committed, pending-merge restore receipts keyed by `(workspaceRoot, taskId)`. */
+  private readonly _restoreReceipts = signal<ReadonlyMap<string, TaskRestoreReceipt>>(
+    new Map(),
+  );
+  /** In-flight restore RPCs keyed by `(workspaceRoot, taskId)` for dedupe. */
+  private readonly pendingRestores = new Map<
+    string,
+    Promise<TasksHygieneRestoreResult>
+  >();
+  /**
+   * Operation ids for restore calls whose outcome was unconfirmed (e.g.
+   * transport timeout), keyed by `(workspaceRoot, taskId)` so retries reuse
+   * the same `requestId` and the host deduplicates to one branch (r3 C).
+   */
+  private readonly pendingRestoreRequestIds = new Map<string, string>();
+  private restoreRequestSeq = 0;
   private readonly _selectedTaskId = signal<string | null>(null);
   private readonly _taskDetail = signal<TaskSpecDetail | null>(null);
   private readonly _detailLoading = signal(false);
@@ -498,6 +890,20 @@ export class TasksStore {
   /** The last sweep preview or report — see {@link previewSweep}. */
   private readonly _sweep = signal<TasksSweepResult | null>(null);
   private readonly _sweeping = signal(false);
+
+  /** The doctor batch session — see {@link TaskHygieneState}. */
+  private readonly _hygiene = signal<TaskHygieneState | null>(null);
+  /**
+   * Bumped when a hygiene session opens or closes, so a reply that lands
+   * after the dialog closed (or a new scan started) is dropped.
+   */
+  private hygieneSession = 0;
+  /**
+   * The batch the progress bar follows: latched from the first progress push
+   * that matches the applying total, so a push from another batch (another
+   * window, or an earlier apply still running) cannot move the bar.
+   */
+  private hygieneProgressBatchId: string | null = null;
 
   /**
    * The active filter and sort. SESSION STATE — never persisted, never sent.
@@ -581,15 +987,8 @@ export class TasksStore {
    */
   private readonly _bulkRequest = signal<BulkOperation | null>(null);
 
-  /**
-   * A `tasks:changed` push arrived while a bulk run was suppressing them.
-   *
-   * NOT a signal: nothing renders it. It records that the store was TOLD about
-   * a change it chose not to act on, which is a different thing from merely
-   * being older than disk — see {@link handleMessage} for the suppression and
-   * {@link reconcileAfterBulk} for what is owed once the run ends.
-   */
-  private missedPush = false;
+  /** Workspace roots with suppressed `tasks:changed` pushes during this bulk run. */
+  private readonly missedPushRoots = new Map<string, string | undefined>();
 
   /**
    * Last-known board per workspace, keyed by {@link normalizeRootKey}. Used to
@@ -639,6 +1038,31 @@ export class TasksStore {
   private readonly boardInFlight = new Map<string, Promise<void>>();
 
   /**
+   * Stamp of the newest {@link refreshRows} call, shared by all workspaces.
+   * With {@link rowsOwner} it lets two overlapping delta refreshes naming the
+   * same folder resolve in any order: only the newer call writes that row.
+   */
+  private rowsReqSeq = 0;
+
+  /** Per workspace key: folder name → stamp of the delta call that owns it. */
+  private readonly rowsOwner = new Map<string, Map<string, number>>();
+
+  /** Last `tasks:prScanStatus` answer for the active workspace, or `null`. */
+  private readonly _prScanStatus = signal<TasksPrScanStatusResult | null>(null);
+  /** Why the last `tasks:prScanStatus` call failed, or `null`. */
+  private readonly _prScanError = signal<string | null>(null);
+  /** True while the newest {@link loadPrScanStatus} call has not answered. */
+  private readonly _prScanPending = signal(false);
+  /** Monotonic stamp of {@link loadPrScanStatus}; only the newest call writes. */
+  private prScanSeq = 0;
+  /**
+   * True between {@link loadPrScanStatus} and {@link releasePrScanStatus}:
+   * someone (the excluded-folders drawer) is showing the scan status, so a
+   * workspace switch re-asks for the new workspace instead of leaving it blank.
+   */
+  private prScanWatched = false;
+
+  /**
    * How many {@link TasksViewComponent} instances are currently mounted.
    *
    * This store is root-provided, so once the Tasks surface has been opened it
@@ -657,6 +1081,11 @@ export class TasksStore {
    * after it appeared.
    */
   private surfaceCount = 0;
+  private boardReconcileTimer: number | undefined;
+  private boardReconcileDueAt = 0;
+
+  /** Match the host worktree visibility cache TTL. */
+  private static readonly BOARD_RECONCILE_INTERVAL_MS = 60_000;
 
   /**
    * Per-task write queue: the tail of the promise chain currently outstanding
@@ -692,6 +1121,21 @@ export class TasksStore {
   } | null = null;
 
   /**
+   * The task and checkout whose content the detail panel is displaying.
+   *
+   * Captured when {@link openTask} / {@link loadTaskDetail} begins, and cleared
+   * by {@link closeTask}. Records both sibling and open-root checkouts
+   * (`worktree: undefined` means the open root `workspaceRoot`), so detail
+   * actions stay bound to the checkout whose content is on screen even if a
+   * background board update promotes, removes or reassigns the board row for
+   * the same task id.
+   */
+  private readonly _openDetailTarget = signal<{
+    readonly taskId: string;
+    readonly target: TaskCheckoutTarget;
+  } | null>(null);
+
+  /**
    * The message a detail load last wrote into {@link _error}, or `null`. The
    * store has one error slot; this marks whether its current content belongs
    * to a detail load, so the next detail request can clear its own stale
@@ -716,6 +1160,18 @@ export class TasksStore {
    */
   public readonly excludedFolders = this._excludedFolders.asReadonly();
   public readonly excludedCount = this._excludedCount.asReadonly();
+  /**
+   * The last PR reconcile scan for the active workspace (0a.7). `null` until
+   * {@link loadPrScanStatus} answers; an answer with `lastScanAt: null` means
+   * the host has not scanned since it started.
+   */
+  public readonly prScanStatus = this._prScanStatus.asReadonly();
+  public readonly prScanError = this._prScanError.asReadonly();
+  /**
+   * True while a {@link loadPrScanStatus} answer is outstanding, so the drawer
+   * shows a neutral loading line instead of reading `null` as "never scanned".
+   */
+  public readonly prScanPending = this._prScanPending.asReadonly();
   public readonly specsDirExists = this._specsDirExists.asReadonly();
   public readonly loading = this._loading.asReadonly();
   /**
@@ -761,7 +1217,57 @@ export class TasksStore {
    */
   public readonly canWriteSpecs = computed(() => !this._noWorkspace());
   public readonly actionMessage = this._actionMessage.asReadonly();
+  /** Committed, pending-merge restore receipts for this session. */
+  public readonly restoreReceipts = this._restoreReceipts.asReadonly();
   public readonly selectedTaskId = this._selectedTaskId.asReadonly();
+  /**
+   * True while the open task detail is displaying a sibling-worktree checkout.
+   * Derived from {@link _openDetailTarget} so background board updates never
+   * flip Start availability while the detail panel is open.
+   */
+  public readonly selectedTaskIsSibling = computed(
+    () => this._openDetailTarget()?.target.worktree !== undefined,
+  );
+  /**
+   * The ONE task copy and captured checkout target the open detail panel is
+   * bound to, or `null` when no detail is open (or when the open detail has
+   * not resolved and no same-checkout board row matches it).
+   *
+   * Pairing the task copy and its {@link TaskCheckoutTarget} in one signal
+   * keeps selection-scoped palette commands from ever combining a promoted
+   * board winner's labels/status with the open detail's checkout target.
+   */
+  public readonly selectedTaskSnapshot = computed<TaskSelectedSnapshot | null>(
+    () => {
+      const id = this._selectedTaskId();
+      const open = this._openDetailTarget();
+      if (id === null || open === null || open.taskId !== id) {
+        return null;
+      }
+      const detail = this._taskDetail();
+      if (detail != null && detail.id === id) {
+        return { task: detail, target: open.target };
+      }
+      // Detail fetch still in flight: fall back to the board row ONLY when it
+      // belongs to the exact same workspace and checkout as the open detail
+      // (never a promoted open-root row for an open sibling detail, nor a
+      // stale row after a failed detail load).
+      if (!this._detailLoading()) {
+        return null;
+      }
+      if (!sameOptionalRoot(this.activeRoot(), open.target.workspaceRoot)) {
+        return null;
+      }
+      const row = this.allTasks().find((task) => task.id === id);
+      if (
+        row === undefined ||
+        !sameOptionalRoot(row.worktree?.path, open.target.worktree?.path)
+      ) {
+        return null;
+      }
+      return { task: row, target: open.target };
+    },
+  );
   public readonly taskDetail = this._taskDetail.asReadonly();
   public readonly detailLoading = this._detailLoading.asReadonly();
   /**
@@ -797,6 +1303,7 @@ export class TasksStore {
     this.folder.breadcrumbs;
   public readonly sweep = this._sweep.asReadonly();
   public readonly sweeping = this._sweeping.asReadonly();
+  public readonly hygiene = this._hygiene.asReadonly();
 
   /** The active filter spec — read-only; mutate through {@link setFilter}. */
   public readonly filter = this._filter.asReadonly();
@@ -859,6 +1366,19 @@ export class TasksStore {
   public readonly allTasks = computed<readonly TaskSpecSummary[]>(() => {
     const columns = this._columns();
     return TASK_STATUSES.flatMap((status) => columns[status]);
+  });
+
+  /**
+   * Ids of the board's sibling rows: tasks that live only in another worktree
+   * of the repository (0f.1). Bulk runs skip them, because a bulk write goes to
+   * the open root and 0f.6 keeps sibling rows out of open-root batches.
+   */
+  public readonly siblingTaskIds = computed<ReadonlySet<string>>(() => {
+    const ids = new Set<string>();
+    for (const task of this.allTasks()) {
+      if (task.worktree !== undefined) ids.add(task.id);
+    }
+    return ids;
   });
 
   /**
@@ -943,23 +1463,42 @@ export class TasksStore {
   );
 
   /**
+   * How many archived tasks exist in the loaded board payload (unfiltered).
+   * Always counts the full payload so the filter bar can advertise "(N)" even
+   * while `showArchived` is off and archived rows are excluded from board counts.
+   */
+  public readonly archivedCount = computed(
+    () => this.allTasks().filter((task) => task.archived === true).length,
+  );
+
+  /**
+   * Memoized projection of `filter().showArchived` so typing in the search box
+   * does not invalidate the board's non-text count signals.
+   */
+  private readonly showArchived = computed(() => this._filter().showArchived);
+
+  /**
    * Ordered board columns (canonical `TASK_STATUSES` / B1 order), narrowed to
    * the filter and sorted by the active sort.
    *
    * Each column keeps its INDEXED total beside its filtered task list — the
-   * per-column half of the `23 of 181` contract (FR-C1.2).
+   * per-column half of the `23 of 181` contract (FR-C1.2). While `showArchived`
+   * is off, archived rows are excluded from the column total (design §3.3).
    */
   public readonly board = computed<TaskBoardColumn[]>(() => {
     const columns = this._columns();
     const keep = this.filteredIds();
     const sort = this._sort();
+    const showArchived = this.showArchived();
     return TASK_STATUSES.map((status) => ({
       status,
       tasks: sortTasks(
         columns[status].filter((task) => keep.has(task.id)),
         sort,
       ),
-      total: columns[status].length,
+      total: showArchived
+        ? columns[status].length
+        : columns[status].filter((task) => !task.archived).length,
     }));
   });
 
@@ -1009,7 +1548,11 @@ export class TasksStore {
    * report FILTERED counts. That asymmetry is the contract, not an oversight —
    * "23 of 181" is unsayable if both halves move together.
    */
-  public readonly totalIndexed = computed(() => this.allTasks().length);
+  public readonly totalIndexed = computed(() =>
+    this.showArchived()
+      ? this.allTasks().length
+      : this.allTasks().filter((task) => !task.archived).length,
+  );
 
   /** True when the active spec would exclude anything at all (FR-C1.6). */
   public readonly filterActive = computed(() =>
@@ -1033,7 +1576,9 @@ export class TasksStore {
       {} as Record<TaskEstimate, number>,
     );
     let unestimated = 0;
+    const showArchived = this.showArchived();
     for (const task of this.allTasks()) {
+      if (!showArchived && task.archived) continue;
       const estimate = task.estimate;
       if (estimate === undefined) unestimated++;
       else sized[estimate]++;
@@ -1054,20 +1599,18 @@ export class TasksStore {
       this._loaded() && this.totalIndexed() > 0 && this.matchedCount() === 0,
   );
 
-  /** Total number of included (board-visible) tasks. */
-  public readonly totalCount = computed(() =>
-    TASK_STATUSES.reduce(
-      (sum, status) => sum + this._columns()[status].length,
-      0,
-    ),
-  );
+  /** Total number of included (board-visible) tasks; excludes archived while `showArchived` is off. */
+  public readonly totalCount = computed(() => this.totalIndexed());
 
-  /** Per-status task counts (all six keys always present). */
+  /** Per-status task counts (all six keys always present); excludes archived while `showArchived` is off. */
   public readonly statusCounts = computed<Record<TaskStatus, number>>(() => {
     const columns = this._columns();
+    const showArchived = this.showArchived();
     return TASK_STATUSES.reduce(
       (acc, status) => {
-        acc[status] = columns[status].length;
+        acc[status] = showArchived
+          ? columns[status].length
+          : columns[status].filter((task) => !task.archived).length;
         return acc;
       },
       {} as Record<TaskStatus, number>,
@@ -1075,11 +1618,11 @@ export class TasksStore {
   });
 
   /** Count of completed (done) tasks — surfaced in the header summary. */
-  public readonly doneCount = computed(() => this._columns().done.length);
+  public readonly doneCount = computed(() => this.statusCounts().done);
 
   /** Count of actively-worked tasks (in progress + in review). */
   public readonly activeCount = computed(
-    () => this._columns().in_progress.length + this._columns().in_review.length,
+    () => this.statusCounts().in_progress + this.statusCounts().in_review,
   );
 
   /**
@@ -1110,6 +1653,15 @@ export class TasksStore {
     () => this._excludedCount() > 0 && this._excludedFolders().length === 0,
   );
 
+  /** The detail page covers either the populated board or filtered-empty state. */
+  public readonly detailPageVisible = computed(
+    () =>
+      this._selectedTaskId() !== null &&
+      !(this._loading() && !this._loaded()) &&
+      !this._noWorkspace() &&
+      !this.isEmpty(),
+  );
+
   public constructor() {
     this.setupVisibilityReconcile();
     this.setupWorkspaceSwitch();
@@ -1121,6 +1673,10 @@ export class TasksStore {
       this.handleMessage({ type: TASKS_CHANGED_MESSAGE_TYPE, payload }),
     );
     this.destroyRef.onDestroy(stopListening);
+    const stopProgress = this.changedFeed.listenHygieneProgress((payload) =>
+      this.onHygieneProgress(payload),
+    );
+    this.destroyRef.onDestroy(stopProgress);
   }
 
   /**
@@ -1135,11 +1691,34 @@ export class TasksStore {
    */
   public attachSurface(): void {
     this.surfaceCount++;
+    if (this.surfaceCount === 1 && this._loaded()) this.restartBoardTimer();
+  }
+
+  /** Start the next TTL window after the host has answered the board scan. */
+  private restartBoardTimer(): void {
+    if (!this.surfaceOpen || this.destroyRef.destroyed || typeof window === 'undefined') {
+      return;
+    }
+    this.stopBoardReconcileTimer();
+    this.boardReconcileDueAt = Date.now() + TasksStore.BOARD_RECONCILE_INTERVAL_MS;
+    this.boardReconcileTimer = this.zone.runOutsideAngular(() =>
+      window.setInterval(
+        () => this.zone.run(() => this.reconcileVisibleBoard(true)),
+        TasksStore.BOARD_RECONCILE_INTERVAL_MS,
+      ),
+    );
   }
 
   /** The Tasks surface was destroyed. See {@link attachSurface}. */
   public detachSurface(): void {
     this.surfaceCount = Math.max(0, this.surfaceCount - 1);
+    if (!this.surfaceOpen) this.stopBoardReconcileTimer();
+  }
+
+  private stopBoardReconcileTimer(): void {
+    if (this.boardReconcileTimer === undefined) return;
+    window.clearInterval(this.boardReconcileTimer);
+    this.boardReconcileTimer = undefined;
   }
 
   /** Whether any Tasks surface is currently mounted. */
@@ -1161,16 +1740,9 @@ export class TasksStore {
    * owes, and the first front (the loop never calling `loadBoard`) would be
    * bypassed entirely without a single line of the loop being wrong.
    *
-   * So the whole handler short-circuits while a run is in flight. What is
-   * dropped is recovered rather than forgotten:
-   *
-   *  - the ACTIVE board is covered by the one `loadBoard()` the run's `finally`
-   *    issues, which is strictly newer than any push it suppressed;
-   *  - the OPEN DETAIL is not — `loadBoard` does not touch it — so
-   *    {@link reconcileAfterBulk} refreshes it when {@link missedPush} says a
-   *    push was dropped;
-   *  - a BACKGROUND workspace's cached slice goes stale, which costs nothing:
-   *    `onWorkspaceSwitch` revalidates on every switch regardless.
+   * During a run, record the workspace each push targets. The final reload
+   * covers the bulk workspace's pushes, and {@link reconcileAfterBulk} reloads
+   * each other affected workspace once and refreshes affected open detail.
    *
    * ## The third front: no surface, no fetch
    *
@@ -1185,30 +1757,176 @@ export class TasksStore {
   public handleMessage(message: { type: string; payload?: unknown }): void {
     if (message.type !== TASKS_CHANGED_MESSAGE_TYPE) return;
 
+    const payload = message.payload as TasksChangedNotification | undefined;
+    const changedRoot = payload?.workspaceRoot;
     if (this._bulk() !== null) {
-      this.missedPush = true;
+      // Rootless pushes belong to the workspace active when they arrive.
+      const root = changedRoot || this.activeRoot();
+      const key = root ? normalizeRootKey(root) : '';
+      this.missedPushRoots.set(key, root);
       return;
     }
 
     if (!this.surfaceOpen) return;
 
-    const payload = message.payload as TasksChangedNotification | undefined;
-    const changedRoot = payload?.workspaceRoot;
+    // A short list of named folders is answered by `tasks:rows`; anything
+    // else by one full board fetch (0a.1, 0a.2).
+    const names = deltaFolderNames(payload);
 
     // No root in the push → refresh the active workspace only (best effort).
     if (changedRoot === undefined || changedRoot === '') {
-      void this.refreshActiveFromPush();
+      void this.refreshActiveFromPush(names);
       return;
     }
 
     const changedKey = normalizeRootKey(changedRoot);
     if (changedKey === this.activeKey()) {
-      void this.refreshActiveFromPush();
+      void this.refreshActiveFromPush(names);
     } else if (this.boardCache.has(changedKey)) {
       // A background (visited-but-not-visible) workspace changed on disk —
       // silently refresh just its cached slice so a later switch-back is fresh.
-      void this.refreshBoard(changedKey, changedRoot);
+      void this.refreshChanged(changedKey, changedRoot, names);
     }
+  }
+
+  /**
+   * Refresh what a push says changed: the named rows through
+   * {@link refreshRows}, or the whole board through {@link refreshBoard}.
+   *
+   * The delta needs a cached slice to merge into, and it must not race a full
+   * fetch that is already on the wire — that fetch may have been issued before
+   * the change and would land after the delta, so the push joins it instead,
+   * exactly as the full-refresh path always has.
+   */
+  private refreshChanged(
+    key: string,
+    root: string | undefined,
+    names: readonly string[] | null,
+  ): Promise<void> {
+    if (
+      names === null ||
+      this.boardInFlight.has(key) ||
+      !this.boardCache.has(key)
+    ) {
+      return this.refreshBoard(key, root);
+    }
+    return this.refreshRows(key, root, names);
+  }
+
+  /**
+   * One `tasks:rows` round trip for the named folders, merged into the cached
+   * slice (and the visible board when the workspace is active): returned rows
+   * are upserted into their status column, `missing` folders are removed
+   * (0a.3). The excluded-folders list is not touched; a full fetch refreshes it.
+   *
+   * Falls back to one full board fetch when the call fails or the slice has
+   * gone, but only while this call is still current and owns a folder. The answer is dropped when a full board fetch was issued after this
+   * call started (it is at least as fresh), and per folder when a newer delta
+   * call named the same folder.
+   */
+  private async refreshRows(
+    key: string,
+    root: string | undefined,
+    names: readonly string[],
+  ): Promise<void> {
+    const boardSeq = this.boardReqSeq.get(key) ?? 0;
+    const stamp = ++this.rowsReqSeq;
+    let owners = this.rowsOwner.get(key);
+    if (owners === undefined) {
+      owners = new Map();
+      this.rowsOwner.set(key, owners);
+    }
+    for (const name of names) owners.set(name, stamp);
+
+    let data: TasksRowsResult | null = null;
+    try {
+      const result = await this.rpc.call('tasks:rows', {
+        ...(root !== undefined ? { workspaceRoot: root } : {}),
+        folderNames: [...names],
+      });
+      if (result.isSuccess() && result.data) data = result.data;
+    } catch {
+      // Transport failure: the full fetch below is the recovery and reports
+      // its own error if the host is really gone.
+      data = null;
+    }
+
+    const owned = new Set<string>();
+    for (const name of names) {
+      if (owners.get(name) === stamp) {
+        owned.add(name);
+        owners.delete(name);
+      }
+    }
+    if (owners.size === 0) this.rowsOwner.delete(key);
+
+    // Staleness and ownership first: a newer full fetch or a newer delta for
+    // every folder already covers this call, so even a failure here needs no
+    // full board fetch of its own.
+    if ((this.boardReqSeq.get(key) ?? 0) !== boardSeq) return;
+    if (owned.size === 0) return;
+    if (data === null) return this.refreshBoard(key, root);
+    const slice = this.boardCache.get(key);
+    if (slice === undefined) return this.refreshBoard(key, root);
+
+    const rows = Array.isArray(data.rows) ? data.rows : [];
+    const next: BoardSlice = {
+      ...slice,
+      columns: mergeRows(slice.columns, rows, owned),
+    };
+    this.cacheBoard(key, next);
+    if (key === this.activeKey()) this.applySlice(next);
+  }
+
+  /**
+   * Ask the host for the last PR reconcile scan's skip counts (0a.7). Called
+   * when the excluded-folders drawer opens. A failure is kept on
+   * {@link prScanError} so the drawer does not claim "never scanned" when it
+   * simply could not ask. {@link prScanPending} is true until the newest call
+   * answers; a workspace switch while the status is watched asks again for the
+   * new workspace (see {@link releasePrScanStatus}).
+   */
+  public async loadPrScanStatus(): Promise<void> {
+    const seq = ++this.prScanSeq;
+    this.prScanWatched = true;
+    this._prScanPending.set(true);
+    const key = this.activeKey();
+    const root = this.activeRoot();
+    const isCurrent = (): boolean =>
+      seq === this.prScanSeq && key === this.activeKey();
+    try {
+      const result = await this.rpc.call(
+        'tasks:prScanStatus',
+        root !== undefined ? { workspaceRoot: root } : {},
+      );
+      if (!isCurrent()) return;
+      this._prScanPending.set(false);
+      if (result.isSuccess() && result.data) {
+        this._prScanStatus.set(result.data);
+        this._prScanError.set(null);
+      } else {
+        this._prScanStatus.set(null);
+        this._prScanError.set(result.error ?? 'request failed');
+      }
+    } catch (error: unknown) {
+      // degradation-audit: reported - the failure is shown in the drawer through prScanError; a stale answer is dropped.
+      if (!isCurrent()) return;
+      this._prScanPending.set(false);
+      this._prScanStatus.set(null);
+      this._prScanError.set(
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+  }
+
+  /**
+   * The scan status is no longer shown (the drawer closed): stop re-asking on
+   * workspace switches and drop any answer still in flight.
+   */
+  public releasePrScanStatus(): void {
+    this.prScanWatched = false;
+    this.prScanSeq++;
+    this._prScanPending.set(false);
   }
 
   /**
@@ -1251,9 +1969,27 @@ export class TasksStore {
    * The entry is removed only if it is still this fetch's — a newer fetch that
    * replaced it owns the slot and must survive this one settling.
    */
-  private trackFetch(key: string, root: string | undefined): Promise<void> {
-    const run = this.fetchBoard(key, root).finally(() => {
-      if (this.boardInFlight.get(key) === run) this.boardInFlight.delete(key);
+  private trackFetch(
+    key: string,
+    root: string | undefined,
+    background = false,
+  ): Promise<void> {
+    const startedAt = Date.now();
+    const wasLoading = this._loading();
+    const run = this.fetchBoard(key, root, background).finally(() => {
+      if (this.boardInFlight.get(key) !== run) return;
+      this.boardInFlight.delete(key);
+      if (key !== this.activeKey()) return;
+
+      if (this.boardReconcileTimer === undefined || startedAt >= this.boardReconcileDueAt) {
+        this.restartBoardTimer();
+      } else if (Date.now() >= this.boardReconcileDueAt) {
+        // The host could have answered from cache before expiry. After releasing
+        // the in-flight slot, let one eligible request observe the expired cache.
+        this.reconcileVisibleBoard(true);
+      } else if (wasLoading) {
+        this.restartBoardTimer();
+      }
     });
     this.boardInFlight.set(key, run);
     return run;
@@ -1269,9 +2005,22 @@ export class TasksStore {
    * detail (Issue 2).
    */
   public async openTask(taskId: string): Promise<void> {
+    const target = this.captureBoardTarget(taskId);
+    await this.openTaskWithTarget(taskId, target);
+  }
+
+  /**
+   * Open or refresh a task detail against an already-captured checkout target.
+   * Used by {@link openTask} and by {@link refreshActiveFromPush} so a push
+   * refresh keeps the open panel on the checkout it is already displaying.
+   */
+  private async openTaskWithTarget(
+    taskId: string,
+    target: TaskCheckoutTarget,
+  ): Promise<void> {
     const seq = this.detailReqSeq + 1;
     try {
-      await this.loadTaskDetail(taskId);
+      await this.loadTaskDetail(taskId, target);
     } catch (error: unknown) {
       // A transport failure is an outcome like any other: surface it on the
       // store-level error instead of rejecting into a template handler. A
@@ -1308,16 +2057,24 @@ export class TasksStore {
    * `tasks:get` propagates. Post-write refreshes call this directly so their
    * own catch can say the write itself succeeded.
    */
-  private async loadTaskDetail(taskId: string): Promise<void> {
+  private async loadTaskDetail(
+    taskId: string,
+    target: TaskCheckoutTarget,
+  ): Promise<void> {
     const seq = ++this.detailReqSeq;
     // This request now owns the detail error: a previous detail failure (for
     // this task or another) must not stay on screen once a newer load starts.
     this.clearDetailError();
+    // Bind the open detail panel to the checkout we are reading from (0f.3 /
+    // Finding 3): `tasks:get`, folder reads, artifact opens and detail-panel
+    // writes all stay on this checkout until closed or replaced by a new open.
+    this._openDetailTarget.set({ taskId, target });
+    const rootParam = this.rootParamFor(target);
     // Opening a different task must not leave the previous one's plan expanded
     // underneath the new task's heading. Cleared unconditionally: re-opening
     // the SAME task is a re-read, and it is cheaper to reopen a document than
     // to reason about when the old content is still the right content.
-    this.folder.selectTask(taskId, this.workspaceParam().workspaceRoot);
+    this.folder.selectTask(taskId, rootParam.workspaceRoot);
     this._selectedTaskId.set(taskId);
     // Drop the previous task's detail before awaiting, so no outcome of this
     // request (including a rejected RPC) can leave task A's detail rendered
@@ -1327,7 +2084,7 @@ export class TasksStore {
     try {
       const result = await this.rpc.call('tasks:get', {
         taskId,
-        ...this.workspaceParam(),
+        ...rootParam,
       });
       if (seq !== this.detailReqSeq) return;
       if (result.isSuccess() && result.data) {
@@ -1348,6 +2105,7 @@ export class TasksStore {
     // switch, which funnels through here).
     this.detailReqSeq++;
     this.pendingRestore = null;
+    this._openDetailTarget.set(null);
     this._selectedTaskId.set(null);
     this._taskDetail.set(null);
     this._detailLoading.set(false);
@@ -1456,6 +2214,416 @@ export class TasksStore {
     }
   }
 
+  /**
+   * Open the doctor batch dialog and scan. Writes NOTHING: the plan is a
+   * preview, and edits land only on a new hygiene branch at apply.
+   */
+  public async planHygiene(): Promise<void> {
+    // A rescan mid-apply would drop the apply result and its Undo handle.
+    if (this._hygiene()?.phase === 'applying') return;
+    this.hygieneProgressBatchId = null;
+    const session = ++this.hygieneSession;
+    this._hygiene.set({ ...HYGIENE_IDLE, phase: 'scanning' });
+    let next: TaskHygieneState;
+    try {
+      const result = await this.rpc.call(
+        'tasks:hygienePlan',
+        { ...this.workspaceParam() },
+        { timeout: HYGIENE_TIMEOUT_MS },
+      );
+      const data = result.isSuccess() ? result.data : undefined;
+      if (data?.ok) {
+        next = { ...HYGIENE_IDLE, phase: 'ready', plan: data.plan };
+      } else {
+        next = {
+          ...HYGIENE_IDLE,
+          phase: 'error',
+          error: data
+            ? data.error
+            : hygieneTransportError(
+                'SCAN_FAILED',
+                result.error,
+                'Scan failed.',
+              ),
+        };
+      }
+    } catch (error: unknown) {
+      next = {
+        ...HYGIENE_IDLE,
+        phase: 'error',
+        error: hygieneTransportError('SCAN_FAILED', error, 'Scan failed.'),
+      };
+    }
+    if (session === this.hygieneSession) this._hygiene.set(next);
+  }
+
+  /**
+   * Apply the selected plan rows. The host commits them on a new branch in
+   * its own worktree; the open checkout and the board stay unchanged until
+   * that branch merges, so nothing here reloads the board.
+   */
+  public async applyHygiene(rowIds: readonly string[]): Promise<void> {
+    const state = this._hygiene();
+    const plan = state?.plan;
+    if (!state || !plan || state.phase !== 'ready' || rowIds.length === 0) {
+      return;
+    }
+    const session = this.hygieneSession;
+    this.hygieneProgressBatchId = null;
+    this._hygiene.set({
+      ...state,
+      phase: 'applying',
+      progress: { done: 0, total: expectedHygieneTotal(plan, rowIds) },
+    });
+    // No reply (timeout, transport drop) is not a rollback: the host may
+    // still commit, so the error names the branch to check.
+    const unconfirmed = (error: unknown): TaskHygieneApplyUnconfirmed => ({
+      code: 'APPLY_UNCONFIRMED',
+      message: hygieneTransportError('COMMIT_FAILED', error, 'No reply.')
+        .message,
+      targetBranch: plan.targetBranch,
+    });
+    let update: Partial<TaskHygieneState>;
+    try {
+      const result = await this.rpc.call(
+        'tasks:hygieneApply',
+        { planId: plan.planId, rowIds: [...rowIds], ...this.workspaceParam() },
+        { timeout: HYGIENE_TIMEOUT_MS },
+      );
+      const data = result.isSuccess() ? result.data : undefined;
+      update = data?.ok
+        ? { phase: 'applied', result: data.result }
+        : {
+            phase: 'error',
+            error: data ? data.error : unconfirmed(result.error),
+          };
+    } catch (error: unknown) {
+      update = { phase: 'error', error: unconfirmed(error) };
+    }
+    this.patchHygiene(session, { ...update, progress: null });
+  }
+
+  /** Discard an applied, unpublished batch (its commit, branch and worktree). */
+  public async undoHygiene(batchId: string): Promise<void> {
+    const state = this._hygiene();
+    if (!state || state.phase !== 'applied' || state.undoing) return;
+    const session = this.hygieneSession;
+    this._hygiene.set({ ...state, undoing: true, undoError: null });
+    let update: Partial<TaskHygieneState>;
+    try {
+      const result = await this.rpc.call('tasks:hygieneUndo', {
+        batchId,
+        ...this.workspaceParam(),
+      });
+      const data = result.isSuccess() ? result.data : undefined;
+      update = data?.ok
+        ? { undoneCommitSha: data.commitSha, diff: null, diffError: null }
+        : {
+            undoError: data
+              ? data.error
+              : hygieneTransportError(
+                  'UNDO_UNAVAILABLE',
+                  result.error,
+                  'Undo failed.',
+                ),
+          };
+    } catch (error: unknown) {
+      update = {
+        undoError: hygieneTransportError(
+          'UNDO_UNAVAILABLE',
+          error,
+          'Undo failed.',
+        ),
+      };
+    }
+    this.patchHygiene(session, { ...update, undoing: false });
+  }
+
+  /** Load the batch commit's patch for the inline "View changes". */
+  public async hygieneDiff(batchId: string): Promise<void> {
+    const state = this._hygiene();
+    if (!state || state.phase !== 'applied' || state.diffLoading) return;
+    const session = this.hygieneSession;
+    this._hygiene.set({ ...state, diffLoading: true, diffError: null });
+    let update: Partial<TaskHygieneState>;
+    try {
+      const result = await this.rpc.call('tasks:hygieneDiff', {
+        batchId,
+        ...this.workspaceParam(),
+      });
+      const data = result.isSuccess() ? result.data : undefined;
+      update = data?.ok
+        ? { diff: data }
+        : {
+            diffError: data
+              ? data.error
+              : hygieneTransportError(
+                  'DIFF_FAILED',
+                  result.error,
+                  'Diff failed.',
+                ),
+          };
+    } catch (error: unknown) {
+      update = {
+        diffError: hygieneTransportError('DIFF_FAILED', error, 'Diff failed.'),
+      };
+    }
+    this.patchHygiene(session, { ...update, diffLoading: false });
+  }
+
+  /**
+   * Look up an outstanding (committed, pending-merge) restore receipt for
+   * `(workspaceRoot, taskId)`, defaulting to the active workspace root.
+   */
+  public restoreReceipt(
+    taskId: string,
+    workspaceRoot: string | undefined = this.activeRoot(),
+  ): TaskRestoreReceipt | null {
+    return (
+      this._restoreReceipts().get(this.restoreKey(workspaceRoot, taskId)) ??
+      null
+    );
+  }
+
+  /**
+   * Explicitly clear any cached restore receipt (and pending retry identity)
+   * for `taskId` and ask the host to restore again (r3 B).
+   *
+   * If a hygiene restore branch for `(task, base)` still exists, the host
+   * returns that existing receipt; if the user deleted it, the host creates a
+   * replacement branch.
+   */
+  public async restoreTaskAgain(
+    taskId: string,
+  ): Promise<TasksHygieneRestoreResult> {
+    return this.restoreTask(taskId, { force: true });
+  }
+
+  /**
+   * Restore one archived/retired task (TASK_2026_2412 0e.9).
+   *
+   * Calls `tasks:hygieneRestore` to commit the restore on a separate hygiene
+   * branch (pending merge). Deduplicates concurrent in-flight calls per
+   * `(workspaceRoot, taskId)`, reuses a stable `requestId` across retries after
+   * an unconfirmed transport error, and delegates post-commit deduplication to
+   * the host so a stale receipt for a deleted branch never blocks a replacement
+   * restore (Findings 2 & 8, r3 B & C).
+   */
+  public async restoreTask(
+    taskId: string,
+    options?: { readonly force?: boolean },
+  ): Promise<TasksHygieneRestoreResult> {
+    const target = this.captureActionTarget(taskId);
+    const rootParam = this.rootParamFor(target);
+    const key = this.restoreKey(rootParam.workspaceRoot, taskId);
+
+    // Deduplicate concurrent calls while a restore for this task/checkout is in flight.
+    const inFlight = this.pendingRestores.get(key);
+    if (inFlight !== undefined) {
+      return inFlight;
+    }
+
+    if (options?.force) {
+      this.clearRestoreReceiptByKey(key);
+      this.pendingRestoreRequestIds.delete(key);
+    }
+
+    const requestId =
+      this.pendingRestoreRequestIds.get(key) ?? this.nextRestoreRequestId();
+    this.pendingRestoreRequestIds.set(key, requestId);
+
+    const run = this.executeRestore(taskId, target, rootParam, key, requestId);
+    this.pendingRestores.set(key, run);
+    try {
+      return await run;
+    } finally {
+      if (this.pendingRestores.get(key) === run) {
+        this.pendingRestores.delete(key);
+      }
+    }
+  }
+
+  private async executeRestore(
+    taskId: string,
+    target: TaskCheckoutTarget,
+    rootParam: { workspaceRoot?: string },
+    key: string,
+    requestId: string,
+  ): Promise<TasksHygieneRestoreResult> {
+    this._busy.set(true);
+    this._error.set(null);
+    this._actionMessage.set(null);
+    this.detailErrorMessage = null;
+    try {
+      const result = await this.rpc.call(
+        'tasks:hygieneRestore',
+        { taskId, ...rootParam, requestId },
+        { timeout: HYGIENE_TIMEOUT_MS },
+      );
+      const data = result.isSuccess() ? result.data : undefined;
+      if (data?.ok) {
+        this.pendingRestoreRequestIds.delete(key);
+        let refresh: TaskRestoreRefreshStatus = { state: 'skipped' };
+        if (sameOptionalRoot(this.activeRoot(), target.workspaceRoot)) {
+          try {
+            await this.loadBoard();
+            // `loadBoard` records non-throwing RPC errors into `_error` (or
+            // `_noWorkspace`) instead of rejecting; inspect both so the
+            // receipt always carries accurate refresh status (Finding 8).
+            const boardError = this._error();
+            if (boardError !== null) {
+              refresh = { state: 'failed', message: boardError };
+            } else if (this._noWorkspace()) {
+              refresh = { state: 'failed', message: 'No workspace folder open.' };
+            } else {
+              refresh = { state: 'ok' };
+              if (this.matchesOpenDetailTarget(taskId, target)) {
+                await this.loadTaskDetail(taskId, target);
+                if (this.detailErrorMessage !== null) {
+                  refresh = { state: 'failed', message: this.detailErrorMessage };
+                }
+              }
+            }
+          } catch (refreshError: unknown) {
+            const detail =
+              refreshError instanceof Error
+                ? refreshError.message
+                : String(refreshError);
+            refresh = { state: 'failed', message: detail };
+          }
+        }
+        const receipt: TaskRestoreReceipt = {
+          taskId: data.taskId,
+          workspaceRoot: rootParam.workspaceRoot,
+          status: data.status,
+          statusInferred: data.statusInferred,
+          targetBranch: data.targetBranch,
+          targetWorktree: data.targetWorktree,
+          commitSha: data.commitSha,
+          refresh,
+        };
+        this.recordRestoreReceipt(key, receipt);
+        const message = formatRestoreReceiptMessage(receipt);
+        this._actionMessage.set(message);
+        if (refresh.state === 'failed') {
+          this._error.set(message);
+        }
+        return data;
+      }
+      if (data !== undefined) {
+        // Definitive typed host failure: operation settled without committing.
+        this.pendingRestoreRequestIds.delete(key);
+        this.clearRestoreReceiptByKey(key);
+        this._error.set(data.error.message);
+        return { ok: false, error: data.error };
+      }
+      // Transport timeout or drop: retain `requestId` for retry deduplication
+      // and clear any previously cached receipt so a deleted branch is not
+      // falsely reported as still pending merge.
+      this.clearRestoreReceiptByKey(key);
+      const error = this.unconfirmedRestoreError(taskId, result.error);
+      this._error.set(error.message);
+      return { ok: false, error };
+    } catch (error: unknown) {
+      this.clearRestoreReceiptByKey(key);
+      const failure = this.unconfirmedRestoreError(taskId, error);
+      this._error.set(failure.message);
+      return { ok: false, error: failure };
+    } finally {
+      this._busy.set(false);
+    }
+  }
+
+  private nextRestoreRequestId(): string {
+    const randomUuid = globalThis.crypto?.randomUUID?.bind(globalThis.crypto);
+    if (randomUuid) return randomUuid();
+    this.restoreRequestSeq += 1;
+    return `restore-${Date.now()}-${this.restoreRequestSeq}`;
+  }
+
+  private restoreKey(
+    workspaceRoot: string | undefined,
+    taskId: string,
+  ): string {
+    const rootKey = workspaceRoot ? normalizeRootKey(workspaceRoot) : '';
+    return `${rootKey}\0${taskId}`;
+  }
+
+  private recordRestoreReceipt(key: string, receipt: TaskRestoreReceipt): void {
+    const next = new Map(this._restoreReceipts());
+    next.set(key, receipt);
+    this._restoreReceipts.set(next);
+  }
+
+  private clearRestoreReceiptByKey(key: string): void {
+    const current = this._restoreReceipts();
+    if (!current.has(key)) return;
+    const next = new Map(current);
+    next.delete(key);
+    this._restoreReceipts.set(next);
+  }
+
+  /**
+   * Transport drop or timeout on restore is not a rollback: the host may still
+   * have committed on a hygiene branch, so surface that uncertainty clearly.
+   */
+  private unconfirmedRestoreError(
+    taskId: string,
+    error: unknown,
+  ): TasksHygieneError {
+    const detail = hygieneTransportError(
+      'COMMIT_FAILED',
+      error,
+      'No reply.',
+    ).message;
+    return {
+      code: 'COMMIT_FAILED',
+      message: `Restore for ${taskId} did not report back (${detail}). A restore commit may still have been created on a chore/task-hygiene-* branch — check git branches before retrying.`,
+    };
+  }
+
+  /**
+   * Close the doctor batch dialog. Ignored while applying, so the apply
+   * outcome and its Undo handle are never lost.
+   */
+  public closeHygiene(): void {
+    if (this._hygiene()?.phase === 'applying') return;
+    this.hygieneProgressBatchId = null;
+    this.hygieneSession++;
+    this._hygiene.set(null);
+  }
+
+  /** Merge into the live session; a stale session's reply is dropped. */
+  private patchHygiene(
+    session: number,
+    update: Partial<TaskHygieneState>,
+  ): void {
+    const current = this._hygiene();
+    if (session !== this.hygieneSession || current === null) return;
+    this._hygiene.set({ ...current, ...update });
+  }
+
+  /**
+   * `tasks:hygieneProgress` — advisory; only an applying session reads it.
+   * The batch id is unknown until the apply reply, so a push is accepted only
+   * when its `total` matches this apply's row count; the first such push
+   * latches its batch id and later pushes with another id are ignored. After
+   * the reply the phase is no longer `applying`, so every push is ignored.
+   */
+  private onHygieneProgress(payload: unknown): void {
+    const state = this._hygiene();
+    if (state?.phase !== 'applying' || state.progress === null) return;
+    const event = parseHygieneProgress(payload);
+    if (event === null || event.total !== state.progress.total) return;
+    const latched = this.hygieneProgressBatchId;
+    if (latched !== null && latched !== event.batchId) return;
+    this.hygieneProgressBatchId = event.batchId;
+    this._hygiene.set({
+      ...state,
+      progress: { done: event.done, total: event.total },
+    });
+  }
+
   /** Dismiss the sweep preview / report. */
   public clearSweep(): void {
     this._sweep.set(null);
@@ -1478,7 +2646,13 @@ export class TasksStore {
     const detail = this._taskDetail();
     if (!detail || !isOpenableRootFile(detail, file)) return;
 
-    const root = this.appState.workspaceInfo()?.path;
+    // Bound to the checkout whose content the detail panel is displaying,
+    // never re-derived from the board row (Finding 3).
+    const bound = this._openDetailTarget();
+    const root =
+      bound !== null && bound.taskId === detail.id
+        ? (bound.target.worktree?.path ?? bound.target.workspaceRoot)
+        : this.appState.workspaceInfo()?.path;
     if (!root) {
       this._error.set('Cannot open file — no workspace root is available.');
       return;
@@ -1571,6 +2745,30 @@ export class TasksStore {
     patch: TaskMetadataPatch,
     options: ApplyMetadataOptions = {},
   ): Promise<TasksUpdateMetadataResult> {
+    // Capture the checkout identity (and label precondition) synchronously
+    // when the action is ISSUED, before awaiting the lazy schema import or
+    // entering the write queue. Nothing that happens to the board or active
+    // workspace while this edit waits can retarget it (Finding 3). Callers
+    // that already computed the patch against a specific copy (such as the
+    // command palette) may pass that copy's checkout target and label baseline
+    // together so patch, precondition and destination never split across copies.
+    const target: TaskCheckoutTarget =
+      options.target === undefined
+        ? this.captureActionTarget(taskId)
+        : {
+            workspaceRoot: options.target.workspaceRoot ?? this.activeRoot(),
+            worktree: options.target.worktree,
+          };
+    const hasLabels =
+      patch !== null &&
+      typeof patch === 'object' &&
+      patch.labels !== undefined;
+    const believed = hasLabels
+      ? options.expectLabels !== undefined
+        ? [...options.expectLabels]
+        : this.believedLabels(taskId, target)
+      : undefined;
+
     const { TaskMetadataPatchSchema } =
       await import('./metadata-patch-schema.lazy');
     const parsed = TaskMetadataPatchSchema.safeParse(patch);
@@ -1584,16 +2782,14 @@ export class TasksStore {
 
     this._error.set(null);
     const reload = options.reload ?? true;
-    // Derived HERE rather than passed by each caller — see
+    // Derived at issue time rather than passed by each caller — see
     // {@link believedLabels} for why this is the honest place to take it from,
     // and `TasksUpdateMetadataParams.expectLabels` for the lost update it
     // closes.
     const expectLabels =
-      parsed.data.labels === undefined
-        ? undefined
-        : this.believedLabels(taskId);
-    return this.enqueueWrite(taskId, () =>
-      this.writeMetadata(taskId, parsed.data, reload, expectLabels),
+      parsed.data.labels === undefined ? undefined : believed;
+    return this.enqueueWrite(this.writeQueueKey(taskId, target), () =>
+      this.writeMetadata(taskId, parsed.data, reload, expectLabels, target),
     );
   }
 
@@ -1629,10 +2825,23 @@ export class TasksStore {
    * this store has never seen the task — an empty array would ASSERT the task
    * carries no labels, which is a different and much stronger claim.
    */
-  private believedLabels(taskId: string): readonly string[] | undefined {
+  private believedLabels(
+    taskId: string,
+    target: TaskCheckoutTarget,
+  ): readonly string[] | undefined {
     const detail = this._taskDetail();
-    if (detail?.id === taskId) return detail.labels;
-    return this.allTasks().find((task) => task.id === taskId)?.labels;
+    if (detail?.id === taskId && this.matchesOpenDetailTarget(taskId, target)) {
+      return detail.labels;
+    }
+    if (!sameOptionalRoot(this.activeRoot(), target.workspaceRoot)) {
+      return undefined;
+    }
+    const row = this.allTasks().find((task) => task.id === taskId);
+    if (row === undefined) return undefined;
+    if (!sameOptionalRoot(row.worktree?.path, target.worktree?.path)) {
+      return undefined;
+    }
+    return row.labels;
   }
 
   /**
@@ -1644,8 +2853,12 @@ export class TasksStore {
    * path would mean two places to serialize, two places to surface a conflict,
    * and two places for Batches 7/9/12/14 to diverge from.
    */
-  public async updateStatus(taskId: string, status: TaskStatus): Promise<void> {
-    await this.applyMetadata(taskId, { status });
+  public async updateStatus(
+    taskId: string,
+    status: TaskStatus,
+    options: ApplyMetadataOptions = {},
+  ): Promise<void> {
+    await this.applyMetadata(taskId, { status }, options);
   }
 
   /** Create a new task folder + `task.md`, then reload the board. */
@@ -1986,12 +3199,23 @@ export class TasksStore {
     if (this._bulk() !== null) return;
     const ids = [...this._selection()];
     if (ids.length === 0) return;
+    // Sibling rows are never written by a bulk run: the run writes the open
+    // root, and 0f.6 keeps sibling rows out of open-root batches. They get no
+    // outcome below, so `settleBulk` reports them as "not attempted" and they
+    // stay selected.
+    const siblings = this.siblingTaskIds();
+    const writable = ids.filter((id) => !siblings.has(id));
+    const workspaceRoot = this.activeRoot();
 
     this._bulkRequest.set(null);
     this._bulkSummary.set(null);
     this._error.set(null);
-    this.missedPush = false;
-    this._bulk.set({ operation, done: 0, total: ids.length, cancelled: false });
+    this._bulk.set({
+      operation,
+      done: 0,
+      total: writable.length,
+      cancelled: false,
+    });
 
     /**
      * Outcomes keyed by the SAME case-folded key the RPC boundary dedupes on
@@ -2005,15 +3229,19 @@ export class TasksStore {
     let attempted = 0;
 
     try {
-      for (let index = 0; index < ids.length; index += BULK_CHUNK_SIZE) {
+      for (let index = 0; index < writable.length; index += BULK_CHUNK_SIZE) {
         if (this._bulk()?.cancelled === true) break;
-        const chunk = ids.slice(index, index + BULK_CHUNK_SIZE);
+        const chunk = writable.slice(index, index + BULK_CHUNK_SIZE);
         // Replaced, not accumulated: chunks are issued strictly one at a time,
         // so the previous chunk is always finished by the time this runs.
         this._pending.set(new Set(chunk));
         attempted += chunk.length;
 
-        for (const item of await this.callBulkChunk(chunk, operation)) {
+        for (const item of await this.callBulkChunk(
+          chunk,
+          operation,
+          workspaceRoot,
+        )) {
           outcomes.set(item.taskId.toLowerCase(), item);
         }
 
@@ -2030,7 +3258,7 @@ export class TasksStore {
       this._bulkSummary.set(
         this.settleBulk(ids, operation, outcomes, attempted, cancelled),
       );
-      await this.reconcileAfterBulk(ids);
+      await this.reconcileAfterBulk(ids, workspaceRoot);
     }
   }
 
@@ -2054,6 +3282,7 @@ export class TasksStore {
   private async callBulkChunk(
     chunk: readonly string[],
     operation: BulkOperation,
+    workspaceRoot: string | undefined,
   ): Promise<readonly TasksBulkResultItem[]> {
     const fallback =
       operation.kind === 'status'
@@ -2066,19 +3295,21 @@ export class TasksStore {
         error: { code: 'WRITE_FAILED' as const, message },
       }));
 
+    const rootParam =
+      workspaceRoot !== undefined ? { workspaceRoot } : {};
     try {
       const result =
         operation.kind === 'status'
           ? await this.rpc.call('tasks:bulkUpdateStatus', {
               taskIds: [...chunk],
               status: operation.status,
-              ...this.workspaceParam(),
+              ...rootParam,
             })
           : await this.rpc.call('tasks:bulkUpdateLabel', {
               taskIds: [...chunk],
               label: operation.label,
               mode: operation.mode,
-              ...this.workspaceParam(),
+              ...rootParam,
             });
       if (!(result.isSuccess() && result.data)) {
         return failAll(result.error ?? fallback);
@@ -2141,8 +3372,9 @@ export class TasksStore {
     for (const taskId of ids) {
       const item = outcomes.get(taskId.toLowerCase());
       if (item === undefined) {
-        // Never attempted — the run stopped before reaching this chunk. It is
-        // recorded as its own group, not merged into the failures.
+        // Never attempted — the run stopped before reaching this chunk, or the
+        // task is a sibling row the run skips. It is recorded as its own
+        // group, not merged into the failures.
         nextSelection.add(taskId);
         untouched.push({ taskId, title: titles.get(taskId) ?? null });
         continue;
@@ -2179,46 +3411,68 @@ export class TasksStore {
     };
   }
 
-  /**
-   * The single board reload a bulk run owes, plus the one thing it does not
-   * cover.
-   *
-   * `loadBoard()` here is the ONLY board fetch the whole run issues (FR-C4.10 /
-   * R5) — the loop issues none, and the pushes that would have were dropped by
-   * {@link handleMessage}.
-   *
-   * It refreshes the board and nothing else, so the open detail panel is
-   * refreshed explicitly, for either of two independent reasons: the run may
-   * have rewritten the open task's own carrier, or a suppressed push may have
-   * carried a change to it from somewhere else entirely. Both leave the panel
-   * showing a status that is no longer true, and the second is precisely what
-   * {@link missedPush} is for — without it, a push dropped during a run would
-   * have no path back at all.
-   *
-   * A failed reload is reported as a refresh failure, never as a write failure:
-   * the writes have already landed, and telling a user their bulk move failed
-   * when 40 carriers are on disk invites them to run it again.
-   */
-  private async reconcileAfterBulk(ids: readonly string[]): Promise<void> {
-    const missed = this.missedPush;
-    this.missedPush = false;
+  /** Reload the bulk workspace and each workspace with suppressed pushes once. */
+  private async reconcileAfterBulk(
+    ids: readonly string[],
+    workspaceRoot: string | undefined,
+  ): Promise<void> {
+    const missed = new Map(this.missedPushRoots);
+    this.missedPushRoots.clear();
+    const bulkKey = workspaceRoot ? normalizeRootKey(workspaceRoot) : '';
+    const roots = new Map(missed);
+    roots.set(bulkKey, workspaceRoot);
+    await Promise.all(
+      [...roots].map(([key, root]) =>
+        this.reconcileBulkWorkspace(
+          key,
+          root,
+          missed.has(key),
+          key === bulkKey ? ids : [],
+        ),
+      ),
+    );
+  }
 
-    let boardRefreshed = true;
+  private async reconcileBulkWorkspace(
+    key: string,
+    root: string | undefined,
+    missedPush: boolean,
+    writtenIds: readonly string[],
+  ): Promise<void> {
     try {
-      await this.loadBoard();
+      // Issue a fresh fetch even if a pre-write refresh is still in flight.
+      await this.reloadBoardFor(key, root);
     } catch (error: unknown) {
-      // Reported, not swallowed: the visible error says the refresh failed.
-      this._error.set(TasksStore.refreshFailedMessage(error));
-      boardRefreshed = false;
+      // degradation-audit: reported - the active board shows the refresh error; an inactive board reloads on its next focus or reconcile tick.
+      if (key === this.activeKey()) {
+        this._error.set(TasksStore.refreshFailedMessage(error));
+      }
+      return;
     }
-    if (!boardRefreshed) return;
 
+    if (key !== this.activeKey()) return;
     const selected = this._selectedTaskId();
     if (selected === null) return;
-    if (!missed && !ids.includes(selected)) return;
+    if (!missedPush && !writtenIds.includes(selected)) return;
+    const openDetail = this._openDetailTarget();
+    const detailTarget =
+      openDetail !== null && openDetail.taskId === selected
+        ? openDetail.target
+        : this.captureBoardTarget(selected);
+    if (!sameOptionalRoot(detailTarget.workspaceRoot, root)) return;
+    if (missedPush) {
+      const pushSeq = ++this.pushRefreshSeq;
+      const isNewest = (): boolean => pushSeq === this.pushRefreshSeq;
+      try {
+        await this.refreshDetailPreservingReader(selected, detailTarget, isNewest);
+      } finally {
+        if (isNewest()) this.pendingRestore = null;
+      }
+      return;
+    }
     const seq = this.detailReqSeq + 1;
     try {
-      await this.loadTaskDetail(selected);
+      await this.loadTaskDetail(selected, detailTarget);
     } catch (error: unknown) {
       // Superseded by a newer open (or a close): the user is looking at
       // another task, so this refresh's failure is not theirs to see.
@@ -2257,6 +3511,98 @@ export class TasksStore {
   private workspaceParam(): { workspaceRoot?: string } {
     const root = this.appState.workspaceInfo()?.path;
     return root ? { workspaceRoot: root } : {};
+  }
+
+  /**
+   * Capture the checkout identity of a board row when opening it.
+   *
+   * Reads the current board row at issue time; if the row is absent (e.g. a
+   * direct open by id or a refetch that dropped it), falls back to the open
+   * detail's checkout when it matches `taskId`, otherwise the open root.
+   */
+  private captureBoardTarget(taskId: string): TaskCheckoutTarget {
+    const workspaceRoot = this.activeRoot();
+    const row = this.allTasks().find((task) => task.id === taskId);
+    if (row !== undefined) {
+      return { workspaceRoot, worktree: row.worktree };
+    }
+    const open = this._openDetailTarget();
+    if (open !== null && open.taskId === taskId) {
+      return open.target;
+    }
+    return { workspaceRoot, worktree: undefined };
+  }
+
+  /**
+   * Capture the checkout identity for a per-task mutation when it is ISSUED
+   * (Finding 3).
+   *
+   * When the detail panel is displaying `taskId`, detail-panel actions stay
+   * bound to the checkout whose content is on screen ({@link _openDetailTarget})
+   * even if the hidden board underneath has promoted, removed or reassigned
+   * that row. Otherwise (board/list/palette actions, or an inverse relation
+   * write onto another task), captures the board row's checkout at issue time.
+   */
+  private captureActionTarget(taskId: string): TaskCheckoutTarget {
+    const open = this._openDetailTarget();
+    if (open !== null && open.taskId === taskId) {
+      return open.target;
+    }
+    return this.captureBoardTarget(taskId);
+  }
+
+  /**
+   * `{ workspaceRoot }` for a PER-TASK call from a captured checkout target:
+   * the sibling worktree's path for a sibling target (admitted by the host),
+   * otherwise the captured open workspace root (omitted only when none was open
+   * at issue time).
+   */
+  private rootParamFor(target: TaskCheckoutTarget): { workspaceRoot?: string } {
+    const root = target.worktree?.path ?? target.workspaceRoot;
+    return root !== undefined ? { workspaceRoot: root } : {};
+  }
+
+  /** True when the detail panel is currently displaying `(taskId, target)`. */
+  private matchesOpenDetailTarget(
+    taskId: string,
+    target: TaskCheckoutTarget,
+  ): boolean {
+    const open = this._openDetailTarget();
+    return (
+      open !== null &&
+      open.taskId === taskId &&
+      sameCheckoutTarget(open.target, target)
+    );
+  }
+
+  /**
+   * Per-carrier queue key for {@link writeTails}: pairs the captured checkout
+   * root with `taskId` so writes to one carrier serialize without aliasing a
+   * different checkout's copy of the same task id.
+   */
+  private writeQueueKey(taskId: string, target: TaskCheckoutTarget): string {
+    const root = target.worktree?.path ?? target.workspaceRoot;
+    const rootKey = root !== undefined ? normalizeRootKey(root) : '';
+    return `${rootKey}\0${taskId}`;
+  }
+
+  /**
+   * Reload the board for a captured workspace root after a write. If that
+   * workspace is still active, drives the visible loading/error state exactly
+   * like {@link loadBoard}; if the user switched workspaces while the write was
+   * in flight, refreshes only the captured workspace's cached slice.
+   */
+  private async reloadBoardFor(
+    key: string,
+    root: string | undefined,
+  ): Promise<void> {
+    if (key === this.activeKey()) {
+      this._loading.set(true);
+      this._error.set(null);
+      // The board now owns the banner; a later detail load must not clear it.
+      this.detailErrorMessage = null;
+    }
+    await this.trackFetch(key, root);
   }
 
   /**
@@ -2329,6 +3675,7 @@ export class TasksStore {
     patch: TaskMetadataPatch,
     reload: boolean,
     expectLabels: readonly string[] | undefined,
+    target: TaskCheckoutTarget,
   ): Promise<TasksUpdateMetadataResult> {
     // The RPC service resolves with a failed `RpcResult` on timeout and abort,
     // but a broken transport can still throw. A throw here would escape through
@@ -2346,7 +3693,7 @@ export class TasksStore {
         // the wire, and a `labels` patch for a task this store has never seen
         // has no belief to state.
         ...(expectLabels === undefined ? {} : { expectLabels }),
-        ...this.workspaceParam(),
+        ...this.rootParamFor(target),
       });
     } catch (error: unknown) {
       const message =
@@ -2369,6 +3716,19 @@ export class TasksStore {
       return data;
     }
 
+    // Carry the captured checkout identity into the refresh. If a sibling write
+    // answered with updated worktree metadata for the same path (e.g. branch),
+    // adopt that metadata without ever dropping or switching checkouts.
+    const refreshTarget: TaskCheckoutTarget =
+      target.worktree !== undefined &&
+      data.task?.worktree !== undefined &&
+      sameOptionalRoot(data.task.worktree.path, target.worktree.path)
+        ? { workspaceRoot: target.workspaceRoot, worktree: data.task.worktree }
+        : target;
+    if (this.matchesOpenDetailTarget(taskId, target)) {
+      this._openDetailTarget.set({ taskId, target: refreshTarget });
+    }
+
     if (reload) {
       // The write has ALREADY LANDED by this point. A failure from here on is a
       // refresh failure, not a write failure, and the two must not be conflated:
@@ -2382,17 +3742,27 @@ export class TasksStore {
       // it is caught and named here rather than left to the caller.
       // `null` while the board reload runs; the detail request's stamp once
       // the detail refresh fires, so a superseded refresh stays silent.
+      const targetBoardKey = target.workspaceRoot
+        ? normalizeRootKey(target.workspaceRoot)
+        : '';
       let detailSeq: number | null = null;
       try {
-        await this.loadBoard();
-        if (this._selectedTaskId() === taskId && data.task) {
-          // Refresh the open detail with the authoritative row (not a guess).
+        await this.reloadBoardFor(targetBoardKey, target.workspaceRoot);
+        if (
+          this._selectedTaskId() === taskId &&
+          data.task &&
+          this.matchesOpenDetailTarget(taskId, refreshTarget)
+        ) {
+          // Refresh the open detail from the captured checkout (never re-derived
+          // from the refetched board).
           detailSeq = this.detailReqSeq + 1;
-          await this.loadTaskDetail(taskId);
+          await this.loadTaskDetail(taskId, refreshTarget);
         }
       } catch (error: unknown) {
         if (detailSeq === null) {
-          this._error.set(TasksStore.refreshFailedMessage(error));
+          if (targetBoardKey === this.activeKey()) {
+            this._error.set(TasksStore.refreshFailedMessage(error));
+          }
         } else if (detailSeq === this.detailReqSeq) {
           this.setDetailError(TasksStore.refreshFailedMessage(error));
         }
@@ -2439,6 +3809,12 @@ export class TasksStore {
    * are per-workspace, so the open detail is cleared on switch.
    */
   private onWorkspaceSwitch(key: string): void {
+    // A plan or scan belongs to the workspace it was made in; an apply in
+    // flight keeps its session so its outcome is still reported.
+    if (this._hygiene()?.phase !== 'applying') {
+      this.hygieneSession++;
+      this._hygiene.set(null);
+    }
     this.closeTask();
     this._error.set(null);
     // The refusal belonged to the workspace we just left. Dropping it here is
@@ -2455,6 +3831,14 @@ export class TasksStore {
     this.clearSelection();
     this._bulkSummary.set(null);
     this._bulkRequest.set(null);
+    // The scan status belongs to the workspace just left; a late answer for it
+    // is dropped by the stamp bump. When the drawer is showing it, ask again
+    // for the new workspace so the block does not sit on "never scanned".
+    this.prScanSeq++;
+    this._prScanPending.set(false);
+    this._prScanStatus.set(null);
+    this._prScanError.set(null);
+    if (this.prScanWatched) void this.loadPrScanStatus();
 
     const cached = this.boardCache.get(key);
     if (cached) {
@@ -2486,6 +3870,7 @@ export class TasksStore {
   private async fetchBoard(
     key: string,
     root: string | undefined,
+    background = false,
   ): Promise<void> {
     const seq = (this.boardReqSeq.get(key) ?? 0) + 1;
     this.boardReqSeq.set(key, seq);
@@ -2502,7 +3887,7 @@ export class TasksStore {
         this.cacheBoard(key, slice);
         if (isActive()) {
           this.applySlice(slice);
-          this._error.set(null);
+          if (!background) this._error.set(null);
           this._noWorkspace.set(false);
         }
       } else if (isActive()) {
@@ -2520,11 +3905,13 @@ export class TasksStore {
         // workspace" would hide a broken host behind a calm empty state.
         if (result.errorCode === 'WORKSPACE_NOT_OPEN') {
           this._noWorkspace.set(true);
-          this._error.set(null);
+          if (!background) this._error.set(null);
         } else {
           this._noWorkspace.set(false);
-          this.detailErrorMessage = null;
-          this._error.set(result.error ?? 'Failed to load tasks');
+          if (!background) {
+            this.detailErrorMessage = null;
+            this._error.set(result.error ?? 'Failed to load tasks');
+          }
         }
       }
     } finally {
@@ -2568,45 +3955,16 @@ export class TasksStore {
       return;
     }
 
-    const reconcile = (): void => {
-      // Only refetch when actually visible, after an initial load, and when no
-      // load is already in flight — the guard doubles as the debounce.
-      if (document.visibilityState === 'hidden') return;
-      if (!this._loaded() || this._loading()) return;
-      // Nothing is rendering the board, so there is nothing to reconcile. This
-      // store outlives the surface (it is root-provided), and `_loaded` latches true for the rest of the
-      // session after the first visit — so without this guard, every window
-      // focus for the rest of the session paid for a board scan whose only
-      // consumer had been destroyed views ago. The surface fetches on mount.
-      if (!this.surfaceOpen) return;
-      // The host REFUSED the board because no folder is open. Focus cannot
-      // change that answer — only opening a folder can, and that arrives as an
-      // `AppStateManager.workspaceInfo` change, which `setupWorkspaceSwitch`
-      // already turns into a fetch. So the board still loads by itself the
-      // moment a folder appears; it just stops asking in the meantime.
-      //
-      // This guard is the whole fix, and it is deliberately NOT "stop setting
-      // `_loaded` on the error path". `_loaded` means "a fetch resolved, stop
-      // showing the first-visit spinner", and it is correct on every non-
-      // success too — a genuine failure SHOULD leave this loop armed so the
-      // next focus retries it. What was missing is that one refusal is
-      // permanent until an external event, and nothing said so: with `_loaded`
-      // latched, every `focus` and `visibilitychange` bought one more rejected
-      // round trip. Nine of them in the captured session.
-      if (this._noWorkspace()) return;
-      // A bulk run owes exactly one board reload and issues it itself (R5). A
-      // window regaining focus mid-run must not add a second — the run's own
-      // reload lands after every write and is strictly fresher than anything
-      // this could fetch now. Same reasoning as the push suppression in
-      // `handleMessage`, on the other input that can re-enter `loadBoard`.
-      if (this._bulk() !== null) return;
-      // Coalescing and silent, like the other refresh triggers: a focus that
-      // lands while a push-triggered refresh is already on the wire joins it
-      // rather than issuing a second scan of the same tree. The `_loading`
-      // guard above stays — it is what keeps an EXPLICIT reload (which does
-      // show a spinner) from being interrupted by a stray focus event.
-      void this.refreshBoard(this.activeKey(), this.activeRoot());
-    };
+    let wasInDetail = false;
+    effect(() => {
+      const inDetail = this.detailPageVisible();
+      if (wasInDetail && !inDetail) {
+        untracked(() => this.reconcileVisibleBoard(true));
+      }
+      wasInDetail = inDetail;
+    });
+
+    const reconcile = (): void => this.reconcileVisibleBoard();
     const onVisibilityChange = (): void => {
       if (document.visibilityState === 'visible') reconcile();
     };
@@ -2616,56 +3974,46 @@ export class TasksStore {
     this.destroyRef.onDestroy(() => {
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('focus', reconcile);
+      this.stopBoardReconcileTimer();
     });
   }
 
-  private async refreshActiveFromPush(): Promise<void> {
+  /** Refresh sibling metadata even when the visible surface stays focused. */
+  private reconcileVisibleBoard(background = false): void {
+    if (!this.surfaceOpen || this.detailPageVisible() || document.visibilityState === 'hidden') {
+      return;
+    }
+    if (!this._loaded() || this._loading()) return;
+    // A workspace change retries a host refusal. Bulk completion reloads the
+    // affected boards after the writes, so skip scans while a run is active.
+    if (this._noWorkspace() || this._bulk() !== null) return;
+    const key = this.activeKey();
+    if (this.boardInFlight.has(key)) return;
+    if (background) {
+      // degradation-audit: optional-capability - a background reconcile failure is retried on the next tick.
+      void this.trackFetch(key, this.activeRoot(), true).catch(() => undefined);
+    } else {
+      void this.refreshBoard(key, this.activeRoot());
+    }
+  }
+
+  private async refreshActiveFromPush(
+    names: readonly string[] | null = null,
+  ): Promise<void> {
+    const key = this.activeKey();
     const seq = ++this.pushRefreshSeq;
     const isNewest = (): boolean => seq === this.pushRefreshSeq;
     try {
-      await this.refreshBoard(this.activeKey(), this.activeRoot());
+      await this.refreshChanged(key, this.activeRoot(), names);
+      if (!isNewest() || key !== this.activeKey()) return;
       const selected = this._selectedTaskId();
       if (selected === null) return;
-      // Re-reading the task resets the reader and the browser. Remember what
-      // the user had open AFTER the (slow) board scan, so a document opened
-      // during it is the one kept, and with no await before `openTask`. An
-      // overlapping push that already remembered a target for this task
-      // keeps it: pushes in a burst share one board fetch, and by the time a
-      // later one resumes, the first one's re-read has emptied the reader.
-      if (this.pendingRestore?.taskId !== selected) {
-        this.pendingRestore = {
-          taskId: selected,
-          file: this.folder.openFile(),
-          directory: this.folder.directory(),
-        };
-      }
-      await this.openTask(selected);
-      // Only the newest push restores; an older one leaves the target pending.
-      if (!isNewest()) return;
-      const target = this.pendingRestore;
-      this.pendingRestore = null;
-      if (
-        target === null ||
-        target.taskId !== selected ||
-        this._selectedTaskId() !== selected ||
-        this._taskDetail() === null
-      ) {
-        return;
-      }
-      // Restore re-read from disk, so a change on disk refreshes the open
-      // document instead of closing it. Only into an untouched reader: a file
-      // or directory the user opened while the task re-read is newer. This
-      // goes to the folder store directly, NOT through `readFolderFile` /
-      // `openFolderDirectory`, which treat the call as the user's choice.
-      const { file, directory } = target;
-      await Promise.all([
-        directory === '' || this.folder.directory() !== ''
-          ? Promise.resolve()
-          : this.folder.openDirectory(directory),
-        file === null || this.folder.openFile() !== null
-          ? Promise.resolve()
-          : this.folder.readFile(file),
-      ]);
+      const openDetail = this._openDetailTarget();
+      const boundTarget =
+        openDetail !== null && openDetail.taskId === selected
+          ? openDetail.target
+          : this.captureBoardTarget(selected);
+      await this.refreshDetailPreservingReader(selected, boundTarget, isNewest);
     } catch (error: unknown) {
       // Callers fire this with `void`; surface a transport failure on the
       // board error slot, as a failed board load does, instead of rejecting.
@@ -2680,11 +4028,72 @@ export class TasksStore {
     }
   }
 
+  private async refreshDetailPreservingReader(
+    selected: string,
+    boundTarget: TaskCheckoutTarget,
+    isNewest: () => boolean,
+  ): Promise<void> {
+    // Re-reading the task resets the reader and the browser. Remember what
+    // the user had open AFTER the (slow) board scan, so a document opened
+    // during it is the one kept, and with no await before `openTask`. An
+    // overlapping push that already remembered a target for this task
+    // keeps it: pushes in a burst share one board fetch, and by the time a
+    // later one resumes, the first one's re-read has emptied the reader.
+    if (this.pendingRestore?.taskId !== selected) {
+      this.pendingRestore = {
+        taskId: selected,
+        file: this.folder.openFile(),
+        directory: this.folder.directory(),
+      };
+    }
+    const detailSeq = this.detailReqSeq + 1;
+    await this.openTaskWithTarget(selected, boundTarget);
+    // Only the newest push restores; an older one leaves the target pending.
+    if (!isNewest() || detailSeq !== this.detailReqSeq) return;
+    const target = this.pendingRestore;
+    this.pendingRestore = null;
+    if (
+      target === null ||
+      target.taskId !== selected ||
+      this._selectedTaskId() !== selected ||
+      this._taskDetail() === null
+    ) {
+      return;
+    }
+    // Restore re-read from disk, so a change on disk refreshes the open
+    // document instead of closing it. Only into an untouched reader: a file
+    // or directory the user opened while the task re-read is newer. This
+    // goes to the folder store directly, NOT through `readFolderFile` /
+    // `openFolderDirectory`, which treat the call as the user's choice.
+    const { file, directory } = target;
+    await Promise.all([
+      directory === '' || this.folder.directory() !== ''
+        ? Promise.resolve()
+        : this.folder.openDirectory(directory),
+      file === null || this.folder.openFile() !== null
+        ? Promise.resolve()
+        : this.folder.readFile(file),
+    ]);
+  }
+
   /** Snapshot RPC board data into a cache slice (all six keys guaranteed). */
   private toSlice(data: TasksBoardResult): BoardSlice {
     const normalized = emptyColumns();
+    const openIds = new Set<string>();
     for (const status of TASK_STATUSES) {
       normalized[status] = (data.columns[status] ?? []).map(withRelationArrays);
+      for (const task of normalized[status]) openIds.add(task.id);
+    }
+    // Sibling rows (0f.1) join their status column after the open rows. An
+    // older host omits `siblings`: that is "no siblings". An id the open root
+    // also holds stays the open row (0f.2), so a sibling never duplicates it.
+    const siblings: unknown = data.siblings;
+    if (Array.isArray(siblings)) {
+      for (const row of siblings) {
+        if (!isRoutableSiblingRow(row) || openIds.has(row.id)) continue;
+        openIds.add(row.id);
+        normalized[row.status].push(withRelationArrays(row));
+      }
     }
     const excluded = readExcludedFolders(data);
     return {
@@ -2705,6 +4114,52 @@ export class TasksStore {
     this._specsDirExists.set(slice.specsDirExists);
     this._loaded.set(true);
     this.pruneSelection(slice.columns);
+    this.pruneRestoreReceipts(slice.columns);
+  }
+
+  /**
+   * Drop pending-merge restore receipts (and unconfirmed retry ids) for the
+   * active workspace on every board load whenever the board no longer shows
+   * the open-root task as archived (restore branch merged, task edited, or
+   * task removed).
+   */
+  private pruneRestoreReceipts(
+    columns: Record<TaskStatus, TaskSpecSummary[]>,
+  ): void {
+    const current = this._restoreReceipts();
+    if (current.size === 0 && this.pendingRestoreRequestIds.size === 0) return;
+    const activeRoot = this.activeRoot();
+    const archivedKeys = new Set<string>();
+    for (const status of TASK_STATUSES) {
+      for (const task of columns[status]) {
+        if (task.worktree === undefined && task.archived === true) {
+          archivedKeys.add(this.restoreKey(activeRoot, task.id));
+        }
+      }
+    }
+    if (current.size > 0) {
+      let next: Map<string, TaskRestoreReceipt> | null = null;
+      for (const [key, receipt] of current) {
+        if (
+          sameOptionalRoot(receipt.workspaceRoot, activeRoot) &&
+          !archivedKeys.has(key)
+        ) {
+          next ??= new Map(current);
+          next.delete(key);
+        }
+      }
+      if (next !== null) {
+        this._restoreReceipts.set(next);
+      }
+    }
+    if (this.pendingRestoreRequestIds.size > 0) {
+      const rootPrefix = `${activeRoot ? normalizeRootKey(activeRoot) : ''}\0`;
+      for (const key of this.pendingRestoreRequestIds.keys()) {
+        if (key.startsWith(rootPrefix) && !archivedKeys.has(key)) {
+          this.pendingRestoreRequestIds.delete(key);
+        }
+      }
+    }
   }
 
   /**

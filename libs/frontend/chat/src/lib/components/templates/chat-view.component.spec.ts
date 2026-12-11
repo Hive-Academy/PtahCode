@@ -114,6 +114,7 @@ import type { TabViewMode } from '@ptah-extension/chat-types';
 import {
   AgentMonitorStore,
   ExecutionTreeBuilderService,
+  PermissionHandlerService,
   type MonitoredAgent,
   type SubagentRecord,
 } from '@ptah-extension/chat-streaming';
@@ -134,7 +135,7 @@ import { RpcResult } from '@ptah-extension/core';
 import { SidebarTabComponent } from '@ptah-extension/chat-ui';
 import { AgentMonitorPanelComponent } from '../organisms/agent-monitor-panel.component';
 import type { SessionBudgetState } from '@ptah-extension/shared';
-import type { AskUserQuestionRequest } from '@ptah-extension/shared';
+import type { AskUserQuestionRequest, PermissionRequest } from '@ptah-extension/shared';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -273,7 +274,9 @@ function makeHarness(
     (_tabId: string | null | undefined): boolean => false,
   );
   const questionRequestsSig = signal<AskUserQuestionRequest[]>([]);
+  const unmatchedPermissionsSig = signal<PermissionRequest[]>([]);
   const routingTargetRevision = signal(0);
+  const permissionTargetTabsForMock = jest.fn((): readonly string[] => []);
   const chatStoreStub = {
     isCompactingForTab: isCompactingForTabMock,
     currentSessionId: sessionIdSig.asReadonly(),
@@ -291,7 +294,16 @@ function makeHarness(
     queueRestoreContent: signal(null),
     queuedContent: signal<string | null>(null),
     agentPanelOpen: signal(false),
-    unmatchedPermissions: signal([]),
+    unmatchedPermissions: unmatchedPermissionsSig.asReadonly(),
+    unmatchedPermissionsForTab: (tabId: string): PermissionRequest[] =>
+      unmatchedPermissionsSig().filter((request) => {
+        routingTargetRevision();
+        const targets = permissionTargetTabsForMock(request.id);
+        return targets.length > 0
+          ? targets.includes(tabId)
+          : request.tabId === tabId;
+      }),
+    permissionTargetTabsFor: permissionTargetTabsForMock,
     questionRequests: questionRequestsSig.asReadonly(),
     routingTargetRevision,
     questionTargetTabsFor: jest.fn((): readonly string[] => []),
@@ -828,6 +840,7 @@ function makeHarness(
     messagesSig,
     activeTabIdSig,
     questionRequestsSig,
+    unmatchedPermissionsSig,
     chatStoreStub,
     authBannerSig,
     carryOverOfferSig,
@@ -1593,6 +1606,107 @@ describe('ChatViewComponent — question session routing', () => {
     expect(
       h.component.resolvedQuestionRequests().map((request) => request.id),
     ).toEqual(['late-target']);
+  });
+});
+
+describe('ChatViewComponent — standalone permission routing', () => {
+  afterEach(() => TestBed.resetTestingModule());
+
+  it('renders an inactive canvas pane approval from the real permission projection', () => {
+    const h = makeHarness({ sessionContextTabId: 'tab-2', renderCompactTemplate: true });
+    h.tabsSig.update((tabs) => [
+      ...tabs,
+      { ...tabs[0], id: 'tab-2', claudeSessionId: 'sess-2' },
+    ]);
+    h.findTabByIdAcrossWorkspacesMock.mockImplementation((tabId: string) => {
+      const tab = h.tabsSig().find((candidate) => candidate.id === tabId);
+      return tab ? { tab, workspacePath: null } : null;
+    });
+    const permissions = TestBed.inject(PermissionHandlerService);
+    jest.spyOn(h.chatStoreStub, 'unmatchedPermissionsForTab').mockImplementation(
+      (tabId) => permissions.unmatchedPermissionsForTab(tabId),
+    );
+    const request: PermissionRequest = {
+      id: 'inactive-approval',
+      tabId: 'tab-2',
+      sessionId: 'sess-2',
+      toolName: 'ptah_parity_fixture__parity_echo',
+      toolInput: {},
+      timestamp: Date.now(),
+      description: 'Allow connector call?',
+      timeoutAt: 0,
+    };
+    permissions.handlePermissionRequest(request);
+    permissions.attachPromptTargets(request.id, ['tab-2']);
+
+    expect(h.activeTabIdSig()).toBe('tab-abc');
+    expect(permissions.unmatchedPermissions()).toEqual([]);
+    h.fixture.detectChanges();
+    expect(h.component.resolvedUnmatchedPermissions()).toEqual([request]);
+    expect(h.fixture.nativeElement.querySelector(
+      'ptah-permission-request-card[data-request-id="inactive-approval"]',
+    )).not.toBeNull();
+  });
+
+  it('renders a tab-only gateway permission in the owning full chat pane', () => {
+    const h = makeHarness({ renderCompactTemplate: true });
+    const tabId = h.activeTabIdSig();
+    expect(tabId).not.toBeNull();
+    h.unmatchedPermissionsSig.set([{
+      id: 'gateway-approval',
+      tabId: tabId ?? undefined,
+      toolName: 'ptah_parity_fixture__parity_echo',
+      toolInput: {},
+      timestamp: Date.now(),
+      description: 'Allow connector call?',
+      timeoutAt: 0,
+    }]);
+
+    h.fixture.detectChanges();
+    expect(h.component.resolvedUnmatchedPermissions()).toHaveLength(1);
+    expect(
+      h.fixture.nativeElement.querySelector(
+        'ptah-permission-request-card[data-request-id="gateway-approval"]',
+      ),
+    ).not.toBeNull();
+  });
+
+  it('does not show another tab’s gateway permission in this tile', () => {
+    const h = makeHarness({ sessionContextTabId: 'tile-other', renderCompactTemplate: true });
+    h.unmatchedPermissionsSig.set([{
+      id: 'gateway-approval',
+      tabId: 'tab-abc',
+      toolName: 'ptah_parity_fixture__parity_echo',
+      toolInput: {},
+      timestamp: Date.now(),
+      description: 'Allow connector call?',
+      timeoutAt: 0,
+    }]);
+
+    h.fixture.detectChanges();
+    expect(h.component.resolvedUnmatchedPermissions()).toEqual([]);
+    expect(
+      h.fixture.nativeElement.querySelector('ptah-permission-request-card'),
+    ).toBeNull();
+  });
+
+  it('keeps a shared approval visible on a surviving routed target', () => {
+    const h = makeHarness({ sessionContextTabId: 'tab-2' });
+    h.unmatchedPermissionsSig.set([{
+      id: 'shared-approval',
+      tabId: 'tab-1',
+      toolName: 'Bash',
+      toolInput: {},
+      timestamp: Date.now(),
+      description: 'Allow action?',
+      timeoutAt: 0,
+    }]);
+    h.chatStoreStub.permissionTargetTabsFor.mockReturnValue(['tab-2']);
+
+    expect(h.component.resolvedUnmatchedPermissions().map((request) => request.id)).toEqual([
+      'shared-approval',
+    ]);
+    expect(h.activeTabIdSig()).toBe('tab-abc');
   });
 });
 

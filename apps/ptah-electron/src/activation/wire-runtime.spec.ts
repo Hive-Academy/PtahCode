@@ -37,6 +37,7 @@ import {
 } from '@ptah-extension/skill-synthesis';
 
 import {
+  captureCliInstallRunner,
   captureShutdownHandles,
   isBackgroundLearningPaused,
   logBootDegradationSummary,
@@ -84,6 +85,42 @@ describe('shutdown handle capture', () => {
     const coordinator = new BootCoordinator();
     captureShutdownHandles(rootContainer.createChildContainer(), coordinator, { warn: jest.fn() });
     expect(coordinator.refs.treeSitterParser).toBeNull();
+  });
+});
+
+describe('CLI install runner capture', () => {
+  it('leaves the ref null when no runner is registered', () => {
+    const coordinator = new BootCoordinator();
+    captureCliInstallRunner(rootContainer.createChildContainer(), coordinator, { warn: jest.fn() });
+    expect(coordinator.refs.cliInstallRunner).toBeNull();
+  });
+
+  it('captures the CLI install runner so quit can kill its installer trees', () => {
+    const runner = { terminateAll: jest.fn() };
+    const container = rootContainer.createChildContainer();
+    // Same global key as CLI_AGENT_RUNTIME_TOKENS.CLI_INSTALL_RUNNER (see the
+    // SdkPtahCliRegistry note above for why the lib is not imported here).
+    container.register(Symbol.for('CliInstallRunner'), { useValue: runner });
+    const coordinator = new BootCoordinator();
+    captureCliInstallRunner(container, coordinator, { warn: jest.fn() });
+    expect(coordinator.refs.cliInstallRunner).toBe(runner);
+    expect(runner.terminateAll).not.toHaveBeenCalled();
+  });
+
+  it('a CLI install runner that fails to resolve is logged and left null', () => {
+    const failure = new Error('runner unavailable');
+    const logger = { warn: jest.fn() };
+    const container = rootContainer.createChildContainer();
+    container.register(Symbol.for('CliInstallRunner'), {
+      useFactory: () => {
+        throw failure;
+      },
+    });
+    const coordinator = new BootCoordinator();
+    captureCliInstallRunner(container, coordinator, logger);
+    expect(coordinator.refs.cliInstallRunner).toBeNull();
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[Ptah Electron] CLI install runner eager resolve failed (non-fatal)', failure);
   });
 });
 

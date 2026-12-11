@@ -11,7 +11,6 @@ import {
   SPEC_ROOT,
   TASK_ESTIMATES,
   type TaskEstimate,
-  type TaskSpecSummary,
   type TaskStatus,
 } from '@ptah-extension/shared';
 import { TasksStore } from '../services/tasks-store.service';
@@ -113,6 +112,7 @@ import {
         (reindex)="store.reindex()"
         (generateRegistry)="store.generateRegistry()"
         (openSweep)="openSweep()"
+        (openHygiene)="store.planHygiene()"
         (openExclusions)="openExclusions()"
         (createTask)="openCreate()"
       />
@@ -173,8 +173,9 @@ import {
 
       <!-- Saved views + filter. Rendered whenever the board holds anything:
            hiding it once a filter empties the board would remove the only
-           control that can undo that (FR-C1.3). -->
-      @if (store.totalIndexed() > 0) {
+           control that can undo that (FR-C1.3). Archived rows count too: an
+           all-archived board still needs the "Show archived" toggle. -->
+      @if (store.totalIndexed() > 0 || store.archivedCount() > 0) {
         <!-- Hidden (not destroyed) under an open task, so its drafts and open
              menus survive Back. -->
         <div
@@ -328,6 +329,8 @@ import {
             [knownTaskIds]="knownTaskIds()"
             [busy]="writing()"
             [starting]="detailStarting()"
+            [isSibling]="store.selectedTaskIsSibling()"
+            [worktree]="store.selectedTaskSnapshot()?.target.worktree ?? undefined"
             [loading]="store.detailLoading()"
             [openDocument]="store.openDocument()"
             [documentContent]="store.documentContent()"
@@ -389,12 +392,22 @@ import {
       [sweep]="store.sweep()"
       [sweepDays]="sweepDays"
       [sweeping]="store.sweeping()"
+      [hygiene]="store.hygiene()"
       [exclusionsOpen]="exclusionsOpen()"
       [excludedCount]="store.excludedCount()"
       [excludedFolders]="store.excludedFolders()"
       [namesUnavailable]="store.excludedNamesUnavailable()"
+      [prSkipCounts]="store.prScanStatus()?.skipped ?? null"
+      [prLastScanAt]="store.prScanStatus()?.lastScanAt ?? null"
+      [prScanError]="store.prScanError()"
+      [prScanPending]="store.prScanPending()"
       (sweepClosed)="store.clearSweep()"
       (sweepConfirmed)="confirmSweep()"
+      (hygieneClosed)="store.closeHygiene()"
+      (hygieneApplied)="store.applyHygiene($event)"
+      (hygieneUndo)="store.undoHygiene($event)"
+      (hygieneDiff)="store.hygieneDiff($event)"
+      (hygieneRescan)="store.planHygiene()"
       (exclusionsClosed)="closeExclusions()"
     />
   `,
@@ -422,19 +435,7 @@ export class TasksViewComponent {
     return null;
   });
 
-  /** A task can open over the lanes, or over a filtered-empty board. */
-  protected readonly detailAllowed = computed(() => {
-    const state = this.boardState();
-    return state === null || state === 'filtered-empty';
-  });
-
-  /**
-   * An open task replaces the view bar, status rail and board with the
-   * full-page detail, in Kanban and list mode alike.
-   */
-  protected readonly detailOpen = computed(
-    () => this.store.selectedTaskId() !== null && this.detailAllowed(),
-  );
+  protected readonly detailOpen = this.store.detailPageVisible;
 
   /** The open task is launching from the detail header's Start in chat. */
   protected readonly detailStarting = computed(() => {
@@ -454,15 +455,15 @@ export class TasksViewComponent {
   protected readonly viewRenameDraft = signal('');
 
   /**
-   * The task the detail panel is open on, from the loaded board. The palette's
-   * selection-scoped actions need its CURRENT labels and status, and
-   * `store.taskDetail()` is a separate fetch that lags the board.
+   * The ONE task copy and captured checkout target currently displayed by the
+   * detail panel, or `null` when no detail is open. Selection-scoped palette
+   * commands build their displayed state, computed patch, label precondition
+   * and write destination from this single snapshot — never from a promoted
+   * board winner.
    */
-  private readonly selectedTask = computed<TaskSpecSummary | null>(() => {
-    const id = this.store.selectedTaskId();
-    if (id === null) return null;
-    return this.store.allTasks().find((task) => task.id === id) ?? null;
-  });
+  private readonly selectedTaskSnapshot = computed(() =>
+    this.detailOpen() ? this.store.selectedTaskSnapshot() : null,
+  );
 
   /** Estimates actually in use, so the palette offers no empty facet. */
   private readonly estimatesInUse = computed<readonly TaskEstimate[]>(() => {
@@ -475,21 +476,23 @@ export class TasksViewComponent {
    * the SAME `canWriteSpecs` signal as the header, so the keyboard entry point
    * cannot reach a write the header has closed off.
    */
-  protected readonly paletteEntries = computed(() =>
-    buildPaletteEntries({
+  protected readonly paletteEntries = computed(() => {
+    const selected = this.selectedTaskSnapshot();
+    return buildPaletteEntries({
       tasks: this.store.allTasks(),
       views: this.views.views(),
       filter: this.store.filter(),
       knownLabels: this.store.knownLabels(),
       knownExecutors: this.store.knownExecutors(),
       estimatesInUse: this.estimatesInUse(),
-      selectedTask: this.selectedTask(),
+      selectedTask: selected?.task ?? null,
+      selectedTaskTarget: selected?.target ?? null,
       selectionCount: this.store.selectionCount(),
       excludedCount: this.store.excludedCount(),
       busy: this.store.busy() || this.store.loading(),
       canWriteSpecs: this.store.canWriteSpecs(),
-    }),
-  );
+    });
+  });
 
   /** Up while there is a selection, a pending confirmation or a run. */
   protected readonly bulkBarVisible = computed(
@@ -547,10 +550,12 @@ export class TasksViewComponent {
 
   protected openExclusions(): void {
     this.exclusionsOpen.set(true);
+    void this.store.loadPrScanStatus();
   }
 
   protected closeExclusions(): void {
     this.exclusionsOpen.set(false);
+    this.store.releasePrScanStatus();
   }
 
   protected openPalette(): void {
@@ -599,12 +604,21 @@ export class TasksViewComponent {
         void this.views.applyView(action.viewId);
         return;
       case 'setStatus':
-        void this.store.updateStatus(action.taskId, action.status);
+        void this.store.updateStatus(
+          action.taskId,
+          action.status,
+          action.target === undefined ? undefined : { target: action.target },
+        );
         return;
       case 'setLabels':
-        void this.store.applyMetadata(action.taskId, {
-          labels: [...action.labels],
-        });
+        void this.store.applyMetadata(
+          action.taskId,
+          { labels: [...action.labels] },
+          {
+            ...(action.target === undefined ? {} : { target: action.target }),
+            expectLabels: [...action.expectLabels],
+          },
+        );
         return;
       case 'bulkSetStatus':
         // Through the confirmation gate, never straight to the bulk write.

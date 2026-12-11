@@ -920,7 +920,7 @@ export function buildAgentSpawnTool({
         },
         route: {
           type: 'object',
-          description: 'Route identity returned by ptah_route_decide.',
+          description: 'Route identity: copy `do.args.route` from a ptah_route_decide card.',
           properties: {
             routeId: {
               type: 'string',
@@ -1079,12 +1079,14 @@ export function buildAgentMessageTool(): MCPToolDefinition {
           type: 'string',
           enum: ['queue', 'now', 'steer'],
           description:
-            'queue (default) waits for the next turn; now requests immediate delivery; steer requires live steering.',
+            'queue (default) waits for the next turn; now requests immediate delivery; steer requires live steering. ' +
+            'A lane writing a declared deliverable (Kimi, Antigravity, Grok interrupt-only lanes) is never interrupted: now queues until its turn ends.',
         },
         allowPartialTurnLoss: {
           type: 'boolean',
           description:
-            'Confirm loss of partial turn work when immediate delivery requires interrupt and resume.',
+            'Confirm loss of partial turn work when immediate delivery requires interrupt and resume. ' +
+            'A lane writing a declared deliverable queues anyway; this flag cannot interrupt it.',
         },
         idempotencyKey: {
           type: 'string',

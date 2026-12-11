@@ -3,6 +3,8 @@ import type { UsageSourceStatus } from '@ptah-extension/shared';
 export interface UsageContribution {
   readonly key: string;
   readonly timestampMs: number;
+  /** File modification time used for reporting when the prompt had no timestamp. */
+  readonly timestampFromFile?: true;
   readonly providerId: string;
   readonly modelId: string;
   readonly inputUncachedTokens: number;
@@ -14,6 +16,8 @@ export interface UsageContribution {
   readonly sourceId: string;
   readonly sessionId?: string;
   readonly nativePromptId?: string;
+  /** Kimi's last turn usage record can precede its disk completion marker. */
+  readonly kimiUsageRecordedAtMs?: number;
   readonly sessionTitle?: string;
   readonly subagentId?: string;
   readonly modelProviderId?: string;

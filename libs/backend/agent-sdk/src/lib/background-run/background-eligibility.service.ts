@@ -47,7 +47,7 @@ export interface BackgroundEligibilityFactsPort {
 export interface BackgroundEligibilityTargetPort {
   resolveInheritedTarget(
     ...args: Parameters<IBackgroundTargetResolver['resolveWorkspaceTarget']>
-  ): Promise<Pick<BackgroundRunTarget, 'providerId' | 'model' | 'modelSource'> | null>;
+  ): Promise<(Pick<BackgroundRunTarget, 'providerId' | 'model' | 'modelSource'> & Pick<InheritedBackgroundTarget, 'rejectedModel'>) | null>;
 }
 
 export interface BackgroundEligibilityDecisionOptions {
@@ -219,6 +219,7 @@ export class BackgroundEligibilityService {
         providerId: target.providerId,
         model: target.model || null,
         modelSource: target.modelSource === 'pinned' ? 'pin' : target.modelSource,
+        ...(target.rejectedModel && { rejectedModel: target.rejectedModel }),
       };
     } catch {
       // degradation-audit: optional-capability - the inherited target is display data;

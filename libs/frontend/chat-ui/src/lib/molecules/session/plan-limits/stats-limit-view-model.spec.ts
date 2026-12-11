@@ -451,6 +451,7 @@ describe('buildStatsLimitViewModel', () => {
         'planTiles',
         'providerLimits',
         'sessionProviderAccountId',
+        'sessionProviderCard',
         'sessionProviderLabel',
         'subtotal',
       ]);
@@ -703,6 +704,27 @@ describe('buildStatsLimitViewModel', () => {
       expect(vm.planTiles[1].chip?.text).toBe('Aged');
       expect(vm.planTiles[2].resetLine).toBe('retry delay, not a plan reset');
       expect(vm.planTiles[2].sourceChips).toEqual(['From error']);
+    });
+
+    it.each([
+      ['with windows', [planWindow()]],
+      ['without windows', []],
+    ])('keeps the stale "refresh failed" status and the cooldown in the dense card notice %s', (_label, windows) => {
+      const vm = buildStatsLimitViewModel(
+        input({
+          owners: [
+            snapshot(CLAUDE_A, {
+              status: 'stale',
+              staleSince: NOW - 47 * MIN,
+              windows,
+              cooldown: { until: NOW + 14 * MIN, observedAt: NOW - MIN },
+            }),
+          ],
+        }),
+      );
+      const notice = vm.sessionProviderCard?.notice ?? '';
+      expect(notice).toContain('Stale: cached data · refresh failed today 11:13 UTC');
+      expect(notice).toContain('Cooldown: until today 12:14 UTC');
     });
 
     it('keeps the owner suffix separate from the truncating caption lead', () => {

@@ -52,6 +52,8 @@ export type McpRequestAuth =
       readonly binding: McpCallerBinding;
       readonly legacy: boolean;
       readonly externalOwner?: ExternalOwnerKey;
+      /** Nonsecret issue identity for correlating an HTTP request with one opening. */
+      readonly credentialSubject?: string;
     }
   | { readonly ok: false; readonly failure: McpAuthFailure };
 

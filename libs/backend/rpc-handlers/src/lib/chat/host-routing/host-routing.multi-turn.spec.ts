@@ -35,7 +35,7 @@ import {
   REMINDER_PHASES,
   type LaneRoutingLogger,
   type RouteCandidateSource,
-  type RouteDecideResult,
+  type RouteDecideOutput,
   type ScopeAssessment,
   type ScopeConversation,
 } from '@ptah-extension/lane-routing';
@@ -155,7 +155,7 @@ function harness() {
     async (
       _args: unknown,
       _source: RouteCandidateSource,
-    ): Promise<RouteDecideResult> => PREFLIGHT,
+    ): Promise<RouteDecideOutput> => PREFLIGHT,
   );
   const agent = {
     list: async (): Promise<CliDetectionResult[]> => [
@@ -298,5 +298,86 @@ describe('host routing multi-turn acceptance', () => {
     expect(h.assess).not.toHaveBeenCalled();
     expect(h.decide).not.toHaveBeenCalled();
     expect(h.queue.take(SDK)).toBeNull();
+  });
+});
+
+describe('host routing roster TTL (issue #1734)', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  async function routeFirstScope(h: ReturnType<typeof harness>) {
+    h.answers.push(answer('yes', 'continuation', 'no'));
+    h.coordinator.admitUserTurn({ tabId: TAB, sessionId: null, prompt: TURN_1 });
+    h.resolveSession();
+    await flush();
+    expect(h.decide).toHaveBeenCalledTimes(1);
+  }
+
+  it('keeps the delivered roster inside 60 s', async () => {
+    const h = harness();
+    await routeFirstScope(h);
+    h.answers.push(answer('yes', 'continuation', 'no'));
+    h.coordinator.admitUserTurn({ tabId: TAB, sessionId: SDK, prompt: TURN_2 });
+    await flush();
+    expect(h.decide).toHaveBeenCalledTimes(1);
+  });
+
+  it('ranks the roster again for a settled turn after 60 s', async () => {
+    const h = harness();
+    await routeFirstScope(h);
+    const base = Date.now();
+    jest.spyOn(Date, 'now').mockReturnValue(base + 61_000);
+    h.answers.push(answer('yes', 'continuation', 'no'));
+    h.coordinator.admitUserTurn({ tabId: TAB, sessionId: SDK, prompt: TURN_2 });
+    await flush();
+    expect(h.decide).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a failed refresh on the next settled turn and never nudges a routed scope', async () => {
+    const h = harness();
+    await routeFirstScope(h);
+    h.queue.take(SDK);
+    const base = Date.now();
+    const now = jest.spyOn(Date, 'now').mockReturnValue(base + 61_000);
+    h.decide.mockRejectedValueOnce(new Error('transient'));
+    h.answers.push(answer('yes', 'continuation', 'no'));
+    h.coordinator.admitUserTurn({ tabId: TAB, sessionId: SDK, prompt: TURN_2 });
+    await flush();
+    expect(h.decide).toHaveBeenCalledTimes(2);
+
+    now.mockReturnValue(base + 200_000);
+    h.answers.push(answer('yes', 'continuation', 'no'));
+    h.coordinator.admitUserTurn({ tabId: TAB, sessionId: SDK, prompt: TURN_2 });
+    await flush();
+    expect(h.decide).toHaveBeenCalledTimes(3);
+
+    h.queue.take(SDK);
+    h.answers.push(answer('no', 'continuation', 'no'));
+    h.coordinator.admitUserTurn({ tabId: TAB, sessionId: SDK, prompt: TURN_2 });
+    await flush();
+    expect(h.queue.take(SDK)).toBeNull();
+  });
+
+  it('throttles refresh retries to one per roster TTL after a failed refresh', async () => {
+    const h = harness();
+    await routeFirstScope(h);
+    const base = Date.now();
+    const now = jest.spyOn(Date, 'now').mockReturnValue(base + 61_000);
+    h.decide.mockRejectedValueOnce(new Error('outage'));
+    h.answers.push(answer('yes', 'continuation', 'no'));
+    h.coordinator.admitUserTurn({ tabId: TAB, sessionId: SDK, prompt: TURN_2 });
+    await flush();
+    expect(h.decide).toHaveBeenCalledTimes(2);
+
+    now.mockReturnValue(base + 90_000);
+    h.answers.push(answer('yes', 'continuation', 'no'));
+    h.coordinator.admitUserTurn({ tabId: TAB, sessionId: SDK, prompt: TURN_2 });
+    await flush();
+    expect(h.decide).toHaveBeenCalledTimes(2);
+
+    now.mockReturnValue(base + 122_000);
+    h.answers.push(answer('yes', 'continuation', 'no'));
+    h.coordinator.admitUserTurn({ tabId: TAB, sessionId: SDK, prompt: TURN_2 });
+    await flush();
+    expect(h.decide).toHaveBeenCalledTimes(3);
   });
 });

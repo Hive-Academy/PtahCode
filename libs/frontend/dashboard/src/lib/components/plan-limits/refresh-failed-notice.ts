@@ -1,8 +1,8 @@
 import {
+  formatElapsed,
   windowObservedAt,
   type PlanLimitsSnapshot,
 } from '@ptah-extension/shared';
-import { formatElapsed } from './format-elapsed';
 
 /**
  * Notice for a failed refresh that still has earlier readings. The age is

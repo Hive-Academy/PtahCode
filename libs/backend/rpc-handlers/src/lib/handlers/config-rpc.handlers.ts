@@ -37,6 +37,7 @@ import {
   ProviderModelsService,
 } from '@ptah-extension/auth-providers';
 import type { ModelResolver } from '@ptah-extension/auth-providers';
+import type { ActiveAuthEnvView } from '@ptah-extension/auth-providers-tokens';
 import {
   ConfigModelSwitchParams,
   ConfigModelSwitchResult,
@@ -74,18 +75,6 @@ import { configRuntimeControls } from './config-runtime-controls';
 import { isTierAlias, savedModelOption } from './config-saved-model-option';
 import { modelPickerGroups } from './model-picker-groups';
 import { providerSessionModelOptions } from './config-provider-session-models';
-
-/**
- * Copy of an auth env taken for one `config:models-list` request.
- *
- * `ModelResolver` reads the shared `SDK_AUTH_ENV` object when no override is
- * passed, and that object is mutated when the active provider changes. A
- * shallow copy keeps the values from the moment of the request. The object
- * is a flat map of strings, so the copy does not share later writes.
- */
-function snapshotAuthEnv(env: AuthEnv): AuthEnv {
-  return { ...env };
-}
 
 /**
  * RPC handlers for configuration operations
@@ -131,8 +120,8 @@ export class ConfigRpcHandlers {
     private readonly runtimeControls: SessionRuntimeControls | null = null,
     @inject(SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER, { isOptional: true })
     private readonly scopeResolver: WorkspaceScopeResolver | null = null,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV, { isOptional: true })
-    private readonly authEnv: AuthEnv | null = null,
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW)
+    private readonly activeAuthView: ActiveAuthEnvView,
     @inject(SDK_TOKENS.ROUTING_AGENT_ADAPTER, { isOptional: true })
     private readonly nativePermissions: {
       getPermissionLevel(id: string): PermissionLevel | undefined;
@@ -781,9 +770,14 @@ export class ConfigRpcHandlers {
     };
   }
 
-  /** Shallow copy of the shared auth env `ModelResolver` defaults to. */
+  /**
+   * The ACTIVE provider's published env for one `config:models-list` request:
+   * the same entry `ModelResolver` defaults to. Read once per request so every
+   * resolution in the reply uses one snapshot. No published entry (before the
+   * first configure) is `{}`, the empty env the shared carrier held then.
+   */
   private snapshotSharedAuthEnv(): AuthEnv {
-    return snapshotAuthEnv(this.authEnv ?? {});
+    return { ...(this.activeAuthView.active() ?? {}) };
   }
 
   /**

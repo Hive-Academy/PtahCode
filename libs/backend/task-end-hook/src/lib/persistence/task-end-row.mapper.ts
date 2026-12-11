@@ -47,6 +47,12 @@ export interface TransitionFields {
   readonly toStatus: TaskStatus;
   readonly source: TaskEndTriggerSource | 'baseline';
   readonly seenRoot: string;
+  /**
+   * Why no run was created: `baseline`, `hook-disabled`, or `retired` for a
+   * retirement-marked terminal entry (TASK_2026_2412 0e.6). The stored union
+   * derives from `TASK_END_NO_RUN_REASONS`, so the widened CHECK in migration
+   * 0094 and this field agree by type.
+   */
   readonly noRunReason: TaskEndStoredNoRunReason | null;
 }
 

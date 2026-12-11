@@ -50,6 +50,8 @@ import {
   createAcpSession,
   toAcpPromptContent,
 } from '@ptah-extension/acp-runtime';
+import { closeSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import type {
   AcpAvailableCommand,
   AcpPromptError,
@@ -58,6 +60,7 @@ import type {
   AcpVendorProfile,
 } from '@ptah-extension/acp-runtime';
 import type { IProcessSpawner } from '@ptah-extension/platform-core';
+import { resolveHarnessWorkspaceRoot } from '@ptah-extension/harness-sync';
 import {
   createFlatStreamProjector,
   projectToCliSegments,
@@ -93,6 +96,109 @@ import {
 } from './lane-acp-spawn';
 import { buildLaneMcpAttachments } from './lane-mcp-attachments';
 import { laneStderrLine } from './lane-stderr-redaction';
+
+/** Upper bound of the guidance Grok's first prompt carries, in bytes. */
+const GROK_GUIDANCE_MAX_BYTES = 16_384;
+
+/** The file-identity fields of an `lstat`/`fstat` result. */
+export interface FileIdentity {
+  readonly dev: number;
+  readonly ino: number;
+  readonly size: number;
+  readonly mtimeMs: number;
+}
+
+/**
+ * Whether two stat results describe the same file. Device and inode decide.
+ * Some Windows file systems report inode 0; when both inodes are 0 the inode
+ * says nothing, so size and modification time must also match.
+ */
+export function isSameFile(a: FileIdentity, b: FileIdentity): boolean {
+  if (a.dev !== b.dev || a.ino !== b.ino) return false;
+  if (a.ino === 0) return a.size === b.size && a.mtimeMs === b.mtimeMs;
+  return true;
+}
+
+/**
+ * Reads at most `maxBytes` of a regular AGENTS.md. A symlink or a non-regular
+ * entry (FIFO, device, directory) is skipped: its target may sit outside the
+ * workspace and would otherwise be sent to the provider.
+ */
+function readBoundedGuidanceFile(
+  path: string,
+  maxBytes: number,
+  logger?: Logger,
+): string | undefined {
+  const entry = lstatSync(path, { throwIfNoEntry: false });
+  if (!entry) return undefined;
+  if (!entry.isFile()) {
+    logger?.warn('[AcpSessionHandle] Skipped Grok workspace guidance that is not a regular file', {
+      path,
+      symlink: entry.isSymbolicLink(),
+    });
+    return undefined;
+  }
+  const fd = openSync(path, 'r');
+  try {
+    // The entry may have been swapped between lstat and open (e.g. for a
+    // symlink, which openSync follows), so the opened file must be the one
+    // that passed the lstat check.
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || !isSameFile(entry, opened)) {
+      logger?.warn('[AcpSessionHandle] Skipped Grok workspace guidance that changed while opened', {
+        path,
+      });
+      return undefined;
+    }
+    const buffer = Buffer.alloc(maxBytes);
+    let length = 0;
+    while (length < maxBytes) {
+      const read = readSync(fd, buffer, length, maxBytes - length, null);
+      if (read === 0) break;
+      length += read;
+    }
+    return buffer.subarray(0, length).toString('utf8');
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Grok does not load the workspace AGENTS.md that Codex and Claude receive natively. */
+function grokWorkspaceGuidance(cwd: string, logger?: Logger): string | undefined {
+  const root = resolveHarnessWorkspaceRoot(cwd);
+  const guidance: string[] = [];
+  const directories: string[] = [];
+  let directory = resolve(cwd);
+  while (true) {
+    directories.push(directory);
+    if (directory === root) break;
+    const parent = dirname(directory);
+    if (parent === directory) break;
+    directory = parent;
+  }
+  // Spend the budget nearest-first so the most specific guidance survives a
+  // large root file, then emit root-first (general before specific).
+  let budget = GROK_GUIDANCE_MAX_BYTES;
+  for (const directory of directories) {
+    if (budget <= 0) break;
+    try {
+      const content = readBoundedGuidanceFile(join(directory, 'AGENTS.md'), budget, logger)?.trim();
+      if (!content) continue;
+      guidance.unshift(content);
+      // Reserve the `\n\n` separator too, so the joined text stays within the cap.
+      budget -= Buffer.byteLength(content) + 2;
+    } catch (error: unknown) {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') continue;
+      logger?.warn('[AcpSessionHandle] Could not read Grok workspace guidance', {
+        directory,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  if (guidance.length === 0) return undefined;
+  // Keep the first prompt bounded even when a project has large guidance files.
+  return Buffer.from(guidance.join('\n\n')).subarray(0, GROK_GUIDANCE_MAX_BYTES).toString('utf8');
+}
 
 /**
  * The per-turn sections every ACP lane manifest declares (B8, D9, D12).
@@ -301,7 +407,7 @@ export function createProviderSessionLaneHandle(
     profile,
     options: {
       ...options,
-      mcp: buildLaneMcpAttachments(options),
+      mcp: buildLaneMcpAttachments(options, profile.vendor === 'grok' ? 'grok' : undefined),
       attachMethod: 'resume',
       attachFailure: 'new-session',
       promptTimeoutMs: LANE_ACP_PROMPT_TIMEOUT_MS,
@@ -318,7 +424,7 @@ export function createProviderSessionLaneHandle(
     onSessionResolved: sessionResolved.emit,
   });
 
-  /** Wait for the lane's Ptah MCP attachment before the first prompt. */
+  /** Wait for the usable Ptah catalog when the host can observe it. */
   const awaitMcpAttachment = async (): Promise<boolean> => {
     if (
       !options.attachmentProbe ||
@@ -328,9 +434,13 @@ export function createProviderSessionLaneHandle(
     ) {
       return false;
     }
+    const probe = options.attachmentProbe;
+    const catalogObserved = probe.waitForCatalog !== undefined;
+    const waitFor = probe.waitForCatalog ?? probe.waitFor;
     const attachmentWait = new AbortController();
     const attached = await Promise.race([
-      options.attachmentProbe.waitFor(
+      waitFor.call(
+        probe,
         options.agentId,
         options.mcpPort,
         MCP_ATTACHMENT_TIMEOUT_MS,
@@ -348,6 +458,24 @@ export function createProviderSessionLaneHandle(
     ]);
     attachmentWait.abort();
     if (!attached && !session.isClosed() && !abort.signal.aborted) {
+      if (catalogObserved && probe.get(options.agentId, options.mcpPort)) {
+        logger?.warn(
+          '[AcpSessionHandle] Ptah MCP catalog was not confirmed before first prompt',
+          {
+            ...logContext,
+            cause: 'catalog-timeout',
+            agentId: options.agentId,
+            port: options.mcpPort,
+            timeoutMs: MCP_ATTACHMENT_TIMEOUT_MS,
+          },
+        );
+        segment.emit({
+          type: 'info',
+          content:
+            `Ptah MCP connected, but its tool catalog was not confirmed within ${MCP_ATTACHMENT_TIMEOUT_MS / 1000}s; retry Ptah tool discovery and report missing tools.`,
+        });
+        return true;
+      }
       mcpTimedOut = true;
       onMcpTimeout?.();
       logger?.warn(
@@ -481,6 +609,14 @@ export function createProviderSessionLaneHandle(
         // bare messages and keep their dedup.
         {
           ...options,
+          ...(profile.vendor === 'grok' && !setup.restoredContext
+            ? {
+                projectGuidance: [
+                  options.projectGuidance,
+                  grokWorkspaceGuidance(options.workingDirectory, logger),
+                ].filter(Boolean).join('\n\n') || undefined,
+              }
+            : {}),
           mcpToken: mcpConnected ? options.mcpToken : undefined,
           resumeRestoresContext: setup.restoredContext,
           ptahMcpDisplayName: profile.vendor === 'antigravity'

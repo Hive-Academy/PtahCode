@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { ProviderLaneLimitTileComponent } from './provider-lane-limit-tile.component';
+import type { PlanLimitCardVm } from '@ptah-extension/ui';
 import type { PlanLimitTileModel, ProviderLaneLimitModel } from './stats-limit-view-model.types';
 
 function windowTile(label: string, used: number): PlanLimitTileModel {
@@ -90,5 +91,38 @@ describe('ProviderLaneLimitTileComponent', () => {
       expect(root.textContent).toContain(`${kind} status`);
       expect(root.textContent).toContain(`${kind} detail`);
     }
+  });
+  it('keeps credits and local usage below a card-backed session provider, without repeating its notice', () => {
+    TestBed.configureTestingModule({ imports: [ProviderLaneLimitTileComponent] });
+    const fixture = TestBed.createComponent(ProviderLaneLimitTileComponent);
+    const extra = (id: string, kind: PlanLimitTileModel['kind'], value: string): PlanLimitTileModel => ({
+      id, kind, label: id, captionLead: '', caption: '', value, resetLine: '', tone: 'neutral',
+      sourceChips: [], detailLines: [],
+    });
+    const card: PlanLimitCardVm = {
+      id: 'card', providerId: 'codex', title: 'Codex', accountLine: null, accountChip: null,
+      selected: true, status: null, sourceBadge: null, pools: [], usageOnly: null,
+      notice: 'Limit hit - window unknown', updatedText: null, updatedTitle: null, details: [],
+      action: null, wide: false,
+    };
+    fixture.componentRef.setInput('provider', {
+      id: 'session-provider', label: 'Codex', ownerState: 'single', message: '', ownerDetails: [], card,
+      windows: [
+        windowTile('5-hour', 50),
+        extra('plan-allowance:codex#a:default:credits', 'status', '$12.50 credits'),
+        extra('plan-local:codex#a', 'local-usage', '1.2M tokens'),
+        extra('plan-evidence:codex#a', 'evidence', 'Limit hit'),
+      ],
+    } satisfies ProviderLaneLimitModel);
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    expect(root.querySelector('ptah-plan-limit-card')).not.toBeNull();
+    const tiles = [...root.querySelectorAll('[data-testid="plan-extra-tile"]')];
+    expect(tiles.map(tile => tile.getAttribute('data-tile-id'))).toEqual([
+      'plan-allowance:codex#a:default:credits', 'plan-local:codex#a',
+    ]);
+    expect(root.textContent).toContain('$12.50 credits');
+    expect(root.textContent).toContain('1.2M tokens');
+    expect(root.querySelectorAll('[data-testid="plan-window-row"]')).toHaveLength(0);
   });
 });

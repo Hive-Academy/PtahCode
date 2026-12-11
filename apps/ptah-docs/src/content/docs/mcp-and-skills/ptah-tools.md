@@ -29,6 +29,16 @@ The [built-in MCP server](/mcp-and-skills/built-in-mcp-server/) gives agents a s
 
 Tools to start, watch, message, and stop CLI agent lanes: `ptah_agent_list`, `ptah_agent_spawn`, `ptah_agent_status`, `ptah_agent_read`, `ptah_agent_message`, `ptah_agent_message_status`, `ptah_agent_report`, `ptah_agent_stop`. This group also has `ptah_run_check` and the `ptah_session_*` tools.
 
+`ptah_lane_usage` reports plan usage and a limit verdict for each CLI lane. Use it when `ptah_agent_list` shows a lane as unknown or with no usage source. For each lane it returns:
+
+- the verdict (`confirmed-room`, `near-limit`, `unknown` or `at-limit`) and what the verdict rests on;
+- the plan windows, with their source and age;
+- the owner's limit evidence;
+- recent usage-limit failures, the last stop and recent spend;
+- a suggested action, such as `spawn-ok`, `use-alternative:<lane>` or `wait-until:<time>`. A disabled or missing lane gets `lane-disabled` or `lane-not-installed`. A lane row may also report a `limitWindowKind` (five-hour, weekly, and so on) naming which limit window the block came from, when the provider named one.
+
+A lane with no usage source counts as at its limit after a recent usage-limit failure. The verdict is then marked `error-derived`. Arguments: `lanes` (cli ids, Ptah CLI ids or agent names; omit for all), `refresh` (default `false`), `includeLocalEvidence` (default `true`) and `recentWindowHours` (1 to 72, default 24). `refresh: true` re-reads every usage source and can run a provider CLI probe; the usage readers keep their own pacing and billing guards. Only privileged callers can use the tool. In `execute_code`, `ptah.agent.usage(args)` returns the same report as an object.
+
 The [agent-lanes skill](/mcp-and-skills/skills/#skill-dependencies) defines how the orchestration skills use these tools.
 
 ## Git worktrees

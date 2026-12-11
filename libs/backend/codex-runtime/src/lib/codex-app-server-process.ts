@@ -187,8 +187,8 @@ export class CodexAppServerProcess {
   private readonly unknownNotificationMethods = new Set<string>();
   private failure?: Error;
   private nextId = 0;
-  // A separate sequence lets us recognize late skill replies without keeping expired requests.
-  private lastSkillRequestId = 0;
+  // A separate sequence lets us recognize late optional replies without retaining expired requests.
+  private lastOptionalRequestId = 0;
   private readonly pending = new Map<number, Pending>();
   private readonly approvals = new Map<string | number, Approval>();
   private frameBuffer = Buffer.alloc(OUTBOUND_FRAME_BYTES);
@@ -352,10 +352,13 @@ export class CodexAppServerProcess {
     method: M,
     params: CodexRequestParams<M>,
     timeoutMs = REQUEST_TIMEOUT_MS,
+    options?: { timeoutScope: 'request' },
   ): Promise<CodexRequestResult<M>> {
     this.assertOpen();
     if (!this.ready) throw new Error('Codex process not initialized');
-    const result = await this.sendRequest(method, params, timeoutMs);
+    const result = await this.sendRequest(
+      method, params, timeoutMs, options?.timeoutScope === 'request',
+    );
     try {
       if (method === 'model/list') {
         const raw = z.object({ data: z.array(z.unknown()) }).safeParse(result);
@@ -387,22 +390,24 @@ export class CodexAppServerProcess {
     method: keyof typeof codexRequestSchemas,
     params: unknown,
     timeout: number,
+    requestLocalTimeout = false,
   ): Promise<unknown> {
     this.assertOpen();
     if (this.pending.size >= MAX_PENDING)
       return Promise.reject(new Error('Codex request limit reached'));
-    const id =
-      method === 'skills/list' ? this.lastSkillRequestId - 1 : this.nextId + 1;
+    const optional = requestLocalTimeout || method === 'skills/list';
+    const id = optional ? this.lastOptionalRequestId - 1 : this.nextId + 1;
     // Reject invalid caller input without putting it on the wire or retaining a timer.
     validateCodexFrame({ id, method, params });
-    if (method === 'skills/list') this.lastSkillRequestId = id;
+    if (optional) this.lastOptionalRequestId = id;
     else this.nextId = id;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        // Skill discovery is optional and can time out while a live turn is running.
-        if (method === 'skills/list') {
+        if (optional) {
           this.pending.delete(id);
-          reject(new Error('Codex skill catalog timed out'));
+          reject(new Error(method === 'skills/list'
+            ? 'Codex skill catalog timed out'
+            : 'Codex optional request timed out'));
           return;
         }
         this.fail('Codex request timed out', undefined, method);
@@ -510,16 +515,17 @@ export class CodexAppServerProcess {
       );
       return;
     }
-    const detachedSkillReply =
+    const detachedOptionalReply =
       !pending &&
       typeof id === 'number' &&
+      Number.isInteger(id) &&
       id < 0 &&
-      id >= this.lastSkillRequestId;
+      id >= this.lastOptionalRequestId;
     let frame: CodexProtocolFrame;
     try {
       frame = validateCodexFrame(
         value,
-        detachedSkillReply ? 'skills/list' : pending?.method,
+        detachedOptionalReply ? null : pending?.method,
       );
     } catch (error) {
       // unknownMethod is raised only after envelope validation. Requests and
@@ -545,12 +551,6 @@ export class CodexAppServerProcess {
         }
         return;
       }
-      if (
-        detachedSkillReply &&
-        error instanceof CodexProtocolError &&
-        error.code === 'invalidResult'
-      )
-        return;
       // A known response result is request-local. The validator checks the
       // envelope first, so malformed framing still fails closed in onData.
       if (
@@ -595,7 +595,7 @@ export class CodexAppServerProcess {
       }
       return;
     }
-    if (detachedSkillReply) return;
+    if (detachedOptionalReply) return;
     if (!pending || typeof frame.id !== 'number')
       throw new Error('Unknown response');
     clearTimeout(pending.timer);

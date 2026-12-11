@@ -66,21 +66,21 @@ The orchestrator owns every user checkpoint:
 
 ## How the router decides
 
-The `ptah_route_decide` tool assigns each phase to an executor. It scores every candidate, ranks them, and returns one row per phase. Every candidate is `chosen`, `ranked`, `pruned` from the offer, or `excluded` with a named rule. A row never hides its math.
+The `ptah_route_decide` tool assigns each phase to an executor. It scores every candidate and ranks them. By default the `gate-0.1` stage returns a compact Decision Brief: one card per phase with the executor to run (`do`), a one-sentence `why`, a `confidence` band, `fallbacks`, `warnings`, and the data to report the outcome. The brief also lists `unavailable` executors, the `lanes` ledger, and when to decide again (`expiresAt`, `refreshIf`). Pass `detail: 'trace'` to get the full math: each card then nests its roster row as `trace`, and the result adds `overallSource`, `overallConfidence`, `excluded` and `reasons`. In a trace every candidate is `chosen`, `ranked`, `pruned` from the offer, or `excluded` with a named rule. A row never hides its math, unless the trace does not fit the tool-result budget. Then the router first shortens each row to the chosen candidate and its strongest alternative, then drops more candidates, and as a last step removes every trace row. A row's `traceOmitted` counts the candidates it dropped. A top-level `traceOmitted` counts the phases whose whole trace was removed, together with `overallSource`, `overallConfidence`, `excluded` and `reasons`. Either field means the audit is incomplete; request fewer phases to get the full math.
 
 ### Scoring
 
 The router adds score parts into one total:
 
 ```
-total = prior + learned + preference + limit + (override if present, else 0)
+total = prior + learned + exploration + preference + limit + (override if present, else 0)
 ```
 
 | Part          | Meaning                             | Value                                                                  |
 | ------------- | ----------------------------------- | ---------------------------------------------------------------------- |
 | `prior`       | Matrix cell score                   | User value, else seed value, else `50`                                 |
 | `learned`     | Local outcome delta, capped         | Local value minus `prior`, capped at `+15`/`-15`                       |
-| `exploration` | Bonus for an untested cell          | `+5` when no user value and fewer than 3 runs. It is part of `learned` |
+| `exploration` | Bonus for an untested cell          | `+5` when no user value and fewer than 3 runs. It is its own part, outside `learned`. On an exploration turn the phase keeps the exploit pair's total, so the part also adds the exploit total minus the explored pair's own total; the value can then differ from `+5` and can be negative |
 | `preference`  | Boost from a matched `prefer` entry | `+12`, `+8`, `+4`, `+2` for rank 1, 2, 3, 4+                           |
 | `limit`       | Lane limit state                    | `confirmed-room` `0`, `unknown` `-5`, `near-limit` `-10`               |
 
@@ -94,7 +94,7 @@ Preference sources have an order. A routing rule wins over the call. The call wi
 
 ### Explanations and candidate traces
 
-Each chosen row explains the choice in one sentence. The sentence names the executor, the model, the total with its score parts, the runner-up with the gap, the deciding factor, the preferences, the policy, and the limit state. The `reason` field ends with the policy clause. The following example shows one chosen row.
+In a `detail: 'trace'` result, each card's `trace` row explains the choice in one sentence. The sentence names the executor, the model, the total with its score parts, the runner-up with the gap, the deciding factor, the preferences, the policy, and the limit state. The `reason` field ends with the policy clause. The following example shows one `trace` row.
 
 ```json
 {
@@ -112,13 +112,13 @@ Each chosen row explains the choice in one sentence. The sentence names the exec
   "fallbackCause": null,
   "modelProposal": null,
   "reason": "phase review; executor lane codex; model lane-default; score 50; no profile; limit state unknown; rotation did not change the choice; preference did not change the choice; model probability not applicable; fallback cause none; only eligible candidate; policy R2; tier opus, effort high, shape review, weight unset",
-  "explanation": "Selected codex (model lane-default) with total 50 [prior 50 (neutral), learned +5 (exploration +5, n=0), preference +0, limit -5] with no eligible alternative, decided by score, no preferences active, policy R2 kind=review weight omitted, opus/high, limit unknown (age unknown).",
+  "explanation": "Selected codex (model lane-default) with total 50 [prior 50 (neutral), learned +0 (n=0), exploration +5, preference +0, limit -5] with no eligible alternative, decided by score, no preferences active, policy R2 kind=review weight omitted, opus/high, limit unknown (age unknown).",
   "candidates": [
     {
       "candidate": "codex",
       "displayName": "codex",
       "total": 50,
-      "parts": { "prior": 50, "learned": 5, "preference": 0, "limit": -5, "priorSource": "neutral", "exploration": 5, "sampleCount": 0 },
+      "parts": { "prior": 50, "learned": 0, "preference": 0, "limit": -5, "priorSource": "neutral", "exploration": 5, "sampleCount": 0 },
       "disposition": "chosen",
       "modelListStatus": "ok"
     }
@@ -154,7 +154,7 @@ Two more settings shape the decision model. `agentOrchestration.decisionModelPre
 
 ### Deadline and fallback causes
 
-The tool measures the deadline from entry. The `gate-0.1` stage has 8 seconds and `pre-flight` has 4 seconds. The router reserves 250 ms to return the result. Gate phases that run out of model time use deterministic ranking. If the deadline expires during compaction, the tool makes one final size check on the legacy roster shape.
+The tool measures the deadline from entry. The `gate-0.1` stage has 8 seconds and `pre-flight` has 4 seconds. The router reserves 250 ms to return the result. Gate phases that run out of model time use deterministic ranking. If the deadline expires during compaction, a `detail:'trace'` result drops its traces at once and reports how many in `traceOmitted`. A default brief is never cut in that step.
 
 A System One lane-choice request takes at most two questions. The router ranks the remaining phases and marks them `question-cap`. When a prefill rate is known, the router estimates the cost from the prompt size and the prefill rate. It skips the call with `deadline` when the estimate exceeds the smaller of the remaining route budget and the target timeout. Each target takes one router request at a time. An overlapping request returns `model-busy`. For a local daemon target, the router requires a positive residency probe. A model that is unloaded or of unknown residency, including after a failed probe, returns `model-cold`.
 

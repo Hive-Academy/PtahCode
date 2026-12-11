@@ -34,6 +34,7 @@ import type {
   SessionLifecycleManager,
 } from './session-lifecycle-manager';
 import { recordAbortSafely } from './session-lifecycle/false-cancellation-guard';
+import type { SDKMessageOrigin } from '../types/sdk-types/claude-sdk.types';
 
 /** DI token for SubagentMessageDispatcher */
 export const SUBAGENT_DISPATCHER_TOKEN = Symbol.for(
@@ -47,20 +48,45 @@ export const SUBAGENT_DISPATCHER_TOKEN = Symbol.for(
  */
 const sessionPushLocks = new Map<string, Promise<void>>();
 
+type ActiveSession = NonNullable<ReturnType<SessionLifecycleManager['find']>>;
+type PeerOrigin = Extract<SDKMessageOrigin, { kind: 'peer' }>;
+const MAX_PARENT_PEER_ECHOES = 64;
+// A null entry remembers a rendered UUID in case the transport echoes it again.
+type ParentPeerEchoes = Map<string, PeerOrigin | null>;
+const parentPeerEchoes = new WeakMap<ActiveSession, ParentPeerEchoes>();
+
+/** Direct pushes bypass the lifecycle queue. Match their echoes by SDK UUID. */
+export function takeParentPeerEcho(
+  session: ActiveSession | null | undefined,
+  uuid: string | undefined,
+): PeerOrigin | null | undefined {
+  if (!session || !uuid) return undefined;
+  const pending = parentPeerEchoes.get(session);
+  const origin = pending?.get(uuid);
+  if (origin) pending?.set(uuid, null);
+  return origin;
+}
+
 /**
  * Upper bound on a single `streamInput` push toward a running session.
  *
- * `streamInput` resolves only when the CLI reads the message off its input
- * channel. A session whose transport is stalled never reads, so the push simply
- * never settles: on 2026-08-31 the `subagent:send-message` RPC handler blocked
- * for 180 018 ms and settled only when a session abort closed the transport.
- * The renderer had already surfaced `RPC timeout: subagent:send-message` to the
- * user.
+ * The promise `Query.streamInput()` returns is NOT a delivery receipt. After
+ * writing the last message of its input stream the SDK awaits
+ * `waitForRunEnd()` whenever the query `hasBidirectionalNeeds()` — true for
+ * every Ptah session, which always passes `canUseTool`, hooks and SDK MCP
+ * servers — and the run ends only when the CLI reports `idle` after a
+ * `result`. So the promise cannot settle while the parent turn is still
+ * running, which is exactly when a user steers a running subagent. Waiting on
+ * it reported `SEND_TIMEOUT` for sends that had already been delivered:
+ * on 2026-12-06 a steer written to the CLI at 18:53:52 was relayed by the
+ * coordinator at 18:53:57 and answered at 18:54:00, and the handler still
+ * failed at 18:54:01 (TASK_2026_2419).
  *
- * The push is bounded here because the RPC caller cannot wait for the session
- * watchdog — that watchdog measures stream silence in minutes, while the RPC
- * boundary must answer in seconds. A bounded push turns a hung handler into a
- * typed `SEND_TIMEOUT` the UI can render.
+ * {@link SubagentMessageDispatcher} therefore waits for the SDK to *read* the
+ * message instead (see `pushUserMessage`), and this bound only covers a
+ * transport that never reads at all. It stays because the RPC caller cannot
+ * wait for the session watchdog — that watchdog measures stream silence in
+ * minutes, while the RPC boundary must answer in seconds.
  */
 export const SUBAGENT_SEND_TIMEOUT_MS = 10_000;
 
@@ -174,7 +200,7 @@ export class SubagentMessageDispatcher {
       textLength: text.length,
     });
     this.sessionLifecycle.recordSubagentSteering(session);
-    await this.pushUserMessage(sessionId, query, content, 'human');
+    await this.pushUserMessage(sessionId, query, content, { kind: 'human' });
   }
 
   /**
@@ -187,7 +213,11 @@ export class SubagentMessageDispatcher {
    *   not active, `SEND_TIMEOUT` when the session does not read its input in
    *   time, `SESSION_ENDED` when the push fails.
    */
-  async pushParentMessage(sessionId: string, content: string): Promise<void> {
+  async pushParentMessage(
+    sessionId: string,
+    content: string,
+    origin: SDKMessageOrigin = { kind: 'coordinator' },
+  ): Promise<void> {
     const session = this.sessionLifecycle.find(sessionId);
     if (!session?.query) {
       throw new RpcUserError(
@@ -199,35 +229,97 @@ export class SubagentMessageDispatcher {
       sessionId,
       contentLength: content.length,
     });
-    await this.pushUserMessage(sessionId, session.query, content, 'coordinator');
+    await this.pushUserMessage(
+      sessionId,
+      session.query,
+      content,
+      origin,
+      session,
+    );
   }
 
-  /** Stream one user turn to `query` inside the session's ordering lock, bounded by the send timeout. */
+  /**
+   * Stream one user turn to `query` inside the session's ordering lock.
+   *
+   * Resolves when the SDK has read the message off the input stream — which
+   * it does only after writing it to the CLI's stdin — and not when
+   * `streamInput()` settles, because that waits for the run to end. The input
+   * stream is deliberately left open so the SDK never closes stdin behind the
+   * session's own input channel (see `single()` below).
+   */
   private async pushUserMessage(
     sessionId: string,
     query: Pick<Query, 'streamInput'>,
     content: string,
-    origin: 'human' | 'coordinator',
+    origin: SDKMessageOrigin,
+    parentSession?: ActiveSession,
   ): Promise<void> {
     await serialisedPush(sessionId, async () => {
+      const uuid = randomUUID();
       const msg: SDKUserMessage = {
         type: 'user',
         message: { role: 'user', content },
         parent_tool_use_id: null,
-        origin: { kind: origin },
-        ...(origin === 'coordinator' ? { priority: 'later' as const } : {}),
+        origin,
+        ...(parentSession ? { priority: 'later' as const } : {}),
         shouldQuery: true,
-        uuid: randomUUID(),
+        uuid,
         session_id: sessionId,
         timestamp: new Date().toISOString(),
       } as SDKUserMessage;
+      let pending: ParentPeerEchoes | undefined;
+      if (parentSession && origin.kind === 'peer') {
+        pending = parentPeerEchoes.get(parentSession) ?? new Map();
+        pending.set(uuid, origin);
+        if (pending.size > MAX_PARENT_PEER_ECHOES) {
+          const oldest = pending.keys().next().value;
+          if (oldest !== undefined) pending.delete(oldest);
+        }
+        parentPeerEchoes.set(parentSession, pending);
+      }
+      let accept: () => void = () => undefined;
+      const accepted = new Promise<void>((resolve) => {
+        accept = resolve;
+      });
       async function* single(): AsyncGenerator<SDKUserMessage> {
         yield msg;
+        // The SDK's `for await` comes back for a next message only after it
+        // has written this one to the CLI's stdin, so resuming here is the
+        // acceptance signal — and the only one available. The promise
+        // `streamInput()` returns waits for the whole run to end instead (see
+        // SUBAGENT_SEND_TIMEOUT_MS).
+        accept();
+        // Never complete. `Query.streamInput` follows a completed input stream
+        // with `transport.endInput()`, which ends the CLI's stdin for good;
+        // `ProcessTransport.write` then SILENTLY drops every later write
+        // ("Dropping write to ended stdin stream"), so the session would go
+        // deaf without an error. The session's own long-lived `streamInput`
+        // over the stream pump owns stdin's lifetime — a side-channel push
+        // must never close it. The parked chain is unreachable once the
+        // session drops its query.
+        await new Promise<never>(() => undefined);
       }
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
+        const push = query.streamInput(single());
+        // The race below settles on `accepted` first in the normal case, so a
+        // transport failure arriving afterwards has no waiter left and would
+        // surface as an unhandled rejection. It is logged rather than dropped:
+        // the push has already been reported as accepted by then, so this is
+        // the only record that the run later failed.
+        void push.catch((error: unknown) => {
+          this.logger.warn(
+            '[SubagentMessageDispatcher] streamInput failed after the message was accepted',
+            {
+              sessionId,
+              uuid,
+              error: error instanceof Error ? error.message : String(error),
+            },
+          );
+        });
         await Promise.race([
-          query.streamInput(single()),
+          accepted,
+          push,
           new Promise<never>((_resolve, reject) => {
             timer = setTimeout(() => {
               reject(
@@ -240,6 +332,10 @@ export class SubagentMessageDispatcher {
           }),
         ]);
       } catch (error: unknown) {
+        // The transport can still accept a timed-out push and echo its UUID.
+        if (!(error instanceof RpcUserError && error.errorCode === 'SEND_TIMEOUT')) {
+          pending?.delete(uuid);
+        }
         // The timeout above is already a typed RpcUserError — re-wrapping it as
         // SESSION_ENDED would report the wrong cause (the session is alive, it
         // just never read its input).

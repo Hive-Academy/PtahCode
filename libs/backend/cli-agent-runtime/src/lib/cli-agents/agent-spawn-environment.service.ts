@@ -54,17 +54,11 @@ import {
   MIN_SDK_IDLE_RELEASE_MS,
 } from './agent-process-manager-helpers';
 
-import type { LaneBudgetThresholds } from './lane-budget-guard';
 import { CLI_AGENT_RUNTIME_TOKENS } from '../di/tokens';
 
 export interface IAgentSpawnTrustedRoots {
   roots(): readonly string[];
 }
-
-/** Mirrors the `FILE_BASED_SETTINGS_DEFAULTS` lane-guard values. */
-const DEFAULT_LANE_GUARD_THRESHOLDS: LaneBudgetThresholds = {
-  repeatAt: 20,
-};
 
 export const MIN_CONCURRENT_AGENTS = 1;
 export const MAX_CONCURRENT_AGENTS = 100;
@@ -72,8 +66,8 @@ export const DEFAULT_CONCURRENT_AGENTS = 5;
 
 @injectable()
 export class AgentSpawnEnvironment {
-  /** Invalid lane-guard values already warned about (key plus values). */
-  private readonly warnedLaneGuard = new Set<string>();
+  /** Invalid lane-budget and agent-budget setting values already warned about. */
+  private readonly warnedSettings = new Set<string>();
 
   private static readonly MODEL_CONFIG_KEYS: Partial<Record<CliType, string>> =
     {
@@ -288,37 +282,11 @@ export class AgentSpawnEnvironment {
       ),
     });
     for (const warning of resolved.warnings) {
-      if (this.warnedLaneGuard.has(warning)) continue;
-      this.warnedLaneGuard.add(warning);
+      if (this.warnedSettings.has(warning)) continue;
+      this.warnedSettings.add(warning);
       this.logger.warn(`[AgentSpawnEnvironment] ${warning}`);
     }
     return resolved.budgets;
-  }
-
-  /**
-   * The lane repeat-call guard threshold. The file value must be an integer
-   * >= 2; anything else falls back to the default.
-   */
-  resolveLaneGuardThresholds(): LaneBudgetThresholds {
-    const d = DEFAULT_LANE_GUARD_THRESHOLDS;
-    const repeat: unknown = this.workspace.getConfiguration<number>(
-      'ptah',
-      'agentOrchestration.laneRepeatCallStopAt',
-      d.repeatAt,
-    );
-    const repeatOk =
-      typeof repeat === 'number' && Number.isInteger(repeat) && repeat >= 2;
-    // Numbers are logged as-is, anything else as its typeof (a hand-edited
-    // value may be a string or object; never log it verbatim).
-    const shown = (v: unknown): number | string =>
-      typeof v === 'number' ? v : typeof v;
-    if (!repeatOk) {
-      this.warnLaneGuardOnce('agentOrchestration.laneRepeatCallStopAt', {
-        provided: { repeat: shown(repeat) },
-        defaults: { repeatAt: d.repeatAt },
-      });
-    }
-    return { repeatAt: repeatOk ? repeat : d.repeatAt };
   }
 
   /** Call `listener` when any `ptah.agentBudget.*` setting changes. */
@@ -368,8 +336,8 @@ export class AgentSpawnEnvironment {
         resolved[key] = parsed;
       } else {
         const signature = `agentBudget.${key}\u0000${typeof values[key]}:${String(values[key])}`;
-        if (!this.warnedLaneGuard.has(signature)) {
-          this.warnedLaneGuard.add(signature);
+        if (!this.warnedSettings.has(signature)) {
+          this.warnedSettings.add(signature);
           this.logger.warn(
             `[AgentSpawnEnvironment] Invalid agent budget setting ${key}; using default`,
           );
@@ -377,20 +345,6 @@ export class AgentSpawnEnvironment {
       }
     }
     return resolved;
-  }
-
-  /** Warn once per distinct key and rejected values, not on every spawn. */
-  private warnLaneGuardOnce(
-    key: string,
-    detail: Record<string, Record<string, number | string>>,
-  ): void {
-    const signature = `${key}\u0000${JSON.stringify(detail['provided'])}`;
-    if (this.warnedLaneGuard.has(signature)) return;
-    this.warnedLaneGuard.add(signature);
-    this.logger.warn(
-      '[AgentSpawnEnvironment] Invalid lane repeat-call guard value, using the default',
-      { key, ...detail },
-    );
   }
 
   /**

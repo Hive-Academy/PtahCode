@@ -8,12 +8,12 @@
 
 import * as http from 'http';
 import { z } from 'zod';
-import { mcpAttachmentObserver } from './mcp-attachment-observer';
+import { mcpAttachmentObserver, type McpSessionEvidenceEvent } from './mcp-attachment-observer';
 import { writeHttpMcpResponse } from './http-response-writer';
 import { HttpConnectionOwners } from './http-connection-owners';
 import type { McpNotificationHub } from './mcp-notification-hub';
 import type { ExternalCompletionOutbox } from '@ptah-extension/cli-agent-runtime';
-import type { ExternalOwnerKey } from '@ptah-extension/shared';
+import { normalizeWorkspaceRoot, type ExternalOwnerKey } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type {
   IStateStorage,
@@ -47,6 +47,14 @@ const jsonRpcEnvelopeSchema = z
     params: z.record(z.string(), z.unknown()).optional(),
   })
   .passthrough();
+
+const repositoryToolCatalogSchema = z.object({
+  tools: z.array(z.object({ name: z.string() }).passthrough()),
+}).passthrough();
+const toolErrorResultSchema = z.object({ isError: z.literal(true) }).passthrough();
+// Conservative search/control probes. Encoded gateway aliases can also begin
+// with `ptah_`, so a prefix alone cannot prove that a built-in tool ran.
+const observedPtahTools = new Set(['ptah_grep', 'ptah_read_symbol', 'ptah_inspect', 'ptah_task_list']);
 
 /**
  * A JSON-RPC response the client sends back to a server request: an id plus
@@ -415,6 +423,22 @@ function extractCallerToolProfile(url: string | undefined): string | undefined {
 }
 
 /**
+ * Run `publish` once the response has been fully handed to the socket. A
+ * response that closes first (the caller went away mid-write) never fires
+ * `finish`, so the observation is discarded.
+ */
+function onResponseFinished(
+  res: http.ServerResponse,
+  publish: () => void,
+): void {
+  if (res.writableFinished) {
+    publish();
+    return;
+  }
+  res.once('finish', publish);
+}
+
+/**
  * A signal aborted when the response closes before its reply finished — the
  * caller dropped the connection (a client-side timeout, a cancelled tool call,
  * a killed agent). A normal reply finishes the response first, so it never
@@ -616,12 +640,13 @@ async function handleHttpRequest(
           time: Date.now(),
         });
 
+      const requestStartedAt = Date.now();
       const mcpResponse = await onMCPRequest(mcpRequest);
       if (
         mcpRequest._callerAgentId &&
         /^[A-Za-z0-9-]{1,128}$/.test(mcpRequest._callerAgentId) &&
         mcpRequest.method === 'initialize' &&
-        !('error' in mcpResponse) &&
+        !mcpResponse.error &&
         req.socket.localPort
       ) {
         mcpAttachmentObserver.record({
@@ -631,6 +656,17 @@ async function handleHttpRequest(
           time: Date.now(),
         });
       }
+      const catalog = mcpRequest.method === 'tools/list'
+        ? repositoryToolCatalogSchema.safeParse(mcpResponse.result)
+        : undefined;
+      const servedSentinelCatalog =
+        mcpRequest.method === 'tools/list' && !mcpResponse.error &&
+        catalog?.success === true &&
+        catalog.data.tools.some(({ name }) => name === 'ptah_grep');
+      // Evidence is keyed only by the authenticated token binding. The body
+      // and the URL cannot supply an identity, and a legacy, untokened caller
+      // is excluded.
+      const binding = accepted.binding;
       // The caller is gone: there is no one to write the reply to.
       if (res.destroyed) return;
 
@@ -645,6 +681,71 @@ async function handleHttpRequest(
         owner: externalOwner, initialOwner: accepted.externalOwner,
         outbox: completionOutbox, connections: connectionOwners, logger,
       });
+      const laneAgentId = binding.agentId;
+      if (
+        servedSentinelCatalog && !accepted.legacy &&
+        binding.kind === 'agent' && laneAgentId !== undefined &&
+        /^[A-Za-z0-9-]{1,128}$/.test(laneAgentId) &&
+        req.socket.localPort
+      ) {
+        const lanePort = req.socket.localPort;
+        onResponseFinished(res, () => {
+          mcpAttachmentObserver.recordCatalog({
+            agentId: laneAgentId,
+            method: 'tools/list',
+            port: lanePort,
+            time: Date.now(),
+          });
+        });
+      }
+      if (
+        res.writableEnded && !res.destroyed && !accepted.legacy &&
+        binding.kind === 'session' && binding.sessionId &&
+        req.socket.localPort
+      ) {
+        const key = {
+          port: req.socket.localPort,
+          sessionId: binding.sessionId,
+          workspaceRoot: normalizeWorkspaceRoot(binding.workspaceRoot),
+          toolProfile: binding.toolProfile ?? 'coding',
+        } as const;
+        const recordEvidence = (event: McpSessionEvidenceEvent): void => {
+          mcpAttachmentObserver.recordSessionEvidence(key, event);
+          if (accepted.credentialSubject !== undefined) {
+            mcpAttachmentObserver.recordSessionEvidence(
+              { ...key, credentialSubject: accepted.credentialSubject }, event,
+            );
+          }
+        };
+        const time = Date.now();
+        if (mcpRequest.method === 'initialize' && !mcpResponse.error) {
+          recordEvidence({ kind: 'initialize', time });
+        } else if (servedSentinelCatalog) {
+          // `writableEnded` is true at `res.end()`, before the payload
+          // flushes; only a finished response proves the catalog went out.
+          onResponseFinished(res, () => {
+            recordEvidence({
+              kind: 'catalog-served', time: Date.now(),
+              requestedAt: requestStartedAt,
+            });
+          });
+        } else if (mcpRequest.method === 'tools/call') {
+          const toolName = mcpRequest.params?.['name'];
+          const category = typeof toolName !== 'string'
+            ? 'other'
+            : observedPtahTools.has(toolName)
+              ? 'ptah'
+              : toolName.includes('__') ? 'gateway' : 'other';
+          const outcome = isToolDenial(mcpResponse)
+            ? 'denied'
+            : mcpResponse.error || toolErrorResultSchema.safeParse(mcpResponse.result).success
+              ? 'error'
+              : 'success';
+          recordEvidence({
+            kind: 'tool-call', time, outcome, category,
+          });
+        }
+      }
     } catch (error) {
       const errorMessage =
         error instanceof Error ? error.message : 'Unknown error';

@@ -49,6 +49,7 @@ import {
 } from '@ptah-extension/shared/schemas';
 import {
   CONTEXT_FILE,
+  EMPTY_TASK_FILTER,
   MAX_LABELS_PER_TASK,
   TASK_ESTIMATES,
   TASK_STATUSES,
@@ -169,6 +170,20 @@ export interface TaskEndRunReaderLike {
 
 export interface TasksNamespaceDependencies extends TaskCloseOutDeps {
   onStatusTransition?: (event: TaskStatusTransition) => void;
+  /**
+   * Fired after a successful `ptah_task_create` when the call carried a
+   * caller session id (TASK_2026_2415). Lets the composition root link the
+   * new task to the calling session's own worktree/branch, mirroring what
+   * `recordAgentStartedSession` already does when a session is spawned with
+   * an explicit `taskId`.
+   */
+  onTaskCreated?: (event: {
+    sessionId: string;
+    workspaceRoot: string;
+    taskId: string;
+    /** The caller's explicit `worktreePath` arg, when given (TASK_2026_2415). */
+    worktreePath?: string;
+  }) => void;
   getWriter: () => TaskSpecWriterLike | undefined;
   getIndex: () => TaskSpecIndexLike | undefined;
   getWorkspaceRoot: () => string;
@@ -181,6 +196,16 @@ export interface TasksNamespaceDependencies extends TaskCloseOutDeps {
    * `ptah_task_get` then carries no `endHook` field.
    */
   getEndHookReader?: () => TaskEndRunReaderLike | undefined;
+  /**
+   * The worktree path the caller session is linked to, or `null` when the
+   * store is unbound or the session has no link (D15, 0f.7). Receives the raw
+   * caller id `create`/`update` got, possibly absent or a native tab id; the
+   * binding resolves it to the canonical session. Throwing signals a failed
+   * bound-store lookup so the guard fails closed rather than writing to the
+   * default root. Optional: hosts without a session-organization store omit
+   * it, which leaves the default-root guard inactive.
+   */
+  getSessionWorktree?: (callerSessionId: string | undefined) => Promise<string | null> | string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -283,6 +308,7 @@ export const TaskListArgsSchema = z.object({
   worktreePath: worktreePathSchema.optional(),
   status: z.array(statusEnum).optional(),
   type: z.array(typeEnum).optional(),
+  showArchived: z.boolean().optional(),
   limit: z
     .number()
     .int()
@@ -495,7 +521,7 @@ export interface TaskListOptions {
 }
 
 export interface TasksNamespace extends TaskCloseOutNamespace {
-  create(args: unknown): Promise<TaskMutationResult>;
+  create(args: unknown, callerSessionId?: string): Promise<TaskMutationResult>;
   update(args: unknown, callerSessionId?: string): Promise<TaskMutationResult>;
   get(args: unknown): Promise<TaskGetResult>;
   list(args?: unknown, options?: TaskListOptions): Promise<TaskListResult>;
@@ -910,9 +936,80 @@ export function buildTasksNamespace(
     }
   };
 
+  const canonicalPath = async (value: string): Promise<string> => {
+    const resolved = normalize(await realpath(value));
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+
+  type DefaultRootGuardResult =
+    | { readonly allow: true }
+    | {
+        readonly allow: false;
+        readonly code: 'WORKTREE_REQUIRED';
+        readonly error: string;
+      };
+
+  /**
+   * D15 default-root guard (0f.7): refuses a mutation that omits
+   * `worktreePath` when the caller session is linked to another worktree, when
+   * its linked worktree or the workspace root cannot be canonicalized on disk,
+   * or when a bound session store lookup fails. Only an unbound store
+   * (`getSessionWorktree` omitted), an absent link (`null`), or a linked
+   * worktree that canonicalizes to the workspace root leaves the guard
+   * inactive.
+   */
+  const checkDefaultRootGuard = async (
+    workspaceRoot: string,
+    callerSessionId: string | undefined,
+  ): Promise<DefaultRootGuardResult> => {
+    if (!deps.getSessionWorktree) return { allow: true };
+    let sessionWorktree: string | null;
+    try {
+      sessionWorktree = await deps.getSessionWorktree(callerSessionId);
+    } catch {
+      return {
+        allow: false,
+        code: 'WORKTREE_REQUIRED',
+        error:
+          'Could not verify the caller session worktree because the session store lookup failed. Pass worktreePath explicitly.',
+      };
+    }
+    if (!sessionWorktree) return { allow: true };
+
+    let canonicalSession: string;
+    try {
+      canonicalSession = await canonicalPath(sessionWorktree);
+    } catch {
+      return {
+        allow: false,
+        code: 'WORKTREE_REQUIRED',
+        error: `This session is linked to '${sessionWorktree}', which could not be resolved on disk. Pass worktreePath explicitly.`,
+      };
+    }
+
+    let canonicalRoot: string;
+    try {
+      canonicalRoot = await canonicalPath(workspaceRoot);
+    } catch {
+      return {
+        allow: false,
+        code: 'WORKTREE_REQUIRED',
+        error: `Could not canonicalize workspace root while verifying linked worktree '${sessionWorktree}'. Pass worktreePath explicitly.`,
+      };
+    }
+
+    if (canonicalSession === canonicalRoot) return { allow: true };
+    return {
+      allow: false,
+      code: 'WORKTREE_REQUIRED',
+      error: `This session works in ${sessionWorktree}. Pass worktreePath: '${sessionWorktree}'.`,
+    };
+  };
+
   const ready = async (
     worktreePath?: string,
     createContext?: TaskCreateReadinessContext,
+    mutation?: { callerSessionId?: string },
   ): Promise<ReadyResult> => {
     const trace: ReadinessTrace = { step: undefined, durationsMs: {} };
     const pastDeadline = (): boolean =>
@@ -923,6 +1020,18 @@ export function buildTasksNamespace(
       if (!workspaceRoot) {
         return { ok: false, error: 'No workspace is open.' };
       }
+      if (worktreePath === undefined && mutation && deps.getSessionWorktree) {
+        const guard = await timedStep(trace, 'realpath', () =>
+          checkDefaultRootGuard(workspaceRoot, mutation.callerSessionId),
+        );
+        if (!guard.allow) {
+          return {
+            ok: false,
+            code: guard.code,
+            error: guard.error,
+          };
+        }
+      }
       let root = workspaceRoot;
       if (worktreePath !== undefined) {
         try {
@@ -930,10 +1039,7 @@ export function buildTasksNamespace(
             if (createContext && pastDeadline()) {
               throw readinessTimeout(createContext, trace.step);
             }
-            const resolved = normalize(await realpath(value));
-            return process.platform === 'win32'
-              ? resolved.toLowerCase()
-              : resolved;
+            return canonicalPath(value);
           };
           const [requested, canonicalRoot] = await timedStep(
             trace,
@@ -1099,7 +1205,10 @@ export function buildTasksNamespace(
 
   return {
     ...buildTaskCloseOutNamespace(deps),
-    async create(args: unknown): Promise<TaskMutationResult> {
+    async create(
+      args: unknown,
+      callerSessionId?: string,
+    ): Promise<TaskMutationResult> {
       const parsed = TaskCreateArgsSchema.safeParse(args ?? {});
       if (!parsed.success) {
         return {
@@ -1113,10 +1222,11 @@ export function buildTasksNamespace(
       const now = Date.now();
       const preClaimDeadlineMs = now + TASK_CREATE_PRE_CLAIM_BUDGET_MS;
       const responseDeadlineMs = now + TASK_CREATE_RESPONSE_BUDGET_MS;
-      const context = await ready(parsed.data.worktreePath, {
-        requestId,
-        preClaimDeadlineMs,
-      });
+      const context = await ready(
+        parsed.data.worktreePath,
+        { requestId, preClaimDeadlineMs },
+        { callerSessionId },
+      );
       if (!context.ok) {
         return {
           ok: false,
@@ -1159,6 +1269,21 @@ export function buildTasksNamespace(
             outcome: result.error.outcome,
           };
         }
+        if (callerSessionId) {
+          try {
+            deps.onTaskCreated?.({
+              sessionId: callerSessionId,
+              workspaceRoot: context.root,
+              taskId: result.task.id,
+              worktreePath: parsed.data.worktreePath,
+            });
+          } catch {
+            // degradation-audit: optional-capability - session linking is an
+            // enrichment of a committed task creation; a failing hook must
+            // not turn this already-successful create into an error
+            // (TASK_2026_2415).
+          }
+        }
         return {
           ok: true,
           task: result.task,
@@ -1186,8 +1311,16 @@ export function buildTasksNamespace(
           code: 'INVALID_ARGS',
         };
       }
-      const context = await ready(parsed.data.worktreePath);
-      if (!context.ok) return { ok: false, error: context.error };
+      const context = await ready(parsed.data.worktreePath, undefined, {
+        callerSessionId,
+      });
+      if (!context.ok) {
+        return {
+          ok: false,
+          error: context.error,
+          ...(context.code ? { code: context.code } : {}),
+        };
+      }
       if (!context.writer) {
         return {
           ok: false,
@@ -1277,7 +1410,7 @@ export function buildTasksNamespace(
           code: 'INVALID_ARGS',
         };
       }
-      const { status, type, limit, cursor, fields } = parsed.data;
+      const { status, type, showArchived, limit, cursor, fields } = parsed.data;
       // Decoded before any index work: a malformed cursor is refused outright,
       // never silently treated as "start at the first page".
       const after = cursor === undefined ? undefined : decodeListCursor(cursor);
@@ -1308,7 +1441,14 @@ export function buildTasksNamespace(
             task,
           }))
           .sort((a, b) => compareListKeys(a.key, b.key));
-        const spec = mergeStatusTypeFacets(undefined, status, type);
+        // Preserve full agent inventory semantics: include archived tasks
+        // unless the caller explicitly asks for `showArchived: false`
+        // (the UI board default stays `false`).
+        const spec = mergeStatusTypeFacets(
+          { ...EMPTY_TASK_FILTER, showArchived: showArchived ?? true },
+          status,
+          type,
+        );
         const matching = new Set(
           spec === null ? [] : filterTasks(result.tasks, spec).map((t) => t.id),
         );

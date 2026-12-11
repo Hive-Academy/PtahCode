@@ -10,6 +10,7 @@
  */
 
 import 'reflect-metadata';
+import { fakeProviderEnvResolver } from '../auth/testing/fake-provider-env-resolver';
 import type { AISessionConfig } from '@ptah-extension/shared';
 import { resolveSubagentPromptCacheTtl } from '@ptah-extension/shared';
 import {
@@ -56,7 +57,7 @@ async function build(setting?: unknown, withWorkspace = true): Promise<Built> {
     },
     noopHooks,
     noopHooks,
-    {},
+    fakeProviderEnvResolver({}),
     {
       resolveModelId: jest.fn().mockImplementation((m: string) => m),
       hasCachedModels: jest.fn().mockReturnValue(false),

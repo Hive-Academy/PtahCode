@@ -25,6 +25,20 @@ const TIER_ORDER: Readonly<Record<ModelTier, number>> = {
   opus: 2,
 };
 
+/**
+ * Phase kinds of rules R1 and R2, whose policy effort is a floor for the
+ * chosen effort (Requirement 14.1).
+ */
+export const EFFORT_FLOOR_PHASE_KINDS = [
+  'plan',
+  'architecture',
+  'batch',
+  'review',
+  'document-review',
+  'visual-review',
+  'completion',
+] as const satisfies readonly PhaseKind[];
+
 /** First matching rule wins. An omitted weight selects the middle bucket. */
 export function policyForPhase(
   kind: PhaseKind,

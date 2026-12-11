@@ -10,6 +10,7 @@ import {
 } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs';
+import * as os from 'os';
 import type { DependencyContainer } from 'tsyringe';
 import type { ElectronPlatformOptions } from '@ptah-extension/platform-electron';
 import { registerElectronSettings } from '@ptah-extension/platform-electron';
@@ -34,6 +35,8 @@ import {
   type WorkspaceScopeResolver,
 } from '@ptah-extension/settings-core';
 import {
+  addPathDirectories,
+  cliInstallDirectories,
   fixPath,
   runLegacySmitheryCleanup,
 } from '@ptah-extension/cli-agent-runtime';
@@ -290,6 +293,13 @@ async function runBootstrap(
   bootProgress: BootProgressPublisher,
 ): Promise<BootstrapResult> {
   fixPath();
+  // The folders the native CLI installers write to (TASK_2026_2421). An
+  // installer updates PATH for new shells only — on Windows fixPath() adds
+  // nothing — so a CLI installed earlier would stay "not found" until the
+  // user signed out of Windows.
+  addPathDirectories(
+    cliInstallDirectories(process.platform, process.env, os.homedir()),
+  );
   const workspacePath = resolveInitialWorkspaceArg(
     process.argv,
     (candidate) => {

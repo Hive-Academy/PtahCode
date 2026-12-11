@@ -83,11 +83,17 @@ function getTargetTriple(): string | undefined {
  * below is probed for both vendor layouts — current `vendor/<triple>/bin/`
  * first, legacy `vendor/<triple>/codex/` second (see CODEX_VENDOR_DIRS).
  *
+ * Ptah itself no longer depends on `@openai/codex` and ships no copy of it
+ * (`.ptah/specs/drop-bundled-codex-sdk/`), so in practice candidates 4 and 5 —
+ * the user's own installation — are the ones that resolve. Candidates 1-3 are
+ * kept because they cost one failed `require.resolve` each and still work if a
+ * host does bundle the packages.
+ *
  * Resolution order (first existing path wins):
  *   1. Electron packaged: `<resourcesPath>/app.asar.unpacked/node_modules/...`
  *   2. `require.resolve('@openai/codex-<platform>/package.json')` → vendor/...
  *      (works when the CLI and its optional-dep platform package are installed
- *      under the host's node_modules — covers dev/unbundled and most installs)
+ *      under the host's node_modules)
  *   3. Walk up from `@openai/codex/package.json`'s node_modules root
  *      (with app.asar → app.asar.unpacked rewrite, covers older Electron builds)
  *   4. npm global roots (when user did `npm i -g @openai/codex`):

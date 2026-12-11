@@ -1,0 +1,39 @@
+# CodeRabbit fixes, round 1 (PR #1682)
+
+Scope: every comment in `.ptah/tmp/pr1-coderabbit.md` except 4813752549
+(`libs/frontend/chat/.../message-sender.service.ts`, owned by another agent).
+Paths are relative to `libs/frontend/command-center/src/lib/`. Nothing is staged or committed.
+
+| Comment id | File / topic | Verdict | Change | Regression test |
+| --- | --- | --- | --- | --- |
+| 4813752552 | page:415, PTT release during pending mic acquisition | Fixed. `releasePtt()` returned early unless the state was `ptt-held`, so the pending start still opened the mic with no key held. | `voice/command-voice-loop.ts:918`: when the state is not `ptt-held`, a release cancels a pending PTT start (bumps `captureEpoch`) and clears `pttPressedAt`. | `voice/command-voice-loop.spec.ts:776` |
+| 4813752557 | page:427, "Work stopped." after a failed abort | Fixed. The toast always replaced the coordinator's "Could not stop the session." | `model/session-coordinator.ts:282` `stop()` returns `true` only after a successful abort whose binding is still current. `components/command-center-page.controller.ts:425` returns that value. `components/command-center-page.component.ts:426` shows the toast only when it is `true`. | `components/command-center-page.component.spec.ts:637`, `model/session-coordinator.spec.ts:323,340,360` |
+| 4813752567 | mic-controls:194, mode change from a paused hands-free draft drops its clips | Fixed as suggested. `setMicMode` clears `retainedClips`. | `components/command-mic-controls.component.ts:194`: the mode menu also locks for `hands-free-paused` while there is a draft. | `components/command-mic-controls.component.spec.ts:213` |
+| 4813752601 | session-controls:97, Stop confirmation retargets to another session | Fixed. Rule: an open confirmation closes when the shown session changes. | `components/command-session-controls.component.ts:74,82`: new `sessionKey` input, and `confirming` became a `linkedSignal` that resets to `false` when `sessionKey` changes. Wired through `components/command-dock.component.ts:110,145` and `components/command-center-page.component.html:178` (`page.store.markedTabId()`, the same tab that `coordinator.stop()` aborts). | `components/command-session-controls.component.spec.ts:143` |
+| 4813752607 | voice-loop:423, Stop leaves a queued turn awaited but untracked | Fixed. Rule: Stop drops every queued turn from the voice loop. | `voice/command-voice-loop.ts:429` new `abandonAllTurns()`: clears `queuedTurns`, then abandons the awaited token. `components/command-center-page.controller.ts:427` calls it in place of `abandonTurn(armedTurns[0])`. | `voice/command-voice-loop.spec.ts:789`, `components/command-center-page.controller.spec.ts:751` |
+| 4813752609 | voice-loop:564, hands-free speech dropped during send admission | Fixed. `onFrame` returned for every `sending` frame. | `voice/command-voice-loop.ts:576`: the early return now applies to Tap and PTT only, so hands-free VAD keeps running. A clip that closes while the submit window is open is parked by the existing `voice/submit-window.ts` and released into the next draft. A clip that closes before the snapshot is taken (while earlier transcripts settle) joins that draft, because the snapshot does not exist yet. | `voice/command-voice-loop.spec.ts:802` |
+| 4813752612 | voice-loop:667, send waits for a cancelled draft's transcription | Fixed. | `voice/command-voice-loop.ts:113,636`: `inFlight` became a `Map<Promise, generation>` and `track()` takes the generation. `settleInFlight(generation)` (`:685`) waits only for that draft's transcriptions. | `voice/command-voice-loop.spec.ts:826` |
+| 4813752618 | voice-loop:673, Done after VAD ended but before the worklet returned the clip | Fixed. | `voice/command-voice-loop.ts:105`: new `clipPending` flag. It is set before `endUtterance()` on a VAD end (`:598`) and cleared on clip arrival for the current epoch (`:613`) and by `releaseDevice()` (`:558`). `closeUtterance()` (`:704`) also waits, with the existing bound, when only `clipPending` is set. | `voice/command-voice-loop.spec.ts:838` |
+| 4813752624 (a) | voice-loop:752, a hands-free follow-up erases a failed clip | Fixed. | `voice/command-voice-loop.ts:784-794`: an automatic finish (`auto`) never sends while any failed clip remains. The hands-free pause trigger in `onCaptureClip` now uses `startFinish(true)`. As a side effect, a noise-only hands-free pause no longer shows the "Nothing to send yet." toast, the same as parked follow-ups. A manual Done or Send can still send around a failure the user has already seen. | `voice/command-voice-loop.spec.ts:852` |
+| 4813752624 (b) | voice-loop:752, a newly failed clip is missed when another clip already failed | Fixed. | `voice/command-voice-loop.ts:784-792`: the `hadFailedClip` boolean became a comparison of failed slot-ID sets before and after the wait (`failedSlots()` at `:695`). | `voice/command-voice-loop.spec.ts:872` |
+| 4813752632 | voice-loop:793, an old send resets the next session's mic state | Fixed. | `voice/command-voice-loop.ts:822-833`: after `submitDraft` settles, a changed draft generation (exit or cancel) returns at once. It does not touch the error, toast, draft or `settleMic`. The thrown-send toast moved after that check. | `voice/command-voice-loop.spec.ts:889` |
+| 4813752636 | transcript-noise:76, `-5` and `.5` lose their sign or decimal point | Fixed. | `voice/transcript-noise.ts:26-27`: `LEADING_SEPARATORS` keeps a `.` or `-` that is directly followed by a digit. | `voice/transcript-noise.spec.ts:94` |
+| 4813752640 | transcript-noise:85, quoted "send it" submits | Fixed. | `voice/transcript-noise.ts:86`: an opening quote (`"`, `“`, `‘`, `«`; `'` was already covered) before the phrase means it is not a cue. | `voice/transcript-noise.spec.ts:76` |
+| 4813752644 | transcript-noise:97, a negated end phrase auto-sends | Fixed. | `voice/transcript-noise.ts:88-89`: `NEGATED` now accepts up to three words between the negation and the phrase within the same clause, plus `<x>n't` and `cannot`. A clause break (for example a comma) ends the negation. | `voice/transcript-noise.spec.ts:79` (negated), `:83` (a negation in an earlier, closed clause is still a cue) |
+
+The transcript-noise section of the file has no further comments. Total: 13 comments handled, 0 skipped.
+
+## Checks (from the worktree root)
+
+- `npx jest --config libs/frontend/command-center/jest.config.ts --runInBand --coverage=false --runTestsByPath <9 specs incl. integration/voice-turn-loop.spec.ts>` (log `.ptah/tmp/cr-jest.log`): 9 suites passed, 299 tests passed.
+- `npx tsc --noEmit --project libs/frontend/command-center/tsconfig.lib.json` (log `.ptah/tmp/cr-tsc.log`): exit 0, no output.
+- `npx eslint <changed command-center files>` (log `.ptah/tmp/cr-eslint.log`): 0 errors, 2 warnings.
+  - `command-voice-loop.ts` max-lines: 856 counted lines out of 700 allowed. This warning existed before; the file grew by about 50 lines.
+  - `command-center-page.component.ts:115` explicit-member-accessibility: this warning existed before, on a line I did not touch.
+- `npx ts-node --transpile-only tools/degradation-audit/check-degradation.ts` (log `.ptah/tmp/cr-degradation.log`): `TOTAL 0 unsuppressed site(s)`.
+- Not run, as instructed: `typecheck-templates`, `npm run verify` and `nx`. The new `[sessionKey]` bindings in the page template and the dock were compiled by the Jest (JIT) page and dock specs, which pass. CI's renderer build is the AOT gate.
+
+## Notes
+
+- `git diff --stat` also shows `libs/frontend/chat/.../message-sender.service.ts` and its spec. Those are the other agent's changes; I did not touch them.
+- Out of scope, not changed: in Tap or PTT `idle` with a draft that holds a failed clip, changing the mode still drops `retainedClips`, so Retry is lost. The mode menu is not locked there. CodeRabbit flagged only the paused hands-free case.

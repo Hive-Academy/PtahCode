@@ -1,6 +1,5 @@
 export const AUTH_PROVIDERS_TOKENS = {
   SDK_AUTH_MANAGER: Symbol.for('SdkAuthManager'),
-  SDK_AUTH_ENV: Symbol.for('SdkAuthEnv'),
   SDK_PROVIDER_MODELS: Symbol.for('SdkProviderModels'),
   SDK_MODEL_RESOLVER: Symbol.for('SdkModelResolver'),
   SDK_ACTIVE_PROVIDER_RESOLVER: Symbol.for('SdkActiveProviderResolver'),
@@ -16,6 +15,34 @@ export const AUTH_PROVIDERS_TOKENS = {
    * memory only. See `auth/draft-verification.service.ts`.
    */
   SDK_DRAFT_VERIFICATION: Symbol.for('SdkDraftVerification'),
+  /**
+   * `AmbientCredentialInvalidatorPort` — lets a credential-removal path drop
+   * a removed shell credential from every live ambient capture (#1715).
+   * Bound in `registerAuthProvidersServices` to a fan-out over the two that
+   * exist: the AuthManager singleton (the chat/SDK carrier) and the
+   * `AMBIENT_ENV_SEED` (every CLI lane child). Inject it optionally: a host
+   * that has not bound it simply keeps the captures, which is the pre-#1715
+   * behaviour, rather than failing to resolve the handler.
+   */
+  AMBIENT_CREDENTIAL_INVALIDATOR: Symbol.for('AmbientCredentialInvalidator'),
+  /**
+   * `IProviderEnvResolver` — the per-scope provider env resolver (#1715).
+   * See `auth/provider-env-resolver.ts`.
+   */
+  SDK_PROVIDER_ENV_RESOLVER: Symbol.for('SdkProviderEnvResolver'),
+  /**
+   * `ActiveAuthEnvView` — the provider-keyed, immutable read of what each
+   * provider's last successful configure produced (#1715). Bound to
+   * `ActiveAuthEnvStore`; only `AuthManager` writes to it.
+   * See `auth/active-auth-env-store.ts`.
+   */
+  SDK_ACTIVE_AUTH_ENV_VIEW: Symbol.for('SdkActiveAuthEnvView'),
+  /**
+   * The startup-scoped `AmbientEnvSeed`: the captured record of the USER's
+   * own provider environment (#1715). The only sanctioned source for step 2
+   * of the child-env composition — never live `process.env`.
+   */
+  AMBIENT_ENV_SEED: Symbol.for('AmbientEnvSeed'),
 
   // Plan limits (TASK_2026_596). See `quota/`.
   /** The single quota-owner key and credential canonicalisation site. */

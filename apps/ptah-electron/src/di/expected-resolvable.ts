@@ -6,9 +6,11 @@ import { MEMORY_CONTRACT_TOKENS } from '@ptah-extension/memory-contracts';
 import { CLI_AGENT_RUNTIME_TOKENS } from '@ptah-extension/cli-agent-runtime';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
+import { LANE_SPEND_LEDGER, LANE_SPEND_READER } from '@ptah-extension/vscode-core';
 import {
-  UsageReconciliationService,
   RepositoryIdentityBackfillService,
+  USAGE_ANALYTICS_TOKENS,
+  USAGE_RECONCILIATION_TOKENS,
 } from '@ptah-extension/usage-analytics';
 import { CODEX_RUNTIME_TOKENS } from '@ptah-extension/codex-runtime';
 import {
@@ -49,9 +51,10 @@ import {
   REVIEW_LANE_TOKENS,
 } from '@ptah-extension/review-core';
 import { REVIEW_GITHUB_TOKENS } from '@ptah-extension/review-github';
-import { TASK_SPECS_TOKENS } from '@ptah-extension/task-specs';
+import { TASK_HYGIENE_GIT_PORT, TASK_SPECS_TOKENS } from '@ptah-extension/task-specs';
 import { TASK_END_TOKENS } from '@ptah-extension/task-end-hook';
-import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
+import { PERSISTENCE_TOKENS, SessionStoreDatabase } from '@ptah-extension/persistence-sqlite';
+import { USAGE_IMPORT_WORKER_CLIENT } from '../usage-import/usage-import-worker-client';
 import { CODEX_SIGN_IN_QUIT_HANDLE } from './codex-login-composition';
 import { REVIEW_SYNC_TOKENS } from '../services/review/review-sync-schedule.service';
 
@@ -94,6 +97,11 @@ export const EXPECTED_RESOLVABLE_TOKENS = [
   // Multi-registration token: consumers read it with `resolveAll`.
   ['BOT_RETENTION_PARTICIPANT', BOTS_TOKENS.RETENTION_PARTICIPANT],
   ['TASK_DIGEST', TASK_SPECS_TOKENS.TASK_DIGEST],
+  ['TASK_LINK_RESOLVER', TASK_SPECS_TOKENS.TASK_LINK_RESOLVER],
+  // Doctor batch (TASK_2026_2412 0c). The git port is the Electron adapter when
+  // the task-end hook composition ran (SQLite present), else the null object.
+  ['TASK_HYGIENE_BATCH', TASK_SPECS_TOKENS.TASK_HYGIENE_BATCH],
+  ['TASK_HYGIENE_GIT_PORT', TASK_HYGIENE_GIT_PORT],
   ['TASK_STATUS_TRANSITION_REGISTRY', TASK_SPECS_TOKENS.TASK_STATUS_TRANSITION_REGISTRY],
   ['SDK_PLAN_APPROVED_CALLBACK_REGISTRY', SDK_TOKENS.SDK_PLAN_APPROVED_CALLBACK_REGISTRY],
   ['SDK_BACKGROUND_MODEL_RUNNER', SDK_TOKENS.SDK_BACKGROUND_MODEL_RUNNER],
@@ -112,6 +120,8 @@ export const EXPECTED_RESOLVABLE_TOKENS = [
   ['PHASE_DEFINITION_READER', LANE_ROUTING_TOKENS.PHASE_DEFINITION_READER],
   ['HOST_ROUTING_COORDINATOR', CHAT_TOKENS.HOST_ROUTING_COORDINATOR],
   ['SESSION_USAGE_SINK', PLATFORM_TOKENS.SESSION_USAGE_SINK],
+  ['LANE_SPEND_LEDGER', LANE_SPEND_LEDGER],
+  ['LANE_SPEND_READER', LANE_SPEND_READER],
   ['SESSION_DRIVER_LOCK', PLATFORM_TOKENS.SESSION_DRIVER_LOCK],
   ['WINDOWS_JOB_ASSIGNER', PLATFORM_TOKENS.WINDOWS_JOB_ASSIGNER],
   [
@@ -156,6 +166,9 @@ export const EXPECTED_RESOLVABLE_TOKENS = [
   ['CODEX_SIGN_IN_QUIT_HANDLE', CODEX_SIGN_IN_QUIT_HANDLE],
   ['SDK_CODEX_LOGIN', AUTH_PROVIDERS_TOKENS.SDK_CODEX_LOGIN],
   ['SDK_CODEX_READINESS', AUTH_PROVIDERS_TOKENS.SDK_CODEX_READINESS],
+  // Guided CLI install and sign-in (TASK_2026_2421), bound in phase 2.
+  ['CLI_INSTALL_RUNNER', CLI_AGENT_RUNTIME_TOKENS.CLI_INSTALL_RUNNER],
+  ['CLI_SIGN_IN_LAUNCHER', CLI_AGENT_RUNTIME_TOKENS.CLI_SIGN_IN_LAUNCHER],
   // Slow SQLite statements -> hang breadcrumbs; bound in phase 2 before the
   // persistence registration, optional in the lib (main-loop-sync-blocks).
   ['SQLITE_SLOW_STATEMENT_SINK', PERSISTENCE_TOKENS.SQLITE_SLOW_STATEMENT_SINK],
@@ -176,8 +189,17 @@ export const EXPECTED_RESOLVABLE_TOKENS = [
     'USAGE_RECONCILIATION_TRIGGER',
     PLATFORM_TOKENS.USAGE_RECONCILIATION_TRIGGER,
   ],
-  ['USAGE_RECONCILIATION_SERVICE', UsageReconciliationService],
+  // Summaries request a bounded background import pass through this alias.
+  ['USAGE_RECONCILIATION_REFRESH', USAGE_RECONCILIATION_TOKENS.REFRESH],
+  ['USAGE_RECONCILIATION_IMPORT_COLLECTORS', USAGE_RECONCILIATION_TOKENS.IMPORT_COLLECTORS],
   ['REPOSITORY_IDENTITY_BACKFILL', RepositoryIdentityBackfillService],
+  // Background usage import (TASK_2026_2422): the worker client is the trigger,
+  // refresh and health; the session store is what the import start awaits.
+  ['USAGE_IMPORT_WORKER_CLIENT', USAGE_IMPORT_WORKER_CLIENT],
+  ['USAGE_RECONCILIATION_IMPORT_HEALTH', USAGE_RECONCILIATION_TOKENS.IMPORT_HEALTH],
+  // Pushes `usage:ledgerChanged` for import passes and background Codex reads.
+  ['USAGE_LEDGER_CHANGED_SINK', USAGE_ANALYTICS_TOKENS.LEDGER_CHANGED_SINK],
+  ['SESSION_STORE_DATABASE', SessionStoreDatabase],
   // MCP gateway (TASK_2026_979), bound by registerCliAgentRuntimeServices in
   // phase 2 because Electron registers the auth secrets service in phase 1.
   ['MCP_GATEWAY', PLATFORM_TOKENS.MCP_GATEWAY],
@@ -193,6 +215,7 @@ export const EXPECTED_TASK_END_TOKENS = [
   ['TASK_END_STORE', TASK_END_TOKENS.STORE],
   ['TASK_END_WORKER', TASK_END_TOKENS.WORKER],
   ['TASK_END_RUN_READER', TASK_END_TOKENS.RUN_READER],
+  ['TASK_END_PR_SCAN_STATUS', TASK_END_TOKENS.PR_SCAN_STATUS],
   ['TASK_COMPLETION_LEDGER', SKILL_SYNTHESIS_TOKENS.TASK_COMPLETION_LEDGER],
 ] as const;
 

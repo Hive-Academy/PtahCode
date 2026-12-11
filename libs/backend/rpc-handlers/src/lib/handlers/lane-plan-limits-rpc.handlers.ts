@@ -27,6 +27,7 @@ import { inject, injectable } from 'tsyringe';
 import { TOKENS, RpcUserError } from '@ptah-extension/vscode-core';
 import type { Logger, RpcHandler } from '@ptah-extension/vscode-core';
 import {
+  effectiveLaneState,
   formatPlanLimitRows,
   type AgentLimit,
   type PtahAPI,
@@ -131,6 +132,10 @@ export class LanePlanLimitsRpcHandlers {
       const agent = this.getApi().agent;
       const rows = await this.bounded(agent.list(), startedAt, 'lane list');
       limits = await agent.limits?.(rows, {
+        // Match `ptah_agent_list` / `ptah_lane_usage` (PtahCode review round 4:
+        // without this, a recent-failure verdict this RPC's rows miss can
+        // disagree with the rows those tools print for the same lane).
+        includeLocalEvidence: true,
         deadlineMs: Math.max(
           LANE_PLAN_LIMITS_RPC_BUDGET_MS - (Date.now() - startedAt),
           0,
@@ -225,21 +230,29 @@ function errorName(error: unknown): string {
   }
 }
 
-/** The response, field by field: rows from cells 0-4 and four lane counts. */
+/**
+ * The response, field by field: rows from cells 0-4 and four lane counts.
+ * The counts read {@link effectiveLaneState}, the same state the Source cell
+ * and the spawn gate use — not the engine's raw `limit.state.state` — so a
+ * lane the rows render as `AT LIMIT` from a recent-failure evidence block is
+ * also counted under `atLimit`, never left in `unknown` (PtahCode review
+ * round 4 follow-up: these counts and the rows must agree in one response).
+ */
 function buildResult(
   limits: readonly AgentLimit[],
   now: number,
 ): AgentGetLanePlanLimitsResult {
+  const states = limits.map((limit) => effectiveLaneState(limit, now));
   return {
     rows: formatPlanLimitRows(limits, now).map(toRow),
     lanes: limits.length,
-    atLimit: countState(limits, 'at-limit'),
-    nearLimit: countState(limits, 'near-limit'),
-    unknown: limits.filter(
-      (limit) =>
-        limit.state.state !== 'at-limit' &&
-        limit.state.state !== 'near-limit' &&
-        limit.state.state !== 'confirmed-room',
+    atLimit: countState(states, 'at-limit'),
+    nearLimit: countState(states, 'near-limit'),
+    unknown: states.filter(
+      (state) =>
+        state !== 'at-limit' &&
+        state !== 'near-limit' &&
+        state !== 'confirmed-room',
     ).length,
     asOf: now,
   };
@@ -257,8 +270,8 @@ function toRow(cells: readonly string[]): AgentLanePlanLimitRow {
 }
 
 function countState(
-  limits: readonly AgentLimit[],
-  state: AgentLimit['state']['state'],
+  states: readonly ReturnType<typeof effectiveLaneState>[],
+  state: ReturnType<typeof effectiveLaneState>,
 ): number {
-  return limits.filter((limit) => limit.state.state === state).length;
+  return states.filter((s) => s === state).length;
 }

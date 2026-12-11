@@ -108,6 +108,11 @@ import {
 import type { AcpModelEntryShape } from './acp-session-helpers';
 import { buildAcpSpawnEnv } from './acp-spawn-env';
 import {
+  captureKimiWireCursor,
+  KIMI_WIRE_SETTLE_MS,
+  readKimiNativeTurnUsage,
+} from './kimi-native-turn-usage';
+import {
   createAcpSessionUpdateMapper,
   mapStopReason,
 } from './acp-session-update-mapper';
@@ -220,6 +225,11 @@ export interface AcpSessionConfig {
   readonly requireConfirmedMode?: boolean;
   /** Validate requested model IDs against the active session's catalogue. */
   readonly requireAdvertisedModel?: boolean;
+  /**
+   * How long a completed Kimi turn waits for its native wire log to settle
+   * (defaults to {@link KIMI_WIRE_SETTLE_MS}; specs shorten it).
+   */
+  readonly kimiWireSettleMs?: number;
 }
 
 /** What `start()` settled to; on `ok: false` the error event is already out. */
@@ -546,6 +556,12 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
   let promptSettled: Promise<number> | undefined;
   /** Aborted by {@link interrupt} or the watchdog: the turn's pending approvals answer `cancelled`. */
   let turnApprovals: AbortController | undefined;
+  /**
+   * Set while a completed Kimi turn waits for its usage in the native wire
+   * log: `session/prompt` has answered, so {@link interrupt} only ends this
+   * wait instead of cancelling or killing the finished turn.
+   */
+  let turnUsageWait: AbortController | undefined;
   /** Approvals waiting on the sink, so an interrupt can let them answer before `session/cancel`. */
   const pendingApprovals = new Set<Promise<unknown>>();
   const reportedExtensionMethods = new Set<string>();
@@ -766,20 +782,22 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       const update = acpUsageUpdateSchema.safeParse(notification.update);
       if (update.success) {
         const { used, size, cost, _meta } = update.data;
-        const usage = readAcpUsageFields(_meta?.usage);
+        const usage = readAcpUsageFields(_meta?.usage, profile.vendor);
         // ACP identifies the session only. A notification may arrive during
         // a later prompt, so the active turn ID cannot identify its owner.
-        emit({
-          type: 'sessionUsage',
-          usage: {
-            ...usage,
-            contextTokens: usage.contextTokens ?? used,
-            ...(cost ? { cost } : {}),
-            ...(typeof size === 'number' && usage.contextWindow === undefined
-              ? { contextWindow: size }
-              : {}),
-          },
-        });
+        // It is therefore session evidence (context fill, running cost) and
+        // never billed to a turn: a delayed update from one prompt would
+        // otherwise bill the next. Kimi turns bill from the prompt response
+        // or from the native wire records appended for that prompt.
+        const evidence = {
+          ...usage,
+          contextTokens: usage.contextTokens ?? used,
+          ...(cost ? { cost } : {}),
+          ...(typeof size === 'number' && usage.contextWindow === undefined
+            ? { contextWindow: size }
+            : {}),
+        };
+        emit({ type: 'sessionUsage', usage: evidence });
       }
       for (const body of mapper.map(notification.update)) emit(body);
     },
@@ -1091,6 +1109,40 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
   };
 
   /**
+   * One `conn` already answered `authenticate`: a `setUpSession` attempt that
+   * hits auth-required twice on the same connection (attach, then its
+   * create fallback) must not send a second `authenticate` RPC.
+   */
+  const authenticatedConnections = new WeakSet<AcpConnectionApi>();
+
+  /**
+   * Try the profile's `authenticate` method once per connection, when it
+   * names one and `initialize` advertised it. Returns whether `conn` is
+   * authenticated (sent now, or already sent earlier on this connection); an
+   * RPC failure of `authenticate` itself propagates (shared by `session/new`
+   * and the `session/resume` / `session/load` restore paths, D8,
+   * TASK_2026_PF4).
+   */
+  const authenticateOnce = async (
+    conn: AcpConnectionApi,
+    init: InitializeResponse,
+  ): Promise<boolean> => {
+    if (authenticatedConnections.has(conn)) return true;
+    const method =
+      typeof profile.authMethod === 'function'
+        ? profile.authMethod(options)
+        : profile.authMethod;
+    if (!method || !advertisedAuthMethods(init).includes(method)) return false;
+    logger?.info('[AcpSessionHandle] authenticating after auth-required', {
+      ...logContext,
+      methodId: method,
+    });
+    await call('authenticate', () => conn.authenticate({ methodId: method }));
+    authenticatedConnections.add(conn);
+    return true;
+  };
+
+  /**
    * Re-attach to `resumeId`. The method is chosen from what the agent
    * advertised: the preferred one (`options.attachMethod`, default `resume`)
    * when offered, else the other one. `load` collects the replayed history.
@@ -1140,23 +1192,41 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
           })
         : undefined;
     replayCollector = collector;
-    try {
+    // mcpServers on resume too, or a resumed lane loses Ptah MCP (R7).
+    const attempt = (): Promise<unknown> => {
       logMcpRequest(`session/${method}`, mcpServers, resumeId);
-      const response: unknown =
-        method === 'resume'
-          ? // mcpServers on resume too, or a resumed lane loses Ptah MCP (R7).
-            await conn.resumeSession({
-              sessionId: resumeId,
-              cwd,
-              mcpServers: [...mcpServers],
-              ...meta,
-            })
-          : await conn.loadSession({
-              sessionId: resumeId,
-              cwd,
-              mcpServers: [...mcpServers],
-              ...meta,
-            });
+      return method === 'resume'
+        ? conn.resumeSession({
+            sessionId: resumeId,
+            cwd,
+            mcpServers: [...mcpServers],
+            ...meta,
+          })
+        : conn.loadSession({
+            sessionId: resumeId,
+            cwd,
+            mcpServers: [...mcpServers],
+            ...meta,
+          });
+    };
+    try {
+      let response: unknown;
+      try {
+        response = await attempt();
+      } catch (error: unknown) {
+        if (conn.signal.aborted || signal.aborted) throw error;
+        // One `authenticate` retry on the same cold-start auth-required error
+        // `session/new` can hit (TASK_2026_PF4); no method offered keeps the
+        // original failure, handled below.
+        const rpc = readJsonRpcError(error);
+        if (
+          rpc?.code !== ACP_AUTH_REQUIRED_CODE ||
+          !(await authenticateOnce(conn, init))
+        ) {
+          throw error;
+        }
+        response = await attempt();
+      }
       // The first replay is the session's history; a respawn's re-load must not
       // replace it (a consumer that appended the first one would duplicate it).
       if (collector && !replayCaptured) {
@@ -1168,7 +1238,10 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       if (conn.signal.aborted || signal.aborted) throw error;
       const rpc = readJsonRpcError(error);
       const detail = rpc ? readAcpErrorDetail(rpc.data) : undefined;
-      const reason = `${errorText(error)}${detail ? ` (${detail})` : ''}`;
+      const reason =
+        rpc?.code === ACP_AUTH_REQUIRED_CODE
+          ? `${name} is not signed in: ${profile.signInHint}`
+          : `${errorText(error)}${detail ? ` (${detail})` : ''}`;
       logger?.info('[AcpSessionHandle] session re-attach attempt failed', {
         ...logContext,
         attempt: method,
@@ -1360,6 +1433,12 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
    */
   const sessionModel = (): string | undefined => {
     const configured = acknowledgedModel ?? options.model;
+    if (profile.vendor === 'kimi') {
+      const selected = modelFromConfig(advertisedConfig, 'model');
+      if (selected && selected !== 'default') return selected;
+      if (configured && configured !== 'default') return configured;
+      return reportedModelId && reportedModelId !== 'default' ? reportedModelId : undefined;
+    }
     if (configured) return configured;
     const current = optionFor('model')?.['currentValue'];
     return typeof current === 'string' && current ? current : undefined;
@@ -1485,23 +1564,15 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       return await create();
     } catch (error: unknown) {
       if (!authRequired(error)) throw error;
-      const method = profile.authMethod;
-      if (!method || !advertisedAuthMethods(init).includes(method)) {
-        throw signInFailure(error);
-      }
-      logger?.info('[AcpSessionHandle] authenticating after auth-required', {
-        ...logContext,
-        methodId: method,
-      });
+      let authenticated: boolean;
       try {
-        await call('authenticate', () =>
-          conn.authenticate({ methodId: method }),
-        );
+        authenticated = await authenticateOnce(conn, init);
       } catch (authError: unknown) {
         throw authError instanceof AcpTurnFailure
           ? signInFailure(authError)
           : authError;
       }
+      if (!authenticated) throw signInFailure(error);
       try {
         return await create();
       } catch (retryError: unknown) {
@@ -1778,7 +1849,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
   const reportedUsage = (response: unknown): ProviderUsage | undefined => {
     if (!isRecord(response)) return undefined;
     const meta = response['_meta'];
-    const extension = readAcpUsageFields(isRecord(meta) ? meta['usage'] : undefined);
+    const extension = readAcpUsageFields(isRecord(meta) ? meta['usage'] : undefined, profile.vendor);
     const standard = readAcpStandardUsage(response['usage']);
     const usage = acpPromptUsageSchema.safeParse({
       ...extension,
@@ -1907,6 +1978,13 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
         typeof input === 'string'
           ? [{ type: 'text', text: input }]
           : [...input];
+      const isKimi = profile.vendor === 'kimi';
+      const kimiCursor = isKimi
+        ? await captureKimiWireCursor(id, options.workingDirectory, config.baseEnv, approvals.signal)
+        : undefined;
+      if (isKimi && (timedOut || turnCancelledByPtah || signal.aborted ||
+          dropStale(target, 'Kimi wire cursor'))) return 1;
+      const selectedModel = isKimi ? sessionModel() : undefined;
       const owed = pendingInstructions;
       // Sent once: whatever this prompt's outcome, the agent has seen them.
       pendingInstructions = undefined;
@@ -1941,6 +2019,51 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
         emitInfo(mapped.segment.content);
       }
       exitCode = signal.aborted || turnCancelledByPtah ? 1 : mapped.exitCode;
+      if (exitCode === 0 && isKimi) {
+        let usageSource: 'response' | 'wire' | 'none' = 'response';
+        let missReason: string | undefined;
+        if (!turnUsage && !kimiCursor) {
+          usageSource = 'none';
+          missReason = 'no-wire-cursor';
+        }
+        if (!turnUsage && kimiCursor) {
+          // Set synchronously with the prompt answer: an interrupt from here on
+          // only ends this wait and keeps the completed turn (PR #1679 review).
+          const usageWait = new AbortController();
+          turnUsageWait = usageWait;
+          const native = await readKimiNativeTurnUsage(
+            kimiCursor,
+            selectedModel,
+            usageWait.signal,
+            config.kimiWireSettleMs ?? KIMI_WIRE_SETTLE_MS,
+          );
+          turnUsageWait = undefined;
+          turnUsage = native.usage;
+          usageSource = native.usage ? 'wire' : 'none';
+          missReason = native.reason;
+          // A failed turn (e.g. the 5-hour quota 429) records no usage: surface
+          // its provider error and fail the turn so the exit path classifies it.
+          const turnFailedError =
+            native.reason === 'turn-failed' ? native.error : undefined;
+          if (turnFailedError) exitCode = 1;
+          if (signal.aborted || dropStale(target, 'Kimi wire usage')) {
+            turnUsage = undefined;
+            usageSource = 'none';
+            missReason = 'turn-ended-while-reading';
+            exitCode = 1;
+          } else if (turnFailedError) {
+            emitError(turnFailedError.message);
+          }
+        }
+        logger?.debug('[AcpSessionHandle] Kimi turn usage source', {
+          ...logContext,
+          turnId,
+          source: usageSource,
+          ...(missReason ? { reason: missReason } : {}),
+          model: turnUsage?.model,
+          wireExistedBeforeTurn: kimiCursor?.file !== undefined,
+        });
+      }
       return exitCode;
     } catch (error: unknown) {
       if (target === gen && error instanceof AcpTurnFailure) turnUsage = error.usage;
@@ -1971,6 +2094,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       }
       promptInFlight = false;
       turnApprovals = undefined;
+      turnUsageWait = undefined;
       currentTurnId = undefined;
       refusedThisTurn = undefined;
       turnCancelledByPtah = false;
@@ -2012,6 +2136,13 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       signal.aborted
     ) {
       return false;
+    }
+    if (turnUsageWait) {
+      // The prompt already answered: end only the usage wait. No
+      // `session/cancel`, no kill; the turn keeps its completed status.
+      turnUsageWait.abort();
+      await settled;
+      return isLive(target) && !target.retired;
     }
     turnCancelledByPtah = true;
     // ACP: the client answers its pending permission requests `cancelled` when

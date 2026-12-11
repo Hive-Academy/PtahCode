@@ -11,6 +11,8 @@ import {
   type RpcHandler,
 } from '@ptah-extension/vscode-core';
 import type { FileOpenParams, FileOpenResult } from '@ptah-extension/shared';
+import { TASK_FOLDER_VISIBILITY_TOKEN, type ITaskFolderVisibility } from '@ptah-extension/task-specs';
+import { resolveGuardedTaskFile } from './file-link-root-policy';
 import { parseFileOpenParams } from './file-open-rpc.schema';
 import { resolveWorkspaceFilePath } from './workspace-file-path';
 
@@ -34,6 +36,8 @@ export class ElectronFileOpenRpcHandlers {
     private readonly launcher: IEditorLauncher,
     @inject(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER)
     private readonly fileSystem: IFileSystemProvider,
+    @inject(TASK_FOLDER_VISIBILITY_TOKEN, { isOptional: true })
+    private readonly taskVisibility?: ITaskFolderVisibility,
   ) {}
 
   register(): void {
@@ -49,7 +53,8 @@ export class ElectronFileOpenRpcHandlers {
     const parsed = parseFileOpenParams(params);
     if (!parsed.success) return { success: false, error: parsed.error };
 
-    const resolved = await resolveWorkspaceFilePath(
+    const guarded = parsed.data.requireRegisteredTaskRoot === true;
+    const resolved = guarded ? null : await resolveWorkspaceFilePath(
       parsed.data,
       this.workspace.getWorkspaceFolders(),
       this.fileSystem,
@@ -57,7 +62,8 @@ export class ElectronFileOpenRpcHandlers {
       // out of it in the external editor.
       { realPathContainment: true },
     );
-    if (!resolved.success) return resolved;
+    if (resolved && !resolved.success) return resolved;
+    let openedPath: string;
 
     try {
       const targets = await this.launcher.detect();
@@ -72,7 +78,19 @@ export class ElectronFileOpenRpcHandlers {
       if (!target) {
         return { success: false, error: 'No supported editor found' };
       }
-      await this.launcher.openFile(target, resolved.path, parsed.data.line);
+      if (resolved) {
+        openedPath = resolved.path;
+      } else {
+        const { resolution, assertCurrent } = await resolveGuardedTaskFile(
+          parsed.data, this.workspace, this.taskVisibility,
+        );
+        if (resolution.kind !== 'file' || !assertCurrent) {
+          return { success: false, error: 'The task document is unavailable.' };
+        }
+        openedPath = resolution.realPath;
+        assertCurrent();
+      }
+      await this.launcher.openFile(target, openedPath, parsed.data.line);
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.warn(
@@ -82,7 +100,7 @@ export class ElectronFileOpenRpcHandlers {
       return { success: false, error: message };
     }
 
-    this.editorProvider.notifyFileOpened(resolved.path);
+    this.editorProvider.notifyFileOpened(openedPath);
     return { success: true };
   }
 }

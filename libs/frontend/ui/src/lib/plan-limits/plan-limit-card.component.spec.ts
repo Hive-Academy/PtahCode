@@ -1,0 +1,330 @@
+import { TestBed } from '@angular/core/testing';
+import {
+  buildLimitPools,
+  type LimitPoolVm,
+  type LimitRowVm,
+  type PlanLimitWindow,
+} from '@ptah-extension/shared';
+import { PlanLimitCardComponent } from './plan-limit-card.component';
+import type { PlanLimitCardVm, PlanLimitSpendRow } from './plan-limit-card.types';
+import { PlanLimitPoolComponent } from './plan-limit-pool.component';
+import { PlanLimitRowComponent } from './plan-limit-row.component';
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const NOW = Date.UTC(2026, 11, 5, 15, 0);
+const TIME = { timeZone: 'UTC', zoneNameLocale: 'en-GB' };
+
+function win(overrides: Partial<PlanLimitWindow> & Pick<PlanLimitWindow, 'key' | 'kind'>): PlanLimitWindow {
+  return {
+    label: overrides.kind === 'five_hour' ? '5 Hour' : 'Weekly',
+    used: { kind: 'percent', percent: 32 },
+    usedSource: 'provider-api',
+    resetSource: 'provider-api',
+    resetsAt: NOW + 3 * HOUR,
+    lastResetAt: NOW - 2 * HOUR,
+    observedAt: NOW - MIN,
+    ...overrides,
+  };
+}
+
+function pools(windows: PlanLimitWindow[], providerId = 'claude', density: 'comfortable' | 'dense' = 'comfortable', history?: Map<string, number[]>): readonly LimitPoolVm[] {
+  return buildLimitPools({ providerId, windows, status: 'available', now: NOW, time: TIME, density, history });
+}
+
+function render<T>(type: new (...args: never[]) => T, inputs: Record<string, unknown>): HTMLElement {
+  const fixture = TestBed.createComponent(type);
+  for (const [key, value] of Object.entries(inputs)) fixture.componentRef.setInput(key, value);
+  fixture.detectChanges();
+  return fixture.nativeElement as HTMLElement;
+}
+
+const text = (el: Element | null | undefined) => el?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+
+function cardVm(overrides: Partial<PlanLimitCardVm> = {}): PlanLimitCardVm {
+  return {
+    id: 'card',
+    providerId: 'claude',
+    title: 'Claude',
+    accountLine: 'Max 20x · a6b0',
+    accountChip: '#a6b0',
+    selected: true,
+    status: { id: 'near-limit', text: 'Near limit', tone: 'warn', icon: 'triangle-alert', title: '95% used.' },
+    sourceBadge: { id: 'official', text: 'Official', tone: 'ok', icon: 'shield-check', title: 'Documented API.' },
+    pools: pools([win({ key: 'five_hour', kind: 'five_hour' }), win({ key: 'weekly', kind: 'weekly' })]),
+    usageOnly: null,
+    notice: null,
+    updatedText: 'Updated 3m ago',
+    updatedTitle: 'Provider API',
+    details: [{ key: 'reset', term: 'Resets', value: 'Sat, Dec 5, 2026, 18:00 UTC (2026-12-05T18:00:00Z)' }],
+    action: null,
+    wide: false,
+    ...overrides,
+  };
+}
+
+describe('PlanLimitRowComponent', () => {
+  const row = (windows: PlanLimitWindow[], density: 'comfortable' | 'dense' = 'comfortable', history?: Map<string, number[]>): LimitRowVm =>
+    pools(windows, 'claude', density, history)[0].rows[0];
+
+  it('renders a meter with value text, label and a pace marker', () => {
+    const el = render(PlanLimitRowComponent, { row: row([win({ key: 'five_hour', kind: 'five_hour' })]) });
+    const meter = el.querySelector('[role="meter"]');
+    expect(meter?.getAttribute('aria-valuenow')).toBe('32');
+    expect(meter?.getAttribute('aria-valuetext')).toBe('32% used, 68% left');
+    expect(meter?.getAttribute('aria-label')).toContain('5 hours: 32% used');
+    expect(el.querySelector('[data-meter-marker]')).not.toBeNull();
+  });
+
+  it('omits the marker without pace and uses the 3-column grid classes', () => {
+    const el = render(PlanLimitRowComponent, { row: row([win({ key: 'weekly', kind: 'weekly', lastResetAt: undefined })]) });
+    expect(el.querySelector('[data-meter-marker]')).toBeNull();
+    expect(el.querySelector('.plan-limit-row')).not.toBeNull();
+    const label = el.querySelector('[data-testid="plan-limit-row-label"]');
+    expect(label?.classList).toContain('truncate');
+    expect(label?.getAttribute('title')).toBe('Weekly');
+    expect(el.querySelector('[data-testid="plan-limit-row-value"]')?.classList).toContain('tabular-nums');
+  });
+
+  it('draws an empty track and no meter for a disabled window', () => {
+    const disabled = { ...win({ key: 'five_hour', kind: 'five_hour' }), disabled: true } as PlanLimitWindow;
+    const el = render(PlanLimitRowComponent, { row: row([disabled]) });
+    expect(el.querySelector('[role="meter"]')).toBeNull();
+    expect(el.querySelector('[data-testid="plan-limit-empty-track"]')).not.toBeNull();
+    expect(text(el.querySelector('[data-testid="plan-limit-row-value"]'))).toBe('Disabled');
+  });
+
+  it('shows relative and absolute reset in comfortable density', () => {
+    const el = render(PlanLimitRowComponent, { row: row([win({ key: 'five_hour', kind: 'five_hour' })]) });
+    expect(text(el.querySelector('[data-testid="plan-limit-reset"]'))).toBe('Resets in 3h 0m · Today 18:00');
+    expect(text(el.querySelector('[data-testid="plan-limit-pace"]'))).toContain('68% left · On pace');
+  });
+
+  // Live fix V2: at a narrow card width the absolute reset and the pace text
+  // were cut ("limit in ~3h …"). The lines now wrap between whole parts.
+  it('keeps every reset and pace part, each unbroken, with no truncation', () => {
+    const w = win({ key: 'weekly', kind: 'weekly', used: { kind: 'percent', percent: 94 }, resetsAt: NOW + 4 * 24 * HOUR, lastResetAt: NOW - 2 * 24 * HOUR });
+    const el = render(PlanLimitRowComponent, { row: row([w]) });
+    const reset = el.querySelector('[data-testid="plan-limit-reset"]');
+    const pace = el.querySelector('[data-testid="plan-limit-pace"]');
+    expect(text(reset)).toBe('Resets in 4d 0h · Wed 15:00');
+    expect([...(reset?.querySelectorAll('.plan-limit-part') ?? [])].map(text)).toEqual(['Resets in 4d 0h', 'Wed 15:00']);
+    const paceParts = [...(pace?.querySelectorAll('.plan-limit-part') ?? [])].map(text);
+    expect(paceParts[0]).toBe('6% left');
+    expect(paceParts.some((part) => part.startsWith('limit in'))).toBe(true);
+    for (const el2 of [reset, pace]) {
+      expect(el2?.classList).not.toContain('truncate');
+      expect(el2?.classList).toContain('plan-limit-text');
+    }
+    expect(el.querySelector('.plan-limit-abs')).toBeNull();
+  });
+
+  it('dense: relative only, no pace line, no sparkline, absolute in the tooltip text', () => {
+    const w = win({ key: 'five_hour', kind: 'five_hour', used: { kind: 'percent', percent: 80 } });
+    const el = render(PlanLimitRowComponent, { row: row([w], 'dense', new Map([['|five_hour', [1, 2, 3]]])), density: 'dense' });
+    expect(text(el.querySelector('[data-testid="plan-limit-reset"]'))).toBe('20% left · resets in 3h 0m');
+    expect(el.querySelector('[data-testid="plan-limit-pace"]')).toBeNull();
+    expect(el.querySelector('ptah-sparkline')).toBeNull();
+    expect(text(el.querySelector('[data-testid="plan-limit-row-value"]'))).toBe('80%▲');
+  });
+
+  // Review fix: the focusable reset trigger is never aria-hidden and has a name.
+  it.each(['comfortable', 'dense'] as const)('exposes a named, unhidden reset trigger (%s)', (density) => {
+    const w = win({ key: 'five_hour', kind: 'five_hour' });
+    const el = render(PlanLimitRowComponent, { row: row([w], density), density });
+    const trigger = el.querySelector('[data-testid="plan-limit-reset"]');
+    expect(trigger?.tagName).toBe('BUTTON');
+    expect(trigger?.getAttribute('aria-hidden')).toBeNull();
+    expect(trigger?.getAttribute('aria-label')).toMatch(/^5 hours: .*resets? in 3h 0m/i);
+    expect(el.querySelectorAll('[aria-hidden="true"][tabindex], [aria-hidden="true"] button')).toHaveLength(0);
+  });
+
+  // Review fix: a tap (no hover, no focus-visible) reveals the reset details.
+  it.each(['comfortable', 'dense'] as const)('discloses the reset details on activation (%s)', (density) => {
+    const w = win({ key: 'five_hour', kind: 'five_hour' });
+    const fixture = TestBed.createComponent(PlanLimitRowComponent);
+    fixture.componentRef.setInput('row', row([w], density));
+    fixture.componentRef.setInput('density', density);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const trigger = el.querySelector<HTMLButtonElement>('[data-testid="plan-limit-reset"]');
+    expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+    expect(el.querySelector('[data-testid="plan-limit-reset-details"]')).toBeNull();
+
+    trigger?.click();
+    fixture.detectChanges();
+    const details = el.querySelector('[data-testid="plan-limit-reset-details"]');
+    expect(trigger?.getAttribute('aria-expanded')).toBe('true');
+    expect(details?.id).toBe(trigger?.getAttribute('aria-controls'));
+    expect(text(details)).toContain('(2026-12-05T18:00:00Z)');
+
+    trigger?.click();
+    fixture.detectChanges();
+    expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+    expect(el.querySelector('[data-testid="plan-limit-reset-details"]')).toBeNull();
+  });
+
+  it('renders a sparkline only with three or more history points', () => {
+    const w = win({ key: 'weekly', kind: 'weekly' });
+    const two = render(PlanLimitRowComponent, { row: row([w], 'comfortable', new Map([['|weekly', [1, 2]]])) });
+    expect(two.querySelector('ptah-sparkline')).toBeNull();
+    const three = render(PlanLimitRowComponent, { row: row([w], 'comfortable', new Map([['|weekly', [1, 2, 3]]])) });
+    expect(three.querySelector('ptah-sparkline svg')?.getAttribute('aria-label')).toContain('Weekly usage trend, latest 3%');
+  });
+});
+
+describe('PlanLimitPoolComponent', () => {
+  it('renders a missing pool with placeholder rows and an In use badge', () => {
+    const [, claude] = buildLimitPools({
+      providerId: 'antigravity',
+      windows: [win({ key: 'weekly', kind: 'weekly', group: 'Gemini Models' })],
+      now: NOW,
+      time: TIME,
+      density: 'comfortable',
+      activePoolKey: 'antigravity/claude-gpt',
+    });
+    const el = render(PlanLimitPoolComponent, { pool: claude });
+    const heading = el.querySelector('[role="heading"]');
+    expect(heading?.getAttribute('aria-level')).toBe('4');
+    expect(text(heading)).toBe('Claude and GPT models');
+    expect(el.querySelectorAll('[data-testid="plan-limit-empty-track"]')).toHaveLength(2);
+    expect(el.querySelector('[data-badge="in-use"]')).not.toBeNull();
+    expect(el.querySelector('[data-badge="usage-unknown"]')).not.toBeNull();
+  });
+});
+
+describe('PlanLimitCardComponent', () => {
+  it('shows Selected and worst-state badges, footer source, updated text and Details', () => {
+    const el = render(PlanLimitCardComponent, { vm: cardVm() });
+    const badges = Array.from(el.querySelectorAll('[data-testid="plan-limit-header-badges"] [data-badge]')).map((b) => b.getAttribute('data-badge'));
+    expect(badges).toEqual(['selected', 'near-limit']);
+    expect(text(el.querySelector('[data-testid="plan-limit-source"]'))).toBe('Official');
+    expect(text(el.querySelector('[data-testid="plan-limit-updated"]'))).toBe('Updated 3m ago');
+    const details = el.querySelector<HTMLButtonElement>('[data-testid="plan-limit-details"]');
+    expect(details?.getAttribute('aria-expanded')).toBe('false');
+    expect(el.querySelectorAll('[role="meter"]')).toHaveLength(2);
+    expect(el.querySelector('article')?.getAttribute('aria-labelledby')).toBe(el.querySelector('[data-testid="plan-limit-title"]')?.id);
+  });
+
+  it('toggles the Details popover with aria-expanded', () => {
+    const fixture = TestBed.createComponent(PlanLimitCardComponent);
+    fixture.componentRef.setInput('vm', cardVm());
+    fixture.detectChanges();
+    const button = (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('[data-testid="plan-limit-details"]');
+    button?.click();
+    fixture.detectChanges();
+    expect(button?.getAttribute('aria-expanded')).toBe('true');
+    expect(text(document.querySelector('[data-testid="plan-limit-details-panel"]'))).toContain('18:00 UTC');
+  });
+
+  it('renders a usage-only body without meters', () => {
+    const el = render(PlanLimitCardComponent, {
+      vm: cardVm({
+        status: null,
+        pools: [],
+        usageOnly: {
+          reason: 'Grok does not report plan limits.',
+          cells: [
+            { key: 'cost', label: 'Cost', value: 'Cost unavailable', caption: null, muted: true },
+            { key: 'tokens', label: 'Tokens', value: '14.2K', caption: null, muted: false },
+          ],
+          summary: 'Usage only · Cost unavailable · 14.2K',
+        },
+      }),
+    });
+    expect(el.querySelector('[role="meter"]')).toBeNull();
+    expect(el.querySelector('[data-badge="usage-only"]')).not.toBeNull();
+    expect(text(el.querySelector('[data-testid="plan-limit-usage-only"]'))).toContain('Cost unavailable');
+  });
+
+  describe('API-key spend body', () => {
+    const row = (key: string, label: string, overrides: Partial<PlanLimitSpendRow> = {}): PlanLimitSpendRow => ({
+      key,
+      label,
+      cost: '$1.23',
+      lowerBound: false,
+      costMuted: false,
+      costTitle: 'Priced from 4 requests at model rates.',
+      inputTokens: '12K',
+      outputTokens: '3.4K',
+      cacheReadTokens: '250K',
+      cacheWriteTokens: '8.1K',
+      ...overrides,
+    });
+    const spendVm = (usageOnly: PlanLimitCardVm['usageOnly']) => cardVm({ status: null, pools: [], usageOnly });
+
+    it('renders the three periods with cost and token columns', () => {
+      const el = render(PlanLimitCardComponent, {
+        vm: spendVm({
+          reason: 'API key · pay-as-you-go. Spend Ptah recorded for this key, not your provider balance.',
+          cells: [],
+          summary: 'API key · Today $1.23 · 30 days $1.23',
+          spendRows: [row('today', 'Today'), row('7d', '7 days'), row('30d', '30 days')],
+          spendNote: null,
+        }),
+      });
+      const table = el.querySelector('[data-testid="plan-limit-spend"]');
+      expect(Array.from(table?.querySelectorAll('tbody th[scope="row"]') ?? []).map(text)).toEqual(['Today', '7 days', '30 days']);
+      expect(Array.from(table?.querySelectorAll('thead th') ?? []).map(text)).toEqual(['Period', 'Cost', 'Input', 'Output', 'Cache read', 'Cache write']);
+      expect(Array.from(table?.querySelector('[data-period="today"]')?.children ?? []).map(text)).toEqual(['Today', '$1.23', '12K', '3.4K', '250K', '8.1K']);
+      expect(text(el.querySelector('[data-testid="plan-limit-usage-only"]'))).toContain('API key · pay-as-you-go');
+      expect(el.querySelector('[data-testid="plan-limit-spend-note"]')).toBeNull();
+      expect(el.querySelector('[role="meter"]')).toBeNull();
+    });
+
+    it('marks a lower-bound cost visibly and for screen readers', () => {
+      const el = render(PlanLimitCardComponent, {
+        vm: spendVm({
+          reason: 'API key · pay-as-you-go.',
+          cells: [],
+          summary: '',
+          spendRows: [
+            row('today', 'Today', { cost: '—', costMuted: true, costTitle: 'No API-key usage recorded in this period.' }),
+            row('7d', '7 days'),
+            row('30d', '30 days', { cost: '$2.00', lowerBound: true, costTitle: 'At least this much: 2 requests of 5 had no known price.' }),
+          ],
+          spendNote: '≥ marks a lower bound: some usage in that period could not be priced.',
+        }),
+      });
+      const costs = el.querySelectorAll('[data-testid="plan-limit-spend-cost"]');
+      expect(text(costs[2])).toBe('≥ at least $2.00');
+      expect(costs[2].querySelector('[aria-hidden="true"]')?.textContent).toBe('≥ ');
+      expect(costs[2].getAttribute('title')).toContain('had no known price');
+      expect(text(costs[1])).toBe('$1.23');
+      expect(costs[0].classList).toContain('text-base-content-muted');
+      expect(text(el.querySelector('[data-testid="plan-limit-spend-note"]'))).toContain('lower bound');
+    });
+
+    it('renders the empty and unavailable notices without a table', () => {
+      for (const reason of [
+        'API key · pay-as-you-go. No spend recorded yet. Ptah records the requests of chats that use this API key.',
+        'API key · pay-as-you-go. Usage data unavailable: Ptah could not read its spend record.',
+      ]) {
+        const el = render(PlanLimitCardComponent, { vm: spendVm({ reason, cells: [], summary: '' }) });
+        expect(text(el.querySelector('[data-testid="plan-limit-usage-only"]'))).toBe(reason);
+        expect(el.querySelector('[data-testid="plan-limit-spend"]')).toBeNull();
+        expect(el.querySelector('dl')).toBeNull();
+      }
+    });
+  });
+
+  it('dense: no footer, no Details button, info tooltip trigger and account chip', () => {
+    const el = render(PlanLimitCardComponent, { vm: cardVm(), density: 'dense' });
+    expect(el.querySelector('footer')).toBeNull();
+    expect(el.querySelector('[data-testid="plan-limit-details"]')).toBeNull();
+    expect(el.querySelector('[data-testid="plan-limit-info"]')?.getAttribute('tabindex')).toBe('0');
+    expect(text(el)).toContain('#a6b0');
+    expect(el.querySelector('[data-badge="selected"]')).toBeNull();
+  });
+
+  it('emits the action', () => {
+    const fixture = TestBed.createComponent(PlanLimitCardComponent);
+    const action = { kind: 'open-session', label: 'Go to chat', providerId: 'claude' };
+    fixture.componentRef.setInput('vm', cardVm({ action }));
+    const emitted: unknown[] = [];
+    fixture.componentInstance.action.subscribe((value) => emitted.push(value));
+    fixture.detectChanges();
+    (fixture.nativeElement as HTMLElement).querySelector<HTMLButtonElement>('[data-testid="plan-limit-action"]')?.click();
+    expect(emitted).toEqual([action]);
+  });
+});

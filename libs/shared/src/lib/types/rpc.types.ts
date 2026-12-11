@@ -133,6 +133,7 @@ import type { CliLaneDefaults } from './cli-lane-defaults.types';
 import type { CodexSandboxMode } from './advanced-settings.types';
 export * from './rpc/rpc-config.types';
 export * from './rpc/rpc-auth.types';
+export * from './rpc/rpc-cli-setup.types';
 export * from './rpc/rpc-providers.types';
 
 export interface ProviderGetBackgroundEligibilityParams {
@@ -164,6 +165,9 @@ export * from './rpc/rpc-update.types';
 export * from './rpc/rpc-skill-clone.types';
 
 export * from './rpc/rpc-tasks.types';
+
+export * from './rpc/rpc-tasks-hygiene.types';
+export * from './rpc/rpc-tasks-evidence.types';
 
 export * from './rpc/rpc-output-style.types';
 
@@ -927,6 +931,10 @@ import type {
   TasksGenerateRegistryResult,
   TasksBoardParams,
   TasksBoardResult,
+  TasksRowsParams,
+  TasksRowsResult,
+  TasksPrScanStatusParams,
+  TasksPrScanStatusResult,
   TasksReindexParams,
   TasksReindexResult,
   TasksAdoptParams,
@@ -938,6 +946,22 @@ import type {
   TasksSaveViewsParams,
   TasksSaveViewsResult,
 } from './rpc/rpc-tasks.types';
+import type {
+  TasksHygienePlanParams,
+  TasksHygienePlanResult,
+  TasksHygieneApplyParams,
+  TasksHygieneApplyResult,
+  TasksHygieneUndoParams,
+  TasksHygieneUndoResult,
+  TasksHygieneDiffParams,
+  TasksHygieneDiffResult,
+  TasksHygieneRestoreParams,
+  TasksHygieneRestoreResult,
+} from './rpc/rpc-tasks-hygiene.types';
+import type {
+  TasksGitReconcileReportParams,
+  TasksGitReconcileReportResult,
+} from './rpc/rpc-tasks-evidence.types';
 import type {
   OutputStyleListParams,
   OutputStyleListResult,
@@ -1389,6 +1413,7 @@ export interface RpcMethodRegistry
       work?: ReadonlyArray<{
         kind: 'turn' | 'subagent' | 'background-task' | 'wakeup' | 'lane' | 'child' | 'sdk-work';
         ids: readonly string[];
+        items?: ReadonlyArray<{ id: string; label: string }>;
       }>;
     };
   };
@@ -1933,6 +1958,24 @@ export interface RpcMethodRegistry
   'agent:detectClis': {
     params: void;
     result: { clis: import('./agent-process.types').CliDetectionResult[] };
+  };
+  /** Run a CLI's official native installer (TASK_2026_2421). Electron only. */
+  'agent:installCli': {
+    params: import('./rpc/rpc-cli-setup.types').CliSetupProviderParams;
+    result: import('./rpc/rpc-cli-setup.types').CliInstallStartResult;
+  };
+  'agent:cancelCliInstall': {
+    params: import('./rpc/rpc-cli-setup.types').CliSetupProviderParams;
+    result: import('./rpc/rpc-cli-setup.types').CliInstallCancelResult;
+  };
+  'agent:getCliInstallState': {
+    params: import('./rpc/rpc-cli-setup.types').CliSetupProviderParams;
+    result: import('./rpc/rpc-cli-setup.types').CliInstallStateResult;
+  };
+  /** Open a terminal running the CLI's start command (TASK_2026_2421). */
+  'agent:openCliSignIn': {
+    params: import('./rpc/rpc-cli-setup.types').CliSetupProviderParams;
+    result: import('./rpc/rpc-cli-setup.types').CliSignInOpenResult;
   };
   'agent:previewMessage': {
     params: import('./agent-process.types').AgentMessagePreviewRequest;
@@ -2976,6 +3019,26 @@ export interface RpcMethodRegistry
     params: TasksSweepParams;
     result: TasksSweepResult;
   };
+  'tasks:hygienePlan': {
+    params: TasksHygienePlanParams;
+    result: TasksHygienePlanResult;
+  };
+  'tasks:hygieneApply': {
+    params: TasksHygieneApplyParams;
+    result: TasksHygieneApplyResult;
+  };
+  'tasks:hygieneUndo': {
+    params: TasksHygieneUndoParams;
+    result: TasksHygieneUndoResult;
+  };
+  'tasks:hygieneDiff': {
+    params: TasksHygieneDiffParams;
+    result: TasksHygieneDiffResult;
+  };
+  'tasks:hygieneRestore': {
+    params: TasksHygieneRestoreParams;
+    result: TasksHygieneRestoreResult;
+  };
   'tasks:updateStatus': {
     params: TasksUpdateStatusParams;
     result: TasksUpdateStatusResult;
@@ -3003,6 +3066,11 @@ export interface RpcMethodRegistry
     params: TasksDoctorPlanParams;
     result: TasksDoctorPlanResult;
   };
+  /** Read-only git merged-evidence report (TASK_2026_2412 0b). No writes, no `gh`. */
+  'tasks:gitReconcileReport': {
+    params: TasksGitReconcileReportParams;
+    result: TasksGitReconcileReportResult;
+  };
   'tasks:getViews': {
     params: TasksGetViewsParams;
     result: TasksGetViewsResult;
@@ -3010,6 +3078,11 @@ export interface RpcMethodRegistry
   'tasks:saveViews': {
     params: TasksSaveViewsParams;
     result: TasksSaveViewsResult;
+  };
+  'tasks:rows': { params: TasksRowsParams; result: TasksRowsResult };
+  'tasks:prScanStatus': {
+    params: TasksPrScanStatusParams;
+    result: TasksPrScanStatusResult;
   };
   'outputStyle:list': {
     params: OutputStyleListParams;
@@ -3973,6 +4046,10 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'agent:getClaudeBuiltins': true,
   'agent:setClaudeBuiltin': true,
   'agent:detectClis': true,
+  'agent:installCli': true,
+  'agent:cancelCliInstall': true,
+  'agent:getCliInstallState': true,
+  'agent:openCliSignIn': true,
   'agent:previewMessage': true,
   'agent:sendMessage': true,
   'agent:listMessageReceipts': true,
@@ -4264,6 +4341,11 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'tasks:listFolderEntries': true,
   'tasks:create': true,
   'tasks:sweepFinished': true,
+  'tasks:hygienePlan': true,
+  'tasks:hygieneApply': true,
+  'tasks:hygieneUndo': true,
+  'tasks:hygieneDiff': true,
+  'tasks:hygieneRestore': true,
   'tasks:updateStatus': true,
   'tasks:updateMetadata': true,
   'tasks:bulkUpdateStatus': true,
@@ -4273,8 +4355,11 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'tasks:reindex': true,
   'tasks:adopt': true,
   'tasks:doctorPlan': true,
+  'tasks:gitReconcileReport': true,
   'tasks:getViews': true,
   'tasks:saveViews': true,
+  'tasks:rows': true,
+  'tasks:prScanStatus': true,
 
   'outputStyle:list': true,
   'outputStyle:get': true,

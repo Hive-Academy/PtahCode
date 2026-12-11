@@ -23,6 +23,7 @@ jest.mock('@ptah-extension/vscode-core', () => ({
 import {
   AgentMessageRouter,
   AgentInterruptedDeliveryError,
+  DELIVERABLE_REPORT_QUEUE_DETAIL,
   MAX_PENDING_MESSAGES,
   type ContinuationDispatcher,
   type MessageRoutableAgent,
@@ -313,6 +314,94 @@ describe('AgentMessageRouter', () => {
         undefined,
         true,
       )).rejects.toThrow(AgentInterruptedDeliveryError);
+    });
+  });
+
+  describe('Send now on a lane writing a declared deliverable (issue #1734 item 9)', () => {
+    /** Interrupt-capable running lane that owes one declared deliverable. */
+    const deliverableRecord = (): { tracked: MessageRoutableAgent; interrupt: jest.Mock } => {
+      const interrupt = jest.fn(async () => undefined);
+      const tracked = createRecord({
+        info: { ...createRecord().info, deliverables: ['report.md'] } as AgentProcessInfo,
+        sdkHandle: {
+          supportsInterrupt: () => true, interrupt,
+          supportsContinuation: () => true, continue: jest.fn(),
+        } as unknown as SdkHandle,
+      });
+      return { tracked, interrupt };
+    };
+
+    it('parks Send now with loss confirmation instead of interrupting, and logs the downgrade', async () => {
+      const router = new AgentMessageRouter(logger, createDetection());
+      const { tracked, interrupt } = deliverableRecord();
+      const dispatcher = createDispatcher();
+
+      const outcome = await router.route(AGENT_ID, tracked, 'redirect', dispatcher, 'now', 'env-1', true);
+
+      expect(outcome.mode).toBe('queue-next-turn');
+      expect(outcome.messageId).toBe('env-1');
+      expect(outcome.detail).toContain(DELIVERABLE_REPORT_QUEUE_DETAIL);
+      expect(interrupt).not.toHaveBeenCalled();
+      expect(dispatcher.continueConversation).not.toHaveBeenCalled();
+      expect(tracked.pendingMessages.map((entry) => entry.text)).toEqual(['redirect']);
+      expect(logger.info).toHaveBeenCalledWith(
+        '[AgentMessageRouter] Immediate delivery downgraded to queued',
+        expect.objectContaining({ agentId: AGENT_ID, reason: 'deliverable-report-pending' }),
+      );
+    });
+
+    it('parks Send now even without loss confirmation (never confirmation-required)', async () => {
+      const router = new AgentMessageRouter(logger, createDetection());
+      const { tracked, interrupt } = deliverableRecord();
+
+      const outcome = await router.route(AGENT_ID, tracked, 'redirect', createDispatcher(), 'now');
+
+      expect(outcome.mode).toBe('queue-next-turn');
+      expect(outcome.detail).toContain(DELIVERABLE_REPORT_QUEUE_DETAIL);
+      expect(interrupt).not.toHaveBeenCalled();
+      expect(tracked.pendingMessages).toHaveLength(1);
+    });
+
+    it('parks a raw-command Send now (noSteer combination) on a deliverable lane', async () => {
+      const router = new AgentMessageRouter(logger, createDetection());
+      const { tracked, interrupt } = deliverableRecord();
+      const dispatcher = createDispatcher();
+      const turn = { model: 'gpt-5' };
+
+      const outcome = await router.route(AGENT_ID, tracked, '/compact', dispatcher, 'now', 'env-2', true,
+        { noSteer: true, rawBody: '/compact', turn });
+
+      expect(outcome.mode).toBe('queue-next-turn');
+      expect(interrupt).not.toHaveBeenCalled();
+      expect(tracked.pendingMessages[0]).toMatchObject({ rawBody: '/compact', turn });
+    });
+
+    it('keeps the lossless steer path for a deliverable lane that can steer', async () => {
+      const router = new AgentMessageRouter(logger, createDetection());
+      const { tracked, interrupt } = deliverableRecord();
+      const steer = jest.fn().mockResolvedValue(undefined);
+      tracked.sdkHandle = { ...tracked.sdkHandle, steer } as SdkHandle;
+
+      const outcome = await router.route(AGENT_ID, tracked, 'look', createDispatcher(), 'now');
+
+      expect(outcome.mode).toBe('steer');
+      expect(steer).toHaveBeenCalledWith('look');
+      expect(interrupt).not.toHaveBeenCalled();
+      expect(tracked.pendingMessages).toHaveLength(0);
+    });
+
+    it('still interrupts with confirmation when the deliverables list is empty', async () => {
+      const router = new AgentMessageRouter(logger, createDetection());
+      const { tracked } = deliverableRecord();
+      tracked.info = { ...tracked.info, deliverables: [] };
+      tracked.sdkHandle = {
+        ...tracked.sdkHandle,
+        interrupt: jest.fn(async () => { tracked.info = { ...tracked.info, status: 'completed' }; }),
+      } as SdkHandle;
+
+      const outcome = await router.route(AGENT_ID, tracked, 'redirect', createDispatcher(), 'now', undefined, true);
+
+      expect(outcome.mode).toBe('interrupt-resume');
     });
   });
 

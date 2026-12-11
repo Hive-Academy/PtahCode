@@ -2,7 +2,8 @@
  * antigravityAcpProfile — the pure profile rules, then the runtime driven by
  * the profile against the fake agent scripted with the agy 1.5.13 P3
  * recordings (`antigravity-p3-ptah-mcp-tool-use`,
- * `antigravity-p3-cancel-then-continue`).
+ * `antigravity-p3-cancel-then-continue`) and the agy 1.5.26 cold-start
+ * recording (`antigravity-p4-cold-start-auth`, issue #1726).
  */
 import type { ProviderSessionEvent } from '@ptah-extension/provider-session-contracts';
 import { createMockLogger } from '@ptah-extension/shared/testing';
@@ -26,6 +27,7 @@ import {
   ANTIGRAVITY_CHAT_ASK_MODE,
   ANTIGRAVITY_PLAN_EXIT_TITLE,
   antigravityAcpProfile,
+  antigravityApiKeyEnv,
   antigravityGrantsWithoutAutoApprove,
   antigravityInstructionsMeta,
   antigravitySkipsPermissions,
@@ -34,6 +36,7 @@ import type { InitializeResponse } from '@agentclientprotocol/sdk';
 
 const TOOL_USE = readAcpFixture('antigravity-p3-ptah-mcp-tool-use.ndjson');
 const CANCEL = readAcpFixture('antigravity-p3-cancel-then-continue.ndjson');
+const COLD_START = readAcpFixture('antigravity-p4-cold-start-auth.ndjson');
 
 const base: AcpSessionOptions = { workingDirectory: '/w', mcp: [] };
 const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
@@ -127,6 +130,34 @@ describe('antigravityAcpProfile — spawn', () => {
     const posix = withPlatform('linux', () => antigravityAcpProfile.buildSpawn(base));
     expect(posix.env).toBeUndefined();
     expect(posix.needsConsole).toBeUndefined();
+  });
+
+  it('merges a stored API key env into the spawn on every platform', () => {
+    const keyed = { ...base, apiKeyEnv: { GEMINI_API_KEY: 'AIza-test' } };
+    expect(withPlatform('linux', () => antigravityAcpProfile.buildSpawn(keyed).env)).toEqual({
+      mode: 'merge',
+      set: { GEMINI_API_KEY: 'AIza-test' },
+    });
+    expect(withPlatform('win32', () => antigravityAcpProfile.buildSpawn(keyed))).toMatchObject({
+      env: { mode: 'merge', set: { GEMINI_API_KEY: 'AIza-test', NODE_PTY_USE_CONPTY: '0' } },
+      needsConsole: true,
+    });
+  });
+
+  it('asks for gemini-api-key auth with a key env, else falls back to oauth-personal', () => {
+    const method = antigravityAcpProfile.authMethod;
+    expect(typeof method).toBe('function');
+    if (typeof method !== 'function') return;
+    expect(method({ ...base, apiKeyEnv: { GEMINI_API_KEY: 'AIza-test' } })).toBe('gemini-api-key');
+    expect(method(base)).toBe('oauth-personal');
+    expect(method({ ...base, apiKeyEnv: {} })).toBe('oauth-personal');
+  });
+
+  it('builds the key env from a stored key, trimmed, and none from a blank one', () => {
+    expect(antigravityApiKeyEnv(' AIza-test ')).toEqual({ GEMINI_API_KEY: 'AIza-test' });
+    expect(antigravityApiKeyEnv('   ')).toBeUndefined();
+    expect(antigravityApiKeyEnv(null)).toBeUndefined();
+    expect(antigravityApiKeyEnv(undefined)).toBeUndefined();
   });
 });
 
@@ -602,6 +633,36 @@ describe('antigravityAcpProfile — recorded agy turns', () => {
       .flatMap((event) => (event.type === 'textDelta' ? [event.delta] : []));
     expect(after.join('')).toBe('AFTER-INTERRUPT');
     expect(h.session.getPid()).toBe(4242);
+    h.abort.abort();
+  });
+
+  it('authenticates with oauth-personal and retries session/new on a cold-start auth-required (1.5.26)', async () => {
+    let creates = 0;
+    const h = open(COLD_START, (agent) => {
+      agent.handle('initialize', () => ({
+        result: recordedResult(COLD_START, 'initialize'),
+      }));
+      agent.handle('session/new', () =>
+        ++creates === 1
+          ? { error: { code: -32000, message: 'Authentication required' } }
+          : { result: recordedResult(COLD_START, 'session/new', 1) },
+      );
+      agent.handle('authenticate', () => ({ result: {} }));
+      // Not recorded in this fixture: the lane's bound model is applied once
+      // the cold-start retry lands a session, unrelated to the auth retry.
+      agent.handle('session/set_config_option', () => ({ result: {} }));
+    });
+    await expect(h.session.start()).resolves.toEqual({ ok: true, restoredContext: false });
+    expect(h.session.getSessionId()).toBe('a1c0f5a4-cold-4b8e-9a1f-002a7c6fa001');
+    expect(
+      h
+        .agent()
+        .received.filter((message) => message.method === 'authenticate')
+        .map((message) => message.params),
+    ).toEqual([{ methodId: 'oauth-personal' }]);
+    expect(
+      h.agent().received.filter((message) => message.method === 'session/new'),
+    ).toHaveLength(2);
     h.abort.abort();
   });
 });

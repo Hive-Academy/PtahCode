@@ -3,8 +3,10 @@ import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import {
   AppStateManager,
   AuthStateService,
+  ModelStateService,
   PlanLimitsStore,
 } from '@ptah-extension/core';
+import { TabManagerService } from '@ptah-extension/chat-state';
 import type { PlanLimitOwnerSnapshot, PlanLimitsSnapshot } from '@ptah-extension/shared';
 import { windowFixture } from '../provider-account-card/provider-account-test.fixtures';
 import { PlanLimitsPanelComponent } from './plan-limits-panel.component';
@@ -47,8 +49,10 @@ describe('PlanLimitsPanelComponent', () => {
   let providerId: WritableSignal<string>;
   let appState: { setCurrentView: jest.Mock; openSettingsTab: jest.Mock };
   let fixture: ComponentFixture<PlanLimitsPanelComponent>;
+  let currentModel: WritableSignal<string>;
+  let activeTab: WritableSignal<{ overrideModel?: string; sessionModel?: string } | null>;
 
-  function render(snapshot: PlanLimitsSnapshot | null): HTMLElement {
+  function render(snapshot: PlanLimitsSnapshot | null, model = ''): HTMLElement {
     store = {
       snapshot: signal(snapshot),
       loading: signal(false),
@@ -57,6 +61,8 @@ describe('PlanLimitsPanelComponent', () => {
       load: jest.fn().mockResolvedValue(undefined),
     };
     providerId = signal('anthropic');
+    currentModel = signal(model);
+    activeTab = signal(null);
     appState = { setCurrentView: jest.fn(), openSettingsTab: jest.fn() };
     TestBed.configureTestingModule({
       imports: [PlanLimitsPanelComponent],
@@ -64,6 +70,8 @@ describe('PlanLimitsPanelComponent', () => {
         { provide: PlanLimitsStore, useValue: store },
         { provide: AuthStateService, useValue: { activeProviderId: providerId } },
         { provide: AppStateManager, useValue: appState },
+        { provide: ModelStateService, useValue: { currentModel } },
+        { provide: TabManagerService, useValue: { activeTab } },
       ],
     });
     fixture = TestBed.createComponent(PlanLimitsPanelComponent);
@@ -86,8 +94,8 @@ describe('PlanLimitsPanelComponent', () => {
     );
     const list = cards(el);
     expect(list.map((card) => card.dataset['provider'])).toEqual(['anthropic', 'openai-codex']);
-    expect(textOf(list[0])).toContain('Selected for chat');
-    expect(textOf(list[1])).not.toContain('Selected for chat');
+    expect(textOf(list[0])).toContain('Selected');
+    expect(textOf(list[1])).not.toContain('Selected');
     expect(el.querySelectorAll('[data-testid="provider-limit-chip"]')).toHaveLength(1);
     const chips = el.querySelector('[data-testid="plan-limits-chips"]');
     expect(textOf(chips?.querySelector('h3') ?? null)).toBe('Without usage readings 1');
@@ -122,12 +130,12 @@ describe('PlanLimitsPanelComponent', () => {
         textOf(card).includes('Claude identity unavailable'),
       );
       expect(unresolvedCard).toBeDefined();
-      expect(textOf(unresolvedCard?.querySelector('[data-testid="provider-limit-status"]'))).toBe(
+      expect(textOf(unresolvedCard?.querySelector('[data-testid="plan-limit-updated"]'))).toBe(
         'No recent reading',
       );
       expect(textOf(unresolvedCard).match(/No recent reading/g)).toHaveLength(1);
-      expect(unresolvedCard?.querySelector('[data-testid="provider-limit-selected"]')).toBeNull();
-      const selected = el.querySelector('[data-testid="provider-limit-selected"]');
+      expect(unresolvedCard?.querySelector('[data-badge="selected"]')).toBeNull();
+      const selected = el.querySelector('[data-badge="selected"]');
       if (otherProvider === 'anthropic') {
         expect(textOf(selected?.closest('[data-testid="provider-limit-card"]'))).toContain(
           'Account with usage',
@@ -153,7 +161,7 @@ describe('PlanLimitsPanelComponent', () => {
     expect(textOf(el)).not.toContain('2 near limit');
   });
 
-  it('keeps reported Grok quota windows visible alongside a session-less Grok owner', () => {
+  it('keeps reported Grok quota windows visible and shows the session-less Grok owner as usage only', () => {
     const el = render(snapshotOf(
       owner('grok', 'Grok CLI', {
         status: 'no-usage-source',
@@ -174,9 +182,59 @@ describe('PlanLimitsPanelComponent', () => {
 
     const [grok] = cards(el);
     expect(grok.dataset['provider']).toBe('grok');
-    expect(textOf(grok)).toContain('Selected for chat');
-    expect(grok.querySelector('[role="progressbar"]')).not.toBeNull();
-    expect(el.querySelectorAll('[data-testid="provider-limit-chip"]')).toHaveLength(1);
+    expect(textOf(grok)).toContain('Selected');
+    expect(grok.querySelector('[role="meter"]')).not.toBeNull();
+    expect(el.querySelectorAll('[data-testid="provider-limit-chip"]')).toHaveLength(0);
+    const usageOnly = cards(el).find((card) => card.querySelector('[data-testid="plan-limit-usage-only"]'));
+    expect(textOf(usageOnly)).toContain('Usage only');
+    expect(usageOnly?.querySelector('[role="meter"]')).toBeNull();
+    expect(cards(el).at(-1)).toBe(usageOnly);
+  });
+
+  it('shows both Antigravity pools with four meters on one wide card', () => {
+    const agy = (group: string, key: 'five_hour' | 'weekly', percent: number) =>
+      windowFixture({
+        key,
+        kind: key,
+        group,
+        label: key === 'five_hour' ? '5 Hour' : 'Weekly',
+        used: { kind: 'percent', percent },
+        usedSource: 'provider-unofficial',
+        resetSource: 'provider-unofficial',
+        lastResetAt: undefined,
+      });
+    const el = render(snapshotOf(owner('antigravity', 'Antigravity', {
+      source: 'provider-cli',
+      readAt: NOW,
+      windows: [
+        agy('Claude and GPT models', 'weekly', 100),
+        agy('Gemini Models', 'weekly', 36),
+        agy('Claude and GPT models', 'five_hour', 0),
+        agy('Gemini Models', 'five_hour', 4),
+      ],
+    })));
+    const [card] = cards(el);
+    expect(card.classList).toContain('plan-limit-card--wide');
+    expect(Array.from(card.querySelectorAll('[data-testid="plan-limit-pool-heading"]')).map(textOf)).toEqual([
+      'Gemini Models',
+      'Claude and GPT models',
+    ]);
+    expect(card.querySelectorAll('[role="meter"]')).toHaveLength(4);
+    expect(textOf(card)).not.toContain('more in Details');
+    expect(textOf(card.querySelector('[data-testid="plan-limit-status"]'))).toBe('Claude and GPT at limit');
+  });
+
+  it('orders cards: selected, at limit, near limit, available, usage only last', () => {
+    const el = render(snapshotOf(
+      owner('grok', 'Grok', { status: 'no-usage-source' }),
+      owner('openai-codex', 'Codex', { windows: [windowFixture({ used: { kind: 'percent', percent: 40 } })] }),
+      owner('kimi', 'Kimi', { windows: [windowFixture({ used: { kind: 'percent', percent: 100 } })] }),
+      owner('zai', 'Zai', { windows: [windowFixture()] }),
+      owner('anthropic', 'Claude', { windows: [windowFixture({ used: { kind: 'percent', percent: 10 } })] }),
+    ));
+    expect(cards(el).map((card) => card.dataset['provider'])).toEqual([
+      'anthropic', 'kimi', 'zai', 'openai-codex', 'grok',
+    ]);
   });
 
   it('follows the persisted provider selection and loads for it', () => {
@@ -217,7 +275,8 @@ describe('PlanLimitsPanelComponent', () => {
         }),
       ),
     );
-    expect(textOf(el)).toContain('185 requests');
+    expect(textOf(el)).toContain('Requests');
+    expect(textOf(el)).toContain('185');
   });
 
   it('summarizes reached and near limits in the header', () => {
@@ -230,6 +289,40 @@ describe('PlanLimitsPanelComponent', () => {
     const summary = textOf(el.querySelector('[data-testid="plan-limits-summary"]'));
     expect(summary).toContain('1 limit reached');
     expect(summary).toContain('1 near limit');
+  });
+
+  // Review fix: an owner-level hit counts as reached and ranks the card first.
+  it('counts and ranks an owner-level limit hit with healthy windows', () => {
+    const el = render(
+      snapshotOf(
+        owner('openai-codex', 'Codex', { windows: [windowFixture({ used: { kind: 'percent', percent: 10 } })] }),
+        owner('kimi', 'Kimi', {
+          windows: [windowFixture({ used: { kind: 'percent', percent: 10 } })],
+          ownerEvidence: [{ source: 'stream-event', observedAt: NOW - 60_000, resetsAt: NOW + 3_600_000 }],
+        }),
+      ),
+    );
+    expect(textOf(el.querySelector('[data-testid="plan-limits-summary"]'))).toContain('1 limit reached');
+    expect(cards(el).map((card) => card.dataset['provider'])).toEqual(['kimi', 'openai-codex']);
+  });
+
+  // Review fix: a usage-only owner with an active hit counts and ranks as at limit.
+  it('counts, ranks and renders an owner-level hit on a usage-only card', () => {
+    const el = render(
+      snapshotOf(
+        owner('openai-codex', 'Codex', { windows: [windowFixture({ used: { kind: 'percent', percent: 10 } })] }),
+        owner('grok', 'Grok', {
+          status: 'no-usage-source',
+          ownerEvidence: [{ source: 'stream-event', observedAt: NOW - 60_000, resetsAt: NOW + 3_600_000 }],
+        }),
+      ),
+    );
+    expect(textOf(el.querySelector('[data-testid="plan-limits-summary"]'))).toContain('1 limit reached');
+    expect(cards(el).map((card) => card.dataset['provider'])).toEqual(['grok', 'openai-codex']);
+    const [grok] = cards(el);
+    expect(textOf(grok.querySelector('[data-testid="plan-limit-status"]'))).toBe('At limit');
+    expect(textOf(grok.querySelector('[data-testid="plan-limit-notice"]'))).toBe('Limit hit - window unknown');
+    expect(grok.querySelector('[data-testid="plan-limit-usage-only"]')).not.toBeNull();
   });
 
   it('keeps readings and shows a relative refresh failure', () => {
@@ -248,14 +341,19 @@ describe('PlanLimitsPanelComponent', () => {
     store.loading.set(true);
     fixture.detectChanges();
     expect(el.querySelector('[aria-busy="true"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="plan-limits-loading"]')).not.toBeNull();
     store.loading.set(false);
     store.loadError.set(true);
     fixture.detectChanges();
     expect(el.querySelector('[role="alert"]')).not.toBeNull();
+    const buttons = Array.from(el.querySelectorAll('button')).map((button) => textOf(button));
+    expect(buttons).toEqual(['Retry']);
+    el.querySelector('button')?.click();
+    expect(store.load).toHaveBeenCalled();
     store.loadError.set(false);
     store.snapshot.set(snapshotOf());
     fixture.detectChanges();
-    expect(textOf(el)).toContain('Usage unavailable');
+    expect(textOf(el)).toContain('No plan limits yet');
   });
 
   it('routes the card actions through app state', () => {
@@ -267,9 +365,89 @@ describe('PlanLimitsPanelComponent', () => {
         }),
       ),
     );
-    el.querySelector<HTMLButtonElement>('[data-testid="provider-limit-action"]')?.click();
+    el.querySelector<HTMLButtonElement>('[data-testid="plan-limit-action"]')?.click();
     expect(appState.setCurrentView).toHaveBeenCalledWith('chat');
   });
+  // Review fix: the selected card takes the chat model's pool from the host.
+  describe('active pool from the selected chat model', () => {
+    const agy = (group: string, percent: number, kind: 'five_hour' | 'weekly') =>
+      windowFixture({
+        key: kind,
+        kind,
+        group,
+        label: kind === 'weekly' ? 'Weekly' : '5 Hour',
+        used: { kind: 'percent', percent },
+        usedSource: 'provider-unofficial',
+        resetSource: 'provider-unofficial',
+      });
+    const agyOwner = () =>
+      owner('antigravity', 'Antigravity', {
+        windows: [
+          agy('Gemini Models', 10, 'weekly'),
+          agy('Gemini Models', 5, 'five_hour'),
+          agy('Claude and GPT models', 100, 'weekly'),
+          agy('Claude and GPT models', 100, 'five_hour'),
+        ],
+      });
+
+    it('marks the Gemini pool in use and does not headline Claude/GPT', () => {
+      const el = render(snapshotOf(agyOwner()), 'gemini-2.5-pro');
+      providerId.set('antigravity');
+      fixture.detectChanges();
+      const card = cards(el).find((entry) => entry.dataset['provider'] === 'antigravity');
+      expect(card?.querySelectorAll('[data-badge="in-use"]')).toHaveLength(1);
+      expect(textOf(card)).not.toContain('Claude and GPT at limit');
+    });
+
+    it('keeps the scoped headline for an unknown model', () => {
+      const el = render(snapshotOf(agyOwner()), 'unknown-model');
+      providerId.set('antigravity');
+      fixture.detectChanges();
+      const card = cards(el).find((entry) => entry.dataset['provider'] === 'antigravity');
+      expect(card?.querySelector('[data-badge="in-use"]')).toBeNull();
+      expect(textOf(card)).toContain('Claude and GPT at limit');
+    });
+
+    // Review fix: the chat picker stores a per-tab override and leaves the
+    // global model unchanged, so the tab's model decides the pool in use.
+    it('follows the active tab override between the two pools', () => {
+      const el = render(snapshotOf(agyOwner()), 'gemini-2.5-pro');
+      providerId.set('antigravity');
+      fixture.detectChanges();
+      const card = () => cards(el).find((entry) => entry.dataset['provider'] === 'antigravity');
+      const inUsePool = () =>
+        textOf(card()?.querySelector('[data-badge="in-use"]')?.closest('ptah-plan-limit-pool'));
+      // The headline follows the in-use pool: Gemini is fine, Claude/GPT is at limit.
+      const headline = () =>
+        card()?.querySelector('[data-testid="plan-limit-header-badges"] [data-badge="at-limit"]');
+      expect(card()?.querySelectorAll('[data-badge="in-use"]')).toHaveLength(1);
+      expect(inUsePool()).toContain('Gemini Models');
+      expect(headline()).toBeNull();
+
+      activeTab.set({ overrideModel: 'claude-sonnet-4-5' });
+      fixture.detectChanges();
+      expect(card()?.querySelectorAll('[data-badge="in-use"]')).toHaveLength(1);
+      expect(inUsePool()).toContain('Claude and GPT models');
+      expect(headline()).not.toBeNull();
+
+      activeTab.set({ overrideModel: 'gemini-2.5-pro', sessionModel: 'claude-sonnet-4-5' });
+      fixture.detectChanges();
+      expect(inUsePool()).toContain('Gemini Models');
+      expect(headline()).toBeNull();
+    });
+
+    it('uses the session model of the active tab without an override', () => {
+      const el = render(snapshotOf(agyOwner()), 'gemini-2.5-pro');
+      providerId.set('antigravity');
+      activeTab.set({ sessionModel: 'claude-sonnet-4-5' });
+      fixture.detectChanges();
+      const card = cards(el).find((entry) => entry.dataset['provider'] === 'antigravity');
+      const inUse = card?.querySelector('[data-badge="in-use"]');
+      expect(card?.querySelectorAll('[data-badge="in-use"]')).toHaveLength(1);
+      expect(textOf(inUse?.closest('ptah-plan-limit-pool'))).toContain('Claude and GPT models');
+    });
+  });
+
 });
 
 describe('refreshFailedNotice', () => {

@@ -29,6 +29,7 @@ export { TASK_END_HOOK_SECTION, TASK_END_HOOK_KEYS, TASK_END_HOOK_DEFAULTS } fro
 export { TaskCloseOutService, type CloseOutStartResult } from './lib/close-out/task-close-out.service';
 export { TaskPrReconcilerService, type TaskPrReconcileTask } from './lib/close-out/task-pr-reconciler.service';
 export { reconcileScanPass, type ReconcileScanDeps, type ReconcileScanSummary } from './lib/close-out/task-pr-reconcile-scan';
+export { PrReconcileScanStatusHolder, type PrReconcileScanStatus } from './lib/close-out/pr-reconcile-scan-status';
 export type {
   GitReadResult,
   GitReadRunner,

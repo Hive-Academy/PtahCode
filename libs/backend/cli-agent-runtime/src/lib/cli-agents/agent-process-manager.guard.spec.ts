@@ -1,14 +1,12 @@
 /**
- * AgentProcessManager — the lane repeat-call guard hook and the blocked-model
- * refusal (TASK_2026_597, component 16 and R9.5).
+ * AgentProcessManager — the lane tool-call counter hook and the blocked-model
+ * refusal (TASK_2026_597, component 16 and R9.5; TASK_2026_2423).
  *
- * The contract under test: a lane's `tool-call` segments feed one guard; there
- * is no call budget and no steer; a repeat loop stops the lane through `stop`
- * with `stopReason` on the record, and the completion signal context carries
- * the call count, the repeat count and any dropped queued messages; a
- * caller's new turn resets the counts; the guard is dropped when the lane
- * ends; and a blocked model is refused before the adapter is asked to start
- * anything.
+ * The contract under test: a lane's `tool-call` segments feed one counter;
+ * Ptah never asks, pauses or stops a lane over its tool calls, repeated or
+ * not; the completion signal context carries the call count; a caller's new
+ * turn resets the count; the counter is dropped when the lane ends; and a
+ * blocked model is refused before the adapter is asked to start anything.
  */
 import 'reflect-metadata';
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
@@ -28,11 +26,6 @@ import { AgentOutputBuffer } from './agent-output-buffer.service';
 import type { SdkHandle } from './cli-adapters/cli-adapter.interface';
 
 const ROOT = 'D:\\projects\\workspace-a';
-
-/** Repeat-stop at 3 identical calls. */
-const GUARD_SETTINGS: Record<string, number> = {
-  'agentOrchestration.laneRepeatCallStopAt': 3,
-};
 
 interface Harness {
   readonly manager: AgentProcessManager;
@@ -54,8 +47,7 @@ function makeHarness(): Harness {
     getWorkspaceRoot: jest.fn().mockReturnValue(ROOT),
     getWorkspaceFolders: jest.fn().mockReturnValue([ROOT]),
     getConfiguration: jest.fn(
-      (_section: string, key: string, dflt?: unknown) =>
-        GUARD_SETTINGS[key] ?? dflt,
+      (_section: string, _key: string, dflt?: unknown) => dflt,
     ),
     setConfiguration: jest.fn(),
     onDidChangeConfiguration: jest.fn(),
@@ -172,9 +164,9 @@ async function startLane(
   return { lane, agentId: result.agentId };
 }
 
-function guardCount(manager: AgentProcessManager): number {
-  return (manager as unknown as { laneGuards: Map<string, unknown> }).laneGuards
-    .size;
+function counterCount(manager: AgentProcessManager): number {
+  return (manager as unknown as { laneCounters: Map<string, unknown> })
+    .laneCounters.size;
 }
 
 /** Let the fire-and-forget stop promise run to completion. */
@@ -191,140 +183,61 @@ function statusOf(
   return manager.getStatus(agentId) as AgentProcessInfo;
 }
 
-describe('AgentProcessManager lane repeat-call guard', () => {
-  it('never steers or stops a lane on its call count alone', async () => {
-    const { manager } = makeHarness();
+describe('AgentProcessManager lane tool-call counter', () => {
+  it('never asks, pauses or stops a lane over its tool calls, repeated or not', async () => {
+    const { manager, notifyActionNotice } = makeHarness();
     const { lane, agentId } = await startLane(manager);
     const stop = jest.spyOn(manager, 'stop');
     const send = jest.spyOn(manager, 'sendToAgent');
-
-    for (let i = 0; i < 100; i++) lane.emit(toolCall('read', `file-${i}`));
-    await settle();
-
-    expect(stop).not.toHaveBeenCalled();
-    expect(send).not.toHaveBeenCalled();
-    const info = statusOf(manager, agentId);
-    expect(info.status).toBe('running');
-    expect(info.stopReason).toBeUndefined();
-  });
-
-  it('asks at N identical calls and pauses at 2N without stopping the lane', async () => {
-    const { manager, signal, notifyActionNotice } = makeHarness();
-    const { lane, agentId } = await startLane(manager);
-    const stop = jest.spyOn(manager, 'stop');
-    const exited: AgentProcessInfo[] = [];
-    manager.events.on('agent:exited', (info: AgentProcessInfo) =>
-      exited.push(info),
-    );
     const notices: AgentActionNotice[] = [];
     manager.events.on(
       'agent:action-notice',
       (event: { notice: AgentActionNotice }) => notices.push(event.notice),
     );
 
-    lane.emit(toolCall('read', 'other'));
-    for (let i = 0; i < 3; i++) lane.emit(toolCall('read', 'same'));
+    for (let i = 0; i < 100; i++) lane.emit(toolCall('read', `file-${i}`));
+    for (let i = 0; i < 100; i++) lane.emit(toolCall('read', 'same'));
     await settle();
-    expect(notices).toEqual([
-      expect.objectContaining({
-        actor: 'ptah-budget',
-        action: 'asked-handoff',
-        reason: 'repeat-call',
-        measured: 3,
-        limit: 3,
-        unit: 'calls',
-      }),
-    ]);
-    expect(statusOf(manager, agentId).actionNotice?.action).toBe(
-      'asked-handoff',
-    );
 
-    for (let i = 0; i < 3; i++) lane.emit(toolCall('read', 'same'));
-    await settle();
-    expect(notices.map((n) => n.action)).toEqual(['asked-handoff', 'paused']);
-    expect(notices[1]).toEqual(
-      expect.objectContaining({ reason: 'repeat-call', limit: 6 }),
-    );
-
-    // Further repeats keep the latched pause and announce nothing new.
-    for (let i = 0; i < 4; i++) lane.emit(toolCall('read', 'same'));
-    await settle();
-    expect(notices).toHaveLength(2);
-
+    expect(notices).toEqual([]);
+    expect(notifyActionNotice).not.toHaveBeenCalled();
+    expect(stop).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(lane.handle.abort.signal.aborted).toBe(false);
+    expect(manager.laneToolGateFor(agentId)()).toBeUndefined();
     const info = statusOf(manager, agentId);
     expect(info.status).toBe('running');
     expect(info.stopReason).toBeUndefined();
-    expect(info.actionNotice).toEqual(
-      expect.objectContaining({ action: 'paused', reason: 'repeat-call' }),
-    );
-    expect(stop).not.toHaveBeenCalled();
-    expect(lane.handle.abort.signal.aborted).toBe(false);
-    expect(exited).toEqual([]);
-    expect(signal).not.toHaveBeenCalled();
-    // One parent notice per announced phase (ask, then pause).
-    expect(notifyActionNotice).toHaveBeenCalledTimes(notices.length);
-    expect(notifyActionNotice).toHaveBeenLastCalledWith(
-      expect.objectContaining({ agentId }),
-      expect.objectContaining({ action: 'paused', reason: 'repeat-call' }),
-      expect.any(String),
-    );
-    expect(guardCount(manager)).toBe(1);
+    expect(info.actionNotice).toBeUndefined();
+    expect(counterCount(manager)).toBe(1);
   });
 
-  it('keeps queued caller messages when the repeat guard pauses a lane', async () => {
-    const { manager, signal } = makeHarness();
-    // Continuation without steer or interrupt: a mid-turn message is parked.
-    const { lane, agentId } = await startLane(manager, { continuation: true });
-    const first = await manager.sendToAgent(agentId, 'one more thing');
-    expect(first.mode).toBe('queue-next-turn');
-    await manager.sendToAgent(agentId, 'and another');
-
-    for (let i = 0; i < 6; i++) lane.emit(toolCall('read', 'same'));
-    await settle();
-
-    const internals = manager as unknown as {
-      agents: Map<string, { pendingMessages: unknown[] }>;
-    };
-    expect(internals.agents.get(agentId)?.pendingMessages).toHaveLength(2);
-    expect(statusOf(manager, agentId).status).toBe('running');
-
-    lane.finish(0);
-    await settle();
-
-    expect(signal.mock.calls[0][0].actionNotice).toEqual(
-      expect.objectContaining({ action: 'paused', reason: 'repeat-call' }),
-    );
-    expect(lane.handle.continue).toHaveBeenCalledWith(expect.stringContaining('one more thing'));
-    expect(manager.getAgentMessageStatus(agentId, first.messageId ?? '')).toEqual({ status: 'delivered' });
-    expect(internals.agents.get(agentId)?.pendingMessages).toHaveLength(1);
-  });
-
-  it('passes the call count, without a stop, for a lane that ends on its own', async () => {
+  it('passes the call count, without repeatedCalls, for a lane that ends on its own', async () => {
     const { manager, signal } = makeHarness();
     const { lane, agentId } = await startLane(manager);
 
-    for (const path of ['a', 'b']) lane.emit(toolCall('read', path));
+    for (const path of ['a', 'b', 'a', 'a']) lane.emit(toolCall('read', path));
     lane.finish(0);
     await settle();
 
     expect(statusOf(manager, agentId).status).toBe('completed');
     const [info, context] = signal.mock.calls[0];
     expect(info.stopReason).toBeUndefined();
-    expect(context).toEqual(expect.objectContaining({ toolCalls: 2 }));
+    expect(context).toEqual(expect.objectContaining({ toolCalls: 4 }));
     expect(context).not.toHaveProperty('repeatedCalls');
     expect(context).not.toHaveProperty('queuedMessagesDropped');
   });
 
-  it('releases the guard when the lane exits, and ignores later segments', async () => {
+  it('releases the counter when the lane exits, and ignores later segments', async () => {
     const { manager } = makeHarness();
     const { lane, agentId } = await startLane(manager);
     const send = jest.spyOn(manager, 'sendToAgent');
-    expect(guardCount(manager)).toBe(1);
+    expect(counterCount(manager)).toBe(1);
 
     lane.finish(0);
     await settle();
 
-    expect(guardCount(manager)).toBe(0);
+    expect(counterCount(manager)).toBe(0);
     expect(statusOf(manager, agentId).status).toBe('completed');
     for (let i = 0; i < 4; i++) lane.emit(toolCall('read', 'same'));
     await settle();
@@ -332,11 +245,10 @@ describe('AgentProcessManager lane repeat-call guard', () => {
     expect(statusOf(manager, agentId).stopReason).toBeUndefined();
   });
 
-  it('gives a new caller task a fresh call count and repeat history', async () => {
+  it('gives a new caller task a fresh call count', async () => {
     const { manager, signal } = makeHarness();
     const { lane, agentId } = await startLane(manager, { continuation: true });
 
-    // Turn 1: the same call twice, then the lane completes its task.
     for (let i = 0; i < 2; i++) lane.emit(toolCall('read', 'same'));
     lane.finish(0);
     await settle();
@@ -345,15 +257,17 @@ describe('AgentProcessManager lane repeat-call guard', () => {
       expect.objectContaining({ toolCalls: 2 }),
     );
 
-    // Turn 2 from the caller: without a reset the next identical call would
-    // be the 3rd and stop the lane.
     await manager.continueConversation(agentId, 'next task');
-    for (let i = 0; i < 2; i++) lane.emit(toolCall('read', 'same'));
+    lane.emit(toolCall('read', 'same'));
     await settle();
 
-    const info = statusOf(manager, agentId);
-    expect(info.status).toBe('running');
-    expect(info.stopReason).toBeUndefined();
+    const counter = (
+      manager as unknown as {
+        laneCounters: Map<string, { toolCallCount: number }>;
+      }
+    ).laneCounters.get(agentId);
+    expect(counter?.toolCallCount).toBe(1);
+    expect(statusOf(manager, agentId).status).toBe('running');
   });
 });
 
@@ -391,7 +305,7 @@ describe('AgentProcessManager blocked lane models', () => {
     expect(runSdk).not.toHaveBeenCalled();
     expect(spawned).not.toHaveBeenCalled();
     expect(manager.getStatus()).toEqual([]);
-    expect(guardCount(manager)).toBe(0);
+    expect(counterCount(manager)).toBe(0);
   });
 
   it('refuses a blocked model on the Ptah CLI path before any handle is built', async () => {

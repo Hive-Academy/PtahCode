@@ -18,7 +18,6 @@ import {
 import {
   providerSessionNativeRuntimeRequiredMessage,
   type AnthropicProvider,
-  type AuthEnv,
 } from '@ptah-extension/shared';
 import type {
   ConfigManager,
@@ -191,11 +190,7 @@ describe('ProviderAuthResolver refuses provider-session ids', () => {
 describe('CuratorProxyManager refuses provider-session ids', () => {
   it('never starts a curator proxy', async () => {
     const proxies = [proxy(), proxy(), proxy()];
-    const manager = new CuratorProxyManager(
-      logger(),
-      proxies[1],
-      proxies[2],
-    );
+    const manager = new CuratorProxyManager(logger(), proxies[1], proxies[2]);
     expectRefusal(await manager.ensureProxy(PROVIDER).catch((e: unknown) => e));
     for (const p of proxies) expect(p.start).not.toHaveBeenCalled();
   });
@@ -225,7 +220,9 @@ describe('WorkspaceLlmResolver rethrows the provider-session refusal', () => {
   it('does not let a one-shot ride the process-wide auth', async () => {
     const llm = new WorkspaceLlmResolver(
       logger(),
-      { readForPath: jest.fn(() => undefined) } as unknown as WorkspaceScopeResolver,
+      {
+        readForPath: jest.fn(() => undefined),
+      } as unknown as WorkspaceScopeResolver,
       {
         resolveActiveAuthForPath: () => ({
           authMethod: 'thirdParty',
@@ -240,7 +237,9 @@ describe('WorkspaceLlmResolver rethrows the provider-session refusal', () => {
       { getCachedModelIds: () => null } as unknown as ProviderModelsService,
       new ProviderQuotaStore(),
     );
-    expectRefusal(await llm.resolveForPath(resolve('/ws')).catch((e: unknown) => e));
+    expectRefusal(
+      await llm.resolveForPath(resolve('/ws')).catch((e: unknown) => e),
+    );
   });
 });
 
@@ -294,13 +293,12 @@ function oauthStrategy() {
 describe('OAuthProxyStrategy with a provider-session id', () => {
   it('returns an unconfigured, native-owned result', async () => {
     const strategy = oauthStrategy();
-    const authEnv: AuthEnv = {};
-    const result = await strategy.configure({ providerId: PROVIDER, authEnv });
+    const result = await strategy.configure({ providerId: PROVIDER });
     expect(result).toEqual({
       configured: false,
       details: ['Antigravity authentication is owned by its native runtime.'],
     });
-    expect(authEnv).toEqual({});
+    expect(result.providerEnv).toBeUndefined();
   });
 });
 
@@ -335,8 +333,12 @@ describe('AuthManager with a provider-session active provider', () => {
     } as unknown as WorkspaceScopeResolver;
     const unit = new AuthManager(
       logger(),
-      { clearAllTierEnvVars: jest.fn() } as unknown as ProviderModelsService,
-      {},
+      {
+        clearAllTierEnvVars: jest.fn(),
+        activeTierEnv: jest.fn(() => ({})),
+        onTiersApplied: jest.fn(),
+      } as unknown as ProviderModelsService,
+      { value: () => undefined },
       strategies.apiKey,
       strategies.oauthProxy,
       strategies.localNative,

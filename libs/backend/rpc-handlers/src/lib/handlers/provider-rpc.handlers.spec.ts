@@ -89,6 +89,7 @@ import type {
   PlanOwnerDiscoveryRequest,
 } from '@ptah-extension/cli-agent-runtime';
 import type { PlanOwnerTarget } from '@ptah-extension/auth-providers';
+import type { ActiveAuthEnvView } from '@ptah-extension/auth-providers-tokens';
 import type {
   AuthEnv,
   BackgroundEligibilityResult,
@@ -306,6 +307,8 @@ interface Harness {
   modelDiscovery: MockModelDiscovery;
   sdkAdapter: MockSdkAdapter;
   authEnv: AuthEnv;
+  /** Publish a new active entry (`null` = none), as a provider switch does. */
+  setActiveAuthEnv: (env: AuthEnv | null) => void;
   ollamaDiscovery: MockOllamaDiscovery;
   codexAuthService: MockCodexAuthService;
   codexAccountUsage: {
@@ -371,6 +374,12 @@ function makeHarness(
   const modelDiscovery = createMockModelDiscovery();
   const sdkAdapter = createMockSdkAdapter();
   const authEnv: AuthEnv = { ...(opts.authEnv ?? {}) };
+  let activeAuthEnv: AuthEnv | null = authEnv;
+  const activeAuthView: ActiveAuthEnvView = {
+    get: () => activeAuthEnv,
+    active: () => activeAuthEnv,
+    revision: () => 0,
+  };
   const ollamaDiscovery = createMockOllamaDiscovery();
   const codexAuthService = createMockCodexAuthService();
   const codexAccountUsage = {
@@ -431,7 +440,7 @@ function makeHarness(
     providerModels as unknown as ProviderModelsService,
     cliDetection as unknown as CliDetectionService,
     sdkAdapter as unknown as SdkAgentAdapter,
-    authEnv,
+    activeAuthView,
     ollamaDiscovery as unknown as OllamaModelDiscoveryService,
     codexAuthService as unknown as CodexAuthService,
     codexAccountUsage,
@@ -473,6 +482,9 @@ function makeHarness(
     modelDiscovery,
     sdkAdapter,
     authEnv,
+    setActiveAuthEnv: (env: AuthEnv | null) => {
+      activeAuthEnv = env;
+    },
     ollamaDiscovery,
     codexAuthService,
     codexAccountUsage,
@@ -1182,6 +1194,45 @@ describe('ProviderRpcHandlers', () => {
       expect(h.sdkAdapter.getLiveSupportedModels).not.toHaveBeenCalled();
       expect(h.sdkAdapter.getLiveNativeClaudeModels).toHaveBeenCalledTimes(1);
       expect(result).toHaveLength(1);
+    });
+
+    it('reads the active view per fetch, so a provider switch is visible', async () => {
+      const h = makeHarness({ authEnv: {} });
+      const models = [
+        { value: 'claude-sonnet-4-5', displayName: 'Sonnet', description: '' },
+      ];
+      h.sdkAdapter.getLiveSupportedModels.mockResolvedValue(models);
+      h.sdkAdapter.getLiveNativeClaudeModels.mockResolvedValue(models);
+      h.handlers.register();
+      const entry = h.providerModels.registerDynamicFetcher.mock.calls.find(
+        ([id]) => id === 'anthropic',
+      );
+      if (!entry) throw new Error('Missing Anthropic fetcher');
+
+      await entry[1]();
+      expect(h.sdkAdapter.getLiveSupportedModels).toHaveBeenCalledTimes(1);
+
+      h.setActiveAuthEnv({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:58306' });
+      await entry[1]();
+      expect(h.sdkAdapter.getLiveNativeClaudeModels).toHaveBeenCalledTimes(1);
+      expect(h.sdkAdapter.getLiveSupportedModels).toHaveBeenCalledTimes(1);
+    });
+
+    it('treats a missing active entry like an empty (direct) env', async () => {
+      const h = makeHarness({ authEnv: {} });
+      h.setActiveAuthEnv(null);
+      h.sdkAdapter.getLiveSupportedModels.mockResolvedValue([
+        { value: 'claude-sonnet-4-5', displayName: 'Sonnet', description: '' },
+      ]);
+      h.handlers.register();
+      const entry = h.providerModels.registerDynamicFetcher.mock.calls.find(
+        ([id]) => id === 'anthropic',
+      );
+      if (!entry) throw new Error('Missing Anthropic fetcher');
+
+      expect(await entry[1]()).toHaveLength(1);
+      expect(h.sdkAdapter.getLiveApiModels).not.toHaveBeenCalled();
+      expect(h.sdkAdapter.getLiveNativeClaudeModels).not.toHaveBeenCalled();
     });
 
     it('lists no-key direct Anthropic models from the active env when it is direct', async () => {

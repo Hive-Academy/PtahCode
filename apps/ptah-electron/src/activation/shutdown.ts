@@ -170,6 +170,13 @@ export const CODEX_SIGN_IN_STOP_BUDGET_MS = 2000;
 export const SEARCH_WORKER_EXIT_BUDGET_MS = 2000;
 
 /**
+ * How long the chain waits for the usage import utility process to exit
+ * before `SQLite close`. The client bounds its own wait at 2 s and then kills
+ * the process; a kill mid-commit is safe because SQLite rolls it back.
+ */
+export const USAGE_IMPORT_WORKER_EXIT_BUDGET_MS = 2000;
+
+/**
  * How long the chain waits for the task-end hook's running flush, step and
  * hook censuses to settle after their abort, before `SQLite close`. The same
  * 5 s as the review worker's lease release: both are report-only background
@@ -249,6 +256,8 @@ export interface QuitSequenceDeps {
   chatSessionDisposeBudgetMs?: number;
   /** Override for tests. Defaults to {@link SEARCH_WORKER_EXIT_BUDGET_MS}. */
   searchWorkerExitBudgetMs?: number;
+  /** Override for tests. Defaults to {@link USAGE_IMPORT_WORKER_EXIT_BUDGET_MS}. */
+  usageImportWorkerExitBudgetMs?: number;
 }
 
 /** The subset of {@link QuitSequenceDeps} the disposal chain reads. */
@@ -268,6 +277,7 @@ export type DisposalDeps = Pick<
   | 'codexSignInStopBudgetMs'
   | 'chatSessionDisposeBudgetMs'
   | 'searchWorkerExitBudgetMs'
+  | 'usageImportWorkerExitBudgetMs'
 >;
 
 /** Run `fn`, log and continue on failure. Every disposal is non-fatal. */
@@ -326,6 +336,8 @@ function disposeBeforePersistence(deps: DisposalDeps): {
   codexSignInStopped: Promise<void>;
   /** `null` when there is no search worker: nothing to wait for. */
   searchWorkerExited: Promise<void> | null;
+  /** `null` when no usage import was started: nothing to wait for. */
+  usageImportWorkerExited: Promise<void> | null;
 } {
   const { refs } = deps;
 
@@ -361,10 +373,23 @@ function disposeBeforePersistence(deps: DisposalDeps): {
   nonFatal('Search worker dispose', () => {
     searchWorkerExited = refs.searchWorker?.dispose() ?? null;
   });
+  // The usage import worker writes sessions.sqlite. `dispose()` cancels a
+  // pending start, posts `shutdown` (the worker stops its service and closes
+  // its connection) and kills it after 2 s; the deferred path awaits the exit
+  // before `SQLite close`, beside the search worker's.
+  let usageImportWorkerExited: Promise<void> | null = null;
+  nonFatal('Usage import worker dispose', () => {
+    usageImportWorkerExited = refs.usageImportWorker?.dispose() ?? null;
+  });
   // A live run_check owns an Nx process group that outlives the app unless
   // killed. `killRunningChecks` never rejects; the kill is started here and
   // awaited by the caller.
   const checksKilled = killRunningChecks();
+  // A native CLI installer runs in its own detached process group (POSIX) and
+  // would outlive the app. Synchronous: the kills start in this tick.
+  nonFatal('CLI install runner terminate', () =>
+    refs.cliInstallRunner?.terminateAll(),
+  );
   let codexSignInStopped: Promise<void> = Promise.resolve();
   nonFatal('Codex sign-in stop', () => {
     codexSignInStopped = deps.codexSignIn.stop();
@@ -383,7 +408,12 @@ function disposeBeforePersistence(deps: DisposalDeps): {
   // Releases routing subscriptions while their producers (the SDK adapter and
   // the session-id registry) are still alive. Synchronous, touches no SQLite.
   nonFatal('Host routing dispose', () => refs.hostRouting?.dispose());
-  return { checksKilled, codexSignInStopped, searchWorkerExited };
+  return {
+    checksKilled,
+    codexSignInStopped,
+    searchWorkerExited,
+    usageImportWorkerExited,
+  };
 }
 
 /**
@@ -738,6 +768,7 @@ export function requiresDeferredDisposal(refs: BootRefs): boolean {
     refs.reviewWorker !== null ||
     refs.taskEndHook !== null ||
     refs.searchWorker !== null ||
+    refs.usageImportWorker !== null ||
     refs.chatSessions !== null ||
     runningCheckPids().length > 0
   );
@@ -757,6 +788,7 @@ export async function disposeBootRefs(deps: DisposalDeps): Promise<void> {
     checksKilled: killStarted,
     codexSignInStopped: stopStarted,
     searchWorkerExited: exitStarted,
+    usageImportWorkerExited: importExitStarted,
   } = disposeBeforePersistence(deps);
   if (ElectronDIContainer.isRegistered(AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE)) {
     await withBudget(
@@ -794,6 +826,15 @@ export async function disposeBootRefs(deps: DisposalDeps): Promise<void> {
           deps.searchWorkerExitBudgetMs ?? SEARCH_WORKER_EXIT_BUDGET_MS,
           'closing SQLite with the search reader possibly still alive.',
         );
+  const usageImportWorkerExited =
+    importExitStarted === null
+      ? null
+      : withBudget(
+          'Usage import worker exit',
+          () => importExitStarted,
+          deps.usageImportWorkerExitBudgetMs ?? USAGE_IMPORT_WORKER_EXIT_BUDGET_MS,
+          'closing SQLite with the usage import possibly still alive.',
+        );
 
   const gateway = deps.refs.messagingGateway;
   if (gateway !== null) {
@@ -804,6 +845,7 @@ export async function disposeBootRefs(deps: DisposalDeps): Promise<void> {
   }
 
   if (searchWorkerExited !== null) await searchWorkerExited;
+  if (usageImportWorkerExited !== null) await usageImportWorkerExited;
   await disposeAfterPersistence(deps);
   await checksKilled;
   await codexSignInStopped;

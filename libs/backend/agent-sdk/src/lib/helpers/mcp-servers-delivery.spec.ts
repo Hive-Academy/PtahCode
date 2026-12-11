@@ -69,7 +69,7 @@ describe('secureMcpServersDelivery', () => {
     const servers = ptahServers();
     const options: Options = { mcpServers: servers, env: { A: '1' } };
 
-    secureMcpServersDelivery(options);
+    secureMcpServersDelivery(options, { env: options.env ?? {} });
 
     expect(options.mcpServersDelivery).toBe('initialize');
     expect(options.mcpServers).toBe(servers);
@@ -83,11 +83,15 @@ describe('secureMcpServersDelivery', () => {
       pathToClaudeCodeExecutable: '/bin/claude',
     };
 
-    secureMcpServersDelivery(options, { claudeVersion: NEW });
+    secureMcpServersDelivery(options, { claudeVersion: NEW, env: {} });
 
     expect(options.mcpServersDelivery).toBe('initialize');
     expect(options.mcpServers).toBe(servers);
-    expect(options.env).toBeUndefined();
+    // No longer `undefined`: this function always replaces `options.env`
+    // with a sanitized copy of `input.env`, even on an early return
+    // (#1715, B12/D-032) — an empty `input.env` becomes `{}`, never a
+    // live `process.env` copy.
+    expect(options.env).toEqual({});
   });
 
   it('keeps an explicit initialize choice', () => {
@@ -97,7 +101,11 @@ describe('secureMcpServersDelivery', () => {
       pathToClaudeCodeExecutable: '/bin/claude',
     };
 
-    secureMcpServersDelivery(options, { claudeVersion: OLD, envLocked: true });
+    secureMcpServersDelivery(options, {
+      claudeVersion: OLD,
+      envLocked: true,
+      env: {},
+    });
 
     expect(options.mcpServersDelivery).toBe('initialize');
   });
@@ -116,7 +124,10 @@ describe('secureMcpServersDelivery', () => {
         env: { KEEP: 'yes' },
       };
 
-      secureMcpServersDelivery(options, { claudeVersion });
+      secureMcpServersDelivery(options, {
+        claudeVersion,
+        env: options.env ?? {},
+      });
 
       expect(options.mcpServersDelivery).toBe('argv');
       expect(argvJson(options)).not.toContain(TOKEN);
@@ -135,18 +146,24 @@ describe('secureMcpServersDelivery', () => {
     },
   );
 
-  it('starts from process.env when the options have no env', () => {
+  it('never falls back to process.env — env is required (#1715, B12)', () => {
     const options: Options = {
       mcpServers: ptahServers(),
       pathToClaudeCodeExecutable: '/bin/claude',
     };
 
-    secureMcpServersDelivery(options);
+    secureMcpServersDelivery(options, { env: {} });
 
-    expect(options.env?.['PATH']).toBe(process.env['PATH']);
+    // An empty `input.env` stays empty plus the one header this call moved
+    // — never widened with the live host env, which is the whole point of
+    // making `env` required.
+    expect(options.env?.['PATH']).toBeUndefined();
     expect(
       options.env?.[`${MCP_HEADER_ENV_PREFIX}0`] === `Bearer ${TOKEN}`,
     ).toBe(true);
+    expect(Object.keys(options.env ?? {})).toEqual([
+      `${MCP_HEADER_ENV_PREFIX}0`,
+    ]);
   });
 
   it('moves every header of every http and sse server, and leaves stdio alone', () => {
@@ -170,7 +187,7 @@ describe('secureMcpServersDelivery', () => {
       },
     };
 
-    secureMcpServersDelivery(options);
+    secureMcpServersDelivery(options, { env: options.env ?? {} });
 
     const json = argvJson(options);
     for (const secret of ['secret-a', 'secret-b', 'secret-c']) {
@@ -195,30 +212,31 @@ describe('secureMcpServersDelivery', () => {
       env: {},
     };
 
-    secureMcpServersDelivery(options);
+    secureMcpServersDelivery(options, { env: options.env ?? {} });
     const servers = options.mcpServers;
     const env = { ...options.env };
-    secureMcpServersDelivery(options);
+    secureMcpServersDelivery(options, { env: options.env ?? {} });
 
     expect(options.mcpServers).toBe(servers);
     expect(options.env).toEqual(env);
     expect(argvJson(options)).not.toContain(TOKEN);
   });
 
-  it('does not reuse an env name the launch env already holds', () => {
+  it('drops a PTAH_MCP_HEADER_* name the launch env already holds but this call does not itself reference (#1715, D-032)', () => {
     const options: Options = {
       mcpServers: ptahServers(),
       pathToClaudeCodeExecutable: '/bin/claude',
       env: { [`${MCP_HEADER_ENV_PREFIX}0`]: 'inherited' },
     };
 
-    secureMcpServersDelivery(options);
+    secureMcpServersDelivery(options, { env: options.env ?? {} });
 
-    expect(options.env?.[`${MCP_HEADER_ENV_PREFIX}0`]).toBe('inherited');
-    expect(
-      options.env?.[`${MCP_HEADER_ENV_PREFIX}1`] === `Bearer ${TOKEN}`,
-    ).toBe(true);
-    expect(argvJson(options)).toContain(`\${${MCP_HEADER_ENV_PREFIX}1}`);
+    // The inherited value is not merely skipped, it is gone: this call's
+    // own servers never mentioned it before this call ran, so it can only
+    // be a stale or ambient leftover (a running Ptah host's own process env
+    // can hold one, D-032), and the new secret can reuse the same index.
+    expect(options.env?.[`${MCP_HEADER_ENV_PREFIX}0`]).toBe(`Bearer ${TOKEN}`);
+    expect(argvJson(options)).toContain(`\${${MCP_HEADER_ENV_PREFIX}0}`);
   });
 
   it.each<[string, Partial<Options>]>([
@@ -235,7 +253,7 @@ describe('secureMcpServersDelivery', () => {
       env: {},
     };
 
-    secureMcpServersDelivery(options, { claudeVersion: NEW });
+    secureMcpServersDelivery(options, { claudeVersion: NEW, env: {} });
 
     expect(options.mcpServersDelivery).toBe('argv');
     expect(argvJson(options)).not.toContain(TOKEN);
@@ -257,12 +275,14 @@ describe('secureMcpServersDelivery', () => {
       secureMcpServersDelivery(options, {
         claudeVersion: NEW,
         envLocked: true,
+        env: {},
       }),
     ).toThrow(McpServersDeliveryRefusal);
     expect(() =>
       secureMcpServersDelivery(options, {
         claudeVersion: NEW,
         envLocked: true,
+        env: {},
       }),
     ).toThrow(/--sdk-url/);
   });
@@ -281,7 +301,7 @@ describe('secureMcpServersDelivery', () => {
       },
     };
 
-    secureMcpServersDelivery(options);
+    secureMcpServersDelivery(options, { env: options.env ?? {} });
 
     expect(argvJson(options)).not.toContain(value);
     expect(options.env?.[`${MCP_HEADER_ENV_PREFIX}0`]).toBe(value);
@@ -298,13 +318,13 @@ describe('secureMcpServersDelivery', () => {
       mcpServers: { ...ptahServers(), inproc: sdkServer },
     };
 
-    secureMcpServersDelivery(options);
+    secureMcpServersDelivery(options, { env: options.env ?? {} });
 
     expect(options.mcpServers?.['inproc']).toBe(sdkServer);
     expect(argvJson(options)).not.toContain(TOKEN);
   });
 
-  it('reserves env names without case and names the server map mentions', () => {
+  it('drops a pre-existing PTAH_MCP_HEADER_* name regardless of case, but keeps one the server map mentions', () => {
     const options: Options = {
       pathToClaudeCodeExecutable: '/bin/claude',
       env: { [`${MCP_HEADER_ENV_PREFIX.toLowerCase()}0`]: 'inherited' },
@@ -317,12 +337,17 @@ describe('secureMcpServersDelivery', () => {
       },
     };
 
-    secureMcpServersDelivery(options);
+    secureMcpServersDelivery(options, { env: options.env ?? {} });
 
+    // The lowercase inherited name is dropped outright (D-032), so index 0
+    // is free again for the new secret; only index 1, which the tool's own
+    // static arg mentions, stays skipped.
     expect(
-      options.env?.[`${MCP_HEADER_ENV_PREFIX}2`] === `Bearer ${TOKEN}`,
+      options.env?.[`${MCP_HEADER_ENV_PREFIX}0`] === `Bearer ${TOKEN}`,
     ).toBe(true);
-    expect(options.env?.[`${MCP_HEADER_ENV_PREFIX}0`]).toBeUndefined();
+    expect(
+      options.env?.[`${MCP_HEADER_ENV_PREFIX.toLowerCase()}0`],
+    ).toBeUndefined();
     expect(options.env?.[`${MCP_HEADER_ENV_PREFIX}1`]).toBeUndefined();
     expect(argvJson(options)).not.toContain(TOKEN);
   });
@@ -345,7 +370,7 @@ describe('secureMcpServersDelivery', () => {
       },
     };
 
-    secureMcpServersDelivery(options);
+    secureMcpServersDelivery(options, { env: options.env ?? {} });
 
     const a = options.mcpServers?.['a'];
     const b = options.mcpServers?.['b'];
@@ -373,7 +398,7 @@ describe('secureMcpServersDelivery', () => {
       },
     };
 
-    secureMcpServersDelivery(options, { envLocked: true });
+    secureMcpServersDelivery(options, { envLocked: true, env: {} });
 
     expect(options.mcpServersDelivery).toBe('argv');
     expect(options.env).toEqual({});
@@ -393,9 +418,13 @@ describe('secureMcpServersDelivery', () => {
       secureMcpServersDelivery(options, {
         claudeVersion: OLD,
         envLocked: true,
+        env,
       }),
     ).toThrow(/too old/);
-    expect(options.env).toBe(env);
+    // Content, not identity: this function always replaces `options.env`
+    // with a sanitized copy of `input.env`, even on this early-throw path
+    // (#1715, B12/D-032).
+    expect(options.env).toEqual(env);
     expect(options.mcpServers).toBe(servers);
   });
 
@@ -407,10 +436,14 @@ describe('secureMcpServersDelivery', () => {
       env,
     };
 
-    secureMcpServersDelivery(options, { claudeVersion: NEW, envLocked: true });
+    secureMcpServersDelivery(options, {
+      claudeVersion: NEW,
+      envLocked: true,
+      env,
+    });
 
     expect(options.mcpServersDelivery).toBe('initialize');
-    expect(options.env).toBe(env);
+    expect(options.env).toEqual(env);
   });
 
   it.each([
@@ -424,10 +457,14 @@ describe('secureMcpServersDelivery', () => {
       env,
     };
 
-    secureMcpServersDelivery(options, { claudeVersion: NEW, envLocked: true });
+    secureMcpServersDelivery(options, {
+      claudeVersion: NEW,
+      envLocked: true,
+      env,
+    });
 
     expect(options.mcpServersDelivery).toBe('argv');
-    expect(options.env).toBe(env);
+    expect(options.env).toEqual(env);
   });
 
   it('does not change env for headerless servers on an old version', () => {
@@ -438,9 +475,13 @@ describe('secureMcpServersDelivery', () => {
       env,
     };
 
-    secureMcpServersDelivery(options, { claudeVersion: OLD, envLocked: true });
+    secureMcpServersDelivery(options, {
+      claudeVersion: OLD,
+      envLocked: true,
+      env,
+    });
 
     expect(options.mcpServersDelivery).toBe('argv');
-    expect(options.env).toBe(env);
+    expect(options.env).toEqual(env);
   });
 });

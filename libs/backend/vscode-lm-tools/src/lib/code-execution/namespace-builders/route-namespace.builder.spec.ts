@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import type { LaneLimitResult } from '@ptah-extension/cli-agent-runtime';
+import type { AgentLimitWithEvidence } from '../agent-limit-evidence.types';
 import {
   LANE_ROUTING_TOKENS,
   type RouteCandidateSource,
@@ -18,6 +19,7 @@ import {
   RoutingUnavailableError,
   buildRouteNamespace,
   buildRouteCandidateSource,
+  laneLimitWindow,
   resolveRouteDecideService,
   type RouteServiceLocator,
 } from './route-namespace.builder';
@@ -177,6 +179,11 @@ describe('route candidate effective tools', () => {
     expect(await source.tools?.(sdk, phase)).toBeNull();
     expect(await source.tools?.({ kind: 'lane', id: 'pi', cli: 'pi',
       family: 'pi', installed: true, disabled: false, limitState: 'unknown',
+      facts: {
+        limitState: 'unknown',
+        billing: 'unknown',
+        health: { state: 'healthy', failures: 0 },
+      },
     }, phase)).toEqual([]);
   });
 });
@@ -252,7 +259,7 @@ describe('buildRouteNamespace', () => {
     const { container } = locator({ registered: true, service: { decide } });
     const namespace = buildRouteNamespace({ hasIDECapabilities: false, agent: rows, container });
 
-    await expect(namespace.decide(ARGS)).resolves.toBe(RESULT);
+    await expect(namespace.decide(ARGS)).resolves.toEqual(RESULT);
     expect(decide).toHaveBeenCalledTimes(1);
     expect(decide.mock.calls[0]?.[0]).toBe(ARGS);
 
@@ -270,7 +277,10 @@ describe('buildRouteNamespace', () => {
         ['ptah-cli', 'confirmed-room'],
       ]),
     );
-    expect(rows.limits).toHaveBeenCalledWith([codex, glm, bare], { allowCliFallback: true });
+    expect(rows.limits).toHaveBeenCalledWith([codex, glm, bare], {
+      allowCliFallback: true,
+      includeLocalEvidence: true,
+    });
   });
 
   it('forwards the singleton limit budget and signal through both port methods', async () => {
@@ -281,8 +291,8 @@ describe('buildRouteNamespace', () => {
     await source.limitEvidence?.([row], options);
     await source.limits([row], options);
     expect(limits.mock.calls).toEqual([
-      [[row], { ...options, allowCliFallback: true }],
-      [[row], { ...options, allowCliFallback: true }],
+      [[row], { ...options, allowCliFallback: true, includeLocalEvidence: true }],
+      [[row], { ...options, allowCliFallback: true, includeLocalEvidence: true }],
     ]);
   });
 
@@ -317,7 +327,7 @@ describe('buildRouteNamespace', () => {
       ['glm', { state: 'unknown', lookup: 'failed', status: null, readAt: null }],
     ]));
     expect(lookup).toHaveBeenCalledTimes(1);
-    expect(lookup).toHaveBeenCalledWith([codex, glm], { allowCliFallback: true });
+    expect(lookup).toHaveBeenCalledWith([codex, glm], { allowCliFallback: true, includeLocalEvidence: true });
   });
 
   it('forwards separate unofficial Antigravity pool summaries and lookup status', async () => {
@@ -345,6 +355,38 @@ describe('buildRouteNamespace', () => {
     });
   });
 
+  it('FA F2: a pool with an error-derived recent-failure verdict reaches the router as at-limit', async () => {
+    const row = cliRow('antigravity');
+    const owner = { key: 'antigravity-owner', providerId: 'antigravity', identityKind: 'account', label: 'Owner' } as const;
+    const window = (group: string): PlanLimitWindow => ({
+      key: 'five_hour', kind: 'five_hour', label: '5-hour', group,
+      used: { kind: 'percent', percent: 0 }, usedSource: 'provider-unofficial',
+      observedAt: 1000, lastResetAt: 500, resetsAt: 2000, resetSource: 'provider-unofficial',
+    });
+    const snapshot = {
+      owner, status: 'available' as const, readAt: 1000, windowSetEstablished: true,
+      windows: [window('Claude and GPT models'), window('Gemini Models')], ownerEvidence: [],
+    };
+    const limits: NonNullable<AgentNamespace['limits']> = async () => [{
+      ...limitEntry(row, 'confirmed-room'), owner, snapshot,
+      localEvidence: {
+        lane: { verdict: 'at-limit', basis: 'recent-failure', usageLimitFailures: 1, resetsAt: 1500 },
+        pools: {
+          'antigravity/claude-gpt': { verdict: 'at-limit', basis: 'recent-failure', usageLimitFailures: 1, resetsAt: 1500 },
+          'antigravity/gemini': { verdict: 'confirmed-room', basis: 'windows', usageLimitFailures: 0 },
+        },
+        recentOutcomes: [],
+      },
+    }];
+    const source = buildRouteCandidateSource(agent({ limits }), undefined, undefined, () => 1000);
+    expect((await source.limitEvidence?.([row]))?.get('antigravity')).toMatchObject({
+      modelLimits: { pools: [
+        { key: 'antigravity/claude-gpt', state: 'at-limit' },
+        { key: 'antigravity/gemini', state: 'confirmed-room' },
+      ] },
+    });
+  });
+
   it('uses CLI-only evidence to classify grok at 100% of its weekly window', async () => {
     const grok = cliRow('grok');
     const window = {
@@ -366,6 +408,121 @@ describe('buildRouteNamespace', () => {
 
     await expect(limits([grok])).resolves.toBeUndefined();
     await expect(source.limits([grok])).resolves.toEqual(new Map([['grok', 'at-limit']]));
+  });
+
+  it('reports the applicable window with the highest used percent as the lane window (R9.2)', async () => {
+    const codex = cliRow('codex');
+    const fiveHour = {
+      key: 'five_hour', kind: 'five_hour', label: '5-hour',
+      used: { kind: 'percent', percent: 40 }, observedAt: 900, resetsAt: 3000,
+    } as const;
+    const weekly = {
+      key: 'weekly', kind: 'weekly', label: 'Weekly',
+      used: { kind: 'amount', amount: 91, limit: 100, unit: 'credits' }, observedAt: 900, resetsAt: 9000,
+    } as const;
+    const entry: LaneLimitResult<CliDetectionResult> = {
+      ...limitEntry(codex, 'near-limit'),
+      state: {
+        state: 'near-limit', reasons: [],
+        windows: [{ state: 'ok', window: fiveHour }, { state: 'near-limit', window: weekly }],
+      },
+    };
+    const source = buildRouteCandidateSource(agent({ limits: async () => [entry] }), undefined, undefined, () => 1000);
+
+    expect((await source.limitEvidence?.([codex]))?.get('codex')?.window)
+      .toEqual({ name: 'Weekly', usedPct: 91, resetsAt: 9000, kind: 'weekly' });
+  });
+
+  it('never estimates a window: none without a used percent or a reset time', () => {
+    const bare = { key: 'weekly', kind: 'weekly', label: 'Weekly', observedAt: 900 } as const;
+    expect(laneLimitWindow({ state: { state: 'unknown', reasons: [], windows: [] } })).toBeUndefined();
+    expect(laneLimitWindow({ state: { state: 'unknown', reasons: [], windows: [{ state: 'usage-unknown', window: bare }] } }))
+      .toBeUndefined();
+    expect(laneLimitWindow({
+      state: { state: 'unknown', reasons: [], windows: [{ state: 'usage-unknown', window: { ...bare, resetsAt: 5000 } }] },
+    })).toEqual({ name: 'Weekly', usedPct: null, resetsAt: 5000, kind: 'weekly' });
+  });
+
+  it('adds window kind and length, billing mode and API-key spend (issue #1734 items 2, 3)', async () => {
+    const codex = cliRow('codex');
+    const weekly = {
+      key: 'weekly', kind: 'weekly', label: 'Weekly', durationMins: 10_080,
+      used: { kind: 'percent', percent: 50 }, observedAt: 900, resetsAt: 9000,
+    } as const;
+    const owner = { key: 'codex', providerId: 'codex', identityKind: 'account', label: 'Codex' } as const;
+    const subscription: LaneLimitResult<CliDetectionResult> = {
+      ...limitEntry(codex, 'confirmed-room'),
+      state: { state: 'confirmed-room', reasons: [], windows: [{ state: 'ok', window: weekly }] },
+      snapshot: {
+        owner, status: 'available', fetchedAt: 900, readAt: 900,
+        windowSetEstablished: true, windows: [weekly], ownerEvidence: [],
+      },
+    };
+    const metered: LaneLimitResult<CliDetectionResult> = {
+      ...limitEntry(cliRow('grok'), 'unknown'),
+      snapshot: {
+        owner: { ...owner, key: 'grok', providerId: 'grok' }, status: 'unavailable', statusReason: 'api-key-no-subscription-quota',
+        fetchedAt: 900, readAt: 900, windowSetEstablished: false, windows: [], ownerEvidence: [],
+        apiKeyUsage: {
+          kind: 'api-spend', availability: 'available', revision: 1, asOf: 900, cumulative: null,
+          coverage: 'complete', budget: null, creditEvidence: [],
+          periods: {
+            today: { startAt: 0, endAt: 1, knownCostMicroUsd: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 },
+            '7d': { startAt: 0, endAt: 1, knownCostMicroUsd: 2_500_000, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 },
+            '30d': { startAt: 0, endAt: 1, knownCostMicroUsd: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 },
+          },
+        },
+      } as unknown as NonNullable<LaneLimitResult<CliDetectionResult>['snapshot']>,
+    };
+    const source = buildRouteCandidateSource(
+      agent({ limits: async () => [subscription, metered] }), undefined, undefined, () => 1000,
+    );
+    const evidence = await source.limitEvidence?.([codex, cliRow('grok')]);
+
+    expect(evidence?.get('codex')).toMatchObject({
+      billing: 'subscription',
+      window: { kind: 'weekly', durationMins: 10_080, usedPct: 50, resetsAt: 9000 },
+    });
+    expect(evidence?.get('grok')).toMatchObject({ billing: 'api-key', recentSpendUsd: 2.5 });
+  });
+
+  it('reads the same at-limit state as the list for an error-derived block (O1)', async () => {
+    const codex = cliRow('codex');
+    const entry: AgentLimitWithEvidence = {
+      ...limitEntry(codex, 'unknown'),
+      localEvidence: {
+        lane: { verdict: 'at-limit', basis: 'recent-failure', provenance: 'error-derived', resetsAt: 9000, usageLimitFailures: 2 },
+        recentOutcomes: [],
+      },
+    };
+    const limits = jest.fn(async (_rows: unknown, options?: { includeLocalEvidence?: boolean }) =>
+      options?.includeLocalEvidence ? [entry] : [limitEntry(codex, 'unknown')]);
+    const source = buildRouteCandidateSource(agent({ limits: limits as never }), undefined, undefined, () => 1000);
+
+    await expect(source.limits([codex])).resolves.toEqual(new Map([['codex', 'at-limit']]));
+  });
+
+  it('passes recent outcomes with their duration for the health breaker', async () => {
+    const codex = cliRow('codex');
+    const outcome = {
+      runId: 'r1', laneId: 'codex', model: 'm', verdict: 'no-deliverable', failureClass: null,
+      endedAt: 900, inputTokens: null, outputTokens: null, costUsd: null, durationMs: 14_000,
+      limitWindowKind: null, limitResetAt: null,
+    } as const;
+    const entry: AgentLimitWithEvidence = {
+      ...limitEntry(codex, 'unknown'),
+      localEvidence: {
+        lane: { verdict: 'unknown', basis: 'none', usageLimitFailures: 0 },
+        recentOutcomes: [outcome],
+      },
+    };
+    const limits = jest.fn().mockResolvedValue([entry]);
+    const source = buildRouteCandidateSource(agent({ limits }), undefined, undefined, () => 1000);
+    const inputs = await source.recentLimitInputs?.([codex], { windowMs: 6 * 60_000 });
+
+    expect(inputs?.get('codex')?.outcomes[0]).toMatchObject({ durationMs: 14_000 });
+    // The lookback is at least the health breaker's own.
+    expect(limits.mock.calls[0][1].recentWindowMs).toBeGreaterThanOrEqual(60 * 60_000);
   });
 
   it('blocks only the Ptah CLI id with an active cooldown', async () => {
@@ -500,7 +657,7 @@ describe('spawn routing namespace', () => {
     const source = sourceOf(rankForSpawn);
     await expect(source.rows()).resolves.toEqual(rows);
     await source.limits(rows);
-    expect(host.limits).toHaveBeenCalledWith(rows, { allowCliFallback: true });
+    expect(host.limits).toHaveBeenCalledWith(rows, { allowCliFallback: true, includeLocalEvidence: true });
   });
 
   it('reads recorded facts without listing lanes', () => {
@@ -517,5 +674,53 @@ describe('spawn routing namespace', () => {
     expect(namespace.spawnFacts?.('r', 'p')).toBe(facts);
     expect(spawnFacts).toHaveBeenCalledWith('r', 'p');
     expect(host.list).not.toHaveBeenCalled();
+  });
+});
+
+describe('Code Mode pre-flight wire (R18.1)', () => {
+  it('returns decoded proposals and never the option label, like the MCP tool', async () => {
+    const proposal = { option: 'o3', value: 'BUGFIX', confidence: 0.91, threshold: 0.7 };
+    if (RESULT.stage !== 'pre-flight') throw new Error('pre-flight fixture expected');
+    const decide = jest.fn().mockResolvedValue({ ...RESULT, taskType: { ...RESULT.taskType, modelProposal: proposal } });
+    const { container } = locator({ registered: true, service: { decide } });
+    const namespace = buildRouteNamespace({ hasIDECapabilities: false, agent: agent(), container });
+
+    const result = await namespace.decide(ARGS);
+    if (result.stage !== 'pre-flight') throw new Error('pre-flight expected');
+    expect(result.taskType.modelProposal).toEqual({ value: 'BUGFIX', confidence: 0.91, threshold: 0.7 });
+    expect(JSON.stringify(result)).not.toContain('"option"');
+  });
+});
+
+describe('route candidate recent usage-limit inputs (R21)', () => {
+  it('reads outcomes and every usage-limit stop through agent.limits local evidence over the window', async () => {
+    const grok = cliRow('grok');
+    const glm = cliRow('ptah-cli', 'glm');
+    const outcome = { runId: 'r1', laneId: 'grok', model: 'grok-4', verdict: 'failed' as const,
+      failureClass: 'usage-limit' as const, endedAt: 1_000 };
+    // PR #1684 review: a newer auth stop must not hide an earlier usage-limit
+    // stop whose known reset is still ahead.
+    const blocking = { stopReason: 'usage-limit' as const, at: 1_000, stopResetAt: 9_000_000 };
+    const lastStop = { stopReason: 'auth' as const, at: 3_000 };
+    const limits = jest.fn().mockResolvedValue([
+      { ...limitEntry(grok, 'unknown'), localEvidence: {
+        lane: { verdict: 'at-limit', basis: 'recent-failure', usageLimitFailures: 1 },
+        recentOutcomes: [outcome], lastStop, usageLimitStops: [blocking],
+      } },
+      { ...limitEntry(glm, 'unknown'), localEvidence: { unavailable: true } },
+    ]);
+    const source = buildRouteCandidateSource(agent({ limits }));
+
+    const inputs = await source.recentLimitInputs?.([grok, glm], { windowMs: 21_600_000, deadlineMs: 500 });
+    expect(limits).toHaveBeenCalledWith([grok, glm], {
+      deadlineMs: 500, allowCliFallback: true, includeLocalEvidence: true, recentWindowMs: 21_600_000,
+    });
+    expect(inputs?.get('grok')).toEqual({ outcomes: [outcome], stops: [blocking] });
+    expect(inputs?.has('glm')).toBe(false);
+  });
+
+  it('returns null when the host has no limit lookup', async () => {
+    const source = buildRouteCandidateSource(agent());
+    await expect(source.recentLimitInputs?.([cliRow('grok')], { windowMs: 1 })).resolves.toBeNull();
   });
 });

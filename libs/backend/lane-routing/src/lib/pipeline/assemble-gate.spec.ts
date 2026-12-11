@@ -3,13 +3,14 @@ import {
   GateResultSchema,
   type LimitEvidence,
 } from '../contracts/route-decide-result.schema';
-import type { LaneCandidate } from '../ranking/candidate.types';
+import { type LaneCandidate, defaultLaneFacts } from '../ranking/candidate.types';
 import type { UnavailablePhase } from '../ranking/hard-constraints';
 import { assembleGateResult, missingCapabilityLabel } from './assemble-gate';
 import type { GatheredCall } from './gather';
 import type { ModelRequestOutcome } from './model-refine';
 import {
   BUILTIN_VISUAL_DESIGN_OVERRIDE_LABEL,
+  computeLaneOfferDispositions,
   laneQuestion,
   planRoutePhases,
   type GateArgs,
@@ -39,7 +40,7 @@ function makeLane(
     ...(id === 'kimi-cli' ? { ptahCliId: id, displayName: 'Kimi Code' } : {}),
     family: id,
     installed: true,
-    disabled: false,
+    facts: defaultLaneFacts(), disabled: false,
     limitState: 'confirmed-room',
     ...overrides,
   };
@@ -750,6 +751,61 @@ describe('assembleGateResult trace and explanations', () => {
       ['codex', 'chosen'],
       ['grok', 'ranked'],
     ]);
+  });
+
+  it.each([
+    ['option-cap', 4],
+    ['payload-fit', 2],
+  ] as const)('never excludes the chosen ranking pick the model was not offered (%s, R17), with row score = total (R15.1)', (cause, width) => {
+    const ids = ['codex', 'grok', 'opencode', 'cursor', 'copilot'];
+    const lanes = ids.map((id) => makeLane(id));
+    const gathered = makeGathered(lanes, { codex: 70, grok: 69, opencode: 68, cursor: 67, copilot: 66 });
+    const args: GateArgs = {
+      stage: 'gate-0.1', request: 'Implement', taskType: 'FEATURE', depth: 'Full',
+      phases: [{ id: 'build', kind: 'implement', role: 'custom-role' }],
+    };
+    const planned = planRoutePhases(
+      args.phases, args, gathered, gathered.rotation, false, [], () => undefined, false,
+    ).plans[0];
+    const options = laneQuestion(planned).options;
+    expect(laneQuestion(planned).primaryCount).toBe(5);
+    const pickId = planned.spread?.pick?.candidate.id;
+    if (pickId === undefined) throw new Error('expected a ranking pick');
+    // The ranking pick fell outside the offer (rotation below the option cap, or payload-fit at width 2).
+    const others = options.filter((option) => option.laneId !== pickId);
+    const pickOption = options.filter((option) => option.laneId === pickId);
+    const capOffered = cause === 'option-cap' ? others.slice(0, 4) : [...pickOption, ...others.slice(0, 3)];
+    const outcome: ModelRequestOutcome = {
+      sent: true, succeeded: true, requestCause: null, notFoundDetail: null,
+      answers: new Map([['build', {
+        cause: 'low-confidence', confidence: 0.2, choice: null, proposal: { option: 'o1', confidence: 0.2 },
+      }]]),
+      offered: new Map([['build', others.slice(0, width)]]),
+      optionCapOffered: new Map([['build', capOffered]]),
+      inputTokens: 10, outputTokens: 2, outcomeFigures: 0,
+    };
+    const resolution = resolvePhase(planned, { mode: 'model', blockedCause: null, limited: new Set(), outcome });
+    expect(resolution).toMatchObject({ kind: 'chosen', source: 'ranking', candidate: { id: pickId } });
+    const result = assembleGateResult(
+      args, gathered, new Map([[planned.phaseId, planned]]), new Map([[planned.phaseId, resolution]]),
+      ids, { requests: 1, input: 10, output: 2, successes: 1 }, [outcome],
+    );
+    expect(GateResultSchema.safeParse(result).success).toBe(true);
+    // Without the chosen id the pick would be pruned with this cause.
+    expect(computeLaneOfferDispositions(planned, outcome).get(pickId)?.prunedCause).toBe(cause);
+    expect(result.excluded.map((entry) => entry.candidate)).not.toContain(pickId);
+    const row = result.roster[0];
+    if (row.status !== 'chosen') throw new Error('expected chosen');
+    expect(row.executor.id).toBe(pickId);
+    const traced = row.candidates?.filter((entry) => entry.candidate === pickId) ?? [];
+    expect(traced).toHaveLength(1);
+    expect(traced[0]).toMatchObject({ disposition: 'chosen' });
+    // R15.1: the row score is the chosen candidate's total; the cell score stays in parts.
+    expect(row.score).toBe(traced[0].total);
+    // R18.1: the gate row carries the decoded proposal beside its threshold.
+    expect(row.modelProposal).toEqual({
+      option: 'o1', value: `${others[0].laneId}/${others[0].model}`, confidence: 0.2, threshold: 0.5,
+    });
   });
 
   it('keeps a model-cold skip reason on an alternates-only phase', () => {

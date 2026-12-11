@@ -15,6 +15,7 @@ export function buildLaneMcpAttachments(
     CliCommandOptions,
     'mcpPort' | 'mcpToken' | 'workingDirectory' | 'agentId'
   >,
+  callerCli?: 'grok',
 ): readonly ProviderMcpAttachment[] {
   if (!options.mcpPort || !options.mcpToken) return [];
   return [
@@ -24,7 +25,7 @@ export function buildLaneMcpAttachments(
         options.mcpPort,
         options.workingDirectory,
         options.agentId,
-      ),
+      ) + (callerCli === 'grok' ? '?cli=grok' : ''),
       headers: [{ name: 'Authorization', value: `Bearer ${options.mcpToken}` }],
     },
   ];

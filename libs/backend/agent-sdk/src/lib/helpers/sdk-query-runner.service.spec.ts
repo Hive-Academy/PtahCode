@@ -1,4 +1,6 @@
 import 'reflect-metadata';
+import type { IProviderEnvResolver } from '../auth/provider-env-resolver.port';
+import { fakeProviderEnvResolver } from '../auth/testing/fake-provider-env-resolver';
 
 import { spawnSync } from 'node:child_process';
 import * as os from 'os';
@@ -24,7 +26,10 @@ import type {
   ModelDispatchProvenanceTap,
   ModelDispatchRoute,
 } from '../curator-llm-adapter/model-dispatch-provenance';
-import { getActiveProviderId } from './sdk-query-options-builder';
+import {
+  authEnvProviderId,
+  getActiveProviderId,
+} from './sdk-query-options-builder';
 import {
   SdkQueryRunner,
   type OneShotRunInput,
@@ -153,6 +158,7 @@ function makeRunner(
     capabilityResolver?: ICapabilityResolver;
     provenanceTap?: ModelDispatchProvenanceTap | null;
     resolveModelId?: (model: string, envOverride?: AuthEnv) => string;
+    providerEnvResolver?: IProviderEnvResolver;
   } = {},
 ): RunnerHarness {
   const logger = createMockLogger();
@@ -206,13 +212,27 @@ function makeRunner(
     revokeSubject: jest.fn(),
   };
 
+  // Stands in for the real per-scope resolver: a one-shot resolves to the
+  // env of the provider it names, which in these specs is the caller's own
+  // `input.auth.env` when it passes one, else the harness's ambient env read
+  // at resolve time. The resolution names the provider that env belongs to.
+  let currentOverride: AuthEnv | undefined;
+  const defaultResolver = fakeProviderEnvResolver((scope) => {
+    const vars = { ...(currentOverride ?? authEnv) };
+    return {
+      providerId: currentOverride ? scope.providerId : authEnvProviderId(vars),
+      scopeKind: scope.kind,
+      vars: vars as Readonly<Record<string, string>>,
+    };
+  });
+
   const runner = new SdkQueryRunner(
     asLogger(logger),
     runtimeState as unknown as SdkRuntimeStateService,
     moduleLoader as unknown as SdkModuleLoader,
     subagentHooks as unknown as SubagentHookHandler,
     compactionConfig,
-    authEnv,
+    opts.providerEnvResolver ?? defaultResolver,
     modelService,
     platformInfo as unknown as IPlatformInfo,
     processSpawner as unknown as OffThreadProcessSpawner,
@@ -222,6 +242,12 @@ function makeRunner(
     null,
     credentials,
   );
+
+  const runOneShot = runner.runOneShot.bind(runner);
+  runner.runOneShot = (input) => {
+    currentOverride = input.auth?.env;
+    return runOneShot(input);
+  };
 
   return {
     runner,
@@ -790,7 +816,7 @@ describe('SdkQueryRunner', () => {
         ),
       ).toThrow(McpServersDeliveryRefusal);
       expect(h.queryFn).not.toHaveBeenCalled();
-      expect(options.env).toBe(env);
+      expect(options.env).toEqual(env);
     });
 
     it('lets a named launch with stdin delivery through with its env intact', () => {
@@ -807,7 +833,7 @@ describe('SdkQueryRunner', () => {
         options,
       );
       expect(h.queryFn).toHaveBeenCalledTimes(1);
-      expect(options.env).toBe(env);
+      expect(options.env).toEqual(env);
     });
   });
 
@@ -1203,9 +1229,15 @@ describe('SdkQueryRunner', () => {
       }
     });
 
-    it('leaves the ambient token in place when there is no override', async () => {
-      // The clearing is scoped to the override path. A normal run still
-      // inherits process.env exactly as it did before.
+    it('never reads a value written directly to process.env after startup (#1715, D-016/R-G1)', async () => {
+      // Superseded test: this used to assert that a value set directly on
+      // live `process.env` (simulating `OAuthProxyStrategy` writing a
+      // credential there) flowed through to a one-shot child with no
+      // override. That was exactly the ambient-contamination bug #1715
+      // removes — step 2 of the composition now reads ONLY the captured
+      // ambient seed, never live `process.env`, so a value that appears on
+      // `process.env` after startup (this test harness has no real seed
+      // registered, so the seed is empty) must NOT reach the child.
       const previous = process.env['ANTHROPIC_AUTH_TOKEN'];
       process.env['ANTHROPIC_AUTH_TOKEN'] = 'ambient-claude-token';
       try {
@@ -1214,7 +1246,7 @@ describe('SdkQueryRunner', () => {
         const options = await capturedOptions(h);
         const env = options.env as Record<string, string | undefined>;
 
-        expect(env['ANTHROPIC_AUTH_TOKEN']).toBe('ambient-claude-token');
+        expect(env['ANTHROPIC_AUTH_TOKEN']).toBeUndefined();
       } finally {
         if (previous === undefined) {
           delete process.env['ANTHROPIC_AUTH_TOKEN'];
@@ -1696,6 +1728,77 @@ describe('SdkQueryRunner — concrete dispatch provenance', () => {
     tap.onModelDispatched.mockImplementation(() => {
       order.push('tap');
     });
+  });
+
+  it("reports the resolution's own provider for a loopback translation proxy (B14b, Moderate #1)", async () => {
+    // A Sakana-style binding: the child talks to a local proxy socket that no
+    // hostname heuristic maps back to the provider, so a base-URL guess would
+    // report `anthropic`. Provenance must name the provider the one-shot was
+    // resolved for.
+    const seen: string[] = [];
+    const resolver = fakeProviderEnvResolver(() => ({
+      providerId: 'sakana',
+      scopeKind: 'one-shot',
+      vars: {
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:45123',
+        ANTHROPIC_AUTH_TOKEN: 'local-proxy-token',
+      },
+    }));
+    const h = makeRunner({
+      provenanceTap: {
+        onModelDispatched: (provenance) => {
+          seen.push(provenance.resolvedProviderId);
+        },
+      },
+      providerEnvResolver: resolver,
+    });
+
+    await h.runner.runOneShot({
+      mode: 'oneShot',
+      cwd: '/work/project',
+      model: 'claude-sonnet-4-20250514',
+      prompt: 'hi',
+      mcpServerRunning: true,
+      dispatch: ride('memory-curator', 'curator'),
+    });
+    await Promise.resolve();
+
+    expect(seen).toEqual(['sakana']);
+    expect(resolver.scopes).toEqual([{ kind: 'one-shot', providerId: 'claudeCli' }]);
+  });
+
+  it("resolves the model against the one-shot's own resolution, not the global carrier (review #4)", async () => {
+    const resolver = fakeProviderEnvResolver(() => ({
+      providerId: 'openrouter',
+      scopeKind: 'one-shot',
+      vars: {
+        ANTHROPIC_BASE_URL: 'https://openrouter.ai/api',
+        ANTHROPIC_AUTH_TOKEN: 'router-token',
+      },
+    }));
+    const envs: (AuthEnv | undefined)[] = [];
+    const h = makeRunner({
+      providerEnvResolver: resolver,
+      resolveModelId: (model, envOverride) => {
+        envs.push(envOverride);
+        if (model !== 'haiku') return model;
+        return envOverride?.ANTHROPIC_AUTH_TOKEN === 'router-token'
+          ? 'gpt-router-1'
+          : 'claude-haiku-4-5';
+      },
+    });
+
+    await h.runner.runOneShot({
+      mode: 'oneShot',
+      cwd: '/work',
+      model: 'haiku',
+      prompt: 'hi',
+      mcpServerRunning: false,
+    });
+
+    expect(envs).toHaveLength(1);
+    expect(envs[0]?.ANTHROPIC_AUTH_TOKEN).toBe('router-token');
+    expect(h.queryFn.mock.calls[0]?.[0].options.model).toBe('gpt-router-1');
   });
 
   it('reports the concrete model for the curator override and the lane ride-active path', async () => {

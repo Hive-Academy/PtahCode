@@ -3,23 +3,38 @@ import type {
   CodexReadinessView,
   ProvidersSettingsSection,
 } from '@ptah-extension/core';
-import type {
-  AnthropicProviderInfo,
-  CliDetectionResult,
-  ProviderSessionAuthStatus,
+import {
+  CLI_SETUP_PROVIDER_IDS,
+  cliSetupEntry,
+  type AnthropicProviderInfo,
+  type CliDetectionResult,
+  type CliSetupProviderId,
+  type ProviderSessionAuthStatus,
 } from '@ptah-extension/shared';
 
-/** Main connections with an onboarding card: two native ones and each provider session. */
-export type ProviderKind = 'claude-cli' | 'openai-codex' | 'antigravity-cli';
+/**
+ * Main connections with an onboarding card: every CLI provider in the shared
+ * setup catalog (two native ones and the provider sessions).
+ */
+export type ProviderKind = CliSetupProviderId;
+
+/** Provider-session kinds, whose readiness comes from `providerSessionStatus`. */
+export type ProviderSessionKind = Exclude<ProviderKind, 'claude-cli' | 'openai-codex'>;
 
 /** Provider-session kinds, which sign in through their own CLI. */
-const PROVIDER_SESSION_KINDS: readonly ProviderKind[] = ['antigravity-cli'];
+export const PROVIDER_SESSION_KINDS: readonly ProviderSessionKind[] = [
+  'antigravity-cli',
+  'copilot-cli',
+  'kimi-cli',
+];
 
-const PROVIDER_NAMES: Record<ProviderKind, string> = {
-  'claude-cli': 'Claude Code',
-  'openai-codex': 'Codex',
-  'antigravity-cli': 'Antigravity',
-};
+export function isProviderSessionKind(kind: ProviderKind): kind is ProviderSessionKind {
+  return (PROVIDER_SESSION_KINDS as readonly string[]).includes(kind);
+}
+
+const PROVIDER_NAMES = Object.fromEntries(
+  CLI_SETUP_PROVIDER_IDS.map((id) => [id, cliSetupEntry(id).displayName]),
+) as Record<ProviderKind, string>;
 export type ProviderReadinessState =
   | 'unverified'
   | 'checking' | 'slow' | 'ready' | 'missing' | 'signed-out' | 'stale' | 'error';
@@ -131,6 +146,11 @@ export interface ProviderSessionReadinessInputs {
   readonly reading: boolean;
   /** The last read failed. */
   readonly readFailed: boolean;
+  /**
+   * A fresh read has finished (ok or failed). Before that, a missing row
+   * means the host has not been asked yet, not that the check failed.
+   */
+  readonly readSettled: boolean;
 }
 
 /**
@@ -141,8 +161,16 @@ export function deriveProviderSessionReadiness(
   input: ProviderSessionReadinessInputs,
 ): ProviderReadinessView {
   const { provider, row } = input;
-  if (!input.authLoaded || (input.reading && !row)) return view(provider, 'checking');
-  if (input.readFailed || !row) return view(provider, 'error', null, null, null, 'local', 'binary');
+  if (!row) {
+    if (input.reading) return view(provider, 'checking');
+    // A failed read is an answer even when the auth status never loaded.
+    if (!input.readFailed && (!input.authLoaded || !input.readSettled)) {
+      return view(provider, 'checking');
+    }
+    return view(provider, 'error', null, null, null, 'local', 'binary');
+  }
+  if (!input.authLoaded) return view(provider, 'checking');
+  // A failed re-read keeps the last known row's state.
   const version = row.version ?? null;
   if (!row.installed) return view(provider, 'missing');
   if (row.authenticationCheckedOnOpen) return {
@@ -173,8 +201,7 @@ export function deriveSelection(input: SelectionInputs): SelectionView {
   if (input.authMethod === 'thirdParty' && input.providerId === 'openai-codex') {
     return { kind: 'openai-codex' };
   }
-  const session = PROVIDER_SESSION_KINDS.find((kind) => kind === input.providerId);
-  if (input.authMethod === 'thirdParty' && session) return { kind: session };
+  const session = PROVIDER_SESSION_KINDS.find((kind) => kind === input.providerId);  if (input.authMethod === 'thirdParty' && session) return { kind: session };
   return { kind: 'other', name: input.authMethod === 'apiKey'
     ? 'Anthropic API key'
     : input.availableProviders.find((entry) => entry.id === input.providerId)?.name ?? input.providerId };

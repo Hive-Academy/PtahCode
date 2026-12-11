@@ -20,6 +20,7 @@ import {
 } from '../contracts/route-decide-result.schema';
 import type { LaneRoutingLogger } from '../lane-routing-logger';
 import { ROUTING_RULE_ID_PATTERN } from '../routing-constants';
+import type { WorkspaceRoutingOverridesReader } from './workspace-routing-overrides';
 
 export const MAX_ROUTING_RULES = 64;
 export const MAX_ROUTING_RULE_SELECTORS = 32;
@@ -119,7 +120,7 @@ function isUnsafeDiagnosticChar(code: number): boolean {
   );
 }
 
-function sanitizeDiagnostic(message: string): string {
+export function sanitizeDiagnostic(message: string): string {
   let replaced = '';
   for (let index = 0; index < message.length; index += 1) {
     const code = message.charCodeAt(index);
@@ -315,14 +316,66 @@ export function matchRoutingRule(
   );
 }
 
-/** Reads and validates `ptah.agentOrchestration.routingRules` for each routing decision. */
+/** Workspace rules first (first match wins); global rules with a shadowed id are dropped. */
+export function mergeRoutingRules(
+  workspace: readonly RoutingRule[],
+  global: readonly RoutingRule[],
+): { readonly rules: RoutingRule[]; readonly truncated: boolean } {
+  const shadowed = new Set(workspace.map((rule) => rule.id));
+  const merged = [...workspace, ...global.filter((rule) => !shadowed.has(rule.id))];
+  return {
+    rules: merged.slice(0, MAX_ROUTING_RULES),
+    truncated: merged.length > MAX_ROUTING_RULES,
+  };
+}
+
+/**
+ * Reads and validates `ptah.agentOrchestration.routingRules` for each routing
+ * decision, merged under the workspace `.ptah/routing.json` overlay when the
+ * overrides reader is supplied. This is the one reader of routing rules.
+ */
 export class RoutingRulesSetting {
   constructor(
     private readonly workspace: IWorkspaceProvider,
     private readonly logger: LaneRoutingLogger,
+    private readonly overrides?: Pick<WorkspaceRoutingOverridesReader, 'read'>,
   ) {}
 
-  read(): RoutingRulesReadResult {
+  /** `workspaceRoot` defaults to the host's current workspace root. */
+  async read(workspaceRoot?: string): Promise<RoutingRulesReadResult> {
+    const global = this.readGlobal();
+    if (this.overrides === undefined) return global;
+    try {
+      const root = workspaceRoot ?? this.workspace.getWorkspaceRoot();
+      const { overrides, diagnostics } = await this.overrides.read(root);
+      if (overrides?.routingRules === undefined) {
+        return diagnostics.length === 0
+          ? global
+          : { rules: global.rules, diagnostics: [...global.diagnostics, ...diagnostics] };
+      }
+      const local = readRoutingRules(overrides.routingRules);
+      const merged = mergeRoutingRules(local.rules, global.rules);
+      return {
+        rules: merged.rules,
+        diagnostics: [
+          ...global.diagnostics,
+          ...diagnostics,
+          ...local.diagnostics.map((entry) => sanitizeDiagnostic(`workspace ${entry}`)),
+          ...(merged.truncated
+            ? [sanitizeDiagnostic(`routing rules list truncated to ${MAX_ROUTING_RULES} entries`)]
+            : []),
+        ],
+      };
+    } catch (error: unknown) {
+      // degradation-audit: reported - an unreadable workspace overlay leaves the global rules in force.
+      this.logger.warn('Workspace routing overrides read failed', {
+        code: error instanceof Error ? error.name : 'UNKNOWN',
+      });
+      return global;
+    }
+  }
+
+  private readGlobal(): RoutingRulesReadResult {
     try {
       const raw = this.workspace.getConfiguration<unknown>(
         'ptah',

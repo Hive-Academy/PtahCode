@@ -22,7 +22,11 @@ export type {
   SkillRankingCallerItem,
   SkillRankingCallerResult,
 } from './lib/decision-model/skill-ranking-caller.types';
-export { ChildSettingRouterService } from './lib/child-session/child-setting-router.service';
+export {
+  ChildSettingRouterService,
+  type ChildSettingRouterSettings,
+} from './lib/child-session/child-setting-router.service';
+export type { ChildModelTier } from './lib/child-session/child-model-tier';
 export type { ChildSettingInput, ChildSettingChoice, ChildSettingRuleId, ChildWorkKind } from './lib/child-session/child-setting-rule';
 export { rankChildSettings } from './lib/child-session/child-setting-rule';
 export type {
@@ -98,13 +102,42 @@ export type { RoutingBypassReaderPort, RoutingBypassRecorderPort } from './lib/e
 export {
   RouteDecideService,
   type RouteDecideDependencies,
+  type RouteDecideOutput,
 } from './lib/route-decide.service';
+export { toPreflightWire } from './lib/brief/preflight-wire';
 export {
+  BRIEF_DETAILS,
   DEPTHS,
   PHASE_KINDS,
   RouteDecideArgsSchema,
+  type BriefDetail,
   type RouteDecideArgs,
 } from './lib/contracts/route-decide-args.schema';
+export {
+  DECIDED_BY,
+  DecisionBriefSchema,
+  FALLBACK_TRIGGERS,
+  REFRESH_TRIGGERS,
+  RouteDecideWireSchema,
+  UNAVAILABLE_STATES,
+  WARNING_CODES,
+  type BriefCard,
+  type BriefFallback,
+  type BriefReviews,
+  type BriefWarning,
+  type ConfidenceBrief,
+  type DecidedBy,
+  type DecisionBrief,
+  type FallbackTrigger,
+  type LaneLedgerEntry,
+  type RefreshTrigger,
+  type ReportPrefill,
+  type RouteDecideWire,
+  type SpawnDo,
+  type UnavailableExecutor,
+  type UnavailableState,
+  type WarningCode,
+} from './lib/contracts/decision-brief.schema';
 export {
   resolvePhaseDefinition,
   resolvePhaseDispatch,
@@ -118,6 +151,7 @@ export {
   FALLBACK_CAUSES,
   GateResultSchema,
   PreflightResultSchema,
+  PreflightWireSchema,
   PROVENANCE,
   RouteDecideResultSchema,
   type CandidateTrace,
@@ -130,6 +164,7 @@ export {
   type UserRuleExclusion,
   type GateResult,
   type PreflightResult,
+  type PreflightWire,
   type RouteDecideResult,
   type UnavailableEntry,
 } from './lib/contracts/route-decide-result.schema';
@@ -139,6 +174,7 @@ export type {
 } from './lib/lane-model-listing.port';
 export type { RouteCandidateSource, RouteLimitEvidence } from './lib/route-candidate-source.port';
 export { HostRoutingSetting } from './lib/scope/host-routing-setting';
+export { RoutingRulesModelCap } from './lib/scope/routing-rules-model-cap';
 export { DEFAULT_SPAWN_ROUTING_POLICY, SpawnRoutingPolicySetting } from './lib/scope/spawn-routing-policy-setting';
 export {
   classifyByRules,

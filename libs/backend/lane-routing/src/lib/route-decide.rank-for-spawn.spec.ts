@@ -1,5 +1,6 @@
 import { createMockSecretStorage, createMockStateStorage, createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
-import type { CliDetectionResult, RouteCalibration } from '@ptah-extension/shared';
+import { decideTrace } from './brief/trace-gate.test-support';
+import type { CliDetectionResult, LaneOutcomeSummary, RouteCalibration } from '@ptah-extension/shared';
 import { passThroughGuard } from './decision-model/__fixtures__/pass-through-guard';
 import { DecisionCaller } from './decision-model/decision-caller';
 import { DecisionModelConfig } from './decision-model/decision-model.config';
@@ -141,7 +142,7 @@ describe('rankForSpawn', () => {
       facts: { laneId: 'claude' },
       alternative: { laneId: 'codex', model: 'gpt-5.4', effort: 'high' },
     });
-    const gate = await service.decide({
+    const gate = await decideTrace(service, {
       stage: 'gate-0.1', request: 'Implement routing', taskType: 'FEATURE', depth: 'Full',
       phases: [{ id: 'build', kind: 'implement' }],
     }, candidates);
@@ -159,8 +160,9 @@ describe('rankForSpawn', () => {
       limitEvidence: async () => new Map([['antigravity', antigravityLimits(0)]]),
     });
     expect(result).toMatchObject({ kind: 'chosen', facts: { model: 'gemini-3-pro' } });
+    // R15.1: the row score is the candidate total (the trace total), not the Gemini cell score 72.
     expect(store.mock.calls[0][1][0]).toMatchObject({
-      score: 72,
+      score: 77,
       reason: expect.stringMatching(/Claude and GPT.*Gemini/),
       candidates: [expect.objectContaining({ candidate: 'antigravity', total: 77, parts: expect.objectContaining({ limit: 0 }) })],
     });
@@ -229,7 +231,7 @@ describe('rankForSpawn', () => {
     })).toMatchObject({ kind: 'unavailable', reason: expect.stringContaining('at-limit') });
   });
 
-  it('excludes a same-owner no-meter pool mark and scores a clean no-meter lane with zero limit adjustment', async () => {
+  it('excludes a same-owner no-meter pool mark and scores a clean no-meter lane with the unknown limit adjustment (R16)', async () => {
     const { service, source } = modelFixture(['claude-sonnet-4-6']);
     const store = jest.spyOn(RouteRecordRegistry.prototype, 'store');
     const result = await service.rankForSpawn({ task: 'Implement routing' }, {
@@ -243,9 +245,46 @@ describe('rankForSpawn', () => {
     expect(store.mock.calls[0][1][0]).toMatchObject({
       candidates: expect.arrayContaining([
         expect.objectContaining({ candidate: 'antigravity', disposition: 'excluded', rule: 'at-limit' }),
-        expect.objectContaining({ candidate: 'copilot', parts: expect.objectContaining({ limit: 0 }) }),
+        expect.objectContaining({ candidate: 'copilot', parts: expect.objectContaining({ limit: -5 }) }),
       ]),
     });
+  });
+
+  it.each([
+    ['document-review', 'review', 'high'],
+    ['implement', 'implement', 'low'],
+  ] as const)('stores %s spawn facts at the policy effort floor on thin lower-effort evidence (R14.7)', async (phaseKind, taskKind, expected) => {
+    const nowMs = Date.now();
+    const run = (effort: 'low' | 'high', verdict: 'delivered' | 'failed', index: number): LaneOutcomeSummary => ({
+      runId: `${effort}-${index}`, laneId: 'codex', family: 'codex', taskKind, model: 'gpt-5.4', effort, verdict,
+      finalReview: null, failureClass: null, reviseRounds: 0, endedAt: nowMs, durationMs: null,
+      inputTokens: null, outputTokens: null, costUsd: null, routingSource: 'not-routed',
+    });
+    // Two delivered `low` runs beat twelve failed `high` runs without a floor.
+    const rows = [
+      ...Array.from({ length: 2 }, (_, index) => run('low', 'delivered', index)),
+      ...Array.from({ length: 12 }, (_, index) => run('high', 'failed', index)),
+    ];
+    const { service, source } = fixture([], undefined, {
+      performanceRouting: { isEnabled: () => true },
+      listing: { list: async () => [{
+        id: 'gpt-5.4', provenance: 'reported',
+        efforts: { provenance: 'native', supported: ['low', 'medium', 'high'], default: null },
+      }] },
+      matrix: { load: async () => ({
+        reasons: [], outcomeFigures: EMPTY_OUTCOME_FIGURES,
+        evidence: deriveChoiceEvidence(rows, nowMs, []),
+        resolve: (family, model, kind) => ({
+          family, model, taskKind: kind, profileModel: FAMILY_PROFILE_MODEL,
+          cell: { kind: 'unknown' }, score: 50, noProfile: true,
+        }),
+      }) },
+    });
+    const result = await service.rankForSpawn({ task: 'Review the plan', phaseKind }, {
+      ...source, rows: async () => [systemRow('codex')], childSessionEligible: () => false,
+    });
+    // document-review policy effort is `high` (rule R2); implement has no floor.
+    expect(result).toMatchObject({ kind: 'chosen', facts: { laneId: 'codex', model: 'gpt-5.4', effort: expected } });
   });
 
   it('excludes earlier author families forwarded from verified route history', async () => {
@@ -322,6 +361,39 @@ describe('rankForSpawn', () => {
     if (result.kind === 'pin-held') expect(service.spawnFacts(result.facts.routeId, 'spawn')).toEqual(result.facts);
     const auto = await service.rankForSpawn({ task: 'Implement routing' }, source);
     expect(auto).toMatchObject({ kind: 'chosen', facts: { laneId: 'c' }, alternative: { laneId: 'd' } });
+  });
+
+  it('never offers an at-limit or unhealthy lane as the alternative of a held pin (O1, A2)', async () => {
+    const { service, source } = fixture(['b']);
+    const failures = Array.from({ length: 3 }, (_, index) => ({
+      verdict: 'no-deliverable' as const, failureClass: null, endedAt: Date.now() - (index + 1) * 60_000,
+      model: 'm', durationMs: 5_000,
+    }));
+    const withHealth: RouteCandidateSource = {
+      ...source,
+      recentLimitInputs: async () => new Map([['c', { outcomes: failures, stops: [] }]]),
+    };
+    // 'a' is the ranked choice, so pinning 'b' (at limit) holds the pin and offers an alternative.
+    const result = await service.rankForSpawn({ task: 'Implement routing', pin: 'b' }, withHealth);
+    expect(result).toMatchObject({ kind: 'pin-held', reason: 'at-limit', alternative: { laneId: 'a' } });
+    // With 'a' also at limit, the unhealthy 'c' must be skipped: 'd' is the only valid alternative.
+    const second = fixture(['a', 'b']);
+    const held = await second.service.rankForSpawn({ task: 'Implement routing', pin: 'b' }, {
+      ...second.source, recentLimitInputs: withHealth.recentLimitInputs,
+    });
+    expect(held).toMatchObject({ kind: 'pin-held', alternative: { laneId: 'd' } });
+  });
+
+  it('keeps an unhealthy lane when the breaker setting is off', async () => {
+    const { service, source } = fixture(['a'], undefined, { laneHealthBreakerSetting: { isEnabled: () => false } });
+    const failures = Array.from({ length: 3 }, (_, index) => ({
+      verdict: 'no-deliverable' as const, failureClass: null, endedAt: Date.now() - (index + 1) * 60_000,
+      model: 'm', durationMs: 5_000,
+    }));
+    const result = await service.rankForSpawn({ task: 'Implement routing' }, {
+      ...source, recentLimitInputs: async () => new Map([['b', { outcomes: failures, stops: [] }]]),
+    });
+    expect(result).toMatchObject({ kind: 'chosen', facts: { laneId: 'b' } });
   });
 
   it('returns unavailable when every lane is at limit but still holds a known pin', async () => {
@@ -414,7 +486,7 @@ describe('rankForSpawn', () => {
         { ...systemRow('copilot'), family: 'copilot' },
       ],
     };
-    const gate = await service.decide({
+    const gate = await decideTrace(service, {
       stage: 'gate-0.1', request: 'Write and review the plan', taskType: 'FEATURE', depth: 'Full',
       phases: [{ id: 'plan', kind: 'plan' }, { id: 'review', kind: 'document-review' }],
       pins: [{ phaseId: 'plan', executor: 'claude' }, { phaseId: 'review', executor: 'codex' }],

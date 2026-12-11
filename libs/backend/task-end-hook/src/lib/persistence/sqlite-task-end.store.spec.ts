@@ -30,7 +30,7 @@ const T0 = 1_700_000_000_000;
 const closeOutIdentity = {
   repoId: 'repo', taskId: 'TASK_2026_001', prNumber: 12,
   prUrl: 'https://github.com/example/repo/pull/12', mainRoot: '/repo',
-  worktreePath: '/repo/task', branch: 'task',
+  worktreePath: '/repo/task', branch: 'task', linked: true,
 };
 
 const observe = (
@@ -77,7 +77,11 @@ function setup(): Harness {
   const db = new Database(':memory:');
   db.pragma('foreign_keys = ON');
   for (const migration of MIGRATIONS) {
+    // 0009 (auto_vacuum) needs a file-backed DB; not relevant to this schema.
+    if (migration.version === 9) continue;
     if (migration.sql) db.exec(migration.sql);
+    // 0094 widens the no_run_reason CHECK through an imperative rebuild.
+    if (migration.run) migration.run(db);
   }
   const logger = Object.create(Logger.prototype) as Logger;
   logger.info = jest.fn();
@@ -133,6 +137,16 @@ describe('SqliteTaskEndStore', () => {
     expect(restarted?.steps.find((step) => step.step === 'learning')).toMatchObject({ state: 'failed', attempts: 1 });
     h.store().startCloseOutStep(first.runId, 'learning');
     expect(store.getCloseOut(first.runId)?.steps.find((step) => step.step === 'learning')?.attempts).toBe(2);
+  });
+
+  it('persists an unlinked (evidence-only) identity and reads it back as linked: false', () => {
+    const store = h.store();
+    const { record } = store.getOrCreateCloseOut({
+      ...closeOutIdentity, taskId: 'TASK_2026_UNLINKED', linked: false,
+    });
+    expect(record.linked).toBe(false);
+    expect(h.store().getCloseOut(record.runId)?.linked).toBe(false);
+    expect(store.getOrCreateCloseOut(closeOutIdentity).record.linked).toBe(true);
   });
 
   it('keeps stored identity across canonical roots and worktree drift', () => {
@@ -197,6 +211,31 @@ describe('SqliteTaskEndStore', () => {
     expect(store.getOrCreateCloseOut({
       ...closeOutIdentity, worktreePath: '/third', branch: 'third',
     })).toEqual(enriched);
+  });
+
+  it('never lets an unlinked (evidence-only) call enrich or reset a pre-existing synthetic-worktree row (B4)', () => {
+    const store = h.store();
+    const { record: { runId } } = store.getOrCreateCloseOut({
+      ...closeOutIdentity, worktreePath: '/repo/', branch: 'main', linked: true,
+    });
+    store.startCloseOutStep(runId, 'worktree');
+    store.finishCloseOutStep(runId, 'worktree', 'refused', 'no-task-worktree');
+    store.startCloseOutStep(runId, 'branch');
+    store.finishCloseOutStep(runId, 'branch', 'refused', 'no-task-worktree');
+
+    const result = store.getOrCreateCloseOut({
+      ...closeOutIdentity,
+      linked: false,
+      worktreePath: '(no linked worktree)',
+      branch: 'task',
+    });
+
+    expect(result).toMatchObject({ kind: 'run', record: { runId, worktreePath: '/repo/' } });
+    expect(result.record.steps).toEqual(expect.arrayContaining([
+      expect.objectContaining({ step: 'worktree', state: 'refused', reason: 'no-task-worktree' }),
+      expect.objectContaining({ step: 'branch', state: 'refused', reason: 'no-task-worktree' }),
+    ]));
+    expect(h.store().getCloseOut(runId)?.worktreePath).toBe('/repo/');
   });
 
   it('defers without charging attempts and lists all four incomplete step states', () => {
@@ -338,6 +377,41 @@ describe('SqliteTaskEndStore', () => {
       ).toEqual({ no_run_reason: 'hook-disabled' });
     });
 
+    it('records retired on a retired terminal entry and creates no run (0e.6, X1)', () => {
+      const store = h.store();
+      const result = store.journalObservation(
+        observe('cancelled', { retired: true }),
+        POLICY,
+      );
+      expect(result).toMatchObject({
+        kind: 'terminal-entry',
+        entry: { kind: 'no-run', noRunReason: 'retired' },
+      });
+      expect(h.count('task_end_runs')).toBe(0);
+      expect(
+        h.db.prepare('SELECT no_run_reason FROM task_end_transitions').get(),
+      ).toEqual({ no_run_reason: 'retired' });
+    });
+
+    it('outranks hook-disabled for a retired entry even when the hook is off', () => {
+      const store = h.store();
+      const result = store.journalObservation(
+        observe('cancelled', { retired: true }),
+        { ...POLICY, hookEnabled: false },
+      );
+      expect(result).toMatchObject({
+        kind: 'terminal-entry',
+        entry: { kind: 'no-run', noRunReason: 'retired' },
+      });
+    });
+
+    it('still starts a run for a cancelled entry without the retirement mark', () => {
+      const store = h.store();
+      const result = store.journalObservation(observe('cancelled'), POLICY);
+      expect(result).toMatchObject({ kind: 'terminal-entry' });
+      expect(runIdOf(result)).toEqual(expect.any(String));
+    });
+
     it('cancels only open runs whose dispose step is not terminal', () => {
       const store = h.store();
       const first = runIdOf(
@@ -364,6 +438,36 @@ describe('SqliteTaskEndStore', () => {
         endedAt: T0,
       });
       expect(store.getRun(second)).toMatchObject({ state: 'settling' });
+    });
+  });
+
+  // TASK_2026_2412 D21: journals written before D4 hold the effective `done`
+  // for close-out-merged tasks; the raw carrier `in_review` is not a reopen.
+  describe('upgrade reversion guard', () => {
+    it('suppresses the reversion for a close-out-merged task', () => {
+      const store = h.store();
+      store.journalObservation(observe('done'), POLICY);
+      store.getOrCreateCloseOut({ ...closeOutIdentity, repoId: 'repo-1' });
+      const before = h.count('task_end_transitions');
+
+      expect(store.journalObservation(observe('in_review'), POLICY)).toEqual({
+        kind: 'duplicate',
+        dedupeKey: { repoId: 'repo-1', taskId: 'TASK_2026_001', episode: 1 },
+      });
+      expect(h.count('task_end_transitions')).toBe(before);
+      expect(
+        h.db.prepare('SELECT last_status FROM task_end_journal WHERE task_id = ?').get('TASK_2026_001'),
+      ).toEqual({ last_status: 'done' });
+      // The carrier catching up to `done` later starts no second episode.
+      expect(store.journalObservation(observe('done'), POLICY)).toMatchObject({ kind: 'duplicate' });
+    });
+
+    it('still records a reversion without a close-out record', () => {
+      const store = h.store();
+      store.journalObservation(observe('done'), POLICY);
+      expect(store.journalObservation(observe('in_review'), POLICY)).toMatchObject({
+        kind: 'reversion', fromStatus: 'done', toStatus: 'in_review',
+      });
     });
   });
 

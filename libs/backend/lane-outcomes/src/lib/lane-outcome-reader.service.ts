@@ -21,6 +21,12 @@ import { applySubagentJoin } from './subagent-join';
 
 const READ_LIMIT = 2000;
 
+/** A workspace root as the store filters on it; `null` matches every root. */
+function scopedRoot(root: string): string | null {
+  const normalized = normalizeWorkspaceRoot(root);
+  return normalized === NO_WORKSPACE_KEY ? null : normalized;
+}
+
 export interface LaneOutcomeQueries extends LaneOutcomeReaderPort {
   agentSignals(
     slugs: readonly string[],
@@ -43,14 +49,13 @@ export class LaneOutcomeReader implements LaneOutcomeQueries {
 
   private activeRoot(): string | null {
     const root = this.workspace?.getWorkspaceRoot();
-    if (root === undefined) return null;
-    const normalized = normalizeWorkspaceRoot(root);
-    return normalized === NO_WORKSPACE_KEY ? null : normalized;
+    return root === undefined ? null : scopedRoot(root);
   }
 
   async recentWorkspaceOutcomes(window: { readonly sinceMs: number }): Promise<readonly LaneOutcomeSummary[]> {
     try {
       const rows = await this.store.listRecent(window.sinceMs, this.activeRoot());
+      if (rows.length > READ_LIMIT) this.logger.warn('Outcome workspace read capped', { count: rows.length });
       return await this.join(rows.slice(0, READ_LIMIT));
     } catch (error: unknown) {
       // degradation-audit: reported - the matrix read port requires a resolved empty result after a logged store failure.
@@ -78,6 +83,30 @@ export class LaneOutcomeReader implements LaneOutcomeQueries {
       });
       return [];
     }
+  }
+
+  /**
+   * One lane's records for limit evidence (TASK_2026_2405): like
+   * {@link recentOutcomes}, but scoped to the caller's `workspaceRoot` when
+   * one is given (else the active workspace), and a store failure rejects,
+   * so the caller can tell a failed read from an empty window.
+   */
+  async laneEvidenceOutcomes(
+    laneId: string,
+    window: { readonly sinceMs: number; readonly workspaceRoot?: string },
+  ): Promise<readonly LaneOutcomeSummary[]> {
+    const rows = await this.store.listByLane(
+      laneId,
+      window.sinceMs,
+      window.workspaceRoot === undefined
+        ? this.activeRoot()
+        : scopedRoot(window.workspaceRoot),
+    );
+    if (rows.length > READ_LIMIT)
+      this.logger.warn('Outcome read capped', { laneId, count: rows.length });
+    return (await this.join(rows.slice(0, READ_LIMIT))).sort(
+      (a, b) => b.endedAt - a.endedAt,
+    );
   }
 
   async agentSignals(

@@ -60,6 +60,8 @@ export interface ProviderSessionStartContext {
    * profile whether a restored session is sent them again.
    */
   readonly workspacePath: string;
+  /** Main-chat sends fail visibly if policy allows Ptah but its server is down. */
+  readonly requirePtahMcp?: boolean;
 }
 
 export interface ProviderSessionStartOptions {
@@ -158,8 +160,14 @@ export function createProviderSessionStartOptions(
         config.pluginConfigAncestorRoots,
       );
       await syncHarness(policy);
-      const ptahMcp =
-        config.mcpServerRunning === true && isMcpServerEnabled(policy, 'ptah');
+      const ptahEnabled = isMcpServerEnabled(policy, 'ptah');
+      if (context.requirePtahMcp && ptahEnabled && config.mcpServerRunning !== true) {
+        deps.logger.warn('Provider-session chat Ptah MCP server is unavailable.', {
+          code: 'provider-session-ptah-mcp-unavailable',
+        });
+        throw new ProviderSessionChatAdapterError('unavailable', 'mcp-attachment');
+      }
+      const ptahMcp = config.mcpServerRunning === true && ptahEnabled;
       const userMcp = userMcpServers(
         'mcpServersOverride' in config ? config.mcpServersOverride : undefined,
         policy,

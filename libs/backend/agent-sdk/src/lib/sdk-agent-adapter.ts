@@ -44,7 +44,12 @@ import {
   type LiveStatsCallback,
   type AgentNoticeCallback,
   type SessionStatsLivePayload,
+  type AuthEnv,
+  type QuotaOwnerRef,
+  ANTHROPIC_DIRECT_PROVIDER_ID,
   blankToUndefined,
+  isDirectAnthropic,
+  isSubscriptionCoveredProvider,
 } from '@ptah-extension/shared';
 import type { SdkRuntimeStateService } from './helpers/sdk-runtime-state.service';
 import type { SdkAdapterEvents } from './helpers/sdk-adapter-events.service';
@@ -52,7 +57,10 @@ import type { SessionActivityRegistry } from './helpers/session-activity-registr
 import { Logger, ConfigManager, TOKENS } from '@ptah-extension/vscode-core';
 import type { SentryService } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS } from './di/tokens';
-import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
+import {
+  AUTH_PROVIDERS_TOKENS,
+  type ActiveAuthEnvView,
+} from '@ptah-extension/auth-providers-tokens';
 import { AuthRequiredError, SdkError } from './errors';
 import { getActiveProviderId } from './helpers';
 import type { SessionEndCause } from './helpers/session-end-callback-registry';
@@ -152,12 +160,17 @@ const SDK_PROVIDER_INFO: ProviderInfo = {
   supportedModels: [],
 };
 
+/** Bound on the once-per-run owner lookup of an API-key run (a secret read). */
+const RUN_OWNER_RESOLVE_TIMEOUT_MS = 2_000;
+
 @injectable()
 export class SdkAgentAdapter implements IAgentAdapter {
   readonly providerId: ProviderId = 'claude-cli' as ProviderId;
   readonly info: ProviderInfo = SDK_PROVIDER_INFO;
 
   private initialized = false;
+  /** Set by {@link recordHostShutdown}; never cleared (the host is quitting). */
+  private hostShuttingDown = false;
 
   /**
    * The in-flight `initialize()` pass, or `null` when none is running.
@@ -314,6 +327,13 @@ export class SdkAgentAdapter implements IAgentAdapter {
       SessionBudgetService,
       'observe' | 'observeLive' | 'recordCompaction' | 'release' | 'clearAll'
     >,
+    /**
+     * The env the last successful configure published (#1715). Read for the
+     * not-ready error's provider id and the shared proxy URL on a refresh;
+     * `null` means nothing is configured.
+     */
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW)
+    private readonly activeAuthView: Pick<ActiveAuthEnvView, 'active'>,
     @inject(SDK_TOKENS.SDK_COMPACTION_CONFIG_PROVIDER, { isOptional: true })
     private readonly compactionConfigProvider: {
       getConfig(): Pick<
@@ -324,6 +344,20 @@ export class SdkAgentAdapter implements IAgentAdapter {
     /** Carries subagent and overdue notices to the host UI (TASK_2026_2310). */
     @inject(SDK_TOKENS.SDK_AGENT_NOTICE_CALLBACK_REGISTRY, { isOptional: true })
     private readonly agentNoticeRegistry: AgentNoticeCallbackRegistry | null = null,
+    /**
+     * Resolves the owner an API-key run bills to, once per run, so its usage
+     * reaches the lane spend ledger (issue #1583). Absent: no owner, no rows.
+     * `ownerForCredential` is the fallback for a run with no named account
+     * (issue #1727): the run's own captured key's owner, never the key itself.
+     */
+    @inject(AUTH_PROVIDERS_TOKENS.PROVIDER_OWNER_RESOLVER, { isOptional: true })
+    private readonly ownerResolver: {
+      ownerForSession(sessionId: string): Promise<QuotaOwnerRef>;
+      ownerForCredential?(
+        providerId: string,
+        rawCredential: string,
+      ): QuotaOwnerRef;
+    } | null = null,
   ) {
     this.callbacks = new SdkAdapterCallbackRegistry();
     this.statsOwner.setLiveSessionIdsProvider(() =>
@@ -496,7 +530,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
   private notInitializedError(): AuthRequiredError {
     let providerId: string | null = null;
     try {
-      providerId = getActiveProviderId(this.authManager.getAuthEnv());
+      providerId = getActiveProviderId(this.activeAuthView.active() ?? {});
     } catch {
       providerId = null;
     }
@@ -982,7 +1016,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
     if (this.sharedProxyRefresh) return;
     // AuthManager can stop the legacy translation proxy when configuring a
     // strategy. Isolated workspace profiles use separate pooled endpoints.
-    const sharedUrl = this.authManager.getAuthEnv().ANTHROPIC_BASE_URL;
+    const sharedUrl = this.activeAuthView.active()?.ANTHROPIC_BASE_URL;
     const hasLocalProxy = sharedUrl &&
       /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?=[:/]|$)/i.test(sharedUrl);
     const owners = hasLocalProxy
@@ -1141,6 +1175,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
       providerProfile?: ProviderProfile;
       /** See `ExecuteQueryConfig.admissionDeadline` (named admission only). */
       admissionDeadline?: number;
+      /** See `ExecuteQueryConfig.continuationRedelivery`. */
+      continuationRedelivery?: boolean;
     },
   ): Promise<
     AsyncIterable<FlatStreamEventUnion> & { readonly toolProfileApplied?: true }
@@ -1229,6 +1265,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
               { data: string; mediaType: string }[] | undefined,
           }
         : undefined,
+      continuationRedelivery: config.continuationRedelivery === true,
       onCompactionStart: this.callbacks.getCompactionStart(),
       onWorktreeCreated: this.callbacks.getWorktreeCreated(),
       onWorktreeRemoved: this.callbacks.getWorktreeRemoved(),
@@ -1247,12 +1284,17 @@ export class SdkAgentAdapter implements IAgentAdapter {
     // id (see createSessionIdCallback).
     const statsLease = this.statsOwner.startNew(trackingId as string);
     const usageProviderId = providerProfile?.providerId ?? capacityRoute?.providerId ?? undefined;
+    const runBilling = await this.runBillingMetadata(
+      trackingId as string,
+      accountingAuthEnv,
+      usageProviderId,
+    );
     this.statsOwner.beginRun(
       trackingId as string,
       statsLease.generation,
       sessionToken,
       null,
-      { phaseKind: config.phase?.kind, executorType: 'session', providerId: usageProviderId },
+      { phaseKind: config.phase?.kind, executorType: 'session', providerId: usageProviderId, ...runBilling },
     );
 
     const resolvedProjectPath = config?.projectPath || os.homedir();
@@ -1553,6 +1595,8 @@ export class SdkAgentAdapter implements IAgentAdapter {
       /** See `ExecuteQueryConfig.admissionDeadline` (named admission only). */
       admissionDeadline?: number;
       knownSessionChild?: boolean;
+      /** See `ExecuteQueryConfig.continuationRedelivery`. */
+      continuationRedelivery?: boolean;
     },
   ): Promise<
     AsyncIterable<FlatStreamEventUnion> & { readonly toolProfileApplied?: true }
@@ -1747,6 +1791,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
       sessionId,
       sessionConfig: sessionConfigWithProfileModel,
       resumeSessionId: sessionId as string,
+      continuationRedelivery: config?.continuationRedelivery === true,
       onCompactionStart: this.callbacks.getCompactionStart(),
       onWorktreeCreated: this.callbacks.getWorktreeCreated(),
       onWorktreeRemoved: this.callbacks.getWorktreeRemoved(),
@@ -1761,12 +1806,17 @@ export class SdkAgentAdapter implements IAgentAdapter {
     if (config?.phase)
       this.phaseBySession.set(sessionId as string, config.phase);
     const usageProviderId = providerProfile?.providerId ?? capacityRoute?.providerId ?? undefined;
+    const runBilling = await this.runBillingMetadata(
+      sessionId as string,
+      accountingAuthEnv,
+      usageProviderId,
+    );
     this.statsOwner.beginRun(
       sessionId as string,
       statsRun.generation,
       sessionToken,
       statsRun.candidate,
-      { phaseKind: phase?.kind, executorType: 'session', providerId: usageProviderId },
+      { phaseKind: phase?.kind, executorType: 'session', providerId: usageProviderId, ...runBilling },
     );
 
     const resumeCallback = async (
@@ -1875,7 +1925,12 @@ export class SdkAgentAdapter implements IAgentAdapter {
   }
 
   recordHostShutdown(): void {
+    this.hostShuttingDown = true;
     this.sessionLifecycle.recordHostShutdown();
+  }
+
+  isHostShuttingDown(): boolean {
+    return this.hostShuttingDown;
   }
 
   getLiveSessionUsageIds(): string[] {
@@ -2315,6 +2370,9 @@ export class SdkAgentAdapter implements IAgentAdapter {
         'Cannot relaunch a legacy child without phase evidence',
       );
     }
+    const relaunchPhase = slashPhase?.success
+      ? slashPhase.data
+      : this.phaseBySession.get(sessionId as string);
     const {
       sdkQuery,
       initialModel,
@@ -2330,9 +2388,10 @@ export class SdkAgentAdapter implements IAgentAdapter {
       sessionId,
       command,
       {
-        phase: slashPhase?.success
-          ? slashPhase.data
-          : this.phaseBySession.get(sessionId as string),
+        phase: relaunchPhase,
+        // A phase (child) relaunch never redelivers, whatever the caller asked.
+        continuationRedelivery:
+          config.continuationRedelivery === true && relaunchPhase === undefined,
         sessionConfig,
         mcpServerRunning: config.mcpServerRunning,
         enhancedPromptsContent: config.enhancedPromptsContent,
@@ -2370,12 +2429,17 @@ export class SdkAgentAdapter implements IAgentAdapter {
     }
     const preparedRun = prepared.run;
     if (preparedRun) {
+      const runBilling = await this.runBillingMetadata(
+        sessionId as string,
+        accountingAuthEnv,
+        launchedProviderId,
+      );
       this.statsOwner.beginRun(
         sessionId as string,
         preparedRun.generation,
         sessionToken,
         preparedRun.candidate,
-        { providerId: launchedProviderId },
+        { providerId: launchedProviderId, ...runBilling },
       );
     }
 
@@ -2531,6 +2595,92 @@ export class SdkAgentAdapter implements IAgentAdapter {
     const resolvedSessionId = rec?.realSessionId ?? (sessionId as string);
     const workspaceRoot = rec?.config?.projectPath ?? '';
     return { sessionId: resolvedSessionId, workspaceRoot };
+  }
+
+  /**
+   * Billing attribution of one Claude run, settled once before its first turn
+   * (issue #1583), from the run's own captured auth env, never the ambient
+   * login. A direct Anthropic route carrying an API key bills per token; a
+   * subscription-priced provider is covered by its plan; anything else stays
+   * unset, which the spend ledger ignores exactly as before. The owner is
+   * resolved only for an API-key run, and never fails or stalls the launch.
+   *
+   * A named Claude account owns the run first; a key with no account (issue
+   * #1727 — e.g. a bare `ANTHROPIC_API_KEY`) still gets a stable owner from
+   * the run's own captured key itself, so its spend is not silently dropped.
+   */
+  private async runBillingMetadata(
+    sessionId: string,
+    authEnv: Readonly<AuthEnv> | undefined,
+    providerId: string | undefined,
+  ): Promise<{ billingMode?: 'subscription' | 'api-key'; ownerKey?: string }> {
+    const apiKey = authEnv?.ANTHROPIC_API_KEY?.trim();
+    if (authEnv && apiKey && isDirectAnthropic(authEnv)) {
+      const ownerKey =
+        (await this.resolveRunOwnerKey(sessionId)) ??
+        this.resolveApiKeyOwnerKey(apiKey);
+      return ownerKey === undefined
+        ? { billingMode: 'api-key' }
+        : { billingMode: 'api-key', ownerKey };
+    }
+    return isSubscriptionCoveredProvider(providerId)
+      ? { billingMode: 'subscription' }
+      : {};
+  }
+
+  /** The run's owner key, or `undefined` when unknown, failed or too slow. */
+  private async resolveRunOwnerKey(sessionId: string): Promise<string | undefined> {
+    if (!this.ownerResolver) return undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const owner = await Promise.race([
+        this.ownerResolver.ownerForSession(sessionId),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), RUN_OWNER_RESOLVE_TIMEOUT_MS);
+        }),
+      ]);
+      // An unknown owner is keyed per session; attributing spend to it would
+      // only scatter rows no reader can find.
+      return owner && owner.identityKind !== 'unknown' ? owner.key : undefined;
+    } catch (error: unknown) {
+      // degradation-audit: reported - the run still launches; only its spend
+      // ledger attribution is skipped, and the failure is logged here.
+      this.logger.warn('[SdkAgentAdapter] Run owner unresolved; API-key spend not attributed', {
+        kind: error instanceof Error ? error.name : 'unknown',
+      });
+      return undefined;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  /**
+   * The run's own captured key's owner (issue #1727), for a run with no
+   * named Claude account. Hashes the key already in hand, never a
+   * secret-store re-read: an env-var-only key, or one rotated after this
+   * run started, still gets the owner it actually billed with. A salted
+   * fingerprint of the key, never the key itself; `undefined` when
+   * unresolvable, which leaves the run unattributed exactly as before this
+   * owner existed. Synchronous (no I/O), so it needs no timeout bound of
+   * its own.
+   */
+  private resolveApiKeyOwnerKey(apiKey: string): string | undefined {
+    if (!this.ownerResolver?.ownerForCredential) return undefined;
+    try {
+      const owner = this.ownerResolver.ownerForCredential(
+        ANTHROPIC_DIRECT_PROVIDER_ID,
+        apiKey,
+      );
+      return owner.identityKind === 'credential' ? owner.key : undefined;
+    } catch (error: unknown) {
+      // degradation-audit: reported - the run still launches; only its spend
+      // ledger attribution is skipped, and the failure is logged here.
+      this.logger.warn(
+        '[SdkAgentAdapter] API-key owner unresolved; spend not attributed',
+        { kind: error instanceof Error ? error.name : 'unknown' },
+      );
+      return undefined;
+    }
   }
 
   private notifyActivity(

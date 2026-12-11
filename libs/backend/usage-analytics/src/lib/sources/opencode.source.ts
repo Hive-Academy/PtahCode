@@ -6,10 +6,65 @@ import type { UsageContribution, UsageSource, UsageSourceResult } from '../usage
 import { workspaceMatches } from './file-facts';
 
 const count = z.number().int().nonnegative().default(0);
-const assistant = z.object({ role: z.literal('assistant'), time: z.object({ created: z.number().int().nonnegative() }), tokens: z.object({ input: count, output: count, reasoning: count, cache: z.object({ read: count, write: count }).optional() }), cost: z.number().finite().nonnegative().optional(), modelID: z.string().optional(), providerID: z.string().optional(), model: z.object({ modelID: z.string().optional(), providerID: z.string().optional() }).optional() }).passthrough();
+const assistant = z.object({ role: z.literal('assistant'), time: z.object({ created: z.number().int().nonnegative(), completed: z.unknown().optional() }), tokens:z.object({ input: count, output: count, reasoning: count, cache: z.object({ read: count, write: count }).optional() }), cost: z.number().finite().nonnegative().optional(), modelID: z.string().optional(), providerID: z.string().optional(), model: z.object({ modelID: z.string().optional(), providerID: z.string().optional() }).optional() }).passthrough();
 const rowSchema = z.object({ id: z.string(), data: z.string(), sessionId: z.string(), sessionTitle: z.string().nullable(), directory: z.string().nullable() });
 interface Database { prepare(sql: string): { all(...params: number[]): unknown[] }; close(): void }
 type DatabaseCtor = new (file: string, options: { readonly: boolean; fileMustExist: boolean }) => Database;
+
+/** Token and cost fields of one OpenCode assistant message (`message.data`). */
+export interface OpenCodeAssistantUsage {
+  createdMs: number;
+  /** `time.completed` when OpenCode recorded one at or after `createdMs`; null while the message is open. */
+  completedMs: number | null;
+  /** OpenCode's model provider (e.g. `openai`); `unknown` when the message names none. */
+  modelProviderId: string;
+  /** `<provider>/<model>`, or null when the message names no model. */
+  modelId: string | null;
+  inputUncachedTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  /** Provider-reported cost in USD; only set when greater than zero. */
+  reportedCostUsd: number | null;
+}
+
+export type OpenCodeMessageParse = { kind: 'malformed' } | { kind: 'other' } | { kind: 'assistant'; usage: OpenCodeAssistantUsage };
+
+/**
+ * Parses one `message.data` JSON value. Non-assistant messages are `other`;
+ * unparseable JSON or an assistant message without valid token fields is `malformed`.
+ */
+export function parseOpenCodeMessage(data: string): OpenCodeMessageParse {
+  let value: unknown;
+  try {
+    value = JSON.parse(data);
+  } catch {
+    // degradation-audit: reported - callers count a malformed message.
+    return { kind: 'malformed' };
+  }
+  const role = z.object({ role: z.unknown() }).safeParse(value);
+  if (!role.success || role.data.role !== 'assistant') return { kind: 'other' };
+  const entry = assistant.safeParse(value);
+  if (!entry.success) return { kind: 'malformed' };
+  const message = entry.data;
+  const provider = message.providerID ?? message.model?.providerID ?? 'unknown';
+  const model = message.modelID ?? message.model?.modelID;
+  const completed = message.time.completed;
+  return {
+    kind: 'assistant',
+    usage: {
+      createdMs: message.time.created,
+      completedMs: typeof completed === 'number' && Number.isSafeInteger(completed) && completed >= message.time.created ? completed : null,
+      modelProviderId: provider,
+      modelId: model ? `${provider}/${model}` : null,
+      inputUncachedTokens: message.tokens.input,
+      outputTokens: message.tokens.output,
+      cacheReadTokens: message.tokens.cache?.read ?? 0,
+      cacheWriteTokens: message.tokens.cache?.write ?? 0,
+      reportedCostUsd: message.cost !== undefined && message.cost > 0 ? message.cost : null,
+    },
+  };
+}
 
 export class OpenCodeSource implements UsageSource {
   private readonly cache = new Map<string, UsageSourceResult>();
@@ -68,17 +123,14 @@ export class OpenCodeSource implements UsageSource {
         if (signal?.aborted) { partial = true; break; }
         const row = rowSchema.safeParse(raw);
         if (!row.success) { malformed++; continue; }
-        let data: unknown;
-        try { data = JSON.parse(row.data.data); } catch { malformed++; continue; }
-        const entry = assistant.safeParse(data);
-        if (!entry.success) { malformed++; continue; }
+        // The queries select assistant rows only, so a non-assistant parse is malformed here.
+        const parsed = parseOpenCodeMessage(row.data.data);
+        if (parsed.kind !== 'assistant') { malformed++; continue; }
         const root = row.data.directory ?? undefined;
         if (workspacePath && !root) partial = true;
         if (!workspaceMatches(root, workspacePath)) continue;
-        const value = entry.data;
-        const provider = value.providerID ?? value.model?.providerID ?? 'unknown';
-        const model = value.modelID ?? value.model?.modelID;
-        contributions.push({ key: row.data.id, timestampMs: value.time.created, sessionId: row.data.sessionId, sessionTitle: row.data.sessionTitle ?? "Session " + row.data.sessionId.slice(0, 8), providerId: 'opencode', modelId: model ? `${provider}/${model}` : '', modelProviderId: provider, workspaceRoot: root, inputUncachedTokens: value.tokens.input, cacheReadTokens: value.tokens.cache?.read ?? 0, cacheWriteTokens: value.tokens.cache?.write ?? 0, outputTokens: value.tokens.output, ...(value.cost !== undefined && value.cost > 0 ? { reportedCostUsd: value.cost } : {}), requestCount: 1, sourceId: 'opencode' });
+        const value = parsed.usage;
+        contributions.push({ key: row.data.id, timestampMs: value.createdMs, sessionId: row.data.sessionId, sessionTitle: row.data.sessionTitle ?? "Session " + row.data.sessionId.slice(0, 8), providerId: 'opencode', modelId: value.modelId ?? '', modelProviderId: value.modelProviderId, workspaceRoot: root, inputUncachedTokens: value.inputUncachedTokens, cacheReadTokens: value.cacheReadTokens, cacheWriteTokens: value.cacheWriteTokens, outputTokens: value.outputTokens, ...(value.reportedCostUsd !== null ? { reportedCostUsd: value.reportedCostUsd } : {}), requestCount: 1, sourceId: 'opencode' });
       }
       const result: UsageSourceResult = { contributions, status: { sourceId: 'opencode', status: partial || malformed ? 'partial' : 'complete', scannedFiles: 1, malformedRecords: malformed, ...(partial ? { reason: signal?.aborted ? 'time-budget' : stalled ? 'Paging cursor stalled' : 'Query limit or workspace metadata incomplete' } : {}) } };
       if (!signal?.aborted && !stalled) {

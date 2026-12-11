@@ -1,17 +1,18 @@
 import { TASK_TYPES, type CliType } from '@ptah-extension/shared';
-import type { LaneCandidate } from '../ranking/candidate.types';
+import { type LaneCandidate, defaultLaneFacts } from '../ranking/candidate.types';
 import { assembleGateResult } from './assemble-gate';
 import type { GatheredCall } from './gather';
 import type { ModelRequestOutcome } from './model-refine';
 import {
-  earlierAuthorsOf, laneQuestion, planRoutePhases,
+  laneQuestion, planRoutePhases,
   type GateArgs, type PhasePlan, type PhaseResolution,
 } from './phase-plan';
 import { resolvePhase } from './phase-resolve';
+import { reviewCoverageOf } from './review-coverage';
 
 function lane(cli: CliType): LaneCandidate {
   return { kind: 'lane', id: cli, cli, family: cli, installed: true,
-    disabled: false, limitState: 'confirmed-room' };
+    facts: defaultLaneFacts(), disabled: false, limitState: 'confirmed-room' };
 }
 
 function fixture(clis: readonly CliType[] = ['codex'], alternateScore = 68) {
@@ -105,8 +106,10 @@ it('assembles a selected alternate with its exact id, provenance, score and reas
     mode: 'model', blockedCause: null, limited: new Set(), outcome: request,
   });
   const row = assembled(f, resolution, request).roster[0];
+  // R15.1: the row score is the alternate's total, not its cell score (70).
   expect(row).toMatchObject({ status: 'chosen', model: 'codex-live-b',
-    provenance: 'reported', score: 70 });
+    provenance: 'reported', score: 75 });
+  expect(row.score).toBe(resolution.kind === 'chosen' ? resolution.selectedScore?.total : undefined);
   expect(row.reason).toContain('model codex-live-b');
 });
 
@@ -140,7 +143,7 @@ it('excludes the implementer lane from review after either model choice', () => 
     ] };
     const review = planRoutePhases(reviewArgs.phases.slice(1), reviewArgs,
       f.gathered, f.gathered.rotation, false,
-      earlierAuthorsOf('review', reviewArgs.phases, new Map([['build', implement]])),
+      reviewCoverageOf(reviewArgs.phases[1], reviewArgs.phases, new Map([['build', implement]])).authors,
       () => undefined).plans[0];
     expect(review.constraint.excluded).toContainEqual({
       candidate: 'codex', rule: 'reviewer-family',

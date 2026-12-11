@@ -3,11 +3,12 @@
  * Ptah patch (TASK_2026_625): `child_process` with `windowsHide: true` as the
  * default.
  *
- * `scripts/patch-windows-hide-deps.js` copies this file into third-party
- * packages that spawn console programs with no spawn-options hook
- * (`@openai/codex-sdk`, `@cursor/sdk`) and points their `child_process` import
- * here. Without it, each such spawn from Electron's console-less main process
- * opens a new, visible console window on Windows.
+ * `scripts/windows-hide-patch/patch-windows-hide-deps.js` copies this file
+ * into third-party packages that spawn console programs with no spawn-options
+ * hook
+ * (`@cursor/sdk`) and points its `child_process` import here. Without it, each
+ * such spawn from Electron's console-less main process opens a new, visible
+ * console window on Windows.
  *
  * A caller that sets `windowsHide` itself (true or false) keeps its value. The
  * flag is ignored off Windows.

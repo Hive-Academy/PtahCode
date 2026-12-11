@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import {
+  subscriptionUsagePrice,
   registerModelContextWindows,
   getDiscoveredContextWindow,
   resolveContextCapacity,
@@ -43,6 +44,14 @@ function resetPricingMap(): void {
 describe('pricing aliases for provider session model ids', () => {
   beforeEach(() => resetPricingMapForTesting());
   afterEach(() => resetPricingMapForTesting());
+
+  it('prices the Grok build alias and ACP model from the same catalog entry', () => {
+    registerProviderPricing({ 'grok-4.5': { inputCostPerToken: 0.01, outputCostPerToken: 0.02 } });
+    const tokens = { input: 10, output: 2 };
+    const price = subscriptionUsagePrice('grok', 'grok-4.5-build', tokens);
+    expect(price.totalCost).toBe(0.14);
+    expect(price).toEqual(subscriptionUsagePrice('grok', 'grok-4.5', tokens));
+  });
 
   it('resolves display names to their exact Claude rates', () => {
     expect(findModelPricing('antigravity/Opus 5.5 (medium)')).toEqual(findModelPricing('claude-opus-5-5'));
@@ -1706,5 +1715,25 @@ describe('native Anthropic valuation', () => {
     expect(calculateExactMessageCost('claude-haiku-5-5', { input: 1000, output: 0 },
       { billingMode: 'api-key', pricingProvider: 'anthropic' }))
       .toMatchObject({ totalCost: 0.0001, costBasis: 'estimated' });
+  });
+});
+
+describe('Codex API-key pricing (issue #1583)', () => {
+  const tokens = { input: 1000, output: 500 };
+  const apiKey = { billingMode: 'api-key' as const, cacheSemantics: 'disjoint' as const };
+
+  it('leaves an unknown Codex model unpriced on an API key, never a zero cost', () => {
+    expect(calculateExactMessageCost('gpt-future-unpriced', tokens, apiKey)).toEqual({
+      totalCost: null,
+      costBasis: 'unknown',
+      pricingCoverage: 'none',
+      costUnavailableReason: 'rate-missing',
+    });
+  });
+
+  it('prices a rate-card Codex model on an API key as an estimate', () => {
+    const result = calculateExactMessageCost('gpt-6-sol', tokens, apiKey);
+    expect(result.costBasis).toBe('estimated');
+    expect(result.totalCost).toBeGreaterThan(0);
   });
 });

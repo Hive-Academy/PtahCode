@@ -45,7 +45,10 @@ import {
   type TurnStopCause,
 } from '@ptah-extension/shared';
 import { SDK_TOKENS } from '../di/tokens';
-import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers-tokens';
+import {
+  AUTH_PROVIDERS_TOKENS,
+  type ActiveAuthEnvView,
+} from '@ptah-extension/auth-providers-tokens';
 import {
   SDKUserMessage,
   SDKMessage,
@@ -200,6 +203,11 @@ export interface ExecuteQueryConfig {
   sessionConfig?: AISessionConfig;
   /** If set, resume this session instead of creating new */
   resumeSessionId?: string;
+  /**
+   * The desktop main chat started or resumed this query. Only such a query
+   * may be resumed by the host to redeliver an automatic continuation.
+   */
+  continuationRedelivery?: boolean;
   /** Initial prompt to queue before starting query */
   initialPrompt?: {
     content: string;
@@ -331,6 +339,8 @@ export interface SlashCommandConfig {
   includePartialMessages?: boolean;
   /** Mirrors `ExecuteQueryConfig.authEnvOverride` (from a ProviderProfile). */
   authEnvOverride?: AuthEnv;
+  /** Mirrors `ExecuteQueryConfig.continuationRedelivery` (desktop main chat only). */
+  continuationRedelivery?: boolean;
 }
 
 /**
@@ -418,8 +428,12 @@ export class SessionLifecycleManager {
     private messageFactory: SdkMessageFactory,
     @inject(TOKENS.SUBAGENT_REGISTRY_SERVICE)
     private subagentRegistry: SubagentRegistryService,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV)
-    private readonly authEnv: AuthEnv,
+    /**
+     * The active provider's published auth env (U-1). Read synchronously by
+     * the executor at registration for the cost label and capacity route.
+     */
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW)
+    private readonly activeAuthEnvView: ActiveAuthEnvView,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_MODEL_RESOLVER)
     private readonly modelResolver: IModelResolver,
     @inject(SDK_TOKENS.SDK_SESSION_END_CALLBACK_REGISTRY)
@@ -484,7 +498,10 @@ export class SessionLifecycleManager {
       this.moduleLoader,
       this.queryOptionsBuilder,
       this.messageFactory,
-      this.authEnv,
+      // The CONFIGURED provider's entry, not the stored setting's: a setting
+      // persisted ahead of its configure, or a failed configure, must not
+      // key a lookup that misses the live provider (review finding 2).
+      () => this.activeAuthEnvView.active(),
       this.queryRunner,
       this.capabilityResolver,
       this.harnessPolicySync,
@@ -1067,6 +1084,7 @@ export class SessionLifecycleManager {
       enableFileCheckpointing: config.enableFileCheckpointing,
       includePartialMessages: config.includePartialMessages,
       authEnvOverride: config.authEnvOverride,
+      continuationRedelivery: config.continuationRedelivery === true,
     });
   }
 

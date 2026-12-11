@@ -24,8 +24,21 @@ const acpUsageFieldsSchema = z
   })
   .strip();
 
-export function readAcpUsageFields(value: unknown): Partial<ProviderUsage> {
-  const parsed = acpUsageFieldsSchema.safeParse(value);
+const grokUsageSchema = acpUsageFieldsSchema.extend({
+  cachedReadTokens: acpUsageFieldsSchema.shape.cacheReadTokens,
+  cacheCreationTokens: acpUsageFieldsSchema.shape.cacheWriteTokens,
+  costUsdTicks: acpUsageFieldsSchema.shape.cacheReadTokens,
+}).transform(({ cachedReadTokens, cacheCreationTokens, costUsdTicks, ...fields }) => ({
+  ...fields,
+  inputTokens: fields.inputTokens === undefined ? undefined
+    : Math.max(0, fields.inputTokens - (cachedReadTokens ?? 0) - (cacheCreationTokens ?? 0)),
+  cacheReadTokens: cachedReadTokens ?? fields.cacheReadTokens,
+  cacheWriteTokens: cacheCreationTokens ?? fields.cacheWriteTokens,
+  costUsd: fields.costUsd ?? (costUsdTicks === undefined ? undefined : costUsdTicks / 1e10),
+}));
+
+export function readAcpUsageFields(value: unknown, vendor?: string): Partial<ProviderUsage> {
+  const parsed = (vendor === 'grok' ? grokUsageSchema : acpUsageFieldsSchema).safeParse(value);
   if (!parsed.success) return {};
   // Merge only observed fields. An invalid field must leave prior evidence intact.
   for (const [field, observed] of Object.entries(parsed.data)) {

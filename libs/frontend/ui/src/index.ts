@@ -47,3 +47,4 @@ export * from './lib/time';
 export * from './lib/charts';
 export * from './lib/card';
 export * from './lib/patterns';
+export * from './lib/plan-limits';

@@ -706,3 +706,303 @@ function carrier(): string {
     '',
   ].join('\n');
 }
+
+describe('TaskDoctorService.planCarrierRepairs (0c.1, 0c.5, 0c.6)', () => {
+  const BOM = '﻿';
+  /** The nine audit §1.3 shapes, plus their expected repair. */
+  const FIXTURES: Array<{
+    folder: string;
+    raw: string;
+    defects: string[];
+    status: string;
+    inferred: boolean;
+    title: string;
+  }> = [
+    {
+      folder: 'TASK_2026_1179_c809',
+      raw: '# Task: Bold status\n\n**Status:** in_progress\n\nBody.\n',
+      defects: ['no-frontmatter', 'status-in-body'],
+      status: 'in_progress',
+      inferred: false,
+      title: 'Task: Bold status',
+    },
+    {
+      folder: 'TASK_2026_1179_d13',
+      raw: `${BOM}# Task: BOM and bold\n\n**Status:** in_progress\n`,
+      defects: ['bom', 'no-frontmatter', 'status-in-body'],
+      status: 'in_progress',
+      inferred: false,
+      title: 'Task: BOM and bold',
+    },
+    {
+      folder: 'TASK_2026_MCP_AUTH_REJECT',
+      raw: '# TASK_2026_MCP_AUTH_REJECT — rejects\n\nstatus: in-review\ntype: BUGFIX\n',
+      defects: ['no-frontmatter', 'status-in-body', 'status-alias'],
+      status: 'in_review',
+      inferred: false,
+      title: 'TASK_2026_MCP_AUTH_REJECT — rejects',
+    },
+    {
+      folder: 'TASK_2026_700',
+      raw: '# Listed\r\n\r\n- status: done\r\n',
+      defects: ['no-frontmatter', 'status-in-body'],
+      status: 'done',
+      inferred: false,
+      title: 'Listed',
+    },
+    {
+      folder: 'TASK_2026_701',
+      raw: '# Heading status\n\n## Status\n\nIn Review\n',
+      defects: ['no-frontmatter', 'status-in-body', 'status-alias'],
+      status: 'in_review',
+      inferred: false,
+      title: 'Heading status',
+    },
+    {
+      folder: 'TASK_2026_702',
+      raw: '# No status anywhere\n\nThe status of this is unclear.\n',
+      defects: ['no-frontmatter', 'status-missing'],
+      status: 'backlog',
+      inferred: true,
+      title: 'No status anywhere',
+    },
+    {
+      // A carrier with no heading: the folder name becomes the title.
+      folder: 'TASK_2026_706',
+      raw: 'Plain notes, no heading.\n\n**Status:** in_review  \n**Type:** BUGFIX\n',
+      defects: ['no-frontmatter', 'status-in-body'],
+      status: 'in_review',
+      inferred: false,
+      title: 'TASK_2026_706',
+    },
+    {
+      folder: 'TASK_2026_893_6b26',
+      raw: '---\nid: TASK_2026_893_6b26\nstatus: completed\ntype: FEATURE\ntitle: Arabic\n---\n\nBody kept.\n',
+      defects: ['status-alias'],
+      status: 'done',
+      inferred: false,
+      // Frontmatter branch: the declared title survives and is the proposal's.
+      title: 'Arabic',
+    },
+    {
+      // Valid status, no title: the repair adds the heading as the title.
+      folder: 'TASK_2026_703',
+      raw: '---\nid: TASK_2026_703\nstatus: done\n---\n# Heading only\n',
+      defects: ['title-missing'],
+      status: 'done',
+      inferred: false,
+      title: 'Heading only',
+    },
+    {
+      // Valid status, empty title, no heading: the folder name is the title.
+      folder: 'TASK_2026_704',
+      raw: '---\nid: TASK_2026_704\nstatus: in_progress\ntitle: ""\n---\nBody.\n',
+      defects: ['title-missing'],
+      status: 'in_progress',
+      inferred: false,
+      title: 'TASK_2026_704',
+    },
+    {
+      // Alias status AND empty title: both defects, the title patched once.
+      folder: 'TASK_2026_705',
+      raw: '---\nid: TASK_2026_705\nstatus: completed\ntitle: ""\n---\n# Both broken\n',
+      defects: ['status-alias', 'title-missing'],
+      status: 'done',
+      inferred: false,
+      title: 'Both broken',
+    },
+    {
+      folder: 'TASK_2026_314',
+      raw: `${BOM}---\nid: TASK_2026_314\nstatus: done\ntitle: BOM but parses\n---\nBody.\n`,
+      defects: ['bom'],
+      status: 'done',
+      inferred: false,
+      title: 'BOM but parses',
+    },
+  ];
+
+  async function seedAll(fs: ReturnType<typeof createMockFileSystemProvider>) {
+    for (const f of FIXTURES) await fs.writeFile(specPath(f.folder, 'task.md'), f.raw);
+    // The mock decodes with a default TextDecoder, which drops a BOM; the
+    // Electron provider (`fs.readFile(p, 'utf-8')`) keeps it. Serve the raw
+    // bytes so the BOM shapes are tested as they arrive on disk.
+    const rawByPath = new Map(FIXTURES.map((f) => [specPath(f.folder, 'task.md'), f.raw]));
+    const decode = fs.readFile.getMockImplementation();
+    fs.readFile.mockImplementation(async (p: string) =>
+      rawByPath.get(p) ?? (decode ? decode(p) : ''),
+    );
+    await fs.writeFile(
+      specPath('TASK_2026_800', 'task.md'),
+      '---\nid: TASK_2026_800\nstatus: backlog\ntitle: Canonical\n---\nBody\n',
+    );
+    await fs.writeFile(specPath('TASK_2026_801', 'task.md'), '---\nstatus: [unclosed\n---\n');
+  }
+
+  it('proposes one repair per non-canonical carrier and none for canonical or unparseable YAML', async () => {
+    const { fs, doctor } = makeDoctor();
+    await seedAll(fs);
+
+    const proposals = await doctor.planCarrierRepairs(ROOT);
+
+    expect(proposals.map((p) => p.folderName).sort()).toEqual(
+      FIXTURES.map((f) => f.folder).sort(),
+    );
+  });
+
+  it.each(FIXTURES.map((f) => [f.folder, f] as const))(
+    '%s: defects, status and a proposedText that parses (frontmatterValid)',
+    async (_name, fixture) => {
+      const { fs, doctor } = makeDoctor();
+      await seedAll(fs);
+
+      const proposal = (await doctor.planCarrierRepairs(ROOT)).find(
+        (p) => p.folderName === fixture.folder,
+      );
+
+      expect(proposal).toBeDefined();
+      if (!proposal) return;
+      expect(proposal.defects).toEqual(fixture.defects);
+      expect(proposal.proposedStatus).toBe(fixture.status);
+      expect(proposal.statusInferred).toBe(fixture.inferred);
+      expect(proposal.currentText).toBe(fixture.raw);
+      expect(proposal.proposedText.startsWith(BOM)).toBe(false);
+      const parsed = parseTaskFile(fixture.folder, proposal.proposedText);
+      expect(parsed.kind).toBe('task');
+      if (parsed.kind !== 'task') return;
+      expect(parsed.task.status).toBe(fixture.status);
+      // The proposal's title is the title the repaired carrier carries.
+      expect(proposal.title).toBe(fixture.title);
+      expect(parsed.task.title).toBe(fixture.title);
+      if (fixture.inferred) expect(proposal.proposedText).toContain('status_inferred: true');
+      if (fixture.defects.includes('no-frontmatter')) {
+        // Body bytes follow the new block unchanged (BOM excepted).
+        expect(proposal.proposedText.endsWith(fixture.raw.replace(BOM, ''))).toBe(true);
+      }
+    },
+  );
+
+  it('keeps CRLF line endings for a CRLF carrier', async () => {
+    const { fs, doctor } = makeDoctor();
+    await seedAll(fs);
+
+    const proposal = (await doctor.planCarrierRepairs(ROOT)).find(
+      (p) => p.folderName === 'TASK_2026_700',
+    );
+
+    expect(proposal?.proposedText.startsWith('---\r\nid: "TASK_2026_700"\r\n')).toBe(true);
+  });
+
+  it('never writes and never renames a folder (0c.5)', async () => {
+    const { fs, doctor } = makeDoctor();
+    await seedAll(fs);
+    const before = snapshot(fs);
+    fs.writeFile.mockClear();
+    fs.rename.mockClear();
+
+    await doctor.planCarrierRepairs(ROOT);
+
+    expect(fs.writeFile).not.toHaveBeenCalled();
+    expect(fs.rename).not.toHaveBeenCalled();
+    expect(snapshot(fs)).toEqual(before);
+  });
+
+  it('lists only TASK_* folders: README, registry and plain folders are never findings (#1698 review)', async () => {
+    const { fs, doctor } = makeDoctor();
+    await fs.writeFile(path.join(SPECS, 'README.md'), '# Specs\n\n**Status:** draft\n');
+    await fs.writeFile(path.join(SPECS, 'registry.md'), '| id | status |\n');
+    await fs.writeFile(specPath('microsoft-store', 'task.md'), '# Store notes\n\n**Status:** in_progress\n');
+    await fs.writeFile(specPath('microsoft-store', 'test-report.md'), '# report\n');
+    await fs.writeFile(specPath('mcp-handshake-fixes', 'task.md'), 'Plain notes.\n\n**Status:** in_review\n');
+    await fs.writeFile(specPath('plain-folder', 'context.md'), '# Not a task\n');
+    await fs.writeFile(specPath('TASK_2026_707', 'task.md'), '# Real task\n\n**Status:** backlog\n');
+
+    const proposals = await doctor.planCarrierRepairs(ROOT);
+    const planned = await doctor.plan(ROOT);
+
+    expect(proposals.map((p) => p.folderName)).toEqual(['TASK_2026_707']);
+    expect(planned.ok).toBe(true);
+    if (!planned.ok) return;
+    const named = [
+      ...planned.plan.actions.map((a) => a.folderName),
+      ...planned.plan.warnings.map((w) => w.folderName),
+    ];
+    expect(named.every((name) => name.startsWith('TASK_'))).toBe(true);
+  });
+});
+
+describe('TaskDoctorService retirement relations (0e.5, 0e.8, 0e.10)', () => {
+  it('0e.5: reports dangling_relation when superseded_by targets a missing task or itself', async () => {
+    const { fs, doctor } = makeDoctor();
+    await fs.writeFile(
+      specPath('TASK_2026_800', 'task.md'),
+      ['---', 'id: TASK_2026_800', 'status: cancelled', 'title: Missing target', 'labels: [archived]', 'superseded_by: TASK_2026_404', '---', ''].join('\n'),
+    );
+    await fs.writeFile(
+      specPath('TASK_2026_801', 'task.md'),
+      ['---', 'id: TASK_2026_801', 'status: cancelled', 'title: Self target', 'labels: [archived]', 'superseded_by: TASK_2026_801', '---', ''].join('\n'),
+    );
+    await fs.writeFile(
+      specPath('TASK_2026_802', 'task.md'),
+      ['---', 'id: TASK_2026_802', 'status: done', 'title: Real successor', '---', ''].join('\n'),
+    );
+    await fs.writeFile(
+      specPath('TASK_2026_803', 'task.md'),
+      ['---', 'id: TASK_2026_803', 'status: cancelled', 'title: Valid target', 'labels: [archived]', 'superseded_by: TASK_2026_802', '---', ''].join('\n'),
+    );
+
+    const planned = await doctor.plan(ROOT);
+    expect(planned.ok).toBe(true);
+    if (!planned.ok) return;
+
+    expect(planned.plan.warnings).toEqual([
+      expect.objectContaining({
+        folderName: 'TASK_2026_800',
+        code: 'dangling_relation',
+        message: expect.stringContaining('TASK_2026_404'),
+      }),
+      expect.objectContaining({
+        folderName: 'TASK_2026_801',
+        code: 'dangling_relation',
+        message: expect.stringContaining('refers to this task itself'),
+      }),
+    ]);
+  });
+
+  it('0e.8/0e.10: relations pointing at an archived task never raise any dangling_* finding', async () => {
+    const { fs, doctor } = makeDoctor();
+    await fs.writeFile(
+      specPath('TASK_2026_810', 'task.md'),
+      ['---', 'id: TASK_2026_810', 'status: cancelled', 'title: Archived target', 'labels: [archived]', 'superseded_by: TASK_2026_812', '---', ''].join('\n'),
+    );
+    await fs.writeFile(
+      specPath('TASK_2026_811', 'task.md'),
+      [
+        '---',
+        'id: TASK_2026_811',
+        'status: in_progress',
+        'title: Referrer',
+        'parent: TASK_2026_810',
+        'depends_on: [TASK_2026_810]',
+        'relates_to: [TASK_2026_810]',
+        'duplicates: [TASK_2026_810]',
+        '---',
+        '',
+      ].join('\n'),
+    );
+    await fs.writeFile(
+      specPath('TASK_2026_812', 'task.md'),
+      ['---', 'id: TASK_2026_812', 'status: in_progress', 'title: Successor', '---', ''].join('\n'),
+    );
+    await fs.writeFile(
+      specPath('TASK_2026_813', 'task.md'),
+      ['---', 'id: TASK_2026_813', 'status: cancelled', 'title: Points at archived', 'labels: [archived]', 'superseded_by: TASK_2026_810', '---', ''].join('\n'),
+    );
+
+    const planned = await doctor.plan(ROOT);
+    expect(planned.ok).toBe(true);
+    if (!planned.ok) return;
+
+    const dangling = planned.plan.warnings.filter((w) => w.code.startsWith('dangling_'));
+    expect(dangling).toEqual([]);
+  });
+});

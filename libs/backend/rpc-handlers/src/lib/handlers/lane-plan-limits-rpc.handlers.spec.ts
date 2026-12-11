@@ -329,6 +329,33 @@ describe('LanePlanLimitsRpcHandlers', () => {
       expect(result.asOf).toBe(NOW);
     });
 
+    it('counts a recent-failure evidenced lane under atLimit, agreeing with its own AT LIMIT row (PtahCode review round 4)', async () => {
+      // Engine state is 'unknown' (no snapshot) — only the attached local
+      // evidence's recent-failure block elevates it, the same way
+      // `effectiveLaneState`/`laneBlock` do for `ptah_agent_list`.
+      const evidenced: AgentLimit = {
+        ...lane(cliRow('grok'), undefined),
+        localEvidence: {
+          lane: {
+            verdict: 'at-limit',
+            basis: 'recent-failure',
+            provenance: 'error-derived',
+            resetEstimated: true,
+            resetsAt: NOW + 5 * MIN,
+            usageLimitFailures: 1,
+          },
+          recentOutcomes: [],
+        },
+      };
+      const { call } = setup([evidenced]);
+
+      const result = await call();
+
+      expect(result.rows[0].state).toContain('AT LIMIT');
+      expect(result.atLimit).toBe(1);
+      expect(result.unknown).toBe(0);
+    });
+
     it('carries the list formatter cells 0-4 verbatim, in list order', async () => {
       const { call } = setup();
 
@@ -435,9 +462,12 @@ describe('LanePlanLimitsRpcHandlers', () => {
       expect(recording.limits).toHaveBeenCalledTimes(1);
       expect(recording.limits.mock.calls[0][0]).toBe(ROWS);
       // TASK_2026_704: the handler bounds the lookup inside the caller's RPC
-      // deadline. The options carry only that deadline — never `refresh`.
+      // deadline. The options carry only that deadline, plus the evidence
+      // opt-in that keeps these rows in parity with `ptah_agent_list` /
+      // `ptah_lane_usage` (PtahCode review round 4) — never `refresh`.
       expect(recording.limits.mock.calls[0][1]).toEqual({
         deadlineMs: expect.any(Number),
+        includeLocalEvidence: true,
       });
       expect(
         recording.list.mock.invocationCallOrder[0],

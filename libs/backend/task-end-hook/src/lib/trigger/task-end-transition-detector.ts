@@ -23,9 +23,11 @@
  *
  * The hook-disabled setting keeps journaling: the store records terminal
  * entries with `noRunReason: hook-disabled` (policy built from the Batch 4
- * settings snapshot, Decision D11). The detector never throws into an event
- * emitter; a failed flush is logged and dropped, and the next event or
- * startup recovers it because the journal compares against the carrier.
+ * settings snapshot, Decision D11). A retired cancellation (TASK_2026_2412
+ * 0e.6) is journaled the same way with `noRunReason: retired`, so a bulk
+ * retirement cannot start a close-out run (X1). The detector never throws into
+ * an event emitter; a failed flush is logged and dropped, and the next event
+ * or startup recovers it because the journal compares against the carrier.
  */
 import * as fs from 'node:fs/promises';
 import { inject, injectable } from 'tsyringe';
@@ -38,8 +40,10 @@ import {
   type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
 import {
+  labelKey,
   type TaskEndTriggerSource,
   type TaskSpecSummary,
+  type TaskStatus,
 } from '@ptah-extension/shared';
 import {
   TASK_SPECS_TOKENS,
@@ -138,6 +142,26 @@ function stronger(
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** The reserved label that marks an archived task (TASK_2026_2412 0e). */
+const ARCHIVED_LABEL = 'archived';
+
+/**
+ * Whether a carrier is a retired *task*: a `cancelled` carrier carrying the
+ * retirement mark — a non-empty `superseded_by` relation or the reserved
+ * `archived` label (compared on `labelKey`, so `Archived` counts too). A
+ * `done` archived task completed its work and keeps its run; only the
+ * retirement flip suppresses it (0e.6, X1).
+ */
+export function isRetiredCarrier(
+  row: Pick<TaskSpecSummary, 'labels' | 'archived' | 'supersededBy'>,
+  status: TaskStatus,
+): boolean {
+  if (status !== 'cancelled') return false;
+  if (row.archived === true) return true;
+  if (row.labels.some((label) => labelKey(label) === ARCHIVED_LABEL)) return true;
+  return typeof row.supersededBy === 'string' && row.supersededBy.trim().length > 0;
 }
 
 function asError(error: unknown): Error {
@@ -283,6 +307,10 @@ export class TaskEndTransitionDetector {
   private onIndexChange(event: TaskIndexChangeEvent): void {
     try {
       if (this.disposed) return;
+      // An overlay change alters no carrier, and the journal is carrier-only
+      // (D4), so there is nothing to observe (TASK_2026_2412 D21). This also
+      // keeps 'overlay' out of the CHECK-constrained trigger source column.
+      if (event.reason === 'overlay') return;
       const root = normalizeWorkspaceRoot(event.workspaceRoot);
       const source: TaskEndTriggerSource = event.reason;
       let entry = this.pending.get(root);
@@ -439,7 +467,8 @@ export class TaskEndTransitionDetector {
         mainRoot,
         rows.map((row) => ({
           taskId: row.id,
-          status: row.status,
+          // Raw carrier, never the overlay's effective status (D4).
+          status: row.carrierStatus ?? row.status,
           seenRoot: root,
         })),
       );
@@ -488,12 +517,16 @@ export class TaskEndTransitionDetector {
     commit: CommitContext,
   ): void {
     let result: TaskEndObservationClass;
+    // Raw carrier, never the overlay's effective status (D4).
+    const status = row.carrierStatus ?? row.status;
     try {
       result = this.store.journalObservation(
         {
           repoId: commit.identity.repoId,
           taskId: row.id,
-          status: row.status,
+          status,
+          // A retired cancellation is journaled but starts no run (0e.6, X1).
+          retired: isRetiredCarrier(row, status),
           source,
           seenRoot: commit.seenRoot,
           mainRoot: commit.mainRoot,

@@ -5,6 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { FILE_VIEW_MAX_BYTES } from '@ptah-extension/shared';
 
+import { FileLinkRootPolicy } from './file-link-root-policy';
 import { FileViewRpcHandlers } from './file-view-rpc.handlers';
 
 jest.mock('node:fs/promises', () => ({ ...jest.requireActual('node:fs/promises') }));
@@ -48,7 +49,7 @@ describe('FileViewRpcHandlers — file:viewContent', () => {
   }));
   const warn = jest.fn();
 
-  function build(): RpcMethod {
+  function build(policy?: FileLinkRootPolicy): RpcMethod {
     const methods = new Map<string, RpcMethod>();
     new FileViewRpcHandlers(
       { warn } as never,
@@ -56,7 +57,7 @@ describe('FileViewRpcHandlers — file:viewContent', () => {
         registerMethod: (name: string, handler: RpcMethod) =>
           methods.set(name, handler),
       } as never,
-      { resolveForView, resolveForExternalOpen } as never,
+      policy ?? ({ resolveForView, resolveForExternalOpen } as never),
     ).register();
     const method = methods.get('file:viewContent');
     if (!method) throw new Error('file:viewContent was not registered');
@@ -115,6 +116,66 @@ describe('FileViewRpcHandlers — file:viewContent', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+  });
+
+  it('rejects replacement task bytes after registration captured the old checkout', async () => {
+    const worktree = path.join(base, 'task-worktree');
+    const previous = path.join(base, 'previous-task-worktree');
+    await fs.mkdir(worktree);
+    await fs.writeFile(path.join(worktree, 'context.md'), 'registered document');
+
+    let releaseRegistration!: () => void;
+    const registration = new Promise<void>((resolve) => { releaseRegistration = resolve; });
+    let captureRegistration!: () => void;
+    const captured = new Promise<void>((resolve) => { captureRegistration = resolve; });
+    const policy = new FileLinkRootPolicy(
+      { getWorkspaceFolders: () => [workspace] } as never,
+      {} as never,
+      {
+        verifyTaskRootRegistration: async () => {
+          captureRegistration();
+          await registration;
+          return 'registered';
+        },
+      } as never,
+    );
+    const open = jest.spyOn(fsModule, 'open');
+    try {
+      const result = build(policy)({
+        path: path.join(worktree, 'context.md'),
+        workspaceRoot: worktree,
+        requireRegisteredTaskRoot: true,
+      });
+      await captured;
+      await fs.rename(worktree, previous);
+      await fs.mkdir(worktree);
+      await fs.writeFile(path.join(worktree, 'context.md'), 'replacement document');
+      releaseRegistration();
+
+      await expect(result).resolves.toMatchObject({
+        success: false,
+        reason: 'root-not-open',
+        externalOpenAllowed: false,
+      });
+      expect(open).not.toHaveBeenCalled();
+    } finally {
+      releaseRegistration();
+      open.mockRestore();
+    }
+  });
+
+  it('reads a guarded document from a currently registered checkout', async () => {
+    const policy = new FileLinkRootPolicy(
+      { getWorkspaceFolders: () => [path.join(workspace, 'src')] } as never,
+      {} as never,
+      { verifyTaskRootRegistration: async () => 'registered' } as never,
+    );
+
+    await expect(build(policy)({
+      path: 'src/a.ts',
+      workspaceRoot: workspace,
+      requireRegisteredTaskRoot: true,
+    })).resolves.toMatchObject({ success: true, content: 'hello' });
   });
 
   it('returns decoded content with a POSIX relative path', async () => {

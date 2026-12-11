@@ -55,6 +55,9 @@ export function createElectronRpcHostProfile(
       // in `phase-4-handlers.ts` and attached by the heavy boot.
       gitRootWatch: true,
       remoteMachines: true,
+      // Serves `agent:installCli` / `agent:openCliSignIn` (TASK_2026_2421);
+      // the runner and launcher are bound in `cli-setup-composition.ts`.
+      cliSetup: true,
     }),
     hostHandlers: {
       'host.fileOpen': ElectronFileOpenRpcHandlers,

@@ -255,7 +255,7 @@ export type CodexProtocolFrame = z.infer<typeof envelope>;
 /** Supply the pending method for responses, before settling correlation or dispatching. */
 export function validateCodexFrame(
   value: unknown,
-  responseMethod?: string,
+  responseMethod?: string | null,
 ): CodexProtocolFrame {
   const frame = parse(envelope, value, 'invalidEnvelope');
   if ('method' in frame) {
@@ -265,6 +265,8 @@ export function validateCodexFrame(
       throw new CodexProtocolError('invalidEnvelope', frame.method);
     validateCodexParams(frame.method, frame.params);
   } else {
+    // Detached responses still need a valid envelope. Their result is discarded.
+    if (responseMethod === null) return frame;
     if (responseMethod === undefined)
       throw new CodexProtocolError('missingResponseMethod');
     if (!isRequest(responseMethod))

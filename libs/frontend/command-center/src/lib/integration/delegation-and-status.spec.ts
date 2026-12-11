@@ -11,18 +11,28 @@ describe('Command Center delegation and status integration', () => {
     page.coordinator.chooseCurrentTab();
     await page.sendCommand('Delegate the fix to a CLI lane');
     expect(sender.send).toHaveBeenCalledTimes(1);
+    expect(sender.send.mock.calls[0]?.[1]).not.toHaveProperty(
+      'commandCenterStatusContext',
+    );
     expect(page.store.sessionStatus()).toBe('running');
     fixture.destroy();
   });
 
-  it('includes the current owned projection in a status turn', async () => {
+  it('sends a status turn as the plain request with the owned projection on the private context', async () => {
     const { fixture, sender } = createHarness();
     const page = fixture.componentInstance.page;
     await page.open();
     page.coordinator.chooseCurrentTab();
     fixture.detectChanges();
     await page.coordinator.sendStatusTurn('Status');
-    expect(sender.send.mock.calls.at(-1)?.[0]).toContain('Status');
+    const [content, options] = sender.send.mock.calls.at(-1) ?? [];
+    expect(content).toBe('Status');
+    const context = (options as { commandCenterStatusContext?: string })
+      ?.commandCenterStatusContext;
+    expect(context).toMatch(
+      /^<COMMAND_CENTER_STATUS_CONTEXT>\n[\s\S]*\n<\/COMMAND_CENTER_STATUS_CONTEXT>$/,
+    );
+    expect(context).toContain('root:22222222-2222-4222-8222-222222222222');
     expect(page.projection().nodes[0]?.id).toBe(
       'root:22222222-2222-4222-8222-222222222222',
     );
@@ -133,7 +143,7 @@ describe('Command Center delegation and status integration', () => {
     const { nodes, edges } = page.projection();
     const rows: HTMLElement[] = Array.from(
       fixture.nativeElement.querySelectorAll(
-        'ptah-command-work-list ul button',
+        'ptah-command-work-list ul [role="button"]',
       ),
     );
     expect(rows).toHaveLength(expected.length);

@@ -26,6 +26,8 @@ import {
   BATCHES_FILE,
   CARRIER_FILE,
   LEGACY_BATCHES_FILE,
+  labelKey,
+  type TaskSpecSummary,
   type TaskStatus,
 } from '@ptah-extension/shared';
 
@@ -41,6 +43,13 @@ export interface HarvestedSpec {
   readonly dir: string;
   /** Frontmatter `status` of the task's `task.md` carrier. */
   readonly taskStatus: TaskStatus;
+  /**
+   * The carrier carries the retirement mark: a `superseded_by` relation or the
+   * reserved `archived` label (TASK_2026_2412 0e.6). A retired *task* is this
+   * mark on a `cancelled` carrier; the harvester checks both, because an
+   * archived `done` task is still a completed task.
+   */
+  readonly retired: boolean;
   readonly completed: boolean;
   readonly harvested: boolean;
   readonly batches: readonly SpecBatchVerdict[];
@@ -313,6 +322,23 @@ export function taskVerdict(
   return outcome === 'succeeded' || outcome === 'failed' ? outcome : null;
 }
 
+/** The reserved label that marks an archived task (TASK_2026_2412 0e). */
+export const ARCHIVED_LABEL = 'archived';
+
+/**
+ * Whether a carrier carries the retirement mark: a non-empty `superseded_by`
+ * relation or the reserved `archived` label (compared on {@link labelKey}, so
+ * `Archived` and `archived ` are the same label). Withdrawal of the mark
+ * un-retires the task, so a later restore harvests normally.
+ */
+export function retiredMark(
+  task: Pick<TaskSpecSummary, 'labels' | 'archived' | 'supersededBy'>,
+): boolean {
+  if (task.archived === true) return true;
+  if (task.labels.some((label) => labelKey(label) === ARCHIVED_LABEL)) return true;
+  return typeof task.supersededBy === 'string' && task.supersededBy.trim().length > 0;
+}
+
 /**
  * Reduce a raw `**Recommended Executor**` value to a single subagent slug.
  * Strips markdown/brackets, keeps the first pipe/comma-delimited segment, and
@@ -494,6 +520,7 @@ export async function extractSpec(dir: string, specsRoot = dirname(dir)): Promis
     taskId,
     dir,
     taskStatus: parsed.task.status,
+    retired: retiredMark(parsed.task),
     completed,
     harvested,
     batches,

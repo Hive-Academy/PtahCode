@@ -15,6 +15,15 @@ export interface FileLinkOpenRequest {
   /** 1-based column. */
   readonly column?: number;
   /**
+   * The checkout the caller already resolved the path against, e.g. the
+   * worktree a task folder was read from. It overrides the root read from the
+   * click's DOM context. Only trusted callers set it; the markdown link
+   * handler never does. The backend still authorizes it as a hint.
+   */
+  readonly workspaceRoot?: string;
+  /** Revalidate the task workspace in the host before reading or opening the file. */
+  readonly requireRegisteredTaskRoot?: true;
+  /**
    * The element the click came from. The implementation reads link context
    * (session tab, previewed document, workspace root) from its ancestors.
    */

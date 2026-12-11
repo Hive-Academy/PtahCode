@@ -64,6 +64,7 @@ import { SessionAdmissionRefusedError } from '../errors/session-admission-refuse
 import {
   CodexSessionUsageOwner,
   type CodexTurnDuration,
+  type CodexUsageAttribution,
   type CodexUsageCheckpoint,
 } from './codex-session-usage-owner';
 
@@ -85,6 +86,8 @@ export interface CodexChatMetadataPort {
     sessionId: SessionId,
     checkpoint: CodexUsageCheckpoint,
     duration?: CodexTurnDuration,
+    /** Who pays for this session's usage; absent hosts write no attribution. */
+    attribution?: CodexUsageAttribution,
   ): Promise<void>;
   /** Store only the turn-time record (max wins). Optional for older hosts. */
   persistDuration?(
@@ -105,6 +108,17 @@ export interface CodexChatAdapterPorts {
   /** Injectable filesystem lookup for approval containment. Defaults to node realpath. */
   readonly resolveApprovalPath?: (value: string) => Promise<string>;
   readonly info: ProviderInfo;
+  /** Resolve attribution from the App Server that owns the opened thread.
+   * `signal` aborts when the open is cancelled; a read that fails after it
+   * aborted is shutdown fallout, not an account-status failure. */
+  resolveBilling?(
+    context: CodexContext,
+    home: string,
+    signal?: AbortSignal,
+  ): Promise<{
+    readonly billingMode: 'api-key' | 'subscription' | 'unknown';
+    readonly ownerKey?: string;
+  }>;
   /** Throws the host's coded option error for unreviewed keys; strips ambient keys. */
   checkOptions(config: AgentSessionResumeConfig): void;
   /** Build a validated profile from this session (never focused provider state).
@@ -116,9 +130,15 @@ export interface CodexChatAdapterPorts {
   ): Promise<{
     readonly profile: CodexExecutionProfile;
     readonly billingMode?: 'subscription' | 'api-key' | 'unknown';
+    /** Owner key of an API-key home, resolved with the billing mode. */
+    readonly ownerKey?: string;
     readonly resume?: CodexThreadIdentity;
     /** Resolved MCP secrets for this open only; never stored, logged or persisted. */
     readonly secrets?: CodexMcpSecrets;
+    /** Electron main chat waits for its authenticated Ptah catalog before turn/start. */
+    readonly awaitPtahCatalog?: (signal: AbortSignal) => Promise<boolean>;
+    /** Releases only this open's Ptah credential, including failed pre-stage opens. */
+    readonly releasePtahCredential?: () => void;
   }>;
   createScope(sink: ApprovalSink): CodexChatScope;
   /** Host-owned resolution for a session scope; absent hosts resolve the runtime token. */
@@ -191,7 +211,7 @@ export interface CodexChatDriverGate {
 /** Thin native consumer. No SDK, proxy, transcript storage, or protocol parsing. */
 export class CodexChatAdapter implements NativeChatAdapter {
   private readonly sessions = new Map<SessionId, TrackedSession>();
-  private readonly opening = new Map<string, { cancelled: boolean }>();
+  private readonly opening = new Map<string, { cancelled: boolean; abortController: AbortController }>();
   private disposed = false;
   private generation = 0;
   private resolved?: Parameters<
@@ -319,6 +339,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
   async reset(): Promise<void> {
     this.disposed = true;
     const generation = ++this.generation;
+    for (const opening of new Set(this.opening.values())) opening.abortController.abort();
     await Promise.all(
       [...this.sessions.values()].map((session) => this.close(session)),
     );
@@ -327,6 +348,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
   dispose(): void {
     this.generation++;
     this.disposed = true;
+    for (const opening of new Set(this.opening.values())) opening.abortController.abort();
     for (const session of this.sessions.values()) this.endSession(session.id);
   }
 
@@ -395,7 +417,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
       throw new CodexChatAdapterError('unavailable', 'open');
     if (this.opening.has(key) || (resumeId && this.opening.has(resumeId)))
       throw new CodexChatAdapterError('busy', 'open');
-    const opening = { cancelled: false };
+    const opening = { cancelled: false, abortController: new AbortController() };
     this.opening.set(key, opening);
     if (resumeId) this.opening.set(resumeId, opening);
     const generation = this.generation;
@@ -405,6 +427,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
     let session: TrackedSession | undefined;
     let stagedId: SessionId | undefined;
     let lease: CodexChatDriverLease | undefined;
+    let prepared: Awaited<ReturnType<CodexChatAdapterPorts['profile']>> | undefined;
     let admissionRejected = false;
     try {
       const consumer = config.consumer ?? 'chat';
@@ -421,7 +444,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
           : config;
       const resolved = await this.prepareProfile(profileConfig, resumeId);
       // Profile resolution may supply a catalog default even for an absent model.
-      const prepared = preserveTurnSettings
+      prepared = preserveTurnSettings
         ? {
             ...resolved,
             profile: { ...resolved.profile, model: undefined, effort: undefined },
@@ -451,6 +474,17 @@ export class CodexChatAdapter implements NativeChatAdapter {
       const id = SessionId.from(context.identity.threadId);
       if (resumeId && id !== resumeId)
         throw new CodexChatAdapterError('identity-mismatch', 'identity');
+      this.checkOpening(opening, generation);
+      if (prepared.awaitPtahCatalog) {
+        const catalogReady = await prepared.awaitPtahCatalog(opening.abortController.signal);
+        this.checkOpening(opening, generation);
+        if (!catalogReady)
+          throw new CodexChatAdapterError('ptah-mcp-unavailable', 'open');
+      }
+      const billing = (await this.resolveOpeningBilling(
+        context, prepared.profile.normalizedHome, opening.abortController.signal,
+      )) ?? prepared;
+      this.checkOpening(opening, generation);
       const text = config.prompt ?? '';
       const command = !resumeId && consumer === 'chat'
         ? /^\/([a-z][\w:@.-]*)(?=\s|$)/i.exec(text.trimStart())?.[1]
@@ -541,7 +575,8 @@ export class CodexChatAdapter implements NativeChatAdapter {
         scope,
         prepared.profile,
         usageOwner,
-        prepared.billingMode ?? 'unknown',
+        billing.billingMode ?? 'unknown',
+        billing.ownerKey,
         savedUsage?.messageCount ?? 0,
         lease,
         config.tabId,
@@ -576,6 +611,11 @@ export class CodexChatAdapter implements NativeChatAdapter {
           this.failure(cleanupError, 'lifecycle cleanup');
         }
       }
+      try {
+        prepared?.releasePtahCredential?.();
+      } catch (cleanupError) {
+        this.failure(cleanupError, 'credential cleanup');
+      }
       sink?.dispose();
       try {
         await this.cleanupOpen(context, scope);
@@ -598,9 +638,42 @@ export class CodexChatAdapter implements NativeChatAdapter {
       prepared.profile.consumer !== (config.consumer ?? 'chat') ||
       !!resumeId !== !!prepared.resume ||
       (resumeId && prepared.resume?.threadId !== resumeId)
-    )
+    ) {
+      try {
+        prepared.releasePtahCredential?.();
+      } catch (cleanupError) {
+        this.failure(cleanupError, 'credential cleanup');
+      }
       throw new CodexChatAdapterError('identity-mismatch', 'identity');
+    }
     return prepared;
+  }
+
+  private async resolveOpeningBilling(
+    context: CodexContext,
+    home: string,
+    signal: AbortSignal,
+  ) {
+    const { resolveBilling } = this.ports;
+    if (!resolveBilling) return undefined;
+    const cancellation = new CodexChatAdapterError('cancelled', 'open');
+    if (signal.aborted) throw cancellation;
+    let onAbort: () => void = () => undefined;
+    const aborted = new Promise<never>((_resolve, reject) => {
+      onAbort = () => reject(cancellation);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    try {
+      return await Promise.race([
+        aborted,
+        Promise.resolve().then(() => {
+          if (signal.aborted) throw cancellation;
+          return resolveBilling.call(this.ports, context, home, signal);
+        }),
+      ]);
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+    }
   }
 
   private checkOpening(
@@ -669,6 +742,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
     profile: CodexExecutionProfile,
     usageOwner: CodexSessionUsageOwner,
     billingMode: 'subscription' | 'api-key' | 'unknown',
+    ownerKey: string | undefined,
     messageCount: number,
     lease: CodexChatDriverLease,
     tabId: string | undefined,
@@ -688,6 +762,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
       profile,
       usageOwner,
       billingMode,
+      ...(ownerKey === undefined ? {} : { ownerKey }),
       messageCount,
       sink,
       scope,
@@ -1014,7 +1089,12 @@ export class CodexChatAdapter implements NativeChatAdapter {
           if (this.usagePersistenceDisabled.has(session.usageOwner))
             return Promise.resolve();
           if (this.ports.metadata.persistUsage) {
-            return this.ports.metadata.persistUsage(id, checkpoint, duration);
+            return this.ports.metadata.persistUsage(id, checkpoint, duration, {
+              billingMode: session.billingMode,
+              ...(session.ownerKey === undefined
+                ? {}
+                : { ownerKey: session.ownerKey }),
+            });
           }
           // Optional capability: this host has no durable usage store.
           if (!this.missingUsageStoreReported) {

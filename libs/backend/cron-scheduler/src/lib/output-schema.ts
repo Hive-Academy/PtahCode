@@ -4,35 +4,54 @@ import { CronJobValidationError } from './errors';
 export const requiredOutputsSchema = z
   .array(
     z.discriminatedUnion('kind', [
-      z.object({
-        kind: z.literal('file'),
-        path: z
-          .string()
-          .min(1)
-          .max(500)
-          .refine(
-            (path) =>
-              !/^(?:[a-z]:|[\\/])/i.test(path) &&
-              !path.split(/[\\/]/).includes('..'),
-            'file output path must be relative and cannot contain parent segments',
-          ),
-      }),
-      z.object({
-        kind: z.literal('verdict'),
-        // Result lines are trimmed before the whole-line match, so a marker
-        // with outer whitespace or a line break could never match.
-        marker: z
-          .string()
-          .min(1)
-          .max(200)
-          .refine(
-            (marker) => marker === marker.trim() && !/[\r\n]/.test(marker),
-            'verdict marker must be one line with no leading or trailing whitespace',
-          ),
-      }),
+      z
+        .object({
+          kind: z.literal('file'),
+          path: z
+            .string()
+            .min(1)
+            .max(500)
+            .refine(
+              (path) =>
+                !/^(?:[a-z]:|[\\/])/i.test(path) &&
+                !path.split(/[\\/]/).includes('..'),
+              'file output path must be relative and cannot contain parent segments',
+            )
+            .describe(
+              'Workspace-relative file path (no ".." segments) that must be non-empty and updated during the run.',
+            ),
+        })
+        .describe(
+          'Require a non-empty file in the workspace updated during the run.',
+        ),
+      z
+        .object({
+          kind: z.literal('verdict'),
+          // Result lines are trimmed before matching: a line matches when it
+          // equals the marker or starts with the marker followed by whitespace
+          // or ':', so a marker with outer whitespace or a line break could
+          // never match.
+          marker: z
+            .string()
+            .min(1)
+            .max(200)
+            .refine(
+              (marker) => marker === marker.trim() && !/[\r\n]/.test(marker),
+              'verdict marker must be one line with no leading or trailing whitespace',
+            )
+            .describe(
+              "One-line marker with no outer whitespace. Matches a trimmed line equal to marker or starting with marker plus whitespace or ':' (e.g. 'PREP-DONE: 13/13 scheduled' matches 'PREP-DONE'; 'PREP-DONEX' does not). Text after the marker is not inspected, so use a pass-only token.",
+            ),
+        })
+        .describe(
+          "Require a trimmed final-response line equal to marker or starting with marker plus whitespace or ':'.",
+        ),
     ]),
   )
-  .max(20);
+  .max(20)
+  .describe(
+    'Required outputs for a run to succeed: non-empty workspace files or verdict marker lines.',
+  );
 
 export function parseRequiredOutputs(value: unknown) {
   const parsed = requiredOutputsSchema.optional().safeParse(value);

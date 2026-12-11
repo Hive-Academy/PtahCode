@@ -137,8 +137,11 @@ export class CodexRolloutUsageCollector implements UsageCollector {
     let discardLine = false;
     let readBytes = 0;
     const limit = Math.min(Math.max(1, budgetBytes), 1024 * 1024);
-    while (readOffset < stat.size && readBytes < limit && (offset === originalOffset || Date.now() - started < 20)) {
-      const chunk = await this.files.readFileRangeNoFollow(file, readOffset, Math.min(MAX_RANGE, stat.size - readOffset, limit - readBytes));
+    // The budget and the time slice end a call only after the cursor advanced, so a record
+    // longer than the budget is still read; MAX_PARTIAL_LINE bounds that overrun.
+    while (readOffset < stat.size && (offset === originalOffset || (readBytes < limit && Date.now() - started < 20))) {
+      const room = readBytes < limit ? limit - readBytes : MAX_RANGE;
+      const chunk = await this.files.readFileRangeNoFollow(file, readOffset, Math.min(MAX_RANGE, stat.size - readOffset, room));
       if (chunk.bytes.length === 0) break;
       readOffset += chunk.bytes.length;
       readBytes += chunk.bytes.length;

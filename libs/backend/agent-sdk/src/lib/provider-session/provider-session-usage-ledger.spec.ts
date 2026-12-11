@@ -87,6 +87,12 @@ describe('ProviderSessionUsageLedger (issue #1459)', () => {
     expect(providerSessionBillingMode('opencode')).toBe('unknown');
   });
 
+  it('bills a session on a stored API key as api-key, over the profile plan', () => {
+    expect(providerSessionBillingMode('antigravity', 'api-key')).toBe('api-key');
+    expect(providerSessionBillingMode('opencode', 'api-key')).toBe('api-key');
+    expect(providerSessionBillingMode('antigravity', undefined)).toBe('subscription');
+  });
+
   it('sums the session lifetime tokens, turns and time across turns', () => {
     const ledger = new ProviderSessionUsageLedger('s1', 'subscription', false);
     ledger.record('gemini-4-hydrogen-low', { inputTokens: 31539, outputTokens: 121 }, 3351, undefined);
@@ -315,6 +321,12 @@ describe('Antigravity effort-suffixed model pricing', () => {
     updatePricingMap({ 'gemini-4-hydrogen': rate });
     expect(priceTurn('gemini-4-hydrogen-low', usage, 'subscription', 'grok').totalCost).toBeNull();
     expect(priceTurn('gemini-4-hydrogen-low', usage, 'subscription').totalCost).toBeNull();
+  });
+
+  it('prices a dated Grok snapshot from its registered base model', () => {
+    registerProviderPricing({ 'grok-test': rate });
+    expect(priceTurn('grok-test-2026-12-05', usage, 'subscription', 'grok'))
+      .toEqual(priceTurn('grok-test', usage, 'subscription', 'grok'));
   });
 
   it('keeps a model with no published rate unpriced, never $0', () => {

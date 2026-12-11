@@ -126,8 +126,6 @@ export const FILE_BASED_SETTINGS_KEYS = new Set<string>([
   'agentOrchestration.claudeModel',
   'agentOrchestration.claudeReasoningEffort',
   'agentOrchestration.subagentPromptCacheTtl',
-  // Lane repeat-call guard (TASK_2026_597 Wave D).
-  'agentOrchestration.laneRepeatCallStopAt',
   // Lane-routing decision model (TASK_2026_646_136a): a `DecisionModelSelection`
   // object written by `DecisionModelConfig.setSelection`. VS Code has no schema
   // for it, so without this entry every save is rejected there.
@@ -151,6 +149,15 @@ export const FILE_BASED_SETTINGS_KEYS = new Set<string>([
   // FILE_BASED_OBJECT_SETTINGS_KEYS so malformed object-shaped values reach the
   // router intact for diagnosis. Joins ROUTING_KEYS.
   'agentOrchestration.routingRules',
+  // Lane routing burn-rate / health / guidance (TASK_2026_2430). The first
+  // three join ROUTING_KEYS so a cached routing notice refreshes.
+  'agentOrchestration.burnRatePenalty',
+  'agentOrchestration.laneHealthBreaker',
+  'agentOrchestration.routingGuidance',
+  // Opt-in: child-session keyword tier promotion (default off).
+  'agentOrchestration.childKeywordPromotion',
+  // Model for scheduled runs without their own model; '' = off.
+  'cron.defaultModel',
   // Compaction threshold and budgets are file-based for Electron.
   'compaction.threshold',
   'compaction.toolOutputBudgetTokens',
@@ -375,8 +382,6 @@ export const FILE_BASED_SETTINGS_DEFAULTS: Record<string, unknown> = {
   'agentOrchestration.claudeReasoningEffort': '',
   // Subagent prompt-cache TTL: 'auto' | '5m' | '1h'. 'auto' asks for 1h only when the session can spawn subagents.
   'agentOrchestration.subagentPromptCacheTtl': 'auto',
-  // Lane repeat-call guard: stop a lane at N identical calls. Lanes have no call budget.
-  'agentOrchestration.laneRepeatCallStopAt': 20,
   // `null` reads as `{ kind: 'unset' }` in DecisionModelConfig.getSelection,
   // with no invalid-value warning.
   'agentOrchestration.decisionModel': null,
@@ -392,6 +397,13 @@ export const FILE_BASED_SETTINGS_DEFAULTS: Record<string, unknown> = {
   // Missing or non-boolean reads stay "on" in the performance routing reader.
   'agentOrchestration.performanceRouting': true,
   'agentOrchestration.routingRules': [],
+  // Missing or non-boolean reads stay "on" in the routing readers (D8).
+  'agentOrchestration.burnRatePenalty': true,
+  'agentOrchestration.laneHealthBreaker': true,
+  // Free-text guidance for the decision model, max 1000 chars (clamped on read).
+  'agentOrchestration.routingGuidance': '',
+  'agentOrchestration.childKeywordPromotion': false,
+  'cron.defaultModel': '',
   // Compaction budgets: see ADVANCED_SETTINGS_DEFAULTS.
   // Preserve old reader defaults until every host has run agentBudgetV1.
   'compaction.subagentHandoffTokens': 150_000,

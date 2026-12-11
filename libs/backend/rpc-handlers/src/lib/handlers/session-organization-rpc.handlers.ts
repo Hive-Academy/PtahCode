@@ -60,7 +60,9 @@ import {
 } from '@ptah-extension/session-organization';
 import {
   TASK_SPECS_TOKENS,
+  type DescribeWorktreesOptions,
   type TaskIndexService,
+  type TaskLinkResolver,
 } from '@ptah-extension/task-specs';
 import {
   MESSAGE_TYPES,
@@ -71,7 +73,10 @@ import {
   type SessionListForTasksResult,
   type SessionOrganizationMutationResult,
   type SessionOrganizationSummary,
+  type SessionTaskLinkSummary,
   type TaskLinkedSession,
+  type TaskLinkLookup,
+  type TaskLinkLookupResult,
 } from '@ptah-extension/shared';
 import {
   SessionAddPrLinkParamsSchema,
@@ -139,6 +144,13 @@ export class SessionOrganizationRpcHandlers {
     /** Absent in some harnesses; without it changes are not pushed. */
     @inject(TOKENS.WEBVIEW_MANAGER, { isOptional: true })
     private readonly webviewManager?: WebviewManager,
+    /**
+     * Resolves where each linked task folder lives — the session's worktree,
+     * another registered worktree, or the open root (TASK_2026_2412 S1).
+     * Absent: the open root's index alone decides `missing`, as before.
+     */
+    @inject(TASK_SPECS_TOKENS.TASK_LINK_RESOLVER, { isOptional: true })
+    private readonly taskLinkResolver?: TaskLinkResolver,
   ) {
     if (this.organization) {
       this.organization.onDidChange((change) => {
@@ -310,11 +322,13 @@ export class SessionOrganizationRpcHandlers {
         const summary = toSessionOrganizationSummary(
           stored.get(parsed.sessionId),
           childCounts.get(parsed.sessionId) ?? 0,
-          new Set(),
         );
+        const refreshOptions = parsed.taskLinkRefreshGeneration !== undefined
+          ? { refreshGeneration: parsed.taskLinkRefreshGeneration }
+          : parsed.refreshTaskLinks ? { refresh: true } : undefined;
         return {
           ok: true,
-          organization: await this.withMissingTasks(root, summary),
+          organization: await this.withMissingTasks(root, summary, refreshOptions),
         };
       } catch (error: unknown) {
         throw this.sanitize(error, method);
@@ -374,14 +388,56 @@ export class SessionOrganizationRpcHandlers {
   }
 
   /**
-   * Replace the service's `missing: false` with the real value: one
-   * `taskIndex.list(root)` read, and only when the summary has task links.
+   * Replace the service's `missing: false` with the real value, and attach
+   * where each linked folder was found (TASK_2026_2412 S1, TASK_2026_2435).
+   * One resolver call, and only when the summary has task links. Without a
+   * resolver: one `taskIndex.list(root)` read decides `missing`, as before,
+   * stripping any stale `resolution` or `searchedWorktrees` fields.
    */
   private async withMissingTasks(
     workspaceRoot: string,
     summary: SessionOrganizationSummary,
+    options?: DescribeWorktreesOptions,
   ): Promise<SessionOrganizationSummary> {
-    if (summary.tasks.length === 0 || !this.taskIndex) return summary;
+    if (summary.tasks.length === 0) return summary;
+    if (this.taskLinkResolver) {
+      const sessionWorktreePath = summary.worktreePath;
+      const links = summary.tasks.map((task) => ({
+        taskId: task.taskId,
+        sessionWorktreePath,
+      }));
+      let lookup: TaskLinkLookup;
+      try {
+        lookup =
+          options
+            ? await this.taskLinkResolver.resolve(workspaceRoot, links, options)
+            : await this.taskLinkResolver.resolve(workspaceRoot, links);
+      } catch (error: unknown) {
+        // degradation-audit: optional-capability - the resolver promises never
+        // to throw; if it does, the links stay unresolved and none is claimed
+        // missing, rather than failing a mutation that is already committed.
+        this.logger.warn(`${LOG_PREFIX} could not resolve linked task folders`, {
+          workspaceRoot,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        lookup = () => undefined;
+      }
+      return {
+        ...summary,
+        tasks: summary.tasks.map(
+          ({
+            resolution: _staleResolution,
+            searchedWorktrees: _staleSearched,
+            ...task
+          }) =>
+            applyTaskLinkResult(
+              task,
+              lookup(task.taskId, sessionWorktreePath),
+            ),
+        ),
+      };
+    }
+    if (!this.taskIndex) return stripStaleTaskLinkFields(summary);
     let known: ReadonlySet<string>;
     try {
       const index = await this.taskIndex.list(workspaceRoot);
@@ -398,14 +454,20 @@ export class SessionOrganizationRpcHandlers {
         workspaceRoot,
         error: error instanceof Error ? error.message : String(error),
       });
-      return summary;
+      return stripStaleTaskLinkFields(summary);
     }
     return {
       ...summary,
-      tasks: summary.tasks.map((task) => ({
-        ...task,
-        missing: !known.has(task.taskId),
-      })),
+      tasks: summary.tasks.map(
+        ({
+          resolution: _staleResolution,
+          searchedWorktrees: _staleSearched,
+          ...task
+        }) => ({
+          ...task,
+          missing: !known.has(task.taskId),
+        }),
+      ),
     };
   }
 
@@ -462,4 +524,39 @@ export class SessionOrganizationRpcHandlers {
         );
       });
   }
+}
+
+function applyTaskLinkResult(
+  task: Omit<SessionTaskLinkSummary, 'resolution' | 'searchedWorktrees'>,
+  link: TaskLinkLookupResult,
+): SessionTaskLinkSummary {
+  if (link === undefined) {
+    return { ...task, missing: false };
+  }
+  if (link === 'missing') {
+    return { ...task, missing: true };
+  }
+  if ('missing' in link) {
+    return {
+      ...task,
+      missing: true,
+      searchedWorktrees: link.searchedWorktrees,
+    };
+  }
+  return { ...task, missing: false, resolution: link };
+}
+
+function stripStaleTaskLinkFields(
+  summary: SessionOrganizationSummary,
+): SessionOrganizationSummary {
+  return {
+    ...summary,
+    tasks: summary.tasks.map(
+      ({
+        resolution: _staleResolution,
+        searchedWorktrees: _staleSearched,
+        ...task
+      }) => task,
+    ),
+  };
 }

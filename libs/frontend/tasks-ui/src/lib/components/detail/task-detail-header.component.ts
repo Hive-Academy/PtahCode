@@ -23,15 +23,20 @@ import {
   TASK_STATUSES,
   type TaskSpecDetail,
   type TaskStatus,
+  type TaskWorktreeRef,
 } from '@ptah-extension/shared';
 import { TASK_STATUS_LABELS, isStartableStatus } from '../../task-presentation';
 import { TASK_STATUS_INK, deriveTaskStage } from '../../task-stage';
+import { siblingTaskStartReason } from '../../task-worktree-presentation';
 import type { TaskStartRequest } from '../../types/task-agent.types';
 import type { TaskStatusChange } from '../board/task-card.component';
 import { PtahBadgeDirective, PtahButtonDirective } from '@ptah-extension/ui';
 
 /** Makes each header's `aria-controls` target unique on the page. */
 let nextMenuId = 0;
+
+/** Module-scoped counter so each header's disabled-reason element gets a unique id. */
+let nextStartReasonId = 0;
 
 /**
  * The full-page task detail's header (design-spec "Task detail"): a
@@ -90,23 +95,37 @@ let nextMenuId = 0;
         </nav>
 
         @if (detail(); as task) {
-          <div class="ml-auto flex flex-wrap items-center gap-2">
+          <div class="ml-auto flex min-w-0 flex-wrap items-start gap-2">
             @if (startable()) {
-              <button
-                type="button"
-                ptahButton
-                data-testid="task-detail-start"
-                [disabled]="starting()"
-                [attr.aria-label]="'Start task ' + task.id + ' in chat'"
-                (click)="onStart(task)"
-              >
-                <lucide-angular
-                  [img]="PlayIcon"
-                  class="h-4 w-4"
-                  aria-hidden="true"
-                />
-                Start in chat
-              </button>
+              <div class="flex min-w-0 max-w-56 flex-col items-start gap-1">
+                <button
+                  type="button"
+                  ptahButton
+                  data-testid="task-detail-start"
+                  [disabled]="starting() || isSibling()"
+                  [attr.title]="siblingStartDisabledReason()"
+                  [attr.aria-describedby]="
+                    isSibling() ? siblingStartReasonId : null
+                  "
+                  (click)="onStart(task)"
+                >
+                  <lucide-angular
+                    [img]="PlayIcon"
+                    class="h-4 w-4"
+                    aria-hidden="true"
+                  />
+                  Start in chat
+                </button>
+                @if (siblingStartDisabledReason(); as reason) {
+                  <p
+                    [id]="siblingStartReasonId"
+                    class="break-words text-[10px] leading-tight text-base-content-muted"
+                    data-testid="task-detail-start-disabled-reason"
+                  >
+                    {{ reason }}
+                  </p>
+                }
+              </div>
             }
             <!-- One Tab stop: the trigger. The menu is display:none while
                  closed, and its items are reached with the arrow keys. -->
@@ -218,6 +237,9 @@ export class TaskDetailHeaderComponent {
   public readonly busy = input(false);
   /** This task is launching; Start waits for it. */
   public readonly starting = input(false);
+  /** True when the open task detail belongs to a sibling worktree checkout. */
+  public readonly isSibling = input(false);
+  public readonly worktree = input<TaskWorktreeRef>();
 
   public readonly back = output<void>();
   public readonly startTask = output<TaskStartRequest>();
@@ -237,6 +259,10 @@ export class TaskDetailHeaderComponent {
     () => this.menuOpen() && !this.busy() && this.detail() !== null,
   );
   protected readonly menuId = `ptah-task-detail-status-menu-${nextMenuId++}`;
+  protected readonly siblingStartDisabledReason = computed(() =>
+    this.isSibling() ? siblingTaskStartReason(this.worktree()) : null,
+  );
+  protected readonly siblingStartReasonId = `ptah-task-detail-start-reason-${nextStartReasonId++}`;
 
   protected readonly specRoot = SPEC_ROOT;
   protected readonly statusOptions: readonly TaskStatus[] = TASK_STATUSES;
@@ -244,7 +270,7 @@ export class TaskDetailHeaderComponent {
 
   protected readonly startable = computed(() => {
     const task = this.detail();
-    return task !== null && isStartableStatus(task.status);
+    return task != null && isStartableStatus(task.status);
   });
   protected readonly statusInk = computed(() => {
     const task = this.detail();
@@ -270,6 +296,7 @@ export class TaskDetailHeaderComponent {
   }
 
   protected onStart(task: TaskSpecDetail): void {
+    if (this.isSibling() || this.starting()) return;
     this.startTask.emit({ taskId: task.id, isolate: false });
   }
 

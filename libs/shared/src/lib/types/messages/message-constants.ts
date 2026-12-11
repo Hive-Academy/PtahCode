@@ -193,6 +193,14 @@ export const MESSAGE_TYPES = {
    */
   PLAN_LIMITS_CHANGED: 'planLimits:changed',
   /**
+   * Backend → Frontend: the stored usage ledger, or the live Codex read cache,
+   * gained data since the last `analytics:spendSummary` answer. Carries only a
+   * reason; open usage views re-read the summary for their own scope.
+   *
+   * NOT turn state, for the same structural reason as `PLAN_LIMITS_CHANGED`.
+   */
+  USAGE_LEDGER_CHANGED: 'usage:ledgerChanged',
+  /**
    * Backend → Frontend: organization data (priority, status, pin, archive,
    * task links, PR links) changed for one or more sessions of a workspace.
    * The payload carries ids only; the webview re-reads rows via `session:list`.
@@ -367,6 +375,8 @@ export const MESSAGE_TYPES = {
   AUTH_LOGIN_OUTPUT: 'auth:loginOutput',
   /** Backend → Frontend: current in-app Codex sign-in snapshot. */
   AUTH_CODEX_LOGIN_STATUS: 'auth:codexLoginStatus',
+  /** Backend → Frontend: snapshot of a guided CLI install run (TASK_2026_2421). */
+  CLI_INSTALL_PROGRESS: 'agent:cliInstallProgress',
   /**
    * Backend → Frontend: git status changed for a workspace root.
    *

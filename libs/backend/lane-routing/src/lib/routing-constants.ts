@@ -42,6 +42,16 @@ export const LIMIT_ADJUST = {
   'near-limit': -10,
 } as const;
 
+/**
+ * Burn-rate penalty by pressure, for subscription lanes only. Folded into the
+ * score `limit` part; never positive. 0 when burn is not derivable.
+ */
+export const BURN_ADJUST = {
+  none: 0,
+  elevated: -5,
+  high: -12,
+} as const;
+
 /** End-to-end routing budget in milliseconds for each stage. */
 export const ROUTE_DEADLINE_MS = { 'gate-0.1': 8000, 'pre-flight': 4000 } as const;
 
@@ -234,6 +244,28 @@ export const STALENESS_AGE_MS = STALENESS_AGE_DAYS * MS_PER_DAY;
  * else `NEUTRAL_SCORE`.
  */
 export const BLEND_PRIOR_WEIGHT = 10;
+
+/**
+ * Local sample count at which learned effort may go below the policy effort
+ * for plan, architecture and review kinds (Requirement R14). Same value as the
+ * blend prior weight, so one evidence threshold rules both.
+ */
+export const EFFORT_FLOOR_SAMPLES = BLEND_PRIOR_WEIGHT;
+
+/** Decision Brief lifetime: `expiresAt = issuedAt + ROUTE_BRIEF_TTL_MS` (decision AD6). */
+export const ROUTE_BRIEF_TTL_MS = 30 * 60_000;
+
+/** How far back a usage-limit failure counts as limit evidence (Requirement R21). */
+export const RECENT_USAGE_LIMIT_WINDOW_MS = 6 * 60 * 60_000;
+
+/** Maximum length of a brief card `why` and of `evidence.next.why` (Requirement R3.1). */
+export const BRIEF_WHY_MAX = 160;
+
+/** Maximum length of a brief warning `detail` (Requirement R6.1). */
+export const WARNING_DETAIL_MAX = 120;
+
+/** Maximum fallbacks per brief card (Requirement R5.1). */
+export const BRIEF_FALLBACKS_MAX = 2;
 
 /** `sinceMs = now - OUTCOME_WINDOW_MS` for routing rates. */
 export const OUTCOME_WINDOW_DAYS = 90;

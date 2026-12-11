@@ -47,6 +47,27 @@ export interface AuthConfigureResult {
   details: string[];
   /** Error message when configured === false */
   errorMessage?: string;
+  /**
+   * The provider variables this configuration resolved — the strategy's
+   * **return value** rather than a side effect on a shared object.
+   *
+   * Positive only: a key is present because this provider wants that value
+   * sent to its children. A strategy that authenticates without any variable
+   * at all (the Claude CLI reads its own credential store; Codex owns its
+   * app-server env) omits this field entirely, which is why it is optional —
+   * absence means "this strategy resolved no variables", and
+   * {@link AuthConfigureResult.configured} already distinguishes success from
+   * failure, so absence is never an error signal.
+   *
+   * Deliberately `Readonly<AuthEnv>` and **not** `ResolvedProviderEnv`:
+   * `configure` is the global, pre-scope configuration path, so it has no
+   * honest `scopeKind` to report, and inventing one would misrepresent where
+   * the env came from. Per-scope resolution is `IProviderEnvResolver`'s job.
+   *
+   * {@link AuthManager} publishes this, with the active provider's tier
+   * values, as the provider's entry in the active auth view.
+   */
+  providerEnv?: Readonly<AuthEnv>;
 }
 
 /** Context passed to every strategy's configure() method */
@@ -55,10 +76,9 @@ export interface AuthConfigureContext {
   operationContext?: AuthOperationContext;
   /** The provider ID (e.g., 'openrouter', 'openai-codex', 'ollama') */
   providerId: string;
-  /** The shared mutable AuthEnv singleton — strategies write their env vars here */
-  authEnv: AuthEnv;
   /**
-   * Process.env values captured before clean slate wipe (for fallback detection).
+   * The user's own ambient auth values, from the startup `AmbientEnvSeed`
+   * (for fallback detection). A credential the user removed is absent.
    *
    * `ANTHROPIC_API_KEY` supports the direct-Anthropic flow. `ANTHROPIC_AUTH_TOKEN`
    * + `ANTHROPIC_BASE_URL` support headless third-party flows (e.g. the openclaw
@@ -89,12 +109,19 @@ export interface IAuthStrategy {
    * Configure authentication for this strategy.
    *
    * Responsibilities:
-   * - Set ANTHROPIC_API_KEY / ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN on authEnv
-   * - Sync to process.env (SDK subprocess reads these)
+   * - Return the resolved variables in {@link AuthConfigureResult.providerEnv}
+   *   (`ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN`, ...);
+   *   this is the only channel
    * - Start translation proxy if needed
    * - Apply tier mappings via ProviderModelsService
    * - Register dynamic model fetchers if needed
    * - Validate credentials format
+   *
+   * **Never touch `process.env`.** A strategy that writes provider auth or
+   * routing into the global process env exports it to every child the host
+   * spawns — unrelated CLI lanes included — and leaves it behind for the next
+   * provider's configuration to pick up as its own. That is GitHub issue
+   * #1715, and this interface previously specified it ("sync to process.env").
    */
   configure(context: AuthConfigureContext): Promise<AuthConfigureResult>;
 

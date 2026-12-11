@@ -24,6 +24,13 @@ import type {
 } from './usage-summary.view-model';
 
 export interface ModelTableRow {
+  /**
+   * Compact one-line badge for cost a subscription covers: "Subscription",
+   * or "$1.00 subscription" when only part of the cost is covered.
+   */
+  readonly subscriptionBadge?: string;
+  /** The full basis sentence for the badge's tooltip and accessible text. */
+  readonly subscriptionLabel?: string;
   readonly key: string;
   readonly providerId: string;
   readonly providerName: string;
@@ -81,6 +88,22 @@ function unpricedFactsTitle(count: number, scope: string): string {
   return `${count} ${count === 1 ? 'fact' : 'facts'} unpriced ${scope}`;
 }
 
+/** Badge and full sentence for covered cost; `partial` is the covered amount of a mixed cost. */
+function subscriptionBasis(partial: string | null): {
+  subscriptionBadge: string;
+  subscriptionLabel: string;
+} {
+  return partial === null
+    ? {
+        subscriptionBadge: 'Subscription',
+        subscriptionLabel: 'Covered by subscription (API-rate estimate)',
+      }
+    : {
+        subscriptionBadge: `${partial} subscription`,
+        subscriptionLabel: `${partial} covered by subscription (API-rate estimate)`,
+      };
+}
+
 export function buildModelTableRows(
   rows: readonly ModelBreakdownRow[],
 ): ModelTableRow[] {
@@ -91,6 +114,11 @@ export function buildModelTableRows(
     accent: providerAccent(row.providerId),
     modelDisplayName: row.modelDisplayName,
     costLabel: formatCostCell(row.costUsd, row.unpriced),
+    ...(row.subscriptionCostUsd === undefined ? {} : subscriptionBasis(
+      row.subscriptionCostUsd === row.costUsd
+        ? null
+        : formatCostCell(row.subscriptionCostUsd, false),
+    )),
     costTitle:
       row.costUsd === null
         ? 'No price for this model'

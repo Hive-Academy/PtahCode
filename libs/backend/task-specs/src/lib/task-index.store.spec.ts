@@ -8,6 +8,7 @@
  * owns the env fix. The parity block asserts both impls return identical rows.
  */
 import 'reflect-metadata';
+import { DatabaseSync } from 'node:sqlite';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { SqliteConnectionService } from '@ptah-extension/persistence-sqlite';
 import { EMPTY_TASK_FILTER, buildTaskGraph } from '@ptah-extension/shared';
@@ -39,7 +40,7 @@ function makeLogger(): Logger {
  * schema no shipped database ever has, and every metadata assertion below would
  * fail on a missing column rather than on the behaviour it means to test.
  */
-const taskSpecsDdl = [29, 31]
+const taskSpecsDdl = [29, 31, 91, 93]
   .map((version) => MIGRATIONS.find((m) => m.version === version)?.sql ?? '')
   .join('\n');
 
@@ -485,6 +486,34 @@ function runContract(makeStore: () => ITaskIndexStore): void {
 
     expect(store.listByWorkspace(ROOT)[0].labels).toEqual(['x']);
   });
+
+  it('round-trips superseded_by and the derived archived flag (0e, migration 0093)', () => {
+    const store = makeStore();
+    store.replaceWorkspace(
+      ROOT,
+      [
+        {
+          ...task({ id: 'TASK_2026_074', status: 'cancelled', labels: ['archived'] }),
+          supersededBy: 'TASK_2026_075',
+          archived: true,
+        },
+        task({ id: 'TASK_2026_075', created: '2026-07-13T00:00:00.000Z' }),
+      ],
+      [],
+    );
+    const byId = (id: string) => store.listByWorkspace(ROOT).find((row) => row.id === id);
+
+    expect(byId('TASK_2026_074')?.supersededBy).toBe('TASK_2026_075');
+    expect(byId('TASK_2026_074')?.archived).toBe(true);
+    // Never retired: absent keys, not null/false, so older summaries compare equal.
+    expect(byId('TASK_2026_075')).not.toHaveProperty('supersededBy');
+    expect(byId('TASK_2026_075')).not.toHaveProperty('archived');
+
+    // A restore clears both on the next upsert.
+    store.upsertMany(ROOT, [task({ id: 'TASK_2026_074', status: 'in_progress' })]);
+    expect(byId('TASK_2026_074')).not.toHaveProperty('supersededBy');
+    expect(byId('TASK_2026_074')).not.toHaveProperty('archived');
+  });
 }
 
 /**
@@ -723,4 +752,119 @@ describe('store parity (InMemory vs SQLite)', () => {
       expect(fromMemory.knownLabels).toEqual(['Licensing']);
     },
   );
+});
+
+// ── SQLite impl over node:sqlite — always runs (TASK_2026_2416, 0a.5/0a.6) ───
+
+/**
+ * `SqliteConnectionService` over a `node:sqlite` file-less database. The store
+ * uses `prepare` and `transaction` only; `transaction` is the better-sqlite3
+ * shape, so it is rebuilt here with BEGIN/COMMIT/ROLLBACK.
+ */
+function nodeSqliteConnection(db: DatabaseSync): SqliteConnectionService {
+  return {
+    isOpen: true,
+    db: {
+      exec: (sql: string) => db.exec(sql),
+      prepare: (sql: string) => db.prepare(sql),
+      transaction:
+        <A extends unknown[], R>(fn: (...args: A) => R) =>
+        (...args: A): R => {
+          db.exec('BEGIN');
+          try {
+            const result = fn(...args);
+            db.exec('COMMIT');
+            return result;
+          } catch (error) {
+            db.exec('ROLLBACK');
+            throw error;
+          }
+        },
+    },
+  } as unknown as SqliteConnectionService;
+}
+
+function migratedDb(): DatabaseSync {
+  const db = new DatabaseSync(':memory:');
+  db.exec(taskSpecsDdl);
+  return db;
+}
+
+describe('SqliteTaskIndexStore over node:sqlite (claim + excluded_json)', () => {
+  runContract(() => new SqliteTaskIndexStore(makeLogger(), nodeSqliteConnection(migratedDb())));
+
+  it('a new store instance over the same database returns the excluded rows (restart)', () => {
+    const db = migratedDb();
+    const excluded = excludedRows(6);
+    new SqliteTaskIndexStore(makeLogger(), nodeSqliteConnection(db)).replaceWorkspace(ROOT, SEED, excluded);
+
+    const restarted = new SqliteTaskIndexStore(makeLogger(), nodeSqliteConnection(db));
+    expect(restarted.getMeta(ROOT)?.excluded).toEqual(excluded);
+    expect(restarted.getMeta(ROOT)?.excludedCount).toBe(6);
+  });
+
+  it('keeps excluded rows written by applyFolderChanges and setMeta across a restart', () => {
+    const db = migratedDb();
+    const first = new SqliteTaskIndexStore(makeLogger(), nodeSqliteConnection(db));
+    first.replaceWorkspace(ROOT, SEED, [{ folderName: 'TASK_2026_900', reason: 'no_carrier' }]);
+    first.applyFolderChanges(ROOT, [], ['TASK_2026_001'], [{ folderName: 'TASK_2026_001', reason: 'invalid_status' }]);
+    expect(new SqliteTaskIndexStore(makeLogger(), nodeSqliteConnection(db)).getMeta(ROOT)?.excluded).toEqual([
+      { folderName: 'TASK_2026_900', reason: 'no_carrier' },
+      { folderName: 'TASK_2026_001', reason: 'invalid_status' },
+    ]);
+
+    first.setMeta(ROOT, { excluded: [{ folderName: 'TASK_2026_777', reason: 'unreadable' }], excludedCount: 1, lastFullScanAt: 42 });
+    expect(new SqliteTaskIndexStore(makeLogger(), nodeSqliteConnection(db)).getMeta(ROOT)).toEqual({
+      excluded: [{ folderName: 'TASK_2026_777', reason: 'unreadable' }],
+      excludedCount: 1,
+      lastFullScanAt: 42,
+    });
+  });
+
+  it.each([
+    ['not JSON', '{oops'],
+    ['not an array', '{"folderName":"X","reason":"no_carrier"}'],
+    ['an unknown reason', '[{"folderName":"X","reason":"gone"}]'],
+  ])('reads malformed excluded_json (%s) as [] with a warning', (_label, raw) => {
+    const db = migratedDb();
+    const logger = makeLogger();
+    const store = new SqliteTaskIndexStore(logger, nodeSqliteConnection(db));
+    store.replaceWorkspace(ROOT, SEED, []);
+    db.prepare('UPDATE task_specs_scan_meta SET excluded_json = ? WHERE workspace_root = ?').run(raw, ROOT);
+
+    expect(store.getMeta(ROOT)?.excluded).toEqual([]);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns claim after insert, applyFolderChanges and replaceWorkspace', () => {
+    const store = new SqliteTaskIndexStore(makeLogger(), nodeSqliteConnection(migratedDb()));
+    const byId = (id: string) => store.listByWorkspace(ROOT).find((row) => row.id === id);
+    store.replaceWorkspace(ROOT, [{ ...task({ id: 'TASK_2026_001' }), claim: 'session-a' }], []);
+    expect(byId('TASK_2026_001')?.claim).toBe('session-a');
+
+    const record = { session: 'b', at: '2026-12-06T00:00:00.000Z', nested: { n: 1 } };
+    store.applyFolderChanges(ROOT, [{ ...task({ id: 'TASK_2026_001' }), claim: record }], []);
+    expect(byId('TASK_2026_001')?.claim).toEqual(record);
+
+    // A string that looks like JSON stays a string.
+    store.replaceWorkspace(ROOT, [{ ...task({ id: 'TASK_2026_001' }), claim: '{"a":1}' }, task({ id: 'TASK_2026_002' })], []);
+    expect(byId('TASK_2026_001')?.claim).toBe('{"a":1}');
+    expect(byId('TASK_2026_002')).not.toHaveProperty('claim');
+  });
+
+  it('matches the in-memory store for claim values', () => {
+    const seed = [
+      { ...task({ id: 'TASK_2026_001' }), claim: 'x' },
+      { ...task({ id: 'TASK_2026_002' }), claim: { who: 'y' } },
+      task({ id: 'TASK_2026_003' }),
+    ];
+    const mem = new InMemoryTaskIndexStore(makeLogger());
+    const sqlite = new SqliteTaskIndexStore(makeLogger(), nodeSqliteConnection(migratedDb()));
+    mem.replaceWorkspace(ROOT, seed, []);
+    sqlite.replaceWorkspace(ROOT, seed, []);
+    expect(sqlite.listByWorkspace(ROOT)).toEqual(mem.listByWorkspace(ROOT));
+    const claim = mem.listByWorkspace(ROOT).find((row) => row.id === 'TASK_2026_002')?.claim as Record<string, unknown>;
+    claim['who'] = 'MUTATED';
+    expect(mem.listByWorkspace(ROOT).find((row) => row.id === 'TASK_2026_002')?.claim).toEqual({ who: 'y' });
+  });
 });

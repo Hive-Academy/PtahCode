@@ -4,14 +4,15 @@
  * Pure: no clock, no I/O, no randomness. The same input returns the same
  * result, and candidate order is the caller's order.
  *
- * A lane matches the first rule that applies: `at-limit`, then `disabled`,
+ * A lane matches the first rule that applies: `at-limit`, then `unhealthy`, then `disabled`,
  * then `not-installed`, required capabilities, then `reviewer-family`.
  * `pruned` is a later ranking cut (Requirement 12.2), not
  * a hard constraint.
  *
  * Reviewer-family compares review and document-review executors with the
- * known authors from earlier roster phases. Pass `deferReviewerFamily` before
- * those executors are known.
+ * known authors from earlier roster phases, both mapped through
+ * `reviewFamilyOf` so same-vendor executors count as one family (Req 7.7).
+ * Pass `deferReviewerFamily` before those executors are known.
  *
  * A reviewer-family pin conflict falls back to eligible independent reviewers.
  * Any other pin failure makes the phase `pin-unavailable`. A pin matches a
@@ -25,6 +26,7 @@ import {
 } from '../contracts/route-decide-result.schema';
 import { EXCLUDED_LIMIT_STATE } from '../routing-constants';
 import type { RoutingCandidate } from './candidate.types';
+import { reviewFamilyOf } from './review-family';
 
 export type PhaseKind = (typeof PHASE_KINDS)[number];
 
@@ -33,6 +35,7 @@ export type ExclusionRule = (typeof EXCLUSION_RULES)[number] | UserRuleExclusion
 /** Rules this filter can emit. `pruned` is intentionally absent. */
 export const HARD_CONSTRAINT_RULES = [
   'at-limit',
+  'unhealthy',
   'disabled',
   'not-installed',
   'missing-capability',
@@ -47,6 +50,7 @@ export type HardConstraintRule = (typeof HARD_CONSTRAINT_RULES)[number];
 export const REVIEW_PHASE_KINDS = [
   'review',
   'document-review',
+  'visual-review',
 ] as const satisfies readonly PhaseKind[];
 
 export const PHASE_EXCLUSION_REASONS = [
@@ -131,7 +135,7 @@ function forbiddenReviewerFamilies(
   if (deferReviewerFamily || !includesKind(REVIEW_PHASE_KINDS, phase.kind)) {
     return null;
   }
-  return new Set(knownExecutors.map((executor) => executor.family));
+  return new Set(knownExecutors.map((executor) => reviewFamilyOf(executor.family)));
 }
 
 function exclusionRule(
@@ -143,6 +147,10 @@ function exclusionRule(
   if (candidate.kind === 'lane') {
     if (candidate.limitState === EXCLUDED_LIMIT_STATE) {
       return 'at-limit';
+    }
+    // The breaker writes `facts.health` only when `laneHealthBreaker` is on.
+    if (candidate.facts.health.state === 'unhealthy') {
+      return 'unhealthy';
     }
     if (candidate.disabled) {
       return 'disabled';
@@ -157,7 +165,7 @@ function exclusionRule(
     const available = capabilitiesFromTools(names);
     if (required.some((capability) => !available.has(capability))) return 'missing-capability';
   }
-  if (forbiddenFamilies?.has(candidate.family) === true) {
+  if (forbiddenFamilies?.has(reviewFamilyOf(candidate.family)) === true) {
     return 'reviewer-family';
   }
   return null;

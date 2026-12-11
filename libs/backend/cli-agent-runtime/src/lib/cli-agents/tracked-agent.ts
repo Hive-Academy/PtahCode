@@ -13,7 +13,7 @@ import type { AgentBudgetCoordinator } from './agent-budget-coordinator';
 import type { LaneModelLogState } from './lane-model-log';
 
 /** Ptah monitors that can ask a lane for a handoff and then pause it. */
-export type LaneAdmissionSource = 'budget' | 'repeat' | 'inactivity';
+export type LaneAdmissionSource = 'budget' | 'inactivity';
 
 export interface TrackedAgent {
   /** Authenticated external transport owner; never exposed through AgentProcessInfo. */
@@ -65,6 +65,8 @@ export interface TrackedAgent {
   /** CLI label was filled only to satisfy the record shape. */
   provisionalCli?: boolean;
   admissionTimer?: NodeJS.Timeout;
+  /** Aborted by a stop that lands while `runSdk` has not returned its handle. */
+  startupAbort?: AbortController;
   /** Child process for CLI-based agents, null for SDK-based agents */
   process: ChildProcess | null;
   sdkHandle?: SdkHandle;
@@ -153,14 +155,12 @@ export interface TrackedAgent {
   turnSegmentStart?: number;
   turnStartedAt?: string;
   /**
-   * Tool calls the lane guard counted, saved when the guard is released so the
+   * Tool calls the lane counter counted, saved when the counter is released so the
    * completion signal can still report them.
    */
   guardToolCalls?: number;
   /** Caller messages a host stop discarded from the queue. */
   queuedMessagesDropped?: number;
-  /** Times the repeated call ran when the guard stopped the lane. */
-  repeatedCalls?: number;
   /**
    * Set only by {@link AgentProcessManager.restoreAgents}: this record was
    * rebuilt from persisted session state, not from a run this host supervised.

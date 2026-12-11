@@ -261,6 +261,16 @@ describe('readAntigravityCliUsage', () => {
     expect((await readAntigravityCliUsage(undefined, options({ now: () => clock++ }))).status).toBe('available');
   });
 
+  it('carries the failure backoff end as the retry instant on fresh and held readings', async () => {
+    const { options } = harness([answer({ num_turns: 0, usage: {}, error: 'quota service down' }, 1)]);
+    const fixed = { now: () => 50_000 };
+    const retryAfter = 50_000 + FALLBACK_SHORT_BACKOFF_MS;
+    expect(await readAntigravityCliUsage(undefined, options(fixed)))
+      .toMatchObject({ statusReason: 'cli-exit-error', retryAfter });
+    expect(await readAntigravityCliUsage(undefined, options(fixed)))
+      .toMatchObject({ statusReason: 'cli-exit-error', retryAfter });
+  });
+
   describe('a run that outlasts its window', () => {
     const killedRead = async (read: () => Promise<unknown>) => {
       const pending = read();
@@ -281,6 +291,16 @@ describe('readAntigravityCliUsage', () => {
       expect(await readAntigravityCliUsage(undefined, options()))
         .toMatchObject({ statusReason: 'cli-timeout' });
       expect(spawnProcess).toHaveBeenCalledTimes(1);
+    });
+
+    it('carries the kill backoff end as the retry instant, also on held reads', async () => {
+      const { options } = harness([hang]);
+      const started = Date.now();
+      const retryAfter = started + ANTIGRAVITY_CLI_TIMEOUT_MS + (ANTIGRAVITY_CLI_KILL_BACKOFF_MS[0] ?? 0);
+      expect(await killedRead(() => readAntigravityCliUsage(undefined, options())))
+        .toMatchObject({ statusReason: 'cli-timeout', retryAfter });
+      expect(await readAntigravityCliUsage(undefined, options()))
+        .toMatchObject({ statusReason: 'cli-timeout', retryAfter });
     });
 
     it('retries after the kill backoff and reads the windows', async () => {

@@ -61,6 +61,7 @@ import { createCodexChatUserQuestions } from './codex-chat-user-questions';
 import { createCodexChatEventCallbacks } from './codex-chat-event-callbacks';
 import {
   createCodexChatHostPorts,
+  resolveApiKeyOwnerKey,
   resolveBillingMode,
   type CodexChatHostPorts,
 } from './codex-chat-host-ports';
@@ -118,6 +119,28 @@ it('resolves billing mode from the App Server account for the requested home', a
   expect(accountProbe.probe).toHaveBeenCalledTimes(accounts.size);
 });
 
+it('names the spend owner only for an API-key home and never fails the open (issue #1583)', () => {
+  const ownerForCodexHome = jest.fn((home: string) => ({
+    providerId: 'openai-codex',
+    identityKind: 'unknown' as const,
+    key: `openai-codex#unknown:${home.length.toString(16).padStart(16, '0')}`,
+    label: 'Codex identity unavailable',
+  }));
+  const logger = createMockLogger();
+
+  expect(resolveApiKeyOwnerKey('/codex', 'api-key', { ownerForCodexHome }, logger)).toBe(
+    'openai-codex#unknown:0000000000000006',
+  );
+  expect(ownerForCodexHome).toHaveBeenCalledWith('/codex');
+  expect(resolveApiKeyOwnerKey('/codex', 'subscription', { ownerForCodexHome }, logger)).toBeUndefined();
+  expect(resolveApiKeyOwnerKey('/codex', 'unknown', { ownerForCodexHome }, logger)).toBeUndefined();
+  expect(resolveApiKeyOwnerKey('/codex', 'api-key', undefined, logger)).toBeUndefined();
+  expect(ownerForCodexHome).toHaveBeenCalledTimes(1);
+  const failing = { ownerForCodexHome: jest.fn(() => { throw new Error('resolver'); }) };
+  expect(resolveApiKeyOwnerKey('/codex', 'api-key', failing, logger)).toBeUndefined();
+  expect(logger.warn).toHaveBeenCalled();
+});
+
 it('keeps billing unknown when the account reader rejects', async () => {
   const auth = new CodexHomeAuthService(() => ({
     probe: jest.fn().mockRejectedValue(new Error('Account probe failed')),
@@ -127,6 +150,32 @@ it('keeps billing unknown when the account reader rejects', async () => {
   const logger = createMockLogger();
   await expect(resolveBillingMode(resolve('synthetic-home'), auth, logger)).resolves.toBe('unknown');
   expect(logger.error).toHaveBeenCalledTimes(1);
+});
+
+it('logs a failed native account read only when the open was not cancelled', async () => {
+  const server = new ScriptedAppServer();
+  server.readBillingMode = jest.fn().mockRejectedValue(new Error('App Server exited'));
+  const context = server.context();
+  const home = resolve('synthetic-home');
+
+  // Stopping an open closes its context, which rejects the pending account read.
+  const cancelled = new AbortController();
+  cancelled.abort();
+  const quietLogger = createMockLogger();
+  await expect(
+    resolveBillingMode(home, undefined, quietLogger, context, cancelled.signal),
+  ).resolves.toBe('unknown');
+  expect(quietLogger.error).not.toHaveBeenCalled();
+
+  const logger = createMockLogger();
+  await expect(
+    resolveBillingMode(home, undefined, logger, context, new AbortController().signal),
+  ).resolves.toBe('unknown');
+  expect(logger.error).toHaveBeenCalledTimes(1);
+  expect(logger.error).toHaveBeenCalledWith(
+    '[CodexChatHostPorts] Native billing mode resolution failed.',
+    expect.any(Error),
+  );
 });
 
 const THREAD = SessionId.from('11111111-1111-4111-8111-111111111111');
@@ -289,6 +338,11 @@ class ScriptedAppServer {
   turnId = TURN;
   readonly interrupt = jest.fn(async (_turnId: string) => true);
   readonly close = jest.fn(async () => undefined);
+  readBillingMode?: NonNullable<CodexContext['readBillingMode']>;
+
+  setModel(model: string): void {
+    this.translator.setThreadModel(THREAD, model);
+  }
 
   notify(...notifications: { method: string; params: unknown }[]): void {
     for (const notification of notifications)
@@ -308,6 +362,7 @@ class ScriptedAppServer {
         return turnPermissionLevel;
       },
       listModels: async () => [],
+      readBillingMode: this.readBillingMode,
       events,
       startTurn: async () => {
         this.onTurnStart();
@@ -576,6 +631,30 @@ function codexHarness() {
   };
 }
 
+it('prices Luna tokens in main chat using the billing mode from its App Server', async () => {
+  const h = codexHarness();
+  const stats = jest.fn();
+  h.adapter.setResultStatsCallback(stats);
+  h.server.readBillingMode = jest.fn().mockResolvedValue('api-key');
+  h.server.setModel('gpt-6-luna');
+  h.scriptTurn(TURN, 'hello');
+  try {
+    await h.start();
+    expect(h.server.readBillingMode).toHaveBeenCalledTimes(1);
+    // 12 input tokens and 3 output tokens at Luna's rates, rounded to microdollars.
+    const expected = 0.000003;
+    expect(stats).toHaveBeenCalledWith(expect.objectContaining({
+      turnCost: expected,
+      sessionStats: expect.objectContaining({
+        totalCost: expected,
+        costBasis: 'estimated',
+      }),
+    }));
+  } finally {
+    h.dispose();
+  }
+});
+
 /** Recorded-shape Claude SDK messages for one text turn with usage. */
 const CLAUDE_TURN: readonly SDKMessage[] = JSON.parse(
   JSON.stringify([
@@ -684,14 +763,13 @@ async function claudeReferenceTurn() {
   const turnState = new SessionTurnStateRegistry();
   const transformer = new SdkMessageTransformer(
     mockLogger(),
-    {},
-    double<TransformerDeps[2]>({
+    double<TransformerDeps[1]>({
       pruneSession: jest.fn(),
       markPendingBackground: jest.fn(),
       setTaskId: jest.fn(),
       hasHeldUnboundStarts: () => false,
     }),
-    double<TransformerDeps[3]>({
+    double<TransformerDeps[2]>({
       resolveForPricing: (model: string) => model,
       resolveForCost: (model: string) => ({
         modelId: model,
@@ -700,8 +778,8 @@ async function claudeReferenceTurn() {
       }),
       isSubscriptionCovered: () => false,
     }),
-    double<TransformerDeps[4]>({ getActiveSessionIds: () => [CLAUDE_SESSION] }),
-    double<TransformerDeps[5]>({
+    double<TransformerDeps[3]>({ getActiveSessionIds: () => [CLAUDE_SESSION] }),
+    double<TransformerDeps[4]>({
       recordSessionUsage: jest.fn(),
       getCumulativeTokens: () => 0,
       clearSessionTokenSnapshot: jest.fn(),

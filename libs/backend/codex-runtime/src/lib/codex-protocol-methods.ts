@@ -238,7 +238,10 @@ export const codexRequestSchemas = {
     result: modelListResult,
   },
   'skills/list': {
-    params: z.strictObject({ cwds: z.array(string) }),
+    params: z.strictObject({
+      cwds: z.array(string),
+      forceReload: z.boolean().optional(),
+    }),
     result: z.object({
       data: z.array(z.object({
         skills: z.array(z.object({
@@ -276,6 +279,20 @@ export const codexRequestSchemas = {
         .nullable(),
       requiresOpenaiAuth: z.boolean().nullish(),
     }),
+  },
+  // Only the `apiKey` variant of the bundled `LoginAccountParams` union: Ptah
+  // never drives the ChatGPT/device-code/Bedrock login variants through this
+  // boundary (those stay on the `codex login` subprocess flow).
+  'account/login/start': {
+    params: z.strictObject({
+      type: z.literal('apiKey'),
+      apiKey: string.min(1),
+    }),
+    result: z.strictObject({ type: z.literal('apiKey') }),
+  },
+  'account/logout': {
+    params: empty.nullish(),
+    result: serverEmpty,
   },
 } as const;
 

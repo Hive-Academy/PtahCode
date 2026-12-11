@@ -54,6 +54,7 @@ export type {
 } from './lib/codex-home-auth-reader';
 export { CODEX_RUNTIME_TOKENS } from './lib/di/tokens';
 export { CodexRuntime } from './lib/codex-runtime';
+export { CodexActiveSkillCatalog } from './lib/codex-active-skill-catalog';
 export { ownCodexContext } from './lib/owned-codex-context';
 export { CodexContextStateError } from './lib/codex-context-state-error';
 export type { CodexRuntimeOptions } from './lib/codex-context';
@@ -74,6 +75,12 @@ export {
   type CodexAccountProbeProcess,
   type CodexAccountProbeResult,
 } from './lib/codex-account-probe';
+export {
+  CodexAccountLoginClient,
+  CODEX_ACCOUNT_LOGIN_TIMEOUT_MS,
+  type CodexAccountLoginProcess,
+  type CodexAccountLoginResult,
+} from './lib/codex-account-login-client';
 export {
   codexAccountIdentityDigest,
   codexSignedInDigest,

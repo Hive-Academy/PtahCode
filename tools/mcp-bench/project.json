@@ -125,7 +125,6 @@
         },
         "external": [
           "@anthropic-ai/claude-agent-sdk",
-          "@openai/codex-sdk",
           "@cursor/sdk",
           "reflect-metadata",
           "tsyringe",
@@ -289,7 +288,6 @@
         },
         "external": [
           "@anthropic-ai/claude-agent-sdk",
-          "@openai/codex-sdk",
           "@cursor/sdk",
           "reflect-metadata",
           "tsyringe",

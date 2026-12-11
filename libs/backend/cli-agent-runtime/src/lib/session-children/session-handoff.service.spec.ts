@@ -78,7 +78,7 @@ function makeHarness(storage?: IStateStorage) {
     },
   );
   const records = new Map<string, FakeRecord>();
-  const readLiveWork = jest.fn<readonly string[] | undefined, []>(() => []);
+  const readLiveWork = jest.fn<readonly string[] | undefined, [options?: { includeWakeups?: boolean }]>(() => []);
   const addRecord = (record: FakeRecord) => {
     const live = Object.assign(record, {
       token: `query-${records.size}`,
@@ -1707,6 +1707,14 @@ describe('SessionHandoffService', () => {
       } finally {
         jest.useRealTimers();
       }
+    });
+
+    it('admits the handoff and retires a predecessor with only a scheduled wake-up', async () => {
+      const h = makeHarness();
+      h.readLiveWork.mockImplementation(options => options?.includeWakeups === false ? [] : ['wake-id']);
+      const result = await h.service.handoff(h.request());
+      if (!result.ok) throw new Error('wake-up should allow handoff');
+      expect(await acknowledgeAfterFlush(h, result.tabId)).toMatchObject({ status: 'closed' });
     });
 
     it.each([

@@ -359,6 +359,38 @@ describe('S0010 ledger workspace key rewrite', () => {
     ]);
   });
 
+  it('carries live coverage bounds through a merge on a store that has them', () => {
+    const raw = new DatabaseSync(':memory:');
+    for (const migration of SESSION_STORE_MIGRATIONS) if (migration.sql) raw.exec(migration.sql);
+    const insert = raw.prepare(`INSERT INTO session_usage_coverage (workspace_key, first_captured_at_ms,
+      last_captured_at_ms, live_first_captured_at_ms, live_last_captured_at_ms) VALUES (?, ?, ?, ?, ?)`);
+    // [stored key, first, last, live first, live last]
+    const rows: [string, number, number, number | null, number | null][] = [
+      ['C:\\New', 1, 9, 5, 6], // canonical row is new
+      ['C:\\Both', 1, 40, 5, 20], ['c:/both', 2, 50, 10, 30], // both sides live
+      ['C:\\LeftNull', 1, 9, null, null], ['c:/leftnull', 1, 9, 7, 8], // merged side has none
+      ['C:\\RightNull', 1, 9, 3, 4], ['c:/rightnull', 1, 9, null, null], // canonical side has none
+      ['C:\\NoLive', 1, 9, null, null], // replay-only stays without live bounds
+    ];
+    for (const row of rows) insert.run(...row);
+    const db = raw as unknown as SqliteDatabase;
+    const liveCoverage = `SELECT workspace_key AS key, first_captured_at_ms AS first, last_captured_at_ms AS last,
+      live_first_captured_at_ms AS liveFirst, live_last_captured_at_ms AS liveLast
+      FROM session_usage_coverage ORDER BY workspace_key`;
+    rewriteLedgerWorkspaceKeys(db, 'win32');
+    const merged = keys(db, liveCoverage);
+    expect(merged).toEqual([
+      { key: 'c:/both', first: 1, last: 50, liveFirst: 5, liveLast: 30 },
+      { key: 'c:/leftnull', first: 1, last: 9, liveFirst: 7, liveLast: 8 },
+      { key: 'c:/new', first: 1, last: 9, liveFirst: 5, liveLast: 6 },
+      { key: 'c:/nolive', first: 1, last: 9, liveFirst: null, liveLast: null },
+      { key: 'c:/rightnull', first: 1, last: 9, liveFirst: 3, liveLast: 4 },
+    ]);
+    rewriteLedgerWorkspaceKeys(db, 'win32');
+    expect(keys(db, liveCoverage)).toEqual(merged);
+    raw.close();
+  });
+
   it('runs as S0010 when a version-8 store opens, and keeps the workspace indexes', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-ledger-key-migration-'));
     const file = path.join(dir, 'sessions.sqlite');

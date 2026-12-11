@@ -21,6 +21,13 @@ describe('mcp caller policy', () => {
     expect(toolClass('ptah_session_clear_finished')).toBe('agent-control');
   });
 
+  it('keeps ptah_lane_usage privileged only (TASK_2026_2405 U12)', () => {
+    expect(toolClass('ptah_lane_usage')).toBe('agent-control');
+    expect(isToolPermitted('ptah_lane_usage', 'read-only')).toBe(false);
+    expect(isToolPermitted('ptah_lane_usage', 'lane-report')).toBe(false);
+    expect(isToolPermitted('ptah_lane_usage', 'privileged')).toBe(true);
+  });
+
   it('permits only the read class for read-only callers', () => {
     expect(isToolPermitted('ptah_task_get', 'read-only')).toBe(true);
     expect(isToolPermitted('execute_code', 'read-only')).toBe(false);

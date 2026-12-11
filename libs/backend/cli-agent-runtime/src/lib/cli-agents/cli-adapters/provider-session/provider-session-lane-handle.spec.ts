@@ -5,6 +5,9 @@
  * of the former `acp-session-handle.spec.ts`, assertions unchanged; the
  * runtime-only case (SDK load failure) lives in `acp-session-runtime.spec.ts`.
  */
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type {
   CliAdapterManifest,
   CliOutputSegment,
@@ -42,6 +45,7 @@ import {
   acpLaneManifestSections,
   acpProfileEfforts,
   createProviderSessionLaneHandle,
+  isSameFile,
 } from './provider-session-lane-handle';
 import { laneTurnInputContractViolations } from '../../testing/lane-turn-input-contract';
 
@@ -412,6 +416,68 @@ describe('createProviderSessionLaneHandle — first turn', () => {
     });
     await expect(h.handle.done).resolves.toBe(0);
     expect(sent(h.agent, 'session/prompt')).toHaveLength(1);
+  });
+
+  it('waits for the Ptah tool catalog when the probe supports it', async () => {
+    let listTools: (value: McpAttachment) => void = () => {
+      throw new Error('catalog waiter was not installed');
+    };
+    const waitForCatalog = jest.fn(
+      () =>
+        new Promise<McpAttachment | undefined>((resolve) => {
+          listTools = resolve;
+        }),
+    );
+    const waitFor = jest.fn(async () => ({
+      agentId: 'a-1', port: 51820, method: 'initialize' as const, time: Date.now(),
+    }));
+    const h = start({
+      options: {
+        agentId: 'a-1',
+        mcpPort: 51820,
+        attachmentProbe: {
+          get: () => undefined,
+          getAttempt: () => undefined,
+          waitFor,
+          waitForCatalog,
+        },
+      },
+    });
+    await settle();
+    expect(sent(h.agent, 'session/prompt')).toHaveLength(0);
+    expect(waitForCatalog).toHaveBeenCalledWith('a-1', 51820, 15_000, expect.any(AbortSignal));
+    expect(waitFor).not.toHaveBeenCalled();
+    listTools({ agentId: 'a-1', port: 51820, method: 'tools/list', time: Date.now() });
+    await expect(h.handle.done).resolves.toBe(0);
+    expect(sent(h.agent, 'session/prompt')).toHaveLength(1);
+  });
+
+  it('reports a missing catalog without calling a connected MCP server disconnected', async () => {
+    const handshake: McpAttachment = {
+      agentId: 'a-1', port: 51820, method: 'initialize', time: Date.now(),
+    };
+    const h = start({
+      options: {
+        agentId: 'a-1',
+        mcpPort: 51820,
+        mcpToken: 'fixture-token',
+        attachmentProbe: {
+          get: () => handshake,
+          getAttempt: () => undefined,
+          waitFor: jest.fn(async () => handshake),
+          waitForCatalog: jest.fn(async () => undefined),
+        },
+      },
+    });
+    await expect(h.handle.done).resolves.toBe(0);
+    expect(h.infos()).toContain(
+      'Ptah MCP connected, but its tool catalog was not confirmed within 15s; retry Ptah tool discovery and report missing tools.',
+    );
+    expect(h.infos()).not.toContain('Ptah MCP did not connect within 15s; report in your final message.');
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      '[AcpSessionHandle] Ptah MCP catalog was not confirmed before first prompt',
+      expect.objectContaining({ cause: 'catalog-timeout' }),
+    );
   });
 
   it('sends the final-message completion contract when the offered MCP attachment times out', async () => {
@@ -936,6 +1002,101 @@ describe('createProviderSessionLaneHandle — resume', () => {
     sourcePath: '/ws/reviewer.md',
     bytes: 16,
   };
+
+  it('delivers root AGENTS.md to a Grok lane started in a subdirectory', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'ptah-grok-guidance-'));
+    try {
+      mkdirSync(join(cwd, '.ptah'));
+      mkdirSync(join(cwd, 'sub'));
+      mkdirSync(join(cwd, 'sub', 'child'));
+      writeFileSync(join(cwd, 'AGENTS.md'), 'GROK-WORKSPACE-GUIDANCE');
+      writeFileSync(join(cwd, 'sub', 'AGENTS.md'), 'GROK-INTERMEDIATE-GUIDANCE');
+      const h = start({
+        profile: { vendor: 'grok' },
+        options: { workingDirectory: join(cwd, 'sub', 'child') },
+      });
+      await expect(h.handle.done).resolves.toBe(0);
+      const prompt = promptText(sent(h.agent, 'session/prompt')[0]);
+      expect(prompt).toContain('PROJECT-GUIDANCE-MARKER');
+      expect(prompt).toContain('GROK-WORKSPACE-GUIDANCE');
+      expect(prompt).toContain('GROK-INTERMEDIATE-GUIDANCE');
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  // Windows without symlink privilege cannot create one: report a visible skip.
+  const canSymlink = ((): boolean => {
+    const probe = mkdtempSync(join(tmpdir(), 'ptah-grok-symlink-probe-'));
+    try {
+      writeFileSync(join(probe, 'target'), '');
+      symlinkSync(join(probe, 'target'), join(probe, 'link'), 'file');
+      return true;
+    } catch {
+      return false;
+    } finally {
+      rmSync(probe, { recursive: true, force: true });
+    }
+  })();
+
+  (canSymlink ? it : it.skip)('does not follow an AGENTS.md symlink into a file outside the workspace', async () => {
+    const outside = mkdtempSync(join(tmpdir(), 'ptah-grok-outside-'));
+    const cwd = mkdtempSync(join(tmpdir(), 'ptah-grok-guidance-'));
+    try {
+      mkdirSync(join(cwd, '.ptah'));
+      writeFileSync(join(outside, 'secret.md'), 'OUTSIDE-SECRET-MARKER');
+      symlinkSync(join(outside, 'secret.md'), join(cwd, 'AGENTS.md'), 'file');
+      const h = start({ profile: { vendor: 'grok' }, options: { workingDirectory: cwd } });
+      await expect(h.handle.done).resolves.toBe(0);
+      const prompt = promptText(sent(h.agent, 'session/prompt')[0]);
+      expect(prompt).not.toContain('OUTSIDE-SECRET-MARKER');
+      expect(prompt).toContain('PROJECT-GUIDANCE-MARKER');
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('reads no more than the 16 KiB guidance budget from an oversized AGENTS.md', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'ptah-grok-guidance-'));
+    try {
+      mkdirSync(join(cwd, '.ptah'));
+      writeFileSync(
+        join(cwd, 'AGENTS.md'),
+        `GROK-HEAD-MARKER${'x'.repeat(64 * 1024)}GROK-TAIL-MARKER`,
+      );
+      const h = start({ profile: { vendor: 'grok' }, options: { workingDirectory: cwd } });
+      await expect(h.handle.done).resolves.toBe(0);
+      const prompt = promptText(sent(h.agent, 'session/prompt')[0]);
+      expect(prompt).toContain('GROK-HEAD-MARKER');
+      expect(prompt).not.toContain('GROK-TAIL-MARKER');
+      expect(prompt).not.toContain('x'.repeat(16_385));
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the nearest AGENTS.md when a large root file fills the budget', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'ptah-grok-guidance-'));
+    try {
+      mkdirSync(join(cwd, '.ptah'));
+      mkdirSync(join(cwd, 'pkg'));
+      writeFileSync(join(cwd, 'AGENTS.md'), `GROK-ROOT-HEAD${'r'.repeat(32 * 1024)}`);
+      writeFileSync(join(cwd, 'pkg', 'AGENTS.md'), 'GROK-NEAREST-GUIDANCE');
+      const h = start({
+        profile: { vendor: 'grok' },
+        options: { workingDirectory: join(cwd, 'pkg') },
+      });
+      await expect(h.handle.done).resolves.toBe(0);
+      const prompt = promptText(sent(h.agent, 'session/prompt')[0]);
+      expect(prompt).toContain('GROK-NEAREST-GUIDANCE');
+      expect(prompt).toContain('GROK-ROOT-HEAD');
+      // General guidance still comes before the specific one.
+      expect(prompt.indexOf('GROK-ROOT-HEAD')).toBeLessThan(prompt.indexOf('GROK-NEAREST-GUIDANCE'));
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
 
   it('omits project guidance and the role only when agy restored the session (round 4)', async () => {
     const h = start({ options: { resumeSessionId: 'old-session', role: ROLE } });
@@ -2063,7 +2224,7 @@ describe('createProviderSessionLaneHandle — Grok live usage', () => {
 
   it('streams the p1 model calls as message increments whose sum is the turn total, with no double count', async () => {
     const h = start({
-      profile: { extensions: grokAcpProfile.extensions },
+      profile: { vendor: 'grok', extensions: grokAcpProfile.extensions },
       script: (agent) =>
         agent.handle('session/prompt', async (params, fake) => {
           for (const notification of vendorNotifications) {
@@ -2092,15 +2253,37 @@ describe('createProviderSessionLaneHandle — Grok live usage', () => {
     const card = (key: 'inputTokens' | 'outputTokens') =>
       steps.reduce((sum, step) => sum + (step.increment[key] ?? 0), 0);
     expect(steps.slice(0, 3).map((step) => step.turnTotal)).toMatchObject([
-      { inputTokens: 18267, outputTokens: 168 },
-      { inputTokens: 43359, outputTokens: 395 },
-      { inputTokens: 69024, outputTokens: 473 },
+      { inputTokens: 16603, outputTokens: 168 },
+      { inputTokens: 23263, outputTokens: 395 },
+      { inputTokens: 23840, outputTokens: 473 },
     ]);
     // The turn-end total corrects nothing: the per-call sums already equal it.
     expect(steps[3]?.increment).toMatchObject({ inputTokens: 0, outputTokens: 0 });
-    expect(card('inputTokens')).toBe(69024);
+    expect(card('inputTokens')).toBe(23840);
     expect(card('outputTokens')).toBe(473);
-    expect(steps[3]?.turnTotal).toMatchObject({ inputTokens: 69024, outputTokens: 473 });
+    expect(steps[3]?.turnTotal).toMatchObject({
+      inputTokens: 23840, outputTokens: 473, cacheReadTokens: 45184, cacheWriteTokens: 0, costUsd: 0.07311,
+    });
+  });
+});
+
+describe('isSameFile (guidance lstat/open swap check)', () => {
+  const file = { dev: 1, ino: 42, size: 10, mtimeMs: 1000 };
+
+  it('accepts the same device and inode', () => {
+    expect(isSameFile(file, { ...file, size: 11, mtimeMs: 2000 })).toBe(true);
+  });
+
+  it('rejects a file swapped in after lstat (different inode or device)', () => {
+    expect(isSameFile(file, { ...file, ino: 43 })).toBe(false);
+    expect(isSameFile(file, { ...file, dev: 2 })).toBe(false);
+  });
+
+  it('falls back to size and mtime when the file system reports inode 0', () => {
+    const noIno = { dev: 1, ino: 0, size: 10, mtimeMs: 1000 };
+    expect(isSameFile(noIno, { ...noIno })).toBe(true);
+    expect(isSameFile(noIno, { ...noIno, size: 99 })).toBe(false);
+    expect(isSameFile(noIno, { ...noIno, mtimeMs: 2000 })).toBe(false);
   });
 });
 

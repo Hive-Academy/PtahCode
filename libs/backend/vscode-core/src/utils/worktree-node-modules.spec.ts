@@ -9,6 +9,7 @@ import {
   unlinkWorktreeNodeModules,
 } from './worktree-node-modules';
 import { readPendingWorktreeCheckout } from './worktree-mutation';
+import { isWorktreeBeingRemoved, knownWorktreeOwner, worktreeRemovalEpoch } from './worktree-registration';
 import type { GitWriteRunner } from '../services/git/git-write-lock';
 
 let root: string;
@@ -157,12 +158,15 @@ it('leaves the managed dependency link intact when the checkout is dirty', async
 });
 
 it('allows unforced removal when only the verified dependency link is untracked', async () => {
+  const before = worktreeRemovalEpoch();
   await fs.mkdir(source);
   await linkWorktreeNodeModules(root, child, run);
   const clean: GitWriteRunner = async (args, cwd, options) => {
     if (args[0] === 'rev-parse') return { stdout: root, stderr: '', exitCode: 0 };
     if (args[0] === 'status') return { stdout: '?? node_modules\0', stderr: '', exitCode: 0 };
     if (args[1] === 'remove') {
+      expect(isWorktreeBeingRemoved(child)).toBe(true);
+      expect(worktreeRemovalEpoch()).toBeGreaterThan(before);
       await expect(fs.lstat(leaf)).rejects.toMatchObject({ code: 'ENOENT' });
       return { stdout: '', stderr: '', exitCode: 0 };
     }
@@ -170,6 +174,9 @@ it('allows unforced removal when only the verified dependency link is untracked'
   };
   await expect(removeManagedWorktree(root, child, false, clean))
     .resolves.toMatchObject({ status: 'removed' });
+  expect(isWorktreeBeingRemoved(child)).toBe(false);
+  expect(worktreeRemovalEpoch()).toBe(before + 2);
+  expect(knownWorktreeOwner(child)).toBe(root);
 });
 
 it.each([
@@ -209,4 +216,36 @@ it.each([
     .rejects.toThrow(selected ? 'stop after recording checkout' : 'Multiple remotes track branch');
   expect(remoteRunner.mock.calls.some(([args]) => args[1] === 'add'))
     .toBe(Boolean(selected));
+});
+
+it.each([
+  { label: 'default HEAD', startPoint: undefined, verified: 'HEAD' },
+  { label: 'explicit start point', startPoint: 'b'.repeat(40), verified: 'b'.repeat(40) },
+])('creates a new branch from the $label', async ({ startPoint, verified }) => {
+  const target = path.join(root, 'hygiene');
+  const sha = startPoint ?? 'c'.repeat(40);
+  const ok = (stdout: string) => ({ stdout, stderr: '', exitCode: 0 });
+  const verifiedRefs: string[] = [];
+  const branchRunner = jest.fn<ReturnType<GitWriteRunner>, Parameters<GitWriteRunner>>(async (args) => {
+    if (args[1] === '--git-common-dir') return ok(root);
+    if (args[1] === '--verify') {
+      verifiedRefs.push(args[3]);
+      return ok(sha);
+    }
+    if (args[1] === 'add') {
+      expect(args).toEqual([
+        'worktree', 'add', '-b', 'chore/x', '--end-of-options', target, sha,
+      ]);
+      await expect(readPendingWorktreeCheckout(root, target))
+        .resolves.toMatchObject({ baseSha: sha, branch: 'chore/x' });
+      return { stdout: '', stderr: 'stop after recording checkout', exitCode: 1 };
+    }
+    return run(args, root);
+  });
+  await expect(
+    startPoint === undefined
+      ? addManagedWorktree(root, target, 'chore/x', true, branchRunner)
+      : addManagedWorktree(root, target, 'chore/x', true, branchRunner, { startPoint }),
+  ).rejects.toThrow('stop after recording checkout');
+  expect(verifiedRefs).toEqual([verified]);
 });

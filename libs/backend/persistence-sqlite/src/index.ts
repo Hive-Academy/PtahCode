@@ -104,6 +104,7 @@ export type {
   WalFileStat,
 } from './lib/wal-checkpoint/wal-checkpoint-scheduler';
 export type { WalAutoCheckpointOutcome } from './lib/wal-checkpoint/wal-checkpoint-state';
+export { applyWalAutoCheckpointPragma } from './lib/wal-checkpoint/wal-autocheckpoint-pragma';
 export type {
   ISqliteExclusiveAccess,
   SqliteExclusiveAccessLease,
@@ -121,22 +122,36 @@ export type { PersistenceDIToken } from './lib/di/tokens';
 export { registerPersistenceSqliteServices } from './lib/di/register';
 
 export { SessionStoreDatabase } from './lib/session-store/session-store-database';
+export type { SessionStoreLogger } from './lib/session-store-logger';
 export { SqliteSessionRecordRepository } from './lib/session-store/sqlite-session-record-repository';
 export { SqliteHostRunLeaseRepository } from './lib/session-store/sqlite-host-run-lease-repository';
 export {
   SessionStatsRepository,
   ANALYTICS_VALUATION_LIMIT,
+  REPOSITORY_WORKTREE_LIMIT,
   type AnalyticsUsageOverride,
+  type WorkspaceGrokTurnMatch,
+  type GrokReplayCostEvidence,
+  type GrokReplayCostRow,
+  type RepositoryUsageTotals,
+  type RepositoryWorktreeTotals,
+  type RepositoryWorktreeUsage,
   sessionUsageContributionSchema,
   usageExecutorTypeSchema,
   usagePhaseKindSchema,
 } from './lib/session-store/session-stats-repository';
+export { worktreePathKey } from './lib/session-store/worktree-path-key';
 export { SqliteSessionUsageSink } from './lib/session-store/sqlite-session-usage-sink';
 export { SqliteUsageCursorRepository } from './lib/session-store/usage-cursor-repository';
 export type {
   UsageSourceCursor,
   UsageCursorRepository,
 } from './lib/session-store/usage-cursor-repository';
+export type {
+  UsageImportState,
+  UsageImportStatus,
+  UsageImportStatusPatch,
+} from './lib/session-store/usage-import-status';
 export type {
   SessionUsageContribution,
   UsageExecutorType,

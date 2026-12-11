@@ -51,7 +51,10 @@ export class StopHookHandler {
                   sessionId,
                 );
                 const resolvedCwd = resolveHookCwd(input.cwd, cwd);
-                const backgroundTasks = input.background_tasks ?? [];
+                // The SDK's hook summary type does not declare ambient.
+                const backgroundTasks = (input.background_tasks ?? []).filter(
+                  (task) => !('ambient' in task && task.ambient === true),
+                );
                 const sessionCrons = input.session_crons ?? [];
                 // Only the stream's result carries the SDK's terminal reason.
                 const terminalReason = null;

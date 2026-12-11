@@ -1,3 +1,5 @@
+import { normalizeMarkdownStructure } from './spoken-text';
+
 const ABBREVIATIONS = new Set([
   'mr',
   'mrs',
@@ -10,9 +12,9 @@ const ABBREVIATIONS = new Set([
   'etc',
 ]);
 
+/** Markdown-free caption and speech text; list, table and link structure reads as prose. */
 export function stripMarkdown(text: string): string {
-  return text
-    .replace(/```[\s\S]*?```/g, ' ')
+  return normalizeMarkdownStructure(text.replace(/```[\s\S]*?```/g, ' '))
     .replace(/`([^`]*)`/g, '$1')
     .replace(/^#{1,6}\s+/gm, '')
     .replace(

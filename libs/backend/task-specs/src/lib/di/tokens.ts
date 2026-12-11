@@ -28,6 +28,14 @@ export const TASK_SPECS_TOKENS = {
   /** TaskIndexService — lazy start + watcher + debounce (Batch B). */
   TASK_INDEX_SERVICE: Symbol.for('TaskSpecsIndexService'),
   TASK_DIGEST: Symbol.for('TaskSpecsDigest'),
+  /** TaskLinkResolver — where a session's linked task folder lives (S1). */
+  TASK_LINK_RESOLVER: Symbol.for('TaskSpecsTaskLinkResolver'),
+  /** TaskHygieneBatchService — doctor batch plan/apply/undo (TASK_2026_2412 0c). Never automatic. */
+  TASK_HYGIENE_BATCH: Symbol.for('TaskSpecsHygieneBatch'),
+  /** GitMergedEvidenceService — read-only merged evidence from git history (0b/0d). */
+  GIT_MERGED_EVIDENCE: Symbol.for('TaskSpecsGitMergedEvidence'),
+  /** SiblingTaskReader — board rows for tasks held only by sibling worktrees (0f). Read-only, index-free. */
+  SIBLING_TASK_READER: Symbol.for('TaskSpecsSiblingTaskReader'),
 } as const;
 
 export type TaskSpecsDIToken = keyof typeof TASK_SPECS_TOKENS;

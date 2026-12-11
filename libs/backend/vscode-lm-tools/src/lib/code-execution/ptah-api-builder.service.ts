@@ -21,11 +21,14 @@
  * - ast: tree-sitter based code analysis
  */
 
+import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { parentLanePermission } from './parent-lane-permission';
+import { assertCreatedSkillProjection } from './namespace-builders/created-skill-projection';
 import { injectable, inject, type DependencyContainer } from 'tsyringe';
 import type { AgentMessageCoordinator } from '@ptah-extension/cli-agent-runtime';
+import type { IUserLayerRefresher } from '@ptah-extension/harness-sync';
 import { TOKENS, Logger, FileSystemManager } from '@ptah-extension/vscode-core';
 import type { WebviewManager } from '@ptah-extension/vscode-core';
 import type {
@@ -43,6 +46,8 @@ import type { CodeSymbolIndexer } from '@ptah-extension/workspace-intelligence';
 import { CODE_SYMBOL_INDEXER } from '@ptah-extension/workspace-intelligence';
 import {
   PLATFORM_TOKENS,
+  isPathWithinRoots,
+  normalizeWorkspaceRoot,
   type LiveChatSessionResolver,
 } from '@ptah-extension/platform-core';
 import type {
@@ -161,6 +166,7 @@ import { adaptOutcomeLogger } from './mcp-core/tools/outcome-report.handler';
 import {
   LANE_OUTCOME_PIPELINE,
   LANE_OUTCOME_TOKENS,
+  type LaneOutcomeReader,
   type LaneOutcomeStore,
   type OutcomeWritePipeline,
 } from '@ptah-extension/lane-outcomes';
@@ -183,6 +189,8 @@ import {
  * @warning Keep Symbol.for() string value in sync with the canonical definition
  */
 const SDK_SESSION_LIFECYCLE_MANAGER = Symbol.for('SdkSessionLifecycleManager');
+/** Canonical token is SDK_TOKENS.SDK_SESSION_METADATA_STORE; kept local to avoid a cycle. */
+const SDK_SESSION_METADATA_STORE = Symbol.for('SdkSessionMetadataStore');
 /** Canonical token is SDK_TOKENS.CODEX_CHAT_ADAPTER; kept local to avoid a cycle. */
 const CODEX_CHAT_ADAPTER = Symbol.for('CodexChatAdapter');
 /** Canonical token is SDK_TOKENS.PROVIDER_SESSION_CHAT_ADAPTER; kept local to avoid a cycle. */
@@ -236,6 +244,18 @@ const SDK_PLUGIN_LOADER = Symbol.for('SdkPluginLoader');
  * `libs/backend/harness-sync/src/lib/di/tokens.ts`.
  */
 const HARNESS_SYNC_RECONCILER = Symbol.for('HarnessSyncReconciler');
+
+/**
+ * `HARNESS_SYNC_TOKENS.USER_LAYER_REFRESHER`, declared locally like the
+ * reconciler token above. A created skill reaches the reconciler's desired
+ * state (`~/.ptah/user`) only after this refresh mirrors its plugin.
+ *
+ * @warning Keep the `Symbol.for()` string in sync with
+ * `libs/backend/harness-sync/src/lib/di/tokens.ts`.
+ */
+const HARNESS_SYNC_USER_LAYER_REFRESHER = Symbol.for(
+  'HarnessSyncUserLayerRefresher',
+);
 
 /**
  * Duplicated from MEMORY_TOKENS.MEMORY_SEARCH to avoid circular dependency
@@ -624,6 +644,10 @@ export class PtahAPIBuilder {
     private readonly providerSessionChatSessions?: NativeChatSessionReader | null,
     @inject(TASK_SPECS_TOKENS.TASK_STATUS_TRANSITION_REGISTRY, { isOptional: true })
     private readonly taskTransitions?: TaskStatusTransitionRegistry,
+    @inject(SDK_SESSION_METADATA_STORE, { isOptional: true })
+    private readonly sessionMetadata?: {
+      get(sessionId: string): Promise<{ workspaceId?: string } | null>;
+    },
   ) {
     diagnosticsCacheInvalidator.start();
     this.logger.info('PtahAPIBuilder initialized with 23 namespaces');
@@ -788,6 +812,26 @@ export class PtahAPIBuilder {
           getRouteRecordReader: () => resolveRouteDecideService(this.container),
           resolveModel: (...args) => this.container?.resolve(AgentSpawnEnvironment).resolveModel(...args).model,
           getWorkspaceRoot: () => this.getWorkspaceRoot(),
+          // No `os.homedir()` fallback, unlike `getWorkspaceRoot` above —
+          // matches `resolveLaneOutcomeReader()`'s own root below, so local
+          // limit evidence scopes stop records and outcome rows the same way.
+          getScopedWorkspaceRoot: () => this.resolveSessionWorkspaceRoot(),
+          // Same key and default as the router's `LaneHealthBreakerSetting`:
+          // only an explicit `false` turns the breaker off.
+          isHealthBreakerEnabled: () => {
+            try {
+              return (
+                this.workspaceProvider.getConfiguration<unknown>(
+                  'ptah',
+                  'agentOrchestration.laneHealthBreaker',
+                ) !== false
+              );
+            } catch {
+              // degradation-audit: optional-capability - unreadable settings keep the
+              // breaker at its default (on), the same as the router.
+              return true;
+            }
+          },
           resolveSessionId: (tabIdOrSessionId: string) => {
             try {
               if (this.liveChatSessions) {
@@ -887,6 +931,7 @@ export class PtahAPIBuilder {
           getLaneLimits: this.laneLimitLookup?.lookup.bind(
             this.laneLimitLookup,
           ),
+          getLaneOutcomeReader: () => this.resolveLaneOutcomeReader(),
           getDisabledClis: () => {
             return (
               this.workspaceProvider.getConfiguration<string[]>(
@@ -936,6 +981,20 @@ export class PtahAPIBuilder {
                 code: 'chat-runtime-unavailable',
                 reason: 'session spawner unavailable',
               },
+            isNamedAccountParent: async () => {
+              try {
+                return (
+                  (await this.resolveSessionSpawner()?.isNamedAccountParent?.(
+                    this.resolveChildSessionCallerId(),
+                    getWorkspaceRootLazy(),
+                  )) ?? false
+                );
+              } catch {
+                // degradation-audit: optional-capability — unknown is the
+                // same risk as named: a card with no model always starts.
+                return true;
+              }
+            },
           },
           container: this.container,
           hasIDECapabilities: this.ideCapabilities !== undefined,
@@ -1003,9 +1062,12 @@ export class PtahAPIBuilder {
         buildTasksNamespace({
           getWriter: () => this.taskWriter,
           onStatusTransition: (event) => this.taskTransitions?.notify(event),
+          onTaskCreated: (event) => this.linkTaskForCaller(event),
           getIndex: () => this.taskIndex,
           getWorkspaceRoot: () => this.getWorkspaceRoot(),
           getEndHookReader: () => this.taskEndRunReader,
+          getSessionWorktree: (callerSessionId) =>
+            this.resolveCallerWorktreePath(callerSessionId),
           getCloseOutService: () => this.taskCloseOutService,
           getRepoId: () =>
             this.taskEndDetector?.cachedRepoId(this.getWorkspaceRoot()) ?? null,
@@ -1078,6 +1140,27 @@ export class PtahAPIBuilder {
           getWorkspaceRoot: () => this.getWorkspaceRoot(),
           // Same root source as `getPluginPaths`: never the home fallback.
           getPolicyWorkspaceRoot: () => this.resolveSessionWorkspaceRoot(),
+          reconcileCreatedSkill: async (workspaceRoot, skillId, sourceDir) => {
+            if (!this.harnessReconciler) {
+              throw new Error('Harness reconciliation is unavailable on this host');
+            }
+            // Same order as HarnessPropagationService: refresh the user layer
+            // (the reconciler's desired state) so it holds the new plugin,
+            // then reconcile. A refresher never rejects; 'failed' or
+            // 'skipped' leaves the projection assertion to report the gap.
+            if (this.container?.isRegistered(HARNESS_SYNC_USER_LAYER_REFRESHER, true)) {
+              await this.container
+                .resolve<IUserLayerRefresher>(HARNESS_SYNC_USER_LAYER_REFRESHER)
+                .refresh(workspaceRoot);
+            }
+            const health = await this.harnessReconciler.reconcile(workspaceRoot, {
+              mode: 'full',
+              reason: 'harness:create-skill',
+            });
+            // Checks health.workspaceRoot: reconcile normalizes a nested cwd
+            // to the repo root and writes there.
+            assertCreatedSkillProjection(health, skillId, sourceDir);
+          },
           getCallerSdkSessionId: () => this.resolveCallerLiveSessionId(),
           getProposingTurnStartedAt: (sessionId, workspaceRoot) => {
             if (!workspaceRoot) {
@@ -1295,8 +1378,12 @@ export class PtahAPIBuilder {
     }
   }
 
-  /** Resolve the authenticated caller to a canonical id for recorders. */
   private resolveCallerLiveSessionId(): string | undefined {
+    return this.resolveCallerLiveSession()?.sessionId;
+  }
+
+  /** Resolve the authenticated caller and retain the host's workspace attribution. */
+  private resolveCallerLiveSession(): { sessionId: string; workspaceRoot?: string } | undefined {
     const callerId = getCallerSessionId();
     if (!callerId) {
       return undefined;
@@ -1306,15 +1393,19 @@ export class PtahAPIBuilder {
       if (this.liveChatSessions) {
         const result = this.liveChatSessions.resolve(callerId);
         if (result.kind === 'resolved') {
-          if (!result.session.sessionIdIsProvisional) return result.session.sessionId;
+          if (!result.session.sessionIdIsProvisional) return result.session;
           this.logger.debug(`[PtahAPIBuilder] MCP caller ${callerId} is awaiting a session id`);
           return undefined;
         }
         this.logger.debug(`[PtahAPIBuilder] MCP caller ${callerId} is ${result.kind}`);
         return undefined;
       }
+      const sdk = this.sdkSessionLifecycleManager;
+      const sdkSessionId = sdk?.find(callerId)?.realSessionId;
+      if (sdk && sdkSessionId) {
+        return { sessionId: sdkSessionId, workspaceRoot: sdk.getSessionWorkspace(callerId) };
+      }
       realSessionId =
-        this.sdkSessionLifecycleManager?.find(callerId)?.realSessionId ??
         this.codexChatSessions?.resolveLiveSessionId?.(callerId) ??
         this.providerSessionChatSessions?.resolveLiveSessionId?.(callerId) ??
         undefined;
@@ -1333,7 +1424,7 @@ export class PtahAPIBuilder {
       );
       return undefined;
     }
-    return realSessionId;
+    return { sessionId: realSessionId };
   }
 
   /**
@@ -1343,6 +1434,117 @@ export class PtahAPIBuilder {
    * contract is never-throw, and a faulty recorder is logged here so the git
    * namespace can keep reporting the add as the success it was.
    */
+  /**
+   * Link a newly created task to the session that created it
+   * (TASK_2026_2415). Resolves the caller's own canonical session id and
+   * workspace root rather than trusting the raw event fields, which can be a
+   * worktree path (`ptah_task_create({ worktreePath })`) or a webview tab
+   * id that `SessionOrganizationStore` does not key rows by. When an
+   * explicit `worktreePath` was requested, only link if it matches the
+   * caller's own registered worktree — otherwise a session in one worktree
+   * could link a task created inside a different one. Never throws: a link
+   * failure must not turn an already-committed task creation into an error.
+   */
+  private linkTaskForCaller(event: {
+    taskId: string;
+    worktreePath?: string;
+  }): void {
+    try {
+      const liveSessionId = this.resolveCallerLiveSessionId();
+      if (!liveSessionId) return;
+      const sessionRoot = this.resolveSessionWorkspaceRoot();
+      if (!sessionRoot) return;
+      const callerWorktreePath = this.taskSessionStore?.getOrganization(
+        normalizeWorkspaceRoot(sessionRoot),
+        liveSessionId,
+      )?.worktreePath;
+      if (!callerWorktreePath) return;
+      if (
+        event.worktreePath &&
+        this.canonicalWorktreePath(callerWorktreePath) !==
+          this.canonicalWorktreePath(event.worktreePath)
+      ) {
+        return;
+      }
+      this.sessionOrganizationRecorder?.linkTask({
+        sessionId: liveSessionId,
+        workspaceRootHint: sessionRoot,
+        taskId: event.taskId,
+        role: 'primary',
+        source: 'agent',
+      });
+    } catch (error: unknown) {
+      this.logger.debug(
+        `[PtahAPIBuilder] Task-creation session link failed for task ${event.taskId}`,
+        error,
+      );
+    }
+  }
+
+  /**
+   * The worktree the calling session is linked to, for the tasks namespace's
+   * D15 default-root guard (0f.7). Uses the authenticated caller's canonical
+   * session id and verifies the persisted organization partition against the
+   * host-attributed workspace. An unbound store, a caller without a session
+   * identity, or a confirmed absent link leaves the guard inactive. Failed
+   * attribution or lookup throws so the guard requires an explicit worktree path.
+   */
+  private async resolveCallerWorktreePath(
+    callerSessionId: string | undefined,
+  ): Promise<string | null> {
+    const store = this.taskSessionStore;
+    if (!store) return null;
+    if (!getCallerSessionId() && !callerSessionId?.trim()) return null;
+    try {
+      const session = this.resolveCallerLiveSession();
+      if (!session?.sessionId) throw new Error('Could not attribute the caller to a live session');
+      if (!session.workspaceRoot?.trim()) {
+        throw new Error('Could not resolve the caller session workspace');
+      }
+      const metadata = await this.sessionMetadata?.get(session.sessionId);
+      const persistedRoot = metadata?.workspaceId;
+      if (
+        !persistedRoot?.trim() ||
+        this.canonicalWorktreePath(persistedRoot) !==
+          this.canonicalWorktreePath(session.workspaceRoot)
+      ) {
+        throw new Error('Could not verify the caller session organization partition');
+      }
+      // The writer keys by the persisted spelling, even when the live runtime
+      // supplies an equivalent Windows path with different directory casing.
+      return (
+        store.getOrganization(normalizeWorkspaceRoot(persistedRoot), session.sessionId)
+          ?.worktreePath ?? null
+      );
+    } catch (error: unknown) {
+      this.logger.debug(
+        '[PtahAPIBuilder] Caller worktree lookup for the task guard failed',
+        error,
+      );
+      throw error;
+    }
+  }
+
+  /**
+   * Canonicalize paths for caller workspace and worktree identity checks.
+   * `normalizeWorkspaceRoot` only lower-cases the drive letter, so on Windows
+   * a worktree path differing from the registered one purely in
+   * directory-name case (or via a symlink/junction) would wrongly compare as
+   * different and the task would be created unlinked. `realpathSync.native`
+   * resolves both; `path.resolve` is the fallback when the path does not
+   * exist on disk yet (same shape as `tasks.ready`'s own canonicalization).
+   */
+  private canonicalWorktreePath(value: string): string {
+    let resolved: string;
+    try {
+      resolved = fs.realpathSync.native(value);
+    } catch {
+      resolved = (process.platform === 'win32' ? path.win32 : path).resolve(value);
+    }
+    resolved = resolved.replace(/[\\/]+$/, '');
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  }
+
   private recordWorktreeForCaller(record: CallerWorktreeRecord): void {
     const recorder = this.sessionOrganizationRecorder;
     if (!recorder) {
@@ -1458,6 +1660,54 @@ export class PtahAPIBuilder {
     const container = this.container;
     if (!container?.isRegistered(token, true)) return undefined;
     return container.resolve<ISessionHandoff>(token);
+  }
+
+  /**
+   * The lane outcome reader for `ptah.agent.limits` evidence
+   * (TASK_2026_2405), resolved on the call like the outcome-report
+   * collaborators below; `undefined` when lane-outcomes is not registered.
+   * Reads the calling session's workspace, not the global active folder, and
+   * rejects on a store failure so the evidence is marked unavailable instead
+   * of an empty window (PR #1680 review).
+   */
+  private resolveLaneOutcomeReader():
+    | Pick<LaneOutcomeReader, 'recentOutcomes'>
+    | undefined {
+    const container = this.container;
+    if (!container?.isRegistered(LANE_OUTCOME_TOKENS.READER, true)) {
+      return undefined;
+    }
+    const reader = container.resolve<LaneOutcomeReader>(
+      LANE_OUTCOME_TOKENS.READER,
+    );
+    const workspaceRoot = this.resolveSessionWorkspaceRoot();
+    // A caller-declared root is caller input: read outcomes under it only
+    // when it lies inside an open folder, so a stale or `/` root cannot
+    // widen or redirect the read (PR #1680 review). The rejection marks the
+    // evidence unavailable. A relative root is refused too: containment
+    // resolves it against cwd, but the outcome key builder rewrites `\` to `/`
+    // without resolving, so on POSIX the two would read `x\..\..\o` differently
+    // (TASK_2026_2424).
+    const declared = getCallerWorkspaceRoot();
+    const refused =
+      declared !== undefined &&
+      declared !== '' &&
+      (!path.isAbsolute(declared) ||
+        !isPathWithinRoots(
+          declared,
+          this.workspaceProvider.getWorkspaceFolders(),
+        ));
+    return {
+      recentOutcomes: (laneId, window) =>
+        refused
+          ? Promise.reject(
+              new Error('caller workspace is not an open folder'),
+            )
+          : reader.laneEvidenceOutcomes(laneId, {
+              sinceMs: window.sinceMs,
+              ...(workspaceRoot !== undefined && { workspaceRoot }),
+            }),
+    };
   }
 
   /**

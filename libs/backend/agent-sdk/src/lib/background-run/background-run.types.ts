@@ -57,6 +57,8 @@ export interface BackgroundRunTarget {
   readonly providerId: string;
   readonly model: string;
   readonly modelSource: 'pinned' | 'tier' | 'workspace' | 'runtime-default';
+  /** A requested model the catalogue did not offer, replaced by `model`. */
+  readonly rejectedModel?: string;
   readonly authSource: 'pinned' | 'inherited-workspace' | 'inherited-active' | 'fallback-active';
   readonly scope: ProviderTierScope;
   /** SDK dispatch only. */

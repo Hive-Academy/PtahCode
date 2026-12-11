@@ -100,8 +100,8 @@ describe('compactSessionMetrics', () => {
     });
     expect(metrics[1].value).toBe('≥123.4k');
     expect(metrics[1].ariaLabel).toContain('at least 123,456 tokens');
-    expect(metrics[2].value).toBe('≥ ~$19');
-    expect(metrics[2].ariaLabel).toContain('at least about $19.98');
+    expect(metrics[2].value).toBe('≥ ~$19.99');
+    expect(metrics[2].ariaLabel).toContain('at least about $19.99');
     expect(metrics[2].ariaLabel).toContain('A restored lane reported no usage');
   });
 

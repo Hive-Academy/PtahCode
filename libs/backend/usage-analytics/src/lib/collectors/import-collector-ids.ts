@@ -1,0 +1,15 @@
+/**
+ * The one collector-id → provider-id table, so status rows and summary rows agree. `usage_import_status.source_id`
+ * stores the collector id; every emitted `UsageSourceStatus.sourceId` is the provider id.
+ * Each import collector types its `sourceId` as an `ImportCollectorId`, so a collector
+ * without a row here fails typecheck.
+ */
+export const IMPORT_STATUS_PROVIDER_IDS = {
+  'grok-updates': 'grok',
+  'kimi-wire': 'kimi-cli',
+  'opencode-db': 'opencode',
+  'antigravity-transcript': 'antigravity',
+} as const;
+
+export type ImportCollectorId = keyof typeof IMPORT_STATUS_PROVIDER_IDS;
+export type ImportProviderId = (typeof IMPORT_STATUS_PROVIDER_IDS)[ImportCollectorId];

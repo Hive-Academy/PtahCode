@@ -70,7 +70,7 @@ function harness(port: IContextUsagePort | null = null) {
       }),
     } as unknown as SdkQueryOptionsBuilder,
     {} as SdkMessageFactory,
-    {} as AuthEnv,
+    (): AuthEnv => ({}),
     {
       invokeWithLoadedQuery: jest.fn().mockReturnValue({ sdkQuery }),
     } as unknown as SdkQueryRunner,

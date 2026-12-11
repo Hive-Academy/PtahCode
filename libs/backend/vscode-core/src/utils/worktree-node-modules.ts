@@ -15,6 +15,7 @@ import {
   worktreePathKey,
 } from './worktree-mutation';
 import type { GitWriteRunner } from '../services/git/git-write-lock';
+import { beginWorktreeRemoval } from './worktree-registration';
 
 export type WorktreeNodeModulesState =
   | { readonly status: 'linked'; readonly linkPath: string }
@@ -209,10 +210,13 @@ async function resolveCheckoutBase(
   branch: string,
   createBranch: boolean,
   run: GitWriteRunner,
+  startPoint?: string,
 ): Promise<{ baseSha: string; trackingRef?: string }> {
   const verify = (ref: string) =>
     run(['rev-parse', '--verify', '--end-of-options', ref], root);
-  const base = await verify(createBranch ? 'HEAD' : `refs/heads/${branch}`);
+  const base = await verify(
+    createBranch ? (startPoint ?? 'HEAD') : `refs/heads/${branch}`,
+  );
   if (base.exitCode === 0 && base.stdout.trim()) {
     return { baseSha: base.stdout.trim() };
   }
@@ -264,12 +268,22 @@ async function resolveCheckoutBase(
   throw resolutionError();
 }
 
+/** Optional checkout settings for {@link addManagedWorktree}. */
+export interface AddManagedWorktreeOptions {
+  /**
+   * Commit the new branch starts from. Used only when `createBranch` is true;
+   * the default is the current `HEAD` of `root`.
+   */
+  readonly startPoint?: string;
+}
+
 export async function addManagedWorktree(
   root: string,
   worktreePath: string,
   branch: string,
   createBranch: boolean,
   run: GitWriteRunner = execGit,
+  options: AddManagedWorktreeOptions = {},
 ): Promise<WorktreeNodeModulesState> {
   return withWorktreeMutationLease(
     root,
@@ -297,7 +311,13 @@ export async function addManagedWorktree(
         });
         if (target && !target.isDirectory())
           throw new Error(`Worktree path is not a directory: ${worktreePath}`);
-        const { baseSha, trackingRef } = await resolveCheckoutBase(root, branch, createBranch, run);
+        const { baseSha, trackingRef } = await resolveCheckoutBase(
+          root,
+          branch,
+          createBranch,
+          run,
+          options.startPoint,
+        );
         const checkout = {
           root,
           worktreePath,
@@ -417,11 +437,16 @@ export async function removeManagedWorktree(
         const checked = await inspectWorktreeNodeModules(root, target, run);
         if (checked.status !== 'absent')
           throw new Error(`Dependency link reappeared at ${checked.linkPath}`);
-        const result = await run(args, root, {
-          timeoutMs: WORKTREE_GIT_TIMEOUT_MS,
-        });
-        if (result.exitCode !== 0)
-          throw new Error(result.stderr.trim() || 'Failed to remove worktree');
+        const finishRemoval = beginWorktreeRemoval(await fs.realpath(target).catch(() => target), entries[0].path);
+        try {
+          const result = await run(args, root, {
+            timeoutMs: WORKTREE_GIT_TIMEOUT_MS,
+          });
+          if (result.exitCode !== 0)
+            throw new Error(result.stderr.trim() || 'Failed to remove worktree');
+        } finally {
+          finishRemoval();
+        }
       } catch (error) {
         if (link.status !== 'removed') throw error;
         const detail = error instanceof Error ? error.message : String(error);

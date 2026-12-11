@@ -11,6 +11,7 @@
  */
 
 import 'reflect-metadata';
+import { fakeProviderEnvResolver } from '../auth/testing/fake-provider-env-resolver';
 
 import { spawnSync } from 'child_process';
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'fs';
@@ -252,7 +253,7 @@ function makeBuilder(
     new CompactionConfigProvider(config, logger),
     noopHooks,
     noopHooks,
-    {} as AuthEnv,
+    fakeProviderEnvResolver({} as AuthEnv),
     {
       resolveModelId: jest.fn().mockImplementation((m: string) => m),
       hasCachedModels: jest.fn().mockReturnValue(false),

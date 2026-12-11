@@ -150,7 +150,11 @@ import type {
   SessionOrganizationService,
   StoredOrganization,
 } from '@ptah-extension/session-organization';
-import type { TaskIndexService } from '@ptah-extension/task-specs';
+import {
+  TaskLinkResolver,
+  type ITaskFolderVisibility,
+  type TaskIndexService,
+} from '@ptah-extension/task-specs';
 import type {
   ParentSessionPurge,
   ParentSessionPurgeOutcome,
@@ -419,6 +423,7 @@ function makeHarness(
     transcriptLines?: string[];
     webviewManager?: { broadcastMessage: jest.Mock };
     providerSessionRelease?: { release: jest.Mock };
+    taskLinkResolver?: TaskLinkResolver;
   } = {},
 ): Harness {
   const logger = createMockLogger();
@@ -471,6 +476,7 @@ function makeHarness(
     null,
     null,
     (opts.providerSessionRelease ?? null) as never,
+    opts.taskLinkResolver ?? null,
   );
 
   return {
@@ -680,7 +686,14 @@ describe('SessionRpcHandlers', () => {
       h.handlers.register();
 
       // Replace forward slashes with backslashes to simulate Windows serialization drift
-      const mixedPath = WORKSPACE.replace(/\//g, '\\');
+      // On POSIX a fully backslashed absolute path is a different relative
+      // path under the host reading, so containment refuses it by design
+      // (TASK_2026_2424, both readings must agree); drift that stays inside
+      // under both readings is still admitted.
+      const mixedPath =
+        process.platform === 'win32'
+          ? WORKSPACE.replace(/\//g, '\\')
+          : `${WORKSPACE}/sub\\dir`;
       const response = await callRaw(h, 'session:list', {
         workspacePath: mixedPath,
         limit: 10,
@@ -1603,6 +1616,139 @@ describe('SessionRpcHandlers', () => {
           expect.objectContaining({ taskId: 'TASK_2026_001', missing: false }),
           expect.objectContaining({ taskId: 'TASK_2026_GONE', missing: true }),
         ]);
+        // Without a TaskLinkResolver, open-root fallback omits searchedWorktrees and resolution.
+        for (const task of result.sessions[0].organization?.tasks ?? []) {
+          expect(task).not.toHaveProperty('searchedWorktrees');
+          expect(task).not.toHaveProperty('resolution');
+        }
+      });
+
+      it('S1: a task that lives only in the session worktree is not missing and resolves there', async () => {
+        const worktree = '/repos/ptah-worktrees/feat-s1';
+        const { organization } = fakeOrganization();
+        const stored = organization.queryWorkspace(WORKSPACE as never) as Map<
+          string,
+          StoredOrganization
+        >;
+        stored.set(LINKED, { ...stored.get(LINKED)!, worktreePath: worktree });
+        const taskIndex = fakeTaskIndex();
+        const describeWorktrees = jest.fn().mockResolvedValue({
+          listed: true,
+          worktrees: [
+            {
+              path: worktree,
+              branch: 'feat/s1',
+              isMain: false,
+              folderNames: ['TASK_2026_GONE'],
+            },
+          ],
+        });
+        const visibility: ITaskFolderVisibility = {
+          listBeyondWorkspace: jest.fn().mockResolvedValue([]),
+          describeWorktrees,
+        };
+        const taskLinkResolver = new TaskLinkResolver(
+          taskIndex as unknown as TaskIndexService,
+          visibility,
+          createMockLogger() as unknown as Logger,
+        );
+        const h = makeHarness({ organization, taskIndex, taskLinkResolver });
+        seedRows(h);
+        h.handlers.register();
+
+        const result = await call<ListResult>(h, 'session:list', {
+          workspacePath: WORKSPACE,
+        });
+
+        expect(taskIndex.list).toHaveBeenCalledTimes(1);
+        expect(describeWorktrees).toHaveBeenCalledTimes(1);
+        expect(result.sessions[0].organization?.tasks).toEqual([
+          expect.objectContaining({
+            taskId: 'TASK_2026_001',
+            missing: false,
+            resolution: expect.objectContaining({ resolvedFrom: 'main' }),
+          }),
+          expect.objectContaining({
+            taskId: 'TASK_2026_GONE',
+            missing: false,
+            resolution: {
+              resolvedFrom: 'worktree',
+              root: worktree,
+              branch: 'feat/s1',
+              searchedWorktrees: 1,
+            },
+          }),
+        ]);
+      });
+
+      it('maps confirmed miss searchedWorktrees and resolution otherWorktrees consistently on session:list', async () => {
+        const worktreeA = '/repos/ptah-worktrees/feat-a';
+        const worktreeB = '/repos/ptah-worktrees/feat-b';
+        const { organization } = fakeOrganization();
+        const stored = organization.queryWorkspace(WORKSPACE as never) as Map<
+          string,
+          StoredOrganization
+        >;
+        const existing = stored.get(LINKED);
+        if (!existing) throw new Error('Expected seeded LINKED organization row');
+        stored.set(LINKED, { ...existing, worktreePath: worktreeA });
+        const taskIndex = fakeTaskIndex();
+        const describeWorktrees = jest.fn().mockResolvedValue({
+          listed: true,
+          worktrees: [
+            {
+              path: worktreeA,
+              branch: 'feat/a',
+              isMain: false,
+              folderNames: ['TASK_2026_001'],
+            },
+            {
+              path: worktreeB,
+              branch: 'feat/b',
+              isMain: false,
+              folderNames: ['TASK_2026_001'],
+            },
+          ],
+        });
+        const visibility: ITaskFolderVisibility = {
+          listBeyondWorkspace: jest.fn().mockResolvedValue([]),
+          describeWorktrees,
+        };
+        const taskLinkResolver = new TaskLinkResolver(
+          taskIndex as unknown as TaskIndexService,
+          visibility,
+          createMockLogger() as unknown as Logger,
+        );
+        const h = makeHarness({ organization, taskIndex, taskLinkResolver });
+        seedRows(h);
+        h.handlers.register();
+
+        const result = await call<ListResult>(h, 'session:list', {
+          workspacePath: WORKSPACE,
+        });
+
+        const tasks = result.sessions[0].organization?.tasks ?? [];
+        expect(tasks).toEqual([
+          expect.objectContaining({
+            taskId: 'TASK_2026_001',
+            missing: false,
+            resolution: {
+              resolvedFrom: 'worktree',
+              root: worktreeA,
+              branch: 'feat/a',
+              searchedWorktrees: 2,
+              otherWorktreeCount: 1,
+              otherWorktrees: ['feat/b'],
+            },
+          }),
+          expect.objectContaining({
+            taskId: 'TASK_2026_GONE',
+            missing: true,
+            searchedWorktrees: 2,
+          }),
+        ]);
+        expect(tasks[0]).not.toHaveProperty('searchedWorktrees');
+        expect(tasks[1]).not.toHaveProperty('resolution');
       });
 
       it('does not read the task index when no page row has links', async () => {
@@ -1636,6 +1782,29 @@ describe('SessionRpcHandlers', () => {
         expect(
           result.sessions[0].organization?.tasks.every((t) => !t.missing),
         ).toBe(true);
+      });
+
+      it('a throwing task link resolver leaves links unresolved instead of failing the list', async () => {
+        const { organization } = fakeOrganization();
+        const taskIndex = fakeTaskIndex();
+        const resolve = jest.fn().mockRejectedValue(new Error('resolver broke'));
+        const taskLinkResolver = { resolve } as unknown as TaskLinkResolver;
+        const h = makeHarness({ organization, taskIndex, taskLinkResolver });
+        seedRows(h);
+        h.handlers.register();
+
+        const result = await call<ListResult>(h, 'session:list', {
+          workspacePath: WORKSPACE,
+        });
+
+        expect(resolve).toHaveBeenCalledTimes(1);
+        const tasks = result.sessions[0].organization?.tasks ?? [];
+        expect(tasks.length).toBeGreaterThan(0);
+        expect(tasks.every((t) => !t.missing && !('resolution' in t))).toBe(true);
+        expect(h.logger.warn).toHaveBeenCalledWith(
+          'RPC: session:list could not resolve linked task folders',
+          expect.objectContaining({ error: 'resolver broke' }),
+        );
       });
 
       it('a failing organization read degrades to today’s list with the flag false', async () => {

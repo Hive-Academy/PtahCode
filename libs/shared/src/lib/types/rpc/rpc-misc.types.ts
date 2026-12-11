@@ -94,6 +94,8 @@ export interface AutocompleteCommandsParams extends PickerWorkspaceScopedParams 
   query?: string;
   /** Maximum number of results */
   maxResults?: number;
+  /** Main chat provider whose native command catalog is requested. */
+  providerId?: string;
 }
 
 /** Agent info returned by autocomplete:agents */
@@ -140,6 +142,7 @@ export interface FileOpenParams {
   column?: number;
   /** Registered workspace used to resolve a relative path. */
   workspaceRoot?: string;
+  requireRegisteredTaskRoot?: true;
 }
 
 /** Response from file:open RPC method */
@@ -189,6 +192,7 @@ export interface FileViewContentParams {
   workspaceRoot?: string;
   /** Absolute path of the document that contained the link (preview links). */
   documentPath?: string;
+  requireRegisteredTaskRoot?: true;
 }
 
 export type FileViewContentResult =

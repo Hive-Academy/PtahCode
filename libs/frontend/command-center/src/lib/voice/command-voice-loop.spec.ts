@@ -1,858 +1,160 @@
-import { CommandVoiceLoop } from './command-voice-loop';
-import { CommandCenterStore } from '../model/command-center.store';
+import { CommandVoiceLoop, type SubmitDraftResult } from './command-voice-loop';
+import { PcmCapture, type PcmClip } from './pcm-capture';
+import { SubmitWindow } from './submit-window';
+import type { PlaybackHandle } from './tts-playback-queue';
+import type { VadTransition } from './vad';
+import {
+  CommandCenterStore,
+  type CommandMicMode,
+} from '../model/command-center.store';
 import type { CommandCenterSessionCoordinator } from '../model/session-coordinator';
+import type { DraftSource } from '../model/narration-draft';
 import type { ClaudeRpcService } from '@ptah-extension/core';
 
-/** Caption members every store stub must provide; the loop calls them directly. */
-function captionStub() {
-  return {
-    caption: () => null,
-    setCaption: jest.fn(),
-    clearCaption: jest.fn(),
+interface Deferred<T> {
+  readonly promise: Promise<T>;
+  resolve(value: T): void;
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+function clip(name: string): PcmClip {
+  return { audioBase64: name, mimeType: 'audio/wav' };
+}
+
+interface Harness {
+  readonly loop: CommandVoiceLoop;
+  readonly store: CommandCenterStore;
+  readonly rpc: { call: jest.Mock };
+  readonly coordinator: {
+    startVoice: jest.Mock;
+    stopVoiceLocally: jest.Mock;
+    stop: jest.Mock;
   };
+  readonly submitDraft: jest.Mock<
+    Promise<SubmitDraftResult>,
+    [string, DraftSource]
+  >;
+  readonly onVoiceSend: jest.Mock;
+  readonly audio: { play: jest.Mock; ended: (() => void)[] };
+  /** Resolves the pending transcription for a clip name. */
+  transcribe(name: string, transcript: string | null): Promise<void>;
+  /** Feeds one frame through the loop with the given VAD transition. */
+  frame(transition: VadTransition): void;
+  advance(ms: number): void;
+}
+
+const harnesses: Harness[] = [];
+
+function createHarness(mode: CommandMicMode = 'tap'): Harness {
+  const store = new CommandCenterStore();
+  store.setMicMode(mode);
+  const pending = new Map<string, Deferred<unknown>>();
+  const rpc = {
+    call: jest.fn((method: string, params: { audioBase64?: string }) => {
+      if (method === 'voice:transcribe') {
+        const entry = deferred<unknown>();
+        pending.set(params.audioBase64 ?? '', entry);
+        return entry.promise;
+      }
+      if (method === 'voice:synthesize')
+        return Promise.resolve({
+          success: true,
+          data: { ok: true, audioBase64: btoa('x'), mimeType: 'audio/mpeg' },
+        });
+      return Promise.resolve({ success: false });
+    }),
+  };
+  const coordinator = {
+    startVoice: jest.fn(),
+    stopVoiceLocally: jest.fn(),
+    stop: jest.fn(),
+  };
+  const submitDraft = jest.fn<
+    Promise<SubmitDraftResult>,
+    [string, DraftSource]
+  >(async () => 'sent');
+  const onVoiceSend = jest.fn();
+  const audio = { play: jest.fn(async () => undefined), ended: [] as (() => void)[] };
+  let clock = 1000;
+  const loop = new CommandVoiceLoop(
+    store,
+    coordinator as unknown as CommandCenterSessionCoordinator,
+    rpc as unknown as ClaudeRpcService,
+    {
+      submitDraft,
+      onVoiceSend,
+      now: () => clock,
+      audioFactory: (): PlaybackHandle => ({
+        play: audio.play,
+        stop: jest.fn(),
+        onEnded: (callback) => {
+          audio.ended.push(callback);
+        },
+      }),
+    },
+  );
+  loop['providersReady'] = async () => true;
+  let frameTime = 0;
+  const vad = jest.spyOn(loop['vad'], 'processFrame');
+  const harness: Harness = {
+    loop,
+    store,
+    rpc,
+    coordinator,
+    submitDraft,
+    onVoiceSend,
+    audio,
+    async transcribe(name, transcript) {
+      const entry = pending.get(name);
+      if (!entry) throw new Error(`no pending transcription for ${name}`);
+      pending.delete(name);
+      entry.resolve(
+        transcript === null
+          ? { success: false, error: 'stt failed' }
+          : { success: true, data: { ok: true, transcript } },
+      );
+      await flush();
+    },
+    frame(transition) {
+      vad.mockReturnValueOnce(transition);
+      frameTime += 20;
+      loop['onFrame'](new Float32Array(128).fill(0.1), frameTime);
+    },
+    advance(ms) {
+      clock += ms;
+    },
+  };
+  harnesses.push(harness);
+  return harness;
 }
 
 describe('CommandVoiceLoop', () => {
-  const frames = new Float32Array(128).fill(0.2);
-  const silence = new Float32Array(128);
+  const originalCreate = URL.createObjectURL;
+  const originalRevoke = URL.revokeObjectURL;
+  let endUtteranceClip: PcmClip | null;
 
-  it('preserves a sender toast when a transcribed send fails', async () => {
-    const store = new CommandCenterStore();
-    const senderToast = {
-      message: 'Retry the Decline before sending.',
-      tone: 'error' as const,
-      action: 'retry-decline' as const,
-    };
-    const rpc = Object.assign(Object.create(null) as ClaudeRpcService, {
-      call: jest.fn().mockResolvedValue({
-        success: true,
-        data: { ok: true, transcript: 'continue' },
-      }),
-    });
-    const loop = new CommandVoiceLoop(
-      store,
-      Object.create(null) as CommandCenterSessionCoordinator,
-      rpc,
-      {
-        sendTranscript: async () => {
-          store.setToast(senderToast);
-          return false;
-        },
-      },
-    );
-    loop['active'] = true;
-    await loop['onClip']({ audioBase64: '', mimeType: 'audio/wav' });
-    expect(store.toast()).toEqual(senderToast);
-    expect(store.voiceError()?.kind).toBe('chat');
-  });
-
-  it('clears stale synthesis failures and reports the next playback failure', async () => {
-    const store = new CommandCenterStore();
-    let rejectSynthesis: ((reason: Error) => void) | undefined;
-    const rpc = Object.assign(Object.create(null) as ClaudeRpcService, {
-      call: jest.fn().mockImplementation(
-        () =>
-          new Promise((_, reject) => {
-            rejectSynthesis = reject;
-          }),
-      ),
-    });
-    const loop = new CommandVoiceLoop(
-      store,
-      Object.create(null) as CommandCenterSessionCoordinator,
-      rpc,
-      { sendTranscript: async () => true },
-    );
-    loop['active'] = true;
-    const stale = loop['playback']['synthesize']('old');
-    loop['playbackEpoch']++;
-    rejectSynthesis?.(new Error('synthesis failed'));
-    await expect(stale).rejects.toThrow('synthesis failed');
-    expect(store.toast()).toBeNull();
-    expect(loop['synthesisFailurePending']).toBe(false);
-    loop['synthesisFailurePending'] = true;
-    loop['resetTurnState']();
-    loop['playback']['onFailure']('new', new Error('playback failed'));
-    expect(store.toast()).toMatchObject({ action: 'retry-speech' });
-  });
-
-  describe('speech playback state', () => {
-    const originalCreate = URL.createObjectURL;
-    const originalRevoke = URL.revokeObjectURL;
-    let state: string;
-    let resolveSpeech: () => void;
-    let ended: () => void;
-    let stopAudio: jest.Mock;
-    let pendingInput: ReturnType<CommandCenterStore['pendingInput']>;
-
-    beforeEach(() => {
-      state = 'thinking';
-      ended = () => undefined;
-      stopAudio = jest.fn();
-      pendingInput = null;
-      Object.defineProperty(URL, 'createObjectURL', {
-        configurable: true,
-        value: () => 'blob:voice-state',
+  beforeEach(() => {
+    endUtteranceClip = null;
+    jest.spyOn(PcmCapture.prototype, 'start').mockResolvedValue(undefined);
+    jest.spyOn(PcmCapture.prototype, 'stop').mockResolvedValue(undefined);
+    jest.spyOn(PcmCapture.prototype, 'beginUtterance').mockReturnValue(undefined);
+    jest.spyOn(PcmCapture.prototype, 'discardUtterance').mockReturnValue(undefined);
+    jest
+      .spyOn(PcmCapture.prototype, 'endUtterance')
+      .mockImplementation(function (this: PcmCapture) {
+        const next = endUtteranceClip;
+        endUtteranceClip = null;
+        if (next) this['onClip'](next);
       });
-      Object.defineProperty(URL, 'revokeObjectURL', {
-        configurable: true,
-        value: jest.fn(),
-      });
-    });
-
-    afterEach(() => {
-      Object.defineProperty(URL, 'createObjectURL', {
-        configurable: true,
-        value: originalCreate,
-      });
-      Object.defineProperty(URL, 'revokeObjectURL', {
-        configurable: true,
-        value: originalRevoke,
-      });
-    });
-
-    function createLoop(): CommandVoiceLoop {
-      const synthesis = new Promise<void>((resolve) => {
-        resolveSpeech = resolve;
-      });
-      const store = Object.assign(Object.create(null) as CommandCenterStore, {
-        ...captionStub(),
-        voiceState: () => state,
-        setVoiceState: (next: string) => {
-          state = next;
-        },
-        setMuted: jest.fn(),
-        updateLevels: jest.fn(),
-        resetLevels: jest.fn(),
-        pendingInput: () => pendingInput,
-      });
-      const coordinator = Object.assign(
-        Object.create(null) as CommandCenterSessionCoordinator,
-        {
-          mute: () => {
-            state = 'muted';
-          },
-          stop: () => {
-            state = 'stopped';
-          },
-        },
-      );
-      const rpc = Object.assign(Object.create(null) as ClaudeRpcService, {
-        call: jest.fn().mockImplementation(async () => {
-          await synthesis;
-          return {
-            success: true,
-            data: { ok: true, audioBase64: 'AA==', mimeType: 'audio/wav' },
-          };
-        }),
-      });
-      const loop = new CommandVoiceLoop(store, coordinator, rpc, {
-        sendTranscript: async () => true,
-        audioFactory: () => ({
-          play: () => Promise.resolve(),
-          stop: stopAudio,
-          onEnded: (callback) => {
-            ended = callback;
-          },
-        }),
-      });
-      loop['active'] = true;
-      return loop;
-    }
-
-    async function startPlayback(loop: CommandVoiceLoop): Promise<void> {
-      loop['speak']('A spoken reply.', 'reply');
-      loop['finishTurn']();
-      expect(state).toBe('thinking');
-      loop['onFrame'](silence, 0);
-      expect(state).toBe('thinking');
-      resolveSpeech();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(state).toBe('speaking');
-    }
-
-    it('stays thinking during synthesis, speaks through mic frames, then listens after playback', async () => {
-      const loop = createLoop();
-      await startPlayback(loop);
-      loop['onFrame'](silence, 100);
-      expect(state).toBe('speaking');
-      ended();
-      expect(state).toBe('listening');
-    });
-
-    it('listens after a pending prompt ends while the turn awaits its boundary', async () => {
-      const loop = createLoop();
-      pendingInput = {
-        id: 'question-1',
-        kind: 'question',
-        title: 'Choose',
-        description: 'Pick an option',
-      };
-      loop['busy'] = true;
-      loop['awaitingBoundary'] = true;
-      loop.onPendingPrompt('Choose an option.');
-      resolveSpeech();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(state).toBe('speaking');
-      ended();
-      expect(state).toBe('listening');
-    });
-
-    it('returns to thinking after status speech while a turn still runs', async () => {
-      const loop = createLoop();
-      loop['busy'] = true;
-      loop['awaitingBoundary'] = true;
-      loop.onPendingPrompt('Working on the request.');
-      resolveSpeech();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(state).toBe('speaking');
-      ended();
-      expect(state).toBe('thinking');
-    });
-
-    it('listens after barge-in during a busy turn with pending input', async () => {
-      const loop = createLoop();
-      pendingInput = {
-        id: 'question-2',
-        kind: 'question',
-        title: 'Choose',
-        description: 'Pick an option',
-      };
-      loop['busy'] = true;
-      loop['awaitingBoundary'] = true;
-      loop.onPendingPrompt('Choose an option.');
-      resolveSpeech();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(state).toBe('speaking');
-      loop.interruptSpeech();
-      expect(stopAudio).toHaveBeenCalledTimes(1);
-      expect(state).toBe('listening');
-    });
-
-    it('returns to listening when barge-in stops playback', async () => {
-      const loop = createLoop();
-      await startPlayback(loop);
-      loop['onFrame'](frames, 0);
-      loop['onFrame'](frames, 301);
-      expect(state).toBe('speaking');
-      loop['onFrame'](frames, 552);
-      expect(stopAudio).toHaveBeenCalledTimes(1);
-      expect(state).toBe('listening');
-    });
-
-    it('ends speaking on mute and stop', async () => {
-      const loop = createLoop();
-      await startPlayback(loop);
-      await loop.mute();
-      expect(stopAudio).toHaveBeenCalledTimes(1);
-      expect(state).toBe('muted');
-      ended();
-      expect(state).toBe('muted');
-
-      const stoppedLoop = createLoop();
-      await startPlayback(stoppedLoop);
-      await stoppedLoop.stop();
-      expect(state).toBe('stopped');
-    });
-  });
-
-  it.each(['rejects', 'fails'] as const)(
-    'clears stale provider labels when config RPC %s',
-    async (failure) => {
-      const store = new CommandCenterStore();
-      store.setProvider({
-        transcription: true,
-        synthesis: true,
-        stt: {
-          providerId: 'local',
-          providerLabel: 'Local',
-          modelLabel: 'whisper',
-          ready: true,
-          status: 'Ready',
-        },
-        tts: {
-          providerId: 'elevenlabs',
-          providerLabel: 'ElevenLabs',
-          modelLabel: 'Voice',
-          ready: true,
-          status: 'Ready',
-        },
-      });
-      const rpc = {
-        call:
-          failure === 'rejects'
-            ? jest.fn().mockRejectedValue(new Error('offline'))
-            : jest.fn().mockResolvedValue({ success: false }),
-      };
-      const loop = new CommandVoiceLoop(
-        store,
-        Object.create(null) as CommandCenterSessionCoordinator,
-        Object.assign(Object.create(null) as ClaudeRpcService, rpc),
-        { sendTranscript: async () => true },
-      );
-      await expect(loop.start()).resolves.toBe(false);
-      expect(store.provider()).toEqual({
-        transcription: false,
-        synthesis: false,
-        stt: null,
-        tts: null,
-      });
-    },
-  );
-
-  it('keeps provider labels after voice starts', async () => {
-    const originalNode = globalThis.AudioWorkletNode;
-    const store = new CommandCenterStore();
-    const context = Object.assign(Object.create(null) as AudioContext, {
-      audioWorklet: { addModule: jest.fn().mockResolvedValue(undefined) },
-      createMediaStreamSource: () => ({
-        connect: jest.fn(),
-        disconnect: jest.fn(),
-      }),
-      destination: {},
-      close: jest.fn().mockResolvedValue(undefined),
-    });
-    Object.defineProperty(globalThis, 'AudioWorkletNode', {
-      configurable: true,
-      value: jest.fn(() => ({
-        port: { onmessage: null, close: jest.fn() },
-        connect: jest.fn(),
-        disconnect: jest.fn(),
-      })),
-    });
-    const loop = new CommandVoiceLoop(
-      store,
-      Object.assign(Object.create(null) as CommandCenterSessionCoordinator, {
-        startVoice: jest.fn(),
-      }),
-      Object.assign(Object.create(null) as ClaudeRpcService, {
-        call: jest.fn().mockResolvedValue({
-          success: true,
-          data: {
-            ok: true,
-            config: {
-              sttProvider: 'local',
-              ttsProvider: 'local',
-              local: {
-                sttDownloaded: true,
-                ttsDownloaded: true,
-                modelSource: 'curated',
-                whisperModel: 'tiny',
-                ttsVoice: 'nova',
-              },
-              elevenlabs: { apiKeyConfigured: false },
-            },
-          },
-        }),
-      }),
-      {
-        sendTranscript: async () => true,
-        captureFactories: {
-          getUserMedia: async () =>
-            Object.assign(Object.create(null) as MediaStream, {
-              getTracks: () => [],
-            }),
-          audioContext: () => context,
-        },
-      },
-    );
-    try {
-      await expect(loop.start()).resolves.toBe(true);
-      expect(store.provider()).toEqual({
-        transcription: true,
-        synthesis: true,
-        stt: {
-          providerId: 'local',
-          providerLabel: 'Local',
-          modelLabel: 'tiny',
-          ready: true,
-          status: 'Ready',
-        },
-        tts: {
-          providerId: 'local',
-          providerLabel: 'Local',
-          modelLabel: 'nova',
-          ready: true,
-          status: 'Ready',
-        },
-      });
-    } finally {
-      await loop.exit();
-      Object.defineProperty(globalThis, 'AudioWorkletNode', {
-        configurable: true,
-        value: originalNode,
-      });
-    }
-  });
-
-  it('ignores Mute before voice has started', async () => {
-    const store = new CommandCenterStore();
-    const mute = jest.fn();
-    const rpc = { call: jest.fn() };
-    const loop = new CommandVoiceLoop(
-      store,
-      Object.assign(Object.create(null) as CommandCenterSessionCoordinator, {
-        mute,
-      }),
-      Object.assign(Object.create(null) as ClaudeRpcService, rpc),
-      { sendTranscript: async () => true },
-    );
-    await loop.mute();
-    expect(mute).not.toHaveBeenCalled();
-    expect(store.muted()).toBe(false);
-    expect(store.voiceState()).toBe('idle');
-    expect(rpc.call).not.toHaveBeenCalled();
-  });
-
-  it('rejects a boundary carrying an older voice turn token', () => {
-    const { loop } = frameLoop();
-    loop['generation'] = 1;
-    loop['turnGeneration'] = 1;
-    loop['awaitingBoundary'] = true;
-    loop['awaitingTurnToken'] = 2;
-    loop['speak'] = jest.fn();
-    loop.onTurnBoundary('Older reply.', 1);
-    expect(loop['awaitingBoundary']).toBe(true);
-    expect(loop['lastReply']).toBe('');
-    loop.onTurnBoundary('Current reply.', 2);
-    expect(loop['lastReply']).toBe('Current reply.');
-  });
-
-  it('arms one typed turn only while active and rejects a stale token', () => {
-    const { loop } = frameLoop();
-    loop['speak'] = jest.fn();
-    loop['active'] = false;
-    loop.armTypedTurn();
-    expect(loop['awaitingBoundary']).toBe(false);
-    loop['active'] = true;
-    loop.armTypedTurn();
-    expect(loop['awaitingTurnToken']).toBe(1);
-    loop.onTurnBoundary('Stale', 0);
-    expect(loop['awaitingBoundary']).toBe(true);
-    loop.onTurnBoundary('Current', 1);
-    expect(loop['lastReply']).toBe('Current');
-    expect(loop['awaitingBoundary']).toBe(false);
-    loop.onTurnBoundary('Duplicate', 1);
-    expect(loop['lastReply']).toBe('Current');
-  });
-
-  it('queues a typed turn behind a voice boundary and arms token 2 after token 1', () => {
-    const { loop } = frameLoop();
-    const armed: number[] = [];
-    Object.assign(loop['options'], {
-      onVoiceSend: (token: number) => armed.push(token),
-    });
-    loop['speak'] = jest.fn();
-    loop['active'] = true;
-    loop['turnGeneration'] = loop['generation'];
-    loop['awaitingBoundary'] = true;
-    loop['awaitingTurnToken'] = 1;
-    loop['nextVoiceTurnToken'] = 1;
-    loop.armTypedTurn();
-    expect(loop['awaitingTurnToken']).toBe(1);
-    expect(armed).toEqual([]);
-    loop.onTurnBoundary('Voice reply', 1);
-    expect(armed).toEqual([2]);
-    expect(loop['awaitingTurnToken']).toBe(2);
-    loop.onTurnBoundary('Typed reply', 2);
-    expect(loop['lastReply']).toBe('Typed reply');
-  });
-
-  it('queues typed input during transcription and arms it after the voice reply', () => {
-    const { loop } = frameLoop();
-    const armed: number[] = [];
-    Object.assign(loop['options'], {
-      onVoiceSend: (token: number) => armed.push(token),
-    });
-    loop['active'] = true;
-    loop['busy'] = true;
-    loop['turnGeneration'] = loop['generation'];
-    loop.armTypedTurn();
-    expect(loop['queuedTypedTurns']).toHaveLength(1);
-    expect(armed).toEqual([]);
-    loop['awaitingBoundary'] = true;
-    loop['awaitingTurnToken'] = 1;
-    loop['nextVoiceTurnToken'] = 1;
-    loop['speak'] = jest.fn();
-    loop.onTurnBoundary('Voice reply', 1);
-    expect(armed).toEqual([2]);
-    loop.onTurnBoundary('Typed reply', 2);
-    expect(loop['lastReply']).toBe('Typed reply');
-  });
-
-  it('keeps each queued typed turn pre-send sequence in FIFO order', () => {
-    const { loop } = frameLoop();
-    const armed = jest.fn();
-    Object.assign(loop['options'], { onVoiceSend: armed });
-    loop['speak'] = jest.fn();
-    loop['busy'] = true;
-    loop.armTypedTurn(5);
-    loop.armTypedTurn(9);
-    loop['awaitingBoundary'] = true;
-    loop['turnGeneration'] = loop['generation'];
-    loop['awaitingTurnToken'] = 1;
-    loop['nextVoiceTurnToken'] = 1;
-
-    loop.onTurnBoundary('Voice reply', 1);
-    loop.onTurnBoundary('First typed reply', 2);
-    loop.onTurnBoundary('Second typed reply', 3);
-
-    expect(armed.mock.calls).toEqual([
-      [2, 5],
-      [3, 9],
-    ]);
-    expect(loop['lastReply']).toBe('Second typed reply');
-  });
-
-  it('holds a clip behind an already armed typed turn', async () => {
-    const { loop } = frameLoop();
-    loop['speak'] = jest.fn();
-    loop.armTypedTurn(4);
-    await loop['onClip']({ audioBase64: 'AA==', mimeType: 'audio/wav' });
-    expect(loop['queuedClip']).not.toBeNull();
-    expect(loop['busy']).toBe(false);
-    loop['onClip'] = jest.fn();
-    loop.onTurnBoundary('Typed reply', 1);
-    expect(loop['onClip']).toHaveBeenCalledTimes(1);
-  });
-
-  it('gives one retry cue for failure or timeout and no cue for abort', () => {
-    const { loop } = frameLoop();
-    const speak = jest.fn();
-    loop['speak'] = speak;
-    loop.armTypedTurn();
-    loop.abandonTurn(1, 'failed');
-    loop.abandonTurn(1, 'failed');
-    expect(speak).toHaveBeenCalledTimes(1);
-    loop.armTypedTurn();
-    loop.abandonTurn(2, 'aborted');
-    expect(speak).toHaveBeenCalledTimes(1);
-    loop.armTypedTurn();
-    loop.abandonTurn(3, 'timed-out');
-    expect(speak).toHaveBeenCalledTimes(2);
-  });
-
-  it('cues a successful reply with no speakable text', () => {
-    const { loop } = frameLoop();
-    const speak = jest.fn();
-    loop['speak'] = speak;
-    loop.armTypedTurn();
-    loop.onTurnBoundary('', 1);
-    expect(speak).toHaveBeenCalledWith(
-      'The turn finished without a spoken reply.',
-      'status',
-    );
-  });
-
-  it('clears a queued typed turn on mute and does not arm it on restart', async () => {
-    const { loop } = frameLoop();
-    Object.assign(loop['coordinator'], { mute: jest.fn() });
-    const armed = jest.fn();
-    Object.assign(loop['options'], { onVoiceSend: armed });
-    loop['active'] = true;
-    loop['busy'] = true;
-    loop.armTypedTurn();
-    await loop.mute();
-    expect(loop['queuedTypedTurns']).toHaveLength(0);
-    loop['active'] = true;
-    loop['muted'] = false;
-    loop['finishTurn']();
-    expect(armed).not.toHaveBeenCalled();
-  });
-
-
-  function frameLoop(isIndependentSpeech?: () => boolean): {
-    loop: CommandVoiceLoop;
-    bargeIn: jest.SpyInstance;
-  } {
-    const store = Object.assign(Object.create(null) as CommandCenterStore, {
-      ...captionStub(),
-      voiceState: () => 'speaking',
-      setVoiceState: jest.fn(),
-      updateLevels: jest.fn(),
-      resetLevels: jest.fn(),
-      pendingInput: () => null,
-    });
-    const loop = new CommandVoiceLoop(
-      store,
-      Object.create(null) as CommandCenterSessionCoordinator,
-      Object.create(null) as ClaudeRpcService,
-      { isIndependentSpeech, sendTranscript: async () => true },
-    );
-    loop['active'] = true;
-    Object.defineProperty(loop['playback'], 'isPlaying', {
-      configurable: true,
-      get: () => true,
-    });
-    return { loop, bargeIn: jest.spyOn(loop['playback'], 'bargeIn') };
-  }
-
-  it('accepts sustained playback-mode onset by default and stops stale playback', () => {
-    const { loop, bargeIn } = frameLoop();
-    loop['onFrame'](frames, 0);
-    loop['onFrame'](frames, 301);
-    expect(bargeIn).not.toHaveBeenCalled();
-    loop['onFrame'](frames, 552);
-    expect(bargeIn).toHaveBeenCalledTimes(1);
-  });
-
-  it('allows an echo-correlation override to reject playback onset', () => {
-    const { loop, bargeIn } = frameLoop(() => false);
-    loop['onFrame'](frames, 0);
-    loop['onFrame'](frames, 301);
-    loop['onFrame'](frames, 552);
-    expect(bargeIn).not.toHaveBeenCalled();
-  });
-
-  it('does not stop playback for a short burst discarded by VAD', () => {
-    const { loop, bargeIn } = frameLoop();
-    loop['onFrame'](frames, 0);
-    loop['onFrame'](frames, 301);
-    loop['onFrame'](silence, 350);
-    loop['onFrame'](silence, 1100);
-    expect(bargeIn).not.toHaveBeenCalled();
-  });
-
-  it('keeps an unready provider in text mode without requesting the microphone', async () => {
-    const setProvider = jest.fn();
-    const setToast = jest.fn();
-    const getUserMedia = jest.fn();
-    const rpc = {
-      call: jest.fn().mockResolvedValue({
-        success: true,
-        data: {
-          ok: true,
-          config: {
-            sttProvider: 'local',
-            ttsProvider: 'local',
-            local: { sttDownloaded: false, ttsDownloaded: true },
-            elevenlabs: { apiKeyConfigured: false },
-          },
-        },
-      }),
-    };
-    const loop = new CommandVoiceLoop(
-      Object.assign(Object.create(null) as CommandCenterStore, {
-        setProvider,
-        setToast,
-      }),
-      Object.create(null) as CommandCenterSessionCoordinator,
-      Object.assign(Object.create(null) as ClaudeRpcService, rpc),
-      {
-        captureFactories: { getUserMedia, audioContext: jest.fn() },
-        sendTranscript: async () => true,
-      },
-    );
-    await expect(loop.start()).resolves.toBe(false);
-    expect(setProvider).toHaveBeenCalledWith(
-      expect.objectContaining({
-        transcription: false,
-        synthesis: true,
-        stt: expect.objectContaining({ providerId: 'local', ready: false }),
-        tts: expect.objectContaining({ providerId: 'local', ready: true }),
-      }),
-    );
-    expect(getUserMedia).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    [
-      new DOMException('Permission denied', 'NotAllowedError'),
-      'mic-denied',
-      'Microphone permission was denied.',
-    ],
-    [
-      new Error('Device missing'),
-      'mic-unavailable',
-      'Microphone is unavailable.',
-    ],
-  ] as const)(
-    'surfaces a typed capture error for %s',
-    async (failure, kind, message) => {
-      const setVoiceError = jest.fn();
-      const setToast = jest.fn();
-      const loop = new CommandVoiceLoop(
-        Object.assign(Object.create(null) as CommandCenterStore, {
-          setProvider: jest.fn(),
-          setVoiceError,
-          setToast,
-        }),
-        Object.create(null) as CommandCenterSessionCoordinator,
-        Object.assign(Object.create(null) as ClaudeRpcService, {
-          call: jest.fn().mockResolvedValue({
-            success: true,
-            data: {
-              ok: true,
-              config: {
-                sttProvider: 'local',
-                ttsProvider: 'local',
-                local: { sttDownloaded: true, ttsDownloaded: true },
-                elevenlabs: { apiKeyConfigured: false },
-              },
-            },
-          }),
-        }),
-        {
-          captureFactories: {
-            getUserMedia: jest.fn().mockRejectedValue(failure),
-            audioContext: jest.fn(),
-          },
-          sendTranscript: async () => true,
-        },
-      );
-      await expect(loop.start()).resolves.toBe(false);
-      expect(setVoiceError).toHaveBeenCalledWith({ kind, message });
-      expect(setToast).toHaveBeenCalledWith({ message, tone: 'error' });
-    },
-  );
-
-  it('surfaces a worklet failure without reporting microphone denial', async () => {
-    const setVoiceError = jest.fn();
-    const stopTrack = jest.fn();
-    const context = Object.assign(Object.create(null) as AudioContext, {
-      audioWorklet: {
-        addModule: jest
-          .fn()
-          .mockRejectedValue(new Error('Worklet unavailable')),
-      },
-      close: jest.fn().mockResolvedValue(undefined),
-    });
-    const stream = Object.assign(Object.create(null) as MediaStream, {
-      getTracks: () => [{ stop: stopTrack }],
-    });
-    const loop = new CommandVoiceLoop(
-      Object.assign(Object.create(null) as CommandCenterStore, {
-        setProvider: jest.fn(),
-        setVoiceError,
-        setToast: jest.fn(),
-      }),
-      Object.create(null) as CommandCenterSessionCoordinator,
-      Object.assign(Object.create(null) as ClaudeRpcService, {
-        call: jest.fn().mockResolvedValue({
-          success: true,
-          data: {
-            ok: true,
-            config: {
-              sttProvider: 'local',
-              ttsProvider: 'local',
-              local: { sttDownloaded: true, ttsDownloaded: true },
-              elevenlabs: { apiKeyConfigured: false },
-            },
-          },
-        }),
-      }),
-      {
-        captureFactories: {
-          getUserMedia: jest.fn().mockResolvedValue(stream),
-          audioContext: () => context,
-        },
-        sendTranscript: async () => true,
-      },
-    );
-    await expect(loop.start()).resolves.toBe(false);
-    expect(setVoiceError).toHaveBeenCalledWith({
-      kind: 'worklet',
-      message: 'Voice capture could not start.',
-    });
-    expect(stopTrack).toHaveBeenCalledTimes(1);
-  });
-
-  it('retries capture after an unavailable microphone and clears the error', async () => {
-    const originalNode = globalThis.AudioWorkletNode;
-    const store = new CommandCenterStore();
-    const context = Object.assign(Object.create(null) as AudioContext, {
-      audioWorklet: { addModule: jest.fn().mockResolvedValue(undefined) },
-      createMediaStreamSource: () => ({
-        connect: jest.fn(),
-        disconnect: jest.fn(),
-      }),
-      destination: {},
-      close: jest.fn().mockResolvedValue(undefined),
-    });
-    const stream = Object.assign(Object.create(null) as MediaStream, {
-      getTracks: () => [],
-    });
-    const getUserMedia = jest
-      .fn()
-      .mockRejectedValueOnce(new Error('device unavailable'))
-      .mockResolvedValue(stream);
-    Object.defineProperty(globalThis, 'AudioWorkletNode', {
-      configurable: true,
-      value: jest.fn(() => ({
-        port: { onmessage: null, close: jest.fn() },
-        connect: jest.fn(),
-        disconnect: jest.fn(),
-      })),
-    });
-    const loop = new CommandVoiceLoop(
-      store,
-      Object.assign(Object.create(null) as CommandCenterSessionCoordinator, {
-        startVoice: jest.fn(),
-      }),
-      Object.assign(Object.create(null) as ClaudeRpcService, {
-        call: jest.fn().mockResolvedValue({
-          success: true,
-          data: {
-            ok: true,
-            config: {
-              sttProvider: 'local',
-              ttsProvider: 'local',
-              local: { sttDownloaded: true, ttsDownloaded: true },
-              elevenlabs: { apiKeyConfigured: false },
-            },
-          },
-        }),
-      }),
-      {
-        captureFactories: { getUserMedia, audioContext: () => context },
-        sendTranscript: async () => true,
-      },
-    );
-    try {
-      await expect(loop.start()).resolves.toBe(false);
-      expect(store.voiceError()?.kind).toBe('mic-unavailable');
-      await expect(loop.start()).resolves.toBe(true);
-      expect(store.voiceError()).toBeNull();
-      expect(getUserMedia).toHaveBeenCalledTimes(2);
-    } finally {
-      await loop.exit();
-      Object.defineProperty(globalThis, 'AudioWorkletNode', {
-        configurable: true,
-        value: originalNode,
-      });
-    }
-  });
-
-  it('does not turn a pending approval into a voice answer', () => {
-    const store = {
-      ...captionStub(),
-      pendingInput: () => ({ kind: 'approval' }),
-      setToast: jest.fn(),
-      setVoiceState: jest.fn(),
-      resetLevels: jest.fn(),
-    };
-    const coordinator = { send: jest.fn() };
-    const loop = new CommandVoiceLoop(
-      Object.assign(Object.create(null) as CommandCenterStore, store),
-      Object.assign(
-        Object.create(null) as CommandCenterSessionCoordinator,
-        coordinator,
-      ),
-      Object.assign(Object.create(null) as ClaudeRpcService, {
-        call: jest.fn(),
-      }),
-      { sendTranscript: coordinator.send },
-    );
-    loop.onPendingPrompt('Permission is waiting on the page.');
-    expect(coordinator.send).not.toHaveBeenCalled();
-  });
-
-
-  it('records one VAD-close-to-play mark per reply with cold, barge-in and warm labels', async () => {
-    let now = 0;
-    const endings: (() => void)[] = [];
-    const originalCreate = URL.createObjectURL;
-    const originalRevoke = URL.revokeObjectURL;
     Object.defineProperty(URL, 'createObjectURL', {
       configurable: true,
       value: () => 'blob:voice',
@@ -861,502 +163,917 @@ describe('CommandVoiceLoop', () => {
       configurable: true,
       value: jest.fn(),
     });
-    try {
-      const store = Object.assign(Object.create(null) as CommandCenterStore, {
-        ...captionStub(),
-        voiceState: () => 'thinking',
-        setVoiceState: jest.fn(),
-        updateLevels: jest.fn(),
-        resetLevels: jest.fn(),
-        pendingInput: () => null,
-      });
-      const coordinator = Object.assign(
-        Object.create(null) as CommandCenterSessionCoordinator,
-        { send: jest.fn().mockResolvedValue(true) },
-      );
-      const rpc = Object.assign(Object.create(null) as ClaudeRpcService, {
-        call: jest.fn().mockImplementation((method: string) =>
-          Promise.resolve(
-            method === 'voice:transcribe'
-              ? { success: true, data: { ok: true, transcript: 'task' } }
-              : {
-                  success: true,
-                  data: {
-                    ok: true,
-                    audioBase64: 'AA==',
-                    mimeType: 'audio/wav',
-                  },
-                },
-          ),
-        ),
-      });
-      const loop = new CommandVoiceLoop(store, coordinator, rpc, {
-        sendTranscript: coordinator.send,
-        now: () => now,
-        audioFactory: () => ({
-          play: () => Promise.resolve(),
-          stop: jest.fn(),
-          onEnded: (callback) => {
-            endings.push(callback);
-          },
-        }),
-      });
-      loop['active'] = true;
-      const utterance = async (
-        offset: number,
-        barged: boolean,
-      ): Promise<void> => {
-        loop['vad'].reset();
-        loop['onFrame'](frames, offset);
-        loop['onFrame'](frames, offset + 121);
-        loop['onFrame'](silence, offset + 500);
-        now = offset + 600;
-        loop['onFrame'](silence, offset + 1201);
-        if (barged)
-          loop['currentUtteranceOrigin'] = { endedAt: now, barged: true };
-        await loop['onClip']({ audioBase64: 'AA==', mimeType: 'audio/wav' });
-        now += 400;
-        loop.onTurnBoundary('A spoken reply.', loop['awaitingTurnToken'] ?? 0);
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        endings.shift()?.();
-      };
-      await utterance(0, false);
-      await utterance(2000, true);
-      await utterance(4000, false);
-      expect(loop.getLatencyMarks()).toEqual([
-        { kind: 'cold-worker', ms: 400 },
-        { kind: 'post-barge-in', ms: 400 },
-        { kind: 'warm', ms: 400 },
+  });
+
+  afterEach(async () => {
+    // No path in the voice loop may abort the agent's work.
+    for (const harness of harnesses.splice(0)) {
+      expect(
+        harness.rpc.call.mock.calls.filter(([method]) => method === 'chat:abort'),
+      ).toHaveLength(0);
+      expect(harness.coordinator.stop).not.toHaveBeenCalled();
+      await harness.loop.exit();
+    }
+    jest.restoreAllMocks();
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      value: originalCreate,
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      value: originalRevoke,
+    });
+  });
+
+  describe('transcript noise (R-P1-1)', () => {
+    it('drops a noise-only clip and keeps meaningful speech', async () => {
+      const h = createHarness();
+      await h.loop.start();
+      void h.loop['onClip'](clip('noise'));
+      void h.loop['onClip'](clip('speech'));
+      await h.transcribe('noise', '[outro jingle] um, uh');
+      await h.transcribe('speech', 'Check the build');
+      expect(h.store.draft().text).toBe('Check the build');
+      expect(h.store.draft().pendingClips).toBe(0);
+      expect(h.store.draft().source).toBe('voice');
+    });
+
+    it('sends nothing when a finished draft held only noise', async () => {
+      const h = createHarness();
+      await h.loop.start();
+      void h.loop['onClip'](clip('noise'));
+      const finished = h.loop.finishDraft();
+      await h.transcribe('noise', '[music]');
+      expect(await finished).toBe('empty');
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      expect(h.store.toast()?.message).toBe('Nothing to send yet.');
+    });
+  });
+
+  describe('narration draft (R-P1b-2)', () => {
+    it('keeps every clip in capture order when transcripts resolve out of order', async () => {
+      const h = createHarness();
+      await h.loop.start();
+      void h.loop['onClip'](clip('a'));
+      void h.loop['onClip'](clip('b'));
+      void h.loop['onClip'](clip('c'));
+      expect(h.store.draft().pendingClips).toBe(3);
+      await h.transcribe('c', 'third');
+      await h.transcribe('a', 'first');
+      await h.transcribe('b', 'second');
+      expect(h.store.draft().text).toBe('first second third');
+      expect(
+        h.rpc.call.mock.calls.filter(([m]) => m === 'voice:transcribe'),
+      ).toHaveLength(3);
+    });
+
+    it('keeps user edits when a later clip settles', async () => {
+      const h = createHarness();
+      await h.loop.start();
+      void h.loop['onClip'](clip('a'));
+      await h.transcribe('a', 'first');
+      h.loop.editDraft('first, edited');
+      void h.loop['onClip'](clip('b'));
+      await h.transcribe('b', 'second');
+      expect(h.store.draft().text).toBe('first, edited second');
+    });
+
+    it('captures a clip at VAD end without sending in tap mode', async () => {
+      const h = createHarness('tap');
+      await h.loop.start();
+      expect(h.store.micState()).toBe('narrating');
+      h.frame('start');
+      endUtteranceClip = clip('a');
+      h.frame('end');
+      expect(h.store.micState()).toBe('narration-paused');
+      await h.transcribe('a', 'Look at the logs');
+      expect(h.store.draft().text).toBe('Look at the logs');
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      h.frame('start');
+      expect(h.store.micState()).toBe('narrating');
+    });
+  });
+
+  describe('completion (R-P1b-3)', () => {
+    it('Done waits for the open clip, sends once and releases the mic and lock', async () => {
+      const h = createHarness();
+      await h.loop.start();
+      expect(h.coordinator.startVoice).toHaveBeenCalledTimes(1);
+      h.frame('start');
+      endUtteranceClip = clip('a');
+      const finished = h.loop.finishDraft();
+      expect(h.store.micState()).toBe('sending');
+      await flush();
+      await h.transcribe('a', 'Run the tests');
+      expect(await finished).toBe('sent');
+      expect(h.submitDraft).toHaveBeenCalledTimes(1);
+      expect(h.submitDraft).toHaveBeenCalledWith('Run the tests', 'voice');
+      expect(h.store.draft().text).toBe('');
+      expect(h.store.micState()).toBe('idle');
+      expect(h.coordinator.stopVoiceLocally).toHaveBeenCalledTimes(1);
+      expect(PcmCapture.prototype.stop).toHaveBeenCalled();
+    });
+
+    it('shares one completion between Done and Enter', async () => {
+      const h = createHarness();
+      h.loop.editDraft('Typed request');
+      const [first, second] = await Promise.all([
+        h.loop.finishDraft(),
+        h.loop.finishDraft(),
       ]);
-    } finally {
-      Object.defineProperty(URL, 'createObjectURL', {
-        configurable: true,
-        value: originalCreate,
-      });
-      Object.defineProperty(URL, 'revokeObjectURL', {
-        configurable: true,
-        value: originalRevoke,
-      });
-    }
-  });
+      expect(first).toBe('sent');
+      expect(second).toBe('sent');
+      expect(h.submitDraft).toHaveBeenCalledTimes(1);
+      expect(h.submitDraft).toHaveBeenCalledWith('Typed request', 'text');
+    });
 
-  it('serializes send across mute and restart and ignores the old turn boundary', async () => {
-    let resolveOld: (value: boolean) => void = () => undefined;
-    const oldSend = new Promise<boolean>((resolve) => {
-      resolveOld = resolve;
+    it('sends the narration when it ends with the end phrase in tap mode', async () => {
+      const h = createHarness('tap');
+      await h.loop.start();
+      void h.loop['onClip'](clip('a'));
+      await h.transcribe('a', "Check the build, that's all.");
+      await flush();
+      expect(h.submitDraft).toHaveBeenCalledTimes(1);
+      expect(h.submitDraft).toHaveBeenCalledWith('Check the build', 'voice');
     });
-    const send = jest.fn().mockReturnValueOnce(oldSend).mockResolvedValue(true);
-    const setVoiceState = jest.fn();
-    const store = Object.assign(Object.create(null) as CommandCenterStore, {
-      ...captionStub(),
-      voiceState: () => 'listening',
-      setVoiceState,
-      resetLevels: jest.fn(),
-      pendingInput: () => null,
-    });
-    const coordinator = Object.assign(
-      Object.create(null) as CommandCenterSessionCoordinator,
-      {
-        send,
-        mute: jest.fn(),
-        stop: jest.fn().mockResolvedValue(undefined),
-      },
-    );
-    const rpc = Object.assign(Object.create(null) as ClaudeRpcService, {
-      call: jest.fn().mockResolvedValue({
-        success: true,
-        data: { ok: true, transcript: 'command' },
-      }),
-    });
-    const loop = new CommandVoiceLoop(store, coordinator, rpc, {
-      sendTranscript: send,
-    });
-    const clip = { audioBase64: 'AA==', mimeType: 'audio/wav' } as const;
-    loop['active'] = true;
-    const first = loop['onClip'](clip);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    await loop.mute();
-    loop['active'] = true;
-    loop['muted'] = false;
-    const second = loop['onClip'](clip);
-    await Promise.resolve();
-    loop.onTurnBoundary('Old reply.', 1);
-    expect(send).toHaveBeenCalledTimes(1);
-    expect(loop['busy']).toBe(true);
-    resolveOld(true);
-    await first;
-    await second;
-    expect(send).toHaveBeenCalledTimes(2);
-    expect(loop['busy']).toBe(true);
-    loop.onTurnBoundary('New reply.', loop['awaitingTurnToken'] ?? 0);
-    expect(loop['busy']).toBe(false);
-    expect(setVoiceState).not.toHaveBeenCalledWith('idle');
-  });
 
-  it('does not restore listening when send fails after stop', async () => {
-    let resolveSend: (value: boolean) => void = () => undefined;
-    const send = jest.fn().mockReturnValue(
-      new Promise<boolean>((resolve) => {
-        resolveSend = resolve;
-      }),
-    );
-    const setVoiceState = jest.fn();
-    const store = Object.assign(Object.create(null) as CommandCenterStore, {
-      ...captionStub(),
-      voiceState: () => 'stopped',
-      setVoiceState,
-      setMuted: jest.fn(),
-      resetLevels: jest.fn(),
-      pendingInput: () => null,
+    it('does not treat the end phrase as a cue outside tap mode', async () => {
+      const h = createHarness('ptt');
+      await h.loop.startPtt();
+      void h.loop['onClip'](clip('a'));
+      await h.transcribe('a', "Check the build, that's all.");
+      expect(h.submitDraft).not.toHaveBeenCalled();
     });
-    const loop = new CommandVoiceLoop(
-      store,
-      Object.assign(Object.create(null) as CommandCenterSessionCoordinator, {
-        send,
-        stop: jest.fn().mockResolvedValue(undefined),
-      }),
-      Object.assign(Object.create(null) as ClaudeRpcService, {
-        call: jest.fn().mockResolvedValue({
-          success: true,
-          data: { ok: true, transcript: 'command' },
-        }),
-      }),
-      { sendTranscript: send },
-    );
-    loop['active'] = true;
-    const turn = loop['onClip']({ audioBase64: 'AA==', mimeType: 'audio/wav' });
-    await Promise.resolve();
-    await loop.stop();
-    resolveSend(false);
-    await turn;
-    expect(setVoiceState).not.toHaveBeenCalledWith('listening');
-    expect(loop['active']).toBe(false);
-  });
 
-  it('keeps the latency origin when the first of two identical chunks fails', async () => {
-    const originalCreate = URL.createObjectURL;
-    const originalRevoke = URL.revokeObjectURL;
-    Object.defineProperty(URL, 'createObjectURL', {
-      configurable: true,
-      value: () => 'blob:voice',
-    });
-    Object.defineProperty(URL, 'revokeObjectURL', {
-      configurable: true,
-      value: jest.fn(),
-    });
-    let synthCalls = 0;
-    const rpc = Object.assign(Object.create(null) as ClaudeRpcService, {
-      call: jest.fn().mockImplementation(() =>
-        Promise.resolve(
-          ++synthCalls === 1
-            ? { success: false }
-            : {
-                success: true,
-                data: {
-                  ok: true,
-                  audioBase64: 'AA==',
-                  mimeType: 'audio/wav',
-                },
-              },
-        ),
-      ),
-    });
-    const store = Object.assign(Object.create(null) as CommandCenterStore, {
-      ...captionStub(),
-      setVoiceState: jest.fn(),
-      setToast: jest.fn(),
-      voiceState: () => 'thinking',
-    });
-    const loop = new CommandVoiceLoop(
-      store,
-      Object.create(null) as CommandCenterSessionCoordinator,
-      rpc,
-      {
-        sendTranscript: async () => true,
-        now: () => 250,
-        audioFactory: () => ({
-          play: async () => undefined,
-          stop: jest.fn(),
-          onEnded: jest.fn(),
-        }),
-      },
-    );
-    try {
-      loop['active'] = true;
-      loop['speak']('A full sentence. A full sentence.', 'reply', {
-        endedAt: 100,
-        barged: false,
+    it('cancel discards the draft synchronously, drops late results and offers undo', async () => {
+      const h = createHarness();
+      await h.loop.start();
+      void h.loop['onClip'](clip('a'));
+      await h.transcribe('a', 'Keep this');
+      void h.loop['onClip'](clip('late'));
+      h.loop.cancelDraft();
+      expect(h.coordinator.stopVoiceLocally).toHaveBeenCalledTimes(1);
+      expect(PcmCapture.prototype.stop).toHaveBeenCalledTimes(1);
+      expect(h.store.micState()).toBe('idle');
+      expect(h.store.draft().text).toBe('');
+      expect(h.store.toast()).toMatchObject({
+        message: 'Draft discarded.',
+        action: 'undo',
       });
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(loop.getLatencyMarks()).toEqual([
-        { kind: 'cold-worker', ms: 150 },
-      ]);
-      expect(loop['playbackMarks']).toHaveLength(0);
-    } finally {
-      Object.defineProperty(URL, 'createObjectURL', {
-        configurable: true,
-        value: originalCreate,
-      });
-      Object.defineProperty(URL, 'revokeObjectURL', {
-        configurable: true,
-        value: originalRevoke,
-      });
-    }
-  });
+      await h.transcribe('late', 'Too late');
+      expect(h.store.draft().text).toBe('');
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      h.loop.undoCancel();
+      expect(h.store.draft().text).toBe('Keep this');
+      expect(h.store.draft().source).toBe('voice');
+    });
 
-  it('clears queued synthesis ids on a four-chunk barge-in before a failed next reply', async () => {
-    const originalCreate = URL.createObjectURL;
-    const originalRevoke = URL.revokeObjectURL;
-    Object.defineProperty(URL, 'createObjectURL', {
-      configurable: true,
-      value: () => 'blob:voice',
+    it('ignores undo after the window closes', async () => {
+      const h = createHarness();
+      h.loop.editDraft('Gone');
+      h.loop.cancelDraft();
+      h.advance(6001);
+      h.loop.undoCancel();
+      expect(h.store.draft().text).toBe('');
     });
-    Object.defineProperty(URL, 'revokeObjectURL', {
-      configurable: true,
-      value: jest.fn(),
+
+    it('returns null and sends nothing when cancelled while clips are in flight', async () => {
+      const h = createHarness();
+      await h.loop.start();
+      void h.loop['onClip'](clip('a'));
+      const finished = h.loop.finishDraft();
+      h.loop.cancelDraft();
+      await h.transcribe('a', 'Never sent');
+      expect(await finished).toBeNull();
+      expect(h.submitDraft).not.toHaveBeenCalled();
     });
-    const oldSynths: Array<(value: object) => void> = [];
-    let synthCalls = 0;
-    const rpc = Object.assign(Object.create(null) as ClaudeRpcService, {
-      call: jest.fn().mockImplementation(() => {
-        synthCalls++;
-        if (synthCalls <= 2)
-          return new Promise<object>((resolve) => oldSynths.push(resolve));
-        return Promise.resolve(
-          synthCalls === 3
-            ? { success: false }
-            : {
-                success: true,
-                data: { ok: true, audioBase64: 'AA==', mimeType: 'audio/wav' },
-              },
+
+    it('keeps the draft when the send fails or throws', async () => {
+      const h = createHarness();
+      h.loop.editDraft('Retry me');
+      h.submitDraft.mockResolvedValueOnce('failed');
+      expect(await h.loop.finishDraft()).toBe('failed');
+      expect(h.store.draft().text).toBe('Retry me');
+      h.submitDraft.mockRejectedValueOnce(new Error('no tab'));
+      expect(await h.loop.finishDraft()).toBe('failed');
+      expect(h.store.draft().text).toBe('Retry me');
+      expect(h.store.sendError()).toBe('failed');
+      expect(h.store.micState()).toBe('idle');
+    });
+
+    it('stops on a failed clip, then retries it and sends', async () => {
+      const h = createHarness();
+      await h.loop.start();
+      void h.loop['onClip'](clip('a'));
+      const finished = h.loop.finishDraft();
+      await h.transcribe('a', null);
+      expect(await finished).toBeNull();
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      expect(h.store.draft().failedClip).toBe(true);
+      expect(h.store.voiceError()?.kind).toBe('stt');
+      expect(h.store.micState()).toBe('narration-paused');
+      const slot = h.store
+        .draft()
+        .segments.find((segment) => segment.kind === 'clip');
+      if (slot?.kind !== 'clip') throw new Error('missing clip slot');
+      const retried = h.loop.retryClip(slot.id);
+      await h.transcribe('a', 'Second try');
+      await retried;
+      expect(h.store.draft().text).toBe('Second try');
+      expect(await h.loop.finishDraft()).toBe('sent');
+      expect(h.submitDraft).toHaveBeenCalledWith('Second try', 'voice');
+    });
+
+    it('removes a failed clip and keeps the remaining text', async () => {
+      const h = createHarness();
+      await h.loop.start();
+      void h.loop['onClip'](clip('a'));
+      void h.loop['onClip'](clip('b'));
+      await h.transcribe('a', 'Available');
+      await h.transcribe('b', null);
+      const slot = h.store
+        .draft()
+        .segments.find(
+          (segment) => segment.kind === 'clip' && segment.state === 'failed',
         );
-      }),
+      if (slot?.kind !== 'clip') throw new Error('missing failed slot');
+      h.loop.removeClip(slot.id);
+      expect(h.store.draft().failedClip).toBe(false);
+      expect(h.store.draft().text).toBe('Available');
     });
-    const store = Object.assign(Object.create(null) as CommandCenterStore, {
-      ...captionStub(),
-      voiceState: () => 'speaking',
-      setVoiceState: jest.fn(),
-      updateLevels: jest.fn(),
-      resetLevels: jest.fn(),
-      setToast: jest.fn(),
-      pendingInput: () => null,
-    });
-    const loop = new CommandVoiceLoop(
-      store,
-      Object.create(null) as CommandCenterSessionCoordinator,
-      rpc,
-      {
-        sendTranscript: async () => true,
-        now: () => 250,
-        audioFactory: () => ({
-          play: async () => undefined,
-          stop: jest.fn(),
-          onEnded: jest.fn(),
-        }),
-      },
-    );
-    try {
-      loop['active'] = true;
-      loop['speak'](
-        'First old sentence. Second old sentence. Third old sentence. Fourth old sentence.',
-        'reply',
-      );
-      expect(loop['playbackMarks']).toHaveLength(4);
-      Object.defineProperty(loop['playback'], 'isPlaying', {
-        configurable: true,
-        get: () => true,
-      });
-      loop['onFrame'](frames, 0);
-      loop['onFrame'](frames, 301);
-      loop['onFrame'](frames, 552);
-      expect(loop['synthesisIds']).toHaveLength(0);
-      Object.defineProperty(loop['playback'], 'isPlaying', {
-        configurable: true,
-        get: () => false,
-      });
-      loop['speak']('First new sentence. Second new sentence.', 'reply', {
-        endedAt: 100,
-        barged: true,
-      });
-      for (const resolve of oldSynths)
-        resolve({
-          success: true,
-          data: { ok: true, audioBase64: 'AA==', mimeType: 'audio/wav' },
-        });
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(loop.getLatencyMarks()).toEqual([
-        { kind: 'post-barge-in', ms: 150 },
+
+    it('parks a hands-free clip that closes mid-submit and never re-sends the sent text (CCV-01)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const firstSend = deferred<SubmitDraftResult>();
+      h.submitDraft.mockImplementationOnce(() => firstSend.promise);
+      h.frame('start');
+      endUtteranceClip = clip('a');
+      h.frame('end');
+      await h.transcribe('a', 'Run the tests');
+      expect(h.submitDraft).toHaveBeenCalledWith('Run the tests', 'voice');
+      expect(h.store.micState()).toBe('sending');
+
+      h.loop['onCaptureClip'](clip('b'), h.loop['captureEpoch']);
+      expect(h.store.draft().text).toBe('Run the tests');
+      expect(h.store.draft().pendingClips).toBe(0);
+
+      firstSend.resolve('sent');
+      await flush();
+      expect(h.store.micState()).toBe('sending');
+      await h.transcribe('b', 'then lint the lib');
+      await flush();
+      expect(h.submitDraft.mock.calls.map(([text]) => text)).toEqual([
+        'Run the tests',
+        'then lint the lib',
       ]);
-      expect(loop['playbackMarks']).toHaveLength(0);
-    } finally {
-      Object.defineProperty(URL, 'createObjectURL', {
-        configurable: true,
-        value: originalCreate,
-      });
-      Object.defineProperty(URL, 'revokeObjectURL', {
-        configurable: true,
-        value: originalRevoke,
-      });
-    }
+      expect(h.store.draft().text).toBe('');
+      expect(h.store.micState()).toBe('hands-free-listening');
+    });
+
+    it('ignores Retry and Remove while a draft is sending (CCV-02)', async () => {
+      const h = createHarness();
+      await h.loop.start();
+      void h.loop['onClip'](clip('a'));
+      void h.loop['onClip'](clip('b'));
+      await h.transcribe('a', 'Keep going');
+      await h.transcribe('b', null);
+      const slot = h.store
+        .draft()
+        .segments.find((segment) => segment.kind === 'clip' && segment.state === 'failed');
+      if (slot?.kind !== 'clip') throw new Error('missing failed slot');
+      const send = deferred<SubmitDraftResult>();
+      h.submitDraft.mockImplementationOnce(() => send.promise);
+      const finished = h.loop.finishDraft();
+      await flush();
+      expect(h.store.micState()).toBe('sending');
+      const transcribeCalls = () =>
+        h.rpc.call.mock.calls.filter(([method]) => method === 'voice:transcribe').length;
+      const before = transcribeCalls();
+      const revision = h.store.draft().revision;
+
+      await h.loop.retryClip(slot.id);
+      h.loop.removeClip(slot.id);
+      expect(transcribeCalls()).toBe(before);
+      expect(h.store.draft().revision).toBe(revision);
+      expect(h.store.draft().failedClip).toBe(true);
+
+      send.resolve('sent');
+      expect(await finished).toBe('sent');
+      expect(h.submitDraft).toHaveBeenCalledTimes(1);
+      expect(h.store.draft().text).toBe('');
+    });
+
+    it('leaves sending when the draft generation changes mid-finish (CCV-03)', async () => {
+      const h = createHarness();
+      await h.loop.start();
+      void h.loop['onClip'](clip('a'));
+      const finished = h.loop.finishDraft();
+      expect(h.store.micState()).toBe('sending');
+      h.loop['draft'].reset();
+      await h.transcribe('a', 'Dropped');
+      expect(await finished).toBeNull();
+      expect(h.store.micState()).toBe('idle');
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      // NR-03: the device is released too, so 'idle' and the capture agree.
+      expect(h.loop['capture']).toBeNull();
+      expect(h.coordinator.stopVoiceLocally).toHaveBeenCalledTimes(1);
+    });
+
+    it('ignores Undo while a draft is sending and allows it after (NR-01)', async () => {
+      const h = createHarness();
+      h.loop.editDraft('Old idea');
+      h.loop.cancelDraft();
+      h.loop.editDraft('Run the tests');
+      const send = deferred<SubmitDraftResult>();
+      h.submitDraft.mockImplementationOnce(() => send.promise);
+      const finished = h.loop.finishDraft();
+      await flush();
+      expect(h.store.micState()).toBe('sending');
+      const { generation, revision } = h.loop['draft'].snapshot();
+      h.loop.undoCancel();
+      expect(h.loop['draft'].snapshot()).toMatchObject({ generation, revision });
+      send.resolve('sent');
+      expect(await finished).toBe('sent');
+      expect(h.submitDraft).toHaveBeenCalledTimes(1);
+      expect(h.store.draft().text).toBe('');
+      h.loop.undoCancel();
+      expect(h.store.draft().text).toBe('Old idea');
+    });
+
+    it('does not auto-send or toast when a parked clip is only noise (NR-02)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const send = deferred<SubmitDraftResult>();
+      h.submitDraft.mockImplementationOnce(() => send.promise);
+      h.frame('start');
+      endUtteranceClip = clip('a');
+      h.frame('end');
+      await h.transcribe('a', 'Run the tests');
+      h.loop['onCaptureClip'](clip('b'), h.loop['captureEpoch']);
+      send.resolve('sent');
+      await flush();
+      await h.transcribe('b', '');
+      await flush();
+      expect(h.submitDraft).toHaveBeenCalledTimes(1);
+      expect(h.store.toast()?.message).not.toBe('Nothing to send yet.');
+      expect(h.store.micState()).toBe('hands-free-listening');
+    });
+
+    it('keeps a failed hands-free draft for the user instead of re-sending it (NR-02)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const send = deferred<SubmitDraftResult>();
+      h.submitDraft.mockImplementationOnce(() => send.promise);
+      h.frame('start');
+      endUtteranceClip = clip('a');
+      h.frame('end');
+      await h.transcribe('a', 'Run the tests');
+      h.loop['onCaptureClip'](clip('b'), h.loop['captureEpoch']);
+      send.resolve('failed');
+      await flush();
+      await h.transcribe('b', 'and lint');
+      await flush();
+      expect(h.submitDraft).toHaveBeenCalledTimes(1);
+      expect(h.store.draft().text).toBe('Run the tests and lint');
+    });
+
+    it('ends the submit window on discard so a later clip is not parked (NR-04)', async () => {
+      const window = new SubmitWindow();
+      window.open();
+      expect(window.park(clip('a'))).toBe(true);
+      window.discard();
+      expect(window.isOpen).toBe(false);
+      expect(window.park(clip('late'))).toBe(false);
+      await expect(window.settled()).resolves.toBeUndefined();
+      expect(window.close()).toEqual([]);
+    });
   });
 
-  describe('stage caption', () => {
-    const originalCreate = URL.createObjectURL;
-    const originalRevoke = URL.revokeObjectURL;
-    let ended: () => void;
+  describe('pending input routing (R-P1b-8)', () => {
+    it.each<[SubmitDraftResult, string]>([
+      ['answered', ''],
+      ['refused', 'Use option two'],
+    ])(
+      'routes the draft through submitDraft and keeps it unless accepted (%s)',
+      async (result, remaining) => {
+        const h = createHarness();
+        h.loop.editDraft('Use option two');
+        h.submitDraft.mockResolvedValueOnce(result);
+        expect(await h.loop.finishDraft()).toBe(result);
+        expect(h.submitDraft).toHaveBeenCalledWith('Use option two', 'text');
+        expect(h.store.draft().text).toBe(remaining);
+      },
+    );
+  });
 
-    beforeEach(() => {
-      jest.useFakeTimers();
-      ended = () => undefined;
-      Object.defineProperty(URL, 'createObjectURL', {
-        configurable: true,
-        value: () => 'blob:caption',
-      });
-      Object.defineProperty(URL, 'revokeObjectURL', {
-        configurable: true,
-        value: jest.fn(),
-      });
+  describe('modes (R-P1b-1)', () => {
+    it('refuses a mode switch while narrating and allows it at rest', async () => {
+      const h = createHarness('tap');
+      await h.loop.start();
+      expect(await h.loop.setMicMode('ptt')).toBe(false);
+      h.loop.cancelDraft();
+      expect(await h.loop.setMicMode('ptt')).toBe(true);
+      expect(h.store.micMode()).toBe('ptt');
+      expect(h.store.micState()).toBe('idle');
     });
 
-    afterEach(() => {
-      jest.useRealTimers();
-      Object.defineProperty(URL, 'createObjectURL', {
-        configurable: true,
-        value: originalCreate,
-      });
-      Object.defineProperty(URL, 'revokeObjectURL', {
-        configurable: true,
-        value: originalRevoke,
-      });
+    it('treats a short push-to-talk tap with no speech as a hint, not a send', async () => {
+      const h = createHarness('ptt');
+      expect(await h.loop.startPtt()).toBe(true);
+      expect(h.store.micState()).toBe('ptt-held');
+      h.advance(100);
+      await h.loop.releasePtt();
+      expect(h.store.micState()).toBe('idle');
+      expect(h.store.toast()?.message).toBe('Hold to talk.');
+      expect(h.coordinator.stopVoiceLocally).toHaveBeenCalledTimes(1);
+      expect(h.submitDraft).not.toHaveBeenCalled();
     });
 
-    function createLoop(
-      store: CommandCenterStore,
-      call: jest.Mock = jest.fn().mockResolvedValue({
-        success: true,
-        data: { ok: true, audioBase64: 'AA==', mimeType: 'audio/wav' },
-      }),
-      sendTranscript: () => Promise<boolean> = async () => true,
-    ): CommandVoiceLoop {
-      const rpc = Object.assign(Object.create(null) as ClaudeRpcService, {
-        call,
-      });
-      const coordinator = Object.assign(
-        Object.create(null) as CommandCenterSessionCoordinator,
-        { mute: jest.fn(), stop: jest.fn() },
-      );
-      const loop = new CommandVoiceLoop(store, coordinator, rpc, {
-        sendTranscript,
-        audioFactory: () => ({
-          play: () => Promise.resolve(),
-          stop: jest.fn(),
-          onEnded: (callback) => {
-            ended = callback;
-          },
-        }),
-      });
-      loop['active'] = true;
-      return loop;
+    it('sends on push-to-talk release after speech', async () => {
+      const h = createHarness('ptt');
+      await h.loop.startPtt();
+      h.frame('start');
+      endUtteranceClip = clip('a');
+      h.advance(900);
+      const released = h.loop.releasePtt();
+      await flush();
+      await h.transcribe('a', 'Open the report');
+      await released;
+      expect(h.submitDraft).toHaveBeenCalledWith('Open the report', 'voice');
+      expect(h.store.micState()).toBe('idle');
+    });
+
+    it('sends at the hands-free pause and keeps listening', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      expect(h.store.micState()).toBe('hands-free-listening');
+      h.frame('start');
+      endUtteranceClip = clip('a');
+      h.frame('end');
+      expect(h.store.micState()).toBe('sending');
+      await h.transcribe('a', 'Summarize the diff');
+      await flush();
+      expect(h.submitDraft).toHaveBeenCalledWith('Summarize the diff', 'voice');
+      expect(h.store.micState()).toBe('hands-free-listening');
+      expect(h.coordinator.stopVoiceLocally).not.toHaveBeenCalled();
+    });
+
+    it('pauses hands-free listening by releasing the device and lock', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.loop.editDraft('Keep me');
+      await h.loop.pauseListening();
+      expect(h.store.micState()).toBe('hands-free-paused');
+      expect(h.coordinator.stopVoiceLocally).toHaveBeenCalledTimes(1);
+      expect(PcmCapture.prototype.stop).toHaveBeenCalledTimes(1);
+      expect(h.store.draft().text).toBe('Keep me');
+    });
+
+    it('keeps the hands-free mic open when a draft is cancelled', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.loop.editDraft('Discard');
+      h.loop.cancelDraft();
+      expect(h.store.micState()).toBe('hands-free-listening');
+      expect(h.coordinator.stopVoiceLocally).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('output control (R-P1b-4)', () => {
+    async function speakReply(h: Harness, text: string): Promise<void> {
+      h.loop.armTypedTurn();
+      const token = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.onTurnBoundary(text, token);
+      await flush();
+      await flush();
     }
 
-    it('shows each sentence as its clip starts, then lingers 1200ms after the audio ends', async () => {
-      const store = new CommandCenterStore();
-      const loop = createLoop(store);
-      loop['speak']('First sentence here. Second sentence follows.', 'reply');
-      expect(store.caption()).toBeNull();
-      await jest.advanceTimersByTimeAsync(0);
-      expect(store.caption()).toMatchObject({
-        role: 'agent',
-        text: 'First sentence here.',
-      });
-      ended();
-      await jest.advanceTimersByTimeAsync(0);
-      expect(store.caption()).toMatchObject({
-        role: 'agent',
-        text: 'Second sentence follows.',
-      });
-      ended();
-      await jest.advanceTimersByTimeAsync(1199);
-      expect(store.caption()?.text).toBe('Second sentence follows.');
-      await jest.advanceTimersByTimeAsync(1);
-      expect(store.caption()).toBeNull();
-      expect(store.captionExit()).toBe('fade');
+    it('holds a reply while the user narrates and resumes after the draft finishes', async () => {
+      const h = createHarness('tap');
+      await h.loop.start();
+      await speakReply(h, 'The build passed.');
+      expect(h.audio.play).not.toHaveBeenCalled();
+      expect(h.store.voiceOutputState()).toBe('held');
+      h.loop.editDraft('Thanks');
+      await h.loop.finishDraft();
+      await flush();
+      expect(h.audio.play).toHaveBeenCalled();
+      expect(h.store.voiceOutputState()).toBe('speaking');
     });
 
-    it('cuts the caption at once on interrupt', async () => {
-      const store = new CommandCenterStore();
-      const loop = createLoop(store);
-      loop['speak']('A long spoken reply.', 'reply');
-      await jest.advanceTimersByTimeAsync(0);
-      expect(store.caption()?.role).toBe('agent');
-      loop.interruptSpeech();
-      expect(store.caption()).toBeNull();
-      expect(store.captionExit()).toBe('cut');
-      await jest.advanceTimersByTimeAsync(2000);
-      expect(store.caption()).toBeNull();
+    it('reports speaking only once audio plays, not while synthesizing (CCV-05)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.loop.armTypedTurn();
+      const token = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+      h.loop.onTurnBoundary('All checks passed.', token);
+      expect(h.audio.play).not.toHaveBeenCalled();
+      expect(h.store.voiceOutputState()).toBe('silent');
+      await flush();
+      await flush();
+      expect(h.audio.play).toHaveBeenCalled();
+      expect(h.store.voiceOutputState()).toBe('speaking');
     });
 
-    it('shows the final transcript and clears it 800ms after a turn ends without a reply', async () => {
-      const store = new CommandCenterStore();
-      const loop = createLoop(
-        store,
-        jest.fn().mockResolvedValue({
-          success: true,
-          data: { ok: true, transcript: '  open the logs ' },
-        }),
-        async () => false,
-      );
-      await loop['onClip']({ audioBase64: '', mimeType: 'audio/wav' });
-      expect(store.caption()).toMatchObject({
-        role: 'user',
-        text: 'open the logs',
+    it('releases the hold when a draft is cancelled', async () => {
+      const h = createHarness('tap');
+      await h.loop.start();
+      await speakReply(h, 'Tests are green.');
+      expect(h.store.voiceOutputState()).toBe('held');
+      h.loop.cancelDraft();
+      await flush();
+      expect(h.audio.play).toHaveBeenCalled();
+    });
+
+    it('keeps a user pause after the capture hold ends', async () => {
+      const h = createHarness('tap');
+      await h.loop.start();
+      await speakReply(h, 'Deploy is ready.');
+      h.loop.toggleOutputPause();
+      h.loop.cancelDraft();
+      await flush();
+      expect(h.audio.play).not.toHaveBeenCalled();
+      expect(h.store.voiceOutputState()).toBe('paused');
+      h.loop.toggleOutputPause();
+      await flush();
+      expect(h.audio.play).toHaveBeenCalled();
+    });
+
+    it('skips the current speech without clearing the draft or aborting work', async () => {
+      const h = createHarness('tap');
+      await h.loop.start();
+      h.loop.editDraft('Still here');
+      const skip = jest.spyOn(h.loop['playback'], 'skipCurrent');
+      h.loop.interruptSpeech();
+      expect(skip).toHaveBeenCalledTimes(1);
+      expect(h.store.draft().text).toBe('Still here');
+      expect(h.store.micState()).toBe('narrating');
+    });
+
+    it('mutes Ptah output only, keeping the mic, lock and draft', async () => {
+      const h = createHarness('tap');
+      await h.loop.start();
+      h.loop.editDraft('Keep this draft');
+      h.loop.toggleOutputMute();
+      expect(h.store.voiceOutputState()).toBe('muted');
+      expect(h.store.micState()).toBe('narrating');
+      expect(h.coordinator.stopVoiceLocally).not.toHaveBeenCalled();
+      expect(PcmCapture.prototype.stop).not.toHaveBeenCalled();
+      expect(h.store.draft().text).toBe('Keep this draft');
+      await speakReply(h, 'Muted reply.');
+      expect(
+        h.rpc.call.mock.calls.filter(([m]) => m === 'voice:synthesize'),
+      ).toHaveLength(0);
+      h.loop.toggleOutputMute();
+      expect(h.store.voiceOutputState()).toBe('silent');
+    });
+  });
+
+  describe('status narration (R-P1-3)', () => {
+    it('drops superseded status speech for the same work item', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const drain = jest.spyOn(h.loop['narrator'], 'drain');
+      const invalidate = jest.spyOn(h.loop['playback'], 'invalidate');
+      const enqueue = jest.spyOn(h.loop['playback'], 'enqueue');
+      drain.mockReturnValueOnce([
+        { workId: 'cli:lane', state: 'running', text: 'CLI agent started.' },
+      ]);
+      h.loop.onProjection('root');
+      drain.mockReturnValueOnce([
+        { workId: 'cli:lane', state: 'completed', text: 'CLI agent completed.' },
+      ]);
+      h.loop.onProjection('root');
+      expect(invalidate).toHaveBeenCalledWith({ key: 'status:cli:lane', epoch: 1 });
+      expect(enqueue.mock.calls.map(([sentence]) => sentence.group)).toEqual([
+        { key: 'status:cli:lane', epoch: 1 },
+        { key: 'status:cli:lane', epoch: 2 },
+      ]);
+    });
+
+    it('does not speak status while the voice session is off', () => {
+      const h = createHarness();
+      const drain = jest
+        .spyOn(h.loop['narrator'], 'drain')
+        .mockReturnValueOnce([
+          { workId: 'cli:lane', state: 'running', text: 'CLI agent started.' },
+        ]);
+      const enqueue = jest.spyOn(h.loop['playback'], 'enqueue');
+      h.loop.onProjection('root');
+      expect(drain).toHaveBeenCalled();
+      expect(enqueue).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('CodeRabbit review fixes', () => {
+    const waiting = <T>(work: Promise<T>) =>
+      Promise.race([
+        work,
+        new Promise<'waiting'>((resolve) => setTimeout(() => resolve('waiting'), 20)),
+      ]);
+
+    it('cancels a pending push-to-talk start on an early release (4813752552)', async () => {
+      const h = createHarness('ptt');
+      const ready = deferred<boolean>();
+      h.loop['providersReady'] = () => ready.promise;
+      const started = h.loop.startPtt();
+      await h.loop.releasePtt();
+      ready.resolve(true);
+      expect(await started).toBe(false);
+      expect(h.store.micState()).toBe('idle');
+      expect(h.loop['capture']).toBeNull();
+      expect(h.loop['pttPressedAt']).toBeNull();
+    });
+
+    it('drops queued turns with the awaited one on Stop (4813752607)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.loop.armTypedTurn(1);
+      h.loop.armTypedTurn(2);
+      h.loop.abandonAllTurns();
+      expect(h.onVoiceSend).toHaveBeenCalledTimes(1);
+      expect(h.loop['awaitingTurnToken']).toBeNull();
+      h.loop.armTypedTurn(3);
+      expect(h.onVoiceSend).toHaveBeenCalledTimes(2);
+      expect(h.onVoiceSend.mock.calls[1][1]).toBe(3);
+    });
+
+    it('keeps capturing hands-free speech while a send is admitted (4813752609)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const send = deferred<SubmitDraftResult>();
+      h.submitDraft.mockImplementationOnce(() => send.promise);
+      h.frame('start');
+      endUtteranceClip = clip('a');
+      h.frame('end');
+      await h.transcribe('a', 'Run the tests');
+      expect(h.store.micState()).toBe('sending');
+      h.frame('start');
+      endUtteranceClip = clip('b');
+      h.frame('end');
+      expect(h.store.draft().text).toBe('Run the tests');
+      send.resolve('sent');
+      await flush();
+      await h.transcribe('b', 'then lint the lib');
+      await flush();
+      expect(h.submitDraft.mock.calls.map(([text]) => text)).toEqual([
+        'Run the tests',
+        'then lint the lib',
+      ]);
+    });
+
+    it('does not wait for a cancelled draft transcription when sending (4813752612)', async () => {
+      const h = createHarness();
+      await h.loop.start();
+      void h.loop['onClip'](clip('old'));
+      h.loop.cancelDraft();
+      h.loop.editDraft('Typed request');
+      expect(await waiting(h.loop.finishDraft())).toBe('sent');
+      expect(h.submitDraft).toHaveBeenCalledWith('Typed request', 'text');
+      await h.transcribe('old', 'late');
+      expect(h.store.draft().text).toBe('');
+    });
+
+    it('Done waits for a clip VAD already ended before releasing the mic (4813752618)', async () => {
+      const h = createHarness('tap');
+      await h.loop.start();
+      h.frame('start');
+      h.frame('end');
+      const finished = h.loop.finishDraft();
+      await flush();
+      expect(h.loop['capture']).not.toBeNull();
+      h.loop['onCaptureClip'](clip('a'), h.loop['captureEpoch']);
+      await h.transcribe('a', 'Final words');
+      expect(await finished).toBe('sent');
+      expect(h.submitDraft).toHaveBeenCalledWith('Final words', 'voice');
+    });
+
+    it('never auto-sends a hands-free follow-up around a failed clip (4813752624)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.frame('start');
+      endUtteranceClip = clip('a');
+      h.frame('end');
+      await h.transcribe('a', null);
+      await flush();
+      expect(h.store.draft().failedClip).toBe(true);
+      expect(h.store.micState()).toBe('hands-free-listening');
+      h.frame('start');
+      endUtteranceClip = clip('b');
+      h.frame('end');
+      await h.transcribe('b', 'Second part');
+      await flush();
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      expect(h.store.draft().failedClip).toBe(true);
+      expect(h.store.draft().text).toBe('Second part');
+    });
+
+    it('stops on a newly failed clip even when one already failed (4813752624)', async () => {
+      const h = createHarness();
+      await h.loop.start();
+      void h.loop['onClip'](clip('kept'));
+      void h.loop['onClip'](clip('a'));
+      await h.transcribe('kept', 'Keep this');
+      await h.transcribe('a', null);
+      void h.loop['onClip'](clip('b'));
+      const finished = h.loop.finishDraft();
+      await h.transcribe('b', null);
+      expect(await finished).toBeNull();
+      expect(h.submitDraft).not.toHaveBeenCalled();
+      expect(
+        h.store.draft().segments.filter((s) => s.kind === 'clip' && s.state === 'failed'),
+      ).toHaveLength(2);
+    });
+
+    it('a stale send does not reset the next session mic state (4813752632)', async () => {
+      const h = createHarness('tap');
+      h.loop.editDraft('From session A');
+      const send = deferred<SubmitDraftResult>();
+      h.submitDraft.mockImplementationOnce(() => send.promise);
+      const finished = h.loop.finishDraft();
+      await flush();
+      expect(h.store.micState()).toBe('sending');
+      await h.loop.exit();
+      expect(await h.loop.start()).toBe(true);
+      expect(h.store.micState()).toBe('narrating');
+      send.resolve('sent');
+      await finished;
+      await flush();
+      expect(h.store.micState()).toBe('narrating');
+      expect(h.loop['capture']).not.toBeNull();
+    });
+  });
+
+  describe('PtahReview fixes', () => {
+    it('exit retires a pending finish so the next session can send (4813966810)', async () => {
+      const h = createHarness('tap');
+      h.loop.editDraft('From session A');
+      const send = deferred<SubmitDraftResult>();
+      h.submitDraft.mockImplementationOnce(() => send.promise);
+      const stale = h.loop.finishDraft();
+      await flush();
+      expect(h.store.micState()).toBe('sending');
+      await h.loop.exit();
+      h.loop.editDraft('From session B');
+      expect(await h.loop.finishDraft()).toBe('sent');
+      expect(h.submitDraft.mock.calls.map(([text]) => text)).toEqual([
+        'From session A',
+        'From session B',
+      ]);
+      // A newer finish started after the stale one settles is not shadowed by it.
+      const next = deferred<SubmitDraftResult>();
+      h.submitDraft.mockImplementationOnce(() => next.promise);
+      h.loop.editDraft('Again in B');
+      const current = h.loop.finishDraft();
+      await flush();
+      send.resolve('sent');
+      await stale;
+      await flush();
+      expect(h.store.micState()).toBe('sending');
+      expect(h.loop['completion']).toBe(current);
+      next.resolve('sent');
+      expect(await current).toBe('sent');
+      expect(h.store.micState()).toBe('idle');
+    });
+
+    it('pauses hands-free during a send; parked clips land unsent (4813966830)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const send = deferred<SubmitDraftResult>();
+      h.submitDraft.mockImplementationOnce(() => send.promise);
+      h.loop.editDraft('Run the tests');
+      const finished = h.loop.finishDraft();
+      await flush();
+      expect(h.store.micState()).toBe('sending');
+      h.loop['onCaptureClip'](clip('b'), h.loop['captureEpoch']);
+      await h.loop.pauseListening();
+      expect(h.store.micState()).toBe('hands-free-paused');
+      expect(h.coordinator.stopVoiceLocally).toHaveBeenCalledTimes(1);
+      expect(h.loop['capture']).toBeNull();
+      send.resolve('sent');
+      expect(await finished).toBe('sent');
+      await flush();
+      expect(h.store.micState()).toBe('hands-free-paused');
+      await h.transcribe('b', 'then lint the lib');
+      await flush();
+      expect(h.store.draft().text).toBe('then lint the lib');
+      expect(h.submitDraft).toHaveBeenCalledTimes(1);
+      expect(h.store.micState()).toBe('hands-free-paused');
+    });
+
+    it('stop work silences every queued group and cuts the agent line (4813966834)', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.loop['speak']('First reply.', 'reply', 'reply:1');
+      h.loop.onPendingPrompt('Approve the plan?');
+      h.loop['speak']('Second reply.', 'reply', 'reply:2');
+      await flush();
+      expect(h.loop['playback'].hasPending).toBe(true);
+      h.loop.toggleOutputPause();
+      h.store.setCaption('agent', 'First reply.');
+      h.loop.silenceSpeech();
+      expect(h.loop['playback'].hasPending).toBe(false);
+      expect(h.store.voiceOutputState()).toBe('silent');
+      expect(h.store.caption()).toBeNull();
+    });
+
+    it('Undo never overwrites words typed after the cancel (4813966840)', () => {
+      const h = createHarness('tap');
+      h.loop.editDraft('Old words');
+      h.loop.cancelDraft();
+      expect(h.store.toast()?.action).toBe('undo');
+      h.loop.editDraft('New words');
+      const { generation } = h.loop['draft'].snapshot();
+      h.loop.undoCancel();
+      expect(h.store.draft().text).toBe('New words');
+      expect(h.loop['draft'].snapshot().generation).toBe(generation);
+      // The offer survives for when the new draft is cleared (NR-01).
+      h.loop.editDraft('');
+      h.loop.undoCancel();
+      expect(h.store.draft().text).toBe('Old words');
+    });
+
+    it('Undo never drops a clip narrated after the cancel (4813966840)', async () => {
+      const h = createHarness('tap');
+      await h.loop.start();
+      h.loop.editDraft('Old words');
+      h.loop.cancelDraft();
+      await h.loop.start();
+      void h.loop['onClip'](clip('n'));
+      h.loop.undoCancel();
+      await h.transcribe('n', 'Fresh words');
+      expect(h.store.draft().text).toBe('Fresh words');
+    });
+
+    it('clears the send error on edit and on a new capture (4813966846)', async () => {
+      const h = createHarness('tap');
+      h.loop.editDraft('Ship it');
+      h.submitDraft.mockRejectedValueOnce(new Error('down'));
+      expect(await h.loop.finishDraft()).toBe('failed');
+      expect(h.store.sendError()).toBe('failed');
+      h.loop.editDraft('Ship it now');
+      expect(h.store.sendError()).toBeNull();
+      h.store.setSendError('question');
+      expect(await h.loop.start()).toBe(true);
+      expect(h.store.sendError()).toBeNull();
+    });
+
+    it('Retry microphone in PTT clears the error without opening a held mic (4813966819)', async () => {
+      const h = createHarness('ptt');
+      h.store.setVoiceError({ kind: 'mic-unavailable', message: 'Microphone is unavailable.' });
+      h.store.setMicState('error');
+      expect(await h.loop.start()).toBe(false);
+      expect(PcmCapture.prototype.start).not.toHaveBeenCalled();
+      expect(h.store.voiceError()).toBeNull();
+      expect(h.store.micState()).toBe('idle');
+      expect(await h.loop.startPtt()).toBe(true);
+      expect(h.store.micState()).toBe('ptt-held');
+    });
+  });
+
+  describe('turns and exit', () => {
+    it('queues a second armed turn behind the first boundary', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.loop.armTypedTurn(1);
+      h.loop.armTypedTurn(2);
+      expect(h.onVoiceSend).toHaveBeenCalledTimes(1);
+      h.loop.onTurnBoundary('First.', h.onVoiceSend.mock.calls[0][0]);
+      expect(h.onVoiceSend).toHaveBeenCalledTimes(2);
+      expect(h.onVoiceSend.mock.calls[1][1]).toBe(2);
+    });
+
+    it('records cold-worker then warm latency from the capture end', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.frame('start');
+      endUtteranceClip = clip('a');
+      h.frame('end');
+      h.submitDraft.mockImplementationOnce(async () => {
+        h.loop.armTypedTurn();
+        return 'sent';
       });
-      await jest.advanceTimersByTimeAsync(799);
-      expect(store.caption()?.role).toBe('user');
-      await jest.advanceTimersByTimeAsync(1);
-      expect(store.caption()).toBeNull();
+      await h.transcribe('a', 'Status');
+      await flush();
+      h.advance(400);
+      h.loop.onTurnBoundary('All good.', h.onVoiceSend.mock.calls[0][0]);
+      await flush();
+      await flush();
+      expect(h.loop.getLatencyMarks()).toEqual([{ kind: 'cold-worker', ms: 400 }]);
     });
 
-    it('keeps the transcript through thinking while the sent turn runs', async () => {
-      const store = new CommandCenterStore();
-      const loop = createLoop(
-        store,
-        jest.fn().mockResolvedValue({
-          success: true,
-          data: { ok: true, transcript: 'status please' },
-        }),
-      );
-      await loop['onClip']({ audioBase64: '', mimeType: 'audio/wav' });
-      await jest.advanceTimersByTimeAsync(5000);
-      expect(store.caption()).toMatchObject({
-        role: 'user',
-        text: 'status please',
-      });
-    });
-
-    it('lingers an unspoken reply caption 1200ms, then fades it', async () => {
-      const store = new CommandCenterStore();
-      const loop = createLoop(store);
-      store.setCaption('user', 'status please');
-      loop.showReplyCaption('All three agents are done.');
-      expect(store.caption()).toMatchObject({
-        role: 'agent',
-        text: 'All three agents are done.',
-      });
-      await jest.advanceTimersByTimeAsync(1199);
-      expect(store.caption()?.role).toBe('agent');
-      await jest.advanceTimersByTimeAsync(1);
-      expect(store.caption()).toBeNull();
-      expect(store.captionExit()).toBe('fade');
-    });
-
-    it('cuts the caption when voice stops', async () => {
-      const store = new CommandCenterStore();
-      const loop = createLoop(store);
-      store.setCaption('user', 'hello');
-      await loop.exit();
-      expect(store.caption()).toBeNull();
-      expect(store.captionExit()).toBe('cut');
+    it('exit clears the draft, output and turns but keeps output mute', async () => {
+      const h = createHarness('tap');
+      await h.loop.start();
+      h.loop.editDraft('Bye');
+      h.loop.toggleOutputMute();
+      await h.loop.exit();
+      expect(h.store.draft().text).toBe('');
+      expect(h.store.micState()).toBe('idle');
+      expect(h.store.voiceOutputState()).toBe('muted');
+      expect(h.coordinator.stopVoiceLocally).toHaveBeenCalledTimes(1);
+      expect(await h.loop.start()).toBe(true);
     });
   });
 });

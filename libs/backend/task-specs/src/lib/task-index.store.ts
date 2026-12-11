@@ -34,6 +34,7 @@ import type {
   TaskType,
   TaskValidationIssue,
 } from '@ptah-extension/shared';
+import { hasArchivedLabel } from './task-frontmatter';
 
 /** Optional filters applied to a workspace listing (list/board RPCs). */
 export interface TaskIndexFilters {
@@ -190,7 +191,39 @@ function cloneSummary(task: TaskSpecSummary): TaskSpecSummary {
     duplicates: [...task.duplicates],
     relatesTo: [...task.relatesTo],
     validationIssues: task.validationIssues.map((i) => ({ ...i })),
+    ...(task.claim !== undefined ? { claim: cloneClaim(task.claim) } : {}),
   };
+}
+
+/** Deep copy of a claim value; strings and null are immutable already. */
+function cloneClaim(
+  claim: TaskSpecSummary['claim'],
+): TaskSpecSummary['claim'] {
+  return claim !== null && typeof claim === 'object'
+    ? structuredClone(claim)
+    : claim;
+}
+
+const EXCLUDED_REASONS: ReadonlySet<string> = new Set<
+  ExcludedTaskFolder['reason']
+>([
+  'no_carrier',
+  'no_frontmatter',
+  'yaml_unparseable',
+  'invalid_status',
+  'missing_title',
+  'unreadable',
+]);
+
+/** One persisted excluded row, checked field by field. */
+function isExcludedRow(value: unknown): value is ExcludedTaskFolder {
+  if (value === null || typeof value !== 'object') return false;
+  const row = value as Record<string, unknown>;
+  return (
+    typeof row['folderName'] === 'string' &&
+    typeof row['reason'] === 'string' &&
+    EXCLUDED_REASONS.has(row['reason'])
+  );
 }
 
 // ── SQLite implementation ────────────────────────────────────────────────────
@@ -213,6 +246,8 @@ interface RawTaskRow {
   duplicates: string;
   relates_to: string;
   claim: string | null;
+  /** Successor folder name (migration 0093), NULL when none. */
+  superseded_by: string | null;
   created_at: string | null;
   updated_at: string | null;
   frontmatter_valid: number;
@@ -224,6 +259,8 @@ interface RawMetaRow {
   workspace_root: string;
   excluded_count: number;
   last_full_scan_at: number | null;
+  /** JSON `ExcludedTaskFolder[]` (migration 0091), `'[]'` when none. */
+  excluded_json: string;
 }
 
 /**
@@ -231,23 +268,16 @@ interface RawMetaRow {
  * parameters (no interpolation). Filtering is applied in JS over the
  * workspace-scoped (indexed) row set — trivially fast for the phase-1 scale.
  *
- * ## Why the excluded ROWS are held in process, not in a table
+ * ## Excluded rows are persisted with the scan meta
  *
- * `task_specs_scan_meta` persists `excluded_count` only, and the design for
- * TASK_2026_179 explicitly rejects a schema migration for this work. That
- * rejection costs nothing here: the excluded set is pure scan output, and NO
- * read path can observe it before a scan has produced it. `TaskIndexService`
- * calls `ensureStarted` before every list/board read, and `ensureStarted`
- * always performs a full `rebuild` → `replaceWorkspace`. A persisted copy would
- * therefore be overwritten before it could ever be read — exactly as true of
- * the `excluded_count` column that already exists. Keeping the rows beside the
- * connection gives both impls identical semantics with no DDL.
+ * `task_specs_scan_meta.excluded_json` (migration 0091) holds the excluded
+ * folders as a JSON array beside `excluded_count`, written in the same
+ * statement. A restart that answers from the index without a full scan
+ * therefore lists the same folders and reasons as before (TASK_2026_2416,
+ * 0a.6). A malformed column reads as no rows plus a warning, never a throw.
  */
 @injectable()
 export class SqliteTaskIndexStore implements ITaskIndexStore {
-  /** Excluded rows per workspace root — see the class note above. */
-  private readonly excludedRows = new Map<string, ExcludedTaskFolder[]>();
-
   constructor(
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
     @inject(PERSISTENCE_TOKENS.SQLITE_CONNECTION)
@@ -283,12 +313,9 @@ export class SqliteTaskIndexStore implements ITaskIndexStore {
       for (const task of tasks) {
         ins.run(...this.insertParams(workspaceRoot, task, now));
       }
-      meta.run(workspaceRoot, excluded.length, now);
+      meta.run(workspaceRoot, excluded.length, now, JSON.stringify(excluded));
     });
     txn();
-    // Only after the transaction commits, so a failed write leaves the rows
-    // and the count describing the same (previous) scan.
-    this.excludedRows.set(workspaceRoot, cloneExcluded(excluded));
   }
 
   upsertMany(workspaceRoot: string, tasks: readonly TaskSpecSummary[]): void {
@@ -316,14 +343,14 @@ export class SqliteTaskIndexStore implements ITaskIndexStore {
     const ins = this.db.prepare(this.insertSql());
     const del = this.db.prepare('DELETE FROM task_specs WHERE workspace_root = ? AND folder_name = ?');
     const touched = new Set([...tasks.map((task) => task.folderName), ...deletedFolders]);
-    const nextExcluded = [...(this.excludedRows.get(workspaceRoot) ?? []).filter((row) => !touched.has(row.folderName)), ...excluded];
-    const count = this.db.prepare('UPDATE task_specs_scan_meta SET excluded_count = ? WHERE workspace_root = ?');
+    const current = this.getMeta(workspaceRoot)?.excluded ?? [];
+    const nextExcluded = [...current.filter((row) => !touched.has(row.folderName)), ...excluded];
+    const count = this.db.prepare('UPDATE task_specs_scan_meta SET excluded_count = ?, excluded_json = ? WHERE workspace_root = ?');
     this.db.transaction(() => {
       for (const name of deletedFolders) del.run(workspaceRoot, name);
       for (const task of tasks) ins.run(...this.insertParams(workspaceRoot, task, now));
-      count.run(nextExcluded.length, workspaceRoot);
+      count.run(nextExcluded.length, JSON.stringify(nextExcluded), workspaceRoot);
     })();
-    this.excludedRows.set(workspaceRoot, cloneExcluded(nextExcluded));
   }
 
   listByWorkspace(
@@ -343,7 +370,7 @@ export class SqliteTaskIndexStore implements ITaskIndexStore {
       .get(workspaceRoot) as RawMetaRow | undefined;
     if (!row) return null;
     return {
-      excluded: cloneExcluded(this.excludedRows.get(workspaceRoot) ?? []),
+      excluded: this.parseExcluded(workspaceRoot, row.excluded_json),
       excludedCount: row.excluded_count,
       lastFullScanAt: row.last_full_scan_at,
     };
@@ -352,8 +379,12 @@ export class SqliteTaskIndexStore implements ITaskIndexStore {
   setMeta(workspaceRoot: string, meta: TaskIndexMeta): void {
     this.db
       .prepare(this.metaUpsertSql())
-      .run(workspaceRoot, meta.excluded.length, meta.lastFullScanAt);
-    this.excludedRows.set(workspaceRoot, cloneExcluded(meta.excluded));
+      .run(
+        workspaceRoot,
+        meta.excluded.length,
+        meta.lastFullScanAt,
+        JSON.stringify(meta.excluded),
+      );
   }
 
   private insertSql(): string {
@@ -362,9 +393,10 @@ export class SqliteTaskIndexStore implements ITaskIndexStore {
         workspace_root, folder_name, task_id, status, type, title,
         description, assignee, depends_on, executor,
         labels, estimate, parent, duplicates, relates_to, claim,
+        superseded_by,
         created_at, updated_at, frontmatter_valid, validation_issues,
         last_indexed_at
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(workspace_root, folder_name) DO UPDATE SET
         task_id = excluded.task_id,
         status = excluded.status,
@@ -380,6 +412,7 @@ export class SqliteTaskIndexStore implements ITaskIndexStore {
         duplicates = excluded.duplicates,
         relates_to = excluded.relates_to,
         claim = excluded.claim,
+        superseded_by = excluded.superseded_by,
         created_at = excluded.created_at,
         updated_at = excluded.updated_at,
         frontmatter_valid = excluded.frontmatter_valid,
@@ -391,11 +424,12 @@ export class SqliteTaskIndexStore implements ITaskIndexStore {
   private metaUpsertSql(): string {
     return `
       INSERT INTO task_specs_scan_meta (
-        workspace_root, excluded_count, last_full_scan_at
-      ) VALUES (?,?,?)
+        workspace_root, excluded_count, last_full_scan_at, excluded_json
+      ) VALUES (?,?,?,?)
       ON CONFLICT(workspace_root) DO UPDATE SET
         excluded_count = excluded.excluded_count,
-        last_full_scan_at = excluded.last_full_scan_at
+        last_full_scan_at = excluded.last_full_scan_at,
+        excluded_json = excluded.excluded_json
     `;
   }
 
@@ -420,7 +454,10 @@ export class SqliteTaskIndexStore implements ITaskIndexStore {
       task.parent ?? null,
       JSON.stringify(task.duplicates ?? []),
       JSON.stringify(task.relatesTo ?? []),
-      null, // claim — reserved, phase 2
+      // Always JSON, so a string claim that looks like JSON still reads back
+      // as the string it was.
+      task.claim === undefined ? null : JSON.stringify(task.claim),
+      task.supersededBy ?? null,
       task.created,
       task.updated,
       task.frontmatterValid ? 1 : 0,
@@ -453,7 +490,61 @@ export class SqliteTaskIndexStore implements ITaskIndexStore {
     // an absent value is an absent key rather than an explicit `undefined`.
     if (row.estimate !== null) summary.estimate = row.estimate as TaskEstimate;
     if (row.parent !== null) summary.parent = row.parent;
+    if (row.claim !== null) {
+      const claim = this.parseClaim(row.claim);
+      if (claim !== undefined) summary.claim = claim;
+    }
+    // 0e: absent keys when never retired, matching `parseTaskFile`. `archived`
+    // is derived from the labels column, never stored on its own.
+    if (row.superseded_by !== null && row.superseded_by !== undefined) {
+      summary.supersededBy = row.superseded_by;
+    }
+    if (hasArchivedLabel(summary.labels)) summary.archived = true;
     return summary;
+  }
+
+  private parseClaim(raw: string): TaskSpecSummary['claim'] | undefined {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed === null || typeof parsed === 'string') return parsed;
+      if (typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+      return undefined;
+    } catch {
+      // degradation-audit: optional-capability - per-row parser of a column
+      // this store wrote; a malformed value reads as no claim, and the task
+      // files stay the source of truth for the next rebuild.
+      return undefined;
+    }
+  }
+
+  /** Read `excluded_json`; malformed input is `[]` plus a warning, never a throw. */
+  private parseExcluded(
+    workspaceRoot: string,
+    raw: string | null | undefined,
+  ): ExcludedTaskFolder[] {
+    if (raw === null || raw === undefined) return [];
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (error) {
+      // degradation-audit: optional-capability - column this store wrote; a
+      // malformed value reads as no excluded rows (logged), and the next full
+      // scan rewrites it from the task files.
+      this.logger.warn('[task-index] excluded_json is not valid JSON; reading no excluded rows', {
+        workspaceRoot,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return [];
+    }
+    if (!Array.isArray(parsed) || !parsed.every(isExcludedRow)) {
+      this.logger.warn('[task-index] excluded_json has an unexpected shape; reading no excluded rows', {
+        workspaceRoot,
+      });
+      return [];
+    }
+    return cloneExcluded(parsed);
   }
 
   private parseJsonArray(raw: string): string[] {

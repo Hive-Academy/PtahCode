@@ -43,14 +43,23 @@ describe('CommandCaptionStripComponent', () => {
     expect(announcer().getAttribute('aria-live')).toBe('polite');
   });
 
-  it('shows an aria-hidden plate with no focusable content', () => {
+  it('shows an aria-hidden in-flow caption with no focusable content', () => {
     set(caption('agent', 'Three agents are working.', 1));
     const plate = strip();
     expect(plate?.getAttribute('aria-hidden')).toBe('true');
-    expect(plate?.getAttribute('data-glass-surface')).toBe('plate');
+    expect(plate?.hasAttribute('data-glass-surface')).toBe(false);
     expect(plate?.querySelector('button, a, [tabindex]')).toBeNull();
     expect(plate?.textContent).toContain('Three agents are working.');
-    expect(plate?.classList).toContain('single');
+    expect(plate?.querySelector('.eyebrow')).toBeNull();
+  });
+
+  it('flows in the dock column instead of overlaying the stage', () => {
+    const host = fixture.nativeElement as HTMLElement;
+    set(caption('agent', 'Three agents are working.', 1));
+    expect(getComputedStyle(host).position).not.toBe('absolute');
+    expect(getComputedStyle(host).display).toBe('block');
+    // jsdom drops -webkit-line-clamp; the two-line clamp sits on .caption-text (status: one line).
+    expect(strip()?.querySelector('.caption-text:not(.status)')).not.toBeNull();
   });
 
   it('announces a finished agent sentence once, after the debounce', () => {
@@ -157,10 +166,59 @@ describe('CommandCaptionStripComponent', () => {
     expect(strip()).toBeNull();
   });
 
-  it('drops the pill and adds a speaker eyebrow for a long sentence', () => {
+  it('shows a held sentence with muted text and a Held badge, without announcing it', () => {
+    set(caption('held', 'Tests are green.', 4));
+    const plate = strip();
+    expect(plate?.textContent).toContain('Tests are green.');
+    expect(
+      plate?.querySelector('[data-testid="caption-held-badge"]')?.textContent?.trim(),
+    ).toBe('Held');
+    const text = plate?.querySelector('.caption-text');
+    expect(text?.classList).toContain('held');
+    expect(text?.classList).toContain('text-base-content-muted');
+    jest.advanceTimersByTime(CAPTION_ANNOUNCE_DEBOUNCE_MS * 2);
+    fixture.detectChanges();
+    expect(announcer().textContent?.trim()).toBe('');
+
+    set(caption('agent', 'Tests are green.', 5));
+    expect(strip()?.querySelector('[data-testid="caption-held-badge"]')).toBeNull();
+    expect(strip()?.querySelector('.caption-text')?.classList).not.toContain(
+      'text-base-content-muted',
+    );
+    jest.advanceTimersByTime(CAPTION_ANNOUNCE_DEBOUNCE_MS);
+    fixture.detectChanges();
+    expect(announcer().textContent?.trim()).toBe('Ptah: Tests are green.');
+  });
+
+  it('labels a long held sentence as Ptah', () => {
+    set(caption('held', 'word '.repeat(30).trim(), 6));
+    expect(strip()?.querySelector('.eyebrow')?.textContent?.trim()).toBe('Ptah');
+  });
+
+  it('suppresses announcements while the mic is open and flushes them in order afterwards', () => {
+    fixture.componentRef.setInput('micOpen', true);
+    fixture.detectChanges();
+    set(caption('agent', 'First.', 1));
+    set(caption('agent', 'Second.', 2));
+    jest.advanceTimersByTime(CAPTION_ANNOUNCE_DEBOUNCE_MS * 4);
+    fixture.detectChanges();
+    expect(announcer().textContent?.trim()).toBe('');
+    expect(strip()?.textContent).toContain('Second.');
+
+    fixture.componentRef.setInput('micOpen', false);
+    fixture.detectChanges();
+    const heard: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      jest.advanceTimersByTime(CAPTION_ANNOUNCE_DEBOUNCE_MS);
+      fixture.detectChanges();
+      heard.push(announcer().textContent?.trim() ?? '');
+    }
+    expect(heard).toEqual(['Ptah: First.', 'Ptah: Second.']);
+  });
+
+  it('adds a speaker eyebrow for a long sentence', () => {
     set(caption('agent', 'word '.repeat(30).trim(), 3));
-    expect(strip()?.classList).not.toContain('single');
-    expect(strip()?.textContent).toContain('Ptah');
+    expect(strip()?.querySelector('.eyebrow')?.textContent?.trim()).toBe('Ptah');
   });
 });
 

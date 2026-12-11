@@ -224,6 +224,9 @@ const definitions: Record<CronToolName, MCPToolDefinition> = {
       'morning", "each Monday", "at 18:00"). Check the schedule with ptah_cron_next_fire first. ' +
       'maxTurns raises the turn budget past the default (25); providerId/model pin this run to ' +
       "a specific provider/model instead of the workspace's active one. " +
+      'requiredOutputs fails the run unless each required file is updated or each verdict ' +
+      "marker matches a trimmed response line (exact or followed by whitespace/':'); text after " +
+      'the marker is not inspected, so use a pass-only token. ' +
       'Returns the job id and the next fire time. ' +
       APPROVAL_NOTE,
     inputSchema: inputSchemaOf(CronCreateArgsSchema),
@@ -232,8 +235,8 @@ const definitions: Record<CronToolName, MCPToolDefinition> = {
   [CRON_UPDATE_TOOL_NAME]: {
     name: CRON_UPDATE_TOOL_NAME,
     description:
-      'Change a scheduled job: name, cron expression, prompt, workspace, timezone, enabled, ' +
-      'maxTurns, providerId or model. Only the fields you send change. ' +
+      'Change a scheduled job: name, cron expression, prompt, workspace, timezone, ' +
+      'requiredOutputs, enabled, maxTurns, providerId or model. Only the fields you send change. ' +
       APPROVAL_NOTE,
     inputSchema: inputSchemaOf(CronUpdateArgsSchema),
     annotations: { readOnlyHint: false },

@@ -1,6 +1,7 @@
 import 'reflect-metadata';
+import { fakeProviderEnvResolver } from '../auth/testing/fake-provider-env-resolver';
 
-import type { AISessionConfig } from '@ptah-extension/shared';
+import type { AISessionConfig, AuthEnv } from '@ptah-extension/shared';
 import type { HostKind } from '@ptah-extension/platform-core';
 import { PTAH_CORE_SYSTEM_PROMPT, PTAH_UI_HINT } from '../prompt-harness';
 import {
@@ -10,7 +11,11 @@ import {
 
 interface BuilderWithSystemPrompt {
   buildSystemPrompt(
-    sessionConfig?: AISessionConfig,
+    sessionConfig: AISessionConfig | undefined,
+    enhancedPromptsContent: string | undefined,
+    mcpServerRunning: boolean,
+    cwd: string | undefined,
+    authEnv: AuthEnv,
   ): Promise<{ append?: string }>;
 }
 
@@ -28,7 +33,7 @@ function makeBuilder(hostKind?: HostKind): BuilderWithSystemPrompt {
     { getConfig: jest.fn().mockReturnValue({ enabled: true }) },
     noopHooks,
     noopHooks,
-    {},
+    fakeProviderEnvResolver({}),
     {
       resolveModelId: jest.fn(),
       hasCachedModels: jest.fn(),
@@ -64,6 +69,10 @@ async function assembledFor(
 ): Promise<string> {
   const prompt = await makeBuilder(hostKind).buildSystemPrompt(
     sessionConfig as AISessionConfig,
+    undefined,
+    true,
+    undefined,
+    {},
   );
   return prompt.append ?? '';
 }

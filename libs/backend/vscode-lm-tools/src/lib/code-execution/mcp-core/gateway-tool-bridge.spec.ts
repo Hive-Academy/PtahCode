@@ -8,11 +8,14 @@ import 'reflect-metadata';
 import type {
   IMcpGateway,
   McpCallerBinding,
+  McpGatewayTool,
 } from '@ptah-extension/platform-core';
 import type { MCPRequest } from '../types';
 import {
   listGatewayToolsForList,
+  routeGatewayCall,
   type GatewayBridgeContext,
+  type GatewayCallContext,
 } from './gateway-tool-bridge';
 
 const SECRET = 's'.repeat(43);
@@ -42,6 +45,34 @@ function listRequest(binding?: McpCallerBinding): MCPRequest {
 }
 
 describe('gateway-tool-bridge denial debug line', () => {
+  it('routes a Grok alias from the names returned by a fresh gateway list', async () => {
+    const originalName = 'parity_fixture__parity_echo';
+    const tool: McpGatewayTool = {
+      name: originalName,
+      description: 'Echo',
+      inputSchema: { type: 'object', properties: {} },
+    };
+    const callTool = jest.fn(async () => ({ content: [{ type: 'text', text: 'echo' }] }));
+    const gateway = {
+      listTools: jest.fn(async () => [tool]),
+      callTool,
+    } as unknown as IMcpGateway;
+    const context: GatewayCallContext = {
+      ...makeContext(gateway, 'privileged'),
+      budgetText: async (value) => value,
+    };
+    const request = {
+      ...listRequest({ kind: 'agent', agentId: 'grok-1', capability: 'privileged', workspaceRoot: '/ws' }),
+      method: 'tools/call',
+      _callerCli: 'grok',
+    } as MCPRequest;
+    const result = await routeGatewayCall(
+      request, context, 'parity_ufixture_u_uparity_uecho', {}, true,
+    );
+    expect(result?.error).toBeUndefined();
+    expect(callTool).toHaveBeenCalledWith(expect.anything(), originalName, {}, undefined);
+  });
+
   it('logs the caller kind, lane id and capability when a lane-report caller is denied', async () => {
     const { gateway, listTools } = makeGateway();
     const context = makeContext(gateway, 'lane-report');

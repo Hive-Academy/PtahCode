@@ -33,6 +33,7 @@ import {
   PlanLimitsStore,
   ProviderAccountsStateService,
   CodexSignInService,
+  CliSetupService,
   MemoryPlatformLocation,
   SESSION_DATA_PROVIDER,
   WORKSPACE_COORDINATOR,
@@ -75,6 +76,7 @@ import {
   ChatAgentFeedbackSender,
   provideHarnessChatProposalStore,
   provideModelRefreshControl,
+  UsageVitalsCache,
 } from '@ptah-extension/chat';
 import { WorkspaceIndexingService } from '@ptah-extension/workspace-indexing';
 // NARROW `/app` entry on purpose, here and in `app.routes.ts`. The setup
@@ -114,7 +116,7 @@ import { GatewayStateService } from '@ptah-extension/messaging-gateway-ui/servic
 // via `AppShellComponent.imports` — the analytics view is startup-reachable
 // (`ptah.openDashboard`) so it is deliberately NOT deferred. Dead scaffolding
 // dropped per TASK_2026_187 R6.
-import { ThothStatusService } from '@ptah-extension/dashboard';
+import { AnalyticsUsageStore, ThothStatusService } from '@ptah-extension/dashboard';
 // NARROW barrel on purpose. `MARKETPLACE_COMPONENT` below is deferred, so
 // importing `HarnessHealthStore` from the wide barrel would pull the whole
 // marketplace hub back into the eager graph just to register one push handler.
@@ -461,6 +463,10 @@ export const appConfig: ApplicationConfig = {
     // snapshot. Registered eagerly so evidence pushed before the stats strip or
     // the dashboard card first renders is not lost.
     { provide: MESSAGE_HANDLERS, useExisting: PlanLimitsStore, multi: true },
+    // Usage ledger (TASK_2026_2422): `usage:ledgerChanged` re-reads the open
+    // usage dashboard and marks the empty screens' cached summaries stale.
+    { provide: MESSAGE_HANDLERS, useExisting: AnalyticsUsageStore, multi: true },
+    { provide: MESSAGE_HANDLERS, useExisting: UsageVitalsCache, multi: true },
     // Provider accounts (TASK_2026_712): `provider:accountsChanged` carries a full
     // revisioned snapshot. Registered for both hosts; the service is inert (no RPC,
     // pushes ignored) unless the host is Electron, the only `providerAccounts` host.
@@ -470,6 +476,8 @@ export const appConfig: ApplicationConfig = {
       multi: true,
     },
     { provide: MESSAGE_HANDLERS, useExisting: CodexSignInService, multi: true },
+    // Guided CLI install (TASK_2026_2421): `agent:cliInstallProgress` snapshots.
+    { provide: MESSAGE_HANDLERS, useExisting: CliSetupService, multi: true },
     provideMarkdownRendering({ extensions: 'full' }),
     // Installs the document-level file-link listener. It acts only inside a
     // container carrying `data-ptah-file-links`, so non-agent markdown (task

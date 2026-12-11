@@ -103,8 +103,9 @@ export function assembleGateResult(
     const plan = requiredPlan(plans, phase.id);
     const resolution = requiredResolution(resolutions, phase.id);
     const outcome = outcomeForPhase(outcomes, phase.id);
-    const dispositions = computeLaneOfferDispositions(plan, outcome);
-    pushExcluded(excluded, reasonExcluded, plan, dispositions);
+    const chosenId = resolution.kind === 'chosen' ? resolution.candidate.id : undefined;
+    const dispositions = computeLaneOfferDispositions(plan, outcome, chosenId);
+    pushExcluded(excluded, reasonExcluded, plan, dispositions, chosenId);
     if (plan.ruleDiagnostics !== undefined) {
       ruleDiagnostics.push(...plan.ruleDiagnostics);
     }
@@ -269,9 +270,12 @@ function pushExcluded(
   reasonExcluded: ExcludedCandidateFact[],
   plan: PhasePlan,
   dispositions: ReadonlyMap<string, LaneOfferDisposition>,
+  chosenId: string | undefined,
 ): void {
   if (plan.constraint.status === 'eligible' || plan.constraint.status === 'unavailable') {
     for (const entry of plan.constraint.excluded) {
+      // Requirement 17, defence in depth: a chosen candidate is never excluded.
+      if (entry.candidate === chosenId) continue;
       excluded.push({
         phaseId: plan.phaseId,
         candidate: entry.candidate,
@@ -283,7 +287,7 @@ function pushExcluded(
   }
   for (const row of plan.ranked) {
     const cause: PrunedCause | undefined = dispositions.get(row.candidate.id)?.prunedCause;
-    if (cause === undefined) continue;
+    if (cause === undefined || row.candidate.id === chosenId) continue;
     excluded.push({ phaseId: plan.phaseId, candidate: row.candidate.id, rule: 'pruned', cause });
     reasonExcluded.push({ phaseId: plan.phaseId, candidate: row.candidate.id, rule: 'pruned' });
   }
@@ -614,11 +618,11 @@ function unavailableEntry(
   };
 }
 
-function effortCheckOf(
+export function effortCheckOf(
   candidate: RoutingCandidate,
   model: string,
   requested: ModelEffort,
-  gathered: GatheredCall,
+  gathered: Pick<GatheredCall, 'models'>,
 ): ChosenEntry['effortCheck'] {
   if (candidate.kind !== 'lane') return undefined;
   const efforts = gathered.models.get(candidate.id)?.models.find((listed) => listed.id === model)?.efforts;
@@ -642,7 +646,7 @@ function effortCheckOf(
 }
 
 /** Mirrors the first offer in spawn policy for the route's ModelEffort values. */
-function fallbackEffortDisposition(
+export function fallbackEffortDisposition(
   cli: LaneCandidate['cli'],
   effort: ModelEffort,
 ): EffortDisposition {
@@ -735,7 +739,9 @@ function chosenEntry(
     effort,
     ...(effortCheck !== undefined ? { effortCheck } : {}),
     provenance: selected.provenance,
-    score: selected.score,
+    // Requirement 15.1: the row score is the candidate's total; the raw
+    // matrix cell score stays available as `parts.cellScore`.
+    score: effectiveTotal(selected),
     source: draft.resolution.source,
     taskKind: plan.taskKind,
     confidence,

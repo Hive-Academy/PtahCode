@@ -65,6 +65,7 @@ const CompactSystemOneStateSchema = z
     request: z.string(),
     taskType: z.string().optional(),
     depth: z.string().optional(),
+    guidance: z.string().optional(),
     legend: z.string(),
     availableExecutors: z.record(
       z.string(),

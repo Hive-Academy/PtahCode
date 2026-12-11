@@ -8,9 +8,13 @@ import { SESSION_STORE_MIGRATIONS } from './session-store-migrations';
 import { SqliteSessionUsageSink } from './sqlite-session-usage-sink';
 import type { SessionUsageContribution as LiveContribution } from '@ptah-extension/platform-core';
 import {
+  ANALYTICS_VALUATION_LIMIT,
+  REPOSITORY_WORKTREE_LIMIT,
   SessionStatsRepository,
   type SessionUsageContribution,
 } from './session-stats-repository';
+import { SqliteUsageCursorRepository } from './usage-cursor-repository';
+import { worktreePathKey, worktreePathKeySql } from './worktree-path-key';
 
 function sqlValue(value: unknown): string | number | null {
   if (typeof value === 'string' || typeof value === 'number' || value === null)
@@ -793,6 +797,125 @@ describe('SessionStatsRepository', () => {
       store.close();
     }
   });
+  it('matches Grok disk turns by either session identity and token-bearing coverage', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      const coveredAt = contribution.occurredAtMs - 10;
+      const ledgerTurn = { ...contribution, sessionId: 'cli-session', nativeThreadId: 'native-thread',
+        producer: 'cli-lane' as const, runId: 'lane-id', providerId: 'grok', modelId: 'grok-4.5-build',
+        cacheWriteTokens: null, knownCostMicroUsd: 39169, workspaceKey: '/work/a', host: 'electron',
+        coverageStartMs: coveredAt - 20, coverageEndMs: contribution.occurredAtMs };
+      await repository.recordUsage(ledgerTurn);
+      await repository.recordUsage({ ...ledgerTurn, modelId: 'grok-4.5', revision: contribution.revision + 1,
+        costAuthority: 'unpriced', knownCostMicroUsd: null });
+      expect(await repository.findWorkspaceGrokTurn('/work/a', 'native-thread', coveredAt, 0, 172_800_000, 'live')).toMatchObject({ priced: true });
+      expect(await repository.findWorkspaceGrokTurn('/work/a', 'cli-session', coveredAt + 0.5, 0, 172_800_000, 'live')).toMatchObject({ priced: true });
+      expect(await repository.findWorkspaceGrokTurn('/work/b', 'cli-session', coveredAt, 0, 172_800_000, 'live')).toBeUndefined();
+      expect(await repository.findWorkspaceGrokTurn('/work/a', 'lane-id', coveredAt, 0, 172_800_000, 'live')).toBeUndefined();
+      expect(await repository.findWorkspaceGrokTurn('/work/a', 'cli-session', coveredAt, 0, contribution.occurredAtMs, 'live')).toBeUndefined();
+      expect(await repository.findWorkspaceGrokTurn('/work/a', 'cli-session', contribution.occurredAtMs + 1, 0, 172_800_000, 'live')).toBeUndefined();
+      expect(await repository.getWorkspaceUsageGroups('/work/a', 0, 172_800_000))
+        .toEqual([expect.objectContaining({ cost_authority: 'provider-reported', known_cost_micro_usd: 39169, has_unpriced: 0 })]);
+      expect(await repository.getSessionModelUsage('cli-session', '/work/a', 0, 172_800_000))
+        .toEqual([expect.objectContaining({ model_id: 'grok-4.5' })]);
+      const tokenlessAt = contribution.occurredAtMs + 100;
+      await repository.recordUsage({ ...ledgerTurn, eventKey: 'tokenless', turnId: 'tokenless',
+        occurredAtMs: tokenlessAt, coverageStartMs: tokenlessAt, coverageEndMs: tokenlessAt,
+        inputTokens: null, outputTokens: null, cacheReadTokens: null });
+      expect(await repository.findWorkspaceGrokTurn('/work/a', 'cli-session', tokenlessAt, 0, 172_800_000, 'live')).toBeUndefined();
+      // A legacy turn ledgered without a price is reported as unpriced, with
+      // the row identity an analytics valuation override would use.
+      const legacyAt = contribution.occurredAtMs + 200;
+      await repository.recordUsage({ ...ledgerTurn, eventKey: 'legacy', turnId: 'legacy', modelId: 'grok-4.5',
+        occurredAtMs: legacyAt, coverageStartMs: legacyAt, coverageEndMs: legacyAt,
+        costAuthority: 'unpriced', knownCostMicroUsd: null });
+      const legacy = await repository.findWorkspaceGrokTurn('/work/a', 'cli-session', legacyAt, 0, 172_800_000, 'live');
+      // The row's own token buckets come back, so a caller can prove coverage.
+      expect(legacy).toEqual({ rowId: expect.any(Number), revision: contribution.revision, occurredAtMs: legacyAt, priced: false,
+        inputTokens: 20, outputTokens: 10, cacheReadTokens: 3, cacheWriteTokens: null });
+      // Grok's own reported cost prices that row as provider-reported, even
+      // with an unknown cache-write bucket, in every ledger view.
+      const reported = [{ rowId: legacy?.rowId ?? -1, revision: contribution.revision, costMicroUsd: 39169,
+        costBasis: 'reported' as const, costAuthority: 'provider-reported' as const }];
+      const legacyGroups = await repository.getWorkspaceUsageGroups('/work/a', legacyAt, legacyAt + 1, reported);
+      expect(legacyGroups).toEqual([expect.objectContaining({ model_id: 'grok-4.5', cost_authority: 'provider-reported',
+        cost_basis: 'reported', known_cost_micro_usd: 39169, has_unpriced: 0 })]);
+      const sessions = await repository.getWorkspaceTopSessions('/work/a', legacyAt, legacyAt + 1, reported);
+      expect(sessions).toEqual([expect.objectContaining({ session_id: 'cli-session', known_cost_micro_usd: 39169, has_unpriced: 0 })]);
+    } finally {
+      store.close();
+    }
+  });
+
+  // An imported row carries the native session id as session, run and thread id.
+  const importedTurn = (providerId: string, nativeId: string): SessionUsageContribution => ({
+    ...contribution, sessionId: nativeId, runId: nativeId, nativeThreadId: nativeId, producer: 'usage-import',
+    eventKey: `${nativeId}:turn`, providerId, source: 'replay', workspaceKey: '/work/a',
+  });
+
+  it.each([
+    ['Grok', 'grok'],
+    ['Kimi', 'kimi'],
+  ])('matches an imported %s turn only with match any', async (_label, providerId) => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage(importedTurn(providerId, 'native-1'));
+      const at = contribution.occurredAtMs;
+      const check = (match: 'live' | 'any') => providerId === 'grok'
+        ? repository.findWorkspaceGrokTurn('/work/a', 'native-1', at, 0, 172_800_000, match).then((turn) => turn !== undefined)
+        : repository.hasWorkspaceKimiTurn('/work/a', 'native-1', at, 0, 172_800_000, match);
+      expect(await check('any')).toBe(true);
+      expect(await check('live')).toBe(false);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('matches an imported Kimi replay row by completion time when the last usage record is earlier', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      // The wire collector stamps the row at turn completion, with no coverage bounds.
+      const completedAt = contribution.occurredAtMs;
+      const recordedAt = completedAt - 100;
+      await repository.recordUsage({ ...importedTurn('kimi', 'native-1'), coverageStartMs: null, coverageEndMs: null });
+      expect(await repository.hasWorkspaceKimiTurn('/work/a', 'native-1', completedAt, 0, 172_800_000, 'any', recordedAt))
+        .toBe(true);
+      expect(await repository.hasWorkspaceKimiTurn('/work/a', 'native-1', completedAt + 1, 0, 172_800_000, 'any',
+        recordedAt)).toBe(false);
+      // A live ACP row keeps coverage matching on the usage-record instant.
+      const liveAt = completedAt + 1_000;
+      await repository.recordUsage({ ...contribution, sessionId: 'native-2', providerId: 'kimi', workspaceKey: '/work/a',
+        eventKey: 'kimi-live', occurredAtMs: liveAt, coverageStartMs: liveAt - 50, coverageEndMs: liveAt });
+      expect(await repository.hasWorkspaceKimiTurn('/work/a', 'native-2', liveAt, 0, 172_800_000, 'live', liveAt - 20))
+        .toBe(true);
+      expect(await repository.hasWorkspaceKimiTurn('/work/a', 'native-2', liveAt, 0, 172_800_000, 'live', liveAt - 80))
+        .toBe(false);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('matches an OpenCode turn by native session id and exact turn time', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage(importedTurn('opencode', 'oc-session'));
+      const at = contribution.occurredAtMs;
+      expect(await repository.hasWorkspaceOpenCodeTurn('/work/a', 'oc-session', at, 0, 172_800_000)).toBe(true);
+      expect(await repository.hasWorkspaceOpenCodeTurn('/work/a', 'oc-session', at + 1, 0, 172_800_000)).toBe(false);
+      expect(await repository.hasWorkspaceOpenCodeTurn('/work/a', 'other-session', at, 0, 172_800_000)).toBe(false);
+      expect(await repository.hasWorkspaceOpenCodeTurn('/work/b', 'oc-session', at, 0, 172_800_000)).toBe(false);
+      expect(await repository.hasWorkspaceOpenCodeTurn('/work/a', 'oc-session', at, 0, at)).toBe(false);
+      await repository.recordUsage({ ...importedTurn('grok', 'grok-session'), occurredAtMs: at + 5 });
+      expect(await repository.hasWorkspaceOpenCodeTurn('/work/a', 'grok-session', at + 5, 0, 172_800_000)).toBe(false);
+    } finally {
+      store.close();
+    }
+  });
+
   it('matches a Codex CLI lane by its native session identity', async () => {
     const store = openTestStore();
     try {
@@ -1110,11 +1233,47 @@ describe('provider-session usage', () => {
     occurredAtMs: 1_000 + n * 100, revision: n,
     models: [{ modelId: 'gemini-4-hydrogen-low', inputTokens: 100, outputTokens: 10,
       cacheReadTokens: 50, cacheCreationTokens: 0, knownCostMicroUsd: 300,
-      costAuthority: 'model-priced' }],
+      costAuthority: 'model-priced', costBasis: 'covered-by-subscription' }],
     totalCostMicroUsd: 300, totalCostAuthority: 'model-priced', pricingVersion: 'or-1',
     workspaceKey: 'c:/repo', source: 'live',
     coverageStartMs: 1_000 + n * 100 - 40, coverageEndMs: 1_000 + n * 100,
     ...overrides,
+  });
+
+  it('backfills subscription, reported, and model-estimated cost bases from version 10, leaving legacy Codex checkpoints unknown', () => {
+    const store = openTestStore(':memory:', 10);
+    try {
+      const insert = store.raw.prepare(`INSERT INTO session_usage_turns
+        (session_id, producer, run_id, turn_id, model_id, event_key, occurred_at_ms,
+         provider_id, known_cost_micro_usd, cost_authority, source, revision)
+        VALUES ('session', ?, 'run', 'turn', 'model', ?, 100, ?, ?, ?, 'live', 1)`);
+      insert.run('provider-session', 'agy', 'antigravity', 300, 'model-priced');
+      insert.run('cli-lane', 'ambiguous', 'antigravity', 200, 'model-priced');
+      insert.run('sdk', 'claude', 'anthropic', 400, 'model-priced');
+      insert.run('cli-lane', 'codex', 'openai-codex', 500, 'model-priced');
+      // Pre-S0011 Codex checkpoints wrote the same row for a ChatGPT
+      // subscription session and an API-key session; nothing here tells them apart.
+      insert.run('codex-checkpoint', 'codex-checkpoint-api-key', 'openai-codex', 600, 'model-priced');
+      insert.run('codex-checkpoint', 'codex-checkpoint-subscription', 'openai-codex', 700, 'model-priced');
+      insert.run('provider-session', 'grok', 'grok', 0, 'provider-reported');
+      insert.run('provider-session', 'missing', 'kimi-cli', null, 'unpriced');
+      const sql = SESSION_STORE_MIGRATIONS.find(({ version }) => version === 11)?.sql;
+      if (!sql) throw new Error('Missing S0011 migration');
+      store.raw.exec(sql);
+      expect(store.raw.prepare('SELECT event_key, cost_basis FROM session_usage_turns ORDER BY event_key').all())
+        .toEqual([
+          { event_key: 'agy', cost_basis: 'covered-by-subscription' },
+          { event_key: 'ambiguous', cost_basis: 'covered-by-subscription' },
+          { event_key: 'claude', cost_basis: 'estimated' },
+          { event_key: 'codex', cost_basis: 'estimated' },
+          { event_key: 'codex-checkpoint-api-key', cost_basis: 'unknown' },
+          { event_key: 'codex-checkpoint-subscription', cost_basis: 'unknown' },
+          { event_key: 'grok', cost_basis: 'reported' },
+          { event_key: 'missing', cost_basis: null },
+        ]);
+    } finally {
+      store.close();
+    }
   });
 
   it('persists provider-session turns and reads their totals back', async () => {
@@ -1140,7 +1299,7 @@ describe('provider-session usage', () => {
         models: [
           { modelId: 'gemini-4-hydrogen-low', inputTokens: 200, outputTokens: 20,
             cacheReadTokens: 100, cacheCreationTokens: 0, knownCostMicroUsd: 600,
-            events: 2, unpricedEvents: 0, costAuthorities: ['model-priced'] },
+            events: 2, unpricedEvents: 0, costAuthorities: ['model-priced'], costBases: ['covered-by-subscription'] },
           { modelId: 'gemini-pro-orchestrator', inputTokens: 7, outputTokens: 3,
             cacheReadTokens: 0, cacheCreationTokens: 0, knownCostMicroUsd: null,
             events: 1, unpricedEvents: 1, costAuthorities: ['unpriced'] },
@@ -1166,6 +1325,406 @@ describe('provider-session usage', () => {
       await sink.recordUsage(turn(1, { producer: 'cli-lane' }));
       expect(await sink.readSessionUsage('agy-session', 'provider-session')).toBeNull();
       expect(await sink.readSessionUsage('other', 'provider-session')).toBeNull();
+    } finally { store.close(); }
+  });
+});
+
+describe('native-id replay dedupe', () => {
+  const NATIVE_ID = 'native-session';
+  const WINDOW = 172_800_000;
+  type Identity = 'cli-lane' | 'cli-lane without native id' | 'provider-session';
+  type Order = 'replay first' | 'live first';
+  const identities: Identity[] = ['cli-lane', 'cli-lane without native id', 'provider-session'];
+  const orders: Order[] = ['replay first', 'live first'];
+  // [stored provider id, canonical provider, model]
+  const providers: [string, string, string][] = [
+    ['grok', 'grok', 'grok-4.5'],
+    ['kimi', 'kimi-cli', 'kimi-k2'],
+    ['opencode', 'opencode', 'opencode-model'],
+    ['antigravity-cli', 'antigravity', 'gemini-4'],
+  ];
+
+  const replayRow = (providerId: string, modelId: string, overrides: Partial<SessionUsageContribution> = {}): SessionUsageContribution => ({
+    ...contribution, providerId, modelId, sessionId: NATIVE_ID, runId: NATIVE_ID, nativeThreadId: NATIVE_ID,
+    producer: 'transcript-replay', source: 'replay', eventKey: 'replay', turnId: 'replay',
+    workspaceKey: '/work/a', repositoryId: 'repo-a', worktreePath: '/work/a', ...overrides,
+  });
+  const liveRow = (identity: Identity, providerId: string, modelId: string): SessionUsageContribution => ({
+    ...contribution, providerId, modelId, runId: 'lane-run', eventKey: 'live', turnId: 'live',
+    workspaceKey: '/work/a', repositoryId: 'repo-a', worktreePath: '/work/a',
+    coverageStartMs: contribution.occurredAtMs - 1_000, coverageEndMs: contribution.occurredAtMs + 1_000,
+    ...(identity === 'cli-lane' ? { producer: 'cli-lane', sessionId: 'ptah-session', nativeThreadId: NATIVE_ID }
+      : identity === 'provider-session' ? { producer: 'provider-session', sessionId: 'ptah-session', nativeThreadId: NATIVE_ID }
+        // A lane that never observed a native id keys its session by the CLI session id.
+        : { producer: 'cli-lane', sessionId: NATIVE_ID, nativeThreadId: null }),
+  });
+  const write = async (repository: SessionStatsRepository, order: Order, replay: SessionUsageContribution, live: SessionUsageContribution) => {
+    for (const row of order === 'replay first' ? [replay, live] : [live, replay]) await repository.recordUsage(row);
+  };
+
+  it('resolves the stored aliases to exactly the four native-id canonical ids in SQL and in code', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      for (const [providerId, , modelId] of providers) {
+        await repository.recordUsage({ ...contribution, providerId, modelId, sessionId: `s-${providerId}`, workspaceKey: '/work/a' });
+        expect(canonicalUsageProviderId(providerId, modelId)).toBe(providers.find(([id]) => id === providerId)?.[1]);
+      }
+      // The analytics read canonicalises through the same SQL as the dedupe clause.
+      const groups = await repository.getWorkspaceUsageGroups('/work/a', 0, WINDOW);
+      expect(groups.map((group) => group.provider_id).sort()).toEqual(['antigravity', 'grok', 'kimi-cli', 'opencode']);
+    } finally { store.close(); }
+  });
+
+  describe.each(providers)('%s', (providerId, canonical, modelId) => {
+    describe.each(orders)('%s', (order) => {
+      it.each(identities)('counts the turn once for a %s owner', async (identity) => {
+        const store = openTestStore();
+        try {
+          const repository = new SessionStatsRepository(store);
+          const live = liveRow(identity, providerId, modelId);
+          await write(repository, order, replayRow(providerId, modelId), live);
+
+          expect(store.raw.prepare('SELECT source, billable FROM session_usage_turns ORDER BY source').all())
+            .toEqual([{ source: 'live', billable: 1 }, { source: 'replay', billable: 0 }]);
+          const groups = await repository.getWorkspaceUsageGroups('/work/a', 0, WINDOW);
+          expect(groups).toEqual([expect.objectContaining({ provider_id: canonical, source: 'live', input_tokens: 20,
+            known_cost_micro_usd: 150, session_count: 1 })]);
+          const top = await repository.getWorkspaceTopSessions('/work/a', 0, WINDOW);
+          expect(top).toEqual([expect.objectContaining({ session_id: live.sessionId, input_tokens: 20, message_count: 1 })]);
+          expect(await repository.getWorkspaceSessionCount('/work/a', 0, WINDOW)).toBe(1);
+          expect(await repository.getWorkspaceMessageCount('/work/a', 0, WINDOW)).toBe(1);
+          expect(await repository.getRepositoryUsageTotals('repo-a', 0, WINDOW))
+            .toMatchObject({ inputTokens: 20, knownCostMicroUsd: 150 });
+          expect(await repository.getRepositoryWorktreeTotals('repo-a', 0, WINDOW, [])).toEqual({ total: 1,
+            rows: [expect.objectContaining({ path: '/work/a', inputTokens: 20, knownCostMicroUsd: 150 })] });
+          expect((await repository.getSessionStats(live.sessionId, '/work/a'))?.input_tokens).toBe(20);
+          if (live.sessionId !== NATIVE_ID) {
+            expect((await repository.getSessionStats(NATIVE_ID, '/work/a'))?.input_tokens ?? 0).toBe(0);
+          }
+        } finally { store.close(); }
+      });
+    });
+
+    it.each(orders)('keeps replay for another native id or outside the live window billable (%s)', async (order) => {
+      const store = openTestStore();
+      try {
+        const repository = new SessionStatsRepository(store);
+        const live = liveRow('provider-session', providerId, modelId);
+        await write(repository, order, replayRow(providerId, modelId, {
+          sessionId: 'other-native', runId: 'other-native', nativeThreadId: 'other-native' }), live);
+        await repository.recordUsage(replayRow(providerId, modelId, {
+          eventKey: 'late', turnId: 'late', occurredAtMs: contribution.occurredAtMs + 5_000 }));
+        expect(store.raw.prepare(`SELECT event_key, billable FROM session_usage_turns
+          WHERE source = 'replay' ORDER BY event_key`).all())
+          .toEqual([{ event_key: 'late', billable: 1 }, { event_key: 'replay', billable: 1 }]);
+        expect(await repository.getWorkspaceMessageCount('/work/a', 0, WINDOW)).toBe(3);
+      } finally { store.close(); }
+    });
+  });
+
+  it('does not demote Antigravity replay by workspace and time window alone', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage({ ...liveRow('provider-session', 'antigravity-cli', 'gemini-4'), nativeThreadId: null });
+      await repository.recordUsage(replayRow('antigravity-cli', 'gemini-4'));
+      expect(store.raw.prepare("SELECT billable FROM session_usage_turns WHERE source = 'replay'").get())
+        .toEqual({ billable: 1 });
+    } finally { store.close(); }
+  });
+
+  it('excludes stored billable native-id overlap at read time', async () => {
+    const store = openTestStore();
+    try {
+      const insert = store.raw.prepare(`INSERT INTO session_usage_turns
+        (session_id, producer, run_id, turn_id, event_key, revision, occurred_at_ms, workspace_key,
+         provider_id, model_id, source, cost_authority, input_tokens, output_tokens,
+         cache_read_tokens, cache_write_tokens, known_cost_micro_usd, native_thread_id,
+         coverage_start_ms, coverage_end_ms, billable, repository_id)
+        VALUES (?, ?, ?, ?, ?, 1, ?, '/work/a', 'kimi', 'kimi-k2', ?,
+                'provider-reported', 20, 10, 3, 2, 150, ?, ?, ?, 1, 'repo-a')`);
+      insert.run('ptah-session', 'cli-lane', 'lane-run', 'live', 'live', 100, 'live', NATIVE_ID, 80, 120);
+      insert.run(NATIVE_ID, 'transcript-replay', NATIVE_ID, 'replay', 'replay', 90, 'replay', NATIVE_ID, null, null);
+      const repository = new SessionStatsRepository(store);
+      expect(await repository.getWorkspaceMessageCount('/work/a', 0, 200)).toBe(1);
+      expect(await repository.getRepositoryUsageTotals('repo-a', 0, 200)).toMatchObject({ inputTokens: 20 });
+    } finally { store.close(); }
+  });
+});
+
+describe('live workspace coverage', () => {
+  const DAY = 86_400_000;
+  const grokLane: SessionUsageContribution = {
+    ...contribution, producer: 'cli-lane', sessionId: 'ptah-session', runId: 'lane-run', nativeThreadId: 'native-new',
+    providerId: 'grok', modelId: 'grok-4.5', workspaceKey: '/work/a', occurredAtMs: 10 * DAY, eventKey: 'live',
+    coverageStartMs: 10 * DAY - 1_000, coverageEndMs: 10 * DAY,
+  };
+  const grokReplay: SessionUsageContribution = {
+    ...contribution, producer: 'transcript-replay', source: 'replay', sessionId: 'native-old', runId: 'native-old',
+    nativeThreadId: 'native-old', providerId: 'grok', modelId: 'grok-4.5', workspaceKey: '/work/a',
+    occurredAtMs: 2 * DAY, eventKey: 'old-replay',
+  };
+  const coverageRow = (store: ReturnType<typeof openTestStore>) => store.raw.prepare(`SELECT first_captured_at_ms AS first,
+    last_captured_at_ms AS last, live_first_captured_at_ms AS liveFirst, live_last_captured_at_ms AS liveLast
+    FROM session_usage_coverage WHERE workspace_key = '/work/a'`).get();
+
+  it('leaves live coverage unchanged when an old Grok replay arrives', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage(grokLane);
+      await repository.recordUsage({ ...grokLane, eventKey: 'live-2', turnId: 'live-2', occurredAtMs: 11 * DAY });
+      expect(await repository.getWorkspaceCoverage('/work/a'))
+        .toEqual({ first_captured_at_ms: 10 * DAY, last_captured_at_ms: 11 * DAY });
+      await repository.recordUsage(grokReplay);
+      expect(await repository.getWorkspaceCoverage('/work/a'))
+        .toEqual({ first_captured_at_ms: 10 * DAY, last_captured_at_ms: 11 * DAY });
+      // The existing all-source bounds still widen.
+      expect(coverageRow(store)).toEqual({ first: 2 * DAY, last: 11 * DAY, liveFirst: 10 * DAY, liveLast: 11 * DAY });
+    } finally { store.close(); }
+  });
+
+  it('reads a replay-only workspace as null without throwing, then starts at the first live row', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage(grokReplay);
+      expect(coverageRow(store)).toEqual({ first: 2 * DAY, last: 2 * DAY, liveFirst: null, liveLast: null });
+      await expect(repository.getWorkspaceCoverage('/work/a')).resolves.toBeNull();
+      await repository.recordUsage(grokLane);
+      expect(await repository.getWorkspaceCoverage('/work/a'))
+        .toEqual({ first_captured_at_ms: 10 * DAY, last_captured_at_ms: 10 * DAY });
+    } finally { store.close(); }
+  });
+
+  it('reads null when only one live bound is stored', async () => {
+    const store = openTestStore();
+    try {
+      store.raw.prepare(`INSERT INTO session_usage_coverage (workspace_key, first_captured_at_ms, last_captured_at_ms,
+        live_first_captured_at_ms, live_last_captured_at_ms) VALUES ('/work/a', 1, 2, 1, NULL)`).run();
+      await expect(new SessionStatsRepository(store).getWorkspaceCoverage('/work/a')).resolves.toBeNull();
+    } finally { store.close(); }
+  });
+
+  it('ignores a nonbillable live row for the live bounds', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage(grokLane);
+      await repository.recordUsage({ ...grokLane, sessionId: 'other', eventKey: 'dropped', occurredAtMs: 20 * DAY, billable: false });
+      expect(await repository.getWorkspaceCoverage('/work/a'))
+        .toEqual({ first_captured_at_ms: 10 * DAY, last_captured_at_ms: 10 * DAY });
+    } finally { store.close(); }
+  });
+});
+
+describe('repository worktree totals', () => {
+  const WINDOW = 172_800_000;
+  const row = (worktreePath: string, overrides: Partial<SessionUsageContribution> = {}): SessionUsageContribution => ({
+    ...contribution, sessionId: `s-${worktreePath}`, eventKey: `e-${worktreePath}`, repositoryId: 'repo-a',
+    workspaceKey: '/work/a', worktreePath, ...overrides,
+  });
+
+  it.each([
+    ['C:/a', 'c:/a'],
+    ['C:\\A\\', 'c:/a'],
+    ['c:\\a//', 'c:/a'],
+    ['\\\\Host\\Share\\', '//host/share'],
+    ['/a/Repo/', '/a/Repo'],
+    ['/a/repo', '/a/repo'],
+    ['/', '/'],
+    ['relative\\Path\\', 'relative\\Path\\'],
+  ])('keys %s as %s in TS and SQL alike', (path, key) => {
+    const raw = new DatabaseSync(':memory:');
+    try {
+      expect(worktreePathKey(path)).toBe(key);
+      expect(raw.prepare(`SELECT ${worktreePathKeySql('p.value')} AS key FROM (SELECT ? AS value) p`).get(path))
+        .toEqual({ key });
+    } finally { raw.close(); }
+  });
+
+  it('merges Windows spellings, keeps POSIX case apart and sorts unpriced worktrees last', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage(row('C:/a', { knownCostMicroUsd: 100 }));
+      await repository.recordUsage(row('C:\\A\\', { knownCostMicroUsd: 50 }));
+      await repository.recordUsage(row('/p/Repo', { knownCostMicroUsd: null, costAuthority: 'unpriced', inputTokens: 900 }));
+      await repository.recordUsage(row('/p/repo', { knownCostMicroUsd: 20 }));
+      await repository.recordUsage(row('/p/big', { knownCostMicroUsd: 20, inputTokens: 500 }));
+      await repository.recordUsage(row('/p/gone', { billable: false, knownCostMicroUsd: 999 }));
+      const totals = await repository.getRepositoryWorktreeTotals('repo-a', 0, WINDOW, []);
+      expect(totals.total).toBe(4);
+      expect(totals.rows.map(({ path, knownCostMicroUsd, inputTokens }) => ({ path, knownCostMicroUsd, inputTokens }))).toEqual([
+        { path: 'C:/a', knownCostMicroUsd: 150, inputTokens: 40 },
+        { path: '/p/big', knownCostMicroUsd: 20, inputTokens: 500 },
+        { path: '/p/repo', knownCostMicroUsd: 20, inputTokens: 20 },
+        { path: '/p/Repo', knownCostMicroUsd: null, inputTokens: 900 },
+      ]);
+      expect((await repository.getRepositoryUsageTotals('repo-a', 0, WINDOW)).worktreePaths)
+        .toEqual(['/p/Repo', '/p/big', '/p/repo', 'C:/a']);
+    } finally { store.close(); }
+  });
+
+  it('prices an unpriced worktree through an analytics override', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage(row('/p/a', { knownCostMicroUsd: null, costAuthority: 'unpriced' }));
+      const { rowid } = store.raw.prepare('SELECT rowid FROM session_usage_turns').get() as { rowid: number };
+      const totals = await repository.getRepositoryWorktreeTotals('repo-a', 0, WINDOW,
+        [{ rowId: rowid, revision: contribution.revision, costMicroUsd: 77 }]);
+      expect(totals.rows).toEqual([expect.objectContaining({ path: '/p/a', knownCostMicroUsd: 77, hasUnknownTokens: false })]);
+    } finally { store.close(); }
+  });
+
+  it('reports the true worktree count beyond the row limit', async () => {
+    const store = openTestStore();
+    try {
+      const insert = store.raw.prepare(`INSERT INTO session_usage_turns
+        (session_id, producer, run_id, turn_id, event_key, revision, occurred_at_ms, workspace_key,
+         provider_id, model_id, source, cost_authority, input_tokens, output_tokens,
+         cache_read_tokens, cache_write_tokens, known_cost_micro_usd, billable, repository_id, worktree_path)
+        VALUES (?, 'sdk', 'run', 'turn', 'event', 1, 100, '/work/a', 'anthropic', 'model-a', 'live',
+                'provider-reported', 1, 1, 0, 0, ?, 1, 'repo-a', ?)`);
+      store.raw.exec('BEGIN');
+      for (let index = 0; index <= REPOSITORY_WORKTREE_LIMIT; index += 1) {
+        insert.run(`s-${index}`, index + 1, `/wt/${index}`);
+      }
+      store.raw.exec('COMMIT');
+      const totals = await new SessionStatsRepository(store).getRepositoryWorktreeTotals('repo-a', 0, WINDOW, []);
+      expect(totals.total).toBe(REPOSITORY_WORKTREE_LIMIT + 1);
+      expect(totals.rows).toHaveLength(REPOSITORY_WORKTREE_LIMIT);
+      expect(totals.rows[0]?.path).toBe(`/wt/${REPOSITORY_WORKTREE_LIMIT}`);
+    } finally { store.close(); }
+  });
+
+  it('throws before querying when the signal is already aborted', async () => {
+    const store = openTestStore();
+    try {
+      const ready = jest.spyOn(store, 'ready');
+      const controller = new AbortController();
+      controller.abort();
+      await expect(new SessionStatsRepository(store).getRepositoryWorktreeTotals('repo-a', 0, WINDOW, [], controller.signal))
+        .rejects.toMatchObject({ name: 'AbortError' });
+      expect(ready).not.toHaveBeenCalled();
+    } finally { store.close(); }
+  });
+
+  it('throws between the count and the rows statements when the signal aborts', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage(row('/p/a'));
+      const controller = new AbortController();
+      const db = await store.ready();
+      const prepare = db.prepare.bind(db);
+      jest.spyOn(db, 'prepare').mockImplementation((sql: string) => {
+        if (sql.includes('COUNT(DISTINCT')) controller.abort();
+        return prepare(sql);
+      });
+      await expect(repository.getRepositoryWorktreeTotals('repo-a', 0, WINDOW, [], controller.signal))
+        .rejects.toMatchObject({ name: 'AbortError' });
+      expect(db.prepare).toHaveBeenCalledTimes(1);
+    } finally { store.close(); }
+  });
+});
+
+describe('usage import statuses', () => {
+  it('reads every stored collector status back in collector order', async () => {
+    const store = openTestStore();
+    try {
+      const stats = new SessionStatsRepository(store);
+      expect(await stats.getUsageImportStatuses()).toEqual([]);
+      const cursors = new SqliteUsageCursorRepository(store, stats);
+      await cursors.saveImportStatus('kimi-wire', { state: 'importing', firstPassStartedAtMs: 5 });
+      await cursors.saveImportStatus('grok-updates', { state: 'caught-up', windowStartMs: 10, caughtUpAtMs: 20,
+        lastPassAtMs: 20, malformedRecords: 2 });
+      expect(await stats.getUsageImportStatuses()).toEqual([
+        expect.objectContaining({ sourceId: 'grok-updates', state: 'caught-up', windowStartMs: 10, caughtUpAtMs: 20,
+          malformedRecords: 2, skippedRecords: 0, lastError: null }),
+        expect.objectContaining({ sourceId: 'kimi-wire', state: 'importing', firstPassStartedAtMs: 5, windowStartMs: null }),
+      ]);
+    } finally { store.close(); }
+  });
+});
+
+describe('Grok replay cost evidence', () => {
+  const NATIVE_ID = 'grok-native';
+  const WINDOW = 172_800_000;
+  const live: SessionUsageContribution = {
+    ...contribution, producer: 'cli-lane', sessionId: 'ptah-session', runId: 'lane-run', nativeThreadId: NATIVE_ID,
+    providerId: 'grok', modelId: 'grok-4.5', workspaceKey: '/work/a', eventKey: 'live', turnId: 'live',
+    knownCostMicroUsd: null, costAuthority: 'unpriced',
+    coverageStartMs: contribution.occurredAtMs - 1_000, coverageEndMs: contribution.occurredAtMs + 1_000,
+  };
+  const replay = (eventKey: string, overrides: Partial<SessionUsageContribution> = {}): SessionUsageContribution => ({
+    ...contribution, producer: 'transcript-replay', source: 'replay', sessionId: NATIVE_ID, runId: NATIVE_ID,
+    nativeThreadId: NATIVE_ID, providerId: 'grok', modelId: 'grok-4.5', workspaceKey: '/work/a', eventKey, turnId: eventKey,
+    inputTokens: 10, outputTokens: 5, cacheReadTokens: 3, cacheWriteTokens: 0, knownCostMicroUsd: 40,
+    costAuthority: 'provider-reported', ...overrides,
+  });
+
+  it.each(['live first', 'replay first'])('returns provider-reported replay cost for an unpriced live turn (%s)', async (order) => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      const replays = [
+        replay('r1'),
+        replay('r2', { occurredAtMs: contribution.occurredAtMs + 500, knownCostMicroUsd: 60 }),
+        replay('outside', { occurredAtMs: contribution.occurredAtMs + 5_000 }),
+        replay('other', { sessionId: 'other', runId: 'other', nativeThreadId: 'other' }),
+      ];
+      for (const value of order === 'live first' ? [live, ...replays] : [...replays, live]) await repository.recordUsage(value);
+      const evidence = await repository.getGrokReplayCostEvidence('/work/a', 0, WINDOW);
+      expect(evidence).toEqual([{
+        liveTurn: expect.objectContaining({ priced: false, revision: 1, occurredAtMs: contribution.occurredAtMs,
+          inputTokens: 20, outputTokens: 10, cacheReadTokens: 3, cacheWriteTokens: 2 }),
+        replays: [
+          expect.objectContaining({ occurredAtMs: contribution.occurredAtMs, knownCostMicroUsd: 40,
+            costAuthority: 'provider-reported', inputTokens: 10, outputTokens: 5 }),
+          expect.objectContaining({ occurredAtMs: contribution.occurredAtMs + 500, knownCostMicroUsd: 60 }),
+        ],
+      }]);
+    } finally { store.close(); }
+  });
+
+  it('skips priced live turns, other workspaces and windows outside the range', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage({ ...live, knownCostMicroUsd: 90, costAuthority: 'provider-reported' });
+      await repository.recordUsage(replay('r1'));
+      expect(await repository.getGrokReplayCostEvidence('/work/a', 0, WINDOW)).toEqual([]);
+      await repository.recordUsage({ ...live, sessionId: 'second', eventKey: 'second', workspaceKey: '/work/b' });
+      expect(await repository.getGrokReplayCostEvidence('/work/a', 0, WINDOW)).toEqual([]);
+      expect(await repository.getGrokReplayCostEvidence('/work/b', 0, contribution.occurredAtMs)).toEqual([]);
+      expect(await repository.getGrokReplayCostEvidence('/work/b', 0, WINDOW)).toHaveLength(1);
+    } finally { store.close(); }
+  });
+
+  it('drops the live turn whose replay set would cross the valuation limit', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      await repository.recordUsage(live);
+      await repository.recordUsage({ ...live, sessionId: 'second', eventKey: 'second', nativeThreadId: 'grok-second' });
+      const insert = store.raw.prepare(`INSERT INTO session_usage_turns
+        (session_id, producer, run_id, turn_id, event_key, revision, occurred_at_ms, workspace_key,
+         provider_id, model_id, source, cost_authority, input_tokens, output_tokens,
+         cache_read_tokens, cache_write_tokens, known_cost_micro_usd, native_thread_id, billable)
+        VALUES (?, 'transcript-replay', ?, ?, ?, 1, ?, '/work/a', 'grok', 'grok-4.5', 'replay',
+                'provider-reported', 1, 1, 0, 0, 1, ?, 0)`);
+      store.raw.exec('BEGIN');
+      insert.run(NATIVE_ID, NATIVE_ID, 'first', 'first', contribution.occurredAtMs, NATIVE_ID);
+      for (let index = 0; index < ANALYTICS_VALUATION_LIMIT; index += 1) {
+        insert.run('grok-second', 'grok-second', `t${index}`, `e${index}`, contribution.occurredAtMs, 'grok-second');
+      }
+      store.raw.exec('COMMIT');
+      const evidence = await repository.getGrokReplayCostEvidence('/work/a', 0, WINDOW);
+      expect(evidence).toHaveLength(1);
+      expect(evidence[0]?.replays).toHaveLength(1);
     } finally { store.close(); }
   });
 });

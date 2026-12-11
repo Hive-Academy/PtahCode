@@ -98,6 +98,41 @@ describe('CuratorProxyManager', () => {
     expect(openRouterProxy.isRunning()).toBe(false);
   });
 
+  it('getRunningProxy returns null without starting anything (#1715)', async () => {
+    // This is what lets `ProviderEnvResolver.resolve()` stay pure with
+    // respect to the network: it asks, it does not start.
+    const startSpy = jest.spyOn(openRouterProxy, 'start');
+    expect(manager.getRunningProxy('openrouter')).toBeNull();
+    expect(startSpy).not.toHaveBeenCalled();
+    expect(openRouterProxy.isRunning()).toBe(false);
+  });
+
+  it('getRunningProxy returns the live handle once one is bound', async () => {
+    const started = await manager.ensureProxy('openrouter');
+    expect(manager.getRunningProxy('openrouter')).toEqual({
+      url: started.url,
+      token: OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
+    });
+  });
+
+  it('getRunningProxy is null for a provider with no curator proxy', () => {
+    expect(manager.getRunningProxy('anthropic')).toBeNull();
+  });
+
+  it('getRunningProxy rearms the idle timer, so use keeps a proxy alive', async () => {
+    // Review finding: without rearming, the 10-minute idle TTL disposes a
+    // proxy that every spawn is still resolving against, leaving callers
+    // holding a dead 127.0.0.1:<port>. The TTL here is 50 ms.
+    await manager.ensureProxy('openrouter');
+    for (let i = 0; i < 5; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(manager.getRunningProxy('openrouter')).not.toBeNull();
+    }
+    // Total elapsed is well past the TTL, yet it is still up because each
+    // lookup counted as activity.
+    expect(openRouterProxy.isRunning()).toBe(true);
+  });
+
   it('disposeAll stops every running curator proxy', async () => {
     await manager.ensureProxy('openrouter');
     expect(openRouterProxy.isRunning()).toBe(true);

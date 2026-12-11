@@ -385,6 +385,44 @@ describe.each([['http', overHttp], ['stdio', overStdio]] as const)('spawn audit 
   });
 });
 
+/** Two identical calls on one stdio dispatcher, which owns the dedupe store. */
+async function twiceOverStdio(
+  h: Harness,
+  args: Record<string, unknown>,
+): Promise<ReturnType<typeof resultText>[]> {
+  const dispatcher = new AgentToolDispatcher(h.ptahAPI, quietLogger(), 'caller-B');
+  const request: MCPRequest = { jsonrpc: '2.0', id: 'limits', method: 'tools/call' };
+  return [
+    resultText(await dispatcher.dispatch('agent_spawn', request, args)),
+    resultText(await dispatcher.dispatch('agent_spawn', request, args)),
+  ];
+}
+
+async function twiceOverHttp(
+  h: Harness,
+  args: Record<string, unknown>,
+): Promise<ReturnType<typeof resultText>[]> {
+  return [await overHttp(h, args), await overHttp(h, args)];
+}
+
+describe.each([['http', twiceOverHttp], ['stdio', twiceOverStdio]] as const)('spawn replay over %s', (transport, twice) => {
+  it('keeps the pinned-at-limit warning on an identical retry (PR #1684 review)', async () => {
+    const h = harness(SPAWNED);
+    h.ptahAPI.route.readSpawnRoutingPolicy = () => 'advise';
+    h.ptahAPI.route.rankForSpawn = async () => ({
+      kind: 'pin-held', reason: 'at-limit', executor: { cli: 'codex' },
+      ...fixtureRouting('codex'),
+    });
+    const args = { task: `replay keeps warning over ${transport}`, cli: 'codex', pinReason: 'requires codex' };
+    const warning = { routingWarnings: [{ code: 'pinned-at-limit', lane: 'codex' }] };
+    const [first, replay] = await twice(h, args);
+    expect(first.structuredContent).toMatchObject(warning);
+    expect(replay.text).toContain('Replay of earlier spawn');
+    expect(h.spawn).toHaveBeenCalledTimes(1);
+    expect(replay.structuredContent).toMatchObject(warning);
+  });
+});
+
 describe.each([['http', overHttp], ['stdio', overStdio]] as const)('enforce spawn over %s', (_transport, call) => {
   it('starts a justified provider pin with the nested parent session', async () => {
     const h = harness(SPAWNED);
@@ -478,6 +516,10 @@ describe.each([['http', overHttp], ['stdio', overStdio]] as const)('I6 spawn ove
       expect(h.spawn).toHaveBeenLastCalledWith(expect.objectContaining({ cli: 'antigravity', model }), true);
       if (policy !== 'off') {
         expect(forced.structuredContent).toMatchObject({ routingBypass: { pinHeld: true, alternative: sibling } });
+        // R21.2: the pin proceeds and the reply carries the structured warning.
+        expect(forced.structuredContent).toMatchObject({
+          routingWarnings: [{ code: 'pinned-at-limit', lane: 'antigravity', alternative: sibling }],
+        });
       }
       rankForSpawn.mockResolvedValueOnce({
         kind: 'pin-held', reason: 'at-limit', executor: { cli: 'antigravity' },
@@ -704,7 +746,9 @@ describe.each([
       h.spawn.mock.invocationCallOrder[0],
     );
     expect(h.limits).toHaveBeenCalledTimes(1);
-    expect(h.limits).toHaveBeenCalledWith([CODEX_ROW, GLM_ROW]);
+    expect(h.limits).toHaveBeenCalledWith([CODEX_ROW, GLM_ROW], {
+      includeLocalEvidence: true,
+    });
   });
 
   it('checks the protocol-ranked lane before spawn and the stdio auto-detected lane after spawn', async () => {
@@ -729,7 +773,7 @@ describe.each([
     expect(h.limits).toHaveBeenCalledWith([
       { ...CODEX_ROW, model: 'm-1' },
       GLM_ROW,
-    ]);
+    ], { includeLocalEvidence: true });
   });
 
   it('keeps the text byte-identical when agent.limits is absent', async () => {
@@ -969,10 +1013,13 @@ describe('ptah_agent_list when the limit lookup throws', () => {
     );
   }
 
-  it('opts in only the list path to the CLI fallback', async () => {
+  it('opts in only the list path to the CLI fallback and local evidence (TASK_2026_2405, U7)', async () => {
     const limits = jest.fn(async () => [CODEX_COOLDOWN, GLM_TIMED_OUT]);
     await listOverHttp(listHarness(limits));
-    expect(limits).toHaveBeenCalledWith([CODEX_ROW, GLM_ROW], { allowCliFallback: true });
+    expect(limits).toHaveBeenCalledWith([CODEX_ROW, GLM_ROW], {
+      allowCliFallback: true,
+      includeLocalEvidence: true,
+    });
   });
 
   async function listOverStdio(ptahAPI: PtahAPI) {
@@ -985,6 +1032,14 @@ describe('ptah_agent_list when the limit lookup throws', () => {
       ),
     );
   }
+
+  it('stdio agent_list asks for local evidence but not the CLI fallback (T6, U7)', async () => {
+    const limits = jest.fn(async () => [CODEX_COOLDOWN, GLM_TIMED_OUT]);
+    await listOverStdio(listHarness(limits));
+    expect(limits).toHaveBeenCalledWith([CODEX_ROW, GLM_ROW], {
+      includeLocalEvidence: true,
+    });
+  });
 
   const throwing: ReadonlyArray<[string, AgentNamespace['limits']]> = [
     [

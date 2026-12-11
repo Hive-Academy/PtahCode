@@ -14,6 +14,7 @@ export const FileOpenRpcParamsSchema = z
     line: z.number().int().positive().optional(),
     column: z.number().int().positive().optional(),
     workspaceRoot: z.string().min(1).max(4096).optional(),
+    requireRegisteredTaskRoot: z.literal(true).optional(),
   })
   .strict();
 

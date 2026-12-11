@@ -155,6 +155,7 @@ const EXPECTED_ESM_TARGETS = [
   'build-embedder-worker',
   'build-integrity-worker',
   'build-search-worker',
+  'build-usage-import-worker',
   'build-state-storage-worker',
   'build-tree-sitter-worker',
   'build-voice-worker',
@@ -252,6 +253,7 @@ describe('worker wiring (three-place rule)', () => {
     'build-voice-worker',
     'build-integrity-worker',
     'build-search-worker',
+    'build-usage-import-worker',
     'build-tree-sitter-worker',
     'build-state-storage-worker',
     'build-wal-checkpoint-worker',
@@ -338,6 +340,8 @@ const WORKER_ENTRY_GUARDS: Record<string, string> = {
     'voice-worker.ts must be run as an Electron utilityProcess (no parentPort)',
   'build-search-worker':
     'search-worker.ts must be run as an Electron utilityProcess (no parentPort)',
+  'build-usage-import-worker':
+    'usage-import-worker.entry.ts must be run as an Electron utilityProcess (no parentPort)',
   'build-tree-sitter-worker':
     'tree-sitter-worker.ts must be run as an Electron utilityProcess (no parentPort)',
   'build-state-storage-worker':

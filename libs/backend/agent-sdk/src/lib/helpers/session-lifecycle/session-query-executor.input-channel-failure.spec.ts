@@ -146,7 +146,7 @@ function makeHarness(streamInputResult: () => Promise<void>): Harness {
     moduleLoader,
     queryOptionsBuilder,
     messageFactory,
-    {} as AuthEnv,
+    (): AuthEnv => ({}),
     queryRunner,
   );
 

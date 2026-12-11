@@ -101,6 +101,50 @@ describe('projectOwnedWork', () => {
       'Open Code agent',
     );
   });
+
+  it('carries stable lookup keys on agent nodes only, without changing node ids', () => {
+    const result = projectOwnedWork({
+      ...base,
+      children: [
+        {
+          tabId: 'child-tab',
+          sessionId: 'child',
+          parentSessionId: 'root',
+          state: 'running',
+        },
+      ],
+      agents: [
+        {
+          agentId: 'lane-1',
+          kind: 'cli',
+          parentSessionId: 'root',
+          state: 'running',
+        },
+        {
+          agentId: 'toolu_1',
+          kind: 'sdk',
+          parentSessionId: 'child',
+          state: 'running',
+        },
+      ],
+    });
+    const cli = result.nodes.find((node) => node.id === 'cli:lane-1');
+    expect(cli?.agentId).toBe('lane-1');
+    expect(cli?.parentSessionId).toBeUndefined();
+    const sdk = result.nodes.find((node) => node.id === 'sdk:child:toolu_1');
+    expect(sdk?.agentId).toBe('toolu_1');
+    expect(sdk?.parentSessionId).toBe('child');
+    for (const node of result.nodes.filter((n) => n.kind !== 'agent')) {
+      expect(node.agentId).toBeUndefined();
+      expect(node.parentSessionId).toBeUndefined();
+    }
+    expect(result.nodes.map((node) => node.kind)).toEqual([
+      'root',
+      'child',
+      'agent',
+      'agent',
+    ]);
+  });
   it('rekeys a provisional child and joins persisted descendants without siblings', () => {
     const result = projectOwnedWork({
       ...base,

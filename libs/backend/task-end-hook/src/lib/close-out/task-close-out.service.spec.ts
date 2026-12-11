@@ -16,7 +16,7 @@ const statTask = jest.mocked(stat);
 
 const input = { repoId: 'repo', taskId: 'TASK_2026_001', prNumber: 12,
   prUrl: 'https://github.com/example/repo/pull/12', mainRoot: '/repo',
-  worktreePath: '/repo/task', branch: 'task', merged: true,
+  worktreePath: '/repo/task', branch: 'task', merged: true, linked: true,
   sessionIds: [], autoRemoveMergedWorktreeAndBranch: false } satisfies TaskCloseOutRequest;
 const taskFolder = join(input.mainRoot, '.ptah', 'specs', input.taskId);
 const logger = (): Logger => {
@@ -118,6 +118,34 @@ describe('TaskCloseOutService', () => {
     expect(harvestTask).not.toHaveBeenCalled();
     expect(inspectTaskWorktree).not.toHaveBeenCalled();
     expect(deleteBranch).not.toHaveBeenCalled();
+  });
+
+  it('skips worktree and branch as a clean no-op for an unlinked (evidence-only) run, never probing disk', async () => {
+    const store = new Store();
+    const harvestTask = jest.fn().mockResolvedValue({ outcome: 'harvested' });
+    const inspectTaskWorktree = jest.fn();
+    const removeWorktree = jest.fn();
+    const deleteBranch = jest.fn();
+    const service = new TaskCloseOutService(store, { curateEndedSession: jest.fn() },
+      { harvestTask }, { inspectTaskWorktree, removeWorktree, deleteBranch }, logger());
+
+    const run = await service.run({ ...input, linked: false, autoRemoveMergedWorktreeAndBranch: true });
+
+    expect(run.steps.find((step) => step.step === 'worktree')).toMatchObject({
+      state: 'skipped', reason: 'worktree-already-gone',
+    });
+    expect(run.steps.find((step) => step.step === 'branch')).toMatchObject({
+      state: 'skipped', reason: 'worktree-already-gone',
+    });
+    expect(inspectTaskWorktree).not.toHaveBeenCalled();
+    expect(removeWorktree).not.toHaveBeenCalled();
+    expect(deleteBranch).not.toHaveBeenCalled();
+
+    // A manual retry (the ptah_task_cleanup_completed path) must not re-probe either.
+    const retried = await service.cleanupCompleted(run.runId, true);
+    expect(retried?.steps.find((step) => step.step === 'worktree')?.state).toBe('skipped');
+    expect(retried?.steps.find((step) => step.step === 'branch')?.state).toBe('skipped');
+    expect(inspectTaskWorktree).not.toHaveBeenCalled();
   });
 
   it.each([true, false])('bypasses the readiness backoff and respects cleanup opt-in %s', async (optedIn) => {
@@ -539,7 +567,7 @@ describe('TaskCloseOutService', () => {
     service.start(input);
     service.start(input);
     expect(index.notifyStatusOverlayChanged).toHaveBeenCalledTimes(1);
-    expect(index.notifyStatusOverlayChanged).toHaveBeenCalledWith('/repo', 'TASK_2026_001');
+    expect(index.notifyStatusOverlayChanged).toHaveBeenCalledWith('/repo', ['TASK_2026_001']);
     await service.run(input);
   });
 });

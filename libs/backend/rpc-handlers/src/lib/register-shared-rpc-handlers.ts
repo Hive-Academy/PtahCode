@@ -32,7 +32,7 @@ import { LANE_ROUTING_TOKENS } from '@ptah-extension/lane-routing';
 import { TOKENS, type IAuthSecretsService, type Logger } from '@ptah-extension/vscode-core';
 import { BackgroundEligibilityFactsBinding } from '@ptah-extension/agent-sdk';
 import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers';
-import type { AuthEnv } from '@ptah-extension/shared';
+import type { ActiveAuthEnvView } from '@ptah-extension/auth-providers-tokens';
 import { CHAT_TOKENS } from './chat/tokens';
 import type { ProviderSessionAuthStatusProbe } from './chat/provider-session-host/provider-session-auth-status';
 import { BackgroundEligibilityFactsAdapter } from './handlers/background-eligibility-facts.adapter';
@@ -53,6 +53,7 @@ import {
 } from '@ptah-extension/platform-core';
 import { HARNESS_SYNC_TOKENS } from '@ptah-extension/harness-sync';
 import { ProviderAccountRpcHandlers } from './handlers/provider-account-rpc.handlers';
+import { CliSetupRpcHandlers } from './handlers/cli-setup-rpc.handlers';
 import { RoutingEvidenceRpcHandlers } from './handlers/routing-evidence-rpc.handlers';
 import { LocalItemApprovals } from './handlers/marketplace/local-item-approvals';
 import { InstallLocalItemsService } from './handlers/marketplace/install-local-items.service';
@@ -136,7 +137,12 @@ export function registerSharedRpcHandlers(
   container.registerSingleton(ConnectionCheckRecorder);
   const adapter = new BackgroundEligibilityFactsAdapter({
     secrets: () => container.resolve<IAuthSecretsService>(TOKENS.AUTH_SECRETS_SERVICE),
-    authEnv: () => container.resolve<AuthEnv>(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV),
+    // The ACTIVE provider's published env; none published reads as `{}`,
+    // the empty env the shared carrier held before the first configure.
+    authEnv: () =>
+      container
+        .resolve<ActiveAuthEnvView>(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW)
+        .active() ?? {},
     checks: container.resolve(ConnectionCheckRecorder),
     readSession: profile => container.isRegistered(CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS, true)
       ? container.resolve<ProviderSessionAuthStatusProbe | null>(
@@ -175,6 +181,9 @@ export function registerSharedRpcHandlers(
   // a repeated requestId. Registration is lazy: only hosts whose profile
   // enables `providerAccounts` (Electron) resolve it through the manifest.
   container.registerSingleton(ProviderAccountRpcHandlers);
+  // Guided CLI install and sign-in (TASK_2026_2421). Resolved through the
+  // manifest only when the profile enables `cliSetup` (Electron).
+  container.registerSingleton(CliSetupRpcHandlers);
   // Install-scope migration (TASK_2026_853 D-6). One instance: it serialises
   // every ledger read-modify-write (a run, a dismissal) on one promise chain,
   // so a second instance could interleave them. Every host resolves it for

@@ -2,17 +2,21 @@ import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import {
   buildTaskGraph,
+  TASK_STATUSES,
   type SessionPrLinkSummary,
   type TaskGraph,
   type TaskLinkedSession,
   type TaskSpecSummary,
 } from '@ptah-extension/shared';
 import { TaskSessionLinksService } from '../../services/task-session-links.service';
+import { TasksStore } from '../../services/tasks-store.service';
 import { LABEL_CHIP_CLASSES, labelChipClass } from '../../task-presentation';
+import { TASK_STATUS_INK } from '../../task-stage';
 import {
   TaskCardComponent,
   type TaskStatusChange,
 } from './task-card.component';
+import { compactAge } from './task-card-stats.component';
 import type { TaskStartRequest } from '../../types/task-agent.types';
 
 function makeTask(overrides: Partial<TaskSpecSummary> = {}): TaskSpecSummary {
@@ -74,9 +78,12 @@ describe('TaskCardComponent', () => {
     const host = render(makeTask()).nativeElement as HTMLElement;
     const button = host.querySelector('[data-testid="task-card-open"]');
     const title = host.querySelector('[data-testid="task-card-title"]');
-    expect(button?.classList.contains('line-clamp-2')).toBe(false);
+    expect(button?.classList.contains('line-clamp-3')).toBe(false);
     expect(button?.classList.contains('rounded-btn')).toBe(false);
-    expect(title?.classList.contains('line-clamp-2')).toBe(true);
+    expect(title?.classList.contains('line-clamp-3')).toBe(true);
+    // 13px semibold with tight leading, three lines before the ellipsis.
+    expect(button?.classList.contains('text-[13px]')).toBe(true);
+    expect(button?.classList.contains('text-sm')).toBe(false);
     expect(title?.textContent?.trim()).toBe('Implement the board');
   });
 
@@ -174,10 +181,17 @@ describe('TaskCardComponent', () => {
     });
   });
 
-  it('names the status on the footer a non-startable card shows instead', () => {
+  it('names a non-startable status once, in the header pill, with no footer', () => {
     const host = render(makeTask({ status: 'in_review' }))
       .nativeElement as HTMLElement;
-    expect(host.textContent ?? '').toContain('In Review');
+    expect(
+      host.querySelector('[data-testid="task-card-status"]')?.textContent,
+    ).toContain('In Review');
+    // The old footer line repeated the pill word; it is gone. (The status
+    // menu also lists every status word, so check the body's blocks instead.)
+    const body = host.querySelector('[data-testid="task-card-body"]');
+    expect(body?.querySelector(':scope > .border-t')).toBeNull();
+    expect(host.querySelector('[data-testid="task-card-actions"]')).toBeNull();
   });
 
   it('emits statusChange when a different status is picked', () => {
@@ -232,6 +246,12 @@ describe('TaskCardComponent', () => {
       );
       expect(badges).toHaveLength(1);
       expect(badges[0].textContent?.trim()).toBe('FEATURE');
+      // The status pill is the one other mark a bare card wears, and it is
+      // the status word, not metadata. No stats strip without data.
+      expect(
+        host.querySelector('[data-testid="task-card-status"]')?.textContent,
+      ).toContain('Backlog');
+      expect(host.querySelector('[data-testid="task-card-stats"]')).toBeNull();
 
       const text = host.textContent ?? '';
       expect(text).not.toContain('duplicate');
@@ -576,8 +596,12 @@ describe('TaskCardComponent', () => {
       const chip = host.querySelector(
         '[data-testid="task-card-labels"] [data-ptah-badge]',
       );
-      expect(chip?.className).toContain('truncate');
       expect(chip?.className).toContain('max-w-');
+      // The text is in a .ptah-badge-text child, the badge family's ellipsis
+      // hook: direct text in the inline-flex badge clips with no ellipsis.
+      expect(chip?.querySelector('.ptah-badge-text')?.textContent).toBe(
+        'a'.repeat(200),
+      );
     });
   });
 
@@ -815,6 +839,401 @@ describe('TaskCardComponent', () => {
   });
 });
 
+// ---------------------------------------------------------------------------
+// TASK_2026_2413 — card redesign: badges and the stats strip
+// ---------------------------------------------------------------------------
+describe('TaskCardComponent — badges and stats', () => {
+  beforeEach(() => {
+    TestBed.configureTestingModule({ imports: [TaskCardComponent] });
+  });
+
+  function host(task: TaskSpecSummary, graph: TaskGraph | null = null) {
+    const fixture = TestBed.createComponent(TaskCardComponent);
+    fixture.componentRef.setInput('task', task);
+    fixture.componentRef.setInput('graph', graph);
+    fixture.detectChanges();
+    return fixture.nativeElement as HTMLElement;
+  }
+  const q = (root: HTMLElement, id: string) =>
+    root.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+
+  it.each([
+    ['backlog', 'Backlog', 'text-base-content-muted'],
+    ['in_progress', 'In Progress', 'text-state-run'],
+    ['in_review', 'In Review', 'text-state-need'],
+    ['blocked', 'Blocked', 'text-state-err'],
+    ['done', 'Done', 'text-state-done'],
+  ] as const)(
+    'shows status %s as a pill in its status ink, with the word',
+    (status, word, ink) => {
+      const pill = q(host(makeTask({ status })), 'task-card-status');
+      expect(pill?.textContent?.trim()).toBe(word);
+      expect(pill?.classList.contains(ink)).toBe(true);
+      // The dot is reinforcement only.
+      expect(pill?.querySelector('[aria-hidden="true"]')).not.toBeNull();
+    },
+  );
+
+  // The template binds one static [class.x] per ink (the UI class audit
+  // rejects a dynamic [class] expression), so pin it to the lane ink map.
+  it.each(TASK_STATUSES)(
+    'status pill for %s wears TASK_STATUS_INK',
+    (status) => {
+      const pill = q(host(makeTask({ status })), 'task-card-status');
+      expect(pill?.classList.contains(TASK_STATUS_INK[status])).toBe(true);
+    },
+  );
+
+  it.each([
+    ['BUGFIX', 'err'],
+    ['FEATURE', 'accent'],
+    ['DOCUMENTATION', 'ok'],
+    ['RESEARCH', 'warn'],
+  ] as const)(
+    'tints the %s type badge with its own tone and a glyph',
+    (type, tone) => {
+      const badge = q(host(makeTask({ type })), 'task-card-type');
+      expect(badge?.getAttribute('data-tone')).toBe(tone);
+      expect(badge?.getAttribute('data-appearance')).toBe('soft');
+      expect(badge?.textContent?.trim()).toBe(type);
+      expect(badge?.querySelector('lucide-angular')).not.toBeNull();
+    },
+  );
+
+  it('gives types that share a tone different glyphs', () => {
+    const glyph = (type: 'REFACTORING' | 'DEVOPS') =>
+      q(host(makeTask({ type })), 'task-card-type')?.querySelector(
+        'lucide-angular',
+      )?.innerHTML;
+    expect(glyph('REFACTORING')).not.toBe(glyph('DEVOPS'));
+  });
+
+  it('marks a missing type as a warning that says so in words', () => {
+    const badge = q(host(makeTask({ type: null })), 'task-card-type');
+    expect(badge?.getAttribute('data-tone')).toBe('warn');
+    expect(badge?.textContent?.trim()).toBe('no type');
+  });
+
+  it('draws the estimate as a size pill: the letter plus a lit scale', () => {
+    const pill = q(host(makeTask({ estimate: 'M' })), 'task-card-estimate');
+    expect(pill?.textContent?.trim()).toBe('M');
+    expect(pill?.getAttribute('title')).toBe('Estimate: Medium');
+    const scale = pill?.querySelector('[aria-hidden="true"]');
+    const ticks = Array.from(scale?.children ?? []);
+    expect(ticks).toHaveLength(5);
+    expect(
+      ticks.filter((tick) => !tick.classList.contains('opacity-25')),
+    ).toHaveLength(3);
+  });
+
+  it('renders the executor as a pill with an initial avatar', () => {
+    const pill = q(
+      host(makeTask({ executor: 'frontend-developer' })),
+      'task-card-executor',
+    );
+    expect(pill?.textContent).toContain('frontend-developer');
+    const avatar = pill?.querySelector('[aria-hidden="true"]');
+    expect(avatar?.textContent?.trim()).toBe('f');
+    expect(avatar?.classList.contains('text-[9px]')).toBe(true);
+    expect(avatar?.classList.contains('h-4')).toBe(true);
+    expect(pill?.getAttribute('title')).toBe('Executor: frontend-developer');
+  });
+
+  it('renders labels through labelChipClass at 11px', () => {
+    const chip = q(
+      host(makeTask({ labels: ['licensing'] })),
+      'task-card-labels',
+    )?.firstElementChild as HTMLElement | null;
+    for (const cls of labelChipClass('licensing').split(' ')) {
+      expect(chip?.classList.contains(cls)).toBe(true);
+    }
+    expect(chip?.classList.contains('text-[11px]')).toBe(true);
+    // A 9rem cap, and a floor so a one-letter label is a chip, not a dot.
+    expect(chip?.classList.contains('max-w-[9rem]')).toBe(true);
+    expect(chip?.classList.contains('min-w-[1.5rem]')).toBe(true);
+    // justify-center clipped a truncated label on BOTH sides with no
+    // ellipsis; text-center on a growing text child centres a short label and
+    // lets a long one end in an ellipsis.
+    expect(chip?.classList.contains('justify-center')).toBe(false);
+    expect(chip?.classList.contains('text-center')).toBe(true);
+    const text = chip?.querySelector('.ptah-badge-text');
+    expect(text?.textContent).toBe('licensing');
+    expect(text?.classList.contains('flex-1')).toBe(true);
+  });
+
+  it('draws the status pill and type badge edges at 60% of their ink', () => {
+    const root = host(makeTask({ type: 'BUGFIX' }));
+    expect(q(root, 'task-card-status')?.className).toContain(
+      'currentColor_60%',
+    );
+    expect(q(root, 'task-card-type')?.className).toContain('currentColor_60%');
+  });
+
+  describe('updated age: one place, the header', () => {
+    const updated = () => new Date(Date.now() - 3 * 86_400_000).toISOString();
+    const ages = (root: HTMLElement) =>
+      root.querySelectorAll('[data-testid="task-card-stat-updated"]');
+
+    it.each([
+      ['a startable card (footer)', { status: 'backlog' }],
+      ['a blocked card (footer)', { status: 'blocked' }],
+      [
+        'a card with stats',
+        { status: 'in_progress', dependsOn: ['TASK_2026_1'] },
+      ],
+      ['a plain card', { status: 'done' }],
+    ] as const)(
+      'renders exactly once, in the header, on %s',
+      (_name, fields) => {
+        const root = host(makeTask({ ...fields, updated: updated() }));
+        expect(ages(root)).toHaveLength(1);
+        const cell = q(root, 'task-card-stat-updated');
+        expect(
+          cell?.closest('[data-testid="task-card-header"]'),
+        ).not.toBeNull();
+        // Never in the footer, the stats strip or the meta row.
+        expect(cell?.closest('[data-testid="task-card-actions"]')).toBeNull();
+        expect(cell?.closest('[data-testid="task-card-stats"]')).toBeNull();
+        expect(cell?.closest('[data-testid="task-card-meta"]')).toBeNull();
+      },
+    );
+
+    it('sits right-aligned, before the warning icon and the status menu', () => {
+      const root = host(
+        makeTask({
+          updated: updated(),
+          frontmatterValid: false,
+          validationIssues: [
+            { field: 'type', code: 'invalid_type', message: 'bad type' },
+          ],
+        }),
+      );
+      const end = q(root, 'task-card-header-end');
+      const children = Array.from(end?.children ?? []);
+      expect(children[0]?.getAttribute('data-testid')).toBe(
+        'task-card-stat-updated',
+      );
+      expect(children[1]?.classList.contains('text-warning')).toBe(true);
+      expect(children[2]?.classList.contains('dropdown')).toBe(true);
+    });
+
+    it('does not create a stats strip on its own', () => {
+      const root = host(makeTask({ status: 'in_review', updated: updated() }));
+      expect(q(root, 'task-card-stats')).toBeNull();
+    });
+
+    it('renders no age for an unparseable date', () => {
+      const root = host(makeTask({ status: 'done', updated: 'not a date' }));
+      expect(q(root, 'task-card-stat-updated')).toBeNull();
+    });
+  });
+
+  it('keeps the header on one line at a 190px body: only the pill gives way', () => {
+    const fixture = TestBed.createComponent(TaskCardComponent);
+    fixture.componentRef.setInput(
+      'task',
+      makeTask({
+        status: 'in_progress',
+        updated: new Date(Date.now() - 17 * 60_000).toISOString(),
+        frontmatterValid: false,
+        validationIssues: [
+          { field: 'type', code: 'invalid_type', message: 'bad type' },
+        ],
+      }),
+    );
+    fixture.componentRef.setInput('graph', null);
+    fixture.componentRef.setInput('pending', true);
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+
+    const header = q(root, 'task-card-header');
+    expect(header?.classList.contains('flex-nowrap')).toBe(true);
+    expect(header?.classList.contains('flex-wrap')).toBe(false);
+    // Everything after the pill keeps its size...
+    expect(q(root, 'task-card-select')?.classList.contains('shrink-0')).toBe(
+      true,
+    );
+    expect(q(root, 'task-card-pending')?.classList.contains('shrink-0')).toBe(
+      true,
+    );
+    expect(
+      q(root, 'task-card-header-end')?.classList.contains('flex-shrink-0'),
+    ).toBe(true);
+    expect(
+      q(root, 'task-card-stat-updated')?.classList.contains('shrink-0'),
+    ).toBe(true);
+    // ...and the pill is the one that shrinks, its word ending in an ellipsis.
+    expect(q(root, 'task-card-status')?.classList.contains('min-w-0')).toBe(
+      true,
+    );
+    const label = q(root, 'task-card-status-label');
+    expect(label?.textContent?.trim()).toBe('In Progress');
+    expect(label?.classList.contains('truncate')).toBe(true);
+  });
+
+  it('fits the footer to a 190px body: Start and assign never shrink', () => {
+    const root = host(makeTask({ status: 'backlog' }));
+    const footer = q(root, 'task-card-actions');
+    // No fixed widths in the row that could add up past the body. Icons are
+    // 12px glyphs inside their buttons, and the agent menu is out of flow.
+    const fixedWidths = Array.from(footer?.querySelectorAll('*') ?? [])
+      .filter((el) => !el.closest('lucide-angular, .dropdown-content'))
+      .flatMap((el) => Array.from(el.classList))
+      .filter((cls) => /^w-(\d|\[)/.test(cls));
+    expect(fixedWidths).toEqual([]);
+    expect(
+      q(root, 'task-card-start-group')?.classList.contains('shrink-0'),
+    ).toBe(true);
+    const isolate = footer?.querySelector('label');
+    expect(isolate?.classList.contains('min-w-0')).toBe(true);
+    expect(isolate?.querySelector('span')?.classList.contains('truncate')).toBe(
+      true,
+    );
+  });
+
+  it('raises the titled stat cells above the title overlay so tooltips work', () => {
+    const root = host(
+      makeTask({
+        status: 'done',
+        dependsOn: ['TASK_2026_1'],
+        relatesTo: ['TASK_2026_2'],
+        updated: new Date(Date.now() - 60_000).toISOString(),
+      }),
+    );
+    for (const id of [
+      'task-card-stat-deps',
+      'task-card-stat-related',
+      'task-card-stat-updated',
+    ]) {
+      const cell = q(root, id);
+      expect(cell?.classList.contains('relative')).toBe(true);
+      expect(cell?.classList.contains('z-10')).toBe(true);
+      expect(cell?.getAttribute('title')).toBeTruthy();
+    }
+  });
+
+  describe('compact updated age', () => {
+    const cell = (updated: string) =>
+      q(host(makeTask({ updated })), 'task-card-stat-updated');
+    const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+
+    it.each([
+      [17 * 60_000, '17m'],
+      [3 * 86_400_000, '3d'],
+      [65 * 86_400_000, '2mo'],
+    ])('shows %sms ago as %s, with a machine date', (ms, text) => {
+      const updated = ago(ms);
+      const time = cell(updated)?.querySelector('time');
+      expect(time?.textContent?.trim()).toBe(text);
+      expect(time?.getAttribute('datetime')).toBe(updated);
+    });
+
+    it('names itself with the full sentence and titles it with the absolute time', () => {
+      const updated = ago(3 * 86_400_000);
+      const el = cell(updated);
+      expect(el?.getAttribute('aria-label')).toBe('Updated 3d ago');
+      expect(el?.getAttribute('title')).toBe(
+        `Updated 3d ago (${new Date(updated).toLocaleString()})`,
+      );
+      // The compact glyph is not read a second time.
+      expect(el?.querySelector('time')?.getAttribute('aria-hidden')).toBe(
+        'true',
+      );
+    });
+
+    it('maps the edge words', () => {
+      expect(compactAge('just now')).toBe('now');
+      expect(compactAge('1y ago')).toBe('1y');
+      expect(compactAge('in 5m')).toBe('in 5m');
+    });
+  });
+
+  describe('stats strip', () => {
+    it('is absent when the task has nothing to count', () => {
+      expect(q(host(makeTask()), 'task-card-stats')).toBeNull();
+    });
+
+    it('is absent for an unparseable updated value', () => {
+      expect(
+        q(host(makeTask({ updated: 'not a date' })), 'task-card-stats'),
+      ).toBeNull();
+    });
+
+    it('is absent when the updated age is the only stat', () => {
+      const updated = new Date(Date.now() - 60_000).toISOString();
+      expect(
+        q(host(makeTask({ status: 'in_review', updated })), 'task-card-stats'),
+      ).toBeNull();
+    });
+
+    it('shows only the cells that have data, each in words', () => {
+      const root = host(
+        makeTask({ dependsOn: ['TASK_2026_100', 'TASK_2026_101'] }),
+      );
+      expect(q(root, 'task-card-stats')).not.toBeNull();
+      expect(
+        q(root, 'task-card-stat-deps')
+          ?.textContent?.replace(/\s+/g, ' ')
+          .trim(),
+      ).toBe('2 dependencies');
+      expect(q(root, 'task-card-stat-related')).toBeNull();
+      expect(q(root, 'task-card-stat-updated')).toBeNull();
+      expect(q(root, 'task-card-rollup')).toBeNull();
+    });
+
+    it('counts related tasks with a singular word for one', () => {
+      const root = host(
+        makeTask({ relatesTo: ['TASK_2026_300'], dependsOn: ['TASK_2026_1'] }),
+      );
+      expect(
+        q(root, 'task-card-stat-related')
+          ?.textContent?.replace(/\s+/g, ' ')
+          .trim(),
+      ).toBe('1 related');
+      expect(
+        q(root, 'task-card-stat-deps')
+          ?.textContent?.replace(/\s+/g, ' ')
+          .trim(),
+      ).toBe('1 dependency');
+    });
+
+    it('draws the sub-task rollup as a decorative ring beside the numbers', () => {
+      const parent = makeTask({
+        id: 'TASK_2026_100',
+        folderName: 'TASK_2026_100',
+      });
+      const graph = buildTaskGraph([
+        parent,
+        makeTask({
+          id: 'TASK_2026_101',
+          folderName: 'TASK_2026_101',
+          parent: 'TASK_2026_100',
+          status: 'done',
+        }),
+        makeTask({
+          id: 'TASK_2026_102',
+          folderName: 'TASK_2026_102',
+          parent: 'TASK_2026_100',
+        }),
+      ]);
+      const root = host(parent, graph);
+      const ring = q(root, 'task-card-rollup-ring');
+      expect(ring).not.toBeNull();
+      // The ring adds no second, competing accessible name.
+      expect(ring?.querySelector('[aria-hidden="true"]')).not.toBeNull();
+      // A visible track: base-content at 50%, 3:1 non-text contrast in light
+      // (dark needs 36%), not the near-invisible default.
+      expect(ring?.className).toContain(
+        '[--ptah-ring-track:color-mix(in_oklch,currentColor_50%,transparent)]',
+      );
+      expect(ring?.querySelector('[role]')).toBeNull();
+      expect(
+        q(root, 'task-card-rollup')?.querySelector('.sr-only')?.textContent,
+      ).toContain('1 done');
+    });
+  });
+});
+
 describe('TaskCardComponent — linked sessions (TASK_2026_580)', () => {
   let links: ReturnType<typeof signal<Map<string, TaskLinkedSession[]>>>;
   let release: jest.Mock;
@@ -946,6 +1365,7 @@ describe('TaskCardComponent — linked sessions (TASK_2026_580)', () => {
     links.set(new Map([['TASK_2026_200', [linked()]]]));
     const host: HTMLElement = render().nativeElement;
     expect(q(host, 'task-card-session-todos')).toBeNull();
+    expect(q(host, 'task-card-session-todos-bar')).toBeNull();
   });
 
   it('shows the first reported todo progress and names the progress of every session (TASK_2026_854)', () => {
@@ -977,12 +1397,38 @@ describe('TaskCardComponent — linked sessions (TASK_2026_580)', () => {
     expect(q(host, 'task-card-session-todos')?.textContent?.trim()).toBe(
       'Todos 2/5 · Writing tests',
     );
+    // The bar draws the same 2 of 5 and is hidden: the words above carry it.
+    const bar = q(host, 'task-card-session-todos-bar') as HTMLElement | null;
+    expect(bar?.getAttribute('aria-hidden')).toBe('true');
+    expect((bar?.firstElementChild as HTMLElement | null)?.style.width).toBe(
+      '40%',
+    );
     expect(
       host
         .querySelector('[data-testid="task-card-sessions"] [role="note"]')
         ?.getAttribute('aria-label'),
     ).toBe(
       '2 linked sessions: Board start, running; Review, running, 2 of 5 todos done',
+    );
+  });
+
+  it('clamps the todo bar to 0..100% for an out-of-range count', () => {
+    links.set(
+      new Map([
+        [
+          'TASK_2026_200',
+          [
+            linked({
+              todos: { done: -2, total: 5, inProgress: null, updatedAt: 1 },
+            }),
+          ],
+        ],
+      ]),
+    );
+    const host: HTMLElement = render().nativeElement;
+    const bar = q(host, 'task-card-session-todos-bar') as HTMLElement | null;
+    expect((bar?.firstElementChild as HTMLElement | null)?.style.width).toBe(
+      '0%',
     );
   });
 
@@ -1182,7 +1628,7 @@ describe('TaskCardComponent — linked sessions (TASK_2026_580)', () => {
         'bg-surface-2',
         'border-surface-border',
         'rounded-box',
-        'p-3',
+        'p-2.5',
         'shadow-[var(--elev-shadow)]',
         'hover:bg-surface-3',
       ]) {
@@ -1211,5 +1657,496 @@ describe('TaskCardComponent — linked sessions (TASK_2026_580)', () => {
       );
       expect(card?.classList.contains('bg-surface-3')).toBe(true);
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Sibling-worktree rows (TASK_2026_2412 0f.1-0f.3, design-spec 3.4)
+// ---------------------------------------------------------------------------
+describe('TaskCardComponent — sibling worktree markers', () => {
+  beforeEach(() => {
+    TestBed.configureTestingModule({ imports: [TaskCardComponent] });
+  });
+
+  function render(task: TaskSpecSummary) {
+    const fixture = TestBed.createComponent(TaskCardComponent);
+    fixture.componentRef.setInput('task', task);
+    fixture.detectChanges();
+    return fixture;
+  }
+
+  const query = (host: HTMLElement, id: string) =>
+    host.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+
+  it('0f.1: a sibling row shows its branch with the worktree path and routing in its accessible name', () => {
+    const host = render(
+      makeTask({
+        worktree: {
+          path: 'C:/repo/.claude-worktrees/feature-x',
+          branch: 'feature/x',
+        },
+      }),
+    ).nativeElement as HTMLElement;
+    const badge = query(host, 'task-card-worktree');
+
+    expect(badge?.textContent?.trim()).toBe('feature/x');
+    expect(badge?.getAttribute('role')).toBe('note');
+    expect(badge?.getAttribute('aria-label')).toBe(
+      'Lives in worktree C:/repo/.claude-worktrees/feature-x on branch feature/x. Opening, editing and status changes act on that worktree.',
+    );
+    expect(badge?.getAttribute('title')).toBe(
+      badge?.getAttribute('aria-label'),
+    );
+    // Existing badge family, neutral outline (info ink fails AA here).
+    expect(badge?.hasAttribute('ptahbadge')).toBe(true);
+    expect(badge?.classList.contains('max-w-full')).toBe(true);
+    expect(query(host, 'task-card-sibling-copies')).toBeNull();
+  });
+
+  it('0f.1: a detached sibling worktree is named by its folder', () => {
+    const host = render(
+      makeTask({
+        worktree: {
+          path: 'C:\\repo\\.claude-worktrees\\spike\\',
+          branch: null,
+        },
+      }),
+    ).nativeElement as HTMLElement;
+    const badge = query(host, 'task-card-worktree');
+
+    expect(badge?.textContent?.trim()).toBe('spike');
+    expect(badge?.getAttribute('aria-label')).toContain('(detached HEAD)');
+  });
+
+  it('0f.2: an open row with one sibling copy says "also in 1 worktree" and names it', () => {
+    const host = render(
+      makeTask({
+        siblingCopies: [{ path: 'C:/repo-wt/a', branch: 'feat/a' }],
+      }),
+    ).nativeElement as HTMLElement;
+    const badge = query(host, 'task-card-sibling-copies');
+
+    expect(badge?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'also in 1 worktree',
+    );
+    expect(badge?.getAttribute('aria-label')).toBe(
+      'A copy also exists in C:/repo-wt/a (branch feat/a). This card shows the copy in this checkout.',
+    );
+    const count = query(host, 'task-card-sibling-copies-count');
+    expect(count?.classList.contains('tabular-nums')).toBe(true);
+    expect(query(host, 'task-card-worktree')).toBeNull();
+  });
+
+  it('0f.2: several copies are counted and every one is listed', () => {
+    const host = render(
+      makeTask({
+        siblingCopies: [
+          { path: 'C:/wt/a', branch: 'feat/a' },
+          { path: 'C:/wt/b', branch: null },
+        ],
+      }),
+    ).nativeElement as HTMLElement;
+    const badge = query(host, 'task-card-sibling-copies');
+
+    expect(badge?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      'also in 2 worktrees',
+    );
+    expect(badge?.getAttribute('aria-label')).toBe(
+      'Copies also exist in: C:/wt/a (branch feat/a); C:/wt/b (detached HEAD). This card shows the copy in this checkout.',
+    );
+  });
+
+  it('visual review 3: a sibling row with copies names the worktree it shows, not this checkout', () => {
+    const host = render(
+      makeTask({
+        worktree: { path: 'C:/wt/a', branch: 'feat/a' },
+        siblingCopies: [{ path: 'C:/wt/b', branch: 'feat/b' }],
+      }),
+    ).nativeElement as HTMLElement;
+    expect(query(host, 'task-card-sibling-copies')?.getAttribute('aria-label')).toBe(
+      'A copy also exists in C:/wt/b (branch feat/b). This card shows the copy in C:/wt/a.',
+    );
+  });
+
+  it('visual review 4: open-root Start controls carry no title attribute at all', () => {
+    const host = render(makeTask({ status: 'backlog' }))
+      .nativeElement as HTMLElement;
+    const group = query(host, 'task-card-start-group');
+    expect(group?.querySelectorAll('button').length).toBeGreaterThan(0);
+    const titled = Array.from(host.querySelectorAll('button')).filter(
+      (button) => button.getAttribute('title') === 'null',
+    );
+    expect(titled).toHaveLength(0);
+  });
+
+  it('renders no worktree row for an ordinary open-root card', () => {
+    const host = render(makeTask({ siblingCopies: [] }))
+      .nativeElement as HTMLElement;
+    expect(query(host, 'task-card-worktree-row')).toBeNull();
+  });
+
+  it('bulk skip: a sibling card left by a bulk run says "not attempted" and why', () => {
+    const fixture = render(
+      makeTask({ worktree: { path: 'C:/wt/a', branch: 'feat/a' } }),
+    );
+    fixture.componentRef.setInput('checked', true);
+    fixture.componentRef.setInput('bulkOutcome', 'untouched');
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    const badge = query(host, 'task-card-outcome-untouched');
+
+    expect(badge?.textContent).toContain('not attempted');
+    expect(badge?.getAttribute('aria-label')).toContain(
+      'it lives in another worktree',
+    );
+    expect(badge?.getAttribute('aria-label')).not.toContain('cancelled');
+  });
+
+  it('0f.3: the status menu on a sibling card keeps all items and emits the change', () => {
+    const fixture = render(
+      makeTask({ worktree: { path: 'C:/wt/a', branch: 'feat/a' } }),
+    );
+    const changes: TaskStatusChange[] = [];
+    fixture.componentInstance.statusChange.subscribe((c) => changes.push(c));
+    const items = (fixture.nativeElement as HTMLElement).querySelectorAll(
+      '.dropdown-content.menu li button',
+    );
+    expect(items.length).toBe(TASK_STATUSES.length);
+    (items[TASK_STATUSES.indexOf('done')] as HTMLButtonElement).click();
+    expect(changes).toEqual([{ taskId: 'TASK_2026_200', status: 'done' }]);
+  });
+
+  it('Finding 8: disables Start, Assign and Isolate on a sibling card with an accessible reason and never emits startTask', () => {
+    const fixture = render(
+      makeTask({
+        status: 'backlog',
+        worktree: {
+          path: 'C:/repo/.claude-worktrees/feature-x',
+          branch: 'feature/x',
+        },
+      }),
+    );
+    fixture.componentRef.setInput('agentTargets', [
+      { id: 'orch-1', name: 'Orchestrator', category: 'orchestrator' },
+    ]);
+    fixture.detectChanges();
+
+    const host = fixture.nativeElement as HTMLElement;
+    const startBtn = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Start task TASK_2026_200"]',
+    );
+    const assignBtn = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Assign task TASK_2026_200 to an agent"]',
+    );
+    const isolateToggle = host.querySelector<HTMLInputElement>(
+      'input[aria-label="Run implementation in an isolated git worktree"]',
+    );
+    const reason = query(host, 'task-card-start-disabled-reason');
+
+    expect(startBtn).not.toBeNull();
+    expect(startBtn?.disabled).toBe(true);
+    expect(startBtn?.getAttribute('title')).toBe(
+      'Open this worktree to start the task.',
+    );
+    expect(assignBtn?.disabled).toBe(true);
+    expect(assignBtn?.getAttribute('title')).toBe(
+      'Open this worktree to start the task.',
+    );
+    expect(isolateToggle?.disabled).toBe(true);
+    expect(
+      host.querySelector('ul[aria-label="Available task agents"]'),
+    ).toBeNull();
+
+    expect(reason?.textContent?.trim()).toBe(
+      'Open this worktree to start the task.',
+    );
+    const reasonId = reason?.getAttribute('id');
+    expect(reasonId).toBeTruthy();
+    expect(startBtn?.getAttribute('aria-describedby')).toBe(reasonId);
+    expect(assignBtn?.getAttribute('aria-describedby')).toBe(reasonId);
+    expect(isolateToggle?.getAttribute('aria-describedby')).toBe(reasonId);
+
+    const starts: TaskStartRequest[] = [];
+    const opens: string[] = [];
+    fixture.componentInstance.startTask.subscribe((r) => starts.push(r));
+    fixture.componentInstance.selectTask.subscribe((id) => opens.push(id));
+
+    startBtn?.click();
+    assignBtn?.click();
+    query(host, 'task-card-start-group')?.click();
+    expect(starts).toEqual([]);
+    expect(opens).toEqual([]);
+  });
+
+  it('Finding 8: keeps Start enabled on an open-root card that also has sibling copies', () => {
+    const fixture = render(
+      makeTask({
+        status: 'backlog',
+        siblingCopies: [{ path: 'C:/repo-wt/a', branch: 'feat/a' }],
+      }),
+    );
+    const host = fixture.nativeElement as HTMLElement;
+    const startBtn = host.querySelector<HTMLButtonElement>(
+      'button[aria-label="Start task TASK_2026_200"]',
+    );
+
+    expect(startBtn?.disabled).toBe(false);
+    expect(startBtn?.getAttribute('aria-describedby')).toBeNull();
+    expect(query(host, 'task-card-start-disabled-reason')).toBeNull();
+
+    const starts: TaskStartRequest[] = [];
+    fixture.componentInstance.startTask.subscribe((r) => starts.push(r));
+    startBtn?.click();
+    expect(starts).toEqual([
+      { taskId: 'TASK_2026_200', isolate: false, targetAgent: undefined },
+    ]);
+  });
+});
+
+describe('TaskCardComponent — archived card and restore (0e.7, 0e.9)', () => {
+  const query = (host: HTMLElement, id: string): HTMLElement | null =>
+    host.querySelector(`[data-testid="${id}"]`);
+
+  it('gives an archived card a dashed border, neutral outline archived badge, and no opacity drop', () => {
+    TestBed.configureTestingModule({ imports: [TaskCardComponent] });
+    const fixture = TestBed.createComponent(TaskCardComponent);
+    fixture.componentRef.setInput(
+      'task',
+      makeTask({
+        status: 'cancelled',
+        labels: ['archived'],
+        archived: true,
+      }),
+    );
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    const article = query(host, 'task-card');
+    const badge = query(host, 'task-card-archived');
+
+    expect(article?.classList.contains('border-dashed')).toBe(true);
+    expect(
+      Array.from(article?.classList ?? []).some((cls) =>
+        cls.startsWith('opacity-'),
+      ),
+    ).toBe(false);
+    expect(badge?.textContent?.trim()).toBe('archived');
+    expect(badge?.getAttribute('title')).toBe(
+      'Retired: hidden from the board unless Show archived is on. task.md stays in .ptah/specs.',
+    );
+  });
+
+  it('renders a navigable "Replaced by" crumb when supersededBy resolves and emits selectTask', () => {
+    const target = makeTask({ id: 'TASK_2026_2413', folderName: 'TASK_2026_2413' });
+    const archived = makeTask({
+      id: 'TASK_2026_702',
+      folderName: 'TASK_2026_702',
+      status: 'cancelled',
+      archived: true,
+      supersededBy: 'TASK_2026_2413',
+    });
+    const graph = buildTaskGraph([target, archived]);
+
+    TestBed.configureTestingModule({ imports: [TaskCardComponent] });
+    const fixture = TestBed.createComponent(TaskCardComponent);
+    fixture.componentRef.setInput('task', archived);
+    fixture.componentRef.setInput('graph', graph);
+    fixture.detectChanges();
+
+    const opens: string[] = [];
+    fixture.componentInstance.selectTask.subscribe((id) => opens.push(id));
+
+    const host = fixture.nativeElement as HTMLElement;
+    const crumb = query(host, 'task-card-superseded-by');
+    const link = query(host, 'task-card-superseded-by-link') as HTMLButtonElement;
+    expect(crumb?.textContent).toContain('Replaced by');
+    expect(link?.textContent?.trim()).toBe('TASK_2026_2413');
+    expect(link?.getAttribute('aria-label')).toBe(
+      'Open replacing task TASK_2026_2413',
+    );
+
+    link.click();
+    expect(opens).toEqual(['TASK_2026_2413']);
+  });
+
+  it('renders a non-interactive "Replaced by" crumb when supersededBy is dangling', () => {
+    const archived = makeTask({
+      id: 'TASK_2026_702',
+      status: 'cancelled',
+      archived: true,
+      supersededBy: 'TASK_2026_MISSING',
+    });
+    const graph = buildTaskGraph([archived]);
+
+    TestBed.configureTestingModule({ imports: [TaskCardComponent] });
+    const fixture = TestBed.createComponent(TaskCardComponent);
+    fixture.componentRef.setInput('task', archived);
+    fixture.componentRef.setInput('graph', graph);
+    fixture.detectChanges();
+
+    const host = fixture.nativeElement as HTMLElement;
+    expect(query(host, 'task-card-superseded-by')?.textContent).toContain(
+      'TASK_2026_MISSING',
+    );
+    expect(query(host, 'task-card-superseded-by-link')).toBeNull();
+  });
+
+  it('offers "Restore from archive" only on archived cards and invokes TasksStore.restoreTask', () => {
+    const restoreTask = jest.fn(async () => ({
+      ok: true as const,
+      taskId: 'TASK_2026_702',
+      status: 'backlog' as const,
+      statusInferred: false,
+      targetBranch: 'chore/task-hygiene-20261209-120000',
+      targetWorktree: 'C:/repo/.claude-worktrees/task-hygiene-20261209-120000',
+      commitSha: 'a'.repeat(40),
+    }));
+    TestBed.configureTestingModule({
+      imports: [TaskCardComponent],
+      providers: [{ provide: TasksStore, useValue: { restoreTask } }],
+    });
+
+    const regularFixture = TestBed.createComponent(TaskCardComponent);
+    regularFixture.componentRef.setInput('task', makeTask());
+    regularFixture.detectChanges();
+    expect(
+      query(regularFixture.nativeElement as HTMLElement, 'task-card-restore'),
+    ).toBeNull();
+
+    const archivedFixture = TestBed.createComponent(TaskCardComponent);
+    archivedFixture.componentRef.setInput(
+      'task',
+      makeTask({
+        id: 'TASK_2026_702',
+        status: 'cancelled',
+        archived: true,
+      }),
+    );
+    archivedFixture.detectChanges();
+
+    const restored: string[] = [];
+    archivedFixture.componentInstance.restoreTask.subscribe((id) =>
+      restored.push(id),
+    );
+    const btn = query(
+      archivedFixture.nativeElement as HTMLElement,
+      'task-card-restore',
+    ) as HTMLButtonElement;
+    expect(btn?.textContent?.trim()).toBe('Restore from archive');
+
+    btn.click();
+    expect(restored).toEqual(['TASK_2026_702']);
+    expect(restoreTask).toHaveBeenCalledWith('TASK_2026_702');
+  });
+
+  it('Finding 1: disables Restore on a sibling archived card with an accessible reason and never invokes restoreTask', () => {
+    const restoreTask = jest.fn();
+    TestBed.configureTestingModule({
+      imports: [TaskCardComponent],
+      providers: [{ provide: TasksStore, useValue: { restoreTask } }],
+    });
+
+    const fixture = TestBed.createComponent(TaskCardComponent);
+    fixture.componentRef.setInput(
+      'task',
+      makeTask({
+        id: 'TASK_2026_703',
+        status: 'cancelled',
+        archived: true,
+        worktree: {
+          path: 'C:/repo/.claude-worktrees/feature-x',
+          branch: 'feature/x',
+        },
+      }),
+    );
+    fixture.detectChanges();
+
+    const host = fixture.nativeElement as HTMLElement;
+    const btn = query(host, 'task-card-restore') as HTMLButtonElement | null;
+    const reason = query(host, 'task-card-restore-disabled-reason');
+
+    expect(btn).not.toBeNull();
+    expect(btn?.disabled).toBe(true);
+    expect(btn?.getAttribute('title')).toBe(
+      'Open this worktree to restore the task.',
+    );
+    expect(reason?.textContent?.trim()).toBe(
+      'Open this worktree to restore the task.',
+    );
+    const reasonId = reason?.getAttribute('id');
+    expect(reasonId).toBeTruthy();
+    expect(btn?.getAttribute('aria-describedby')).toBe(reasonId);
+
+    const emitted: string[] = [];
+    fixture.componentInstance.restoreTask.subscribe((id) => emitted.push(id));
+    btn?.click();
+    expect(emitted).toEqual([]);
+    expect(restoreTask).not.toHaveBeenCalled();
+  });
+
+  it('Finding 2: keeps the card archived and shows pending-merge receipt text instead of claiming "Restored"', () => {
+    const receiptSignal = signal<{
+      taskId: string;
+      workspaceRoot: string | undefined;
+      status: 'backlog';
+      statusInferred: false;
+      targetBranch: string;
+      targetWorktree: string;
+      commitSha: string;
+      refresh: { state: 'ok' };
+    } | null>({
+      taskId: 'TASK_2026_704',
+      workspaceRoot: 'C:/repo',
+      status: 'backlog',
+      statusInferred: false,
+      targetBranch: 'chore/task-hygiene-20261209-120000',
+      targetWorktree: 'C:/repo/.claude-worktrees/task-hygiene-20261209-120000',
+      commitSha: '1234567abcdef',
+      refresh: { state: 'ok' },
+    });
+    const restoreTask = jest.fn(async () => ({
+      ok: true as const,
+      taskId: 'TASK_2026_704',
+      status: 'backlog' as const,
+      statusInferred: false,
+      targetBranch: 'chore/task-hygiene-20261209-120000',
+      targetWorktree: 'C:/repo/.claude-worktrees/task-hygiene-20261209-120000',
+      commitSha: '1234567abcdef',
+    }));
+    TestBed.configureTestingModule({
+      imports: [TaskCardComponent],
+      providers: [
+        {
+          provide: TasksStore,
+          useValue: {
+            restoreTask,
+            restoreReceipt: (id: string) =>
+              receiptSignal()?.taskId === id ? receiptSignal() : null,
+          },
+        },
+      ],
+    });
+
+    const fixture = TestBed.createComponent(TaskCardComponent);
+    fixture.componentRef.setInput(
+      'task',
+      makeTask({
+        id: 'TASK_2026_704',
+        status: 'cancelled',
+        archived: true,
+      }),
+    );
+    fixture.detectChanges();
+
+    const host = fixture.nativeElement as HTMLElement;
+    const article = query(host, 'task-card');
+    const btn = query(host, 'task-card-restore') as HTMLButtonElement | null;
+    const pendingNote = query(host, 'task-card-restore-pending');
+
+    expect(article?.getAttribute('data-archived')).toBe('true');
+    expect(btn?.textContent?.trim()).toBe('Restore pending merge');
+    expect(pendingNote?.textContent?.trim()).toBe(
+      'Committed on chore/task-hygiene-20261209-120000 — pending merge.',
+    );
+    expect(host.textContent).not.toContain('Restored');
   });
 });

@@ -28,6 +28,7 @@ import type {
   SpawnedProcessHandle,
 } from '@ptah-extension/platform-core';
 import {
+  CODEX_PROBE_ENV_ALLOWLIST,
   CodexAccountUsageService,
   codexOwnerKey,
 } from './codex-account-usage.service';
@@ -754,6 +755,93 @@ describe('CodexAccountUsageService', () => {
     expect(h.requests[0].command).toBe(SYNTHETIC_CODEX_BINARY);
     expect(h.requests[0].command).not.toBe(process.execPath);
     expect(h.requests[0].args).toEqual(['app-server']);
+  });
+
+  it('hands the probe child only allow-listed host variables plus CODEX_HOME', async () => {
+    // GitHub issue #1715. The probe used to spawn with `{ ...process.env }`,
+    // so a third-party vendor binary received every provider credential the
+    // host was carrying for a request that needs none of them.
+    const seeded = {
+      ANTHROPIC_API_KEY: 'sk-ant-should-not-travel',
+      ANTHROPIC_AUTH_TOKEN: 'token-should-not-travel',
+      ANTHROPIC_BASE_URL: 'https://should-not-travel.invalid',
+      OPENROUTER_API_KEY: 'or-should-not-travel',
+      GEMINI_API_KEY: 'gem-should-not-travel',
+      PTAH_SESSION_ID: 'should-not-travel',
+      HTTPS_PROXY: 'http://corp-proxy.invalid:8080',
+      NODE_EXTRA_CA_CERTS: '/etc/ssl/corp.pem',
+    } as const;
+    const saved = Object.fromEntries(
+      Object.keys(seeded).map((key) => [key, process.env[key]]),
+    );
+    Object.assign(process.env, seeded);
+    try {
+      const h = harness();
+      await h.service.getAccountUsage();
+
+      const env = h.requests[0].env ?? {};
+      // Nothing outside the policy reaches the child. Asserted against the
+      // exported policy rather than a restated list, so the two cannot drift.
+      // Folded, because the child keeps the host's own spelling: a Windows
+      // shell supplies `Path`, a POSIX one `https_proxy`.
+      for (const key of Object.keys(env)) {
+        if (key === 'CODEX_HOME') continue;
+        expect(key.toUpperCase()).toMatch(CODEX_PROBE_ENV_ALLOWLIST);
+      }
+      expect(env['CODEX_HOME']).toBe(h.syntheticHome);
+      // The corporate-proxy names the app-server lane's twelve would have
+      // dropped. The probe reaches the network, so it keeps them.
+      expect(env['HTTPS_PROXY']).toBe('http://corp-proxy.invalid:8080');
+      expect(env['NODE_EXTRA_CA_CERTS']).toBe('/etc/ssl/corp.pem');
+      // And no credential travels, by name.
+      expect(env['ANTHROPIC_API_KEY']).toBeUndefined();
+      expect(env['ANTHROPIC_AUTH_TOKEN']).toBeUndefined();
+      expect(env['ANTHROPIC_BASE_URL']).toBeUndefined();
+      expect(env['OPENROUTER_API_KEY']).toBeUndefined();
+      expect(env['GEMINI_API_KEY']).toBeUndefined();
+      expect(env['PTAH_SESSION_ID']).toBeUndefined();
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  it('keeps the lower-case proxy spelling a POSIX shell uses', async () => {
+    // The first version of the allow-list folded the name only on Windows, so
+    // on Linux and macOS — where `https_proxy` and `no_proxy` are the usual
+    // spelling — the probe lost its proxy and failed for exactly the
+    // corporate-proxy user the allow-list added those names for.
+    const seeded = {
+      https_proxy: 'http://corp-proxy.invalid:8080',
+      no_proxy: 'localhost,127.0.0.1',
+    } as const;
+    const saved = Object.fromEntries(
+      Object.keys(seeded).map((key) => [key, process.env[key]]),
+    );
+    Object.assign(process.env, seeded);
+    try {
+      const h = harness();
+      await h.service.getAccountUsage();
+
+      const env = h.requests[0].env ?? {};
+      // Looked up case-insensitively on purpose: on Windows `process.env` is
+      // itself case-insensitive, so seeding a lower-case name updates an
+      // existing upper-case one. The property under test is that the value is
+      // not dropped, whichever spelling the host holds it under.
+      const valueOf = (name: string): string | undefined =>
+        Object.entries(env).find(
+          ([key]) => key.toLowerCase() === name.toLowerCase(),
+        )?.[1];
+      expect(valueOf('https_proxy')).toBe('http://corp-proxy.invalid:8080');
+      expect(valueOf('no_proxy')).toBe('localhost,127.0.0.1');
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   });
 
   it('uses the Electron selection snapshot while retaining the selected auth home', async () => {

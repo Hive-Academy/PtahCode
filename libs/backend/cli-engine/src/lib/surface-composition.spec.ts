@@ -49,6 +49,7 @@ describe('CLI usage reconciliation composition', () => {
   it('registers the producer token and starts only backfill after lane outcomes', () => {
     const source = fs.readFileSync(path.join(__dirname, 'container.ts'), 'utf8');
     expect(source).toContain('PLATFORM_TOKENS.USAGE_RECONCILIATION_TRIGGER');
+    expect(source).toContain('container.register(USAGE_RECONCILIATION_TOKENS.REFRESH, { useToken: UsageReconciliationService })');
     expect(source.indexOf('startCliLaneOutcomes(container, logger)')).toBeLessThan(source.indexOf('container.resolve(RepositoryIdentityBackfillService).start()'));
     expect(source).not.toContain('usageReconciliationService.setAfterPass');
     expect(source).not.toContain('usageReconciliationService.start()');
@@ -68,8 +69,12 @@ describe('CLI usage reconciliation composition', () => {
       c.register(USAGE_RECONCILIATION_TOKENS.SOURCES, { useValue: { listClaudeRoots, listCodexRoots: async () => [], listClaudeFiles: async function* () { yield* []; }, listCodexFiles: async function* () { yield* []; }, realpath: async (file: string) => file } });
       registerUsageAnalytics(c);
       c.register(PLATFORM_TOKENS.USAGE_RECONCILIATION_TRIGGER, { useToken: UsageReconciliationService });
+      c.register(USAGE_RECONCILIATION_TOKENS.REFRESH, { useToken: UsageReconciliationService });
       const service = c.resolve(UsageReconciliationService);
       expect(c.resolve(PLATFORM_TOKENS.USAGE_RECONCILIATION_TRIGGER)).toBe(service);
+      expect(c.resolve(USAGE_RECONCILIATION_TOKENS.REFRESH)).toBe(service);
+      expect(c.resolve<readonly { sourceId: string }[]>(USAGE_RECONCILIATION_TOKENS.IMPORT_COLLECTORS).map((x) => x.sourceId))
+        .toEqual(['grok-updates', 'kimi-wire', 'opencode-db', 'antigravity-transcript']);
       await jest.advanceTimersByTimeAsync(0);
       expect(listClaudeRoots).toHaveBeenCalledTimes(0);
       c.resolve<UsageReconciliationService>(PLATFORM_TOKENS.USAGE_RECONCILIATION_TRIGGER).enqueue({ kind: 'session-closed', sessionId: 's1', providerId: 'claude', occurredAtMs: 1 });

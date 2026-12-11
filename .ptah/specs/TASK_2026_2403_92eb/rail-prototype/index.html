@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Command Center rail redesign (TASK_2026_2403_92eb, P1c prototype)</title>
+<style>
+/* Tokens copied from the project's theme sources (see ../prototype/index.html header):
+   dark = daisyUI `ptah-glass`, light = `anubis-light` (apps/ptah-extension-webview/tailwind.config.js);
+   spacing/type = libs/frontend/ui/src/lib/tokens/ptah-tokens.css. oklch converted to sRGB hex. */
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --b1: #17191d; --b2: #202329; --b3: #2a2e35; --bc: #f2f2f1; --bcm: #dcdee3;
+  --run: #93bdff; --done: #5fe0a0; --need: #ffb066; --err: #ff9696; --idle: #dcdee3;
+  --hover: rgb(242 242 241 / 0.08); --sel: rgb(242 242 241 / 0.10);
+  --sec: #efd48c; --p: #e4b94a; --pc: #1b1403; /* ptah-glass secondary, primary, primary-content */
+}
+:root[data-theme='light'] {
+  color-scheme: light;
+  --b1: #faf7f5; --b2: #efeae6; --b3: #e7e2df; --bc: #291334; --bcm: #745665;
+  --run: #2a56c6; --done: #13713a; --need: #8f5200; --err: #b4232a; --idle: #745665;
+  --hover: rgb(41 19 52 / 0.05); --sel: rgb(41 19 52 / 0.07);
+  --sec: oklch(58% 0.132 75); --p: oklch(85% 0.138 181.071); --pc: oklch(36% 0.078 188.216); /* anubis-light */
+}
+:root {
+  --s1: 0.25rem; --s2: 0.5rem; --s3: 0.75rem; --s4: 1rem; --s6: 1.5rem;
+  --radius-card: 14px; --radius-pill: 9999px;
+  font-family: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--b1); color: var(--bc); font-size: 14px; line-height: 20px; }
+button { font: inherit; color: inherit; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+:focus-visible { outline: 2px solid var(--bc); outline-offset: 2px; }
+.num { font-variant-numeric: tabular-nums; }
+
+/* prototype chrome (not part of the design) */
+.proto-bar { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; padding: 10px 16px; background: var(--b2); border-bottom: 1px solid var(--b3); font-size: 12px; }
+.proto-bar fieldset { display: flex; gap: 4px; align-items: center; border: 0; padding: 0; margin: 0; }
+.proto-bar legend { float: left; margin-right: 6px; color: var(--bcm); font-weight: 600; }
+.proto-bar button { border: 1px solid var(--b3); background: var(--b1); border-radius: 6px; padding: 3px 8px; cursor: pointer; }
+.proto-bar button[aria-pressed='true'] { border-color: var(--bc); font-weight: 600; }
+.stage { display: flex; gap: 16px; padding: 16px; align-items: stretch; }
+.stage-fake { flex: 1; min-width: 120px; border-radius: 16px; background: linear-gradient(160deg, var(--b2), var(--b1)); border: 1px solid var(--b3); display: grid; place-items: center; color: var(--bcm); font-size: 12px; }
+
+/* ---------------- the rail ---------------- */
+.rail { width: var(--rail-w, 380px); height: 760px; flex: none; display: flex; flex-direction: column; overflow: hidden;
+  background: var(--b2); border: 1px solid var(--b3); border-radius: 0.75rem; }
+.rail-header { flex: none; block-size: 7rem; padding: var(--s3); display: flex; flex-direction: column; }
+.rail-header > * { flex: none; }
+.rail-header > .r1, .rail-header > .r3, .rail-header > .r4 { block-size: 1rem; }
+.rail-header > .r2 { block-size: 1.5rem; }
+.rail-header > .r1 { display: flex; justify-content: space-between; gap: var(--s2); font-size: 0.6875rem; line-height: 1rem; font-weight: 500; color: var(--bcm); }
+.rail-header > .r2 { margin-top: var(--s1); display: flex; align-items: center; gap: var(--s2); }
+.rail-header h2 { margin: 0; flex: 1; min-width: 0; font-size: 1rem; line-height: 1.5rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.state { display: inline-flex; align-items: center; gap: var(--s1); font-size: 0.75rem; line-height: 1rem; font-weight: 500; white-space: nowrap; }
+.state svg { width: 14px; height: 14px; }
+.state.running svg { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .state.running svg { animation: none; } }
+.rail-header dl { margin: 0; }
+.rail-header .r3 { margin-top: var(--s2); display: grid; grid-template-columns: 1fr 1fr; gap: var(--s3); }
+.rail-header .r4 { margin-top: var(--s1); }
+.field { display: flex; gap: var(--s1); min-width: 0; font-size: 0.75rem; line-height: 1rem; }
+.field dt { color: var(--bcm); font-weight: 500; flex: none; }
+.field dd { margin: 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: var(--s1); }
+.field dd .val { overflow: hidden; text-overflow: ellipsis; }
+.muted { color: var(--bcm); }
+.mark { width: 14px; height: 14px; border-radius: 4px; flex: none; display: inline-grid; place-items: center; font-size: 9px; font-weight: 700; background: var(--b3); color: var(--bc); }
+.c-run { color: var(--run); } .c-done { color: var(--done); } .c-need { color: var(--need); } .c-err { color: var(--err); } .c-idle { color: var(--idle); }
+
+.rail-tabs { flex: none; block-size: 2.5rem; padding: 0 var(--s3); display: flex; align-items: center; gap: var(--s1); border-bottom: 1px solid var(--b3); }
+.rail-tabs [role='tab'] { flex: 1; min-height: 32px; display: inline-flex; align-items: center; justify-content: center; gap: var(--s1);
+  border: 1px solid transparent; border-radius: var(--radius-pill); background: none; font-size: 0.75rem; font-weight: 600; color: var(--bcm); cursor: pointer; }
+.rail-tabs [role='tab'][aria-selected='true'] { color: var(--bc); border-color: var(--sec); background: var(--sel); } /* oklch(var(--s)), command-rail-tabs.component.ts:46 */
+.badge { min-width: 16px; height: 16px; padding: 0 4px; border-radius: var(--radius-pill); background: var(--b3); color: var(--bc); font-size: 0.6875rem; line-height: 16px; font-weight: 600; }
+
+.rail-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--s3); display: flex; flex-direction: column; gap: var(--s4); }
+.rail-scroll.live { overflow: hidden; padding-bottom: 0; }
+.rail-scroll.live > .transcript { min-height: 8rem; }
+.rail-notices { flex: 0 0 auto; max-block-size: 45%; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: var(--s2); }
+.pending { border: 1px solid var(--b3); border-radius: var(--radius-card); padding: var(--s3); background: var(--b2); display: flex; flex-direction: column; gap: var(--s2); font-size: 0.875rem; line-height: 1.25rem; }
+.pending h3 { margin: 0; font-size: 0.75rem; line-height: 1rem; font-weight: 600; color: var(--need); }
+.pending p { margin: 0; }
+.choices { display: flex; flex-direction: column; gap: var(--s1); }
+.choices .ghost { text-align: left; height: auto; min-height: 2rem; border-radius: 8px; padding: var(--s1) var(--s3); font-weight: 500; }
+.group-title { margin: 0; font-size: 0.875rem; line-height: 1.25rem; font-weight: 600; display: flex; align-items: center; gap: var(--s2); }
+
+/* Live transcript (stand-in for SessionEmbedComponent with rail density) */
+.transcript { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: var(--s3); padding-bottom: var(--s3); }
+.msg { display: grid; grid-template-columns: 2.5rem 1fr; gap: var(--s2); font-size: 0.875rem; line-height: 1.25rem; }
+.msg .who { font-size: 0.75rem; font-weight: 600; color: var(--bcm); padding-top: 1px; }
+.msg p { margin: 0 0 var(--s2); } .msg p:last-child { margin: 0; }
+.msg ul { margin: 0; padding-left: 1.1rem; }
+.rule { border-left: 2px solid var(--b3); padding: 2px 0 2px var(--s2); font-size: 0.75rem; line-height: 1rem; color: var(--bcm); display: flex; gap: var(--s2); align-items: center; }
+.clamp { position: relative; max-height: 7.5rem; overflow: hidden; }
+.clamp::after { content: ''; position: absolute; inset: auto 0 0; height: 2.5rem; background: linear-gradient(transparent, var(--b2)); }
+.textbtn { background: none; border: 0; padding: 0; font-size: 0.75rem; font-weight: 600; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; color: var(--bc); }
+
+.card { border: 1px solid var(--b3); border-radius: var(--radius-card); padding: var(--s3); background: var(--b2); }
+.card h3 { margin: 0 0 var(--s1); font-size: 0.75rem; line-height: 1rem; font-weight: 500; color: var(--bcm); }
+.card .body { font-size: 0.875rem; line-height: 1.25rem; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.empty { padding: var(--s6) var(--s3); text-align: center; font-size: 0.875rem; line-height: 1.25rem; color: var(--bcm); display: flex; flex-direction: column; gap: var(--s3); align-items: center; }
+.empty p { margin: 0; max-width: 32ch; }
+.ghost { border: 1px solid var(--b3); background: none; border-radius: var(--radius-pill); padding: 0 var(--s3); height: 2rem; font-size: 0.75rem; font-weight: 600; cursor: pointer; }
+.ghost:hover { background: var(--hover); }
+.primary { border: 1px solid var(--p); background: var(--p); color: var(--pc); /* --ptah-btn-primary-bg */ border-radius: var(--radius-pill); padding: 0 var(--s3); height: 2rem; font-size: 0.75rem; font-weight: 600; cursor: pointer; align-self: flex-start; }
+
+/* Work list */
+.work { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.row { width: 100%; min-height: 44px; display: grid; grid-template-columns: 14px 1fr auto; column-gap: var(--s2); align-items: center; text-align: left;
+  background: none; border: 0; border-radius: 8px; padding: var(--s2) var(--s3); cursor: pointer; position: relative; }
+.row:hover { background: var(--hover); }
+.row[aria-current='true'] { background: var(--sel); }
+.row[aria-current='true']::before { content: ''; position: absolute; inset: 6px auto 6px 0; width: 2px; border-radius: 2px; background: var(--bc); }
+.row .lbl { font-size: 0.75rem; line-height: 1rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .meta { grid-column: 2 / 4; font-size: 0.6875rem; line-height: 1rem; color: var(--bcm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row svg { width: 14px; height: 14px; }
+.foot { font-size: 0.6875rem; line-height: 1rem; color: var(--bcm); margin: 0; }
+
+/* Stats */
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2) var(--s4); margin: 0; }
+.grid2 div { display: flex; justify-content: space-between; gap: var(--s2); font-size: 0.75rem; line-height: 1rem; }
+.grid2 dt { color: var(--bcm); font-weight: 500; } .grid2 dd { margin: 0; font-size: 0.875rem; font-weight: 600; }
+.summary-stub { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s2); }
+.summary-stub .card { padding: var(--s2) var(--s3); }
+.summary-stub .card b { display: block; font-size: 0.875rem; }
+.summary-stub .card span { font-size: 0.6875rem; color: var(--bcm); }
+
+/* Display cards */
+.dcards { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s2); }
+.dcard { width: 100%; text-align: left; display: grid; grid-template-columns: 16px 1fr auto; column-gap: var(--s2); row-gap: 2px; align-items: center;
+  border: 1px solid var(--b3); border-radius: var(--radius-card); padding: var(--s3); background: var(--b2); cursor: pointer; position: relative; }
+.dcard:hover { background: var(--hover); }
+.dcard[aria-current='true']::before { content: ''; position: absolute; inset: 10px auto 10px -1px; width: 2px; border-radius: 2px; background: var(--bc); }
+.dcard svg { width: 16px; height: 16px; color: var(--bcm); }
+.dcard .t { font-size: 0.75rem; line-height: 1rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dcard .m { grid-column: 2 / 4; font-size: 0.6875rem; line-height: 1rem; color: var(--bcm); }
+.newchip { font-size: 0.6875rem; line-height: 1rem; font-weight: 600; padding: 0 6px; border-radius: var(--radius-pill); border: 1px solid var(--bc); }
+.status-row { margin: 0; font-size: 0.6875rem; line-height: 1rem; color: var(--bcm); }
+@media (forced-colors: active) { .row[aria-current='true']::before, .dcard[aria-current='true']::before { background: CanvasText; } }
+</style>
+</head>
+<body>
+<div class="proto-bar" role="toolbar" aria-label="Prototype controls">
+  <fieldset><legend>Theme</legend><button data-k="theme" data-v="dark">Dark</button><button data-k="theme" data-v="light">Light</button></fieldset>
+  <fieldset><legend>Rail width</legend><button data-k="w" data-v="380">380</button><button data-k="w" data-v="520">520</button></fieldset>
+  <fieldset><legend>Selection</legend><button data-k="s" data-v="orch">Orchestrator running</button><button data-k="s" data-v="worker">Worker selected</button><button data-k="s" data-v="empty">Worker, no conversation</button><button data-k="s" data-v="none">No session</button></fieldset>
+  <fieldset><legend>Notice</legend><button data-k="n" data-v="off">None</button><button data-k="n" data-v="pending">Pending question</button></fieldset>
+</div>
+<div class="stage">
+  <div class="stage-fake" aria-hidden="true">canvas stage (not part of this prototype)</div>
+  <aside class="rail" id="rail" aria-label="Command Center rail"></aside>
+</div>
+
+<script>
+const ICON = {
+  running: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.22-8.56"/></svg>',
+  completed: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>',
+  idle: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="3 3" aria-hidden="true"><circle cx="12" cy="12" r="10"/></svg>',
+  branch: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 8v8M18 10c0 4-6 3-10 7"/></svg>',
+  table: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10"/></svg>',
+  chart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
+  display: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8M12 18v3"/></svg>',
+  artifact: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 3 8l9 5 9-5z"/><path d="m3 13 9 5 9-5"/></svg>',
+  file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/></svg>',
+};
+const STATE = { running: ['Running', 'c-run', ICON.running], completed: ['Completed', 'c-done', ICON.completed], idle: ['Idle', 'c-idle', ICON.idle] };
+const NA = '<span class="muted">—</span><span class="sr-only">not available</span>';
+
+const NODES = {
+  orch: { kind: 'Orchestrator', label: 'Ptah', state: 'running', updated: 'Updated 2s ago', provider: ['A', 'Anthropic'], elapsed: '2m 45s', taskLabel: 'Work', task: '3 delegated, 2 running' },
+  worker: { kind: 'Subagent', label: 'Explore', state: 'running', updated: 'Updated 4s ago', provider: ['A', 'Anthropic'], elapsed: '1m 12s', taskLabel: 'Task', task: 'Compare Grok, Kimi and Codex on the routing benchmark and report cost per task' },
+  empty: { kind: 'Subagent', label: 'Explore', state: 'running', updated: 'Updated just now', provider: ['A', 'Anthropic'], elapsed: '3s', taskLabel: 'Task', task: 'Read the voice loop and list every place a transcript is sent' },
+  none: { kind: 'Orchestrator', label: 'No agent selected', state: null, updated: null, provider: null, elapsed: null, taskLabel: 'Task', task: null },
+};
+
+const st = { theme: 'dark', w: '380', s: 'orch', tab: 'live', n: 'off' };
+Object.assign(st, Object.fromEntries(new URLSearchParams(location.hash.slice(1))));
+
+function header(n) {
+  const s = n.state ? STATE[n.state] : null;
+  return `<header class="rail-header" aria-label="Selected work">
+    <div class="r1"><span id="kind">${n.state ? n.kind : NA}</span><span class="num">${n.updated ?? NA}</span></div>
+    <div class="r2"><h2 title="${n.label}" aria-describedby="kind hstate" class="${n.state ? '' : 'muted'}">${n.label}</h2>
+      ${s ? `<span id="hstate" class="state ${n.state} ${s[1]}">${s[2]}${s[0]}</span>` : ''}</div>
+    <dl class="r3">
+      <div class="field"><dt>Provider</dt><dd>${n.provider ? `<span class="mark" aria-hidden="true">${n.provider[0]}</span><span class="val">${n.provider[1]}</span>` : NA}</dd></div>
+      <div class="field"><dt>Elapsed</dt><dd class="num">${n.elapsed ?? NA}</dd></div>
+    </dl>
+    <dl class="r4"><div class="field"><dt>${n.taskLabel}</dt><dd title="${n.task ?? ''}"><span class="val">${n.task ?? NA}</span></dd></div></dl>
+  </header>`;
+}
+
+function tabs() {
+  const t = [['live', 'Live'], ['work', 'Work'], ['stats', 'Stats'], ['display', 'Display']];
+  const badge = st.s === 'orch' ? 2 : 0;
+  return `<div class="rail-tabs" role="tablist" aria-label="Selected agent views">${t.map(([k, l]) =>
+    `<button role="tab" id="tab-${k}" data-tab="${k}" aria-selected="${st.tab === k}" tabindex="${st.tab === k ? 0 : -1}" ${st.tab === k ? `aria-controls="panel-${k}"` : ''}
+      ${k === 'display' && badge ? `aria-label="Display, ${badge} new"` : ''}>${l}${k === 'display' && badge ? `<span class="badge" aria-hidden="true">${badge}</span>` : ''}</button>`).join('')}</div>`;
+}
+
+const showOrch = `<button class="ghost" data-select="orch">Show orchestrator</button>`;
+
+function live() {
+  if (st.s === 'none') return `<div class="empty"><p>Start a command to see live agent output.</p></div>`;
+  if (st.s === 'empty') return `<div class="card"><h3>Task</h3><div class="body">${NODES.empty.task}</div></div>
+    <div class="empty"><p>Explore has no conversation yet. It appears here when the agent sends its first message.</p>${showOrch}</div>`;
+  if (st.s === 'worker') return `<div class="transcript" tabindex="0" aria-label="Explore conversation">
+      <div class="msg"><span class="who">Task</span><div><p>Compare Grok, Kimi and Codex on the routing benchmark and report cost per task.</p></div></div>
+      <div class="msg"><span class="who">Explore</span><div><p>Reading the benchmark config and the three adapter manifests.</p>
+        <div class="rule">${ICON.file.replace('aria-hidden', 'width="12" height="12" aria-hidden')} Read · benchmark/routing.config.ts</div></div></div>
+      <div class="msg"><span class="who">Explore</span><div><p>Grok and Kimi share the same tool-call budget. Codex runs with a higher reasoning tier, so its per-task cost is not comparable yet.</p>
+        <div class="rule">Grep · "costPerTask" · 14 matches</div>
+        <div class="rule">Read · reports/2026-11-30.json</div></div></div>
+      <div class="msg"><span class="who">Explore</span><div><p>Next I'll normalise the Codex run to the same tier and compare.</p></div></div>
+    </div>`;
+  return `<div class="transcript" tabindex="0" aria-label="Orchestrator conversation">
+      <div class="msg"><span class="who">You</span><div><p>Compare Grok and Kimi on the routing benchmark, and check the voice loop for dropped clips.</p></div></div>
+      <div class="msg"><span class="who">Ptah</span><div><p>Starting two investigators now. I'll tell you when the first one finishes.</p>
+        <div class="rule">${ICON.running.replace('aria-hidden', 'width="12" height="12" class="c-run" aria-hidden')} Task · Explore · routing benchmark</div>
+        <div class="rule">${ICON.running.replace('aria-hidden', 'width="12" height="12" class="c-run" aria-hidden')} Task · Explore · voice loop clips</div></div></div>
+      <div class="msg"><span class="who">Ptah</span><div><div class="clamp"><p>Here is the plan while they work:</p>
+        <ul><li>Benchmark: same tool budget for both providers, cost per task from the last three reports.</li>
+        <li>Voice loop: list each place a clip can be dropped while a reply plays, with file and line.</li>
+        <li>Then I compare the findings and propose fixes in one message.</li>
+        <li>Nothing will be edited until you approve.</li></ul></div>
+        <button class="textbtn" aria-expanded="false">Show more</button></div></div>
+    </div>`;
+}
+
+function work() {
+  const rows = [
+    { id: 'worker', label: 'Explore', meta: 'Anthropic · Running · 4s ago', st: 'running', depth: 0 },
+    { id: 'empty', label: 'Explore', meta: 'Anthropic · Running · just now', st: 'running', depth: 0 },
+    { id: 'child', label: 'Release review', meta: 'OpenAI · Completed · 1m ago', st: 'completed', depth: 1, child: true },
+  ];
+  if (st.s === 'none') return `<h3 class="group-title">Delegated work</h3><div class="empty"><p>No delegated work yet. Try “Ptah, review the release plan” or “run a Crucible on this change.”</p></div>`;
+  return `<h3 class="group-title">Delegated work <span class="badge">${rows.length}</span></h3>
+    <ul class="work" aria-label="Delegated work items">${rows.map((r) => `<li><button class="row" data-select="${r.id === 'child' ? '' : r.id}" aria-current="${st.s === r.id}" style="padding-inline-start:${12 + r.depth * 12}px">
+      <span class="mark" aria-hidden="true">${r.child ? 'O' : 'A'}</span>
+      <span class="lbl">${r.child ? `<span style="display:inline-flex;vertical-align:-2px;margin-right:4px">${ICON.branch}</span>` : ''}${r.label}</span>
+      <span class="${STATE[r.st][1]} ${r.st === 'running' ? 'state running' : 'state'}">${STATE[r.st][2]}<span class="sr-only">${STATE[r.st][0]}</span></span>
+      <span class="meta">${r.meta}</span></button></li>`).join('')}</ul>
+    <p class="foot">Off canvas: 2 completed</p>`;
+}
+
+function stats() {
+  if (st.s === 'none') return `<div class="empty"><p>Stats appear after the first turn.</p></div>`;
+  if (st.s === 'empty') return `<h3 class="group-title">This node</h3><div class="empty"><p>No session data for this agent yet.</p></div>`;
+  if (st.s === 'worker') return `<h3 class="group-title">This node</h3>
+    <dl class="grid2"><div><dt>Tokens</dt><dd class="num">~48.2k<span class="sr-only"> estimated</span></dd></div><div><dt>Tool uses</dt><dd class="num">9</dd></div>
+    <div><dt>Duration</dt><dd class="num">1m 12s</dd></div><div><dt>Last tool</dt><dd>Read</dd></div></dl>`;
+  return `<h3 class="group-title">This session</h3>
+    <div class="summary-stub" aria-label="Session statistics (ptah-session-stats-summary, unchanged)">
+      <div class="card"><b class="num">$0.89</b><span>Cost</span></div><div class="card"><b class="num">570k</b><span>Tokens</span></div>
+      <div class="card"><b class="num">3</b><span>Agents</span></div><div class="card"><b class="num">2m 45s</b><span>Duration</span></div></div>
+    <p class="foot">Context 38% · 0 compactions</p>`;
+}
+
+function display() {
+  if (st.s === 'none') return `<div class="empty"><p>Nothing displayed yet. Tables, charts and files the agent shows appear here.</p></div>`;
+  if (st.s !== 'orch') return `<div class="empty"><p>This agent has not shown anything. Displays from the orchestrator are under the Orchestrator.</p>${showOrch}</div>`;
+  const items = [
+    { i: ICON.display, t: 'Routing benchmark comparison', m: 'Display', n: true, sel: true }, // surfaces, updatedSeq desc
+    { i: ICON.display, t: 'Display', m: 'Display', n: true }, // surface.title null -> 'Display'
+    { i: ICON.artifact, t: 'Cost per task, last three runs', m: 'Artifact, 3m ago' }, // artifacts, createdAt desc
+    { i: ICON.file, t: 'routing-notes.md', m: 'Markdown file' }, // files, reverse insertion
+  ];
+  return `<p class="status-row">2 new since you last looked</p>
+    <ul class="dcards" aria-label="Displays">${items.map((d) => `<li><button class="dcard" aria-current="${!!d.sel}">${d.i}<span class="t">${d.t}</span>${d.n ? '<span class="newchip">New</span>' : '<span></span>'}<span class="m">${d.m}</span></button></li>`).join('')}</ul>
+    <button class="primary">Open Display window</button>`;
+}
+
+function render() {
+  document.documentElement.dataset.theme = st.theme;
+  const rail = document.getElementById('rail');
+  rail.style.setProperty('--rail-w', st.w + 'px');
+  const body = { live, work, stats, display }[st.tab]();
+  const notices = st.n === 'pending' ? `<div class="rail-notices" aria-label="Notices"><section class="pending" aria-label="Question from Ptah"><h3>Ptah is waiting for your answer</h3>
+    <p>Codex runs at a higher reasoning tier than Grok and Kimi. How should I compare cost per task?</p>
+    <div class="choices"><button class="ghost">Normalise Codex to the same tier, then compare</button><button class="ghost">Compare as is and flag the tier difference</button><button class="ghost">Leave Codex out of this comparison</button><button class="ghost">Ask me again after the first report</button></div></section></div>` : '';
+  rail.innerHTML = header(NODES[st.s]) + tabs() +
+    `<div class="rail-scroll ${st.tab === 'live' && (st.s === 'orch' || st.s === 'worker') ? 'live' : ''}" role="tabpanel" id="panel-${st.tab}" aria-labelledby="tab-${st.tab}">${notices}${body}</div>`;
+  document.querySelectorAll('.proto-bar button').forEach((b) => b.setAttribute('aria-pressed', String(st[b.dataset.k] === b.dataset.v)));
+  history.replaceState(null, '', '#' + new URLSearchParams(st).toString());
+}
+
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.k) { st[b.dataset.k] = b.dataset.v; render(); return; }
+  if (b.dataset.tab) { st.tab = b.dataset.tab; render(); document.getElementById('tab-' + st.tab).focus(); return; }
+  if (b.dataset.select) { st.s = b.dataset.select; render(); return; }
+  if (b.classList.contains('textbtn')) { const c = b.previousElementSibling; const open = b.getAttribute('aria-expanded') === 'true';
+    c.classList.toggle('clamp', open); b.setAttribute('aria-expanded', String(!open)); b.textContent = open ? 'Show more' : 'Show less'; }
+});
+document.addEventListener('keydown', (e) => {
+  const t = e.target.closest('[role="tab"]'); if (!t) return;
+  const keys = ['live', 'work', 'stats', 'display']; let i = keys.indexOf(t.dataset.tab);
+  if (e.key === 'ArrowRight') i = (i + 1) % 4; else if (e.key === 'ArrowLeft') i = (i + 3) % 4; else if (e.key === 'Home') i = 0; else if (e.key === 'End') i = 3; else return;
+  e.preventDefault(); st.tab = keys[i]; render(); document.getElementById('tab-' + st.tab).focus();
+});
+render();
+</script>
+</body>
+</html>

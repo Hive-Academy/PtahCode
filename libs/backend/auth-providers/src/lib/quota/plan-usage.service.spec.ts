@@ -1584,6 +1584,46 @@ describe('CLI fallback service opt-in', () => {
 });
 
 describe('Kimi reader registration', () => {
+  it('removes the historical code quota when a fresh monthly table omits it', async () => {
+    const h = harness();
+    const ownerRef = quotaOwnerRefFromKey(cliStoreOwnerKey('kimi', 'monthly-synthetic'));
+    const target = { providerId: 'kimi', ownerRef };
+    const monthly = {
+      key: 'monthly', kind: 'monthly', label: 'Monthly',
+      used: { kind: 'percent', percent: 60.1 }, usedSource: 'provider-api',
+      resetsAt: h.time() + 60_000, observedAt: h.time(),
+    } as const;
+    const code = { ...monthly, key: 'other:monthCode', kind: 'other', label: 'Monthly (Code)' } as const;
+    const reading = {
+      status: 'available', source: 'provider-cli', windowSetEstablished: true,
+      fetchedAt: h.time(), windows: [monthly, code],
+    } satisfies PlanUsageReading;
+    const reader = jest.fn<ReturnType<PlanUsageReader>, Parameters<PlanUsageReader>>()
+      .mockResolvedValueOnce(reading)
+      .mockImplementationOnce(async () => ({
+        ...reading, fetchedAt: h.time(), windows: [{ ...monthly, observedAt: h.time() }],
+      }))
+      .mockImplementationOnce(async () => ({
+        ...reading, fetchedAt: h.time(), windows: [
+          { ...monthly, observedAt: h.time() },
+          { ...code, used: { kind: 'percent', percent: 80 }, observedAt: h.time() },
+        ],
+      }));
+    (h.service as unknown as { readers: Record<string, PlanUsageReader> }).readers.kimi = reader;
+
+    expect((await h.service.getOwnerSnapshot(target)).windows.map(({ key }) => key))
+      .toEqual(expect.arrayContaining(['monthly', 'other:monthCode']));
+    h.advance(1);
+    expect((await h.service.getOwnerSnapshot(target, { refresh: true })).windows.map(({ key }) => key))
+      .toEqual(['monthly']);
+    h.ledger.recordWindowEvidence(ownerRef, code);
+    expect(h.ledger.snapshotFor(ownerRef.key)?.windows.map(({ key }) => key)).toEqual(['monthly']);
+
+    h.advance(1);
+    const fresh = await h.service.getOwnerSnapshot(target, { refresh: true });
+    expect(fresh.windows.find(({ key }) => key === code.key)?.used).toEqual({ kind: 'percent', percent: 80 });
+  });
+
   it('dispatches kimi targets to a registered reader that refuses a foreign CLI-store owner', async () => {
     const h = harness();
     const target = { providerId: 'kimi', ownerRef: quotaOwnerRefFromKey(
@@ -1622,6 +1662,34 @@ describe('service disposal of fallback runs', () => {
 });
 
 describe('Antigravity refresh invalidation', () => {
+  it('settles a disabled bucket without carrying forward its previous usage or exhaustion', async () => {
+    const h = harness();
+    const ownerRef = quotaOwnerRefFromKey(cliStoreOwnerKey('antigravity', 'disabled-synthetic'));
+    const target = { providerId: 'antigravity', ownerRef };
+    const window = {
+      key: 'other:cli-claude-and-gpt-models-five_hour', kind: 'five_hour', label: '5 Hour',
+      group: 'Claude and GPT models', durationMins: 300,
+      usedSource: 'provider-unofficial',
+    } as const;
+    const observedAt = h.time();
+    const resetsAt = observedAt + 60_000;
+    h.ledger.recordWindowEvidence(ownerRef, {
+      ...window, observedAt, usedObservedAt: observedAt, used: { kind: 'percent', percent: 100 },
+      resetsAt, resetSource: 'provider-unofficial',
+      exhaustion: { observedAt, resetsAt, source: 'provider-unofficial' },
+    });
+    h.advance(1);
+    (h.service as unknown as { readers: Record<string, PlanUsageReader> }).readers.antigravity =
+      async () => ({
+        status: 'available', windowSetEstablished: true,
+        windows: [{ ...window, disabled: true, observedAt: h.time() }],
+      });
+
+    expect((await h.service.getOwnerSnapshot(target)).windows).toEqual([
+      { ...window, disabled: true, observedAt: h.time(), modelScope: 'antigravity/claude-gpt' },
+    ]);
+  });
+
   it('returns the replacement snapshot to superseded callers and fences the previous login', async () => {
     resetAntigravityCliUsageForTests();
     const h = harness();

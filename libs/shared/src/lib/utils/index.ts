@@ -16,6 +16,8 @@ export * from './image-media-type';
 export { pickPrimaryModel, type ModelUsageEntry } from './pick-primary-model';
 export { classifyTestCommand } from './test-command-matcher';
 export {
+  BUDGET_MONITOR_CLI,
+  BUDGET_MONITOR_LABEL,
   laneEnvelopePeerLabel,
   parseLaneEnvelope,
   type LaneEnvelope,
@@ -75,6 +77,39 @@ export {
   SUBAGENT_FAMILY,
   type LaneFamilyInput,
 } from './lane-family';
+export {
+  currentLaneLimitVerdict,
+  deriveLaneLimitVerdict,
+  RECENT_FAILURE_BLOCK_MS,
+  RECENT_FAILURE_RETRY_MS,
+  worstLaneLimitVerdict,
+  type LaneLimitBasis,
+  type LaneLimitEvidenceInput,
+  type LaneLimitVerdict,
+  type LaneStopSignal,
+} from './lane-limit-evidence';
+export {
+  BURN_ELEVATED_MIN_USED_PCT,
+  BURN_ELEVATED_RATIO,
+  BURN_HIGH_MIN_USED_PCT,
+  BURN_HIGH_RATIO,
+  BURN_MIN_ELAPSED_FRACTION,
+  deriveLaneBurn,
+  type LaneBurnWindow,
+} from './lane-burn';
+export {
+  DEFAULT_LANE_HEALTH_POLICY,
+  deriveLaneHealth,
+  type DeriveLaneHealthInput,
+  type LaneHealthOutcome,
+  type LaneHealthPolicy,
+} from './lane-health';
+export { laneBillingMode } from './lane-billing';
+export {
+  buildLaneFacts,
+  formatLaneFactsCompact,
+  type BuildLaneFactsInput,
+} from './lane-facts';
 export { flattenSettingsTree } from './settings-tree.utils';
 export {
   normalizeMcpServerUrl,
@@ -176,4 +211,37 @@ export {
   type PlanWindowDescriptor,
   type PlanWindowResetPassage,
   type PlanWindowState,
+  // Plan-limit view model (TASK_2026_2402)
+  buildLimitPools,
+  computePace,
+  dominantWindowSource,
+  formatElapsed,
+  formatInstantTitle,
+  formatResetAbsolute,
+  formatResetRelative,
+  formatUpdatedAgo,
+  IN_USE_BADGE,
+  isDisabledWindow,
+  isProviderInstant,
+  limitRowId,
+  limitRowLabel,
+  limitsHeadline,
+  newestObservedAt,
+  ownerLimitHitBadge,
+  scopedLimitRowId,
+  SELECTED_BADGE,
+  sourceBadge,
+  USAGE_ONLY_BADGE,
+  type BuildLimitPoolsInput,
+  type OwnerLimitHitInput,
+  type LimitBadgeIcon,
+  type LimitBadgeId,
+  type LimitBadgeVm,
+  type LimitPoolVm,
+  type LimitRowState,
+  type LimitRowVm,
+  type LimitsDensity,
+  type LimitTone,
+  type PaceInput,
+  type PaceVm,
 } from './plan-limits';

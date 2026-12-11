@@ -65,6 +65,8 @@ interface Harness {
   notifyAll: jest.Mock;
   logger: Logger;
   events: SdkAdapterEvents;
+  /** The global permission level the handler reports (default `ask`). */
+  getPermissionLevel: jest.Mock;
 }
 
 function makeHarness(
@@ -77,8 +79,10 @@ function makeHarness(
   const registry = new SessionRegistry(logger);
 
   const cleanupPendingPermissions = jest.fn();
+  const getPermissionLevel = jest.fn(() => 'ask');
   const permissionHandler = {
     cleanupPendingPermissions,
+    getPermissionLevel,
   } as unknown as ISdkPermissionHandler;
 
   const markAllInterrupted = jest.fn();
@@ -118,6 +122,7 @@ function makeHarness(
     notifyAll,
     logger,
     events,
+    getPermissionLevel,
   };
 }
 
@@ -192,6 +197,72 @@ describe('SessionControl provider end ownership', () => {
       cause === 'user-stop' ? formatExplicitUserStopContext() : undefined,
     );
     expect(registry.takeStopContext(resumed)).toBeUndefined();
+  });
+
+  describe('an automatic continuation the CLI never answered', () => {
+    function yieldContinuation(
+      registry: ReturnType<typeof makeHarness>['registry'],
+      redelivers = true,
+    ) {
+      const record = registry.register(KEY, makeConfig(), new AbortController(), 'sdk-phantom');
+      record.redeliversContinuation = redelivers;
+      const guard = registry.falseCancellation;
+      guard.observe(record, {
+        type: 'user',
+        session_id: 'sdk-phantom',
+        message: { role: 'user', content: [{
+          type: 'tool_result', tool_use_id: 'toolu_x', is_error: true,
+          content: "The user doesn't want to take this action right now. STOP.",
+        }] },
+      } as never);
+      const admission = guard.observe(record, {
+        type: 'result', subtype: 'success', session_id: 'sdk-phantom',
+      } as never);
+      expect(admission?.admit()).toBe(true);
+      admission?.yielded();
+      return { record, text: admission?.text };
+    }
+
+    it('reports it with a stream-exit end so the host can redeliver it', async () => {
+      const { control, registry, notifyAll } = makeHarness();
+      const { text } = yieldContinuation(registry);
+      await control.endSession(KEY_ID, 'stream-exit');
+      expect(notifyAll).toHaveBeenCalledWith(expect.objectContaining({
+        cause: 'stream-exit',
+        pendingContinuation: { tabId: KEY, text, yieldedAt: expect.any(Number) },
+      }));
+    });
+
+    it('does not report it when the session ran at another level than the global one', async () => {
+      const { control, registry, notifyAll, getPermissionLevel } = makeHarness();
+      yieldContinuation(registry); // the record runs at `ask`
+      getPermissionLevel.mockReturnValue('yolo');
+      await control.endSession(KEY_ID, 'stream-exit');
+      expect(notifyAll).toHaveBeenCalledWith(expect.not.objectContaining({
+        pendingContinuation: expect.anything(),
+      }));
+    });
+
+    it('does not report it for a gateway, child, handoff or named-account query', async () => {
+      const { control, registry, notifyAll } = makeHarness();
+      yieldContinuation(registry, false);
+      await control.endSession(KEY_ID, 'stream-exit');
+      expect(notifyAll).toHaveBeenCalledWith(expect.not.objectContaining({
+        pendingContinuation: expect.anything(),
+      }));
+    });
+
+    it.each(['user-stop', 'tab-close', 'no-activity-timeout'] as const)(
+      'does not report it for a %s end',
+      async (cause) => {
+        const { control, registry, notifyAll } = makeHarness();
+        yieldContinuation(registry);
+        await control.endSession(KEY_ID, cause);
+        expect(notifyAll).toHaveBeenCalledWith(expect.not.objectContaining({
+          pendingContinuation: expect.anything(),
+        }));
+      },
+    );
   });
 
   it('quiets the watchdog as soon as a bulk teardown begins', async () => {

@@ -41,6 +41,7 @@ import type {
 } from '../ports/git-read-runner.port';
 import { READ_ONLY_GIT_VECTORS } from '../ports/read-only-git';
 import {
+  isRetiredCarrier,
   OBSERVE_DEBOUNCE_MS,
   TaskEndTransitionDetector,
   type TaskEndIndexSource,
@@ -80,10 +81,16 @@ function makeLinkedWorktree(main: string, name: string): string {
   return root;
 }
 
+/** The retirement marks a carrier can carry (TASK_2026_2412 0e). */
+type RetirementMarks = Partial<
+  Pick<TaskSpecSummary, 'labels' | 'archived' | 'supersededBy'>
+>;
+
 function summary(
   id: string,
   status: TaskStatus,
   frontmatterValid = true,
+  marks: RetirementMarks = {},
 ): TaskSpecSummary {
   return {
     id,
@@ -92,9 +99,11 @@ function summary(
     type: 'FEATURE',
     title: `Task ${id}`,
     dependsOn: [],
-    labels: [],
+    labels: marks.labels ?? [],
     duplicates: [],
     relatesTo: [],
+    ...(marks.archived === undefined ? {} : { archived: marks.archived }),
+    ...(marks.supersededBy === undefined ? {} : { supersededBy: marks.supersededBy }),
     created: null,
     updated: null,
     frontmatterValid,
@@ -115,14 +124,27 @@ class FakeIndex implements TaskEndIndexSource {
     this.fireChange = fire;
   }
 
-  set(root: string, id: string, status: TaskStatus, valid = true): void {
+  set(
+    root: string,
+    id: string,
+    status: TaskStatus,
+    valid = true,
+    marks: RetirementMarks = {},
+  ): void {
     const key = normalizeWorkspaceRoot(root);
     let rows = this.rows.get(key);
     if (rows === undefined) {
       rows = new Map();
       this.rows.set(key, rows);
     }
-    rows.set(id, summary(id, status, valid));
+    rows.set(id, summary(id, status, valid, marks));
+  }
+
+  /** A row the host overlay shows as `done` while the carrier says `carrier`. */
+  setOverlaid(root: string, id: string, carrier: TaskStatus): void {
+    this.set(root, id, 'done');
+    const row = this.rows.get(normalizeWorkspaceRoot(root))?.get(id);
+    if (row) row.carrierStatus = carrier;
   }
 
   fire(
@@ -261,7 +283,11 @@ function setup(db?: SqliteDatabase): Harness {
   if (db === undefined) {
     database.pragma('foreign_keys = ON');
     for (const migration of MIGRATIONS) {
+      // 0009 (auto_vacuum) needs a file-backed DB; not relevant to this schema.
+      if (migration.version === 9) continue;
       if (migration.sql) database.exec(migration.sql);
+      // 0094 widens the no_run_reason CHECK through an imperative rebuild.
+      if (migration.run) migration.run(database);
     }
   }
   const logger = makeLogger();
@@ -572,6 +598,37 @@ describe('TaskEndTransitionDetector', () => {
     });
   });
 
+  // TASK_2026_2412 D4/D21: the journal is carrier-only; overlay events are ignored.
+  describe('merge overlay', () => {
+    it('journals the raw carrier for an overlay-only done row and creates no run', async () => {
+      const root = gitRepo(h);
+      const detector = await start(root, { [TASK_1]: 'in_review' });
+
+      h.index.setOverlaid(root, TASK_1, 'in_review');
+      h.index.fire(root, [TASK_1], 'watcher');
+      await commit(detector);
+
+      expect(h.count('task_end_runs')).toBe(0);
+      expect(
+        h.db.prepare('SELECT last_status FROM task_end_journal WHERE task_id = ?').get(TASK_1),
+      ).toEqual({ last_status: 'in_review' });
+    });
+
+    it("an 'overlay' event arms no commit and lists nothing", async () => {
+      const root = gitRepo(h);
+      const detector = await start(root, { [TASK_1]: 'in_review' });
+      h.index.set(root, TASK_1, 'done');
+      const listsBefore = h.index.listCalls.length;
+
+      h.index.fire(root, [TASK_1], 'overlay');
+      h.index.fire(root, [], 'overlay');
+      await commit(detector);
+
+      expect(h.index.listCalls.length).toBe(listsBefore);
+      expect(h.count('task_end_runs')).toBe(0);
+    });
+  });
+
   describe('deduplication and episodes', () => {
     it("the writer's own watcher echo gives one run and one duplicate-ignored (AC 1.3)", async () => {
       const root = gitRepo(h);
@@ -744,6 +801,59 @@ describe('TaskEndTransitionDetector', () => {
       await commit(detector);
 
       expect(runsOf(h, TASK_2)).toHaveLength(1);
+    });
+
+    it('a retired cancellation journals no_run_reason retired and creates no run (0e.6, X1)', async () => {
+      const root = gitRepo(h);
+      const detector = await start(root, { [TASK_1]: 'in_progress' });
+
+      h.index.set(root, TASK_2, 'cancelled', true, { labels: ['Archived'] });
+      h.index.fire(root, [TASK_2], 'watcher');
+      await commit(detector);
+
+      expect(runsOf(h, TASK_2)).toHaveLength(0);
+      expect(
+        h.db
+          .prepare(
+            'SELECT no_run_reason FROM task_end_transitions WHERE task_id = ?',
+          )
+          .all(TASK_2),
+      ).toEqual([{ no_run_reason: 'retired' }]);
+    });
+
+    it('suppresses a cancelled carrier superseded by a successor (0e.6)', async () => {
+      const root = gitRepo(h);
+      const detector = await start(root, { [TASK_1]: 'in_progress' });
+
+      h.index.set(root, TASK_2, 'cancelled', true, {
+        supersededBy: TASK_3,
+      });
+      h.index.fire(root, [TASK_2], 'watcher');
+      await commit(detector);
+
+      expect(runsOf(h, TASK_2)).toHaveLength(0);
+    });
+
+    it('keeps the run of an archived done carrier: its work completed (0e.6)', async () => {
+      const root = gitRepo(h);
+      const detector = await start(root, { [TASK_1]: 'in_progress' });
+
+      h.index.set(root, TASK_2, 'done', true, { labels: ['archived'] });
+      h.index.fire(root, [TASK_2], 'watcher');
+      await commit(detector);
+
+      expect(runsOf(h, TASK_2)).toHaveLength(1);
+    });
+
+    it('isRetiredCarrier requires both cancelled status and the mark (0e.6)', () => {
+      const row = (marks: RetirementMarks = {}): TaskSpecSummary =>
+        summary(TASK_1, 'cancelled', true, marks);
+
+      expect(isRetiredCarrier(row({ labels: ['archived'] }), 'cancelled')).toBe(true);
+      expect(isRetiredCarrier(row({ supersededBy: TASK_2 }), 'cancelled')).toBe(true);
+      expect(isRetiredCarrier(row({ labels: ['archived'] }), 'done')).toBe(false);
+      expect(isRetiredCarrier(row(), 'cancelled')).toBe(false);
+      expect(isRetiredCarrier(row({ supersededBy: '  ' }), 'cancelled')).toBe(false);
     });
 
     it('an invalid carrier gives no run and no journal row (AC 1.11)', async () => {

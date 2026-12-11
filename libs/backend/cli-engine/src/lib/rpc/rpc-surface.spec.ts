@@ -45,6 +45,12 @@ const EXPECTED_ABSENT_METHOD_NAMES: readonly string[] = [
   // Lane plan-limit read (TASK_2026_623 R10.9) — `lanePlanLimits` capability is
   // Electron-only, see expected-absent.ts.
   'agent:getLanePlanLimits',
+  // Guided CLI install and sign-in (TASK_2026_2421) — `cliSetup` capability is
+  // Electron-only, see expected-absent.ts.
+  'agent:cancelCliInstall',
+  'agent:getCliInstallState',
+  'agent:installCli',
+  'agent:openCliSignIn',
   'command:execute',
   'file:exists',
   'file:open',

@@ -31,6 +31,7 @@ interface ModelAcc {
 }
 
 interface ModelAccSeed extends ModelAcc, SavingsAcc {
+  subscriptionCost: number | null;
   providerId: string;
   modelId: string;
 }
@@ -76,6 +77,8 @@ export function foldUsageSummary(summary: UsageSummary, days: readonly string[])
 
   let totalCost = 0;
   let totalCostKnown = false;
+  let includesSubscriptionCost = false;
+  let includesApiRateEstimate = false;
   let totalUnpricedFactCount = 0;
   let totalUnpricedTokens = 0;
   let totalSavings = 0;
@@ -120,6 +123,9 @@ export function foldUsageSummary(summary: UsageSummary, days: readonly string[])
     if (cost !== null) {
       totalCost += cost;
       totalCostKnown = true;
+      includesSubscriptionCost ||= fact.costBasis === 'covered-by-subscription';
+      includesApiRateEstimate ||= fact.costBasis === 'estimated' ||
+        (fact.costSource === 'model-priced' && fact.costBasis !== 'covered-by-subscription');
     }
     if (hasUnpriced) {
       totalUnpricedFactCount++;
@@ -170,6 +176,7 @@ export function foldUsageSummary(summary: UsageSummary, days: readonly string[])
 
     const modelKey = `${providerId}${KEY_SEPARATOR}${fact.modelId}`;
     const model = models.get(modelKey) ?? {
+      subscriptionCost: null,
       cost: 0,
       costKnown: false,
       tokens: 0,
@@ -182,6 +189,7 @@ export function foldUsageSummary(summary: UsageSummary, days: readonly string[])
     };
     model.tokens += tokens;
     if (cost !== null) {
+      if (fact.costBasis === 'covered-by-subscription') model.subscriptionCost = (model.subscriptionCost ?? 0) + cost;
       model.cost += cost;
       model.costKnown = true;
     }
@@ -215,6 +223,7 @@ export function foldUsageSummary(summary: UsageSummary, days: readonly string[])
   return {
     providers, models, dayModels, sourceTokens, dayUnpricedCount,
     totalCost, totalCostKnown, totalUnpricedFactCount, totalUnpricedTokens,
+    includesSubscriptionCost, includesApiRateEstimate,
     totalSavings, savingsKnown, savingsUnknownFactCount, processed,
     cachedInput, uncachedInput, cacheWrites, output,
     outOfWindowFactCount, hasUsage,

@@ -1,62 +1,108 @@
-import { ChangeDetectionStrategy, Component, input, output, signal } from '@angular/core';
-import { LucideAngularModule, Send } from 'lucide-angular';
-import { PtahButtonDirective, PtahIconButtonDirective } from '@ptah-extension/ui';
-import type { CommandSessionStatus } from '../model/command-center.store';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  ElementRef,
+  Injector,
+  afterNextRender,
+  computed,
+  inject,
+  input,
+  linkedSignal,
+  output,
+  viewChild,
+} from '@angular/core';
+import { LucideAngularModule, Square } from 'lucide-angular';
+import {
+  PtahButtonDirective,
+  PtahInlineConfirmComponent,
+  PtahTooltipDirective,
+} from '@ptah-extension/ui';
 
+let nextWorkId = 0;
+
+/**
+ * The dock's Work group: Stop work, shown only while work runs (D9). It has no shortcut and
+ * always goes through an inline confirmation whose safe choice ("Keep working") takes focus
+ * first. Only a confirmed stop emits `stopWork`, exactly once per confirmation.
+ */
 @Component({
   selector: 'ptah-command-session-controls',
   standalone: true,
-  imports: [LucideAngularModule, PtahButtonDirective, PtahIconButtonDirective],
+  imports: [LucideAngularModule, PtahButtonDirective, PtahInlineConfirmComponent, PtahTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  styles: `
+    :host { display: block; min-width: 0; }
+    :host(:empty) { display: none; }
+    .work-confirm { border-radius: var(--glass-radius-inner, 0.875rem); }
+  `,
   template: `
-    <section class="session-controls text-base-content" aria-label="Command Center session">
-      <div class="session-actions flex items-center gap-2">
-        <button type="button" ptahButton variant="ghost" size="md"
-          (click)="requestStatus.emit()">Status</button>
-        <button type="button" class="session-new" ptahButton variant="ghost" size="md"
-          (click)="newSession.emit()">Start new</button>
-      </div>
-      <div class="command-entry min-w-0">
-        <form class="flex min-w-[15rem] flex-[1_1_15rem] items-center rounded-lg border border-base-content bg-base-100 focus-within:border-warning"
-          (submit)="send($event)">
-          <label class="sr-only" for="command-text">Text command or compact reply</label>
-          <input id="command-text"
-            class="input-sm min-h-10 min-w-0 flex-1 rounded-lg bg-transparent px-2 text-xs text-base-content placeholder:text-base-content-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
-            type="text" [value]="draft()" (input)="onInput($event)"
-            placeholder="Or type a command for Ptah..." />
-          <button type="submit" ptahIconButton label="Send command" size="md"
-            [disabled]="!draft().trim()">
-            <lucide-angular [img]="Send" class="h-4 w-4" aria-hidden="true" />
+    @if (turnAbortable()) {
+      <div class="work-group flex min-w-0 flex-wrap items-center gap-2 text-base-content" role="group" aria-label="Work">
+        @if (confirming()) {
+          <span class="sr-only" [id]="detailId">{{ detail() }}</span>
+          <ptah-inline-confirm class="work-confirm max-w-full" tone="danger"
+            message="Stop all work?" [detail]="detail()"
+            confirmLabel="Stop work" cancelLabel="Keep working" buttonSize="sm"
+            confirmTestId="work-stop-confirm" cancelTestId="work-stop-keep"
+            [attr.aria-describedby]="detailId"
+            (confirm)="onConfirm()" (cancelled)="onCancelled()" />
+        } @else {
+          <button #stopButton type="button" ptahButton variant="outline" size="sm" tone="danger"
+            data-testid="work-stop" ptahTooltip="Stop Ptah and all running agents"
+            (click)="openConfirm()">
+            <lucide-angular [img]="Square" class="h-4 w-4" aria-hidden="true" />Stop work
           </button>
-        </form>
+        }
       </div>
-      <div class="session-support flex min-w-0 items-center gap-2 text-[11px] text-base-content-muted">
-        <p class="shrink-0" aria-live="polite">Command Center · {{ sessionStatus() }}</p>
-      </div>
-    </section>
+    }
   `,
 })
 export class CommandSessionControlsComponent {
-  public readonly Send = Send;
-  public readonly sessionStatus = input.required<CommandSessionStatus>();
-  public readonly draft = signal('');
-  public readonly commandSubmit = output<string>();
-  public readonly newSession = output<void>();
-  public readonly requestStatus = output<void>();
+  public readonly Square = Square;
+  public readonly detailId = `command-work-detail-${++nextWorkId}`;
 
-  public onInput(event: Event): void {
-    const target = event.target;
-    if (target instanceof HTMLInputElement) this.draft.set(target.value);
+  /** True while Ptah's turn or delegated work can be stopped; Stop work shows only then. */
+  public readonly turnAbortable = input(false);
+  /** Running agents besides Ptah, for the confirmation detail. */
+  public readonly runningAgents = input(0);
+  /** The shown session; a change closes an open confirmation so it never retargets. */
+  public readonly sessionKey = input<string | null>(null);
+
+  /** Emitted once per confirmed stop; never on Keep working or Escape. */
+  public readonly stopWork = output<void>();
+
+  public readonly confirming = linkedSignal({
+    source: () => ({ key: this.sessionKey(), running: this.turnAbortable() }),
+    computation: () => false,
+  });
+  public readonly detail = computed(() => {
+    const count = Math.max(0, Math.floor(this.runningAgents()));
+    const who = count === 0 ? 'Ptah stops now.' : `${count} ${count === 1 ? 'agent stops' : 'agents stop'} now.`;
+    return `${who} Your last message stays in the chat.`;
+  });
+
+  /** Fired after a confirmed stop removes the group, so the dock can place focus. */
+  public readonly stopped = output<void>();
+
+  private readonly injector = inject(Injector);
+  private readonly stopButton = viewChild<ElementRef<HTMLButtonElement>>('stopButton');
+
+  public openConfirm(): void {
+    if (!this.turnAbortable() || this.confirming()) return;
+    this.confirming.set(true);
   }
 
-  public send(event: Event): void {
-    event.preventDefault();
-    const value = this.draft().trim();
-    if (!value) return;
-    this.commandSubmit.emit(value);
+  public onConfirm(): void {
+    if (!this.confirming()) return;
+    this.confirming.set(false);
+    this.stopWork.emit();
+    this.stopped.emit();
   }
 
-  public clearDraft(sent: string): void {
-    if (this.draft().trim() === sent) this.draft.set('');
+  public onCancelled(): void {
+    if (!this.confirming()) return;
+    this.confirming.set(false);
+    // The opener is re-rendered, so return focus to the new Stop work button.
+    afterNextRender({ write: () => this.stopButton()?.nativeElement.focus() }, { injector: this.injector });
   }
 }

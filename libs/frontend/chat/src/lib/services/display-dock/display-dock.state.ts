@@ -213,7 +213,7 @@ export class DisplayDockState implements PtahUiDisplayDock, PtahUiDisplayDockSyn
             item.key === key
               ? // `line` is set explicitly: a path-only re-open omits it, and
                 // the spread alone would keep the previous link's line.
-                { ...item, ...file, path, workspaceRoot, key, line: file.line }
+                { ...item, ...file, path, workspaceRoot, key, line: file.line, requireRegisteredTaskRoot: file.requireRegisteredTaskRoot }
               : item,
           )
         : [...state.files, { ...file, path, workspaceRoot, key, readStatus: 'unread' }],

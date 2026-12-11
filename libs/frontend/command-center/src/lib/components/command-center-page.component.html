@@ -1,6 +1,6 @@
 
     <ptah-command-center-header
-      [sessionId]="page.store.sessionId()"
+      [sessionId]="page.selectedSessionId()"
       [sessionStatus]="page.shownSessionStatus()"
       [voiceProviderText]="voiceChipText()"
       [voiceAriaStatus]="voiceChipAriaLabel()"
@@ -39,6 +39,11 @@
             (click)="page.retrySpeech()"
           >
             Retry speech
+          </button>
+        }
+        @if (toast.action === 'undo') {
+          <button type="button" ptahButton (click)="page.voice.undoCancel()">
+            Undo
           </button>
         }
         <button
@@ -97,7 +102,7 @@
                 [inputLevel]="page.store.inputLevel()"
                 [outputLevel]="page.store.outputLevel()"
                 [reservedTop]="statsBandHeight()"
-                [reservedBottom]="captionReserve"
+                [reservedBottom]="16"
                 (selection)="page.store.select($event)"
                 (hoveredNodeId)="page.hoveredNodeId.set($event)"
                 (canvasUnavailable)="page.canvasUnavailable.set($event)"
@@ -139,6 +144,7 @@
                  <ptah-command-session-stats
                    class="stage-stats block"
                   [snapshot]="rootStats()"
+                  [liveDurationMs]="page.liveDurationMs()"
                 />
               </div>
               <p
@@ -153,90 +159,99 @@
                <p>Canvas unavailable. Use the delegated work list for status and selection.</p>
              </main>
            }
-          <ptah-command-caption-strip
-            [caption]="stageCaption()"
-            [exit]="page.store.captionExit()"
-            [reducedMotion]="page.store.reducedMotion()"
-          />
         </div>
         <ptah-command-dock
             class="dock block min-w-0"
-            [sessionStatus]="page.shownSessionStatus()"
-            (newSession)="page.coordinator.newCommandCenter()"
-            (requestStatus)="requestStatus()"
-            (commandSubmit)="submitCommand($event)"
-          
-            [voiceState]="page.store.voiceState()"
+            [micMode]="page.store.micMode()"
+            [micState]="page.store.micState()"
+            [voiceOutputState]="page.store.voiceOutputState()"
+            [draft]="page.store.draft()"
+            [sendError]="page.store.sendError()"
+            [answersQuestion]="answersQuestion()"
+            [turnAbortable]="page.turnAbortable()"
+            [sessionKey]="page.store.markedTabId()"
+            [runningAgents]="runningAgents()"
+            [agents]="runningAgents()"
             [provider]="page.store.provider()"
-            [muted]="page.store.muted()"
             [voiceError]="page.store.voiceError()"
             [inputLevel]="page.store.inputLevel()"
-            [outputLevel]="page.store.outputLevel()"
-            [turnAbortable]="page.turnAbortable()"
-            (start)="page.startVoice()"
-            (stop)="page.stopVoice()"
-            (toggleMute)="page.toggleMuteVoice()"
-            (interrupt)="page.interruptSpeech()"
+            [sessionStatus]="page.shownSessionStatus()"
+            (draftEdit)="page.voice.editDraft($event)"
+            (submitDraft)="finishDraft()"
+            (retryClip)="page.voice.retryClip($event)"
+            (removeClip)="page.voice.removeClip($event)"
+            (start)="startMic()"
+            (finish)="finishDraft()"
+            (cancelDraft)="cancelDraft()"
+            (pttStart)="startTalk()"
+            (pttEnd)="releaseTalk()"
+            (pttCancel)="cancelDraft()"
+            (pauseListening)="page.voice.pauseListening()"
+            (modeChange)="changeMicMode($event)"
             (openVoiceSettings)="page.openVoiceSettings()"
+            (togglePause)="page.voice.toggleOutputPause()"
+            (skip)="page.voice.interruptSpeech()"
+            (toggleMute)="page.voice.toggleOutputMute()"
+            (requestStatus)="requestStatus()"
+            (newSession)="page.coordinator.newCommandCenter()"
+            (stopWork)="stopWork()"
+            (retrySend)="finishDraft()"
+            (goToRequest)="goToRequest()"
+          >
+          <ptah-command-caption-strip
+            dockCaption
+            [caption]="page.store.caption()"
+            [exit]="page.store.captionExit()"
+            [reducedMotion]="page.store.reducedMotion()"
+            [micOpen]="micOpen()"
           />
+        </ptah-command-dock>
         <aside
           class="rail rounded-xl border border-base-300 bg-base-200 text-base-content"
           [attr.data-glass-surface]="isElectron ? null : 'chrome'"
           aria-label="Command Center rail"
         >
           <ptah-resize-handle class="rail-resize-handle" [container]="deck" />
-          <div class="rail-head flex flex-col gap-2 p-2">
-            @if (page.recordWriteFailure()) {
-              <p role="status" class="rounded-lg border border-warning p-2 text-xs">
-                The session pointer could not be saved. You can continue using
-                this session.
-              </p>
-            }
-            <ptah-command-pending-input
-              #pendingCard
-              class="block"
-              [pending]="page.store.pendingInput()"
-              [choices]="page.ordinaryChoices()"
-              [answerResult]="answerResult()"
-              (response)="answerPendingInput($event)"
-            />
-            <section
-              class="rail-selected rounded-xl border border-base-300 bg-base-200 p-3 text-base-content"
-              data-glass-surface="tile"
-              aria-label="Selected work"
-            >
-              @if (selectedNode(); as node) {
-                <p
-                  class="text-xs font-semibold uppercase tracking-wide text-base-content-muted"
-                >
-                  Selected ·
-                  {{ node.kind === 'root' ? 'Orchestrator' : node.kind }}
-                </p>
-                <ptah-command-node-detail
-                  class="mt-1 block"
-                  [node]="node"
-                  [childStats]="childStats()[node.id] ?? null"
-                  [now]="page.now()"
-                  [reducedMotion]="page.store.reducedMotion()"
-                />
-              } @else {
-                <p class="text-xs text-base-content-muted">
-                  No node selected. Select a sphere or a row.
-                </p>
-              }
-            </section>
+          <ptah-command-rail-header
+            class="rail-header"
+            [node]="selectedNode()"
+            [metrics]="headerMetrics()"
+            [runningCount]="stageCounts().running"
+            [pending]="page.store.pendingInput()"
+            [now]="page.now()"
+            [reducedMotion]="page.store.reducedMotion()"
+          />
+          <nav class="rail-tabs" aria-label="Rail views">
             <ptah-command-rail-tabs
               [active]="activeTab()"
               [displayCount]="displayCount()"
               [displayCountUnit]="displayCountUnit"
+              [waitingCount]="page.store.pendingInput() ? 1 : 0"
+              [workCount]="delegatedNodes().length"
               (activeChange)="activeTab.set($event)"
             />
-          </div>
-          <div class="rail-body">
+          </nav>
+          <div #railScroll class="rail-scroll" [class.live]="liveScroll()">
+            <div class="rail-notices" [class.has-notice]="hasNotice()">
+              @if (page.recordWriteFailure()) {
+                <ptah-alert tone="warning" live="polite" [compact]="true" data-testid="record-write-failure">
+                  The session pointer could not be saved. You can continue using
+                  this session.
+                </ptah-alert>
+              }
+              <ptah-command-pending-input
+                #pendingCard
+                class="block"
+                [pending]="page.store.pendingInput()"
+                [choices]="page.ordinaryChoices()"
+                [answerResult]="answerResult()"
+                (response)="answerPendingInput($event)"
+              />
+            </div>
             <div
               class="rail-panel live-panel"
               role="tabpanel"
-              tabindex="0"
+              [attr.tabindex]="panelTabindex().live"
               data-glass-focus
               [id]="panelId('live')"
               [attr.aria-labelledby]="tabId('live')"
@@ -244,13 +259,14 @@
               [class.reduced]="page.store.reducedMotion()"
             >
               <ptah-command-live-panel
-                [target]="liveTarget()"
+                [binding]="railBinding()"
                 [visible]="liveContentVisible()"
                 [hasSession]="!!page.store.markedTabId()"
                 [reducedMotion]="page.store.reducedMotion()"
                 [displayDock]="displayDock"
                 (openLane)="openLane($event)"
                 (openSession)="page.store.select(null)"
+                (showOrchestrator)="showOrchestrator()"
               />
             </div>
             @switch (activeTab()) {
@@ -258,65 +274,63 @@
                 <div
                   class="rail-panel"
                   role="tabpanel"
-                  tabindex="0"
+                  [attr.tabindex]="panelTabindex().work"
                   data-glass-focus
                   [id]="panelId('work')"
                   [attr.aria-labelledby]="tabId('work')"
                   [class.reduced]="page.store.reducedMotion()"
                 >
-                  <div
-                    class="work-list-region rounded-xl border border-base-300 bg-base-200"
-                    data-glass-surface="tile"
-                    tabindex="0"
-                    data-glass-focus
-                    role="region"
-                    aria-label="Delegated work list"
-                  >
-                    <ptah-command-work-list
-                      [now]="page.now()"
-                      [overflowCompleted]="overflow().completed"
-                      [overflowOther]="overflow().other"
-                      [projection]="page.projection()"
-                      [reducedMotion]="page.store.reducedMotion()"
-                      [selectedId]="page.store.selectedId()"
-                      (selection)="page.store.select($event)"
-                    />
-                  </div>
+                  <ptah-command-work-list
+                    [now]="page.now()"
+                    [overflowCompleted]="overflow().completed"
+                    [overflowOther]="overflow().other"
+                    [projection]="page.projection()"
+                    [reducedMotion]="page.store.reducedMotion()"
+                    [selectedId]="page.store.selectedId()"
+                    (selection)="page.store.select($event)"
+                  />
                 </div>
               }
               @case ('stats') {
                 <div
-                  class="rail-panel"
+                  class="rail-panel stats-panel"
                   role="tabpanel"
-                  tabindex="0"
+                  [attr.tabindex]="panelTabindex().stats"
                   data-glass-focus
                   [id]="panelId('stats')"
                   [attr.aria-labelledby]="tabId('stats')"
                   [class.reduced]="page.store.reducedMotion()"
                 >
-                  @if (liveTab()?.sessionStats; as snapshot) {
-                    <ptah-session-stats-summary
-                      [snapshot]="snapshot"
-                      [liveModelStats]="liveTab()?.liveModelStats ?? null"
-                      [compactionCount]="liveTab()?.compactionCount ?? 0"
-                      [sessionId]="liveTab()?.claudeSessionId ?? null"
-                      [budget]="liveTab()?.sessionBudget ?? null"
-                    />
-                  } @else if (liveTarget().tabId) {
-                    <p
-                      class="rounded-xl border border-base-300 bg-base-200 p-3 text-center text-xs text-base-content-muted"
-                      data-glass-surface="tile"
-                    >
-                      Stats appear after the first turn.
-                    </p>
-                  } @else {
-                    <p
-                      class="rounded-xl border border-base-300 bg-base-200 p-3 text-center text-xs text-base-content-muted"
-                      data-glass-surface="tile"
-                      data-testid="stats-missing"
-                    >
-                      No session data for this agent.
-                    </p>
+                  @if (showNodeStats()) {
+                    <ptah-command-node-stats [vm]="nodeStats()" />
+                  }
+                  @if (railBinding().kind === 'tab') {
+                    @if (liveTab()?.sessionStats; as snapshot) {
+                      <section class="stats-group" aria-labelledby="command-rail-session-stats">
+                        <ptah-section-header
+                          heading="This session"
+                          headingId="command-rail-session-stats"
+                          [level]="3"
+                          size="group"
+                        />
+                        <ptah-session-stats-summary
+                          [snapshot]="snapshot"
+                          [liveModelStats]="liveTab()?.liveModelStats ?? null"
+                          [compactionCount]="liveTab()?.compactionCount ?? 0"
+                          [sessionId]="liveTab()?.claudeSessionId ?? null"
+                          [budget]="liveTab()?.sessionBudget ?? null"
+                        />
+                      </section>
+                    } @else if (!showNodeStats()) {
+                      <div class="py-[var(--ptah-space-6)]" data-testid="stats-empty">
+                        <ptah-state-panel
+                          state="empty"
+                          density="compact"
+                          [icon]="statsEmptyIcon"
+                          body="Stats appear after the first turn."
+                        />
+                      </div>
+                    }
                   }
                 </div>
               }
@@ -324,15 +338,20 @@
                 <div
                   class="rail-panel"
                   role="tabpanel"
-                  tabindex="0"
+                  [attr.tabindex]="panelTabindex().display"
                   data-glass-focus
                   [id]="panelId('display')"
                   [attr.aria-labelledby]="tabId('display')"
                   [class.reduced]="page.store.reducedMotion()"
                 >
                   <ptah-command-rail-display
-                    [tabId]="liveTarget().tabId"
+                    [tabId]="railDockTabId()"
                     [dock]="displayDock"
+                    [bindingKind]="railBinding().kind"
+                    [noneReason]="noneReason()"
+                    [seenKeys]="railSeenKeys()"
+                    [now]="page.now()"
+                    (showOrchestrator)="showOrchestrator()"
                   />
                 </div>
               }

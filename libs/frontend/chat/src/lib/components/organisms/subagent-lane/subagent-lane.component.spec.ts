@@ -268,6 +268,30 @@ describe('SubagentLaneComponent', () => {
     expect(scroller?.classList).toContain('overflow-y-auto');
   });
 
+  // Worker Live views are read-only (rail spec §3): the composer is absent,
+  // the transcript stays in its own scroller.
+  describe('readOnly', () => {
+    it('renders the composer by default', () => {
+      const fixture = setup();
+      const lane = fixture.nativeElement as HTMLElement;
+      expect(lane.querySelector('ptah-subagent-lane-composer')).not.toBeNull();
+    });
+
+    it('omits the composer and keeps the lane body scrollable when readOnly', () => {
+      const fixture = setup();
+      fixture.componentRef.setInput('readOnly', true);
+      fixture.detectChanges();
+      const lane = fixture.nativeElement as HTMLElement;
+      expect(lane.querySelector('ptah-subagent-lane-composer')).toBeNull();
+      const body = lane.querySelector('[data-testid="lane-scroll"]');
+      expect(body).not.toBeNull();
+      expect(body?.classList).toContain('overflow-y-auto');
+      expect(body?.classList).toContain('flex-1');
+      expect(body?.classList).toContain('min-h-0');
+      expect(body?.querySelector('ptah-lane-transcript')).not.toBeNull();
+    });
+  });
+
   // M4: as the canvas CLI lane (B1), the flat lane scrolls its transcript in
   // its own region and keeps the composer below it, outside the scroller.
   it('keeps the flat composer below its own transcript scroller, never over it', () => {

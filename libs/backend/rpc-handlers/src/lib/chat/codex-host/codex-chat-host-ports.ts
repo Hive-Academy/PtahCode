@@ -2,8 +2,15 @@ import { randomUUID } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { z } from 'zod';
-import type { CodexHomeAuthService } from '@ptah-extension/auth-providers';
-import { PTAH_MCP_PORT, PTAH_UI_HINT_CODEX } from '@ptah-extension/agent-sdk';
+import type {
+  CodexHomeAuthService,
+  ProviderOwnerResolver,
+} from '@ptah-extension/auth-providers';
+import {
+  CodexChatAdapterError,
+  PTAH_MCP_PORT,
+  PTAH_UI_HINT_CODEX,
+} from '@ptah-extension/agent-sdk';
 import type {
   CodexChatAdapterPorts,
   HostAttentionCoordinator,
@@ -14,12 +21,17 @@ import {
   CODEX_PTAH_TOOL_TIMEOUT_SEC,
   normalizeCodexWorkspaceKey,
   ptahMcpSessionUrl,
+  type CodexContext,
   type CodexExecutionProfileInput,
   type CodexMcpServer,
   type CodexThreadIdentity,
 } from '@ptah-extension/codex-runtime';
 import type { IMcpCallerCredentials } from '@ptah-extension/platform-core';
 import { INTERACTIVE_MCP_CREDENTIAL_MAX_AGE_MS } from '@ptah-extension/platform-core';
+import type {
+  McpSessionEvidence,
+  McpSessionEvidenceKey,
+} from '@ptah-extension/vscode-lm-tools';
 import {
   type McpHttpServerOverride,
   codexSandboxModeSchema,
@@ -34,6 +46,7 @@ import {
   createChatRuntimeProfileService,
   type ChatRuntimeAdmissionDeps,
 } from '../session/chat-runtime-admission';
+import { PTAH_NATIVE_TOOL_POLICY } from '../ptah-native-tool-policy';
 import { createCodexChatApprovalPresentation } from './codex-chat-approval-presentation';
 import {
   classifyCodexChatOptions,
@@ -53,10 +66,26 @@ export interface CodexChatHostPortsDeps
     sessionId: SessionId,
   ): Promise<CodexThreadIdentity | undefined>;
   readSavedPermissionLevel(workspacePath: string): PermissionLevel;
+  /** Compatibility for contexts without a connection-scoped account read. */
   readonly billingAuth?: Pick<CodexHomeAuthService, 'forHome'>;
+  /**
+   * Names the owner an API-key home bills, so its usage reaches the spend
+   * ledger (issue #1583). Absent: API-key usage is recorded without an owner,
+   * which the ledger ignores, as before.
+   */
+  readonly codexOwner?: Pick<ProviderOwnerResolver, 'ownerForCodexHome'>;
   broadcaster: Pick<ChatStreamBroadcaster, 'streamEventsToWebview'>;
   tabId(sessionId: SessionId): string;
   mcpCredentials?: IMcpCallerCredentials;
+  /** Authenticated session evidence from the Ptah MCP HTTP server. */
+  catalogProbe?: {
+    waitForSessionCatalog(
+      key: McpSessionEvidenceKey,
+      timeoutMs: number,
+      signal?: AbortSignal,
+      notBefore?: number,
+    ): Promise<McpSessionEvidence | undefined>;
+  };
   /** Releases the host notice the webview attention observer raised for a request. */
   hostAttention?: Pick<HostAttentionCoordinator, 'resolve'>;
   /**
@@ -77,6 +106,7 @@ export interface CodexChatHostPorts extends Omit<
 }
 
 export const CODEX_CHAT_PTAH_AUTH_REFERENCE = 'mcp.ptah.authorization';
+const CODEX_CHAT_CATALOG_TIMEOUT_MS = 15_000;
 
 /** Ptah MCP is running but the chat has neither a tab id nor a session id to route by. */
 export class CodexChatRoutingError extends Error {
@@ -193,16 +223,46 @@ export async function resolveBillingMode(
   home: string,
   auth: CodexChatHostPortsDeps['billingAuth'],
   logger: Pick<CodexChatHostPortsDeps['logger'], 'error'>,
+  context?: CodexContext,
+  signal?: AbortSignal,
 ): Promise<'api-key' | 'subscription' | 'unknown'> {
   try {
+    if (context?.readBillingMode) return await context.readBillingMode();
     return (await auth?.forHome(home).getBillingMode()) ?? 'unknown';
   } catch {
     // degradation-audit: reported - billing falls back to unknown and the failure is logged.
+    // A cancelled open closes its context, which rejects the pending account read;
+    // the adapter discards that result, so it is not an account-status failure.
+    if (signal?.aborted) return 'unknown';
     logger.error(
       '[CodexChatHostPorts] Native billing mode resolution failed.',
       new Error('Codex App Server account status is unavailable.'),
     );
     return 'unknown';
+  }
+}
+
+/**
+ * The owner key of an API-key home, the same `ownerForCodexHome` key plan
+ * discovery reads its spend under. Synchronous and in-memory; any failure
+ * leaves the session unattributed rather than failing the open.
+ */
+export function resolveApiKeyOwnerKey(
+  home: string,
+  billingMode: 'api-key' | 'subscription' | 'unknown',
+  owners: CodexChatHostPortsDeps['codexOwner'],
+  logger: Pick<CodexChatHostPortsDeps['logger'], 'warn'>,
+): string | undefined {
+  if (billingMode !== 'api-key' || !owners) return undefined;
+  try {
+    return owners.ownerForCodexHome(home).key;
+  } catch (error: unknown) {
+    // degradation-audit: reported - the session opens; only its spend
+    // attribution is skipped, and the failure is logged here.
+    logger.warn('[CodexChatHostPorts] API-key owner unresolved; spend not attributed', {
+      kind: error instanceof Error ? error.name : 'unknown',
+    });
+    return undefined;
   }
 }
 
@@ -233,6 +293,15 @@ export function createCodexChatHostPorts(
     metadata: deps.metadata,
     approvals: deps.approvals,
     callbacks: (id, turn) => deps.callbacks(id, turn),
+    async resolveBilling(context, home, signal) {
+      const billingMode = await resolveBillingMode(
+        home, deps.billingAuth, deps.logger, context, signal,
+      );
+      const ownerKey = resolveApiKeyOwnerKey(
+        home, billingMode, deps.codexOwner, deps.logger,
+      );
+      return { billingMode, ...(ownerKey && { ownerKey }) };
+    },
     checkOptions(config) {
       const { rejected } = classifyCodexChatOptions(
         withoutRuntimeConsumer(config),
@@ -249,6 +318,11 @@ export function createCodexChatHostPorts(
         stripped,
       } = classifyCodexChatOptions(withoutRuntimeConsumer(input));
       const attachPtahMcp = input.mcpServerRunning === true;
+      // A normal chat must not quietly continue tool-less when the local MCP
+      // server was unavailable at admission. Secondary gateway consumers may
+      // intentionally run without it.
+      if (consumer === 'chat' && input.mcpServerRunning === false)
+        throw new CodexChatAdapterError('ptah-mcp-unavailable', 'profile');
       if (stripped.includes('thinking')) {
         deps.logger.info(
           'Thinking is not applied to Codex chat; Codex uses native effort.',
@@ -334,6 +408,8 @@ export function createCodexChatHostPorts(
         mcpServers.set(server.name, server);
       }
       const secrets = new Map(user.secrets);
+      let releasePtahCredential: (() => void) | undefined;
+      let ptahCredentialSubject: string | undefined;
       if (ptahSessionUrl) {
         for (const reference of secrets.keys()) {
           if (reference.startsWith('mcp.ptah.')) secrets.delete(reference);
@@ -341,8 +417,17 @@ export function createCodexChatHostPorts(
       }
       if (ptahSessionUrl && mcpServers.get('ptah')?.url === ptahSessionUrl) {
         try {
-          if (!deps.mcpCredentials || !routingId)
+          const credentials = deps.mcpCredentials;
+          if (!credentials || !routingId)
             throw new Error('Codex chat credential port is unavailable');
+          const credentialSubject = `codex-chat:${randomUUID()}`;
+          ptahCredentialSubject = credentialSubject;
+          let released = false;
+          releasePtahCredential = () => {
+            if (released) return;
+            credentials.revokeSubject(credentialSubject);
+            released = true;
+          };
           const tab = TabId.safeParse(input.tabId ?? '');
           const session = SessionId.safeParse(sessionId);
           const codexGatewayPrompt =
@@ -352,14 +437,17 @@ export function createCodexChatHostPorts(
           if (!codexGatewayPrompt) {
             deps.logger.warn(
               'Workspace MCP connectors withheld from Codex chat because no approval route is available.',
-              { code: 'codex-gateway-approval-unavailable', sessionId: routingId },
+              {
+                code: 'codex-gateway-approval-unavailable',
+                sessionId: routingId,
+              },
             );
           }
           const token = z
             .string()
             .regex(/^[A-Za-z0-9_-]{43}$/)
             .parse(
-              deps.mcpCredentials.issue(
+              credentials.issue(
                 {
                   kind: 'session',
                   sessionId: routingId,
@@ -372,7 +460,7 @@ export function createCodexChatHostPorts(
                     },
                   }),
                 },
-                routingId,
+                credentialSubject,
                 INTERACTIVE_MCP_CREDENTIAL_MAX_AGE_MS,
               ),
             );
@@ -386,10 +474,25 @@ export function createCodexChatHostPorts(
           });
           secrets.set(CODEX_CHAT_PTAH_AUTH_REFERENCE, token);
         } catch {
+          try {
+            releasePtahCredential?.();
+          } catch (cleanupError) {
+            deps.logger.error(
+              '[CodexChatHostPorts] Ptah MCP credential cleanup failed.',
+              cleanupError instanceof Error
+                ? cleanupError
+                : new Error(String(cleanupError)),
+            );
+          }
+          releasePtahCredential = undefined;
+          ptahCredentialSubject = undefined;
           mcpServers.delete('ptah');
           deps.logger.warn(
-            'Ptah MCP credential is unavailable; Codex chat starts without Ptah tools.',
+            'Ptah MCP credential is unavailable for Codex chat.',
+            { code: 'codex-ptah-mcp-credential-unavailable' },
           );
+          if (consumer === 'chat')
+            throw new CodexChatAdapterError('ptah-mcp-unavailable', 'profile');
         }
       }
       if (ptahSessionUrl && mcpServers.get('ptah')?.url === ptahSessionUrl) {
@@ -401,107 +504,160 @@ export function createCodexChatHostPorts(
           path: new URL(ptahSessionUrl).pathname,
         });
       }
-      const entries: CodexExecutionProfileInput['paths']['entries'] = {};
-      const paths = [
-        cwd,
-        seed.home,
-        ...('files' in config ? (config.files ?? []) : []),
-      ];
-      for (const path of paths) {
-        const absolute = resolve(cwd, path);
-        try {
-          const [info, canonical] = await Promise.all([
-            stat(absolute),
-            realpath(absolute),
-          ]);
-          entries[absolute] = {
-            kind: info.isDirectory() ? 'directory' : 'file',
-            realpath: canonical,
-          };
-        } catch (error) {
-          if (
-            !(error instanceof Error) ||
-            !('code' in error) ||
-            error.code !== 'ENOENT'
-          )
-            throw error;
-          entries[absolute] = { kind: 'missing' };
-        }
-      }
-      const profileInput: CodexExecutionProfileInput = {
-        paths: {
-          platform: process.platform === 'win32' ? 'win32' : 'posix',
-          baseDirectory: cwd,
-          entries,
-        },
-        session: {
-          contextId: resume?.contextId ?? randomUUID(),
-          consumer,
-          normalizedHome: seed.home,
-          providerId: seed.providerId,
-          workspaceId: workspacePath,
+      try {
+        const entries: CodexExecutionProfileInput['paths']['entries'] = {};
+        const paths = [
           cwd,
-          model: seed.model,
-          effort: config.effort,
-          permissionLevel:
-            config.permissionLevel ??
-            deps.readSavedPermissionLevel(workspacePath),
-          systemPrompt: config.systemPrompt,
-          enhancedPrompt: config.enhancedPromptsContent,
-          outputStyle: config.outputStyleBody,
-          attachments: [
-            ...('files' in config ? (config.files ?? []) : []).map((path) => ({
-              type: 'file' as const,
-              path,
-            })),
-            ...('images' in config ? (config.images ?? []) : []).map(
-              (image) => ({ type: 'image' as const, ...image }),
+          seed.home,
+          ...('files' in config ? (config.files ?? []) : []),
+        ];
+        for (const path of paths) {
+          const absolute = resolve(cwd, path);
+          try {
+            const [info, canonical] = await Promise.all([
+              stat(absolute),
+              realpath(absolute),
+            ]);
+            entries[absolute] = {
+              kind: info.isDirectory() ? 'directory' : 'file',
+              realpath: canonical,
+            };
+          } catch (error) {
+            if (
+              !(error instanceof Error) ||
+              !('code' in error) ||
+              error.code !== 'ENOENT'
+            )
+              throw error;
+            entries[absolute] = { kind: 'missing' };
+          }
+        }
+        const profileInput: CodexExecutionProfileInput = {
+          paths: {
+            platform: process.platform === 'win32' ? 'win32' : 'posix',
+            baseDirectory: cwd,
+            entries,
+          },
+          session: {
+            contextId: resume?.contextId ?? randomUUID(),
+            consumer,
+            normalizedHome: seed.home,
+            providerId: seed.providerId,
+            workspaceId: workspacePath,
+            cwd,
+            model: seed.model,
+            effort: config.effort,
+            permissionLevel:
+              config.permissionLevel ??
+              deps.readSavedPermissionLevel(workspacePath),
+            systemPrompt: config.systemPrompt,
+            enhancedPrompt: config.enhancedPromptsContent,
+            outputStyle: config.outputStyleBody,
+            attachments: [
+              ...('files' in config ? (config.files ?? []) : []).map(
+                (path) => ({
+                  type: 'file' as const,
+                  path,
+                }),
+              ),
+              ...('images' in config ? (config.images ?? []) : []).map(
+                (image) => ({ type: 'image' as const, ...image }),
+              ),
+            ],
+            ...(mcpServers.size > 0
+              ? { mcpServers: [...mcpServers.values()] }
+              : {}),
+          },
+        };
+        let developerPrompt = profileInput.session.developerPrompt;
+        if (ptahSessionUrl && mcpServers.get('ptah')?.url === ptahSessionUrl) {
+          developerPrompt = [developerPrompt, PTAH_NATIVE_TOOL_POLICY]
+            .filter((part) => part !== undefined)
+            .join('\n\n');
+        }
+        if (
+          config.ptahUiFence === true &&
+          (config.mcpToolProfile ?? 'coding') === 'coding'
+        ) {
+          developerPrompt = [developerPrompt, PTAH_UI_HINT_CODEX]
+            .filter((part) => part !== undefined)
+            .join('\n\n');
+        }
+        const profile = buildCodexExecutionProfile({
+          ...profileInput,
+          session: {
+            ...profileInput.session,
+            developerPrompt,
+            codexSandboxMode: codexSandboxModeSchema.parse(
+              deps.workspaceProvider.getConfiguration(
+                'ptah',
+                'agentOrchestration.codexSandboxMode',
+                DEFAULT_CODEX_SANDBOX_MODE,
+              ),
             ),
-          ],
-          ...(mcpServers.size > 0
-            ? { mcpServers: [...mcpServers.values()] }
-            : {}),
-        },
-      };
-      let developerPrompt = profileInput.session.developerPrompt;
-      if (
-        config.ptahUiFence === true &&
-        (config.mcpToolProfile ?? 'coding') === 'coding'
-      ) {
-        developerPrompt = [developerPrompt, PTAH_UI_HINT_CODEX]
-          .filter((part) => part !== undefined)
-          .join('\n\n');
+          },
+        });
+        if (
+          resume &&
+          (resume.normalizedHome !== profile.normalizedHome ||
+            normalizeCodexWorkspaceKey(resume.workspaceId, process.platform) !==
+              normalizeCodexWorkspaceKey(
+                profile.workspaceId,
+                process.platform,
+              ) ||
+            resume.providerId !== profile.providerId)
+        )
+          throw new Error('Native resume identity mismatch');
+        const catalogSubject = ptahCredentialSubject;
+        const awaitPtahCatalog =
+          consumer === 'chat' &&
+          ptahSessionUrl &&
+          mcpServers.get('ptah')?.authReference ===
+            CODEX_CHAT_PTAH_AUTH_REFERENCE &&
+          deps.catalogProbe && catalogSubject
+            ? async (signal: AbortSignal): Promise<boolean> => {
+                const evidence = await deps.catalogProbe?.waitForSessionCatalog(
+                  {
+                    port: Number(new URL(ptahSessionUrl).port),
+                    sessionId: routingId as string,
+                    workspaceRoot: cwd,
+                    toolProfile: 'coding',
+                    credentialSubject: catalogSubject,
+                  },
+                  CODEX_CHAT_CATALOG_TIMEOUT_MS,
+                  signal,
+                );
+                return evidence?.credentialSubject === catalogSubject &&
+                  evidence?.catalogRequestedAt !== undefined;
+              }
+            : undefined;
+        return secrets.size > 0
+          ? {
+              profile,
+              resume,
+              secrets,
+              ...(awaitPtahCatalog && { awaitPtahCatalog }),
+              ...(releasePtahCredential && { releasePtahCredential }),
+            }
+          : {
+              profile,
+              resume,
+              ...(awaitPtahCatalog && { awaitPtahCatalog }),
+              ...(releasePtahCredential && { releasePtahCredential }),
+            };
+      } catch (error) {
+        try {
+          releasePtahCredential?.();
+        } catch (cleanupError) {
+          deps.logger.error(
+            '[CodexChatHostPorts] Ptah MCP credential cleanup failed.',
+            cleanupError instanceof Error
+              ? cleanupError
+              : new Error(String(cleanupError)),
+          );
+        }
+        throw error;
       }
-      const profile = buildCodexExecutionProfile({
-        ...profileInput,
-        session: {
-          ...profileInput.session,
-          developerPrompt,
-          codexSandboxMode: codexSandboxModeSchema.parse(
-            deps.workspaceProvider.getConfiguration(
-              'ptah',
-              'agentOrchestration.codexSandboxMode',
-              DEFAULT_CODEX_SANDBOX_MODE,
-            ),
-          ),
-        },
-      });
-      if (
-        resume &&
-        (resume.normalizedHome !== profile.normalizedHome ||
-          normalizeCodexWorkspaceKey(resume.workspaceId, process.platform) !==
-            normalizeCodexWorkspaceKey(profile.workspaceId, process.platform) ||
-          resume.providerId !== profile.providerId)
-      )
-        throw new Error('Native resume identity mismatch');
-      const billingMode = await resolveBillingMode(
-        profile.normalizedHome,
-        deps.billingAuth,
-        deps.logger,
-      );
-      return secrets.size > 0
-        ? { profile, resume, secrets, billingMode }
-        : { profile, resume, billingMode };
     },
     presentation: approval.presentation,
     handlePermissionResponse: approval.handlePermissionResponse,

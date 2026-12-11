@@ -2,30 +2,45 @@ import { TestBed } from '@angular/core/testing';
 import { CAPTION_ANNOUNCE_DEBOUNCE_MS } from '../components/command-caption-strip.component';
 import { createHarness } from './integration-harness.testing';
 
+const clip = { audioBase64: 'AA==', mimeType: 'audio/wav' } as const;
+
+/** Every voice:transcribe call returns `transcript`; other calls succeed only when `othersSucceed`. */
+function transcribeAs(
+  rpc: ReturnType<typeof createHarness>['rpc'],
+  transcript: string,
+  othersSucceed = true,
+): void {
+  rpc.call.mockImplementation((async (method: string) => ({
+    success: othersSucceed || method === 'voice:transcribe',
+    data: method === 'voice:transcribe' ? { ok: true, transcript } : null,
+  })) as never);
+}
+
 describe('Command Center voice loop integration', () => {
   afterEach(() => TestBed.resetTestingModule());
 
-  it('uses the page voice controls and retains the chat session on mute', async () => {
-    const { fixture } = createHarness();
-    const page = fixture.componentInstance.page;
-    await page.open();
-    page.coordinator.chooseCurrentTab();
-    const start = jest.spyOn(page.voice, 'start').mockResolvedValue(true);
-    const mute = jest.spyOn(page.voice, 'mute').mockResolvedValue(undefined);
-    await page.startVoice();
-    await page.muteVoice();
-    expect(start).toHaveBeenCalledTimes(1);
-    expect(mute).toHaveBeenCalledTimes(1);
-    expect(page.store.sessionId()).toBe('11111111-1111-4111-8111-111111111111');
-    fixture.destroy();
-  });
-
-  it('routes explicit Stop response through chat abort', async () => {
+  it('starts voice and keeps the chat session when Ptah output is muted', async () => {
     const { fixture, rpc } = createHarness();
     const page = fixture.componentInstance.page;
     await page.open();
     page.coordinator.chooseCurrentTab();
-    await page.coordinator.stop();
+    const start = jest.spyOn(page.voice, 'start').mockResolvedValue(true);
+    const mute = jest.spyOn(page.voice, 'toggleOutputMute');
+    await page.startVoice();
+    page.voice.toggleOutputMute();
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(mute).toHaveBeenCalledTimes(1);
+    expect(page.store.sessionId()).toBe('11111111-1111-4111-8111-111111111111');
+    expect(rpc.call).not.toHaveBeenCalledWith('chat:abort', expect.anything());
+    fixture.destroy();
+  });
+
+  it('routes a confirmed Stop work through chat abort', async () => {
+    const { fixture, rpc } = createHarness();
+    const page = fixture.componentInstance.page;
+    await page.open();
+    page.coordinator.chooseCurrentTab();
+    await page.stopWork();
     expect(rpc.call).toHaveBeenCalledWith(
       'chat:abort',
       expect.objectContaining({
@@ -35,34 +50,23 @@ describe('Command Center voice loop integration', () => {
     fixture.destroy();
   });
 
-  it('ignores empty utterances and sends one non-empty transcript through the page', async () => {
+  it('sends nothing for an empty draft and one trimmed draft through the page', async () => {
     const { fixture, rpc, sender } = createHarness();
     const page = fixture.componentInstance.page;
     await page.open();
     page.coordinator.chooseCurrentTab();
     page.voice['active'] = true;
-    page.store.setVoiceState('thinking');
-    rpc.call.mockImplementation(async (method: string) => ({
-      success: true,
-      data:
-        method === 'voice:transcribe'
-          ? { ok: true, transcript: '  \n ' }
-          : null,
-    }));
-    const clip = { audioBase64: 'AA==', mimeType: 'audio/wav' };
+    transcribeAs(rpc, '  \n ');
     await page.voice['onClip'](clip);
+    expect(await page.voice.finishDraft()).toBe('empty');
     expect(sender.send).not.toHaveBeenCalled();
-    expect(page.store.voiceState()).toBe('listening');
-    rpc.call.mockImplementation(async (method: string) => ({
-      success: true,
-      data:
-        method === 'voice:transcribe'
-          ? { ok: true, transcript: '  Check the build.  ' }
-          : null,
-    }));
+    expect(page.store.micState()).not.toBe('sending');
+    transcribeAs(rpc, '  Check the build.  ');
     await page.voice['onClip'](clip);
+    expect(await page.voice.finishDraft()).toBe('sent');
     expect(sender.send).toHaveBeenCalledTimes(1);
     expect(sender.send.mock.calls[0]?.[0]).toBe('Check the build.');
+    expect(rpc.call).not.toHaveBeenCalledWith('chat:abort', expect.anything());
     await page.exit();
     fixture.destroy();
   });
@@ -75,14 +79,9 @@ describe('Command Center voice loop integration', () => {
     // Binding flushes before the turn can end, as it does in the app.
     fixture.detectChanges();
     page.voice['active'] = true;
-    rpc.call.mockImplementation(async (method: string) => ({
-      success: method === 'voice:transcribe',
-      data:
-        method === 'voice:transcribe'
-          ? { ok: true, transcript: 'Summarize the result.' }
-          : null,
-    }));
-    await page.voice['onClip']({ audioBase64: 'AA==', mimeType: 'audio/wav' });
+    transcribeAs(rpc, 'Summarize the result.', false);
+    await page.voice['onClip'](clip);
+    expect(await page.voice.finishDraft()).toBe('sent');
     const reply = [
       'The change is ready. Review the summary below.',
       '```ts',
@@ -107,7 +106,8 @@ describe('Command Center voice loop integration', () => {
     ]);
     fixture.detectChanges();
     await Promise.resolve();
-    const spoken = rpc.call.mock.calls
+    const calls = rpc.call.mock.calls as unknown as [string, unknown][];
+    const spoken = calls
       .filter(([method]) => method === 'voice:synthesize')
       .map(([, request]) => JSON.stringify(request))
       .join(' ');

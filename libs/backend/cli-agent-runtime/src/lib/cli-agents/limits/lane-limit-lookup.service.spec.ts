@@ -118,12 +118,15 @@ describe('list-only CLI fallback and no-source CLIs', () => {
   });
 });
 describe('LaneLimitLookupService', () => {
-  it('uses empty synthetic evidence for the shared unknown Copilot owner', async () => {
+  it('reads the shared unknown Copilot owner through its synthetic key, never the shared key', async () => {
     const shared = copilotLaneOwner();
     const h = createHarness(async (target) => snapshot(target.ownerRef));
     h.rules.resolveOwnerForLane.mockResolvedValue(shared);
-    h.ledger.snapshotFor.mockImplementation(() => {
-      throw new Error('shared Copilot owner must not reach the ledger');
+    h.ledger.snapshotFor.mockImplementation((key) => {
+      if (key === shared.key) {
+        throw new Error('shared Copilot owner must not reach the ledger');
+      }
+      return undefined;
     });
 
     const results = await h.service.lookup([
@@ -136,7 +139,106 @@ describe('LaneLimitLookupService', () => {
       expect(result.owner?.key).not.toBe(shared.key);
       expect(result.state.state).toBe('unknown');
     }
-    expect(h.ledger.snapshotFor).not.toHaveBeenCalled();
+    expect(h.ledger.snapshotFor).toHaveBeenCalledTimes(2);
+    expect(h.ledger.snapshotFor).toHaveBeenCalledWith('copilot#unknown:no-usage-source');
+    expect(h.ledger.snapshotFor).not.toHaveBeenCalledWith(shared.key);
+  });
+
+  describe('U9: synthetic no-usage-source snapshots carry ledger evidence', () => {
+    const mark = (now: number) => ({
+      observedAt: now,
+      source: 'error-derived' as const,
+      resetsAt: now + 60_000,
+    });
+
+    it('grok with no owner: the ledger evidence under the synthetic key shows up', async () => {
+      const now = Date.now();
+      const h = createHarness(async (target) => snapshot(target.ownerRef));
+      h.ledger.snapshotFor.mockImplementation((key) =>
+        key === 'grok#unknown:no-usage-source'
+          ? { owner: owner('grok', 'unknown', 'x'), windows: [], ownerEvidence: [mark(now)] }
+          : undefined,
+      );
+
+      const [result] = await h.service.lookup([{ cli: 'grok' }]);
+
+      expect(h.snapshots.getOwnerSnapshot).not.toHaveBeenCalled();
+      expect(h.ledger.snapshotFor).toHaveBeenCalledWith('grok#unknown:no-usage-source');
+      expect(result.owner?.key).toBe('grok#unknown:no-usage-source');
+      expect(result.snapshot).toMatchObject({
+        status: 'no-usage-source',
+        windowSetEstablished: false,
+        ownerEvidence: [mark(now)],
+      });
+      expect(result.state.state).toBe('at-limit');
+    });
+
+    it('the shared Copilot placeholder: the ledger evidence under the synthetic key shows up', async () => {
+      const now = Date.now();
+      const h = createHarness(async (target) => snapshot(target.ownerRef));
+      h.rules.resolveOwnerForLane.mockResolvedValue(copilotLaneOwner());
+      h.ledger.snapshotFor.mockImplementation((key) =>
+        key === 'copilot#unknown:no-usage-source'
+          ? { owner: owner('copilot', 'unknown', 'x'), windows: [], ownerEvidence: [mark(now)] }
+          : undefined,
+      );
+
+      const [result] = await h.service.lookup([{ cli: 'copilot' }]);
+
+      expect(result.snapshot).toMatchObject({
+        status: 'no-usage-source',
+        ownerEvidence: [mark(now)],
+      });
+      expect(result.state.state).toBe('at-limit');
+    });
+
+    it.each(['cursor', 'pi'] as const)('%s with no owner reads its synthetic ledger key', async (cli) => {
+      const h = createHarness(async (target) => snapshot(target.ownerRef));
+
+      const [result] = await h.service.lookup([{ cli }]);
+
+      expect(h.ledger.snapshotFor).toHaveBeenCalledWith(`${cli}#unknown:no-usage-source`);
+      expect(result.snapshot).toMatchObject({
+        status: 'no-usage-source',
+        windows: [],
+        ownerEvidence: [],
+      });
+      expect(result.state.state).toBe('unknown');
+    });
+  });
+
+  describe('U8: refresh', () => {
+    it('forwards refresh:true to every snapshot read', async () => {
+      const h = createHarness(async (target) => snapshot(target.ownerRef));
+
+      await h.service.lookup(
+        [{ cli: 'codex' }, { cli: 'antigravity' }, { cli: 'opencode' }],
+        { refresh: true, allowCliFallback: true },
+      );
+
+      expect(h.snapshots.getOwnerSnapshot).toHaveBeenCalledTimes(3);
+      for (const [, options] of h.snapshots.getOwnerSnapshot.mock.calls) {
+        expect(options).toEqual({
+          signal: expect.any(AbortSignal),
+          allowCliFallback: true,
+          refresh: true,
+        });
+      }
+    });
+
+    it('forwards an explicit refresh:false and omits the key when not set', async () => {
+      const h = createHarness(async (target) => snapshot(target.ownerRef));
+
+      await h.service.lookup([{ cli: 'codex' }], { refresh: false });
+      expect(h.snapshots.getOwnerSnapshot).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ refresh: false }),
+      );
+
+      await h.service.lookup([{ cli: 'codex' }], { allowCliFallback: true });
+      const [, options] = h.snapshots.getOwnerSnapshot.mock.calls[1];
+      expect(options).not.toHaveProperty('refresh');
+    });
   });
 
   it('surfaces a no-meter mark only for the supplied, resolved or remembered owner', async () => {
@@ -602,10 +704,12 @@ describe('LaneLimitLookupService', () => {
       expect(options).not.toHaveProperty('refresh');
       expect(target).not.toHaveProperty('refresh');
     }
-    // The recorded-owner lane reads the ledger by key alone.
-    expect(ledger.snapshotFor).toHaveBeenCalledTimes(1);
+    // The recorded-owner lane and the Copilot synthetic owner read the
+    // ledger by key alone.
+    expect(ledger.snapshotFor).toHaveBeenCalledTimes(2);
     expect(ledger.snapshotFor).toHaveBeenCalledWith(CLAUDE_RUN.key);
-    expect(ledger.snapshotFor.mock.calls[0]).toHaveLength(1);
+    expect(ledger.snapshotFor).toHaveBeenCalledWith('copilot#unknown:no-usage-source');
+    for (const call of ledger.snapshotFor.mock.calls) expect(call).toHaveLength(1);
   });
 
   it('returns nothing for no rows', async () => {

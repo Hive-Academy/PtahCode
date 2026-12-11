@@ -67,7 +67,15 @@ export class CommandSessionStatsComponent {
     return typeof value === 'number' && Number.isFinite(value);
   });
   public readonly hasAgents = computed(() => agentCountOf(this.snapshot()) !== null);
-  public readonly hasDuration = computed(() => durationMsOf(this.snapshot()) !== null);
+  /**
+   * Renderer clock for the running root turn (ms), or null once the run settles.
+   * While set it wins over a snapshot, whose measured duration freezes between
+   * pulses; after settlement the measured total shows.
+   */
+  public readonly liveDurationMs = input<number | null>(null);
+  public readonly hasDuration = computed(
+    () => this.liveDurationMs() !== null || durationMsOf(this.snapshot()) !== null,
+  );
   public readonly cost = computed(() => {
     const s = this.snapshot();
     const subtotal = knownSubtotalOf(s);
@@ -86,7 +94,7 @@ export class CommandSessionStatsComponent {
     return value === null ? '—' : value.toString();
   });
   public readonly duration = computed(() => {
-    const value = durationMsOf(this.snapshot());
+    const value = this.liveDurationMs() ?? durationMsOf(this.snapshot());
     return value === null ? '—' : formatDuration(value);
   });
 }

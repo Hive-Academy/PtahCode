@@ -104,8 +104,19 @@ export interface LaneLimitLookupOptions {
   /** Per-lookup deadline; {@link LIMIT_LOOKUP_DEADLINE_MS} by default. */
   readonly deadlineMs?: number;
   readonly allowCliFallback?: boolean;
+  /**
+   * Skip the plan-usage reader caches for every read in this lookup. Only
+   * forwarded when set; readers keep their own pacing and breakers.
+   */
+  readonly refresh?: boolean;
   /** Ends the lookup early; lanes still waiting become `failed`. */
   readonly signal?: AbortSignal;
+}
+
+/** What `readLane` forwards to the snapshot read, besides the signal. */
+interface LaneReadOptions {
+  readonly allowCliFallback: boolean;
+  readonly refresh?: boolean;
 }
 
 /**
@@ -205,7 +216,10 @@ export class LaneLimitLookupService {
     });
     try {
       return await Promise.race([
-        this.readLane(row, controller.signal, options.allowCliFallback === true),
+        this.readLane(row, controller.signal, {
+          allowCliFallback: options.allowCliFallback === true,
+          ...(options.refresh !== undefined && { refresh: options.refresh }),
+        }),
         deadline,
         cancelled,
       ]);
@@ -220,7 +234,7 @@ export class LaneLimitLookupService {
   private async readLane(
     row: LaneLimitLookupRow,
     signal: AbortSignal,
-    allowCliFallback: boolean,
+    readOptions: LaneReadOptions,
   ): Promise<LaneOutcome> {
     try {
       const noUsageSource = NO_USAGE_SOURCE_CLIS.has(row.cli);
@@ -234,17 +248,13 @@ export class LaneLimitLookupService {
           identityKind: 'unknown',
           label: `${row.cli} account`,
         };
+        // Nothing to read, but the ledger may still hold evidence recorded
+        // under this synthetic key (U9).
         return {
           kind: 'read',
           read: {
             owner: synthetic,
-            snapshot: {
-              owner: synthetic,
-              status: NO_USAGE_SOURCE.status,
-              windowSetEstablished: false,
-              windows: [],
-              ownerEvidence: [],
-            },
+            snapshot: snapshotWithoutRead(synthetic, NO_USAGE_SOURCE, this.ledger),
           },
         };
       }
@@ -259,7 +269,7 @@ export class LaneLimitLookupService {
       if (!plan) return { kind: 'read', read: { owner } };
       const snapshot =
         plan.kind === 'read'
-          ? await this.snapshots.getOwnerSnapshot(plan.target, { signal, allowCliFallback })
+          ? await this.snapshots.getOwnerSnapshot(plan.target, { signal, ...readOptions })
           : snapshotWithoutRead(owner, plan, this.ledger);
       return { kind: 'read', read: { owner, snapshot } };
     } catch (error: unknown) {

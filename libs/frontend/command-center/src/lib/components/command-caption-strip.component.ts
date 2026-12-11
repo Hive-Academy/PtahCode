@@ -9,6 +9,7 @@ import {
   signal,
   untracked,
 } from '@angular/core';
+import { PtahBadgeDirective } from '@ptah-extension/ui';
 import type {
   CommandCaption,
   CommandCaptionExit,
@@ -16,7 +17,7 @@ import type {
 
 /** Longest caption text shown; longer sentences show their latest words. */
 export const CAPTION_MAX_CHARS = 140;
-/** Above this length the line likely wraps, so the strip drops its pill shape and adds a speaker eyebrow. */
+/** Above this length the sentence likely wraps, so the strip adds a speaker eyebrow. */
 const CAPTION_ONE_LINE_CHARS = 72;
 const FADE_OUT_MS = 400;
 const CUT_OUT_MS = 120;
@@ -37,52 +38,46 @@ export function captionTail(text: string, max = CAPTION_MAX_CHARS): string {
 }
 
 /**
- * Stage caption: the sentence Ptah is speaking, or what the user said. The
- * strip itself is visual (`aria-hidden`); a separate polite status region
+ * Dock caption: the sentence Ptah is speaking, or what the user said, in the
+ * dock's left column beside the orb (dock spec §2.1). It flows in the column,
+ * takes its alignment from it and clamps to two lines. The strip itself is visual (`aria-hidden`); a separate polite status region
  * announces only finished agent sentences and the user's final transcript.
  */
 @Component({
   selector: 'ptah-command-caption-strip',
   standalone: true,
+  imports: [PtahBadgeDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'caption-host' },
   styles: `
     :host {
-      position: absolute;
-      left: 50%;
-      bottom: 20px;
-      z-index: 10;
-      width: min(720px, calc(100% - 40px));
-      transform: translateX(-50%);
+      display: block;
+      min-width: 0;
+      text-align: inherit;
       pointer-events: none;
-      display: flex;
-      justify-content: center;
-    }
-    @container (max-width: 480px) {
-      :host { bottom: 12px; width: calc(100% - 24px); }
     }
     .caption-strip {
       max-width: 100%;
-      padding: 8px 16px;
-      border-radius: var(--glass-radius-inner, 14px);
       opacity: 1;
       animation: caption-in 120ms ease-out;
       transition: opacity 400ms ease-out;
     }
-    .caption-strip.single { border-radius: 9999px; }
     .caption-strip.leaving { opacity: 0; }
     .caption-strip.cut { transition-duration: 120ms; }
-    .caption-line { min-height: 24px; animation: caption-in 160ms ease-out; }
+    .caption-line { animation: caption-in 160ms ease-out; }
     .caption-text {
       display: -webkit-box;
       -webkit-box-orient: vertical;
       -webkit-line-clamp: 2;
       overflow: hidden;
+      overflow-wrap: anywhere;
+      font-size: 14px;
+      line-height: 20px;
     }
-    .caption-text.agent { font-size: 16px; line-height: 24px; font-weight: 500; }
-    .caption-text.user, .caption-text.status { font-size: 14px; line-height: 20px; -webkit-line-clamp: 1; }
+    .caption-text.agent { font-weight: 500; }
+    .caption-text.status { -webkit-line-clamp: 1; }
     .eyebrow { font-size: 10px; line-height: 14px; }
-    :host-context([data-glass='on']) .caption-strip { border-color: transparent; }
+    .held-badge { margin-bottom: 4px; }
     .caption-strip.reduced,
     .caption-strip.reduced .caption-line { animation: none; transition: none; }
     @media (prefers-reduced-motion: reduce) {
@@ -93,11 +88,9 @@ export function captionTail(text: string, max = CAPTION_MAX_CHARS): string {
   template: `
     @if (shown(); as line) {
       <div
-        class="caption-strip border border-base-300 bg-base-200 text-base-content"
-        data-glass-surface="plate"
+        class="caption-strip text-base-content"
         data-testid="caption-strip"
         aria-hidden="true"
-        [class.single]="!multiline()"
         [class.leaving]="leaving()"
         [class.cut]="exit() === 'cut'"
         [class.reduced]="reducedMotion()"
@@ -108,14 +101,24 @@ export function captionTail(text: string, max = CAPTION_MAX_CHARS): string {
               <p
                 class="eyebrow font-semibold uppercase tracking-widest"
                 [class.text-state-need]="item.role === 'agent'"
-                [class.text-base-content-muted]="item.role === 'user'"
+                [class.text-base-content-muted]="item.role !== 'agent'"
               >
-                {{ item.role === 'agent' ? 'Ptah' : 'You' }}
+                {{ item.role === 'user' ? 'You' : 'Ptah' }}
               </p>
+            }
+            @if (item.role === 'held') {
+              <span
+                ptahBadge
+                appearance="outline"
+                class="held-badge"
+                data-testid="caption-held-badge"
+                >Held</span
+              >
             }
             <p
               class="caption-text"
-              [class.agent]="item.role === 'agent'"
+              [class.agent]="item.role === 'agent' || item.role === 'held'"
+              [class.held]="item.role === 'held'"
               [class.user]="item.role === 'user'"
               [class.status]="item.role === 'status'"
               [class.text-base-content-muted]="item.role !== 'agent'"
@@ -141,6 +144,12 @@ export class CommandCaptionStripComponent {
   public readonly caption = input<CommandCaption | null>(null);
   public readonly exit = input<CommandCaptionExit>('fade');
   public readonly reducedMotion = input(false);
+  /**
+   * True while the microphone captures. A screen reader speaking through the
+   * speakers would be transcribed into the draft, so announcements wait in the
+   * queue and play once the mic closes.
+   */
+  public readonly micOpen = input(false);
 
   protected readonly shown = signal<CommandCaption | null>(null);
   protected readonly leaving = signal(false);
@@ -167,6 +176,17 @@ export class CommandCaptionStripComponent {
     effect(() => {
       const caption = this.caption();
       untracked(() => this.scheduleAnnouncement(caption));
+    });
+    effect(() => {
+      const open = this.micOpen();
+      untracked(() => {
+        if (
+          !open &&
+          this.announceTimer === null &&
+          this.pendingAnnouncements.length > 0
+        )
+          this.scheduleFlush();
+      });
     });
     inject(DestroyRef).onDestroy(() => {
       this.clearLeaveTimer();
@@ -216,12 +236,14 @@ export class CommandCaptionStripComponent {
   }
 
   /**
-   * Status hints and repeats are never announced; partial words never reach the
-   * store. Each finished line waits in order, so short consecutive sentences are
-   * all announced instead of the later one cancelling the earlier.
+   * Status hints, held sentences and repeats are never announced; partial words
+   * never reach the store. A held sentence is announced when it plays as an
+   * agent line. Each finished line waits in order, so short consecutive
+   * sentences are all announced instead of the later one cancelling the earlier.
    */
   private scheduleAnnouncement(caption: CommandCaption | null): void {
-    if (!caption || caption.role === 'status') return;
+    if (!caption || caption.role === 'status' || caption.role === 'held')
+      return;
     if (caption.seq === this.lastQueuedSeq) return;
     this.lastQueuedSeq = caption.seq;
     this.pendingAnnouncements.push(
@@ -234,9 +256,11 @@ export class CommandCaptionStripComponent {
     if (this.announceTimer === null) this.scheduleFlush();
   }
 
+  /** While the mic is open the queue is kept; the micOpen effect restarts it. */
   private scheduleFlush(): void {
     this.announceTimer = setTimeout(() => {
       this.announceTimer = null;
+      if (this.micOpen()) return;
       const next = this.pendingAnnouncements.shift();
       if (next !== undefined) this.announce(next);
       if (this.pendingAnnouncements.length > 0) this.scheduleFlush();

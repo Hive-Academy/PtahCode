@@ -1,3 +1,4 @@
+import 'reflect-metadata';
 import { createReadStream } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';

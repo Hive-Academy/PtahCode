@@ -36,6 +36,8 @@ import {
   mcpAckCallerAgentId,
   mcpControlActor,
 } from './agent-message-control-actor';
+import { runLaneUsage } from '../mcp-core/tools/lane-usage.handler';
+import { attachLaneEvidence } from './agent-limit-evidence';
 import {
   getCallerAgentId,
   getCallerBinding,
@@ -52,6 +54,7 @@ import {
   type AgentReportDelivery,
   type AgentReportInput,
   type CliDetectionService,
+  type LaneLimitLookupOptions,
   type LaneLimitLookupService,
   type SdkHandle,
   type SpawnAdmission,
@@ -62,6 +65,7 @@ import type {
   AgentMessageSender,
   AgentRoleDefinition,
   CliAdapterManifest,
+  LaneOutcomeReader,
   EffectiveLanePolicy,
   CliDetectionResult,
   ProviderAccountSelection,
@@ -242,6 +246,17 @@ export interface AgentNamespaceDependencies {
   /** Lazy getter for workspace root path. Called at spawn time to get the current workspace root. */
   getWorkspaceRoot: () => string;
   /**
+   * The call's workspace root with no fallback, for scoping local limit
+   * evidence (TASK_2026_2405 follow-up): `undefined` on an unscoped read,
+   * unlike {@link getWorkspaceRoot}'s `os.homedir()` fallback, which would
+   * otherwise hide every stop record's real `workspaceKey`. A host that
+   * never wires this keeps today's unscoped behaviour (no filtering),
+   * rather than reusing `getWorkspaceRoot`'s fallback.
+   */
+  getScopedWorkspaceRoot?: () => string | undefined;
+  /** Reads `agentOrchestration.laneHealthBreaker`; default on when omitted. */
+  isHealthBreakerEnabled?: () => boolean;
+  /**
    * Returns the capped project guidance from enhanced prompts (async). Called
    * at spawn time for system-CLI lanes, which receive this and never the full
    * generated system prompt (TASK_2026_597, R3.4). Ptah CLI lanes read their
@@ -296,9 +311,19 @@ export interface AgentNamespaceDependencies {
   listAgentRoles?: (workspaceRoot: string) => Promise<string[]>;
   /** Optional plan-limit enrichment supplied by cli-agent-runtime. */
   getLaneLimits?: Pick<LaneLimitLookupService, 'lookup'>['lookup'];
+  /**
+   * Lazy outcome reader for `limits(..., { includeLocalEvidence })`
+   * (TASK_2026_2405). Resolved per call; `undefined` when no outcome store
+   * is registered, which marks the evidence unavailable.
+   */
+  getLaneOutcomeReader?: () =>
+    | Pick<LaneOutcomeReader, 'recentOutcomes'>
+    | undefined;
   /** Receives the one-line WARN for a spawn field this layer drops or a lane ignores. */
   logger: {
     warn(message: string, metadata?: Record<string, unknown>): void;
+    /** Evidence-read failures (error name only). */
+    debug?(message: string, metadata?: Record<string, unknown>): void;
   };
 }
 
@@ -448,6 +473,8 @@ export function buildAgentNamespace(
     agentProcessManager,
     cliDetectionService,
     getWorkspaceRoot,
+    getScopedWorkspaceRoot,
+    isHealthBreakerEnabled,
     getProjectGuidance,
     getPluginPaths,
     getPtahCliRegistry,
@@ -461,11 +488,37 @@ export function buildAgentNamespace(
     resolveAgentRole,
     listAgentRoles,
     getLaneLimits,
+    getLaneOutcomeReader,
     logger,
   } = deps;
 
   const resolveCallerParentId = (rawCallerId: string) =>
     resolveSessionId?.(rawCallerId) ?? rawCallerId;
+
+  /** The wired lookup; a throw gives one explicit `unknown` per row. */
+  const lookupLaneLimits = async (
+    lookup: NonNullable<typeof getLaneLimits>,
+    rows: readonly CliDetectionResult[],
+    options: LaneLimitLookupOptions | undefined,
+  ) => {
+    try {
+      return await lookup(rows, options);
+    } catch {
+      // Limit lookup is enrichment only. Preserve each lane's ownership
+      // boundary and make a failed lookup explicitly unknown.
+      const now = Date.now();
+      return rows.map((row) => ({
+        row,
+        lookup: 'failed' as const,
+        state: classifyLaneState(undefined, {
+          now,
+          nearLimitPercent: NEAR_LIMIT_PERCENT,
+          freshnessMs: FRESHNESS_MS,
+          lookupFailure: 'failed' as const,
+        }),
+      }));
+    }
+  };
 
   const executeNamespaceSpawn = async (
     request: UntypedSpawnRequest,
@@ -852,7 +905,7 @@ export function buildAgentNamespace(
       }
     };
 
-  return {
+  const namespace: AgentNamespace = {
     resolveCallerParentId,
     hasConfiguredSpawnLane: async (ptahCliId, signal) => {
       const registry = getPtahCliRegistry?.();
@@ -1100,23 +1153,43 @@ export function buildAgentNamespace(
 
     limits: async (rows, options) => {
       if (!getLaneLimits) return undefined;
-      try {
-        return await getLaneLimits(rows, options);
-      } catch {
-        // Limit lookup is enrichment only. Preserve each lane's ownership
-        // boundary and make a failed lookup explicitly unknown.
-        const now = Date.now();
-        return rows.map((row) => ({
-          row,
-          lookup: 'failed' as const,
-          state: classifyLaneState(undefined, {
-            now,
-            nearLimitPercent: NEAR_LIMIT_PERCENT,
-            freshnessMs: FRESHNESS_MS,
-            lookupFailure: 'failed' as const,
-          }),
-        }));
-      }
+      // The evidence keys are this namespace's own; the lookup never sees
+      // them, so a call without them reaches it exactly as before.
+      const {
+        includeLocalEvidence,
+        recentWindowMs,
+        ...lookupOptions
+      } = options ?? {};
+      const results = await lookupLaneLimits(
+        getLaneLimits,
+        rows,
+        options === undefined ? undefined : lookupOptions,
+      );
+      if (!includeLocalEvidence) return results;
+      return attachLaneEvidence(
+        results,
+        {
+          getOutcomeReader: getLaneOutcomeReader,
+          listAgentRecords: () => {
+            const records = agentProcessManager.getStatus();
+            return Array.isArray(records) ? records : [records];
+          },
+          // Scopes stop-record evidence to this call's workspace, the same
+          // root the outcome reader uses, so another workspace's stop never
+          // feeds this lane's verdict (PR #1680 round-5 follow-up). Unlike
+          // `getWorkspaceRoot()`, this has no `os.homedir()` fallback: an
+          // unscoped call (nothing resolves) must stay unscoped here too,
+          // not start matching stops against a home directory nothing is
+          // ever stamped with.
+          workspaceRoot: getScopedWorkspaceRoot?.(),
+          logger,
+        },
+        {
+          now: Date.now(),
+          windowMs: recentWindowMs,
+          healthBreakerEnabled: isHealthBreakerEnabled?.() ?? true,
+        },
+      );
     },
 
     listRoles: async () => {
@@ -1168,5 +1241,10 @@ export function buildAgentNamespace(
 
     waitForAgents: async (agentIds, mode, timeoutMs, signal) =>
       agentProcessManager.waitForAgents(agentIds, mode, timeoutMs, signal),
+
+    // The `ptah_lane_usage` report as an object (TASK_2026_2405, U12): the
+    // same parse, match, lookup and render as the MCP tool.
+    usage: (args) => runLaneUsage(args, namespace),
   };
+  return namespace;
 }

@@ -11,6 +11,7 @@ export {
   registerStateStorageAdapters,
 } from './di/register-storage-shims';
 export type { ExtensionContextShimPaths } from './di/register-storage-shims';
+export { registerLaneSpendServices } from './di/register-lane-spend';
 export { Logger } from './logging';
 export type { LogLevel, LogContext, LogEntry } from './logging';
 export { DegradationReporter, MAX_TRACKED_DEGRADATION_CODES } from './logging';
@@ -95,6 +96,10 @@ export { SentryTracerAdapter } from './services/sentry-tracer.adapter';
 export { NoopTracer } from './services/noop-tracer';
 export { NullSessionAttachmentGuard } from './services/null-session-attachment-guard';
 export { GitInfoService } from './services/git-info.service';
+export {
+  knownWorktreeOwner, isWorktreeBeingRemoved, worktreeRemovalEpoch,
+  rememberOpenedTaskWorktree, rememberRemovedTaskWorktree, rememberWorktreeListing,
+} from './utils/worktree-registration';
 export type { CommonDirRead, WorktreeListRead } from './services/git/git-probe-outcome';
 export {
   addManagedWorktree,
@@ -103,7 +108,10 @@ export {
   removeManagedWorktree,
   unlinkWorktreeNodeModules,
 } from './utils/worktree-node-modules';
-export type { WorktreeNodeModulesState } from './utils/worktree-node-modules';
+export type {
+  AddManagedWorktreeOptions,
+  WorktreeNodeModulesState,
+} from './utils/worktree-node-modules';
 export {
   clearPendingWorktreeCheckout,
   isManagedCheckoutComplete,

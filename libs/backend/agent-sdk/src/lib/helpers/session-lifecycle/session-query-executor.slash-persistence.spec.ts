@@ -223,7 +223,7 @@ function makeHarness(): Harness {
     moduleLoader,
     queryOptionsBuilder,
     messageFactory,
-    {} as AuthEnv,
+    (): AuthEnv => ({}),
     queryRunner,
   );
 

@@ -12,6 +12,7 @@ import {
   type TaskEndRunStatus,
   type TaskEndStepKind,
   type TaskEndStepOutcome,
+  type TaskEndStoredNoRunReason,
   type TaskStatus,
 } from '@ptah-extension/shared';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
@@ -120,12 +121,15 @@ const closeOutIdentitySchema = z.object({
   repoId: z.string().min(1), taskId: z.string().min(1),
   prNumber: z.number().int().positive(), prUrl: z.string().url(),
   mainRoot: z.string().min(1), worktreePath: z.string().min(1),
-  branch: z.string().min(1),
+  branch: z.string().min(1), linked: z.boolean(),
 });
-const closeOutRunRow = closeOutIdentitySchema.extend({
-  runId: z.string().min(1),
-  conflictJson: z.string().nullable(),
-});
+const closeOutRunRow = closeOutIdentitySchema
+  .omit({ linked: true })
+  .extend({
+    runId: z.string().min(1),
+    conflictJson: z.string().nullable(),
+    linked: z.number().int().min(0).max(1).transform((value) => value === 1),
+  });
 const closeOutConflictSchema = z.object({
   fields: z.array(z.object({
     field: z.enum(['prUrl', 'mainRoot']),
@@ -136,7 +140,7 @@ const closeOutConflictSchema = z.object({
 });
 const CLOSE_OUT_RUN_COLUMNS = `run_id AS runId, repo_id AS repoId,
   task_id AS taskId, pr_number AS prNumber, pr_url AS prUrl, main_root AS mainRoot,
-  worktree_path AS worktreePath, branch, identity_conflict AS conflictJson`;
+  worktree_path AS worktreePath, branch, identity_conflict AS conflictJson, linked`;
 const closeOutStepRow = z.object({
   step: z.enum(['memory', 'learning', 'worktree', 'branch']),
   state: z.enum(['pending', 'running', 'ok', 'failed', 'refused', 'skipped']),
@@ -184,10 +188,10 @@ export class SqliteTaskEndStore implements ITaskEndStore, ITaskCloseOutStore {
       const runId = ulid();
       this.db.prepare(`INSERT OR IGNORE INTO task_close_out_runs
         (run_id, repo_id, task_id, pr_number, pr_url, main_root,
-         worktree_path, branch, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+         worktree_path, branch, linked, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(runId, value.repoId, value.taskId, value.prNumber, value.prUrl,
-          value.mainRoot, value.worktreePath, value.branch, now, now);
+          value.mainRoot, value.worktreePath, value.branch, value.linked ? 1 : 0, now, now);
       const row = closeOutRunRow.parse(this.db.prepare(`SELECT ${CLOSE_OUT_RUN_COLUMNS}
         FROM task_close_out_runs
         WHERE repo_id = ? AND task_id = ? AND pr_number = ?`)
@@ -206,6 +210,7 @@ export class SqliteTaskEndStore implements ITaskEndStore, ITaskCloseOutStore {
         this.db.prepare(`UPDATE task_close_out_runs SET identity_conflict = ?, updated_at = ?
           WHERE run_id = ?`).run(JSON.stringify(conflict), now, row.runId);
       } else if (
+        value.linked &&
         normalizeWorkspaceRoot(row.worktreePath) === storedRoot &&
         normalizeWorkspaceRoot(value.worktreePath) !== incomingRoot &&
         value.branch.trim() !== ''
@@ -669,6 +674,13 @@ export class SqliteTaskEndStore implements ITaskEndStore, ITaskCloseOutStore {
 
   // --- Journal internals ---------------------------------------------------
 
+  /** One-row form of {@link mergedTaskIds} membership. */
+  private hasCloseOutRecord(repoId: string, taskId: string): boolean {
+    return this.db.prepare(
+      `SELECT 1 FROM task_close_out_runs WHERE repo_id = ? AND task_id = ? LIMIT 1`,
+    ).get(repoId, taskId) !== undefined;
+  }
+
   private journalInTransaction(
     observation: TaskEndObservation,
     policy: TaskEndRunPolicy,
@@ -690,6 +702,17 @@ export class SqliteTaskEndStore implements ITaskEndStore, ITaskCloseOutStore {
     }
 
     if (!terminal) {
+      // Upgrade reversion guard (TASK_2026_2412 D21): journals written before
+      // D4 hold the overlay's effective `done` for close-out-merged tasks whose
+      // carrier still says `in_review`. The close-out record is the durable
+      // fact that the episode ended; a carrier that has not caught up is not a
+      // reopening, so no journal write, no transition, no run cancellation.
+      if (wasTerminal && this.hasCloseOutRecord(repoId, taskId)) {
+        return {
+          kind: 'duplicate',
+          dedupeKey: { repoId, taskId, episode: current.episode },
+        };
+      }
       this.writeJournal(repoId, taskId, status, current?.episode ?? 0, now);
       if (current === null || !wasTerminal) {
         return {
@@ -732,7 +755,14 @@ export class SqliteTaskEndStore implements ITaskEndStore, ITaskCloseOutStore {
     const episode = (current?.episode ?? 0) + 1;
     const fromStatus = current?.last_status ?? null;
     this.writeJournal(repoId, taskId, status, episode, now);
-    const noRunReason = policy.hookEnabled ? null : 'hook-disabled';
+    // A retirement-marked terminal entry never starts a run (X1): the reason
+    // outranks `hook-disabled` because it explains the suppression even when
+    // the hook is enabled. The 0094 CHECK admits it.
+    const noRunReason: TaskEndStoredNoRunReason | null = observation.retired === true
+      ? 'retired'
+      : policy.hookEnabled
+        ? null
+        : 'hook-disabled';
     const transitionId = this.insertTransition(
       {
         repoId,

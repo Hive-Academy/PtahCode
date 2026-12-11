@@ -12,6 +12,13 @@ describe('Antigravity model pools', () => {
     ['other/gemini-3-pro', undefined],
     ['openai/claude-sonnet-4-6', undefined],
     ['claudette', undefined],
+    // Forms a live Antigravity session carries (TASK_2026_2402 V1).
+    ['gemini-4-hydrogen-low', 'antigravity/gemini'],
+    ['Gemini 4 Hydrogen (Low)', 'antigravity/gemini'],
+    ['antigravity/gemini-4-hydrogen-low', 'antigravity/gemini'],
+    ['Claude Sonnet 4.6 (Thinking)', 'antigravity/claude-gpt'],
+    ['GPT 5.4', 'antigravity/claude-gpt'],
+    ['Geminix 1', undefined],
   ])('resolves %s to %s', (id, pool) => {
     expect(modelPoolKeyForModel('antigravity', id)).toBe(pool);
   });

@@ -147,6 +147,7 @@ import { LANE_PLAN_MODE_INSTRUCTION } from './lane-reporting-contract';
 const PLAN_SUFFIX = `\n\n${LANE_PLAN_MODE_INSTRUCTION}`;
 import type {
   CliAdapter,
+  CliCommandOptions,
   SdkHandle,
 } from './cli-adapters/cli-adapter.interface';
 import { LaneTurnInputRefusal, LaneTurnSettingRefusal } from './cli-adapters/cli-adapter.interface';
@@ -631,9 +632,9 @@ describe('AgentProcessManager - SDK Execution Path', () => {
   describe('lane admission seams (P4)', () => {
     const SESSION_ID = 'budget-session';
     const PAUSE_NOTICE: AgentActionNotice = {
-      actor: 'ptah-budget',
+      actor: 'ptah-watchdog',
       action: 'paused',
-      reason: 'repeat-call',
+      reason: 'lane-inactive',
       nextStep: 'review-live-agent',
     };
     type ManagerInternals = {
@@ -641,7 +642,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
       publishLaneNotice(
         agentId: string,
-        source: 'repeat',
+        source: 'inactivity',
         notice: AgentActionNotice,
       ): boolean;
       budgetTelemetry: {
@@ -764,13 +765,13 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(manager.laneToolGateFor(agentId)()).toBeUndefined();
     });
 
-    it.each(['repeat', 'inactivity'] as const)(
+    it.each(['budget', 'inactivity'] as const)(
       'refuses adapter and registry resume while the matching live owner is paused by %s',
       async (source) => {
         const tracked = restoreBudgetLane(0);
         tracked.info = { ...tracked.info, status: 'running' };
-        const notice: AgentActionNotice = source === 'repeat'
-          ? { actor: 'ptah-budget', action: 'paused', reason: 'repeat-call', unit: 'calls',
+        const notice: AgentActionNotice = source === 'budget'
+          ? { actor: 'ptah-budget', action: 'paused', reason: 'weighted-budget', unit: 'tokens',
             nextStep: 'review-live-agent', measured: 6, limit: 3 }
           : { actor: 'ptah-watchdog', action: 'paused', reason: 'lane-inactive', unit: 'milliseconds',
             nextStep: 'review-live-agent', measured: 2_000, limit: 2_000 };
@@ -881,7 +882,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         task: 'Continue', cli: 'ptah-cli', resumeSessionId: SESSION_ID,
       });
       expect(prepared.resumeSessionId).toBeUndefined();
-      announceLaneNotice(tracked, 'repeat', PAUSE_NOTICE);
+      announceLaneNotice(tracked, 'inactivity', PAUSE_NOTICE);
       expect(prepared.checkResumeOwner).toThrow(/Ptah .*Resume is refused/);
     });
 
@@ -892,7 +893,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       manager.events.on('agent:action-notice', announced);
       laneCompletion.notifyActionNotice.mockResolvedValueOnce('failed').mockResolvedValueOnce('queued');
 
-      internals().publishLaneNotice('budget-lane', 'repeat', PAUSE_NOTICE);
+      internals().publishLaneNotice('budget-lane', 'inactivity', PAUSE_NOTICE);
       await jest.advanceTimersByTimeAsync(4999);
       expect(laneCompletion.notifyActionNotice).toHaveBeenCalledTimes(1);
       await jest.advanceTimersByTimeAsync(1);
@@ -906,7 +907,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     it('cancels pending parent retries on dispose', async () => {
       restoreBudgetLane(0);
       laneCompletion.notifyActionNotice.mockResolvedValueOnce('failed');
-      internals().publishLaneNotice('budget-lane', 'repeat', PAUSE_NOTICE);
+      internals().publishLaneNotice('budget-lane', 'inactivity', PAUSE_NOTICE);
       await Promise.resolve();
 
       await manager.disposeAll();
@@ -918,17 +919,17 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       const tracked = restoreBudgetLane(0);
       const gate = manager.laneToolGateFor('budget-lane');
       expect(gate()).toBeUndefined();
-      announceLaneNotice(tracked, 'repeat', PAUSE_NOTICE);
+      announceLaneNotice(tracked, 'inactivity', PAUSE_NOTICE);
       expect(gate()).toEqual(PAUSE_NOTICE);
-      clearLaneAdmission(tracked, 'repeat');
+      clearLaneAdmission(tracked, 'inactivity');
       expect(gate()).toBeUndefined();
       expect(manager.laneToolGateFor('unknown-lane')()).toBeUndefined();
     });
 
     it('notifies the parent once per notice', () => {
       const tracked = restoreBudgetLane(0);
-      internals().publishLaneNotice('budget-lane', 'repeat', PAUSE_NOTICE);
-      internals().publishLaneNotice('budget-lane', 'repeat', PAUSE_NOTICE);
+      internals().publishLaneNotice('budget-lane', 'inactivity', PAUSE_NOTICE);
+      internals().publishLaneNotice('budget-lane', 'inactivity', PAUSE_NOTICE);
       expect(laneCompletion.notifyActionNotice).toHaveBeenCalledTimes(1);
       expect(laneCompletion.notifyActionNotice).toHaveBeenCalledWith(
         tracked.info,
@@ -970,15 +971,15 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
     it('keeps the monitor and trigger in the pause text of a lane without a tool gate', () => {
       restoreBudgetLane(0);
-      internals().publishLaneNotice('budget-lane', 'repeat', {
+      internals().publishLaneNotice('budget-lane', 'inactivity', {
         ...PAUSE_NOTICE,
-        measured: 7,
-        limit: 6,
-        unit: 'calls',
+        measured: 7_200_000,
+        limit: 7_200_000,
+        unit: 'milliseconds',
       });
       const text = laneCompletion.notifyActionNotice.mock.calls[0][2] as string;
       expect(text).toContain(
-        'Ptah budget monitor paused new work for budget-lane because the same tool call repeated 7 times in one turn.',
+        'Ptah watchdog paused new work for budget-lane because the lane produced no output for 120 minutes.',
       );
       expect(text).toContain('This CLI has no verified tool gate');
       expect(text).not.toContain('no verified tool gate is available');
@@ -990,7 +991,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         new Error('parent gone'),
       );
       expect(() =>
-        internals().publishLaneNotice('budget-lane', 'repeat', PAUSE_NOTICE),
+        internals().publishLaneNotice('budget-lane', 'inactivity', PAUSE_NOTICE),
       ).not.toThrow();
       await Promise.resolve();
       await Promise.resolve();
@@ -1240,13 +1241,18 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       let resolveHandle!: (handle: SdkHandle) => void;
       let reachedSdk!: () => void;
       const sdkStarted = new Promise<void>((resolve) => { reachedSdk = resolve; });
-      sdkAdapter.runSdk.mockImplementationOnce(() => {
+      let startupSignal: AbortSignal | undefined;
+      sdkAdapter.runSdk.mockImplementationOnce((options: CliCommandOptions) => {
+        startupSignal = options.startupSignal;
         reachedSdk();
         return new Promise<SdkHandle>((resolve) => { resolveHandle = resolve; });
       });
       const execution = manager.executeSpawn(ticket, request);
       await sdkStarted;
+      expect(startupSignal?.aborted).toBe(false);
       await manager.stop(ticket.agentId);
+      // The adapter can cancel its startup waits before it returns a handle.
+      expect(startupSignal?.aborted).toBe(true);
       sdkControls.resolve(0);
       resolveHandle(sdkControls.handle);
       await expect(execution).rejects.toThrow('stopped');
@@ -4909,7 +4915,7 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     const antigravityAccount = owner('antigravity', 'account');
 
     const spawnLane = async (
-      cli: 'codex' | 'copilot' | 'antigravity' | 'opencode' | 'grok' | 'ptah-cli',
+      cli: 'codex' | 'copilot' | 'antigravity' | 'opencode' | 'grok' | 'kimi' | 'ptah-cli',
       model?: string,
     ): Promise<string> =>
       (
@@ -5161,6 +5167,116 @@ describe('AgentProcessManager - SDK Execution Path', () => {
         stopReason: 'usage-limit',
       });
       expect(manager.findAgentInfo(agentId)?.stopResetAt).toBeUndefined();
+    });
+
+    it('marks a Kimi 5-hour quota failure as usage-limit on the five-hour window', async () => {
+      const kimiStore = owner('kimi', 'cli-store');
+      laneOwners.ownerForLane.mockReturnValue(kimiStore);
+      let emit: ((segment: CliOutputSegment) => void) | undefined;
+      Object.assign(sdkControls.handle, {
+        onSegment: (cb: (segment: CliOutputSegment) => void) => { emit = cb; },
+      });
+      const agentId = await spawnLane('kimi');
+
+      // The error segment the ACP runtime emits from the failed wire turn.
+      emit?.({
+        type: 'error',
+        content:
+          "429 You've reached your 5-hour usage limit. Your quota will reset when the current 5-hour window ends.",
+      });
+      sdkControls.resolve(1);
+      await settle();
+
+      expect(manager.getStatus(agentId)).toMatchObject({
+        status: 'failed',
+        failureKind: 'quota',
+        stopReason: 'usage-limit',
+        stopWindowKind: 'five_hour',
+        stopResetAt: undefined,
+      });
+      expect(planLimits.recordWindowEvidence).toHaveBeenCalledWith(
+        kimiStore,
+        expect.objectContaining({
+          key: 'five_hour',
+          kind: 'five_hour',
+          exhaustion: expect.objectContaining({ source: 'error-derived' }),
+        }),
+      );
+      expect(laneCompletion.signal.mock.calls[0][0]).toMatchObject({
+        failureKind: 'quota',
+        stopReason: 'usage-limit',
+      });
+    });
+
+    it('leaves a Kimi turn failure without quota wording a plain failure', async () => {
+      laneOwners.ownerForLane.mockReturnValue(owner('kimi', 'cli-store'));
+      const agentId = await spawnLane('kimi');
+
+      sdkControls.emitOutput('Error: connection reset by peer\n');
+      sdkControls.resolve(1);
+      await settle();
+
+      expect(manager.getStatus(agentId)).toMatchObject({
+        status: 'failed',
+        failureKind: undefined,
+        stopReason: undefined,
+      });
+      expect(planLimits.recordWindowEvidence).not.toHaveBeenCalled();
+      expect(planLimits.recordOwnerEvidence).not.toHaveBeenCalled();
+    });
+
+    it('marks an exit-zero structured quota stop without a wording match as quota (Grok caveat)', async () => {
+      let emit: ((segment: CliOutputSegment) => void) | undefined;
+      Object.assign(sdkControls.handle, {
+        onSegment: (cb: (segment: CliOutputSegment) => void) => { emit = cb; },
+      });
+      const agentId = await spawnLane('grok');
+
+      // A 402-shaped provider error: `usageMatched`, but the Grok wordings do
+      // not claim it and a 402 is no transient rate limit either.
+      emit?.({ type: 'error', content: 'API Error: Request rejected (402)' });
+      sdkControls.resolve(0);
+      await settle();
+
+      expect(manager.getStatus(agentId)).toMatchObject({
+        failureKind: 'quota',
+        stopReason: 'usage-limit',
+      });
+      expect(laneCompletion.signal.mock.calls[0][0]).toMatchObject({
+        failureKind: 'quota',
+        stopReason: 'usage-limit',
+      });
+    });
+
+    it('keeps a transient exit-zero 429 free of a failure kind', async () => {
+      let emit: ((segment: CliOutputSegment) => void) | undefined;
+      Object.assign(sdkControls.handle, {
+        onSegment: (cb: (segment: CliOutputSegment) => void) => { emit = cb; },
+      });
+      const agentId = await spawnLane('grok');
+
+      emit?.({ type: 'error', content: 'API Error: Request rejected (429)' });
+      sdkControls.resolve(0);
+      await settle();
+
+      expect(manager.getStatus(agentId)).toMatchObject({
+        failureKind: undefined,
+        stopReason: 'usage-limit',
+      });
+    });
+
+    it('does not read a 429-shaped structured line without rate-limit wording as quota (M4)', async () => {
+      let emit: ((segment: CliOutputSegment) => void) | undefined;
+      Object.assign(sdkControls.handle, {
+        onSegment: (cb: (segment: CliOutputSegment) => void) => { emit = cb; },
+      });
+      const agentId = await spawnLane('grok');
+
+      emit?.({ type: 'error', content: 'HTTP 429 usage metering is busy' });
+      sdkControls.resolve(0);
+      await settle();
+
+      expect(manager.getStatus(agentId)).toMatchObject({ failureKind: undefined });
     });
 
     it('uses a known limit ledger reset when the rate-limit error has no reset text', async () => {
@@ -5460,6 +5576,155 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       });
     });
 
+    describe('stop window kind and reset provenance', () => {
+      const stopFields = (agentId: string) => {
+        const info = manager.findAgentInfo(agentId);
+        return {
+          stopReason: info?.stopReason,
+          stopResetAt: info?.stopResetAt,
+          stopWindowKind: info?.stopWindowKind,
+          stopResetSource: info?.stopResetSource,
+        };
+      };
+
+      it('marks a Codex "try again at" reset as parsed, with no window kind', async () => {
+        laneOwners.ownerForLane.mockReturnValue(codexAccount);
+        const agentId = await spawnLane('codex');
+
+        sdkControls.emitOutput(
+          "You've hit your usage limit. Upgrade to Pro or try again at 5:05 PM.\n",
+        );
+        sdkControls.resolve(1);
+        await settle();
+
+        expect(stopFields(agentId)).toEqual({
+          stopReason: 'usage-limit',
+          stopResetAt: expect.any(Number),
+          stopWindowKind: undefined,
+          stopResetSource: 'error-derived',
+        });
+      });
+
+      it('rounds a fractional-second parsed reset to integer milliseconds', async () => {
+        laneOwners.ownerForLane.mockReturnValue(antigravityAccount);
+        const agentId = await spawnLane('antigravity', 'claude-opus-5-5-medium');
+
+        sdkControls.emitOutput(
+          '\n⚠ Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 1h2m3.1234s.\n',
+        );
+        sdkControls.resolve(1);
+        await settle();
+
+        const fields = stopFields(agentId);
+        expect(fields.stopReason).toBe('usage-limit');
+        expect(fields.stopResetSource).toBe('error-derived');
+        expect(typeof fields.stopResetAt).toBe('number');
+        expect(Number.isInteger(fields.stopResetAt)).toBe(true);
+      });
+
+      it('marks a reset that only the ledger supplied as ledger-sourced', async () => {
+        const reset = Date.now() + 60_000;
+        laneOwners.ownerForLane.mockReturnValue(codexAccount);
+        planLimits.snapshotFor.mockReturnValue({
+          owner: codexAccount,
+          windows: [],
+          ownerEvidence: [],
+          cooldown: { until: reset, observedAt: Date.now() },
+        });
+        const agentId = await spawnLane('codex');
+
+        sdkControls.emitOutput('HTTP 429 Too Many Requests\n');
+        sdkControls.resolve(1);
+        await settle();
+
+        expect(stopFields(agentId)).toEqual({
+          stopReason: 'usage-limit',
+          stopResetAt: reset,
+          stopWindowKind: undefined,
+          stopResetSource: 'ledger',
+        });
+      });
+
+      it.each([
+        ['opencode', 'Error: Free usage exceeded for this model\n'],
+        [
+          'grok',
+          'You’ve reached your free Grok Build usage limit for now. Get SuperGrok for much higher limits, or try again later: https://grok.com/supergrok?referrer=grok-build\n',
+        ],
+      ] as const)('stamps neither field on a %s quota hit', async (cli, text) => {
+        laneOwners.ownerForLane.mockReturnValue(owner(cli, 'cli-store'));
+        const agentId = await spawnLane(cli);
+
+        sdkControls.emitOutput(text);
+        sdkControls.resolve(1);
+        await settle();
+
+        expect(stopFields(agentId)).toEqual({
+          stopReason: 'usage-limit',
+          stopResetAt: undefined,
+          stopWindowKind: undefined,
+          stopResetSource: undefined,
+        });
+        expect(manager.getStatus(agentId)).toHaveProperty('failureKind', 'quota');
+      });
+
+      it('stamps no provenance on a session-mismatch exit that also matched a limit', async () => {
+        const callbacks: Array<(segment: CliOutputSegment) => void> = [];
+        Object.assign(sdkControls.handle, {
+          onSegment: (cb: (segment: CliOutputSegment) => void) => {
+            callbacks.push(cb);
+          },
+        });
+        laneOwners.ownerForLane.mockReturnValue(owner('anthropic', 'account'));
+        const agentId = await spawnLane('ptah-cli');
+
+        for (const cb of callbacks) {
+          cb({
+            type: 'error',
+            content: 'session-mismatch: OpenCode resumed a different session',
+          });
+        }
+        sdkControls.emitOutput('Weekly limit reached ∙ resets 5pm\n');
+        sdkControls.resolve(1);
+        await settle();
+
+        const fields = stopFields(agentId);
+        expect(fields.stopReason).toBe('session-mismatch');
+        expect(fields.stopResetSource).toBeUndefined();
+        expect(fields.stopWindowKind).toBeUndefined();
+      });
+
+      it('clears both fields when the conversation continues', async () => {
+        const continuable = createMockSdkHandle({ supportsContinuation: true });
+        const { agentId } = await manager.spawnFromSdkHandle(continuable.handle, {
+          task: 'Task',
+          cli: 'ptah-cli',
+          workingDirectory: '/workspace/root',
+          ptahCliName: 'Lane',
+          ptahCliId: 'ptah-cli-1',
+          expectsMcp: false,
+        });
+        manager.recordQuotaOwner(agentId, owner('anthropic', 'account'));
+        continuable.emitOutput('Weekly limit reached ∙ resets 5pm\n');
+        continuable.resolve(1);
+        await settle();
+        expect(stopFields(agentId)).toMatchObject({
+          stopReason: 'usage-limit',
+          stopResetSource: 'error-derived',
+          stopWindowKind: 'weekly',
+        });
+
+        await manager.continueConversation(agentId, 'second turn');
+
+        expect(stopFields(agentId)).toEqual({
+          stopReason: undefined,
+          stopResetAt: undefined,
+          stopWindowKind: undefined,
+          stopResetSource: undefined,
+        });
+      });
+    });
+
     describe('ptah-cli lanes are classified by their owner provider', () => {
       const spawnPtahCliLane = async (
         laneOwner?: QuotaOwnerRef,
@@ -5542,6 +5807,22 @@ describe('AgentProcessManager - SDK Execution Path', () => {
           anthropic,
           expect.objectContaining({ key: 'five_hour' }),
         );
+      });
+
+      it('stamps the weekly window kind and a parsed reset on a Claude weekly stop', async () => {
+        const anthropic = owner('anthropic', 'account');
+        const agentId = await spawnPtahCliLane(anthropic);
+
+        sdkControls.emitOutput('Weekly limit reached ∙ resets 5pm\n');
+        sdkControls.resolve(1);
+        await settle();
+
+        expect(manager.getStatus(agentId)).toMatchObject({
+          stopReason: 'usage-limit',
+          stopResetAt: expect.any(Number),
+          stopWindowKind: 'weekly',
+          stopResetSource: 'error-derived',
+        });
       });
     });
 

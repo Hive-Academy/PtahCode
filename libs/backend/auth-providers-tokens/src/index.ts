@@ -1,6 +1,8 @@
 export { AUTH_PROVIDERS_TOKENS } from './lib/tokens';
 export type { AuthProvidersDIToken } from './lib/tokens';
 export type { ClaudeUsageProfileRoots } from './lib/usage-profile-roots.port';
+export type { ActiveAuthEnvView } from './lib/active-auth-env-view.port';
+export type { AmbientCredentialInvalidatorPort } from './lib/ambient-credential-invalidator.port';
 export type {
   ClaudeAccountActionCommand,
   ClaudeAccountActionTarget,

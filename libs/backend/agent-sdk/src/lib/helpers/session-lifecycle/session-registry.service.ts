@@ -154,6 +154,13 @@ export interface SessionRecord {
    */
   permissionLevel: PermissionLevel;
   /**
+   * True only for a desktop main chat query (explicit opt-in from the chat
+   * start/resume path) with no caller-supplied permission level and no named
+   * account. Only such a session may be resumed by the host to redeliver an
+   * automatic continuation, because that resume uses the chat defaults.
+   */
+  redeliversContinuation?: boolean;
+  /**
    * The query watchdog is inactive between turns. Other hold implementations
    * use one registry-owned reference-counted hold while idle.
    */

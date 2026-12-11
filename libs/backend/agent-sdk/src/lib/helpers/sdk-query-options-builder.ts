@@ -49,11 +49,14 @@ import {
 import type { ActivityHold } from './no-activity-watchdog';
 import {
   AISessionConfig,
+  ANTHROPIC_DIRECT_PROVIDER_ID,
   AuthEnv,
   SessionId,
   TabId,
   PTAH_MCP_SERVER_NAME,
   resolveSubagentPromptCacheTtl,
+  type AuthScope,
+  type ResolvedProviderEnv,
   type SubagentPromptCacheTtl,
   type EffectiveCapabilitySet,
   type ICapabilityResolver,
@@ -73,6 +76,16 @@ import {
   type ClaudeAccountRoute,
   type ClaudeCertifiedLaunchContext,
 } from '@ptah-extension/auth-providers-tokens';
+import type { IProviderEnvResolver } from '../auth/provider-env-resolver.port';
+import type { IAuthEnvProvider } from '../auth-env.port';
+import {
+  ambientRoutingNotice,
+  composeChildEnv,
+  describeAmbientRouting,
+  shouldReportAmbientRouting,
+} from './compose-child-env';
+import { AmbientEnvSeed } from './ambient-env-seed';
+import { authViewOf } from './auth-view';
 import {
   ClaudeCertifiedLaunchRefusal,
   assertCertifiedLaunch,
@@ -132,11 +145,7 @@ import {
   resolveAutoCompactControl,
   type AutoCompactSettings,
 } from './auto-compact-control';
-import {
-  SdkModelService,
-  TIER_ENV_VAR_MAP,
-  buildTierEnvDefaults,
-} from './sdk-model-service';
+import { SdkModelService, TIER_ENV_VAR_MAP } from './sdk-model-service';
 import { experimentalBetaEnv, firstByteTimeoutEnv } from './build-safe-env';
 import {
   CLAUDE_BUNDLED_SKILL_IDS,
@@ -284,6 +293,32 @@ export function getActiveProviderId(authEnv: AuthEnv): string | null {
 function hasApiCredential(authEnv: AuthEnv): boolean {
   return Boolean(
     authEnv.ANTHROPIC_API_KEY?.trim() || authEnv.ANTHROPIC_AUTH_TOKEN?.trim(),
+  );
+}
+
+/**
+ * The provider id an `AuthEnv` was built for, for building an `AuthScope`
+ * (#1715, B11), when no more authoritative source is available (see
+ * `authEnvProvider`/`IAuthEnvProvider.resolveActiveAuth[ForPath]`, which
+ * callers prefer first). Reuses the same two signals the file already reads
+ * elsewhere rather than inventing a third provider-id source:
+ * {@link getActiveProviderId} names a third party by its base URL / token
+ * placeholder, and {@link hasApiCredential} is what already distinguishes a
+ * direct-Anthropic API key from an ambient `claudeCli` login (neither writes
+ * a base URL).
+ *
+ * **Known gap, deliberately not fixed here**: a provider whose
+ * `ANTHROPIC_BASE_URL` is a local translation-proxy loopback address
+ * (Sakana; a user-defined `lane: 'openai'` entry) cannot be recovered by
+ * `getActiveProviderId`'s hostname match against the provider registry's
+ * PUBLIC base URL — the loopback socket's hostname never matches. This
+ * function is therefore only safe as a last-resort fallback, never as the
+ * primary provider-id source.
+ */
+export function authEnvProviderId(authEnv: AuthEnv): string {
+  return (
+    getActiveProviderId(authEnv) ??
+    (hasApiCredential(authEnv) ? ANTHROPIC_DIRECT_PROVIDER_ID : 'claudeCli')
   );
 }
 
@@ -1277,8 +1312,14 @@ export class SdkQueryOptionsBuilder {
     private readonly compactionHookHandler: CompactionHookHandler,
     @inject(SDK_TOKENS.SDK_WORKTREE_HOOK_HANDLER)
     private readonly worktreeHookHandler: WorktreeHookHandler,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV)
-    private readonly authEnv: AuthEnv,
+    /**
+     * The per-scope env resolver (#1715). Required: every launch decision and
+     * the child env come from the session's own resolution, so a container
+     * without it must fail at resolution rather than launch on another
+     * provider's env (B14b). There is no shared auth env to fall back on.
+     */
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ENV_RESOLVER)
+    private readonly providerEnvResolver: IProviderEnvResolver,
     @inject(SDK_TOKENS.SDK_MODEL_SERVICE)
     private readonly modelService: SdkModelService,
     @inject(SDK_TOKENS.SDK_MEMORY_PROMPT_INJECTOR)
@@ -1343,6 +1384,27 @@ export class SdkQueryOptionsBuilder {
     private readonly mcpGateway?: IMcpGateway,
     @inject(OUTPUT_STYLE_TOKENS.SESSION_ACTIVATION, { isOptional: true })
     private readonly outputStyleActivation?: OutputStyleSessionActivationService,
+    /**
+     * The captured ambient seed and the workspace-scoped provider reader
+     * (#1715, B11). LAST and optional for the reason given on `mcpStatus`.
+     * Both are registered unconditionally by `registerAuthProvidersServices`;
+     * without the seed the child composes from an empty one.
+     */
+    @inject(AUTH_PROVIDERS_TOKENS.AMBIENT_ENV_SEED, { isOptional: true })
+    private readonly ambientEnvSeed?: AmbientEnvSeed,
+    /**
+     * The chat session's own **declared** provider (D-049, criterion 6): a
+     * workspace can be configured for a provider whose `ANTHROPIC_BASE_URL`
+     * is a local translation-proxy loopback address (Sakana; a user-defined
+     * `lane: 'openai'` entry), which `getActiveProviderId`'s hostname match
+     * cannot recover — it only knows the provider registry's PUBLIC base
+     * URL, never the private socket a proxy binds to. `resolveActiveAuthForPath`
+     * reads the persisted auth selection directly, so it is the authoritative
+     * source; `authEnvProviderId` is kept only as this constructor's own
+     * fallback when the token is absent.
+     */
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER, { isOptional: true })
+    private readonly authEnvProvider?: IAuthEnvProvider,
   ) {}
 
   /**
@@ -1393,17 +1455,10 @@ export class SdkQueryOptionsBuilder {
     } = input;
 
     const named = namedInputLaunch(input);
-    const effectiveAuthEnv: AuthEnv = named
-      ? certifiedNamedEnv(named.route, named.launch)
-      : (authEnvOverride ?? this.authEnv);
     if (!sessionConfig?.model) {
       throw new SdkError('Model not provided - ensure SDK is initialized');
     }
     this.warnIfForkOptionsDroppedSilently(input);
-    const model = this.modelService.resolveModelId(
-      sessionConfig.model,
-      named ? effectiveAuthEnv : authEnvOverride,
-    );
     if (!sessionConfig?.projectPath) {
       throw new SdkError(
         'projectPath is required — cannot start an SDK session without a workspace folder. ' +
@@ -1412,6 +1467,40 @@ export class SdkQueryOptionsBuilder {
     }
     // A named run starts in the directory its launch was certified for.
     const cwd = named ? named.launch.cwd : sessionConfig.projectPath;
+    const ambientSeed =
+      this.ambientEnvSeed ?? new AmbientEnvSeed({}, process.platform);
+    // The real per-scope env (#1715, B11), resolved once and used only on
+    // the ambient branch below — a named run's env is entirely the
+    // certified launch's own, and `composeChildEnv` must never run on that
+    // branch (`## Two env models`).
+    let resolvedProviderEnv: ResolvedProviderEnv | null = null;
+    if (!named) {
+      const chatScope: AuthScope = {
+        kind: 'chat-session',
+        sessionId: String(sessionId),
+        workspacePath: sessionConfig.projectPath,
+        providerId:
+          this.authEnvProvider?.resolveActiveAuthForPath(
+            sessionConfig.projectPath,
+          ).providerId ?? authEnvProviderId(authEnvOverride ?? {}),
+      };
+      resolvedProviderEnv = await this.providerEnvResolver.resolve(chatScope);
+    }
+    // Every launch decision (model, base-URL validation, settingSources,
+    // betas, identity prompt) reads the session's OWN env: the certified
+    // named env, a profile override, or the auth view of this session's
+    // resolution (B14b). Never a process-global value another session's
+    // configure can rewrite mid-build.
+    const sessionAuthView: Readonly<AuthEnv> | null = resolvedProviderEnv
+      ? authViewOf(ambientSeed, resolvedProviderEnv)
+      : null;
+    const effectiveAuthEnv: AuthEnv = named
+      ? certifiedNamedEnv(named.route, named.launch)
+      : (authEnvOverride ?? sessionAuthView ?? {});
+    const model = this.modelService.resolveModelId(
+      sessionConfig.model,
+      effectiveAuthEnv,
+    );
     const envSonnet =
       effectiveAuthEnv.ANTHROPIC_DEFAULT_SONNET_MODEL || 'default';
     const envOpus = effectiveAuthEnv.ANTHROPIC_DEFAULT_OPUS_MODEL || 'default';
@@ -1428,7 +1517,6 @@ export class SdkQueryOptionsBuilder {
     await this.validateModelAvailability(
       model,
       effectiveAuthEnv,
-      this.isProfiledCrossProvider(authEnvOverride),
       input.accountRoute,
       abortController.signal,
       named?.launch,
@@ -2010,26 +2098,49 @@ export class SdkQueryOptionsBuilder {
                 experimentalBetaEnv(effectiveAuthEnv.ANTHROPIC_BASE_URL),
               ),
             )
-          : {
-              ...process.env,
-              ...buildTierEnvDefaults(effectiveAuthEnv),
-              ...effectiveAuthEnv,
-              NO_PROXY: '127.0.0.1,localhost',
-              ...experimentalBetaEnv(effectiveAuthEnv.ANTHROPIC_BASE_URL),
-              // SDK first-byte wait below the no-activity watchdog window, so the
-              // SDK retry is announced before the watchdog can fire. A named run
-              // keeps the SDK default: its certified env takes '1' keys only.
-              ...firstByteTimeoutEnv({ ...process.env, ...effectiveAuthEnv }),
-              // No CLAUDE_CODE_MAX_CONTEXT_TOKENS: the pinned CLI reads it only
-              // when DISABLE_COMPACT is also set (see auto-compact-control.ts).
-              // Kill switch: disable the SDK's built-in workflows (ultracode/workflow
-              // keyword) only when the persisted `workflows.disabled` config resolved
-              // to true at the session origination point (chat-session.service). When
-              // absent/false the env is untouched so workflows stay ON.
-              ...(sessionConfig?.workflowsDisabled
-                ? { CLAUDE_CODE_DISABLE_WORKFLOWS: '1' }
-                : {}),
-            },
+          : (() => {
+              // The three-step composition (#1715, D-016): strip every
+              // provider name from the host env, restore the user's own
+              // ambient values the resolution does not conflict with, then
+              // apply the resolved provider's own values. Replaces the old
+              // `{ ...process.env, ...effectiveAuthEnv }` spread, which
+              // carried the user's ENTIRE shell environment (including
+              // stale provider names) into the chat child.
+              const composed = composeChildEnv(
+                process.env,
+                ambientSeed,
+                resolvedProviderEnv as ResolvedProviderEnv,
+              );
+              // D-016's visible diagnostic: report, never remove.
+              const routing = ambientRoutingNotice(
+                ambientSeed,
+                resolvedProviderEnv as ResolvedProviderEnv,
+              );
+              if (routing && shouldReportAmbientRouting(routing, 'chat')) {
+                this.logger.warn(
+                  `[SdkQueryOptionsBuilder] ${describeAmbientRouting(routing, 'chat')}`,
+                  { sessionId, host: routing.host, source: routing.source },
+                );
+              }
+              return {
+                ...composed,
+                NO_PROXY: '127.0.0.1,localhost',
+                ...experimentalBetaEnv(composed['ANTHROPIC_BASE_URL']),
+                // SDK first-byte wait below the no-activity watchdog window, so the
+                // SDK retry is announced before the watchdog can fire. A named run
+                // keeps the SDK default: its certified env takes '1' keys only.
+                ...firstByteTimeoutEnv({ ...process.env, ...composed }),
+                // No CLAUDE_CODE_MAX_CONTEXT_TOKENS: the pinned CLI reads it only
+                // when DISABLE_COMPACT is also set (see auto-compact-control.ts).
+                // Kill switch: disable the SDK's built-in workflows (ultracode/workflow
+                // keyword) only when the persisted `workflows.disabled` config resolved
+                // to true at the session origination point (chat-session.service). When
+                // absent/false the env is untouched so workflows stay ON.
+                ...(sessionConfig?.workflowsDisabled
+                  ? { CLAUDE_CODE_DISABLE_WORKFLOWS: '1' }
+                  : {}),
+              };
+            })(),
         // A named account child's stderr can carry its config path, email,
         // organization or credential text, so none of it is logged, parsed or
         // published: only a fixed severity classification is (the lane does
@@ -2260,8 +2371,7 @@ export class SdkQueryOptionsBuilder {
    *
    * Throw here so the error surfaces to the UI with clear remediation.
    */
-  private validateBaseUrlForProvider(authEnvOverride?: AuthEnv): void {
-    const env: AuthEnv = authEnvOverride ?? this.authEnv;
+  private validateBaseUrlForProvider(env: AuthEnv): void {
     const baseUrl = env.ANTHROPIC_BASE_URL?.trim();
     const authToken = env.ANTHROPIC_AUTH_TOKEN;
 
@@ -2291,27 +2401,6 @@ export class SdkQueryOptionsBuilder {
   }
 
   /**
-   * Whether a per-session `authEnvOverride` (from a `ProviderProfile`) points at
-   * a DIFFERENT provider than the process-global active provider — detected by
-   * comparing normalized `ANTHROPIC_BASE_URL`s. Base URL is the reliable signal
-   * across all provider families (direct Anthropic, native third-party like
-   * Ollama Cloud, and translation-proxy endpoints), whereas `getActiveProviderId`
-   * returns null for some direct/local endpoints. When true, the global model
-   * cache does not describe the session's provider and the pre-flight is skipped.
-   */
-  private isProfiledCrossProvider(authEnvOverride?: AuthEnv): boolean {
-    if (!authEnvOverride) {
-      return false;
-    }
-    const normalize = (url: string | undefined): string =>
-      (url ?? '').trim().replace(/\/+$/, '').toLowerCase();
-    return (
-      normalize(authEnvOverride.ANTHROPIC_BASE_URL) !==
-      normalize(this.authEnv.ANTHROPIC_BASE_URL)
-    );
-  }
-
-  /**
    * Cache-only pre-flight check that the resolved model ID is in the
    * third-party provider's advertised list. No-op for direct Anthropic connections.
    *
@@ -2319,8 +2408,7 @@ export class SdkQueryOptionsBuilder {
    */
   private async validateModelAvailability(
     resolvedModel: string,
-    authEnvOverride?: AuthEnv,
-    skipCrossProvider = false,
+    env: AuthEnv,
     accountRoute?: ClaudeAccountRoute,
     signal?: AbortSignal,
     accountLaunch?: ClaudeCertifiedLaunchContext,
@@ -2339,28 +2427,17 @@ export class SdkQueryOptionsBuilder {
       }
       return;
     }
-    // A profiled session whose provider differs from the process-global active
-    // provider must NOT be validated against the global provider's model cache
-    // — that cache belongs to a different provider and would spuriously reject
-    // a model that is valid for the session's own provider (the reported
-    // ModelNotAvailableError). Trust the model resolved from the profile's
-    // persisted tiers instead. The global (non-profiled) path keeps the
-    // pre-flight so stale-selection detection still works there.
-    if (skipCrossProvider) {
-      this.logger.debug(
-        '[SdkQueryOptionsBuilder] Skipping model pre-flight: profiled session targets a different provider than the global active provider',
-        { resolvedModel },
-      );
-      return;
-    }
-    const env: AuthEnv = authEnvOverride ?? this.authEnv;
     const baseUrl = env.ANTHROPIC_BASE_URL?.trim();
     if (isFirstPartyAnthropicBaseUrl(baseUrl)) {
       return;
     }
-    if (!this.modelService.hasCachedModels()) {
+    // The cached catalog is keyed on the process-global auth. A session whose
+    // env (workspace provider or profile override) targets another endpoint
+    // has no applicable catalog, and checking it against the global one would
+    // spuriously reject a model valid for the session's own provider.
+    if (!this.modelService.hasCachedModels(env)) {
       this.logger.debug(
-        '[SdkQueryOptionsBuilder] Skipping model pre-flight: no cached models yet',
+        '[SdkQueryOptionsBuilder] Skipping model pre-flight: no cached models for this session env',
         { resolvedModel },
       );
       return;
@@ -2433,8 +2510,7 @@ export class SdkQueryOptionsBuilder {
    *
    * @returns Array of beta strings, or undefined if no betas should be sent
    */
-  private buildBetas(authEnvOverride?: AuthEnv): SdkBeta[] | undefined {
-    const env: AuthEnv = authEnvOverride ?? this.authEnv;
+  private buildBetas(env: AuthEnv): SdkBeta[] | undefined {
     const baseUrl = env.ANTHROPIC_BASE_URL?.trim();
 
     if (!isFirstPartyAnthropicBaseUrl(baseUrl)) {
@@ -2474,15 +2550,14 @@ export class SdkQueryOptionsBuilder {
    * @param fullPrompt - Resolved style for the full-prompt route
    */
   private async buildSystemPrompt(
-    sessionConfig?: AISessionConfig,
-    enhancedPromptsContent?: string,
-    mcpServerRunning = true,
-    cwd?: string,
-    authEnvOverride?: AuthEnv,
+    sessionConfig: AISessionConfig | undefined,
+    enhancedPromptsContent: string | undefined,
+    mcpServerRunning: boolean,
+    cwd: string | undefined,
+    effectiveAuthEnv: AuthEnv,
     resolvedModel?: string,
     fullPrompt?: { outputStyleBody?: string },
   ): Promise<SdkQueryOptions['systemPrompt']> {
-    const effectiveAuthEnv: AuthEnv = authEnvOverride ?? this.authEnv;
     const activeProviderId = getActiveProviderId(effectiveAuthEnv);
 
     if (activeProviderId) {

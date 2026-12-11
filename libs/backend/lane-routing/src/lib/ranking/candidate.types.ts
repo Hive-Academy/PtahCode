@@ -7,16 +7,22 @@
  * key, is `unknown`: missing evidence is not `at-limit`.
  */
 import {
+  buildLaneFacts,
   laneFamilyOf,
   SUBAGENT_FAMILY,
   PHASE_KINDS,
   type CliDetectionResult,
   type CliType,
+  type LaneFacts,
   type LaneFamilyInput,
   type LaneLimitState,
+  type PlanWindowKind,
 } from '@ptah-extension/shared';
 import type { LimitEvidence } from '../contracts/route-decide-result.schema';
-import type { RouteLimitEvidence } from '../route-candidate-source.port';
+import type {
+  RouteLimitEvidence,
+  RouteLimitWindow,
+} from '../route-candidate-source.port';
 
 export interface LaneCandidate {
   readonly kind: 'lane';
@@ -31,8 +37,29 @@ export interface LaneCandidate {
   readonly limitState: LaneLimitState;
   readonly limitEvidence?: LimitEvidence;
   readonly modelLimits?: RouteLimitEvidence['modelLimits'];
+  /** Usage window from the limit evidence; absent when the source reports none (R9.2). */
+  readonly limitWindow?: RouteLimitWindow;
+  /**
+   * Shared facts (billing, burn, health). `toLaneCandidate` builds them with the
+   * default healthy value; `applyLaneHealth` is the only writer of `facts.health`.
+   */
+  readonly facts: LaneFacts;
   /** Copied from the row. `0` means unranked and is preserved. */
   readonly preferredRank?: number;
+  /** An active recent usage-limit failure; the lane then reads `near-limit` (R21.1). */
+  readonly recentLimit?: RecentUsageLimit;
+}
+
+/** The shared `recent-failure` verdict facts a lane carries (R21). */
+export interface RecentUsageLimit {
+  readonly usageLimitFailures: number;
+  /** Epoch ms of the newest usage-limit signal in the window. */
+  readonly lastUsageLimitAt?: number;
+  readonly resetsAt?: number;
+  /** True when `resetsAt` is the retry estimate, not a known reset. */
+  readonly resetEstimated?: true;
+  /** The plan window the parsed limit evidence named; absent when unknown. */
+  readonly windowKind?: PlanWindowKind;
 }
 
 export interface SubagentCandidate {
@@ -112,10 +139,16 @@ export function limitStateForCandidate(
   return limits.get(candidateId) ?? 'unknown';
 }
 
+/** Facts for a lane with no evidence: unknown billing, no burn, healthy. */
+export function defaultLaneFacts(limitState: LaneLimitState = 'unknown'): LaneFacts {
+  return { limitState, billing: 'unknown', health: { state: 'healthy', failures: 0 } };
+}
+
 export function toLaneCandidate(
   row: CliDetectionResult,
   limits: ReadonlyMap<string, LaneLimitState> | null,
   evidence?: ReadonlyMap<string, RouteLimitEvidence> | null,
+  nowMs: number = Date.now(),
 ): LaneCandidate {
   const id = laneCandidateId(row);
   const entry = evidence?.get(id);
@@ -136,9 +169,18 @@ export function toLaneCandidate(
     limitState: limitEvidence?.state ?? limitStateForCandidate(id, limits),
     ...(limitEvidence === undefined ? {} : { limitEvidence }),
     ...(entry?.modelLimits === undefined ? {} : { modelLimits: entry.modelLimits }),
+    ...(entry?.window === undefined ? {} : { limitWindow: entry.window }),
     ...(typeof row.preferredRank === 'number'
       ? { preferredRank: row.preferredRank }
       : {}),
+    facts: buildLaneFacts({
+      limitState: limitEvidence?.state ?? limitStateForCandidate(id, limits),
+      ...(entry?.window === undefined ? {} : { window: entry.window }),
+      billing: entry?.billing ?? 'unknown',
+      outcomes: [],
+      now: nowMs,
+      ...(entry?.recentSpendUsd === undefined ? {} : { recentSpendUsd: entry.recentSpendUsd }),
+    }),
   };
 }
 

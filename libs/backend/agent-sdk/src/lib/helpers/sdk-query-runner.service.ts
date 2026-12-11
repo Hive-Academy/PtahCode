@@ -42,12 +42,13 @@ import {
 } from '../curator-llm-adapter/model-dispatch-provenance';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import {
-  ANTHROPIC_DIRECT_PROVIDER_ID,
   CODEX_PROXY_TOKEN_PLACEHOLDER,
   type AuthEnv,
+  type AuthScope,
   type EffectiveCapabilitySet,
   type ICapabilityResolver,
   type ModelPair,
+  type ResolvedProviderEnv,
 } from '@ptah-extension/shared';
 import {
   PLATFORM_TOKENS,
@@ -70,13 +71,14 @@ import {
   SdkError,
 } from '../errors';
 import { SdkModuleLoader } from './sdk-module-loader';
-import { SdkModelService, buildTierEnvDefaults } from './sdk-model-service';
+import { SdkModelService } from './sdk-model-service';
 import { SdkRuntimeStateService } from './sdk-runtime-state.service';
 import { SubagentHookHandler } from './subagent-hook-handler';
 import { CompactionConfigProvider } from './compaction-config-provider';
 import { OffThreadProcessSpawner } from './off-thread-process-spawner';
 import { secureMcpServersDelivery } from './mcp-servers-delivery';
 import {
+  authEnvProviderId,
   buildFlagSettings,
   buildModelIdentityPrompt,
   capabilityFlagsFor,
@@ -85,6 +87,16 @@ import {
   getActiveProviderId,
   resolveSessionCapabilityPolicy,
 } from './sdk-query-options-builder';
+import type { IProviderEnvResolver } from '../auth/provider-env-resolver.port';
+import type { IAuthEnvProvider } from '../auth-env.port';
+import {
+  ambientRoutingNotice,
+  composeChildEnv,
+  describeAmbientRouting,
+  shouldReportAmbientRouting,
+} from './compose-child-env';
+import { AmbientEnvSeed } from './ambient-env-seed';
+import { authViewOf } from './auth-view';
 import { PTAH_CORE_SYSTEM_PROMPT } from '../prompt-harness';
 import {
   CanUseTool,
@@ -131,44 +143,6 @@ const DEFAULT_ONE_SHOT_MAX_TURNS = 25;
  * back — a regression here is invisible in a unit test and expensive in Electron.
  */
 const QUERY_LAUNCH_BLOCK_WARN_MS = 100;
-
-/**
- * Env keys that together name ONE provider. They are mutually exclusive: a
- * bearer token and an API key belong to different backends, and inheriting one
- * while the other is overridden points the run at neither cleanly.
- */
-const PROVIDER_IDENTITY_ENV_KEYS = [
-  'ANTHROPIC_API_KEY',
-  'ANTHROPIC_AUTH_TOKEN',
-  'ANTHROPIC_BASE_URL',
-] as const;
-
-/**
- * Blank out ambient provider credentials a one-shot override does not itself
- * set.
- *
- * `options.env` starts from `process.env`, and the interactive chat session
- * writes its own credentials there — `OAuthProxyStrategy` assigns
- * `process.env.ANTHROPIC_AUTH_TOKEN` when a proxy-backed provider is active. Without
- * this, a one-shot that overrides to an API-key provider still receives the
- * chat session's proxy token and can be routed to the wrong backend entirely.
- *
- * Only keys the ambient env actually carries are emitted, so the resulting key
- * SET is unchanged — the override path stays byte-comparable with the
- * no-override path, which `sdk-query-runner.service.spec.ts` pins.
- */
-function clearLeakedProviderIdentity(
-  ambient: NodeJS.ProcessEnv,
-  override: AuthEnv,
-): Record<string, undefined> {
-  const cleared: Record<string, undefined> = {};
-  for (const key of PROVIDER_IDENTITY_ENV_KEYS) {
-    if (override[key] === undefined && ambient[key] !== undefined) {
-      cleared[key] = undefined;
-    }
-  }
-  return cleared;
-}
 
 export interface OneShotAuthOverride {
   readonly env: AuthEnv;
@@ -307,8 +281,15 @@ export class SdkQueryRunner {
     private readonly subagentHookHandler: SubagentHookHandler,
     @inject(SDK_TOKENS.SDK_COMPACTION_CONFIG_PROVIDER)
     private readonly compactionConfigProvider: CompactionConfigProvider,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV)
-    private readonly authEnv: AuthEnv,
+    /**
+     * The per-scope env resolver (#1715). Required (B14b): a one-shot's child
+     * env, model, identity prompt and provenance all come from its own
+     * resolution, so a container without it fails at resolution instead of
+     * launching on another provider's env. There is no shared auth env to
+     * fall back on.
+     */
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ENV_RESOLVER)
+    private readonly providerEnvResolver: IProviderEnvResolver,
     @inject(SDK_TOKENS.SDK_MODEL_SERVICE)
     private readonly modelService: SdkModelService,
     @inject(PLATFORM_TOKENS.PLATFORM_INFO)
@@ -340,6 +321,23 @@ export class SdkQueryRunner {
     private readonly mcpCallerCredentials?: IMcpCallerCredentials,
     @inject(PLATFORM_TOKENS.MCP_GATEWAY, { isOptional: true })
     private readonly mcpGateway?: IMcpGateway,
+    /**
+     * The captured ambient seed and the active provider reader (#1715, B11).
+     * LAST and optional for the same positional-stub reason as the other
+     * optional params above; both are registered unconditionally by
+     * `registerAuthProvidersServices`.
+     */
+    @inject(AUTH_PROVIDERS_TOKENS.AMBIENT_ENV_SEED, { isOptional: true })
+    private readonly ambientEnvSeed?: AmbientEnvSeed,
+    /**
+     * The fallback provider id when a one-shot carries no explicit
+     * `input.auth.providerId` (D-049, criterion 6 — same reasoning as
+     * `SdkQueryOptionsBuilder`'s own `authEnvProvider`: a provider whose
+     * `ANTHROPIC_BASE_URL` is a local translation-proxy loopback address
+     * cannot be recovered by `authEnvProviderId`'s hostname match).
+     */
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER, { isOptional: true })
+    private readonly authEnvProvider?: IAuthEnvProvider,
   ) {}
 
   /**
@@ -363,9 +361,13 @@ export class SdkQueryRunner {
     envLocked = false,
   ): void {
     // Before the spawner wraps anything: this may replace `options.env`.
+    // `options.env` is always set by this point (composeChildEnv ran for
+    // every launch kind) — the `?? {}` is type-narrowing only, never a real
+    // fallback to the live host env (#1715, B12).
     secureMcpServersDelivery(options, {
       claudeVersion: this.claudeVersionFor(options.pathToClaudeCodeExecutable),
       envLocked,
+      env: options.env ?? {},
     });
     if (options.spawnClaudeCodeProcess) return;
     const onStderr = options.stderr;
@@ -471,12 +473,14 @@ export class SdkQueryRunner {
     const credentialSubject = `claude-internal-query:${randomUUID()}`;
     try {
       input.assertAmbientProviderCurrent?.();
+      const resolvedProviderEnv = await this.resolveOneShotProviderEnv(input);
       const options = this.buildOneShotOptions(
         input,
         abortController,
         cliJsPath,
         policy,
         credentialSubject,
+        resolvedProviderEnv,
       );
       if (abortController.signal.aborted) {
         throw new DOMException(
@@ -516,9 +520,7 @@ export class SdkQueryRunner {
       const conversation = this.launch('oneShot', options, () => {
         input.onProviderSubmit?.({
           provider:
-            input.auth?.providerId ??
-            getActiveProviderId(options.env ?? {}) ??
-            ANTHROPIC_DIRECT_PROVIDER_ID,
+            input.auth?.providerId ?? resolvedProviderEnv.providerId,
           model: options.model,
         });
         return queryFn({
@@ -666,16 +668,19 @@ export class SdkQueryRunner {
   private scheduleProvenance(
     route: ModelDispatchRoute | undefined,
     resolvedModelId: string,
-    authEnv: AuthEnv,
+    resolvedProviderEnv: ResolvedProviderEnv,
   ): void {
     const tap = this.provenanceTap;
     if (!tap || !route) return;
     let resolvedProviderId = '';
     try {
+      // The provider this one-shot's own resolution was made for, never a
+      // base-URL heuristic: a translation-proxy provider (Sakana) binds a
+      // loopback URL that no hostname match recovers (B14b, Moderate #1).
       resolvedProviderId =
         route.providerSource === 'override'
           ? (route.overrideProviderId ?? '').trim()
-          : (getActiveProviderId(authEnv) ?? ANTHROPIC_DIRECT_PROVIDER_ID);
+          : resolvedProviderEnv.providerId;
     } catch (error: unknown) {
       logProvenanceTapFailure(this.logger, error);
     }
@@ -700,25 +705,63 @@ export class SdkQueryRunner {
     });
   }
 
+  /**
+   * The real per-scope env (#1715, B11), resolved BEFORE
+   * {@link buildOneShotOptions} so that method stays synchronous —
+   * `scheduleProvenance`'s `queueMicrotask` relies on firing at a fixed
+   * point relative to the synchronous `queryFn()` call in {@link runOneShot},
+   * and awaiting inside `buildOneShotOptions` shifted that point (caught by
+   * the provenance-ordering specs). A one-shot's own explicit override
+   * already names its provider; otherwise prefer the active-auth reader
+   * (D-049) and fall back to the base-URL/credential heuristic only when
+   * neither source is available.
+   */
+  private async resolveOneShotProviderEnv(
+    input: OneShotRunInput,
+  ): Promise<ResolvedProviderEnv> {
+    const providerId =
+      input.auth?.providerId ??
+      this.authEnvProvider?.resolveActiveAuth().providerId ??
+      authEnvProviderId(input.auth?.env ?? {});
+    const oneShotScope: AuthScope = { kind: 'one-shot', providerId };
+    return this.providerEnvResolver.resolve(oneShotScope);
+  }
+
   private buildOneShotOptions(
     input: OneShotRunInput,
     abortController: AbortController,
     cliJsPath: string | null,
     policy: EffectiveCapabilitySet,
     credentialSubject: string,
+    resolvedProviderEnv: ResolvedProviderEnv,
   ): SdkQueryOptions & { model: string } {
-    const authEnv = input.auth?.env ?? this.authEnv;
+    const ambientSeed =
+      this.ambientEnvSeed ?? new AmbientEnvSeed({}, process.platform);
+    // D-016's visible diagnostic for the composed child below: report, never
+    // remove.
+    const routing = ambientRoutingNotice(ambientSeed, resolvedProviderEnv);
+    if (routing && shouldReportAmbientRouting(routing, 'one-shot')) {
+      this.logger.warn(
+        `${SERVICE_TAG} ${describeAmbientRouting(routing, 'one-shot')}`,
+        { host: routing.host, source: routing.source },
+      );
+    }
+    // The one-shot's own env: its explicit override, else the auth view of
+    // its own resolution (B14b) — never a process-global value.
+    const authEnv: AuthEnv =
+      input.auth?.env ?? authViewOf(ambientSeed, resolvedProviderEnv);
     const effectiveBaseUrl =
       input.auth?.baseUrl ??
       input.auth?.env.ANTHROPIC_BASE_URL ??
       authEnv.ANTHROPIC_BASE_URL;
 
     // Resolved against the SAME authEnv the SDK will run with (the one-shot
-    // override when present), so `options.model`, `options.env` and the
-    // identity clarification all name one model.
+    // override when present, else its own resolution's view), so
+    // `options.model`, `options.env` and the identity clarification all name
+    // one model, never the global carrier's.
     const resolvedModel = this.modelService.resolveModelId(
       input.model,
-      input.auth?.env,
+      authEnv,
     );
 
     const systemPrompt = this.buildOneShotSystemPrompt(
@@ -780,13 +823,20 @@ export class SdkQueryRunner {
       includePartialMessages: true,
       persistSession: false,
       pathToClaudeCodeExecutable: cliJsPath || undefined,
+      // The three-step composition (#1715, D-016): strip every provider
+      // name from the host env, restore the user's own ambient values the
+      // resolution does not conflict with, then apply the resolved
+      // provider's own values. Replaces the old
+      // `{ ...process.env, ...authEnv }` spread plus the conditional
+      // 3-key `clearLeakedProviderIdentity` blanker — step 1 already
+      // strips every provider identity name unconditionally, which is
+      // strictly stronger.
       env: {
-        ...process.env,
-        ...buildTierEnvDefaults(authEnv),
-        ...(input.auth
-          ? clearLeakedProviderIdentity(process.env, input.auth.env)
-          : {}),
-        ...authEnv,
+        ...composeChildEnv(
+          process.env,
+          ambientSeed,
+          resolvedProviderEnv,
+        ),
         NO_PROXY: '127.0.0.1,localhost',
         ...(() => {
           const baseUrl = effectiveBaseUrl?.trim();
@@ -821,7 +871,7 @@ export class SdkQueryRunner {
     if (
       options.env?.['ANTHROPIC_AUTH_TOKEN'] !== CODEX_PROXY_TOKEN_PLACEHOLDER
     ) {
-      this.scheduleProvenance(input.dispatch, resolvedModel, authEnv);
+      this.scheduleProvenance(input.dispatch, resolvedModel, resolvedProviderEnv);
     }
 
     return options;
@@ -829,7 +879,7 @@ export class SdkQueryRunner {
 
   private buildOneShotSystemPrompt(
     input: OneShotRunInput,
-    authEnv: AuthEnv = this.authEnv,
+    authEnv: AuthEnv,
     resolvedModel?: string,
   ): {
     type: 'preset';

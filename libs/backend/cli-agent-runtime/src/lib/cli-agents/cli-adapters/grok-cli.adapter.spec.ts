@@ -533,7 +533,7 @@ describe('GrokCliAdapter', () => {
         {
           type: 'http',
           name: 'ptah',
-          url: `http://localhost:51820/agent/agent-9/workspace/${encodeURIComponent(process.cwd())}`,
+          url: `http://localhost:51820/agent/agent-9/workspace/${encodeURIComponent(process.cwd())}?cli=grok`,
           headers: [{ name: 'Authorization', value: 'Bearer lane-token' }],
         },
       ]);

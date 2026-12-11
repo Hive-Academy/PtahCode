@@ -57,7 +57,11 @@ describe('registerSharedRpcHandlers', () => {
     container.registerInstance(SDK_TOKENS.SDK_BACKGROUND_TARGET_RESOLVER, {
       resolveInheritedTarget: async () => null,
     });
-    container.registerInstance(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV, {});
+    container.registerInstance(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW, {
+      get: () => null,
+      active: () => null,
+      revision: () => 0,
+    });
     container.registerInstance(TOKENS.AUTH_SECRETS_SERVICE, { getCredential: async () => undefined });
     container.resolve<IBackgroundNativeRunnerRegistry>(SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY).register({
       kind: 'codex-app-server',

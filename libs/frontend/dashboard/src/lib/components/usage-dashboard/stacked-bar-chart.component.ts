@@ -18,11 +18,14 @@ import {
   VIEW_W,
   barWidth,
   niceCeiling,
+  notRecordedMarks,
   peakSummary,
   roundedTopPath,
   sanitizeSeriesValue,
   type DayColumn,
   type Gridline,
+  type NotRecordedKind,
+  type NotRecordedMark,
   type ReadoutItem,
   type XLabel,
 } from './stacked-bar-chart.geometry';
@@ -97,6 +100,14 @@ export class StackedBarChartComponent {
    * formatted value.
    */
   readonly unknownSeries = input<readonly (readonly boolean[])[]>([]);
+  /**
+   * Per day: `full` when no recording source had started yet, `partial`
+   * when some had not. Drawn as a hatch distinct from the unpriced marker,
+   * so a day before recording never reads as a day without usage.
+   */
+  readonly notRecordedDays = input<readonly NotRecordedKind[]>([]);
+  /** Per day: display names of the sources not yet recording. */
+  readonly notRecordedProviders = input<readonly (readonly string[])[]>([]);
   /** Plotted metric named in the chart's accessible label, e.g. "cost". */
   readonly metricLabel = input<string>('');
 
@@ -177,6 +188,20 @@ export class StackedBarChartComponent {
     this.unknownDays().some((flag) => flag === true),
   );
 
+  /** Hatched markers for days before some or all sources started recording. */
+  readonly notRecordedMarks = computed<readonly NotRecordedMark[]>(() =>
+    notRecordedMarks(
+      this.notRecordedDays(),
+      this.notRecordedProviders(),
+      this.days().length,
+    ),
+  );
+
+  /** Not-recorded label per marked day index, for column labels and the readout. */
+  private readonly notRecordedByDay = computed<ReadonlyMap<number, string>>(
+    () => new Map(this.notRecordedMarks().map((mark) => [mark.index, mark.label])),
+  );
+
   readonly gridlines = computed<readonly Gridline[]>(() => {
     if (this.days().length === 0 || this.clean().length === 0) return [];
     const step = niceCeiling(Math.max(...this.dayTotals(), 0) / 4);
@@ -207,6 +232,7 @@ export class StackedBarChartComponent {
     const n = days.length;
     if (n === 0) return [];
     const format = this.detail();
+    const notRecorded = this.notRecordedByDay();
     const spacing = PLOT_W / n;
     const columns: DayColumn[] = [];
     for (let i = 0; i < n; i++) {
@@ -223,18 +249,23 @@ export class StackedBarChartComponent {
       const unknown = this.unknownDays()[i] === true;
       // An unknown day never reads as its known part or as zero usage: it is
       // a lower bound ("at least …") or explicitly unpriced.
+      const valueText = unknown
+        ? total > 0
+          ? `${formatDayShort(day)}: at least ${format(total)}; some usage unpriced`
+          : `${formatDayShort(day)}: unpriced usage, cost unknown`
+        : total > 0
+          ? `${formatDayShort(day)}: total ${format(total)}; ${parts.join('; ')}`
+          : `${formatDayShort(day)}: no usage`;
+      // A day before a source started recording names that source, so "no
+      // usage" is never read as an observed zero for it.
+      const notRecordedText = notRecorded.get(i) ?? null;
       columns.push({
         index: i,
         x: left,
         width: right - left,
         day,
-        aria: unknown
-          ? total > 0
-            ? `${formatDayShort(day)}: at least ${format(total)}; some usage unpriced`
-            : `${formatDayShort(day)}: unpriced usage, cost unknown`
-          : total > 0
-            ? `${formatDayShort(day)}: total ${format(total)}; ${parts.join('; ')}`
-            : `${formatDayShort(day)}: no usage`,
+        aria: notRecordedText === null ? valueText : `${valueText}; ${notRecordedText}`,
+        notRecorded: notRecordedText,
       });
     }
     return columns;
@@ -253,6 +284,7 @@ export class StackedBarChartComponent {
     readonly day: string;
     readonly totalLabel: string;
     readonly items: readonly ReadoutItem[];
+    readonly notRecorded: string | null;
   } | null>(() => {
     const i = this.focusedDay();
     if (i === null) return null;
@@ -287,6 +319,7 @@ export class StackedBarChartComponent {
           : 'cost unpriced'
         : format(total),
       items,
+      notRecorded: this.notRecordedByDay().get(i) ?? null,
     };
   });
 

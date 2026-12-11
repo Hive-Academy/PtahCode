@@ -161,6 +161,14 @@ export type SessionSetOrganizationResult = SessionOrganizationMutationResult;
 export interface SessionGetOrganizationParams {
   /** SDK session UUID. */
   sessionId: string;
+  /**
+   * When true, the host skips its cached worktree scan and resolves this
+   * session's task links afresh (the inspector's Re-check). Defaults to false
+   * (TASK_2026_2435).
+   */
+  refreshTaskLinks?: boolean;
+  /** Unique per removal notice. Requests from one notice may share a fresh scan. */
+  taskLinkRefreshGeneration?: string;
 }
 
 /**

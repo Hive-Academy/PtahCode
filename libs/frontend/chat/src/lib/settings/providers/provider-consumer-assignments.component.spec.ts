@@ -683,8 +683,53 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     expect(mockState.commitSetupPair).toHaveBeenCalledWith(null);
     mockState.publishSetup(null, { ...stale, kind: 'invalid', source: 'workspace', cause: 'model-stale' });
     await settle();
+    expect(query(fixture, 'consumer-summary-setup')?.textContent).toContain('retired (model unavailable)');
     expect(query(fixture, 'setup-model-issue')?.textContent).toContain('The workspace model uses retired');
     expect(button(fixture, 'setup-use-workspace')).toBeNull();
+  });
+
+  it('shows the strict Setup assignment in the cell and accessible name when the eligibility preview differs', async () => {
+    mockState.publishSetup(null, {
+      kind: 'unset', effective: { provider: 'anthropic', model: 'workspace-sonnet' },
+    });
+    const eligibility = makeEligibility();
+    mockState.backgroundEligibility.set({
+      status: 'ready',
+      error: null,
+      data: {
+        ...eligibility,
+        inherited: {
+          ...eligibility.inherited,
+          setup: { providerId: 'anthropic', model: 'preview-opus', modelSource: 'tier', rejectedModel: 'preview-retired' },
+        },
+      },
+    });
+    await settle();
+
+    const summary = 'Workspace model: anthropic / workspace-sonnet';
+    expect(query(fixture, 'consumer-summary-setup')?.textContent?.trim()).toBe(summary);
+    expect(button(fixture, 'consumer-edit-setup')?.getAttribute('aria-label')).toBe(`Setup: ${summary}. Reassign`);
+  });
+
+  it('shows the fallback and rejected model on an inherited enhancement route', async () => {
+    const eligibility = makeEligibility();
+    mockState.backgroundEligibility.set({
+      status: 'ready',
+      error: null,
+      data: {
+        ...eligibility,
+        inherited: {
+          ...eligibility.inherited,
+          enhancement: {
+            providerId: 'anthropic', model: 'sonnet', modelSource: 'tier',
+            rejectedModel: 'gpt-6.1-sol',
+          },
+        },
+      },
+    });
+    await settle();
+    expect(query(fixture, 'consumer-summary-enhancement')?.textContent)
+      .toContain('sonnet (gpt-6.1-sol unavailable)');
   });
 
   it('routes the sign-in recovery action without opening the Setup picker', async () => {

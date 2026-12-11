@@ -11,6 +11,8 @@
 export * from './provider-registry';
 export { ANTHROPIC_API_LANE_ENTRY } from './entries/anthropic-api-lane-entry';
 export * from './provider-base-url';
+export * from './provider-env-vars';
+export * from './redact-resolved-env';
 export * from './proxy-token-placeholders';
 export { isCloudTag, toCloudId } from './ollama-cloud-model-id';
 export {
@@ -50,6 +52,7 @@ export {
   COPILOT_CLI_PROVIDER_ENTRY,
   KIMI_CLI_PROVIDER_ENTRY,
 } from './entries/provider-session-provider-entries';
+export * from './cli-setup-catalog';
 export {
   retiredProviderSuccessor,
   unknownSetupProviderDetail,
@@ -62,6 +65,7 @@ export {
   UNATTRIBUTED_MODEL_ID,
   SESSION_RESIDUAL_MODEL_ID,
   canonicalUsageProviderId,
+  canonicalUsageModelId,
   isUsageSentinelModelId,
   usageSentinelModelLabel,
 } from './usage-attribution';

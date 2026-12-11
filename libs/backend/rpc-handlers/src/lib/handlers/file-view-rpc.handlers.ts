@@ -106,9 +106,15 @@ export class FileViewRpcHandlers {
     const parsed = FileViewContentParamsSchema.safeParse(raw);
     if (!parsed.success) return this.refuse('invalid-request');
 
+    const guarded = parsed.data.requireRegisteredTaskRoot === true;
     let resolution;
+    let assertCurrent: (() => void) | undefined;
     try {
-      resolution = await this.policy.resolveForView(parsed.data);
+      if (guarded) {
+        ({ resolution, assertCurrent } = await this.policy.resolveForGuardedTask(parsed.data, FILE_VIEW_MAX_BYTES));
+      } else {
+        resolution = await this.policy.resolveForView(parsed.data);
+      }
     } catch (error: unknown) {
       // The policy is not supposed to throw; if it does, the caller still gets
       // a reason rather than a transport rejection.
@@ -121,16 +127,18 @@ export class FileViewRpcHandlers {
     if (resolution.kind === 'rejected') {
       return this.refuse(
         resolution.reason,
-        resolution.lexicalPath,
+        guarded ? undefined : resolution.lexicalPath,
         resolution.sizeBytes,
       );
     }
     // `resolveForView` is called without `allowDirectory`, so a directory has
     // already become `not-a-file`. This is belt-and-braces for the type.
     if (resolution.kind === 'directory') return this.refuse('not-a-file');
+    const fallbackPath = guarded ? undefined : resolution.lexicalPath;
 
     let bytes: Buffer;
     try {
+      assertCurrent?.();
       const handle = await fs.open(resolution.realPath, 'r');
       try {
         const verification = await verifyOpenedFile(handle, resolution.realPath, resolution.root);
@@ -141,11 +149,13 @@ export class FileViewRpcHandlers {
         const stat = verification.stat;
         if (!stat.isFile()) return this.refuse('not-a-file');
         if (verification.size > FILE_VIEW_MAX_BYTES)
-          return this.refuse('too-large', resolution.lexicalPath, verification.size);
+          return this.refuse('too-large', fallbackPath, verification.size);
+        assertCurrent?.();
         bytes = await readBounded(handle, FILE_VIEW_MAX_BYTES);
       } finally {
         await handle.close();
       }
+      assertCurrent?.();
     } catch (error: unknown) {
       this.logger.warn('[file:viewContent] read failed', {
         error: error instanceof Error ? error.name : 'unknown',
@@ -155,14 +165,14 @@ export class FileViewRpcHandlers {
 
     // The file grew between `stat` and `open`.
     if (bytes.byteLength > FILE_VIEW_MAX_BYTES) {
-      return this.refuse('too-large', resolution.lexicalPath, bytes.byteLength);
+      return this.refuse('too-large', fallbackPath, bytes.byteLength);
     }
 
     const decoded = decodeText(bytes);
     if (!decoded.ok) {
       return this.refuse(
         decoded.reason,
-        resolution.lexicalPath,
+        fallbackPath,
         bytes.byteLength,
       );
     }
@@ -188,11 +198,16 @@ export class FileViewRpcHandlers {
     const parsed = FileViewBinaryParamsSchema.safeParse(raw);
     if (!parsed.success) return this.refuseBinary('invalid-request');
 
+    const guarded = parsed.data.requireRegisteredTaskRoot === true;
+    const maxBytes = fileViewBinaryMaxCapBytes();
     let resolution;
+    let assertCurrent: (() => void) | undefined;
     try {
-      resolution = await this.policy.resolveForView(parsed.data, {
-        maxBytes: fileViewBinaryMaxCapBytes(),
-      });
+      if (guarded) {
+        ({ resolution, assertCurrent } = await this.policy.resolveForGuardedTask(parsed.data, maxBytes));
+      } else {
+        resolution = await this.policy.resolveForView(parsed.data, { maxBytes });
+      }
     } catch (error: unknown) {
       this.logger.warn('[file:viewBinary] policy failed', {
         error: error instanceof Error ? error.name : 'unknown',
@@ -203,15 +218,17 @@ export class FileViewRpcHandlers {
     if (resolution.kind === 'rejected') {
       return this.refuseBinary(
         resolution.reason,
-        resolution.lexicalPath,
+        guarded ? undefined : resolution.lexicalPath,
         resolution.sizeBytes,
       );
     }
     if (resolution.kind === 'directory') return this.refuseBinary('not-a-file');
+    const fallbackPath = guarded ? undefined : resolution.lexicalPath;
 
     let bytes: Buffer;
     let mime: ReturnType<typeof sniffFileViewBinary>;
     try {
+      assertCurrent?.();
       const handle = await fs.open(resolution.realPath, 'r');
       try {
         const verification = await verifyOpenedFile(handle, resolution.realPath, resolution.root);
@@ -225,17 +242,20 @@ export class FileViewRpcHandlers {
         // that was over the cap when it was checked stays refused.
         const size = Math.max(verification.size, resolution.sizeBytes);
         if (size > fileViewBinaryMaxCapBytes())
-          return this.refuseBinary('too-large', resolution.lexicalPath, size);
+          return this.refuseBinary('too-large', fallbackPath, size);
+        assertCurrent?.();
         const header = await readPrefix(handle, BINARY_SNIFF_BYTES);
         mime = sniffFileViewBinary(header);
         if (mime === null)
-          return this.refuseBinary('unsupported-type', resolution.lexicalPath, size);
+          return this.refuseBinary('unsupported-type', fallbackPath, size);
         if (!binaryPayloadWithinCap(size, mime))
-          return this.refuseBinary('too-large', resolution.lexicalPath, size);
+          return this.refuseBinary('too-large', fallbackPath, size);
+        assertCurrent?.();
         bytes = await readBounded(handle, fileViewBinaryCap(mime));
       } finally {
         await handle.close();
       }
+      assertCurrent?.();
     } catch (error: unknown) {
       this.logger.warn('[file:viewBinary] read failed', {
         error: error instanceof Error ? error.name : 'unknown',
@@ -246,7 +266,7 @@ export class FileViewRpcHandlers {
     if (!binaryPayloadWithinCap(bytes.byteLength, mime)) {
       return this.refuseBinary(
         'too-large',
-        resolution.lexicalPath,
+        fallbackPath,
         bytes.byteLength,
       );
     }
@@ -255,7 +275,7 @@ export class FileViewRpcHandlers {
     if (sniffFileViewBinary(bytes) !== mime) {
       return this.refuseBinary(
         'unsupported-type',
-        resolution.lexicalPath,
+        fallbackPath,
         bytes.byteLength,
       );
     }

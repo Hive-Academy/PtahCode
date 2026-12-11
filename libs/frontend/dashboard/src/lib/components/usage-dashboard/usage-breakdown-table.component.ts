@@ -181,6 +181,18 @@ import {
                   [attr.title]="row.costTitle"
                 >
                   {{ row.costLabel }}
+                  @if (row.subscriptionBadge) {
+                    <!-- One line: a compact badge; the full basis is its tooltip and screen-reader text. -->
+                    <span
+                      ptahBadge
+                      size="xs"
+                      class="ml-1 align-middle text-[10px] font-normal"
+                      [attr.title]="row.subscriptionLabel"
+                      aria-hidden="true"
+                      data-testid="usage-subscription-badge"
+                      >{{ row.subscriptionBadge }}</span
+                    ><span class="sr-only">. {{ row.subscriptionLabel }}</span>
+                  }
                 </td>
                 <td ptahNumeric class="whitespace-nowrap">
                   <div class="flex items-center justify-end gap-2">

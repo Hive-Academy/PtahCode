@@ -3,7 +3,7 @@ import type { EventEmitter } from 'node:events';
 import { killProcessTree } from '@ptah-extension/platform-core';
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
-  FALLBACK_CACHE_MS, FALLBACK_CLOSE_GRACE_MS, FALLBACK_MAX_OUTPUT_BYTES,
+  FALLBACK_CACHE_MS, FALLBACK_CLOSE_GRACE_MS, FALLBACK_COLD_TIMEOUT_BACKOFF_MS, FALLBACK_MAX_OUTPUT_BYTES,
   FALLBACK_PARSE_BACKOFF_MS, FALLBACK_SHORT_BACKOFF_MS, FALLBACK_TIMEOUT_MS,
   FALLBACK_TREE_KILL_TIMEOUT_MS,
 } from './fallback-usage.constants';
@@ -70,6 +70,15 @@ export interface FallbackRequest<T> {
 const cache = new Map<string, { until: number; result: FallbackResult<unknown> }>();
 const flights = new Map<string, Promise<FallbackResult<unknown>>>();
 const invalidatedFlights = new Set<string>();
+/** Timeouts in a row per run key; a success clears the entry. */
+const timeoutStreaks = new Map<string, number>();
+
+/** The first timeout of a key in this process backs off briefly; a repeat one backs off longer. */
+function timeoutBackoffMs(key: string): number {
+  const streak = (timeoutStreaks.get(key) ?? 0) + 1;
+  timeoutStreaks.set(key, streak);
+  return streak === 1 ? FALLBACK_COLD_TIMEOUT_BACKOFF_MS : FALLBACK_SHORT_BACKOFF_MS;
+}
 
 /** Drop all executable readings for a store and fence any earlier flight. */
 export function invalidateFallbackUsage(sourceId: string, ownerKey: string): void {
@@ -135,10 +144,12 @@ export async function runFallbackUsage<T>(request: FallbackRequest<T>): Promise<
     total++;
     running.set(request.sourceId, 1);
     flight = execute(request).catch(() => failure('cli-unavailable')).then((result) => {
+      if (result.ok) timeoutStreaks.delete(key);
       const until = result.ok ? (request.cacheable?.(result.value) === false ? 0 : now() + (request.cacheMs ?? FALLBACK_CACHE_MS)) :
         result.cwdUnavailable || result.cancelled ? 0 :
         result.reason === 'cli-parse-failed' ? now() + FALLBACK_PARSE_BACKOFF_MS :
-        ['cli-timeout', 'cli-exit-error', 'cli-not-signed-in', 'cli-unavailable'].includes(result.reason)
+        result.reason === 'cli-timeout' ? now() + timeoutBackoffMs(key) :
+        ['cli-exit-error', 'cli-not-signed-in', 'cli-unavailable'].includes(result.reason)
           ? now() + FALLBACK_SHORT_BACKOFF_MS : 0;
       const settled = result.ok ? result : { ...result, retryAfter: until || now() };
       if (until && !invalidatedFlights.has(key) && (result.ok || request.cacheFailures !== false)) {

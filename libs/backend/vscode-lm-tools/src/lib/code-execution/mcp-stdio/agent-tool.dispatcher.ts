@@ -290,13 +290,19 @@ export class AgentToolDispatcher {
   private async lookupAgentLimits(
     rows?: readonly CliDetectionResult[],
     spawn?: { readonly target: AgentLimitTarget; readonly model?: string },
+    options?: { readonly includeLocalEvidence?: boolean },
   ) {
     try {
       if (!this.ptahAPI.agent.limits) return undefined;
       const listed = rows ?? (await this.ptahAPI.agent.list());
-      return await this.ptahAPI.agent.limits(
-        spawn ? rowsWithSpawnModel(listed, spawn.target, spawn.model) : listed,
-      );
+      const targetRows = spawn
+        ? rowsWithSpawnModel(listed, spawn.target, spawn.model)
+        : listed;
+      // T6: the list and the spawn gate get local evidence, never the CLI
+      // fallback, so the gate sees error-derived blocks and lane health.
+      return await (options?.includeLocalEvidence
+        ? this.ptahAPI.agent.limits(targetRows, { includeLocalEvidence: true })
+        : this.ptahAPI.agent.limits(targetRows));
     } catch {
       // degradation-audit: optional-capability - limit fields only enrich the
       // tool result; LaneLimitLookupService logs its own lane failures, and the
@@ -502,7 +508,7 @@ export class AgentToolDispatcher {
             transport: 'stdio',
             debug: (message) => this.logger.debug(message),
           });
-          const { spawnArgs: p, routing, routingBypass, refusal, audit } = resolution;
+          const { spawnArgs: p, routing, routingBypass, routingWarnings, refusal, audit } = resolution;
           if (refusal) throw new SpawnRouteRefusal(refusal, audit);
           target = spawnRequestTarget(p);
           const spawnRequest = {
@@ -542,10 +548,11 @@ export class AgentToolDispatcher {
                 target,
                 p.force,
                 (namedTarget) =>
-                  this.lookupAgentLimits(undefined, {
-                    target: namedTarget,
-                    model,
-                  }),
+                  this.lookupAgentLimits(
+                    undefined,
+                    { target: namedTarget, model },
+                    { includeLocalEvidence: true },
+                  ),
                 { model, alternative: routing?.alternative },
               );
               if (gate.refusal) throw new StdioSpawnGateRefusal(gate.refusal);
@@ -559,6 +566,7 @@ export class AgentToolDispatcher {
                 ...spawned,
                 routing: spawned.routing ?? publicSpawnRouting(routing),
                 routingBypass: spawned.status === 'running' ? routingBypass : undefined,
+                routingWarnings: spawned.status === 'running' ? routingWarnings : undefined,
               };
             } catch (error: unknown) {
               if (ticket && (gate === undefined || error instanceof StdioSpawnGateRefusal)) {
@@ -580,6 +588,7 @@ export class AgentToolDispatcher {
               ptahCliId: spawnRequest.ptahCliId,
               routing: publicSpawnRouting(routing),
               routingBypass,
+              routingWarnings,
               status: 'starting' as const,
               startedAt: admission.startedAt,
               ...(admission.waitingForMemory && { waitingForMemory: true }),
@@ -614,7 +623,11 @@ export class AgentToolDispatcher {
             (callerSessionId
               ? ''
               : '\nExternal completion: check the next tool result for a Completion ID block, or re-check with agent_status / agent_read at most 5 times, each at least 60 s apart.'),
-          { agentId: result.agentId },
+          {
+            agentId: result.agentId,
+            // A lost first reply must not lose its warning (e.g. pinned-at-limit).
+            ...(result.routingWarnings && { routingWarnings: result.routingWarnings }),
+          },
         );
       }
       const forced = replyGate?.forced ?? false;
@@ -654,6 +667,7 @@ export class AgentToolDispatcher {
           startedAt: result.startedAt,
           ...(result.routing && { routing: result.routing }),
           ...(result.routingBypass && { routingBypass: result.routingBypass }),
+          ...(result.routingWarnings && { routingWarnings: result.routingWarnings }),
           ...(result.cliSessionId ? { cliSessionId: result.cliSessionId } : {}),
           ...(result.ptahCliId ? { ptahCliId: result.ptahCliId } : {}),
           ...(result.ptahCliName ? { ptahCliName: result.ptahCliName } : {}),
@@ -1074,7 +1088,9 @@ export class AgentToolDispatcher {
     }
     try {
       const agents = await this.ptahAPI.agent.list();
-      const limits = await this.lookupAgentLimits(agents);
+      const limits = await this.lookupAgentLimits(agents, undefined, {
+        includeLocalEvidence: true,
+      });
       const roles = await this.listRolesOrEmpty();
       return await this.toolSuccess(
         request,

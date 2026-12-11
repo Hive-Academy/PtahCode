@@ -36,12 +36,14 @@ import {
   inject,
   input,
   output,
+  linkedSignal,
   signal,
+  untracked,
   viewChild,
   type WritableSignal,
 } from '@angular/core';
 import { LucideAngularModule, Check, Eye, EyeOff, Server } from 'lucide-angular';
-import { LoggingService, injectWallClock } from '@ptah-extension/core';
+import { CliSetupService, LoggingService, injectWallClock } from '@ptah-extension/core';
 import type { LucideIconData } from 'lucide-angular';
 import {
   MotionStageDirective,
@@ -58,18 +60,25 @@ import {
   PtahSkeletonComponent,
 } from '@ptah-extension/ui';
 import type { ProviderModelSelection, ProviderMarkLucideIcon } from '@ptah-extension/ui';
-import { getAllAnthropicProviders, getAnthropicProvider, validateProviderBaseUrl } from '@ptah-extension/shared';
+import {
+  getAllAnthropicProviders,
+  getAnthropicProvider,
+  isCliSetupProviderId,
+  validateProviderBaseUrl,
+} from '@ptah-extension/shared';
 import type {
   AnthropicProvider,
   AuthCancelDraftVerificationParams,
   AuthCancelDraftVerificationResult,
   AuthVerifyDraftConnectionParams,
   AuthVerifyDraftConnectionResult,
+  CliSetupProviderId,
   ProbeFailureReason,
   ProviderModelTier,
   SettingScope,
 } from '@ptah-extension/shared';
 import { injectAppScopeName, saveTargetLabels } from './app-scope-label';
+import { CliSetupGuideComponent, type CliSetupGuidePhase } from './cli-setup/cli-setup-guide.component';
 
 /** One of the five wizard steps. */
 export type WizardStepId = 'provider' | 'credential' | 'verify' | 'models' | 'scope';
@@ -254,6 +263,20 @@ const PROBE_FAILURE_COPY: Readonly<
     'The endpoint changed, so the stored key cannot be used. Use Replace key to enter one.',
 };
 
+/**
+ * Longest wait for one sign-in re-check the setup guide asks for: the host's
+ * Copilot connection check allows 35 s, plus the status read.
+ */
+const CLI_SIGN_IN_CHECK_TIMEOUT_MS = 45000;
+
+/** One pending guide sign-in re-check, settled by the next settled host state. */
+interface CliSignInCheckWaiter {
+  /** The external state when the check was requested; a settled newer one answers it. */
+  readonly before: WizardExternalAuthState;
+  readonly timer: ReturnType<typeof setTimeout>;
+  readonly resolve: (signedIn: boolean) => void;
+}
+
 /** Monotonic probe id source; generation token of the draft probe. */
 let PROBE_COUNTER = 0;
 
@@ -307,6 +330,7 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
     PtahSkeletonComponent,
     PtahFieldComponent,
     PtahInputDirective,
+    CliSetupGuideComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: [`.wizard-end-aligned { margin-inline-start: auto; }`],
@@ -418,7 +442,11 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
       </ptah-native-modal>
 
       <div class="space-y-4" data-testid="wizard-body" #wizardHost>
-        @if (externalMessage()) { <p role="status">{{ externalMessage() }}</p> }
+        @if (externalMessage()) {
+          <p class="mt-[var(--ptah-gap-controls)] text-sm text-base-content" role="status" data-testid="wizard-external-message">
+            {{ externalMessage() }}
+          </p>
+        }
       <div ptahMotionStage [motionIndex]="stepIndex()">
       @switch (step()) {
           @case ('provider') {
@@ -758,7 +786,7 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                     <p class="mt-3 text-sm text-base-content" data-testid="wizard-sign-in-ok">
                       {{ accountLabel() ? 'Signed in as ' + accountLabel() : 'Signed in' }}
                     </p>
-                  } @else if (signInState() === 'in-flight') {
+                  } @else if (signInState() === 'in-flight' && !cliCheckPending()) {
                     <p
                       class="mt-3 text-sm text-base-content"
                       role="status"
@@ -792,6 +820,15 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                         Sign-in was not completed. Try again.
                       </p>
                     }
+                    @if (cliGuide(); as guide) {
+                      <ptah-cli-setup-guide
+                        class="mt-[var(--ptah-gap-controls)] block"
+                        [providerId]="guide.providerId"
+                        [phase]="guide.phase"
+                        [signInCheck]="cliSignInCheck"
+                        (recheck)="emitExternalAction('cli-check')"
+                      />
+                    }
                     @if (keyFallbackAvailable()) {
                       <button
                         type="button"
@@ -808,16 +845,52 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                 }
                 @case ('cli') {
                    <div class="ptah-motion-panel mt-3" [animate.enter]="credentialModeEnterClass()" animate.leave="ptah-motion-leave">
-                  @if (selectedEntry()?.providerSession && signInState() !== 'signed-in') {
-                    @if (selectedEntry()?.providerSession === 'copilot') {
-                      <p class="text-sm text-base-content" data-testid="wizard-cli-signed-out">
-                        Install the Copilot CLI, launch <code>copilot</code> in a terminal, and run <code>/login</code>.
+                  @if (cliGuide(); as guide) {
+                    @if (guide.phase === 'missing') {
+                      <p
+                        class="text-sm text-base-content"
+                        role="alert"
+                        data-testid="wizard-cli-not-installed"
+                      >
+                        The command-line client for {{ displayName() }} was not found. Install it
+                        below, then check again.
                       </p>
                     } @else {
                       <p class="text-sm text-base-content" data-testid="wizard-cli-signed-out">
-                        Install the {{ displayName() }} CLI or sign in through it.
+                        Sign in to {{ displayName() }} through its command-line client, then verify
+                        this connection.
                       </p>
                     }
+                    <ptah-cli-setup-guide
+                      class="mt-[var(--ptah-gap-controls)] block"
+                      [providerId]="guide.providerId"
+                      [phase]="guide.phase"
+                      [signInCheck]="cliSignInCheck"
+                      (recheck)="emitExternalAction('cli-check')"
+                    />
+                    @if (guide.phase === 'signed-out' && !selectedEntry()?.providerSession && !cliSetupAvailable) {
+                      <button
+                        type="button"
+                        ptahButton class="mt-[var(--ptah-gap-controls)]"
+                        (click)="emitExternalAction('cli-login')"
+                        data-testid="wizard-cli-login"
+                      >
+                        Open login
+                      </button>
+                    }
+                    <button
+                      type="button"
+                      ptahButton variant="ghost" class="mt-[var(--ptah-gap-controls)]"
+                      [busy]="signInState() === 'in-flight'"
+                      (click)="emitExternalAction('cli-check')"
+                      data-testid="wizard-cli-check"
+                    >
+                      Check again
+                    </button>
+                  } @else if (selectedEntry()?.providerSession && signInState() !== 'signed-in') {
+                    <p class="text-sm text-base-content" data-testid="wizard-cli-signed-out">
+                      Install the {{ displayName() }} CLI or sign in through it.
+                    </p>
                     <button type="button" ptahButton class="mt-2"
                       [busy]="signInState() === 'in-flight'"
                       (click)="emitExternalAction('cli-check')" data-testid="wizard-cli-check">
@@ -1517,7 +1590,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   readonly commitRequested = output<ProviderWizardCommit>();
 
   /** Sign-in and CLI work the host must perform. */
-  readonly externalActionRequested = output<{ providerId: string; action: WizardExternalAction }>();
+  readonly externalActionRequested = output<{ providerId: string; action: WizardExternalAction; silent?: true }>();
   readonly signInShortcut = output<string>();
   readonly retryConnectionsRequested = output<void>();
   readonly connectedProviderIds = input<ReadonlySet<string>>(new Set<string>());
@@ -1760,6 +1833,66 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   protected readonly accountLabel = computed<string | null>(() => this.externalAuth().accountLabel);
 
   protected readonly cliInstalled = computed<boolean | null>(() => this.externalAuth().cliInstalled);
+
+  /** Install and sign-in terminals run only where the host offers them (Electron). */
+  protected readonly cliSetupAvailable = inject(CliSetupService).available;
+
+  /** The setup-guide catalog id of the selected provider; null when the catalog has none. */
+  private readonly cliGuideProviderId = computed<CliSetupProviderId | null>(() => {
+    const id = this.selectionId();
+    return isCliSetupProviderId(id) ? id : null;
+  });
+
+  /**
+   * Guide phase on the Credential step: `missing` when the host reports no CLI, otherwise
+   * `signed-out` until sign-in is confirmed. A check in flight keeps the last phase, so the
+   * guide (and any sign-in watch it runs) stays mounted while the host re-reads the status.
+   * Codex signs in in-app (`oauth`); its guide only offers the terminal as the second path.
+   */
+  private readonly cliGuidePhase = linkedSignal<
+    { id: CliSetupProviderId | null; mode: WizardAuthMode; auth: WizardExternalAuthState },
+    CliSetupGuidePhase | null
+  >({
+    source: () => ({ id: this.cliGuideProviderId(), mode: this.authMode(), auth: this.externalAuth() }),
+    computation: ({ id, mode, auth }, previous) => {
+      if (!id || auth.signInState === 'signed-in') return null;
+      if (auth.signInState === 'in-flight' && previous?.source.id === id && previous.value)
+        return previous.value;
+      if (mode === 'oauth') return 'signed-out';
+      if (mode !== 'cli') return null;
+      return auth.cliInstalled === false ? 'missing' : 'signed-out';
+    },
+  });
+
+  protected readonly cliGuide = computed<{ providerId: CliSetupProviderId; phase: CliSetupGuidePhase } | null>(() => {
+    const providerId = this.cliGuideProviderId();
+    const phase = this.cliGuidePhase();
+    return providerId && phase ? { providerId, phase } : null;
+  });
+
+  private readonly _cliCheckWaiters = new Set<CliSignInCheckWaiter>();
+  /** A guide sign-in re-check is waiting for the host's answer. */
+  protected readonly cliCheckPending = signal(false);
+
+  /**
+   * The guide's sign-in re-check: runs the step's own "Check again" through the host
+   * (`cli-check`) and resolves true once the host reports the provider signed in. Resolves
+   * false on any other settled answer, on timeout, or when the wizard is destroyed.
+   */
+  protected readonly cliSignInCheck = (): Promise<boolean> => {
+    const before = this.externalAuth();
+    const result = new Promise<boolean>((resolve) => {
+      const waiter: CliSignInCheckWaiter = {
+        before,
+        resolve,
+        timer: setTimeout(() => this.settleCliCheck(waiter, false), CLI_SIGN_IN_CHECK_TIMEOUT_MS),
+      };
+      this._cliCheckWaiters.add(waiter);
+    });
+    this.cliCheckPending.set(true);
+    this.emitExternalAction('cli-check', true);
+    return result;
+  };
 
   /**
    * Manage / Edit with a stored key and nothing typed: the probe asks the host
@@ -2007,6 +2140,16 @@ export class ProviderSetupWizardComponent implements OnDestroy {
   protected readonly commitBusy = computed<boolean>(() => this.commitState() === 'saving');
 
   constructor() {
+    // A settled external state newer than a waiter's request answers that waiter.
+    effect(() => {
+      const auth = this.externalAuth();
+      if (auth.signInState === 'in-flight') return;
+      untracked(() => {
+        for (const waiter of [...this._cliCheckWaiters]) {
+          if (waiter.before !== auth) this.settleCliCheck(waiter, auth.signInState === 'signed-in');
+        }
+      });
+    });
     let appliedSetup: unknown = null;
     effect(() => {
       const setup = this.initialSetup();
@@ -2084,6 +2227,14 @@ export class ProviderSetupWizardComponent implements OnDestroy {
 
   ngOnDestroy(): void {
     this.invalidateVerification();
+    for (const waiter of [...this._cliCheckWaiters]) this.settleCliCheck(waiter, false);
+  }
+
+  private settleCliCheck(waiter: CliSignInCheckWaiter, signedIn: boolean): void {
+    if (!this._cliCheckWaiters.delete(waiter)) return;
+    clearTimeout(waiter.timer);
+    this.cliCheckPending.set(this._cliCheckWaiters.size > 0);
+    waiter.resolve(signedIn);
   }
 
   // ------------------------------------------------------------ step machine
@@ -2278,8 +2429,12 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     this.invalidateVerification();
   }
 
-  protected emitExternalAction(action: WizardExternalAction): void {
-    this.externalActionRequested.emit({ providerId: this.verifyProviderId(), action });
+  protected emitExternalAction(action: WizardExternalAction, silent = false): void {
+    this.externalActionRequested.emit({
+      providerId: this.verifyProviderId(),
+      action,
+      ...(silent ? { silent: true as const } : {}),
+    });
   }
 
   /** Key, method, or URL change invalidates prior verification and probes. */

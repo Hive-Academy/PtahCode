@@ -843,4 +843,31 @@ describe('TaskDetailComponent — file-link opt-in', () => {
     expect(host.querySelector('[data-ptah-file-links]')).toBeNull();
     expect(host.closest('[data-ptah-file-links]')).toBeNull();
   });
+
+  it('Finding 8: forwards isSibling to the detail header to disable Start in chat with an accessible reason', () => {
+    const fixture = TestBed.createComponent(TaskDetailComponent);
+    fixture.componentRef.setInput('detail', makeDetail({ status: 'backlog' }));
+    fixture.componentRef.setInput('loading', false);
+    fixture.componentRef.setInput('isSibling', true);
+    fixture.detectChanges();
+
+    const host = fixture.nativeElement as HTMLElement;
+    const startBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="task-detail-start"]',
+    );
+    const reason = host.querySelector<HTMLElement>(
+      '[data-testid="task-detail-start-disabled-reason"]',
+    );
+
+    expect(startBtn?.disabled).toBe(true);
+    expect(startBtn?.getAttribute('title')).toBe(
+      'Open this worktree to start the task.',
+    );
+    expect(reason?.textContent?.trim()).toBe(
+      'Open this worktree to start the task.',
+    );
+    expect(startBtn?.getAttribute('aria-describedby')).toBe(
+      reason?.getAttribute('id'),
+    );
+  });
 });

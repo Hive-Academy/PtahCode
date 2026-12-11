@@ -1,11 +1,12 @@
 import 'reflect-metadata';
+import { fakeProviderEnvResolver } from '../auth/testing/fake-provider-env-resolver';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type {
   IMcpGateway,
   IPlatformInfo,
   McpCallerBinding,
 } from '@ptah-extension/platform-core';
-import type { AuthEnv, EffectiveCapabilitySet } from '@ptah-extension/shared';
+import type { EffectiveCapabilitySet } from '@ptah-extension/shared';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import { SdkQueryRunner, type OneShotRunInput } from './sdk-query-runner.service';
 import { MCP_HEADER_ENV_PREFIX } from './mcp-servers-delivery';
@@ -157,7 +158,7 @@ function harness(
         .fn()
         .mockReturnValue({ enabled: true, contextTokenThreshold: null }),
     } as unknown as CompactionConfigProvider,
-    {} as AuthEnv,
+    fakeProviderEnvResolver(),
     { resolveModelId: jest.fn((m: string) => m) } as unknown as SdkModelService,
     {
       extensionPath: '/opt/ptah/resources/app.asar',

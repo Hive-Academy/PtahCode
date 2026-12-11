@@ -430,6 +430,9 @@ function backoffFor(reading: AntigravityUsageReading): number {
 }
 
 const disabledReading = (): AntigravityUsageReading => cliFailure('cli-unavailable', 'cli-disabled');
+/** A read refused inside the kill backoff; it may run again at {@link killRetryAt}. */
+const killBackoffReading = (): AntigravityUsageReading =>
+  ({ ...cliFailure('cli-timeout', 'cli-timeout'), retryAfter: killRetryAt });
 
 /** One guarded `/usage` read for the active CLI store. */
 export async function readAntigravityCliUsage(
@@ -451,9 +454,9 @@ export async function readAntigravityCliUsage(
     return waitForStoreRead(previous, waitSignal);
   }
   if (disabledBy === 'killed' && !mayRetry) return disabledReading();
-  if (killRetryAt > now() && !mayRetry) return cliFailure('cli-timeout', 'cli-timeout');
+  if (killRetryAt > now() && !mayRetry) return killBackoffReading();
   const held = backoff.get(key);
-  if (held && held.until > now() && !mayRetry) return held.reading;
+  if (held && held.until > now() && !mayRetry) return { ...held.reading, retryAfter: held.until };
 
   const controller = new AbortController();
   const isCurrentGeneration = () => storeReads.get(key) === flight;
@@ -467,9 +470,15 @@ export async function readAntigravityCliUsage(
     if (cancelled || controller.signal.aborted) return reading;
     const cause = reading.sourceFailures?.[0]?.cause;
     if (reading.status === 'available' || cause === 'cli-disabled' || cause === 'cli-busy'
-      || killsSeen !== killsBefore) backoff.delete(key);
-    else backoff.set(key, { until: now() + backoffFor(reading), reading });
-    return reading;
+      || killsSeen !== killsBefore) {
+      backoff.delete(key);
+      // A kill without billing evidence waits for its kill backoff; a disabled source has no retry instant.
+      return killsSeen !== killsBefore && !disabledBy && killRetryAt > now()
+        ? { ...reading, retryAfter: killRetryAt } : reading;
+    }
+    const until = now() + backoffFor(reading);
+    backoff.set(key, { until, reading });
+    return { ...reading, retryAfter: until };
   }).finally(() => {
     if (isCurrentGeneration()) storeReads.delete(key);
   });
@@ -525,7 +534,7 @@ async function readOnce(
   for (const executable of executables) {
     if (runSignal.aborted) return { ...runnerFailure('cli-unavailable'), cancelled: true };
     if (blocked()) return disabledReading();
-    if (killRetryAt > now() && !mayRetry) return cliFailure('cli-timeout', 'cli-timeout');
+    if (killRetryAt > now() && !mayRetry) return killBackoffReading();
     const result = await runFallbackUsage({
       sourceId: 'antigravity', ownerKey: options.ownerKey, executable, version: 'usage-json-v3',
       accountFingerprint: options.ownerKey, args: ANTIGRAVITY_CLI_ARGS, executor,

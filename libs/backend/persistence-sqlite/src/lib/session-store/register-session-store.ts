@@ -58,6 +58,8 @@ export function registerSessionStoreServices(
   });
   container.register(PLATFORM_TOKENS.SESSION_BLOB_STORE, { useValue: blobs });
   container.register(PLATFORM_TOKENS.SESSION_STORE_GATE, { useValue: gate });
+  // By class, so a host can await the store's migration and read its `.path`.
+  container.register(SessionStoreDatabase, { useValue: database });
   container.register(SessionStatsRepository, { useValue: stats });
   container.register(SqliteUsageCursorRepository, { useValue: usageCursors });
   container.register(PLATFORM_TOKENS.SESSION_USAGE_SINK, {

@@ -2,7 +2,9 @@
  * createAcpSession — the P2 hardening against the fake ACP agent, scripted
  * with recorded agent replies where a fixture exists:
  * - Antigravity (`antigravity-p2-handshake.ndjson`, agy 1.5.13): a v1 reply,
- *   advertised modes, `authenticate` on auth-required;
+ *   advertised modes, `authenticate` on auth-required, including the
+ *   `session/resume` / `session/load` restore paths (issue #1726, 1.5.26's
+ *   cold-start auth-required);
  * - Grok: interrupt keeps the process (`grok-p2-cancel-mid-shell`),
  *   `session/load` replay capture (`grok-p2-session-load-replay`), approvals
  *   (`grok-p2-permission-allow-once`);
@@ -212,6 +214,143 @@ describe('Antigravity handshake (agy 1.5.13 fixture)', () => {
       { code: 'auth-required', message: 'Test Agent is not signed in: run `test login`' },
     ]);
   });
+
+  describe('a per-session authMethod (stored API key)', () => {
+    const keyMethod = (options: { apiKeyEnv?: Readonly<Record<string, string>> }) =>
+      options.apiKeyEnv?.['GEMINI_API_KEY'] ? 'gemini-api-key' : undefined;
+    const authOnce = (agent: Parameters<typeof agyScript>[0]): void => {
+      let creates = 0;
+      agyScript(agent);
+      agent.handle('session/new', () =>
+        ++creates === 1
+          ? { error: { code: ACP_AUTH_REQUIRED_CODE, message: 'Authentication required' } }
+          : { result: recordedResult(AGY, 'session/new') },
+      );
+      agent.handle('authenticate', () => ({ result: {} }));
+    };
+
+    it('authenticates with the method the options resolve to', async () => {
+      const h = start({
+        agent: agyAgent,
+        profile: { authMethod: keyMethod },
+        options: { apiKeyEnv: { GEMINI_API_KEY: 'AIza-test' } },
+        script: authOnce,
+      });
+      await expect(h.session.start()).resolves.toMatchObject({ ok: true });
+      expect(sent(h.agents[0], 'authenticate').map((m) => m.params)).toEqual([
+        { methodId: 'gemini-api-key' },
+      ]);
+      h.abort.abort();
+    });
+
+    it('keeps the sign-in failure without a key (no authenticate)', async () => {
+      const h = start({ agent: agyAgent, profile: { authMethod: keyMethod }, script: authOnce });
+      await expect(h.session.start()).resolves.toEqual({ ok: false });
+      expect(sent(h.agents[0], 'authenticate')).toHaveLength(0);
+      expect(h.errors()).toEqual([
+        { code: 'auth-required', message: 'Test Agent is not signed in: run `test login`' },
+      ]);
+    });
+  });
+
+  describe('a cold restore (session/resume, session/load) hitting auth-required', () => {
+    it('authenticates once and restores the session via session/resume when attach must succeed', async () => {
+      let resumes = 0;
+      const h = start({
+        agent: agyAgent,
+        options: { resumeSessionId: 'old', attachFailure: 'error' },
+        profile: { authMethod: 'oauth-personal' },
+        script: (agent) => {
+          agyScript(agent);
+          agent.handle('session/resume', () =>
+            ++resumes === 1
+              ? { error: { code: ACP_AUTH_REQUIRED_CODE, message: 'Authentication required' } }
+              : { result: {} },
+          );
+          agent.handle('authenticate', () => ({ result: {} }));
+        },
+      });
+      await expect(h.session.start()).resolves.toEqual({ ok: true, restoredContext: true });
+      expect(sent(h.agents[0], 'authenticate').map((m) => m.params)).toEqual([
+        { methodId: 'oauth-personal' },
+      ]);
+      expect(sent(h.agents[0], 'session/resume')).toHaveLength(2);
+      h.abort.abort();
+    });
+
+    it('authenticates once and restores the session via session/load when attach must succeed', async () => {
+      let loads = 0;
+      const h = start({
+        agent: agyAgent,
+        options: { resumeSessionId: 'old', attachFailure: 'error', attachMethod: 'load' },
+        profile: { authMethod: 'oauth-personal' },
+        script: (agent) => {
+          agyScript(agent);
+          agent.handle('session/load', () =>
+            ++loads === 1
+              ? { error: { code: ACP_AUTH_REQUIRED_CODE, message: 'Authentication required' } }
+              : { result: {} },
+          );
+          agent.handle('authenticate', () => ({ result: {} }));
+        },
+      });
+      await expect(h.session.start()).resolves.toEqual({ ok: true, restoredContext: true });
+      expect(sent(h.agents[0], 'authenticate').map((m) => m.params)).toEqual([
+        { methodId: 'oauth-personal' },
+      ]);
+      expect(sent(h.agents[0], 'session/load')).toHaveLength(2);
+      h.abort.abort();
+    });
+
+    it('keeps the sign-in hint when the retried resume still answers auth-required', async () => {
+      const h = start({
+        agent: agyAgent,
+        options: { resumeSessionId: 'old', attachFailure: 'error' },
+        profile: { authMethod: 'oauth-personal' },
+        script: (agent) => {
+          agyScript(agent);
+          agent.handle('session/resume', () => ({
+            error: { code: ACP_AUTH_REQUIRED_CODE, message: 'Authentication required' },
+          }));
+          agent.handle('authenticate', () => ({ result: {} }));
+        },
+      });
+      await expect(h.session.start()).resolves.toEqual({ ok: false });
+      expect(sent(h.agents[0], 'session/resume')).toHaveLength(2);
+      expect(h.errors()).toEqual([
+        {
+          code: 'resume-failed',
+          message: 'could not resume old: Test Agent is not signed in: run `test login`',
+        },
+      ]);
+    });
+
+    it('authenticates once total when the resume fallback and its new session both hit auth-required', async () => {
+      let creates = 0;
+      const h = start({
+        agent: agyAgent,
+        options: { resumeSessionId: 'old' },
+        profile: { authMethod: 'oauth-personal' },
+        script: (agent) => {
+          agyScript(agent);
+          agent.handle('session/resume', () => ({
+            error: { code: ACP_AUTH_REQUIRED_CODE, message: 'Authentication required' },
+          }));
+          agent.handle('session/new', () =>
+            ++creates === 1
+              ? { error: { code: ACP_AUTH_REQUIRED_CODE, message: 'Authentication required' } }
+              : { result: recordedResult(AGY, 'session/new') },
+          );
+          agent.handle('authenticate', () => ({ result: {} }));
+        },
+      });
+      await expect(h.session.start()).resolves.toEqual({ ok: true, restoredContext: false });
+      expect(sent(h.agents[0], 'authenticate')).toHaveLength(1);
+      expect(sent(h.agents[0], 'session/resume')).toHaveLength(2);
+      expect(sent(h.agents[0], 'session/new')).toHaveLength(2);
+      h.abort.abort();
+    });
+  });
 });
 
 describe('re-attach', () => {
@@ -269,6 +408,20 @@ describe('re-attach', () => {
       .join('');
     expect(reply).toBe('OK');
     expect(replay.some((event) => event.type === 'reasoning')).toBe(true);
+    h.abort.abort();
+  });
+
+  it('falls back to a new session on auth-required when no method applies (lane default)', async () => {
+    const h = start({
+      options: { resumeSessionId: 'old' },
+      script: (agent) =>
+        agent.handle('session/resume', () => ({
+          error: { code: ACP_AUTH_REQUIRED_CODE, message: 'Authentication required' },
+        })),
+    });
+    await expect(h.session.start()).resolves.toEqual({ ok: true, restoredContext: false });
+    expect(sent(h.agents[0], 'authenticate')).toHaveLength(0);
+    expect(sent(h.agents[0], 'session/new')).toHaveLength(1);
     h.abort.abort();
   });
 });

@@ -584,6 +584,7 @@ export class PlanUsageService {
           ...staleFrom,
           status: 'stale',
           ...(reading.statusReason && { statusReason: reading.statusReason }),
+          ...(reading.retryAfter !== undefined && { retryAfter: reading.retryAfter }),
           ...(reading.localUsage && { localUsage: reading.localUsage }),
         },
         since,
@@ -612,6 +613,15 @@ export class PlanUsageService {
         (reading.credits?.hasCredits || reading.statusReason === 'prepaid-balance-unavailable')
       ) {
         this.ledger.removeProviderWindowEvidence(owner, 'other:subscription', reading.fetchedAt);
+      }
+      // A complete Kimi table can collapse its code quota into the monthly row.
+      if (
+        owner.providerId === 'kimi' && reading.source === 'provider-cli' &&
+        reading.windowSetEstablished && reading.fetchedAt !== undefined &&
+        reading.windows.some((window) => window.key === 'monthly') &&
+        !reading.windows.some((window) => window.key === 'other:monthCode')
+      ) {
+        this.ledger.removeProviderWindowEvidence(owner, 'other:monthCode', reading.fetchedAt);
       }
       for (const window of reading.windows) {
         this.ledger.recordWindowEvidence(owner, normalizeModelPoolWindow(owner.providerId, window));
@@ -676,6 +686,7 @@ export class PlanUsageService {
         unavailableReason: reading.unavailableReason,
       }),
       ...(reading.statusReason && { statusReason: reading.statusReason }),
+      ...(reading.retryAfter !== undefined && { retryAfter: reading.retryAfter }),
     };
   }
 }

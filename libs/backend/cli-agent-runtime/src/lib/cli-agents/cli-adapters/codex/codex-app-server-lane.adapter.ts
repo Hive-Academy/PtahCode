@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import {
   buildCodexExecutionProfile,
   codexQuotaExhausted,
@@ -43,6 +44,7 @@ import {
 } from '../cli-adapter.interface';
 import { bestMessagingCapability } from '../cli-adapter.interface';
 import { translateLaneSpawnPolicy } from '../../lane-spawn-policy';
+import { MCP_ATTACHMENT_TIMEOUT_MS } from '../../mcp-attachment-probe.port';
 import {
   buildTaskPrompt,
   createBufferedEmitter,
@@ -185,6 +187,9 @@ export class CodexLaneWriterCloseError extends Error {
 }
 
 const CODEX_SKILLS_UNAVAILABLE = 'Codex skills are unavailable.';
+const CODEX_FIRST_TURN_SKILL_READINESS_MS = 5_000;
+const CODEX_FIRST_TURN_SKILL_LOOKUP_TIMEOUT_MS = 1_500;
+const CODEX_FIRST_TURN_SKILL_RETRY_DELAY_MS = 250;
 
 const CODEX_LANE_COMMANDS: LaneTurnOptionsCatalog['commands'] = [
   {
@@ -696,6 +701,17 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       },
       { once: true },
     );
+    // A manager stop before the handle exists can only reach the lane here.
+    const startupSignal = options.startupSignal;
+    if (startupSignal?.aborted) abort.abort();
+    else
+      startupSignal?.addEventListener('abort', () => abort.abort(), {
+        once: true,
+      });
+    const releaseReservation = () => {
+      if (resume && this.writers.get(resume.threadId) === reservation)
+        this.writers.delete(resume.threadId);
+    };
     const openContext = async (
       identity: CodexThreadIdentity | undefined,
       fallbackMethod?: string,
@@ -869,6 +885,37 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       }
     }
     if (!context) throw new Error('Codex lane context did not open');
+    // Codex opens the thread before its MCP catalog is necessarily available.
+    // Starting the task at that point makes a compliant lane see no Ptah tools
+    // and use native search for the entire first turn. A successful tools/list
+    // response is the earliest point at which the catalog can be used.
+    try {
+      if (
+        profile.mcpServers.some(({ name }) => name === 'ptah') &&
+        options.agentId &&
+        options.mcpPort &&
+        options.attachmentProbe?.waitForCatalog
+      ) {
+        const catalog = await options.attachmentProbe.waitForCatalog(
+          options.agentId,
+          options.mcpPort,
+          MCP_ATTACHMENT_TIMEOUT_MS,
+          abort.signal,
+        );
+        if (!catalog && !abort.signal.aborted) {
+          emit({
+            type: 'info',
+            content: 'Ptah MCP tool catalog was not ready before the first Codex turn.',
+          });
+        }
+      }
+      if (abort.signal.aborted || closed)
+        throw new Error('Codex lane aborted before its first turn');
+    } catch (error) {
+      await close();
+      releaseReservation();
+      throw error;
+    }
     let opened: CodexContext = context;
     let catalogSnapshot:
       { context: CodexContext; models: CliModelInfo[] } | undefined;
@@ -1074,20 +1121,68 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       leadingLaneCommand(message)?.toLowerCase() === 'compact';
     const resolveRawSkill = async (
       message: string,
-    ): Promise<NonNullable<CodexTurnInput['skill']>> => {
+      retryMissing = false,
+    ): Promise<CodexTurnInput['skill']> => {
+      // A leading absolute path such as /tmp has the same token shape as a
+      // slash skill. Give a real skill precedence, then send a path as text.
+      const leadingToken = leadingLaneCommand(message);
+      const existingAbsolutePath = leadingToken !== undefined &&
+        existsSync(`/${leadingToken}`);
+      const deadline = retryMissing
+        ? Date.now() + CODEX_FIRST_TURN_SKILL_READINESS_MS
+        : undefined;
+      const lookup = async (): Promise<CodexTurnInput['skill']> => {
+        try {
+          return await opened.resolveSkillCommand?.(message, {
+            forceReload: true,
+            ...(deadline !== undefined
+              ? {
+                  timeoutMs: Math.max(
+                    1,
+                    Math.min(
+                      CODEX_FIRST_TURN_SKILL_LOOKUP_TIMEOUT_MS,
+                      deadline - Date.now(),
+                    ),
+                  ),
+                }
+              : {}),
+          });
+        } catch (error) {
+          throw new LaneTurnInputRefusal(CODEX_SKILLS_UNAVAILABLE, {
+            cause: error,
+          });
+        }
+      };
       let skill: CodexTurnInput['skill'];
-      try {
-        skill = await opened.resolveSkillCommand?.(message);
-      } catch (error) {
-        throw new LaneTurnInputRefusal(CODEX_SKILLS_UNAVAILABLE, {
-          cause: error,
-        });
-      }
-      if (!skill)
-        throw new LaneTurnInputRefusal(
-          'This Codex skill is no longer available or enabled.',
+      let lastLookupError: LaneTurnInputRefusal | undefined;
+      do {
+        try {
+          skill = await lookup();
+          lastLookupError = undefined;
+        } catch (error) {
+          if (!retryMissing) {
+            if (existingAbsolutePath) return undefined;
+            throw error;
+          }
+          lastLookupError = error instanceof LaneTurnInputRefusal
+            ? error
+            : new LaneTurnInputRefusal(CODEX_SKILLS_UNAVAILABLE, { cause: error });
+        }
+        // A fresh lane gives a skill the readiness window even when the token
+        // also names an existing path; the path is sent as text only after it.
+        if (skill || deadline === undefined) break;
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        await new Promise<void>((resolve) =>
+          setTimeout(resolve, Math.min(CODEX_FIRST_TURN_SKILL_RETRY_DELAY_MS, remaining)),
         );
-      return skill;
+      } while (deadline !== undefined && Date.now() < deadline);
+      if (skill) return skill;
+      if (existingAbsolutePath) return undefined;
+      if (lastLookupError) throw lastLookupError;
+      throw new LaneTurnInputRefusal(
+        'This Codex skill is no longer available or enabled.',
+      );
     };
     const runCompact = async (): Promise<number> => {
       compacting = true;
@@ -1118,14 +1213,16 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
     const resumeCompact = resume && isCompactCommand(options.task);
     let initialSkill: CodexTurnInput['skill'];
     try {
-      // Path-prefixed task text can start immediately without skill discovery.
+      // An explicit slash command must resolve to a native skill before the turn starts.
       if (!resumeCompact && leadingLaneCommand(options.task)) {
-        initialSkill = resume
-          ? await resolveRawSkill(options.task)
-          : await opened.resolveSkillCommand?.(options.task);
+        initialSkill = await resolveRawSkill(options.task, !resume);
       }
+      // The last point before the first dispatch: a stopped lane starts no turn.
+      if (abort.signal.aborted || closed)
+        throw new Error('Codex lane aborted before its first turn');
     } catch (error) {
       await close();
+      releaseReservation();
       throw error;
     }
     initialTurnPending = false;

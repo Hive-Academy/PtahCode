@@ -198,6 +198,7 @@ describe('TASK_END_REASON_MESSAGES', () => {
     'steps-terminal',
     'baseline',
     'hook-disabled',
+    'retired',
   ];
 
   it('has a non-empty sentence for every reason code', () => {

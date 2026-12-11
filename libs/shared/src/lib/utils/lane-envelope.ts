@@ -16,6 +16,9 @@
 
 import { LANE_STOP_REASONS, type LaneStopReason } from '../types/agent-process.types';
 
+export const BUDGET_MONITOR_CLI = 'ptah-budget-monitor';
+export const BUDGET_MONITOR_LABEL = 'Ptah budget monitor';
+
 export type LaneEnvelopeKind = 'report' | 'completed';
 
 export interface LaneEnvelope {
@@ -154,6 +157,7 @@ export function parseLaneEnvelope(text: string): LaneEnvelope | null {
 export function laneEnvelopePeerLabel(envelope: LaneEnvelope): string {
   if (envelope.cli === 'subagent' || envelope.crossSession)
     return envelope.agent;
+  if (envelope.cli === BUDGET_MONITOR_CLI) return BUDGET_MONITOR_LABEL;
   const sender = envelope.cli === SESSION_CHILD_CLI ? 'session' : envelope.cli;
   return `${sender} · ${envelope.agent}`;
 }

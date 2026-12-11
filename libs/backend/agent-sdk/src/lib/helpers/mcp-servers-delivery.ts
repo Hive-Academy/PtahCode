@@ -97,6 +97,15 @@ export interface SecureMcpServersDeliveryInput {
   readonly claudeVersion?: string;
   /** The launch env must not change (certified named launch). */
   readonly envLocked?: boolean;
+  /**
+   * The launch env to compose from (#1715, B12). Required: this function no
+   * longer falls back to the live `process.env` when a caller forgets to
+   * set `options.env` first. That fallback is how a running Ptah host's own
+   * ambient env — including a `PTAH_MCP_HEADER_*` value the host set for
+   * itself (D-032) — used to leak into every child this builds, not just
+   * the provider names B11's strip set covers.
+   */
+  readonly env: Readonly<Record<string, string | undefined>>;
 }
 
 /** A server Claude Code runs or connects to; `sdk` servers stay in-process. */
@@ -116,20 +125,30 @@ function hasHeaders(config: McpServerConfig): boolean {
 
 /**
  * Choose how `options.mcpServers` reach Claude Code so that no MCP header
- * value is on its argv. Mutates `options` (`mcpServersDelivery`, and on the
- * fallback `mcpServers` and `env`); never mutates the caller's server map or
+ * value is on its argv. Mutates `options` (`mcpServersDelivery`, `env`, and
+ * on the fallback `mcpServers`); never mutates the caller's server map or
  * its entries. Safe to call more than once on the same options.
+ *
+ * `options.env` is always replaced by a sanitized copy of `input.env`
+ * before anything else runs (#1715, B12/D-032): any `PTAH_MCP_HEADER_*` name
+ * the current `mcpServers` map does not itself reference is dropped, on
+ * every return path, not only the one that moves new headers. Without this
+ * a name a previous caller (or the host process this launch inherited env
+ * from, D-032) happened to leave in `input.env` would reach the child
+ * untouched.
  *
  * Throws {@link McpServersDeliveryRefusal} when a header must leave argv but
  * `'initialize'` is not available and `envLocked` is set.
  */
 export function secureMcpServersDelivery(
   options: Options,
-  input: SecureMcpServersDeliveryInput = {},
+  input: SecureMcpServersDeliveryInput,
 ): void {
   const sdkUrl = hasSdkUrl(options);
-  if (options.mcpServersDelivery === 'initialize' && !sdkUrl) return;
   const servers = options.mcpServers;
+  options.env = withOnlyReferencedMcpHeaders(input.env, servers);
+
+  if (options.mcpServersDelivery === 'initialize' && !sdkUrl) return;
   if (!servers || !Object.values(servers).some(isProcessTransport)) {
     // Nothing goes on argv: keep the delivery the launch had before.
     options.mcpServersDelivery ??= 'argv';
@@ -152,8 +171,7 @@ export function secureMcpServersDelivery(
     throw new McpServersDeliveryRefusal(sdkUrl ? 'sdk-url' : 'version');
   }
 
-  const baseEnv = options.env ?? process.env;
-  const reserved = reservedEnvNames(baseEnv, servers);
+  const reserved = reservedEnvNames(options.env, servers);
   const moved: Record<string, string> = {};
   let next = 0;
   const nextName = (): string => {
@@ -184,7 +202,50 @@ export function secureMcpServersDelivery(
     secured[name] = { ...config, headers };
   }
   options.mcpServers = secured;
-  options.env = { ...baseEnv, ...moved };
+  options.env = { ...options.env, ...moved };
+}
+
+/**
+ * Every `PTAH_MCP_HEADER_<n>` name the given server map's headers reference
+ * (as a `${NAME}` placeholder), regardless of case.
+ */
+function mentionedHeaderEnvNames(
+  servers: Options['mcpServers'],
+): Set<string> {
+  const mentioned = new Set<string>();
+  if (!servers) return mentioned;
+  const text = JSON.stringify(servers);
+  for (const [match] of text.matchAll(
+    new RegExp(`${MCP_HEADER_ENV_PREFIX}\\d+`, 'gi'),
+  )) {
+    mentioned.add(match.toUpperCase());
+  }
+  return mentioned;
+}
+
+/**
+ * `env` with every `PTAH_MCP_HEADER_*` name dropped except the ones the
+ * current `servers` map itself references. A name this call's own servers
+ * reference stays — re-running this function on the same options must keep
+ * a header it already moved valid — but anything else under that prefix is
+ * a stale or ambient leftover (D-032: a running Ptah host's own process env
+ * can hold one), never a secret this launch itself placed, so it must not
+ * reach the child.
+ */
+function withOnlyReferencedMcpHeaders(
+  env: Readonly<Record<string, string | undefined>>,
+  servers: Options['mcpServers'],
+): Record<string, string | undefined> {
+  const mentioned = mentionedHeaderEnvNames(servers);
+  const prefix = MCP_HEADER_ENV_PREFIX.toUpperCase();
+  const clean: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toUpperCase().startsWith(prefix) && !mentioned.has(key.toUpperCase())) {
+      continue;
+    }
+    clean[key] = value;
+  }
+  return clean;
 }
 
 /**
@@ -214,9 +275,6 @@ function reservedEnvNames(
 ): Set<string> {
   const reserved = new Set<string>();
   for (const key of Object.keys(env)) reserved.add(key.toUpperCase());
-  const mentioned = JSON.stringify(servers).matchAll(
-    new RegExp(`${MCP_HEADER_ENV_PREFIX}\\d+`, 'gi'),
-  );
-  for (const [match] of mentioned) reserved.add(match.toUpperCase());
+  for (const name of mentionedHeaderEnvNames(servers)) reserved.add(name);
   return reserved;
 }

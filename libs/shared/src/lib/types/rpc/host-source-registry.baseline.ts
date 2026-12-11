@@ -522,6 +522,7 @@ export const BASELINE_MESSAGE_TYPES: readonly string[] = [
   'switchView',
   'themeChanged',
   'update:statusChanged',
+  'usage:ledgerChanged',
   'view:changed',
   'view:generic',
   'view:routeChanged',

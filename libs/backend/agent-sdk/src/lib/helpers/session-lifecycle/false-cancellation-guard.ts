@@ -20,6 +20,42 @@ const HOST_HOURLY_LIMIT = 10;
 const HOST_REPEAT_LIMIT = 3;
 const HOUR_MS = 60 * 60 * 1000;
 const DIAGNOSTIC_LIMIT = 8;
+const CALLBACK_LIMIT = 32;
+const STDERR_TAIL_LIMIT = 20;
+const STDERR_LINE_LIMIT = 400;
+// Credentials the CLI could print in a debug or error line.
+// Matching runs on at most this many characters of a line.
+const STDERR_SCAN_LIMIT = 2000;
+// Applied in order. Every name pattern is anchored at a word start, so each
+// pass stays linear in the line length.
+const STDERR_REDACTIONS: ReadonlyArray<readonly [RegExp, string]> = [
+  // Header values that can hold a scheme and several secrets: drop the rest of the line.
+  // Prefixed (HTTP_COOKIE, X-Authorization) and JSON-quoted keys included.
+  [/(?<![\w-])([\w-]*(?:cookie|authorization))(["']?\s*[:=]\s*)[^\r\n]*/gi, '$1$2[redacted]'],
+  // URL userinfo (scheme://user:password@host).
+  [/(:\/\/)[^\s/@:]+:[^\s/@]+@/g, '$1[redacted]@'],
+  // Known credential shapes.
+  [/\b(?:sk-[\w-]{10,}|AIza[\w-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|xox[abprs]-[\w-]{10,}|eyJ[\w-]+\.[\w-]+\.[\w-]+)/g, '[redacted]'],
+  // Escaped JSON (\"api_key\": \"...): escape levels cannot be told apart
+  // reliably, so drop the rest of the line.
+  [
+    /(?<![\w-])([\w-]*(?:token|secret|password|passwd|credential|api[_-]?key|key|bearer))(\\?["']?\s*[:=]\s*\\["'])[^\r\n]*/gi,
+    '$1$2[redacted]',
+  ],
+  // A quoted value after a credential name ("api_key": " a b", password='x y'):
+  // the whole quoted text, spaces and backslash escapes included, up to the
+  // closing quote or the end of the line (a cut line can lose the closing quote).
+  [
+    /(?<![\w-])([\w-]*(?:token|secret|password|passwd|credential|api[_-]?key|key|bearer))(["']?\s*[:=]\s*|\s+)(["'])(?:\\[^\r\n]|(?!\3)[^\r\n\\])*\3?/gi,
+    '$1$2$3[redacted]$3',
+  ],
+  // NAME=value / name: value / name value for any name ending in a credential
+  // word (ANTHROPIC_AUTH_TOKEN, X_API_KEY, client_secret, ...).
+  [
+    /(?<![\w-])([\w-]*(?:token|secret|password|passwd|credential|api[_-]?key|key|bearer))(["']?\s*[:=]\s*["']?|\s+)(?:(?:Bearer|Basic|Digest|token)\s+)?[^\s"',}&]+/gi,
+    '$1$2[redacted]',
+  ],
+];
 
 export const FALSE_CANCELLATION_CONTINUATION =
   '[Ptah automatic continuation] The Ptah host cancelled the tool call(s). The user did not deny anything or ask you to stop. Continue the task. Re-issue the cancelled calls if still needed.';
@@ -30,6 +66,20 @@ const RUNNING_CANCELLATION_CHECK =
 
 export type HostStopCause = TurnStopCause | SessionEndCause | 'human-steer';
 export type PermissionDisposition = 'allow' | 'user-deny' | 'policy-deny' | 'host-cancel' | 'hook-deny' | 'unknown';
+/** Which SDK control callback consulted Ptah about a tool call. */
+export type PermissionCallbackKind = 'can-use-tool' | 'pre-tool-use';
+
+/** A yielded automatic continuation the CLI has not answered yet. */
+export interface UndeliveredContinuation {
+  readonly text: string;
+  readonly yieldedAt: number;
+}
+
+interface CallbackTiming {
+  readonly kind: PermissionCallbackKind;
+  readonly receivedAt: number;
+  repliedAt?: number;
+}
 
 type QueryIdentity = Pick<SessionRecord, 'tabId' | 'realSessionId' | 'yieldSequence'>;
 type CancellationShape = 'A' | 'B';
@@ -85,6 +135,29 @@ interface QueryState {
   finishedNativeTurn?: Turn;
   diagnostics: AbortDiagnostic[];
   humanInputCount: number;
+  /** Recent control callbacks by tool use id, for the ambiguous-cancellation evidence. */
+  callbacks: Map<string, CallbackTiming>;
+  lastCallbackAt?: number;
+  /** Last sanitized CLI stderr lines. */
+  stderrTail: string[];
+  /** Unterminated text of the last stderr chunk, redacted once its line ends. */
+  stderrPartial: string;
+  undelivered?: UndeliveredContinuation & {
+    /** Uuid of the result that queued it; a repeat of that result answers nothing. */
+    readonly afterResult?: string;
+  };
+}
+
+function sanitizeStderrLine(line: string): string {
+  // Cut before matching, then drop the token the cut split, so a long secret
+  // cut mid-value cannot escape a pattern that needs its end.
+  let redacted = line.length > STDERR_SCAN_LIMIT
+    ? line.slice(0, STDERR_SCAN_LIMIT).replace(/\S*$/, '[cut]')
+    : line;
+  for (const [pattern, replacement] of STDERR_REDACTIONS) {
+    redacted = redacted.replace(pattern, replacement);
+  }
+  return redacted.length > STDERR_LINE_LIMIT ? redacted.slice(0, STDERR_LINE_LIMIT) + '…' : redacted;
 }
 
 export interface ContinuationAdmission {
@@ -179,6 +252,11 @@ export class FalseCancellationGuard {
     // Quit applies for the lifetime of the query, including any late results
     // that arrive after a turn boundary or a subsequent teardown interrupt.
     if (stopCause === 'host-shutdown') state.hostShutdown ??= record;
+    // A deliberate human or host stop owns what happens next: no redelivery.
+    if (stopCause === 'host-shutdown' || stopCause === 'user-stop' ||
+        stopCause === 'send-now' || stopCause === 'human-steer') {
+      state.undelivered = undefined;
+    }
     // An escalation still targets the operation's original turn even if it closed.
     if (turn.id === target.turnId) {
       turn.active = true;
@@ -219,15 +297,33 @@ export class FalseCancellationGuard {
     });
   }
 
-  trackPermission(query: QueryIdentity, toolUseId: string, requestId?: string) {
-    const turn = this.state(query).turn;
+  trackPermission(
+    query: QueryIdentity,
+    toolUseId: string,
+    requestId?: string,
+    callback: PermissionCallbackKind = 'can-use-tool',
+  ) {
+    const state = this.state(query);
+    const turn = state.turn;
+    const receivedAt = this.now();
+    state.lastCallbackAt = receivedAt;
+    const timing: CallbackTiming = { kind: callback, receivedAt };
     if (toolUseId) {
       turn.active = true;
       turn.activeToolIds.add(toolUseId);
+      state.callbacks.delete(toolUseId);
+      state.callbacks.set(toolUseId, timing);
+      if (state.callbacks.size > CALLBACK_LIMIT) {
+        const oldest = state.callbacks.keys().next().value;
+        if (oldest !== undefined) state.callbacks.delete(oldest);
+      }
     }
     const operationId = requestId ?? randomUUID();
     const identity = this.identity(query, turn);
     return (disposition: PermissionDisposition, origin: string): void => {
+      const repliedAt = this.now();
+      timing.repliedAt = repliedAt;
+      state.lastCallbackAt = repliedAt;
       const answer = { disposition, origin, operationId };
       if (disposition === 'user-deny') {
         turn.active = true;
@@ -241,8 +337,42 @@ export class FalseCancellationGuard {
         ...identity,
         ...answer,
         toolUseIds: [toolUseId],
+        callback,
+        elapsedMs: repliedAt - receivedAt,
       });
     };
+  }
+
+  /** Keep the last sanitized CLI stderr lines as evidence for an ambiguous cancellation. */
+  recordCliStderr(query: QueryIdentity, data: string): void {
+    const state = this.state(query);
+    // A chunk need not end at a line end: hold the unterminated rest so a
+    // credential split across chunks is redacted as one line.
+    const lines = (state.stderrPartial + data).split(/\r?\n/);
+    const partial = lines.pop() ?? '';
+    // Bounded: beyond the scan limit nothing more of the line is kept.
+    state.stderrPartial = partial.length > STDERR_SCAN_LIMIT
+      ? partial.slice(0, STDERR_SCAN_LIMIT + 1)
+      : partial;
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      state.stderrTail.push(sanitizeStderrLine(line));
+    }
+    if (state.stderrTail.length > STDERR_TAIL_LIMIT) {
+      state.stderrTail.splice(0, state.stderrTail.length - STDERR_TAIL_LIMIT);
+    }
+  }
+
+  /**
+   * Hand over a yielded automatic continuation the CLI never answered with
+   * output, at most once. The stream-exit teardown calls this so the host can
+   * resume the session and deliver it again.
+   */
+  takeUndeliveredContinuation(query: QueryIdentity): UndeliveredContinuation | undefined {
+    const state = this.queries.get(query);
+    const undelivered = state?.undelivered;
+    if (state) state.undelivered = undefined;
+    return undelivered && { text: undelivered.text, yieldedAt: undelivered.yieldedAt };
   }
 
   trackPermissionStop(query: QueryIdentity): () => boolean {
@@ -253,6 +383,7 @@ export class FalseCancellationGuard {
   recordHumanInput(query: QueryIdentity, turnInFlight = false): void {
     const state = this.state(query);
     state.humanInputCount++;
+    state.undelivered = undefined;
     if (turnInFlight || state.turn.candidates.size > 0) {
       state.turn.active = true;
       state.turn.humanSteering = true;
@@ -275,6 +406,14 @@ export class FalseCancellationGuard {
     const state = this.state(query);
     const turn = state.turn;
     turn.sessionId = message.session_id ?? turn.sessionId;
+    // Model output or a terminal result after the yield means the CLI took the
+    // continuation. A repeat of the result that queued it answers nothing.
+    if (message.type === 'assistant' && !message.parent_tool_use_id) {
+      state.undelivered = undefined;
+    } else if (message.type === 'result') {
+      const uuid = (message as { uuid?: string }).uuid;
+      if (uuid === undefined || uuid !== state.undelivered?.afterResult) state.undelivered = undefined;
+    }
     if (message.type === 'result') return this.finishTurn(query, state, message, reportBackstop);
 
     if (message.type === 'system') {
@@ -389,7 +528,14 @@ export class FalseCancellationGuard {
     else if (turn.humanSteering) classification = 'human-steering';
     else if (message.subtype !== 'success' || message.is_error === true) classification = 'failed-result';
     else if (turn.otherToolError) classification = 'other-tool-error';
-    this.log('Cancellation result classified', { ...diagnostic, classification });
+    this.log('Cancellation result classified', {
+      ...diagnostic,
+      classification,
+      trigger: turn.trigger,
+      ...(classification === 'ambiguous' || classification === 'host-attributed'
+        ? this.cancellationEvidence(state, toolUseIds)
+        : {}),
+    });
     if (state.hostShutdown || (classification !== 'host-attributed' && classification !== 'ambiguous')) return;
 
     const { humanInputCount } = state;
@@ -407,8 +553,9 @@ export class FalseCancellationGuard {
       this.log('Cancellation queue veto', { ...diagnostic, reason });
     let consumed = false;
     const stoppedWhileRunning = toolUseIds.some((id) => turn.candidates.get(id) === 'B');
+    const text = FALSE_CANCELLATION_CONTINUATION + (stoppedWhileRunning ? RUNNING_CANCELLATION_CHECK : '');
     return {
-      text: FALSE_CANCELLATION_CONTINUATION + (stoppedWhileRunning ? RUNNING_CANCELLATION_CHECK : ''),
+      text,
       isCurrent,
       isNativeNotification,
       veto,
@@ -433,7 +580,45 @@ export class FalseCancellationGuard {
         }
         return true;
       },
-      yielded: () => this.log('Cancellation continuation yielded', diagnostic),
+      yielded: () => {
+        const afterResult = (message as { uuid?: string }).uuid;
+        state.undelivered = {
+          text,
+          yieldedAt: this.now(),
+          ...(afterResult !== undefined ? { afterResult } : {}),
+        };
+        this.log('Cancellation continuation yielded', diagnostic);
+      },
+    };
+  }
+
+  /**
+   * What the host saw around a cancellation it did not cause: whether each
+   * cancelled call ever reached a Ptah control callback and how long the
+   * answer took, the time since the last callback, and the CLI's last stderr.
+   */
+  private cancellationEvidence(state: QueryState, toolUseIds: readonly string[]): object {
+    const now = this.now();
+    return {
+      callbacks: toolUseIds.map((toolUseId) => {
+        const timing = state.callbacks.get(toolUseId);
+        if (!timing) return { toolUseId, reachedCallback: false };
+        return {
+          toolUseId,
+          reachedCallback: true,
+          callback: timing.kind,
+          receivedAgoMs: now - timing.receivedAt,
+          ...(timing.repliedAt !== undefined
+            ? { elapsedMs: timing.repliedAt - timing.receivedAt }
+            : { replied: false }),
+        };
+      }),
+      msSinceLastCallback: state.lastCallbackAt === undefined ? null : now - state.lastCallbackAt,
+      // The unterminated last line counts too: the CLI may have died mid-line.
+      cliStderrTail: (state.stderrPartial.trim()
+        ? [...state.stderrTail, sanitizeStderrLine(state.stderrPartial)]
+        : state.stderrTail
+      ).slice(-STDERR_TAIL_LIMIT),
     };
   }
 
@@ -457,7 +642,14 @@ export class FalseCancellationGuard {
   private state(query: QueryIdentity): QueryState {
     let state = this.queries.get(query);
     if (!state) {
-      state = { turn: newTurn(), diagnostics: [], humanInputCount: 0 };
+      state = {
+        turn: newTurn(),
+        diagnostics: [],
+        humanInputCount: 0,
+        callbacks: new Map(),
+        stderrTail: [],
+        stderrPartial: '',
+      };
       this.queries.set(query, state);
     }
     return state;

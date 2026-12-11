@@ -61,7 +61,11 @@ import { formatCompactTokens, formatCostCell, formatCount, formatPercent } from 
         <p class="mt-1 text-xl font-semibold tabular-nums">{{ count(kpis().subagentCount) }}</p>
       </div>
     </div>
-    <p class="mt-1.5 text-[11px] text-base-content-muted">* estimated at API rates; not your bill</p>
+    @if (kpis().includesSubscriptionCost) {
+      <p class="mt-1.5 text-[11px] text-base-content-muted">Total includes API-rate equivalents for usage covered by a subscription.</p>
+    } @else if (kpis().includesApiRateEstimate) {
+      <p class="mt-1.5 text-[11px] text-base-content-muted">Total includes estimates at API rates.</p>
+    }
   `,
 })
 export class UsageKpiStripComponent {

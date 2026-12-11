@@ -329,7 +329,8 @@ export class SessionAutoLinkService implements IDisposable {
   }
 
   private onIndexChange(event: TaskIndexChangeEvent): void {
-    if (event.reason === 'reindex') return;
+    // 'overlay': only the merge overlay changed; no folder did (TASK_2026_2412 N1).
+    if (event.reason === 'reindex' || event.reason === 'overlay') return;
     for (const folder of event.folderNames) {
       if (!TASK_ID_PATTERN.test(folder)) continue;
       this.forgetTask(folder);

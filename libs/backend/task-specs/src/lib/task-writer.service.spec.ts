@@ -1,4 +1,7 @@
+import * as fsPromises from 'node:fs/promises';
+import * as os from 'node:os';
 import * as path from 'path';
+import type { IFileSystemProvider } from '@ptah-extension/platform-core';
 import { createMockFileSystemProvider } from '@ptah-extension/platform-core/testing';
 import type { Logger } from '@ptah-extension/vscode-core';
 import { CARRIER_BANNER } from '@ptah-extension/shared';
@@ -43,6 +46,9 @@ function fakeVisibility(names: readonly string[]) {
     async listBeyondWorkspace(workspaceRoot: string) {
       calls.push(workspaceRoot);
       return names;
+    },
+    async describeWorktrees() {
+      return { listed: false, worktrees: [] };
     },
   };
   return { port, calls: () => calls.length };
@@ -526,5 +532,286 @@ describe('TaskWriterService.updateStatus', () => {
       normalizeWorkspaceRoot(ROOT),
       created.task.id,
     );
+  });
+});
+
+describe('TaskWriterService carrier writes with notify: false (P3 hygiene batch)', () => {
+  function makeNotifyingWriter() {
+    const fs = createMockFileSystemProvider();
+    const applyFolderChange = jest.fn(async () => undefined);
+    const writer = new TaskWriterService(
+      fs,
+      makeLogger(),
+      { applyFolderChange },
+      new NoOpTaskFolderVisibility(),
+    );
+    return { fs, writer, applyFolderChange };
+  }
+
+  const BROKEN = '# Task: Broken carrier\n\n**Status:** in_progress\n\nBody stays.\n';
+  const FIXED =
+    '---\nstatus: in_progress\ntitle: Broken carrier\n---\n# Task: Broken carrier\n\nBody stays.\n';
+
+  async function seed(fs: ReturnType<typeof createMockFileSystemProvider>, raw: string) {
+    const folder = path.join(specsDir(), 'TASK_2026_900');
+    await fs.createDirectory(folder);
+    await fs.writeFile(path.join(folder, 'task.md'), raw);
+    return path.join(folder, 'task.md');
+  }
+
+  it('replaceCarrier writes the replacement and skips the index notify when notify is false', async () => {
+    const { fs, writer, applyFolderChange } = makeNotifyingWriter();
+    const carrier = await seed(fs, BROKEN);
+
+    const result = await writer.replaceCarrier(ROOT, 'TASK_2026_900', BROKEN, FIXED, { notify: false });
+
+    expect(result.success).toBe(true);
+    expect(await fs.readFile(carrier)).toBe(FIXED);
+    expect(applyFolderChange).not.toHaveBeenCalled();
+    expect(parseTaskFile('TASK_2026_900', FIXED).kind).toBe('task');
+  });
+
+  it('replaceCarrier notifies by default', async () => {
+    const { fs, writer, applyFolderChange } = makeNotifyingWriter();
+    await seed(fs, BROKEN);
+
+    const result = await writer.replaceCarrier(ROOT, 'TASK_2026_900', BROKEN, FIXED);
+
+    expect(result.success).toBe(true);
+    expect(applyFolderChange).toHaveBeenCalledWith(normalizeWorkspaceRoot(ROOT), 'TASK_2026_900');
+  });
+
+  it('replaceCarrier refuses with TASK_CONFLICT when the carrier changed since preview', async () => {
+    const { fs, writer } = makeNotifyingWriter();
+    const carrier = await seed(fs, BROKEN + 'edited by hand\n');
+
+    const result = await writer.replaceCarrier(ROOT, 'TASK_2026_900', BROKEN, FIXED, { notify: false });
+
+    expect(result).toMatchObject({ success: false, error: { code: 'TASK_CONFLICT' } });
+    expect(await fs.readFile(carrier)).toBe(BROKEN + 'edited by hand\n');
+  });
+
+  it('replaceCarrier refuses a replacement that would not parse, before any write', async () => {
+    const { fs, writer } = makeNotifyingWriter();
+    const carrier = await seed(fs, BROKEN);
+
+    const result = await writer.replaceCarrier(ROOT, 'TASK_2026_900', BROKEN, BROKEN + 'x', { notify: false });
+
+    expect(result).toMatchObject({ success: false, error: { code: 'INVALID_CARRIER' } });
+    expect(await fs.readFile(carrier)).toBe(BROKEN);
+  });
+
+  it('replaceCarrier refuses a folder name that is not a single path segment', async () => {
+    const { writer } = makeNotifyingWriter();
+
+    const result = await writer.replaceCarrier(ROOT, '../escape', BROKEN, FIXED);
+
+    expect(result).toMatchObject({ success: false, error: { code: 'INVALID_PARAMS' } });
+  });
+
+  it('replaceCarrier reports TASK_NOT_FOUND when the folder has no carrier', async () => {
+    const { fs, writer } = makeNotifyingWriter();
+    await fs.createDirectory(path.join(specsDir(), 'TASK_2026_901'));
+
+    const result = await writer.replaceCarrier(ROOT, 'TASK_2026_901', BROKEN, FIXED);
+
+    expect(result).toMatchObject({ success: false, error: { code: 'TASK_NOT_FOUND' } });
+  });
+
+  it('adoptFolder with notify: false writes the carrier without an index notify', async () => {
+    const { fs, writer, applyFolderChange } = makeNotifyingWriter();
+    await fs.createDirectory(path.join(specsDir(), 'TASK_2026_902'));
+
+    const result = await writer.adoptFolder(
+      ROOT,
+      'TASK_2026_902',
+      { title: 'Adopted quietly', type: 'FEATURE', status: 'backlog', statusInferred: true },
+      { notify: false },
+    );
+
+    expect(result.success).toBe(true);
+    expect(applyFolderChange).not.toHaveBeenCalled();
+  });
+});
+
+describe('TaskWriterService carrier containment', () => {
+  const VALID_CARRIER =
+    '---\nid: TASK_2026_701\ntitle: Contained task\ntype: FEATURE\nstatus: backlog\ncreated: 2026-12-01T00:00:00.000Z\nupdated: 2026-12-01T00:00:00.000Z\n---\n\nBody.\n';
+
+  function makeRealFsAdapter(): IFileSystemProvider {
+    return {
+      exists: async (target: string) => {
+        try {
+          await fsPromises.access(target);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      readFile: (target: string) => fsPromises.readFile(target, 'utf8'),
+      writeFile: (target: string, content: string) =>
+        fsPromises.writeFile(target, content, 'utf8'),
+      realpath: (target: string) => fsPromises.realpath(target),
+    } as unknown as IFileSystemProvider;
+  }
+
+  it('refuses a real junction/symlinked task folder pointing outside the checkout', async () => {
+    const base = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'ptah-writer-contain-'));
+    try {
+      const checkout = path.join(base, 'checkout');
+      const specs = path.join(checkout, '.ptah', 'specs');
+      const outside = path.join(base, 'outside-task');
+      const outsideCarrier = path.join(outside, 'task.md');
+      const linkedFolder = path.join(specs, 'TASK_2026_701');
+      await fsPromises.mkdir(specs, { recursive: true });
+      await fsPromises.mkdir(outside, { recursive: true });
+      await fsPromises.writeFile(outsideCarrier, VALID_CARRIER, 'utf8');
+
+      try {
+        await fsPromises.symlink(
+          outside,
+          linkedFolder,
+          process.platform === 'win32' ? 'junction' : 'dir',
+        );
+      } catch (error: unknown) {
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (code === 'EPERM' || code === 'EACCES') return;
+        throw error;
+      }
+
+      const realFs = makeRealFsAdapter();
+      const readSpy = jest.spyOn(realFs, 'readFile');
+      const writeSpy = jest.spyOn(realFs, 'writeFile');
+      const writer = new TaskWriterService(
+        realFs,
+        makeLogger(),
+        new NoOpTaskIndexNotifier(),
+        new NoOpTaskFolderVisibility(),
+      );
+
+      const statusResult = await writer.updateStatus(checkout, 'TASK_2026_701', 'done');
+      expect(statusResult).toMatchObject({ success: false, error: { code: 'WRITE_FAILED' } });
+
+      const metadataResult = await writer.updateMetadata(checkout, 'TASK_2026_701', {
+        labels: ['escape'],
+      });
+      expect(metadataResult).toMatchObject({ success: false, error: { code: 'WRITE_FAILED' } });
+
+      const replaceResult = await writer.replaceCarrier(
+        checkout,
+        'TASK_2026_701',
+        VALID_CARRIER,
+        VALID_CARRIER.replace('status: backlog', 'status: done'),
+      );
+      expect(replaceResult).toMatchObject({ success: false, error: { code: 'WRITE_FAILED' } });
+
+      expect(readSpy).not.toHaveBeenCalled();
+      expect(writeSpy).not.toHaveBeenCalled();
+      expect(await fsPromises.readFile(outsideCarrier, 'utf8')).toBe(VALID_CARRIER);
+    } finally {
+      await fsPromises.rm(base, { recursive: true, force: true });
+    }
+  });
+
+  it('reads and writes the same resolved canonical carrier destination', async () => {
+    const base = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'ptah-writer-canon-'));
+    try {
+      const checkout = path.join(base, 'checkout');
+      const alias = path.join(base, 'checkout-alias');
+      const taskFolder = path.join(checkout, '.ptah', 'specs', 'TASK_2026_701');
+      const carrier = path.join(taskFolder, 'task.md');
+      await fsPromises.mkdir(taskFolder, { recursive: true });
+      await fsPromises.writeFile(carrier, VALID_CARRIER, 'utf8');
+
+      try {
+        await fsPromises.symlink(
+          checkout,
+          alias,
+          process.platform === 'win32' ? 'junction' : 'dir',
+        );
+      } catch (error: unknown) {
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (code === 'EPERM' || code === 'EACCES') return;
+        throw error;
+      }
+
+      const canonicalCarrier = await fsPromises.realpath(carrier);
+      const realFs = makeRealFsAdapter();
+      const readSpy = jest.spyOn(realFs, 'readFile');
+      const writeSpy = jest.spyOn(realFs, 'writeFile');
+      const writer = new TaskWriterService(
+        realFs,
+        makeLogger(),
+        new NoOpTaskIndexNotifier(),
+        new NoOpTaskFolderVisibility(),
+      );
+
+      const result = await writer.updateMetadata(alias, 'TASK_2026_701', { status: 'done' });
+      expect(result.success).toBe(true);
+      expect(readSpy).toHaveBeenCalled();
+      expect(writeSpy).toHaveBeenCalledTimes(1);
+      for (const [target] of readSpy.mock.calls) {
+        expect(target).toBe(canonicalCarrier);
+      }
+      expect(writeSpy.mock.calls[0][0]).toBe(canonicalCarrier);
+    } finally {
+      await fsPromises.rm(base, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses when realpath redirects the spec root, task folder, or carrier outside the checkout', async () => {
+    const { fs, writer } = makeWriter();
+    const taskId = 'TASK_2026_701';
+    const specs = specsDir();
+    const folder = path.join(specs, taskId);
+    const carrier = path.join(folder, 'task.md');
+    await fs.createDirectory(folder);
+    await fs.writeFile(carrier, VALID_CARRIER);
+
+    const outside = path.resolve(normalizeWorkspaceRoot(ROOT), '..', 'outside-checkout');
+    const readSpy = jest.spyOn(fs, 'readFile');
+    const writeSpy = jest.spyOn(fs, 'writeFile');
+
+    for (const escapedTarget of [specs, folder, carrier]) {
+      readSpy.mockClear();
+      writeSpy.mockClear();
+      jest.spyOn(fs, 'realpath').mockImplementation(async (target) =>
+        target === escapedTarget
+          ? escapedTarget === carrier
+            ? path.join(outside, 'task.md')
+            : outside
+          : target,
+      );
+
+      const result = await writer.updateMetadata(ROOT, taskId, { status: 'done' });
+      expect(result).toMatchObject({ success: false, error: { code: 'WRITE_FAILED' } });
+      expect(readSpy).not.toHaveBeenCalled();
+      expect(writeSpy).not.toHaveBeenCalled();
+    }
+  });
+
+  it('refuses to write if the carrier redirects between read and pre-write verification', async () => {
+    const { fs, writer } = makeWriter();
+    const taskId = 'TASK_2026_701';
+    const folder = path.join(specsDir(), taskId);
+    const carrier = path.join(folder, 'task.md');
+    await fs.createDirectory(folder);
+    await fs.writeFile(carrier, VALID_CARRIER);
+
+    const outside = path.resolve(normalizeWorkspaceRoot(ROOT), '..', 'outside-toctou');
+    let swapped = false;
+    jest.spyOn(fs, 'readFile').mockImplementationOnce(async () => {
+      swapped = true;
+      return VALID_CARRIER;
+    });
+    jest.spyOn(fs, 'realpath').mockImplementation(async (target) =>
+      swapped && target === folder ? outside : target,
+    );
+    const writeSpy = jest.spyOn(fs, 'writeFile');
+    writeSpy.mockClear();
+
+    const result = await writer.updateMetadata(ROOT, taskId, { status: 'done' });
+    expect(result).toMatchObject({ success: false, error: { code: 'WRITE_FAILED' } });
+    expect(writeSpy).not.toHaveBeenCalled();
   });
 });

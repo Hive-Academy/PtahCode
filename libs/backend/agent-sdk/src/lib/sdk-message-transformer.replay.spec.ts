@@ -22,7 +22,6 @@ import type {
   Logger,
   SubagentRegistryService,
 } from '@ptah-extension/vscode-core';
-import type { AuthEnv } from '@ptah-extension/shared';
 import { findModelPricing } from '@ptah-extension/shared';
 
 import type { IModelResolver } from './auth-env.port';
@@ -35,6 +34,9 @@ import { LiveUsageTracker } from './helpers/live-usage-tracker';
 import { SessionTurnStateRegistry } from './helpers/session-turn-state.registry';
 import { CompactionBoundaryGenerationRegistry } from './helpers/compaction-boundary-generation-registry';
 import { SubagentStopNotices } from './helpers/compaction/subagent-stop-notices';
+import { SubagentHandoffDelivery } from './helpers/compaction/subagent-handoff-delivery';
+import { SubagentMessageDispatcher } from './helpers/subagent-message-dispatcher';
+import type { SDKUserMessage } from './types/sdk-types/claude-sdk.types';
 
 const SESSION_ID = 'b5399ba8-e06d-417c-bac4-aba5add0555c';
 const echoProbe = readFileSync(join(__dirname, '__fixtures__/lane-order/sdk-echo-probe.jsonl'), 'utf8')
@@ -133,6 +135,8 @@ function build(): {
   transformer: SdkMessageTransformer;
   logger: jest.Mocked<Logger>;
   find: jest.Mock;
+  lifecycle: SessionLifecycleManager;
+  subagentRegistry: SubagentRegistryService;
 } {
   const logger = makeLogger();
   const subagentRegistry = {
@@ -158,9 +162,10 @@ function build(): {
   return {
     logger,
     find,
+    lifecycle,
+    subagentRegistry,
     transformer: new SdkMessageTransformer(
       logger,
-      { provider: 'anthropic' } as unknown as AuthEnv,
       subagentRegistry,
       modelResolver,
       lifecycle,
@@ -171,6 +176,47 @@ function build(): {
     ),
   };
 }
+
+describe('Direct budget-monitor handoff echoes', () => {
+  it.each([true, false])('renders the origin-less echo as a peer (isReplay: %s)', async (isReplay) => {
+    const { transformer, logger, find, lifecycle, subagentRegistry } = build();
+    const streamed: SDKUserMessage[] = [];
+    const awaitingEcho = { message: { uuid: 'queued-human', origin: { kind: 'human' } } };
+    const session = {
+      awaitingEcho,
+      query: {
+        async streamInput(input: AsyncIterable<SDKUserMessage>) {
+          for await (const message of input) streamed.push(message);
+        },
+      },
+    };
+    find.mockReturnValue(session);
+    const dispatcher = new SubagentMessageDispatcher(logger, lifecycle, subagentRegistry);
+    const delivery = new SubagentHandoffDelivery(logger, {
+      pushParentMessage: (id, content, origin) => dispatcher.pushParentMessage(id, content, origin),
+      postMainThreadNotice: jest.fn(),
+    }, (id) => id);
+    await delivery.send(SESSION_ID, 'toolu_1', {
+      text: 'Handoff body',
+      subject: { taskId: 'task-1', agentType: 'Explore' },
+    });
+
+    expect(streamed).toHaveLength(1);
+    expect(streamed[0]).toMatchObject({
+      origin: { kind: 'peer', from: 'ptah-budget-monitor', name: 'Ptah budget monitor' },
+      priority: 'later',
+    });
+    const echo = { ...streamed[0], origin: undefined, isReplay } as SDKUserMessage;
+    expect(transformer.transform({ ...echo, isReplay: true, uuid: 'history' } as never)).toEqual([]);
+    const events = transformer.transform(echo);
+    expect(events.map((event) => event.eventType)).toEqual(['message_start', 'text_delta', 'message_complete']);
+    expect(events[0]).toMatchObject({ inboundPeer: { label: 'Ptah budget monitor' } });
+    expect(events[1]).toMatchObject({ delta: streamed[0].message.content });
+    expect(session.awaitingEcho).toBe(awaitingEcho);
+    expect(transformer.transform({ ...echo, isReplay: true } as never)).toEqual([]);
+    expect(transformer.transform(streamed[0])).toEqual([]);
+  });
+});
 
 describe('SdkMessageTransformer — replayed user messages (TASK_2026_350)', () => {
   /**

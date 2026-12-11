@@ -17,7 +17,6 @@ import {
   formatSourceChips,
   formatUsed,
   isActiveLimitEvidence,
-  modelPoolKeys,
   normalizeModelPoolWindow,
   ownerDisplayLabel,
   ownerKeySuffix,
@@ -46,6 +45,7 @@ import type {
   StatsLimitViewModelInput,
   StatsTileTone,
 } from './stats-limit-view-model.types';
+import { partialPoolLimitText } from './pool-presentation';
 
 export const PLAN_EMPTY = { usage: 'Plan usage unavailable', account: 'Account not resolved' } as const;
 
@@ -160,10 +160,14 @@ function displayPoolWindows(
   });
 }
 
+/**
+ * Plan tile id: owner, then the normalised scope (a pool, or a model family
+ * such as Opus), then the window key, so two scopes' equal keys never
+ * collide when plans merge or a lane is compared with the session.
+ */
 export function planWindowId(owner: QuotaOwnerRef, window: PlanLimitWindow): string {
-  const pool = window.modelScope && modelPoolKeys(owner.providerId).includes(window.modelScope)
-    ? `:${window.modelScope}` : '';
-  return `plan:${owner.key}${pool}:${window.key}`;
+  const scope = normalizeModelPoolWindow(owner.providerId, window).modelScope;
+  return `plan:${owner.key}${scope ? `:${scope}` : ''}:${window.key}`;
 }
 
 function allowanceTiles(
@@ -455,6 +459,10 @@ function indicatorFor(
   result: LaneStateResult,
   ctx: Ctx,
 ): StatsLimitIndicator | undefined {
+  // Unresolved model with only some pools exhausted: a scoped warning, never
+  // a blocking at-limit for the session.
+  const partial = partialPoolLimitText(result);
+  if (partial) return { state: 'near-limit', tone: 'warning', text: partial };
   if (result.state !== 'at-limit' && result.state !== 'near-limit') {
     return undefined;
   }

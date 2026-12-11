@@ -48,6 +48,7 @@ import {
   subtotalTile,
 } from './lane-tiles';
 import { sessionPlan, type SessionPlan } from './plan-limit-tiles';
+import { activePoolKeyFor, providerLimitCardVm, sharedActivePoolKey } from './provider-limit-card-vm';
 import type {
   StatsLimitContext,
   StatsLimitViewModel,
@@ -136,23 +137,53 @@ export function buildStatsLimitViewModel(
       ? planLimitReasonLabel(ownerSnapshot.statusReason, ownerSnapshot.owner.providerId) ?? 'No usage source'
       : undefined;
     const accountId = ownerAccountId(ownerPlan.owner);
+    const id = `provider:${providerKey}`;
+    const label = laneGroupLabel(runs);
+    // Usage values the lane tiles already format, reused for a usage-only card.
+    const usage = subtotalTile(runs, 1);
+    const card = providerLimitCardVm({
+      id, title: label, snapshot: ownerSnapshot ?? null,
+      activePoolKey: ownerSnapshot
+        ? sharedActivePoolKey(ownerSnapshot.owner.providerId, runs.filter(run => run.quotaOwner?.key === ownerKey))
+        : null,
+      now: input.now, time: input.time, accountId: accountId ?? undefined,
+      usage: { costValue: usage.costValue, tokensValue: usage.tokensValue },
+      notice: cardNotice(windows) ?? (ownerSnapshot ? null : 'Usage unknown'),
+      ...planApplicable(ownerPlan),
+    });
     return {
-      id: `provider:${providerKey}`, label: laneGroupLabel(runs),
+      id, label,
       ownerState: 'single' as const, windows,
       ...(accountId && { accountId }),
       ...(ownerPlan.source && { source: ownerPlan.source }),
       ...(ownerPlan.indicator && { indicator: ownerPlan.indicator }),
       message: noSource ?? (windows.length > 0 ? '' : 'Usage unknown'),
       ownerDetails,
+      card,
     };
   });
   const sessionProviderAccountId = ownerAccountId(session.owner);
+  const sessionSnapshot = input.owners.find(snapshot => snapshot.owner.key === input.sessionOwnerKey);
+  const sessionPlanTiles = inspectorPlanTiles(session, input.now);
+  const sessionProviderCard = sessionSnapshot && session.owner ? providerLimitCardVm({
+    id: 'session-provider',
+    title: sessionProviderLabel(session.owner),
+    snapshot: sessionSnapshot,
+    // The backend resolves no scope for a main-chat session, so the session's
+    // own model picks the pool (TASK_2026_2402 V1); a resolved scope still wins.
+    activePoolKey: activePoolKeyFor(sessionSnapshot.owner.providerId, null, input.sessionModelScope)
+      ?? activePoolKeyFor(sessionSnapshot.owner.providerId, input.sessionModel, null),
+    now: input.now, time: input.time, accountId: sessionProviderAccountId ?? undefined,
+    notice: cardNotice(sessionPlanTiles),
+    ...planApplicable(session),
+  }) : undefined;
   return {
     ...(session.indicator && { indicator: session.indicator }),
     ...(refreshNotice !== undefined && { refreshNotice }),
-    planTiles: inspectorPlanTiles(session, input.now),
+    planTiles: sessionPlanTiles,
     ...(sessionProviderAccountId && { sessionProviderAccountId }),
     ...(session.source && { sessionProviderSource: session.source }),
+    ...(sessionProviderCard && { sessionProviderCard }),
     ...(session.owner && {
       sessionProviderLabel: sessionProviderLabel(session.owner),
     }),
@@ -164,6 +195,36 @@ export function buildStatsLimitViewModel(
     }),
     lanesCount: input.laneRuns.length,
   };
+}
+
+/** The windows and owner-level evidence a plan applies, for the dense card. */
+function planApplicable(plan: SessionPlan) {
+  return {
+    applicableWindows: [...plan.renderedWindows.values()].map(entry => entry.window),
+    evidence: [...plan.renderedEvidence],
+  };
+}
+
+/**
+ * Every status line a dense card keeps visible: the read failure, a stale
+ * "refresh failed" status, the retry cooldown and estimate-only limit hits.
+ * The card replaces these tiles, so their text must survive here. Active
+ * limit hits are not repeated: the card adds its own hit notice.
+ */
+function cardNotice(tiles: readonly PlanLimitTileModel[]): string | null {
+  const lines: string[] = [];
+  const failure = tiles.find(tile => tile.unavailableReason)?.unavailableReason;
+  if (failure) lines.push(failure);
+  for (const tile of tiles) {
+    if (tile.kind === 'status' && tile.id.startsWith('plan-status:') && !tile.unavailableReason) {
+      lines.push(`${tile.value}: ${tile.resetLine}`);
+    } else if (tile.kind === 'cooldown') {
+      lines.push(`${tile.label}: ${tile.value}`);
+    } else if (tile.kind === 'evidence' && tile.chip?.text === 'Estimate only') {
+      lines.push(`${tile.label} (unconfirmed estimate) · ${tile.resetLine}`);
+    }
+  }
+  return lines.length > 0 ? lines.join('. ') : null;
 }
 
 /**

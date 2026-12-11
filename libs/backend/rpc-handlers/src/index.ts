@@ -78,9 +78,11 @@ export {
   mintResetChallengeToken,
   IndexingRpcHandlers,
   TasksRpcHandlers,
+  TasksHygieneRpcHandlers,
   SessionOrganizationRpcHandlers,
   SessionHandoffChainRpcHandlers,
   LanePlanLimitsRpcHandlers,
+  CliSetupRpcHandlers,
   asAuthCommandRunner,
   ElectronFileOpenRpcHandlers,
   EditorRpcHandlers,
@@ -108,6 +110,7 @@ export {
  * about what a safe path looks like.
  */
 export { FileOpenRpcParamsSchema } from './lib/handlers/file-open-rpc.schema';
+export { resolveGuardedTaskFile } from './lib/handlers/file-link-root-policy';
 export {
   checkLinkedPathForm,
   type LinkedFileResolution,

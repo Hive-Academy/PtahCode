@@ -232,6 +232,24 @@ describe('ChatSlashCommandRouterService account forwarding', () => {
     expect(sdk.executeSlashCommand.mock.calls[0][2].sessionConfig.preset).toBe(preset);
   });
 
+  it.each([
+    { name: 'an ambient main chat', redelivers: true as const },
+    { name: 'an Apps chat', mcpToolProfile: 'apps' as const, redelivers: undefined },
+    { name: 'a surface chat', surfaceMode: true, redelivers: undefined },
+    { name: 'a named-account chat', bound: true, redelivers: undefined },
+    { name: 'a child session', child: true, redelivers: undefined },
+  ])('opts $name relaunch into continuation redelivery: $redelivers', async ({
+    mcpToolProfile, surfaceMode, bound, child, redelivers,
+  }) => {
+    const f = fakes(bound ? { bound: true } : undefined);
+    if (child) f.metadata.get.mockResolvedValue({ isChildSession: true });
+    const { service, sdk } = router(f);
+    await expect(service.routeFollowUpSlashCommand('/review', SESSION, TAB, ROOT, {
+      sessionId: SESSION, tabId: TAB, prompt: '/review', mcpToolProfile, surfaceMode,
+    })).resolves.toEqual({ success: true, sessionId: SESSION });
+    expect(sdk.executeSlashCommand.mock.calls[0][2].continuationRedelivery).toBe(redelivers);
+  });
+
   it('forwards the resolved workspace output style on an enhanced ambient relaunch', async () => {
     const { service, sdk, outputStyleActivation } = router(fakes(), 'Project guidance');
     await expect(service.routeFollowUpSlashCommand('/review', SESSION, TAB, ROOT, {

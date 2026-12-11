@@ -5,9 +5,16 @@ import {
   type DependencyContainer,
 } from 'tsyringe';
 import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
-import { createEmptyAuthEnv } from '@ptah-extension/shared';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
-import { SDK_TOKENS, type ClaudeIdleUsageProbe } from '@ptah-extension/agent-sdk';
+import {
+  SDK_TOKENS,
+  sharedAmbientEnvSeed,
+  type ClaudeIdleUsageProbe,
+} from '@ptah-extension/agent-sdk';
+import { ProviderEnvResolver } from '../auth/provider-env-resolver';
+import { ActiveAuthEnvStore } from '../auth/active-auth-env-store';
+import { CompositeAmbientCredentialInvalidator } from '../auth/composite-ambient-credential-invalidator';
+import { scrubAmbientAuthFromProcessEnv } from '../auth/ambient-auth-scrub';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { ProviderAccountStore } from '../accounts/provider-account.store';
 import { UsageProfileRootsAdapter } from '../accounts/usage-profile-roots.adapter';
@@ -29,6 +36,7 @@ import {
   NODE_AMBIENT_STATUS_HOST,
 } from '../accounts/claude-ambient-login-status';
 import type {
+  AmbientCredentialInvalidatorPort,
   ClaudeAccountSelectionReader,
   ClaudeUsageProfileRoots,
   ProviderAccountAdmissionPort,
@@ -69,10 +77,6 @@ export function registerAuthProvidersServices(
   logger: Logger,
 ): void {
   logger.info('[auth-providers] Registering auth + provider services...');
-  container.registerInstance(
-    AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV,
-    createEmptyAuthEnv(),
-  );
   container.register(
     AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS,
     { useClass: ProviderModelsService },
@@ -153,9 +157,57 @@ export function registerAuthProvidersServices(
     { useClass: WorkspaceLlmResolver },
     { lifecycle: Lifecycle.Singleton },
   );
+  // The provider-keyed active auth view (#1715). AuthManager publishes to it;
+  // every active-provider reader reads it.
+  container.register(
+    AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW,
+    { useClass: ActiveAuthEnvStore },
+    { lifecycle: Lifecycle.Singleton },
+  );
   container.register(
     AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER,
     { useClass: AuthManager },
+    { lifecycle: Lifecycle.Singleton },
+  );
+  // The captured ambient provider environment (#1715). A singleton because
+  // the capture must happen once, as early as possible: its guarantee is
+  // only as strong as it being earlier than any provider write.
+  // The PROCESS-wide seed, not a per-container one. This function runs once
+  // per container (`cli-engine/container.ts` builds one per run), and a
+  // second capture would read an environment the strategies had already
+  // written to — reinstating the provenance bug. `sharedAmbientEnvSeed()`
+  // captures on first call and returns that same instance forever.
+  const ambientSeed = sharedAmbientEnvSeed();
+  container.register(AUTH_PROVIDERS_TOKENS.AMBIENT_ENV_SEED, {
+    useValue: ambientSeed,
+  });
+  // D-1: once, right after the seed has captured, never per configure.
+  scrubAmbientAuthFromProcessEnv(ambientSeed);
+  // The ambient-capture invalidation port (#1715), so a credential-removal
+  // handler never has to depend on the seed or the resolver itself. It
+  // reaches every live capture: the seed, which is the only ambient source of
+  // every chat, one-shot and lane child env (D-036), and the per-scope
+  // resolver cache, which would otherwise hand a deleted credential to a
+  // cache hit. `AuthManager` holds no capture of its own any more (B14d).
+  container.register(AUTH_PROVIDERS_TOKENS.AMBIENT_CREDENTIAL_INVALIDATOR, {
+    useFactory: instanceCachingFactory<AmbientCredentialInvalidatorPort>(
+      (c) =>
+        new CompositeAmbientCredentialInvalidator(
+          c.resolve<AmbientCredentialInvalidatorPort>(
+            AUTH_PROVIDERS_TOKENS.AMBIENT_ENV_SEED,
+          ),
+          c.resolve<AmbientCredentialInvalidatorPort>(
+            AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ENV_RESOLVER,
+          ),
+        ),
+    ),
+  });
+  // The per-scope provider env resolver (#1715). B11 put it on the
+  // one-shot and chat-session spawn paths; the legacy `ProviderAuthResolver`
+  // still serves the lane/background/probe paths B13 has not yet migrated.
+  container.register(
+    AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ENV_RESOLVER,
+    { useClass: ProviderEnvResolver },
     { lifecycle: Lifecycle.Singleton },
   );
   container.register(
@@ -181,6 +233,45 @@ export function registerAuthProvidersServices(
   logger.info('[auth-providers] Services registered');
 
   warmupPricing(container, logger);
+  wireTierChangeInvalidation(container, logger);
+}
+
+/**
+ * Closes the D-071 follow-up a code review on #1715/PR-3 found: without this,
+ * a `ProviderModelsService.applyPersistedTiers` change (a Settings tier-map
+ * edit) is invisible to `ProviderEnvResolver`'s per-scope cache until
+ * something else invalidates that entry (provider switch, credential
+ * reconfigure, new session) — a staleness window that did not exist before
+ * B11 added caching, since the pre-B11 chat/one-shot env was rebuilt fresh on
+ * every query.
+ *
+ * Wired here, post-construction, rather than through either constructor:
+ * `ProviderEnvResolver` already injects `ProviderModelsService`, so having
+ * `ProviderModelsService` inject `ProviderEnvResolver` (or anything that
+ * resolves it, including `AMBIENT_CREDENTIAL_INVALIDATOR`) back would be a
+ * real DI cycle, not just an assumed one.
+ */
+function wireTierChangeInvalidation(
+  container: DependencyContainer,
+  logger: Logger,
+): void {
+  try {
+    const providerModels = container.resolve<ProviderModelsService>(
+      AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS,
+    );
+    const providerEnvResolver = container.resolve<ProviderEnvResolver>(
+      AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ENV_RESOLVER,
+    );
+    providerModels.onTiersApplied(() => providerEnvResolver.invalidate());
+    // The active-view republish on a tier edit is subscribed by `AuthManager`
+    // itself, so this listener never constructs it from inside a tier apply.
+  } catch (error: unknown) {
+    logger.warn(
+      `[auth-providers] Tier-change cache invalidation wiring skipped: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+  }
 }
 
 /** Read-only fs of the certifier (D14 note 1): UTF-8 reads, typed dir entries, `stat` follows links. */

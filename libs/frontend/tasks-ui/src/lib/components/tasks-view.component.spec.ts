@@ -16,13 +16,20 @@ import {
   type TasksSaveViewsResult,
   type TasksSweepResult,
 } from '@ptah-extension/shared';
-import { TasksStore } from '../services/tasks-store.service';
+import {
+  TASKS_CHANGED_MESSAGE_TYPE,
+  TasksStore,
+} from '../services/tasks-store.service';
 import { TaskViewsService } from '../services/task-views.service';
 import { TasksViewComponent } from './tasks-view.component';
 import { TaskStartService } from '../services/task-start.service';
 import { TaskViewModeService } from '../services/task-view-mode.service';
 import { TaskDetailComponent } from './detail/task-detail.component';
-import type { TaskPaletteAction } from './palette/palette-entries';
+import {
+  buildPaletteEntries,
+  EMPTY_PALETTE_CONTEXT,
+  type TaskPaletteAction,
+} from './palette/palette-entries';
 import { TaskBulkBarComponent } from './bulk/task-bulk-bar.component';
 import { TaskBulkSummaryComponent } from './bulk/task-bulk-summary.component';
 
@@ -1415,6 +1422,252 @@ describe('TasksViewComponent', () => {
       expect(dialog(fixture)).toBeNull();
       expect(document.activeElement).toBe(trigger);
     });
+
+    it('Finding New 1: uses the displayed sibling detail for palette label add, remove and status after a board delta promotes an open-root copy with different labels', async () => {
+      const worktree = {
+        path: 'C:/repo/.claude-worktrees/feature-x',
+        branch: 'feature/x',
+      };
+      const siblingTask = task('TASK_2026_900', {
+        status: 'in_progress',
+        labels: ['sib-keep', 'sib-drop'],
+        worktree,
+      });
+      const openOther = task('TASK_2026_001', {
+        status: 'backlog',
+        labels: ['urgent'],
+      });
+      const promotedOpenCopy = task('TASK_2026_900', {
+        status: 'backlog',
+        labels: ['open-only'],
+      });
+      const initialBoard = board({
+        backlog: [openOther],
+        in_progress: [siblingTask],
+      });
+      const promotedBoard = board({
+        backlog: [openOther, promotedOpenCopy],
+      });
+
+      const fixture = await render(initialBoard);
+      const store = TestBed.inject(TasksStore);
+      const host = fixture.nativeElement as HTMLElement;
+      const metadataCalls: Array<Record<string, unknown>> = [];
+
+      let currentSibling = siblingTask;
+      const fallback = rpcCall.getMockImplementation();
+      rpcCall.mockImplementation(
+        async (method: string, params: Record<string, unknown>) => {
+          if (method === 'tasks:get') {
+            return ok({
+              task: { ...currentSibling, body: '', artifacts: [] },
+            });
+          }
+          if (method === 'tasks:rows') {
+            return ok({ rows: [promotedOpenCopy], missing: [] });
+          }
+          if (method === 'tasks:board') {
+            return ok(promotedBoard);
+          }
+          if (method === 'tasks:updateMetadata') {
+            metadataCalls.push(params);
+            const patch = params['patch'] as {
+              labels?: string[];
+              status?: TaskStatus;
+            };
+            currentSibling = {
+              ...currentSibling,
+              ...(patch.labels !== undefined ? { labels: patch.labels } : {}),
+              ...(patch.status !== undefined ? { status: patch.status } : {}),
+            };
+            return ok({ success: true, task: currentSibling });
+          }
+          return fallback?.(method, params);
+        },
+      );
+
+      // 1. Open the sibling detail.
+      await store.openTask('TASK_2026_900');
+      fixture.detectChanges();
+      expect(store.taskDetail()?.labels).toEqual(['sib-keep', 'sib-drop']);
+
+      // 2. A board delta promotes an open-root copy with DIFFERENT labels and
+      //    status (`open-only`, `backlog`), dropping `sib-keep`/`sib-drop`
+      //    from the board's `knownLabels`.
+      store.handleMessage({
+        type: TASKS_CHANGED_MESSAGE_TYPE,
+        payload: { folderNames: ['TASK_2026_900'] },
+      });
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(
+        store.allTasks().find((t) => t.id === 'TASK_2026_900')?.worktree,
+      ).toBeUndefined();
+      expect(
+        store.allTasks().find((t) => t.id === 'TASK_2026_900')?.labels,
+      ).toEqual(['open-only']);
+      expect(store.knownLabels()).not.toContain('sib-drop');
+
+      const openPaletteAndGetOptions = (): string[] => {
+        host
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="tasks-palette-trigger"]',
+          )
+          ?.click();
+        fixture.detectChanges();
+        return Array.from(
+          host.querySelectorAll(
+            '[data-testid="task-palette-dialog"] [role="option"]',
+          ),
+        ).map((el) => el.textContent?.trim() ?? '');
+      };
+
+      const runPaletteCommand = async (query: string): Promise<void> => {
+        host
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="tasks-palette-trigger"]',
+          )
+          ?.click();
+        fixture.detectChanges();
+        const input = host.querySelector(
+          '[data-testid="task-palette-dialog"] input',
+        ) as HTMLInputElement;
+        input.value = query;
+        input.dispatchEvent(new Event('input'));
+        fixture.detectChanges();
+        press(fixture, input, 'Enter');
+        for (let i = 0; i < 8; i++) await Promise.resolve();
+        await fixture.whenStable();
+        fixture.detectChanges();
+      };
+
+      // Palette reflects the displayed sibling copy, not the promoted row.
+      const options = openPaletteAndGetOptions();
+      const hasOption = (label: string): boolean =>
+        options.some((text) => text.includes(label));
+      expect(hasOption('Add label: urgent')).toBe(true);
+      expect(hasOption('Add label: open-only')).toBe(true);
+      expect(hasOption('Remove label: open-only')).toBe(false);
+      expect(hasOption('Remove label: sib-drop')).toBe(true);
+      expect(hasOption('Set status: Backlog')).toBe(true);
+      expect(hasOption('Set status: In Progress')).toBe(false);
+      press(
+        fixture,
+        host.querySelector(
+          '[data-testid="task-palette-dialog"] input',
+        ) as HTMLInputElement,
+        'Escape',
+      );
+
+      // 3. Palette label ADD writes the sibling's labels + `urgent` to the
+      //    sibling checkout with the sibling's label precondition.
+      await runPaletteCommand('Add label: urgent');
+      expect(metadataCalls).toHaveLength(1);
+      expect(metadataCalls[0]).toEqual({
+        taskId: 'TASK_2026_900',
+        patch: { labels: ['sib-keep', 'sib-drop', 'urgent'] },
+        expectLabels: ['sib-keep', 'sib-drop'],
+        workspaceRoot: worktree.path,
+      });
+
+      // 4. Palette label REMOVE writes the sibling's remaining labels to the
+      //    sibling checkout with the updated sibling label precondition.
+      await runPaletteCommand('Remove label: sib-drop');
+      expect(metadataCalls).toHaveLength(2);
+      expect(metadataCalls[1]).toEqual({
+        taskId: 'TASK_2026_900',
+        patch: { labels: ['sib-keep', 'urgent'] },
+        expectLabels: ['sib-keep', 'sib-drop', 'urgent'],
+        workspaceRoot: worktree.path,
+      });
+
+      // 5. Palette status move targets the sibling checkout with no label
+      //    precondition.
+      await runPaletteCommand('Set status: Done');
+      expect(metadataCalls).toHaveLength(3);
+      expect(metadataCalls[2]).toEqual({
+        taskId: 'TASK_2026_900',
+        patch: { status: 'done' },
+        workspaceRoot: worktree.path,
+      });
+    });
+
+    it('Finding New 1: dispatches a board row checkout and label baseline together when no detail is open', async () => {
+      const worktree = {
+        path: 'C:/repo/.claude-worktrees/feature-y',
+        branch: 'feature/y',
+      };
+      const siblingRow = task('TASK_2026_901', {
+        status: 'backlog',
+        labels: ['row-keep'],
+        worktree,
+      });
+      const promotedOpenRow = task('TASK_2026_901', {
+        status: 'backlog',
+        labels: ['open-different'],
+      });
+      const fixture = await render(board({ backlog: [siblingRow] }));
+      const store = TestBed.inject(TasksStore);
+      const metadataCalls: Array<Record<string, unknown>> = [];
+      const fallback = rpcCall.getMockImplementation();
+      rpcCall.mockImplementation(
+        async (method: string, params: Record<string, unknown>) => {
+          if (method === 'tasks:rows') {
+            return ok({ rows: [promotedOpenRow], missing: [] });
+          }
+          if (method === 'tasks:board') {
+            return ok(board({ backlog: [promotedOpenRow] }));
+          }
+          if (method === 'tasks:updateMetadata') {
+            metadataCalls.push(params);
+            return ok({
+              success: true,
+              task: { ...siblingRow, labels: ['row-keep', 'urgent'] },
+            });
+          }
+          return fallback?.(method, params);
+        },
+      );
+
+      expect(store.selectedTaskId()).toBeNull();
+      const boardEntries = buildPaletteEntries({
+        ...EMPTY_PALETTE_CONTEXT,
+        tasks: [siblingRow],
+        knownLabels: ['row-keep', 'urgent'],
+        selectedTask: siblingRow,
+      });
+      const addEntry = boardEntries.find((e) => e.id === 'label:urgent');
+      if (addEntry === undefined) {
+        throw new Error('expected label:urgent palette entry');
+      }
+
+      // Even if a board delta promotes an open-root copy before the already
+      // constructed board-row palette command executes, the view dispatches
+      // the board row's own checkout and label baseline together.
+      store.handleMessage({
+        type: TASKS_CHANGED_MESSAGE_TYPE,
+        payload: { folderNames: ['TASK_2026_901'] },
+      });
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+
+      (
+        fixture.componentInstance as unknown as {
+          onPaletteRun(action: TaskPaletteAction): void;
+        }
+      ).onPaletteRun(addEntry.action);
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+      await fixture.whenStable();
+
+      expect(metadataCalls).toHaveLength(1);
+      expect(metadataCalls[0]).toEqual({
+        taskId: 'TASK_2026_901',
+        patch: { labels: ['row-keep', 'urgent'] },
+        expectLabels: ['row-keep'],
+        workspaceRoot: worktree.path,
+      });
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -1565,6 +1818,28 @@ describe('TasksViewComponent', () => {
       ).toBeNull();
     });
 
+    it('skips scheduled scans behind detail and reconciles on Back', async () => {
+      const timers = jest.spyOn(window, 'setInterval');
+      try {
+        const { fixture, host } = await openDetail();
+        const tick = timers.mock.calls.find(([, delay]) => delay === 60_000)?.[0];
+        expect(typeof tick).toBe('function');
+        timers.mockClear();
+        rpcCall.mockClear();
+        (tick as () => void)();
+        expect(rpcCall).not.toHaveBeenCalledWith('tasks:board', {});
+        host.querySelector<HTMLElement>('[data-testid="task-detail-back"]')?.click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        expect(rpcCall.mock.calls.filter(([method]) => method === 'tasks:board')).toHaveLength(1);
+        // A quick round-trip through detail may have hit the host cache.
+        // Keep the already-armed scan deadline in that case.
+        expect(timers.mock.calls.filter(([, delay]) => delay === 60_000)).toHaveLength(0);
+      } finally {
+        timers.mockRestore();
+      }
+    });
+
     it('Back closes the task and shows the same board again', async () => {
       const { fixture, store, host } = await openDetail();
 
@@ -1688,6 +1963,60 @@ describe('TasksViewComponent', () => {
       ).toBe(true);
       // The mode is persisted per machine; leave Kanban for the next test.
       TestBed.inject(TaskViewModeService).setMode('kanban');
+    });
+
+    it('Finding 8: disables detail Start in chat when the open task comes from a sibling worktree', async () => {
+      const siblingTask = task('TASK_2026_900', {
+        status: 'backlog',
+        worktree: {
+          path: 'C:/repo/.claude-worktrees/feature-x',
+          branch: 'feature/x',
+        },
+      });
+      const fixture = await render(board({ backlog: [siblingTask] }));
+      const store = TestBed.inject(TasksStore);
+      const start = jest
+        .spyOn(TestBed.inject(TaskStartService), 'start')
+        .mockResolvedValue(undefined);
+      const fallback = rpcCall.getMockImplementation();
+      rpcCall.mockImplementation(async (method: string, params: unknown) =>
+        method === 'tasks:get'
+          ? ok({
+              task: {
+                ...siblingTask,
+                worktree: undefined,
+                body: '',
+                artifacts: [],
+              },
+            })
+          : fallback?.(method, params),
+      );
+
+      await store.openTask('TASK_2026_900');
+      fixture.detectChanges();
+
+      const host = fixture.nativeElement as HTMLElement;
+      const startBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="task-detail-start"]',
+      );
+      const reason = host.querySelector<HTMLElement>(
+        '[data-testid="task-detail-start-disabled-reason"]',
+      );
+
+      expect(store.selectedTaskIsSibling()).toBe(true);
+      expect(startBtn?.disabled).toBe(true);
+      expect(startBtn?.getAttribute('title')).toBe(
+        'Open worktree "feature/x" to start the task.',
+      );
+      expect(reason?.textContent?.trim()).toBe(
+        'Open worktree "feature/x" to start the task.',
+      );
+      expect(startBtn?.getAttribute('aria-describedby')).toBe(
+        reason?.getAttribute('id'),
+      );
+
+      startBtn?.click();
+      expect(start).not.toHaveBeenCalled();
     });
   });
 

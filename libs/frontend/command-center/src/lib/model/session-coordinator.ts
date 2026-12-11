@@ -258,24 +258,16 @@ export class CommandCenterSessionCoordinator {
     return tabId;
   }
 
+  /** Engage the capture send lock for the selected tab. Mic and output state belong to the voice loop. */
   public startVoice(): void {
     const tabId = this.store.markedTabId();
     if (!tabId) return;
     this.lock.engage(tabId, this.store.sessionId(), this.ownerToken);
-    this.store.setMuted(false);
-    this.store.setVoiceState('listening');
   }
 
-  public mute(): void {
+  /** Release the capture send lock and reset capture levels. Never aborts the turn. */
+  public stopVoiceLocally(): void {
     this.releaseVoice();
-    this.store.setMuted(true);
-    this.store.setVoiceState('muted');
-    this.store.resetLevels();
-  }
-
-  private stopVoiceLocally(): void {
-    this.releaseVoice();
-    this.store.setVoiceState('idle');
     this.store.resetLevels();
   }
 
@@ -283,29 +275,48 @@ export class CommandCenterSessionCoordinator {
     this.lock.release(this.ownerToken);
   }
 
-  public async stop(): Promise<void> {
+  /**
+   * Confirmed Work stop: abort the selected session's turn. Capture, output
+   * and the send lock are left as they are; only a confirmed abort shows Stopped.
+   */
+  /** True only when the abort succeeded and the stopped session is still the one shown. */
+  public async stop(): Promise<boolean> {
     const tabId = this.store.markedTabId();
+    const workspace = this.store.workspace();
     const sessionId =
       (tabId &&
         this.tabs.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId) ??
       this.store.sessionId();
-    this.releaseVoice();
-    this.store.setVoiceState('stopped');
-    this.store.resetLevels();
-    this.store.setSessionStatus('stopped');
-    if (!sessionId) return;
+    if (!sessionId) {
+      this.store.setSessionStatus('stopped');
+      return true;
+    }
+    const bindingIsCurrent = () =>
+      this.store.markedTabId() === tabId &&
+      this.store.workspace() === workspace;
     try {
       const result = await this.rpc.call('chat:abort', {
         sessionId: SessionId.from(sessionId),
         source: 'command-center',
       });
-      if (!result.success) this.fail('Could not stop the session.');
-    } catch {
+      if (!bindingIsCurrent()) return false;
+      if (result.success) {
+        this.store.setSessionStatus('stopped');
+        return true;
+      }
       this.fail('Could not stop the session.');
+    } catch {
+      // degradation-audit: reported — abort failure is shown through the safe fail message
+      if (bindingIsCurrent()) this.fail('Could not stop the session.');
     }
+    return false;
   }
 
-  public async send(content: string): Promise<boolean> {
+  /**
+   * Send the human-readable request. A status context travels privately on
+   * this send's system prompt, never in the message text.
+   */
+  public async send(content: string, statusContext?: string): Promise<boolean> {
     if (
       this.store.markedTabId() &&
       this.store.workspace() !== this.tabs.activeWorkspacePath
@@ -337,6 +348,7 @@ export class CommandCenterSessionCoordinator {
       const result = await this.sender.send(content, {
         tabId,
         ownerToken: this.ownerToken,
+        ...(statusContext ? { commandCenterStatusContext: statusContext } : {}),
       });
       if (!result.success) {
         if (bindingIsCurrent())
@@ -359,8 +371,7 @@ export class CommandCenterSessionCoordinator {
   }
 
   public sendStatusTurn(content: string): Promise<boolean> {
-    const block = this.statusContextProvider?.();
-    return this.send(block ? `${block}\n\n${content}` : content);
+    return this.send(content, this.statusContextProvider?.() ?? undefined);
   }
 
   public sendLaunchTurn(content: string): Promise<boolean> {

@@ -1341,7 +1341,7 @@ describe('advisory budget and normal return', () => {
       const written = await record;
       if (!written.ok) throw new Error('record setup failed');
       const text = h.dispatcher.pushParentMessage.mock.calls[0][1];
-      expect(text).toMatch(/^a1 returned normally/);
+      expect(text).toMatch(/^<agent-report agent-id="a1" [^>]*cli="ptah-budget-monitor">\na1 returned normally/);
       expect(text).toContain(formatHandoffNormalReturn('a1', written.path));
       expect(h.registry.update).toHaveBeenCalledWith(TOOL_CALL, expect.objectContaining({ status: 'completed' }));
     });

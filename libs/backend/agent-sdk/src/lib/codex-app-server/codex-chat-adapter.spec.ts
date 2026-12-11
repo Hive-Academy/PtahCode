@@ -218,6 +218,75 @@ function setup(
 }
 
 describe('CodexChatAdapter', () => {
+  it('releases a prepared credential when profile identity validation fails', async () => {
+    const h = setup();
+    const releasePtahCredential = jest.fn();
+    h.ports.profile = jest.fn(async () => ({
+      profile: { ...profile, consumer: 'gateway' as const },
+      releasePtahCredential,
+    }));
+    await expect(h.adapter.startChatSession({ tabId })).rejects.toMatchObject({
+      code: 'identity-mismatch',
+    });
+    expect(releasePtahCredential).toHaveBeenCalledTimes(1);
+    expect(h.open).not.toHaveBeenCalled();
+    expect(h.lifecycle.opened).not.toHaveBeenCalled();
+  });
+
+  it('holds the first native turn until the host confirms the Ptah catalog', async () => {
+    const h = setup();
+    const catalog = deferred<boolean>();
+    h.ports.profile = jest.fn(async () => ({
+      profile,
+      awaitPtahCatalog: (_signal: AbortSignal) => catalog.promise,
+    }));
+    const opening = h.adapter.startChatSession({ tabId });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(h.context.startTurn).not.toHaveBeenCalled();
+    catalog.resolve(true);
+    const stream = await opening;
+    for await (const event of stream) void event;
+    expect(h.context.startTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails visibly without starting a turn when the Ptah catalog is unavailable', async () => {
+    const h = setup();
+    const releasePtahCredential = jest.fn();
+    h.ports.profile = jest.fn(async () => ({
+      profile,
+      awaitPtahCatalog: async (_signal: AbortSignal) => false,
+      releasePtahCredential,
+    }));
+    await expect(h.adapter.startChatSession({ tabId })).rejects.toMatchObject({
+      code: 'ptah-mcp-unavailable',
+    });
+    expect(h.context.startTurn).not.toHaveBeenCalled();
+    expect(releasePtahCredential).toHaveBeenCalledTimes(1);
+    expect(h.lifecycle.closed).not.toHaveBeenCalled();
+  });
+
+  it('aborts a pending catalog wait when its opening tab closes', async () => {
+    const h = setup();
+    const releasePtahCredential = jest.fn();
+    let observedSignal: AbortSignal | undefined;
+    h.ports.profile = jest.fn(async () => ({
+      profile,
+      releasePtahCredential,
+      awaitPtahCatalog: (signal: AbortSignal) => new Promise<boolean>((resolve) => {
+        observedSignal = signal;
+        signal.addEventListener('abort', () => resolve(false), { once: true });
+      }),
+    }));
+    const opening = h.adapter.startChatSession({ tabId });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(observedSignal).toBeDefined();
+    h.adapter.endSession(tabId);
+    await expect(opening).rejects.toMatchObject({ code: 'cancelled' });
+    expect(observedSignal?.aborted).toBe(true);
+    expect(h.context.startTurn).not.toHaveBeenCalled();
+    expect(releasePtahCredential).toHaveBeenCalledTimes(1);
+  });
+
   it('isolates a throwing follow-up listener from other listeners and queue settlement', async () => {
     const h = setup();
     const release = deferred<void>();
@@ -498,6 +567,40 @@ describe('CodexChatAdapter', () => {
     await h.adapter.closeSession(id);
   });
 
+  it('releases the resume lease on stop while billing is still pending', async () => {
+    const h = setup();
+    const release = jest.fn();
+    h.ports.driver.admit = jest.fn(async () => ({ release }));
+    let billingStarted!: () => void;
+    const started = new Promise<void>((resolve) => { billingStarted = resolve; });
+    h.ports.resolveBilling = jest.fn(() => {
+      billingStarted();
+      return new Promise<never>(() => undefined);
+    });
+    const cancelled = expect(h.adapter.resumeSession(id, { tabId, prompt: 'cancel me' }))
+      .rejects.toMatchObject({ code: 'cancelled' });
+    await started;
+    await h.adapter.interruptSession(id, 'user-stop');
+    await cancelled;
+    // The host sees the open's signal aborted, so it can tell shutdown from failure.
+    expect(h.ports.resolveBilling).toHaveBeenCalledWith(
+      h.context,
+      expect.anything(),
+      expect.objectContaining({ aborted: true }),
+    );
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(h.context.close).toHaveBeenCalledTimes(1);
+    expect(h.dispose).toHaveBeenCalledTimes(1);
+    expect(h.context.startTurn).not.toHaveBeenCalled();
+
+    h.ports.resolveBilling = undefined;
+    // The test scope was disposed on cancellation. Give the retry a fresh scope.
+    h.ports.createScope = setup().ports.createScope;
+    await h.adapter.resumeSession(id, { tabId });
+    expect(h.ports.driver.admit).toHaveBeenCalledTimes(2);
+    await h.adapter.closeSession(id);
+  });
+
   it('rethrows an admission refusal unchanged and skips native context creation', async () => {
     const h = setup();
     const refusal = new Error('locked');
@@ -563,6 +666,36 @@ describe('CodexChatAdapter', () => {
       id,
       expect.objectContaining({ sessionId: id }),
       expect.objectContaining({ completedMs: expect.any(Number) }),
+      // No resolved billing: unattributed, so the spend ledger ignores it.
+      { billingMode: 'unknown' },
+    );
+    h.adapter.dispose();
+  });
+
+  it('persists usage with the API-key owner resolved at open (issue #1583)', async () => {
+    const h = setup();
+    const persistUsage = jest.fn(async () => undefined);
+    const ownerKey = 'openai-codex#unknown:0123456789abcdef';
+    h.ports.profile = jest.fn(async () => ({
+      profile,
+      resume: identity,
+      billingMode: 'api-key' as const,
+      ownerKey,
+    }));
+    h.ports.metadata.readUsage = jest.fn(async () => ({
+      checkpoint: undefined,
+      messageCount: 0,
+    }));
+    h.ports.metadata.persistUsage = persistUsage;
+
+    const stream = await h.adapter.resumeSession(id, { tabId });
+    for await (const event of stream) void event;
+
+    expect(persistUsage).toHaveBeenCalledWith(
+      id,
+      expect.objectContaining({ sessionId: id }),
+      expect.anything(),
+      { billingMode: 'api-key', ownerKey },
     );
     h.adapter.dispose();
   });

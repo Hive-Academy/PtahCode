@@ -53,8 +53,16 @@ import {
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import {
   LANE_ROUTING_TOKENS,
+  RoutingRulesModelCap,
   registerLaneRoutingServices,
 } from '@ptah-extension/lane-routing';
+import {
+  CRON_TOKENS,
+  JobRunner,
+  NoopPowerMonitor,
+  registerCronSchedulerServices,
+} from '@ptah-extension/cron-scheduler';
+import type { ScheduledModelCapPort } from '@ptah-extension/shared';
 import { createMockOutputChannel } from '@ptah-extension/platform-core/testing';
 import { registerOutputStyleServices } from '@ptah-extension/output-styles';
 import {
@@ -91,10 +99,12 @@ import {
   registerCliAgentRuntimeServices,
 } from '@ptah-extension/cli-agent-runtime';
 import {
+  registerElectronCronModelCap,
   registerElectronSdkLaneOwnerLookup,
   registerElectronSdkSessionLivenessLookup,
 } from './phase-2-libraries';
 import { registerElectronCodexLaneFactory } from './codex-lane-composition';
+import { registerElectronCliSetup } from './cli-setup-composition';
 import {
   SESSION_ORGANIZATION_TOKENS,
   registerSessionOrganizationServices,
@@ -115,6 +125,7 @@ import { SETTINGS_TOKENS } from '@ptah-extension/settings-core';
 import {
   AgentRpcHandlers,
   AuthRpcHandlers,
+  CliSetupRpcHandlers,
   DecisionModelCatalogRpcHandlers,
   EnhancedPromptsRpcHandlers,
   GitWatchRpcHandlers,
@@ -179,10 +190,14 @@ it('shares the user-layer mirror token with the existing Electron binding', () =
 });
 
 describe('Electron DI — usage reconciliation guard', () => {
-  it('expects the trigger, reconciler and backfill registrations', () => {
-    for (const name of ['USAGE_RECONCILIATION_TRIGGER', 'USAGE_RECONCILIATION_SERVICE', 'REPOSITORY_IDENTITY_BACKFILL']) {
+  it('expects the trigger, worker client and backfill registrations', () => {
+    for (const name of ['USAGE_RECONCILIATION_TRIGGER', 'USAGE_IMPORT_WORKER_CLIENT', 'REPOSITORY_IDENTITY_BACKFILL']) {
       expect(EXPECTED_RESOLVABLE_TOKENS.some(([entry]) => entry === name)).toBe(true);
     }
+  });
+
+  it('does not expect the in-process reconciliation service, which Electron never starts', () => {
+    expect(EXPECTED_RESOLVABLE_TOKENS.map(([entry]) => entry)).not.toContain('USAGE_RECONCILIATION_SERVICE');
   });
 });
 
@@ -449,10 +464,14 @@ function buildMinimalContainer({ sharedHandlers = true } = {}): DependencyContai
     },
   );
 
-  c.register<Pick<OpenRouterPricingService, 'getPricing'>>(
-    OpenRouterPricingService,
-    { useValue: { getPricing: jest.fn() } },
-  );
+  const fakePricing: Pick<OpenRouterPricingService, 'getPricing' | 'ensureHydrated'> = {
+    getPricing: jest.fn(),
+    ensureHydrated: jest.fn(async () => false),
+  };
+  c.register(OpenRouterPricingService, { useValue: fakePricing });
+  // Production registers this singleton in registerAuthProvidersServices;
+  // usage analytics prices through it.
+  c.register(AUTH_PROVIDERS_TOKENS.SDK_OPENROUTER_PRICING, { useValue: fakePricing });
   c.register<Pick<SessionStatsReaderService, 'scanDatedUsage'>>(
     SessionStatsReaderService,
     { useValue: { scanDatedUsage: jest.fn() } },
@@ -833,7 +852,6 @@ describe('Electron DI — named Claude account persistence (TASK_2026_719 B17)',
     // Leaf stubs for collaborators whose own graphs this harness does not
     // bind. The assertions cover only the account persistence slots.
     for (const token of [
-      AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV,
       SDK_TOKENS.SDK_RUNTIME_STATE,
       SDK_TOKENS.SDK_MODULE_LOADER,
       SDK_TOKENS.SDK_SUBAGENT_HOOK_HANDLER,
@@ -1755,7 +1773,8 @@ describe('Electron DI — session organization recorder binding (TASK_2026_580 R
         for (const token of [
           TOKENS.SUBAGENT_REGISTRY_SERVICE,
           TOKENS.WEBVIEW_MANAGER,
-          AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV,
+          AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ENV_RESOLVER,
+          AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW,
           AGENT_GENERATION_TOKENS.ENHANCED_PROMPTS_SERVICE,
           AUTH_PROVIDERS_TOKENS.SDK_MODEL_RESOLVER,
           AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER,
@@ -1796,7 +1815,8 @@ describe('Electron DI — session organization recorder binding (TASK_2026_580 R
     registerVsCodeLmToolsServices(c, logger);
     for (const token of [
       AUTH_PROVIDERS_TOKENS.SDK_MODEL_RESOLVER,
-      AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV,
+      AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_ENV_RESOLVER,
+      AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW,
       AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER,
       SDK_TOKENS.PRICING_PROVIDER,
       TOKENS.SUBAGENT_REGISTRY_SERVICE,
@@ -2016,6 +2036,46 @@ describe('Electron DI — session organization recorder binding (TASK_2026_580 R
   });
 
   /**
+   * TASK_2026_2421. `CliSetupRpcHandlers` is a lib-owned family behind the
+   * `cliSetup` capability; its runner and launcher are bound by
+   * `cli-setup-composition.ts` in phase 2 and resolve lazily against the CLI
+   * detection service and the Claude Code detector.
+   */
+  it('resolves CliSetupRpcHandlers against the phase-2 composition and registers its four methods', () => {
+    const { c, logger } = composePhase2(true);
+    registerElectronCliSetup(c, logger);
+    if (!c.isRegistered(TOKENS.WEBVIEW_MANAGER, true)) {
+      c.register(TOKENS.WEBVIEW_MANAGER, { useValue: { broadcastMessage: jest.fn() } });
+    }
+
+    const handlers = c.resolve(CliSetupRpcHandlers);
+    expect(handlers).toBeInstanceOf(CliSetupRpcHandlers);
+    expect(
+      (handlers as unknown as { runner: unknown }).runner,
+    ).toBe(c.resolve(CLI_AGENT_RUNTIME_TOKENS.CLI_INSTALL_RUNNER));
+    expect(
+      (handlers as unknown as { launcher: unknown }).launcher,
+    ).toBe(c.resolve(CLI_AGENT_RUNTIME_TOKENS.CLI_SIGN_IN_LAUNCHER));
+
+    const rpcHandler = c.resolve<{ registerMethod: jest.Mock }>(
+      TOKENS.RPC_HANDLER,
+    );
+    rpcHandler.registerMethod.mockClear();
+    handlers.register();
+    const registered = rpcHandler.registerMethod.mock.calls.map(
+      ([method]) => method as string,
+    );
+    expect(registered).toEqual([
+      'agent:installCli',
+      'agent:cancelCliInstall',
+      'agent:getCliInstallState',
+      'agent:openCliSignIn',
+    ]);
+    const phase2 = fs.readFileSync(path.join(__dirname, 'phase-2-libraries.ts'), 'utf8');
+    expect(phase2.match(/registerElectronCliSetup\(/g)).toHaveLength(1);
+  });
+
+  /**
    * TASK_2026_886 D39. `PtahAPIBuilder` takes the task-end run reader as an
    * optional slot, so once phase 2 binds the hook, building the API builder
    * builds the reader and the detector with every host port. Phase 2 order:
@@ -2078,5 +2138,81 @@ describe('Electron SDK runtime defaults before bootstrap', () => {
     expect(c.resolve(SDK_TOKENS.RUNTIME_HOST_CAPABILITIES)).toEqual({
       nativeCodex: false,
     });
+  });
+});
+
+/**
+ * `CRON_TOKENS.CRON_MODEL_CAP` (TASK_2026_2430 item 5, B6b) is an optional
+ * port bound in phase 2 to `LANE_ROUTING_TOKENS.ROUTING_RULES_MODEL_CAP`.
+ * Pinned here rather than in `expected-resolvable.ts`, which lists handler
+ * classes only (see comments in `expected-resolvable.ts:227-263`).
+ */
+describe('Electron DI — cron model cap (TASK_2026_2430)', () => {
+  it('binds CRON_MODEL_CAP after lane-routing and before cron-scheduler in phase-2-libraries.ts', () => {
+    const phase2 = fs.readFileSync(
+      path.join(__dirname, 'phase-2-libraries.ts'),
+      'utf8',
+    );
+    const laneRouting = phase2.indexOf(
+      'registerLaneRoutingServices(container, logger);',
+    );
+    const modelCap = phase2.indexOf('registerElectronCronModelCap(container);');
+    const cron = phase2.indexOf(
+      'registerCronSchedulerServices(container, logger);',
+    );
+    expect(laneRouting).toBeGreaterThan(-1);
+    expect(modelCap).toBeGreaterThan(laneRouting);
+    expect(cron).toBeGreaterThan(modelCap);
+  });
+
+  it('resolves CRON_MODEL_CAP to the RoutingRulesModelCap singleton and injects it into JobRunner', async () => {
+    const c = buildMinimalContainer();
+    const logger = c.resolve<Logger>(TOKENS.LOGGER);
+    c.register(PLATFORM_TOKENS.WORKSPACE_PROVIDER, {
+      useValue: {
+        getWorkspaceRoot: () => '/ws/cron',
+        getWorkspaceFolders: () => [],
+        getConfiguration: (_section: string, key: string) =>
+          key === 'agentOrchestration.routingRules'
+            ? [{ id: 'global-cap', match: {}, set: { maxTier: 'sonnet' } }]
+            : undefined,
+      },
+    });
+    registerLaneRoutingServices(c, logger);
+    c.register(PERSISTENCE_TOKENS.SQLITE_CONNECTION, { useValue: {} });
+    c.register(SDK_TOKENS.SDK_INTERNAL_QUERY_SERVICE, {
+      useValue: { execute: jest.fn() },
+    });
+    c.register(SDK_TOKENS.SDK_WORKSPACE_LLM_RESOLVER, {
+      useValue: { resolveForPath: jest.fn(), resolveSetup: jest.fn() },
+    });
+    c.register(CRON_TOKENS.CRON_POWER_MONITOR, {
+      useValue: new NoopPowerMonitor(),
+    });
+    registerElectronCronModelCap(c);
+    registerCronSchedulerServices(c, logger);
+
+    expect(c.isRegistered(CRON_TOKENS.CRON_MODEL_CAP)).toBe(true);
+    const cap = c.resolve<ScheduledModelCapPort>(CRON_TOKENS.CRON_MODEL_CAP);
+    expect(cap).toBeInstanceOf(RoutingRulesModelCap);
+    expect(cap).toBe(c.resolve(LANE_ROUTING_TOKENS.ROUTING_RULES_MODEL_CAP));
+
+    const runner = c.resolve<JobRunner>(CRON_TOKENS.CRON_JOB_RUNNER);
+    expect(runner).toBeInstanceOf(JobRunner);
+    expect((runner as unknown as { modelCap: unknown }).modelCap).toBe(cap);
+    expect(
+      (runner as unknown as { workspaceSettings: unknown }).workspaceSettings,
+    ).toBe(c.resolve(PLATFORM_TOKENS.WORKSPACE_PROVIDER));
+
+    await expect(cap.capModel('claude-opus-4-6', '/ws/cron')).resolves.toEqual({
+      model: 'sonnet',
+      capped: true,
+    });
+    await expect(cap.capModel('claude-haiku-4-5', '/ws/cron')).resolves.toEqual(
+      {
+        model: 'claude-haiku-4-5',
+        capped: false,
+      },
+    );
   });
 });

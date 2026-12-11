@@ -19,7 +19,7 @@ import { container, DependencyContainer } from 'tsyringe';
 import type { ElectronPlatformOptions } from '@ptah-extension/platform-electron';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { startAndRegisterLaneOutcomes } from '@ptah-extension/lane-outcomes';
-import { UsageReconciliationService, RepositoryIdentityBackfillService } from '@ptah-extension/usage-analytics';
+import { RepositoryIdentityBackfillService } from '@ptah-extension/usage-analytics';
 
 import { registerPhase0Platform } from './phase-0-platform';
 import { registerPhase1Infra } from './phase-1-infra';
@@ -48,8 +48,10 @@ export class ElectronDIContainer {
     registerPhase4Handlers(root, logger);
     // Start after every phase so eager recorder resolution sees the complete graph.
     startAndRegisterLaneOutcomes(root, logger, { observeSubagentEnded: true });
-    // TASK_2026_2254_b94b: transcript scans caused a main-process hang.
-    // A later transcript import must run off the main thread.
+    // TASK_2026_2254_b94b: transcript scans caused a main-process hang, so the
+    // reconciliation service is never started here. The import runs in the
+    // usage import utility process (`startUsageImportAfterMigrations`, from
+    // the heavy boot); only the repository identity backfill runs on main.
     if (repositoryBackfillAvailable(root)) {
       root.resolve(RepositoryIdentityBackfillService).start();
     }
@@ -61,12 +63,14 @@ export class ElectronDIContainer {
     return ElectronDIContainer.ensureRoot();
   }
 
-  static stopUsageReconciliation(): void {
+  /**
+   * Stop the hourly repository identity backfill at quit. The usage import
+   * itself runs in its worker, which the quit chain disposes; the in-process
+   * reconciliation service is never started here, so it is not resolved.
+   */
+  static stopRepositoryIdentityBackfill(): void {
     if (ElectronDIContainer._root?.isRegistered(RepositoryIdentityBackfillService)) {
       ElectronDIContainer._root.resolve(RepositoryIdentityBackfillService).stop();
-    }
-    if (ElectronDIContainer._root?.isRegistered(UsageReconciliationService)) {
-      ElectronDIContainer._root.resolve(UsageReconciliationService).stop();
     }
   }
 

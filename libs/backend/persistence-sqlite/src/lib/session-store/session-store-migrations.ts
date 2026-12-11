@@ -200,6 +200,91 @@ ALTER TABLE sessions ADD COLUMN ledger_workspace_key TEXT;
 CREATE INDEX idx_sessions_ledger_workspace_key ON sessions (ledger_workspace_key, session_id);
 `;
 
+// Recover the billing basis for earlier priced provider rows, only where the
+// row itself proves it. Codex checkpoints priced both API-key and
+// subscription sessions as 'model-priced', and their billing mode lived only
+// in session metadata, never in this table, so those rows become 'unknown'.
+const S0011_USAGE_COST_BASIS = `
+ALTER TABLE session_usage_turns ADD COLUMN cost_basis TEXT
+  CHECK (cost_basis IN ('reported', 'estimated', 'covered-by-subscription', 'unknown'));
+UPDATE session_usage_turns SET cost_basis = CASE
+  WHEN cost_authority = 'provider-reported' THEN 'reported'
+  WHEN cost_authority = 'model-priced'
+    AND provider_id IN ('antigravity', 'antigravity-cli', 'grok', 'kimi-cli', 'kimi') THEN 'covered-by-subscription'
+  WHEN cost_authority = 'model-priced' AND producer = 'codex-checkpoint' THEN 'unknown'
+  WHEN cost_authority = 'model-priced' THEN 'estimated'
+  ELSE 'unknown'
+END WHERE known_cost_micro_usd IS NOT NULL;
+`;
+
+// usage_import_status: one row per usage import collector (source_id is the
+// collector id). window_start_ms is written once, on the first completed full
+// pass, and never moves (the repository upsert keeps the first value).
+//
+// session_usage_coverage gains live-only capture bounds. The existing columns
+// keep widening on every billable write, replay included; the live columns are
+// filled only from source = 'live' rows, so a replay-only workspace keeps both
+// NULL. The backfill updates existing coverage rows from one GROUP BY over live
+// billable turns, keyed like every ledger read.
+//
+// Legacy provider-session turns kept the provider's native session id only in
+// sessions.detail_json. Copy it into native_thread_id so dedupe can match on
+// the indexed column. CASE guards json_extract from invalid JSON, and only a
+// non-empty text id is written.
+const S0012_USAGE_IMPORT_STATUS = `
+CREATE TABLE usage_import_status (
+  source_id TEXT PRIMARY KEY,
+  state TEXT NOT NULL CHECK (state IN ('importing', 'caught-up', 'missing', 'error')),
+  window_start_ms INTEGER,
+  first_pass_started_at_ms INTEGER,
+  caught_up_at_ms INTEGER,
+  last_pass_at_ms INTEGER,
+  last_error TEXT,
+  malformed_records INTEGER NOT NULL DEFAULT 0,
+  skipped_records INTEGER NOT NULL DEFAULT 0,
+  updated_at_ms INTEGER NOT NULL
+);
+ALTER TABLE session_usage_coverage ADD COLUMN live_first_captured_at_ms INTEGER;
+ALTER TABLE session_usage_coverage ADD COLUMN live_last_captured_at_ms INTEGER;
+UPDATE session_usage_coverage SET
+  live_first_captured_at_ms = live.first_at,
+  live_last_captured_at_ms = live.last_at
+FROM (
+  SELECT COALESCE(s.ledger_workspace_key, t.workspace_key) AS workspace_key,
+    MIN(t.occurred_at_ms) AS first_at, MAX(t.occurred_at_ms) AS last_at
+  FROM session_usage_turns t LEFT JOIN sessions s ON s.session_id = t.session_id
+  WHERE t.source = 'live' AND t.billable = 1
+  GROUP BY COALESCE(s.ledger_workspace_key, t.workspace_key)
+) AS live
+WHERE session_usage_coverage.workspace_key = live.workspace_key;
+UPDATE session_usage_turns SET native_thread_id = ids.native_id
+FROM (
+  SELECT session_id, CASE WHEN json_valid(detail_json)
+    THEN json_extract(detail_json, '$.providerSessionThread.nativeSessionId') END AS native_id
+  FROM sessions
+) AS ids
+WHERE session_usage_turns.session_id = ids.session_id
+  AND session_usage_turns.producer = 'provider-session'
+  AND session_usage_turns.native_thread_id IS NULL
+  AND typeof(ids.native_id) = 'text' AND ids.native_id <> '';
+`;
+
+// Live-owner lookups for the replay demotion (overlappingLiveUsageSql). Each
+// index holds only billable live rows and carries the coverage window, so an
+// ownership probe tests the window from the index entry and never visits the
+// replay rows that share the session or native thread id.
+const S0013_USAGE_LIVE_OWNER_LOOKUP = `
+CREATE INDEX idx_session_usage_live_session ON session_usage_turns
+  (session_id, native_thread_id, coverage_start_ms, coverage_end_ms)
+  WHERE source = 'live' AND billable = 1;
+CREATE INDEX idx_session_usage_live_thread ON session_usage_turns
+  (native_thread_id, coverage_start_ms, coverage_end_ms)
+  WHERE source = 'live' AND billable = 1;
+CREATE INDEX idx_session_usage_live_codex_run ON session_usage_turns
+  (run_id, native_thread_id, coverage_start_ms, coverage_end_ms)
+  WHERE producer = 'codex-checkpoint' AND source = 'live' AND billable = 1;
+`;
+
 export const SESSION_STORE_MIGRATIONS: readonly Migration[] = [
   { version: 1, name: 'S0001_sessions', sql: S0001_SESSIONS },
   { version: 2, name: 'S0002_session_stats', sql: S0002_SESSION_STATS },
@@ -211,4 +296,7 @@ export const SESSION_STORE_MIGRATIONS: readonly Migration[] = [
   { version: 8, name: 'S0008_usage_backfill_lookup', sql: S0008_USAGE_BACKFILL_LOOKUP },
   { version: 9, name: 'S0009_sessions_ledger_workspace_key', sql: S0009_SESSIONS_LEDGER_WORKSPACE_KEY },
   { version: 10, name: 'S0010_ledger_workspace_key_rewrite', run: (db) => rewriteLedgerWorkspaceKeys(db) },
+  { version: 11, name: 'S0011_usage_cost_basis', sql: S0011_USAGE_COST_BASIS },
+  { version: 12, name: 'S0012_usage_import_status', sql: S0012_USAGE_IMPORT_STATUS },
+  { version: 13, name: 'S0013_usage_live_owner_lookup', sql: S0013_USAGE_LIVE_OWNER_LOOKUP },
 ];

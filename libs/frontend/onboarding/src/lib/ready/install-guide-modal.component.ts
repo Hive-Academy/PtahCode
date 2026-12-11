@@ -38,6 +38,12 @@ import type { ConnectionOption } from './connection-options';
         {{ guide().title }}
       </h2>
       <div data-testid="ready-install-block">
+        <p class="mt-1 text-sm" data-testid="ready-install-easy-path">
+          The easy way: close this and press
+          <span class="font-semibold">Install for me</span> on the
+          {{ option().name }} card. Ptah runs the official installer for you.
+          To install by hand instead:
+        </p>
         <p class="mt-1 text-sm text-base-content-muted">{{ guide().intro }}</p>
         <div
           role="tablist"

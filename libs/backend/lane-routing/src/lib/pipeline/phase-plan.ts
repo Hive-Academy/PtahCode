@@ -3,6 +3,7 @@
  * constraints, additive scores, and spread order.
  */
 import {
+  formatLaneFactsCompact,
   type LaneLimitState,
   type ModelPair,
   type OutcomeTaskKind,
@@ -56,6 +57,7 @@ import { resolvePhase } from './phase-resolve';
 import { scoreCandidate } from './phase-score';
 import {
   applyRoutingRule,
+  EFFORT_FLOOR_PHASE_KINDS,
   policyForPhase,
   type PhasePolicy,
 } from './tier-effort-policy';
@@ -149,9 +151,16 @@ export interface ChosenResolution {
   readonly candidate: RoutingCandidate;
   readonly selectedScore?: CandidateScore;
   readonly cause: FallbackCause | null;
+  /**
+   * The decision model's rejected proposal. `value` decodes `option` to
+   * `<executorId>/<model>` (null when the label named no offered option), and
+   * `threshold` is the confidence it had to reach (Requirement 18.1).
+   */
   readonly proposal: {
     readonly option: string;
+    readonly value: string | null;
     readonly confidence: number | null;
+    readonly threshold: number;
   } | null;
   readonly reported: number | null;
   /** True when model refinement chose another offered executor or alternate model. */
@@ -206,11 +215,16 @@ export function planRoutePhases(
     const taskKind = taskKindFor(phase.kind);
     const evidence = gathered.matrix.evidence;
     // The scorer checks the lane's limit, default-pair samples and routed-run slot.
+    const effortFixed = pin !== undefined || matchedRule?.set.effort !== undefined;
+    // Requirement 14: the policy effort is a floor for plan, architecture and
+    // review kinds. A pin or a rule effort keeps precedence (R14.5).
+    const floored = !effortFixed && EFFORT_FLOOR_PHASE_KINDS.some((kind) => kind === phase.kind);
     const choice: ChoiceInput | undefined = evidence === undefined ? undefined : {
       evidence,
       policyEffort: policy.effort,
-      effortFixed: pin !== undefined || matchedRule?.set.effort !== undefined,
+      effortFixed,
       exploreTurn: taskKind !== 'review' && pin === undefined && matchedRule === undefined,
+      ...(floored ? { effortFloor: policy.effort } : {}),
     };
     const pinned = pin === undefined ? null : resolvePin(candidates, pin.executor);
     const tools = toolNamesByPhase?.get(phase.id);
@@ -397,7 +411,7 @@ export function effectiveTotal(scored: CandidateScore): number {
   return scored.total ?? scored.score;
 }
 
-export function laneQuestion(plan: PhasePlan): LaneQuestion {
+export function laneQuestion(plan: PhasePlan, nowMs?: number): LaneQuestion {
   const top =
     plan.ranked.length === 0
       ? 0
@@ -413,7 +427,7 @@ export function laneQuestion(plan: PhasePlan): LaneQuestion {
     primaryCount: primaries.length,
     lastOptionBoundaryId: plan.lastOptionBoundaryId ?? null,
     options: [
-      ...primaries.map(toOption),
+      ...primaries.map((row) => toOption(row, nowMs)),
       ...(plan.alternates ?? [])
         .filter((entry) => eligible.has(entry.option.laneId))
         .map((entry) => entry.option),
@@ -424,11 +438,14 @@ export function laneQuestion(plan: PhasePlan): LaneQuestion {
 /**
  * Compute per-lane model-offer dispositions and first applicable prune cause
  * (`below-band`, `option-cap`, or `payload-fit`). Dropping only an alternate
- * model never prunes its lane.
+ * model never prunes its lane. The chosen candidate (`chosenId`) is never
+ * pruned: a ranking fallback can pick a lane the model was not offered, and
+ * that lane is recorded as offered (Requirement 17).
  */
 export function computeLaneOfferDispositions(
   plan: PhasePlan,
   outcome?: ModelRequestOutcome | null,
+  chosenId?: string,
 ): ReadonlyMap<string, LaneOfferDisposition> {
   const question = laneQuestion(plan);
   const inBandIds = new Set(
@@ -468,7 +485,7 @@ export function computeLaneOfferDispositions(
       dispositions.set(id, { candidateId: id, inBand, offered: false });
       continue;
     }
-    if (offeredLaneIds.has(id)) {
+    if (offeredLaneIds.has(id) || id === chosenId) {
       dispositions.set(id, { candidateId: id, inBand, offered: true });
       continue;
     }
@@ -513,27 +530,12 @@ function alternateOptions(
         poolSubstitutionReason(lane, row.scored.model, listed.id) === undefined
         ? row.scored.poolSubstitution : undefined;
       const alternate = { ...scored, ...(poolSubstitution === undefined ? {} : { poolSubstitution }) };
-      laneOptions.push({ option: toOption({ candidate, scored: alternate }), scored: alternate });
+      laneOptions.push({ option: toOption({ candidate, scored: alternate }, gathered.nowMs), scored: alternate });
     }
     laneOptions.sort((a, b) => effectiveTotal(b.scored) - effectiveTotal(a.scored));
     options.push(...laneOptions.slice(0, LANE_MODEL_ALTERNATES_CAP));
   }
   return options;
-}
-
-export function earlierAuthorsOf(
-  phaseId: string,
-  phases: readonly GatePhase[],
-  resolutions: ReadonlyMap<string, PhaseResolution>,
-): KnownPhaseExecutor[] {
-  const known: KnownPhaseExecutor[] = [];
-  for (const phase of phases) {
-    if (phase.id === phaseId) break;
-    const resolution = resolutions.get(phase.id);
-    if (resolution?.kind !== 'chosen') continue;
-    known.push({ phaseId: phase.id, kind: phase.kind, family: resolution.candidate.family });
-  }
-  return known;
 }
 
 export function candidatesFor(phase: GatePhase, gathered: GatheredCall, laneOnly = false): RoutingCandidate[] {
@@ -693,7 +695,8 @@ function orderScored(
   return ordered;
 }
 
-function toOption(row: ScoredCandidate): DecisionOption {
+function toOption(row: ScoredCandidate, nowMs?: number): DecisionOption {
+  const facts = row.candidate.kind === 'lane' ? formatLaneFactsCompact(row.candidate.facts, nowMs) : '';
   return {
     laneId: row.candidate.id,
     family: row.candidate.family,
@@ -701,6 +704,7 @@ function toOption(row: ScoredCandidate): DecisionOption {
     ...(row.scored.effort === undefined ? {} : { effort: row.scored.effort }),
     limitState: limitOf(row.candidate),
     score: effectiveTotal(row.scored),
+    ...(facts === '' ? {} : { facts }),
   };
 }
 

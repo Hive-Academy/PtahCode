@@ -360,7 +360,8 @@ function makeRow(
     readiness?.cause === 'signed-out' && inheritedDecision.dispatchable
       ? activeProvider
       : null;
-  const inheritedModel = model || inherited?.model ||
+  const rejectedModel = (!provider || fallbackProvider) ? inherited?.rejectedModel : undefined;
+  const inheritedModel = (rejectedModel ? inherited?.model : model || inherited?.model) ||
     (inherited?.modelSource === 'runtime-default' ? 'Runtime default' : `Default (${tier} tier)`);
   const inheritedSummary = `Follows main agent → ${activeProvider?.name ?? 'Active provider'} → ${inheritedModel}`;
   const resolvedSummary = fallbackProvider
@@ -401,7 +402,7 @@ function makeRow(
     model,
     fallbackProvider,
     resolvedSummary,
-    cellLabel: resolvedSummary,
+    cellLabel: rejectedModel ? `${resolvedSummary} (${rejectedModel} unavailable)` : resolvedSummary,
     followsMain: !provider,
     tierLabel: model ? 'direct model' : `${tier} tier`,
     providerFieldName: `${name} provider`,
@@ -467,15 +468,12 @@ export function buildConsumerRows(
       : state?.kind === 'set'
         ? state.pair
         : state;
-  const inheritedSetup = eligibility?.inherited.setup;
-  const effectivePair = followsWorkspace && inheritedSetup
-    ? { provider: inheritedSetup.providerId, model: inheritedSetup.model }
-    : pair;
-  const providerName = effectivePair?.provider
-    ? formatProviderDisplayName(effectivePair.provider)
+  const providerName = pair?.provider
+    ? formatProviderDisplayName(pair.provider)
     : '(no provider)';
-  const modelName = effectivePair?.model ||
-    (followsWorkspace && inheritedSetup?.modelSource === 'runtime-default' ? 'Runtime default' : '(no model chosen)');
+  // Setup's own resolution decides the label; a resolved pair without a model runs the runtime default.
+  const modelName = pair?.model ||
+    (state?.kind === 'unset' || state?.kind === 'set' ? 'Runtime default' : '(no model chosen)');
   const summary = `${followsWorkspace ? 'Workspace model: ' : ''}${providerName} / ${modelName}`;
   const setupRow: BackgroundConsumerRow = {
     ...makeRow(
@@ -500,7 +498,9 @@ export function buildConsumerRows(
       setupInheritedProvider(state, route),
     ),
     resolvedSummary: summary,
-    cellLabel: summary,
+    cellLabel: state?.kind === 'invalid' && state.cause === 'model-stale'
+      ? `${summary} (model unavailable)`
+      : summary,
     followsMain: followsWorkspace,
     tierLabel: followsWorkspace ? 'Following workspace' : 'direct model',
   };

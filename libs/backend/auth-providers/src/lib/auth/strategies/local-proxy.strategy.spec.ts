@@ -20,7 +20,6 @@
 import 'reflect-metadata';
 
 import type { Logger, SentryService } from '@ptah-extension/vscode-core';
-import type { AuthEnv } from '@ptah-extension/shared';
 import {
   createMockLogger,
   type MockLogger,
@@ -86,8 +85,7 @@ function createMockProviderModels(): jest.Mocked<ProviderModelsSurface> {
 }
 
 function makeContext(providerId = 'lm-studio'): AuthConfigureContext {
-  const authEnv: AuthEnv = {};
-  return { providerId, authEnv };
+  return { providerId };
 }
 
 interface Harness {
@@ -139,15 +137,30 @@ describe('LocalProxyStrategy', () => {
         url: 'http://127.0.0.1:9501',
       });
 
+      // The user's own shell routing, which this configure must not disturb
+      // (GitHub issue #1715). Before B6 it was overwritten with the loopback
+      // proxy URL, which then outlived the proxy itself.
+      process.env['ANTHROPIC_BASE_URL'] = 'https://user-own.invalid';
+
       const ctx = makeContext('lm-studio');
       const result = await harness.strategy.configure(ctx);
 
       expect(harness.lmStudioProxy.start).toHaveBeenCalledTimes(1);
-      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:9501');
-      expect(ctx.authEnv.ANTHROPIC_AUTH_TOKEN).toBe(
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBe(
+        'http://127.0.0.1:9501',
+      );
+      expect(result.providerEnv?.ANTHROPIC_AUTH_TOKEN).toBe(
         LOCAL_PROXY_TOKEN_PLACEHOLDER,
       );
-      expect(process.env['ANTHROPIC_BASE_URL']).toBe('http://127.0.0.1:9501');
+      // Returned as well as mirrored into the carrier.
+      expect(result.providerEnv).toEqual({
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:9501',
+        ANTHROPIC_AUTH_TOKEN: LOCAL_PROXY_TOKEN_PLACEHOLDER,
+      });
+      // ...and the user's global routing is untouched.
+      expect(process.env['ANTHROPIC_BASE_URL']).toBe(
+        'https://user-own.invalid',
+      );
 
       expect(harness.providerModels.switchActiveProvider).toHaveBeenCalledWith(
         'lm-studio',
@@ -176,7 +189,9 @@ describe('LocalProxyStrategy', () => {
       const result = await harness.strategy.configure(ctx);
 
       expect(harness.lmStudioProxy.start).not.toHaveBeenCalled();
-      expect(ctx.authEnv.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:8080');
+      expect(result.providerEnv?.ANTHROPIC_BASE_URL).toBe(
+        'http://127.0.0.1:8080',
+      );
       expect(result.configured).toBe(true);
     });
   });

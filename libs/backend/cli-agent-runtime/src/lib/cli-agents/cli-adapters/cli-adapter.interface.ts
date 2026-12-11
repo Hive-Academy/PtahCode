@@ -195,6 +195,11 @@ export interface CliCommandOptions extends LaneAccountBindingFields {
   readonly instructionFileStore?: import('../lane-instruction-file-store').LaneInstructionFileStore;
   readonly lanePolicyDelivery?: LanePolicyDelivery;
   readonly attachmentProbe?: import('../mcp-attachment-probe.port').IMcpAttachmentProbe;
+  /**
+   * Aborted when the manager stops the lane before `runSdk` returns its handle.
+   * Adapters that wait during startup should honor it before the first dispatch.
+   */
+  readonly startupSignal?: AbortSignal;
   readonly task: string;
   readonly workingDirectory: string;
   readonly files?: string[];

@@ -132,8 +132,8 @@ describe('display-window-wire', () => {
     expect(result.selectedKey).toBe('artifact:abcdefghijklmnop');
   });
 
-  it('round-trips file metadata without bytes', async () => {
-    const file = { kind: 'pdf-file' as const, key: 'file:pdf-file:root:report.pdf', path: 'report.pdf', workspaceRoot: '/root', title: 'report.pdf', readStatus: 'unread' as const };
+  it('round-trips guarded file metadata without bytes', async () => {
+    const file = { kind: 'pdf-file' as const, key: 'file:pdf-file:root:report.pdf', path: 'report.pdf', workspaceRoot: '/root', requireRegisteredTaskRoot: true as const, title: 'report.pdf', readStatus: 'unread' as const };
     const wire = toWire(view({ files: [file], selectedKey: file.key }));
     const parsed = await parseWireState({ tabId: 'tab-1', revision: 1, state: wire });
     expect(parsed?.view.files).toEqual([file]);

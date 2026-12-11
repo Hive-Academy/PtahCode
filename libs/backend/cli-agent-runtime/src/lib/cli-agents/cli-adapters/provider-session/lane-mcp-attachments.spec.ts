@@ -17,7 +17,7 @@ const BASE_OPTIONS: CliCommandOptions = {
 function grokMcpServers(options: CliCommandOptions) {
   return grokAcpProfile.buildMcpServers({
     ...options,
-    mcp: buildLaneMcpAttachments(options),
+    mcp: buildLaneMcpAttachments(options, 'grok'),
   });
 }
 
@@ -34,7 +34,7 @@ describe('buildLaneMcpAttachments', () => {
       {
         type: 'http',
         name: 'ptah',
-        url: `http://localhost:51820/agent/agent-7/workspace/${encodeURIComponent('D:\\work\\repo')}`,
+        url: `http://localhost:51820/agent/agent-7/workspace/${encodeURIComponent('D:\\work\\repo')}?cli=grok`,
         headers: [{ name: 'Authorization', value: 'Bearer lane-token' }],
       },
     ]);

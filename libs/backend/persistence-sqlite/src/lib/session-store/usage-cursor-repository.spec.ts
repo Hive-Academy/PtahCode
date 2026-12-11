@@ -89,7 +89,7 @@ describe('SqliteUsageCursorRepository', () => {
       expect(await cursors.loadDiscoveryIndex()).toBe(0);
     } finally { raw.close(); }
   });
-  it('upgrades a populated version-4 ledger once and skips S0005 to S0010 on rerun', async () => {
+  it('upgrades a populated version-4 ledger once and skips S0005 to S0013 on rerun', async () => {
     const { raw, db } = openStore(4);
     try {
       raw.exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);
@@ -107,12 +107,71 @@ describe('SqliteUsageCursorRepository', () => {
       logger.debug = jest.fn();
       const runner = new SqliteMigrationRunner(db as SqliteDatabase, logger);
       expect((await runner.applyAll(SESSION_STORE_MIGRATIONS, { vecExtensionLoaded: false })).appliedVersions)
-        .toEqual([5, 6, 7, 8, 9, 10]);
+        .toEqual([5, 6, 7, 8, 9, 10, 11, 12, 13]);
       expect((await runner.applyAll(SESSION_STORE_MIGRATIONS, { vecExtensionLoaded: false })).appliedVersions)
         .toEqual([]);
       expect(raw.prepare('SELECT COUNT(*) AS count FROM session_usage_turns').get()).toMatchObject({ count: 1 });
       expect(raw.prepare('SELECT COUNT(*) AS count FROM usage_source_cursor').get()).toMatchObject({ count: 0 });
     } finally { raw.close(); }
+  });
+
+  describe('import status', () => {
+    it('loads null, then tracks state while keeping the first import window', async () => {
+      const { raw, cursors } = openStore();
+      try {
+        expect(await cursors.loadImportStatus('grok-updates')).toBeNull();
+
+        await cursors.saveImportStatus('grok-updates', { state: 'importing', firstPassStartedAtMs: 1_000 });
+        expect(await cursors.loadImportStatus('grok-updates')).toEqual({
+          sourceId: 'grok-updates', state: 'importing', windowStartMs: null,
+          firstPassStartedAtMs: 1_000, caughtUpAtMs: null, lastPassAtMs: null, lastError: null,
+          malformedRecords: 0, skippedRecords: 0, updatedAtMs: expect.any(Number),
+        });
+
+        await cursors.saveImportStatus('grok-updates', {
+          state: 'caught-up', windowStartMs: 500, caughtUpAtMs: 2_000, lastPassAtMs: 2_000,
+          malformedRecords: 3, skippedRecords: 4,
+        });
+        await cursors.saveImportStatus('grok-updates', {
+          state: 'caught-up', windowStartMs: 100, lastPassAtMs: 3_000,
+        });
+        expect(await cursors.loadImportStatus('grok-updates')).toMatchObject({
+          state: 'caught-up', windowStartMs: 500, firstPassStartedAtMs: 1_000,
+          caughtUpAtMs: 2_000, lastPassAtMs: 3_000, malformedRecords: 3, skippedRecords: 4,
+        });
+
+        await cursors.saveImportStatus('grok-updates', { state: 'importing', windowStartMs: null });
+        expect((await cursors.loadImportStatus('grok-updates'))?.windowStartMs).toBe(500);
+        expect(await cursors.loadImportStatus('kimi-wire')).toBeNull();
+      } finally { raw.close(); }
+    });
+
+    it('caps a long error and clears it on an explicit null', async () => {
+      const { raw, cursors } = openStore();
+      try {
+        await cursors.saveImportStatus('opencode-db', { state: 'error', lastError: 'x'.repeat(2_000) });
+        expect((await cursors.loadImportStatus('opencode-db'))?.lastError).toHaveLength(500);
+
+        await cursors.saveImportStatus('opencode-db', { state: 'missing' });
+        expect(await cursors.loadImportStatus('opencode-db')).toMatchObject({ state: 'missing', lastError: 'x'.repeat(500) });
+
+        await cursors.saveImportStatus('opencode-db', { state: 'importing', lastError: null });
+        expect((await cursors.loadImportStatus('opencode-db'))?.lastError).toBeNull();
+      } finally { raw.close(); }
+    });
+
+    it('rejects an empty source id, an unknown state and negative counts', async () => {
+      const { raw, cursors } = openStore();
+      try {
+        await expect(cursors.saveImportStatus('', { state: 'importing' })).rejects.toThrow();
+        await expect(cursors.loadImportStatus('')).rejects.toThrow();
+        await expect(cursors.saveImportStatus('grok-updates',
+          { state: 'done' as unknown as 'importing' })).rejects.toThrow();
+        await expect(cursors.saveImportStatus('grok-updates', { state: 'importing', malformedRecords: -1 }))
+          .rejects.toThrow();
+        expect(raw.prepare('SELECT COUNT(*) AS count FROM usage_import_status').get()).toMatchObject({ count: 0 });
+      } finally { raw.close(); }
+    });
   });
 
   it('commits replay and cursor together and repeats a chunk without changing totals', async () => {
@@ -123,7 +182,8 @@ describe('SqliteUsageCursorRepository', () => {
       expect(await cursors.load(cursor.sourceId, cursor.sourcePath)).toEqual(cursor);
       expect(raw.prepare('SELECT COUNT(*) AS count FROM session_usage_turns').get()).toMatchObject({ count: 1 });
       expect((await stats.getSessionStats('session-a', '/synthetic'))?.input_tokens).toBe(10);
-      expect((await stats.getWorkspaceCoverage('/synthetic'))?.first_captured_at_ms).toBe(100);
+      // Replay rows never open a live capture window.
+      await expect(stats.getWorkspaceCoverage('/synthetic')).resolves.toBeNull();
     } finally { raw.close(); }
   });
 
@@ -203,5 +263,31 @@ describe('SqliteUsageCursorRepository', () => {
         .toMatchObject({ billable: 0 });
       expect((await stats.getSessionStats('session-a', '/synthetic'))?.input_tokens).toBe(20);
     } finally { raw.close(); }
+  });
+});
+
+describe('usage write rollback', () => {
+  /** A connection whose writes fail with SQLITE_FULL and whose ROLLBACK then fails too, as after SQLite's own rollback. */
+  function failingStore() {
+    const db = {
+      exec: jest.fn((sql: string) => {
+        if (sql === 'ROLLBACK') throw new Error('cannot rollback - no transaction is active');
+      }),
+      prepare: jest.fn(() => {
+        throw Object.assign(new Error('database or disk is full'), { code: 'SQLITE_FULL' });
+      }),
+    };
+    const store = { ready: async () => db as unknown as SqliteDatabase };
+    const logger = { error: jest.fn() };
+    const stats = new SessionStatsRepository(store, logger);
+    return { db, logger, stats, cursors: new SqliteUsageCursorRepository(store, stats) };
+  }
+
+  it('rethrows the failed write, not the failed ROLLBACK, and logs the ROLLBACK failure', async () => {
+    const { db, logger, cursors } = failingStore();
+    await expect(cursors.commit(cursor, [replay])).rejects.toMatchObject({ code: 'SQLITE_FULL' });
+    expect(db.exec).toHaveBeenCalledWith('ROLLBACK');
+    expect(logger.error).toHaveBeenCalledTimes(1);
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('ROLLBACK'), expect.objectContaining({ message: 'cannot rollback - no transaction is active' }));
   });
 });

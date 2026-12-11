@@ -29,6 +29,13 @@ export interface IMcpAttachmentProbe {
     timeoutMs: number,
     signal?: AbortSignal,
   ): Promise<McpAttachment | undefined>;
+  /** A successful tools/list response, after the lane's MCP catalog is available. */
+  waitForCatalog?(
+    agentId: string,
+    port: number,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<McpAttachment | undefined>;
 }
 
 export const MCP_ATTACHMENT_TIMEOUT_MS = 15_000;

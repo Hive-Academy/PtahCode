@@ -24,10 +24,12 @@ import {
 } from '../contracts/route-decide-result.schema';
 import {
   CLOSENESS_BAND,
+  EFFORT_FLOOR_SAMPLES,
   EXPLORATION_BONUS,
   EXPLORATION_MIN_SAMPLES,
   EXPLORATION_PERIOD,
   LEARNED_DELTA_CAP,
+  BURN_ADJUST,
   LIMIT_ADJUST,
   NEUTRAL_SCORE,
   PREFERENCE_BOOST,
@@ -242,6 +244,12 @@ function scoreChoice(
       resolved: { ...resolved, parts: { ...resolved.parts, effort, evidence: pair.evidence } },
     };
   };
+  // Requirement 14: below the floor only with enough runs of that exact pair.
+  // Model- or family-wide evidence says nothing about the lower effort itself.
+  const floorIndex = choice.effortFloor === undefined ? -1 : MODEL_EFFORTS.indexOf(choice.effortFloor);
+  const belowFloor = (model: ChoiceModel, effort: ModelEffort): boolean =>
+    MODEL_EFFORTS.indexOf(effort) < floorIndex &&
+    (evidence.cell(keyFor(model, effort))?.local?.sampleCount ?? 0) < EFFORT_FLOOR_SAMPLES;
 
   const baseline = resolve(fallback, policyEffort);
   let exploit = baseline;
@@ -251,6 +259,7 @@ function scoreChoice(
     for (const effort of MODEL_EFFORTS) {
       if (model === fallback && effort === policyEffort) continue;
       if (effort !== policyEffort && (choice.effortFixed || !supportsEffort(model, effort))) continue;
+      if (belowFloor(model, effort)) continue;
       const pair = resolve(model, effort);
       const explicitUserOverride = pair.resolved.parts.priorSource === 'user'
         && (model === fallback || pair.resolved.profileModel === model.id);
@@ -296,12 +305,26 @@ function scoreChoice(
   ) {
     const samples = (model: ChoiceModel, effort: ChoiceKey['effort']) =>
       evidence.cell(keyFor(model, effort))?.funnel.spawned ?? 0;
-    const exploration = explorationPair(models, fallback, exploit, policyEffort, samples);
-    if (exploration !== undefined && input.canExploreModel?.(exploration.model.id) !== false) {
+    // Floor- and quota-ineligible pairs are skipped inside, so the next
+    // eligible pair is explored instead of the first one being refused.
+    const eligible = (model: ChoiceModel, effort: ModelEffort): boolean =>
+      input.canExploreModel?.(model.id) !== false && !belowFloor(model, effort);
+    const exploration = explorationPair(models, fallback, exploit, policyEffort, samples, eligible);
+    if (exploration !== undefined) {
       selected = resolve(exploration.model, exploration.effort);
-      parts = { ...selected.resolved.parts, sampleCount: exploration.sampleCount, explore: true };
+      // Requirement 15.3: the phase keeps the exploit pair's total, and the
+      // difference to the explored pair's own total is exploration, so the
+      // parts still add up to the returned total.
+      parts = {
+        ...selected.resolved.parts,
+        exploration: (selected.resolved.parts.exploration ?? 0)
+          + (exploit.resolved.total - selected.resolved.total),
+        sampleCount: exploration.sampleCount,
+        explore: true,
+      };
     }
   }
+  parts = { ...parts, cellScore: selected.resolved.score };
 
   return {
     candidate,
@@ -373,11 +396,12 @@ function explorationPair(
   exploit: ScoredPair,
   policyEffort: ModelEffort,
   samples: (model: ChoiceModel, effort: ChoiceKey['effort']) => number,
+  eligible: (model: ChoiceModel, effort: ModelEffort) => boolean,
 ): { model: ChoiceModel; effort: ModelEffort; sampleCount: number } | undefined {
   let leastSampled: ChoiceModel | undefined;
   let minSamples = EXPLORATION_MIN_SAMPLES;
   for (const model of models) {
-    if (model === fallback) continue;
+    if (model === fallback || !eligible(model, policyEffort)) continue;
     const count = samples(model, ANY_EFFORT);
     if (count >= minSamples) continue;
     leastSampled = model;
@@ -390,7 +414,7 @@ function explorationPair(
   const policyIndex = MODEL_EFFORTS.indexOf(policyEffort);
   for (const index of [policyIndex - 1, policyIndex + 1]) {
     const effort = MODEL_EFFORTS[index];
-    if (effort === undefined || !supportsEffort(exploit.model, effort)) continue;
+    if (effort === undefined || !supportsEffort(exploit.model, effort) || !eligible(exploit.model, effort)) continue;
     const sampleCount = samples(exploit.model, effort);
     if (sampleCount < EXPLORATION_MIN_SAMPLES) {
       return { model: exploit.model, effort, sampleCount };
@@ -470,15 +494,14 @@ export function scoreResolvedCell(
     ? EXPLORATION_BONUS
     : 0;
   const delta = user === undefined ? (local?.score ?? prior) - prior : 0;
-  const learned = blended
-    ? 0
-    : Math.max(-LEARNED_DELTA_CAP, Math.min(LEARNED_DELTA_CAP, delta)) + exploration;
+  // Requirement 15.3: exploration is counted once, in `exploration` only.
+  const learned = blended ? 0 : Math.max(-LEARNED_DELTA_CAP, Math.min(LEARNED_DELTA_CAP, delta));
   if (override !== undefined && !Number.isFinite(override)) {
     throw new Error('score override must be finite');
   }
   const parts: ScoreParts = {
     prior,
-    priorSource: user !== undefined ? 'user' : seed !== undefined ? 'seed' : 'neutral',
+    priorSource: priorSourceOf(user, blended ? local : undefined, seed),
     learned,
     exploration,
     sampleCount,
@@ -486,22 +509,45 @@ export function scoreResolvedCell(
     limit: limitAdjustment(candidate),
     ...(override === undefined ? {} : { override }),
   };
-  const total = prior + learned + (blended ? exploration : 0)
-    + parts.preference + parts.limit + (override ?? 0);
+  const total = prior + learned + exploration + parts.preference + parts.limit + (override ?? 0);
   return { ...cell, parts, total };
 }
 
+/** Layer the prior was read from (Requirement 15.4); `local` only when it is in play. */
+function priorSourceOf(
+  user: ScoreLayers['user'],
+  local: ScoreLayers['local'],
+  seed: ScoreLayers['seed'],
+): NonNullable<ScoreParts['priorSource']> {
+  if (user !== undefined) return 'user';
+  if (local !== undefined) return 'local';
+  return seed !== undefined ? 'seed' : 'neutral';
+}
+
+/**
+ * Limit part by limit state alone (Requirement 16): every `unknown` cause,
+ * subagents and child sessions included, gets the same part.
+ */
 export function limitAdjustment(candidate: RoutingCandidate): number {
   const state = candidate.kind === 'lane' ? candidate.limitState : 'unknown';
   if (state === 'at-limit') throw new Error('at-limit candidates must be excluded before scoring');
   if (!Object.hasOwn(LIMIT_ADJUST, state)) {
     throw new Error(`invalid limit state for candidate ${candidate.id}`);
   }
-  if (state === 'unknown' && candidate.kind === 'lane' &&
-      candidate.limitEvidence?.status === 'no-usage-source') {
-    return 0;
-  }
-  return LIMIT_ADJUST[state];
+  return LIMIT_ADJUST[state] + burnAdjustment(candidate);
+}
+
+/**
+ * Burn-rate penalty (never positive). Non-zero only for a subscription lane
+ * whose burn is derivable; api-key and unknown lanes, subagents and lanes
+ * without a known window length get 0. The `burnRatePenalty` setting is applied
+ * at gather time by dropping `facts.burn`, so every scoring path agrees.
+ */
+export function burnAdjustment(candidate: RoutingCandidate): number {
+  if (candidate.kind !== 'lane') return 0;
+  const { billing, burn } = candidate.facts;
+  if (billing !== 'subscription' || burn === undefined) return 0;
+  return BURN_ADJUST[burn.pressure];
 }
 
 function scoreLayers({ cell, layers }: ScoreCell): ScoreLayers {

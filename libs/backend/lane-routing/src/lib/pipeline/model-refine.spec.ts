@@ -18,7 +18,10 @@ import {
   runLaneRequest,
   type LaneQuestion,
 } from './model-refine';
-import { computeLaneOfferDispositions, type PhasePlan } from './phase-plan';
+import { computeLaneOfferDispositions, laneQuestion, type PhasePlan } from './phase-plan';
+import { defaultLaneFacts } from '../ranking/candidate.types';
+import { byStakes, stakesOf } from './question-order';
+import { DECISION_QUESTIONS_PER_CALL } from '../routing-constants';
 import { policyForPhase } from './tier-effort-policy';
 
 const logger: LaneRoutingLogger = {
@@ -438,6 +441,7 @@ describe('runLaneRequest outcome figures', () => {
           family: id,
           installed: true,
           disabled: false,
+          facts: defaultLaneFacts(),
           limitState: 'confirmed-room' as const,
         };
         const total = id === 'sixth' ? 60 : 80;
@@ -465,6 +469,11 @@ describe('runLaneRequest outcome figures', () => {
     expect(dispositions.get('fourth')?.prunedCause).toBe('payload-fit');
     expect(dispositions.get('fifth')?.prunedCause).toBe('option-cap');
     expect(dispositions.get('sixth')?.prunedCause).toBe('below-band');
+
+    // R17: a ranking fallback that picks a capped lane records it as offered, never pruned.
+    const withChosen = computeLaneOfferDispositions(planForDispositions, narrowResult, 'fifth');
+    expect(withChosen.get('fifth')).toEqual({ candidateId: 'fifth', inBand: true, offered: true });
+    expect(withChosen.get('fourth')?.prunedCause).toBe('payload-fit');
 
     // Dropping only an alternate model never prunes its lane.
     const primaryOnly = [
@@ -501,7 +510,54 @@ describe('runLaneRequest outcome figures', () => {
     ]);
     expect(altDropped.prunedLanes?.get('p')?.size).toBe(0);
   });
+
+  it('caps the same phases as the stakes-ordered caller cut (R13.3)', async () => {
+    const plans = [
+      stakesPlan('plan', 'plan', 8000),
+      stakesPlan('tests', 'tests', 0),
+      stakesPlan('implement', 'implement', 12000),
+    ];
+    const stakes = new Map(plans.map((plan) => [plan.phaseId, stakesOf(plan)]));
+    const ordered = [...plans].sort(byStakes(stakes, plans.map((plan) => plan.phaseId)));
+    // The caller's cut (`runPass`): the first DECISION_QUESTIONS_PER_CALL are sent.
+    const callerSent = ordered.slice(0, DECISION_QUESTIONS_PER_CALL).map((plan) => plan.phaseId);
+    const callerCapped = ordered.slice(DECISION_QUESTIONS_PER_CALL).map((plan) => plan.phaseId);
+    expect(callerSent).toEqual(['implement', 'plan']);
+
+    const captured = capture();
+    const result = await runLaneRequest({
+      provider: 'ollama', request: 'ship', phases: ordered.map(laneQuestion),
+      outcomes: () => null, maxRequestBytes: 100_000, dispatch: captured.dispatch, logger,
+    });
+    expect(Object.keys(captured.payloads[0].questions)).toEqual(callerSent);
+    expect(result.questionCap).toEqual(new Set(callerCapped));
+  });
 });
+
+function stakesPlan(phaseId: string, kind: PhasePlan['kind'], weight: number): PhasePlan {
+  const ranked = ['codex', 'grok'].map((id) => {
+    const candidate = {
+      kind: 'lane' as const, id, cli: 'codex' as const, family: id,
+      installed: true, disabled: false, facts: defaultLaneFacts(), limitState: 'confirmed-room' as const,
+    };
+    return {
+      candidate,
+      scored: {
+        candidate, model: 'test-model', provenance: 'reported' as const, score: 80, total: 80,
+        cell: { kind: 'unknown' as const }, profileModel: '*', noProfile: true,
+      },
+    };
+  });
+  return {
+    phaseId, kind, taskKind: 'implement', weight, policy: policyForPhase(kind),
+    constraint: {
+      phaseId, status: 'eligible', eligible: ranked.map((row) => row.candidate),
+      excluded: [], pinAccepted: false,
+    },
+    spread: null,
+    ranked,
+  };
+}
 
 describe('System One body cap includes keep_alive', () => {
   it('refuses a body that fits without keep_alive and not with it', async () => {

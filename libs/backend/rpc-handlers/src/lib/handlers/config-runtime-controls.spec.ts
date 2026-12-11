@@ -97,6 +97,8 @@ function fixture(native = true) {
     { getPricing: jest.fn(), ensureHydrated: jest.fn() },
     null,
     native ? runtime : null,
+    null,
+    { get: () => null, active: () => null, revision: () => 0 },
   ).register();
   const call = (method: string, params: Record<string, unknown>) =>
     rpc.handleMessage({ method, params, correlationId: method });

@@ -1,5 +1,10 @@
 import { toTaskStatus, toTaskType } from './task-enum-narrowing';
-import { parseTaskFile, updateFrontmatter } from './task-frontmatter';
+import {
+  hasArchivedLabel,
+  parseTaskFile,
+  readRawFrontmatterLabels,
+  updateFrontmatter,
+} from './task-frontmatter';
 
 const ISO = '2026-01-01T00:00:00.000Z';
 
@@ -563,5 +568,139 @@ describe('updateFrontmatter (byte-preservation, R1.5)', () => {
   it('returns the input unchanged when there is no frontmatter block', () => {
     const raw = 'no frontmatter here';
     expect(updateFrontmatter(raw, { status: 'done' })).toBe(raw);
+  });
+});
+
+describe('parseTaskFile claim lift (TASK_2026_2416, 0a.5)', () => {
+  const file = (claimYaml: string): string =>
+    `---\nstatus: in_progress\ntitle: Claimed\n${claimYaml}---\nbody\n`;
+
+  it('lifts a string claim verbatim', () => {
+    const result = parseTaskFile('TASK_2026_050', file('claim: session-abc\n'));
+    if (result.kind !== 'task') throw new Error('expected a task');
+    expect(result.task.claim).toBe('session-abc');
+    expect(result.task.frontmatterValid).toBe(true);
+  });
+
+  it('lifts a mapping claim as a record', () => {
+    const result = parseTaskFile(
+      'TASK_2026_051',
+      file('claim:\n  session: s1\n  pid: 42\n'),
+    );
+    if (result.kind !== 'task') throw new Error('expected a task');
+    expect(result.task.claim).toEqual({ session: 's1', pid: 42 });
+  });
+
+  it('omits the key when there is no claim', () => {
+    const result = parseTaskFile('TASK_2026_052', file(''));
+    if (result.kind !== 'task') throw new Error('expected a task');
+    expect(result.task).not.toHaveProperty('claim');
+  });
+
+  it('warns and drops a claim of the wrong shape, keeping the task', () => {
+    const result = parseTaskFile('TASK_2026_053', file('claim:\n  - a\n  - b\n'));
+    if (result.kind !== 'task') throw new Error('expected a task');
+    expect(result.task).not.toHaveProperty('claim');
+    expect(result.task.validationIssues).toEqual([
+      expect.objectContaining({ field: 'claim', code: 'schema_issue' }),
+    ]);
+  });
+});
+
+describe('parseTaskFile superseded_by + archive mark (TASK_2026_2412 0e)', () => {
+  const retired = (extra: string[]) =>
+    ['---', 'id: TASK_2026_050', 'status: cancelled', 'title: Retired', ...extra, '---', 'Body.', ''].join('\n');
+
+  it('0e.4/0e.7: a retired carrier is a task (never excluded) with supersededBy and archived', () => {
+    const result = parseTaskFile(
+      'TASK_2026_050',
+      retired(['labels:', '  - archived', 'superseded_by: TASK_2026_060']),
+      { knownFolders: ['TASK_2026_050', 'TASK_2026_060'] },
+    );
+    expect(result.kind).toBe('task');
+    if (result.kind !== 'task') return;
+    expect(result.task.status).toBe('cancelled');
+    expect(result.task.supersededBy).toBe('TASK_2026_060');
+    expect(result.task.archived).toBe(true);
+    expect(result.task.validationIssues).toEqual([]);
+  });
+
+  it('matches the archive label case- and whitespace-insensitively via labelKey', () => {
+    for (const variant of ['Archived', 'ARCHIVED', 'archived ', '  Archived  ']) {
+      const result = parseTaskFile('TASK_2026_050', retired([`labels: ["${variant}"]`]));
+      expect(result.kind === 'task' && result.task.archived).toBe(true);
+      expect(hasArchivedLabel([variant])).toBe(true);
+    }
+    expect(hasArchivedLabel(['backend', 'ops'])).toBe(false);
+  });
+
+  it('readRawFrontmatterLabels preserves valid labels verbatim and rejects malformed label data', () => {
+    expect(readRawFrontmatterLabels(retired(['labels: [ops, "archived ", backend]']))).toEqual({
+      ok: true,
+      labels: ['ops', 'archived ', 'backend'],
+      present: true,
+    });
+    expect(readRawFrontmatterLabels(retired([]))).toEqual({
+      ok: true,
+      labels: [],
+      present: false,
+    });
+    const nonString = readRawFrontmatterLabels(retired(['labels: [ops, 42]']));
+    expect(nonString.ok).toBe(false);
+    if (!nonString.ok) {
+      expect(nonString.reason).toContain('non-string');
+    }
+    const nonArray = readRawFrontmatterLabels(retired(['labels: ops']));
+    expect(nonArray.ok).toBe(false);
+  });
+
+  it('leaves both keys absent on a carrier that was never retired', () => {
+    const result = parseTaskFile('TASK_2026_001', fullFile());
+    expect(result.kind).toBe('task');
+    if (result.kind !== 'task') return;
+    expect(result.task).not.toHaveProperty('supersededBy');
+    expect(result.task).not.toHaveProperty('archived');
+  });
+
+  it('0e.5: superseded_by naming a missing folder is dangling_relation and is kept', () => {
+    const result = parseTaskFile('TASK_2026_050', retired(['superseded_by: TASK_2026_404']), {
+      knownFolders: ['TASK_2026_050'],
+    });
+    expect(result.kind).toBe('task');
+    if (result.kind !== 'task') return;
+    expect(result.task.supersededBy).toBe('TASK_2026_404');
+    expect(result.task.validationIssues).toEqual([
+      expect.objectContaining({ field: 'superseded_by', code: 'dangling_relation', ref: 'TASK_2026_404' }),
+    ]);
+  });
+
+  it('a self-reference is dangling_relation even without a directory view', () => {
+    const result = parseTaskFile('TASK_2026_050', retired(['superseded_by: TASK_2026_050']));
+    expect(result.kind === 'task' && result.task.validationIssues.map((i) => i.code)).toEqual([
+      'dangling_relation',
+    ]);
+  });
+
+  it.each([
+    ['a path', 'superseded_by: ../TASK_2026_060'],
+    ['a list', 'superseded_by: [TASK_2026_060]'],
+  ])('a value that is %s is invalid_relation and cleared', (_label, line) => {
+    const result = parseTaskFile('TASK_2026_050', retired([line]));
+    expect(result.kind).toBe('task');
+    if (result.kind !== 'task') return;
+    expect(result.task).not.toHaveProperty('supersededBy');
+    expect(result.task.validationIssues).toEqual([
+      expect.objectContaining({ field: 'superseded_by', code: 'invalid_relation' }),
+    ]);
+  });
+
+  it('updateFrontmatter can add and later remove superseded_by without touching the body', () => {
+    const raw = retired([]);
+    const added = updateFrontmatter(raw, { superseded_by: 'TASK_2026_060', updated: ISO });
+    expect(added).toContain('superseded_by: TASK_2026_060');
+    expect(added.endsWith('Body.\n')).toBe(true);
+    const removed = updateFrontmatter(added, { updated: ISO }, { remove: ['superseded_by'] });
+    expect(removed).not.toContain('superseded_by');
+    expect(removed.endsWith('Body.\n')).toBe(true);
   });
 });

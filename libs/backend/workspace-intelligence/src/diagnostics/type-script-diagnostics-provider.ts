@@ -205,7 +205,14 @@ export class TypeScriptDiagnosticsProvider implements IDiagnosticsProvider {
     // root alone. A scoped run checks ONE project; answering a later
     // whole-workspace call from it would report `available` over coverage that
     // was never taken — the false clean this provider exists to prevent.
-    const scopeFiles = normalizeScopeFiles(scope, normRoot, this.platform);
+    // `normRoot` rewrites `\` to `/` on every OS (cache key / worker form);
+    // containment needs the root as the host path module reads it, or a POSIX
+    // root whose name holds a literal `\` would reject every file (TASK_2026_2424).
+    const scopeFiles = normalizeScopeFiles(
+      scope,
+      path.resolve(workspaceRoot),
+      this.platform,
+    );
 
     // A scope that named files and kept none is NOT a whole-workspace request.
     // Widening it silently would hand a caller expecting one project the
@@ -642,7 +649,7 @@ function normalizeRoot(workspaceRoot: string): string {
  */
 function normalizeScopeFiles(
   scope: DiagnosticsScope | undefined,
-  normRoot: string,
+  containmentRoot: string,
   platform: NodeJS.Platform,
 ): string[] {
   const files = scope?.files;
@@ -651,7 +658,7 @@ function normalizeScopeFiles(
   const kept = new Set<string>();
   for (const file of files) {
     const resolved = path.resolve(file);
-    if (isPathWithinRoots(resolved, [normRoot], platform)) {
+    if (isPathWithinRoots(resolved, [containmentRoot], platform)) {
       kept.add(resolved);
     }
   }

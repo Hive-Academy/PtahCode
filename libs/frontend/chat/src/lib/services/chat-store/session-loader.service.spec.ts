@@ -92,6 +92,17 @@ const historyPagingMock = {
 const requestStreamResyncMock = jest.fn().mockResolvedValue(undefined);
 const reconcileTabMock = jest.fn().mockResolvedValue(undefined);
 
+function deferred<T>(): {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+} {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 function makeSummary(
   overrides: Partial<ChatSessionSummary> = {},
 ): ChatSessionSummary {
@@ -269,17 +280,6 @@ describe('SessionLoaderService', () => {
   describe('restoreCliSessionsForSession', () => {
     const SESSION = 'sess-tribunal' as SessionId;
     const refs = [{ agentId: 'a1', cli: 'ptah-cli' }];
-
-    function deferred<T>(): {
-      promise: Promise<T>;
-      resolve: (value: T) => void;
-    } {
-      let resolve!: (value: T) => void;
-      const promise = new Promise<T>((done) => {
-        resolve = done;
-      });
-      return { promise, resolve };
-    }
 
     beforeEach(() => {
       rpcCall.mockImplementation(async (method: string) =>
@@ -4489,6 +4489,31 @@ describe('SessionLoaderService', () => {
       await service.loadSessions();
       expect(service.organizationAvailable()).toBe(true);
     }
+
+    it('rejects a deferred session:list reply after worktree removal', async () => {
+      const old = deferred<unknown>();
+      rpcCall.mockReturnValueOnce(old.promise);
+      service.switchWorkspace('D:/deferred');
+      service.invalidateTaskLinkRows(new Set());
+      old.resolve(listResult(['removed-worktree-row']));
+      await drain();
+      expect(service.sessions()).toEqual([]);
+    });
+
+    it('reloads an inactive workspace page across a worktree removal', async () => {
+      rpcCall.mockResolvedValueOnce(listResult(['removed-worktree-row']));
+      service.switchWorkspace('D:/cached');
+      await drain();
+      expect(service.sessions()[0]?.id).toBe('removed-worktree-row');
+      service.switchWorkspace('D:/other');
+      await drain();
+      service.invalidateTaskLinkRows(new Set());
+      rpcCall.mockResolvedValueOnce(listResult(['open-root-row']));
+      service.switchWorkspace('D:/cached');
+      expect(service.sessions()).toEqual([]);
+      await drain();
+      expect(service.sessions()[0]?.id).toBe('open-root-row');
+    });
 
     it('sends only sort lastActive while organization is unavailable (VS Code shape)', async () => {
       rpcCall.mockClear();

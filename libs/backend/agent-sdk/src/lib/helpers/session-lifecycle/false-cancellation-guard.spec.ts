@@ -310,4 +310,212 @@ describe('FalseCancellationGuard', () => {
     guard.observe(query, cancellation);
     expect(guard.observe(query, result)?.admit()).toBe(true);
   });
+
+  describe('undelivered continuation', () => {
+    const assistant = {
+      type: 'assistant',
+      session_id: sessionId,
+      parent_tool_use_id: null,
+      message: { role: 'assistant', content: [{ type: 'text', text: 'Continuing.' }] },
+    } as unknown as SDKMessage;
+
+    function yieldContinuation() {
+      const env = setup();
+      const query = queryIdentity();
+      env.guard.observe(query, cancellation);
+      const admission = env.guard.observe(query, result);
+      expect(admission?.admit()).toBe(true);
+      env.guard.recordHostTurn(query, 'auto-continuation');
+      env.setTime(500);
+      admission?.yielded();
+      return { ...env, query, admission };
+    }
+
+    it('hands a yielded but unanswered continuation over exactly once', () => {
+      const { guard, query, admission } = yieldContinuation();
+      expect(guard.takeUndeliveredContinuation(query)).toEqual({
+        text: admission?.text, yieldedAt: 500,
+      });
+      expect(guard.takeUndeliveredContinuation(query)).toBeUndefined();
+    });
+
+    it('survives the stream-exit teardown record of the same query', () => {
+      const { guard, query } = yieldContinuation();
+      guard.recordAbort(query, sessionId, 'control.end-record', 'stream-exit');
+      expect(guard.takeUndeliveredContinuation(query)).toBeDefined();
+    });
+
+    it.each([
+      ['model output', (g: FalseCancellationGuard, q: ReturnType<typeof queryIdentity>) => g.observe(q, assistant)],
+      ['a terminal result', (g: FalseCancellationGuard, q: ReturnType<typeof queryIdentity>) => g.observe(q, result)],
+      ['human input', (g: FalseCancellationGuard, q: ReturnType<typeof queryIdentity>) => g.recordHumanInput(q)],
+      ['a user stop', (g: FalseCancellationGuard, q: ReturnType<typeof queryIdentity>) =>
+        g.recordAbort(q, sessionId, 'control.interrupt-current-turn', 'user-stop')],
+      ['host shutdown', (g: FalseCancellationGuard, q: ReturnType<typeof queryIdentity>) =>
+        g.recordAbort(q, sessionId, 'host.shutdown', 'host-shutdown')],
+    ])('is answered or withdrawn by %s', (_name, event) => {
+      const { guard, query } = yieldContinuation();
+      event(guard, query);
+      expect(guard.takeUndeliveredContinuation(query)).toBeUndefined();
+    });
+
+    it('is not answered by a repeat of the result that queued it', () => {
+      const { guard } = setup();
+      const query = queryIdentity();
+      const ending = { ...result, uuid: '00000000-0000-0000-0000-000000000001' } as unknown as SDKMessage;
+      guard.observe(query, cancellation);
+      const admission = guard.observe(query, ending);
+      expect(admission?.admit()).toBe(true);
+      guard.recordHostTurn(query, 'auto-continuation');
+      admission?.yielded();
+      guard.observe(query, ending);
+      expect(guard.takeUndeliveredContinuation(query)).toBeDefined();
+    });
+
+    it('is not recorded before the continuation is yielded', () => {
+      const { guard } = setup();
+      const query = queryIdentity();
+      guard.observe(query, cancellation);
+      expect(guard.observe(query, result)?.admit()).toBe(true);
+      expect(guard.takeUndeliveredContinuation(query)).toBeUndefined();
+    });
+  });
+
+  describe('cancellation evidence', () => {
+    it('logs the trigger, callback reach, timing and sanitized CLI stderr for an ambiguous cancellation', () => {
+      const { guard, logger, setTime } = setup();
+      const query = queryIdentity();
+      guard.observe(query, { type: 'system', subtype: 'task_notification', session_id: sessionId } as SDKMessage);
+      setTime(1_000);
+      guard.trackPermission(query, 'toolu_seen', 'req', 'pre-tool-use')('allow', 'pre-tool-use');
+      guard.recordCliStderr(
+        query,
+        `[DEBUG] request Authorization: Bearer ${'x'.repeat(12)}\n\n[ERROR] key ${'sk' + '-ant-'}${'x'.repeat(16)} failed\n` +
+          `env ANTHROPIC_AUTH_${'TOK'}EN=${'x'.repeat(9)} X_API_${'KEY'}="${'x'.repeat(3)}" url ?key=${'AI' + 'za'}${'x'.repeat(28)}\n` +
+          'jwt eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl done',
+      );
+      guard.observe(query, cancellation);
+      setTime(4_000);
+      guard.observe(query, result);
+
+      expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Permission callback disposition', expect.objectContaining({
+        toolUseIds: ['toolu_seen'], callback: 'pre-tool-use', elapsedMs: 0,
+      }));
+      expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Cancellation result classified', expect.objectContaining({
+        classification: 'ambiguous',
+        trigger: 'task-notification',
+        callbacks: [{ toolUseId, reachedCallback: false }],
+        msSinceLastCallback: 3_000,
+        cliStderrTail: [
+          '[DEBUG] request Authorization: [redacted]',
+          '[ERROR] key [redacted] failed',
+          'env ANTHROPIC_AUTH_TOKEN=[redacted] X_API_KEY="[redacted]" url ?key=[redacted]',
+          'jwt [redacted] done',
+        ],
+      }));
+    });
+
+    it('reports a call that reached canUseTool but was never answered', () => {
+      const { guard, logger, setTime } = setup();
+      const query = queryIdentity();
+      guard.trackPermission(query, toolUseId);
+      setTime(2_500);
+      guard.observe(query, cancellation);
+      guard.observe(query, result);
+      expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Cancellation result classified', expect.objectContaining({
+        classification: 'ambiguous',
+        callbacks: [{
+          toolUseId, reachedCallback: true, callback: 'can-use-tool', receivedAgoMs: 2_500, replied: false,
+        }],
+      }));
+    });
+
+    function stderrTail(lines: string): string[] {
+      const { guard, logger } = setup();
+      const query = queryIdentity();
+      guard.recordCliStderr(query, lines);
+      guard.observe(query, cancellation);
+      guard.observe(query, result);
+      return (logger.info.mock.calls.find(
+        ([event]) => event === '[SessionLifecycle] Cancellation result classified',
+      )?.[1] as { cliStderrTail: string[] }).cliStderrTail;
+    }
+
+    // Fake values, assembled at run time so secret scanners do not read the
+    // fixtures as credentials.
+    const fake = (prefix: string, length = 24) => prefix + 'x'.repeat(length);
+    it.each([
+      ['basic auth', `Authorization: Basic ${fake('')}`, 'Authorization: [redacted]'],
+      ['token scheme', `proxy-authorization=token ${fake('')}`, 'proxy-authorization=[redacted]'],
+      ['cookies', `Cookie: a=${fake('')}; b=${fake('')}`, 'Cookie: [redacted]'],
+      ['URL userinfo', `fetch https://user:${fake('')}@example.com/r.git`, 'fetch https://[redacted]@example.com/r.git'],
+      ['GitHub token', `push with ${fake('gh' + 'p_', 30)} ok`, 'push with [redacted] ok'],
+      ['credential names', `client_${'sec'}ret=${fake('')} and pass${'word'}: "${fake('')}"`,
+        `client_${'sec'}ret=[redacted] and pass${'word'}: "[redacted]"`],
+      ['Slack token', `slack ${fake('xo' + 'xb-', 16)}`, 'slack [redacted]'],
+      ['a JSON value with spaces', `{"api_${'key'}": " ${fake('')} ${fake('')}", "n": 1}`,
+        `{"api_${'key'}": "[redacted]", "n": 1}`],
+      ['a single-quoted value with spaces', `pass${'word'}='${fake('')} ${fake('')}' ok`,
+        `pass${'word'}='[redacted]' ok`],
+      ['a quoted value the line ends inside', `to${'ken'}: "${fake('')} ${fake('')}`,
+        `to${'ken'}: "[redacted]"`],
+      ['a quoted value with an escaped quote', `pass${'word'}="${fake('')}\\"${fake('')} z" ok`,
+        `pass${'word'}="[redacted]" ok`],
+      ['escaped JSON', `{\\"api_${'key'}\\": \\"${fake('')}\\", \\"n\\": 1}`,
+        `{\\"api_${'key'}\\": \\"[redacted]`],
+    ])('redacts %s', (_name, line, expected) => {
+      expect(stderrTail(line)).toEqual([expected]);
+    });
+
+    it('bounds the work on a very long line and drops the token the cut split', () => {
+      const started = Date.now();
+      const [line] = stderrTail('a'.repeat(100_000) + ' token=' + '-'.repeat(100_000) + '\n');
+      expect(Date.now() - started).toBeLessThan(1_000);
+      expect(line).toBe('[cut]');
+      const value = 'v'.repeat(3_000);
+      expect(stderrTail(`note ${'n'.repeat(1_990)} secret=${value}\n`)[0]).not.toContain('vvv');
+    });
+
+    it('stays linear on long word runs inside the scan limit', () => {
+      const started = Date.now();
+      // Every position starts a credential word, the worst case for backtracking.
+      stderrTail('key'.repeat(660) + '\n');
+      stderrTail('cookie'.repeat(330) + '\n');
+      expect(Date.now() - started).toBeLessThan(500);
+    });
+
+    it('redacts a credential split across stderr chunks, and keeps an unterminated last line', () => {
+      const { guard, logger } = setup();
+      const query = queryIdentity();
+      guard.recordCliStderr(query, `[DEBUG] header Authori`);
+      guard.recordCliStderr(query, `zation: Bearer ${'x'.repeat(12)}\nlast line wit`);
+      guard.recordCliStderr(query, `h pass${'word'}=${'y'.repeat(8)}`);
+      guard.observe(query, cancellation);
+      guard.observe(query, result);
+      expect(logger.info).toHaveBeenCalledWith('[SessionLifecycle] Cancellation result classified', expect.objectContaining({
+        cliStderrTail: ['[DEBUG] header Authorization: [redacted]', `last line with pass${'word'}=[redacted]`],
+      }));
+    });
+
+    it('keeps a value after a semicolon redacted', () => {
+      expect(stderrTail(`pass${'word'}=${'a'.repeat(6)};${'b'.repeat(6)} next\n`)).toEqual([
+        `pass${'word'}=[redacted] next`,
+      ]);
+    });
+
+    it('keeps only the last twenty stderr lines, each bounded', () => {
+      const { guard, logger } = setup();
+      const query = queryIdentity();
+      for (let i = 0; i < 25; i++) guard.recordCliStderr(query, `line ${i}\n`);
+      guard.recordCliStderr(query, 'x'.repeat(1_000) + '\n');
+      guard.observe(query, cancellation);
+      guard.observe(query, result);
+      const classified = logger.info.mock.calls.find(
+        ([event]) => event === '[SessionLifecycle] Cancellation result classified',
+      )?.[1] as { cliStderrTail: string[] };
+      expect(classified.cliStderrTail).toHaveLength(20);
+      expect(classified.cliStderrTail[0]).toBe('line 6');
+      expect(classified.cliStderrTail.at(-1)).toHaveLength(401);
+    });
+  });
 });

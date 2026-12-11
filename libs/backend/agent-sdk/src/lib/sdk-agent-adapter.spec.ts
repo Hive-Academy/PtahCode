@@ -134,7 +134,6 @@ function createMockSentry(): jest.Mocked<
 function createMockIAuthEnvProvider(): jest.Mocked<
   Pick<
     IAuthEnvProvider,
-    | 'getAuthEnv'
     | 'configureAuthentication'
     | 'clearAuthentication'
     | 'resolveActiveAuth'
@@ -146,7 +145,6 @@ function createMockIAuthEnvProvider(): jest.Mocked<
     .fn()
     .mockReturnValue({ authMethod: 'apiKey', providerId: 'anthropic' });
   return {
-    getAuthEnv: jest.fn().mockReturnValue({}),
     configureAuthentication: jest.fn().mockResolvedValue({
       configured: true,
       details: [],
@@ -385,6 +383,8 @@ interface AdapterHarness {
   sentry: ReturnType<typeof createMockSentry>;
   metadataStore: ReturnType<typeof createMockMetadataStore>;
   authManager: ReturnType<typeof createMockIAuthEnvProvider>;
+  /** What the last configure published; `null` = nothing configured. */
+  activeAuthView: { active: jest.Mock<Readonly<AuthEnv> | null, []> };
   sessionLifecycle: ReturnType<typeof createMockSessionLifecycle>;
   cliDetector: ReturnType<typeof createMockCliDetector>;
   streamTransformer: ReturnType<typeof createMockStreamTransformer>;
@@ -422,6 +422,10 @@ function makeAdapter(
     workspaceRoot?: string | null;
     budgetWindow?: number | null;
     budgetEnvWindow?: number | null;
+    ownerResolver?: {
+      ownerForSession: jest.Mock;
+      ownerForCredential?: jest.Mock;
+    } | null;
   } = {},
 ): AdapterHarness {
   const logger = createMockLogger();
@@ -429,6 +433,9 @@ function makeAdapter(
   const sentry = createMockSentry();
   const metadataStore = createMockMetadataStore();
   const authManager = createMockIAuthEnvProvider();
+  const activeAuthView = {
+    active: jest.fn<Readonly<AuthEnv> | null, []>().mockReturnValue(null),
+  };
   const sessionLifecycle = createMockSessionLifecycle();
   const cliDetector = createMockCliDetector();
   const streamTransformer = createMockStreamTransformer();
@@ -474,6 +481,7 @@ function makeAdapter(
     statsOwner,
     historyReader as unknown as SessionHistoryReaderService,
     sessionBudget,
+    activeAuthView,
     {
       getConfig: () => ({
         enabled: true,
@@ -482,6 +490,7 @@ function makeAdapter(
       }),
     },
     agentNoticeRegistry,
+    options.ownerResolver ?? null,
   );
 
   return {
@@ -493,6 +502,7 @@ function makeAdapter(
     sentry,
     metadataStore,
     authManager,
+    activeAuthView,
     sessionLifecycle,
     cliDetector,
     streamTransformer,
@@ -1328,7 +1338,7 @@ describe('SdkAgentAdapter', () => {
     it('keeps the shared proxy configured until its stale owner retires', async () => {
       const h = makeAdapter();
       const authEnv = { ANTHROPIC_BASE_URL: 'http://127.0.0.1:8455' };
-      h.authManager.getAuthEnv.mockReturnValue(authEnv);
+      h.activeAuthView.active.mockReturnValue(authEnv);
       await h.adapter.initialize();
       const registry = new SessionRegistry(h.logger as unknown as Logger);
       const record = registry.register('tab_a', {}, new AbortController(), undefined, {
@@ -1362,7 +1372,7 @@ describe('SdkAgentAdapter', () => {
     it('does not wait for an idle session of an unaffected workspace on the shared proxy', async () => {
       const h = makeAdapter();
       const authEnv = { ANTHROPIC_BASE_URL: 'http://127.0.0.1:8455' };
-      h.authManager.getAuthEnv.mockReturnValue(authEnv);
+      h.activeAuthView.active.mockReturnValue(authEnv);
       await h.adapter.initialize();
       const registry = new SessionRegistry(h.logger as unknown as Logger);
       const options = { usageCostSource: 'reported' as const, authEnv };
@@ -2097,6 +2107,144 @@ describe('SdkAgentAdapter', () => {
       expect(beginRun.mock.calls[0][4]).toEqual({
         phaseKind: undefined,
         executorType: 'session',
+      });
+    });
+
+    describe('run billing attribution (issue #1583)', () => {
+      const apiKeyEnv = { ANTHROPIC_API_KEY: 'sk-ant-test' } as AuthEnv;
+      const owner = { key: 'anthropic#credential:abc', providerId: 'anthropic',
+        identityKind: 'credential', label: 'Anthropic key' };
+
+      async function start(
+        ownerForSession: jest.Mock,
+        result: Partial<ExecuteQueryResult>,
+        config: Record<string, unknown> = {},
+        ownerForCredential?: jest.Mock,
+      ) {
+        const h = makeAdapter({
+          ownerResolver: { ownerForSession, ownerForCredential },
+        });
+        await h.adapter.initialize();
+        h.sessionLifecycle.executeQuery.mockResolvedValueOnce({
+          sdkQuery: createFakeQuery(),
+          initialModel: 'claude',
+          abortController: new AbortController(),
+          ...result,
+        } as ExecuteQueryResult);
+        const beginRun = jest.spyOn(h.statsOwner, 'beginRun');
+        const session = await h.adapter.startChatSession(
+          { ...makeSessionConfig(), ...config } as Parameters<typeof h.adapter.startChatSession>[0],
+        );
+        return { h, beginRun, session };
+      }
+
+      it('marks a direct Anthropic API-key run and captures its owner once', async () => {
+        const ownerForSession = jest.fn().mockResolvedValue(owner);
+        const { beginRun } = await start(ownerForSession, { accountingAuthEnv: apiKeyEnv });
+        expect(ownerForSession).toHaveBeenCalledTimes(1);
+        expect(beginRun.mock.calls[0][4]).toMatchObject({
+          billingMode: 'api-key', ownerKey: owner.key,
+        });
+      });
+
+      it('marks a subscription-covered provider without an owner lookup', async () => {
+        const ownerForSession = jest.fn();
+        const { beginRun } = await start(
+          ownerForSession,
+          { accountingAuthEnv: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:4000',
+            ANTHROPIC_AUTH_TOKEN: 'token' } as AuthEnv },
+          { providerProfile: { providerId: 'openai-codex' } as ProviderProfile },
+        );
+        expect(ownerForSession).not.toHaveBeenCalled();
+        expect(beginRun.mock.calls[0][4]).toMatchObject({ billingMode: 'subscription' });
+        expect(beginRun.mock.calls[0][4]).not.toHaveProperty('ownerKey');
+      });
+
+      it('leaves a native OAuth (plan) run unattributed', async () => {
+        const ownerForSession = jest.fn();
+        const { beginRun } = await start(ownerForSession, { accountingAuthEnv: {} as AuthEnv });
+        expect(ownerForSession).not.toHaveBeenCalled();
+        expect(beginRun.mock.calls[0][4]).not.toHaveProperty('billingMode');
+        expect(beginRun.mock.calls[0][4]).not.toHaveProperty('ownerKey');
+      });
+
+      it('still starts the session when the owner lookup fails', async () => {
+        const ownerForSession = jest.fn().mockRejectedValue(new Error('secret store down'));
+        const { h, beginRun, session } = await start(ownerForSession, { accountingAuthEnv: apiKeyEnv });
+        expect(session).toBeDefined();
+        expect(beginRun.mock.calls[0][4]).toMatchObject({ billingMode: 'api-key' });
+        expect(beginRun.mock.calls[0][4]).not.toHaveProperty('ownerKey');
+        expect(h.logger.warn).toHaveBeenCalled();
+      });
+
+      it('does not attribute spend to an unknown owner with no key-owner fallback', async () => {
+        const ownerForSession = jest.fn().mockResolvedValue({ ...owner, identityKind: 'unknown' });
+        const { beginRun } = await start(ownerForSession, { accountingAuthEnv: apiKeyEnv });
+        expect(beginRun.mock.calls[0][4]).toMatchObject({ billingMode: 'api-key' });
+        expect(beginRun.mock.calls[0][4]).not.toHaveProperty('ownerKey');
+      });
+
+      describe('direct API-key owner fallback (issue #1727)', () => {
+        const keyOwner = {
+          key: 'anthropic#credential:def0', providerId: 'anthropic',
+          identityKind: 'credential', label: 'Anthropic API key',
+        };
+
+        it("falls back to the run's own captured key's owner when the account is unknown", async () => {
+          const ownerForSession = jest.fn().mockResolvedValue({ ...owner, identityKind: 'unknown' });
+          const ownerForCredential = jest.fn().mockReturnValue(keyOwner);
+          const { beginRun } = await start(
+            ownerForSession, { accountingAuthEnv: apiKeyEnv }, {}, ownerForCredential,
+          );
+          expect(ownerForCredential).toHaveBeenCalledWith('anthropic', apiKeyEnv.ANTHROPIC_API_KEY);
+          expect(beginRun.mock.calls[0][4]).toMatchObject({
+            billingMode: 'api-key', ownerKey: keyOwner.key,
+          });
+        });
+
+        it('gives a different stored key a different owner', async () => {
+          const ownerForSession = jest.fn().mockResolvedValue({ ...owner, identityKind: 'unknown' });
+          const firstKeyOwner = { ...keyOwner, key: 'anthropic#credential:aaaa' };
+          const secondKeyOwner = { ...keyOwner, key: 'anthropic#credential:bbbb' };
+          const { beginRun: firstRun } = await start(
+            ownerForSession, { accountingAuthEnv: apiKeyEnv }, {},
+            jest.fn().mockReturnValue(firstKeyOwner),
+          );
+          const { beginRun: secondRun } = await start(
+            ownerForSession, { accountingAuthEnv: { ANTHROPIC_API_KEY: 'sk-ant-other' } as AuthEnv }, {},
+            jest.fn().mockReturnValue(secondKeyOwner),
+          );
+          expect(firstRun.mock.calls[0][4]).toMatchObject({ ownerKey: firstKeyOwner.key });
+          expect(secondRun.mock.calls[0][4]).toMatchObject({ ownerKey: secondKeyOwner.key });
+          expect(firstRun.mock.calls[0][4]!['ownerKey']).not.toBe(
+            secondRun.mock.calls[0][4]!['ownerKey'],
+          );
+        });
+
+        it('does not attribute spend when the key-owner fallback is also unknown', async () => {
+          const ownerForSession = jest.fn().mockResolvedValue({ ...owner, identityKind: 'unknown' });
+          const ownerForCredential = jest.fn().mockReturnValue({ ...keyOwner, identityKind: 'unknown' });
+          const { beginRun } = await start(
+            ownerForSession, { accountingAuthEnv: apiKeyEnv }, {}, ownerForCredential,
+          );
+          expect(beginRun.mock.calls[0][4]).toMatchObject({ billingMode: 'api-key' });
+          expect(beginRun.mock.calls[0][4]).not.toHaveProperty('ownerKey');
+        });
+
+        it('still starts the session when the key-owner fallback fails, and never logs the key', async () => {
+          const ownerForSession = jest.fn().mockResolvedValue({ ...owner, identityKind: 'unknown' });
+          const ownerForCredential = jest.fn().mockImplementation(() => {
+            throw new Error('secret store down');
+          });
+          const { h, beginRun, session } = await start(
+            ownerForSession, { accountingAuthEnv: apiKeyEnv }, {}, ownerForCredential,
+          );
+          expect(session).toBeDefined();
+          expect(beginRun.mock.calls[0][4]).toMatchObject({ billingMode: 'api-key' });
+          expect(beginRun.mock.calls[0][4]).not.toHaveProperty('ownerKey');
+          expect(h.logger.warn).toHaveBeenCalled();
+          expect(JSON.stringify(h.logger.warn.mock.calls)).not.toContain(apiKeyEnv.ANTHROPIC_API_KEY);
+        });
       });
     });
 
@@ -2966,11 +3114,33 @@ describe('SdkAgentAdapter', () => {
       await h.adapter.executeSlashCommand(
         'phase-slash' as SessionId,
         '/compact',
-        {},
+        { continuationRedelivery: true },
       );
+      const [, , slashConfig] =
+        h.sessionLifecycle.executeSlashCommandQuery.mock.calls[0];
+      expect(slashConfig.phase).toEqual(phase);
+      // A phase relaunch never redelivers, even when the caller asks.
+      expect(slashConfig.continuationRedelivery).toBe(false);
+    });
+
+    it.each([
+      [true, true],
+      [undefined, false],
+    ] as const)('forwards continuationRedelivery %s to an ambient relaunch as %s', async (asked, forwarded) => {
+      const h = makeAdapter();
+      await h.adapter.initialize();
+      h.sessionLifecycle.executeSlashCommandQuery.mockResolvedValueOnce({
+        sdkQuery: createFakeQuery(),
+        initialModel: 'claude',
+        abortController: new AbortController(),
+      } as ExecuteQueryResult);
+      await h.adapter.executeSlashCommand('sess-1' as SessionId, '/compact', {
+        tabId: 'tab-1',
+        ...(asked ? { continuationRedelivery: asked } : {}),
+      });
       expect(
-        h.sessionLifecycle.executeSlashCommandQuery.mock.calls[0][2].phase,
-      ).toEqual(phase);
+        h.sessionLifecycle.executeSlashCommandQuery.mock.calls[0][2].continuationRedelivery,
+      ).toBe(forwarded);
     });
 
     it('refuses a legacy child slash relaunch without phase evidence', async () => {
@@ -3084,7 +3254,7 @@ describe('SdkAgentAdapter', () => {
         abortController: new AbortController(),
       } as ExecuteQueryResult);
       const authEnv = {
-        ANTHROPIC_BASE_URL: 'https://api.z.ai/api/anthropic',
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:4000',
         ANTHROPIC_API_KEY: 'z-ai-key',
       };
 

@@ -14,6 +14,9 @@ import { maskKeyHint } from '../../utils/mask-key-hint';
 import { keyStoreReadFailure } from './key-store-read-failure';
 import { withProbeTimeout } from './probe-timeout';
 
+/** A shared first provider-session probe older than this is treated as hung. */
+export const SHARED_FIRST_PROBE_MAX_AGE_MS = 30_000;
+
 /** Codex half of the status payload. */
 export interface CodexProbeResult {
   codexAuthenticated?: boolean;
@@ -45,6 +48,16 @@ export interface AuthStatusProbesDeps {
 export class AuthStatusProbes {
   /** The last completed provider-session rows; answers a probe that times out. */
   private lastProviderSessions: ProviderSessionAuthStatusRows | undefined;
+  /**
+   * The first provider-session probe while it runs. Until one completes,
+   * callers share it instead of starting a new probe (and new CLI
+   * detections) each time the slow first one times out. A probe older than
+   * {@link SHARED_FIRST_PROBE_MAX_AGE_MS} is treated as hung and not joined.
+   */
+  private firstProviderSessions: {
+    readonly startedAt: number;
+    readonly rows: Promise<ProviderSessionAuthStatusRows>;
+  } | null = null;
 
   constructor(private readonly deps: AuthStatusProbesDeps) {}
 
@@ -130,15 +143,51 @@ export class AuthStatusProbes {
    * would hide every installed provider's card. The slow probe keeps running
    * and refreshes the rows for the next caller.
    */
+  /**
+   * A provider-session probe is bound, so a payload without rows means the
+   * first probe timed out (state unknown), not that the host admits none.
+   */
+  get hasProviderSessionProbe(): boolean {
+    return !!this.deps.providerSessions;
+  }
+
+  /**
+   * Auth state changed (install, login): a later caller must not join a
+   * first probe that started before the change.
+   */
+  forgetSharedProviderSessionProbe(): void {
+    this.firstProviderSessions = null;
+  }
+
   async probeProviderSessions(): Promise<
     ProviderSessionAuthStatusRows | undefined
   > {
     const probe = this.deps.providerSessions;
     if (!probe) return undefined;
-    const rows = probe.probe().then((value) => {
-      this.lastProviderSessions = value;
-      return value;
-    });
+    let rows: Promise<ProviderSessionAuthStatusRows>;
+    const shared = this.firstProviderSessions;
+    if (
+      this.lastProviderSessions === undefined &&
+      shared &&
+      Date.now() - shared.startedAt < SHARED_FIRST_PROBE_MAX_AGE_MS
+    ) {
+      rows = shared.rows;
+    } else {
+      rows = probe.probe().then((value) => {
+        this.lastProviderSessions = value;
+        return value;
+      });
+      if (this.lastProviderSessions === undefined) {
+        const first = {
+          startedAt: Date.now(),
+          rows: rows.finally(() => {
+            if (this.firstProviderSessions === first) this.firstProviderSessions = null;
+          }),
+        };
+        this.firstProviderSessions = first;
+        rows = first.rows;
+      }
+    }
     return withProbeTimeout(
       this.deps.logger,
       'Provider session',

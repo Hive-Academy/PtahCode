@@ -31,6 +31,7 @@ import { BackgroundTaskTilesContainerComponent } from '../molecules/background-t
 import { ChatSessionLayoutComponent } from './chat-session-layout.component';
 import {
   QuestionCardComponent,
+  PermissionRequestCardComponent,
   CompactionNotificationComponent,
   CompactionMarkerComponent,
   SidebarTabComponent,
@@ -96,7 +97,10 @@ import {
   SESSION_START_GUARD,
   SESSION_FOCUSED,
 } from '../../tokens/session-context.token';
-import { SESSION_EMBED_CHROME } from '../../tokens/session-embed-chrome.token';
+import {
+  SESSION_EMBED_CHROME,
+  isBareChrome,
+} from '../../tokens/session-embed-chrome.token';
 import {
   ClaudeRpcService,
   AppStateManager,
@@ -208,6 +212,7 @@ const VIEW_PANEL_KEY = '';
     BackgroundTaskTilesContainerComponent,
     ChatSessionLayoutComponent,
     QuestionCardComponent,
+    PermissionRequestCardComponent,
     ResumeNotificationBannerComponent,
     AuthRequiredBannerComponent,
     CodexSignInBlockComponent,
@@ -556,7 +561,10 @@ export class ChatViewComponent implements OnDestroy {
   protected readonly showInstallMigrationNotice = computed(() => {
     if (this._installNoticeReadOnly) return false;
     if (!this._sessionContext) return true;
-    return this._embedChrome !== 'bare' && (this._sessionFocused?.() ?? true);
+    return (
+      !isBareChrome(this._embedChrome ?? 'full') &&
+      (this._sessionFocused?.() ?? true)
+    );
   });
 
   /**
@@ -1472,6 +1480,13 @@ export class ChatViewComponent implements OnDestroy {
         sessionId,
       ),
     );
+  });
+
+  /** Standalone gateway approvals have no tool call to host an inline card. */
+  readonly resolvedUnmatchedPermissions = computed(() => {
+    const tabId = this.resolvedTabId();
+    if (!tabId) return [];
+    return this.chatStore.unmatchedPermissionsForTab(tabId);
   });
 
   constructor() {

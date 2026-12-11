@@ -1,8 +1,38 @@
-import { Injectable, signal } from '@angular/core';
+import { Injectable, computed, signal } from '@angular/core';
+import type { CommandMicMode } from '@ptah-extension/core';
+import { NarrationDraft, type NarrationDraftSnapshot } from './narration-draft';
+
+export type { CommandMicMode };
 
 export type CommandSessionStatus =
   'idle' | 'starting' | 'running' | 'stopped' | 'error';
 
+/** What the microphone is doing; independent of Ptah's voice output and of Work. */
+export type CommandMicState =
+  | 'idle'
+  | 'narrating'
+  | 'narration-paused'
+  | 'sending'
+  | 'ptt-held'
+  | 'hands-free-listening'
+  | 'hands-free-paused'
+  | 'error';
+
+/** What Ptah's voice output is doing; `muted` means Ptah's voice is muted, not the mic. */
+export type CommandVoiceOutputState =
+  | 'silent'
+  | 'speaking'
+  | 'held'
+  | 'paused'
+  | 'muted';
+
+/** Why the last draft submission did not go through, or null. */
+export type DraftSendError = 'question' | 'approval' | 'failed' | null;
+
+/**
+ * Scene-facing summary derived from mic, output and turn state. Read-only: the
+ * orb animation in `ptah-command-scene` binds it.
+ */
 export type CommandVoiceState =
   | 'idle'
   | 'listening'
@@ -35,6 +65,10 @@ export interface CommandWorkNode {
   readonly updatedAt?: number;
   readonly task?: string;
   readonly tabId?: string;
+  /** Agent nodes only. SDK: `agentId ?? parentToolUseId`; CLI: the monitored agent id. */
+  readonly agentId?: string;
+  /** SDK agent nodes only: the session that spawned the subagent. */
+  readonly parentSessionId?: string;
 }
 
 export interface CommandWorkEdge {
@@ -67,7 +101,7 @@ export interface CommandProviderDirection {
 export interface CommandToast {
   readonly message: string;
   readonly tone: 'info' | 'success' | 'warning' | 'error';
-  readonly action?: 'retry-speech' | 'retry-decline';
+  readonly action?: 'retry-speech' | 'retry-decline' | 'undo';
 }
 
 export type CommandVoiceErrorKind =
@@ -88,7 +122,7 @@ export type CommandTheme = 'light' | 'dark';
 
 /** One line of the stage caption: what Ptah is saying now, or what the user said. */
 export interface CommandCaption {
-  readonly role: 'user' | 'agent' | 'status';
+  readonly role: 'user' | 'agent' | 'status' | 'held';
   readonly text: string;
   /** Rises on every set, so the strip can crossfade between two equal sentences. */
   readonly seq: number;
@@ -113,8 +147,41 @@ export class CommandCenterStore {
   private readonly _sessionStatus = signal<CommandSessionStatus>('idle');
   public readonly sessionStatus = this._sessionStatus.asReadonly();
 
-  private readonly _voiceState = signal<CommandVoiceState>('idle');
-  public readonly voiceState = this._voiceState.asReadonly();
+  private readonly _micMode = signal<CommandMicMode>('tap');
+  public readonly micMode = this._micMode.asReadonly();
+
+  private readonly _micState = signal<CommandMicState>('idle');
+  public readonly micState = this._micState.asReadonly();
+
+  private readonly _voiceOutputState = signal<CommandVoiceOutputState>('silent');
+  public readonly voiceOutputState = this._voiceOutputState.asReadonly();
+
+  private readonly _draft = signal<NarrationDraftSnapshot>(
+    new NarrationDraft().snapshot(),
+  );
+  public readonly draft = this._draft.asReadonly();
+
+  private readonly _sendError = signal<DraftSendError>(null);
+  public readonly sendError = this._sendError.asReadonly();
+
+  /** Ptah's voice is muted. The mic is released through the mic state, not here. */
+  public readonly muted = computed(() => this._voiceOutputState() === 'muted');
+
+  /**
+   * Capturing → `listening`, audible output → `speaking`, a turn in flight with
+   * no audio → `thinking`, otherwise `idle`. Active capture wins over output,
+   * because opening the mic holds Ptah's voice.
+   */
+  public readonly voiceState = computed<CommandVoiceState>(() => {
+    const mic = this._micState();
+    if (mic === 'narrating' || mic === 'ptt-held') return 'listening';
+    if (this._voiceOutputState() === 'speaking') return 'speaking';
+    if (mic === 'hands-free-listening') return 'listening';
+    const session = this._sessionStatus();
+    if (mic === 'sending' || session === 'running' || session === 'starting')
+      return 'thinking';
+    return 'idle';
+  });
 
   private readonly _voiceError = signal<CommandVoiceError | null>(null);
   public readonly voiceError = this._voiceError.asReadonly();
@@ -124,9 +191,6 @@ export class CommandCenterStore {
 
   private readonly _outputLevel = signal(0);
   public readonly outputLevel = this._outputLevel.asReadonly();
-
-  private readonly _muted = signal(false);
-  public readonly muted = this._muted.asReadonly();
 
   private readonly _nodes = signal<readonly CommandWorkNode[]>([]);
   public readonly nodes = this._nodes.asReadonly();
@@ -172,6 +236,7 @@ export class CommandCenterStore {
     if (markedTabId !== this._markedTabId()) {
       this._voiceError.set(null);
       this._toast.set(null);
+      this._sendError.set(null);
     }
     this._markedTabId.set(markedTabId);
     this._sessionId.set(sessionId);
@@ -182,30 +247,48 @@ export class CommandCenterStore {
     this._sessionStatus.set(status);
   }
 
-  public setVoiceState(state: CommandVoiceState): void {
-    this._voiceState.set(state);
-    if (state === 'listening') this._voiceError.set(null);
+  public setMicMode(mode: CommandMicMode): void {
+    this._micMode.set(mode);
+  }
+
+  /** Capture that starts successfully clears the previous voice failure. */
+  public setMicState(state: CommandMicState): void {
+    this._micState.set(state);
+    if (
+      state === 'narrating' ||
+      state === 'ptt-held' ||
+      state === 'hands-free-listening'
+    )
+      this._voiceError.set(null);
+  }
+
+  public setVoiceOutputState(state: CommandVoiceOutputState): void {
+    this._voiceOutputState.set(state);
+  }
+
+  public setDraft(draft: NarrationDraftSnapshot): void {
+    this._draft.set(draft);
+  }
+
+  public setSendError(error: DraftSendError): void {
+    this._sendError.set(error);
   }
 
   public setVoiceError(error: CommandVoiceError | null): void {
     this._voiceError.set(error === null ? null : { ...error });
   }
 
-  public setMuted(muted: boolean): void {
-    this._muted.set(muted);
-    if (muted) {
-      this._inputLevel.set(0);
-    }
-  }
-
-  /** Meter snapshots are sampled at most twice per second, including when frames arrive faster. */
+  /**
+   * Meter snapshots are sampled at most twice per second, including when frames
+   * arrive faster. Muting Ptah's voice does not touch the mic meter.
+   */
   public updateLevels(input: number, output: number): void {
     const now = Date.now();
     if (this.lastLevelUpdateAt !== null && now - this.lastLevelUpdateAt < 500) {
       return;
     }
     this.lastLevelUpdateAt = now;
-    this._inputLevel.set(this._muted() ? 0 : this.clampLevel(input));
+    this._inputLevel.set(this.clampLevel(input));
     this._outputLevel.set(this.clampLevel(output));
   }
 

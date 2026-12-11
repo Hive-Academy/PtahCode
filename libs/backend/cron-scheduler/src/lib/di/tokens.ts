@@ -30,6 +30,12 @@ export const CRON_TOKENS = {
    * prompt starts with `handler:`. Defaults to an empty registry.
    */
   CRON_HANDLER_REGISTRY: Symbol.for('PtahCronHandlerRegistry'),
+  /**
+   * Optional ScheduledModelCapPort — clamps a scheduled run's resolved model
+   * to the active global `routingRules` `maxTier` cap. Bound in Electron DI to
+   * `LANE_ROUTING_TOKENS.ROUTING_RULES_MODEL_CAP`; omitted in CLI hosts.
+   */
+  CRON_MODEL_CAP: Symbol.for('PtahCronModelCap'),
 } as const;
 
 export type CronDIToken = keyof typeof CRON_TOKENS;

@@ -19,9 +19,9 @@
  * folder (`.ptah/specs/TASK_2026_625_99ae/context.md`, `## Decisions`).
  *
  * THIRD-PARTY SPAWNS (not scanned, `node_modules` is excluded): the
- * `@openai/codex-sdk` `codex exec` per turn, the `@cursor/sdk` local runtime
- * (git, shell tool, ffmpeg) and `chrome-launcher`'s `taskkill` on browser
- * close have no spawn hook. The postinstall script
+ * `@cursor/sdk` local runtime (git, shell tool, ffmpeg) and
+ * `chrome-launcher`'s `taskkill` on browser close have no spawn hook. The
+ * postinstall script
  * `scripts/windows-hide-patch/patch-windows-hide-deps.js` patches them, and
  * its spec fails when a dependency bump no longer matches the patch.
  *

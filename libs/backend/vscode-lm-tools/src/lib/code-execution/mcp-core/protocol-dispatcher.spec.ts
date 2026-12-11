@@ -1341,6 +1341,32 @@ describe('tools/call — task specs routing', () => {
     expect(tasks.update).toHaveBeenCalledWith(args, 'sdk-caller');
   });
 
+  // TASK_2026_2415: mirrors the ptah_task_update caller-session threading
+  // above — ptah_task_create must link the new task to the calling session
+  // the same way, via the same getCallerSessionId() source.
+  it('passes the authenticated caller session to the task create namespace', async () => {
+    const { tasks, deps } = buildTasksApi();
+    const args = { title: 'New', type: 'FEATURE' };
+    await handleMCPRequest(makeRequest({
+      id: 'attributed-create',
+      method: 'tools/call',
+      _callerSessionId: 'sdk-caller',
+      params: { name: 'ptah_task_create', arguments: args },
+    }), deps);
+    expect(tasks.create).toHaveBeenCalledWith(args, 'sdk-caller');
+  });
+
+  it('omits the caller session argument from the task create namespace when unauthenticated', async () => {
+    const { tasks, deps } = buildTasksApi();
+    const args = { title: 'New', type: 'FEATURE' };
+    await handleMCPRequest(makeRequest({
+      id: 'anon-create',
+      method: 'tools/call',
+      params: { name: 'ptah_task_create', arguments: args },
+    }), deps);
+    expect(tasks.create).toHaveBeenCalledWith(args);
+  });
+
   // TASK_2026_559 Batch 15 r1 S1: the page is sized by the SAME test the
   // result budget applies, so the budget step never cuts inside a row.
   it('hands ptah_task_list the result-budget test so the page fits whole', async () => {
@@ -9393,8 +9419,9 @@ describe('MCP tool profile listing, eager loading and dispatch', () => {
       // +1: ptah_session_clear_finished (TASK_2026_932). +4: the ptah_cron_*
       // read tools (issue #1400); +2 in TASK_2026_2299 (ptah_read_symbol and
       // ptah_grep); the five write tools are hidden from a
-      // caller whose credential has no `cronWriteApproval`.
-      expect(coding).toHaveLength(hasIDECapabilities ? 80 : 77);
+      // caller whose credential has no `cronWriteApproval`. +1:
+      // ptah_lane_usage (TASK_2026_2405).
+      expect(coding).toHaveLength(hasIDECapabilities ? 81 : 78);
       expect(coding.map((tool) => tool.name)).toContain(
         'ptah_artifact_publish',
       );
@@ -9566,7 +9593,7 @@ function sessionDeps(spawner: Partial<ISessionSpawner>) {
 }
 
 describe('protocol-handlers › session tools', () => {
-  it('lists the six tools in the agent group, right after ptah_agent_list', async () => {
+  it('lists the six tools in the agent group, right after ptah_agent_list and ptah_lane_usage', async () => {
     const names = listedToolNames(
       await handleMCPRequest(
         makeRequest({ id: 's-list', method: 'tools/list' }),
@@ -9574,7 +9601,8 @@ describe('protocol-handlers › session tools', () => {
       ),
     );
     const at = names.indexOf('ptah_agent_list');
-    expect(names.slice(at + 1, at + 7)).toEqual(SESSION_TOOLS);
+    expect(names[at + 1]).toBe('ptah_lane_usage');
+    expect(names.slice(at + 2, at + 8)).toEqual(SESSION_TOOLS);
   });
 
   it('drops them with the agent namespace toggle', async () => {
@@ -9585,6 +9613,7 @@ describe('protocol-handlers › session tools', () => {
       ),
     );
     for (const tool of SESSION_TOOLS) expect(names).not.toContain(tool);
+    expect(names).not.toContain('ptah_lane_usage');
   });
 
   it('serves a byte-identical tool list to every caller', async () => {

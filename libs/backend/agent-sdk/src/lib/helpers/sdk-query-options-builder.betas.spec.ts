@@ -28,6 +28,7 @@
  */
 
 import 'reflect-metadata';
+import { fakeProviderEnvResolver } from '../auth/testing/fake-provider-env-resolver';
 
 import { SdkQueryOptionsBuilder } from './sdk-query-options-builder';
 import type { AISessionConfig, AuthEnv } from '@ptah-extension/shared';
@@ -62,7 +63,7 @@ async function buildWithAuthEnv(authEnv: AuthEnv): Promise<BuildResult> {
     },
     noopHooks,
     noopHooks,
-    authEnv,
+    fakeProviderEnvResolver(authEnv),
     {
       resolveModelId: jest.fn().mockImplementation((m: string) => m),
       hasCachedModels: jest.fn().mockReturnValue(false),

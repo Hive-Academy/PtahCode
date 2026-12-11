@@ -1,0 +1,11 @@
+# Decisions — TASK_2026_2405_c2fb
+
+| # | Decision | Evidence | Source |
+|---|---|---|---|
+| D1 | Type FEATURE, depth Partial (requirements known after research; plan+architecture in one implementation-plan.md, cross-side review, then implement) | research-usage-stack.md; scope bounded to tool + lookup refresh + evidence merge | skill-table |
+| D2 | **Scope = aggregate + evidence**: one tool combining every existing source with local evidence (recent usage-limit outcomes, lane stopReason/stopResetAt, ledger owner evidence/cooldowns, Ptah spend); verdict + basis + suggested action per lane; fix the lookup so synthetic "no usage source" snapshots still consult the ledger/evidence. **No new provider readers** (other session owns readers/ledger). | User answer (AskUserQuestion) 2026-12-05 | user |
+| D3 | **refresh:true re-reads every source, including paid probes (Antigravity model-turn probe), guarded by the existing billing-trip logic** | User answer (AskUserQuestion) 2026-12-05 | user |
+| D4 | This task owns the shared "limit evidence" function (recent usage-limit failures / stop reasons → limit verdict). TASK_2026_2404_442d R21 consumes it instead of duplicating it; 2404's P1 depends on this PR for R21 | research-usage-stack.md "Decisions left for the architect" #3; one truth for router and agent | evidence |
+| D5 | Do not edit files the parallel session (worktree provider-usage-limits, TASK_2026_2402_3d80) changes: auth-providers quota readers/ledger/plan-usage.service.ts, shared plan-limit types/utils, acp-runtime, agent-sdk provider-session, usage-analytics, frontend plan-limits. If a change there is unavoidable, stop and report. | research-usage-stack.md §6 | evidence |
+| D6 | Gate 2 (lane-review mode): Gemini (antigravity) r1 REVISE F1-F5 -> revision (all accepted, F4 by dropping the agent-sdk edit) -> r2 APPROVED. Proceed to implementation without user wait (user reviews only TASK_2026_2404 gates) | review-implementation-plan.md, review-response.md, review-implementation-plan-r2.md | peer |
+| D7 | Implementers: Claude backend-developer subagents, batches 1->2->3 sequential (shared types), batch 4 with batch 3. Code review: non-Claude family (kimi or antigravity Gemini). Codex not used (weekly 91%) | ptah_agent_list; plan "Parallel-safe work: none" | evidence |

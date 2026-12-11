@@ -7,20 +7,36 @@ import {
   viewChildren,
 } from '@angular/core';
 import { PtahBadgeDirective } from '@ptah-extension/ui';
+import {
+  Activity,
+  ChartColumn,
+  LucideAngularModule,
+  Sparkle,
+  Users,
+} from 'lucide-angular';
+import type { LucideIconData } from 'lucide-angular';
 
 export type CommandRailTab = 'live' | 'work' | 'stats' | 'display';
 
 interface RailTabModel {
   readonly key: CommandRailTab;
   readonly label: string;
+  readonly icon: LucideIconData;
 }
 
 export const COMMAND_RAIL_TABS: readonly RailTabModel[] = [
-  { key: 'live', label: 'Live' },
-  { key: 'work', label: 'Work' },
-  { key: 'stats', label: 'Stats' },
-  { key: 'display', label: 'Display' },
+  { key: 'live', label: 'Live', icon: Activity },
+  { key: 'work', label: 'Work', icon: Users },
+  { key: 'stats', label: 'Stats', icon: ChartColumn },
+  { key: 'display', label: 'Display', icon: Sparkle },
 ];
+
+/** A tab's count badge: Live counts waiting requests (`warn`), Work its agents, Display its items. */
+interface RailTabCount {
+  readonly value: number;
+  readonly tone: 'neutral' | 'warn';
+  readonly spoken: string;
+}
 
 export function railTabId(key: CommandRailTab): string {
   return `command-rail-tab-${key}`;
@@ -32,33 +48,45 @@ export function railPanelId(key: CommandRailTab): string {
 
 /**
  * WAI-ARIA tablist for the Command Center rail: roving tabindex, arrow keys
- * move and activate, Home/End jump. The selected tab takes the shared
- * `.glass-glow` and `[data-glass-focus]` rules from the webview glass layer.
+ * move and activate, Home/End jump. It stays hand-written rather than
+ * `ptah-native-tab-group` because that component renders one tabpanel directly
+ * under the strip, while the rail keeps its tabs outside the scroll region and
+ * a separate, always-mounted Live panel (DQ-03). The selected tab is a 2px
+ * underline in the "you" ink with no fill or glow (dock/header spec §2.2), so
+ * nothing spills past the 40px bar; the hairline under the bar is the page's
+ * `.rail-tabs` border. Counts are `ptahBadge`s; Live's turns `warn` while a
+ * request waits for the user.
  */
 @Component({
   selector: 'ptah-command-rail-tabs',
   standalone: true,
-  imports: [PtahBadgeDirective],
+  imports: [LucideAngularModule, PtahBadgeDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
+  // Tabs share the width equally but never shrink below their content, so a short label is
+  // never truncated next to its count badge (VR-02). At or below 336px of strip the icons drop
+  // so all tabs still fit: the 344px rail minimum less its 12px inline padding leaves ~320px.
   styles: `
-    [role='tab'] { min-height: 32px; }
-    [role='tab'][aria-selected='true'] { border-color: oklch(var(--s)); }
-    @media (forced-colors: none) and (prefers-contrast: no-preference) and (prefers-reduced-transparency: no-preference) {
-      :host-context([data-theme][data-glass='on']) [role='tab'][aria-selected='true'] {
-        background: var(--glass-sel);
-      }
-      :host-context([data-theme][data-glass='on']) .tab-badge {
-        background: oklch(var(--bc) / var(--glass-badge-tint, 0.14));
-        border-color: transparent;
-      }
+    :host { container-type: inline-size; }
+    @container (max-width: 336px) {
+      .tab-icon { display: none; }
+    }
+    [role='tab'] {
+      min-height: 40px;
+      border-bottom: 2px solid transparent;
+    }
+    [role='tab']:hover {
+      color: oklch(var(--bc));
+    }
+    [role='tab'][aria-selected='true'] {
+      border-bottom-color: var(--ptah-state-you, oklch(var(--s)));
     }
   `,
   template: `
     <div
       role="tablist"
       aria-label="Selected agent views"
-      class="flex min-w-0 items-center gap-1"
+      class="flex min-w-0 items-stretch gap-1"
     >
       @for (tab of tabs; track tab.key) {
         <button
@@ -66,10 +94,9 @@ export function railPanelId(key: CommandRailTab): string {
           type="button"
           role="tab"
           data-glass-focus
-          class="inline-flex flex-1 items-center justify-center gap-1 rounded-full border border-transparent px-2 text-xs font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
+          class="inline-flex min-w-max flex-1 items-center justify-center gap-1 bg-transparent px-1 text-ptah-label font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-base-content"
           [id]="tabId(tab.key)"
           [attr.aria-selected]="active() === tab.key"
-          [class.glass-glow]="active() === tab.key"
           [attr.aria-controls]="controlsPanel(tab.key) ? panelId(tab.key) : null"
           [attr.tabindex]="active() === tab.key ? 0 : -1"
           [class.text-base-content]="active() === tab.key"
@@ -79,11 +106,23 @@ export function railPanelId(key: CommandRailTab): string {
           (click)="activeChange.emit(tab.key)"
           (keydown)="onKeydown($event, tab.key)"
         >
-          {{ tab.label }}
-          @if (tab.key === 'display' && displayCount() > 0) {
-            <span ptahBadge count class="tab-badge" aria-hidden="true">{{
-              displayCount()
-            }}</span>
+          <lucide-angular
+            [img]="tab.icon"
+            class="tab-icon h-3.5 w-3.5 shrink-0"
+            aria-hidden="true"
+          />
+          <span class="tab-label whitespace-nowrap">{{ tab.label }}</span>
+          @if (count(tab.key); as badge) {
+            <span
+              ptahBadge
+              count
+              size="xs"
+              class="tab-badge"
+              [tone]="badge.tone"
+              [attr.data-test]="'rail-tab-count-' + tab.key"
+              aria-hidden="true"
+              >{{ badge.value }}</span
+            >
           }
         </button>
       }
@@ -95,18 +134,57 @@ export class CommandRailTabsComponent {
   public readonly displayCount = input(0);
   /** What the Display count counts, for its accessible name ("Display, 2 new"). */
   public readonly displayCountUnit = input<'new' | 'items'>('items');
+  /** Requests (questions, approvals) waiting for the user; tints the Live count `warn`. */
+  public readonly waitingCount = input(0);
+  /** Delegated agents on the stage, counted on the Work tab. */
+  public readonly workCount = input(0);
   public readonly activeChange = output<CommandRailTab>();
 
   protected readonly tabs = COMMAND_RAIL_TABS;
   protected readonly tabId = railTabId;
   protected readonly panelId = railPanelId;
 
-  /** The badged Display tab names its count; the others keep their text. */
+  protected count(key: CommandRailTab): RailTabCount | null {
+    switch (key) {
+      case 'live': {
+        const value = this.waitingCount();
+        return value > 0
+          ? {
+              value,
+              tone: 'warn',
+              spoken: `${value} ${value === 1 ? 'request' : 'requests'} waiting for you`,
+            }
+          : null;
+      }
+      case 'work': {
+        const value = this.workCount();
+        return value > 0
+          ? {
+              value,
+              tone: 'neutral',
+              spoken: `${value} ${value === 1 ? 'agent' : 'agents'}`,
+            }
+          : null;
+      }
+      case 'display': {
+        const value = this.displayCount();
+        return value > 0
+          ? {
+              value,
+              tone: 'neutral',
+              spoken: `${value} ${this.displayCountUnit()}`,
+            }
+          : null;
+      }
+      default:
+        return null;
+    }
+  }
+
+  /** A badged tab names its count ("Display, 2 new"); the others keep their text. */
   protected ariaLabel(tab: RailTabModel): string | null {
-    const count = this.displayCount();
-    return tab.key === 'display' && count > 0
-      ? `${tab.label}, ${count} ${this.displayCountUnit()}`
-      : null;
+    const badge = this.count(tab.key);
+    return badge ? `${tab.label}, ${badge.spoken}` : null;
   }
 
   /**

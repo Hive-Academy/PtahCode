@@ -17,10 +17,7 @@ import {
   isProviderSessionProviderId,
 } from '@ptah-extension/shared';
 import { ClaudeRpcService } from './claude-rpc.service';
-import {
-  CLAUDE_CODE_NPM_INSTALL_COMMAND,
-  CLAUDE_CODE_SIGN_IN_COMMAND,
-} from './claude-code-commands';
+import { CLAUDE_CODE_SIGN_IN_COMMAND } from './claude-code-commands';
 import {
   ProvidersCommitService,
   type ProvidersCommitHooks,
@@ -65,6 +62,14 @@ const CLAUDE_API_DELETE_BLOCKED = 'Claude API is the main-agent route. Select an
 const SIGN_IN_DETECTED = 'Sign-in detected. Verify the connection before using it.';
 const COPILOT_CLI_INSTALL_SIGN_IN =
   'Install the Copilot CLI. Launch `copilot` in a terminal and run `/login`, then choose Check again.';
+
+/**
+ * Claude CLI sign-in outside the setup guide's terminal: the start command, then the native
+ * installer (the guide's "Install for me", or the official install command) when it is missing.
+ */
+const CLAUDE_CLI_SIGN_IN_STEPS =
+  `Run ${CLAUDE_CODE_SIGN_IN_COMMAND} in your terminal and follow the browser prompts, then choose Check again. ` +
+  'If Claude Code is missing, choose Install for me, or run the official native installer from the setup guide.';
 
 /** What connection setup needs from the page state that owns the other sections. */
 export interface ProvidersConnectionSetupHooks {
@@ -194,8 +199,16 @@ export class ProvidersConnectionSetupService {
     providerId: string | null,
     action: ProvidersExternalAuthAction,
     hooks: ProvidersConnectionSetupHooks,
+    options?: { readonly silent?: boolean },
   ): Promise<void> {
-    const generation = ++this.externalAuthGeneration;
+    // A silent check (the CLI guide's background sign-in poll) shows no loading state.
+    const silent = options?.silent === true && action === 'cli-check';
+    // A silent poll joins a visible check that is already running: that check's
+    // result is the answer the poll waits for. It never takes ownership either,
+    // so it cannot supersede a visible check that starts after it; it only reads
+    // the generation, and a visible check started meanwhile makes it discard.
+    if (silent && this.externalAuthStore.visibleInFlight > 0) return;
+    const generation = silent ? this.externalAuthGeneration : ++this.externalAuthGeneration;
     const empty: ProvidersExternalAuth = {
       providerId,
       signInState: 'idle',
@@ -219,11 +232,12 @@ export class ProvidersConnectionSetupService {
       // The CLI owns sign-in. Copilot's explicit check refreshes the host's
       // verdict before the status row is read.
       this.externalAuthStore.scopeKey = this.workspace.scopeKey();
-      this.externalAuthStore.value.set({
-        status: 'loading',
-        error: null,
-        data: { ...empty, signInState: 'in-flight' },
-      });
+      if (!silent)
+        this.externalAuthStore.value.set({
+          status: 'loading',
+          error: null,
+          data: { ...empty, signInState: 'in-flight' },
+        });
       await this.read(
         this.externalAuthStore,
         async (): Promise<ProvidersExternalAuth> => {
@@ -248,8 +262,10 @@ export class ProvidersConnectionSetupService {
                   : (row?.signInHint ?? 'Complete login outside Ptah, then check again.'),
           };
         },
+        silent,
       );
-      await Promise.all([hooks.refreshConnections(), hooks.refreshRoute()]);
+      if (!silent || this.externalAuthStore.value().data?.signInState === 'signed-in')
+        await Promise.all([hooks.refreshConnections(), hooks.refreshRoute()]);
       return;
     }
     if (
@@ -271,18 +287,19 @@ export class ProvidersConnectionSetupService {
               : !providerId
                 ? 'Choose the named sign-in action on the Providers page. The setup dialog does not identify the requested account.'
                 : providerId === 'claude-cli'
-                  ? `Run ${CLAUDE_CODE_SIGN_IN_COMMAND} in your terminal and follow the browser prompts, then choose Check again. If missing, install with ${CLAUDE_CODE_NPM_INSTALL_COMMAND}.`
+                  ? CLAUDE_CLI_SIGN_IN_STEPS
                   : 'Complete login outside Ptah, then check again.',
         },
       });
       return;
     }
     this.externalAuthStore.scopeKey = this.workspace.scopeKey();
-    this.externalAuthStore.value.set({
-      status: 'loading',
-      error: null,
-      data: { ...empty, signInState: 'in-flight' },
-    });
+    if (!silent)
+      this.externalAuthStore.value.set({
+        status: 'loading',
+        error: null,
+        data: { ...empty, signInState: 'in-flight' },
+      });
     if (providerId === 'openai-codex' && action === 'sign-in') {
       this.codexAttemptEffect?.destroy();
       this.codexAttemptEffect = null;
@@ -338,8 +355,10 @@ export class ProvidersConnectionSetupService {
             : 'Login has not been confirmed. Complete external login, then check again.',
         };
       },
+      silent,
     );
-    await Promise.all([hooks.refreshConnections(), hooks.refreshRoute()]);
+    if (!silent || this.externalAuthStore.value().data?.signInState === 'signed-in')
+      await Promise.all([hooks.refreshConnections(), hooks.refreshRoute()]);
   }
 
   /**
@@ -1046,8 +1065,9 @@ export class ProvidersConnectionSetupService {
   private read<T>(
     store: SectionStore<T>,
     request: () => Promise<T>,
+    silent = false,
   ): Promise<void> {
-    return readSection(store, this.workspace, request);
+    return readSection(store, this.workspace, request, true, silent);
   }
   private require<T extends RpcMethodName>(
     method: T,

@@ -46,6 +46,12 @@ const usage = {
   reasoningOutputTokens: 0,
   totalTokens: 3,
 };
+it('accepts the official forced skill catalog reload parameter', () => {
+  expect(validateCodexParams('skills/list', {
+    cwds: ['/work'],
+    forceReload: true,
+  })).toEqual({ cwds: ['/work'], forceReload: true });
+});
 it('preserves optional child attribution on token usage notifications', () => {
   const params = validateCodexParams('thread/tokenUsage/updated', {
     threadId: 'child', turnId: 'turn', parentThreadId: 'parent',
@@ -162,6 +168,12 @@ const requests: [string, unknown, unknown][] = [
     { refreshToken: false },
     { account: { type: 'chatgpt', email: null }, requiresOpenaiAuth: true },
   ],
+  [
+    'account/login/start',
+    { type: 'apiKey', apiKey: 'sk-test' },
+    { type: 'apiKey' },
+  ],
+  ['account/logout', undefined, {}],
   [
     'item/commandExecution/requestApproval',
     { ...approval, command: 'echo test', cwd: '/work' },
@@ -1079,7 +1091,11 @@ describe('tolerant nested command actions', () => {
       CodexProtocolError,
     );
     // Empty server results strip additive keys; non-object results remain invalid.
-    if (method === 'turn/interrupt' || method === 'thread/compact/start') {
+    if (
+      method === 'turn/interrupt' ||
+      method === 'thread/compact/start' ||
+      method === 'account/logout'
+    ) {
       expect(validateCodexResult(method, { misspelled: true })).toEqual({});
       expect(() => validateCodexResult(method, null)).toThrow(
         expect.objectContaining({ code: 'invalidResult' }),

@@ -39,7 +39,9 @@ let nextDetailsId = 0;
       aria-label="Agent-started session"
       data-test="agent-origin-banner"
     >
-      <div class="flex h-6 items-center gap-1 px-2">
+      <!-- Wraps in a narrow pane (the Command Center rail) so the parent name is not cut by
+           the actions; one 24px line where it fits. -->
+      <div class="flex min-h-6 flex-wrap items-center gap-x-1 px-2" data-test="agent-origin-row">
         <lucide-angular
           [img]="BotIcon"
           class="w-3 h-3 text-base-content-muted flex-shrink-0"

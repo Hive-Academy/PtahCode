@@ -72,15 +72,13 @@ import {
   type ISettingsStore,
   type WorkspaceScopeResolver,
 } from '@ptah-extension/settings-core';
-// Re-exported by `auth-providers`, which this lib already depends on. The
-// zero-dep `auth-providers-tokens` package would be the narrower import, but it
-// is not in this project's declared dependencies and every other handler here
-// reaches the tokens through the same barrel — one import path, not two.
-import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers';
+import {
+  AUTH_PROVIDERS_TOKENS,
+  type ActiveAuthEnvView,
+} from '@ptah-extension/auth-providers-tokens';
 import { includesUserSettingSource } from '@ptah-extension/shared';
 import type {
   ActivationDecision,
-  AuthEnv,
   OutputStyleDetail,
   OutputStyleEntry,
   OutputStyleTier,
@@ -147,14 +145,14 @@ export class OutputStyleRpcHandlers {
     @inject(SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER, { isOptional: true })
     private readonly scopeResolver?: WorkspaceScopeResolver,
     /**
-     * Optional: the live auth snapshot, mutated in place by auth configuration.
+     * Optional: the active provider's published auth env, read per call.
      * Its `ANTHROPIC_BASE_URL` is the one input that can make the decision
      * `inject` instead of `flag`. Absent (a host without auth-providers, or a
      * unit harness) reads as "not localhost", which is the safe default — the
      * flag tier is the primary mechanism and injection is the narrow fallback.
      */
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV, { isOptional: true })
-    private readonly authEnv?: AuthEnv,
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW, { isOptional: true })
+    private readonly activeAuthView?: ActiveAuthEnvView,
   ) {}
 
   register(): void {
@@ -613,7 +611,8 @@ export class OutputStyleRpcHandlers {
   }
 
   private providerBaseUrl(): string | undefined {
-    return resolveProviderBaseUrl(this.authEnv);
+    // No published entry reads like the empty env it replaced: no base URL.
+    return resolveProviderBaseUrl(this.activeAuthView?.active() ?? undefined);
   }
 
   /**

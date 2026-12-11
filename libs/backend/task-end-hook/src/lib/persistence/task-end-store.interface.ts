@@ -37,6 +37,13 @@ export interface TaskEndObservation {
   readonly repoId: string;
   readonly taskId: string;
   readonly status: TaskStatus;
+  /**
+   * The carrier carries the retirement mark (TASK_2026_2412 0e.6): a
+   * `superseded_by` relation or the reserved `archived` label. A retired
+   * terminal entry records `noRunReason: retired` instead of starting a run,
+   * so a bulk retirement batch cannot flood the close-out queue (X1).
+   */
+  readonly retired?: boolean;
   readonly source: TaskEndTriggerSource;
   /** The registered workspace root the carrier was read from. */
   readonly seenRoot: string;
@@ -148,6 +155,15 @@ export interface CloseOutIdentity {
   readonly mainRoot: string;
   readonly worktreePath: string;
   readonly branch: string;
+  /**
+   * `false` only for the evidence-only manual close-out path (no live
+   * session link; confirmed merged via an explicit `branch` argument
+   * instead). Dispose skips its worktree/branch probe and removal entirely
+   * when this is `false` — `worktreePath`/`branch` are not real in that
+   * case. Every other caller (the automatic status-hook pipeline and the
+   * background PR-reconcile scan) always sets this `true`.
+   */
+  readonly linked: boolean;
 }
 
 export interface CloseOutStepRecord {
@@ -218,7 +234,9 @@ export interface ITaskEndStore {
    * classifies, writes the journal row and, for a terminal entry, the
    * transition plus either the run (state `settling`, `main_root` from the
    * observation) with its four pending placeholder steps (ordinals 0-3,
-   * subject `''`), or the stored no-run reason. A reversion writes its
+   * subject `''`), or the stored no-run reason: `retired` for a
+   * retirement-marked terminal entry (X1 suppression), otherwise
+   * `hook-disabled` when the hook is off. A reversion writes its
    * transition and cancels the open runs it reverts. Nothing persists when
    * any write fails.
    */

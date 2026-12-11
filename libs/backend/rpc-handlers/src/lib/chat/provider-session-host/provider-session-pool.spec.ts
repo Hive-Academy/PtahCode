@@ -524,6 +524,47 @@ describe('ProviderSessionPool close paths', () => {
     expect(h.logger.warn).toHaveBeenCalled();
     await h.pool.dispose();
   });
+
+  it('refuses a main-chat process when its requested Ptah attachment was omitted', async () => {
+    const h = harness();
+    h.credentials.issue.mockImplementation(() => {
+      throw new Error('registry down');
+    });
+    await expect(h.pool.acquire('s1', {
+      ...h.request(),
+      requirePtahMcp: true,
+    })).rejects.toMatchObject({ code: 'unavailable', operation: 'mcp-attachment' });
+    expect(h.open).not.toHaveBeenCalled();
+    expect(h.credentials.revokeSubject).toHaveBeenCalledWith(subjectOf('s1'));
+    await h.pool.dispose();
+  });
+
+  it('reopens a tool-less history process before a strict main-chat send', async () => {
+    const h = harness();
+    const base = h.request('native-old');
+    const request: ProviderSessionPoolRequest = {
+      ...base,
+      ptahMcp: true,
+      openOptionsKey: 'same-options',
+      build: async (context) => ({
+        ...(await base.build(context)),
+        mcp: context.mcpToken
+          ? [{ name: 'ptah', url: 'http://localhost/mcp', headers: [] }]
+          : [],
+      }),
+    };
+    h.credentials.issue.mockImplementationOnce(() => {
+      throw new Error('registry temporarily down');
+    });
+    await h.pool.acquireForHistory('s1', request);
+    const live = await h.pool.acquire('s1', { ...request, requirePtahMcp: true });
+    expect(h.opened).toHaveLength(2);
+    expect(h.opened[0].request.mcp).toHaveLength(0);
+    expect(h.opened[1].request.mcp).toHaveLength(1);
+    expect(h.sessions[0].close).toHaveBeenCalled();
+    expect(h.pool.holds('s1', live)).toBe(true);
+    await h.pool.dispose();
+  });
 });
 
 describe('ProviderSessionPool pid ledger', () => {

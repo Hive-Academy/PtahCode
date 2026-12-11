@@ -3,12 +3,17 @@ import type {
   PlanLimitsSnapshot,
   PlanLimitWindow,
   UsageFact,
+  UsageRepositoryTotals,
   UsageSummary,
   UsageTopSession,
+  UsageWorktreeTotals,
 } from '@ptah-extension/shared';
 
 const DAY_MS = 86_400_000;
 const RANGE = 30;
+/** Days back from today at which Grok's recording starts. */
+const GROK_START_OFFSET = 9;
+const GROK_FIRST_DAY_INDEX = RANGE - 1 - GROK_START_OFFSET;
 
 interface ModelSpec {
   providerId: string;
@@ -49,6 +54,8 @@ function buildFacts(now: number): UsageFact[] {
     for (let i = 0; i < RANGE; i++) {
       // The unknown-provider model only appears on some days.
       if (m.providerId === 'mystery-cli' && i % 3 !== 0) continue;
+      // Grok started recording 9 days ago (its source status coverageStart).
+      if (m.providerId === 'grok' && i < GROK_FIRST_DAY_INDEX) continue;
       const share = weights[i] / sum;
       const output = Math.round(m.output * share);
       const costUsd =
@@ -96,6 +103,106 @@ function session(
   };
 }
 
+const PTAH_CODE_ROOT = 'C:\\projects\\PtahCode';
+
+/** Task worktrees of the PtahCode checkout, as `git worktree add` names them. */
+const PTAH_CODE_WORKTREES: readonly string[] = [
+  'usage-ledger-all-providers', 'fix-usage-layout', 'fix-grok-replay-cost',
+  'feat-plan-limits-antigravity', 'refactor-chat-state-split', 'fix-electron-e2e-launch',
+  'feat-kimi-collector', 'feat-opencode-import', 'docs-cli-lanes', 'fix-codex-quota-reader',
+  'feat-session-handoff', 'fix-tab-persistence', 'feat-dashboard-kpi-deltas',
+  'chore-nx-cache-sharing', 'fix-markdown-code-copy', 'feat-provider-setup-wizard',
+  'fix-verify-lock-timeout', 'feat-cron-scheduler', 'refactor-rpc-types',
+  'fix-worktree-junction-cleanup', 'feat-memory-search', 'fix-di-lint-order',
+  'feat-tribunal-mode', 'fix-sqlite-migration-s0011', 'feat-agent-lanes-routing',
+  'fix-dark-theme-contrast', 'feat-skill-synthesis',
+];
+
+/** Deterministic per-worktree totals: busy early branches, a long quiet tail. */
+function worktreeTotals(path: string, index: number): UsageWorktreeTotals {
+  const scale = 1 / (1 + index * 0.45);
+  const output = Math.round(1_900_000 * scale);
+  // Two branches ran only the unpriced provider; one mixed priced and unpriced.
+  const unpriced = index === 17 || index === 24;
+  return {
+    path,
+    inputTokens: Math.round(output * 0.4),
+    outputTokens: output,
+    cacheReadTokens: Math.round(output * 9),
+    cacheWriteTokens: Math.round(output * 0.8),
+    knownCostMicroUsd: unpriced ? null : Math.round(212_000_000 * scale),
+    hasUnknownTokens: unpriced || index === 6,
+  };
+}
+
+function repositoryOf(
+  repositoryId: string,
+  worktreePaths: readonly string[],
+  worktrees: readonly UsageWorktreeTotals[],
+  worktreeCount: number,
+): UsageRepositoryTotals {
+  const sum = (pick: (w: UsageWorktreeTotals) => number): number =>
+    worktrees.reduce((total, w) => total + pick(w), 0);
+  return {
+    repositoryId,
+    worktreePaths: [...worktreePaths],
+    inputTokens: sum((w) => w.inputTokens),
+    outputTokens: sum((w) => w.outputTokens),
+    cacheReadTokens: sum((w) => w.cacheReadTokens),
+    cacheWriteTokens: sum((w) => w.cacheWriteTokens),
+    knownCostMicroUsd: sum((w) => w.knownCostMicroUsd ?? 0),
+    hasUnknownTokens: worktrees.some((w) => w.hasUnknownTokens),
+    worktrees: [...worktrees],
+    worktreeCount,
+  };
+}
+
+/**
+ * The PtahCode checkout as its git common dir (`<repo>\.git`): the main
+ * checkout plus 27 task worktrees. Two paths were stored once with `/` and
+ * once with `\`; the dashboard merges them, so 28 distinct worktrees remain.
+ */
+function ptahCodeRepository(): UsageRepositoryTotals {
+  const paths = [
+    PTAH_CODE_ROOT,
+    ...PTAH_CODE_WORKTREES.map((name) => `${PTAH_CODE_ROOT}\\.claude-worktrees\\${name}`),
+  ];
+  const worktrees = paths.map(worktreeTotals);
+  // The same worktree recorded by a POSIX-style path: totals split in two.
+  const forwardSlash = `${PTAH_CODE_ROOT}\\.claude-worktrees\\fix-usage-layout`.replaceAll('\\', '/');
+  worktrees.push({ ...worktreeTotals(forwardSlash, 9), knownCostMicroUsd: 4_250_000, hasUnknownTokens: false });
+  const storedPaths = [...paths, PTAH_CODE_ROOT.replaceAll('\\', '/'), forwardSlash];
+  return repositoryOf(`${PTAH_CODE_ROOT}\\.git`, storedPaths, worktrees, paths.length);
+}
+
+/**
+ * A large monorepo above the 1,000-row contract cap: the summary carries the
+ * top 1,000 worktrees by cost and states the true total of 1,184.
+ */
+function monorepoRepository(): UsageRepositoryTotals {
+  const root = 'D:\\src\\payments-platform';
+  const worktrees = Array.from({ length: 1_000 }, (_, i) =>
+    worktreeTotals(`${root}-worktrees\\ticket-${4_100 + i}`, i + 3));
+  return repositoryOf(`${root}\\.git`, worktrees.map((w) => w.path), worktrees, 1_184);
+}
+
+/** Per-worktree totals cut short: paths only, with the reason. */
+function legacyServiceRepository(): UsageRepositoryTotals {
+  const root = 'C:\\work\\legacy-service';
+  return {
+    repositoryId: root,
+    worktreePaths: [root, `${root}-hotfix`, `${root}-release-2-8`],
+    inputTokens: null,
+    outputTokens: null,
+    cacheReadTokens: null,
+    cacheWriteTokens: null,
+    knownCostMicroUsd: 160_000_000,
+    hasUnknownTokens: true,
+    worktreeCount: 3,
+    worktreeTotalsUnavailableReason: 'stopped after the 2 s time budget',
+  };
+}
+
 export function usageSummary(now: number): UsageSummary {
   return {
     version: 1,
@@ -116,36 +223,18 @@ export function usageSummary(now: number): UsageSummary {
     messageCount: 9_840,
     subagentCount: 431,
     sources: [
-      { sourceId: 'anthropic-local', status: 'complete', scannedFiles: 1_204 },
-      { sourceId: 'codex-local', status: 'complete', scannedFiles: 388 },
-      { sourceId: 'grok-local', status: 'partial', reason: 'Some records lack token counts', malformedRecords: 3 },
-      { sourceId: 'mystery-cli-local', status: 'partial', reason: 'No pricing for mystery-preview' },
+      // Healthy sources: no note.
+      { sourceId: 'claude-ledger', status: 'complete', coverageStart: dayString(now, RANGE + 40), scannedFiles: 1_204 },
+      { sourceId: 'codex', status: 'complete', scannedFiles: 388 },
+      // Actionable: cut short by the time budget, and a late recording start
+      // inside the range (chart markers before it).
+      { sourceId: 'grok', status: 'partial', severity: 'actionable', reasonCode: 'time-budget', reason: 'time-budget', coverageStart: dayString(now, GROK_START_OFFSET) },
+      { sourceId: 'kimi-cli', status: 'partial', severity: 'actionable', reasonCode: 'malformed-records', malformedRecords: 3, coverageStart: dayString(now, 16) },
+      // Informational caveats: the collapsed "Info" area, never a warning.
+      { sourceId: 'ollama-cloud', status: 'unavailable', severity: 'info', reasonCode: 'no-local-history' },
+      { sourceId: 'mystery-cli', status: 'partial', severity: 'info', reasonCode: 'permanent-caveat', reason: 'No published pricing for mystery-preview; its cost is shown as unpriced' },
     ],
-    repositories: [
-      {
-        repositoryId: 'C:\\work\\ptah-extension',
-        worktreePaths: [
-          'C:\\work\\ptah-extension',
-          'C:\\work\\ptah-extension\\.claude-worktrees\\fix-usage-layout',
-        ],
-        inputTokens: 41_000_000,
-        outputTokens: 18_500_000,
-        cacheReadTokens: 410_000_000,
-        cacheWriteTokens: 33_000_000,
-        knownCostMicroUsd: 905_000_000,
-        hasUnknownTokens: false,
-      },
-      {
-        repositoryId: 'C:\\work\\legacy-service',
-        worktreePaths: ['C:\\work\\legacy-service'],
-        inputTokens: null,
-        outputTokens: null,
-        cacheReadTokens: null,
-        cacheWriteTokens: null,
-        knownCostMicroUsd: 160_000_000,
-        hasUnknownTokens: true,
-      },
-    ],
+    repositories: [ptahCodeRepository(), monorepoRepository(), legacyServiceRepository()],
     pricing: { source: 'bundled', asOf: new Date(now - 3 * DAY_MS).toISOString() },
   };
 }

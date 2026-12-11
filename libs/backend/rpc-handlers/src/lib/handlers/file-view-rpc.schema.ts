@@ -20,6 +20,7 @@ export const FileViewContentParamsSchema = z
     path: PATH_FIELD,
     workspaceRoot: PATH_FIELD.optional(),
     documentPath: PATH_FIELD.optional(),
+    requireRegisteredTaskRoot: z.literal(true).optional(),
   })
   .strict();
 
@@ -33,5 +34,6 @@ export const FileViewBinaryParamsSchema = z
     path: PATH_FIELD,
     workspaceRoot: PATH_FIELD.optional(),
     documentPath: PATH_FIELD.optional(),
+    requireRegisteredTaskRoot: z.literal(true).optional(),
   })
   .strict();

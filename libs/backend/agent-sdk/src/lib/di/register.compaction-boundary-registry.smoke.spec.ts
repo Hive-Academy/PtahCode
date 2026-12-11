@@ -181,7 +181,9 @@ function buildSmokeContainer(
   // import comment above. Only the tokens SdkMessageTransformer,
   // SessionHistoryReaderService and their transitive SDK dependencies actually
   // inject are needed here.
-  c.register(AUTH_PROVIDERS_TOKENS.SDK_AUTH_ENV, { useValue: {} });
+  c.register(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW, {
+    useValue: { get: () => null, active: () => null, revision: () => 0 },
+  });
   c.register(AUTH_PROVIDERS_TOKENS.SDK_MODEL_RESOLVER, {
     useValue: { resolve: jest.fn((tier: string) => tier) },
   });
@@ -233,6 +235,8 @@ describe('registerSdkServices — optional idle compaction', () => {
       SDK_TOKENS.SDK_SUBAGENT_BUDGET_MONITOR,
       SDK_TOKENS.SDK_SESSION_BUDGET,
       SDK_TOKENS.SDK_LIVE_USAGE_TRACKER,
+      AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_AUTH_ENV_VIEW,
+      AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER,
     ]) {
       c.register(token, { useValue: {} });
     }

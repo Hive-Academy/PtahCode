@@ -588,6 +588,8 @@ LIFECYCLE:
 DISCOVERY:
 - list() - List available CLI agents with installation status
   returns: [{ cli, installed, path?, version?, messagingMode }]
+- usage({ lanes?, refresh?, includeLocalEvidence?, recentWindowHours? }) - Plan usage and limit verdict per lane
+  returns: { generatedAt, lanes: [{ lane, verdict, basis, why, suggestedAction, ... }], alternatives } (same report as ptah_lane_usage)
 
 WAITING (event-driven, no polling; a wait cannot outlast execute_code's own timeout):
 - waitFor(agentId, { timeout? }) - Block until the agent ends; returns its final status

@@ -33,6 +33,11 @@ import { OPENROUTER_PROXY_TOKEN_PLACEHOLDER } from './openrouter-provider.types'
 import { ProviderModelsService } from '../../provider-models.service';
 import { ModelResolver } from '../../auth/model-resolver';
 import { ActiveProviderResolver } from '../../auth/active-provider-resolver';
+import type { ActiveAuthEnvView } from '@ptah-extension/auth-providers-tokens';
+/** An active auth view that reads `read()` on every call. */
+function liveView(read: () => AuthEnv): ActiveAuthEnvView {
+  return { get: read, active: read, revision: () => 0 };
+}
 
 /** Expose the protected hook, as the sibling proxy specs do. */
 class TestableOpenRouterProxy extends OpenRouterTranslationProxy {
@@ -123,9 +128,9 @@ describe("OpenRouter chat path — the chat's 'default' to the id on the wire", 
     } as unknown as WorkspaceScopeResolver;
 
     // The auth env as the OpenRouter proxy strategy leaves it: pointed at the
-    // local proxy, with the placeholder token and no tier vars. ONE object,
-    // shared between the two services exactly as `di/register.ts:37-40` binds
-    // it with `registerInstance`.
+    // local proxy, with the placeholder token and no tier vars. The resolver
+    // reads it merged with the service's active tier values, as AuthManager
+    // publishes it to the active view.
     const env: AuthEnv = {
       ANTHROPIC_BASE_URL: 'http://127.0.0.1:51003',
       ANTHROPIC_AUTH_TOKEN: OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
@@ -134,15 +139,14 @@ describe("OpenRouter chat path — the chat's 'default' to the id on the wire", 
     const models = new ProviderModelsService(
       createMockLogger() as unknown as Logger,
       config as unknown as ConfigManager,
-      env,
       new ActiveProviderResolver(scope),
     );
     const resolver = new ModelResolver(
       createMockLogger() as unknown as Logger,
-      env,
+      liveView(() => ({ ...models.activeTierEnv(), ...env })),
     );
 
-    models.applyPersistedTiers('openrouter');
+    models.applyPersistedTiers('openrouter', 'mainAgent');
 
     // `SdkModelService.resolveModelId` → `ModelResolver.resolve`, then the SDK
     // subprocess puts that string on the request the proxy receives.

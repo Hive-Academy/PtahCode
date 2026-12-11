@@ -82,15 +82,16 @@ describe('KNOWN_CONFIG_KEYS', () => {
       );
     });
 
-    it('exports the compaction budget and lane guard keys, and keeps compaction.threshold (TASK_2026_597 Wave D)', () => {
+    it('exports the compaction budget keys, and keeps compaction.threshold (TASK_2026_597 Wave D)', () => {
       expect(KNOWN_CONFIG_KEYS).toEqual(
         expect.arrayContaining([
           'compaction.threshold',
           'compaction.toolOutputBudgetTokens',
           'compaction.rotationSuggestTokens',
-          'agentOrchestration.laneRepeatCallStopAt',
         ]),
       );
+      // TASK_2026_2423 removed the lane repeat-call guard setting.
+      expect(KNOWN_CONFIG_KEYS).not.toContain('agentOrchestration.laneRepeatCallStopAt');
     });
 
     it('does not export the removed subagent compaction keys', () => {

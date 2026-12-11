@@ -139,6 +139,25 @@ export interface TaskValidationIssue {
   ref?: string;
 }
 
+/** The default-branch commit that made a task's effective status `done`. */
+export interface TaskMergedEvidence {
+  sha: string;
+  /** `YYYY-MM-DD`. */
+  date: string;
+  subject: string;
+  prNumber: number | null;
+}
+
+/**
+ * A registered git worktree that holds a task folder (TASK_2026_2412 0f).
+ * `path` is the worktree root as the host registered it (normalized), never
+ * caller input; `branch` is `null` for a detached or unknown HEAD.
+ */
+export interface TaskWorktreeRef {
+  path: string;
+  branch: string | null;
+}
+
 /** Summary row — what list/board return and what the index stores. */
 export interface TaskSpecSummary {
   /** Canonical id — ALWAYS the folder name (C1: folder name wins on mismatch). */
@@ -147,6 +166,11 @@ export interface TaskSpecSummary {
   status: TaskStatus;
   /** Raw status in task.md; status may include a host merge overlay. */
   carrierStatus?: TaskStatus;
+  /**
+   * Set only when strong git merged evidence (and not the close-out store)
+   * made the effective status `done` (TASK_2026_2412 0d). Absent otherwise.
+   */
+  mergedEvidence?: TaskMergedEvidence;
   /** null when frontmatter `type` failed validation (warning, not exclusion). */
   type: TaskType | null;
   title: string;
@@ -185,12 +209,40 @@ export interface TaskSpecSummary {
    * sync, and therefore no way for the two sides to disagree on disk.
    */
   relatesTo: string[];
+  /**
+   * Folder name of the successor task that superseded this one (TASK_2026_2412
+   * 0e retirement). AS DECLARED in frontmatter; null/absent when none. Kept
+   * verbatim so a broken pointer remains visible to the doctor.
+   */
+  supersededBy?: string | null;
+  /**
+   * True when the task is archived (the reserved `archived` label is present).
+   * Derived from `labels` - never written to frontmatter as its own field.
+   */
+  archived?: boolean;
+  /**
+   * Frontmatter `claim`, AS DECLARED: a string or a plain object. Absent when
+   * the carrier has none or the value has the wrong shape (warning, not
+   * exclusion). Optional so existing summary literals stay valid.
+   */
+  claim?: string | Record<string, unknown> | null;
   /** ISO 8601; null when unparseable (warning). */
   created: string | null;
   updated: string | null;
   /** true = zero validation issues. */
   frontmatterValid: boolean;
   validationIssues: TaskValidationIssue[];
+  /**
+   * Set only on a `tasks:board` sibling row: the task folder exists in this
+   * OTHER worktree of the repository and not in the open root (0f.1). Writes
+   * for the row are routed to `worktree.path`. Never stored in the index.
+   */
+  worktree?: TaskWorktreeRef;
+  /**
+   * Set only on a `tasks:board` row when other worktrees of the repository hold
+   * a folder with the same id (0f.2). Absent when there is none.
+   */
+  siblingCopies?: TaskWorktreeRef[];
 }
 
 /** Detail shape — summary plus the markdown body and folder artifact list. */

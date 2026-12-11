@@ -29,6 +29,19 @@ describe('ownCodexContext', () => {
     expect(steer).toHaveBeenCalledWith(input, 'expected-turn');
   });
 
+  it('forwards forced skill lookup options to the wrapped context', async () => {
+    const resolveSkillCommand = jest.fn(async () => undefined);
+    const owned = ownCodexContext({
+      ...contextWith(async () => receipt),
+      resolveSkillCommand,
+    }, async () => undefined);
+    const options = { forceReload: true, timeoutMs: 1_500 };
+
+    await expect(owned.resolveSkillCommand?.('/session-handoff', options))
+      .resolves.toBeUndefined();
+    expect(resolveSkillCommand).toHaveBeenCalledWith('/session-handoff', options);
+  });
+
   it('releases the scope once when close is repeated', async () => {
     const dispose = jest.fn(async () => undefined);
     const owned = ownCodexContext(contextWith(async () => receipt), dispose);

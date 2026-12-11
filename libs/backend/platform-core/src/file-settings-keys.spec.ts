@@ -283,13 +283,12 @@ describe('isFileBasedSettingKey', () => {
 
   });
 
-  describe('compaction and lane-guard keys (TASK_2026_597 Wave D)', () => {
+  describe('compaction keys (TASK_2026_597 Wave D)', () => {
     const wave = {
       'compaction.toolOutputBudgetTokens': 2500,
       'compaction.subagentHandoffTokens': 150000,
       'compaction.rotationSuggestTokens': 300000,
       'compaction.subagentStopWeightedTokens': 3000000,
-      'agentOrchestration.laneRepeatCallStopAt': 20,
     } as const;
 
     it.each(Object.entries(wave))(
@@ -303,6 +302,12 @@ describe('isFileBasedSettingKey', () => {
 
     it('routes compaction.threshold through the file-based set', () => {
       expect(FILE_BASED_SETTINGS_KEYS.has('compaction.threshold')).toBe(true);
+    });
+
+    it('no longer registers the removed lane repeat-call key (TASK_2026_2423)', () => {
+      const key = 'agentOrchestration.laneRepeatCallStopAt';
+      expect(FILE_BASED_SETTINGS_KEYS.has(key)).toBe(false);
+      expect(key in FILE_BASED_SETTINGS_DEFAULTS).toBe(false);
     });
   });
 
@@ -412,6 +417,21 @@ describe('isFileBasedSettingKey', () => {
     const key = 'agentOrchestration.spawnRoutingPolicy';
     expect(isFileBasedSettingKey(key)).toBe(true);
     expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe('advise');
+  });
+
+  describe('lane routing burn/health settings (TASK_2026_2430)', () => {
+    const expected: Record<string, unknown> = {
+      'agentOrchestration.burnRatePenalty': true,
+      'agentOrchestration.laneHealthBreaker': true,
+      'agentOrchestration.routingGuidance': '',
+      'agentOrchestration.childKeywordPromotion': false,
+      'cron.defaultModel': '',
+    };
+    it.each(Object.entries(expected))('registers %s with its default', (key, value) => {
+      expect(FILE_BASED_SETTINGS_KEYS.has(key)).toBe(true);
+      expect(isFileBasedSettingKey(key)).toBe(true);
+      expect(FILE_BASED_SETTINGS_DEFAULTS[key]).toBe(value);
+    });
   });
 
   describe('host routing setting', () => {

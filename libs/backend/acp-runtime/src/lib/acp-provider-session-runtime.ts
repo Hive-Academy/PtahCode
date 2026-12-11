@@ -146,6 +146,7 @@ async function openAcpProviderSession(
     agentId: request.runId,
     mcp: request.mcp,
     ...(request.instructions ? { instructions: request.instructions } : {}),
+    ...(request.apiKeyEnv ? { apiKeyEnv: request.apiKeyEnv } : {}),
     ...(request.promptTimeoutMs
       ? { promptTimeoutMs: request.promptTimeoutMs }
       : {}),

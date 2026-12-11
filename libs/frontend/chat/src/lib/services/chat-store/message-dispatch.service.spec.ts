@@ -318,6 +318,14 @@ describe('MessageDispatchService', () => {
       expect(sendMock).not.toHaveBeenCalled();
     });
 
+    it('queues a typed handoff on a legacy work refusal', async () => {
+      activeTabStatus.set('awaiting-background');
+      sendMock.mockResolvedValue({ success: false, error: 'Work is still running in this session.' });
+      const outcome = await service.sendOrQueueMessage('/session-handoff', { tabId: 'tab-1' });
+      expect(outcome?.queued).toBeDefined();
+      expect(setMessagesMock).not.toHaveBeenCalled();
+    });
+
     it('queues an idle-looking send the backend refused as TURN_IN_FLIGHT', async () => {
       activeTabStatus.set('awaiting-background');
       sendMock.mockResolvedValue({ success: false, turnInFlight: true });

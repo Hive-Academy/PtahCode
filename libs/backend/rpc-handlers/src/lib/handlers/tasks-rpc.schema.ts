@@ -16,6 +16,7 @@ import {
   TASK_TYPES,
   MAX_LABELS_PER_TASK,
   MAX_SAVED_VIEW_ID_LENGTH,
+  TASKS_ROWS_MAX_FOLDERS,
 } from '@ptah-extension/shared';
 import {
   LabelSchema,
@@ -67,13 +68,19 @@ export const TasksListParamsSchema = z.object({
   filter: TaskFilterSpecSchema.optional(),
 });
 
-export const TasksGetParamsSchema = z.object({
+const taskReadScope = {
   workspaceRoot,
+  // Apply live host admission to linked checkouts and ordinary workspace paths.
+  requireRegisteredTaskRoot: z.boolean().optional(),
+};
+
+export const TasksGetParamsSchema = z.object({
+  ...taskReadScope,
   taskId: taskIdRef,
 });
 
 export const TasksGetDigestParamsSchema = z.object({
-  workspaceRoot,
+  ...taskReadScope,
   taskId: taskIdRef,
 });
 
@@ -88,14 +95,18 @@ export const TasksGetDigestParamsSchema = z.object({
  * cannot drift from the contract it is enforcing.
  */
 export const TasksReadFolderMarkdownParamsSchema = z.object({
-  workspaceRoot, taskId: taskIdRef, file: z.string().min(1).max(255),
+  ...taskReadScope,
+  taskId: taskIdRef,
+  file: z.string().min(1).max(255),
 });
 export const TasksListFolderEntriesParamsSchema = z.object({
-  workspaceRoot, taskId: taskIdRef, directory: z.string().max(512),
+  ...taskReadScope,
+  taskId: taskIdRef,
+  directory: z.string().max(512),
 });
 
 export const TasksGetArtifactParamsSchema = z.object({
-  workspaceRoot,
+  ...taskReadScope,
   taskId: taskIdRef,
   file: z.enum(DOC_FILES),
 });
@@ -249,6 +260,21 @@ export const TasksBoardParamsSchema = z.object({
 });
 
 export const TasksReindexParamsSchema = z.object({
+  workspaceRoot,
+});
+
+/**
+ * `tasks:rows` (TASK_2026_2416, 0a.1) — 1..TASKS_ROWS_MAX_FOLDERS folder
+ * names, each through the shared `taskIdRef` guard. The renderer sends at most
+ * its own delta threshold; the cap here bounds any other caller.
+ */
+export const TasksRowsParamsSchema = z.object({
+  workspaceRoot,
+  folderNames: z.array(taskIdRef).min(1).max(TASKS_ROWS_MAX_FOLDERS),
+});
+
+/** `tasks:prScanStatus` (TASK_2026_2416, 0a.7). */
+export const TasksPrScanStatusParamsSchema = z.object({
   workspaceRoot,
 });
 

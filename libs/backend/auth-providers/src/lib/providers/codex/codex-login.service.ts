@@ -5,7 +5,10 @@ import {
   type IUserInteraction,
   type SpawnedProcessHandle,
 } from '@ptah-extension/platform-core';
-import type { CodexSelection } from '@ptah-extension/codex-runtime';
+import type {
+  CodexAccountLoginClient,
+  CodexSelection,
+} from '@ptah-extension/codex-runtime';
 import type {
   CodexLoginErrorCode,
   CodexLoginMode,
@@ -67,7 +70,18 @@ export interface CodexLoginServiceDeps {
   readonly timeoutMs?: number;
   readonly fileExists?: (path: string) => Promise<boolean>;
   readonly killTree?: (pid: number) => Promise<void>;
+  /** Absent only in a harness that does not exercise the API-key login path. */
+  readonly apiKeyLogin?: Pick<CodexAccountLoginClient, 'loginWithApiKey' | 'logout'>;
 }
+
+const API_KEY_LOGIN_UNAVAILABLE = 'Codex API-key sign-in is unavailable.';
+const API_KEY_LOGIN_ERRORS: Readonly<
+  Record<'start' | 'home' | 'request', string>
+> = {
+  start: 'Could not start the Codex App Server to send the key.',
+  home: 'The Codex App Server opened a different Codex home than requested.',
+  request: 'Codex rejected the request.',
+};
 
 interface Attempt {
   state: CodexLoginState;
@@ -158,6 +172,30 @@ export class CodexLoginService implements ICodexLoginService {
     } catch {
       /* stop handles kill failures */
     }
+  }
+
+  async loginWithApiKey(
+    home: string,
+    apiKey: string,
+  ): Promise<{ success: true } | { success: false; error: string }> {
+    if (!this.deps.apiKeyLogin)
+      return { success: false, error: API_KEY_LOGIN_UNAVAILABLE };
+    const result = await this.deps.apiKeyLogin.loginWithApiKey(home, apiKey);
+    if (!result.ok) return { success: false, error: API_KEY_LOGIN_ERRORS[result.stage] };
+    this.deps.codexAuth.clearCache();
+    this.deps.onSignedIn?.(home);
+    return { success: true };
+  }
+
+  async logout(
+    home: string,
+  ): Promise<{ success: true } | { success: false; error: string }> {
+    if (!this.deps.apiKeyLogin)
+      return { success: false, error: API_KEY_LOGIN_UNAVAILABLE };
+    const result = await this.deps.apiKeyLogin.logout(home);
+    if (!result.ok) return { success: false, error: API_KEY_LOGIN_ERRORS[result.stage] };
+    this.deps.codexAuth.clearCache();
+    return { success: true };
   }
 
   private async launch(attempt: Attempt): Promise<CodexLoginState> {

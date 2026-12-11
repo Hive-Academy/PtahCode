@@ -84,6 +84,49 @@ describe('providers-settings-sections', () => {
     });
   });
 
+  describe('readSection silent reads', () => {
+    it('does not evict an in-flight visible read', async () => {
+      const store = createSectionStore<string>();
+      const visible = deferred<string>();
+      const reading = readSection(store, workspace, () => visible.promise);
+      await readSection(store, workspace, async () => 'silent', true, true);
+      expect(store.value().status).toBe('loading');
+      visible.resolve('visible');
+      await reading;
+      expect(store.value()).toEqual({ status: 'ready', data: 'visible', error: null });
+    });
+
+    it('discards a silent result that a visible read outlived', async () => {
+      const store = createSectionStore<string>();
+      const silent = deferred<string>();
+      const polling = readSection(store, workspace, () => silent.promise, true, true);
+      await readSection(store, workspace, async () => 'visible');
+      silent.resolve('stale-silent');
+      await polling;
+      expect(store.value().data).toBe('visible');
+    });
+
+    it('a failing silent poll never hides a visible result or error', async () => {
+      const store = createSectionStore<string>();
+      const visible = deferred<string>();
+      const reading = readSection(store, workspace, () => visible.promise);
+      await readSection(store, workspace, async () => Promise.reject(new Error('x')), true, true);
+      visible.reject(new Error('boom'));
+      await reading;
+      expect(store.value()).toEqual({ status: 'error', data: null, error: SECTION_LOAD_ERROR });
+      await readSection(store, workspace, async () => Promise.reject(new Error('x')), true, true);
+      expect(store.value().status).toBe('error');
+    });
+
+    it('publishes alone when no visible read is active', async () => {
+      const store = createSectionStore<string>();
+      await readSection(store, workspace, async () => 'first');
+      await readSection(store, workspace, async () => 'polled', true, true);
+      expect(store.value()).toEqual({ status: 'ready', data: 'polled', error: null });
+      expect(store.generation).toBe(1);
+    });
+  });
+
   describe('sectionView', () => {
     it('shows a value read in another workspace as unloaded', async () => {
       const store = createSectionStore<string>();

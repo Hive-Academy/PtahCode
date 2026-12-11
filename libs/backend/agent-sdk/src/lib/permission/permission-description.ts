@@ -20,6 +20,9 @@ import {
   isReadToolInput,
   isWriteToolInput,
   isExitPlanModeToolInput,
+  isProviderIdentityEnvName,
+  redactProviderEnvEntry,
+  redactProviderEnvAssignments,
 } from '@ptah-extension/shared';
 import { isMcpTool } from './permission-tool-classifier';
 import { describeCronToolRequest } from './cron-tool-policy';
@@ -50,10 +53,8 @@ export function generateDescription(
   switch (toolName) {
     case 'Bash': {
       if (isBashToolInput(input)) {
-        const truncated =
-          input.command.length > 100
-            ? `${input.command.substring(0, 100)}...`
-            : input.command;
+        const command = redactProviderEnvAssignments(input.command);
+        const truncated = command.length > 100 ? command.substring(0, 100) + '...' : command;
         return `Execute bash command: ${truncated}`;
       }
       return 'Execute a bash command';
@@ -155,6 +156,13 @@ export function sanitizeToolInput(
     const envRecord = env as Record<string, unknown>;
     sanitized['env'] = Object.keys(envRecord).reduce(
       (acc, key) => {
+        // Provider names first, by list rather than by shape: the base URL
+        // shows its host only, and routing identity (`CLAUDE_CONFIG_DIR`,
+        // `CODEX_HOME`, ...) is hidden although its name looks harmless.
+        if (isProviderIdentityEnvName(key)) {
+          acc[key] = redactProviderEnvEntry(key, envRecord[key]);
+          return acc;
+        }
         const isSecret =
           key.toUpperCase().includes('KEY') ||
           key.toUpperCase().includes('TOKEN') ||
@@ -170,10 +178,13 @@ export function sanitizeToolInput(
   }
   const command = sanitized['command'];
   if (command && typeof command === 'string') {
+    sanitized['command'] = redactProviderEnvAssignments(command);
     if (
+      sanitized['command'] !== command ||
       command.includes('KEY=') ||
       command.includes('TOKEN=') ||
-      command.includes('PASSWORD=')
+      command.includes('PASSWORD=') ||
+      /\bANTHROPIC_BASE_URL=/i.test(command)
     ) {
       sanitized['_securityWarning'] =
         'Command may contain sensitive credentials';

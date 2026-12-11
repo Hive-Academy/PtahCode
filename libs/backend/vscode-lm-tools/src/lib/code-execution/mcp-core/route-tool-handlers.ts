@@ -6,22 +6,21 @@
  * `LANE_ROUTING_TOKENS.ROUTE_DECIDE_SERVICE`. An invalid argument is a
  * tool error that names the field. The service is not called.
  *
+ * Budget compaction lives in `route-result-compaction.ts`.
+ *
  * Any throw becomes a tool error. The F9 sentence is returned unchanged.
  * Every other message is redacted before it is logged or returned.
  */
 import {
   ROUTE_DEADLINE_MS,
   RouteDecideArgsSchema,
-  type CandidateTrace,
-  type GateResult,
-  type RouteDecideResult,
 } from '@ptah-extension/lane-routing';
-import { countTokensPiecewise } from '@ptah-extension/tool-output-reducers';
 import type { ZodError } from 'zod';
 import {
   ROUTING_UNAVAILABLE_MESSAGE,
   type RouteNamespace,
 } from '../namespace-builders/route-namespace.builder';
+import { compactRouteWire } from './route-result-compaction';
 import { ROUTE_DECIDE_TOOL_NAME } from './route-tools';
 import { ROUTE_DECIDE_RESULT_BUDGET } from './tool-result-budget';
 
@@ -84,134 +83,6 @@ export function routeFailureText(error: unknown): string {
   return `${ROUTE_DECIDE_TOOL_NAME} failed: ${redact(raw)}`;
 }
 
-/**
- * Whether the budget step (`applyOutputBudget`) returns `text` byte-for-byte:
- * the same two checks it makes, chars first, then the piecewise token count
- * against {@link ROUTE_DECIDE_RESULT_BUDGET}. A text that fails either would
- * be cut and spooled under a success flag, so the caller makes it an error.
- */
-function returnedWhole(text: string): boolean {
-  const { chars, tokens } = ROUTE_DECIDE_RESULT_BUDGET;
-  return text.length <= chars && countTokensPiecewise(text, tokens) <= tokens;
-}
-
-type RosterEntry = GateResult['roster'][number];
-
-function shortlistTrace(row: RosterEntry): RosterEntry {
-  if (row.candidates === undefined) return row;
-  if (row.candidates.length === 0) return { ...row, candidates: undefined };
-  let chosen: CandidateTrace | undefined;
-  let alternative: CandidateTrace | undefined;
-  for (const candidate of row.candidates) {
-    if (candidate.disposition === 'chosen') {
-      chosen = candidate;
-    } else if (
-      (candidate.disposition === 'ranked' || candidate.rule === 'pruned') &&
-      (alternative === undefined || (candidate.total ?? -Infinity) > (alternative.total ?? -Infinity))
-    ) {
-      alternative = candidate;
-    }
-  }
-  const candidates = [chosen, alternative].filter((entry) => entry !== undefined);
-  const omitted = row.candidates.length - candidates.length;
-  return omitted === 0 ? row : {
-    ...row,
-    candidates: candidates.length > 0 ? candidates : undefined,
-    traceOmitted: (row.traceOmitted ?? 0) + omitted,
-  };
-}
-
-function shortenExplanation(text: string | undefined, maxChars: number): string | undefined {
-  if (text === undefined || text.length <= maxChars) return text;
-  const end = maxChars - 1;
-  const last = text.charCodeAt(end - 1);
-  const splitsPair = last >= 0xD800 && last <= 0xDBFF;
-  return `${text.slice(0, splitsPair ? end - 1 : end)}…`;
-}
-
-function tryRoster(result: GateResult, roster: GateResult['roster']): string | null {
-  const text = JSON.stringify({ ...result, roster });
-  return returnedWhole(text) ? text : null;
-}
-
-function compactRouteResult(
-  result: RouteDecideResult,
-  deadlineAtMs: number,
-  now: () => number,
-): string | null {
-  const expired = (): boolean => now() >= deadlineAtMs;
-  if (result.stage !== 'gate-0.1') {
-    const text = JSON.stringify(result);
-    return returnedWhole(text) ? text : null;
-  }
-  const legacy = (): string | null => tryRoster(result, result.roster.map((row) => ({
-    ...row, candidates: undefined, explanation: undefined, traceOmitted: undefined,
-  })));
-
-  const full = JSON.stringify(result);
-  // A full result that already fits costs nothing more to return, even past the deadline.
-  if (returnedWhole(full)) return full;
-  const hasTrace = result.roster.some((row) =>
-    row.candidates !== undefined || row.traceOmitted !== undefined || row.explanation !== undefined,
-  );
-  if (!hasTrace) return null;
-  if (expired()) return legacy();
-
-  const roster = result.roster.map(shortlistTrace);
-  if (expired()) return legacy();
-  const shortlisted = tryRoster(result, roster);
-  if (expired()) return legacy();
-  if (shortlisted !== null) return shortlisted;
-
-  // Visit each row once per round, largest serialized trace first. Check in
-  // batches to bound repeat serialization and tokenization across 100 phases.
-  const maxChecksPerRound = 4;
-  for (let round = 0; round < 2; round++) {
-    const largest: { index: number; size: number }[] = [];
-    for (const [index, row] of roster.entries()) {
-      if (expired()) return legacy();
-      if (row.candidates?.length) {
-        largest.push({ index, size: JSON.stringify(row.candidates).length });
-      }
-    }
-    largest.sort((a, b) => b.size - a.size);
-    const batchSize = Math.ceil(largest.length / maxChecksPerRound);
-    for (const [position, { index }] of largest.entries()) {
-      const row = roster[index];
-      const remaining = row.candidates?.slice(0, -1);
-      roster[index] = {
-        ...row,
-        candidates: remaining?.length ? remaining : undefined,
-        traceOmitted: (row.traceOmitted ?? 0) + 1,
-      };
-      if ((position + 1) % batchSize === 0 || position + 1 === largest.length) {
-        if (expired()) return legacy();
-        const compacted = tryRoster(result, roster);
-        if (expired()) return legacy();
-        if (compacted !== null) return compacted;
-      }
-    }
-  }
-
-  if (expired()) return legacy();
-  const maxExplanationChars = 96;
-  const shortened = tryRoster(result, roster.map((row) => ({
-    ...row,
-    explanation: shortenExplanation(row.explanation, maxExplanationChars),
-  })));
-  if (expired()) return legacy();
-  if (shortened !== null) return shortened;
-
-  const countsOnly = tryRoster(result, roster.map((row) => ({
-    ...row, candidates: undefined, explanation: undefined,
-  })));
-  if (expired()) return legacy();
-  if (countsOnly !== null) return countsOnly;
-
-  // The legacy payload gets the entire budget when even omission counts overflow.
-  return legacy();
-}
-
 function invalidArguments(error: ZodError): RouteToolReply {
   return {
     isError: true,
@@ -239,7 +110,7 @@ export async function handleRouteToolCall(
   try {
     const deadlineAtMs = enteredAt + ROUTE_DEADLINE_MS[parsed.data.stage];
     const result = await route.decide(parsed.data, { ...context, deadlineAtMs });
-    const text = compactRouteResult(result, deadlineAtMs, now);
+    const text = compactRouteWire(result, deadlineAtMs, now);
     if (text === null) {
       const { chars, tokens } = ROUTE_DECIDE_RESULT_BUDGET;
       return {

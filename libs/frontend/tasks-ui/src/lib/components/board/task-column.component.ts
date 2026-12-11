@@ -32,12 +32,17 @@ import { TASK_STATUS_INK } from '../../task-stage';
   standalone: true,
   imports: [TaskCardComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: {
+    '[class]': 'hostClass()',
+  },
   template: `
-    <!-- Lane widths from the design spec: 242px lanes that scroll inside the
-         board, narrowing to 220px from 1100px so all six statuses fit at
-         1280. An EMPTY Cancelled lane collapses to a 58px rail that still
-         names the status and its count; it expands to a normal lane as soon
-         as it holds (or the filter hides) a task. -->
+    <!-- Lane widths: expanded lanes share the board width equally (flex-1
+         basis-0) with a 240px minimum, so six statuses fill a wide board and
+         the lanes container scrolls horizontally when it is narrower. An
+         EMPTY Cancelled lane collapses to a fixed 58px rail that still names
+         the status and its count; it expands to a normal lane as soon as it
+         holds (or the filter hides) a task. Sizing lives on the host element
+         because the host is the flex item of the board's lanes container. -->
     @if (collapsed()) {
       <section
         class="flex h-full w-[58px] flex-shrink-0 flex-col items-center gap-2 rounded-box border border-surface-border bg-surface-1 px-1 py-3"
@@ -64,10 +69,10 @@ import { TASK_STATUS_INK } from '../../task-stage';
       </section>
     } @else {
       <section
-        class="flex h-full w-[242px] flex-shrink-0 flex-col min-h-0 rounded-box border border-surface-border bg-surface-1 p-3 min-[1100px]:w-[220px]"
+        class="flex h-full min-w-0 flex-1 flex-col min-h-0 rounded-box border border-surface-border bg-surface-1 p-2"
         [attr.aria-label]="label() + ' column'"
       >
-        <header class="flex items-center gap-2 px-0.5 pb-3">
+        <header class="flex items-center gap-2 px-1 pb-2 pt-0.5">
           <span
             class="h-2 w-2 shrink-0 rounded-full bg-current"
             [class]="inkClass()"
@@ -94,7 +99,7 @@ import { TASK_STATUS_INK } from '../../task-stage';
         </header>
 
         <div
-          class="-mx-1 flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-1 pb-1 pt-1"
+          class="-mx-1 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-1 pb-1 pt-1"
         >
           @for (task of tasks(); track task.id) {
             <ptah-task-card
@@ -207,6 +212,13 @@ export class TaskColumnComponent {
       this.status() === 'cancelled' &&
       this.tasks().length === 0 &&
       this.hidden() === 0,
+  );
+
+  /** Flex-item sizing: growing lane (min 240px) or a fixed, non-growing rail. */
+  protected readonly hostClass = computed(() =>
+    this.collapsed()
+      ? 'flex h-full min-h-0 flex-none'
+      : 'flex h-full min-h-0 min-w-[240px] flex-1 basis-0',
   );
 
   /**

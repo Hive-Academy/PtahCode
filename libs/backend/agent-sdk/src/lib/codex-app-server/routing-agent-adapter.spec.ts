@@ -145,6 +145,20 @@ describe('RoutingAgentAdapter', () => {
     expect(router.getPermissionLevel(tabId)).toBe('yolo');
     expect(router.getPermissionLevel('unknown-tab')).toBeUndefined();
   });
+  it('reports host shutdown recorded on the legacy SDK adapter', () => {
+    const legacy = adapter();
+    let shuttingDown = false;
+    Object.assign(legacy, { isHostShuttingDown: () => shuttingDown });
+    const router = new RoutingAgentAdapter(
+      { lookup: jest.fn() },
+      legacy,
+      adapter(),
+      { servingProviderId: jest.fn() },
+    );
+    expect(router.isHostShuttingDown()).toBe(false);
+    shuttingDown = true;
+    expect(router.isHostShuttingDown()).toBe(true);
+  });
   it('close the tab during a native open', async () => {
     const legacy = adapter();
     const native = adapter();

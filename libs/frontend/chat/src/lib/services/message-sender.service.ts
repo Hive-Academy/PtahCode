@@ -101,6 +101,7 @@ export function isCompactCommand(content: string): boolean {
  * `in_progress` transition on a session that never actually started).
  */
 export interface SendOutcome {
+  errorCode?: string;
   success: boolean;
   error?: string;
   /** Stop ended the operation; callers must not show delivery failure UI. */
@@ -638,11 +639,19 @@ export class MessageSenderService {
    * Validates content before sending, then checks if there's an existing session and routes accordingly.
    *
    * @param content - Message content
-   * @param options - Optional send options (files, images, effort)
+   * @param options - Optional send options (files, images, effort).
+   *   `commandCenterStatusContext` rides at the end of this send's prompt in a
+   *   `<system-reminder>` block on a Command Center tab; the bubble keeps the
+   *   bare text. A live session ignores a per-send `systemPrompt`, so the
+   *   prompt is the one channel that reaches every turn.
    */
   async send(
     content: string,
-    options?: SendMessageOptions & { ownerToken?: string; idleOnly?: boolean },
+    options?: SendMessageOptions & {
+      ownerToken?: string;
+      idleOnly?: boolean;
+      readonly commandCenterStatusContext?: string;
+    },
   ): Promise<SendOutcome> {
     if (this.isHeld(options))
       return { success: false, error: 'Message held by Command Center' };
@@ -700,7 +709,10 @@ export class MessageSenderService {
    */
   private async startNewConversation(
     content: string,
-    options?: SendMessageOptions & { ownerToken?: string },
+    options?: SendMessageOptions & {
+      ownerToken?: string;
+      readonly commandCenterStatusContext?: string;
+    },
   ): Promise<SendOutcome> {
     if (this.isHeld(options))
       return { success: false, error: 'Message held by Command Center' };
@@ -779,12 +791,18 @@ export class MessageSenderService {
       const ptahCliId = this.ptahCliState.selectedAgentId() ?? undefined;
       const effectiveModel = this.modelForTab(activeTab);
       const effectiveEffort = this.resolveEffort(effort, activeTab);
-      const systemPrompt = activeTab && commandCenterPersonaFor(activeTab);
+      const systemPrompt = activeTab
+        ? commandCenterPersonaFor(activeTab)
+        : undefined;
       const abortSignal = this.wireAbortDispatch(activeTabId);
       const result = await this.claudeRpcService.call(
         'chat:start',
         {
-          prompt: backendPrompt,
+          prompt: this.withCommandCenterStatus(
+            backendPrompt,
+            activeTab,
+            options?.commandCenterStatusContext,
+          ),
           tabId: activeTabId, // Frontend correlation ID
           name: autoName, // Send message-derived name to backend (not stale activeTab reference)
           ...(workspacePath ? { workspacePath } : {}),
@@ -900,7 +918,11 @@ export class MessageSenderService {
   private async continueConversation(
     content: string,
     sessionId: SessionId,
-    options?: SendMessageOptions & { ownerToken?: string; idleOnly?: boolean },
+    options?: SendMessageOptions & {
+      ownerToken?: string;
+      idleOnly?: boolean;
+      readonly commandCenterStatusContext?: string;
+    },
   ): Promise<SendOutcome> {
     if (this.isHeld(options))
       return { success: false, error: 'Message held by Command Center' };
@@ -956,6 +978,26 @@ export class MessageSenderService {
     });
   }
 
+  /**
+   * The backend prompt of a send, with this send's Command Center status
+   * context appended in a `<system-reminder>` block. The block goes last so a
+   * leading `/` still reads as a slash command, and the bubble strips it.
+   * Any literal reminder tag inside the context is defused so it cannot end
+   * the block early. Any other tab, or no context, gets the prompt unchanged.
+   */
+  private withCommandCenterStatus(
+    prompt: string,
+    tab: Parameters<typeof commandCenterPersonaFor>[0] | null | undefined,
+    statusContext: string | undefined,
+  ): string {
+    if (!tab || !commandCenterPersonaFor(tab)) return prompt;
+    const context = statusContext
+      ?.replace(/<(\/?)system-reminder>/gi, '<$1system_reminder>')
+      .trim();
+    if (!context) return prompt;
+    return `${prompt}\n\n<system-reminder>\n${context}\n</system-reminder>`;
+  }
+
   sendBudgetAdvisory(
     content: string,
     tabId: string,
@@ -983,6 +1025,7 @@ export class MessageSenderService {
           ownerToken?: string;
           idleOnly?: boolean;
           checkBudgetAdvisory?: () => Promise<boolean>;
+          readonly commandCenterStatusContext?: string;
         })
       | undefined,
     abortSignal: AbortSignal | undefined,
@@ -1121,11 +1164,17 @@ export class MessageSenderService {
       sentPromptId = userMessage.id;
       const effectiveModel = this.modelForTab(activeTab);
       const effectiveEffort = this.resolveEffort(effort, activeTab);
-      const systemPrompt = activeTab && commandCenterPersonaFor(activeTab);
+      const systemPrompt = activeTab
+        ? commandCenterPersonaFor(activeTab)
+        : undefined;
       const result = await this.claudeRpcService.call(
         'chat:continue',
         {
-          prompt: content,
+          prompt: this.withCommandCenterStatus(
+            content,
+            activeTab,
+            options?.commandCenterStatusContext,
+          ),
           sessionId,
           tabId: activeTabId, // For event routing
           clientMessageId: userMessage.id,
@@ -1159,12 +1208,16 @@ export class MessageSenderService {
         return { success: true, settled: true };
       }
 
-      if ((result.data?.errorCode ?? result.errorCode) === 'TURN_IN_FLIGHT') {
+      const errorCode = result.data?.errorCode ?? result.errorCode;
+      if (errorCode === 'TURN_IN_FLIGHT' || errorCode === 'HANDOFF_WORK_RUNNING') {
         this.withdrawRefusedPrompt(
           activeTabId,
           userMessage.id,
           previousTabStatus,
         );
+        if (errorCode === 'HANDOFF_WORK_RUNNING') {
+          return { success: false, errorCode, error: this.sendFailureMessage(result, 'Failed to continue chat') };
+        }
         return { success: false, turnInFlight: true };
       }
 

@@ -5,6 +5,7 @@ export * from './lib/services/main-connection-target';
 export * from './lib/services/codex-login';
 export * from './lib/services/codex-commands';
 export * from './lib/services/codex-sign-in.service';
+export * from './lib/services/cli-setup.service';
 export {
   SURFACE_FOCUS_ROUTER,
   focusRouterKindFor,

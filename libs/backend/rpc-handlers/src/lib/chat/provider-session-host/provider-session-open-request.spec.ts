@@ -103,6 +103,34 @@ describe('provider-session open requests', () => {
     expect(JSON.stringify(h.logger.info.mock.calls)).not.toContain(token);
   });
 
+  it('adds the profile API-key env read at build, and none without one', async () => {
+    const apiKeyEnv = jest.fn(async (profile: string) =>
+      profile === 'antigravity' ? { GEMINI_API_KEY: 'AIza-test' } : undefined,
+    );
+    const requests = createProviderSessionOpenRequests({
+      cliDetection: {
+        getDetection: async () =>
+          ({ installed: true, path: '/bin/agy' }) as CliDetectionResult,
+      },
+      readSavedPermissionLevel: () => 'auto-edit',
+      mcpServerRunning: () => false,
+      baseEnv: () => ({ PATH: '/bin' }),
+      apiKeyEnv,
+      logger: { debug: jest.fn(), info: jest.fn() },
+    });
+    const request = requests.request({ ...input, profile: 'antigravity' });
+    expect(apiKeyEnv).not.toHaveBeenCalled();
+    const open = await request.build({});
+    expect(apiKeyEnv).toHaveBeenCalledWith('antigravity');
+    expect(open.apiKeyEnv).toEqual({ GEMINI_API_KEY: 'AIza-test' });
+    // The key stays out of the inherited base env.
+    expect(open.baseEnv).toEqual({ PATH: '/bin' });
+
+    const grok = await requests.request(input).build({});
+    expect(grok).not.toHaveProperty('apiKeyEnv');
+    expect(await harness().requests.request(input).build({})).not.toHaveProperty('apiKeyEnv');
+  });
+
   it('uses the supplied permission without reading the saved level', async () => {
     const h = harness();
     const request = h.requests.request({ ...input, permission: 'ask' });
@@ -159,8 +187,9 @@ describe('provider-session open requests', () => {
     expect(request.ptahMcp).toBeUndefined();
     const open = await request.build({ mcpToken: token });
     expect(open.instructions).toBe(
-      ['Be Ptah.', providerSessionPtahMcpHint()].join('\n\n'),
+       ['Be Ptah.', providerSessionPtahMcpHint(undefined, undefined, 'apps')].join('\n\n'),
     );
+    expect(open.instructions).toContain('Prefer its ptah_* tools listed for this session over native tools');
     // Ptah first and authoritative; the apps profile scopes its URL.
     expect(open.mcp).toEqual([
       {
@@ -192,6 +221,8 @@ describe('provider-session open requests', () => {
     // Named as the agent exposes the tools (agy: `mcp_<server>_<tool>`).
     const hint = providerSessionPtahMcpHint('mcp_ptah_lane_');
     expect(hint).toContain('`mcp_ptah_lane_ptah_workspace_analyze`');
+    expect(hint).toContain('ptah_grep');
+    expect(hint).toContain('call it first');
     expect((await request.build({ mcpToken: token })).instructions).toBe(
       ['Be Ptah.', hint].join('\n\n'),
     );
@@ -234,7 +265,7 @@ describe('provider-session open requests', () => {
       providerSessionPtahMcpHint('mcp_ptah_lane_', 'ptah_lane'),
     );
     expect(open.instructions).toContain(
-      "Ptah's server for this session is `ptah_lane`",
+      "\n\nPtah's server for this session is `ptah_lane`",
     );
     expect(open.instructions).not.toContain('do not call its tools');
     expect(open.instructions).not.toContain('shared registration');

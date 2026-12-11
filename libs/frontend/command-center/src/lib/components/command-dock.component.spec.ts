@@ -1,117 +1,352 @@
-import { TestBed } from '@angular/core/testing';
-import { commandDockStyles, CommandDockComponent } from './command-dock.component';
+import { TestBed, type ComponentFixture } from '@angular/core/testing';
+import type { CommandVoiceOutputState } from '../model/command-center.store';
+import { NarrationDraft } from '../model/narration-draft';
+import {
+  commandDockStyles,
+  CommandDockComponent,
+  dockAlertOf,
+  resolveDockKeydown,
+  STATUS_SHORTCUT,
+  TYPE_SHORTCUT,
+  type DockKeyContext,
+} from './command-dock.component';
+import { orbStateOf, type OrbStateInput } from './command-orb-state';
 
 describe('CommandDockComponent', () => {
-  function render() {
-    TestBed.configureTestingModule({ imports: [CommandDockComponent] });
-    const fixture = TestBed.createComponent(CommandDockComponent);
-    fixture.componentRef.setInput('voiceState', 'idle');
-    fixture.componentRef.setInput('provider', { transcription: true, synthesis: true });
-    fixture.componentRef.setInput('sessionStatus', 'idle');
-    fixture.detectChanges();
-    return fixture;
+  let fixture: ComponentFixture<CommandDockComponent>;
+  const el = (): HTMLElement => fixture.nativeElement as HTMLElement;
+  const q = <T extends Element = HTMLElement>(selector: string) => el().querySelector(selector) as T | null;
+
+  function draftWith(text: string) {
+    const draft = new NarrationDraft();
+    if (text) draft.edit(text);
+    return draft.snapshot();
   }
 
-  it('places desktop regions on one row and keeps the approved responsive rows', () => {
-    const fixture = render();
-    const dock = fixture.nativeElement.querySelector('[data-dock-layout="responsive"]') as HTMLElement;
-    expect(dock).not.toBeNull();
-    expect(dock.getAttribute('role')).toBe('group');
-    expect(dock.querySelectorAll('ptah-command-voice-hud')).toHaveLength(1);
-    expect(dock.querySelectorAll('ptah-command-session-controls')).toHaveLength(1);
-    expect(dock.querySelector('.session-support')).not.toBeNull();
-    expect(dock.querySelector('.command-entry .session-support')).toBeNull();
-    expect(dock.classList.contains('p-2')).toBe(true);
-    expect(dock.querySelector('.voice-identity button')?.classList.contains('h-10')).toBe(true);
-    expect(dock.querySelector('.session-support')?.classList.contains('text-[11px]')).toBe(true);
-    const styles = commandDockStyles;
-    const [desktop, narrowAndMobile] = styles.split('@container (max-width: 1100px)');
-    const [narrow, mobileAndMotion] = narrowAndMobile.split('@container (max-width: 720px)');
-    const [mobile] = mobileAndMotion.split('@media (prefers-reduced-motion: reduce)');
-
-    expect(desktop).toContain('gap: 4px 8px');
-    expect(desktop).toContain('.voice-identity { grid-row: 1; grid-column: 1;');
-    expect(desktop).toContain('.voice-actions { grid-row: 1; grid-column: 2;');
-    expect(desktop).toContain('.command-entry { grid-row: 1; grid-column: 3;');
-    expect(desktop).toContain('.session-actions > button:first-child { grid-row: 1; grid-column: 4;');
-    expect(desktop).toContain('.session-new { grid-row: 1; grid-column: 5;');
-    expect(desktop).toContain('.session-support { grid-column: 1 / -1; grid-row: 2;');
-    expect(desktop).toContain('.voice-recovery { grid-column: 1 / -1; grid-row: 3;');
-
-    expect(narrow).toContain('.voice-identity { grid-row: 1; grid-column: 1 / -1;');
-    expect(narrow).toContain('.voice-actions { grid-row: 2; grid-column: 1;');
-    expect(narrow).toContain('.session-actions > button:first-child { grid-row: 2; grid-column: 2;');
-    expect(narrow).toContain('.session-new { grid-row: 2; grid-column: 3;');
-    expect(narrow).toContain('.command-entry { grid-row: 3; grid-column: 1 / -1;');
-    expect(narrow).toContain('.session-support { grid-row: 4;');
-    expect(narrow).toContain('.voice-recovery { grid-row: 5;');
-
-    expect(mobile).toContain('.command-dock { grid-template-columns: minmax(0, 1fr) auto;');
-    expect(mobile).toContain('.session-new { grid-row: 4; grid-column: 1 / -1; width: 100%;');
-    expect(mobile).toContain('.command-entry { grid-row: 3;');
-    expect(mobile).toContain('.session-support { grid-row: 5;');
-    expect(mobile).toContain('.voice-recovery { grid-row: 6;');
-  });
-
-  it('forwards Start new, Status, send and all voice outputs', () => {
-    const fixture = render();
+  function render(inputs: Record<string, unknown> = {}): string[] {
+    TestBed.configureTestingModule({ imports: [CommandDockComponent] });
+    fixture = TestBed.createComponent(CommandDockComponent);
+    const defaults: Record<string, unknown> = {
+      micMode: 'tap',
+      micState: 'idle',
+      voiceOutputState: 'silent',
+      draft: draftWith(''),
+      provider: { transcription: true, synthesis: true, stt: null, tts: null },
+      sessionStatus: 'idle',
+    };
+    for (const [name, value] of Object.entries({ ...defaults, ...inputs }))
+      fixture.componentRef.setInput(name, value);
+    const events: string[] = [];
     const dock = fixture.componentInstance;
-    const newSession = jest.fn();
-    const status = jest.fn();
-    const submit = jest.fn();
-    const start = jest.fn();
-    const stop = jest.fn();
-    const mute = jest.fn();
-    const interrupt = jest.fn();
-    const settings = jest.fn();
-    dock.newSession.subscribe(newSession);
-    dock.requestStatus.subscribe(status);
-    dock.commandSubmit.subscribe(submit);
-    dock.start.subscribe(start);
-    dock.stop.subscribe(stop);
-    dock.toggleMute.subscribe(mute);
-    dock.interrupt.subscribe(interrupt);
-    dock.openVoiceSettings.subscribe(settings);
-    const root = fixture.nativeElement as HTMLElement;
-    root.querySelector<HTMLButtonElement>('.session-new')?.click();
-    [...root.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Status')?.click();
-    root.querySelector<HTMLButtonElement>('[aria-label="Start voice"]')?.click();
-    expect(newSession).toHaveBeenCalledTimes(1);
-    expect(status).toHaveBeenCalledTimes(1);
-    expect(start).toHaveBeenCalledTimes(1);
-    fixture.componentRef.setInput('voiceState', 'speaking');
+    for (const name of ['start', 'finish', 'pauseListening', 'openVoiceSettings', 'goToRequest', 'retrySend',
+      'requestStatus', 'newSession', 'cancelDraft', 'submitDraft', 'stopWork', 'pttStart', 'pttEnd'] as const)
+      dock[name].subscribe(() => events.push(name));
+    dock.modeChange.subscribe((mode) => events.push(`mode:${mode}`));
     fixture.detectChanges();
-    [...root.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Mute')?.click();
-    [...root.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Stop')?.click();
-    [...root.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Interrupt speech')?.click();
-    expect(mute).toHaveBeenCalledTimes(1);
-    expect(stop).toHaveBeenCalledTimes(1);
-    expect(interrupt).toHaveBeenCalledTimes(1);
-    fixture.componentRef.setInput('voiceError', { kind: 'mic-denied', message: 'Microphone permission was denied.' });
-    fixture.detectChanges();
-    [...root.querySelectorAll('button')].find(button => button.textContent?.includes('Open Voice settings'))?.click();
-    expect(settings).toHaveBeenCalledTimes(1);
-    const input = root.querySelector('#command-text') as HTMLInputElement;
-    input.value = '  Check status  ';
-    input.dispatchEvent(new Event('input'));
-    fixture.detectChanges();
-    (root.querySelector('form') as HTMLFormElement).dispatchEvent(new Event('submit', { cancelable: true }));
-    expect(submit).toHaveBeenCalledWith('Check status');
-    expect(input.value).toBe('  Check status  ');
-    dock.clearDraft('Check status');
-    fixture.detectChanges();
-    expect(root.querySelector<HTMLInputElement>('#command-text')?.value).toBe('');
+    return events;
+  }
+
+  afterEach(() => fixture?.destroy());
+
+  it('is a labelled group: corner buttons first, then the orb, the status line, voice output and work', () => {
+    render();
+    const dock = q('[data-dock-layout="voice-first"]') as HTMLElement;
+    expect(dock.getAttribute('role')).toBe('group');
+    expect(dock.getAttribute('aria-label')).toBe('Command dock');
+    const order = [...dock.querySelectorAll('[data-testid="dock-type"], [data-testid="dock-status-request"], [data-testid="orb-button"], [data-testid="dock-status"], ptah-command-voice-output-controls, ptah-command-session-controls, ptah-command-draft-composer')]
+      .map((node) => node.getAttribute('data-testid') ?? node.tagName.toLowerCase());
+    expect(order).toEqual(['dock-type', 'dock-status-request', 'orb-button', 'dock-status',
+      'ptah-command-voice-output-controls', 'ptah-command-session-controls', 'ptah-command-draft-composer']);
   });
 
-  it('shows a waveform and numeric speaker meter only while speaking', () => {
-    const fixture = render();
-    const root = fixture.nativeElement as HTMLElement;
-    expect(root.querySelector('[data-dock-waveform]')).toBeNull();
-    expect(root.querySelector('[role="meter"][aria-label="Speaker"]')).toBeNull();
-    fixture.componentRef.setInput('voiceState', 'speaking');
-    fixture.componentRef.setInput('outputLevel', 0.42);
+  it('has one polite status line that names the state and describes the draft field', () => {
+    render();
+    const status = q('[data-testid="dock-status"]') as HTMLElement;
+    expect(status.getAttribute('role')).toBe('status');
+    expect(status.getAttribute('aria-live')).toBe('polite');
+    expect(status.textContent).toMatch(/Ready\s+Tap or (Ctrl|Cmd)\+Shift\+Space to talk/);
+    expect(q('textarea')?.getAttribute('aria-describedby')).toBe(status.id);
+    expect(el().querySelectorAll('[aria-live="polite"]').length).toBe(1);
+  });
+
+  it('derives the orb state internally and shows working satellites from `agents`', () => {
+    render({ sessionStatus: 'running', turnAbortable: true, runningAgents: 3, agents: 3 });
+    expect(q('[data-testid="voice-orb"]')?.getAttribute('data-state')).toBe('working');
+    expect(el().querySelectorAll('[data-testid="orb-satellite"]').length).toBe(3);
+    expect(q('[data-testid="dock-status"]')?.textContent).toContain('3 agents. Tap to add a follow-up');
+  });
+
+  it('routes an orb tap by state: start, finish, pause listening, open settings', () => {
+    let events = render();
+    q<HTMLButtonElement>('[data-testid="orb-button"]')?.click();
+    expect(events).toEqual(['start']);
+    fixture.destroy(); TestBed.resetTestingModule();
+    events = render({ micState: 'narrating' });
+    q<HTMLButtonElement>('[data-testid="orb-button"]')?.click();
+    expect(events).toEqual(['finish']);
+    fixture.destroy(); TestBed.resetTestingModule();
+    events = render({ micMode: 'hands-free', micState: 'hands-free-listening' });
+    q<HTMLButtonElement>('[data-testid="orb-button"]')?.click();
+    expect(events).toEqual(['pauseListening']);
+    fixture.destroy(); TestBed.resetTestingModule();
+    events = render({ provider: { transcription: false, synthesis: true } });
+    q<HTMLButtonElement>('[data-testid="orb-button"]')?.click();
+    expect(events).toEqual(['openVoiceSettings']);
+  });
+
+  it('a tap while work runs dictates a follow-up and never stops work', () => {
+    const events = render({ sessionStatus: 'running', turnAbortable: true });
+    q<HTMLButtonElement>('[data-testid="orb-button"]')?.click();
+    expect(events).toEqual(['start']);
+  });
+
+  it('corner buttons ask for status and start a new session, with shortcuts in the tooltip', () => {
+    const events = render();
+    const status = q<HTMLButtonElement>('[data-testid="dock-status-request"]') as HTMLButtonElement;
+    expect(status.getAttribute('aria-keyshortcuts')).toBe(STATUS_SHORTCUT.aria);
+    expect(status.getAttribute('aria-label')).toContain(STATUS_SHORTCUT.label);
+    status.click();
+    q<HTMLButtonElement>('[data-testid="dock-new-session"]')?.click();
+    expect(events).toEqual(['requestStatus', 'newSession']);
+  });
+
+  it('shows the mic mode as a pressed toggle group and reports a change', () => {
+    const events = render();
+    const group = q('[role="group"][aria-label="Microphone mode"]') as HTMLElement;
+    const tap = group.querySelector('[data-mic-mode-option="tap"]') as HTMLButtonElement;
+    const ptt = group.querySelector('[data-mic-mode-option="ptt"]') as HTMLButtonElement;
+    expect(tap.getAttribute('aria-pressed')).toBe('true');
+    expect(ptt.getAttribute('aria-pressed')).toBe('false');
+    ptt.click();
+    expect(events).toEqual(['mode:ptt']);
+  });
+
+  it('typing starts collapsed; the keyboard button opens and focuses the field', async () => {
+    render();
+    const type = q<HTMLButtonElement>('[data-testid="dock-type"]') as HTMLButtonElement;
+    const zone = q('[data-testid="draft-composer"]') as HTMLElement;
+    expect(zone.hidden).toBe(true);
+    expect(type.getAttribute('aria-expanded')).toBe('false');
+    expect(type.getAttribute('aria-controls')).toBe(zone.id);
+    expect(type.getAttribute('aria-keyshortcuts')).toBe(TYPE_SHORTCUT.aria);
+    type.click();
     fixture.detectChanges();
-    expect(root.querySelector('[data-dock-waveform]')).not.toBeNull();
-    expect(root.querySelector('[role="meter"][aria-label="Speaker"]')?.getAttribute('aria-valuenow')).toBe('42');
+    await fixture.whenStable();
+    expect(zone.hidden).toBe(false);
+    expect(type.getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(q('textarea'));
+  });
+
+  it('Esc in the open field collapses it, keeps the draft and returns focus to the keyboard button', async () => {
+    render({ draft: draftWith('keep me') });
+    fixture.componentInstance.openTyping();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    q('textarea')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    fixture.detectChanges();
+    expect(fixture.componentInstance.typing()).toBe(false);
+    expect(document.activeElement).toBe(q('[data-testid="dock-type"]'));
+    expect(q('[data-testid="dock-type-dot"]')).not.toBeNull();
+    expect(q('[data-testid="draft-preview"]')?.textContent).toBe('keep me');
+  });
+
+  it('a collapsed draft shows a row whose Send is the only filled button', () => {
+    const events = render({ draft: draftWith('hello') });
+    const visiblePrimary = [...el().querySelectorAll('.btn-primary')].filter((button) => !button.closest('[hidden]'));
+    expect(visiblePrimary.map((button) => button.getAttribute('data-testid'))).toEqual(['draft-row-send']);
+    expect(q('[data-testid="dock-status"]')?.textContent).toContain('Draft ready');
+    q<HTMLButtonElement>('[data-testid="draft-row-send"]')?.click();
+    q<HTMLButtonElement>('[data-testid="draft-discard"]')?.click();
+    expect(events).toEqual(['submitDraft', 'cancelDraft']);
+  });
+
+  it('focusDraft opens the field (failed or refused send)', async () => {
+    render({ draft: draftWith('x') });
+    fixture.componentInstance.focusDraft();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(document.activeElement).toBe(q('textarea'));
+  });
+
+  it('shows Pause/Skip/Mute only while Ptah speaks and Stop work only while work runs', () => {
+    render();
+    expect(q('[data-output-mute]')).toBeNull();
+    expect(q('[data-testid="work-stop"]')).toBeNull();
+    fixture.componentRef.setInput('voiceOutputState', 'speaking');
+    fixture.componentRef.setInput('turnAbortable', true);
+    fixture.detectChanges();
+    expect(q('[data-output-mute]')).not.toBeNull();
+    expect(q('[data-testid="work-stop"]')).not.toBeNull();
+  });
+
+  it('shows one alert row with its recovery action', () => {
+    const events = render({ sendError: 'failed' });
+    const alert = q('[data-testid="dock-alert"]') as HTMLElement;
+    expect(alert.textContent).toContain("Couldn't send your draft");
+    const action = alert.querySelector('[data-testid="dock-alert-action"]') as HTMLButtonElement;
+    // An outlined button, so the action never reads as plain bold text (VR-08).
+    expect(action.classList).toContain('btn-outline');
+    action.click();
+    expect(events).toEqual(['retrySend']);
+  });
+
+  it('keeps the work column clear of the corner icon group and voice controls on one row (VR-06, VR-07)', () => {
+    expect(commandDockStyles).toContain('minmax(min-content, 1fr)');
+    expect(commandDockStyles).toMatch(/\.dock-side \{[^}]*padding-block: 36px/);
+    render();
+    fixture.componentRef.setInput('voiceOutputState', 'speaking');
+    fixture.detectChanges();
+    const group = q('.voice-output') as HTMLElement;
+    expect(group.classList).toContain('flex-nowrap');
+    expect(group.classList).not.toContain('flex-wrap');
+  });
+
+  it('keeps the voice-first container layout and reduced-motion rule', () => {
+    expect(commandDockStyles).toContain('container: command-dock / inline-size');
+    expect(commandDockStyles).toContain('@container command-dock (max-width: 560px)');
+    expect(commandDockStyles).toContain('prefers-reduced-motion');
+  });
+
+  it('an orb key action is emitted by the dock as the matching orb tap output', () => {
+    const events = render();
+    const dock = fixture.componentInstance;
+    for (const action of ['start', 'finish', 'pauseListening', 'openVoiceSettings', 'goToRequest', 'retrySend'] as const)
+      dock.runOrbAction(action);
+    dock.runOrbAction(null);
+    dock.runOrbAction('hold');
+    expect(events).toEqual(['start', 'finish', 'pauseListening', 'openVoiceSettings', 'goToRequest', 'retrySend']);
+  });
+});
+
+describe('dockAlertOf', () => {
+  const ready = { transcription: true, synthesis: true };
+  it('picks send failure, a waiting request, mic errors, then a missing provider', () => {
+    expect(dockAlertOf(null, ready, null)).toBeNull();
+    expect(dockAlertOf(null, ready, 'question')?.action).toBe('goToRequest');
+    expect(dockAlertOf({ kind: 'mic-denied', message: 'Blocked.' }, ready, null)?.action).toBe('openVoiceSettings');
+    expect(dockAlertOf({ kind: 'worklet', message: 'x' }, ready, null)?.action).toBe('retryMic');
+    expect(dockAlertOf({ kind: 'tts', message: 'x' }, ready, null)).toBeNull();
+    expect(dockAlertOf(null, { transcription: true, synthesis: false }, null)?.actionLabel).toBe('Open Voice settings');
+  });
+});
+
+describe('resolveDockKeydown', () => {
+  const host = document.createElement('div');
+  const dockEl = document.createElement('div');
+  dockEl.className = 'command-dock';
+  dockEl.setAttribute('role', 'group');
+  const field = document.createElement('textarea');
+  const button = document.createElement('button');
+  const region = document.createElement('div');
+  region.className = 'stage';
+  region.setAttribute('tabindex', '0');
+  host.append(dockEl, field, button, region);
+  document.body.append(host);
+  afterAll(() => host.remove());
+
+  function key(
+    target: Element,
+    init: KeyboardEventInit & { keyCode?: number },
+    ctx: Partial<Omit<DockKeyContext, 'host'>> = {},
+    orb: Partial<OrbStateInput> = {},
+  ) {
+    const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+    if (init.keyCode !== undefined) Object.defineProperty(event, 'keyCode', { value: init.keyCode });
+    Object.defineProperty(event, 'target', { value: target });
+    const micMode = ctx.micMode ?? 'tap';
+    const micState = ctx.micState ?? 'idle';
+    const voiceOutputState = ctx.voiceOutputState ?? ('silent' as CommandVoiceOutputState);
+    // The orb action the dock would derive for the same inputs (what a tap does).
+    const orbAction = orbStateOf({
+      micMode, micState, voiceOutputState, sessionStatus: 'idle', draftText: '', pendingClips: 0,
+      answersQuestion: false, sendError: null, voiceError: null,
+      provider: { transcription: true, synthesis: true }, followUp: false, agents: 0, ...orb,
+    }).action;
+    return resolveDockKeydown(event, { micMode, micState, voiceOutputState, hasDraft: false, host, orbAction, ...ctx });
+  }
+  const narrate = { key: ' ', code: 'Space', ctrlKey: true, shiftKey: true };
+
+  it('maps Ctrl/Cmd+Shift+Space per mode, also while typing', () => {
+    expect(key(field, narrate)).toBe('start');
+    expect(key(field, { ...narrate, ctrlKey: false, metaKey: true })).toBe('start');
+    expect(key(field, narrate, { micState: 'narrating' })).toBe('finish');
+    expect(key(field, narrate, { micState: 'narration-paused' })).toBe('finish');
+    expect(key(field, narrate, { micMode: 'ptt' })).toBe('pttStart');
+    expect(key(field, narrate, { micMode: 'hands-free', micState: 'hands-free-listening' })).toBe('pauseListening');
+    expect(key(field, narrate, { micMode: 'hands-free', micState: 'hands-free-paused' })).toBe('start');
+    // PtahReview 4813966830: a hands-free send keeps the mic open, so the shortcut pauses it.
+    expect(key(field, narrate, { micMode: 'hands-free', micState: 'sending' })).toBe('pauseListening');
+    expect(key(field, { ...narrate, repeat: true })).toBeNull();
+    expect(key(field, { ...narrate, isComposing: true })).toBeNull();
+  });
+
+  it('Ctrl/Cmd+Shift+Space does exactly what tapping the orb does in every orb state (DH-02)', () => {
+    for (const micMode of ['tap', 'ptt', 'hands-free'] as const) {
+      const talk = micMode === 'ptt' ? 'pttStart' : 'start';
+      expect(key(field, narrate, { micMode }, { answersQuestion: true })).toBe('goToRequest');
+      expect(key(field, narrate, { micMode }, { sendError: 'approval' })).toBe('goToRequest');
+      expect(key(field, narrate, { micMode }, { provider: { transcription: false, synthesis: true } }))
+        .toBe('openVoiceSettings');
+      expect(key(field, narrate, { micMode }, { voiceError: { kind: 'mic-denied', message: 'x' } }))
+        .toBe('openVoiceSettings');
+      expect(key(field, narrate, { micMode }, { sendError: 'failed' })).toBe('retrySend');
+      expect(key(field, narrate, { micMode }, { pendingClips: 1 })).toBeNull();
+      expect(key(field, narrate, { micMode }, { sessionStatus: 'running' })).toBe(talk);
+    }
+    expect(key(field, narrate, { micMode: 'ptt', micState: 'ptt-held' })).toBeNull();
+    expect(key(field, narrate, { micMode: 'ptt' }, { voiceError: { kind: 'worklet', message: 'x' } })).toBe('start');
+    expect(key(field, narrate, { orbAction: null })).toBeNull();
+  });
+
+
+  it('holds plain Space to talk only on the page or dock background', () => {
+    const space = { key: ' ', code: 'Space' };
+    expect(key(host, space, { micMode: 'ptt' })).toBe('pttStart');
+    expect(key(dockEl, space, { micMode: 'ptt' })).toBe('pttStart');
+    expect(key(field, space, { micMode: 'ptt' })).toBeNull();
+    expect(key(button, space, { micMode: 'ptt' })).toBeNull();
+    expect(key(region, space, { micMode: 'ptt' })).toBeNull();
+    expect(key(host, { ...space, repeat: true }, { micMode: 'ptt' })).toBeNull();
+    expect(key(host, space)).toBeNull();
+  });
+
+  it('finishes on Enter only from the background while capturing, never during IME', () => {
+    const enter = { key: 'Enter', code: 'Enter' };
+    expect(key(host, enter, { micState: 'narrating' })).toBe('finish');
+    expect(key(button, enter, { micState: 'narrating' })).toBeNull();
+    expect(key(region, enter, { micState: 'narrating' })).toBeNull();
+    expect(key(host, enter)).toBeNull();
+    expect(key(host, { ...enter, keyCode: 229 }, { micState: 'narrating' })).toBeNull();
+  });
+
+  it('cancels with Escape while capturing and never discards an idle typed draft', () => {
+    const esc = { key: 'Escape', code: 'Escape' };
+    expect(key(field, esc, { micState: 'narrating' })).toBe('cancelDraft');
+    expect(key(field, esc, { micState: 'ptt-held', micMode: 'ptt' })).toBe('cancelDraft');
+    expect(key(field, esc, { micMode: 'hands-free', micState: 'hands-free-listening', hasDraft: true })).toBe('cancelDraft');
+    expect(key(field, esc, { micMode: 'hands-free', micState: 'hands-free-listening' })).toBeNull();
+    expect(key(field, esc, { hasDraft: true })).toBeNull();
+    expect(key(field, esc, { micState: 'sending' })).toBeNull();
+  });
+
+  it('controls only Ptah voice with Ctrl/Cmd+Shift+. / S / M and has no Stop work shortcut', () => {
+    const mod = { ctrlKey: true, shiftKey: true };
+    expect(key(field, { ...mod, key: '>', code: 'Period' }, { voiceOutputState: 'speaking' })).toBe('togglePause');
+    expect(key(field, { ...mod, key: 'S', code: 'KeyS' }, { voiceOutputState: 'held' })).toBe('skip');
+    expect(key(field, { ...mod, key: 'S', code: 'KeyS' })).toBeNull();
+    expect(key(field, { ...mod, key: 'M', code: 'KeyM' })).toBe('toggleMute');
+    const all = ['KeyA', 'KeyX', 'Backspace', 'Delete', 'Escape', 'KeyQ', 'Period', 'KeyS', 'KeyM', 'Space']
+      .map((code) => key(field, { ...mod, code, key: code }, { voiceOutputState: 'speaking', micState: 'narrating' }));
+    expect(all).not.toContain('stopWork');
+  });
+
+  it('opens the typing field with Ctrl/Cmd+Shift+T and asks for status with Ctrl/Cmd+Shift+A (D37)', () => {
+    const mod = { ctrlKey: true, shiftKey: true };
+    expect(key(field, { ...mod, key: 'T', code: 'KeyT' })).toBe('openTyping');
+    expect(key(host, { ...mod, metaKey: true, ctrlKey: false, key: 'T', code: 'KeyT' })).toBe('openTyping');
+    expect(key(field, { ...mod, key: 'A', code: 'KeyA' })).toBe('requestStatus');
+    expect(key(field, { ...mod, key: 'A', code: 'KeyA', repeat: true })).toBeNull();
+    expect(key(field, { ctrlKey: true, key: 't', code: 'KeyT' })).toBeNull();
+    expect(key(field, { ...mod, key: 'I', code: 'KeyI' })).toBeNull();
   });
 });

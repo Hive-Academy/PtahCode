@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { fakeProviderEnvResolver } from '../auth/testing/fake-provider-env-resolver';
 
 import type { AISessionConfig, AuthEnv } from '@ptah-extension/shared';
 import { SdkQueryOptionsBuilder } from './sdk-query-options-builder';
@@ -39,7 +40,7 @@ function makeBuilder(): SdkQueryOptionsBuilder {
     },
     hooks,
     hooks,
-    {} as AuthEnv,
+    fakeProviderEnvResolver({} as AuthEnv),
     {
       resolveModelId: jest.fn((model: string) => model),
       hasCachedModels: jest.fn(),

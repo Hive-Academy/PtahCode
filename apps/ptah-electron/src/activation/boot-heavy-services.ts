@@ -8,6 +8,7 @@ import {
 } from '@ptah-extension/platform-core';
 import {
   TOKENS,
+  rememberRemovedTaskWorktree,
   type BackgroundWorkAdmission,
   type Logger,
 } from '@ptah-extension/vscode-core';
@@ -35,6 +36,7 @@ import { startReviewWorker } from './review-worker.activation';
 import { startTaskEndHook } from './task-end-hook.activation';
 import { startSearchWorkerAfterMigrations } from './search-worker-prestart';
 import { startWalCheckpointsAfterMigrations } from './wal-checkpoint-start';
+import { startUsageImportAfterMigrations } from './usage-import-start';
 import { startTableSizeReportAfterMigrations } from './table-size-report-start';
 import { REVIEW_CORE_TOKENS } from '@ptah-extension/review-core';
 import { TASK_END_TOKENS } from '@ptah-extension/task-end-hook';
@@ -287,6 +289,13 @@ export function createHeavyServicesBooter(
     if (thoth.sqliteConnection?.isOpen) {
       refs.walCheckpointScheduler = startWalCheckpointsAfterMigrations(container);
     }
+    // Background usage import in its own utility process (TASK_2026_2422). It
+    // writes sessions.sqlite, not ptah.sqlite, so it is not gated on the
+    // connection above; it waits for the session store itself plus a 20 s
+    // delay. Once per app: later workspace boots keep the first handle.
+    if (refs.usageImportWorker === null && !signal.aborted) {
+      refs.usageImportWorker = startUsageImportAfterMigrations(container, signal);
+    }
     coordinator.setPhase('harness', 'Syncing skills and agents');
     refs.memoryCurator = thoth.memoryCurator;
     refs.memoryTrigger = thoth.memoryTrigger;
@@ -519,6 +528,7 @@ export function createHeavyServicesBooter(
           logger,
           workspaceWatcher,
           (path) => {
+            rememberRemovedTaskWorktree(path);
             const cleanup = organization?.clearRemovedWorktree?.(path);
             if (cleanup && 'error' in cleanup) logger.warn('[GitWatcher] Worktree removed but session link cleanup failed', { error: cleanup.error.message });
           },
@@ -545,7 +555,7 @@ export function createHeavyServicesBooter(
         if (pool instanceof GitRootWatcherPool) {
           pool.attach({
             createWatcher: () =>
-              new GitWatcherService(gitInfoSvc, logger, workspaceWatcher),
+              new GitWatcherService(gitInfoSvc, logger, workspaceWatcher, rememberRemovedTaskWorktree),
             broadcast,
             primaryRoot: () => watcher.watchedRoot(),
           });

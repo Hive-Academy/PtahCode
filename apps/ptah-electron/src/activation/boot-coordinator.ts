@@ -183,6 +183,15 @@ export interface BootRefs extends ThothRuntimeRefs {
    * {@link cliRegistry}; `null` when it was never registered or resolved.
    */
   hostRouting: { dispose: () => void } | null;
+  /**
+   * `CLI_AGENT_RUNTIME_TOKENS.CLI_INSTALL_RUNNER` (TASK_2026_2421).
+   * `terminateAll()` is synchronous: it kills every running native installer
+   * tree (detached POSIX groups outlive the app otherwise) and writes nothing.
+   * Captured eagerly for the same reason as {@link cliRegistry}, and earlier
+   * than the other handles: before the RPC surface that exposes
+   * `agent:installCli` is registered (`captureCliInstallRunner`).
+   */
+  cliInstallRunner: { terminateAll: () => void } | null;
   /** Per-workspace isolated provider-proxy pool; shutdown-wide backstop. */
   providerProxyPool: { disposeAll: () => Promise<void> } | null;
   /**
@@ -217,6 +226,14 @@ export interface BootRefs extends ThothRuntimeRefs {
    * writes nothing. Captured pre-window; resolving forks nothing.
    */
   searchWorker: { dispose: () => Promise<void> } | null;
+  /**
+   * The background usage import handle from `startUsageImportAfterMigrations`
+   * (TASK_2026_2422). `dispose()` cancels a pending start, posts `shutdown` to
+   * the import `utilityProcess` and settles once it has exited (bounded at
+   * 2 s, then killed). The worker writes `sessions.sqlite`, so the chain awaits
+   * this before `SQLite close`. Null when no session store is registered.
+   */
+  usageImportWorker: { dispose: () => Promise<void> } | null;
   /**
    * `TOKENS.TREE_SITTER_PARSER_SERVICE`, the instance phase 2 already built
    * (its registration resolves it). `dispose()` stops the tree-sitter
@@ -260,11 +277,13 @@ export function createEmptyBootRefs(): BootRefs {
     sessionSpawner: null,
     chatSessions: null,
     hostRouting: null,
+    cliInstallRunner: null,
     providerProxyPool: null,
     integrityService: null,
     walCheckpointScheduler: null,
     workspaceWatcher: null,
     searchWorker: null,
+    usageImportWorker: null,
     treeSitterParser: null,
     resolvedStateStorage: null,
   };

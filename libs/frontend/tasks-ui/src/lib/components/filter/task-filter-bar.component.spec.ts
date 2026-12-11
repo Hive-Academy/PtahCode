@@ -26,6 +26,7 @@ describe('TaskFilterBarComponent', () => {
       readonly knownExecutors?: readonly string[];
       readonly matchedCount?: number;
       readonly totalIndexed?: number;
+      readonly archivedCount?: number;
     } = {},
   ) {
     const fixture = TestBed.createComponent(TaskFilterBarComponent);
@@ -42,6 +43,9 @@ describe('TaskFilterBarComponent', () => {
     fixture.componentRef.setInput('estimateBuckets', BUCKETS);
     fixture.componentRef.setInput('matchedCount', options.matchedCount ?? 23);
     fixture.componentRef.setInput('totalIndexed', options.totalIndexed ?? 181);
+    if (options.archivedCount !== undefined) {
+      fixture.componentRef.setInput('archivedCount', options.archivedCount);
+    }
     fixture.detectChanges();
 
     const emitted: TaskFilterSpec[] = [];
@@ -462,6 +466,55 @@ describe('TaskFilterBarComponent', () => {
 
       (chip?.querySelector('button') as HTMLButtonElement).click();
       expect(emitted[0].labels).toEqual([]);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Show archived (TASK_2026_2412 0e.7, F10)
+  // -------------------------------------------------------------------------
+  describe('show archived toggle', () => {
+    it('is unchecked by default and advertises the hidden archived count when off', () => {
+      const { host, emitted } = render({}, { archivedCount: 7 });
+      const box = at(host, 'task-filter-archived') as HTMLInputElement;
+      const count = at(host, 'task-filter-archived-count');
+
+      expect(box).not.toBeNull();
+      expect(box.checked).toBe(false);
+      expect(box.closest('label')?.getAttribute('title')).toBe(
+        'Show tasks retired in Review stale tasks. They stay hidden by default.',
+      );
+      expect(count?.textContent?.trim()).toBe('(7)');
+
+      box.checked = true;
+      box.dispatchEvent(new Event('change'));
+      expect(emitted).toHaveLength(1);
+      expect(emitted[0].showArchived).toBe(true);
+    });
+
+    it('hides the archived count when zero or while showArchived is on', () => {
+      expect(
+        at(render({}, { archivedCount: 0 }).host, 'task-filter-archived-count'),
+      ).toBeNull();
+      expect(
+        at(
+          render({ showArchived: true }, { archivedCount: 7 }).host,
+          'task-filter-archived-count',
+        ),
+      ).toBeNull();
+    });
+
+    it('treats showArchived as active so Clear resets it and renders a removable chip', () => {
+      const { host, emitted } = render({ showArchived: true });
+      const clear = at(host, 'task-filter-clear') as HTMLButtonElement;
+      expect(clear.disabled).toBe(false);
+
+      const chip = at(host, 'task-filter-chips')?.querySelector('li');
+      expect(chip?.textContent).toContain('archived');
+      (chip?.querySelector('button') as HTMLButtonElement).click();
+      expect(emitted[0].showArchived).toBe(false);
+
+      clear.click();
+      expect(emitted[1]).toEqual(EMPTY_TASK_FILTER);
     });
   });
 });

@@ -33,6 +33,7 @@ import {
   getProviderBaseUrl,
   OLLAMA_CLOUD_DIRECT_BASE_URL,
 } from '@ptah-extension/shared';
+import type { AuthEnv } from '@ptah-extension/shared';
 
 @injectable()
 export class LocalNativeStrategy implements IAuthStrategy {
@@ -56,7 +57,7 @@ export class LocalNativeStrategy implements IAuthStrategy {
   ) {}
 
   async configure(context: AuthConfigureContext): Promise<AuthConfigureResult> {
-    const { providerId, authEnv } = context;
+    const { providerId } = context;
 
     this.logger.info(
       `[${this.name}] Configuring Ollama provider: ${providerId} (Anthropic-native)`,
@@ -70,7 +71,7 @@ export class LocalNativeStrategy implements IAuthStrategy {
         (await this.authSecrets.getProviderKey('ollama-cloud')) ?? ''
       ).trim();
       if (apiKey.length > 0) {
-        return this.configureCloudDirect(apiKey, authEnv);
+        return this.configureCloudDirect(apiKey);
       }
     }
 
@@ -138,10 +139,14 @@ export class LocalNativeStrategy implements IAuthStrategy {
         }`,
       );
     }
-    authEnv.ANTHROPIC_BASE_URL = baseUrl;
-    authEnv.ANTHROPIC_AUTH_TOKEN = OLLAMA_AUTH_TOKEN_PLACEHOLDER;
-    process.env['ANTHROPIC_BASE_URL'] = baseUrl;
-    process.env['ANTHROPIC_AUTH_TOKEN'] = OLLAMA_AUTH_TOKEN_PLACEHOLDER;
+    // The placeholder pair used to be written globally as well (GitHub issue
+    // #1715). The token is not a secret — the local daemon ignores it — but
+    // the pair still routed every unrelated child of this host at the Ollama
+    // daemon, and overwrote whatever the user had exported themselves.
+    const resolved: Readonly<AuthEnv> = {
+      ANTHROPIC_BASE_URL: baseUrl,
+      ANTHROPIC_AUTH_TOKEN: OLLAMA_AUTH_TOKEN_PLACEHOLDER,
+    };
     this.providerModels.switchActiveProvider(providerId);
     if (providerId === 'ollama-cloud') {
       this.providerModels.registerDynamicFetcher(providerId, () =>
@@ -192,6 +197,7 @@ export class LocalNativeStrategy implements IAuthStrategy {
     return {
       configured: true,
       details: [`${providerName} (Anthropic-native at ${baseUrl})`],
+      providerEnv: resolved,
     };
   }
 
@@ -202,14 +208,17 @@ export class LocalNativeStrategy implements IAuthStrategy {
    * are skipped. A custom `provider.ollama-cloud.baseUrl` override disables
    * this branch (escape hatch back to a daemon-proxied setup).
    */
-  private configureCloudDirect(
-    apiKey: string,
-    authEnv: AuthConfigureContext['authEnv'],
-  ): AuthConfigureResult {
-    authEnv.ANTHROPIC_BASE_URL = OLLAMA_CLOUD_DIRECT_BASE_URL;
-    authEnv.ANTHROPIC_AUTH_TOKEN = apiKey;
-    process.env['ANTHROPIC_BASE_URL'] = OLLAMA_CLOUD_DIRECT_BASE_URL;
-    process.env['ANTHROPIC_AUTH_TOKEN'] = apiKey;
+  private configureCloudDirect(apiKey: string): AuthConfigureResult {
+    // Returned as `providerEnv` only (GitHub issues #1582, #1715). `apiKey` is the
+    // user's real ollama.com key, so the former global write exported it to
+    // every child process the host spawns, and left it where a later
+    // configuration of an unrelated third-party provider could pick it up
+    // from the environment as that provider's bearer token. The placeholder
+    // write in the daemon branch above is gone too, with the rest of #1715.
+    const resolved: Readonly<AuthEnv> = {
+      ANTHROPIC_BASE_URL: OLLAMA_CLOUD_DIRECT_BASE_URL,
+      ANTHROPIC_AUTH_TOKEN: apiKey,
+    };
 
     this.providerModels.switchActiveProvider('ollama-cloud');
     this.providerModels.registerDynamicFetcher('ollama-cloud', () =>
@@ -241,6 +250,7 @@ export class LocalNativeStrategy implements IAuthStrategy {
     return {
       configured: true,
       details: [`Ollama Cloud (direct at ${OLLAMA_CLOUD_DIRECT_BASE_URL})`],
+      providerEnv: resolved,
     };
   }
 
