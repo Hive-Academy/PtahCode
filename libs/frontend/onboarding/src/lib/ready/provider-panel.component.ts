@@ -175,7 +175,13 @@ export function panelFacts(view: ProviderReadinessView): readonly PanelFact[] {
   host: { class: 'block' },
   template: `
     <section
-      [class]="surface()"
+      [class]="
+        embedded()
+          ? ''
+          : role() === 'main'
+            ? 'rounded-[22px] border p-4 border-primary bg-base-200'
+            : 'rounded-[22px] border p-4 border-base-300 bg-base-100'
+      "
       [attr.data-testid]="option().panelTestId"
       [attr.data-state]="view().state"
       [attr.data-expanded]="expanded()"
@@ -561,13 +567,6 @@ export class ProviderPanelComponent {
    * draws the border, the background and the padding.
    */
   readonly embedded = input(false);
-  protected readonly surface = computed(() =>
-    this.embedded()
-      ? ''
-      : this.role() === 'main'
-        ? 'rounded-[22px] border p-4 border-primary bg-base-200'
-        : 'rounded-[22px] border p-4 border-base-300 bg-base-100',
-  );
   /**
    * Re-reads this provider and resolves true once it is signed in; the CLI
    * setup guide polls it after "Sign in" opens a terminal.
