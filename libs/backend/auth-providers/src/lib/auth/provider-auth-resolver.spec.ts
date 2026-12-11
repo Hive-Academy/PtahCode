@@ -6,6 +6,7 @@ import type {
   IAuthSecretsService,
 } from '@ptah-extension/vscode-core';
 import {
+  OLLAMA_AUTH_TOKEN_PLACEHOLDER,
   getAnthropicProvider,
   type ProviderTierScope,
 } from '@ptah-extension/shared';
@@ -1192,6 +1193,9 @@ describe('ProviderAuthResolver draft endpoints', () => {
       });
       expect(result.baseUrl).toBe('http://new.example:4567');
       expect(result.env.ANTHROPIC_BASE_URL).toBe('http://new.example:4567');
+      // The override is the child's whole provider env, and the Anthropic
+      // client sends nothing without a credential.
+      expect(result.env.ANTHROPIC_AUTH_TOKEN).toBe(OLLAMA_AUTH_TOKEN_PLACEHOLDER);
       expect(ensureProxy).not.toHaveBeenCalled();
     },
   );
@@ -1205,6 +1209,18 @@ describe('ProviderAuthResolver draft endpoints', () => {
       authMode: 'local-native',
     });
     expect(result.baseUrl).toBe('http://saved.example:11434');
+    expect(result.env.ANTHROPIC_AUTH_TOKEN).toBe(OLLAMA_AUTH_TOKEN_PLACEHOLDER);
+  });
+  it('keeps a typed credential on a draft local endpoint instead of the placeholder', async () => {
+    const { resolver } = createHarness({ activeProviderId: 'anthropic' });
+    const result = await resolver.buildDraftOverride({
+      providerId: 'lm-studio',
+      authMode: 'local-native',
+      baseUrl: 'http://new.example:4567',
+      credential: { kind: 'apiKey', value: 'typed-key' },
+    });
+    expect(Object.values(result.env)).toContain('typed-key');
+    expect(Object.values(result.env)).not.toContain(OLLAMA_AUTH_TOKEN_PLACEHOLDER);
   });
   it('sends an Ollama Cloud apiKey draft straight to ollama.com, not the local daemon', async () => {
     const { resolver } = createHarness({ activeProviderId: 'anthropic' });

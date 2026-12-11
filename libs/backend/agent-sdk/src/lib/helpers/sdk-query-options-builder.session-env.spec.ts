@@ -11,7 +11,11 @@ import type {
 import { SDK_TOKENS } from '../di/tokens';
 import { fakeProviderEnvResolver } from '../auth/testing/fake-provider-env-resolver';
 import type { IProviderEnvResolver } from '../auth/provider-env-resolver.port';
-import { SdkQueryOptionsBuilder } from './sdk-query-options-builder';
+import type { IAuthEnvProvider } from '../auth-env.port';
+import {
+  SdkQueryOptionsBuilder,
+  authScopeProviderId,
+} from './sdk-query-options-builder';
 import { SdkQueryRunner } from './sdk-query-runner.service';
 
 /**
@@ -19,7 +23,10 @@ import { SdkQueryRunner } from './sdk-query-runner.service';
  * session's OWN resolution, and the resolver is a required collaborator.
  */
 
-function makeBuilder(resolver: IProviderEnvResolver): SdkQueryOptionsBuilder {
+function makeBuilder(
+  resolver: IProviderEnvResolver,
+  authEnvProvider?: Pick<IAuthEnvProvider, 'resolveActiveAuthForPath'>,
+): SdkQueryOptionsBuilder {
   const hooks = { createHooks: jest.fn().mockReturnValue({}) };
   const ctor = SdkQueryOptionsBuilder as unknown as new (
     ...args: unknown[]
@@ -67,6 +74,10 @@ function makeBuilder(resolver: IProviderEnvResolver): SdkQueryOptionsBuilder {
       issue: jest.fn().mockReturnValue('test-token'),
       revokeSubject: jest.fn(),
     },
+    undefined,
+    undefined,
+    undefined,
+    authEnvProvider,
   );
 }
 
@@ -208,5 +219,50 @@ describe('required provider env resolver (B14b, Moderate #2)', () => {
     expect(childWith(RUNNER_REQUIRED, true).resolve(SdkQueryRunner)).toBeInstanceOf(
       SdkQueryRunner,
     );
+  });
+});
+
+describe('SdkQueryOptionsBuilder — chat scope provider id', () => {
+  const EMPTY_ENV = (scope: AuthScope): ResolvedProviderEnv => ({
+    providerId: scope.providerId,
+    scopeKind: scope.kind,
+    vars: {},
+  });
+
+  // The active-auth reader names both `apiKey` and `claudeCli` as
+  // `anthropic`. Passing that id through made a Claude CLI login resolve as
+  // direct Anthropic: "Anthropic API key is not configured" (v2.1.1).
+  it('resolves a Claude CLI login as claudeCli, not as direct Anthropic', async () => {
+    const resolver = fakeProviderEnvResolver(EMPTY_ENV);
+    const builder = makeBuilder(resolver, {
+      resolveActiveAuthForPath: () => ({
+        authMethod: 'claudeCli',
+        providerId: 'anthropic',
+      }),
+    });
+
+    await buildFor(builder, 'session-cli');
+
+    expect(resolver.scopes.map((s) => s.providerId)).toEqual(['claudeCli']);
+  });
+
+  it('keeps an API-key login on the direct Anthropic provider', async () => {
+    const resolver = fakeProviderEnvResolver(EMPTY_ENV);
+    const builder = makeBuilder(resolver, {
+      resolveActiveAuthForPath: () => ({
+        authMethod: 'apiKey',
+        providerId: 'anthropic',
+      }),
+    });
+
+    await buildFor(builder, 'session-key');
+
+    expect(resolver.scopes.map((s) => s.providerId)).toEqual(['anthropic']);
+  });
+
+  it('keeps a third-party login on its own provider', () => {
+    expect(
+      authScopeProviderId({ authMethod: 'thirdParty', providerId: 'sakana' }),
+    ).toBe('sakana');
   });
 });
