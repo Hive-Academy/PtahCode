@@ -72,13 +72,18 @@ import { PtahButtonDirective, PtahStatePanelComponent } from '@ptah-extension/ui
           [attr.aria-describedby]="
             store.saved().kind === 'other' ? 'connection-choice-help' : null
           "
-          class="mt-3 items-start gap-[var(--ptah-gap-heading)] grid grid-cols-1 lg:grid-cols-[repeat(var(--connection-cols),minmax(0,1fr))]"
+          class="mt-3 gap-[var(--ptah-gap-heading)] grid grid-cols-1 lg:grid-cols-[repeat(var(--connection-cols),minmax(0,1fr))]"
           [style.--connection-cols]="columns()"
           data-testid="connection-choice-cards"
         >
+          <!--
+            Rows stretch, so the compact cards of a row share one height. A
+            card whose details are open ([data-expanded], set by the card
+            body) takes a full row, so its neighbours do not stretch with it.
+          -->
           @for (option of options(); track option.id) {
             <div
-              class="flex min-w-0 items-start gap-[var(--ptah-gap-heading)] rounded-[14px] border bg-base-200 px-[var(--ptah-surface-pad)] py-3"
+              class="flex min-w-0 items-start gap-[var(--ptah-gap-heading)] rounded-[14px] border bg-base-200 px-[var(--ptah-surface-pad)] py-3 has-[[data-expanded=true]]:col-span-full"
               [class.border-primary]="selected() === option.id"
               [class.border-base-300]="selected() !== option.id"
               [attr.data-option]="option.id"

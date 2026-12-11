@@ -178,6 +178,7 @@ export function panelFacts(view: ProviderReadinessView): readonly PanelFact[] {
       [class]="surface()"
       [attr.data-testid]="option().panelTestId"
       [attr.data-state]="view().state"
+      [attr.data-expanded]="expanded()"
       [attr.aria-busy]="view().state === 'checking' || view().state === 'slow'"
     >
       <header
