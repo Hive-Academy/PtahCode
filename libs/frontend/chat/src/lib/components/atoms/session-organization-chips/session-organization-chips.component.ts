@@ -115,7 +115,7 @@ const STATUS_TINT: Readonly<Record<SessionWorkflowStatus, string>> = {
 
         @if (org.origin === 'command-center' && !org.parentSessionId && org.startedBy !== 'agent') {
           <li
-            class="${CHIP_BASE} border-base-content/20 bg-base-content/5"
+            class="inline-flex items-center gap-1 h-4 px-1.5 rounded border text-[10px] leading-none whitespace-nowrap text-base-content border-base-content/20 bg-base-content/5"
             data-testid="session-chip-command-center"
           >
             Command Center
