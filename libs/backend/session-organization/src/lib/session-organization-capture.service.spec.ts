@@ -116,6 +116,8 @@ class FakeOrganizationStore {
   readonly getOrganization = jest.fn(() => null);
   readonly listDependentIds = jest.fn((): string[] => []);
   readonly listWorktreePeers = jest.fn((): { sessionId: string }[] => []);
+  readonly hasOtherWorktreeOwner = jest.fn(() => false);
+  readonly repairChildWorktreeClaims = jest.fn(() => new Map<string, string[]>());
   readonly applyAutoLinkPlan = jest.fn(() => false);
   readonly upsertOrganization = jest.fn();
 
@@ -571,6 +573,8 @@ describe('SessionOrganizationCaptureService', () => {
       const x = host();
       await x.metadata.create(SESSION, ROOT, 'Session');
 
+      // start() checks readiness once for the startup repair; the hook must add no call.
+      x.store.isReady.mockClear();
       await x.hook(TAB_ID)(hookInput(undefined), 'tu-1', signal());
       await flush();
 

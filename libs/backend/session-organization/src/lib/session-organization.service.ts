@@ -238,6 +238,18 @@ function mapTaskLinkSummary(
 export class SessionOrganizationService
   implements ISessionOrganizationRecorder, IDisposable
 {
+  repairChildWorktreeClaims(): void {
+    try {
+      for (const [workspaceRoot, sessionIds] of this.store.repairChildWorktreeClaims(Date.now())) {
+        for (const id of sessionIds) this.log(`Repaired child worktree claim for ${id}`);
+        this.emitChange({ workspaceRoot, sessionIds, reason: 'capture' });
+      }
+    } catch (error: unknown) {
+      if (this.logger) this.logger.error('repairChildWorktreeClaims failed', error instanceof Error ? error : new Error(describe(error)));
+      else this.log(`repairChildWorktreeClaims failed: ${describe(error)}`);
+    }
+  }
+
   clearRemovedWorktree(worktreePath: string): { cleared: number } | { error: Error } {
     if (!worktreePath.trim()) return { cleared: 0 };
     if (!this.isAvailable()) return { error: new Error(UNAVAILABLE_MESSAGE) };
