@@ -16,6 +16,7 @@ import {
 import {
   buildConsumerRows,
   decideConsumerAdmission,
+  providerReadiness,
   type BackgroundConsumerRow,
   type ConsumerSources,
 } from './provider-consumer-rows';
@@ -243,7 +244,8 @@ describe.each(roles)('%s admission agreement', role => {
     { api: true, cli: false },
     { api: false, cli: true },
     { api: true, cli: true },
-  ])('uses separate Claude credentials for saved and inherited rows (API=$api, CLI=$cli)', ({ api, cli }) => {
+    { api: false, cli: false },
+  ])('resolves only saved bare Claude pins across connections (API=$api, CLI=$cli)', ({ api, cli }) => {
     const signedOut: NormalizedProviderFacts = { ...authenticated, auth: 'signed-out' };
     const data = eligibility('claude-cli', cli ? authenticated : signedOut, availableHost);
     const apiData = eligibility('anthropic', api ? authenticated : signedOut, availableHost);
@@ -258,8 +260,28 @@ describe.each(roles)('%s admission agreement', role => {
       },
     };
 
-    for (const [providerId, connected] of [['anthropic', api], ['claude-cli', cli]] as const) {
+    for (const active of ['anthropic', 'claude-cli']) {
+      const workspace = {
+        ...both,
+        inherited: {
+          ...both.inherited,
+          [role]: { providerId: active, model: 'example-model', modelSource: 'workspace' },
+        },
+      };
+      const saved = consumerRow(role, 'anthropic', workspace, 'anthropic');
+      expect(saved.readiness?.cause).toBe(api || cli ? undefined : 'signed-out');
+      expect(pickerEnabled(saved, 'anthropic')).toBe(api || cli);
+      expect(providerReadiness(role, 'anthropic', workspace, true, active)).toEqual(saved.readiness);
+      expect(decideConsumerAdmission(role, 'anthropic', workspace, true).dispatchable).toBe(api || cli);
+    }
+
+    for (const [providerId, connected] of [['apiKey', api], ['claudeCli', cli], ['claude-cli', cli]] as const) {
       const saved = consumerRow(role, providerId, both, providerId);
+      expect(saved.readiness?.cause).toBe(connected ? undefined : 'signed-out');
+      expect(decideConsumerAdmission(role, providerId, both, true).dispatchable).toBe(connected);
+    }
+
+    for (const [providerId, connected] of [['anthropic', api], ['claude-cli', cli]] as const) {
       const inherited = consumerRow(role, providerId, {
         ...both,
         inherited: {
@@ -267,13 +289,37 @@ describe.each(roles)('%s admission agreement', role => {
           [role]: { providerId, model: 'example-model', modelSource: 'workspace' },
         },
       });
-      expect(saved.readiness?.cause).toBe(connected ? undefined : 'signed-out');
       expect(inherited.inheritedId).toBe(providerId);
       expect(inherited.inheritedProvider?.id).toBe(connected ? providerId : undefined);
       expect(pickerEnabled(inherited, providerId)).toBe(connected);
-      for (const isSavedPin of agreement.savedPinStates) {
-        expect(decideConsumerAdmission(role, providerId, both, isSavedPin).dispatchable).toBe(connected);
+      expect(decideConsumerAdmission(role, providerId, both).dispatchable).toBe(connected);
+    }
+
+    if (!api && !cli) {
+      const unavailable = {
+        ...both,
+        facts: { ...both.facts, anthropic: { ...signedOut, connection: 'disconnected' as const } },
+      };
+      expect(decideConsumerAdmission(role, 'anthropic', unavailable, true, 'anthropic')).toMatchObject({
+        cause: 'disconnected', selectable: true, saveable: false,
+      });
+      expect(decideConsumerAdmission(role, 'anthropic', unavailable, true, 'claude-cli').cause).toBe('signed-out');
+    }
+
+    if (cli) {
+      const dataWithCliCheck: BackgroundEligibilityResult = {
+        ...both,
+        facts: {
+          'claude-cli': { ...authenticated, auth: 'checked-on-open' },
+          anthropic: api ? authenticated : { ...signedOut, connection: 'disconnected' },
+        },
+      };
+      for (const active of ['anthropic', 'claude-cli']) {
+        const decision = decideConsumerAdmission(role, 'anthropic', dataWithCliCheck, true, active);
+        expect(decision.saveable).toBe(true);
+        expect(decision.disclosures.includes('checked-on-open')).toBe(!api || active === 'claude-cli');
       }
+      expect(decideConsumerAdmission(role, 'anthropic', dataWithCliCheck).selectable).toBe(api);
     }
   });
 

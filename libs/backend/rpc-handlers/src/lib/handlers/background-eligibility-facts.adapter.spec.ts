@@ -7,6 +7,7 @@ import {
   BackgroundEligibilityService,
   BackgroundModelRouter,
   BackgroundNativeRunnerRegistry,
+  resetSharedAmbientEnvSeedForTests,
   toBackgroundRunResultTarget,
   type BackgroundRunRequest,
   type BackgroundRunTarget,
@@ -78,6 +79,30 @@ function target(runtime: BackgroundRunTarget['runtime'], providerId: string): Ba
 }
 
 describe('BackgroundEligibilityFactsAdapter', () => {
+  const originalKey = process.env['ANTHROPIC_API_KEY'];
+
+  beforeEach(() => {
+    delete process.env['ANTHROPIC_API_KEY'];
+    resetSharedAmbientEnvSeedForTests();
+  });
+
+  afterEach(() => {
+    if (originalKey === undefined) delete process.env['ANTHROPIC_API_KEY'];
+    else process.env['ANTHROPIC_API_KEY'] = originalKey;
+    resetSharedAmbientEnvSeedForTests();
+  });
+
+  it('admits an ambient-only API key from the startup seed through dispatch', async () => {
+    process.env['ANTHROPIC_API_KEY'] = '  sk-ant-env  ';
+    resetSharedAmbientEnvSeedForTests();
+    const { adapter, router } = makeHarness();
+    const facts = await adapter.readProviderFacts(['anthropic']);
+    expect(facts.get('anthropic')).toMatchObject({ connection: 'connected', authenticated: true });
+    delete process.env['ANTHROPIC_API_KEY'];
+    await expect(router.runResolved(request(), target('claude-sdk', 'anthropic')))
+      .resolves.toMatchObject({ providerId: 'anthropic' });
+  });
+
   it.each([
     { key: false, cli: true },
     { key: true, cli: false },
@@ -94,7 +119,9 @@ describe('BackgroundEligibilityFactsAdapter', () => {
     });
 
     const facts = await adapter.readProviderFacts(['anthropic', 'claude-cli']);
-    expect(facts.get('anthropic')?.authenticated).toBe(key);
+    expect(facts.get('anthropic')).toMatchObject({
+      connection: key ? 'connected' : 'disconnected', authenticated: key,
+    });
     expect(facts.get('claude-cli')?.authenticated).toBe(cli);
     expect(secrets.getCredential).toHaveBeenCalledTimes(1);
     expect(secrets.getCredential).toHaveBeenCalledWith('apiKey');

@@ -2,6 +2,7 @@ import type {
   BackgroundEligibilityFactsPort,
   BackgroundProviderFactsInput,
 } from '@ptah-extension/agent-sdk';
+import { resolveDirectApiKey } from '@ptah-extension/auth-providers';
 import {
   ANTHROPIC_DIRECT_PROVIDER_ID,
   CLAUDE_CLI_PROVIDER_ID,
@@ -55,7 +56,7 @@ export class BackgroundEligibilityFactsAdapter implements BackgroundEligibilityF
 
   private async readProvider(providerId: string): Promise<BackgroundProviderFactsInput> {
     if (providerId === ANTHROPIC_DIRECT_PROVIDER_ID) {
-      return (await this.sources.secrets().getCredential('apiKey')) ? AUTHENTICATED : DISCONNECTED;
+      return (await resolveDirectApiKey(this.sources.secrets())) ? AUTHENTICATED : DISCONNECTED;
     }
     const check = this.sources.checks.get(providerId);
     if (providerId === CLAUDE_CLI_PROVIDER_ID) {

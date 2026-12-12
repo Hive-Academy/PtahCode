@@ -1,4 +1,6 @@
 import {
+  ANTHROPIC_DIRECT_PROVIDER_ID,
+  CLAUDE_CLI_PROVIDER_ID,
   decideBackgroundAdmission,
   decideRoleAdmission,
   getAnthropicProvider,
@@ -124,10 +126,30 @@ export function decideConsumerAdmission(
   providerId: string,
   eligibility: BackgroundEligibilityResult | null,
   isSavedPin = false,
+  activeProvider = eligibility?.inherited[role]?.providerId ?? '',
 ): BackgroundRoleAdmissionDecision {
-  const id = connectionId(providerId);
+  if (isSavedPin && providerId === ANTHROPIC_DIRECT_PROVIDER_ID && eligibility) {
+    // Legacy bare pins follow WorkspaceLlmResolver.disambiguateDirectAnthropic.
+    // Probe as picker choices because disconnected saved pins remain selectable for display.
+    const apiFirst = connectionId(activeProvider) === ANTHROPIC_DIRECT_PROVIDER_ID;
+    const first = apiFirst ? ANTHROPIC_DIRECT_PROVIDER_ID : CLAUDE_CLI_PROVIDER_ID;
+    const other = apiFirst ? CLAUDE_CLI_PROVIDER_ID : ANTHROPIC_DIRECT_PROVIDER_ID;
+    const preferred = connectionAdmission(role, first, eligibility, false);
+    if (preferred.selectable) return preferred;
+    const fallback = connectionAdmission(role, other, eligibility, false);
+    return fallback.selectable ? fallback : connectionAdmission(role, first, eligibility, true);
+  }
+  return connectionAdmission(role, connectionId(providerId), eligibility, isSavedPin);
+}
+
+function connectionAdmission(
+  role: ProviderConsumerId,
+  id: string,
+  eligibility: BackgroundEligibilityResult | null,
+  isSavedPin: boolean,
+): BackgroundRoleAdmissionDecision {
   if (!eligibility) {
-    return !providerId || providerRuntimeFor(id) === 'claude-sdk'
+    return !id || providerRuntimeFor(id) === 'claude-sdk'
       ? SAVE_WITHOUT_ELIGIBILITY
       : AVAILABILITY_UNCHECKED;
   }
@@ -384,7 +406,7 @@ function makeRow(
   const reasons: [string, string][] = [];
   const notices = new Map<string, readonly string[]>();
   for (const candidate of new Set([...providerIds, provider, inheritedId].filter(Boolean))) {
-    const decision = decideConsumerAdmission(id, candidate, eligibility, candidate === provider);
+    const decision = decideConsumerAdmission(id, candidate, eligibility, candidate === provider, inheritedId);
     if (decision.cause === 'stale-credentials' && candidate !== provider) {
       omittedProviders.push(candidate);
     }
@@ -563,6 +585,7 @@ export function buildConsumerRows(
 export function setupModelIssue(
   state: SetupPairState | undefined,
   eligibility: BackgroundEligibilityResult | null,
+  activeProvider?: string,
 ): {
   readonly message: string;
   readonly action: 'provider' | 'model' | 'sign-in' | 'retry';
@@ -574,7 +597,9 @@ export function setupModelIssue(
   const name = provider ? formatProviderDisplayName(provider) : '';
   const subject = source === 'setup' ? 'Setup' : 'The workspace model';
   const canUseWorkspace = source === 'setup';
-  const decision = provider && decideConsumerAdmission('setup', provider, eligibility);
+  const decision = provider && decideConsumerAdmission(
+    'setup', provider, eligibility, source === 'setup', activeProvider,
+  );
   const reasonKey = decision ? decision.reasonKey : undefined;
   if (cause === 'not-signed-in') {
     return {
@@ -669,7 +694,7 @@ export function providerReadiness(
     };
   }
 
-  const decision = decideConsumerAdmission(role, target, eligibility, isSavedPin);
+  const decision = decideConsumerAdmission(role, target, eligibility, isSavedPin, inheritedProvider || undefined);
   if (decision.saveable) return null;
   const name = formatProviderDisplayName(target);
   const retired = eligibility && retiredProviderMessage(role, target, eligibility);
