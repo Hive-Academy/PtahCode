@@ -88,13 +88,13 @@ warning No cached ProjectGraph is available. The rule will be skipped.
           If you encounter this error as part of running standard `nx` commands then please open an issue on https://github.com/nrwl/nx
           @nx/enforce-module-boundaries
 
-/home/abdo/projects/PtahCode/.claude-worktrees/feat-plan-limits-task-cards-bd33e616dd4d/apps/ptah-extension-webview/src/styles.css
+/home/dev/projects/PtahCode/.claude-worktrees/feat-plan-limits-task-cards-bd33e616dd4d/apps/ptah-extension-webview/src/styles.css
   0:0  warning  File ignored because no matching configuration was supplied
 
-/home/abdo/projects/PtahCode/.claude-worktrees/feat-plan-limits-task-cards-bd33e616dd4d/libs/frontend/chat/src/lib/components/organisms/session-inspector/inspector-task-section.component.spec.ts
+/home/dev/projects/PtahCode/.claude-worktrees/feat-plan-limits-task-cards-bd33e616dd4d/libs/frontend/chat/src/lib/components/organisms/session-inspector/inspector-task-section.component.spec.ts
   1880:32  error  Spaces are hard to count. Use {4}  no-regex-spaces
 
-/home/abdo/projects/PtahCode/.claude-worktrees/feat-plan-limits-task-cards-bd33e616dd4d/libs/frontend/chat/src/lib/components/organisms/session-inspector/inspector-task-section.component.ts
+/home/dev/projects/PtahCode/.claude-worktrees/feat-plan-limits-task-cards-bd33e616dd4d/libs/frontend/chat/src/lib/components/organisms/session-inspector/inspector-task-section.component.ts
   760:1  warning  File has too many lines (2252). Maximum allowed is 700  max-lines
 
 ✖ 3 problems (1 error, 2 warnings)

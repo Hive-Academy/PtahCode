@@ -11,7 +11,7 @@ app:
 Both sections become **transparent cards with block shadows**. A block shadow is a solid
 offset shadow with no blur. The new style must work in the dark theme and in the light theme.
 
-User reference screenshot: `/home/abdo/Pictures/Screenshots/Screenshot From 2026-12-12 22-13-08.png`.
+The user supplied a reference screenshot, which stays on their machine and is not recorded here.
 It shows the two sections in their current state, one above the other, in the dark theme.
 
 ## Scope
@@ -34,7 +34,7 @@ with the decision `keep`.
 
 ## Session and worktree
 
-- Worktree: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-plan-limits-task-cards-bd33e616dd4d`
+- Worktree: `/home/dev/projects/PtahCode/.claude-worktrees/feat-plan-limits-task-cards-bd33e616dd4d`
 - Branch: `feat/plan-limits-task-cards`
 - Coordinating session: child session "plan-limit + task cards".
 - The task folder was copied from the idle worktree `.claude-worktrees/plan-limits-cards-redesign`

@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2451_91e5
-status: in_progress
+status: in_review
 type: FEATURE
 title: Restyle plan-limit items and TASK section as transparent block-shadow cards
 depends_on: []
 created: '2026-12-12T18:22:56.348Z'
-updated: '2026-12-12T21:44:30.348Z'
+updated: '2026-12-12T23:34:51.832Z'
 description: >-
   Give the plan-limit items and the TASK section of the Electron stats sidebar a
   transparent card container with a block shadow (solid offset, no blur), in the
