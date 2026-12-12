@@ -325,15 +325,16 @@ describe('CommandOverlayComponent', () => {
     expect(focus).toHaveBeenLastCalledWith(null);
   });
 
-  it('retains the pin across the bridge and same selection, then clears it on a neighbour click', () => {
+  it('retains the pin over the interactive card and same selection, then clears it on a neighbour click', () => {
     const { fixture, component, labels } = setup();
     labels[0].click();
     fixture.componentRef.setInput('selectedId', 'a');
     fixture.detectChanges();
-    component.onLabelLeave('a');
-    component.onBridgeEnter();
-    component.onBridgeLeave();
-    component.onCardEnter();
+    labels[0].dispatchEvent(new Event('pointerleave'));
+    const card = fixture.nativeElement.querySelector('#command-node-card') as HTMLElement;
+    expect(card.classList.contains('pointer-events-auto')).toBe(true);
+    card.dispatchEvent(new Event('pointerenter'));
+    card.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
     component.selectFromCanvas('a');
     advance(COMMAND_OVERLAY_CLOSE_DELAY_MS);
     expect(component.pinnedNodeId()).toBe('a');

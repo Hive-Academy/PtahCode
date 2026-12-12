@@ -45,3 +45,30 @@ The regression test checks that “Implementation” stays visible and that a lo
 - `npx tsc --noEmit --project libs/frontend/command-center/tsconfig.lib.json` — exit 0, no output.
 - `npx eslint libs/frontend/command-center/src/lib/components/command-overlay.component.ts libs/frontend/command-center/src/lib/components/command-overlay.component.spec.ts` — exit 0, no output.
 - `ptah_get_diagnostics` — no diagnostics in either changed file. Reported 19 sibling errors and 0 warnings.
+
+## Port round
+
+Ported Batch D onto the #1776 overlay in merge d435c9da12. Compared the eight requested files between 44ba241545 and 355ca3328e using a read-only unified diff of the historical file contents after ptah_inspect rejected the two-revision range. Compared the merged tests with both parent revisions.
+
+### Changes and decisions
+
+- Changed only `command-overlay.component.ts` and `command-overlay.component.spec.ts` in this round. The merged CSS, plate icon export, page bindings, page spec and integration harness already contained the required changes. No harness change needed.
+- Restored measured display text, chips, 6.4 px fallback, compact plates, plate glyphs, the root voice word and full normalized accessible names. Kept the root role, context ring and percentage. Full measurements round up while the positioner reads live plate sizes. The scene now retains full dimensions for compact plates in its resize observer, resolving the earlier integration concern.
+- Used main's onLabelFocus and onLabelBlur as the single focus path. Focus requests the preview and emits the scene ID only for focus-visible. Blur clears the scene ID. Restored hover outputs, pre-render focus handoff for hidden or removed plates, and neighbour selection using the existing pinnedNodeId signal.
+- Preserved the non-interactive hover tooltip, interactive pinned region, pointerdown suppression, document dismissal and editable-target Escape handling. Left the positioner and its pinned-placement fallback untouched.
+
+### Test reconciliation
+
+No entire test was deleted in this port. Two earlier bridge-dependent cases needed reconciliation with #1776.
+
+- “closes after 200 ms and cancels closing on card, trigger, or bridge entry” was already replaced on main with the trigger re-entry version. Kept that version and the test confirming only plates receive pointer events on hover. The preview cannot receive pointer entry and there is no bridge.
+- “retains the pin across the bridge and same selection, then clears it on a neighbour click” now dispatches pointer leave on the plate and pointer entry and pointerdown on the interactive pinned card. It still verifies same-ID pin retention, neighbour selection, card dismissal and ARIA states.
+
+Main's two hidden-plate tests remain covered by the parameterized handoff and unrelated-focus tests, each run with and without a pin. No page or icon tests were removed.
+
+### Verification
+
+- `npx jest --config libs/frontend/command-center/jest.config.ts --runInBand --coverage=false --runTestsByPath libs/frontend/command-center/src/lib/components/command-overlay.component.spec.ts libs/frontend/command-center/src/lib/components/command-center-page.component.spec.ts libs/frontend/command-center/src/lib/components/command-state-icon.spec.ts libs/frontend/command-center/src/lib/integration/delegation-and-status.spec.ts libs/frontend/command-center/src/lib/integration/failure-and-fallback.spec.ts libs/frontend/command-center/src/lib/integration/accessibility-list.spec.ts libs/frontend/command-center/src/lib/integration/voice-turn-loop.spec.ts libs/frontend/command-center/src/lib/integration/session-identity-and-lock.spec.ts` — exit 0, 8 suites and 157 tests passed, 0 snapshots, 12.214 s. The five integration suites cover every spec in that folder.
+- `npx tsc --noEmit --project libs/frontend/command-center/tsconfig.lib.json` — exit 0, no output.
+- `npx eslint libs/frontend/command-center/src/lib/components/command-overlay.component.ts libs/frontend/command-center/src/lib/components/command-overlay.component.spec.ts` — exit 0, no output.
+- `ptah_get_diagnostics` — no diagnostics in either edited file. Reported 14 sibling errors and 0 warnings. Angular template checking and rendered Electron verification remain coordinator checks.
