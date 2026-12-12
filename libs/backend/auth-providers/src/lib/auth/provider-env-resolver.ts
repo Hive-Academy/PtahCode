@@ -46,6 +46,7 @@ import type {
 } from '@ptah-extension/agent-sdk';
 import {
   ANTHROPIC_DIRECT_PROVIDER_ID,
+  isClaudeConnectionProviderId,
   OLLAMA_AUTH_TOKEN_PLACEHOLDER,
   OLLAMA_CLOUD_DIRECT_BASE_URL,
   authScopeCacheKey,
@@ -190,7 +191,9 @@ export class ProviderEnvResolver
    */
   private isProxyBacked(providerId: string): boolean {
     if (providerId === 'openrouter') return true;
-    if (providerId === ANTHROPIC_DIRECT_PROVIDER_ID) return false;
+    if (isClaudeConnectionProviderId(providerId) || providerId === 'apiKey') {
+      return false;
+    }
     if (this.apiKeyProxyBindingFor(providerId)) return true;
     const provider = getAnthropicProvider(providerId);
     if (!provider) return false;
@@ -255,14 +258,6 @@ export class ProviderEnvResolver
     ) {
       return this.resolveDirectAnthropic(scope);
     }
-    if (providerId === 'claudeCli') {
-      return emptyResolvedProviderEnv(
-        providerId,
-        scope.kind,
-        'The Claude CLI authenticates from its own OAuth credential store.',
-      );
-    }
-
     const provider = getAnthropicProvider(providerId);
     if (!provider) {
       throw new ProviderAuthError(

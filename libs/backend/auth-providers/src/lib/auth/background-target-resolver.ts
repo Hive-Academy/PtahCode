@@ -14,7 +14,7 @@ import {
   type WorkspaceTargetResolution,
 } from '@ptah-extension/agent-sdk';
 import {
-  ANTHROPIC_DIRECT_PROVIDER_ID,
+  isClaudeConnectionProviderId,
   BACKGROUND_ROLE_CELLS,
   getAnthropicProvider,
   getBackgroundRoleCell,
@@ -40,7 +40,7 @@ function freezeAuth(auth: OneShotAuthOverride): Readonly<OneShotAuthOverride> {
 }
 
 function isKnownProvider(providerId: string): boolean {
-  return providerId === ANTHROPIC_DIRECT_PROVIDER_ID ||
+  return isClaudeConnectionProviderId(providerId) ||
     providerId === 'apiKey' ||
     providerId === 'claudeCli' ||
     getAnthropicProvider(providerId) !== undefined;
@@ -65,13 +65,16 @@ export class BackgroundTargetResolver implements IBackgroundTargetResolver {
     signal?: AbortSignal,
   ): Promise<BackgroundRunTarget> {
     checkBackgroundSignal(signal);
-    const providerId = request.providerId.trim();
-    if (!providerId) {
+    const pin = request.providerId.trim();
+    if (!pin) {
       const result = await this.resolveWorkspace(request, signal);
       checkBackgroundSignal(signal);
       return result.target;
     }
 
+    this.workspace.assertBackgroundQuota(pin);
+    const providerId = await this.workspace.resolveBackgroundPin(pin, request.workspaceRoot.trim(), signal);
+    checkBackgroundSignal(signal);
     const scope = request.scope;
     const runtime = providerRuntimeFor(providerId);
     const preferredTier = request.role === 'enhancement' && runtime === 'claude-sdk' ? 'haiku' : undefined;
@@ -85,7 +88,6 @@ export class BackgroundTargetResolver implements IBackgroundTargetResolver {
         { providerId, role: request.role, rejectedModel, model, modelSource },
       );
     }
-    this.workspace.assertBackgroundQuota(providerId);
     const matrixProviderId = toBackgroundMatrixProviderId(providerId);
     if (BACKGROUND_ROLE_CELLS[request.role].some(cell => getBackgroundRoleCell(cell, matrixProviderId)?.status === 'deferred')) {
       throw new BackgroundRunError('deferred-provider', { providerId });
@@ -143,9 +145,7 @@ export class BackgroundTargetResolver implements IBackgroundTargetResolver {
     const state = (value: SetupPairState): SetupTargetResolution => ({ kind: 'state', state: value, saved });
 
     try {
-      const quotaProvider = ['claudeCli', 'claude-cli', 'apiKey'].includes(providerId)
-        ? ANTHROPIC_DIRECT_PROVIDER_ID : providerId;
-      this.workspace.assertBackgroundQuota(quotaProvider);
+      this.workspace.assertBackgroundQuota(providerId);
       const matrixProviderId = toBackgroundMatrixProviderId(providerId);
       for (const cellId of BACKGROUND_ROLE_CELLS.setup) {
         const cell = getBackgroundRoleCell(cellId, matrixProviderId);

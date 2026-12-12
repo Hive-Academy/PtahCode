@@ -8,6 +8,7 @@ import {
   getCustomProviderEntries,
   isCustomProviderId,
   providerRuntimeFor,
+  toBackgroundMatrixProviderId,
   type BackgroundAdmissionDecision,
   type BackgroundEligibilityCell,
   type BackgroundEligibilityResult,
@@ -170,7 +171,9 @@ export class BackgroundEligibilityService {
 
   private cellFor(role: BackgroundRoleCell, providerId: string): MatrixCell | undefined {
     const cells = this.matrix[role];
-    if (Object.prototype.hasOwnProperty.call(cells, providerId)) return cells[providerId];
+    // Claude connections share a matrix cell but have separate credential evidence.
+    const matrixId = toBackgroundMatrixProviderId(providerId);
+    if (Object.prototype.hasOwnProperty.call(cells, matrixId)) return cells[matrixId];
     return isCustomProviderId(providerId) ? getBackgroundRoleCell(role, providerId) : undefined;
   }
 

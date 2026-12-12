@@ -37,7 +37,6 @@ function makeHarness(freshness?: boolean) {
   const adapter = new BackgroundEligibilityFactsAdapter({
     checks,
     secrets: () => secrets,
-    authEnv: () => ({}),
     readSession: profile => probe.readEligibility?.(profile),
   });
   const registry = new BackgroundNativeRunnerRegistry({ warn });
@@ -79,6 +78,42 @@ function target(runtime: BackgroundRunTarget['runtime'], providerId: string): Ba
 }
 
 describe('BackgroundEligibilityFactsAdapter', () => {
+  it.each([
+    { key: false, cli: true },
+    { key: true, cli: false },
+    { key: false, cli: false },
+    { key: true, cli: true },
+  ])('keeps Claude evidence separate for key=$key, CLI=$cli', async ({ key, cli }) => {
+    const { adapter, checks, secrets } = makeHarness();
+    secrets.getCredential.mockResolvedValue(key ? 'stored-key' : undefined);
+    checks.complete(checks.begin('claude-cli'), {
+      status: cli ? 'verified' : 'failed',
+      reason: cli ? null : 'signed-out',
+      checkedAt: new Date().toISOString(),
+      latencyMs: null,
+    });
+
+    const facts = await adapter.readProviderFacts(['anthropic', 'claude-cli']);
+    expect(facts.get('anthropic')?.authenticated).toBe(key);
+    expect(facts.get('claude-cli')?.authenticated).toBe(cli);
+    expect(secrets.getCredential).toHaveBeenCalledTimes(1);
+    expect(secrets.getCredential).toHaveBeenCalledWith('apiKey');
+  });
+
+  it('uses API evidence before consulting the shared Claude matrix at dispatch', async () => {
+    const { secrets, checks, router, run } = makeHarness();
+    checks.complete(checks.begin('claude-cli'), {
+      status: 'verified', reason: null, checkedAt: new Date().toISOString(), latencyMs: null,
+    });
+    const api = target('claude-sdk', 'anthropic');
+    await expect(router.runResolved(request(), api)).rejects.toBeDefined();
+    expect(run).not.toHaveBeenCalled();
+
+    secrets.getCredential.mockResolvedValue('stored-key');
+    await expect(router.runResolved(request(), api)).resolves.toMatchObject({ providerId: 'anthropic' });
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
   it('admits a connected Claude SDK target for dispatch and saving', async () => {
     const { checks, eligibility, router, run } = makeHarness();
     checks.complete(checks.begin('claude-cli'), {
@@ -89,9 +124,9 @@ describe('BackgroundEligibilityFactsAdapter', () => {
     expect(result.facts[agreement.providers.sdk]).toEqual({
       connection: 'connected', auth: 'authenticated', stale: false,
     });
-    await expect(assertBackgroundPinSaveable(eligibility, 'setup', 'anthropic')).resolves.toBeUndefined();
-    await expect(router.runResolved(request(), target('claude-sdk', 'anthropic')))
-      .resolves.toMatchObject({ runtime: 'claude-sdk', providerId: 'anthropic' });
+    await expect(assertBackgroundPinSaveable(eligibility, 'setup', 'claude-cli')).resolves.toBeUndefined();
+    await expect(router.runResolved(request(), target('claude-sdk', 'claude-cli')))
+      .resolves.toMatchObject({ runtime: 'claude-sdk', providerId: 'claude-cli' });
     expect(run).toHaveBeenCalledTimes(1);
   });
 
@@ -118,13 +153,13 @@ describe('BackgroundEligibilityFactsAdapter', () => {
     checks.complete(checks.begin('claude-cli'), {
       status: 'failed', reason: 'signed-out', checkedAt: new Date().toISOString(), latencyMs: null,
     });
-    const facts = await adapter.readProviderFacts(['anthropic']);
-    expect(facts.get('anthropic')).toMatchObject({
+    const facts = await adapter.readProviderFacts(['claude-cli']);
+    expect(facts.get('claude-cli')).toMatchObject({
       connection: 'connected', authenticated: false, authenticationCheckedOnOpen: true,
     });
-    await expect(assertBackgroundPinSaveable(eligibility, 'setup', 'anthropic')).resolves.toBeUndefined();
-    await expect(router.runResolved(request(), target('claude-sdk', 'anthropic')))
-      .resolves.toMatchObject({ runtime: 'claude-sdk', providerId: 'anthropic' });
+    await expect(assertBackgroundPinSaveable(eligibility, 'setup', 'claude-cli')).resolves.toBeUndefined();
+    await expect(router.runResolved(request(), target('claude-sdk', 'claude-cli')))
+      .resolves.toMatchObject({ runtime: 'claude-sdk', providerId: 'claude-cli' });
   });
 
   it.each([

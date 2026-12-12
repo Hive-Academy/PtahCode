@@ -390,22 +390,23 @@ describe('PlanUsageService', () => {
     expect(h.cliReader).toHaveBeenCalledTimes(2);
   });
 
-  it('expires the CLI cache and prefers a live reading whenever a session opens', async () => {
+  it.each(['anthropic', 'claude-cli'])('prefers a live session over cached CLI usage for %s', async (providerId) => {
     const h = harness();
+    const target = { ...claudeTarget(), providerId };
     h.readPlanUsage.mockResolvedValue(null);
     h.cliReader.mockResolvedValue({
       ...mapClaudePlanUsage(claudeUsage(), T0, h.logger as unknown as Logger),
       source: 'provider-cli',
     });
-    expect(await h.service.getOwnerSnapshot(claudeTarget())).toMatchObject({ source: 'provider-cli' });
+    expect(await h.service.getOwnerSnapshot(target)).toMatchObject({ source: 'provider-cli' });
     h.advance(29_999);
-    expect(await h.service.getOwnerSnapshot(claudeTarget())).toMatchObject({ source: 'provider-cli' });
+    expect(await h.service.getOwnerSnapshot(target)).toMatchObject({ source: 'provider-cli' });
     expect(h.cliReader).toHaveBeenCalledTimes(1);
     h.advance(1);
-    await h.service.getOwnerSnapshot(claudeTarget());
+    await h.service.getOwnerSnapshot(target);
     expect(h.cliReader).toHaveBeenCalledTimes(2);
     h.readPlanUsage.mockResolvedValue(claudeUsage());
-    expect(await h.service.getOwnerSnapshot(claudeTarget())).toMatchObject({ source: 'session-sdk' });
+    expect(await h.service.getOwnerSnapshot(target)).toMatchObject({ source: 'session-sdk' });
     expect(h.cliReader).toHaveBeenCalledTimes(2);
   });
   it.each(['result', 'throw'])('does not cool down a CLI probe read cancelled before its %s', async outcome => {

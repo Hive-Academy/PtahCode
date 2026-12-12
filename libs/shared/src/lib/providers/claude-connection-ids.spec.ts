@@ -1,0 +1,46 @@
+import {
+  CLAUDE_CLI_PROVIDER_ID,
+  claudeConnectionProviderId,
+  isClaudeConnectionProviderId,
+  reconcileStoredProviderId,
+  sameStoredProvider,
+  toCatalogueProviderId,
+} from './claude-connection-ids';
+import { ANTHROPIC_DIRECT_PROVIDER_ID, planOwnerProviderId } from './provider-registry';
+
+describe('Claude connection ids', () => {
+  it('derives a distinct connection from each direct auth method', () => {
+    expect(claudeConnectionProviderId('apiKey')).toBe(ANTHROPIC_DIRECT_PROVIDER_ID);
+    expect(claudeConnectionProviderId('claudeCli')).toBe(CLAUDE_CLI_PROVIDER_ID);
+  });
+
+  it.each(['anthropic', 'claude-cli'])('recognizes %s and shares its catalogue and quota prefix', (id) => {
+    expect(isClaudeConnectionProviderId(id)).toBe(true);
+    expect(toCatalogueProviderId(id)).toBe('anthropic');
+    expect(planOwnerProviderId(id)).toBe('anthropic');
+  });
+
+  it.each([
+    ['anthropic', 'claude-cli'],
+    ['claude-cli', 'anthropic'],
+  ])('reconciles stored %s with active %s', (stored, active) => {
+    expect(sameStoredProvider(stored, active)).toBe(true);
+    expect(reconcileStoredProviderId(stored, active)).toBe(active);
+  });
+
+  it.each(['apiKey', 'claudeCli', 'anthropic-api', 'openrouter', 'constructor', '__proto__'])(
+    'keeps %s distinct from both Claude connections',
+    (id) => {
+      expect(isClaudeConnectionProviderId(id)).toBe(false);
+      expect(toCatalogueProviderId(id)).toBe(id);
+      expect(sameStoredProvider(id, id)).toBe(true);
+      expect(reconcileStoredProviderId(id, id)).toBe(id);
+      for (const direct of ['anthropic', 'claude-cli']) {
+        expect(sameStoredProvider(id, direct)).toBe(false);
+        expect(sameStoredProvider(direct, id)).toBe(false);
+        expect(reconcileStoredProviderId(id, direct)).toBe(id);
+        expect(reconcileStoredProviderId(direct, id)).toBe(direct);
+      }
+    },
+  );
+});

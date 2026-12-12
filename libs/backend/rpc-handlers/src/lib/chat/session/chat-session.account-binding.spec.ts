@@ -94,7 +94,7 @@ function harness(bound = false) {
   const activeProvider = {
     resolveActiveAuthForPath: jest
       .fn()
-      .mockReturnValue({ authMethod: 'claudeCli', providerId: 'anthropic' }),
+      .mockReturnValue({ authMethod: 'claudeCli', providerId: 'claude-cli' }),
   };
   // Exercise the real server-first/two-store resolver with an in-memory get.
   const get = jest.fn().mockImplementation(async () => {

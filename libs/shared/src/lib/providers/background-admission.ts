@@ -8,6 +8,7 @@ import {
   type BackgroundRoleMatrix,
   type MatrixCell,
 } from './background-role-matrix';
+import { CLAUDE_CLI_PROVIDER_ID } from './claude-connection-ids';
 
 export interface BackgroundHostFacts {
   readonly runner: 'present' | 'absent';
@@ -216,7 +217,7 @@ export function mapBackgroundAdmissionCause(cause: BackgroundAdmissionCause) {
  */
 export const TEST_BACKGROUND_ADMISSION_AGREEMENT = {
   providers: {
-    sdk: 'claude-cli',
+    sdk: CLAUDE_CLI_PROVIDER_ID,
     codex: 'openai-codex',
     kimi: 'kimi-cli',
     antigravity: 'antigravity-cli',

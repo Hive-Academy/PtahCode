@@ -13,7 +13,10 @@ import { ClaudeRpcService } from './claude-rpc.service';
 import { ModelStateService } from './model-state.service';
 import { EffortStateService } from './effort-state.service';
 import { PlanLimitsStore } from './plan-limits.store';
-import { getProviderSessionProfile } from '@ptah-extension/shared';
+import {
+  claudeConnectionProviderId,
+  getProviderSessionProfile,
+} from '@ptah-extension/shared';
 import type {
   SettingScope,
   AuthGetAuthStatusResponse,
@@ -382,14 +385,16 @@ export class AuthStateService {
 
   /**
    * Provider that actually serves the main agent: `anthropic` for the
-   * Claude-native methods (whose stored `anthropicProviderId` is inactive and
-   * may still name a third-party provider), else the persisted provider.
-   * Matches `QuotaOwnerRef.providerId` for plan-limit owners.
+   * direct Anthropic API (stored API key) and `claude-cli` for the Claude CLI
+   * login (their stored `anthropicProviderId` is inactive and may still name a
+   * third-party provider), else the persisted provider. Plan-limit views fold
+   * it to the quota owner with `planOwnerProviderId` (`claude-cli` ->
+   * `anthropic`).
    */
   readonly activeProviderId = computed(() => {
     const method = this._persistedAuthMethod();
     return method === 'apiKey' || method === 'claudeCli'
-      ? 'anthropic'
+      ? claudeConnectionProviderId(method)
       : this._persistedProviderId();
   });
 
@@ -510,12 +515,15 @@ export class AuthStateService {
 
   /**
    * Effective provider ID for model mapping.
-   * For direct auth (apiKey), the provider is always 'anthropic'.
-   * For openrouter/auto, delegates to the user-selected provider.
+   * `anthropic` for the direct Anthropic API (apiKey), `claude-cli` for the
+   * Claude CLI login (claudeCli). For thirdParty, delegates to the
+   * user-selected provider.
    */
   readonly effectiveProviderId = computed(() => {
     const method = this._authMethod();
-    if (method === 'apiKey' || method === 'claudeCli') return 'anthropic';
+    if (method === 'apiKey' || method === 'claudeCli') {
+      return claudeConnectionProviderId(method);
+    }
     return this._selectedProviderId();
   });
 
@@ -707,7 +715,7 @@ export class AuthStateService {
   setAuthMethod(method: AuthMethod): void {
     this._authMethod.set(method);
     if (method === 'apiKey' || method === 'claudeCli') {
-      this._selectedProviderId.set('anthropic');
+      this._selectedProviderId.set(claudeConnectionProviderId(method));
     }
     this._connectionStatus.set('idle');
     this._errorMessage.set('');

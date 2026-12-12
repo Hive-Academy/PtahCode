@@ -96,8 +96,6 @@ function makeRunner<K extends BackgroundRunTarget['runtime']>(kind: K) {
 
 const runtimes = [
   ['claude-sdk', 'anthropic'],
-  ['claude-sdk', 'apiKey'],
-  ['claude-sdk', 'claudeCli'],
   ['claude-sdk', 'claude-cli'],
   ['codex-app-server', agreement.providers.codex],
   ['provider-session', agreement.providers.kimi],
@@ -121,13 +119,23 @@ describe('BackgroundModelRouter', () => {
     expect(owner.signal).not.toBe(input.signal);
     expect(resolver.assertTargetDispatchable.mock.calls[0][0]).toBe(frozen);
     expect(readProviderFacts).toHaveBeenCalledWith(
-      [runtime === 'claude-sdk' ? agreement.providers.sdk : providerId], input.workspaceRoot, owner.signal,
+      [providerId], input.workspaceRoot, owner.signal,
     );
     expect(result).toMatchObject({
       jobId: owner.jobId, providerId: 'confirmed-provider', model: 'confirmed-model',
       modelConfirmation: 'base-only', target: { providerId, model: 'requested' },
     });
     await expect(owner.settled).resolves.toBeUndefined();
+  });
+
+  it.each(['anthropic', 'claude-cli'])('checks %s credentials against the shared Claude matrix cell', async providerId => {
+    const setup = { 'claude-cli': { status: 'supported', evidence: [], observation: 'inferred' } } as const;
+    const { router, eligibility, readProviderFacts } = harness(target('claude-sdk', providerId), {
+      'setup-tools': setup, 'setup-tools-off': setup, 'memory-curator': {}, enhancement: {},
+    });
+    await expect(router.run(request())).resolves.toMatchObject({ target: { providerId } });
+    await expect(eligibility.decideRole('setup', providerId)).resolves.toMatchObject({ saveable: true });
+    expect(readProviderFacts.mock.calls.map(([ids]) => ids)).toEqual([[providerId], [providerId]]);
   });
 
   it('uses the live registry and never re-resolves a supplied target', async () => {
@@ -299,7 +307,7 @@ describe('BackgroundModelRouter', () => {
   it('dispatches an SDK fallback when authentication is checked on open', async () => {
     const { router, sdk, readProviderFacts } = harness();
     const fallback = { ...target('claude-sdk', 'anthropic'), authSource: 'fallback-active' } as const;
-    readProviderFacts.mockResolvedValueOnce(new Map([['claude-cli', {
+    readProviderFacts.mockResolvedValueOnce(new Map([[fallback.providerId, {
       connection: 'connected', authenticated: false, stale: false, authenticationCheckedOnOpen: true,
     }]]));
     await expect(router.runResolved(request({ role: 'memory-curator' }), fallback))
@@ -459,7 +467,7 @@ describe('BackgroundModelRouter', () => {
     const native = makeRunner('codex-app-server');
     child.resolve<BackgroundNativeRunnerRegistry>(SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY).register(native);
     await expect(router.run(request({ role: 'memory-curator' }))).resolves.toMatchObject({ runtime: 'claude-sdk' });
-    expect(logger.debug).toHaveBeenCalledWith(expect.any(String), { providerId: agreement.providers.sdk });
+    expect(logger.debug).toHaveBeenCalledWith(expect.any(String), { providerId: 'anthropic' });
     await expect(service.decideRole('setup', agreement.providers.sdk)).resolves.toMatchObject({ saveable: true });
     const { facts } = await service.getEligibility();
     expect(facts[agreement.providers.sdk]).toEqual({ connection: 'connected', auth: 'checked-on-open', stale: false });

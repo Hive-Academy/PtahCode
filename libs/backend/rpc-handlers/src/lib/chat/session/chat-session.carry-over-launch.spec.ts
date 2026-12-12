@@ -430,6 +430,14 @@ describe('ChatSessionService carry-over launch', () => {
   });
 
   describe('refuses a launch it cannot pin', () => {
+    it('keeps a live API pin strict when the CLI login becomes active', async () => {
+      const h = makeHarness({ active: 'claude-cli', execution: claude(undefined) });
+      await expect(
+        h.service.startSession(params(), { expectedProviderId: 'anthropic' }),
+      ).resolves.toMatchObject({ success: false, error: CARRY_OVER_PROVIDER_CHANGED });
+      expectNothingLaunched(h);
+    });
+
     it('a Claude profile that serves another provider', async () => {
       const h = makeHarness({
         active: 'anthropic',

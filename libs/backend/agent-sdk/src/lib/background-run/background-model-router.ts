@@ -1,6 +1,5 @@
 import {
   mapBackgroundAdmissionCause,
-  toBackgroundMatrixProviderId,
   type BackgroundRoleCell,
 } from '@ptah-extension/shared';
 import { inject, injectable } from 'tsyringe';
@@ -92,8 +91,7 @@ export class BackgroundModelRouter implements IBackgroundModelRunner {
       const cell: BackgroundRoleCell = request.role === 'setup'
         ? (request.toolPolicy === 'none' ? 'setup-tools-off' : 'setup-tools')
         : request.role;
-      const providerId = toBackgroundMatrixProviderId(target.providerId);
-      const decision = await whileActive(owner, () => this.eligibility.decideCell(cell, providerId, {
+      const decision = await whileActive(owner, () => this.eligibility.decideCell(cell, target.providerId, {
         isSavedPin: target.authSource === 'pinned',
         workspaceRoot: request.workspaceRoot,
         signal: owner.signal,

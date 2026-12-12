@@ -14,8 +14,8 @@ import {
   untracked,
 } from '@angular/core';
 import {
-  ANTHROPIC_DIRECT_PROVIDER_ID,
   SCOPED_SETTING_KEYS,
+  claudeConnectionProviderId,
   getAllAnthropicProviders,
   setCustomProviderEntries,
   type AuthCancelDraftVerificationParams,
@@ -157,9 +157,12 @@ function setupModelData(
     const provider = state.provider ?? '';
     const model = state.model ?? '';
     fallbackBaseline = { provider, model };
+    // Legacy auth-method spellings of a stored pin map to their connection
+    // ids: `apiKey` -> `anthropic` (direct API), `claudeCli` -> `claude-cli`
+    // (Claude CLI login). A bare `anthropic` pin stays as stored.
     committed = {
       provider: provider === 'apiKey' || provider === 'claudeCli'
-        ? ANTHROPIC_DIRECT_PROVIDER_ID
+        ? claudeConnectionProviderId(provider)
         : provider,
       model,
     };

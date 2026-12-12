@@ -31,6 +31,7 @@ import type {
 } from '@ptah-extension/shared';
 import {
   isProviderSessionProviderId,
+  normalizeAuthMethod,
   providerSessionNativeRuntimeRequiredMessage,
   validateProviderBaseUrl,
 } from '@ptah-extension/shared';
@@ -42,10 +43,8 @@ import {
   ANTHROPIC_DIRECT_PROVIDER_ID,
   type AnthropicProvider,
 } from '@ptah-extension/agent-sdk';
-import {
-  ActiveProviderResolver,
-  AUTH_PROVIDERS_TOKENS,
-} from '@ptah-extension/auth-providers';
+import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers';
+import { ConnectionCheckRecorder } from '../utils/connection-check-recorder';
 import type { AmbientCredentialInvalidatorPort } from '@ptah-extension/auth-providers-tokens';
 import { resolveRemovedAmbientVar } from './auth/ambient-credential-removal';
 
@@ -124,9 +123,7 @@ function validateApiKeyFormat(
  * entries, via `getAllAnthropicProviders()`) plus the virtual
  * `anthropic` direct provider so callers see every available provider, not
  * just the legacy `['anthropic', 'openrouter']` pair. Each entry surfaces:
- *   - authType: derived from registry (`apiKey` is the default when undefined)
- *               — except `anthropic`, which is `'cli'` when the user picked
- *               authMethod=claudeCli/claude-cli, otherwise `'apiKey'`.
+ *   - authType: native login entries use cli. Direct Anthropic always uses apiKey.
  *   - hasApiKey: secretStorage presence — apiKey providers, plus key-optional
  *               ones (Ollama Cloud) where a stored key means direct access,
  *   - baseUrl: registry default OR per-provider override at
@@ -174,7 +171,9 @@ function buildStatusProviderList(): Array<{
     entries.push({
       id: p.id,
       displayName: p.name,
-      authTypeDefault: (p.authType ?? 'apiKey') as LlmProviderAuthMode,
+      authTypeDefault: p.nativeAuth
+        ? 'cli'
+        : ((p.authType ?? 'apiKey') as LlmProviderAuthMode),
       requiresProxy: p.requiresProxy === true,
       isLocal: p.isLocal === true,
       defaultBaseUrl: p.baseUrl,
@@ -236,8 +235,8 @@ export class LlmRpcHandlers {
     },
     @inject(TOKENS.AUTH_SECRETS_SERVICE)
     private readonly authSecrets: IAuthSecretsService,
-    @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_PROVIDER_RESOLVER)
-    private readonly activeProviderResolver: ActiveProviderResolver,
+    @inject(ConnectionCheckRecorder)
+    private readonly connectionChecks: ConnectionCheckRecorder,
     /**
      * Ambient-capture invalidation (#1715). Optional on purpose: this is a
      * shared handler library, and a host that has not bound the port must
@@ -319,9 +318,6 @@ export class LlmRpcHandlers {
           const configManager = this.getConfigManager();
           const defaultProvider =
             configManager.get<string>('llm.defaultProvider') ?? 'anthropic';
-          const isClaudeCli =
-            this.activeProviderResolver.resolveActiveAuth().authMethod ===
-            'claudeCli';
 
           const catalogue = buildStatusProviderList();
 
@@ -337,10 +333,7 @@ export class LlmRpcHandlers {
 
               const baseUrlOverridden = override !== null;
               const baseUrl = override ?? entry.defaultBaseUrl;
-              let authType: LlmProviderAuthMode = entry.authTypeDefault;
-              if (entry.id === ANTHROPIC_DIRECT_PROVIDER_ID && isClaudeCli) {
-                authType = 'cli';
-              }
+              const authType = entry.authTypeDefault;
               let hasApiKey = false;
               if (
                 authType === 'apiKey' ||
@@ -480,14 +473,18 @@ export class LlmRpcHandlers {
     key: string,
   ): Promise<void> {
     const configManager = this.getConfigManager();
-    if (provider === ANTHROPIC_DIRECT_PROVIDER_ID) {
+    const direct = provider === ANTHROPIC_DIRECT_PROVIDER_ID;
+    const method = direct ? 'apiKey' : 'thirdParty';
+    const previousMethod = normalizeAuthMethod(configManager.get<string>('authMethod'));
+    if (direct) {
       await this.authSecrets.setCredential('apiKey', key);
-      await configManager.set('authMethod', 'apiKey');
-      return;
+    } else {
+      await this.authSecrets.setProviderKey(provider, key);
     }
-    await this.authSecrets.setProviderKey(provider, key);
-    await configManager.set('authMethod', 'thirdParty');
-    await configManager.set('anthropicProviderId', provider);
+    this.connectionChecks.clear(provider);
+    await configManager.set('authMethod', method);
+    if (previousMethod !== method) this.connectionChecks.clearClaudeConnections();
+    if (!direct) await configManager.set('anthropicProviderId', provider);
   }
 
   /**
@@ -519,6 +516,7 @@ export class LlmRpcHandlers {
         } else {
           await this.authSecrets.deleteProviderKey(params.provider);
         }
+        this.connectionChecks.clear(params.provider);
 
         // Deleting the stored credential above is not enough: AuthManager
         // holds a captured copy of the ambient credentials that survives the

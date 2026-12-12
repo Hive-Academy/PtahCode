@@ -1,4 +1,3 @@
-import { ANTHROPIC_DIRECT_PROVIDER_ID } from '@ptah-extension/shared';
 import {
   isClaudeModel,
   isStoredModelOffered,
@@ -47,11 +46,9 @@ describe('isStoredModelOffered', () => {
     expect(isStoredModelOffered('glm-x', 'openrouter', reader)).toBe(false);
   });
 
-  it('refuses a non-Claude id on direct Anthropic when another catalogue lists it', () => {
-    const reader = catalogs({ 'z-ai': ['glm-x'] });
-    expect(
-      isStoredModelOffered('glm-x', ANTHROPIC_DIRECT_PROVIDER_ID, reader),
-    ).toBe(false);
+  it.each(['anthropic', 'claude-cli'])('refuses a foreign model on %s even with a stale local listing', (id) => {
+    const reader = catalogs({ 'z-ai': ['glm-x'], [id]: ['glm-x'] });
+    expect(isStoredModelOffered('glm-x', id, reader)).toBe(false);
   });
 
   it('keeps the stored model when no catalogue is on hand at all', () => {

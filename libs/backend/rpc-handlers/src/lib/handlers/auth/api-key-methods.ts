@@ -277,7 +277,7 @@ export class ApiKeyMethods {
 
         const { providerId } = parsed.data;
         try {
-          if (providerId === 'anthropic') {
+          if (providerId === ANTHROPIC_DIRECT_PROVIDER_ID) {
             await authSecretsService.setCredential('apiKey', '');
           } else {
             await authSecretsService.deleteProviderKey(providerId);

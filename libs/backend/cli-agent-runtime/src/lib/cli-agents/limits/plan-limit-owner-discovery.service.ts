@@ -90,6 +90,7 @@ import {
 import type { ClaudeUsageProfileRoots } from '@ptah-extension/auth-providers-tokens';
 import {
   ANTHROPIC_DIRECT_PROVIDER_ID,
+  CLAUDE_CLI_PROVIDER_ID,
   SLOW_LIMIT_LOOKUP_DEADLINE_MS,
   limitLookupDeadlineMs,
   LIMIT_LOOKUP_DEADLINE_MS,
@@ -198,7 +199,6 @@ export interface DiscoverySessions {
   find(idOrTabId: string): DiscoverySessionRecord | undefined;
 }
 
-const CLAUDE_CLI_PROVIDER_ID = 'claude-cli';
 /** Selected providers read through their stored key. */
 const STORED_KEY_PROVIDERS: ReadonlySet<string> = new Set([
   'ollama-cloud',
@@ -813,12 +813,8 @@ export class PlanLimitOwnerDiscoveryService {
   } {
     const active = this.activeAuth.resolveActiveAuth();
     const selected = selectedProviderId?.trim() || undefined;
-    const activeIds =
-      active.authMethod === 'claudeCli'
-        ? [CLAUDE_CLI_PROVIDER_ID, ANTHROPIC_DIRECT_PROVIDER_ID]
-        : [active.providerId];
     const config: EffectiveRouteConfig =
-      selected === undefined || activeIds.includes(selected)
+      selected === undefined || selected === active.providerId
         ? {
             authMethod: active.authMethod,
             defaultProvider: null,

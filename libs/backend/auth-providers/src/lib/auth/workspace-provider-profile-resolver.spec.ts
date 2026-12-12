@@ -773,7 +773,7 @@ describe('WorkspaceProviderProfileResolver — default auth method', () => {
       );
 
       expect(ambientRead).not.toHaveBeenCalled();
-      expect(profile?.providerId).toBe('anthropic');
+      expect(profile?.providerId).toBe('claude-cli');
       expect(profile?.authEnv.ANTHROPIC_API_KEY).toBe('');
       expect(profile?.authEnv.ANTHROPIC_BASE_URL).toBe('');
       expect(profile?.model).toBe('default');
@@ -808,7 +808,7 @@ describe('WorkspaceProviderProfileResolver — default auth method', () => {
       'default',
     );
 
-    expect(profile?.providerId).toBe('anthropic');
+    expect(profile?.providerId).toBe('claude-cli');
     expect(profile?.authEnv.ANTHROPIC_API_KEY).toBe('');
   });
 
@@ -826,7 +826,7 @@ describe('WorkspaceProviderProfileResolver — default auth method', () => {
         'default',
       );
 
-      expect(profile?.providerId).toBe('anthropic');
+      expect(profile?.providerId).toBe('claude-cli');
       expect(profile?.authEnv.ANTHROPIC_API_KEY).toBe('');
       expect(profile?.model).toBe('default');
       expect(ambientRead).not.toHaveBeenCalled();
@@ -841,7 +841,7 @@ describe('WorkspaceProviderProfileResolver — default auth method', () => {
 
     const profile = await resolver.buildProfileForPath(WORKSPACE, 'default');
 
-    expect(profile?.providerId).toBe('anthropic');
+    expect(profile?.providerId).toBe('claude-cli');
     expect(profile?.authEnv.ANTHROPIC_API_KEY).toBe('');
   });
 });
@@ -860,6 +860,7 @@ describe('WorkspaceProviderProfileResolver — direct Anthropic', () => {
       'default',
     );
 
+    expect(profile?.providerId).toBe('claude-cli');
     expect(profile?.model).toBe('default');
   });
 });
@@ -888,6 +889,61 @@ describe('resolveExecutionProfile', () => {
       },
     });
   }
+
+  it.each([
+    ['apiKey', 'anthropic', 'claude-cli'],
+    ['claudeCli', 'claude-cli', 'anthropic'],
+    ['apiKey', 'anthropic', undefined],
+    ['claudeCli', 'claude-cli', undefined],
+  ] as const)(
+    'resumes under %s (%s) with stored provider %s',
+    async (authMethod, providerId, stored) => {
+      const { resolver } = createHarness({
+        workspaceSettings: { authMethod },
+        apiKey: 'sk-ant-stored',
+        ambientState: 'connected',
+      });
+      await expect(
+        resolver.resolveExecutionProfile({
+          ...input,
+          requestedModel: 'default',
+          existingIdentity: {
+            version: 1,
+            sessionId: 'stored-claude' as SessionRuntimeIdentity['sessionId'],
+            runtime: 'claude-sdk',
+            // The session reader synthesizes claude-cli for unstamped rows.
+            providerId: stored ?? 'claude-cli',
+            workspaceId: WORKSPACE,
+          },
+        }),
+      ).resolves.toMatchObject({
+        runtime: 'claude-sdk',
+        providerProfile: { providerId },
+      });
+    },
+  );
+
+  it('keeps a pinned Claude CLI login free of local provider placeholders', async () => {
+    const { resolver } = createHarness({ ambientState: 'connected' });
+    const expected = {
+      providerId: 'claude-cli',
+      authEnv: {
+        ANTHROPIC_API_KEY: '',
+        ANTHROPIC_AUTH_TOKEN: '',
+        ANTHROPIC_BASE_URL: '',
+      },
+    };
+    await expect(
+      resolver.buildProfileForProvider('claude-cli', WORKSPACE, 'default'),
+    ).resolves.toMatchObject(expected);
+    await expect(
+      resolver.buildSetupProfile(
+        { authMethod: 'thirdParty', providerId: 'claude-cli' },
+        WORKSPACE,
+        'claude-sonnet-4-6',
+      ),
+    ).resolves.toMatchObject({ ok: true, profile: expected });
+  });
 
   it('refuses a stored Claude session when the workspace now selects Codex', async () => {
     const h = nativeHarness();
@@ -1428,7 +1484,7 @@ describe('WorkspaceProviderProfileResolver — resolveStoredModel', () => {
     );
     expect(logger.info).toHaveBeenCalledWith(FALLBACK_LOG, {
       storedModel: 'gpt-6-luna',
-      providerId: 'anthropic',
+      providerId: 'claude-cli',
       workspacePath: WORKSPACE,
     });
   });
@@ -1693,14 +1749,15 @@ describe('WorkspaceProviderProfileResolver — Setup profile builder', () => {
           ambientState: authMethod === 'claudeCli' ? 'connected' : 'signed-out',
           apiKey: authMethod === 'apiKey' ? 'sk-ant-stored' : undefined,
         });
+        const providerId = authMethod === 'claudeCli' ? 'claude-cli' : 'anthropic';
         const res = await resolver.buildSetupProfile(
-          { authMethod, providerId: 'anthropic' },
+          { authMethod, providerId },
           WORKSPACE,
           alias,
         );
         expect(res).toMatchObject({
           ok: true,
-          profile: { providerId: 'anthropic', model },
+          profile: { providerId, model },
         });
       },
     );
@@ -1724,13 +1781,13 @@ describe('WorkspaceProviderProfileResolver — Setup profile builder', () => {
     it('requires connected Claude CLI for claudeCli and rejects signed-out/unknown', async () => {
       const connectedH = createHarness({ ambientState: 'connected' });
       const ok = await connectedH.resolver.buildSetupProfile(
-        { authMethod: 'claudeCli', providerId: 'anthropic' },
+        { authMethod: 'claudeCli', providerId: 'claude-cli' },
         WORKSPACE,
         'claude-sonnet-4-6',
       );
       expect(ok.ok).toBe(true);
       if (ok.ok) {
-        expect(ok.profile.providerId).toBe('anthropic');
+        expect(ok.profile.providerId).toBe('claude-cli');
         expect(ok.profile.model).toBe('claude-sonnet-4-6');
         expect(ok.profile.authEnv.ANTHROPIC_API_KEY).toBe('');
         expect(ok.profile.authEnv.ANTHROPIC_AUTH_TOKEN).toBe('');
@@ -1743,7 +1800,7 @@ describe('WorkspaceProviderProfileResolver — Setup profile builder', () => {
       });
       await expect(
         signedOutH.resolver.buildSetupProfile(
-          { authMethod: 'claudeCli', providerId: 'anthropic' },
+          { authMethod: 'claudeCli', providerId: 'claude-cli' },
           WORKSPACE,
           'claude-sonnet-4-6',
         ),

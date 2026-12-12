@@ -1,4 +1,6 @@
 import {
+  CLAUDE_CLI_PROVIDER_ID,
+  reconcileStoredProviderId,
   sessionRuntimeIdentityMismatch,
   type SessionId,
   type SessionRuntimeIdentity,
@@ -37,7 +39,7 @@ export function legacyClaudeSessionRuntimeIdentity(input: {
     version: 1,
     sessionId: input.sessionId,
     runtime: 'claude-sdk',
-    providerId: input.providerId ?? 'claude-cli',
+    providerId: input.providerId ?? CLAUDE_CLI_PROVIDER_ID,
     workspaceId: input.workspaceId,
   };
 }
@@ -61,10 +63,12 @@ export function resolveSessionRuntimeIdentity(
       );
   }
   if (binding.live && binding.persisted) {
-    const field = sessionRuntimeIdentityMismatch(
-      binding.live,
-      binding.persisted,
-    );
+    const { live, persisted } = binding;
+    // A previous resume may have failed to restamp the stored Claude connection.
+    const stored = live.runtime === 'claude-sdk' && persisted.runtime === 'claude-sdk'
+      ? { ...persisted, providerId: reconcileStoredProviderId(persisted.providerId, live.providerId) }
+      : persisted;
+    const field = sessionRuntimeIdentityMismatch(live, stored);
     if (field)
       throw new SessionRuntimeRoutingError(
         'identity-mismatch',

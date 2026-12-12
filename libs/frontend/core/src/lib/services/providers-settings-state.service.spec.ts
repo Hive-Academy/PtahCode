@@ -601,6 +601,37 @@ describe('ProvidersSettingsStateService', () => {
     expect(service.setupUndoEntry()).toBeNull();
   });
 
+  it.each([
+    ['apiKey', 'anthropic'],
+    ['claudeCli', 'claude-cli'],
+    ['anthropic', 'anthropic'],
+    ['claude-cli', 'claude-cli'],
+  ])(
+    'maps a failed Setup pin %s to the %s connection in the picker row',
+    async (provider, connectionId) => {
+      const state: SetupPairState = {
+        kind: 'unavailable',
+        source: 'setup',
+        provider,
+        model: 'claude-sonnet-4-5',
+        cause: 'provider-unavailable',
+      };
+      handlers.set('wizard:get-setup-model', async () => success({ state }));
+
+      await service.refreshSetupModel();
+
+      expect(service.setupModel().data?.committed).toEqual({
+        provider: connectionId,
+        model: 'claude-sonnet-4-5',
+      });
+      // Undo restores the stored spelling, not the mapped connection id.
+      expect(service.setupModel().data?.undoBaseline).toEqual({
+        provider,
+        model: 'claude-sonnet-4-5',
+      });
+    },
+  );
+
   it('loads enhancement file settings into its own section', async () => {
     enhancementResponse['skills.enhancement.provider'] = 'openrouter';
     enhancementResponse['skills.enhancement.model'] = 'model-one';

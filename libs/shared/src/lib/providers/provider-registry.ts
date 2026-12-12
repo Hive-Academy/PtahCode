@@ -21,6 +21,11 @@ import type { ModelCapability } from '../types/auth-env.types';
 import type { ProviderSessionProfileId } from '../types/provider-session-profile.types';
 import type { SessionRuntimeKind } from '../types/session-runtime.types';
 
+import {
+  ANTHROPIC_DIRECT_PROVIDER_ID,
+  CLAUDE_CLI_PROVIDER_ID,
+  toCatalogueProviderId,
+} from './claude-connection-ids';
 import { isValidProviderBaseUrl } from './provider-base-url';
 import { CODEX_PROVIDER_ENTRY } from './entries/codex-provider-entry';
 import {
@@ -262,7 +267,7 @@ export type AnthropicProviderId =
   | 'ollama'
   | 'ollama-cloud'
   | 'lm-studio'
-  | 'claude-cli'
+  | typeof CLAUDE_CLI_PROVIDER_ID
   | 'sakana'
   | 'requesty'
   | 'opencode-zen'
@@ -290,8 +295,7 @@ export type ProviderSessionProviderId =
 /** Default provider when none is configured */
 export const DEFAULT_PROVIDER_ID: AnthropicProviderId = 'openrouter';
 
-/** Virtual provider ID for direct Claude auth (OAuth/API key) — not in ANTHROPIC_PROVIDERS registry */
-export const ANTHROPIC_DIRECT_PROVIDER_ID = 'anthropic';
+export { ANTHROPIC_DIRECT_PROVIDER_ID };
 
 // ---------------------------------------------------------------------------
 // User-defined ("custom") provider entries — TASK_2026_236
@@ -650,11 +654,11 @@ export function getProviderSessionProfile(
 /**
  * The provider id a plan-limit owner of `providerId` carries. A
  * provider-session entry bills its CLI's own account, whose owners are keyed
- * by the profile (`antigravity-cli` -> `antigravity`); every other provider
- * keeps its id. Used to match the main agent's provider to its plan owner.
+ * by the profile (`antigravity-cli` -> `antigravity`). Both direct Claude
+ * connections use the `anthropic` owner prefix.
  */
 export function planOwnerProviderId(providerId: string): string {
-  return getProviderSessionProfile(providerId) ?? providerId;
+  return getProviderSessionProfile(providerId) ?? toCatalogueProviderId(providerId);
 }
 
 /** True when `providerId` names a registry entry with a provider session. */

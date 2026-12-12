@@ -4977,7 +4977,7 @@ describe('SdkAgentAdapter', () => {
         },
       );
 
-      it('emits the resumed session ID when the provider write fails', async () => {
+      it.each(['openrouter', 'anthropic', 'claude-cli'])('emits the resumed session ID when the %s provider write fails', async (providerId) => {
         const h = makeAdapter();
         await h.adapter.initialize();
         const failure = new Error('storage unavailable');
@@ -4995,9 +4995,13 @@ describe('SdkAgentAdapter', () => {
 
         await h.adapter.resumeSession(
           REAL_ID as SessionId,
-          makeSessionConfig({ tabId: TAB_ID }),
+          {
+            ...makeSessionConfig({ tabId: TAB_ID }),
+            ...(providerId !== 'openrouter' && { providerProfile: { providerId } as ProviderProfile }),
+          },
         );
         await expect(deliverInit(h, REAL_ID)).resolves.toBeUndefined();
+        expect(h.metadataStore.updateProvider).toHaveBeenCalledWith(REAL_ID, providerId);
         expect(resolved).toHaveBeenCalledWith(TAB_ID, REAL_ID);
         expect(h.logger.error).toHaveBeenCalledWith(
           expect.stringContaining('Failed to update resumed session provider'),

@@ -2,7 +2,7 @@
  * Explicit check of one SAVED connection, behind `auth:checkConnection`
  * (TASK_2026_555 Batch 28c, Task 28c.2).
  *
- * - Built-in API-key connections and direct Anthropic run the stored-key probe
+ * - Built-in API-key connections and the direct Anthropic API run the stored-key probe
  *   of `auth:verifyDraftConnection` (`DraftVerificationService.verify` with
  *   `credential: { kind: 'stored' }` and no base URL, so it is bound to the
  *   saved endpoint). That is one minimal inference request; with no stored key

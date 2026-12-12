@@ -159,6 +159,64 @@ describe('CommandCenterProjectionSource', () => {
     ).toBe('anthropic');
   });
 
+  describe('SDK subagent branding', () => {
+    function sdkProviderFor(tab: TabState): string | undefined {
+      const tabs = Object.assign(Object.create(null) as TabManagerService, {
+        tabs: signal([tab]),
+        activeWorkspacePath: '/workspace',
+      });
+      const chat = Object.assign(Object.create(null) as ChatStore, {
+        questionRequests: signal([]),
+        sessions: signal([]),
+      });
+      const monitor = Object.assign(Object.create(null) as AgentMonitorStore, {
+        agents: signal([]),
+        subagents: signal(
+          new Map([
+            [
+              'toolu_a',
+              {
+                parentToolUseId: 'toolu_a',
+                agentId: 'sub-1',
+                parentSessionId: 'root',
+                status: 'running',
+                startedAt: 1,
+              },
+            ],
+          ]),
+        ),
+      });
+      TestBed.configureTestingModule({
+        providers: [
+          CommandCenterProjectionSource,
+          { provide: TabManagerService, useValue: tabs },
+          { provide: ChatStore, useValue: chat },
+          { provide: AgentMonitorStore, useValue: monitor },
+        ],
+      });
+      return TestBed.inject(CommandCenterProjectionSource).input(
+        { tabId: 'root-tab', sessionId: 'root' },
+        2,
+      ).agents[0]?.providerId;
+    }
+
+    it.each(['anthropic', 'claude-cli'])(
+      'follows the parent connection %s',
+      (providerId) => {
+        const tab = {
+          ...restoredTab([]),
+          sessionModel: undefined,
+          providerId,
+        } as TabState;
+        expect(sdkProviderFor(tab)).toBe(providerId);
+      },
+    );
+
+    it('falls back to the Claude CLI when the parent connection is unknown', () => {
+      expect(sdkProviderFor(restoredTab([]))).toBe('claude-cli');
+    });
+  });
+
   it('includes live and persisted descendants and their agents without following unrelated sessions or cycling', () => {
     const tabs = Object.assign(Object.create(null) as TabManagerService, {
       tabs: signal(

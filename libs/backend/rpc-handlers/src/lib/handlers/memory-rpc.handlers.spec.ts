@@ -29,6 +29,7 @@ import {
 import {
   TEST_BACKGROUND_ADMISSION_AGREEMENT as agreement,
   decideRoleAdmission,
+  toBackgroundMatrixProviderId,
   type BackgroundRole,
 } from '@ptah-extension/shared';
 import {
@@ -274,7 +275,9 @@ function buildHandlersWithStore<TStore extends object>(
     decideRoleAdmission(
       role,
       providerId,
-      { 'memory-curator': agreement.mixedRoleMatrix['memory-curator'][providerId] },
+      {
+        'memory-curator': agreement.mixedRoleMatrix['memory-curator'][toBackgroundMatrixProviderId(providerId)],
+      },
       { connection: agreement.connections[0], auth: agreement.authStates[1], stale: agreement.staleStates[0] },
       { 'memory-curator': agreement.hosts[0] },
       false,

@@ -34,6 +34,7 @@ import {
   EffortLevel,
   normalizeWorkspaceRoot,
   CHAT_ADMISSION_RPC_MARGIN_MS,
+  sameStoredProvider,
 } from '@ptah-extension/shared';
 import type { ChatContinueResult } from '@ptah-extension/shared';
 import {
@@ -386,6 +387,9 @@ export class MessageSenderService {
    * provider than the active one: the tab carries its stored provider, the
    * active provider is loaded, and the tab is in the active workspace (the
    * auth state describes that workspace only). Unknown is not "differs".
+   * The two direct Claude connections (`anthropic`, `claude-cli`) resume each
+   * other's sessions (`sameStoredProvider`), so a tab stamped `anthropic`
+   * before the Claude CLI login got its own id does not differ.
    */
   private sessionProviderDiffers(
     tabId: string,
@@ -394,7 +398,7 @@ export class MessageSenderService {
     if (this.backgroundWorkspaceOf(tabId) !== null) return false;
     const stored = tab?.providerId;
     const active = this.authState.activeProviderId();
-    return !!stored && !!active && stored !== active;
+    return !!stored && !!active && !sameStoredProvider(stored, active);
   }
 
   /**

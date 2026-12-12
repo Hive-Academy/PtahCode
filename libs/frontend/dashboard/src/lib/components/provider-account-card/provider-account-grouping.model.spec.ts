@@ -66,6 +66,13 @@ describe('provider hierarchy', () => {
     expect(groups.selected.map((record) => record.owner.owner.key)).toEqual([owner.owner.key]);
     expect(groups.selected[0]?.groupingReason).toBe('Selected for chat');
   });
+  it.each(['anthropic', 'claude-cli'])(
+    'selects the anthropic quota owner for the %s chat connection',
+    (chatProviderId) => {
+      const groups = groupProviderAccounts([ownerFixture()], chatProviderId, NOW, TIME);
+      expect(groups.selected.map((record) => record.owner.owner.key)).toEqual(['account-one']);
+    },
+  );
   it('does not fabricate an owner for an unmatched selection', () => {
     expect(
       groupProviderAccounts([ownerFixture()], 'missing', NOW, TIME).selected,

@@ -9,11 +9,12 @@
  *
  * Data only: no I/O.
  */
+import { CLAUDE_CLI_PROVIDER_ID } from './claude-connection-ids';
 import type { SystemCliType } from '../types/agent-process.types';
 
 /** The CLI providers Ptah can install and sign in to. Keys are registry ids. */
 export const CLI_SETUP_PROVIDER_IDS = [
-  'claude-cli',
+  CLAUDE_CLI_PROVIDER_ID,
   'openai-codex',
   'antigravity-cli',
   'copilot-cli',
@@ -114,7 +115,7 @@ function commonTips(command: string): readonly CliTroubleshootingTip[] {
 }
 
 const CLAUDE: CliSetupEntry = {
-  providerId: 'claude-cli',
+  providerId: CLAUDE_CLI_PROVIDER_ID,
   displayName: 'Claude Code',
   cliType: 'claude',
   startCommand: 'claude',
@@ -438,7 +439,7 @@ const KIMI: CliSetupEntry = {
 
 /** Every CLI provider's setup data, keyed by provider id. */
 export const CLI_SETUP_CATALOG: Readonly<Record<CliSetupProviderId, CliSetupEntry>> = {
-  'claude-cli': CLAUDE,
+  [CLAUDE_CLI_PROVIDER_ID]: CLAUDE,
   'openai-codex': CODEX,
   'antigravity-cli': ANTIGRAVITY,
   'copilot-cli': COPILOT,
