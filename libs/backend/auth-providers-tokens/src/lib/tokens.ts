@@ -1,3 +1,5 @@
+export const CODEX_ACCOUNT_ADMISSION = Symbol.for('CodexAccountAdmission');
+
 export const AUTH_PROVIDERS_TOKENS = {
   SDK_AUTH_MANAGER: Symbol.for('SdkAuthManager'),
   SDK_PROVIDER_MODELS: Symbol.for('SdkProviderModels'),
@@ -66,6 +68,8 @@ export const AUTH_PROVIDERS_TOKENS = {
   SDK_CODEX_HOME_AUTH: Symbol.for('SdkCodexHomeAuth'),
   SDK_CODEX_USAGE_CLIENT: Symbol.for('SdkCodexUsageClient'),
   SDK_CODEX_HOME_RESOLVER: Symbol.for('SdkCodexHomeResolver'),
+  SDK_CODEX_HOME_REGISTRY: Symbol.for('SdkCodexHomeRegistry'),
+  CODEX_ACCOUNT_ADMISSION,
   SDK_CODEX_ACCOUNT_USAGE: Symbol.for('SdkCodexAccountUsage'),
   SDK_OPENROUTER_AUTH: Symbol.for('SdkOpenRouterAuth'),
   SDK_OPENROUTER_PROXY: Symbol.for('SdkOpenRouterProxy'),

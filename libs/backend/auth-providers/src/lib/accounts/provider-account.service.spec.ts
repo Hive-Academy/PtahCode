@@ -1,12 +1,15 @@
 import 'reflect-metadata';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MIGRATIONS, type SqliteDatabase } from '@ptah-extension/persistence-sqlite';
 import {
   CODEX_AMBIENT_DEFAULT_LABEL, PROVIDER_ACCOUNT_DUPLICATE_ROUTE_SUMMARY, PROVIDER_ACCOUNT_PROVIDERS,
 } from '@ptah-extension/shared';
+import { CodexHomeRegistry } from '../providers/codex/codex-home-registry';
+import { CodexHomeResolver } from '../providers/codex/codex-home-resolver';
 import { ClaudeRouteCertifier } from './claude-route-certifier';
+import { resolveProviderAccountRoute } from './provider-account-route';
 import { ProviderAccountService } from './provider-account.service';
 import { ProviderAccountStore } from './provider-account.store';
 
@@ -170,15 +173,19 @@ describe('ProviderAccountService', () => {
 
     const home = join(root, 'provider-accounts', 'openai-codex', profileId);
     const duplicate = expect.objectContaining({ code: 'conflict', message: PROVIDER_ACCOUNT_DUPLICATE_ROUTE_SUMMARY });
-    const ambient = service.registerAmbient(fingerprint, home, 'codex-api');
+    mkdirSync(home, { recursive: true });
+    const route = resolveProviderAccountRoute(home);
+    const ambient = service.registerAmbient(route.fingerprint, route.canonicalPath, 'codex-api');
+    const movedHome = join(root, 'previous-ambient-home');
+    renameSync(home, movedHome);
     expect(() => service.addCodexAccount('openai-codex', 'Work', requestId)).toThrow(duplicate);
     expect(existsSync(home)).toBe(false);
     expect(store.find(profileId, 'openai-codex')).toBeUndefined();
 
-    mkdirSync(home);
+    renameSync(movedHome, home);
     expect(() => service.addCodexAccount('openai-codex', 'Work', requestId)).toThrow(duplicate);
     expect(statSync(home).isDirectory()).toBe(true);
-    expect(store.getAmbientRoute(fingerprint)).toEqual(ambient);
+    expect(store.getAmbientRoute(route.fingerprint)).toEqual(ambient);
   });
 
   it.each(PROVIDER_ACCOUNT_PROVIDERS)('rejects empty and whitespace-only labels for %s', provider => {
@@ -254,26 +261,39 @@ describe('ProviderAccountService', () => {
     expect(service.readLastPick(root, 'openai-codex', 'lane')).toBeNull();
   });
 
-  it('shows an ambient last pick only under the provider of the current ambient route', () => {
+  it('matches registry visibility for the ambient last pick before and after registration', () => {
+    const home = join(root, 'ambient-home');
+    mkdirSync(home);
+    const registry = new CodexHomeRegistry(new CodexHomeResolver(home), store, { currentEpoch: () => 0 });
+    const { routeFingerprint, canonicalPath } = registry.resolve({ kind: 'ambient' });
     service.rememberPick(root, 'openai-codex', 'main', 'ambient');
     service.rememberPick(root, 'codex-api', 'main', 'ambient');
-    expect(service.readLastPick(root, 'openai-codex', 'main', fingerprint)).toBeNull();
-    service.registerAmbient(fingerprint, join(root, 'ambient-home'), 'openai-codex');
-    expect(service.readLastPick(root, 'openai-codex', 'main', fingerprint)).toBe('ambient');
-    expect(service.readLastPick(root, 'codex-api', 'main', fingerprint)).toBeNull();
+    expect(registry.list('openai-codex')).toMatchObject([{ profileId: null, registered: false }]);
+    expect(service.readLastPick(root, 'openai-codex', 'main', routeFingerprint)).toBe('ambient');
+    expect(registry.list('codex-api')).toEqual([]);
+    expect(service.readLastPick(root, 'codex-api', 'main', routeFingerprint)).toBeNull();
     // Without the current fingerprint the caller cannot prove the ambient instance shows.
     expect(service.readLastPick(root, 'openai-codex', 'main')).toBeNull();
-    store.updateAmbientRegisteredProvider(fingerprint, 'codex-api');
-    expect(service.readLastPick(root, 'openai-codex', 'main', fingerprint)).toBeNull();
-    expect(service.readLastPick(root, 'codex-api', 'main', fingerprint)).toBe('ambient');
+    service.registerAmbient(routeFingerprint, canonicalPath, 'openai-codex');
+    expect(service.readLastPick(root, 'openai-codex', 'main', routeFingerprint)).toBe('ambient');
+    store.updateAmbientRegisteredProvider(routeFingerprint, 'codex-api');
+    expect(registry.list('openai-codex')).toEqual([]);
+    expect(service.readLastPick(root, 'openai-codex', 'main', routeFingerprint)).toBeNull();
+    expect(registry.list('codex-api')).toMatchObject([{ profileId: null, registered: true }]);
+    expect(service.readLastPick(root, 'codex-api', 'main', routeFingerprint)).toBe('ambient');
   });
 
   it('ignores an ambient pick that matches only a stale ambient row', () => {
-    const stale = 'b'.repeat(fingerprint.length);
-    service.registerAmbient(stale, join(root, 'old-ambient-home'), 'codex-api');
-    service.registerAmbient(fingerprint, join(root, 'ambient-home'), 'openai-codex');
+    const oldHome = join(root, 'old-ambient-home');
+    const home = join(root, 'ambient-home');
+    mkdirSync(oldHome);
+    mkdirSync(home);
+    const stale = resolveProviderAccountRoute(oldHome);
+    const current = resolveProviderAccountRoute(home);
+    service.registerAmbient(stale.fingerprint, stale.canonicalPath, 'codex-api');
+    service.registerAmbient(current.fingerprint, current.canonicalPath, 'openai-codex');
     service.rememberPick(root, 'codex-api', 'main', 'ambient');
-    expect(service.readLastPick(root, 'codex-api', 'main', fingerprint)).toBeNull();
+    expect(service.readLastPick(root, 'codex-api', 'main', current.fingerprint)).toBeNull();
   });
 
   it('keeps a Claude ambient last pick, because the Claude ambient instance always shows', () => {
@@ -288,8 +308,36 @@ describe('ProviderAccountService', () => {
       .toThrow(expect.objectContaining({ code: 'conflict' }));
   });
 
+  it.each(['', 'invalid', 'A'.repeat(64)])('ignores a malformed ambient last-pick fingerprint %j', malformed => {
+    service.rememberPick(root, 'openai-codex', 'main', 'ambient');
+    expect(service.readLastPick(root, 'openai-codex', 'main', malformed)).toBeNull();
+  });
+
+  it('refuses to register an ambient path with the fingerprint of a different directory', () => {
+    const first = join(root, 'first');
+    const second = join(root, 'second');
+    mkdirSync(first);
+    mkdirSync(second);
+    const route = resolveProviderAccountRoute(first);
+    expect(() => service.registerAmbient(route.fingerprint, second, 'openai-codex'))
+      .toThrow(expect.objectContaining({ code: 'conflict' }));
+    expect(store.getAmbientRoute(route.fingerprint)).toBeUndefined();
+  });
+
+  it('refuses to register a noncanonical path with the correct ambient fingerprint', () => {
+    const home = join(root, 'ambient-home');
+    mkdirSync(home);
+    const route = resolveProviderAccountRoute(home);
+    expect(() => service.registerAmbient(route.fingerprint, `${route.canonicalPath}/.`, 'openai-codex'))
+      .toThrow(expect.objectContaining({ code: 'conflict' }));
+    expect(store.getAmbientRoute(route.fingerprint)).toBeUndefined();
+  });
+
   it('registers an ambient label, renames it by revision, and refuses removal', () => {
-    const route = service.registerAmbient(fingerprint, join(root, 'ambient-home'), 'openai-codex');
+    const home = join(root, 'ambient-home');
+    mkdirSync(home);
+    const { fingerprint, canonicalPath } = resolveProviderAccountRoute(home);
+    const route = service.registerAmbient(fingerprint, canonicalPath, 'openai-codex');
     expect(route).toMatchObject({ label: CODEX_AMBIENT_DEFAULT_LABEL, label_revision: 0 });
     const renamed = service.renameAmbient(fingerprint, 0, 'Personal Codex');
     expect(renamed).toMatchObject({ label: 'Personal Codex', label_revision: 1 });

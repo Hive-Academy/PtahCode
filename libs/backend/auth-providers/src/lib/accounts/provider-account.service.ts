@@ -320,7 +320,11 @@ export class ProviderAccountService implements ProviderAccountAdmissionPort, Cla
   /** The caller confirms the credential kind via account/read before registration. */
   registerAmbient(routeFingerprint: string, canonicalPath: string, provider: CodexAccountProvider): StoredProviderAmbientRoute {
     if (!isAbsolute(canonicalPath) || canonicalPath.includes('\0')) throw new ProviderAccountStoreError('conflict');
-    return this.store.createAmbientRoute(routeFingerprint, canonicalPath, provider);
+    const route = resolveProviderAccountRoute(canonicalPath);
+    if (route.canonicalPath !== canonicalPath || route.fingerprint !== routeFingerprint) {
+      throw new ProviderAccountStoreError('conflict');
+    }
+    return this.store.createAmbientRoute(route.fingerprint, route.canonicalPath, provider);
   }
 
   renameAmbient(routeFingerprint: string, expectedLabelRevision: number, label: string): StoredProviderAmbientRoute {
@@ -335,8 +339,8 @@ export class ProviderAccountService implements ProviderAccountAdmissionPort, Cla
   /**
    * The remembered pick, or null when it names no instance the picker shows (D-16).
    * Claude always shows its ambient instance. A Codex `ambient` pick is visible only
-   * when the caller passes the CURRENT ambient fingerprint and that route is
-   * registered to this provider; a stale fingerprint row never makes it visible.
+   * when the caller passes the current ambient fingerprint and its registration
+   * matches this provider. An unregistered ambient route shows under openai-codex.
    */
   readLastPick(workspaceRoot: string, provider: ProviderAccountProvider, scope: ProviderAccountScope,
     currentAmbientFingerprint?: string): string | null {
@@ -344,8 +348,9 @@ export class ProviderAccountService implements ProviderAccountAdmissionPort, Cla
     if (pick === null) return null;
     if (pick === 'ambient') {
       if (provider === 'claude') return pick;
-      if (currentAmbientFingerprint === undefined) return null;
-      return this.store.getAmbientRoute(currentAmbientFingerprint)?.registered_provider === provider ? pick : null;
+      if (typeof currentAmbientFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(currentAmbientFingerprint)) return null;
+      const ambientProvider = this.store.getAmbientRoute(currentAmbientFingerprint)?.registered_provider ?? 'openai-codex';
+      return ambientProvider === provider ? pick : null;
     }
     const profile = this.store.find(pick, provider);
     return profile?.removed_at === null ? pick : null;
