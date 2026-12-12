@@ -7,6 +7,7 @@ import {
   type NormalizedProviderFacts,
 } from '@ptah-extension/shared';
 import type { ProvidersBackgroundEligibilitySection, ProvidersSettingsSection } from '@ptah-extension/core';
+import { connectionUsage, siblingHintConsumers } from './connection-usage';
 import {
   BACKGROUND_ROLE_IDS,
   ENHANCEMENT_HELPER_COPY,
@@ -70,9 +71,12 @@ const available: ProvidersBackgroundEligibilitySection = {
 
 describe('provider consumer rows', () => {
   it.each([
-    ['openai-codex', 'api-key', 'API key'],
+    ['openai-codex', 'api-key', 'ChatGPT sign-in'],
+    ['codex-api', 'chatgpt', 'API key'],
+    ['gemini-api', undefined, 'API key'],
+    ['antigravity-cli', 'api-key', 'CLI sign-in'],
     ['openai-codex', 'chatgpt', 'ChatGPT sign-in'],
-    ['openai-codex', undefined, 'OAuth'],
+    ['openai-codex', undefined, 'ChatGPT sign-in'],
     ['other', 'api-key', 'OAuth'],
   ] as const)('labels inherited %s with mode %s', (id, signInMode, label) => {
     const driver = { driverProviderId: id, resolvedAuthModality: 'oauth' };
@@ -80,6 +84,50 @@ describe('provider consumer rows', () => {
     const [, memory] = buildConsumerRows(sources(), driver, () => null, available, undefined, connections);
     expect(memory.resolvedSummary).toContain(` · ${label} →`);
     expect(formatResolvedSummary(driver, '', '', 'haiku', connections)).toBe(memory.resolvedSummary);
+  });
+
+  it('moves only main and its follower while the curator, Setup and named agent stay pinned', () => {
+    const pin = 'gemini-api';
+    const pair = { provider: pin, model: 'gemini-test' };
+    const snapshot = (driverProviderId: string) => {
+      const [setup, curator, enhancement] = buildConsumerRows({
+        setup: ready({ state: { kind: 'set', pair }, committed: pair, commitSeq: 1 }),
+        memory: ready({ curatorProvider: pin, curatorModel: pair.model }),
+        enhancement: ready({ provider: '', model: 'inherit', timeoutMs: 120000 }),
+      }, { driverProviderId }, () => null, available);
+      const usage = connectionUsage({
+        mainProviderId: driverProviderId,
+        curatorProvider: curator.provider,
+        enhancementProvider: enhancement.provider,
+        cliAgents: [{ id: 'review', name: 'Review', providerId: pin }],
+        systemClis: { detectedClis: [], disabledClis: [] },
+      });
+      expect(setup.cellLabel).toBe('Gemini API · API key / gemini-test');
+      expect(curator.cellLabel).toBe('Gemini API · API key · gemini-test');
+      expect(enhancement.followsMain).toBe(true);
+      return { usage, enhancement, hints: siblingHintConsumers(usage, pin, setup.provider) };
+    };
+    const before = snapshot(pin);
+    expect(before.hints).toHaveLength(5);
+    expect(before.enhancement.cellLabel).toContain('Gemini API · API key');
+    const after = snapshot('antigravity-cli');
+    expect(after.hints).toHaveLength(3);
+    expect(after.enhancement.cellLabel).toContain('Antigravity · CLI sign-in');
+    expect(after.usage.byProvider[pin].map(({ id }) => id)).toEqual(['memory-curator', 'ptah-cli:review']);
+    expect(after.usage.byProvider['antigravity-cli'].map(({ id }) => id)).toEqual(['main-agent', 'enhancement']);
+  });
+
+  it.each([
+    ['gemini-api', 'antigravity-cli'],
+    ['antigravity-cli', 'gemini-api'],
+  ])('keeps a blocked %s pin separate from a ready %s main', (pin, driverProviderId) => {
+    const data = eligibility(BACKGROUND_ROLE_MATRIX, { [pin]: { auth: 'signed-out' } });
+    const [, curator] = buildConsumerRows({
+      ...sources(), memory: ready({ curatorProvider: pin, curatorModel: 'saved' }),
+    }, { driverProviderId }, () => null, { ...available, data });
+    expect(curator.fallbackProvider).toBeNull();
+    expect(curator.readiness?.setupProviderId).toBe(pin);
+    expect(curator.cellLabel).not.toContain('Follows main');
   });
 
   it('shows Setup first, followed by Memory curator, Enhancement and the separate Decision model', () => {
@@ -204,7 +252,7 @@ describe('provider consumer rows', () => {
   it('shows the tools-off disclosure for native ACP Enhancement', () => {
     const data = eligibility(BACKGROUND_ROLE_MATRIX);
     const [, , enhancement] = buildConsumerRows(sources(), route, () => null, { ...available, data });
-    for (const provider of ['kimi-cli', 'antigravity-cli']) {
+    for (const provider of ['kimi-cli', 'antigravity-cli', 'gemini-api']) {
       expect(enhancement.providerNotices[provider]).toEqual([
         expect.stringContaining('keeps its own local history'),
         expect.stringContaining('Ptah refuses every edit, command and mode change it asks for'),

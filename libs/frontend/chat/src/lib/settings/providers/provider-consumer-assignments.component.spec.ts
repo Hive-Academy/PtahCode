@@ -46,6 +46,7 @@ const UNSET_DECISION: DecisionModelStatusDto = {
   detail: null,
 };
 import { ProviderConsumerAssignmentsComponent } from './provider-consumer-assignments.component';
+import { AddCliInstanceModalComponent } from './add-cli-instance-modal.component';
 import {
   toBackendEnhancementModel,
   toPickerModel,
@@ -454,6 +455,125 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     fixture = TestBed.createComponent(ProviderConsumerAssignmentsComponent);
     component = fixture.componentInstance;
     fixture.detectChanges();
+  });
+
+  function addNativeConnections(): void {
+    const base = mockState.connections().data?.[0];
+    if (!base) throw new Error('Missing connection fixture');
+    mockState.connections.update((section) => ({
+      ...section,
+      data: [
+        ...(section.data ?? []),
+        ...['gemini-api', 'antigravity-cli', 'codex-api'].map((id) => ({
+          ...base, id, name: 'SENTINEL_CREDENTIAL',
+        })),
+      ],
+    }));
+    for (const id of ['gemini-api', 'antigravity-cli']) {
+      mockState.setProviderFacts(id, { connection: 'connected', auth: 'authenticated', stale: false });
+    }
+  }
+
+  it('keeps an unavailable Gemini API assignment visible without logging or forwarding its metadata', async () => {
+    const logs = (['log', 'warn', 'error', 'info', 'debug'] as const).map((level) => jest.spyOn(console, level));
+    try {
+      addNativeConnections();
+      mockState.memoryStore.set({
+        status: 'ready', error: null, data: { curatorProvider: 'gemini-api', curatorModel: 'saved' },
+      });
+      mockState.setProviderFacts('gemini-api', { connection: 'connected', auth: 'signed-out', stale: false });
+      const route = mockState.routeStore().data;
+      if (!route) throw new Error('Missing route fixture');
+      mockState.routeStore.set({
+        status: 'ready', error: null, data: { ...route, driverProviderId: 'antigravity-cli' },
+      });
+      await openRow('memory-curator');
+      expect(selectValue(providerSelect('memory-curator'))).toBe('gemini-api');
+      expect(query(fixture, 'saved-provider-fallback')).toBeNull();
+      expect(query(fixture, 'readiness-message-memory-curator')?.textContent).toContain('Gemini API key is unavailable');
+      expect(mockState.saveSettings).not.toHaveBeenCalled();
+      expect(mockModelsLoader.listModels).not.toHaveBeenCalled();
+      expect(JSON.stringify([
+        fixture.nativeElement.textContent, TestBed.inject(OverlayContainer).getContainerElement().textContent,
+        mockRpc.call.mock.calls, logs.map((log) => log.mock.calls),
+      ])).not.toContain('SENTINEL_CREDENTIAL');
+    } finally {
+      for (const log of logs) log.mockRestore();
+    }
+  });
+
+  it('preserves the Gemini API id and tools-off disclosure when pinning Enhancement', async () => {
+    addNativeConnections();
+    mockState.setProviderFacts('gemini-api', { connection: 'connected', auth: 'checked-on-open', stale: false });
+    await openRow('enhancement');
+    const api = options(providerSelect('enhancement')).find(({ value }) => value === 'gemini-api');
+    expect(api?.description).toContain('built-in tools');
+    expect(api?.description).toContain('Gemini API key is checked');
+    await choose(providerSelect('enhancement'), 'gemini-api');
+    expect(mockState.saveSettings).toHaveBeenCalledWith(
+      { enhancement: { provider: 'gemini-api', model: 'inherit' } }, expect.any(Object),
+    );
+  });
+
+  it('saves the exact Gemini API Setup pair and restores the Antigravity pin on Undo', async () => {
+    addNativeConnections();
+    const previous = { provider: 'antigravity-cli', model: 'previous-model' };
+    mockState.publishSetup(previous);
+    mockModelsLoader.listModels.mockResolvedValue({
+      models: [{ id: 'gemini-test', name: 'Gemini test', supportsToolUse: true }],
+    });
+    await openRow('setup');
+    const choices = options(providerSelect('setup'));
+    expect(choices).toEqual(expect.arrayContaining([
+      expect.objectContaining({ value: 'antigravity-cli', label: 'Antigravity · CLI sign-in' }),
+      expect.objectContaining({
+        value: 'gemini-api', label: 'Gemini API · API key', disabled: false,
+        description: expect.stringContaining('built-in tools'),
+      }),
+    ]));
+    expect(JSON.stringify(choices)).not.toContain('SENTINEL_CREDENTIAL');
+    await choose(providerSelect('setup'), 'gemini-api');
+    expect(mockModelsLoader.listModels).toHaveBeenCalledWith('gemini-api');
+    await choose(modelSelect('setup'), 'gemini-test');
+    button(fixture, 'setup-save')?.click();
+    await settle();
+    expect(mockState.commitSetupPair).toHaveBeenCalledWith({ provider: 'gemini-api', model: 'gemini-test' });
+    button(fixture, 'setup-undo')?.click();
+    await settle();
+    expect(mockState.setupModel().data?.committed).toEqual(previous);
+  });
+
+  it('blocks a missing key without disabling CLI sign-in or leaking connection metadata', async () => {
+    addNativeConnections();
+    mockState.setProviderFacts('gemini-api', { connection: 'connected', auth: 'signed-out', stale: false });
+    await openRow('memory-curator');
+    const choices = options(providerSelect('memory-curator'));
+    expect(choices.find(({ value }) => value === 'gemini-api')).toMatchObject({
+      disabled: true, label: expect.stringContaining('Gemini API key is unavailable'),
+    });
+    expect(choices.find(({ value }) => value === 'antigravity-cli')?.disabled).toBe(false);
+    expect(JSON.stringify(choices)).not.toContain('SENTINEL_CREDENTIAL');
+    await choose(providerSelect('memory-curator'), 'antigravity-cli');
+    expect(mockState.saveSettings).toHaveBeenCalledWith(
+      { memory: { curatorProvider: 'antigravity-cli', curatorModel: '' } }, expect.any(Object),
+    );
+  });
+
+  it('excludes all four native connections from generic CLI creation and explains blocked edits', () => {
+    addNativeConnections();
+    const modal = TestBed.createComponent(AddCliInstanceModalComponent);
+    const instance = modal.componentInstance;
+    const ids = instance['providerOptions']().map(({ id }) => id);
+    expect(ids).toContain('anthropic');
+    for (const providerId of ['antigravity-cli', 'gemini-api', 'openai-codex', 'codex-api']) {
+      expect(ids).not.toContain(providerId);
+      modal.componentRef.setInput('editing', { id: 'test', name: 'Test', providerId, providerName: providerId });
+      instance['name'].set('Renamed');
+      expect(instance['editingProviderUnavailable']()).toBe(true);
+      expect(instance['keyHint']()).toContain('native runtime');
+      expect(instance['keyMode']()).toBeNull();
+      expect(instance['canSubmit']()).toBe(false);
+    }
   });
 
   it('offers connected providers and keeps a disconnected saved assignment visible', async () => {

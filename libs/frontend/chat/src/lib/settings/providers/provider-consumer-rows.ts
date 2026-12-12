@@ -4,6 +4,7 @@ import {
   decideBackgroundAdmission,
   decideRoleAdmission,
   getAnthropicProvider,
+  isGeminiConnectionId,
   providerRuntimeFor,
   retiredProviderSuccessor,
   claudeConnectionProviderId,
@@ -14,6 +15,7 @@ import {
   type ProviderModelTier,
   type SetupPairState,
 } from '@ptah-extension/shared';
+import { credentialLabels } from '@ptah-extension/core';
 import type {
   BackgroundSaveRejection,
   ProvidersBackgroundEligibilitySection,
@@ -75,7 +77,9 @@ export function toBackendEnhancementModel(model: string | undefined | null): str
 }
 
 /** Human-readable provider name, falling back gracefully for custom/unregistered IDs. */
-export function formatProviderDisplayName(id: string): string {
+export function formatProviderDisplayName(id: string, connectionName?: string): string {
+  const label = credentialLabels(id)?.pickerOption ?? connectionName;
+  if (label) return label;
   const meta = getAnthropicProvider(id);
   if (meta?.name) return meta.name;
   if (id.toLowerCase() === 'openai') return 'OpenAI';
@@ -149,7 +153,7 @@ function connectionAdmission(
   isSavedPin: boolean,
 ): BackgroundRoleAdmissionDecision {
   if (!eligibility) {
-    return !id || providerRuntimeFor(id) === 'claude-sdk'
+    return !id || (!credentialLabels(id) && providerRuntimeFor(id) === 'claude-sdk')
       ? SAVE_WITHOUT_ELIGIBILITY
       : AVAILABILITY_UNCHECKED;
   }
@@ -208,6 +212,8 @@ function admissionReason(
   decision: BackgroundRoleAdmissionDecision,
 ): string {
   if (!eligibility) return 'could not check availability';
+  if (provider === 'gemini-api' && decision.reasonKey === 'signed-out')
+    return 'the Gemini API key is unavailable';
   return retiredProviderMessage(role, provider, eligibility) ??
     (decision.reasonKey ? ADMISSION_REASONS[decision.reasonKey] : 'the provider is unavailable');
 }
@@ -298,6 +304,8 @@ type ConsumerConnections = readonly Pick<ProvidersConnection, 'id' | 'signInMode
 export function inheritedConsumerProvider(route: ConsumerRouteInfo | null, connections?: ConsumerConnections) {
   const id = route?.driverProviderId;
   if (!id) return null;
+  const native = credentialLabels(id);
+  if (native) return { id, name: native.pickerOption };
   const provider = formatProviderDisplayName(id);
   const mode = connections?.find((entry) => entry.id === id)?.signInMode;
   const modality = codexSignInLabels(id, mode)?.label ?? AUTH_MODALITY_LABELS[route.resolvedAuthModality ?? ''];
@@ -389,7 +397,11 @@ function makeRow(
   const inheritedId = activeProvider?.id ?? '';
   const inheritedDecision = decideConsumerAdmission(id, inheritedId, eligibility);
   const readiness = providerReadiness(id, provider, eligibility, !!provider, inheritedId);
-  const fallbackProvider = id === 'memory-curator' && provider && provider !== inheritedId &&
+  // A curator auth failure cannot switch to the other credential for the same runtime.
+  const sibling = (isGeminiConnectionId(provider) && isGeminiConnectionId(inheritedId)) ||
+    (provider === 'openai-codex' && inheritedId === 'codex-api') ||
+    (provider === 'codex-api' && inheritedId === 'openai-codex');
+  const fallbackProvider = id === 'memory-curator' && provider && provider !== inheritedId && !sibling &&
     readiness?.cause === 'signed-out' && inheritedDecision.dispatchable
       ? activeProvider
       : null;
@@ -414,7 +426,11 @@ function makeRow(
       unsupportedProviders.push(candidate);
       reasons.push([candidate, admissionReason(id, candidate, eligibility, decision)]);
     } else {
-      const copy = decision.disclosures.map((key) => DISCLOSURE_COPY[key]);
+      const copy = decision.disclosures.map((key) =>
+        candidate === 'gemini-api' && key === 'checked-on-open'
+          ? 'The Gemini API key is checked when the job starts.'
+          : DISCLOSURE_COPY[key],
+      );
       const toolsOffCell = id === 'setup' &&
         eligibility?.cells['setup-tools-off'][connectionId(candidate)]?.cell;
       if (toolsOffCell && toolsOffCell.status === 'supported' &&
@@ -603,9 +619,11 @@ export function setupModelIssue(
   const reasonKey = decision ? decision.reasonKey : undefined;
   if (cause === 'not-signed-in') {
     return {
-      message: reasonKey === 'stale-credentials'
-        ? `${name} is not ready: ${ADMISSION_REASONS[reasonKey]}.`
-        : `${name} is not signed in for ${source === 'setup' ? 'Setup' : 'the workspace model'}.`,
+      message: provider === 'gemini-api'
+        ? `${name} is not ready. Check the Gemini API key.`
+        : reasonKey === 'stale-credentials'
+          ? `${name} is not ready: ${ADMISSION_REASONS[reasonKey]}.`
+          : `${name} is not signed in for ${source === 'setup' ? 'Setup' : 'the workspace model'}.`,
       action: 'sign-in',
       provider,
       canUseWorkspace,

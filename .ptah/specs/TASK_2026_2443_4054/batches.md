@@ -1131,7 +1131,18 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:162
 
-## Batch G9b: G-USE — PENDING
+## Batch G4g: G-KEY — COMPLETE
+
+- Goal: The memory-curator auth fallback never moves a native pin to its sibling credential (D-12, D-57). Coordinator batch.
+- Write set:
+  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/curator-llm-adapter/sdk-internal-query.curator-llm.ts`
+  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/curator-llm-adapter/sdk-internal-query.curator-llm.provider-session.spec.ts`
+- Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/agent-sdk` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/agent-sdk`
+- Tasks: 1 | Depends on: none
+
+### Task G4g.1 — COMPLETE
+
+## Batch G9b: G-USE — COMPLETE
 
 - Goal: Consumer rows and assignments: Gemini choices with credential label, eligibility and tools disclosure; natives kept out of generic CLI creation.
 - Shape: logic
@@ -1157,7 +1168,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Gemini | Phase review: code-logic + visual
 - Brief: `brief-G9b.md` | Required Skills: angular-developer
 
-### Task G9b.1 — PENDING
+### Task G9b.1 — COMPLETE
 
 - Plan reference: implementation-plan.md:163,164
 
