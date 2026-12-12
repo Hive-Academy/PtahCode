@@ -13,7 +13,7 @@ const shellQueries = new Set([
   'ls', 'cat', 'head', 'tail', 'pwd', 'echo', 'grep', 'rg', 'wc', 'stat', 'which',
 ]);
 
-function parseCommand(args: string[]) {
+function parseCommand(args: string[], redirects: ReadonlySet<number>) {
   let index = 0;
   while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(args[index] ?? '')) index++;
   const command = args[index++];
@@ -29,22 +29,24 @@ function parseCommand(args: string[]) {
       } else break;
     }
   }
-  return { args, command, directory, index };
+  return { args, command, directory, index, redirects };
 }
 
 // A redirect to another descriptor (`2>&1`) or to /dev/null writes no file.
 const harmlessRedirect = /^\d*>>?(?:&\d+|\/dev\/null)$/;
 
-// Any other `>` token can write a file, so the command counts as work.
-function writesFile(args: string[]): boolean {
-  return args.some((arg, i) => {
-    if (!arg.includes('>') || harmlessRedirect.test(arg)) return false;
+// Any other unquoted redirect can write a file, so the command counts as work.
+// A `>` inside quotes (a format string or a `=>` pattern) is plain text.
+function writesFile(args: string[], redirects: ReadonlySet<number>): boolean {
+  return [...redirects].some((i) => {
+    const arg = args[i] ?? '';
+    if (harmlessRedirect.test(arg)) return false;
     return !(/^\d*>>?$/.test(arg) && args[i + 1] === '/dev/null');
   });
 }
 
-function isReadOnly({ args, command, index }: ReturnType<typeof parseCommand>): boolean {
-  if (writesFile(args)) return false;
+function isReadOnly({ args, command, index, redirects }: ReturnType<typeof parseCommand>): boolean {
+  if (writesFile(args, redirects)) return false;
   if (command !== 'git') return shellQueries.has(command ?? '');
   if (args[index] !== 'branch') return gitQueries.has(args[index] ?? '');
   const flags = args.slice(index + 1);
@@ -58,11 +60,19 @@ function isReadOnly({ args, command, index }: ReturnType<typeof parseCommand>): 
 export function extractBashPaths(command: string): string[] {
   const segments: string[][] = [[]];
   const operators: string[] = [];
+  // Per segment: indexes of the arguments that hold an unquoted `>`.
+  const redirectArgs: Set<number>[] = [new Set()];
+  let redirect = false;
   let word = '';
   let quote: "'" | '"' | null = null;
   let active = false;
   const pushWord = () => {
-    if (active) segments[segments.length - 1]?.push(word);
+    if (active) {
+      const segment = segments[segments.length - 1];
+      if (redirect) redirectArgs[redirectArgs.length - 1]?.add(segment?.length ?? 0);
+      segment?.push(word);
+    }
+    redirect = false;
     word = '';
     active = false;
   };
@@ -91,7 +101,9 @@ export function extractBashPaths(command: string): string[] {
       pushWord();
       operators.push(operator);
       segments.push([]);
+      redirectArgs.push(new Set());
     } else {
+      if (char === '>') redirect = true;
       word += char;
       active = true;
     }
@@ -99,7 +111,7 @@ export function extractBashPaths(command: string): string[] {
   if (quote !== null) return [];
   pushWord();
   // Scan backwards once so nested cd commands share the same lookahead.
-  const commands = segments.map(parseCommand);
+  const commands = segments.map((args, i) => parseCommand(args, redirectArgs[i] ?? new Set()));
   const claims = new Set<number>();
   let hasWork = false;
   for (let i = commands.length - 1; i >= 0; i--) {
@@ -107,8 +119,10 @@ export function extractBashPaths(command: string): string[] {
     const segment = commands[i];
     if (!segment?.args.length) continue;
     const { args } = segment;
-    if (args[0] === 'cd' && args.length <= 2 && !args[1]?.includes('>')) {
+    if (args[0] === 'cd' && args.length <= 2 && segment.redirects.size === 0) {
       if (hasWork) claims.add(i);
+      // An absolute cd starts a new directory: later work does not belong to earlier ones.
+      if (!args[1] || /^(?:[A-Za-z]:[\\/]|[\\/~])/.test(args[1])) hasWork = false;
     } else if (!isReadOnly(segment)) {
       hasWork = true;
       if (segment.directory) claims.add(i);
@@ -117,7 +131,7 @@ export function extractBashPaths(command: string): string[] {
   const paths: string[] = [];
   let cwd = '';
   const resolve = (value: string) => {
-    if (/^(?:[A-Za-z]:[\\/]|[\\/])/.test(value)) return value;
+    if (/^(?:[A-Za-z]:[\\/]|[\\/~])/.test(value)) return value;
     return cwd ? `${cwd}/${value}` : value;
   };
   for (const [index, { args, directory }] of commands.entries()) {

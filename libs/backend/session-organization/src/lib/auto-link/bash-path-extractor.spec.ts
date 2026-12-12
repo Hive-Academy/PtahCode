@@ -65,6 +65,30 @@ describe('extractBashPaths', () => {
     expect(extractBashPaths(command)).toEqual([]);
   });
   it.each([
+    'cd wt && git log --pretty=format:"%h <%an>"',
+    "cd wt && rg '=>' src",
+    'cd wt && git grep ">"',
+    'git -C wt log --format="%h => %s"',
+  ])('treats a quoted > as text in read-only %s', (command) => {
+    expect(extractBashPaths(command)).toEqual([]);
+  });
+  it.each([
+    ['cd wt && echo "a" >out.txt', ['wt']],
+    ['git -C wt log --format="=>" > out.txt', ['wt']],
+    ['cd wt && echo x \\> note && cat >> file', ['wt']],
+  ])('still claims an unquoted redirect in %s', (command, expected) => {
+    expect(extractBashPaths(command)).toEqual(expected);
+  });
+  it.each([
+    ['cd /a/wt && git status && cd /b/wt && npm test', ['/b/wt']],
+    ['cd /a/wt && git status; cd /b/wt && git commit -m x', ['/b/wt']],
+    ['cd /a/wt && npm test && cd /b/wt && git status', ['/a/wt']],
+    ['cd /a/wt && git status && cd ~/b && make', ['~/b']],
+    ['cd /a/wt && npm test && cd /b/wt && make', ['/a/wt', '/b/wt']],
+  ])('keeps work with the directory it ran in for %s', (command, expected) => {
+    expect(extractBashPaths(command)).toEqual(expected);
+  });
+  it.each([
     'git --no-pager -C wt log',
     'git -C wt --no-pager log',
     'git -c core.x=1 -C wt status',
