@@ -103,6 +103,7 @@ export const SessionStopArgsSchema = z
 
 export const SessionClearFinishedArgsSchema = z
   .object({
+    closeTabs: z.boolean().optional(),
     sessionIds: z.array(sessionId).min(1).max(50).optional(),
   })
   .strict();

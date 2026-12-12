@@ -26,6 +26,7 @@ import {
   SESSION_CHILD_OUTCOME_KINDS,
   SESSION_CHILD_OUTCOME_LABELS,
   SESSION_CHILD_OUTCOME_UNKNOWN_REASON,
+  type ChildTabCloseSkipReason,
   type SessionChildOutcome,
   type SessionChildOutcomeKind,
 } from '@ptah-extension/shared';
@@ -580,6 +581,20 @@ const CLEAR_SKIP_WORDS: Readonly<Record<SessionChildClearSkipReason, string>> =
     'not-a-child-of-caller': 'not a child of this session',
   };
 
+const TAB_SKIP_WORDS: Readonly<Record<ChildTabCloseSkipReason, string>> = {
+  'live-turn': 'a turn is still running',
+  'unsent-input': 'unsent input in the tab',
+  'queued-message': 'a message is queued',
+  'background-work': 'background work is still running',
+  'permission-prompt': 'a permission request is pending',
+  'command-center': 'this is the command center',
+  'session-mismatch': 'the tab belongs to another session',
+  'other-status': 'the tab is not ready to close',
+  'close-rejected': 'the renderer declined to close the tab',
+  'close-error': 'the tab could not be closed',
+  'invalid-request': 'the close request was invalid',
+};
+
 export function sessionClearFinishedReply(
   outcome: SessionClearFinishedOutcome,
 ): SessionToolReply {
@@ -602,9 +617,25 @@ export function sessionClearFinishedReply(
           )
           .join(', ')}.`
       : '';
+  const closed: string[] = [];
+  const kept: string[] = [];
+  const absent: string[] = [];
+  for (const tab of outcome.tabs ?? []) {
+    if (tab.outcome === 'skipped') {
+      kept.push(`${tab.childSessionId} (${tab.reason}: ${TAB_SKIP_WORDS[tab.reason]})`);
+    } else {
+      (tab.outcome === 'closed' ? closed : absent).push(tab.childSessionId);
+    }
+  }
   return {
     isError: false,
-    text: joinBlocks(clearedLine, skippedLine),
+    text: joinBlocks(
+      clearedLine,
+      skippedLine,
+      closed.length ? `Closed ${closed.length} tab(s): ${closed.join(', ')}.` : '',
+      kept.length ? `Kept ${kept.length} tab(s) open: ${kept.join(', ')}.` : '',
+      absent.length ? `${absent.length} tab(s) were not open: ${absent.join(', ')}.` : '',
+    ),
   };
 }
 
@@ -773,7 +804,9 @@ async function runTool(
       return {
         kind: 'reply',
         reply: sessionClearFinishedReply(
-          await session.clearFinished(parsed.data.sessionIds),
+          parsed.data.closeTabs
+            ? await session.clearFinished(parsed.data.sessionIds, { closeTabs: true })
+            : await session.clearFinished(parsed.data.sessionIds),
         ),
       };
     }
