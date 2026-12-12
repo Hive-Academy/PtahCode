@@ -132,12 +132,30 @@ When the work calls for a role, pass it as the `role` parameter — never paste 
 
 Advanced spawn controls: `accountSelection` routes fresh Claude CLI lanes; `route` forwards IDs from
 `ptah_route_decide`; `idempotencyKey` replays an identical in-flight spawn for up to 120 seconds,
-while `force` overrides a reported limit only when it is known to be wrong and always starts a new lane. Permission, network and timeout overrides are
-CLI-specific and unsupported permission or network choices are refused. Omit `permission` to
-inherit your own session's level, including full auto (yolo); while you run full auto, a spawn or
-resume that asks for `ask` is refused, since nobody is watching for the prompt it would raise.
-`plan` stays allowed for read-only work regardless of your level. For HTTP, each wait is
-capped at 45 seconds; repeat while active. If a completion signal is unavailable, recover with
+while `force` overrides a reported limit only when it is known to be wrong and always starts a new lane.
+Permission, network and timeout overrides are CLI-specific. Unsupported permission or network
+choices are refused.
+
+Omit `permission` for write lanes to inherit your session's level. A full-auto (`yolo`) session
+gives write lanes full auto. It raises `auto-edit` to full auto on every CLI that supports
+`yolo`. Codex then gets `danger-full-access`. Full-auto sessions refuse `ask` on spawn or resume.
+Use `plan` for read-only lanes. It cannot be combined with `deliverables`.
+
+Outside full auto, `auto-edit` depends on the CLI.
+
+- On Claude, `auto-edit` maps to SDK `acceptEdits`. With a routable owner session, each Bash
+  call and most MCP calls prompt in that session's tab.
+- A new ownerless Claude `auto-edit` lane uses an unattended policy. An external MCP client
+  can start such a lane. The policy allows writes inside the lane's working directory and
+  allowlisted Bash commands (read-only `git`, `npm test`, `npm run`, `npx nx`, `npx jest`,
+  `npx tsc`, `npx eslint`). Other calls wait for approval in the agent monitor (60 s by default).
+  Unapproved calls are denied when the wait expires.
+- On Codex, `auto-edit` uses the `workspace-write` sandbox with no approvals.
+
+Lanes must not run `git add`, `git commit` or `git push`.
+
+For HTTP, each wait is capped at 45 seconds; repeat while active.
+If a completion signal is unavailable, recover with
 `ptah_agent_status` and `ptah_agent_read`.
 
 ## 4. Run

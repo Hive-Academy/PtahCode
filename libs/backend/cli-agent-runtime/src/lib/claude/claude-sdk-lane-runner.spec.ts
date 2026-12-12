@@ -291,16 +291,16 @@ describe('Claude native lane options', () => {
     },
   );
 
-  it('routes permissions through the safe-parsed resume session ahead of parent', () => {
+  it('routes resumed lane permissions through the parent session', () => {
     const input = optionsInput();
     input.parentSessionId = '22222222-2222-4333-8444-555555555555';
     buildClaudeSdkLaneOptions(input);
     expect(input.permissionHandler.createCallback).toHaveBeenCalledWith(
-      input.resumeSessionId,
+      input.parentSessionId,
       undefined,
       undefined,
       undefined,
-      input.resumeSessionId,
+      input.parentSessionId,
     );
   });
 });

@@ -30,12 +30,12 @@ describe('SystemCliLaneResumer', () => {
     const spawn = jest.fn(async () => {
       throw new LaneSpawnPolicyError({ code: 'UNSUPPORTED_LANE_POLICY', field: 'permission', cli: 'grok',
         requested: { permission: 'plan' },
-        reason: 'Parent plan cap permission: Grok exposes no native read-only plan flag.' });
+        reason: 'Parent session level permission: Grok exposes no native read-only plan flag.' });
     });
     const resumer = new SystemCliLaneResumer({ spawn, releaseIdleForResume: jest.fn(async () => undefined) });
     await expect(resumer.resume({ ...info, cli: 'grok' }, 'continue')).rejects.toMatchObject({
       code: 'policy-refused',
-      message: 'Parent plan cap permission: Grok exposes no native read-only plan flag.',
+      message: 'Parent session level permission: Grok exposes no native read-only plan flag.',
     });
   });
 

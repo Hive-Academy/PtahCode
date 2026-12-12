@@ -20,10 +20,12 @@ import {
   claudeIdentityReference,
   unverifiedCapabilityPolicy,
   type SdkMessageTransformer,
-  type SdkPermissionHandler,
+  SdkPermissionHandler,
+  UnattendedSessionPolicyRegistry,
 } from '@ptah-extension/agent-sdk';
 import {
   ClaudeCliAdapter,
+  claudeLaneBashAllowlist,
   type ClaudeCliAdapterDependencies,
 } from './claude-cli.adapter';
 import { LANE_IMAGES_NAMED_RESUME_TEXT } from '../messaging/agent-effective-capabilities';
@@ -109,7 +111,14 @@ function fixture() {
   const admission = jest.fn<ProviderAccountAdmissionPort | null, []>(
     () => null,
   );
+  const registry = new UnattendedSessionPolicyRegistry();
+  const register = jest.spyOn(registry, 'register');
   const deps: ClaudeCliAdapterDependencies = {
+    unattended: () => ({
+      registry,
+      bashAllowlist: ['git status', 'git commit', 'git push'],
+      permissionDenyWindowMs: 12_000,
+    }),
     loader,
     assembly: { assembleSpawnOptions },
     runner,
@@ -130,6 +139,8 @@ function fixture() {
   return {
     logger,
     adapter,
+    registry,
+    register,
     deps,
     loader,
     query,
@@ -148,6 +159,22 @@ function fixture() {
 }
 
 beforeEach(() => jest.clearAllMocks());
+
+describe('claudeLaneBashAllowlist', () => {
+  it('removes git write prefixes and adds each focused check once', () => {
+    const child = Object.freeze([
+      'git status', 'git add', 'git add -A', 'git commit', 'git commit --amend',
+      'git push', 'git push origin', 'git  push', 'npm test', 'npx jest',
+    ]);
+    expect(claudeLaneBashAllowlist(child)).toEqual([
+      'git status', 'npm test', 'npx jest', 'npx tsc', 'npx eslint',
+    ]);
+  });
+
+  it('keeps only focused checks for an empty child allowlist', () => {
+    expect(claudeLaneBashAllowlist([])).toEqual(['npx jest', 'npx tsc', 'npx eslint']);
+  });
+});
 
 describe('ClaudeCliAdapter constructibility', () => {
   it('detects the executable and SDK without status, model probes or inference', async () => {
@@ -307,11 +334,11 @@ describe('ClaudeCliAdapter native SDK execution', () => {
       onStderr: context.options.stderr,
     });
     expect(f.permissionHandler.createCallback).toHaveBeenCalledWith(
-      resume,
+      parent,
       expect.any(Function),
       undefined,
       undefined,
-      resume,
+      parent,
     );
     expect((await context.mailbox.prompt.next()).value).toMatchObject({
       message: { content: 'do work' },
@@ -474,6 +501,148 @@ describe('ClaudeCliAdapter native SDK execution', () => {
     await f.adapter.runSdk({ ...f.input, model: 'haiku' });
     expect(f.run.mock.calls[0][0].options.model).toBe('haiku');
     f.finish(0);
+  });
+
+  it('scopes the unattended auto-edit policy to the lane', async () => {
+    const permission = 'auto-edit';
+    const f = fixture();
+    const handle = await f.adapter.runSdk({
+      ...f.input, permission, role: { name: 'reviewer', body: '' } as AgentRoleDefinition,
+    });
+    const [session, , , level, hint] = f.permissionHandler.createCallback.mock.calls[0];
+    expect(session).toBeUndefined();
+    expect(level?.()).toBe(permission);
+    expect(hint).toMatch(/^claude:/);
+    expect(f.registry.get(hint)).toEqual({
+      bashAllowlist: ['git status', 'npx jest', 'npx tsc', 'npx eslint'],
+      writableRoot: f.input.workingDirectory,
+      denyWindowMs: 12_000,
+      ownerLabel: 'the Claude CLI lane spawner',
+      childLabel: 'reviewer',
+    });
+    f.finish(0);
+    await handle.done;
+    expect(f.registry.get(hint)).toBeUndefined();
+  });
+
+  it('releases the registration if the runner throws before returning a handle', async () => {
+    const f = fixture();
+    f.run.mockImplementationOnce(() => { throw new Error('launch failed'); });
+    await expect(f.adapter.runSdk({ ...f.input, permission: 'auto-edit' })).rejects.toThrow('launch failed');
+    expect(f.registry.get(f.register.mock.calls[0][0])).toBeUndefined();
+  });
+
+  it('releases the policy on abort even while the ambient stream is stalled', async () => {
+    const f = fixture();
+    const handle = await f.adapter.runSdk({ ...f.input, permission: 'auto-edit' });
+    handle.abort.abort();
+    expect(f.registry.get(f.register.mock.calls[0][0])).toBeUndefined();
+    f.finish(1);
+    await handle.done;
+  });
+
+  it('routes to the parent tab without installing a policy', async () => {
+    const f = fixture();
+    const parentSessionId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+    const handle = await f.adapter.runSdk({ ...f.input, permission: 'auto-edit', parentSessionId });
+    const [session, , , , hint] = f.permissionHandler.createCallback.mock.calls[0];
+    expect(session).toBe(parentSessionId);
+    expect(hint).toBe(parentSessionId);
+    expect(f.register).not.toHaveBeenCalled();
+    f.finish(0);
+    await handle.done;
+  });
+
+  it.each(['plan', 'yolo'] as const)('never registers a %s policy', async (permission) => {
+    const f = fixture();
+    const handle = await f.adapter.runSdk({ ...f.input, permission });
+    expect(f.register).not.toHaveBeenCalled();
+    f.finish(0);
+    await handle.done;
+  });
+
+  it('keeps ask on the monitor even when the registry is available', async () => {
+    const f = fixture();
+    const handle = await f.adapter.runSdk({ ...f.input, permission: 'ask' });
+    expect(f.register).not.toHaveBeenCalled();
+    expect(f.permissionHandler.createCallback.mock.calls[0][4]).toMatch(/^claude:/);
+    expect(f.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('monitor panel'), expect.objectContaining({ level: 'ask' }),
+    );
+    f.finish(0);
+    await handle.done;
+  });
+
+  it('retains monitor routing for auto-edit hosts without the registry', async () => {
+    const f = fixture();
+    const adapter = new ClaudeCliAdapter(f.logger, { ...f.deps, unattended: undefined });
+    const handle = await adapter.runSdk({ ...f.input, permission: 'auto-edit' });
+    expect(f.run.mock.calls[0][0].options.canUseTool).toBeDefined();
+    expect(f.logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('monitor panel'), expect.objectContaining({ level: 'auto-edit' }),
+    );
+    f.finish(0);
+    await handle.done;
+  });
+
+  it.each([
+    ['Bash', { command: 'git status' }, 'allow'],
+    ['Bash', { command: 'npx jest --runInBand' }, 'allow'],
+    ['Write', { file_path: '/workspace/src/a.ts', content: 'x' }, 'allow'],
+    ['Bash', { command: 'git commit' }, 'deny'],
+    ['Bash', { command: 'git push' }, 'deny'],
+    ['Bash', { command: 'git push' }, 'undeliverable'],
+    ['Write', { file_path: '/workspace-other/a.ts', content: 'x' }, 'deny'],
+  ] as const)('applies the real SDK policy to %s %j (%s)', async (tool, input, expected) => {
+    const f = fixture();
+    const sendMessage = jest.fn().mockResolvedValue(true);
+    const handler = new SdkPermissionHandler(
+      f.logger,
+      { getToolCallIdByAgentId: jest.fn(), get: jest.fn() } as unknown as ConstructorParameters<typeof SdkPermissionHandler>[1],
+      { sendMessage },
+      f.registry,
+      undefined,
+      {
+        // The manager can attach an owner after the callback was built.
+        findAgentInfo: () => ({
+          status: 'running',
+          startedAt: '2026-01-01T00:00:00Z',
+          parentSessionId: expected === 'undeliverable' ? undefined : 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+        }),
+      },
+    );
+    const adapter = new ClaudeCliAdapter(f.logger, { ...f.deps, permissionHandler: handler });
+    const handle = await adapter.runSdk({ ...f.input, permission: 'auto-edit', agentId: 'lane' });
+    const callback = f.run.mock.calls[0][0].options.canUseTool;
+    jest.useFakeTimers();
+    try {
+      const deadline = Date.now() + 12_000;
+      const pending = callback?.(tool, input, {
+        signal: handle.abort.signal, toolUseID: 'tool', requestId: 'request',
+      });
+      if (expected === 'deny') {
+        await jest.advanceTimersByTimeAsync(11_999);
+        expect(sendMessage).toHaveBeenCalledWith(
+          expect.anything(), expect.anything(), expect.objectContaining({ timeoutAt: deadline, toolName: tool }),
+        );
+        await jest.advanceTimersByTimeAsync(1);
+        await expect(pending).resolves.toMatchObject({
+          behavior: 'deny', message: expect.stringContaining('Claude CLI lane spawner'),
+        });
+      } else if (expected === 'undeliverable') {
+        await expect(pending).resolves.toMatchObject({
+          behavior: 'deny', message: expect.stringContaining('Claude CLI lane spawner'),
+        });
+        expect(sendMessage).not.toHaveBeenCalled();
+      } else {
+        await expect(pending).resolves.toMatchObject({ behavior: 'allow' });
+        expect(sendMessage).not.toHaveBeenCalled();
+      }
+    } finally {
+      jest.useRealTimers();
+      f.finish(0);
+      await handle.done;
+    }
   });
 
   it('gives two fresh spawns different permission routing hints', async () => {
@@ -1598,7 +1767,7 @@ describe('ClaudeCliAdapter lane tool gate (TASK_2026_2297 P4)', () => {
     await handle.done;
   });
 
-  it('gates the routed ask callback installed after the builder', async () => {
+  it('gates the routed ask callback', async () => {
     const f = fixture();
     const handle = await f.adapter.runSdk({ ...f.input, permission: 'ask', laneToolGate: paused });
     const options = f.run.mock.calls[0][0].options;
