@@ -1,6 +1,8 @@
 export type SpokenTextKind = 'reply' | 'status';
 
-const CUE = ' See text for the rest';
+const SPOKEN_COMMENT = /<!--\s*spoken\b\s*:?\s*([\s\S]*?)-->/i;
+const SENTENCE_END = /[.!?؟۔…](?=\s|$)/gu;
+const HEADING = /^\s*#{1,6}\s+(.+?)\s*#*\s*$/u;
 
 const TABLE_SEPARATOR = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$/;
 const HORIZONTAL_RULE = /^\s{0,3}(?:[-*_]\s*){3,}$/;
@@ -33,24 +35,27 @@ function tableCells(line: string): string[] {
 function asSpokenItem(text: string): string {
   const item = text.trim();
   if (!item) return '';
-  return /[.!?؟۔…:;,]$/u.test(item) ? item : `${item}.`;
+  return /[.!?؟۔…]$/u.test(item) ? item : `${item.replace(/[:;,،]+$/u, '')}.`;
 }
 
 /**
- * Rewrites Markdown structure for listening: list and quote markers, table
- * separators, horizontal rules and link destinations go; item text, table
- * cells (paired with their headers) and link labels stay in reading order.
+ * Keep list items and link labels in reading order. Raw captions can describe
+ * table cells, while speech skips tables and pauses after headings.
  */
-export function normalizeMarkdownStructure(text: string): string {
+export function normalizeMarkdownStructure(
+  text: string,
+  mode: 'caption' | 'speech' = 'caption',
+): string {
   const lines = text.split('\n');
   const out: string[] = [];
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
+    const line = lines[i].replace(/^\s*(?:>\s*)+\[![\w-]+\]\s*/, '');
     if (line.includes('|') && TABLE_SEPARATOR.test(lines[i + 1] ?? '')) {
       const headers = tableCells(line);
       i++;
       while (i + 1 < lines.length && lines[i + 1].includes('|')) {
         i++;
+        if (mode === 'speech') continue;
         const parts = tableCells(lines[i])
           .map((cell, column) => {
             const header = headers[column];
@@ -68,12 +73,18 @@ export function normalizeMarkdownStructure(text: string): string {
       LINK_DEFINITION.test(line)
     )
       continue;
+    const heading = mode === 'speech' && HEADING.exec(line);
+    if (heading) {
+      out.push(asSpokenItem(heading[1]));
+      continue;
+    }
     const item = LIST_ITEM.exec(line);
     if (item) {
       out.push(asSpokenItem(item[1]));
       continue;
     }
     if (/^\s*\|.*\|\s*$/.test(line)) {
+      if (mode === 'speech') continue;
       out.push(asSpokenItem(tableCells(line).filter(Boolean).join(', ')));
       continue;
     }
@@ -151,55 +162,87 @@ function stripUnifiedDiff(text: string): string {
     .join('\n');
 }
 
-/** Returns only safe, short assistant prose for speech. The original text is untouched. */
-export function toSpokenText(
-  text: string,
-  kind: SpokenTextKind = 'reply',
-): string {
-  const limit = kind === 'status' ? 180 : 600;
-  const prose = stripUnifiedDiff(text)
-    .replace(/```[\s\S]*?(?:```|$)/g, ' ')
+// Strip multiline content before looking for blank lines inside the reply.
+function removeNonProse(text: string): string {
+  return stripUnifiedDiff(text.replace(/\r\n?/g, '\n'))
+    .replace(/<!--[\s\S]*?-->|<!--\s*spoken\b[^\n]*|<!--[\s\S]*$/gi, ' ')
+    .replace(/(`{3,}|~{3,})[\s\S]*?(?:\1|$)/g, ' ')
     .replace(/<tool_(?:call|result)>[\s\S]*?<\/tool_(?:call|result)>/gi, ' ')
     .replace(
-      /^\s*(?:Tool (?:call|result):|(?:Calling|Called) tool:).*$/gim,
+      /^[ \t]*(?:Tool (?:call|result):|(?:Calling|Called) tool:).*$/gim,
       ' ',
-    );
+    )
+    .replace(/(`+)[^`]*?\1/g, ' ')
+    .replace(/^[ \t]*(?:const|let|var)\s+\w+\s*=[^\n]*/gm, ' ');
+}
+
+// Drop the whole location, keeping sentence punctuation for chunking.
+const QUOTED_PATH = /(["'])(?:[a-z]:[\\/]|[~/\\]|\.{1,2}[/\\])[^"'\n]+\1/gi;
+const LOCATION =
+  /(?:\b[a-z][\w+.-]*:\/\/|\bwww\.|[a-z]:[\\/]|(?<![\w.-])[~.\w-]*[\\/])\S+/giu;
+
+function dropLocation(token: string): string {
+  return token.match(/[.!?؟۔…،,;:]+$/u)?.[0] ?? ' ';
+}
+
+function sanitize(text: string): string {
   const clean = dropBookkeeping(
-    normalizeMarkdownStructure(prose)
-      .replace(/https?:\/\/\S+|www\.\S+/gi, ' ')
+    normalizeMarkdownStructure(text, 'speech')
+      .replace(QUOTED_PATH, ' ')
+      .replace(LOCATION, dropLocation)
+      .replace(
+        /\b[\w.-]+\.(?:tsx?|jsx?|json|md|txt|py|pdf|html|css|ya?ml|csv|log)\b/gi,
+        ' ',
+      )
+      .replace(/\bTASK_\d+_\d+_[\w-]+\b/gi, ' ')
+      .replace(/\b[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b/gi, ' ')
+      .replace(/\b[\da-f]{7,40}\b/gi, ' ')
       .replace(/\b(?:sk|pk|rk)[_-](?:live|test)[_-][A-Za-z0-9_-]{12,}\b/g, ' ')
       .replace(/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g, ' ')
       .replace(/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, ' ')
       .replace(/\b[A-Za-z0-9_-]{32,}\b/g, ' ')
-      .replace(/`[^`]*`/g, ' ')
-      .replace(/^\s{0,3}#{1,6}\s+/gm, '')
-      .replace(/\*\*|~~|(?<!\w)\*(?!\s)/g, '')
+      .replace(/\b(?=[\w-]*\d)[\w-]{16,}\b/g, ' ')
+      .replace(/\*+|~~|(?<!\w)_+|_+(?!\w)/g, '')
       .replace(/\s+/g, ' ')
+      .replace(/([.!?؟۔…])\s+[.!?؟۔…]+(?=\s|$)/gu, '$1')
+      .replace(/\s+([.!?؟۔…،,;:])/gu, '$1')
+      .replace(/^[.!?؟۔…،,;:\s]+/u, '')
       .trim(),
   );
+  return /[\p{L}\p{N}]/u.test(clean) ? clean : '';
+}
 
-  if (!clean) return '';
-  let count = 0;
-  let sentenceEnd = clean.length;
-  for (let i = 0; i < clean.length; i++) {
-    if (
-      /[.!?؟۔]/u.test(clean[i]) &&
-      (i === clean.length - 1 || /\s/.test(clean[i + 1]))
-    ) {
-      count++;
-      if (count === 4) {
-        sentenceEnd = i + 1;
-        break;
-      }
+function completeSentences(text: string, kind: SpokenTextKind): string {
+  const limit = kind === 'status' ? 180 : 1200;
+  if (text.length <= limit) return text;
+  let end = 0;
+  for (const match of text.matchAll(SENTENCE_END)) {
+    const next = match.index + 1;
+    if (next > limit) {
+      if (!end && kind === 'status') end = next;
+      break;
     }
+    end = next;
   }
-  const cut = Math.min(limit, sentenceEnd);
-  if (clean.length <= cut) return clean;
-  const prefix = clean.slice(0, Math.max(0, limit - CUE.length));
-  const bounded = prefix
-    .slice(0, Math.min(prefix.length, sentenceEnd))
-    .trimEnd();
-  return `${bounded}${CUE}`;
+  return end ? text.slice(0, end) : text;
+}
+
+/** An authored spoken reply is never shortened. Only inferred prose has a budget. */
+export function toSpokenText(
+  text: string,
+  kind: SpokenTextKind = 'reply',
+): string {
+  const spoken = kind === 'reply' && SPOKEN_COMMENT.exec(text)?.[1].trim();
+  if (spoken) return sanitize(removeNonProse(spoken));
+
+  const prose = removeNonProse(text);
+  if (kind === 'status') return completeSentences(sanitize(prose), kind);
+  for (const paragraph of prose.split(/\n[ \t]*\n/)) {
+    if (HEADING.test(paragraph.trim())) continue;
+    const clean = sanitize(paragraph);
+    if (clean) return completeSentences(clean, kind);
+  }
+  return '';
 }
 
 /** Longest reply excerpt shown as a caption when the reply is not spoken. */
@@ -215,7 +258,7 @@ export function replyExcerpt(
 ): string {
   const prose = toSpokenText(text, 'reply');
   if (!prose) return '';
-  const end = prose.search(/[.!?؟۔](?:\s|$)/u);
+  const end = prose.search(SENTENCE_END);
   const sentence = (end < 0 ? prose : prose.slice(0, end + 1)).trim();
   if (sentence.length <= max) return sentence;
   return `${sentence.slice(0, max - 1).trimEnd()}…`;

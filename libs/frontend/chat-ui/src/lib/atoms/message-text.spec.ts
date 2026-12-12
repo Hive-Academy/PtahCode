@@ -14,7 +14,9 @@ function makeNode(partial: Partial<ExecutionNode>): ExecutionNode {
   } as unknown as ExecutionNode;
 }
 
-function makeMessage(partial: Partial<ExecutionChatMessage>): ExecutionChatMessage {
+function makeMessage(
+  partial: Partial<ExecutionChatMessage>,
+): ExecutionChatMessage {
   return {
     id: 'm',
     role: 'assistant',
@@ -24,6 +26,19 @@ function makeMessage(partial: Partial<ExecutionChatMessage>): ExecutionChatMessa
 }
 
 describe('extractMessageText', () => {
+  it('hides speech in assistant trees and raw replies but preserves user text', () => {
+    const rawContent = '<!-- spoken: hidden -->\nAnswer';
+    expect(extractMessageText(makeMessage({ rawContent }))).toBe('Answer');
+    expect(
+      extractMessageText(
+        makeMessage({ streamingState: makeNode({ content: rawContent }) }),
+      ),
+    ).toBe('Answer');
+    expect(extractMessageText(makeMessage({ role: 'user', rawContent }))).toBe(
+      rawContent,
+    );
+  });
+
   it('returns user rawContent', () => {
     expect(
       extractMessageText(makeMessage({ role: 'user', rawContent: 'hello' })),

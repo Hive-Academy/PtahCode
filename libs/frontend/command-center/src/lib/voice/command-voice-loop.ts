@@ -23,7 +23,10 @@ import { SentenceChunker } from './sentence-chunker';
 import { toSpokenText } from './spoken-text';
 import { StatusNarrator } from './status-narrator';
 import { SubmitWindow } from './submit-window';
-import { filterTranscriptNoise, splitNarrationEndPhrase } from './transcript-noise';
+import {
+  filterTranscriptNoise,
+  splitNarrationEndPhrase,
+} from './transcript-noise';
 import {
   TtsPlaybackQueue,
   type AudioElementFactory,
@@ -34,11 +37,7 @@ import {
 } from './tts-playback-queue';
 
 export type SubmitDraftResult =
-  | 'empty'
-  | 'answered'
-  | 'refused'
-  | 'sent'
-  | 'failed';
+  'empty' | 'answered' | 'refused' | 'sent' | 'failed';
 
 export interface VoiceLoopOptions {
   /** Routes a finished draft: pending question, refusal, or an ordinary send. */
@@ -147,7 +146,10 @@ export class CommandVoiceLoop {
 
   // ---------------------------------------------------------------- output
 
-  private async synthesize(text: string, sentence: SpeechSentence): Promise<Blob> {
+  private async synthesize(
+    text: string,
+    sentence: SpeechSentence,
+  ): Promise<Blob> {
     try {
       const result = await this.rpc.call(
         'voice:synthesize',
@@ -158,6 +160,7 @@ export class CommandVoiceLoop {
         throw new Error('Speech unavailable');
       const { audioBase64, mimeType } = result.data;
       const binary = atob(audioBase64);
+      if (!binary.length) throw new Error('Empty speech audio');
       const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
       return new Blob([bytes], { type: mimeType });
     } catch (error: unknown) {
@@ -210,7 +213,9 @@ export class CommandVoiceLoop {
     else if (this.playback.isPlaying) state = 'speaking';
     else if (this.captureHold) state = 'held';
     // Only synthesizing: "speaking" needs audible audio, so a gap between sentences keeps it.
-    else state = this.store.voiceOutputState() === 'speaking' ? 'speaking' : 'silent';
+    else
+      state =
+        this.store.voiceOutputState() === 'speaking' ? 'speaking' : 'silent';
     this.store.setVoiceOutputState(state);
   }
 
@@ -292,15 +297,10 @@ export class CommandVoiceLoop {
     this.updateOutputState();
   }
 
-  private speak(
-    text: string,
-    kind: 'reply' | 'status',
-    key: string,
-    origin: number | null = null,
-  ): void {
+  private speakStatus(text: string, key: string): void {
     if (!this.active || this.outputMuted) return;
-    const spoken = toSpokenText(text, kind);
-    if (spoken) this.enqueueSpoken(spoken, this.nextGroup(key), origin);
+    const spoken = toSpokenText(text, 'status');
+    if (spoken) this.enqueueSpoken(spoken, this.nextGroup(key));
   }
 
   /** True when a finished reply will be spoken aloud rather than only shown. */
@@ -353,7 +353,7 @@ export class CommandVoiceLoop {
   public retrySpeech(): void {
     if (!this.lastReply) return;
     this.store.setVoiceError(null);
-    this.speak(this.lastReply, 'reply', 'reply:retry');
+    this.enqueueSpoken(this.lastReply, this.nextGroup('reply:retry'));
   }
 
   public onProjection(root: string): void {
@@ -361,11 +361,14 @@ export class CommandVoiceLoop {
     const updates = this.narrator.drain();
     if (!this.active) return;
     for (const update of updates)
-      this.enqueueSpoken(update.text, this.nextGroup(`status:${update.workId}`));
+      this.enqueueSpoken(
+        update.text,
+        this.nextGroup(`status:${update.workId}`),
+      );
   }
 
   public onPendingPrompt(summary: string): void {
-    this.speak(summary, 'status', 'prompt');
+    this.speakStatus(summary, 'prompt');
   }
 
   // ----------------------------------------------------------------- turns
@@ -399,20 +402,12 @@ export class CommandVoiceLoop {
       return;
     this.awaitingBoundary = false;
     this.awaitingTurnToken = null;
-    this.lastReply = assistantText;
-    if (toSpokenText(assistantText, 'reply'))
-      this.speak(
-        assistantText,
-        'reply',
-        `reply:${turnToken}`,
-        this.currentReplyOrigin,
-      );
-    else
-      this.speak(
-        'The turn finished without a spoken reply.',
-        'status',
-        `reply:${turnToken}`,
-      );
+    this.lastReply = toSpokenText(assistantText, 'reply');
+    this.enqueueSpoken(
+      this.lastReply || 'The turn finished without a spoken reply.',
+      this.nextGroup(`reply:${turnToken}`),
+      this.lastReply ? this.currentReplyOrigin : null,
+    );
     this.finishTurn();
   }
 
@@ -428,7 +423,7 @@ export class CommandVoiceLoop {
           ? 'The turn stopped responding. Please try again.'
           : 'The turn could not finish. Please try again.';
       this.store.setVoiceError({ kind: 'chat', message });
-      this.speak(message, 'status', `reply:${turnToken}`);
+      this.speakStatus(message, `reply:${turnToken}`);
     }
     this.finishTurn();
   }
@@ -662,7 +657,8 @@ export class CommandVoiceLoop {
       const result = await this.rpc.call('voice:transcribe', clip, {
         timeout: 30_000,
       });
-      if (result.success && result.data?.ok) transcript = result.data.transcript;
+      if (result.success && result.data?.ok)
+        transcript = result.data.transcript;
     } catch {
       // degradation-audit: reported — a failed clip stays in the draft with Retry and Remove
       transcript = null;
@@ -741,7 +737,9 @@ export class CommandVoiceLoop {
   private restingMicState(): CommandMicState {
     if (this.store.micMode() !== 'hands-free') return 'idle';
     if (this.capture) return 'hands-free-listening';
-    return this.store.micState() === 'hands-free-paused' ? 'hands-free-paused' : 'idle';
+    return this.store.micState() === 'hands-free-paused'
+      ? 'hands-free-paused'
+      : 'idle';
   }
 
   private settleMic(state: CommandMicState): void {
@@ -824,7 +822,8 @@ export class CommandVoiceLoop {
     if (snapshot.generation !== generation) return null;
     const text = snapshot.text.trim();
     if (!text) {
-      if (!auto) this.store.setToast({ message: 'Nothing to send yet.', tone: 'info' });
+      if (!auto)
+        this.store.setToast({ message: 'Nothing to send yet.', tone: 'info' });
       this.settleMic(this.restingMicState());
       return 'empty';
     }
@@ -905,7 +904,8 @@ export class CommandVoiceLoop {
     const current = this.draft.snapshot();
     // Undo never overwrites words or clips that arrived after the cancel; the offer stays
     // for when the new draft is sent or cleared (NR-01).
-    if (current.text.trim() || current.segments.some((s) => s.kind === 'clip')) return;
+    if (current.text.trim() || current.segments.some((s) => s.kind === 'clip'))
+      return;
     const cancelled = this.cancelled;
     this.cancelled = null;
     if (!cancelled || this.now() > cancelled.expiresAt) return;

@@ -39,7 +39,7 @@ describe('SentenceChunker', () => {
     expect(chunker.isEmpty).toBe(true);
   });
 
-  it('keeps reading order for normalized list, table and link text', () => {
+  it('chunks only the fallback paragraph with its list and link text', () => {
     const chunker = new SentenceChunker();
     const spoken = toSpokenText(
       [
@@ -56,7 +56,6 @@ describe('SentenceChunker', () => {
     expect(chunks).toEqual([
       'Summary of work: Grok compared the providers.',
       'Kimi reviewed the plan.',
-      'Agent: Explore, State: completed.',
     ]);
   });
 

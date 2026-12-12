@@ -74,6 +74,7 @@ import {
 } from '@ptah-extension/platform-core';
 import {
   CARRIER_FILE,
+  stripSpokenBlock,
   formatChildPauseNotice,
   formatProviderHang,
   formatProviderInputClosed,
@@ -2872,7 +2873,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     source: SettleSource,
     correction: boolean,
   ): Promise<void> {
-    const lastRecap = recap?.trim();
+    const lastRecap = recap && stripSpokenBlock(recap).trim();
     const child = lastRecap
       ? this.registry.update(childSessionId, { lastRecap })
       : this.registry.get(childSessionId);
