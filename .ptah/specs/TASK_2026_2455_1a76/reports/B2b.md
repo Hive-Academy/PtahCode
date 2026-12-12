@@ -2,9 +2,9 @@
 
 ## Files changed
 
-- [Session organization chips](/home/abdo/projects/PtahCode/.claude-worktrees/research-command-center-orchestrator-only-c5a66d3fea4c/libs/frontend/chat/src/lib/components/atoms/session-organization-chips/session-organization-chips.component.ts) display the Command Center chip on Command Center roots in Previous sessions.
-- [Canvas rail card](/home/abdo/projects/PtahCode/.claude-worktrees/research-command-center-orchestrator-only-c5a66d3fea4c/libs/frontend/canvas/src/lib/canvas-rail/canvas-rail-card.component.ts) displays the badge on expanded and collapsed cards. Both surfaces suppress it for children. This batch adds no session filtering.
-- [Chat spec](/home/abdo/projects/PtahCode/.claude-worktrees/research-command-center-orchestrator-only-c5a66d3fea4c/libs/frontend/chat/src/lib/components/atoms/session-organization-chips/session-organization-chips.component.spec.ts) and [canvas spec](/home/abdo/projects/PtahCode/.claude-worktrees/research-command-center-orchestrator-only-c5a66d3fea4c/libs/frontend/canvas/src/lib/canvas-rail/canvas-rail-card.component.spec.ts) cover the badge behavior.
+- [Session organization chips](libs/frontend/chat/src/lib/components/atoms/session-organization-chips/session-organization-chips.component.ts) display the Command Center chip on Command Center roots in Previous sessions.
+- [Canvas rail card](libs/frontend/canvas/src/lib/canvas-rail/canvas-rail-card.component.ts) displays the badge on expanded and collapsed cards. Both surfaces suppress it for children. This batch adds no session filtering.
+- [Chat spec](libs/frontend/chat/src/lib/components/atoms/session-organization-chips/session-organization-chips.component.spec.ts) and [canvas spec](libs/frontend/canvas/src/lib/canvas-rail/canvas-rail-card.component.spec.ts) cover the badge behavior.
 
 ## Tests added
 
@@ -14,11 +14,11 @@
 
 ## Checks run
 
-- Focused chat Jest passed, 8 tests. [Log](/home/abdo/projects/PtahCode/.claude-worktrees/research-command-center-orchestrator-only-c5a66d3fea4c/.ptah/tmp/b2b-chat-jest.log)
-- Focused canvas Jest passed, 64 tests. The first run caught a workflow-only markup regression. The final run passed after the original workflow-only markup was restored. [Final log](/home/abdo/projects/PtahCode/.claude-worktrees/research-command-center-orchestrator-only-c5a66d3fea4c/.ptah/tmp/b2b-canvas-jest-final.log)
-- `tsc --noEmit` passed for both `tsconfig.lib.json` projects. [Chat log](/home/abdo/projects/PtahCode/.claude-worktrees/research-command-center-orchestrator-only-c5a66d3fea4c/.ptah/tmp/b2b-chat-tsc.log) · [Canvas log](/home/abdo/projects/PtahCode/.claude-worktrees/research-command-center-orchestrator-only-c5a66d3fea4c/.ptah/tmp/b2b-canvas-tsc-final.log)
-- ESLint passed for all four changed files with 0 errors and 19 existing non-null assertion warnings in the rail spec. [Log](/home/abdo/projects/PtahCode/.claude-worktrees/research-command-center-orchestrator-only-c5a66d3fea4c/.ptah/tmp/b2b-eslint-final.log)
-- Scoped Ptah diagnostics found no errors in the four changed files. [Log](/home/abdo/projects/PtahCode/.claude-worktrees/research-command-center-orchestrator-only-c5a66d3fea4c/.ptah/tmp/b2b-diagnostics.log)
+- Focused chat Jest passed, 8 tests. [Log](.ptah/tmp/b2b-chat-jest.log)
+- Focused canvas Jest passed, 64 tests. The first run caught a workflow-only markup regression. The final run passed after the original workflow-only markup was restored. [Final log](.ptah/tmp/b2b-canvas-jest-final.log)
+- `tsc --noEmit` passed for both `tsconfig.lib.json` projects. [Chat log](.ptah/tmp/b2b-chat-tsc.log) · [Canvas log](.ptah/tmp/b2b-canvas-tsc-final.log)
+- ESLint passed for all four changed files with 0 errors and 19 existing non-null assertion warnings in the rail spec. [Log](.ptah/tmp/b2b-eslint-final.log)
+- Scoped Ptah diagnostics found no errors in the four changed files. [Log](.ptah/tmp/b2b-diagnostics.log)
 - No rendered check ran. Ptah Browser had no active session and there was no live renderer for the worktree. The lane used the requested focused commands under the repository's memory lock.
 
 ## Decisions

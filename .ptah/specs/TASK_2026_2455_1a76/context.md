@@ -1,6 +1,6 @@
 # TASK_2026_2455_1a76 — Flag Command Center sessions and filter the Command Center list
 
-Worktree: `/home/abdo/projects/PtahCode/.claude-worktrees/research-command-center-orchestrator-only-c5a66d3fea4c`
+Worktree: `.claude-worktrees/research-command-center-orchestrator-only-c5a66d3fea4c`
 Branch: `research/command-center-orchestrator-only` (base `4ac417cf42`). Type FEATURE, depth Partial (known
 requirements; plan reviewed cross-side before implementation). Host: Electron first.
 Relates to: TASK_2026_2403_92eb (Command Center program), TASK_2026_2452_d902 (orchestrator-only role, branch
