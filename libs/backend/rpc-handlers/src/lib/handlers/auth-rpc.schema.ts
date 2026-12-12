@@ -27,19 +27,15 @@ import { getAnthropicProvider } from '@ptah-extension/agent-sdk';
 import { isNativeApiProviderId } from '@ptah-extension/shared';
 
 /**
- * Secret-storage ids `auth:setApiKey` writes to that have no `AnthropicProvider`
- * registry entry: the Codex App Server key and the Antigravity (agy) Gemini
- * key (#1582). Distinct from the registry's `'openai-codex'` (an unrelated
- * Anthropic-compatible proxy route) and `'antigravity-cli'` (the registry id
- * of agy's OAuth connection card).
+ * Physical slots for the Codex App Server and agy API keys. Only
+ * `codex-api` and `gemini-api` use these keys. The sign-in connections
+ * `openai-codex` and `antigravity-cli` share their runtimes only.
  */
 export const CODEX_API_KEY_PROVIDER_ID = 'codex';
 export const ANTIGRAVITY_API_KEY_PROVIDER_ID = 'antigravity';
 
 /**
- * Whether a generic key write or delete may name `id`. A native API
- * connection (`gemini-api`) owns no slot of its own: its key is written
- * through the physical slot id (`antigravity`).
+ * Native API writes and deletes must name the physical slot.
  */
 function isWritableKeyProviderId(id: string): boolean {
   if (isNativeApiProviderId(id)) return false;

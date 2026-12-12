@@ -1410,7 +1410,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:183,186
 
-## Batch C1d: C-ID — PENDING
+## Batch C1d: C-ID — COMPLETE
 
 - Goal: Validation and target-resolution tests for `codex-api` (and `gemini-api` via `isKnownProvider`).
 - Shape: test (tests/guards only)
@@ -1435,7 +1435,9 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Codex | Phase review: none if test-only; else in Codex phase review
 - Brief: `brief-C1d.md` | Required Skills: none
 
-### Task C1d.1 — PENDING
+### Task C1d.1 — COMPLETE
+
+- Lane: codex 1a80f96a; report: `report-C1d.md`. Coordinator fixes: D-71.
 
 - Plan reference: implementation-plan.md:184,186
 
@@ -1471,7 +1473,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:192,196,197,198,201,203
 
-## Batch C2b: C-HOME — PENDING
+## Batch C2b: C-HOME — COMPLETE
 
 - Goal: Serialized per-home queue, generation and invalidation in the status cache and Codex runtime composition.
 - Shape: logic
@@ -1493,7 +1495,9 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Codex | Phase review: code-logic
 - Brief: `brief-C2b.md` | Required Skills: none
 
-### Task C2b.1 — PENDING
+### Task C2b.1 — COMPLETE
+
+- Lane: codex 76615e6b; report: `report-C2b.md`. Coordinator fixes: D-71.
 
 - Plan reference: implementation-plan.md:199
 
@@ -1527,7 +1531,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:213,216,218
 
-## Batch C3b: C-ACTION — PENDING
+## Batch C3b: C-ACTION — COMPLETE
 
 - Goal: Login service and App Server login client: saved-key activation only on the resolved home.
 - Shape: logic
@@ -1551,7 +1555,9 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Codex | Phase review: code-logic
 - Brief: `brief-C3b.md` | Required Skills: none
 
-### Task C3b.1 — PENDING
+### Task C3b.1 — COMPLETE
+
+- Lane: codex 8382322b; report: `report-C3b.md`. Coordinator fixes: D-71.
 
 - Plan reference: implementation-plan.md:214,223
 

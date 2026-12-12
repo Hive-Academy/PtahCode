@@ -1,6 +1,6 @@
 import type { Logger } from '@ptah-extension/vscode-core';
 import { getAllAnthropicProviders } from '@ptah-extension/agent-sdk';
-import { isProviderSessionProviderId } from '@ptah-extension/shared';
+import { isCodexConnectionId, isProviderSessionProviderId } from '@ptah-extension/shared';
 import type { ClaudeCliDetector } from '@ptah-extension/agent-sdk';
 import type { ActiveProviderResolver } from '@ptah-extension/auth-providers';
 import type { WorkspaceScopeResolver } from '@ptah-extension/settings-core';
@@ -79,6 +79,20 @@ export class AuthStatusCache {
    * write nothing if the world moved on.
    */
   private cacheGeneration = 0;
+  private pendingCodexTransitions = 0;
+
+  /** The home service serializes commands. Count queued commands here too so
+   * finishing one cannot expose a cached payer while another is pending. */
+  async duringCodexTransition<T>(command: () => Promise<T>): Promise<T> {
+    this.pendingCodexTransitions++;
+    try {
+      this.invalidate();
+      return await command();
+    } finally {
+      this.pendingCodexTransitions--;
+      this.invalidate();
+    }
+  }
 
   private readonly claudeCli: ClaudeCliHealthProbe;
 
@@ -138,11 +152,20 @@ export class AuthStatusCache {
       generation,
     )
       .then((value) => {
-        // An invalidation landed while we were probing: this payload is a
-        // snapshot of the PRE-change world. The caller that asked for it
-        // still gets it (it is the honest answer to a question asked
-        // before the change), but it must not become the cached answer for
-        // everyone else.
+        // A late reply can repaint the original caller's card even if we
+        // never cache it. Withhold both routes' evidence from that caller.
+        if (generation !== this.cacheGeneration || this.pendingCodexTransitions) {
+          const nativeApiKeyStatus = { ...value.nativeApiKeyStatus };
+          delete nativeApiKeyStatus['codex-api'];
+          return {
+            ...value,
+            nativeApiKeyStatus,
+            codexAuthenticated: false,
+            codexTokenStale: undefined,
+          };
+        }
+        // Explicit Codex checks must reconcile the home on every request.
+        if (isCodexConnectionId(safeParams.providerId)) return value;
         // A payload whose provider-session probe timed out before its first
         // result carries no rows (unknown, not absent). It is cached only
         // briefly, to absorb a burst: a full TTL would show every
@@ -151,16 +174,14 @@ export class AuthStatusCache {
         const rowsUnknown =
           value.providerSessionStatus === undefined &&
           this.deps.probes.hasProviderSessionProbe === true;
-        if (generation === this.cacheGeneration) {
-          this.statusCache.set(key, {
-            value,
-            expiresAt:
-              Date.now() +
-              (rowsUnknown
-                ? AUTH_STATUS_ROWS_UNKNOWN_TTL_MS
-                : AUTH_STATUS_CACHE_TTL_MS),
-          });
-        }
+        this.statusCache.set(key, {
+          value,
+          expiresAt:
+            Date.now() +
+            (rowsUnknown
+              ? AUTH_STATUS_ROWS_UNKNOWN_TTL_MS
+              : AUTH_STATUS_CACHE_TTL_MS),
+        });
         return value;
       })
       .finally(() => {
@@ -223,7 +244,9 @@ export class AuthStatusCache {
         checkProviderId,
         allProviders.filter((p) => !isProviderSessionProviderId(p.id)),
       ),
-      probes.probeCodex(),
+      this.pendingCodexTransitions
+        ? { codexAuthenticated: false, codexTokenStale: undefined }
+        : probes.probeCodex(),
       this.claudeCli.probe(generation),
       probes.probeProviderSessions(),
     ]);

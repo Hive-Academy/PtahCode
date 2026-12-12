@@ -58,3 +58,25 @@ npx tsc --noEmit --project libs/backend/rpc-handlers/tsconfig.lib.json
 npx tsc --noEmit --project libs/backend/rpc-handlers/tsconfig.spec.json
 npx eslint libs/backend/rpc-handlers/src/lib/handlers/auth/api-key-methods.ts libs/backend/rpc-handlers/src/lib/handlers/auth/api-key-methods.spec.ts libs/backend/rpc-handlers/src/lib/handlers/auth/interactive-login-methods.ts libs/backend/rpc-handlers/src/lib/handlers/auth/interactive-login-methods.spec.ts libs/backend/rpc-handlers/src/lib/handlers/auth-rpc.handlers.ts
 ```
+
+## Coordinator note (C2b, D-71)
+
+- `AuthStatusCache` (C2b) exposes `duringCodexTransition(() => homeAuth.transition(...))`. Every
+  Codex command handler in this batch (save, delete, activate, logout, ChatGPT login, confirm, stop)
+  must wrap its `CodexHomeAuthService.transition(home, revision, action, perform)` call in it. The
+  cache invalidates both Codex routes on entry and on terminal settlement and fences both routes
+  across overlapping commands. Do not invalidate the cache by hand around a transition.
+- The status DTO has no Codex busy field. `snapshot(home).busy` from C2a stays authoritative.
+
+## Coordinator note (C3b, D-71)
+
+- `NativeApiKeyAccess.forLaunch` returns a credential for `gemini-api` only (native-api-key-access.ts:83).
+  `CodexLoginService.loginWithApiKey(home, apiKey)` (C3b) cannot prove where a key came from.
+- Pre-approved write-set extension: `libs/backend/auth-providers/src/lib/auth/native-api-key-access.ts`
+  (+ its spec). Add one narrow read for `auth:activateSavedCodexKey` and the post-save activation path,
+  for example `forCodexActivation(expectedRevision)`: it reads only the `codex` slot, returns the trimmed
+  key only while the revision is current and no write is pending, and never logs or forwards the value
+  or store errors. Pass the value only to `loginWithApiKey(resolvedHome, key)` inside the confirmed
+  `transition(...)` (see the C2b note). Do not widen `forLaunch`; Codex launches against a verified home.
+- C3b already refuses blank keys, maps transport errors to fixed copy, and strips ambient
+  `OPENAI_API_KEY` / `CODEX_API_KEY` from the browser and device login subprocesses.

@@ -92,7 +92,7 @@ function harness(active = 'z-ai', credentials = 'both') {
   const resolveAuth = jest.spyOn(providerAuth, 'resolve');
   const resolver = new BackgroundTargetResolver(providerAuth, workspace, models, logger, registry);
   return {
-    resolver, workspace, providerAuth, profile, quota, settings, resolveAuth,
+    resolver, workspace, providerAuth, profile, quota, settings, resolveAuth, secrets,
     resolveEffectiveTiers, getModelTiers, getCachedModelIds, logger, registry, availability,
   };
 }
@@ -159,10 +159,12 @@ describe('BackgroundTargetResolver', () => {
   it.each([
     ['openai-codex', 'codex-app-server'], ['kimi-cli', 'provider-session'],
     ['antigravity-cli', 'provider-session'], ['copilot-cli', 'provider-session'],
-    ['gemini-api', 'provider-session'],
+    ['gemini-api', 'provider-session'], ['codex-api', 'codex-app-server'],
   ])('routes %s to %s without SDK auth and preserves the pin', async (providerId, runtime) => {
-    const { resolver, resolveAuth, profile } = harness();
+    const { resolver, resolveAuth, profile, secrets } = harness();
     const target = await resolver.resolveTarget({ ...request, providerId });
+    expect(secrets.getProviderKey).not.toHaveBeenCalled();
+    expect(secrets.hasProviderKey).not.toHaveBeenCalled();
     expect(target).toEqual({
       providerId, runtime, model: 'pinned-model', modelSource: 'pinned', authSource: 'pinned', scope: 'lane',
     });
@@ -171,22 +173,24 @@ describe('BackgroundTargetResolver', () => {
     expect(profile.buildProfileForProvider).not.toHaveBeenCalled();
   });
 
-  it('keeps Gemini API as the Setup and dispatch target while sharing Antigravity tiers', async () => {
+  it.each([
+    ['gemini-api', 'antigravity-cli'],
+    ['codex-api', 'openai-codex'],
+  ])('keeps %s as the Setup and dispatch target while sharing %s tiers', async (provider, catalogue) => {
     const { resolver, getModelTiers, resolveEffectiveTiers, getCachedModelIds, availability, quota, resolveAuth } = harness();
-    const provider = 'gemini-api';
-    const model = 'gemini-test';
+    const model = 'native-test';
     getCachedModelIds.mockReturnValue([model]);
     resolveEffectiveTiers.mockReturnValue({ opus: model });
-    quota.recordRateLimit('antigravity-cli', '90');
+    quota.recordRateLimit(catalogue, '90');
     const target = await resolver.resolveTarget({ ...request, providerId: provider, model: '' });
     expect(target).toMatchObject({ providerId: provider, model, modelSource: 'tier' });
-    expect(getModelTiers).toHaveBeenCalledWith('antigravity-cli', 'lane');
+    expect(getModelTiers).toHaveBeenCalledWith(catalogue, 'lane');
     await expect(resolver.resolveSetupTarget(workspaceRoot, { provider, model }))
       .resolves.toMatchObject({ kind: 'ready-native', target: { providerId: provider, model } });
     expect(availability).toHaveBeenCalledWith(provider);
     await expect(resolver.resolveSetupTarget(workspaceRoot, { provider, model: 'retired' }))
       .resolves.toMatchObject({ state: { provider, model: 'retired', cause: 'model-stale' } });
-    quota.recordSuccess('antigravity-cli');
+    quota.recordSuccess(catalogue);
     quota.recordRateLimit(provider, '90');
     await expect(resolver.assertTargetDispatchable(target)).rejects.toBeInstanceOf(ProviderQuotaError);
     expect(resolveAuth).not.toHaveBeenCalled();

@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { container } from 'tsyringe';
+import { AUTH_PROVIDERS_TOKENS, CodexHomeAuthService } from '@ptah-extension/auth-providers';
 import {
   CODEX_RUNTIME_TOKENS,
   CodexActiveSkillCatalog,
@@ -10,6 +11,7 @@ import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { SessionId } from '@ptah-extension/shared';
 import {
   createElectronCodexDriverGate,
+  createElectronCodexHomeAuth,
   createElectronCodexRouting,
   createElectronCodexScopeFactory,
 } from './codex-runtime-composition';
@@ -35,6 +37,38 @@ function snapshot(installedVersion: string) {
 }
 
 describe('Electron Codex runtime composition', () => {
+  it('rejects late billing evidence and fences both routes during a home transition', async () => {
+    const child = container.createChildContainer();
+    const gate = createElectronCodexHomeAuth(child);
+    const home = 'codex-test-home';
+    const chat = { normalizedHome: home, providerId: 'openai-codex' };
+    const api = { normalizedHome: home, providerId: 'codex-api' };
+    const probe = jest.fn(async () => ({
+      source: 'provider-cli' as const, checkedAt: 1, status: 'signed-in' as const,
+      account: { type: 'chatgpt' },
+    }));
+    const owner = new CodexHomeAuthService(() => ({
+      probe, clearCache: jest.fn(), watch: () => ({ dispose: jest.fn() }),
+    }));
+    child.register(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_AUTH, { useValue: owner });
+    const { revision } = await owner.snapshot(home);
+    let finish!: (ok: boolean) => void;
+    const terminal = new Promise<boolean>((resolve) => { finish = resolve; });
+    const late = gate.requirePayer(chat, 'subscription');
+    const command = owner.transition(home, revision, 'chatgpt', () => terminal);
+    await expect(late).rejects.toThrow('Codex account unavailable');
+    await expect(gate.requirePayer(api, 'api-key')).rejects.toThrow('Codex account unavailable');
+    expect(await gate.admit(home, 'openai-codex')).toBe(false);
+    expect(await gate.admit(home, 'codex-api')).toBe(false);
+    finish(false);
+    await expect(command).resolves.toBe(false);
+    await expect(gate.requirePayer(chat, 'subscription')).resolves.toBeUndefined();
+    await expect(gate.requirePayer(chat, 'api-key')).rejects.toThrow('Codex account unavailable');
+    await expect(gate.requirePayer(api, 'subscription')).rejects.toThrow('Codex account unavailable');
+    expect(await gate.admit(home, 'codex')).toBe(false);
+    await child.dispose();
+  });
+
   it('resolves the native driver coordinator when admitting a session', async () => {
     const child = container.createChildContainer();
     const driver = createElectronCodexDriverGate(child);

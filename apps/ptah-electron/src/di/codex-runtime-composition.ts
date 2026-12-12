@@ -18,6 +18,7 @@ import type {
 import {
   codexSandboxModeSchema,
   DEFAULT_CODEX_SANDBOX_MODE,
+  isCodexConnectionId,
   type SessionId,
 } from '@ptah-extension/shared';
 import {
@@ -836,6 +837,30 @@ export function createElectronCodexDriverGate(
   };
 }
 
+/** Resolve lazily so every consumer uses the host's shared transition queue. */
+export function createElectronCodexHomeAuth(container: DependencyContainer) {
+  const owner = () => container.resolve<CodexHomeAuthService>(
+    AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_AUTH,
+  );
+  const admit = async (home: string, providerId: string) =>
+    isCodexConnectionId(providerId) && owner().admit(home, providerId);
+  return {
+    forHome: (home: string) => owner().forHome(home),
+    admit,
+    async requirePayer(
+      identity: Pick<CodexThreadIdentity, 'normalizedHome' | 'providerId'>,
+      mode: 'subscription' | 'api-key' | 'unknown',
+    ): Promise<void> {
+      const { normalizedHome, providerId } = identity;
+      const expected = providerId === 'codex-api' ? 'api-key' : 'subscription';
+      // Check the live App Server first, then the current home. An account
+      // read started before a switch must never authorize dispatch by itself.
+      if (mode !== expected || !await admit(normalizedHome, providerId))
+        throw new Error('Codex account unavailable for the selected connection.');
+    },
+  };
+}
+
 function createElectronCodexAdapterPorts(
   context: BindingContext,
   host: HostDependencies,
@@ -858,14 +883,10 @@ function createElectronCodexAdapterPorts(
       );
     }
   };
+  const billingAuth = createElectronCodexHomeAuth(container);
   const ports = createCodexChatHostPorts({
     ...deps,
-    billingAuth: {
-      forHome: (home) =>
-        container
-          .resolve<CodexHomeAuthService>(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_AUTH)
-          .forHome(home),
-    },
+    billingAuth,
     // Resolved per open, not at composition, so DI order never matters here.
     codexOwner: {
       ownerForCodexHome: (home) =>
@@ -963,6 +984,14 @@ function createElectronCodexAdapterPorts(
   });
   return {
     ...ports,
+    async resolveBilling(context, home, signal) {
+      const billing = await ports.resolveBilling?.(context, home, signal);
+      signal?.throwIfAborted();
+      if (!billing || context.identity.normalizedHome !== home)
+        throw new Error('Codex account home unavailable.');
+      await billingAuth.requirePayer(context.identity, billing.billingMode);
+      return billing;
+    },
     resolveRuntime: (scope, _consumer) => {
       return scope.resolve<CodexRuntime>(CODEX_RUNTIME_TOKENS.Runtime);
     },
@@ -1030,6 +1059,7 @@ function registerElectronCodexBinding(
 
 function createElectronCodexBackgroundRunner(context: BindingContext) {
   const { container, input, logger } = context;
+  const billingAuth = createElectronCodexHomeAuth(container);
   const spawner = container.resolve<IProcessSpawner>(SDK_TOKENS.SDK_PROCESS_SPAWNER);
   // Runtime messages and their metadata can contain provider diagnostics.
   const runtimeLogger = {
@@ -1074,8 +1104,15 @@ function createElectronCodexBackgroundRunner(context: BindingContext) {
     },
     readAccount: async ({ codexHome, selection, signal }) => {
       signal.throwIfAborted();
-      const { status } = await accountProbe.probe(codexHome, { executable: selection.selected });
-      return { status };
+      const result = await accountProbe.probe(codexHome, {
+        executable: selection.selected, refresh: true,
+      });
+      signal.throwIfAborted();
+      // The background runner currently admits only openai-codex.
+      if (result.status === 'signed-in' && (result.account?.type !== 'chatgpt' ||
+          !await billingAuth.admit(codexHome, 'openai-codex')))
+        return { status: 'signed-out' };
+      return { status: result.status };
     },
     createScope: ({ approvalSink, signal }) => {
       signal.throwIfAborted();
@@ -1115,7 +1152,25 @@ function createElectronCodexBackgroundRunner(context: BindingContext) {
       });
       let closing: Promise<void> | undefined;
       return {
-        runtime,
+        runtime: {
+          async open(...args) {
+            const live = await runtime.open(...args);
+            return {
+              identity: live.identity,
+              reportedSettings: live.reportedSettings?.bind(live),
+              listModels: () => live.listModels(),
+              events: (abort) => live.events(abort),
+              close: () => live.close(),
+              async startTurn(turn) {
+                signal.throwIfAborted();
+                const mode = await live.readBillingMode?.() ?? 'unknown';
+                await billingAuth.requirePayer(live.identity, mode);
+                signal.throwIfAborted();
+                return live.startTurn(turn);
+              },
+            };
+          },
+        },
         exited,
         // Once close fences pending opens, the receipt set is complete.
         dispose: () => (closing ??= runtime.close().finally(seal)),

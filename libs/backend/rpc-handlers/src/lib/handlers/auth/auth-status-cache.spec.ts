@@ -18,6 +18,7 @@ const kimi: ProviderSessionAuthStatusRows = {
 };
 
 type NativeStatus = {
+  'codex-api'?: { status: 'saved' };
   'gemini-api':
     | { status: 'saved'; keyHint?: string }
     | { status: 'missing' | 'unreadable' | 'disabled' };
@@ -55,8 +56,69 @@ function cache(
     cliDetector: {},
     probes,
   } as unknown as AuthStatusCacheDeps);
-  return { subject, probeProviderSessions };
+  return { subject, probeProviderSessions, probeCodex: probes.probeCodex };
 }
+
+describe('AuthStatusCache Codex transitions', () => {
+  it('discards late positive evidence even after the command has settled', async () => {
+    const { subject, probeCodex } = cache([], false, {
+      'gemini-api': { status: 'saved' },
+      'codex-api': { status: 'saved' },
+    });
+    let finish!: () => void;
+    probeCodex.mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve({ codexAuthenticated: true, codexTokenStale: false });
+    }));
+    const key = subject.cacheKey({});
+    const late = subject.compute(key, {});
+    await subject.duringCodexTransition(async () => false);
+    finish();
+    const result = await late;
+    expect(result.codexAuthenticated).toBe(false);
+    expect(result.nativeApiKeyStatus).toEqual({ 'gemini-api': { status: 'saved' } });
+    expect(subject.getFresh(key)).toBeUndefined();
+  });
+
+  it('fences both routes until the last command settles, including failure', async () => {
+    const { subject, probeCodex } = cache([], false);
+    probeCodex.mockResolvedValue({ codexAuthenticated: true, codexTokenStale: false });
+    const key = subject.cacheKey({});
+    await subject.compute(key, {});
+    expect(subject.getFresh(key)?.codexAuthenticated).toBe(true);
+    let finish!: () => void;
+    let fail!: () => void;
+    const first = subject.duringCodexTransition(() => new Promise<void>((resolve) => {
+      finish = resolve;
+    }));
+    expect(subject.generation).toBe(1);
+    expect(subject.getFresh(key)).toBeUndefined();
+    const second = subject.duringCodexTransition(() => new Promise<void>((_, reject) => {
+      fail = () => reject(new Error('cancelled'));
+    }));
+    expect(subject.generation).toBe(2);
+    finish();
+    await first;
+    expect(subject.generation).toBe(3);
+    for (const providerId of ['openai-codex', 'codex-api']) {
+      const params = { providerId };
+      const route = subject.cacheKey(params);
+      expect((await subject.compute(route, params)).codexAuthenticated).toBe(false);
+      expect(subject.getFresh(route)).toBeUndefined();
+    }
+    expect(probeCodex).toHaveBeenCalledTimes(1);
+    fail();
+    await expect(second).rejects.toThrow('cancelled');
+    expect(subject.generation).toBe(4);
+    expect((await subject.compute(key, {})).codexAuthenticated).toBe(true);
+  });
+
+  it.each(['openai-codex', 'codex-api'])('rechecks explicit %s requests', async (providerId) => {
+    const { subject } = cache([], false);
+    const key = subject.cacheKey({ providerId });
+    await subject.compute(key, { providerId });
+    expect(subject.getFresh(key)).toBeUndefined();
+  });
+});
 
 describe('AuthStatusCache provider-session rows', () => {
   afterEach(() => jest.useRealTimers());

@@ -50,3 +50,17 @@ npx tsc --noEmit --project libs/backend/cli-agent-runtime/tsconfig.lib.json
 npx tsc --noEmit --project libs/backend/cli-agent-runtime/tsconfig.spec.json
 npx eslint libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/codex/codex-app-server-lane.adapter.ts libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/codex/codex-app-server-lane.adapter.spec.ts libs/backend/cli-agent-runtime/src/lib/background-run/codex-background-runner.ts libs/backend/cli-agent-runtime/src/lib/background-run/codex-background-runner.spec.ts
 ```
+
+## Coordinator note (C2b, D-71)
+
+- After C2b, `CodexBackgroundRunnerPorts.readAccount` receives only `{ codexHome, selection, signal }`,
+  the runner admits only `openai-codex`, and Electron's `readAccount`
+  (`apps/ptah-electron/src/di/codex-runtime-composition.ts`, about :1105) checks for a ChatGPT account.
+- When this batch enables `codex-api` in the runner, add `providerId` (from `target.providerId`) to the
+  `readAccount` input. Pre-approved write-set extension in this same wave:
+  `apps/ptah-electron/src/di/codex-runtime-composition.ts` (+ `codex-runtime-composition.spec.ts`),
+  limited to `readAccount`. It must check that the selected account type matches the connection
+  (`chatgpt` for `openai-codex`, `apiKey` for `codex-api`) and call
+  `billingAuth.admit(codexHome, providerId)`. A mismatch or a refused admission fails the run.
+  No API fallback for `openai-codex` and no ChatGPT fallback for `codex-api` (D-12).
+- No other C-W6 lane edits that file. C4c (C-W7) edits it after you.

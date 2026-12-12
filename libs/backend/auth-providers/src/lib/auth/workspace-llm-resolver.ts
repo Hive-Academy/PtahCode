@@ -38,6 +38,7 @@ import {
   CLAUDE_CLI_PROVIDER_ID,
   claudeConnectionProviderId,
   isClaudeConnectionProviderId,
+  isCodexConnectionId,
   isNativeApiProviderId,
   toCatalogueProviderId,
   BACKGROUND_ROLE_CELLS,
@@ -384,7 +385,7 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
       if (
         error instanceof AuthRequiredError &&
         error.providerId !== null &&
-        (error.providerId === 'openai-codex' ||
+        (isCodexConnectionId(error.providerId) ||
           isProviderSessionProviderId(error.providerId))
       ) {
         throw error;
@@ -487,7 +488,7 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
       if (
         error instanceof AuthRequiredError &&
         error.providerId !== null &&
-        (error.providerId === 'openai-codex' ||
+        (isCodexConnectionId(error.providerId) ||
           isProviderSessionProviderId(error.providerId))
       ) {
         throw error;
@@ -589,7 +590,7 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
     const savedModel = rawSaved && rawSaved.length > 0 ? rawSaved : null;
 
     if (
-      activeAuth.providerId === 'openai-codex' ||
+      isCodexConnectionId(activeAuth.providerId) ||
       isProviderSessionProviderId(activeAuth.providerId)
     ) {
       return {
@@ -727,7 +728,7 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
     const storedPair = { provider: '', model: requestedModel };
 
     if (
-      activeAuth.providerId === 'openai-codex' ||
+      isCodexConnectionId(activeAuth.providerId) ||
       isProviderSessionProviderId(activeAuth.providerId)
     ) {
       return {
@@ -884,7 +885,7 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
       };
     }
 
-    if (provider === 'openai-codex' || isProviderSessionProviderId(provider)) {
+    if (isCodexConnectionId(provider) || isProviderSessionProviderId(provider)) {
       return {
         kind: 'invalid',
         source: 'setup',

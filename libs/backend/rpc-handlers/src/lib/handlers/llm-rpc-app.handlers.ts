@@ -28,6 +28,7 @@ import type {
   LlmGetProviderStatusEntry,
   LlmGetProviderStatusResponse,
   LlmProviderAuthMode,
+  RuntimeHostCapabilities,
 } from '@ptah-extension/shared';
 import {
   isNativeApiKeySlot,
@@ -44,6 +45,7 @@ import type { RpcMethodName } from '@ptah-extension/shared';
 import {
   getProviderBaseUrl as getRegistryProviderBaseUrl,
   getAllAnthropicProviders,
+  SDK_TOKENS,
   ANTHROPIC_DIRECT_PROVIDER_ID,
   type AnthropicProvider,
 } from '@ptah-extension/agent-sdk';
@@ -144,7 +146,10 @@ function validateApiKeyFormat(
  *              `provider.<id>.baseUrl` in ~/.ptah/settings.json
  *   - baseUrlOverridden: true iff the override is set
  */
-function buildStatusProviderList(includeNativeApi: boolean): Array<{
+function buildStatusProviderList(
+  includeGeminiApi: boolean,
+  includeCodexApi: boolean,
+): Array<{
   id: string;
   displayName: string;
   authTypeDefault: LlmProviderAuthMode;
@@ -179,13 +184,10 @@ function buildStatusProviderList(includeNativeApi: boolean): Array<{
   ];
   const registry: readonly AnthropicProvider[] = getAllAnthropicProviders();
   for (const p of registry) {
-    // A provider session (Antigravity) has no key, base URL or proxy and
-    // never serves Ptah's internal model calls. A native API connection is
-    // listed for its saved-key state, on a host that can run it.
-    if (
-      isProviderSessionProviderId(p.id) &&
-      !(includeNativeApi && isNativeApiProviderId(p.id))
-    ) {
+    // Native API status requires both key access and the matching runtime.
+    if (isNativeApiProviderId(p.id)) {
+      if (p.id === 'codex-api' ? !includeCodexApi : !includeGeminiApi) continue;
+    } else if (isProviderSessionProviderId(p.id)) {
       continue;
     }
     entries.push({
@@ -273,6 +275,8 @@ export class LlmRpcHandlers {
     /** Null unless the host admits provider-session profiles. */
     @inject(CHAT_TOKENS.PROVIDER_SESSION_AUTH_STATUS, { isOptional: true })
     private readonly providerSessionAuth?: ProviderSessionAuthStatusProbe | null,
+    @inject(SDK_TOKENS.RUNTIME_HOST_CAPABILITIES, { isOptional: true })
+    private readonly hostCapabilities?: RuntimeHostCapabilities,
   ) {}
 
   /**
@@ -346,6 +350,7 @@ export class LlmRpcHandlers {
 
           const catalogue = buildStatusProviderList(
             !!this.nativeApiKeys && !!this.providerSessionAuth,
+            !!this.nativeApiKeys && this.hostCapabilities?.nativeCodex === true,
           );
 
           const providers: LlmGetProviderStatusEntry[] = await Promise.all(

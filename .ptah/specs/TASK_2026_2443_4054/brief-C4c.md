@@ -53,3 +53,8 @@ npx tsc --noEmit --project libs/backend/cli-engine/tsconfig.lib.json
 npx tsc --noEmit --project libs/backend/cli-engine/tsconfig.spec.json
 npx eslint apps/ptah-electron/src/di/codex-lane-composition.ts apps/ptah-electron/src/di/codex-lane-composition.spec.ts apps/ptah-electron/src/di/codex-runtime-composition.ts libs/backend/cli-engine/src/lib/codex-lane-runtime-composition.ts libs/backend/cli-engine/src/lib/codex-lane-runtime-composition.spec.ts
 ```
+
+## Coordinator note (D-71)
+
+- C4d (C-W6) changes `readAccount` in `apps/ptah-electron/src/di/codex-runtime-composition.ts` to take
+  `providerId` and call `billingAuth.admit(codexHome, providerId)`. Build on that state; do not revert it.

@@ -329,11 +329,11 @@ describe('AuthSettingsSchema', () => {
   });
 });
 
-describe('native Gemini API connection', () => {
-  const SENTINEL = 'sentinel-gemini-key';
+describe('native API connections', () => {
+  const SENTINEL = 'sentinel-native-key';
   const UNKNOWN_ID = '__unknown-provider-id__';
 
-  it('accepts gemini-api as a selected provider and rejects an unknown id', () => {
+  it('accepts native API connections as selected providers and rejects an unknown id', () => {
     const parse = (anthropicProviderId: string) =>
       AuthSettingsSchema.safeParse({
         authMethod: 'thirdParty',
@@ -341,15 +341,22 @@ describe('native Gemini API connection', () => {
       }).success;
 
     expect(parse('gemini-api')).toBe(true);
+    expect(parse('codex-api')).toBe(true);
+    expect(parse('openai-codex')).toBe(true);
     expect(parse(UNKNOWN_ID)).toBe(false);
   });
 
-  it.each([SENTINEL, ''])(
-    'rejects a generic providerApiKey write of "%s" for gemini-api',
-    (providerApiKey) => {
+  it.each([
+    ['gemini-api', SENTINEL],
+    ['gemini-api', ''],
+    ['codex-api', SENTINEL],
+    ['codex-api', ''],
+  ])(
+    'rejects a generic providerApiKey write for %s (case %#)',
+    (anthropicProviderId, providerApiKey) => {
       const result = AuthSettingsSchema.safeParse({
         authMethod: 'thirdParty',
-        anthropicProviderId: 'gemini-api',
+        anthropicProviderId,
         providerApiKey,
       });
 
@@ -358,9 +365,9 @@ describe('native Gemini API connection', () => {
     },
   );
 
-  it('takes a nonblank key for the antigravity slot', () => {
+  it.each(['antigravity', 'codex'])('takes a nonblank key for the %s slot', (provider) => {
     const result = AuthSetApiKeySchema.safeParse({
-      provider: 'antigravity',
+      provider,
       apiKey: SENTINEL,
     });
 
@@ -388,7 +395,7 @@ describe('native Gemini API connection', () => {
     expect(result.success).toBe(true);
   });
 
-  it.each(['gemini-api', UNKNOWN_ID])(
+  it.each(['gemini-api', 'codex-api', UNKNOWN_ID])(
     'rejects a key write to "%s" without the key in the error',
     (provider) => {
       const result = AuthSetApiKeySchema.safeParse({
@@ -408,6 +415,8 @@ describe('native Gemini API connection', () => {
     expect(parse('antigravity')).toBe(true);
     expect(parse('antigravity-cli')).toBe(true);
     expect(parse('gemini-api')).toBe(false);
+    expect(parse('codex')).toBe(true);
+    expect(parse('codex-api')).toBe(false);
     expect(parse(UNKNOWN_ID)).toBe(false);
   });
 });

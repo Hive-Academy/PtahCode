@@ -49,3 +49,10 @@ npx tsc --noEmit --project libs/backend/rpc-handlers/tsconfig.lib.json
 npx tsc --noEmit --project libs/backend/rpc-handlers/tsconfig.spec.json
 npx eslint libs/backend/rpc-handlers/src/lib/chat/codex-host/codex-chat-host-ports.ts libs/backend/rpc-handlers/src/lib/chat/codex-host/codex-chat-host-ports.spec.ts libs/backend/codex-runtime/src/lib/codex-context.ts
 ```
+
+## Coordinator note (C2b, D-71)
+
+- Chat `turn/start` checks in `codex-context.ts` and `codex-chat-host-ports.ts` belong to this batch.
+  Electron (C2b) supplies `billingAuth.admit(home, providerId)` next to `forHome` on that port. Call
+  `admit` immediately before dispatch, for the selected connection id only. A refused admission
+  fails the turn; it never falls back to the other Codex connection (D-12).
