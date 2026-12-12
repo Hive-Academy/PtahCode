@@ -147,7 +147,8 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   the task as `done` from the close-out store without rewriting the carrier, and starts close-out in the background: task memory curation, learning,
   and cleanup evaluation. Skill-trajectory harvest no longer runs on Stop. It runs as the
   close-out learning step, or explicitly through `skillSynthesis:harvestSpecs`.
-  To start or retry close-out by hand for a done task with a merged PR, call
+  To start or retry close-out by hand for a task with a merged PR
+  (status in_progress, in_review or done; without a session link, in_review or done), call
   `ptah_task_close_out { taskId, workspaceRoot }` and read it with
   `ptah_task_close_out_status { runId }`. The manual cleanup hook
   `ptah_task_cleanup_completed { runId, taskId, workspaceRoot }` retries the cleanup steps; it
