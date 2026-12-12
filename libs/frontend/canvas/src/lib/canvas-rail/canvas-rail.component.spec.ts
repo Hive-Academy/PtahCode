@@ -1,9 +1,10 @@
-import { ChangeDetectionStrategy, Component, input, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, input, output, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { ATTENTION_ACTION_DISPATCHER, NotificationService, type AttentionItem } from '@ptah-extension/core';
-import { TabManagerService } from '@ptah-extension/chat';
+import { CanvasRailFactsSource } from './canvas-rail-facts.source';
+import type { RailTabFacts } from './canvas-rail-parent-resolver';
 import { By } from '@angular/platform-browser';
-import type { CompactRailDensity, CompactRailState } from '@ptah-extension/chat-ui';
+import type { CompactRailDensity, CompactRailRelation, CompactRailState } from '@ptah-extension/chat-ui';
 import type { CanvasTile } from '../canvas.store';
 import { railWidthPx } from '../canvas-board-mode';
 import { DEFAULT_TILE_WIDTH } from '../canvas-layout-intent';
@@ -17,19 +18,23 @@ import { CanvasRailComponent } from './canvas-rail.component';
 import { CanvasRailFlip } from './canvas-rail-flip';
 
 @Component({
-  // Match the real component's native list-item host.
   // eslint-disable-next-line @angular-eslint/component-selector
-  selector: 'li[ptah-canvas-rail-card]', standalone: true, changeDetection: ChangeDetectionStrategy.OnPush,
+  selector: '[ptah-canvas-rail-card]', standalone: true, changeDetection: ChangeDetectionStrategy.OnPush,
   host: { '[attr.data-tab-id]': 'tabId()', 'data-rail-card': '' },
-  template: `@if (collapsed()) {
-    <div aria-hidden="true" style="display: none"><button class="rc-select">Hidden</button></div>
-    <button type="button">Select</button>
-  } @else { <button class="rc-select">Select</button> }`,
+  template: `<span [id]="nameId()">{{ tabId() }}</span>
+    <button type="button" class="rail-actions-trigger" [tabIndex]="tabStop() ? 0 : -1">Actions</button>`,
 })
 class CardStub {
   readonly tabId = input.required<string>(); readonly density = input<CompactRailDensity>('comfortable');
   readonly collapsed = input(false); readonly index = input(1); readonly focused = input(false);
   readonly tabStop = input(false);
+  readonly relation = input<CompactRailRelation | null>(null);
+  readonly nameId = input<string | null>(null);
+  readonly tintParentId = input<string | null | undefined>();
+  readonly rowFocused = input<boolean | undefined>();
+  readonly moveScope = input<'group' | 'parent'>('group');
+  readonly clearFinishedCount = input(0);
+  readonly clearFinishedRequested = output<string>();
   readonly holdText = input(false); readonly state = input<CompactRailState>('idle');
   readonly attentionItems = input<readonly AttentionItem[]>([]);
   readonly submittingKeys = input<ReadonlySet<string>>(new Set());
@@ -72,7 +77,18 @@ describe('CanvasRailComponent', () => {
   beforeEach(() => {
     dispatchOutcome.mockReset().mockResolvedValue({ kind: 'completed' });
     TestBed.configureTestingModule({ imports: [CanvasRailComponent], providers: [
-      { provide: TabManagerService, useValue: { findTabByIdAcrossWorkspaces: (id: string) => ({ tab: { claudeSessionId: id === 'a' ? 'session-a' : null } }) } },
+      { provide: CanvasRailFactsSource, useValue: {
+        boardIndex: (workspacePath: string) => signal({
+          workspacePath,
+          factsFor: (id: string): RailTabFacts => ({
+            sessionId: id === 'a' ? 'session-a' : null,
+            lastActivityAt: undefined, parentTabId: null, parentSessionId: null,
+            handoffFrom: [], status: 'loaded', hasQueuedInput: false, hasBackgroundWork: false,
+          }),
+          organizationParent: () => null, knownChildren: () => [],
+        }),
+        title: (id: string) => id,
+      } },
       { provide: ATTENTION_ACTION_DISPATCHER, useValue: { dispatchOutcome } },
     ] });
     TestBed.overrideComponent(CanvasRailComponent, { remove: { imports: [CanvasRailCardComponent] }, add: { imports: [CardStub] } });
@@ -176,7 +192,7 @@ describe('CanvasRailComponent', () => {
     const fixture = mount([tile('b', 2), tile('a', 1)]);
     fixture.componentRef.setInput('states', new Map([['a', 'needs'], ['b', 'running']])); fixture.detectChanges();
     const host = fixture.nativeElement as HTMLElement;
-    expect(host.querySelector('ul[role="list"]')).not.toBeNull();
+    expect(host.querySelector('ul[role="tree"]')).not.toBeNull();
     expect([...host.querySelectorAll('[data-tab-id]')].map(el => el.getAttribute('data-tab-id'))).toEqual(['b', 'a']);
     expect(host.querySelector('.rail-chips')?.className).toContain('whitespace-nowrap');
     expect(host.textContent).toContain('Needs input');
@@ -312,13 +328,13 @@ describe('CanvasRailComponent', () => {
       expect(toggle().classList).toContain('min-h-6');
     }
   });
-  it('moves DOM focus through collapsed cards with repeated ArrowDown and ArrowUp', () => {
+  it('moves DOM focus through collapsed treeitems with repeated ArrowDown and ArrowUp', () => {
     const fixture = mount([tile('a', 0), tile('b', 1), tile('c', 2)]);
     fixture.componentRef.setInput('collapsed', true);
     fixture.componentRef.setInput('surfaceActive', true);
     fixture.detectChanges();
-    const cards = [...(fixture.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('[data-rail-card]')];
-    const visible = (index: number) => cards[index].querySelector<HTMLButtonElement>('button:not(.rc-select)') as HTMLButtonElement;
+    const rows = [...(fixture.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('[role=treeitem]')];
+    const visible = (index: number) => rows[index];
     visible(0).focus();
     for (const [key, index] of [['ArrowDown', 1], ['ArrowDown', 2], ['ArrowUp', 1], ['ArrowUp', 0]] as const) {
       document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
@@ -365,31 +381,41 @@ describe('CanvasRailComponent', () => {
   it('drops the horizontal list padding and the scrollbar gutter only in the collapsed 56 px rail', () => {
     const fixture = mount([tile('a', 0)]);
     const host = fixture.nativeElement as HTMLElement;
-    const list = host.querySelector('ul[role="list"]') as HTMLElement;
+    const list = host.querySelector('ul[role="tree"]') as HTMLElement;
     const scroller = host.querySelector('.overflow-y-auto') as HTMLElement;
     expect(list.classList).toContain('px-2');
     expect(scroller.classList).not.toContain('rail-scroll-collapsed');
     fixture.componentRef.setInput('collapsed', true); fixture.detectChanges();
     expect(host.querySelector('aside')?.classList).toContain('w-[56px]');
-    expect(list.classList).toContain('px-2');
+    expect(list.classList).not.toContain('px-2');
     expect(scroller.classList).toContain('rail-scroll-collapsed');
   });
-  it('keeps plain arrows with handleCanvasRailKeydown and leaves Alt+Shift arrows to the card', () => {
+  it('routes plain arrows from inner actions and handles Alt+Shift moves only on the row', () => {
     const fixture = mount([tile('a', 0), tile('b', 1), tile('c', 2)]);
-    fixture.componentRef.setInput('collapsed', true); fixture.detectChanges();
-    const focus = jest.fn(); fixture.componentInstance.focusRequested.subscribe(focus);
-    const cards = [...(fixture.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('[data-rail-card]')];
-    const visible = (index: number) => cards[index].querySelector<HTMLButtonElement>('button:not(.rc-select)') as HTMLButtonElement;
-    visible(1).focus();
-    const alt = new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, shiftKey: true, bubbles: true, cancelable: true });
-    visible(1).dispatchEvent(alt);
-    expect(alt.defaultPrevented).toBe(false);
-    expect(focus).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(visible(1));
-    visible(1).dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
-    expect(focus).not.toHaveBeenCalled();
-    expect(fixture.componentInstance.keyboardFocusTabId()).toBe('c');
-    expect(document.activeElement).toBe(visible(2));
+    const rail = fixture.componentInstance;
+    const selected = jest.fn();
+    const moved = jest.fn();
+    rail.focusRequested.subscribe(selected);
+    rail.moveDownRequested.subscribe(moved);
+    const host: HTMLElement = fixture.nativeElement;
+    const middle = host.querySelector<HTMLElement>('[data-rail-row-id="b"]')!;
+    const inner = middle.querySelector<HTMLButtonElement>('.rail-actions-trigger')!;
+    const key = (target: HTMLElement, altKey = false) => {
+      const event = new KeyboardEvent('keydown', { key: 'ArrowDown', altKey, shiftKey: altKey, bubbles: true, cancelable: true });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    inner.focus();
+    expect(key(inner, true)).toBe(false);
+    expect(key(middle, true)).toBe(true);
+    expect(moved.mock.calls).toEqual([['b']]);
+    fixture.componentRef.setInput('sort', 'recent');
+    fixture.detectChanges();
+    expect(key(middle, true)).toBe(true);
+    expect(moved).toHaveBeenCalledTimes(1);
+    expect(key(inner)).toBe(true);
+    expect(document.activeElement).toBe(host.querySelector('[data-rail-row-id="c"]'));
+    expect(selected).not.toHaveBeenCalled();
   });
   it.each([
     [false, 'xl'],
@@ -413,9 +439,9 @@ describe('CanvasRailComponent', () => {
       ['a', 'done'], ['b', 'needs'], ['c', 'running'], ['d', 'idle'],
     ])); fixture.detectChanges();
     const host = fixture.nativeElement as HTMLElement;
-    const ids = () => [...host.querySelectorAll('[data-rail-card]')].map(card => card.getAttribute('data-tab-id'));
+    const ids = () => [...host.querySelectorAll('[data-rail-row-id]')].map(card => card.getAttribute('data-rail-row-id'));
     expect(ids()).toEqual(['c', 'b', 'd', 'a']);
-    expect([...host.querySelectorAll('section')].map(section => section.getAttribute('aria-label')))
+    expect([...host.querySelectorAll('section')].map(section => section.querySelector('h2 button .flex-1')?.textContent))
       .toEqual(['Running', 'Waiting / Needs input / Error / Idle', 'Finished']);
     fixture.componentRef.setInput('states', new Map<string, CompactRailState>([
       ['a', 'done'], ['b', 'needs'], ['c', 'idle'], ['d', 'running'],
@@ -430,9 +456,9 @@ describe('CanvasRailComponent', () => {
       ['a', 'idle'], ['b', 'background'], ['c', 'running'],
     ])); fixture.detectChanges();
     const host = fixture.nativeElement as HTMLElement;
-    expect([...host.querySelectorAll('[data-rail-card]')].map(card => card.getAttribute('data-tab-id')))
+    expect([...host.querySelectorAll('[data-rail-row-id]')].map(card => card.getAttribute('data-rail-row-id')))
       .toEqual(['c', 'b', 'a']);
-    expect([...host.querySelectorAll('section')].map(section => section.getAttribute('aria-label')))
+    expect([...host.querySelectorAll('section')].map(section => section.querySelector('h2 button .flex-1')?.textContent))
       .toEqual(['Running', 'Background work', 'Waiting / Needs input / Error / Idle']);
     const chip = [...host.querySelectorAll<HTMLButtonElement>('.rail-chips button')]
       .find(button => button.textContent?.includes('Background'))!;
@@ -475,14 +501,14 @@ describe('CanvasRailComponent', () => {
         '1 idle, jump to the next session']);
     chips.forEach(chip => { chip.focus(); expect(document.activeElement).toBe(chip); chip.click(); });
     expect(jumps.mock.calls).toEqual([['needs'], ['error'], ['running'], ['done'], ['idle']]);
-    const finished = host.querySelector<HTMLButtonElement>('[aria-controls="rail-finished-cards"]')!;
+    const finished = host.querySelector<HTMLButtonElement>('[data-rail-group-toggle="finished"]')!;
     expect(finished.getAttribute('aria-expanded')).toBe('true');
     finished.click(); fixture.detectChanges();
     expect(finished.getAttribute('aria-expanded')).toBe('false');
     fixture.componentRef.setInput('collapsed', true); fixture.detectChanges();
-    expect(host.querySelectorAll('[data-rail-card]').length).toBe(7);
+    expect(host.querySelectorAll('[data-rail-row-id]').length).toBe(7);
     fixture.componentRef.setInput('collapsed', false); fixture.detectChanges();
-    expect(finished.getAttribute('aria-expanded')).toBe('false');
+    expect(host.querySelector('[data-rail-group-toggle="finished"]')?.getAttribute('aria-expanded')).toBe('false');
   });
   it('collapses and expands every status group and keeps the count visible', () => {
     const fixture = mount(['a', 'b', 'c', 'd'].map((id, order) => tile(id, order)));
@@ -492,15 +518,15 @@ describe('CanvasRailComponent', () => {
     const host = fixture.nativeElement as HTMLElement;
     for (const key of ['running', 'background', 'waiting', 'finished']) {
       const toggle = host.querySelector<HTMLButtonElement>(`[data-rail-group-toggle="${key}"]`)!;
-      const list = host.querySelector<HTMLElement>(`#rail-${key}-cards`)!;
-      expect(toggle.getAttribute('aria-controls')).toBe(`rail-${key}-cards`);
+      const list = toggle.ownerDocument.getElementById(toggle.getAttribute("aria-controls")!)!;
+      expect(toggle.getAttribute('aria-controls')).toBe(list.id);
       expect(toggle.getAttribute('aria-expanded')).toBe('true');
       toggle.click(); fixture.detectChanges();
       expect(toggle.getAttribute('aria-expanded')).toBe('false');
-      expect(list.style.display).toBe('none');
+      expect(list.hidden).toBe(true);
       expect(toggle.textContent).toContain('1');
       toggle.click(); fixture.detectChanges();
-      expect(list.style.display).toBe('');
+      expect(list.hidden).toBe(false);
     }
   });
   it('drops the cards of a collapsed group from the keyboard order', () => {
@@ -511,16 +537,19 @@ describe('CanvasRailComponent', () => {
     fixture.componentInstance.toggleGroup('running'); fixture.detectChanges();
     expect(fixture.componentInstance.visibleIds()).toEqual(['b']);
   });
-  it('starts Finished collapsed above three cards and expands on a Done jump', () => {
+  it('starts Finished collapsed above three cards and opens it on the Done jump reveal', () => {
     const fixture = mount(['a', 'b', 'c', 'd'].map((id, order) => tile(id, order)));
     fixture.componentRef.setInput('states', new Map<string, CompactRailState>(
       ['a', 'b', 'c', 'd'].map(id => [id, 'done']))); fixture.detectChanges();
     const host = fixture.nativeElement as HTMLElement;
-    expect(host.querySelector('[aria-controls="rail-finished-cards"]')?.getAttribute('aria-expanded')).toBe('false');
-    expect(host.querySelectorAll('#rail-finished-cards [data-rail-card]').length).toBe(4);
-    expect((host.querySelector('#rail-finished-cards') as HTMLElement).style.display).toBe('none');
+    expect(host.querySelector('[data-rail-group-toggle="finished"]')?.getAttribute('aria-expanded')).toBe('false');
+    expect(host.querySelectorAll('[data-rail-group="finished"] [role="tree"] [data-rail-row-id]').length).toBe(4);
+    expect((host.querySelector('[data-rail-group="finished"] [role="tree"]') as HTMLElement).hidden).toBe(true);
+    fixture.componentInstance.jumpTo.subscribe(() => fixture.componentRef.setInput('revealRequest', {
+      workspacePath: '', tabId: 'a', revision: 1,
+    }));
     host.querySelector<HTMLButtonElement>('.rail-chips button')!.click(); fixture.detectChanges();
-    expect(host.querySelectorAll('[data-rail-card]').length).toBe(4);
+    expect(fixture.componentInstance.visibleIds()).toEqual(['a', 'b', 'c', 'd']);
   });
   it('keeps collapsed Finished cards emitting state and leaves their requests unsuppressed', () => {
     const notifications = TestBed.inject(NotificationService);
@@ -531,7 +560,7 @@ describe('CanvasRailComponent', () => {
       ['a', 'b', 'c', 'd'].map(id => [id, 'done'])));
     fixture.detectChanges();
     const host = fixture.nativeElement as HTMLElement;
-    expect((host.querySelector('#rail-finished-cards') as HTMLElement).style.display).toBe('none');
+    expect((host.querySelector('[data-rail-group="finished"] [role="tree"]') as HTMLElement).hidden).toBe(true);
     expect(stubs(fixture)).toHaveLength(4);
     const emitted = jest.fn();
     fixture.componentInstance.railState.subscribe(emitted);
@@ -546,7 +575,7 @@ describe('CanvasRailComponent', () => {
     ]));
     fixture.detectChanges();
     const cardButton = (id: string) => (fixture.nativeElement as HTMLElement)
-      .querySelector<HTMLButtonElement>(`[data-rail-card][data-tab-id="${id}"] .rc-select`);
+      .querySelector<HTMLElement>(`[data-rail-row-id="${id}"]`);
     fixture.componentInstance.keyboardFocusTabId.set('d');
     fixture.detectChanges();
     cardButton('d')?.focus();
