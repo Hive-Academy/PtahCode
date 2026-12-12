@@ -1741,6 +1741,19 @@ describe('MainAgentReassignPopoverComponent: Account (P6 MP)', () => {
       expect(note()).toBeNull();
     });
 
+    it('says it for an API-key provider when the only account is not signed in', async () => {
+      await setup({
+        driver: 'first',
+        view: readyView(
+          snapshot({ kind: 'ambient' }, 1, [
+            account('p-new', 'New', 'not-signed-in'),
+          ]),
+        ),
+      });
+      expect(field()).toBeNull();
+      expect(note()).not.toBeNull();
+    });
+
     it('has no account note when no account exists', async () => {
       await setup({
         driver: 'first',

@@ -2037,6 +2037,8 @@ export class SdkQueryOptionsBuilder {
       );
     }
 
+    // `credential` and `endpoint` describe `effectiveAuthEnv`: the env the beta,
+    // settingSources and base-URL decisions read, not the composed child env.
     const { betas, betaDecision } = this.buildBetas(effectiveAuthEnv);
     this.logger.info(
       '[SdkQueryOptionsBuilder] Claude route',

@@ -176,7 +176,7 @@ export const ACCOUNT_COPY = {
   notAvailableOnHost: 'Not available on this host',
   // Hint where the drafted provider cannot use a named account.
   apiKeyRouteNote:
-    'Named Claude accounts work only with the Claude CLI route. API key and other providers do not use an account.',
+    'Named Claude accounts work only with the Claude CLI route. API key and other providers do not use a named Claude account.',
 } as const;
 
 /** `'stored'` is the selected, disabled placeholder of a signed-out or removed stored account; never written. */
