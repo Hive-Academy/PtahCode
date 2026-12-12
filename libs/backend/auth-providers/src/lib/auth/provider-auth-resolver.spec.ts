@@ -337,7 +337,12 @@ describe('ProviderAuthResolver.resolve', () => {
     expect(ensureProxy).not.toHaveBeenCalled();
   });
 
-  it('CLI provider yields an empty auth env (no base url / token)', async () => {
+  it('inherits the active CLI login for an explicit CLI connection', async () => {
+    const { resolver } = createHarness({ activeProviderId: 'claude-cli' });
+    await expect(resolver.resolve('claude-cli')).resolves.toBeNull();
+  });
+
+  it('legacy CLI pin yields an empty auth env (no base url / token)', async () => {
     const { resolver } = createHarness({ activeProviderId: 'anthropic' });
     const result = await resolver.resolve('claudeCli');
     expect(result).not.toBeNull();

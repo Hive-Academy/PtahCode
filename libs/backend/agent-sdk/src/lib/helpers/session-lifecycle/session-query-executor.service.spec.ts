@@ -852,6 +852,10 @@ describe('SessionQueryExecutor — permission-level seeding (F1, Task 1.2)', () 
   it('rejects route substrings and remote proxy-token impersonation for capacity', () => {
     expect(resolveCapacityRoute({})).toEqual({
       kind: 'native',
+      providerId: 'claude-cli',
+    });
+    expect(resolveCapacityRoute({ ANTHROPIC_API_KEY: 'key' })).toEqual({
+      kind: 'native',
       providerId: 'anthropic',
     });
     expect(
@@ -2285,7 +2289,7 @@ describe('SessionQueryExecutor — subagent budget monitor wiring (TASK_2026_597
     const sub = subAssistant();
     feed(run, sub);
     expect(observe).toHaveBeenCalledTimes(1);
-    expect(observe).toHaveBeenCalledWith(REAL, sub, { kind: 'native', providerId: 'anthropic' });
+    expect(observe).toHaveBeenCalledWith(REAL, sub, { kind: 'native', providerId: 'claude-cli' });
     run.abortController.abort();
   });
 
@@ -2314,7 +2318,7 @@ describe('SessionQueryExecutor — subagent budget monitor wiring (TASK_2026_597
     });
     feed(run, spawning);
     expect(observe).toHaveBeenCalledTimes(1);
-    expect(observe).toHaveBeenCalledWith(REAL, spawning, { kind: 'native', providerId: 'anthropic' });
+    expect(observe).toHaveBeenCalledWith(REAL, spawning, { kind: 'native', providerId: 'claude-cli' });
     run.abortController.abort();
   });
 

@@ -45,6 +45,7 @@ import { inject, injectable } from 'tsyringe';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
 import {
+  isClaudeConnectionProviderId,
   normalizeModelPoolWindow,
   type PlanLimitOwnerSnapshot,
   type ProviderAccountUsageStatus,
@@ -295,7 +296,7 @@ export class PlanUsageService {
       !target.claudeUsageDir &&
       !options.refresh &&
       cached &&
-      !(target.providerId === 'anthropic' && cached.reading.source === 'provider-cli') &&
+      !(isClaudeConnectionProviderId(target.providerId) && cached.reading.source === 'provider-cli') &&
       !(options.allowCliFallback && cached.reading.status !== 'available') &&
       this.now() - cached.readAt < PLAN_USAGE_CACHE_TTL_MS
     ) {

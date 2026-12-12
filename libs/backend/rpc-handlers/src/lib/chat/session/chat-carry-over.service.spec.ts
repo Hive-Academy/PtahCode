@@ -269,6 +269,25 @@ function deferred<T>() {
 }
 
 describe('ChatCarryOverService', () => {
+  it.each([
+    ['anthropic', 'claude-cli'],
+    ['claude-cli', 'anthropic'],
+    [null, 'anthropic'],
+    [null, 'claude-cli'],
+  ] as const)('keeps stored %s on active %s without carry-over', async (stored, active) => {
+    const h = makeHarness({
+      metadata: stored ? { providerId: stored, workspaceId: FOLDER } : null,
+      active,
+      execution: claudeExecution(undefined),
+    });
+    await expect(h.service.check(checkParams())).resolves.toEqual({ eligible: false });
+    await expect(h.service.carryOver(carryParams())).resolves.toMatchObject({
+      success: false,
+      reason: 'NOT_ELIGIBLE',
+    });
+    expect(h.prepare).not.toHaveBeenCalled();
+  });
+
   describe('check: eligible on a provider mismatch (AC 1.1)', () => {
     it('Claude -> Codex', async () => {
       const h = makeHarness({ active: 'openai-codex', execution: codexExecution() });
@@ -283,16 +302,16 @@ describe('ChatCarryOverService', () => {
       expect(h.startSession).not.toHaveBeenCalled();
     });
 
-    it('OpenRouter -> Claude', async () => {
+    it.each(['anthropic', 'claude-cli'])('OpenRouter -> %s', async (active) => {
       const h = makeHarness({
         metadata: { providerId: 'openrouter', workspaceId: FOLDER },
-        active: 'anthropic',
+        active,
         execution: claudeExecution(undefined),
       });
 
       await expect(h.service.check(checkParams())).resolves.toEqual({
         eligible: true,
-        providerId: 'anthropic',
+        providerId: active,
         providerName: 'Claude',
       });
     });

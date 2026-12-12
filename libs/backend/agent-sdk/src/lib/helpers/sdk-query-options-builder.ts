@@ -50,6 +50,7 @@ import type { ActivityHold } from './no-activity-watchdog';
 import {
   AISessionConfig,
   ANTHROPIC_DIRECT_PROVIDER_ID,
+  CLAUDE_CLI_PROVIDER_ID,
   AuthEnv,
   SessionId,
   TabId,
@@ -145,6 +146,11 @@ import {
   resolveAutoCompactControl,
   type AutoCompactSettings,
 } from './auto-compact-control';
+import {
+  type BetaDecision,
+  credentialKind,
+  describeClaudeRoute,
+} from './claude-route-summary';
 import { SdkModelService, TIER_ENV_VAR_MAP } from './sdk-model-service';
 import { experimentalBetaEnv, firstByteTimeoutEnv } from './build-safe-env';
 import {
@@ -291,9 +297,7 @@ export function getActiveProviderId(authEnv: AuthEnv): string | null {
  * presence check on the key alone would read a cleared slot as a credential.
  */
 export function hasApiCredential(authEnv: AuthEnv): boolean {
-  return Boolean(
-    authEnv.ANTHROPIC_API_KEY?.trim() || authEnv.ANTHROPIC_AUTH_TOKEN?.trim(),
-  );
+  return credentialKind(authEnv) !== 'none';
 }
 
 /**
@@ -318,29 +322,8 @@ export function hasApiCredential(authEnv: AuthEnv): boolean {
 export function authEnvProviderId(authEnv: AuthEnv): string {
   return (
     getActiveProviderId(authEnv) ??
-    (hasApiCredential(authEnv) ? ANTHROPIC_DIRECT_PROVIDER_ID : 'claudeCli')
+    (hasApiCredential(authEnv) ? ANTHROPIC_DIRECT_PROVIDER_ID : CLAUDE_CLI_PROVIDER_ID)
   );
-}
-
-/**
- * The provider id an `AuthScope` is built from, given the declared active
- * auth (`IAuthEnvProvider.resolveActiveAuth[ForPath]`).
- *
- * The active-auth reader names BOTH `apiKey` and `claudeCli` as the direct
- * Anthropic provider (`anthropic`): they share a catalogue. The per-scope env
- * resolver tells them apart by provider id alone, and reads `anthropic` as
- * "inject the stored API key". Passing `providerId` straight through
- * therefore made a Claude CLI login fail with "Anthropic API key is not
- * configured" when no key was stored, and bill a stored key instead of the
- * CLI subscription when one was. A `claudeCli` auth method must reach the
- * resolver as `claudeCli`, which resolves to an empty env so the child
- * authenticates from the CLI's own credential store.
- */
-export function authScopeProviderId(active: {
-  authMethod: string;
-  providerId: string;
-}): string {
-  return active.authMethod === 'claudeCli' ? 'claudeCli' : active.providerId;
 }
 
 /**
@@ -1501,11 +1484,7 @@ export class SdkQueryOptionsBuilder {
         sessionId: String(sessionId),
         workspacePath: sessionConfig.projectPath,
         providerId: this.authEnvProvider
-          ? authScopeProviderId(
-              this.authEnvProvider.resolveActiveAuthForPath(
-                sessionConfig.projectPath,
-              ),
-            )
+          ? this.authEnvProvider.resolveActiveAuthForPath(sessionConfig.projectPath).providerId
           : authEnvProviderId(authEnvOverride ?? {}),
       };
       resolvedProviderEnv = await this.providerEnvResolver.resolve(chatScope);
@@ -2034,6 +2013,21 @@ export class SdkQueryOptionsBuilder {
       );
     }
 
+    // `credential` and `endpoint` describe `effectiveAuthEnv`: the env the beta,
+    // settingSources and base-URL decisions read, not the composed child env.
+    const { betas, betaDecision } = this.buildBetas(effectiveAuthEnv);
+    this.logger.info(
+      '[SdkQueryOptionsBuilder] Claude route',
+      describeClaudeRoute({
+        named: named?.route,
+        claudeConfigDir,
+        settingSources,
+        betas,
+        betaDecision,
+        env: effectiveAuthEnv,
+      }),
+    );
+
     return {
       prompt: queryContext
         ? withInitialQueryContext(userMessageStream, queryContext)
@@ -2238,7 +2232,7 @@ export class SdkQueryOptionsBuilder {
         claudeSupportsMcpInitializeDelivery(named.launch.executable.version)
           ? { mcpServersDelivery: 'initialize' as const }
           : {}),
-        betas: this.buildBetas(effectiveAuthEnv),
+        betas,
         enableFileCheckpointing: enableFileCheckpointing ?? true,
         // ONE merged extraArgs object. `--name` cannot be appended beside the
         // checkpointing spread this replaced: a user who disables file
@@ -2532,9 +2526,21 @@ export class SdkQueryOptionsBuilder {
    * Blank counts as absent -- the proxy path writes `ANTHROPIC_API_KEY = ''`
    * rather than deleting the key.
    *
-   * @returns Array of beta strings, or undefined if no betas should be sent
+   * DECISION (#1731), made for both routes on purpose, not by accident:
+   * - API-key route (first-party URL + key or token in `AuthEnv`): SENT.
+   * - Subscription route (ambient `claudeCli`, empty `AuthEnv`): NOT sent. The
+   *   binary ignores it and says so on stderr (evidence above).
+   * - Named-account route (`certifiedNamedEnv`, no credential): NOT sent, for
+   *   the same reason as the subscription route.
+   * - Third-party endpoint: NOT sent, even with a credential.
+   * Every build logs the outcome as `betaDecision` in its 'Claude route' line.
+   *
+   * @returns The betas (undefined when none) and the decision code
    */
-  private buildBetas(env: AuthEnv): SdkBeta[] | undefined {
+  private buildBetas(env: AuthEnv): {
+    betas: SdkBeta[] | undefined;
+    betaDecision: BetaDecision;
+  } {
     const baseUrl = env.ANTHROPIC_BASE_URL?.trim();
 
     if (!isFirstPartyAnthropicBaseUrl(baseUrl)) {
@@ -2542,7 +2548,7 @@ export class SdkQueryOptionsBuilder {
         '[SdkQueryOptionsBuilder] Skipping 1M context beta for third-party provider',
         { baseUrl },
       );
-      return undefined;
+      return { betas: undefined, betaDecision: 'third-party-endpoint' };
     }
 
     if (!hasApiCredential(env)) {
@@ -2550,13 +2556,13 @@ export class SdkQueryOptionsBuilder {
         '[SdkQueryOptionsBuilder] Skipping 1M context beta: no API key or auth token ' +
           '(subscription credentials managed by the Claude CLI do not accept custom betas)',
       );
-      return undefined;
+      return { betas: undefined, betaDecision: 'no-api-credential' };
     }
 
     this.logger.info(
       '[SdkQueryOptionsBuilder] Enabling 1M context beta for Anthropic direct',
     );
-    return ['context-1m-2025-08-07'];
+    return { betas: ['context-1m-2025-08-07'], betaDecision: 'sent' };
   }
 
   /**

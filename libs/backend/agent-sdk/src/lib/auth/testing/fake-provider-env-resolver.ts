@@ -46,3 +46,12 @@ export function fakeProviderEnvResolver(
     },
   };
 }
+
+/** Model the stored-key lookup separately from the active connection reader. */
+export function fakeClaudeProviderEnvResolver(readKey: () => string): FakeProviderEnvResolver {
+  return fakeProviderEnvResolver((scope): ResolvedProviderEnv => ({
+    providerId: scope.providerId,
+    scopeKind: scope.kind,
+    vars: scope.providerId === 'anthropic' ? { ANTHROPIC_API_KEY: readKey() } : {},
+  }));
+}

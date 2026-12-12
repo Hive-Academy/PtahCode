@@ -113,6 +113,22 @@ describe('ProviderEnvResolver purity', () => {
 });
 
 describe('ProviderEnvResolver.resolve', () => {
+  it('uses the CLI credential store without looking up a key', async () => {
+    const h = makeHarness();
+    const env = await h.resolver.resolve(laneScope('claude-cli'));
+    expect(env.providerId).toBe('claude-cli');
+    expect(env.vars).toEqual({});
+    expect(h.authSecrets.getCredential).not.toHaveBeenCalled();
+    expect(h.authSecrets.getProviderKey).not.toHaveBeenCalled();
+  });
+
+  it('rejects an auth method passed as a provider id', async () => {
+    const h = makeHarness();
+    await expect(h.resolver.resolve(laneScope('claudeCli'))).rejects.toThrow(
+      'Unknown provider: claudeCli',
+    );
+  });
+
   it('returns a frozen, positive env for direct Anthropic', async () => {
     const h = makeHarness();
     const env = await h.resolver.resolve(laneScope('anthropic'));
@@ -129,9 +145,9 @@ describe('ProviderEnvResolver.resolve', () => {
         getProviderKey: jest.fn(),
       },
     });
-    await expect(h.resolver.resolve(laneScope('anthropic'))).rejects.toThrow(
-      ProviderAuthError,
-    );
+    const result = h.resolver.resolve(laneScope('anthropic'));
+    await expect(result).rejects.toThrow(ProviderAuthError);
+    await expect(result).rejects.toThrow('Anthropic API key is not configured.');
   });
 
   it('emits no ANTHROPIC_BASE_URL for direct Anthropic (O-7)', async () => {

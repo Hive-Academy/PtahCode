@@ -552,6 +552,21 @@ describe('ProviderModelsService.setModelTier', () => {
       expect(process.env[ENV_HAIKU]).toBeUndefined();
     });
 
+    it('shares Anthropic tier settings with the active CLI login', async () => {
+      const { service, authEnv, config } = makeService({
+        configValues: { authMethod: 'claudeCli' },
+      });
+      await service.setModelTier('anthropic', 'haiku', 'model-a', 'mainAgent');
+      expect(authEnv[ENV_HAIKU as keyof AuthEnv]).toBe('model-a');
+      await service.clearModelTier('anthropic', 'haiku', 'mainAgent');
+      expect(authEnv[ENV_HAIKU as keyof AuthEnv]).not.toBe('model-a');
+      await service.setModelTier('claude-cli', 'haiku', 'model-b', 'mainAgent');
+      expect(config.set).toHaveBeenCalledWith(
+        'provider.anthropic.mainAgent.modelTier.haiku',
+        'model-b',
+      );
+    });
+
     it('writes to the service tier env', async () => {
       const { service, authEnv } = makeService({});
       await service.setModelTier(PROVIDER, 'haiku', 'kimi-k2', 'mainAgent');
@@ -1111,11 +1126,11 @@ describe('ProviderModelsService.resolveActiveProviderId', () => {
     expect(service.resolveActiveProviderId()).toBe('anthropic');
   });
 
-  it('returns the anthropic-direct provider id for claudeCli auth method', () => {
+  it('returns the CLI connection id for claudeCli', () => {
     const { service } = makeService({
       configValues: { authMethod: 'claudeCli' },
     });
-    expect(service.resolveActiveProviderId()).toBe('anthropic');
+    expect(service.resolveActiveProviderId()).toBe('claude-cli');
   });
 
   it('returns the configured anthropicProviderId for thirdParty auth method', () => {
@@ -1128,11 +1143,11 @@ describe('ProviderModelsService.resolveActiveProviderId', () => {
     expect(service.resolveActiveProviderId()).toBe('z-ai');
   });
 
-  it('falls back to anthropic-direct for unknown auth methods', () => {
+  it('falls back to the CLI login for unknown auth methods', () => {
     const { service } = makeService({
       configValues: { authMethod: 'something-else' },
     });
-    expect(service.resolveActiveProviderId()).toBe('anthropic');
+    expect(service.resolveActiveProviderId()).toBe('claude-cli');
   });
 });
 

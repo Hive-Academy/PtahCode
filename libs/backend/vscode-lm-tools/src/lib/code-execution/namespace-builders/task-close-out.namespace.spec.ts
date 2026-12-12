@@ -24,7 +24,7 @@ describe('task close-out namespace', () => {
   };
   const conflictedRun = { ...run, identityConflict };
 
-  function setup() {
+  function setup(taskStatus: 'done' | 'in_progress' = 'done') {
     const start = jest.fn<
       ReturnType<TaskCloseOutServiceLike['start']>,
       Parameters<TaskCloseOutServiceLike['start']>
@@ -41,7 +41,7 @@ describe('task close-out namespace', () => {
           folderName: input.taskId,
           title: 'Finished task',
           type: null,
-          status: 'done',
+          status: taskStatus,
           dependsOn: [],
           labels: [],
           duplicates: [],
@@ -123,13 +123,49 @@ describe('task close-out namespace', () => {
     body: '',
     artifacts: [],
   };
-  const unlinkedIndex = () => ({
+  const unlinkedIndex = (status: 'done' | 'in_review' | 'in_progress' | 'backlog' = 'done') => ({
     ensureStarted: jest.fn().mockResolvedValue(undefined),
     list: jest.fn(),
-    getDetail: async () => doneTaskDetail,
+    getDetail: async () => ({ ...doneTaskDetail, status }),
   });
 
-  it('accepts an explicit branch as evidence when no live link exists and its PR is merged', async () => {
+  it('refuses an unlinked in_progress task before checking the explicit branch', async () => {
+    const start = jest.fn();
+    const getPrStatus = jest.fn().mockResolvedValue({
+      kind: 'merged', number: 9, url: 'https://example.org/9',
+    });
+    const namespace = buildTaskCloseOutNamespace({
+      getCloseOutService: () => ({ start, status: jest.fn(), cleanupCompleted: jest.fn() }),
+      getWorkspaceRoot: () => input.workspaceRoot,
+      getIndex: () => unlinkedIndex('in_progress'),
+      getRepoId: () => 'repo',
+      getLinks: () => [],
+      getPrStatus,
+    });
+
+    await expect(namespace.closeOut({ ...input, branch: 'evidence-branch' })).resolves.toEqual({
+      status: 'refused',
+      reason: 'Without a session link, the task must be in review or done.',
+    });
+    expect(getPrStatus).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('accepts a merged PR for a linked in_progress task', async () => {
+    const { namespace, start } = setup('in_progress');
+    start.mockReturnValue({ kind: 'run', record: run });
+
+    await expect(namespace.closeOut(input)).resolves.toEqual({
+      status: 'accepted',
+      runId: run.runId,
+    });
+    expect(start).toHaveBeenCalledWith(
+      expect.objectContaining({ linked: true, branch: 'task-branch', merged: true }),
+      true,
+    );
+  });
+
+  it.each(['done', 'in_review'] as const)('accepts a merged PR for an unlinked %s task', async (status) => {
     const start = jest.fn<
       ReturnType<TaskCloseOutServiceLike['start']>,
       Parameters<TaskCloseOutServiceLike['start']>
@@ -139,7 +175,7 @@ describe('task close-out namespace', () => {
     const namespace = buildTaskCloseOutNamespace({
       getCloseOutService: () => ({ start, status: jest.fn(), cleanupCompleted: jest.fn() }),
       getWorkspaceRoot: () => input.workspaceRoot,
-      getIndex: unlinkedIndex,
+      getIndex: () => unlinkedIndex(status),
       getRepoId: () => 'repo',
       getLinks: () => [],
       getPrStatus,
@@ -160,11 +196,11 @@ describe('task close-out namespace', () => {
     );
   });
 
-  it('refuses an explicit branch whose PR is not confirmed merged', async () => {
+  it.each(['done', 'in_review'] as const)('refuses an open PR for an unlinked %s task', async (status) => {
     const namespace = buildTaskCloseOutNamespace({
       getCloseOutService: () => ({ start: jest.fn(), status: jest.fn(), cleanupCompleted: jest.fn() }),
       getWorkspaceRoot: () => input.workspaceRoot,
-      getIndex: unlinkedIndex,
+      getIndex: () => unlinkedIndex(status),
       getRepoId: () => 'repo',
       getLinks: () => [],
       getPrStatus: async () => ({ kind: 'open', number: 9, url: 'https://example.org/9' }),
@@ -173,6 +209,24 @@ describe('task close-out namespace', () => {
     await expect(namespace.closeOut({ ...input, branch: 'evidence-branch' })).resolves.toEqual({
       status: 'refused', reason: 'A merged PR could not be confirmed.',
     });
+  });
+
+  it('refuses a backlog task even with a merged PR', async () => {
+    const start = jest.fn();
+    const namespace = buildTaskCloseOutNamespace({
+      getCloseOutService: () => ({ start, status: jest.fn(), cleanupCompleted: jest.fn() }),
+      getWorkspaceRoot: () => input.workspaceRoot,
+      getIndex: () => unlinkedIndex('backlog'),
+      getRepoId: () => 'repo',
+      getLinks: () => [],
+      getPrStatus: async () => ({ kind: 'merged', number: 9, url: 'https://example.org/9' }),
+    });
+
+    await expect(namespace.closeOut({ ...input, branch: 'evidence-branch' })).resolves.toEqual({
+      status: 'refused',
+      reason: 'Task must be valid and in progress, in review or done.',
+    });
+    expect(start).not.toHaveBeenCalled();
   });
 
   it('refuses pr-number-mismatch when the explicit prNumber disagrees with the resolved PR', async () => {

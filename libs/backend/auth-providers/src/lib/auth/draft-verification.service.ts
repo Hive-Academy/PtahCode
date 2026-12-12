@@ -56,6 +56,7 @@ import {
 } from '@ptah-extension/agent-sdk';
 import {
   ANTHROPIC_DIRECT_PROVIDER_ID,
+  CLAUDE_CLI_PROVIDER_ID,
   getAnthropicProvider,
   isProviderSessionProviderId,
   providerSessionNativeRuntimeRequiredMessage,
@@ -503,7 +504,6 @@ export class DraftVerificationService {
     return { cancelled: true };
   }
 
-  /** The key the host already holds for `providerId`; Anthropic-direct uses the apiKey credential. */
   /**
    * Rebuild a stored-credential draft from host-side config, or `null` when the
    * caller asked for a destination the key was not saved for. Direct Anthropic
@@ -512,6 +512,8 @@ export class DraftVerificationService {
    */
   private bindStoredDraft(draft: DraftConnectionInput): DraftConnectionInput | null {
     const { providerId, authMode } = draft;
+    // A Claude CLI login has no stored API key destination.
+    if (providerId === CLAUDE_CLI_PROVIDER_ID) return null;
     const isDirectAnthropic = providerId === ANTHROPIC_DIRECT_PROVIDER_ID;
     const provider = isDirectAnthropic ? undefined : getAnthropicProvider(providerId);
     if (isDirectAnthropic) {
@@ -573,6 +575,10 @@ export class DraftVerificationService {
       throw new Error(
         'auth:verifyDraftConnection: credential must be an apiKey or stored credential',
       );
+    }
+    if (providerId === CLAUDE_CLI_PROVIDER_ID && !useStoredCredential &&
+        (typedCredential || params.authMode === 'apiKey')) {
+      throw new Error('auth:verifyDraftConnection: Claude CLI login does not accept an API key');
     }
     if (useStoredCredential && !STORED_KEY_AUTH_MODES.includes(params.authMode)) {
       throw new Error(

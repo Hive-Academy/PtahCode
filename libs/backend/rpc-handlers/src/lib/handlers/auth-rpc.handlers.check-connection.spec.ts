@@ -387,6 +387,19 @@ describe('a key change forgets the last check (revise round 1, S-1)', () => {
     expect(h.recorder.get('z-ai')).toBeUndefined();
   });
 
+  it('invalidates both Claude checks on a method change without a key edit', async () => {
+    const h = await checkedZai();
+    for (const id of ['anthropic', 'claude-cli']) {
+      h.recorder.complete(h.recorder.begin(id), {
+        status: 'verified', reason: null, latencyMs: null, checkedAt: new Date().toISOString(),
+      });
+    }
+    await rpc(h, 'auth:saveSettings', { authMethod: 'claudeCli' });
+    expect(h.recorder.get('anthropic')).toBeUndefined();
+    expect(h.recorder.get('claude-cli')).toBeUndefined();
+    expect(h.recorder.get('z-ai')).toBeDefined();
+  });
+
   it('auth:saveSettings with a provider key or a Claude API key clears that record', async () => {
     const h = await checkedZai();
     await rpc(h, 'auth:checkConnection', { providerId: 'anthropic' });

@@ -2,6 +2,9 @@ import { realpathSync } from 'node:fs';
 import { normalize } from 'node:path';
 import type { TaskSpecIndexLike } from './tasks-namespace.builder';
 
+// Keep manual eligibility aligned with the automatic scan in task-pr-reconcile-scan.ts.
+const CLOSE_OUT_STATUSES: ReadonlySet<string> = new Set(['in_progress', 'in_review', 'done']);
+
 export interface CloseOutRunLike {
   readonly runId: string;
   readonly taskId: string;
@@ -72,9 +75,8 @@ export interface TaskCloseOutNamespace {
     taskId: string;
     workspaceRoot: string;
     /**
-     * Evidence-only close-out when no live session link exists: the task
-     * carrier must be `status: done`, and this branch's PR must verify as
-     * merged. Ignored when a live link's own branch is found.
+     * Without a live session link, this branch must have a confirmed merged PR.
+     * Ignored when a live link's own branch is found.
      */
     branch?: string;
     /** Optional cross-check against the resolved PR's own number. */
@@ -146,8 +148,11 @@ export function buildTaskCloseOutNamespace(
         if (!index) return unavailable;
         await index.ensureStarted(workspaceRoot);
         const task = await index.getDetail(workspaceRoot, taskId);
-        if (!task || task.status !== 'done' || !task.frontmatterValid)
-          return { status: 'refused', reason: 'Task must be valid and done.' };
+        if (!task || !CLOSE_OUT_STATUSES.has(task.status) || !task.frontmatterValid)
+          return {
+            status: 'refused',
+            reason: 'Task must be valid and in progress, in review or done.',
+          };
         const repoId = deps.getRepoId?.();
         if (!repoId)
           return {
@@ -162,6 +167,13 @@ export function buildTaskCloseOutNamespace(
           ? { worktreePath: candidate.worktreePath, branch: candidate.branch }
           : null;
         const linked = liveLink !== null;
+        // A caller-supplied branch cannot establish which task is in progress.
+        // The automatic scan also requires a host-recorded link for this status.
+        if (!linked && task.status === 'in_progress')
+          return {
+            status: 'refused',
+            reason: 'Without a session link, the task must be in review or done.',
+          };
         // No live session link: fall back to the caller's explicit branch
         // evidence. Never guess a worktree path or probe disk for this case.
         const branch = liveLink ? liveLink.branch : explicitBranch?.trim();

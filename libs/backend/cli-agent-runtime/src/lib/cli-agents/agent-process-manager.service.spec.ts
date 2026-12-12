@@ -1538,6 +1538,40 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       });
     });
 
+    it.each(['claude', 'codex'] as const)('passes the owner to %s runSdk', async cli => {
+      const parentSessionId = 'e16d62aa-7a74-442d-baf3-69582906b13c';
+      await manager.spawn({
+        task: 'A', cli, workingDirectory: '/workspace/root', parentSessionId,
+      });
+      expect(sdkAdapter.runSdk).toHaveBeenCalledWith(
+        expect.objectContaining({ parentSessionId }),
+      );
+    });
+
+    it('omits parentSessionId for an ownerless Claude lane', async () => {
+      await manager.spawn({
+        task: 'A', cli: 'claude', workingDirectory: '/workspace/root',
+      });
+      expect((sdkAdapter.runSdk as jest.Mock).mock.calls[0][0]).not.toHaveProperty(
+        'parentSessionId',
+      );
+    });
+
+    it('passes the current caller’s resolved owner to Claude on resume', async () => {
+      const request = {
+        cli: 'claude', workingDirectory: '/workspace/root', resumeSessionId: 'thread',
+      } as const;
+      const first = await manager.spawn({ ...request, task: 'A', parentSessionId: 'previous' });
+      manager.resolveParentSessionId('current-tab', 'current-session');
+      const resumed = await manager.spawn({ ...request, task: 'B', parentSessionId: 'current-tab' });
+      expect(manager.getStatus(resumed.agentId)).toMatchObject({
+        resumedFromAgentId: first.agentId, parentSessionId: 'current-session',
+      });
+      expect(sdkAdapter.runSdk).toHaveBeenLastCalledWith(
+        expect.objectContaining({ parentSessionId: 'current-session' }),
+      );
+    });
+
     it('keeps predecessor but uses only the current caller as resume owner', async () => {
       const first = await manager.spawn({
         task: 'A',

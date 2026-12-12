@@ -144,6 +144,8 @@ export interface ProvidersConnection {
   readonly custom: boolean;
   readonly defaultsResolvable: boolean;
   readonly authMode: AuthVerifyDraftConnectionParams['authMode'];
+  /** TODO(#1732, #1758): Display only, derived at read time from key status until each connection has its own id. */
+  readonly signInMode?: 'chatgpt' | 'api-key';
   /** Signed-in account shown for GitHub Copilot; null for every other connection or when signed out. */
   readonly accountLabel: string | null;
   /**

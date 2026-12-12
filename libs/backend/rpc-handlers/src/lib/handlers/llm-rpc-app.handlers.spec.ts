@@ -77,18 +77,7 @@ import {
 } from '@ptah-extension/shared/testing';
 
 import { LlmRpcHandlers } from './llm-rpc-app.handlers';
-import { ActiveProviderResolver } from '@ptah-extension/auth-providers';
-import type { WorkspaceScopeResolver } from '@ptah-extension/settings-core';
-
-function makeActiveProviderResolver(
-  values: Record<string, unknown>,
-): ActiveProviderResolver {
-  const scope = {
-    read: <T>(key: string): T | undefined => values[key] as T | undefined,
-    isStored: (key: string): boolean => values[key] !== undefined,
-  } as unknown as WorkspaceScopeResolver;
-  return new ActiveProviderResolver(scope);
-}
+import { ConnectionCheckRecorder } from '../utils/connection-check-recorder';
 
 // ---------------------------------------------------------------------------
 // Narrow mock surfaces
@@ -179,7 +168,7 @@ function makeHarness(
     >[4],
     configManager as unknown as ConstructorParameters<typeof LlmRpcHandlers>[5],
     authSecrets as unknown as ConstructorParameters<typeof LlmRpcHandlers>[6],
-    makeActiveProviderResolver(opts.configSeed ?? {}),
+    new ConnectionCheckRecorder(),
     opts.withoutAmbientCredentials ? undefined : ambientCredentials,
   );
 
@@ -314,18 +303,20 @@ describe('LlmRpcHandlers', () => {
       expect(anthropic?.hasApiKey).toBe(true);
     });
 
-    it('reports anthropic as authType=cli under the default (unset) auth method', async () => {
+    it('reports independent API and CLI modes while Claude CLI is active', async () => {
       const h = makeHarness({
+        configSeed: { authMethod: 'claudeCli' },
         authCredentials: { apiKey: `sk-ant-${'a'.repeat(25)}` },
       });
       h.handlers.register();
 
       const result = await call<{
-        providers: Array<{ name: string; authType: string }>;
+        providers: Array<{ name: string; authType: string; hasApiKey: boolean }>;
       }>(h, 'llm:getProviderStatus');
 
       const anthropic = result.providers.find((p) => p.name === 'anthropic');
-      expect(anthropic?.authType).toBe('cli');
+      expect(anthropic).toMatchObject({ authType: 'apiKey', hasApiKey: true });
+      expect(result.providers.find((p) => p.name === 'claude-cli')?.authType).toBe('cli');
     });
 
     it('reports hasApiKey=true for a third-party provider via the SDK provider slot', async () => {
@@ -431,7 +422,7 @@ describe('LlmRpcHandlers', () => {
       expect(h.authSecrets.setCredential).not.toHaveBeenCalled();
     });
 
-    it('stores the key, mutates process.env, AND populates the SDK-read slot for anthropic', async () => {
+    it('stores the key and populates the SDK-read slot for anthropic', async () => {
       const h = makeHarness();
       h.handlers.register();
 

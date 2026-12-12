@@ -601,6 +601,37 @@ describe('ProvidersSettingsStateService', () => {
     expect(service.setupUndoEntry()).toBeNull();
   });
 
+  it.each([
+    ['apiKey', 'anthropic'],
+    ['claudeCli', 'claude-cli'],
+    ['anthropic', 'anthropic'],
+    ['claude-cli', 'claude-cli'],
+  ])(
+    'maps a failed Setup pin %s to the %s connection in the picker row',
+    async (provider, connectionId) => {
+      const state: SetupPairState = {
+        kind: 'unavailable',
+        source: 'setup',
+        provider,
+        model: 'claude-sonnet-4-5',
+        cause: 'provider-unavailable',
+      };
+      handlers.set('wizard:get-setup-model', async () => success({ state }));
+
+      await service.refreshSetupModel();
+
+      expect(service.setupModel().data?.committed).toEqual({
+        provider: connectionId,
+        model: 'claude-sonnet-4-5',
+      });
+      // Undo restores the stored spelling, not the mapped connection id.
+      expect(service.setupModel().data?.undoBaseline).toEqual({
+        provider,
+        model: 'claude-sonnet-4-5',
+      });
+    },
+  );
+
   it('loads enhancement file settings into its own section', async () => {
     enhancementResponse['skills.enhancement.provider'] = 'openrouter';
     enhancementResponse['skills.enhancement.model'] = 'model-one';
@@ -3225,6 +3256,24 @@ describe('ProvidersSettingsStateService', () => {
         expect(Object.hasOwn(byId(id) ?? {}, 'keyHint')).toBe(false);
       }
       expect(JSON.stringify(service.connections())).not.toContain('sk-or-v1');
+    });
+
+    it.each([
+      [{ hasApiKey: true }, 'api-key'],
+      [{ hasApiKey: false }, 'chatgpt'],
+      [{ hasApiKey: false, keyUnreadable: true }, undefined],
+      [null, 'chatgpt'],
+    ] as const)('derives only the Codex display mode from %j', async (row, mode) => {
+      handlers.set('auth:getApiKeyStatus', async () =>
+        success({ providers: row ? [{ provider: 'codex', ...row }] : [] }),
+      );
+      await service.refreshConnections();
+      const entries = service.connections().data ?? [];
+      const codex = entries.find((entry) => entry.id === 'openai-codex');
+      expect(codex).toMatchObject({ authMode: 'oauth', hasKey: false });
+      if (mode) expect(codex?.signInMode).toBe(mode);
+      else expect(codex).not.toHaveProperty('signInMode');
+      expect(entries.some((entry) => entry.id !== 'openai-codex' && 'signInMode' in entry)).toBe(false);
     });
 
     it('maps a keyUnreadable row as configured with an unknown key: keyUnreadable set, hasKey false, no hint (final review M-6)', async () => {

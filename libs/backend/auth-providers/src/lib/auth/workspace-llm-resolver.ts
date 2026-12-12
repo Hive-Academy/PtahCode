@@ -35,6 +35,10 @@ import {
 } from '@ptah-extension/agent-sdk';
 import {
   ANTHROPIC_DIRECT_PROVIDER_ID,
+  CLAUDE_CLI_PROVIDER_ID,
+  claudeConnectionProviderId,
+  isClaudeConnectionProviderId,
+  toCatalogueProviderId,
   BACKGROUND_ROLE_CELLS,
   getAnthropicProvider,
   getBackgroundRoleCell,
@@ -87,6 +91,13 @@ type BackgroundWorkspaceSnapshot = BackgroundModel & (
   | { kind: 'sdk'; snapshot: WorkspaceLlmSnapshot }
   | { kind: 'native'; providerId: string }
 );
+
+/** Explicit stored pins only. Bare anthropic needs workspace credential evidence. */
+function directPinMethod(pin: string): 'apiKey' | 'claudeCli' | undefined {
+  if (pin === 'apiKey') return 'apiKey';
+  if (pin === 'claudeCli' || pin === CLAUDE_CLI_PROVIDER_ID) return 'claudeCli';
+  return undefined;
+}
 
 export function checkBackgroundSignal(signal?: AbortSignal): void {
   if (signal?.aborted) {
@@ -224,13 +235,15 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
     scope: ProviderTierScope,
     path: string,
     requestedModel: string,
-    authMethod = providerId === 'apiKey' ? 'apiKey'
-      : providerId === 'claudeCli' || providerId === 'claude-cli' ? 'claudeCli'
-      : 'thirdParty',
+    authMethod = directPinMethod(providerId) ??
+      (providerId === ANTHROPIC_DIRECT_PROVIDER_ID ? 'apiKey' : 'thirdParty'),
     preferredTier?: 'haiku',
   ): BackgroundModel {
     const sdk = providerRuntimeFor(providerId) === 'claude-sdk';
-    const tierProviderId = authMethod === 'thirdParty' ? providerId : ANTHROPIC_DIRECT_PROVIDER_ID;
+    const connectionId = authMethod === 'apiKey' || authMethod === 'claudeCli'
+      ? claudeConnectionProviderId(authMethod) : providerId;
+    // CLI-agent registry defaults would replace the SDK's native tier aliases.
+    const tierProviderId = toCatalogueProviderId(connectionId);
     const tiers = this.providerModels.resolveEffectiveTiers(
       tierProviderId,
       this.providerModels.getModelTiers(tierProviderId, scope),
@@ -238,7 +251,7 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
     const resolveAlias = (model: string): string => {
       if (!sdk || !isTierAliasModelId(model)) return model;
       const alias = model.toLowerCase();
-      if (tierProviderId === ANTHROPIC_DIRECT_PROVIDER_ID) return alias;
+      if (isClaudeConnectionProviderId(connectionId)) return alias;
       const tier = alias === 'default' ? 'opus' : alias as 'opus' | 'sonnet' | 'haiku';
       const mapped = tiers[tier]?.trim();
       return mapped && isConcreteModelId(mapped) ? mapped : model;
@@ -275,7 +288,7 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
   }
 
   isBackgroundModelOffered(providerId: string, model: string): boolean {
-    if (['apiKey', 'claudeCli', 'claude-cli', ANTHROPIC_DIRECT_PROVIDER_ID].includes(providerId)) {
+    if (providerId === 'apiKey' || providerId === 'claudeCli' || isClaudeConnectionProviderId(providerId)) {
       return isClaudeModel(model);
     }
     const cached = (id: string) => this.providerModels.getCachedModelIds(id);
@@ -298,11 +311,14 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
   }
 
   assertBackgroundQuota(providerId: string): void {
-    const retryAfterMs = this.quota.retryAfterMs(providerId);
+    // Shared quota bucket. Snapshot cooldowns still use the exact connection.
+    const method = directPinMethod(providerId);
+    const connection = method ? claudeConnectionProviderId(method) : providerId;
+    const retryAfterMs = this.quota.retryAfterMs(toCatalogueProviderId(connection));
     if (retryAfterMs > 0) {
       const minutes = Math.max(1, Math.ceil(retryAfterMs / 60_000));
       throw new ProviderQuotaError(
-        providerId,
+        connection,
         retryAfterMs,
         `Provider quota exhausted; retrying in about ${minutes} min.`,
       );
@@ -595,21 +611,18 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
       };
     }
 
-    const catalogueProviderId =
-      activeAuth.authMethod === 'thirdParty'
-        ? activeAuth.providerId
-        : ANTHROPIC_DIRECT_PROVIDER_ID;
+    const tierProviderId = toCatalogueProviderId(activeAuth.providerId);
 
     let concreteModel: string | undefined;
     if (savedModel && isConcreteModelId(savedModel)) {
       concreteModel = savedModel;
     } else {
       const persistedTiers = this.providerModels.getModelTiers(
-        catalogueProviderId,
+        tierProviderId,
         'mainAgent',
       );
       const tiers = this.providerModels.resolveEffectiveTiers(
-        catalogueProviderId,
+        tierProviderId,
         persistedTiers,
       );
       const lowerAlias = savedModel?.toLowerCase();
@@ -625,12 +638,10 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
       );
     }
 
-    // Direct Anthropic has no registry `defaultTiers` and no live catalogue,
-    // so no concrete id can resolve above. Keep the tier alias instead, as the
-    // chat path does: the Claude CLI resolves it (`sonnet` when none is saved).
+    // Both direct connections can let Claude resolve a tier alias.
     if (
       !concreteModel &&
-      catalogueProviderId === ANTHROPIC_DIRECT_PROVIDER_ID &&
+      isClaudeConnectionProviderId(activeAuth.providerId) &&
       isSetupModelIdForAuth(savedModel ?? 'sonnet', activeAuth.authMethod)
     ) {
       concreteModel = (savedModel ?? 'sonnet').toLowerCase();
@@ -739,12 +750,9 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
       };
     }
 
-    const catalogueProviderId =
-      activeAuth.authMethod === 'thirdParty'
-        ? activeAuth.providerId
-        : ANTHROPIC_DIRECT_PROVIDER_ID;
-    const catalog = this.providerModels.getCachedModelIds(catalogueProviderId);
-    const isDirectAnthropic = catalogueProviderId === ANTHROPIC_DIRECT_PROVIDER_ID;
+    const tierProviderId = toCatalogueProviderId(activeAuth.providerId);
+    const catalog = this.providerModels.getCachedModelIds(activeAuth.providerId);
+    const isDirectAnthropic = isClaudeConnectionProviderId(activeAuth.providerId);
 
     // Use the same provider check for the saved model and its tier fallback.
     const verifiedForCurrentProvider = (id: string): boolean =>
@@ -752,11 +760,11 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
 
     const tierFallback = (): string | undefined => {
       const persistedTiers = this.providerModels.getModelTiers(
-        catalogueProviderId,
+        tierProviderId,
         'mainAgent',
       );
       const tiers = this.providerModels.resolveEffectiveTiers(
-        catalogueProviderId,
+        tierProviderId,
         persistedTiers,
       );
       const lowerAlias = requestedModel.toLowerCase();
@@ -783,12 +791,7 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
         ? requestedModel
         : tierFallback();
 
-    // Direct Anthropic has no registry `defaultTiers` and no live catalogue,
-    // so `tierFallback` cannot resolve. A genuine tier alias is kept, as the
-    // chat path does: the Claude CLI resolves it. Anything else that reached
-    // here was not verified for the current provider either (above) —
-    // default to `sonnet` rather than fail Setup outright, the same default
-    // an unset model gets.
+    // Claude resolves aliases itself. Use the unset default for a stale preference.
     if (!concreteModel && isDirectAnthropic) {
       concreteModel = isTierAliasModelId(requestedModel)
         ? requestedModel.toLowerCase()
@@ -888,112 +891,12 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
       };
     }
 
-    let mapped:
-      | {
-          readonly kind: 'fixed';
-          readonly activeAuth: ActiveAuth;
-          readonly catalogueProviderId: string;
-        }
-      | {
-          readonly kind: 'direct-disambiguate';
-          readonly catalogueProviderId: string;
-        };
-
-    if (provider === 'claudeCli') {
-      mapped = {
-        kind: 'fixed',
-        activeAuth: {
-          authMethod: 'claudeCli',
-          providerId: ANTHROPIC_DIRECT_PROVIDER_ID,
-        },
-        catalogueProviderId: ANTHROPIC_DIRECT_PROVIDER_ID,
-      };
-    } else if (provider === 'claude-cli') {
-      // The inherited Setup picker reports the main route's driver id for a
-      // Claude Subscription route, which is this kebab spelling, not
-      // 'claudeCli' (`effective-route.ts`). Keep this id as the catalogue id
-      // too: the picker loaded native models under it, and the generic
-      // ANTHROPIC_DIRECT_PROVIDER_ID catalogue is not guaranteed to match.
-      mapped = {
-        kind: 'fixed',
-        activeAuth: {
-          authMethod: 'claudeCli',
-          providerId: ANTHROPIC_DIRECT_PROVIDER_ID,
-        },
-        catalogueProviderId: 'claude-cli',
-      };
-    } else if (provider === 'apiKey') {
-      mapped = {
-        kind: 'fixed',
-        activeAuth: {
-          authMethod: 'apiKey',
-          providerId: ANTHROPIC_DIRECT_PROVIDER_ID,
-        },
-        catalogueProviderId: ANTHROPIC_DIRECT_PROVIDER_ID,
-      };
-    } else if (provider === ANTHROPIC_DIRECT_PROVIDER_ID) {
-      mapped = {
-        kind: 'direct-disambiguate',
-        catalogueProviderId: ANTHROPIC_DIRECT_PROVIDER_ID,
-      };
-    } else if (getAnthropicProvider(provider)) {
-      mapped = {
-        kind: 'fixed',
-        activeAuth: {
-          authMethod: 'thirdParty',
-          providerId: provider,
-        },
-        catalogueProviderId: provider,
-      };
-    } else {
-      return {
-        kind: 'invalid',
-        source: 'setup',
-        provider,
-        model,
-        cause: 'provider-unknown',
-      };
-    }
-
-    // Direct Anthropic also accepts a bare tier alias, which the Claude CLI
-    // resolves; every other provider needs a concrete id. Keyed on the raw
-    // `provider` input, not `mapped.catalogueProviderId`: the native
-    // 'claude-cli' route keeps its own catalogue id above, so it would
-    // otherwise miss this exemption.
-    const directAnthropic =
-      provider === 'claudeCli' ||
-      provider === 'claude-cli' ||
-      provider === 'apiKey' ||
-      provider === ANTHROPIC_DIRECT_PROVIDER_ID;
-    const tierAlias = directAnthropic && isTierAliasModelId(model);
-    if (!isConcreteModelId(model) && !tierAlias) {
-      return {
-        kind: 'invalid',
-        source: 'setup',
-        provider,
-        model,
-        cause: 'model-stale',
-      };
-    }
-
-    const catalog = this.providerModels.getCachedModelIds(
-      mapped.catalogueProviderId,
-    );
-    if ((directAnthropic && !isClaudeModel(model)) ||
-        (catalog !== null && !tierAlias && !catalog.includes(model))) {
-      return {
-        kind: 'invalid',
-        source: 'setup',
-        provider,
-        model,
-        cause: 'model-stale',
-      };
-    }
-
+    // A bare anthropic pin predates the split. Resolve the connection before checking its model list.
     let activeAuth: ActiveAuth;
-    if (mapped.kind === 'fixed') {
-      activeAuth = mapped.activeAuth;
-    } else {
+    const authMethod = directPinMethod(provider);
+    if (authMethod) {
+      activeAuth = { authMethod, providerId: claudeConnectionProviderId(authMethod) };
+    } else if (provider === ANTHROPIC_DIRECT_PROVIDER_ID) {
       const resolvedDirect = await this.disambiguateDirectAnthropic(
         workspacePath,
         signal,
@@ -1009,6 +912,41 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
         };
       }
       activeAuth = resolvedDirect;
+    } else if (getAnthropicProvider(provider)) {
+      activeAuth = { authMethod: 'thirdParty', providerId: provider };
+    } else {
+      return {
+        kind: 'invalid',
+        source: 'setup',
+        provider,
+        model,
+        cause: 'provider-unknown',
+      };
+    }
+
+    // Keep live lists connection-specific even when tier settings are shared.
+    const directAnthropic = isClaudeConnectionProviderId(activeAuth.providerId);
+    const tierAlias = directAnthropic && isTierAliasModelId(model);
+    if (!isConcreteModelId(model) && !tierAlias) {
+      return {
+        kind: 'invalid',
+        source: 'setup',
+        provider,
+        model,
+        cause: 'model-stale',
+      };
+    }
+
+    const catalog = tierAlias ? null : this.providerModels.getCachedModelIds(activeAuth.providerId);
+    if ((directAnthropic && !isClaudeModel(model)) ||
+        (catalog !== null && !catalog.includes(model))) {
+      return {
+        kind: 'invalid',
+        source: 'setup',
+        provider,
+        model,
+        cause: 'model-stale',
+      };
     }
 
     const built = await this.profileResolver.buildSetupProfile(
@@ -1041,9 +979,28 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
     };
   }
 
+  /** Resolve direct pins read from curator and enhancement settings. */
+  async resolveBackgroundPin(provider: string, path: string, signal?: AbortSignal): Promise<string> {
+    if (provider === ANTHROPIC_DIRECT_PROVIDER_ID) {
+      const active = await this.disambiguateDirectAnthropic(path, signal);
+      if (!active) throw new BackgroundRunError('auth', { providerId: provider });
+      return active.providerId;
+    }
+    const method = directPinMethod(provider);
+    if (!method) return provider;
+    const providerId = claudeConnectionProviderId(method);
+    const probe = this.profileResolver.getSetupCredentialProbe();
+    const ready = await awaitBackgroundResolution(
+      () => method === 'apiKey' ? probe.hasAnthropicApiKey() : probe.isClaudeCliConnected(),
+      signal,
+    );
+    if (!ready) throw new BackgroundRunError('auth', { providerId });
+    return providerId;
+  }
+
   /**
-   * Disambiguate stored `ANTHROPIC_DIRECT_PROVIDER_ID` (`'anthropic'`):
-   * prefer the workspace's active direct method (`'apiKey'` or `'claudeCli'`)
+   * Legacy read for bare `anthropic` pins written before the connection split.
+   * Prefer the workspace's active direct method (`'apiKey'` or `'claudeCli'`)
    * when its credential is valid; otherwise accept whichever of `'apiKey'` or
    * `'claudeCli'` has valid credentials; if neither, return `null`.
    */
@@ -1060,15 +1017,15 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
     const probe = this.profileResolver.getSetupCredentialProbe();
     for (const method of preferredOrder) {
       checkBackgroundSignal(signal);
-      const ready =
-        method === 'apiKey'
-          ? await probe.hasAnthropicApiKey()
-          : await probe.isClaudeCliConnected();
+      const ready = await awaitBackgroundResolution(
+        () => method === 'apiKey' ? probe.hasAnthropicApiKey() : probe.isClaudeCliConnected(),
+        signal,
+      );
       checkBackgroundSignal(signal);
       if (ready) {
         return {
           authMethod: method,
-          providerId: ANTHROPIC_DIRECT_PROVIDER_ID,
+          providerId: claudeConnectionProviderId(method),
         };
       }
     }

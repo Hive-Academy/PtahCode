@@ -886,6 +886,7 @@ export class ProviderConsumerAssignmentsComponent {
       (key) => this.state.scopeEntry(key),
       this.state.backgroundEligibility(),
       this.backgroundProviders().map(({ id }) => id),
+      this.state.connections().data ?? [],
     ),
   );
   protected readonly rowOptions = computed(() => new Map(this.rows().map((row) => {
@@ -911,7 +912,7 @@ export class ProviderConsumerAssignmentsComponent {
     () => this.state.setupModel().data?.state,
   );
   protected readonly setupIssue = computed(() =>
-    setupModelIssue(this.setupState(), this.eligibility()),
+    setupModelIssue(this.setupState(), this.eligibility(), this.rows().find(row => row.id === 'setup')?.inheritedId),
   );
   protected readonly setupCommitMessage = computed(() => {
     const commit = this.state.setupCommit();

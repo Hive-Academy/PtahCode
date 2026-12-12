@@ -22,7 +22,11 @@ import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { inject, injectable } from 'tsyringe';
-import { OLLAMA_CLOUD_DIRECT_BASE_URL } from '@ptah-extension/shared';
+import {
+  isClaudeConnectionProviderId,
+  OLLAMA_CLOUD_DIRECT_BASE_URL,
+  toCatalogueProviderId,
+} from '@ptah-extension/shared';
 import {
   Logger,
   TOKENS,
@@ -232,7 +236,7 @@ export function normaliseOwnerProviderId(providerId: string): string {
     .replace(/[^a-z0-9._-]/g, '-')
     .replace(/^[^a-z0-9]+/, '')
     .slice(0, MAX_PROVIDER_ID_LENGTH);
-  return slug.length > 0 ? slug : UNROUTED_PROVIDER_ID;
+  return slug.length > 0 ? toCatalogueProviderId(slug) : UNROUTED_PROVIDER_ID;
 }
 
 /**
@@ -597,8 +601,8 @@ export class ProviderOwnerResolver {
               ? 'unrouted-daemon'
               : 'unresolved-route',
           nativeClaudeRoute:
-            route?.providerId === CLAUDE_PROVIDER_ID &&
-            route.routeKind === 'unknown',
+            route?.routeKind === 'unknown' &&
+            isClaudeConnectionProviderId(route.providerId ?? ''),
         },
       );
     }
@@ -650,7 +654,7 @@ export class ProviderOwnerResolver {
     providerId: string,
   ): Promise<string | undefined | null> {
     try {
-      if (slot === CLAUDE_PROVIDER_ID) {
+      if (isClaudeConnectionProviderId(slot)) {
         const stored = await this.authSecrets.getCredential('apiKey');
         // The startup seed, not live `process.env` (scrubbed at startup, D-1).
         return stored?.trim()

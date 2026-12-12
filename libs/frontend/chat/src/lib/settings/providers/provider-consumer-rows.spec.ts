@@ -36,7 +36,7 @@ function eligibility(
   matrix: BackgroundRoleMatrix = BACKGROUND_ROLE_MATRIX,
   overrides: Record<string, Partial<NormalizedProviderFacts>> = {},
 ): BackgroundEligibilityResult {
-  const providers = new Set(Object.values(matrix).flatMap(Object.keys));
+  const providers = new Set(['anthropic', ...Object.values(matrix).flatMap(Object.keys)]);
   const facts = Object.fromEntries([...providers].map((id) => [id, {
     connection: 'connected',
     auth: 'authenticated',
@@ -44,7 +44,10 @@ function eligibility(
     ...overrides[id],
   } satisfies NormalizedProviderFacts]));
   const withHost = (cell: keyof BackgroundEligibilityResult['cells']) =>
-    Object.fromEntries(Object.entries(matrix[cell]).flatMap(([id, entry]) => entry ? [[id, {
+    Object.fromEntries(Object.entries({
+      ...matrix[cell],
+      anthropic: matrix[cell]['claude-cli'],
+    }).flatMap(([id, entry]) => entry ? [[id, {
       cell: entry,
       host: { runner: 'present', availability: 'available' } as const,
     }]] : []));
@@ -66,6 +69,19 @@ const available: ProvidersBackgroundEligibilitySection = {
 };
 
 describe('provider consumer rows', () => {
+  it.each([
+    ['openai-codex', 'api-key', 'API key'],
+    ['openai-codex', 'chatgpt', 'ChatGPT sign-in'],
+    ['openai-codex', undefined, 'OAuth'],
+    ['other', 'api-key', 'OAuth'],
+  ] as const)('labels inherited %s with mode %s', (id, signInMode, label) => {
+    const driver = { driverProviderId: id, resolvedAuthModality: 'oauth' };
+    const connections = [{ id, signInMode }];
+    const [, memory] = buildConsumerRows(sources(), driver, () => null, available, undefined, connections);
+    expect(memory.resolvedSummary).toContain(` · ${label} →`);
+    expect(formatResolvedSummary(driver, '', '', 'haiku', connections)).toBe(memory.resolvedSummary);
+  });
+
   it('shows Setup first, followed by Memory curator, Enhancement and the separate Decision model', () => {
     expect(PROVIDER_CONSUMER_IDS).toEqual(['setup', 'memory-curator', 'enhancement']);
     expect(BACKGROUND_ROLE_IDS).toEqual(['setup', 'memory-curator', 'enhancement', 'decision']);
@@ -258,8 +274,8 @@ describe('provider consumer rows', () => {
     expect(curator.readiness?.cause).toBe('signed-out');
   });
 
-  it('uses the shared Claude admission key for saved and inherited direct Anthropic targets', () => {
-    const data = eligibility();
+  it('admits saved and inherited API targets when the CLI is signed out', () => {
+    const data = eligibility(BACKGROUND_ROLE_MATRIX, { 'claude-cli': { auth: 'signed-out' } });
     const target = { providerId: 'anthropic', model: 'claude-sonnet', modelSource: 'workspace' } as const;
     const [, curator, enhancement] = buildConsumerRows({
       ...sources(), memory: ready({ curatorProvider: 'anthropic', curatorModel: 'saved' }),
@@ -268,9 +284,8 @@ describe('provider consumer rows', () => {
       ...available, data: { ...data, inherited: { ...data.inherited, enhancement: target } },
     });
     for (const role of PROVIDER_CONSUMER_IDS) {
-      expect(decideConsumerAdmission(role, 'anthropic', data, true)).toEqual(
-        decideConsumerAdmission(role, 'claude-cli', data, true),
-      );
+      expect(decideConsumerAdmission(role, 'anthropic', data, true).dispatchable).toBe(true);
+      expect(decideConsumerAdmission(role, 'claude-cli', data, true).dispatchable).toBe(false);
     }
     expect(curator).toMatchObject({ provider: 'anthropic', model: 'saved', readiness: null });
     expect(enhancement).toMatchObject({ inheritedProvider: { id: 'anthropic' }, readiness: null });

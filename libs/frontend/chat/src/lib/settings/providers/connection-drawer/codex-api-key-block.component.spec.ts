@@ -15,6 +15,7 @@ describe('CodexApiKeyBlockComponent', () => {
   let feedback: SettingsSaveFeedbackService;
   let responses: Record<string, Responder>;
   const call = jest.fn();
+  const refreshConnections = jest.fn();
 
   beforeEach(() => {
     responses = {
@@ -23,6 +24,7 @@ describe('CodexApiKeyBlockComponent', () => {
       'auth:deleteStoredKey': () => ok({ success: true }),
     };
     call.mockReset();
+    refreshConnections.mockClear();
     call.mockImplementation(async (method: string) => {
       const respond = responses[method];
       if (!respond) throw new Error(`unexpected RPC ${method}`);
@@ -49,7 +51,7 @@ describe('CodexApiKeyBlockComponent', () => {
       imports: [CodexApiKeyBlockComponent],
       providers: [
         { provide: ClaudeRpcService, useValue: { call } },
-        { provide: ProvidersSettingsStateService, useValue: { commit: signal({ status: 'idle' }) } },
+        { provide: ProvidersSettingsStateService, useValue: { commit: signal({ status: 'idle' }), refreshConnections } },
         { provide: VSCodeService, useValue: { isElectron: true, config: signal({}) } },
         SettingsSaveFeedbackService,
       ],
@@ -84,6 +86,7 @@ describe('CodexApiKeyBlockComponent', () => {
     query('codex-api-key-save')?.click();
     await settle();
     expect(calls('auth:setApiKey')).toEqual([{ provider: 'codex', apiKey: 'sk-test-123' }]);
+    expect(refreshConnections).toHaveBeenCalledTimes(1);
     expect(query('codex-api-key-status')?.textContent).toContain('API key saved');
     expect(query('codex-api-key-billing')?.textContent).toContain('API key · pay-as-you-go');
     expect(query('codex-api-key-input')).toBeNull();
@@ -143,6 +146,7 @@ describe('CodexApiKeyBlockComponent', () => {
     query('codex-api-key-delete-confirm-button')?.click();
     await settle();
     expect(calls('auth:deleteStoredKey')).toEqual([{ providerId: 'codex' }]);
+    expect(refreshConnections).toHaveBeenCalledTimes(1);
     expect(query('codex-api-key-status')?.textContent).toContain('No API key saved');
   });
 

@@ -81,6 +81,20 @@ describe('CommandCenterStartComponent', () => {
     expect(cards[1].querySelector('ptah-monogram-tile')).not.toBeNull();
   });
 
+  it('shows provider artwork for both direct Claude connections', () => {
+    const fixture = render();
+    fixture.componentRef.setInput('sessions', [
+      { ...sessions[0], providerId: 'anthropic' },
+      { ...sessions[1], providerId: 'claude-cli' },
+    ]);
+    fixture.detectChanges();
+    const cards = fixture.nativeElement.querySelectorAll('[data-testid="recent-grid"] button');
+    expect(cards[0].querySelector('ptah-provider-mark')).not.toBeNull();
+    expect(cards[1].querySelector('ptah-provider-mark')).not.toBeNull();
+    expect(fixture.componentInstance.knownProvider('anthropic')).toBe('anthropic');
+    expect(fixture.componentInstance.knownProvider('claude-cli')).toBe('claude-cli');
+  });
+
   it('shows valid relative time and omits decorative age bars', () => {
     const fixture = render();
     fixture.componentRef.setInput('now', 2_000_000);

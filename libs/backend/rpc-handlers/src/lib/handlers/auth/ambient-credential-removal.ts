@@ -51,8 +51,8 @@ export function resolveRemovedAmbientVar(
     return null;
   }
   const authEnvVar = getProviderAuthEnvVar(providerId);
-  // A third-party provider keyed by `ANTHROPIC_API_KEY` (the `claude-cli`
-  // entry, and any custom entry the user keys that way)
+  // The Claude CLI login owns no shell key. Other registry entries keyed
+  // by `ANTHROPIC_API_KEY` (including custom entries)
   // could never have been configured from the ambient value in the first
   // place: `configureProviderApiKey` refuses the env fallback for exactly
   // that case (`api-key.strategy.ts:577-591`), because the variable is

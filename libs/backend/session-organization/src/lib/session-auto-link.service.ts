@@ -116,7 +116,7 @@ const MAX_COMMIT_RETRIES = 1;
 /** The service calls the auto-link service drives. */
 export type AutoLinkOrganizationService = Pick<
   SessionOrganizationService,
-  'commitCapture' | 'isAvailable' | 'onDidChange'
+  'commitCapture' | 'isAvailable' | 'onDidChange' | 'repairChildWorktreeClaims'
 >;
 
 /** The main-store reads and writes the reconcile uses. */
@@ -125,7 +125,9 @@ export type AutoLinkOrganizationStore = Pick<
   | 'onDidOpen'
   | 'getOrganization'
   | 'listDependentIds'
+  | 'hasOtherWorktreeOwner'
   | 'listWorktreePeers'
+  | 'repairChildWorktreeClaims'
   | 'applyAutoLinkPlan'
   | 'upsertOrganization'
 >;
@@ -247,6 +249,7 @@ export class SessionAutoLinkService implements IDisposable {
       throw error;
     }
     this.started = true;
+    if (this.service.isAvailable()) this.service.repairChildWorktreeClaims();
   }
 
   /** Release every subscription and every queued item. Idempotent. */
@@ -302,6 +305,7 @@ export class SessionAutoLinkService implements IDisposable {
   }
 
   private onStoreOpen(): void {
+    this.service.repairChildWorktreeClaims();
     const resolved = [...this.pendingResolves];
     this.pendingResolves.clear();
     for (const id of this.deferredR8.keys()) if (!resolved.includes(id)) resolved.push(id);
@@ -415,7 +419,7 @@ export class SessionAutoLinkService implements IDisposable {
       this.log(`autoLink resolve skipped for ${sessionId}: no session metadata`);
       return;
     }
-    await this.recordWorktree(sessionId, metadata);
+    await this.recordWorktree(sessionId, metadata, 'cwd');
     const queued = this.queuedPrompts.get(sessionId);
     this.queuedPrompts.delete(sessionId);
     const r3 =
@@ -447,6 +451,7 @@ export class SessionAutoLinkService implements IDisposable {
   private async recordWorktree(
     sessionId: string,
     metadata: SessionMetadata,
+    source: 'cwd' | 'tool',
     candidate = metadata.workingDirectory,
     branchHint?: string,
   ): Promise<void> {
@@ -465,6 +470,14 @@ export class SessionAutoLinkService implements IDisposable {
         if (!this.started) return [];
         if (this.store.getOrganization(writeRoot, sessionId)?.worktreePath) {
           return [];
+        }
+        // A successor can start in a shared checkout. Tool paths alone cannot claim it.
+        if (source === 'tool') {
+          const owned = this.store.hasOtherWorktreeOwner(
+            writeRoot, info.worktreePath, sessionId,
+            (owner) => this.log(`autoLink skipped worktree claim for ${sessionId}, owned by ${owner}`),
+          );
+          if (owned) return [];
         }
         this.store.upsertOrganization(
           writeRoot,
@@ -540,7 +553,7 @@ export class SessionAutoLinkService implements IDisposable {
     if (ptahWorktree) {
       const args = worktreeArgs.safeParse(payload.toolInput);
       if (args.success && paths[0]) {
-        await this.recordWorktree(payload.sessionId, metadata, path.resolve(root, paths[0]), args.data.branch);
+        await this.recordWorktree(payload.sessionId, metadata, 'tool', path.resolve(root, paths[0]), args.data.branch);
         if (this.store.getOrganization(root, payload.sessionId)?.worktreePath) {
           await this.reconcile(payload.sessionId, { cascade: true });
         }
@@ -573,7 +586,7 @@ export class SessionAutoLinkService implements IDisposable {
       } else {
         remember(this.seenWorktrees, worktreeKey);
         try {
-          await this.recordWorktree(payload.sessionId, metadata, worktree);
+          await this.recordWorktree(payload.sessionId, metadata, 'tool', worktree);
           if (this.store.getOrganization(root, payload.sessionId)?.worktreePath) {
             await this.reconcile(payload.sessionId, { cascade: true });
           } else {

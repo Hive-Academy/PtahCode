@@ -28,7 +28,9 @@ import {
   CARRY_OVER_RESOLUTION_DEADLINE_MS,
   CHAT_ADMISSION_RPC_TIMEOUT_MS,
   getAnthropicProvider,
+  isClaudeConnectionProviderId,
   loggableErrorName,
+  sameStoredProvider,
   type CarryOverResolutionTags,
   type ChatCarryOverCheckParams,
   type ChatCarryOverCheckResult,
@@ -139,7 +141,7 @@ function failure(
 
 function providerDisplayName(providerId: string): string {
   if (providerId === 'openai-codex') return 'Codex';
-  if (providerId === 'anthropic') return 'Claude';
+  if (isClaudeConnectionProviderId(providerId)) return 'Claude';
   return getAnthropicProvider(providerId)?.name ?? providerId;
 }
 
@@ -400,7 +402,7 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
       this.warnStep('active provider', sessionId, error);
       return null;
     }
-    if (activeId === storedProviderId) return null;
+    if (sameStoredProvider(storedProviderId, activeId)) return null;
 
     try {
       if (!(await this.newSessionReady(folder, probeTabId, activeId, purpose))) return null;

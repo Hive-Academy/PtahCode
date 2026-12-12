@@ -55,6 +55,8 @@ import {
   getProviderAuthEnvVar,
   OLLAMA_CLOUD_DIRECT_BASE_URL,
   ANTHROPIC_DIRECT_PROVIDER_ID,
+  CLAUDE_CLI_PROVIDER_ID,
+  sameStoredProvider,
 } from '@ptah-extension/shared';
 import {
   ALL_TIER_ENV_KEYS,
@@ -406,8 +408,8 @@ export class WorkspaceProviderProfileResolver {
         await this.providerSessionBillingBasis(providerSession.profile),
       );
     }
-    // A stored session keeps its own provider; only a new session follows the
-    // workspace's active provider.
+    // A stored Claude SDK session can resume with either direct Claude
+    // connection. Other stored providers must still match exactly.
     const servingProviderId = existingIdentity
       ? existingIdentity.providerId
       : this.activeProviderResolver.resolveActiveAuthForPath(workspacePath)
@@ -417,7 +419,7 @@ export class WorkspaceProviderProfileResolver {
     }
     if (existingIdentity) {
       const active = await this.resolveAuthForPath(workspacePath);
-      if (active.providerId !== existingIdentity.providerId) {
+      if (!sameStoredProvider(existingIdentity.providerId, active.providerId)) {
         this.rejectStoredProviderMismatch(
           existingIdentity.providerId,
           active.providerId,
@@ -511,7 +513,10 @@ export class WorkspaceProviderProfileResolver {
     expectedProviderId?: string,
   ): Promise<ProviderProfile | undefined> {
     const active = await this.resolveAuthForPath(workspacePath);
-    if (expectedProviderId && active.providerId !== expectedProviderId) {
+    if (
+      expectedProviderId &&
+      !sameStoredProvider(expectedProviderId, active.providerId)
+    ) {
       this.rejectStoredProviderMismatch(expectedProviderId, active.providerId);
     }
     const profile = await this.buildProfile(
@@ -527,7 +532,7 @@ export class WorkspaceProviderProfileResolver {
     if (
       shared &&
       shared.authMethod === active.authMethod &&
-      shared.providerId === active.providerId
+      sameStoredProvider(shared.providerId, active.providerId)
     ) {
       this.logger.info(
         '[WorkspaceProviderProfileResolver] No isolated snapshot — the shared auth env serves the same provider, using it',
@@ -591,12 +596,9 @@ export class WorkspaceProviderProfileResolver {
    * caller that pins its own provider rather than following the workspace's
    * active one (#1531 Phase A: a scheduled job's `providerId`).
    *
-   * `authMethod: 'thirdParty'` is always correct here: `buildProfile` only
-   * reads `authMethod` to pick the direct-Anthropic branches (`claudeCli` /
-   * `apiKey`), and an explicit provider id is never direct Anthropic — the
-   * caller validates that before this is reached (`#1531`'s
-   * `assertProviderId`). Codex and provider-session ids still reject inside
-   * `buildProfile`, same as `buildProfileForPath`.
+   * Scheduled jobs pin registry ids, including the native Claude CLI login.
+   * The direct API key is excluded by assertProviderId. Codex and provider
+   * sessions still reject inside buildProfile.
    */
   async buildProfileForProvider(
     providerId: string,
@@ -666,7 +668,7 @@ export class WorkspaceProviderProfileResolver {
       snapshot.ANTHROPIC_AUTH_TOKEN = '';
       snapshot.ANTHROPIC_BASE_URL = '';
       profile = {
-        providerId: ANTHROPIC_DIRECT_PROVIDER_ID,
+        providerId: CLAUDE_CLI_PROVIDER_ID,
         authEnv: snapshot,
         model,
       };
@@ -700,7 +702,7 @@ export class WorkspaceProviderProfileResolver {
         snapshot.ANTHROPIC_AUTH_TOKEN = '';
         snapshot.ANTHROPIC_BASE_URL = '';
         profile = {
-          providerId: ANTHROPIC_DIRECT_PROVIDER_ID,
+          providerId: CLAUDE_CLI_PROVIDER_ID,
           authEnv: snapshot,
           model,
         };
@@ -925,6 +927,10 @@ export class WorkspaceProviderProfileResolver {
         return undefined;
       }
 
+      if (provider.nativeAuth === true) {
+        return this.buildNativeAnthropicProfile(requestedModel);
+      }
+
       if (provider.requiresProxy === true) {
         return await this.buildProxyProviderProfile(
           providerId,
@@ -985,7 +991,7 @@ export class WorkspaceProviderProfileResolver {
     snapshot.ANTHROPIC_BASE_URL = '';
     const model = this.resolveModel(requestedModel, snapshot);
     return {
-      providerId: ANTHROPIC_DIRECT_PROVIDER_ID,
+      providerId: CLAUDE_CLI_PROVIDER_ID,
       authEnv: snapshot,
       model,
     };

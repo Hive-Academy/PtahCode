@@ -1,5 +1,8 @@
 import {
-  ANTHROPIC_DIRECT_PROVIDER_ID,
+  CLAUDE_CLI_PROVIDER_ID,
+  isClaudeConnectionProviderId,
+} from './claude-connection-ids';
+import {
   isCustomProviderId,
   type AnthropicProviderId,
   type ProviderSessionProviderId,
@@ -61,7 +64,7 @@ const SDK_CELLS = {
   ollama: SDK_CELL,
   'ollama-cloud': SDK_CELL,
   'lm-studio': SDK_CELL,
-  'claude-cli': SDK_CELL,
+  [CLAUDE_CLI_PROVIDER_ID]: SDK_CELL,
   sakana: SDK_CELL,
   requesty: SDK_CELL,
   'opencode-zen': SDK_CELL,
@@ -205,13 +208,14 @@ export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
 };
 
 /**
- * The matrix, the eligibility facts and the pickers key Claude by its picker
- * id. The direct transport id (`anthropic`: API key, OAuth or CLI login) is
- * the same provider, so every cell or fact lookup maps it first.
+ * Both direct Claude connections share a matrix key. Older saved choices
+ * can also contain auth method names.
  */
 export function toBackgroundMatrixProviderId(providerId: string): string {
-  return providerId === ANTHROPIC_DIRECT_PROVIDER_ID || providerId === 'apiKey' || providerId === 'claudeCli'
-    ? 'claude-cli'
+  return isClaudeConnectionProviderId(providerId) ||
+    providerId === 'apiKey' ||
+    providerId === 'claudeCli'
+    ? CLAUDE_CLI_PROVIDER_ID
     : providerId;
 }
 

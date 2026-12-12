@@ -12,6 +12,7 @@ import {
   type AuthClearWorkspaceOverrideResult,
   type AuthGetScopeResult,
 } from '@ptah-extension/shared';
+import type { ConnectionCheckRecorder } from '../../utils/connection-check-recorder';
 import { resolveScopeFromKey } from '../setting-scope';
 
 export interface WorkspaceScopeMethodsDeps {
@@ -20,6 +21,7 @@ export interface WorkspaceScopeMethodsDeps {
   readonly sentryService: SentryService;
   readonly sdkAdapter: SdkAgentAdapter;
   readonly scopeResolver: WorkspaceScopeResolver;
+  readonly connectionChecks: ConnectionCheckRecorder;
   readonly invalidateAuthStatusCache: () => void;
 }
 
@@ -96,6 +98,9 @@ export class WorkspaceScopeMethods {
 
         const clearOverrides = async (): Promise<void> => {
           await scopeResolver.clearOverride('authMethod', true);
+          if (normalizeAuthMethod(scopeResolver.read<string>('authMethod', true)) !== authMethod) {
+            this.deps.connectionChecks.clearClaudeConnections();
+          }
           await scopeResolver.clearOverride('anthropicProviderId', true);
           await scopeResolver.clearOverride(
             `provider.${authKey}.selectedModel`,

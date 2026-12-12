@@ -1991,7 +1991,7 @@ function formatLanePolicyLines(
     switch (source) {
       case 'spawn': return 'Spawn request';
       case 'saved': return 'Saved default';
-      case 'parent-plan': return 'Parent plan cap';
+      case 'parent-plan': return 'Parent session level';
       default: return 'Built-in default';
     }
   };

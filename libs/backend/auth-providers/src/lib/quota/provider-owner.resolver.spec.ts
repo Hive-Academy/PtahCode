@@ -275,15 +275,15 @@ describe('ProviderOwnerResolver', () => {
       resetSharedAmbientEnvSeedForTests();
     });
 
-    it('reads the dedicated apiKey credential, not a provider-key slot', async () => {
+    it.each(['anthropic', 'claude-cli'])('uses the direct API credential for the %s key owner', async (providerId) => {
       delete process.env['ANTHROPIC_API_KEY'];
       resetSharedAmbientEnvSeedForTests();
       const { resolver, getProviderKey, getCredential } = harness({
         apiKeyCredential: SECRET,
       });
-      const stored = await resolver.ownerForProviderKey('anthropic');
+      const stored = await resolver.ownerForProviderKey(providerId);
       expect(getCredential).toHaveBeenCalledWith('apiKey');
-      expect(getProviderKey).not.toHaveBeenCalledWith('anthropic');
+      expect(getProviderKey).not.toHaveBeenCalledWith(providerId);
       expect(stored.identityKind).toBe('credential');
       expect(stored.key).toBe(credentialOwnerKey('anthropic', SECRET));
       expectRestorable(stored);
@@ -732,11 +732,12 @@ describe('ProviderOwnerResolver', () => {
       expectRestorable(owner);
     });
 
-    it('marks an unresolved Anthropic route without guessing account identity', async () => {
+    it.each(['anthropic', 'claude-cli'])('keeps the owner prefix for an unresolved %s route', async (providerId) => {
       const { resolver } = harness({
-        route: { providerId: 'anthropic', routeKind: 'unknown' },
+        route: { providerId, routeKind: 'unknown' },
       });
       const owner = await resolver.ownerForSession('s1');
+      expect(owner.key).toBe(unknownOwnerKey('anthropic', 'session:s1'));
       expect(resolver.detailsFor(owner)).toMatchObject({
         unknownReason: 'unresolved-route',
         nativeClaudeRoute: true,

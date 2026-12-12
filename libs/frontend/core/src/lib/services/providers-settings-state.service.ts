@@ -14,8 +14,8 @@ import {
   untracked,
 } from '@angular/core';
 import {
-  ANTHROPIC_DIRECT_PROVIDER_ID,
   SCOPED_SETTING_KEYS,
+  claudeConnectionProviderId,
   getAllAnthropicProviders,
   setCustomProviderEntries,
   type AuthCancelDraftVerificationParams,
@@ -157,9 +157,12 @@ function setupModelData(
     const provider = state.provider ?? '';
     const model = state.model ?? '';
     fallbackBaseline = { provider, model };
+    // Legacy auth-method spellings of a stored pin map to their connection
+    // ids: `apiKey` -> `anthropic` (direct API), `claudeCli` -> `claude-cli`
+    // (Claude CLI login). A bare `anthropic` pin stays as stored.
     committed = {
       provider: provider === 'apiKey' || provider === 'claudeCli'
-        ? ANTHROPIC_DIRECT_PROVIDER_ID
+        ? claudeConnectionProviderId(provider)
         : provider,
       model,
     };
@@ -670,6 +673,7 @@ export class ProvidersSettingsStateService {
           this.require('auth:getAuthStatus', {}),
         ]);
         const customIds = new Set(accepted.map((entry) => entry.id));
+        const codexKey = status.providers.find((row) => row.provider === 'codex');
         const entries = getAllAnthropicProviders();
         const savedSetupIds = new Set(
           await Promise.all(
@@ -709,6 +713,9 @@ export class ProvidersSettingsStateService {
               id: entry.id,
               name: entry.name,
               hasKey: host?.hasApiKey === true,
+              ...(entry.id === 'openai-codex' && !codexKey?.keyUnreadable
+                ? { signInMode: codexKey?.hasApiKey ? 'api-key' : 'chatgpt' }
+                : {}),
               ...hostKeyHint(host?.hasApiKey ? host.keyHint : undefined),
               // An unreadable key (M-6) is unknown, not absent: configured, with no hint and `hasKey` false.
               ...(host?.keyUnreadable === true ? { keyUnreadable: true } : {}),

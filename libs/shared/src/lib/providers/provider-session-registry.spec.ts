@@ -44,6 +44,7 @@ describe('provider-session registry lookups', () => {
     // Antigravity bills its CLI account, whose owners carry the profile id.
     expect(planOwnerProviderId('antigravity-cli')).toBe('antigravity');
     expect(planOwnerProviderId('openai-codex')).toBe('openai-codex');
+    expect(planOwnerProviderId('claude-cli')).toBe('anthropic');
     expect(planOwnerProviderId('anthropic')).toBe('anthropic');
     expect(planOwnerProviderId('grok-cli')).toBe('grok-cli');
   });

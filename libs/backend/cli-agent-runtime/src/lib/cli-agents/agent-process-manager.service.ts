@@ -1572,6 +1572,9 @@ export class AgentProcessManager {
       sdkHandle = await runSdk({
         laneToolGate: this.laneToolGateFor(agentId),
         ...options.accountReference,
+        ...(info.parentSessionId
+          ? { parentSessionId: info.parentSessionId }
+          : {}),
         // Claude adapter field (`ClaudeCliCommandOptions`); set for Claude only.
         ...(options.accountAdmission
           ? { accountAdmission: options.accountAdmission }
