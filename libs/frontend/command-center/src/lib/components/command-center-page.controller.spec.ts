@@ -17,6 +17,7 @@ import {
 } from '@ptah-extension/core';
 import { ChatStore } from '@ptah-extension/chat';
 import { CommandCenterStore } from '../model/command-center.store';
+import { CommandCenterVoiceService } from '../voice/command-center-voice.service';
 import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
 import { replyExcerpt } from '../voice/spoken-text';
 import {
@@ -81,7 +82,7 @@ describe('CommandCenterPageController', () => {
     }[]
   >([]);
   const handlePermissionResponse = jest.fn();
-  const voiceSessions = { activate: jest.fn(), deactivate: jest.fn() };
+  const voiceSessions = { registerControls: () => () => undefined, publishPresence: jest.fn(), activate: jest.fn(), deactivate: jest.fn() };
   const rpc = { call: jest.fn() };
   const theme = { isDarkMode: signal(true), toggleTheme: jest.fn() };
   const questionRequests = signal<
@@ -112,6 +113,7 @@ describe('CommandCenterPageController', () => {
     mute: jest.fn(),
     stop: jest.fn(async () => undefined),
   };
+  let service: CommandCenterVoiceService;
   let page: CommandCenterPageController;
   beforeEach(() => {
     jest.clearAllMocks();
@@ -147,6 +149,7 @@ describe('CommandCenterPageController', () => {
               return tab ? { tab, workspacePath: activeWorkspacePath() } : null;
             },
             visibleTabIds,
+            onTabClosed: () => () => undefined,
             registerVisibleTab,
             unregisterVisibleTab,
             commandCenterRecordWriteFailure: recordWriteFailure,
@@ -177,6 +180,7 @@ describe('CommandCenterPageController', () => {
         },
       ],
     });
+    service = TestBed.inject(CommandCenterVoiceService);
     page = TestBed.inject(CommandCenterPageController);
   });
 
@@ -186,6 +190,7 @@ describe('CommandCenterPageController', () => {
   });
 
   it('uses and releases the core coarse wall clock', () => {
+    TestBed.tick();
     expect(clock.acquire).toHaveBeenCalledWith('coarse');
     expect(clock.now).toHaveBeenCalledWith('coarse');
     expect(page.now()).toBe(1_000);
@@ -193,6 +198,18 @@ describe('CommandCenterPageController', () => {
     expect(page.now()).toBe(31_000);
     TestBed.resetTestingModule();
     expect(releaseClock).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases the clock and resets the baseline on inactive re-entry', () => {
+    const reset = jest.spyOn(service.voice, 'resetNarration');
+    TestBed.tick();
+    service.pageLeft();
+    TestBed.tick();
+    expect(releaseClock).toHaveBeenCalledTimes(1);
+    service.pageEntered();
+    TestBed.tick();
+    expect(clock.acquire).toHaveBeenCalledTimes(2);
+    expect(reset).toHaveBeenCalledTimes(1);
   });
 
   it('loads local provider models and download status on open', async () => {
@@ -744,21 +761,21 @@ describe('CommandCenterPageController', () => {
     expect(visibleTabIds().has('owned-tab')).toBe(false);
   });
 
-  it('exits voice transport on page teardown', async () => {
+  it('exits voice transport on explicit stop', async () => {
     const exit = jest.spyOn(page.voice, 'exit').mockResolvedValue(undefined);
-    await page.exit();
+    await service.endVoice();
     expect(exit).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['stopWork', 'exit'] as const)(
+  it.each(['stopWork', 'endVoice'] as const)(
     'clears armed turns on %s',
     async (action) => {
       page.voice['options'].onVoiceSend?.(1);
-      expect(page['armedTurns']).toHaveLength(1);
+      expect(service['armedTurns']).toHaveLength(1);
       jest.spyOn(page.voice, 'exit').mockResolvedValue(undefined);
-      await page[action]();
-      expect(page['armedTurns']).toHaveLength(0);
-      expect(page['voiceTurnToken']()).toBeNull();
+      await service[action]();
+      expect(service['armedTurns']).toHaveLength(0);
+      expect(service['voiceTurnToken']()).toBeNull();
     },
   );
 
@@ -766,9 +783,9 @@ describe('CommandCenterPageController', () => {
     page.voice['active'] = true;
     page.voice.armTypedTurn(1);
     page.voice.armTypedTurn(2);
-    expect(page['armedTurns']).toHaveLength(1);
+    expect(service['armedTurns']).toHaveLength(1);
     await page.stopWork();
-    expect(page['armedTurns']).toHaveLength(0);
+    expect(service['armedTurns']).toHaveLength(0);
     expect(page.voice['awaitingTurnToken']).toBeNull();
     expect(page.voice['queuedTurns']).toHaveLength(0);
   });
@@ -959,7 +976,7 @@ describe('CommandCenterPageController', () => {
     TestBed.tick();
     expect(abandon).toHaveBeenCalledTimes(1);
     expect(boundary).not.toHaveBeenCalled();
-    expect(page['armedTurns']).toHaveLength(0);
+    expect(service['armedTurns']).toHaveLength(0);
     expect(await page.sendCommand('Next turn')).toBe(true);
     lastTerminalPulseByTab.set(
       new Map([['root-tab', pulse(2, 'success', 'Next reply')]]),
@@ -1176,7 +1193,7 @@ describe('CommandCenterPageController', () => {
     expect(await pending).toBe(true);
     expect(
       page.voice['queuedTurns'][0]?.minPulseSeq ??
-        page['armedTurns'][0]?.minPulseSeq,
+        service['armedTurns'][0]?.minPulseSeq,
     ).toBe(0);
   });
 
@@ -1204,7 +1221,7 @@ describe('CommandCenterPageController', () => {
       TestBed.tick();
       jest.advanceTimersByTime(12_000);
       expect(abandon).toHaveBeenCalledWith(1, 'timed-out');
-      expect(page['armedTurns']).toHaveLength(0);
+      expect(service['armedTurns']).toHaveLength(0);
       lastTerminalPulseByTab.set(
         new Map([
           [
@@ -1274,13 +1291,16 @@ describe('CommandCenterPageController', () => {
 
   it('marks the root voice session only after capture starts and clears it on exit', async () => {
     page.store.setSession('root-tab', 'session', '/workspace');
-    jest.spyOn(page.voice, 'start').mockResolvedValue(true);
+    jest.spyOn(page.voice, 'start').mockImplementation(async () => {
+      page.voice['options'].onCaptureOpened?.();
+      return true;
+    });
     jest.spyOn(page.voice, 'exit').mockResolvedValue(undefined);
     expect(await page.startVoice()).toBe(true);
     expect(voiceSessions.activate).toHaveBeenCalledWith('root-tab');
     page.voice.toggleOutputMute();
     expect(voiceSessions.deactivate).not.toHaveBeenCalled();
-    await page.exit();
+    await service.endVoice();
     expect(voiceSessions.deactivate).toHaveBeenCalledWith('root-tab');
   });
 
@@ -1350,9 +1370,9 @@ describe('CommandCenterPageController', () => {
     it('refuses an unsupported question (no first question) with a page toast', async () => {
       questionRequests.set([{ ...question(), questions: [] }]);
       const answer = jest
-        .spyOn(page, 'answerOrdinaryQuestion')
+        .spyOn(service, 'answerOrdinaryQuestion')
         .mockReturnValue(false);
-      jest.spyOn(page, 'shownInput').mockReturnValue({
+      jest.spyOn(service, 'shownInput').mockReturnValue({
         id: 'question-1',
         kind: 'question',
         title: 'Branch',

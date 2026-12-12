@@ -1,0 +1,322 @@
+import { TestBed } from '@angular/core/testing';
+import { CommandCenterVoiceSessionService } from '@ptah-extension/chat-state';
+import { CommandCenterPageComponent } from '../components/command-center-page.component';
+import { CommandCenterProjectionSource } from '../components/command-center-projection.source';
+import { createHarness } from '../integration/integration-harness.testing';
+import { CommandCenterVoiceService } from './command-center-voice.service';
+import { PcmCapture } from './pcm-capture';
+
+describe('CommandCenterVoiceService', () => {
+  const create = URL.createObjectURL;
+  const revoke = URL.revokeObjectURL;
+  const clip = { audioBase64: 'AA==', mimeType: 'audio/wav' } as const;
+
+  beforeEach(() => {
+    jest.spyOn(PcmCapture.prototype, 'start').mockResolvedValue(undefined);
+    jest.spyOn(PcmCapture.prototype, 'stop').mockResolvedValue(undefined);
+    jest.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    jest.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
+    jest.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined);
+    URL.createObjectURL = jest.fn(() => 'blob:reply');
+    URL.revokeObjectURL = jest.fn();
+  });
+
+  afterEach(() => {
+    TestBed.resetTestingModule();
+    jest.restoreAllMocks();
+    URL.createObjectURL = create;
+    URL.revokeObjectURL = revoke;
+  });
+
+  async function prepare() {
+    const h = createHarness();
+    const page = h.fixture.componentInstance.page;
+    const service = TestBed.inject(CommandCenterVoiceService);
+    const port = TestBed.inject(CommandCenterVoiceSessionService);
+    h.rpc.call.mockImplementation(async (method) => ({
+      success: true,
+      data: {
+        ok: true,
+        config: {
+          sttProvider: 'local',
+          ttsProvider: 'local',
+          local: { sttDownloaded: true, ttsDownloaded: true },
+          elevenlabs: { apiKeyConfigured: false },
+        },
+        transcript: 'Check the build.',
+        ...(method === 'voice:synthesize' ? clip : {}),
+      },
+    }));
+    await page.open();
+    page.coordinator.chooseCurrentTab();
+    const tabId = page.store.markedTabId() ?? '';
+    TestBed.tick();
+    return { h, page, service, port, tabId };
+  }
+
+  async function start(mode: 'hands-free' | 'tap' | 'ptt' = 'hands-free') {
+    const { h, page, service, port, tabId } = await prepare();
+    await page.voice.setMicMode(mode);
+    const started = mode === 'ptt' ? page.voice.startPtt() : page.startVoice();
+    expect(await started).toBe(true);
+    expect(port.presence()).not.toBeNull();
+    TestBed.tick();
+    expect(port.presence()).toEqual({ state: 'listening', muted: false, micOpen: true });
+    expect(port.isActive(tabId)).toBe(true);
+
+    async function reply() {
+      h.pulses.set([{ tabId, seq: 1, classification: 'success', lastAssistantMessage: 'The build passed.' }]);
+      TestBed.tick();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      TestBed.tick();
+      expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
+      expect(port.presence()?.state).toBe('speaking');
+    }
+
+    function expectStopped() {
+      expect(page.store.micState()).toBe('idle');
+      expect(page.store.voiceActive()).toBe(false);
+      expect(port.presence()).toBeNull();
+      expect(port.isActive(tabId)).toBe(false);
+      expect(PcmCapture.prototype.stop).toHaveBeenCalledTimes(1);
+    }
+
+    return { ...h, service, port, page, tabId, reply, expectStopped };
+  }
+
+  it('preserves playback and the marked session across page destruction and re-entry', async () => {
+    const { fixture, page, service, port, tabId, reply } = await start();
+    const exit = jest.spyOn(service.voice, 'exit');
+    const open = jest.spyOn(page.coordinator, 'openStart');
+    await page.sendCommand('Check the build.');
+    await reply();
+    fixture.destroy();
+    expect(exit).not.toHaveBeenCalled();
+    expect(HTMLMediaElement.prototype.pause).not.toHaveBeenCalled();
+    const next = TestBed.createComponent(CommandCenterPageComponent);
+    next.detectChanges();
+    expect(next.componentInstance.page.voice).toBe(service.voice);
+    expect(page.store.markedTabId()).toBe(tabId);
+    expect(open).not.toHaveBeenCalled();
+    expect(port.presence()?.state).toBe('speaking');
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+    next.destroy();
+  });
+
+  it('speaks delegated work transitions while away and keeps the baseline on return', async () => {
+    const { fixture, service, projectionInput, rpc, page } = await start();
+    expect(page.projection).toBe(service.projection);
+    expect(page.now).toBe(service.now);
+    const reset = jest.spyOn(service.voice, 'resetNarration');
+    fixture.destroy();
+    const change = (state: 'running' | 'completed') => {
+      projectionInput.update((input) => ({
+        ...input,
+        children: [{
+          tabId: 'child-tab',
+          sessionId: 'child-session',
+          parentSessionId: input.rootSessionId,
+          state,
+          name: 'Implementation',
+        }],
+      }));
+      TestBed.tick();
+    };
+    change('running');
+    change('completed');
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(rpc.call).toHaveBeenCalledWith(
+      'voice:synthesize',
+      { text: 'Implementation completed.' },
+      expect.anything(),
+    );
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
+    const next = TestBed.createComponent(CommandCenterPageComponent);
+    next.detectChanges();
+    expect(reset).not.toHaveBeenCalled();
+    expect(next.componentInstance.page.projection().nodes[1]?.state).toBe('completed');
+    next.destroy();
+  });
+
+  it('stops computing the projection when voice and the page are both off', async () => {
+    const { fixture, service, projectionInput, page } = await start();
+    const input = TestBed.inject(CommandCenterProjectionSource).input;
+    fixture.destroy();
+    await service.endVoice();
+    TestBed.tick();
+    const nodes = page.store.nodes();
+    expect(nodes.length).toBeGreaterThan(0);
+    jest.mocked(input).mockClear();
+    projectionInput.update((value) => ({ ...value, rootSessionId: 'changed' }));
+    TestBed.tick();
+    expect(service.projection()).toEqual({ nodes: [], edges: [] });
+    expect(input).not.toHaveBeenCalled();
+    expect(page.store.nodes()).toBe(nodes);
+  });
+
+  it.each(['tap', 'ptt'] as const)(
+    'reports the open device during a %s send until transcription finishes',
+    async (mode) => {
+      const { page, port, rpc } = await start(mode);
+      let finishTranscription!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        finishTranscription = resolve;
+      });
+      rpc.call.mockImplementationOnce(async () => {
+        await pending;
+        return { success: true, data: { ok: true, transcript: 'Check the build.' } };
+      });
+      const transcription = page.voice['onClip'](clip);
+      const sending = page.voice.finishDraft();
+      TestBed.tick();
+      expect(page.store.micState()).toBe('sending');
+      expect(PcmCapture.prototype.stop).not.toHaveBeenCalled();
+      expect(port.presence()?.micOpen).toBe(true);
+
+      finishTranscription();
+      await transcription;
+      expect(await sending).toBe('sent');
+      TestBed.tick();
+      expect(PcmCapture.prototype.stop).toHaveBeenCalledTimes(1);
+      expect(port.presence()?.micOpen).toBe(false);
+    },
+  );
+
+  it('cancels a pending pointer hold on page destroy without losing the draft', async () => {
+    const { h, page, port } = await prepare();
+    await page.voice.setMicMode('ptt');
+    page.voice.editDraft('Keep this draft');
+    const pending = page.voice.startPtt();
+    expect(page.store.micState()).toBe('idle');
+    h.fixture.destroy();
+    expect(await pending).toBe(false);
+    expect(PcmCapture.prototype.start).not.toHaveBeenCalled();
+    expect(page.store.captureOpen()).toBe(false);
+    expect(page.store.draft().text).toBe('Keep this draft');
+    expect(port.presence()).toBeNull();
+  });
+
+  it('keeps an active flow toast on re-entry and clears it on an inactive visit', async () => {
+    const { fixture, page, service } = await start();
+    fixture.destroy();
+    page.store.setToast({ message: 'Check the workspace.', tone: 'error' });
+    service.pageEntered();
+    expect(page.store.toast()?.message).toBe('Check the workspace.');
+    service.pageLeft();
+    await service.endVoice();
+    page.store.setToast({ message: 'Open a workspace.', tone: 'error' });
+    service.pageEntered();
+    expect(page.store.toast()).toBeNull();
+  });
+
+  it('starts unmuted after repeated Stop, including playback of the next reply', async () => {
+    const { page, port, service, reply } = await start();
+    port.toggleMute();
+    expect(page.store.muted()).toBe(true);
+    port.stop();
+    await service.endVoice();
+    expect(page.store.muted()).toBe(false);
+    expect(await page.startVoice()).toBe(true);
+    expect(port.presence()?.muted).toBe(false);
+    await page.sendCommand('Check the build.');
+    await reply();
+  });
+
+  it('sends a transcript and speaks its turn reply while away', async () => {
+    const { fixture, service, sender, reply } = await start('tap');
+    fixture.destroy();
+    await service.voice['onClip'](clip);
+    expect(await service.voice.finishDraft()).toBe('sent');
+    expect(sender.send).toHaveBeenCalledWith('Check the build.', expect.anything());
+    await reply();
+  });
+
+  it('keeps the stream visible until Stop releases the device and playback', async () => {
+    const { fixture, service, tabService, port, tabId, reply, expectStopped } = await start();
+    expect(tabService.registerVisibleTab).toHaveBeenCalledTimes(2);
+    fixture.destroy();
+    expect(tabService.unregisterVisibleTab).toHaveBeenCalledTimes(1);
+    expect(tabService.visibleTabIds().has(tabId)).toBe(true);
+    await service.sendCommand('Check the build.');
+    await reply();
+    port.stop();
+    port.stop();
+    expectStopped();
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:reply');
+    expect(tabService.unregisterVisibleTab).toHaveBeenCalledTimes(2);
+    expect(tabService.visibleTabIds().has(tabId)).toBe(false);
+    expect(tabService.unregisterVisibleTab).toHaveBeenLastCalledWith(tabId);
+  });
+
+  it.each(['close', 'reset', 'forceClose'] as const)('ends voice only for the marked tab on %s', async (kind) => {
+    const { closed, tabId, service, expectStopped } = await start();
+    for (const listener of closed) listener({ tabId: 'other', kind, sessionId: null });
+    expect(service.active()).toBe(true);
+    for (const listener of closed) listener({ tabId, kind, sessionId: null });
+    expectStopped();
+  });
+
+  it('shows a safe toast and clears presence if exit rejects after release', async () => {
+    const { service, expectStopped, page } = await start();
+    const exit = service.voice.exit.bind(service.voice);
+    jest.spyOn(service.voice, 'exit').mockImplementationOnce(async () => {
+      await exit();
+      throw new Error('device shutdown failed');
+    });
+    await service.endVoice();
+    expectStopped();
+    expect(page.store.toast()?.message).toBe('Could not stop voice capture.');
+  });
+
+  it('ends voice when the marked tab changes', async () => {
+    const { page, expectStopped } = await start();
+    page.store.setSession('next', null, '/repo');
+    TestBed.tick();
+    expectStopped();
+  });
+
+  it('ends voice if the bound session changes within the same tab', async () => {
+    const { page, tabId, expectStopped } = await start();
+    page.store.setSession(tabId, 'different-session', '/repo');
+    TestBed.tick();
+    expectStopped();
+  });
+
+  it('announces a pending prompt while the page is gone', async () => {
+    const { fixture, questions, tabId, service } = await start();
+    fixture.destroy();
+    const prompt = jest.spyOn(service.voice, 'onPendingPrompt');
+    questions.set([{
+      id: 'question',
+      tabId,
+      questions: [{ question: 'Which branch?', header: 'Branch', options: [], multiSelect: false }],
+    }]);
+    TestBed.tick();
+    expect(prompt).toHaveBeenCalledTimes(1);
+  });
+
+  it('ends voice when the workspace changes while away', async () => {
+    const { fixture, tabService, expectStopped } = await start();
+    fixture.destroy();
+    tabService.activeWorkspacePath = '/next';
+    tabService.activeWorkspacePath$.set('/next');
+    TestBed.tick();
+    expectStopped();
+  });
+
+  it('mutes only the output and ends capture on pagehide', async () => {
+    const { port, expectStopped } = await start();
+    port.toggleMute();
+    TestBed.tick();
+    expect(port.presence()).toMatchObject({ muted: true, micOpen: true });
+    window.dispatchEvent(new Event('pagehide'));
+    expectStopped();
+  });
+
+  it('releases capture and listeners on root destroy', async () => {
+    const { closed, expectStopped } = await start();
+    TestBed.resetTestingModule();
+    expect(closed.size).toBe(0);
+    expectStopped();
+  });
+});

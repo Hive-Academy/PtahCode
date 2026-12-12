@@ -21,11 +21,8 @@ import {
   SessionStatsSummaryComponent,
 } from '@ptah-extension/chat-ui';
 import { AgentMonitorStore } from '@ptah-extension/chat-streaming';
-import {
-  CommandCenterStore,
-  type CommandMicMode,
-} from '../model/command-center.store';
-import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
+import type { CommandMicMode } from '../model/command-center.store';
+import { CommandCenterVoiceService } from '../voice/command-center-voice.service';
 import { CommandSceneComponent } from '../scene/command-scene.component';
 import { CommandOverlayComponent } from './command-overlay.component';
 import { CommandPendingInputComponent } from './command-pending-input.component';
@@ -39,7 +36,6 @@ import {
 import { CommandCenterHeaderComponent } from './command-center-header.component';
 import { CommandWorkListComponent } from './command-work-list.component';
 import { CommandCenterPageController } from './command-center-page.controller';
-import { CommandCenterProjectionSource } from './command-center-projection.source';
 import { CommandCenterStartComponent } from './command-center-start.component';
 import type { CommandChildStats } from './command-node-detail.component';
 import { CommandRailHeaderComponent } from './command-rail-header.component';
@@ -126,9 +122,6 @@ import {
     PtahStatePanelComponent,
   ],
   providers: [
-    CommandCenterStore,
-    CommandCenterSessionCoordinator,
-    CommandCenterProjectionSource,
     CommandCenterPageController,
     PanelResizeService,
   ],
@@ -642,7 +635,11 @@ export class CommandCenterPageComponent {
 
   public constructor() {
     const savedMode = this.appState?.commandCenterMicMode();
-    if (savedMode && savedMode !== this.page.store.micMode())
+    if (
+      !inject(CommandCenterVoiceService).active() &&
+      savedMode &&
+      savedMode !== this.page.store.micMode()
+    )
       void this.page.voice.setMicMode(savedMode);
     effect((onCleanup) => {
       const toast = this.page.store.toast();
@@ -662,7 +659,9 @@ export class CommandCenterPageComponent {
     this.destroyRef.onDestroy(() => {
       this.bandObserver?.disconnect();
       this.overlay()?.closeCard();
-      void this.page.exit();
+      this.abandonKeyHold();
+      if (this.page.store.micState() === 'ptt-held') this.page.voice.cancelDraft();
+      else void this.page.voice.releasePtt();
     });
     afterEveryRender(() => {
       this.observeStatsBand();

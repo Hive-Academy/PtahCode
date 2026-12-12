@@ -17,6 +17,15 @@ describe('CommandCenterStore', () => {
     store = TestBed.inject(CommandCenterStore);
   });
 
+  it('tracks session activity independently of microphone state', () => {
+    expect(store.voiceActive()).toBe(false);
+    store.setVoiceActive(true);
+    store.setMicState('idle');
+    expect(store.voiceActive()).toBe(true);
+    store.setVoiceActive(false);
+    expect(store.voiceActive()).toBe(false);
+  });
+
   afterEach(() => {
     jest.useRealTimers();
   });

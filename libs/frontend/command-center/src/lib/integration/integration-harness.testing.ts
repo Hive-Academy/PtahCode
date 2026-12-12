@@ -73,7 +73,13 @@ export function createHarness(
     () => new Map(pulses().map((pulse) => [pulse.tabId, pulse] as const)),
   );
   const visibleTabIds = signal<ReadonlySet<string>>(new Set());
+  const holds = new Map<string, number>();
+  const closed = new Set<Parameters<TabManagerService['onTabClosed']>[0]>();
   const tabService = {
+    onTabClosed(listener: Parameters<TabManagerService['onTabClosed']>[0]) {
+      closed.add(listener);
+      return () => closed.delete(listener);
+    },
     activeWorkspacePath: '/repo',
     activeWorkspacePath$: signal<string | null>('/repo'),
     tabs,
@@ -87,16 +93,16 @@ export function createHarness(
     markTabStreaming: jest.fn(),
     consumeFirstMessagePreamble: jest.fn(),
     appendUserMessageAndResetStreaming: jest.fn(),
-    registerVisibleTab: jest.fn((id: string) =>
-      visibleTabIds.update((set) => new Set(set).add(id)),
-    ),
-    unregisterVisibleTab: jest.fn((id: string) =>
-      visibleTabIds.update((set) => {
-        const next = new Set(set);
-        next.delete(id);
-        return next;
-      }),
-    ),
+    registerVisibleTab: jest.fn((id: string) => {
+      holds.set(id, (holds.get(id) ?? 0) + 1);
+      visibleTabIds.set(new Set(holds.keys()));
+    }),
+    unregisterVisibleTab: jest.fn((id: string) => {
+      const count = holds.get(id) ?? 0;
+      if (count > 1) holds.set(id, count - 1);
+      else holds.delete(id);
+      visibleTabIds.set(new Set(holds.keys()));
+    }),
     terminalTurnPulses: pulses,
     lastTerminalPulseByTab,
     backgroundTabsRevision: signal(0),
@@ -148,6 +154,10 @@ export function createHarness(
     imports: [CommandCenterPageComponent],
     providers: [
       CommandCenterSendLockService,
+      ...(options.realProjectionSource ? [] : [{
+        provide: CommandCenterProjectionSource,
+        useValue: { input: jest.fn(() => projectionInput()) },
+      }]),
       { provide: TabManagerService, useValue: tabService },
       { provide: CommandCenterRecordsService, useValue: records },
       { provide: ClaudeRpcService, useValue: rpc },
@@ -170,28 +180,17 @@ export function createHarness(
   TestBed.overrideComponent(CommandCenterPageComponent, {
     remove: {
       imports: [CommandSceneComponent, ...RAIL_STUB_OVERRIDE.remove],
-      providers: [
-        CommandCenterProjectionSource,
-      ],
     },
     add: {
       imports: [SceneStubComponent, ...RAIL_STUB_OVERRIDE.add],
-      providers: [
-        ...(options.realProjectionSource
-          ? [CommandCenterProjectionSource]
-          : [
-              {
-                provide: CommandCenterProjectionSource,
-                useValue: { input: jest.fn(() => projectionInput()) },
-              },
-            ]),
-      ],
     },
   });
   const fixture = TestBed.createComponent(CommandCenterPageComponent);
   fixture.detectChanges();
   return {
     fixture,
+    tabService,
+    closed,
     tabs,
     questions,
     sender,

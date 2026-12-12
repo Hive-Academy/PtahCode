@@ -47,8 +47,10 @@ export interface VoiceLoopOptions {
   ) => Promise<SubmitDraftResult>;
   readonly captureFactories?: CaptureFactories;
   readonly audioFactory?: AudioElementFactory;
-  /** Identifies an armed turn so a page can correlate its terminal event. */
+  /** Identifies an armed turn so the service can correlate its terminal event. */
   readonly onVoiceSend?: (turnToken: number, minPulseSeq?: number) => void;
+  /** Publish the first presence synchronously, including push-to-talk starts. */
+  readonly onCaptureOpened?: () => void;
   readonly onTurnsAbandoned?: () => void;
   /** Optional echo rejection override; browser AEC plus playback-mode VAD handles the default. */
   readonly isIndependentSpeech?: (samples: Float32Array) => boolean;
@@ -89,7 +91,7 @@ function slotKey(id: ClipSlotId): string {
   return `${id.generation}:${id.seq}`;
 }
 
-/** Voice transport for a single Command Center page lifetime. */
+/** Voice transport for the marked Command Center session across page visits. */
 export class CommandVoiceLoop {
   private readonly vad = new EnergyVad();
   private readonly narrator = new StatusNarrator();
@@ -356,6 +358,10 @@ export class CommandVoiceLoop {
     this.enqueueSpoken(this.lastReply, this.nextGroup('reply:retry'));
   }
 
+  public resetNarration(): void {
+    this.narrator.clear();
+  }
+
   public onProjection(root: string): void {
     this.narrator.observe(root, this.store.nodes());
     const updates = this.narrator.drain();
@@ -373,7 +379,7 @@ export class CommandVoiceLoop {
 
   // ----------------------------------------------------------------- turns
 
-  /** The controller arms a turn for every accepted send. */
+  /** The voice service arms a turn for every accepted send. */
   public armTypedTurn(minPulseSeq?: number): void {
     const origin = this.pendingSendOrigin;
     this.pendingSendOrigin = null;
@@ -392,7 +398,7 @@ export class CommandVoiceLoop {
     this.options.onVoiceSend?.(this.awaitingTurnToken, turn.minPulseSeq);
   }
 
-  /** Called by the page after the assistant stream and its tool calls settle. */
+  /** Called after the assistant stream and its tool calls settle. */
   public onTurnBoundary(assistantText: string, turnToken: number): void {
     if (
       !this.active ||
@@ -503,10 +509,12 @@ export class CommandVoiceLoop {
       return false;
     }
     this.capture = capture;
+    this.store.setCaptureOpen(true);
     this.store.setVoiceError(null);
     this.store.setSendError(null);
     if (!this.active) {
       this.active = true;
+      this.store.setVoiceActive(true);
       this.firstReplyAfterStart = true;
     }
     this.coordinator.startVoice();
@@ -522,6 +530,7 @@ export class CommandVoiceLoop {
           : 'hands-free-listening',
     );
     this.updateCaptureHold();
+    this.options.onCaptureOpened?.();
     return true;
   }
 
@@ -563,6 +572,7 @@ export class CommandVoiceLoop {
     this.captureEpoch++;
     const capture = this.capture;
     this.capture = null;
+    this.store.setCaptureOpen(false);
     this.utteranceOpen = false;
     this.clipPending = false;
     this.speechDetected = false;
@@ -988,6 +998,7 @@ export class CommandVoiceLoop {
 
   public async exit(): Promise<void> {
     this.active = false;
+    this.store.setVoiceActive(false);
     this.options.onTurnsAbandoned?.();
     this.resetTurnState();
     this.completion = null;
@@ -998,6 +1009,7 @@ export class CommandVoiceLoop {
     this.pttPressedAt = null;
     this.publishDraft();
     this.playback.clear();
+    if (this.outputMuted) this.toggleOutputMute();
     this.narrator.clear();
     this.cutCaption();
     const released = this.releaseDevice();

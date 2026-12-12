@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { ArtifactStore, DisplayDockState, PanelResizeService, ResizeHandleComponent } from '@ptah-extension/chat';
 import { MODEL_REFRESH_CONTROL, TabManagerService } from '@ptah-extension/chat-state';
 import { sessionContextCue } from '@ptah-extension/chat-ui';
-import { SURFACE_ACTIVE, VSCodeService } from '@ptah-extension/core';
+import { CommandCenterVoiceService } from '../voice/command-center-voice.service';
+import { AppStateManager, SURFACE_ACTIVE, VSCodeService } from '@ptah-extension/core';
 import type { ArtifactRecord, SessionStatsEntry } from '@ptah-extension/shared';
 import {
   CommandCenterStore,
@@ -168,7 +169,6 @@ describe('CommandCenterPageComponent', () => {
       },
     },
     open: jest.fn(async (): Promise<string | null> => 'root-tab'),
-    exit: jest.fn(async () => undefined),
     answerOrdinaryQuestion: jest.fn(),
     answerPermission: jest.fn(),
     startVoice: jest.fn(),
@@ -177,6 +177,7 @@ describe('CommandCenterPageComponent', () => {
     liveDurationMs: signal<number | null>(null),
     shownInput: signal<{ kind: 'question' | 'approval' } | null>(null),
     voice: {
+      exit: jest.fn(),
       finishDraft: jest.fn(async (): Promise<string | null> => 'sent'),
       cancelDraft: jest.fn(),
       editDraft: jest.fn(),
@@ -214,6 +215,7 @@ describe('CommandCenterPageComponent', () => {
     now.set(1_000);
     store.setPendingInput(null);
     store.setVoiceError(null);
+    store.setVoiceActive(false);
     store.setMicMode('tap');
     store.setMicState('idle');
     store.setSendError(null);
@@ -232,6 +234,7 @@ describe('CommandCenterPageComponent', () => {
     TestBed.configureTestingModule({
       imports: [CommandCenterPageComponent],
       providers: [
+        { provide: CommandCenterVoiceService, useValue: { active: store.voiceActive } },
         {
           provide: TabManagerService,
           useValue: { commandCenterRecordWriteFailure: recordWriteFailure },
@@ -243,7 +246,7 @@ describe('CommandCenterPageComponent', () => {
     TestBed.overrideComponent(CommandCenterPageComponent, {
       remove: {
         imports: [CommandSceneComponent, ...RAIL_STUB_OVERRIDE.remove],
-        providers: [CommandCenterPageController, CommandCenterStore],
+        providers: [CommandCenterPageController],
       },
       add: {
         imports: [SceneStubComponent, ...RAIL_STUB_OVERRIDE.add],
@@ -253,6 +256,23 @@ describe('CommandCenterPageComponent', () => {
         ],
       },
     });
+  });
+
+  it('keeps the current mic mode on active re-entry', () => {
+    TestBed.overrideProvider(AppStateManager, {
+      useValue: { commandCenterMicMode: () => 'hands-free' },
+    });
+    store.setVoiceActive(true);
+    const fixture = TestBed.createComponent(CommandCenterPageComponent);
+    expect(controller.voice.setMicMode).not.toHaveBeenCalled();
+    fixture.destroy();
+  });
+
+  it('cancels an outstanding pointer talk hold when the page leaves', () => {
+    const fixture = TestBed.createComponent(CommandCenterPageComponent);
+    store.setMicState('ptt-held');
+    fixture.destroy();
+    expect(controller.voice.cancelDraft).toHaveBeenCalledTimes(1);
   });
 
   it('shows verified context from the marked root tab only', () => {
@@ -952,8 +972,10 @@ describe('CommandCenterPageComponent', () => {
       notify?.([{
         target: band,
         borderBoxSize: [{ blockSize: 144, inlineSize: 300 }],
-        contentRect: { height: 111 },
-      } as ResizeObserverEntry], {} as ResizeObserver);
+        contentRect: new DOMRect(0, 0, 300, 111),
+        contentBoxSize: [],
+        devicePixelContentBoxSize: [],
+      }], {} as ResizeObserver);
       fixture.detectChanges();
       expect(scene.reservedTop()).toBe(144);
       fixture.destroy();
@@ -995,8 +1017,10 @@ describe('CommandCenterPageComponent', () => {
       notify?.([{
         target: firstBand,
         borderBoxSize: [{ blockSize: 144, inlineSize: 300 }],
-        contentRect: { height: 111 },
-      } as ResizeObserverEntry], {} as ResizeObserver);
+        contentRect: new DOMRect(0, 0, 300, 111),
+        contentBoxSize: [],
+        devicePixelContentBoxSize: [],
+      }], {} as ResizeObserver);
       fixture.detectChanges();
       expect(fixture.componentInstance.statsBandHeight()).toBe(144);
       store.setSession(null, null, '/workspace');
@@ -1013,8 +1037,10 @@ describe('CommandCenterPageComponent', () => {
       notify?.([{
         target: nextBand,
         borderBoxSize: [{ blockSize: 72, inlineSize: 300 }],
-        contentRect: { height: 39 },
-      } as ResizeObserverEntry], {} as ResizeObserver);
+        contentRect: new DOMRect(0, 0, 300, 39),
+        contentBoxSize: [],
+        devicePixelContentBoxSize: [],
+      }], {} as ResizeObserver);
       fixture.detectChanges();
       const scene = fixture.debugElement.query(By.directive(SceneStubComponent)).componentInstance as SceneStubComponent;
       expect(scene.reservedTop()).toBe(72);
@@ -1350,7 +1376,7 @@ describe('CommandCenterPageComponent', () => {
     store.setPendingInput(null);
   });
 
-  it('exits on destroy and leaves no overlay card or pending timer', () => {
+  it('preserves voice on destroy and leaves no overlay card or pending timer', () => {
     jest.useFakeTimers();
     try {
       const fixture = TestBed.createComponent(CommandCenterPageComponent);
@@ -1363,7 +1389,7 @@ describe('CommandCenterPageComponent', () => {
       expect(overlay.pinnedNodeId()).toBe('root:session');
       const timersBeforeDestroy = jest.getTimerCount();
       fixture.destroy();
-      expect(controller.exit).toHaveBeenCalledTimes(1);
+      expect(controller.voice.exit).not.toHaveBeenCalled();
       expect(overlay.pinnedNodeId()).toBeNull();
       expect(overlay.activeNodeId()).toBeNull();
       expect(jest.getTimerCount()).toBeLessThanOrEqual(timersBeforeDestroy);

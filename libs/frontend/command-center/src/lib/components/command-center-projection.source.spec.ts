@@ -45,7 +45,6 @@ describe('CommandCenterProjectionSource', () => {
     });
     TestBed.configureTestingModule({
       providers: [
-        CommandCenterProjectionSource,
         { provide: TabManagerService, useValue: tabs },
         { provide: ChatStore, useValue: chat },
         { provide: AgentMonitorStore, useValue: monitor },
@@ -228,7 +227,6 @@ describe('CommandCenterProjectionSource', () => {
       });
       TestBed.configureTestingModule({
         providers: [
-          CommandCenterProjectionSource,
           { provide: TabManagerService, useValue: tabs },
           { provide: ChatStore, useValue: chat },
           { provide: AgentMonitorStore, useValue: monitor },
@@ -343,7 +341,6 @@ describe('CommandCenterProjectionSource', () => {
     });
     TestBed.configureTestingModule({
       providers: [
-        CommandCenterProjectionSource,
         { provide: TabManagerService, useValue: tabs },
         { provide: ChatStore, useValue: chat },
         { provide: AgentMonitorStore, useValue: monitor },
@@ -441,7 +438,6 @@ describe('CommandCenterProjectionSource', () => {
     });
     TestBed.configureTestingModule({
       providers: [
-        CommandCenterProjectionSource,
         { provide: TabManagerService, useValue: tabs },
         { provide: ChatStore, useValue: chat },
         { provide: AgentMonitorStore, useValue: monitor },
