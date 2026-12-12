@@ -8,8 +8,9 @@
  */
 
 import { injectable, inject } from 'tsyringe';
+import { ChildTabCloseCoordinator, MAX_CHILD_TAB_RESULTS } from './child-tab-close-coordinator';
 import { SessionHandoffCloser } from './session-handoff-closer';
-import { claudeProjectDir, HANDOFF_CLOSE_BLOCKER_CODES, type HandoffCloseBlockerCode } from '@ptah-extension/shared';
+import { claudeProjectDir, CHILD_TAB_CLOSE_SKIP_REASONS, HANDOFF_CLOSE_BLOCKER_CODES, type HandoffCloseBlockerCode } from '@ptah-extension/shared';
 import { ChatResumeParamsSchema } from './chat-rpc.schema';
 import {
   Logger,
@@ -295,6 +296,7 @@ export class SessionRpcHandlers {
     'session:rewindFiles',
     'session:status',
     'session:handoffCloseResult',
+    'session:childTabsCloseResult',
   ] as const satisfies readonly RpcMethodName[];
 
   private readonly reportedCorruptSessionIds = new Set<string>();
@@ -393,6 +395,8 @@ export class SessionRpcHandlers {
      */
     @inject(TASK_SPECS_TOKENS.TASK_LINK_RESOLVER, { isOptional: true })
     private readonly taskLinkResolver: TaskLinkResolver | null = null,
+    @inject(ChildTabCloseCoordinator, { isOptional: true })
+    private readonly childTabCloser: ChildTabCloseCoordinator | null = null,
   ) {
     this.messageCounter = new SessionMessageCounter(jsonlReader, logger);
   }
@@ -550,6 +554,27 @@ export class SessionRpcHandlers {
       },
     );
 
+    const tabId = z.string().min(1);
+    const closeResult = z.object({
+      requestId: z.string().uuid(),
+      results: z.array(z.union([
+        z.object({ tabId, outcome: z.enum(['closed', 'not-open']) }).strict(),
+        z.object({
+          tabId,
+          outcome: z.literal('skipped'),
+          reason: z.enum(CHILD_TAB_CLOSE_SKIP_REASONS),
+        }).strict(),
+      ])).max(MAX_CHILD_TAB_RESULTS),
+    }).strict();
+    this.rpcHandler.registerMethod<z.infer<typeof closeResult>, { accepted: boolean }>(
+      'session:childTabsCloseResult', async (params) => {
+        const parsed = closeResult.safeParse(params);
+        if (!parsed.success) throw new RpcUserError('Invalid session:childTabsCloseResult params', 'INVALID_PARAMS');
+        const { requestId, results } = parsed.data;
+        return { accepted: this.childTabCloser?.complete(requestId, results) ?? false };
+      },
+    );
+
     this.logger.debug('Session RPC handlers registered', {
       methods: [
         'session:list',
@@ -564,6 +589,7 @@ export class SessionRpcHandlers {
         'session:rewindFiles',
         'session:status',
         'session:handoffCloseResult',
+        'session:childTabsCloseResult',
       ],
     });
   }
