@@ -12,6 +12,53 @@ describe('AttentionPermissionActionsComponent', () => {
     actionable: true, soundEligible: false,
   };
 
+  it.each([false, true])('keeps every control pointer-operable when tabbable is %s', (tabbable) => {
+    TestBed.configureTestingModule({ imports: [AttentionPermissionActionsComponent] });
+    const fixture = TestBed.createComponent(AttentionPermissionActionsComponent);
+    fixture.componentRef.setInput('item', item);
+    // Leave the default in place for other hosts.
+    if (!tabbable) fixture.componentRef.setInput('tabbable', false);
+    const selected = jest.fn();
+    fixture.componentInstance.selected.subscribe(selected);
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    const button = (label: string) => [...host.querySelectorAll('button')]
+      .find((control) => control.textContent?.trim() === label);
+    const click = (label: string) => {
+      const control = button(label);
+      if (!control) throw new Error(`Missing action: ${label}`);
+      control.click();
+      fixture.detectChanges();
+    };
+    const openEditor = () => {
+      click('More');
+      click('Deny with message');
+    };
+
+    click('Allow');
+    openEditor();
+    click('More');
+    const controls = [...host.querySelectorAll('button, input')];
+    expect(controls.map((control) => control.textContent?.trim() || control.tagName))
+      .toEqual(['Allow', 'Deny', 'More', 'Always allow', 'Deny with message', 'INPUT', 'Send denial', 'Cancel']);
+    for (const control of controls) {
+      expect((control as HTMLElement).tabIndex).toBe(tabbable ? 0 : -1);
+    }
+    click('Always allow');
+    click('Cancel');
+    expect(host.querySelector('form')).toBeNull();
+    openEditor();
+    const field = host.querySelector('input');
+    if (!field) throw new Error('Missing denial reason field');
+    field.value = 'Please narrow the command';
+    click('Send denial');
+    expect(selected.mock.calls).toEqual([
+      [{ actionId: 'allow' }],
+      [{ actionId: 'always_allow' }],
+      [{ actionId: 'deny_with_message', reason: 'Please narrow the command' }],
+    ]);
+  });
+
   it('shows safe input text and sends an entered denial reason', () => {
     TestBed.configureTestingModule({ imports: [AttentionPermissionActionsComponent] });
     const fixture = TestBed.createComponent(AttentionPermissionActionsComponent);

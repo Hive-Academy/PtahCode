@@ -675,8 +675,10 @@ test('records Electron navigation and session motion S1-S8', async ({ ui, electr
     await page.keyboard.press('Enter');
   });
   await nav('Chat').click();
-  await cards().first().locator('.rc-select').focus();
-  expect(await cards().first().locator('.rc-select').evaluate((el) => el === document.activeElement), 'S7 focus precondition').toBe(true);
+  // The session rail is a tree: the row (treeitem) owns keyboard focus.
+  const firstRow = page.locator('ptah-canvas-rail-board:visible ptah-canvas-rail [role="treeitem"]').first();
+  await firstRow.focus();
+  expect(await firstRow.evaluate((el) => el === document.activeElement), 'S7 focus precondition').toBe(true);
   await measure('S7', 'focus-restoration', async () => {
     await nav('Tasks').click();
   });

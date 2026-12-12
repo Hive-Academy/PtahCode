@@ -179,7 +179,7 @@ async function rpc(bridge: RpcBridge, method: string, params: Record<string, unk
 
 async function openClaudeTab(page: Page, ui: UiDriver): Promise<Locator> {
   await ui.goto('chat');
-  const cards = page.locator('li[ptah-canvas-rail-card][data-tab-id]');
+  const cards = page.locator('[ptah-canvas-rail-card][data-tab-id]');
   const ids = () => cards.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-tab-id')));
   const before = await ids();
   await (await visibleNewSessionTrigger(page)).click();
@@ -187,7 +187,7 @@ async function openClaudeTab(page: Page, ui: UiDriver): Promise<Locator> {
   await expect.poll(() => cards.count()).toBeGreaterThan(before.length);
   const id = (await ids()).find((value) => value && !before.includes(value));
   if (!id) throw new Error('New Claude canvas tab did not appear');
-  await page.locator(`li[ptah-canvas-rail-card][data-tab-id="${id}"]`).click();
+  await page.locator(`[ptah-canvas-rail-card][data-tab-id="${id}"]`).click();
   const pane = page.locator('ptah-canvas-rail-board:visible [data-testid="rail-pane-container"] > [data-pane-side]:visible').first();
   await expect(pane.locator(composer)).toBeVisible();
   return pane;

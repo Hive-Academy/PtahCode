@@ -6,6 +6,7 @@ import {
   COMPACT_RAIL_CARD_HEIGHT,
   type CompactLaneSummary,
   type CompactPermissionCallout,
+  type CompactRailRelation,
 } from './compact-lane.types';
 import type { CompactSessionSummary } from './compact-session-summary';
 
@@ -54,6 +55,23 @@ const permission = (requestId: string): CompactPermissionCallout => ({
   tabId: 'tab',
   text: 'Run command',
 });
+const treeParent: CompactRailRelation = {
+  level: 1,
+  total: 6,
+  totalRunning: 3,
+  board: {
+    boardCount: 4,
+    rollup: [
+      { state: 'needs', count: 1 },
+      { state: 'running', count: 2 },
+      { state: 'done', count: 1 },
+    ],
+    offBoard: 2,
+    hiddenAttention: 0,
+  },
+  missingParentLabel: null,
+  parentTitle: null,
+};
 
 /** Hover may repaint, never resize: these properties cannot move layout. */
 const PAINT_ONLY = ['background-color', 'border-color', 'box-shadow', 'color'];
@@ -584,6 +602,25 @@ describe(CompactRailCardComponent.name, () => {
       expect(height).toBe(`${COMPACT_RAIL_CARD_HEIGHT[density]}px`);
     },
   );
+
+  it('repairs focus to the owning treeitem when a callout is replaced', () => {
+    const f = render();
+    const host = f.nativeElement as HTMLElement;
+    const row = document.createElement('div');
+    row.setAttribute('role', 'treeitem');
+    row.tabIndex = -1;
+    host.before(row);
+    row.append(host);
+    f.componentRef.setInput('relation', treeParent);
+    f.componentRef.setInput('nameId', 'rail-name');
+    f.componentRef.setInput('callout', permission('before'));
+    f.detectChanges();
+    button(host, 'Allow')?.focus();
+    expect(document.activeElement).toBe(button(host, 'Allow'));
+    f.componentRef.setInput('callout', permission('after'));
+    f.detectChanges();
+    expect(document.activeElement).toBe(row);
+  });
 });
 
 describe('CompactRailCardComponent parent and child marker', () => {
@@ -629,5 +666,91 @@ describe('CompactRailCardComponent parent and child marker', () => {
     expect(
       (fixture.nativeElement as HTMLElement).classList.contains('rc-related'),
     ).toBe(true);
+  });
+
+  it.each(['comfortable', 'dense'] as const)(
+    'keeps the board roll-up, orphan glyph and original height in %s',
+    (density) => {
+      const host = mount({
+        relation: { ...treeParent, missingParentLabel: 'Release prep' },
+        nameId: 'worker-name',
+        density,
+        focused: true,
+        childOf: 'Legacy',
+        childCount: 99,
+        childRunning: 99,
+      });
+      const slot = host.querySelector('[data-testid="rail-relation"]');
+      expect(slot?.parentElement).toBe(host.querySelector('.rc-body')?.children[1]);
+      expect(slot?.querySelector('b')?.textContent).toBe('4');
+      expect(slot?.textContent).toContain('1 need input');
+      expect(slot?.textContent).toContain('2 running');
+      expect(slot?.textContent).toContain('+2 off board');
+      expect(slot?.getAttribute('title')).toBe('4 · 1 need input · 2 running · 1 done · +2 off board');
+      expect(host.querySelector('[data-testid="rail-child-glyph"]')?.getAttribute('title')).toBe('Child of Release prep');
+      const pill = host.querySelector('[data-testid="rail-child-count"]');
+      expect(pill?.textContent).toBe('⑂ 6');
+      expect(pill?.getAttribute('title')).toBe('6 child sessions (3 running)');
+      expect(host.querySelector('#worker-name[hidden]')?.textContent).toContain(', parent: Release prep');
+      expect(host.querySelector('.rc-select, [aria-current]')).toBeNull();
+      expect(host.textContent).not.toContain('Legacy');
+      expect(host.style.height).toBe(`${COMPACT_RAIL_CARD_HEIGHT[density]}px`);
+    },
+  );
+
+  it('keeps the total and running tooltip once all children are off board', () => {
+    const host = mount({ relation: { ...treeParent, board: null }, nameId: 'worker-name' });
+    const pill = host.querySelector('[data-testid="rail-child-count"]');
+    expect(pill?.textContent).toBe('⑂ 6');
+    expect(pill?.getAttribute('title')).toBe('6 child sessions (3 running)');
+    expect(host.querySelector('[data-testid="rail-relation"]')).toBeNull();
+    expect(host.querySelector('#worker-name')?.textContent).toContain('6 child sessions (3 running)');
+  });
+
+  it('keeps the child badge and omits the orphan glyph for an in-tree child', () => {
+    const host = mount({
+      relation: {
+        level: 2, total: 0, totalRunning: 0, board: null,
+        missingParentLabel: null, parentTitle: 'Coordinator',
+      } satisfies CompactRailRelation,
+      nameId: 'worker-name',
+      state: 'needs',
+    });
+    expect(host.querySelector('.rc-title .rc-pill')?.textContent).toBe('Needs input');
+    expect(host.getAttribute('data-state')).toBe('needs');
+    expect(host.querySelector('[data-testid="rail-child-glyph"], [data-testid="rail-child-count"]')).toBeNull();
+  });
+
+  it('uses compact relation text in a dense callout and preserves the action controls', () => {
+    const host = mount({
+      relation: treeParent, nameId: 'worker-name', density: 'dense',
+      callout: permission('p1'), innerTabbable: true,
+    });
+    const callout = host.querySelector('.rc-callout');
+    const slot = callout?.querySelector('.rc-relation-compact');
+    expect(slot?.textContent?.replace(/\s+/g, ' ').trim()).toBe('4 · ●1 need +3');
+    expect(slot?.getAttribute('title')).toBe('4 · 1 need input · 2 running · 1 done · +2 off board');
+    expect(callout?.querySelector('.rc-callout-message')?.textContent?.trim()).toBe('Run command');
+    expect([...callout?.querySelectorAll('button') ?? []].map((control) => [
+      control.textContent?.trim(), control.tabIndex,
+    ])).toEqual([['Allow', 0], ['Deny', 0], ['Open', 0]]);
+    expect(cssRules().find(({ selector }) => selector === '.rc-relation-compact')?.declarations)
+      .toContainEqual(['max-width', '88px']);
+    expect(cssRules().find(({ selector }) => selector.endsWith(' .rc-callout-message'))?.declarations)
+      .toContainEqual(['flex', '1 1 0']);
+  });
+
+  it('shows the orphan hint on line two and uses base-content for active small text', () => {
+    const host = mount({
+      relation: { ...treeParent, total: 0, totalRunning: 0, board: null, missingParentLabel: 'Release prep' },
+      nameId: 'worker-name', density: 'dense', focused: true,
+    });
+    const slot = host.querySelector('[data-testid="rail-relation"]');
+    expect(slot?.textContent?.trim()).toBe('↳ parent: Release prep');
+    expect(slot?.getAttribute('title')).toBe('Child of Release prep');
+    expect(host.classList).toContain('rc-focused');
+    const activeText = cssRules().find(({ selector }) => selector.includes('.rc-tree.rc-focused) .rc-meta-muted'));
+    expect(activeText?.selector).toContain('.rc-tree.rc-focused) .rc-child-glyph');
+    expect(activeText?.declarations).toContainEqual(['color', 'oklch(var(--bc))']);
   });
 });

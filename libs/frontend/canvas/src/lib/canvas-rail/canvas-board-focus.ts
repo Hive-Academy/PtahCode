@@ -1,5 +1,5 @@
 import { afterNextRender, type Injector } from '@angular/core';
-import { focusRailSelectButton } from './canvas-rail-keyboard';
+import { focusRailRow } from './canvas-rail-keyboard';
 
 /** Renders to wait for a deferred or re-rendered target before giving up. */
 const MAX_RENDERS = 5;
@@ -14,15 +14,15 @@ function focusLost(doc: Document): boolean {
 function railCard(board: HTMLElement, tabId: string | null): HTMLElement | undefined {
   if (!tabId) return undefined;
   return [...board.querySelectorAll<HTMLElement>('[data-rail-card]')].find(
-    (card) => card.dataset['tabId'] === tabId,
+    (card) => card.dataset['tabId'] === tabId && !card.closest('[hidden]'),
   );
 }
 
 /**
  * The control that takes focus after a pane's own controls went away: the
  * pane's `⋯` while the split is still shown, otherwise the surviving
- * session's card `Session actions` button in the Sessions rail (or the card's
- * select button), then the sidebar's expand or collapse button.
+ * session's card `Session actions` button or treeitem, then the sidebar's
+ * expand or collapse button.
  */
 export function survivingSessionControl(
   board: HTMLElement,
@@ -36,6 +36,7 @@ export function survivingSessionControl(
   const card = railCard(board, survivorId);
   const control =
     card?.querySelector<HTMLElement>('.rail-actions-trigger') ??
+    card?.closest<HTMLElement>('[data-rail-row-id]') ??
     card?.querySelector<HTMLElement>('.rc-select, .rail-collapsed');
   return (
     control ??
@@ -72,9 +73,8 @@ export function restoreBoardFocus(
 
 /**
  * After a session closed from its card menu, lost focus moves to the
- * neighbouring card's select button, so the keyboard stays in the Sessions rail.
- * With no neighbour left (the last session closed) it moves to the empty
- * board's New session button, else the Sessions footer's New session button.
+ * neighbouring treeitem, then to the first folded group toggle if needed.
+ * The empty-board and footer New session buttons are the final fallbacks.
  */
 export function focusNeighbourCard(
   board: HTMLElement,
@@ -85,9 +85,11 @@ export function focusNeighbourCard(
     () => {
       if (!focusLost(board.ownerDocument)) return;
       const card = railCard(board, neighbourId);
-      if (card) focusRailSelectButton(card);
+      if (card) focusRailRow(card);
       else
         (
+          [...board.querySelectorAll<HTMLElement>('[data-rail-group-toggle][aria-expanded="false"]')]
+            .find((toggle) => !toggle.closest('[hidden]')) ??
           board.querySelector<HTMLElement>('[data-testid="canvas-hero-new-session"]') ??
           board.querySelector<HTMLElement>('[data-testid="canvas-footer-new-session"]')
         )?.focus();
