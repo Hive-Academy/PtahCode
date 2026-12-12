@@ -92,6 +92,7 @@ const NON_PERSISTED_TAB_KEYS: ReadonlySet<string> = new Set([
   'streamingState',
   'attachedBinding',
   'commandCenterRoleUnenforced',
+  'commandCenterRolePending',
   'lastTurnStateRevision',
   'lastTurnStateSessionId',
   'liveBudgetStage',
@@ -132,6 +133,7 @@ export function projectTabForPersist(tab: TabState): TabState {
     streamingState: null,
     attachedBinding: null,
     commandCenterRoleUnenforced: undefined,
+    commandCenterRolePending: undefined,
     lastTurnStateRevision: undefined,
     lastTurnStateSessionId: undefined,
     // A live budget stage belongs to the turn that produced it.
@@ -407,6 +409,7 @@ export function sanitizeRestoredTab(tab: TabState): TabState {
     // never attached. Clear so a stale flag can't leave it read-only.
     attachedBinding: null,
     commandCenterRoleUnenforced: undefined,
+    commandCenterRolePending: undefined,
     // The backend revision counter belongs to the old process too; the
     // reconciler's first `turn_state` must never be dropped as a replay.
     lastTurnStateRevision: undefined,

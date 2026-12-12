@@ -2,6 +2,7 @@
     <ptah-command-center-header
       [sessionId]="page.selectedSessionId()"
       [handsOn]="commandTab()?.commandCenterHandsOn === true"
+      [rolePending]="commandTab()?.commandCenterRolePending === true"
       [roleUnenforced]="commandTab()?.commandCenterRoleUnenforced === true"
       [handsOnDisabled]="handsOnDisabled()"
       (handsOnChange)="setHandsOn($event)"

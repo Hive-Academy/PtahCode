@@ -2303,7 +2303,11 @@ export class TabManagerService {
   }
 
   setCommandCenterHandsOn(tabId: string, enabled: boolean): void {
-    this.updateTabInternal(tabId, { commandCenterHandsOn: enabled });
+    this.updateTabInternal(tabId, { commandCenterHandsOn: enabled, commandCenterRolePending: false });
+  }
+
+  setCommandCenterRolePending(tabId: string, pending: boolean): void {
+    this.updateTabInternal(tabId, { commandCenterRolePending: pending });
   }
 
   setCommandCenterRoleUnenforced(tabId: string, unenforced: boolean): void {

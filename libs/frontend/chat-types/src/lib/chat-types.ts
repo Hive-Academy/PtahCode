@@ -607,6 +607,8 @@ export interface TabState {
   commandCenterHandsOn?: boolean;
   /** Runtime feedback from the last provider to report role enforcement. */
   commandCenterRoleUnenforced?: boolean;
+  /** The live query still uses the previous Hands-on setting. */
+  commandCenterRolePending?: boolean;
 
   /** Persisted origin of a Command Center tab; never carries live voice state. */
   commandCenterOrigin?: {

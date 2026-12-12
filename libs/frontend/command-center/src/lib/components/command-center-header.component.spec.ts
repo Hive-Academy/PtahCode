@@ -16,6 +16,7 @@ describe('CommandCenterHeaderComponent', () => {
     fixture.componentRef.setInput('roleUnenforced', true);
     fixture.detectChanges();
     expect(root.textContent).toContain('cannot block tools');
+    expect(root.textContent).not.toContain('to your next message after the current work finishes');
     fixture.componentInstance.handsOnChange.subscribe(value => fixture.componentRef.setInput('handsOn', value));
     toggle.click();
     fixture.detectChanges();
@@ -25,6 +26,25 @@ describe('CommandCenterHeaderComponent', () => {
     fixture.componentRef.setInput('handsOnDisabled', true);
     fixture.detectChanges();
     expect(toggle.disabled).toBe(true);
+    fixture.destroy();
+  });
+
+  it.each([
+    { handsOn: true, message: 'Hands-on applies to your next message after the current work finishes. This message still runs with orchestrator limits.' },
+    { handsOn: false, message: 'Orchestrator limits apply to your next message after the current work finishes. This message still runs with Hands-on access.' },
+  ])('shows a status only while the switch is pending (Hands-on=$handsOn)', ({ handsOn, message }) => {
+    const fixture = TestBed.createComponent(CommandCenterHeaderComponent);
+    const root = fixture.nativeElement as HTMLElement;
+    fixture.componentRef.setInput('handsOn', handsOn);
+    fixture.detectChanges();
+    expect(root.textContent).not.toContain('to your next message after the current work finishes');
+    fixture.componentRef.setInput('rolePending', true);
+    fixture.detectChanges();
+    expect(root.querySelector('p[role="status"]')?.textContent?.trim()).toBe(message);
+    expect(root.textContent).not.toContain('cannot block tools');
+    fixture.componentRef.setInput('rolePending', false);
+    fixture.detectChanges();
+    expect(root.textContent).not.toContain('to your next message after the current work finishes');
     fixture.destroy();
   });
 
