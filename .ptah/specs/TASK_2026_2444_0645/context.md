@@ -2,7 +2,7 @@
 
 Issue #1733: "feat: multiple Codex accounts via one CODEX_HOME each".
 
-- Worktree: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-codex-multi-account-c8cc756369d8`
+- Worktree: `/home/<user>/projects/PtahCode/.claude-worktrees/feat-codex-multi-account-c8cc756369d8`
 - Branch: `feat/codex-multi-account` (from `main` at `9dd5f545e1`)
 - Coordinator: child session "#1733 multi Codex accounts" (parent session 58074372-7f41-47bc-b89a-05cb754b7367)
 

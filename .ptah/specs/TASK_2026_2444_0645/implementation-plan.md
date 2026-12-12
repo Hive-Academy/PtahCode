@@ -35,7 +35,7 @@ phase.
   merges.
 
 All paths below are repository-relative to the worktree
-`/home/abdo/projects/PtahCode/.claude-worktrees/feat-codex-multi-account-c8cc756369d8`.
+`/home/<user>/projects/PtahCode/.claude-worktrees/feat-codex-multi-account-c8cc756369d8`.
 "Verified" means the architect opened the line. "R1" means the line comes from
 `research/r1-codex-homes.md` and the implementer must re-open it before the edit.
 
