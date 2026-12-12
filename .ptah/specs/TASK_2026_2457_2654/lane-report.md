@@ -30,7 +30,7 @@ The backend reports a deferred switch in either direction. The header explains w
 
 ## Focused checks
 
-W is /home/abdo/projects/PtahCode/.claude-worktrees/hands-on-refusal-notice. Each line below ran separately. The first header run failed two assertions because the selector matched the existing session badge. Scoping it to the status paragraph fixed both.
+W is /home/<user>/projects/PtahCode/.claude-worktrees/hands-on-refusal-notice. Each line below ran separately. The first header run failed two assertions because the selector matched the existing session badge. Scoping it to the status paragraph fixed both.
 
 ```bash
 cd "$W" && npx jest --config $W/libs/backend/rpc-handlers/jest.config.ts --runInBand --coverage=false --runTestsByPath $W/libs/backend/rpc-handlers/src/lib/chat/session/chat-continue-slash-before-resume.spec.ts  # PASS 66
@@ -75,7 +75,7 @@ A slash response lacks a reliable indication that the query changed, so all slas
 All 101 focused tests passed. ESLint returned zero errors and three max-lines warnings. All four requested TypeScript checks passed. Header rendering was tested in Angular TestBed. No Electron visual run or full Angular template check was performed.
 
 ```bash
-W=/home/abdo/projects/PtahCode/.claude-worktrees/hands-on-refusal-notice
+W=/home/<user>/projects/PtahCode/.claude-worktrees/hands-on-refusal-notice
 cd "$W" && npx jest --config $W/libs/backend/rpc-handlers/jest.config.ts --runInBand --coverage=false --runTestsByPath $W/libs/backend/rpc-handlers/src/lib/chat/session/chat-continue-slash-before-resume.spec.ts  # PASS 68 tests
 cd "$W" && npx jest --config $W/libs/frontend/chat/jest.config.ts --runInBand --coverage=false --runTestsByPath $W/libs/frontend/chat/src/lib/services/message-sender.command-center.spec.ts  # PASS 18 tests
 cd "$W" && npx jest --config $W/libs/frontend/command-center/jest.config.ts --runInBand --coverage=false --runTestsByPath $W/libs/frontend/command-center/src/lib/components/command-center-header.component.spec.ts  # PASS 8 tests
