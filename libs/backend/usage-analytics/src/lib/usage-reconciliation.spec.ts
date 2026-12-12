@@ -36,7 +36,7 @@ function fixture() {
   };
   const logger = { debug: jest.fn(), warn: jest.fn(), error: jest.fn() };
   const service = new UsageReconciliationService(collector, codex, sources, store, logger);
-  return { service, collector, sources, store, logger };
+  return { service, collector, codex, sources, store, logger };
 }
 
 const { setImmediate: realImmediate } = jest.requireActual<typeof import('node:timers')>('node:timers');
@@ -54,6 +54,194 @@ function savedKey(position: object) {
   const fields = JSON.stringify(position).slice(0, -1).replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
   return expect.stringMatching(new RegExp(`^${fields},"cycleStartedAtMs":\\d+\\}$`));
 }
+
+const rolloutName = 'rollout-2026-10-20T00-00-00-00000000-0000-0000-0000-000000000001.jsonl';
+const namedRoot = { root: '/codex/named', accountRef: 'profile-1', routeFingerprint: 'a0' };
+const secondRoot = { root: '/codex/second', accountRef: 'ambient:b1', routeFingerprint: 'b1' };
+
+function rolloutPath(root: string): string {
+  return `${root}/sessions/2026/10/20/${rolloutName}`;
+}
+
+function codexFixture(roots: Awaited<ReturnType<ReconciliationSources['listCodexRoots']>>) {
+  const ctx = fixture();
+  jest.mocked(ctx.sources.listClaudeRoots).mockResolvedValue([]);
+  jest.mocked(ctx.sources.listCodexRoots).mockResolvedValue(roots);
+  const listCodexFiles = jest.fn(async function* (root: string, _startAfter?: string) {
+    yield rolloutPath(root);
+  });
+  ctx.sources.listCodexFiles = listCodexFiles;
+  return { ...ctx, listCodexFiles };
+}
+
+describe('Codex reconciliation roots', () => {
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it.each([
+    { entry: '/codex/legacy', root: '/codex/legacy', accountRef: 'ambient' },
+    { entry: namedRoot, root: namedRoot.root, accountRef: namedRoot.accountRef },
+  ])('passes $accountRef to the collector for $root', async ({ entry, root, accountRef }) => {
+    const { service, codex, listCodexFiles } = codexFixture([entry]);
+    service.start();
+    await flush();
+    service.stop();
+    expect(listCodexFiles).toHaveBeenCalledWith(root, undefined);
+    expect(codex.collect).toHaveBeenCalledTimes(1);
+    expect(codex.collect).toHaveBeenCalledWith(rolloutPath(root), null, 262_144, { accountRef });
+  });
+
+  it('passes both homes to the collector when their rollout thread ids match', async () => {
+    const { service, codex } = codexFixture([namedRoot, secondRoot]);
+    service.start();
+    await flush();
+    service.stop();
+    expect(codex.collect).toHaveBeenCalledTimes(2);
+    for (const { root, accountRef } of [namedRoot, secondRoot]) {
+      expect(codex.collect).toHaveBeenCalledWith(rolloutPath(root), null, 262_144, { accountRef });
+    }
+  });
+
+  it('imports a cross-home rollout alias only through its owning root', async () => {
+    const { service, codex, sources, listCodexFiles, logger } = codexFixture([namedRoot, secondRoot]);
+    const ownedFile = rolloutPath(namedRoot.root);
+    jest.mocked(sources.realpath).mockImplementation(async (path) =>
+      path === rolloutPath(secondRoot.root) ? ownedFile : path);
+    service.start();
+    await flush();
+    service.stop();
+    expect(listCodexFiles).toHaveBeenNthCalledWith(1, secondRoot.root, undefined);
+    expect(codex.collect).toHaveBeenCalledTimes(1);
+    expect(codex.collect).toHaveBeenCalledWith(ownedFile, null, 262_144, { accountRef: namedRoot.accountRef });
+    expect(logger.warn.mock.calls).toEqual([['Usage reconciliation skipped a Codex rollout outside its import root']]);
+  });
+
+  it('lists a duplicate root once', async () => {
+    const { service, codex, listCodexFiles, logger } = codexFixture([namedRoot, { ...namedRoot }]);
+    service.start();
+    await flush();
+    service.stop();
+    expect(listCodexFiles).toHaveBeenCalledTimes(1);
+    expect(codex.collect).toHaveBeenCalledTimes(1);
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('keeps the first account for aliases of the same physical root and warns once', async () => {
+    const { service, codex, sources, listCodexFiles, logger } = codexFixture([
+      namedRoot, secondRoot, { ...secondRoot, accountRef: 'profile-3' },
+    ]);
+    jest.mocked(sources.realpath).mockImplementation(async (path) => path === secondRoot.root ? namedRoot.root : path);
+    service.start();
+    await flush();
+    expect(listCodexFiles).toHaveBeenCalledTimes(1);
+    expect(listCodexFiles).toHaveBeenCalledWith(namedRoot.root, undefined);
+    expect(codex.collect).toHaveBeenCalledTimes(1);
+    expect(codex.collect).toHaveBeenCalledWith(rolloutPath(namedRoot.root), null, 262_144, { accountRef: namedRoot.accountRef });
+    await jest.advanceTimersByTimeAsync(15 * 60_000);
+    await flush();
+    service.stop();
+    expect(listCodexFiles).toHaveBeenCalledTimes(2);
+    expect(logger.warn.mock.calls).toEqual([
+      ['Usage reconciliation found a Codex import root assigned to multiple accounts; keeping the first'],
+    ]);
+  });
+
+  it('skips an invalid record and logs a path-free diagnostic', async () => {
+    const { service, codex, listCodexFiles, logger } = codexFixture([{ ...namedRoot, root: 'relative-path' }, secondRoot]);
+    service.start();
+    await flush();
+    service.stop();
+    expect(listCodexFiles.mock.calls).toEqual([[secondRoot.root, undefined]]);
+    expect(codex.collect).toHaveBeenCalledTimes(1);
+    expect(logger.warn.mock.calls).toEqual([['Usage reconciliation skipped an invalid Codex import root']]);
+  });
+
+  it('lists a missing root at its configured path and skips an unresolvable root', async () => {
+    const missingRoot = { ...namedRoot, root: '/codex/missing/../missing' };
+    const { service, codex, sources, listCodexFiles, logger } = codexFixture([missingRoot, secondRoot]);
+    jest.mocked(sources.realpath).mockImplementation(async (path) => {
+      if (path === missingRoot.root) throw Object.assign(new Error(path), { code: 'ENOENT' });
+      if (path === secondRoot.root) throw Object.assign(new Error(path), { code: 'EACCES' });
+      return path;
+    });
+    listCodexFiles.mockImplementation(async function* () { yield* []; });
+    service.start();
+    await flush();
+    service.stop();
+    expect(listCodexFiles.mock.calls).toEqual([[missingRoot.root, undefined]]);
+    expect(codex.collect).not.toHaveBeenCalled();
+    expect(logger.warn.mock.calls).toEqual([['Usage reconciliation could not resolve a Codex import root']]);
+  });
+
+  it('keeps file order and the saved discovery key format for a single legacy string root', async () => {
+    const root = '/codex/legacy';
+    const newest = `${root}/c.jsonl`;
+    const next = `${root}/b.jsonl`;
+    const oldest = `${root}/a.jsonl`;
+    const { service, codex, store, listCodexFiles } = codexFixture([root]);
+    const position = { source: 1, root, file: newest, cycleStartedAtMs: 1_000 };
+    store.loadDiscoveryKey = jest.fn().mockResolvedValue(JSON.stringify(position));
+    store.saveDiscoveryKey = jest.fn().mockResolvedValue(undefined);
+    listCodexFiles.mockImplementation(async function* (_root, startAfter) {
+      for (const file of [newest, next, oldest]) {
+        if (startAfter === undefined || file < startAfter) yield file;
+      }
+    });
+    jest.mocked(store.commit).mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' }));
+    service.start();
+    await flush();
+    service.stop();
+    expect(listCodexFiles.mock.calls).toEqual([[root, newest]]);
+    expect(jest.mocked(codex.collect).mock.calls.map(([file]) => file)).toEqual([next, oldest]);
+    expect(store.saveDiscoveryKey).toHaveBeenLastCalledWith(JSON.stringify({
+      source: 1, root, file: oldest, pending: true, pendingPasses: 0, cycleStartedAtMs: 1_000,
+    }));
+  });
+
+  it('recovers the account reference when resuming a pending Codex file', async () => {
+    const { service, codex, store, listCodexFiles } = codexFixture([namedRoot]);
+    const file = rolloutPath(namedRoot.root);
+    store.loadDiscoveryKey = jest.fn().mockResolvedValue(JSON.stringify({
+      source: 1, root: namedRoot.root, file, pending: true, cycleStartedAtMs: 1_000,
+    }));
+    service.start();
+    await flush();
+    service.stop();
+    expect(listCodexFiles).not.toHaveBeenCalled();
+    expect(codex.collect).toHaveBeenCalledWith(file, null, 262_144, { accountRef: namedRoot.accountRef });
+  });
+
+  it('clears pending from the saved position for a removed Codex root', async () => {
+    const { service, codex, store, listCodexFiles } = codexFixture([secondRoot]);
+    const position = { source: 1, root: namedRoot.root, file: rolloutPath(namedRoot.root) };
+    store.loadDiscoveryKey = jest.fn().mockResolvedValue(JSON.stringify({
+      ...position, pending: true, cycleStartedAtMs: 1_000,
+    }));
+    store.saveDiscoveryKey = jest.fn().mockResolvedValue(undefined);
+    service.start();
+    await flush();
+    service.stop();
+    expect(listCodexFiles).not.toHaveBeenCalled();
+    expect(codex.collect).not.toHaveBeenCalled();
+    expect(store.saveDiscoveryKey).toHaveBeenCalledTimes(1);
+    expect(store.saveDiscoveryKey).toHaveBeenCalledWith(JSON.stringify({ ...position, cycleStartedAtMs: 1_000 }));
+  });
+
+  it('skips a pending Codex file that now resolves outside its root', async () => {
+    const { service, codex, sources, store, logger } = codexFixture([namedRoot, secondRoot]);
+    const file = rolloutPath(secondRoot.root);
+    jest.mocked(sources.realpath).mockImplementation(async (path) => path === file ? rolloutPath(namedRoot.root) : path);
+    store.loadDiscoveryKey = jest.fn().mockResolvedValue(JSON.stringify({
+      source: 1, root: secondRoot.root, file, pending: true, cycleStartedAtMs: 1_000,
+    }));
+    service.start();
+    await flush();
+    service.stop();
+    expect(codex.collect).not.toHaveBeenCalled();
+    expect(logger.warn.mock.calls).toEqual([['Usage reconciliation skipped a Codex rollout outside its import root']]);
+  });
+});
 
 describe('usage reconciliation', () => {
   beforeEach(() => jest.useFakeTimers());

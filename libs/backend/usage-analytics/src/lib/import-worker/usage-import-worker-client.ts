@@ -29,6 +29,7 @@ import type {
   UsageImportWorkerLogger,
 } from './usage-import-worker.port';
 import {
+  toCodexImportRoot,
   usageImportInitPayloadSchema,
   usageImportWorkerOutboundSchema,
   type UsageImportInitPayload,
@@ -68,7 +69,7 @@ function errorMessage(error: unknown): string {
 }
 
 function rootsKey(roots: UsageImportRoots): string {
-  return JSON.stringify([roots.claudeRoots, roots.codexRoots]);
+  return JSON.stringify([roots.claudeRoots, roots.codexRoots.map(toCodexImportRoot)]);
 }
 
 /** Log a worker `log` message at its own level on the host logger. */

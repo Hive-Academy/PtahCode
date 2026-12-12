@@ -5,8 +5,9 @@
  * Both sides parse every inbound message with these schemas, so a message is a
  * typed value on arrival and nothing is cast across the process boundary.
  */
-import { isAbsolute } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { z } from 'zod';
+import type { CodexImportRoot } from '../usage-reconciliation.types';
 
 export const MAX_IMPORT_ROOTS = 64;
 export const MAX_IMPORT_PATH_LENGTH = 4096;
@@ -19,12 +20,27 @@ const absolutePath = z
 
 const rootList = z.array(absolutePath).max(MAX_IMPORT_ROOTS);
 
+// The worker validates the wire shape before normalization. The source
+// normalizer accepts relative strings and strips unknown record fields.
+const codexImportRootSchema = z.object({
+  root: absolutePath,
+  accountRef: z.string().min(1).max(128),
+  routeFingerprint: z.string().regex(/^[0-9a-f]*$/u),
+}).strict();
+
 /** The provider roots the worker scans; resolved on main and sent as data. */
 export const usageImportRootsSchema = z.object({
   claudeRoots: rootList,
-  codexRoots: rootList,
+  codexRoots: z.array(z.union([absolutePath, codexImportRootSchema])).max(MAX_IMPORT_ROOTS),
 });
 export type UsageImportRoots = z.infer<typeof usageImportRootsSchema>;
+
+/** Treat a validated legacy wire root as the ambient account. */
+export function toCodexImportRoot(value: UsageImportRoots['codexRoots'][number]): CodexImportRoot {
+  return typeof value === 'string'
+    ? { root: resolve(value), accountRef: 'ambient', routeFingerprint: '' }
+    : value;
+}
 
 /** What the host sends to start a worker: the database and the current roots. */
 export const usageImportInitPayloadSchema = usageImportRootsSchema.extend({

@@ -44,7 +44,12 @@ export interface CollectResult {
 
 export interface ReconciliationCollector {
   readonly sourceId: string;
-  collect(path: string, cursor: ReconciliationCursor | null, budgetBytes: number): Promise<CollectResult>;
+  collect(
+    path: string,
+    cursor: ReconciliationCursor | null,
+    budgetBytes: number,
+    options?: { accountRef?: string },
+  ): Promise<CollectResult>;
 }
 
 /** A collector that discovers its own roots and files; appended after Claude and Codex. */
@@ -62,9 +67,16 @@ export interface ReconciliationCursorStore {
   saveImportStatus?(sourceId: string, patch: UsageImportStatusPatch): Promise<void>;
 }
 
+export interface CodexImportRoot {
+  root: string;
+  /** Non-secret account reference. Legacy roots use 'ambient'. */
+  accountRef: string;
+  routeFingerprint: string;
+}
+
 export interface ReconciliationSources {
   listClaudeRoots(): Promise<readonly string[]>;
-  listCodexRoots(): Promise<readonly string[]>;
+  listCodexRoots(): Promise<readonly (string | CodexImportRoot)[]>;
   listClaudeFiles(root: string, startAfter?: string): AsyncIterable<string>;
   listCodexFiles(root: string, startAfter?: string): AsyncIterable<string>;
   realpath(path: string): Promise<string>;

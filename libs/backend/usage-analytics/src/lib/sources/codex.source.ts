@@ -7,6 +7,7 @@ import { setImmediate as yieldImmediate } from 'node:timers/promises';
 import { z } from 'zod';
 import { isUsageSentinelModelId } from '@ptah-extension/shared';
 import type { UsageSource, UsageSourceResult, UsageContribution } from '../usage-source.types';
+import type { CodexImportRoot } from '../usage-reconciliation.types';
 import { FileFactsCache, inRange, workspaceMatches, type ParsedFile } from './file-facts';
 
 const usage = z.object({ input_tokens: z.number().int().nonnegative().default(0), cached_input_tokens: z.number().int().nonnegative().default(0), cache_write_input_tokens: z.number().int().nonnegative().default(0), output_tokens: z.number().int().nonnegative().default(0) }).passthrough();
@@ -18,6 +19,20 @@ const modelContext = z.object({ model: z.string().optional() });
 const MODEL_HEAD_BYTES = 256 * 1024;
 const MODEL_CHUNK_BYTES = 16 * 1024;
 const MAX_CACHED_LEDGER_MODELS = 20_000;
+
+const importRootSchema = z.object({
+  root: z.string().refine((root) => path.isAbsolute(root)),
+  accountRef: z.string().min(1).max(128),
+  routeFingerprint: z.string().regex(/^[0-9a-f]*$/u),
+});
+
+export function normalizeCodexImportRoot(value: unknown): CodexImportRoot | undefined {
+  const candidate = typeof value === 'string'
+    ? { root: path.resolve(value), accountRef: 'ambient', routeFingerprint: '' }
+    : value;
+  const parsed = importRootSchema.safeParse(candidate);
+  return parsed.success ? parsed.data : undefined;
+}
 
 export class CodexSource implements UsageSource {
   private readonly cache = new FileFactsCache();
