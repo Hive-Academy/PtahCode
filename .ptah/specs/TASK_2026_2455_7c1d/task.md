@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2455_7c1d
-status: in_progress
+status: in_review
 type: FEATURE
 title: Keep Command Center voice alive across navigation
 depends_on: []
