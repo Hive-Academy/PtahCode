@@ -84,6 +84,13 @@ export interface RuntimeHostCapabilities {
 
 export type RuntimeConsumer = 'chat' | 'gateway' | 'lane';
 
+/**
+ * Which kind of credential a session was created with. A non-secret label,
+ * never the credential. Stored beside the execution metadata, not inside the
+ * strict {@link SessionRuntimeIdentity}.
+ */
+export type SessionCredentialKind = 'cli-sign-in' | 'api-key';
+
 /** Credential-free seed: never carries tokens, env, proxy URLs or headers. */
 export interface CodexProfileSeed {
   readonly providerId: 'openai-codex';
@@ -117,6 +124,8 @@ export interface ProviderSessionSeed {
    * classification flag, never the key itself. Absent: the profile's default.
    */
   readonly billingBasis?: 'api-key';
+  /** Set on new sessions whose connection has one known credential kind. */
+  readonly credentialKind?: SessionCredentialKind;
 }
 
 export interface AppliedSettings {

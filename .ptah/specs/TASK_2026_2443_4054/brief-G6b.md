@@ -57,3 +57,4 @@ npx tsc --noEmit --project libs/backend/rpc-handlers/tsconfig.lib.json
 npx tsc --noEmit --project libs/backend/rpc-handlers/tsconfig.spec.json
 npx eslint libs/backend/agent-sdk/src/lib/session-metadata-store.ts libs/backend/agent-sdk/src/lib/session-metadata-store.spec.ts libs/backend/rpc-handlers/src/lib/chat/session/chat-runtime-profile.service.ts libs/backend/rpc-handlers/src/lib/chat/session/chat-runtime-profile.service.spec.ts libs/backend/rpc-handlers/src/lib/chat/session/chat-carry-over.service.ts libs/backend/rpc-handlers/src/lib/chat/session/chat-carry-over.service.spec.ts
 ```
+- Coordinator (D-28, D-27): persist `credentialKind` ('sign-in' | 'api-key') on session creation (G6a nativeSessionCredentialKind) BEFORE restore uses `resolveNativeSessionProvider`. An old `antigravity-cli` session with no evidence resolves to `antigravity-cli` (sign-in), not to a repair state.

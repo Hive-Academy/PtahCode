@@ -1,6 +1,7 @@
 import type { AuthStrategyType } from '../auth-strategy.types';
 import type { ProviderModelTier } from './rpc-providers.types';
 import type { ProviderSessionProfileId } from '../provider-session-profile.types';
+import type { NativeApiProviderId } from '../../providers/native-connection-ids';
 
 /**
  * Authentication RPC Type Definitions
@@ -235,6 +236,11 @@ export interface AnthropicProviderInfo {
  */
 export type StoredKeyHint = string;
 
+/** Storage evidence only. A saved key does not establish authentication. */
+export type NativeApiKeyStatus =
+  | { readonly status: 'saved'; readonly keyHint?: StoredKeyHint }
+  | { readonly status: 'missing' | 'unreadable' | 'disabled' };
+
 /**
  * Response from auth:getAuthStatus RPC method
  *
@@ -271,6 +277,8 @@ export interface AuthGetAuthStatusResponse {
   providerSessionStatus?: Partial<
     Record<ProviderSessionProfileId, ProviderSessionAuthStatus>
   >;
+  /** Per connection, independent of the CLI profile's sign-in state. */
+  nativeApiKeyStatus?: Partial<Record<NativeApiProviderId, NativeApiKeyStatus>>;
 }
 
 /** Install and sign-in state of one provider-session profile. */
@@ -304,6 +312,8 @@ export interface AuthClearWorkspaceOverrideResult {
  */
 export interface EffectiveRouteProvider {
   id: string;
+  /** Only for the selected native API connection. */
+  nativeApiKeyStatus?: NativeApiKeyStatus;
   /**
    * Auth modality reported by the registry. Mirrors
    * `LlmGetProviderStatusEntry.authType` after the local-* split:
@@ -676,6 +686,8 @@ export interface AuthDeleteStoredKeyParams {
 /** One provider row of auth:getApiKeyStatus. */
 export interface AuthApiKeyStatusEntry {
   provider: string;
+  /** API connection owning this physical slot, when applicable. */
+  nativeApiProviderId?: NativeApiProviderId;
   displayName: string;
   hasApiKey: boolean;
   isDefault: boolean;

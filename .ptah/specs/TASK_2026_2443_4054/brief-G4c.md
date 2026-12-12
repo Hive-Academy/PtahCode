@@ -50,3 +50,4 @@ npx tsc --noEmit --project libs/backend/acp-runtime/tsconfig.spec.json
 npx tsc --noEmit --project libs/backend/provider-session-contracts/tsconfig.lib.json
 npx eslint libs/backend/provider-session-contracts/src/lib/provider-session.types.ts libs/backend/acp-runtime/src/lib/acp-session-runtime.ts libs/backend/acp-runtime/src/lib/acp-session-runtime.spec.ts
 ```
+- D-27: ProviderSessionOpenRequest gets `credentialKind?: 'sign-in' | 'api-key'` (coordinator contract; G4b already added it to AcpSessionOptions).

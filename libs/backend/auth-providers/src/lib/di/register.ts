@@ -62,6 +62,7 @@ import { OpenRouterTranslationProxy } from '../providers/openrouter';
 import { LmStudioTranslationProxy } from '../providers/local';
 import { CuratorProxyManager } from '../auth/curator-proxy-manager';
 import { ProviderAuthResolver } from '../auth/provider-auth-resolver';
+import { NativeApiKeyAccess } from '../auth/native-api-key-access';
 import { BackgroundTargetResolver } from '../auth/background-target-resolver';
 import { DraftVerificationService } from '../auth/draft-verification.service';
 import { providerQuotaStore } from '../auth/provider-quota.store';
@@ -77,6 +78,11 @@ export function registerAuthProvidersServices(
   logger: Logger,
 ): void {
   logger.info('[auth-providers] Registering auth + provider services...');
+  container.register(
+    NativeApiKeyAccess,
+    { useClass: NativeApiKeyAccess },
+    { lifecycle: Lifecycle.Singleton },
+  );
   container.register(
     AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS,
     { useClass: ProviderModelsService },

@@ -82,3 +82,25 @@ continue with batch/implement.
   resumes so lanes inherit yolo. Use `permission: "plan"` only for a strictly read-only lane
   (no file writes). Never pass `auto-edit` or `ask`. Review lanes write a review file, so
   they omit `permission`.
+
+## Implementation state (coordinator loop)
+
+- Branch rebased on origin/main `4ac417cf42` (#1758 merged). Plan commit `f376e8796d`.
+- Waves (batches.md "Waves"): G-W1..G-W15 Gemini, then GEMINI gate, then C-W1..C-W10 Codex, Codex gate.
+- Committed: G-W1 `9cbb21f1c4`, G-W2 `a8bc6423ca`, G-W3 `c77f7bd1a7`. Running: G-W4 (G3a codex, G4b codex, G6a claude).
+- Loop per wave:
+  1. Spawn each batch as a lane with `brief-<ID>.md` (codex or claude only; grok is the reviewer; omit `permission`;
+     idempotencyKey `TASK_2026_2443_4054-<ID>`; deliverable `report-<ID>.md`).
+  2. Read each report; check the diff; route lane open issues to their owning batch (grep the write sets in batches.md).
+  3. Inner loop: `npm run verify -- --related -p <projects>` and `npm run verify -- -t lint,typecheck -p <projects>`
+     (logs in `.ptah/tmp/`); add `-t typecheck-templates -p ptah-extension-webview` after template batches.
+  4. Commit with `git -c user.name="$(git log -1 --format=%an origin/main)" -c user.email="$(git log -1 --format=%ae origin/main)" commit`.
+  5. Record the result as a D-row in decisions.md.
+- Known PRE-EXISTING local failures (not this task): platform-core file-watch specs (6), codex-account-usage `no_proxy`
+  order (machine NO_PROXY). Nx cache logs: `~/.nx/d60e02896ae18ad9/cache/terminalOutputs/`.
+- Pending items for later batches: G3b wires `AuthSetApiKeySchema` (keep custom ids writable, check `llm:setApiKey`);
+  Gemini drawer deletes via `auth:deleteStoredKey({providerId:'antigravity'})`; G2c guards need tests (phase review).
+- After G9d: GEMINI gate = grok phase review on the combined G diff, typecheck-templates, Electron visual review
+  (Ptah Dev profile, never real keys), Gemini release test (plan :170).
+- Delivery (D-22): one PR, Gemini commits first. Final full-diff review (grok) before the first push; then
+  degradation audit, `node scripts/check-home-paths.mjs`, push in background, PR, `in_review`, watch CI + reviews.

@@ -402,6 +402,7 @@ import type {
   AuthDeleteStoredKeyParams,
   AuthDeleteStoredKeyResult,
   AuthGetApiKeyStatusResult,
+  NativeApiKeyStatus,
   AuthCheckConnectionParams,
   AuthCheckConnectionResult,
 } from './rpc/rpc-auth.types';
@@ -2347,7 +2348,12 @@ export interface RpcMethodRegistry
   };
   'auth:getStatus': {
     params: Record<string, never>;
-    result: { isAuthenticated: boolean; provider: string; hasApiKey: boolean };
+    result: {
+      isAuthenticated: boolean;
+      provider: string;
+      hasApiKey: boolean;
+      nativeApiKeyStatus?: NativeApiKeyStatus;
+    };
   };
   'auth:getApiKeyStatus': {
     params: Record<string, never>;
