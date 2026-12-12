@@ -690,6 +690,25 @@ describe('CommandSceneRenderer', () => {
     renderer.destroy();
   });
 
+  it('hits the last drawn badge where two badges overlap outside both circles', () => {
+    const lower = layout.nodes[1];
+    const upper = { ...lower, x: lower.x + 4, node: { ...child, id: 'upper' } };
+    renderer.setSnapshot({
+      ...snapshot(),
+      layout: { ...layout, nodes: [...layout.nodes, upper] },
+    });
+    expect(renderer.hitTest(210 + 27, 120 - 27)).toBe('upper');
+    renderer.destroy();
+  });
+
+  it('hits the outer badge without expanding the main circle', () => {
+    renderer.setSnapshot(snapshot());
+    expect(renderer.hitTest(210 + 27, 120 - 27)).toBe(child.id);
+    expect(renderer.hitTest(210 + 28, 120 - 28)).toBeNull();
+    expect(renderer.hitTest(210 + 29, 120)).toBeNull();
+    renderer.destroy();
+  });
+
   it('draws the padded sprite around the sphere without changing its hit radius', () => {
     renderer.setSnapshot(snapshot());
     callback(1000);

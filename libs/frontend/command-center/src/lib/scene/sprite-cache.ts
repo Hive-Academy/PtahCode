@@ -154,9 +154,17 @@ export class SpriteCache {
     private readonly createCanvas: CanvasFactory,
     logoUri?: string,
     private readonly onLogoReady?: () => void,
+    inherit?: SpriteCache,
   ) {
-    this.logo = logoUri && typeof Image !== 'undefined' ? new Image() : null;
+    this.logo =
+      inherit?.logo ??
+      (logoUri && typeof Image !== 'undefined' ? new Image() : null);
     if (this.logo) {
+      if (inherit?.logo && this.logo.complete && this.logo.naturalWidth > 0) {
+        this.logoReady = true;
+        this.logo.onload = this.logo.onerror = null;
+        return;
+      }
       this.logo.onload = () => {
         this.logoReady = true;
         this.onLogoReady?.();
@@ -164,7 +172,7 @@ export class SpriteCache {
       this.logo.onerror = () => {
         this.logoReady = false;
       };
-      this.logo.src = logoUri ?? '';
+      if (!inherit?.logo) this.logo.src = logoUri ?? '';
     }
   }
   private useTheme(theme: SpriteRequest['theme']): void {

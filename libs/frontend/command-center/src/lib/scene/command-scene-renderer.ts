@@ -261,6 +261,13 @@ export class CommandSceneRenderer {
       const radius = Math.max(node.radius + 8, 24);
       if (dx * dx + dy * dy <= radius * radius) return node.node.id;
     }
+    // Give the original node targets priority over protruding badges.
+    for (let i = this.delegates.length - 1; i >= 0; i--) {
+      const { node, scale } = this.delegates[i];
+      if (!STATE_LOOK[node.node.state].badge) continue;
+      const offset = (node.radius + 8) * Math.SQRT1_2 * scale;
+      if (Math.hypot(x - node.x - offset, y - node.y + offset) <= 11 * scale) return node.node.id;
+    }
     return null;
   }
 

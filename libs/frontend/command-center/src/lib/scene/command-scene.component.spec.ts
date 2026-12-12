@@ -1,4 +1,5 @@
 import { TestBed } from '@angular/core/testing';
+import { VSCodeService } from '@ptah-extension/core';
 import type { CommandWorkNode } from '../model/command-center.store';
 import { CommandSceneComponent } from './command-scene.component';
 import { CommandSceneRenderer } from './command-scene-renderer';
@@ -33,6 +34,10 @@ describe('CommandSceneComponent', () => {
     createLinearGradient: jest.fn(() => ({ addColorStop: jest.fn() })),
     closePath: jest.fn(),
     scale: jest.fn(),
+    save: jest.fn(),
+    restore: jest.fn(),
+    clip: jest.fn(),
+    fillText: jest.fn(),
   });
   const disconnect = jest.fn();
   const motionRemove = jest.fn();
@@ -101,6 +106,86 @@ describe('CommandSceneComponent', () => {
     fixture.detectChanges();
     return fixture;
   };
+
+  it('reuses the logo and retires old node canvases after a theme swap', async () => {
+    TestBed.overrideProvider(VSCodeService, {
+      useValue: { getPtahIconUri: () => 'ptah.svg' },
+    });
+    const image = document.createElement('img');
+    const src = jest.spyOn(HTMLImageElement.prototype, 'src', 'set');
+    const images = jest.spyOn(globalThis, 'Image').mockReturnValue(image);
+    sprite.mockRestore();
+    jest.mocked(SpriteCache.prototype.getHalo).mockRestore();
+    const swap = jest.spyOn(CommandSceneRenderer.prototype, 'setSnapshot');
+    const fixture = await create();
+    fixture.componentRef.setInput('projection', {
+      nodes: [root, { ...root, kind: 'agent', id: 'agent', parentId: root.id }],
+      edges: [],
+    });
+    fixture.detectChanges();
+    const currentCanvases = () => {
+      const [snapshot] = swap.mock.calls[swap.mock.calls.length - 1];
+      return snapshot.sprites
+        .flatMap(({ image, halo }) => [image, halo])
+        .filter(
+          (item): item is HTMLCanvasElement => item instanceof HTMLCanvasElement,
+        );
+    };
+    const previous = currentCanvases();
+    expect(previous).toHaveLength(3);
+    fixture.componentRef.setInput('theme', 'light');
+    fixture.detectChanges();
+    expect(images).toHaveBeenCalledTimes(1);
+    expect(src).toHaveBeenCalledTimes(1);
+    const current = currentCanvases();
+    expect(current).toHaveLength(3);
+    for (const canvas of previous)
+      expect([canvas.width, canvas.height]).toEqual([0, 0]);
+    for (const canvas of current) {
+      expect(previous).not.toContain(canvas);
+      expect(canvas.width).toBeGreaterThan(0);
+      expect(canvas.height).toBeGreaterThan(0);
+    }
+    fixture.destroy();
+  });
+
+  it('keeps the displayed sprites intact when building a new theme throws', async () => {
+    sprite.mockRestore();
+    jest.mocked(SpriteCache.prototype.getVoiceHalo).mockRestore();
+    const swap = jest.spyOn(CommandSceneRenderer.prototype, 'setSnapshot');
+    const fixture = await create();
+    const [previous] = swap.mock.calls[swap.mock.calls.length - 1];
+    const canvases = [previous.sprites[0].image, previous.voiceHalo].filter(
+      (image): image is HTMLCanvasElement => image instanceof HTMLCanvasElement,
+    );
+    expect(canvases).toHaveLength(2);
+    const sizes = canvases.map(({ width, height }) => [width, height]);
+    swap.mockClear();
+    getContext.mockReturnValueOnce(null);
+    fixture.componentRef.setInput('theme', 'light');
+    expect(() => fixture.detectChanges()).toThrow(
+      'Canvas 2D context unavailable',
+    );
+    expect(swap).not.toHaveBeenCalled();
+    expect(canvases.map(({ width, height }) => [width, height])).toEqual(sizes);
+    fixture.destroy();
+  });
+
+  it('destroys a hovered scene without emitting through the destroyed output', async () => {
+    const fixture = await create();
+    const emit = jest.spyOn(fixture.componentInstance.hoveredNodeId, 'emit');
+    const canvas: HTMLCanvasElement =
+      fixture.nativeElement.querySelector('canvas');
+    const { x, y } = fixture.componentInstance.layout().nodes[0];
+    const raf = jest.spyOn(window, 'requestAnimationFrame').mockReturnValue(1);
+    canvas.dispatchEvent(
+      new MouseEvent('pointermove', { clientX: x, clientY: y }),
+    );
+    raf.mock.calls[0][0](1000);
+    expect(emit).toHaveBeenCalledWith(root.id);
+    expect(() => fixture.destroy()).not.toThrow();
+    expect(emit).toHaveBeenCalledTimes(1);
+  });
 
   it('forwards plate inputs independently and clears departed IDs on relayout', async () => {
     const plate = jest.spyOn(CommandSceneRenderer.prototype, 'setPlateHoverId');

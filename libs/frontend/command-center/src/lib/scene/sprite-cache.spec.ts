@@ -3,11 +3,13 @@ import type { CommandWorkNode } from '../model/command-center.store';
 import { NODE_THEMES, STATE_LOOK, drawHalo } from './node-look';
 import type { SpriteRequest } from './sprite-cache';
 describe('SpriteCache root logo', () => {
-  it('uses the P fallback, then redraws the clipped logo after image load', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function setupLogo() {
     const image = document.createElement('img');
-    const imageConstructor = jest
-      .spyOn(globalThis, 'Image')
-      .mockImplementation(() => image);
+    jest.spyOn(globalThis, 'Image').mockImplementation(() => image);
     const context = Object.assign({} as CanvasRenderingContext2D, {
       scale: jest.fn(),
       fillRect: jest.fn(),
@@ -47,6 +49,35 @@ describe('SpriteCache root logo', () => {
       size: 60,
       dpr: 1,
     };
+    return { image, context, createCanvas, ready, cache, request };
+  }
+
+  it('bakes the loaded logo on the first request after a cache swap', () => {
+    const { image, context, createCanvas, cache, request } = setupLogo();
+    Object.defineProperties(image, {
+      complete: { value: true },
+      naturalWidth: { value: 64 },
+    });
+    image.onload?.(new Event('load'));
+    const next = new SpriteCache(createCanvas, 'ptah.svg', undefined, cache);
+    next.get({ ...request, theme: 'light' });
+    expect(context.drawImage.mock.calls[0][0]).toBe(image);
+    expect(context.fillText).not.toHaveBeenCalled();
+  });
+
+  it('routes a pending logo load only to the inheriting cache', () => {
+    const { image, createCanvas, ready, cache, context, request } = setupLogo();
+    const nextReady = jest.fn();
+    const next = new SpriteCache(createCanvas, 'ptah.svg', nextReady, cache);
+    image.onload?.(new Event('load'));
+    expect(nextReady).toHaveBeenCalledTimes(1);
+    expect(ready).not.toHaveBeenCalled();
+    next.get(request);
+    expect(context.drawImage.mock.calls[0][0]).toBe(image);
+  });
+
+  it('uses the P fallback, then redraws the clipped logo after image load', () => {
+    const { image, context, createCanvas, ready, cache, request } = setupLogo();
     const fallback = cache.get(request);
     expect(context.fillText).toHaveBeenCalledWith(
       'P',
@@ -71,7 +102,6 @@ describe('SpriteCache root logo', () => {
     const afterError = cache.get(request);
     expect(afterError).toBe(fallback);
     expect(context.fillText).toHaveBeenCalledTimes(1);
-    imageConstructor.mockRestore();
   });
 });
 

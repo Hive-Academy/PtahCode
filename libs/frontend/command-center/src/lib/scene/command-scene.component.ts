@@ -161,11 +161,20 @@ export class CommandSceneComponent {
       idle: read('idle', baseContent ? `oklch(${baseContent})` : style.color),
     });
   }
-  private readonly cache = new SpriteCache(
-    () => document.createElement('canvas'),
-    this.vscodeService?.getPtahIconUri(),
-    () => this.logoRevision.update((revision) => revision + 1),
-  );
+  private cache?: { theme: CommandTheme; dpr: number; sprites: SpriteCache };
+
+  private createCache(theme: CommandTheme, dpr: number) {
+    const sprites = new SpriteCache(
+      () => document.createElement('canvas'),
+      this.vscodeService?.getPtahIconUri(),
+      () => {
+        if (!this.destroyRef.destroyed && this.cache?.sprites === sprites)
+          this.logoRevision.update((revision) => revision + 1);
+      },
+      this.cache?.sprites,
+    );
+    return { theme, dpr, sprites };
+  }
   private renderer: CommandSceneRenderer | null = null;
   private observer: ResizeObserver | null = null;
   private intersectionObserver: IntersectionObserver | null = null;
@@ -252,6 +261,14 @@ export class CommandSceneComponent {
       if (this.hoveredId !== null && !live.has(this.hoveredId))
         this.updateHover(null);
       const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+      // Theme and voice halo DPR changes release canvases during lookup.
+      // Stage those changes separately until the renderer owns the new frame.
+      const previous = this.cache;
+      const next =
+        previous?.theme === theme && previous.dpr === dpr
+          ? previous
+          : this.createCache(theme, dpr);
+      const cache = next.sprites;
       const sprites: SceneSprite[] = layout.nodes.map((sceneNode) => {
         const name = paletteName(
           sceneNode.kind,
@@ -270,21 +287,20 @@ export class CommandSceneComponent {
         return {
           id: request.node.id,
           rim: request.palette.rim,
-          image: this.cache.get(request),
+          image: cache.get(request),
           halo:
-            sceneNode.kind === 'root' ? undefined : this.cache.getHalo(request),
+            sceneNode.kind === 'root' ? undefined : cache.getHalo(request),
         };
       });
       const root = layout.nodes.find((node) => node.kind === 'root');
       const voiceHalo = root
-        ? this.cache.getVoiceHalo({
+        ? cache.getVoiceHalo({
             theme,
             paletteName: ROOT_PALETTE,
             palette: SCENE_PALETTES[theme][ROOT_PALETTE],
             dpr,
           })
         : undefined;
-      this.cache.prune(live);
       this.zone.runOutsideAngular(() => {
         this.renderer?.setSnapshot({
           layout,
@@ -299,6 +315,9 @@ export class CommandSceneComponent {
           reducedMotion,
           theme,
         });
+        this.cache = next;
+        if (previous !== next) previous?.sprites.prune(new Set());
+        cache.prune(live);
         this.renderer?.setCardAnchor(this.cardAnchor, this.cardAnchorNodeId);
       });
     });
@@ -512,8 +531,9 @@ export class CommandSceneComponent {
       canvas.removeEventListener('pointerleave', this.onPointerLeave);
       canvas.removeEventListener('click', this.onCanvasClick);
       this.renderer?.destroy();
-      this.cache.prune(new Set());
+      this.cache?.sprites.prune(new Set());
+      this.cache = undefined;
+      this.hoveredId = null;
     });
-    this.updateHover(null);
   }
 }
