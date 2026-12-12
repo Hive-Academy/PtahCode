@@ -1,0 +1,542 @@
+import {
+  DestroyRef,
+  Injectable,
+  computed,
+  effect,
+  inject,
+  signal,
+  untracked,
+} from '@angular/core';
+import {
+  CommandCenterVoiceSessionService,
+  TabManagerService,
+  type TerminalTurnPulse,
+} from '@ptah-extension/chat-state';
+import { ChatStore } from '@ptah-extension/chat';
+import { buildStatusContext } from '../model/status-context';
+import {
+  computeAgesMs,
+  projectOwnedWork,
+  rootWorkState,
+} from '../model/work-projection';
+import { CommandCenterProjectionSource } from '../components/command-center-projection.source';
+import { ClaudeRpcService, injectWallClock } from '@ptah-extension/core';
+import { CommandCenterStore } from '../model/command-center.store';
+import { summarizeVoiceProviders } from '../model/voice-provider-summary';
+import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
+import type { DraftSource } from '../model/narration-draft';
+import {
+  CommandVoiceLoop,
+  type SubmitDraftResult,
+} from './command-voice-loop';
+import { replyExcerpt } from './spoken-text';
+import {
+  CommandCenterQuestionProvider,
+  isIdleWithoutPendingRequest,
+} from '../components/command-center-question.provider';
+import { trackTurnStatus } from '../components/command-center-turn-status';
+import { commandCenterSpokenSource } from '../components/command-center-spoken-source';
+import { trackWorkspaceBinding } from '../components/command-center-workspace-binding';
+
+@Injectable({ providedIn: 'root' })
+export class CommandCenterVoiceService {
+  private readonly store = inject(CommandCenterStore);
+  private readonly tabs = inject(TabManagerService);
+  private readonly coordinator = inject(CommandCenterSessionCoordinator);
+  private readonly workspaceBinding = trackWorkspaceBinding(
+    this.tabs,
+    this.store,
+    this.coordinator,
+  );
+  private readonly rpc = inject(ClaudeRpcService);
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly chat = inject(ChatStore);
+  private readonly voiceSessions = inject(CommandCenterVoiceSessionService);
+  private readonly questions = new CommandCenterQuestionProvider(
+    this.store,
+    this.chat,
+    (prompt) => this.voice.onPendingPrompt(prompt),
+  );
+  public readonly turnAbortable = computed(() => {
+    const tabId = this.store.markedTabId();
+    return (
+      !!tabId &&
+      this.tabs
+        .tabs()
+        .some((tab) => tab.id === tabId && tab.status === 'streaming')
+    );
+  });
+  /** Last terminal pulse seen for the marked tab, so only new replies are captioned. */
+  private replyCaptionMark: { tabId: string | null; seq: number } = {
+    tabId: null,
+    seq: 0,
+  };
+  private readonly voiceTurnToken = signal<number | null>(null);
+  /** Each entry belongs to the tab active at send time, even after a rebind. */
+  private readonly armedTurns: {
+    tabId: string;
+    token: number;
+    minPulseSeq: number;
+    graceEligible: boolean;
+  }[] = [];
+  private deliveredPulseSeq = 0;
+  private graceTimer: ReturnType<typeof setTimeout> | null = null;
+  private stoppedTabId: string | null = null;
+  private previousMarkedTabId: string | null = null;
+  public readonly ordinaryQuestion = this.questions.ordinaryQuestion;
+  public readonly ordinaryChoices = this.questions.ordinaryChoices;
+  public readonly permissionRequest = this.questions.permissionRequest;
+  public readonly shownInput = this.questions.shownInput;
+  public readonly voice: CommandVoiceLoop = new CommandVoiceLoop(
+    this.store,
+    this.coordinator,
+    this.rpc,
+    {
+      submitDraft: (text, source) => this.submitDraft(text, source),
+      onVoiceSend: (token, minPulseSeq) => {
+        const tabId = this.store.markedTabId() ?? '';
+        this.armedTurns.push({
+          tabId,
+          token,
+          minPulseSeq:
+            minPulseSeq ??
+            Math.max(
+              this.deliveredPulseSeq,
+              this.tabs.lastTerminalPulseByTab().get(tabId)?.seq ?? 0,
+            ),
+          graceEligible: false,
+        });
+        this.voiceTurnToken.set(this.armedTurns[0]?.token ?? null);
+      },
+      onCaptureOpened: () => {
+        const tabId = this.store.markedTabId();
+        if (tabId) this.voiceSessions.activate(tabId);
+        this.publishPresence();
+      },
+      onTurnsAbandoned: () => this.clearArmedTurns(),
+    },
+  );
+
+  public readonly active = this.store.voiceActive;
+  private readonly pageOpen = signal(false);
+  private readonly projectionEnabled = computed(
+    () => this.pageOpen() || this.active(),
+  );
+  public readonly now = injectWallClock('coarse', this.projectionEnabled);
+  private readonly projectionSource = inject(CommandCenterProjectionSource);
+  public readonly projection = computed(() => {
+    if (!this.projectionEnabled()) return { nodes: [], edges: [] };
+    const tabId = this.store.markedTabId();
+    const root = this.tabs.tabs().find((tab) => tab.id === tabId);
+    const rootSessionId = root?.claudeSessionId ?? this.store.sessionId();
+    if (!root) return { nodes: [], edges: [] };
+    const rootQuestionPending = this.chat
+      .questionRequests()
+      .some(
+        (request) =>
+          request.tabId === root.id ||
+          (!!rootSessionId && request.sessionId === rootSessionId),
+      );
+    if (!rootSessionId)
+      return {
+        nodes: [
+          {
+            id: `root:${root.id}`,
+            kind: 'root' as const,
+            parentId: null,
+            label: 'Ptah',
+            providerId: null,
+            state: rootWorkState(root.status, rootQuestionPending),
+          },
+        ],
+        edges: [],
+      };
+    return projectOwnedWork({
+      ...this.projectionSource.input(
+        { tabId: root.id, sessionId: rootSessionId },
+        this.now(),
+      ),
+      rootTabStatus: root.status,
+      rootQuestionPending,
+    });
+  });
+
+  private heldTabId: string | null = null;
+  private ending: Promise<void> | null = null;
+
+  public constructor() {
+    const unregister = this.voiceSessions.registerControls({
+      stop: () => void this.endVoice(),
+      toggleMute: () => this.voice.toggleOutputMute(),
+    });
+    const unsubscribe = this.tabs.onTabClosed(({ tabId }) => {
+      if (tabId === this.store.markedTabId()) void this.endVoice();
+    });
+    const onHide = () => void this.endVoice();
+    if (typeof window !== 'undefined')
+      window.addEventListener('pagehide', onHide);
+    this.destroyRef.onDestroy(() => {
+      if (typeof window !== 'undefined')
+        window.removeEventListener('pagehide', onHide);
+      unsubscribe();
+      void this.endVoice();
+      unregister();
+    });
+
+    let previousSessionId: string | null = null;
+    effect(() => {
+      const tabId = this.store.markedTabId();
+      const sessionId = this.store.sessionId();
+      // A fresh tab gains its first session id on send. Only a bound id can change.
+      const rebound = previousSessionId && previousSessionId !== sessionId && this.active();
+      if (this.previousMarkedTabId && (tabId !== this.previousMarkedTabId || rebound)) {
+        this.deliveredPulseSeq = 0;
+        untracked(() => void this.endVoice());
+      }
+      this.previousMarkedTabId = tabId;
+      previousSessionId = sessionId;
+    });
+    effect(() => {
+      const tabId = this.active() ? this.store.markedTabId() : null;
+      untracked(() => this.holdTab(tabId));
+    });
+    effect(() => this.publishPresence());
+    this.coordinator.setStatusContextProvider(() =>
+      buildStatusContext(
+        this.store.nodes(),
+        computeAgesMs(this.store.nodes(), Date.now()),
+      ),
+    );
+    effect(() => {
+      const projection = this.projection();
+      const rootId = projection.nodes[0]?.id;
+      if (!rootId) return;
+      this.store.setProjection(rootId, projection.nodes, projection.edges);
+      this.voice.onProjection(rootId);
+    });
+    trackTurnStatus(this.tabs, this.store, this.turnAbortable);
+    effect(() => {
+      const tabId = this.store.markedTabId();
+      const pulse = tabId
+        ? this.tabs.lastTerminalPulseByTab().get(tabId)
+        : undefined;
+      untracked(() => this.captionUnspokenReply(tabId, pulse));
+    });
+    effect(() => {
+      const tabId = this.store.markedTabId();
+      const token = this.voiceTurnToken();
+      if (!tabId || token === null) return;
+      const armed = this.armedTurns[0];
+      if (!armed || armed.tabId !== tabId) return;
+      const candidate = this.tabs.lastTerminalPulseByTab().get(tabId);
+      const pulse =
+        candidate &&
+        candidate.seq > armed.minPulseSeq &&
+        candidate.seq > this.deliveredPulseSeq
+          ? candidate
+          : null;
+      if (!pulse) return;
+      this.clearGraceTimer();
+      this.deliveredPulseSeq = pulse.seq;
+      this.armedTurns.shift();
+      this.voiceTurnToken.set(this.armedTurns[0]?.token ?? null);
+      if (pulse.classification === 'success') {
+        this.voice.onTurnBoundary(this.replySource(pulse), token);
+      } else
+        this.voice.abandonTurn(
+          token,
+          this.stoppedTabId === tabId ||
+            pulse.terminalReason === 'aborted_streaming' ||
+            pulse.terminalReason === 'aborted_tools'
+            ? 'aborted'
+            : 'failed',
+        );
+      this.stoppedTabId = null;
+    });
+    effect(() => {
+      this.voiceTurnToken();
+      const armed = this.armedTurns[0];
+      const tabId = this.store.markedTabId();
+      const idle = isIdleWithoutPendingRequest(
+        this.tabs,
+        this.chat,
+        tabId,
+        this.store.sessionId(),
+      );
+      if (!armed || armed.tabId !== tabId) {
+        this.clearGraceTimer();
+        return;
+      }
+      if (!idle) {
+        const status = this.tabs.tabs().find((tab) => tab.id === tabId)?.status;
+        if (
+          status &&
+          status !== 'loaded' &&
+          status !== 'fresh' &&
+          status !== 'draft'
+        )
+          armed.graceEligible = true;
+        this.clearGraceTimer();
+        return;
+      }
+      if (!armed.graceEligible) {
+        this.clearGraceTimer();
+        return;
+      }
+      const pulseSeq = this.tabs.lastTerminalPulseByTab().get(tabId)?.seq ?? 0;
+      if (pulseSeq > armed.minPulseSeq) {
+        this.clearGraceTimer();
+        return;
+      }
+      if (this.graceTimer) return;
+      this.graceTimer = setTimeout(() => {
+        this.graceTimer = null;
+        if (
+          this.armedTurns[0] !== armed ||
+          this.store.markedTabId() !== tabId ||
+          !isIdleWithoutPendingRequest(
+            this.tabs,
+            this.chat,
+            tabId,
+            this.store.sessionId(),
+          )
+        )
+          return;
+        this.armedTurns.shift();
+        this.voiceTurnToken.set(this.armedTurns[0]?.token ?? null);
+        this.voice.abandonTurn(armed.token, 'timed-out');
+      }, 12_000);
+    });
+  }
+
+  private publishPresence(): void {
+    if (!this.active()) {
+      this.voiceSessions.publishPresence(null);
+      return;
+    }
+    const state = this.store.voiceState();
+    this.voiceSessions.publishPresence({
+      state: state === 'listening' || state === 'speaking' || state === 'thinking'
+        ? state : 'idle',
+      micOpen: this.store.captureOpen(),
+      muted: this.store.muted(),
+    });
+  }
+
+  private holdTab(tabId: string | null): void {
+    if (this.heldTabId === tabId) return;
+    if (this.heldTabId) this.tabs.unregisterVisibleTab(this.heldTabId);
+    this.heldTabId = tabId;
+    if (tabId) this.tabs.registerVisibleTab(tabId);
+  }
+
+  public pageEntered(): void {
+    if (!this.active()) {
+      this.store.setToast(null);
+      this.voice.resetNarration();
+    }
+    this.pageOpen.set(true);
+  }
+
+  public pageLeft(): void {
+    this.pageOpen.set(false);
+  }
+
+  public async open(): Promise<string | null> {
+    const marked = this.store.markedTabId();
+    const tabId =
+      this.active() &&
+      marked &&
+      this.store.workspace() === this.tabs.activeWorkspacePath
+      ? marked
+      : await this.workspaceBinding.open();
+    try {
+      const response = await this.rpc.call(
+        'voice:getProviderConfig',
+        {},
+        { timeout: 10_000 },
+      );
+      this.store.setProvider(
+        summarizeVoiceProviders(
+          response.success && response.data?.ok ? response.data.config : null,
+        ),
+      );
+    } catch {
+      // degradation-audit: reported — voice remains unavailable; text and graph stay usable
+      this.store.setProvider(summarizeVoiceProviders(null));
+    }
+    return tabId;
+  }
+  public startVoice(): Promise<boolean> {
+    this.stoppedTabId = null;
+    if (this.store.voiceError()) {
+      this.store.setVoiceError(null);
+      this.store.setToast(null);
+    }
+    return this.voice.start();
+  }
+  /**
+   * The only path to `coordinator.stop()` (chat:abort): a confirmed Stop work.
+   * Mic, output and draft controls never abort running work.
+   */
+  public async stopWork(): Promise<boolean> {
+    this.stoppedTabId = this.store.markedTabId();
+    // Queued turns are dropped with the awaited one, so none stays awaited untracked.
+    this.voice.abandonAllTurns();
+    this.clearArmedTurns();
+    this.voice.silenceSpeech();
+    return this.coordinator.stop();
+  }
+  /**
+   * Routes one finished draft (design-spec §1.5): blank → empty; a pending
+   * supported question is answered once; an unsupported question or an
+   * approval is refused without a chat send; otherwise the draft is sent,
+   * as a follow-up when work is running (never an abort).
+   */
+  public async submitDraft(
+    text: string,
+    source: DraftSource,
+  ): Promise<SubmitDraftResult> {
+    const content = text.trim();
+    if (!content) return 'empty';
+    const pending = this.shownInput();
+    if (pending?.kind === 'question') {
+      if (this.answerOrdinaryQuestion(pending.id, content)) return 'answered';
+      return this.refuseDraft(
+        'question',
+        'Answer the pending question on the page. Your draft is kept.',
+      );
+    }
+    if (pending?.kind === 'approval')
+      return this.refuseDraft(
+        'approval',
+        'Approve or deny the request on the page. Your draft is kept.',
+      );
+    const followUp = this.turnAbortable();
+    let sent: boolean;
+    try {
+      // The coordinator send carries text only; `source` already set the reply origin in the loop.
+      void source;
+      sent = await this.sendCommand(content);
+    } catch {
+      // degradation-audit: reported — the draft is kept and the send error is shown
+      sent = false;
+    }
+    if (!sent) {
+      this.store.setSendError('failed');
+      return 'failed';
+    }
+    this.store.setSendError(null);
+    if (followUp)
+      this.store.setToast({ message: 'Sent as a follow-up.', tone: 'info' });
+    return 'sent';
+  }
+  private refuseDraft(
+    error: 'question' | 'approval',
+    message: string,
+  ): SubmitDraftResult {
+    this.store.setSendError(error);
+    this.store.setToast({ message, tone: 'warning' });
+    return 'refused';
+  }
+  public interruptSpeech(): void {
+    this.voice.interruptSpeech();
+  }
+  public retrySpeech(): void {
+    this.voice.retrySpeech();
+  }
+  public answerOrdinaryQuestion(id: string, answer: string): boolean {
+    const request = this.ordinaryQuestion();
+    const question = request?.questions[0];
+    if (!request || !question || request.id !== id) return false;
+    this.coordinator.answerQuestion({
+      id,
+      answers: { [question.question]: answer },
+    });
+    return true;
+  }
+  public answerPermission(id: string, answer: string): boolean {
+    const request = this.permissionRequest();
+    if (
+      !request ||
+      request.id !== id ||
+      (answer !== 'Approve' && answer !== 'Deny')
+    )
+      return false;
+    this.chat.handlePermissionResponse({
+      id,
+      decision: answer === 'Approve' ? 'allow' : 'deny',
+    });
+    return true;
+  }
+  /** Sends through the coordinator and arms the reply turn for every accepted send. */
+  public async sendCommand(content: string): Promise<boolean> {
+    if (!this.workspaceBinding.canSend()) return false;
+    this.stoppedTabId = null;
+    const tabId = this.store.markedTabId();
+    const minPulseSeq = tabId
+      ? (this.tabs.lastTerminalPulseByTab().get(tabId)?.seq ?? 0)
+      : 0;
+    const sent = await this.coordinator.send(content);
+    if (sent) this.voice.armTypedTurn(minPulseSeq);
+    return sent;
+  }
+  public getLatencyMarks(): ReturnType<CommandVoiceLoop['getLatencyMarks']> {
+    return this.voice.getLatencyMarks();
+  }
+
+  public endVoice(): Promise<void> {
+    if (this.ending && !this.active()) return this.ending;
+    const tabId = this.previousMarkedTabId ?? this.store.markedTabId();
+    if (tabId) this.voiceSessions.deactivate(tabId);
+    this.clearArmedTurns();
+    this.ending = this.voice.exit().catch(() => {
+      // degradation-audit: reported — capture shutdown failure is surfaced in the dock.
+      this.store.setToast({ message: 'Could not stop voice capture.', tone: 'error' });
+    }).finally(() => {
+      this.ending = null;
+    });
+    this.holdTab(null);
+    this.voiceSessions.publishPresence(null);
+    return this.ending;
+  }
+
+  private clearArmedTurns(): void {
+    this.clearGraceTimer();
+    this.armedTurns.length = 0;
+    this.voiceTurnToken.set(null);
+  }
+
+  private replySource(pulse: TerminalTurnPulse): string {
+    const tab = untracked(
+      () => this.tabs.findTabByIdAcrossWorkspaces(pulse.tabId)?.tab,
+    );
+    return commandCenterSpokenSource(pulse, tab);
+  }
+
+  /**
+   * A reply that will not be spoken (voice off, muted or no synthesis) still
+   * reaches the stage caption and its live region as a short excerpt. Pulses
+   * already present when a tab is bound are history, not new replies.
+   */
+  private captionUnspokenReply(
+    tabId: string | null,
+    pulse: TerminalTurnPulse | undefined,
+  ): void {
+    const seq = pulse?.seq ?? 0;
+    if (tabId !== this.replyCaptionMark.tabId) {
+      this.replyCaptionMark = { tabId, seq };
+      return;
+    }
+    if (!pulse || seq <= this.replyCaptionMark.seq) return;
+    this.replyCaptionMark = { tabId, seq };
+    if (pulse.classification !== 'success' || this.voice.speaksReplies) return;
+    const excerpt = replyExcerpt(this.replySource(pulse));
+    if (excerpt) this.voice.showReplyCaption(excerpt);
+  }
+
+  private clearGraceTimer(): void {
+    if (this.graceTimer) clearTimeout(this.graceTimer);
+    this.graceTimer = null;
+  }
+}

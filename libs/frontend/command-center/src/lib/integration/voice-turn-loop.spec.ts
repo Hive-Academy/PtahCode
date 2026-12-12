@@ -67,7 +67,6 @@ describe('Command Center voice loop integration', () => {
     expect(sender.send).toHaveBeenCalledTimes(1);
     expect(sender.send.mock.calls[0]?.[0]).toBe('Check the build.');
     expect(rpc.call).not.toHaveBeenCalledWith('chat:abort', expect.anything());
-    await page.exit();
     fixture.destroy();
   });
 
@@ -126,7 +125,6 @@ describe('Command Center voice loop integration', () => {
       fixture.nativeElement.querySelector('[data-testid="live-target"]')
         ?.textContent,
     ).toContain(page.store.markedTabId() ?? '');
-    await page.exit();
     fixture.destroy();
   });
 

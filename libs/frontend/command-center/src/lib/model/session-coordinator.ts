@@ -12,9 +12,8 @@ import { SessionId, type ChatSessionSummary } from '@ptah-extension/shared';
 import { CommandCenterStore } from './command-center.store';
 import { buildStatusContext } from './status-context';
 
-/** Owns only the marked tab for one Command Center page lifetime. */
-// eslint-disable-next-line @angular-eslint/use-injectable-provided-in -- page-scoped, provided by the Command Center page component.
-@Injectable()
+/** Owns the marked Command Center tab across page visits. */
+@Injectable({ providedIn: 'root' })
 export class CommandCenterSessionCoordinator {
   private readonly tabs = inject(TabManagerService);
   private readonly records = inject(CommandCenterRecordsService);

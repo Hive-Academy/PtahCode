@@ -797,6 +797,23 @@ describe('CommandVoiceLoop', () => {
     });
   });
 
+  it('keeps voice active across device release until exit', async () => {
+    const h = createHarness('hands-free');
+    await h.loop.start();
+    expect(h.store.voiceActive()).toBe(true);
+    await h.loop.pauseListening();
+    expect(h.store.voiceActive()).toBe(true);
+    await h.loop.exit();
+    expect(h.store.voiceActive()).toBe(false);
+  });
+
+  it('clears the narration baseline on reset', () => {
+    const h = createHarness();
+    const clear = jest.spyOn(h.loop['narrator'], 'clear');
+    h.loop.resetNarration();
+    expect(clear).toHaveBeenCalledTimes(1);
+  });
+
   describe('status narration (R-P1-3)', () => {
     it('drops superseded status speech for the same work item', async () => {
       const h = createHarness('hands-free');
@@ -1146,7 +1163,7 @@ describe('CommandVoiceLoop', () => {
       ]);
     });
 
-    it('exit clears the draft, output and turns but keeps output mute', async () => {
+    it('exit clears the draft, output, turns and output mute', async () => {
       const h = createHarness('tap');
       await h.loop.start();
       h.loop.editDraft('Bye');
@@ -1154,7 +1171,8 @@ describe('CommandVoiceLoop', () => {
       await h.loop.exit();
       expect(h.store.draft().text).toBe('');
       expect(h.store.micState()).toBe('idle');
-      expect(h.store.voiceOutputState()).toBe('muted');
+      expect(h.store.voiceOutputState()).toBe('silent');
+      expect(h.store.muted()).toBe(false);
       expect(h.coordinator.stopVoiceLocally).toHaveBeenCalledTimes(1);
       expect(await h.loop.start()).toBe(true);
     });
