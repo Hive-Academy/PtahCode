@@ -18,6 +18,22 @@ function setup() {
 }
 
 describe('NativeApiKeyAccess', () => {
+  it('reads only the current Codex slot for activation and discards secret errors', async () => {
+    const { access, store } = setup();
+    store.getProviderKey.mockResolvedValueOnce('  sentinel-codex  ');
+    expect(await access.forCodexActivation(0)).toBe('sentinel-codex');
+    store.getProviderKey.mockRejectedValueOnce(new Error(sentinel));
+    expect(await access.forCodexActivation(0)).toBeUndefined();
+    const reading = access.forCodexActivation(0);
+    const writing = access.save('codex', sentinel);
+    expect(await access.forCodexActivation(0)).toBeUndefined();
+    expect(await reading).toBeUndefined();
+    await writing;
+    expect(await access.forCodexActivation(0)).toBeUndefined();
+    expect(store.getProviderKey.mock.calls).toEqual([['codex'], ['codex'], ['codex']]);
+    expect(await access.forLaunch('codex-api', 1)).toBeUndefined();
+  });
+
   afterEach(() => jest.restoreAllMocks());
 
   it('notifies observers independently after successful writes until unsubscribed', async () => {

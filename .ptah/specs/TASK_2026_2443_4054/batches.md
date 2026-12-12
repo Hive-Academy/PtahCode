@@ -1563,7 +1563,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:214,223
 
-## Batch C3c: C-ACTION — PENDING
+## Batch C3c: C-ACTION — COMPLETE
 
 - Goal: Confirmed save, activate, delete, login and consent handlers with the outcome contract.
 - Shape: logic
@@ -1588,7 +1588,9 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Codex | Phase review: code-logic
 - Brief: `brief-C3c.md` | Required Skills: none
 
-### Task C3c.1 — PENDING
+### Task C3c.1 — COMPLETE
+
+- Lane: codex d24b1860; report: `report-C3c.md`. Coordinator fixes: D-73.
 
 - Plan reference: implementation-plan.md:222,223,224,225,226,228,230,234
 
@@ -1706,7 +1708,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:245,246
 
-## Batch C4e: C-RUN — PENDING
+## Batch C4e: C-RUN — COMPLETE
 
 - Goal: Codex restore projection: legacy `openai-codex` with API billing -> `codex-api`.
 - Shape: logic
@@ -1731,7 +1733,9 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Codex | Phase review: code-logic
 - Brief: `brief-C4e.md` | Required Skills: none
 
-### Task C4e.1 — PENDING
+### Task C4e.1 — COMPLETE
+
+- Lane: codex 6a369653 + follow-up 5cd4b0f5 (D-73); report: `report-C4e.md`. Coordinator fixes: D-73.
 
 - Plan reference: implementation-plan.md:247,249
 

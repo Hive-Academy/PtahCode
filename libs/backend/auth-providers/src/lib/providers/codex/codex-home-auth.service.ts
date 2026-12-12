@@ -64,6 +64,7 @@ function kind(result: CodexAccountProbeResult): HomeAccount {
 class HostQueue {
   private tail = Promise.resolve();
   pending = 0;
+  chatgptHome?: string;
   revision = 0;
   accountEvidence = '';
   slotEvidence = '';
@@ -134,12 +135,15 @@ export class CodexHomeAuthService implements CodexHomeAuthReader {
   transition(
     home: string, revision: number, action: Action,
     perform?: () => Promise<boolean>,
+    // A combined command reports full completion. The caller tracks the
+    // committed storage result separately, even when follow-up is refused.
+    afterStorage?: (nativeRevision: number) => Promise<boolean>,
   ): Promise<boolean> {
     this.queue.pending++;
     return this.queue.run(async () => {
       const path = accountHome(home);
       try {
-        const { snapshot, slot, nativeRevision } = await this.reconcile(home, true);
+        const { snapshot, slot, nativeRevision, marker: captured } = await this.reconcile(home, true);
         if (revision !== snapshot.revision || snapshot.reason === 'stale' ||
             path !== accountHome(home)) return false;
         const api = snapshot.homeAccount === 'apiKey';
@@ -156,10 +160,40 @@ export class CodexHomeAuthService implements CodexHomeAuthReader {
           if (action === 'logout' && !snapshot.ptahActivated) return false;
           if (!await this.state.set(path, undefined, true)) return false;
         } else if (action !== 'chatgpt') return false;
+        if (action === 'chatgpt') this.queue.chatgptHome = codexHomeDigest(path);
         const success = await Promise.resolve().then(perform).catch(() => false);
+        this.queue.chatgptHome = undefined;
         if (success && action === 'chatgpt') await this.state.set(path, undefined);
+        // Reconciliation can clear an inconsistent marker. Capture any
+        // intervening ownership change before that cleanup can hide it.
+        const persisted = afterStorage ? this.state.read(path) : undefined;
         const after = await this.reconcile(home, true);
         if (!success || path !== accountHome(home)) return false;
+        if (afterStorage && (action === 'save' || action === 'delete')) {
+          const marker = this.state.read(path);
+          const saving = action === 'save';
+          if (!captured || !persisted || !marker ||
+              persisted.ptahActivated || persisted.activeAccountConfirmed ||
+              persisted.slotGeneration !== captured.slotGeneration + 1 ||
+              marker.slotGeneration !== persisted.slotGeneration ||
+              marker.ptahActivated || marker.activeAccountConfirmed ||
+              captured.ptahActivated !== snapshot.ptahActivated ||
+              captured.activeAccountConfirmed !== snapshot.activeAccountConfirmed ||
+              (!saving && (!snapshot.ptahActivated || slot !== 'saved')) ||
+              snapshot.homeAccount === 'unknown' ||
+              after.snapshot.homeAccount !== snapshot.homeAccount ||
+              after.slot !== (saving ? 'saved' : 'missing') ||
+              nativeRevision === undefined || after.nativeRevision !== nativeRevision + 1)
+            return false;
+          const finished = await afterStorage(after.nativeRevision).catch(() => false);
+          const final = await this.reconcile(home, true);
+          if (!finished || path !== accountHome(home) ||
+              final.nativeRevision !== after.nativeRevision ||
+              this.state.read(path)?.slotGeneration !== marker.slotGeneration) return false;
+          if (!saving) return final.snapshot.homeAccount === 'signedOut';
+          return final.snapshot.homeAccount === 'apiKey' && final.slot === 'saved' &&
+            await this.state.set(path, 'ptah');
+        }
         if (action === 'activate')
           return after.snapshot.homeAccount === 'apiKey' && after.slot === 'saved' &&
             after.nativeRevision === nativeRevision && await this.state.set(path, 'ptah');
@@ -173,6 +207,7 @@ export class CodexHomeAuthService implements CodexHomeAuthReader {
 
   private async reconcile(home: string, withSlot: boolean): Promise<{
     snapshot: CodexHomeSnapshot; slot?: Slot; nativeRevision?: number;
+    marker?: ReturnType<CodexActivationState['read']>;
   }> {
     if (!home.trim() || home.includes('\0')) return { snapshot: this.unknown(false) };
     const path = accountHome(home);
@@ -222,7 +257,7 @@ export class CodexHomeAuthService implements CodexHomeAuthReader {
     }
     const reason = !installed ? 'missing-executable' : homeAccount === 'unknown'
       ? 'unknown' : !marker ? 'storage' : slot === 'unreadable' ? 'slot' : undefined;
-    return { slot, nativeRevision, snapshot: {
+    return { slot, nativeRevision, marker, snapshot: {
       homeAccount, installed, revision: this.queue.revision, busy: false,
       ptahActivated: homeAccount === 'apiKey' && slot === 'saved' && !!marker?.ptahActivated,
       activeAccountConfirmed: homeAccount === 'apiKey' && slot === 'missing' && !!marker?.activeAccountConfirmed,
@@ -231,7 +266,9 @@ export class CodexHomeAuthService implements CodexHomeAuthReader {
   }
 
   forHome(home: string): ICodexAuthService {
-    return new HomeAuthState(accountHome(home), this.accountProbe, () => this.inspect(home, false));
+    const path = accountHome(home);
+    return new HomeAuthState(path, this.accountProbe, () => this.inspect(home, false),
+      () => this.queue.chatgptHome === codexHomeDigest(path) && path === accountHome(home));
   }
 
   isAuthenticated(home: string): Promise<boolean> {
@@ -252,6 +289,7 @@ class HomeAuthState implements ICodexAuthService {
     private readonly home: string,
     private readonly accountProbe: () => Pick<CodexAccountProbe, 'probe' | 'clearCache'>,
     private readonly fresh: () => Promise<CodexHomeSnapshot>,
+    private readonly completingChatGPT: () => boolean,
   ) {}
 
   async getAccountUsageEligibility(): Promise<CodexUsageEligibility> {
@@ -302,6 +340,19 @@ class HomeAuthState implements ICodexAuthService {
   }
 
   async getSignInOutcome(): Promise<'signed-in' | 'signed-out' | 'unreadable'> {
+    // The login service needs this evidence before it can settle the transition.
+    // Never re-enter the queue or use this read to admit a turn.
+    if (this.completingChatGPT()) {
+      try {
+        const account = kind(await this.readAccount(true));
+        if (!this.completingChatGPT()) return 'unreadable';
+        return account === 'chatgpt' ? 'signed-in'
+          : account === 'signedOut' ? 'signed-out' : 'unreadable';
+      } catch {
+        // degradation-audit: reported - a failed probe cannot complete sign-in.
+        return 'unreadable';
+      }
+    }
     const { homeAccount: account } = await this.fresh();
     return account === 'unknown' ? 'unreadable' :
       account === 'signedOut' ? 'signed-out' : 'signed-in';

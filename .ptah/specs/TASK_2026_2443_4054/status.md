@@ -13,3 +13,9 @@ Next: C-W3 (C1d || C2b || C3b).
 auth-status-cache.spec + codex-runtime-composition.spec (C2b). Handoffs written into briefs C3c, C4b,
 C4c, C4d. Checks: --related 4 projects pass except the known auth-providers no_proxy case;
 lint,typecheck exit 0. Next: C-W4 (C3a).
+
+## 2026-12-13 C-W4 (parent report path refuses this session: unattributed-caller)
+
+#1732 C-W4 committed as dc218fcf60 (C3a, D-72). Interim fix in core codex-sign-in.service.ts
+(expectedRevision ?? 0, fails safe) until C6e. 8 rpc-handlers tests stay red until C3c registers
+the two new methods and updates fixtures (expected; listed in brief-C3c). Next: C-W5 (C3c || C4e).

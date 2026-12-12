@@ -75,6 +75,15 @@ export class NativeApiKeyAccess {
     }
   }
 
+  /** Host-only read inside a confirmed Codex activation. Never a launch credential. */
+  async forCodexActivation(expectedRevision: number): Promise<string | undefined> {
+    const current = () => !this.pending.has('codex') &&
+      this.revision('codex-api') === expectedRevision;
+    if (!current()) return undefined;
+    const key = await this.readKey('codex');
+    return key && current() ? key : undefined;
+  }
+
   /** Only Gemini launches with a key. Codex launches against a verified home. */
   async forLaunch(
     providerId: string,

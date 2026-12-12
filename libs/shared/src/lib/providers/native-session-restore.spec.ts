@@ -157,7 +157,12 @@ describe('resolveNativeSessionProvider', () => {
     ).toEqual({ ok: false, reason: 'runtime-mismatch' });
   });
 
-  it.each(['openai-codex', 'claude-cli', 'anthropic', 'grok-cli'])(
+  it.each(['openai-codex', 'codex-api'])('rejects %s on an ACP runtime', providerId => {
+    expect(resolveNativeSessionProvider({ identity: identity(providerId) }))
+      .toEqual({ ok: false, reason: 'runtime-mismatch' });
+  });
+
+  it.each(['claude-cli', 'anthropic', 'grok-cli'])(
     'leaves %s unchanged despite key evidence',
     (providerId) => {
       const original = identity(providerId);
@@ -171,6 +176,46 @@ describe('resolveNativeSessionProvider', () => {
       expect(nativeSessionCredentialKind(providerId)).toBeUndefined();
     },
   );
+
+  describe('Codex', () => {
+    const binding = (providerId: string): SessionRuntimeIdentity => ({
+      version: 1, sessionId: SessionId.create(), providerId, workspaceId: '/workspace',
+      runtime: 'codex-app-server', codex: { normalizedHome: '/home/codex' },
+    });
+
+    it.each<[string, Evidence, string]>([
+      ['openai-codex', { originalSeed: { providerId: 'openai-codex', billingMode: 'api-key' } }, 'codex-api'],
+      ['openai-codex', {}, 'openai-codex'],
+      ['openai-codex', { recordedBillingModes: ['subscription'] }, 'openai-codex'],
+      ['codex-api', {}, 'codex-api'],
+      ['codex', { recordedBillingModes: ['api-key'] }, 'codex-api'],
+      ['codex', { credentialKind: 'cli-sign-in' }, 'openai-codex'],
+    ])('projects %s with %j to %s without changing the write binding', (id, evidence, expected) => {
+      const original = Object.freeze(binding(id));
+      expect(resolveNativeSessionProvider({ identity: original, ...evidence })).toEqual({
+        ok: true, identity: { ...original, providerId: expected }, writeBinding: original,
+        credentialKind: nativeSessionCredentialKind(expected),
+      });
+    });
+
+    it.each<[string, Evidence]>([
+      ['codex', {}],
+      ['codex', { recordedBillingModes: ['unknown'] }],
+      ['openai-codex', { recordedBillingModes: ['api-key', 'subscription'] }],
+      ['openai-codex', { credentialKind: 'cli-sign-in', recordedBillingModes: ['api-key'] }],
+      ['codex-api', { recordedBillingModes: ['subscription'] }],
+      ['openai-codex', { originalSeed: seed('gemini-api', 'api-key') }],
+    ])('refuses missing or conflicting evidence for %s with %j', (id, evidence) => {
+      expect(resolveNativeSessionProvider({ identity: binding(id), ...evidence }).ok).toBe(false);
+    });
+
+    it('keeps the original seed out of results', () => {
+      const originalSeed = { providerId: 'openai-codex', billingMode: 'api-key', key: SENTINEL } as const;
+      const result = resolveNativeSessionProvider({ identity: binding('openai-codex'), originalSeed });
+      expect(result.ok).toBe(true);
+      expect(JSON.stringify(result)).not.toContain(SENTINEL);
+    });
+  });
 
   it('never copies seed content into an outcome', () => {
     const tainted = { ...seed('antigravity-cli', 'api-key'), apiKey: SENTINEL };

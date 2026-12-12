@@ -356,11 +356,11 @@ describe('persisted runtime identity cache', () => {
       );
     f.emit();
     f.emit();
-    second(row('newer'));
+    second(row('codex-api'));
     await drain();
-    first(row('older'));
+    first(row('openai-codex'));
     await drain();
-    expect(lookup.lookup(id)?.persisted?.providerId).toBe('newer');
+    expect(lookup.lookup(id)?.persisted?.providerId).toBe('codex-api');
     lookup.dispose();
   });
 

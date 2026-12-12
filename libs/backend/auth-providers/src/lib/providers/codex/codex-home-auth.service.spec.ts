@@ -81,6 +81,86 @@ describe('Codex payer admission', () => {
     return { owner, probe, keys, storage, activate, create, notify: () => notify() };
   }
 
+  it.each(['chatgpt', 'save', 'delete', 'activate'] as const)(
+    'restricts completion evidence to the current ChatGPT home during %s', async action => {
+      const { owner, probe } = setup();
+      const auth = owner.forHome(home);
+      const before = await owner.snapshot(home);
+      const perform = jest.fn(async () => {
+        probe.mockResolvedValue(chat);
+        expect(await auth.getSignInOutcome()).toBe(action === 'chatgpt' ? 'signed-in' : 'unreadable');
+        expect(await owner.forHome(other).getSignInOutcome()).toBe('unreadable');
+        expect(await owner.admit(home, 'openai-codex')).toBe(false);
+        expect(await auth.isAuthenticated()).toBe(false);
+        expect((await auth.getTokenStatus()).authenticated).toBe(false);
+        expect(await owner.snapshot(home)).toMatchObject({ busy: true, revision: before.revision });
+        probe.mockResolvedValue(api);
+        expect(await auth.getSignInOutcome()).toBe('unreadable');
+        if (action === 'chatgpt') {
+          expect(probe).toHaveBeenLastCalledWith(home, { refresh: true });
+          probe.mockRejectedValueOnce(new Error('sentinel-probe'));
+          expect(await auth.getSignInOutcome()).toBe('unreadable');
+          probe.mockResolvedValue({ ...metadata, status: 'signed-out' });
+          expect(await auth.getSignInOutcome()).toBe('signed-out');
+          probe.mockResolvedValue(chat);
+        }
+        return true;
+      });
+      // The transition converts a thrown callback (including assertions) to false.
+      expect(await owner.transition(home, before.revision, action, perform)).toBe(true);
+      expect(perform).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(['owned', 'changed', 'replaced', 'failed'] as const)(
+    'keeps deletion committed and guards the single logout (%s)', async scenario => {
+      const { owner, activate, keys, probe, storage } = setup();
+      await activate();
+      const original = storage.get<{ homes: unknown }>();
+      const before = await owner.snapshot(home);
+      const logout = jest.fn(async () => {
+        if (scenario === 'failed') throw new Error('sentinel-store');
+        probe.mockResolvedValue({ ...metadata, status: 'signed-out' });
+        return true;
+      });
+      const deleted = jest.fn(async () => {
+        keys.revision.mockReturnValue(1);
+        keys.status.mockResolvedValue({ status: 'missing' });
+        if (scenario === 'replaced')
+          await storage.update('state', { slotGeneration: 1, homes: original.homes });
+        if (scenario === 'changed')
+          await storage.update('state', { slotGeneration: 42, homes: {} });
+        return true;
+      });
+      expect(await owner.transition(home, before.revision, 'delete', deleted, logout))
+        .toBe(scenario === 'owned');
+      expect(deleted).toHaveBeenCalledTimes(1);
+      expect(logout).toHaveBeenCalledTimes(scenario === 'changed' || scenario === 'replaced' ? 0 : 1);
+      expect(await owner.snapshot(home)).toMatchObject({ busy: false, ptahActivated: false });
+    },
+  );
+
+  it.each(['success', 'refused', 'changed', 'stale'] as const)(
+    'verifies post-save activation under one queue (%s)', async scenario => {
+      const { owner, keys, probe } = setup();
+      probe.mockResolvedValue(chat);
+      const before = await owner.snapshot(home);
+      const login = jest.fn(async () => {
+        probe.mockResolvedValue(api);
+        return true;
+      });
+      const save = async () => {
+        keys.revision.mockReturnValue(scenario === 'stale' ? 2 : 1);
+        if (scenario === 'changed') probe.mockResolvedValue(api);
+        return scenario !== 'refused';
+      };
+      expect(await owner.transition(home, before.revision, 'save', save, login))
+        .toBe(scenario === 'success');
+      expect(login).toHaveBeenCalledTimes(scenario === 'success' ? 1 : 0);
+      expect((await owner.snapshot(home)).ptahActivated).toBe(scenario === 'success');
+    },
+  );
+
   it.each([
     [chat, 'chatgpt', true],
     [api, 'apiKey', false],

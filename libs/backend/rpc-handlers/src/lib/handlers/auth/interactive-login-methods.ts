@@ -4,12 +4,14 @@ import type {
   SentryService,
   WebviewManager,
 } from '@ptah-extension/vscode-core';
-import { RpcUserError } from '@ptah-extension/vscode-core';
+import { resolveCodexHome } from '@ptah-extension/codex-runtime';
+import type { AuthStatusCache } from './auth-status-cache';
 import type {
   IPlatformCommands,
 } from '@ptah-extension/platform-core';
 import type { SdkAgentAdapter } from '@ptah-extension/agent-sdk';
 import type {
+  CodexHomeAuthService,
   ICodexAuthService,
   ICodexLoginService,
   ProviderModelsService,
@@ -19,7 +21,6 @@ import type { AuthCodexLoginParams, AuthCodexLoginResponse, AuthCodexLoginCancel
 import { asAuthCommandRunner } from '../auth-command-runner';
 import { CodexLoginParamsSchema } from '../provider-account-rpc.schema';
 import { CODEX_PROVIDER_ID } from './auth-provider-ids';
-import { autoMapProviderTiers } from './provider-tier-auto-map';
 
 export interface InteractiveLoginMethodsDeps {
   readonly logger: Logger;
@@ -29,7 +30,8 @@ export interface InteractiveLoginMethodsDeps {
   readonly providerModels: ProviderModelsService;
   readonly codexAuth: ICodexAuthService;
   readonly platformCommands: IPlatformCommands;
-  readonly invalidateAuthStatusCache: () => void;
+  readonly codexHomeAuth?: Pick<CodexHomeAuthService, 'snapshot' | 'transition'>;
+  readonly statusCache: Pick<AuthStatusCache, 'duringCodexTransition'>;
   readonly webviewManager?: WebviewManager;
   readonly codexLogin?: ICodexLoginService;
 }
@@ -46,68 +48,82 @@ export class InteractiveLoginMethods {
    * The runner branch remains the existing CLI/TUI behaviour.
    */
   registerCodexLogin(): void {
-    const { logger, sentryService, sdkAdapter, codexAuth, platformCommands } =
-      this.deps;
-    this.deps.rpcHandler.registerMethod<AuthCodexLoginParams, AuthCodexLoginResponse>('auth:codexLogin', async (raw: unknown) => {
-      const parsed = CodexLoginParamsSchema.safeParse(raw);
-      if (!parsed.success) throw new RpcUserError('auth:codexLogin: invalid params', 'INVALID_PARAMS');
-      if (this.deps.codexLogin) {
-        try {
-          const state = await this.deps.codexLogin.start({
-            mode: parsed.data.mode ?? 'browser',
-            restart: parsed.data.restart ?? false,
-          }, (next) => this.onCodexStateChange(next));
-          if (state.status === 'failed') return { success: false, error: this.codexErrorCopy(state), state };
-          if (state.status === 'cancelled') return { success: false, state };
-          return { success: true, state };
-        } catch (error) {
-          logger.error('RPC: auth:codexLogin failed', error instanceof Error ? new Error(error.name) : new Error('unknown'));
-          sentryService.captureException(error instanceof Error ? error : new Error(String(error)),
-            { errorSource: 'AuthRpcHandlers.registerCodexLogin' });
-          return { success: false, error: 'Failed to start Codex login.' };
-        }
-      }
-      const command = 'codex login --device-auth';
-      const runner = asAuthCommandRunner(platformCommands);
+    this.deps.rpcHandler.registerMethod<AuthCodexLoginParams, AuthCodexLoginResponse>(
+      'auth:codexLogin', async raw => {
+        const parsed = CodexLoginParamsSchema.safeParse(raw);
+        const auth = this.deps.codexHomeAuth;
+        const home = resolveCodexHome();
+        const before = await auth?.snapshot(home).catch(() => undefined);
+        if (!parsed.success || !auth || !before || before.reason === 'stale' ||
+            parsed.data.expectedRevision !== before.revision ||
+            (before.homeAccount === 'apiKey' || before.homeAccount === 'unknown') !==
+              (parsed.data.confirmation === 'B'))
+          return { success: false, reason: 'confirmation-required', codexHome: before };
+        if (before.busy) return { success: false, reason: 'busy', codexHome: before };
 
-      if (!runner) {
-        return { success: false, error: 'Codex sign-in cannot run here. Run codex login in a terminal, then check again.' };
-      }
-
-      logger.info('RPC: auth:codexLogin - running command in-process');
-      try {
-        const result = await runner.runAuthCommand({
-          provider: CODEX_PROVIDER_ID,
-          name: 'Codex Login',
-          command,
+        // Return live device/browser instructions immediately, but hold both
+        // admission and status fences until the terminal callback (also cancel).
+        let publish!: (response: AuthCodexLoginResponse) => void;
+        const live = new Promise<AuthCodexLoginResponse>(resolve => { publish = resolve; });
+        let terminal: CodexLoginState | undefined;
+        let started = false;
+        const perform = async () => {
+          started = true;
+          try {
+            const login = this.deps.codexLogin;
+            if (!login) return await this.runCommand();
+            let finish!: (state: CodexLoginState) => void;
+            const done = new Promise<CodexLoginState>(resolve => { finish = resolve; });
+            const observe = (state: CodexLoginState) => {
+              if (state.status === 'succeeded' || state.status === 'cancelled' || state.status === 'failed') {
+                terminal = this.safeState(state);
+                finish(terminal);
+              } else this.broadcast(this.safeState(state));
+            };
+            const state = await login.start({
+              mode: parsed.data.mode ?? 'browser', restart: parsed.data.restart ?? false,
+            }, observe);
+            if (!terminal) {
+              if (state.status === 'starting' || state.status === 'running' || state.status === 'awaiting-user')
+                publish({ success: true, state: this.safeState(state) });
+              else observe(state);
+            }
+            return (await done).status === 'succeeded';
+          } catch {
+            this.deps.sentryService.captureException(new Error('Codex sign-in failed'), {
+              errorSource: 'AuthRpcHandlers.registerCodexLogin',
+            });
+            return false;
+          }
+        };
+        const settled = this.deps.statusCache.duringCodexTransition(() =>
+          auth.transition(home, before.revision, 'chatgpt', perform),
+        ).catch(() => false).then(async (success): Promise<AuthCodexLoginResponse> => {
+          const codexHome = await auth.snapshot(home).catch(() => undefined);
+          if (!started) return { success: false, reason: 'confirmation-required', codexHome };
+          if (success) this.refresh();
+          if (terminal) {
+            this.broadcast(terminal);
+            return { success, codexHome, state: terminal,
+              ...(terminal.status === 'failed' ? { error: this.codexErrorCopy(terminal) } : {}) };
+          }
+          return success ? { success, codexHome }
+            : { success, codexHome, error: 'Codex sign-in did not complete. Try again.' };
         });
-        if (!result.success) {
-          logger.warn(
-            `RPC: auth:codexLogin failed (exit ${String(result.exitCode)})`,
-          );
-          return {
-            success: false,
-            error: result.error ?? 'codex login did not complete.',
-          };
-        }
-        codexAuth.clearCache();
-        // Invalidate the model catalog after an account change.
-        this.deps.providerModels.clearCache('openai-codex');
-        await sdkAdapter.reset();
-        this.deps.invalidateAuthStatusCache();
-        return { success: true };
-      } catch (error) {
-        logger.error(
-          'RPC: auth:codexLogin failed',
-          error instanceof Error ? error : new Error(String(error)),
-        );
-        sentryService.captureException(
-          error instanceof Error ? error : new Error(String(error)),
-          { errorSource: 'AuthRpcHandlers.registerCodexLogin' },
-        );
-        return { success: false, error: 'Failed to start Codex login.' };
-      }
+        return Promise.race([live, settled]);
+      },
+    );
+  }
+
+  private async runCommand(): Promise<boolean> {
+    const runner = asAuthCommandRunner(this.deps.platformCommands);
+    if (!runner) return false;
+    const result = await runner.runAuthCommand({
+      provider: CODEX_PROVIDER_ID,
+      name: 'Codex Login',
+      command: 'codex login --device-auth',
     });
+    return result.success;
   }
 
   registerCodexLoginCancel(): void {
@@ -116,19 +132,25 @@ export class InteractiveLoginMethods {
     );
   }
 
-  private onCodexStateChange(state: CodexLoginState): void {
-    if (state.status === 'succeeded') {
-      try {
-        this.deps.codexAuth.clearCache();
-        this.deps.providerModels.clearCache('openai-codex');
-        void this.deps.sdkAdapter.reset().catch(() => {
-          this.deps.logger.error('RPC: auth:codexLogin adapter reset failed');
-        });
-        this.deps.invalidateAuthStatusCache();
-      } catch {
-        this.deps.logger.error('RPC: auth:codexLogin cache refresh failed');
-      }
+  private safeState(state: CodexLoginState): CodexLoginState {
+    const { error: _error, ...safe } = state;
+    return state.status === 'failed' ? { ...safe, error: this.codexErrorCopy(state) } : safe;
+  }
+
+  private refresh(): void {
+    try {
+      this.deps.codexAuth.clearCache();
+      this.deps.providerModels.clearCache('openai-codex');
+      this.deps.providerModels.clearCache('codex-api');
+      void this.deps.sdkAdapter.reset().catch(() => {
+        this.deps.logger.error('RPC: auth:codexLogin adapter reset failed');
+      });
+    } catch {
+      this.deps.logger.error('RPC: auth:codexLogin cache refresh failed');
     }
+  }
+
+  private broadcast(state: CodexLoginState): void {
     void this.deps.webviewManager?.broadcastMessage(MESSAGE_TYPES.AUTH_CODEX_LOGIN_STATUS, state)
       .catch(() => this.deps.logger.warn('RPC: auth:codexLogin status broadcast failed'));
   }
@@ -143,9 +165,4 @@ export class InteractiveLoginMethods {
       default: return 'Failed to start Codex login.';
     }
   }
-
-  /**
-   * Broadcast a provider device code to every attached surface. Best-effort:
-   * a missing webview manager or a rejected send must never fail the login.
-   */
 }

@@ -443,6 +443,15 @@ function makeHarness(
     opts.codexLogin,
     opts.codexReadiness,
     opts.providerSessionAuth,
+    undefined,
+    {
+      snapshot: async () => ({
+        homeAccount: 'signedOut', installed: true, ptahActivated: false,
+        activeAccountConfirmed: false, revision: 1, busy: false,
+      }),
+      transition: async (_home, revision, _action, perform) =>
+        revision === 1 && !!perform && perform(),
+    },
   );
 
   return {
@@ -537,7 +546,8 @@ async function call<TResult>(
 ): Promise<TResult> {
   const response = await h.rpcHandler.handleMessage({
     method,
-    params: params as Record<string, unknown>,
+    params: (method === 'auth:codexLogin'
+      ? { expectedRevision: 1, ...(params as object) } : params) as Record<string, unknown>,
     correlationId: `corr-${method}`,
   });
   if (!response.success) {
@@ -552,22 +562,10 @@ async function call<TResult>(
 
 describe('AuthRpcHandlers', () => {
   describe('register()', () => {
-    // Pre-existing: handler now also registers `auth:getStatus` and
-    // `auth:setApiKey`; spec list lags behind.
-    it.skip('registers all nine auth RPC methods', () => {
+    it('registers every declared auth RPC method', () => {
       const h = makeHarness();
       h.handlers.register();
-
-      expect(h.rpcHandler.getRegisteredMethods().sort()).toEqual(
-        [
-          'auth:codexLogin',
-          'auth:getApiKeyStatus',
-          'auth:getAuthStatus',
-          'auth:getHealth',
-          'auth:saveSettings',
-          'auth:testConnection',
-        ].sort(),
-      );
+      expect(h.rpcHandler.getRegisteredMethods().sort()).toEqual([...AuthRpcHandlers.METHODS].sort());
     });
   });
 
@@ -1887,7 +1885,7 @@ describe('AuthRpcHandlers', () => {
         const response = await h.rpcHandler.handleMessage({
           method: 'auth:codexLogin', params: params as Record<string, unknown>, correlationId: 'invalid-codex-login',
         });
-        expect(response).toMatchObject({ success: false, errorCode: 'INVALID_PARAMS' });
+        expect(response.data).toMatchObject({ success: false, reason: 'confirmation-required' });
         expect(login.start).not.toHaveBeenCalled();
       },
     );
@@ -1936,6 +1934,7 @@ describe('AuthRpcHandlers', () => {
       login.cancel.mockReturnValue(true);
       const h = makeHarness({ codexLogin: login }); h.handlers.register();
       const pending = call<{ success: boolean; state?: CodexLoginState }>(h, 'auth:codexLogin');
+      await new Promise<void>(resolve => setImmediate(resolve));
       expect(await call<{ cancelled: boolean }>(h, 'auth:codexLoginCancel')).toEqual({ cancelled: true });
       resolveStart({ attemptId: 'fake-1', mode: 'browser', status: 'cancelled' });
       expect(await pending).toMatchObject({ success: false, state: { status: 'cancelled' } });
@@ -2032,7 +2031,7 @@ describe('AuthRpcHandlers', () => {
       );
 
       expect(result.success).toBe(false);
-      expect(result.error).toContain('exited with code 1');
+      expect(result.error).toBe('Codex sign-in did not complete. Try again.');
       expect(h.codex.clearCache).not.toHaveBeenCalled();
     });
 

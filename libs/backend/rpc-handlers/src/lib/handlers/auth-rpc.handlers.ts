@@ -41,6 +41,7 @@ import {
 } from '@ptah-extension/auth-providers';
 import type { AmbientCredentialInvalidatorPort } from '@ptah-extension/auth-providers-tokens';
 import type {
+  CodexHomeAuthService,
   ICodexAuthService,
   ICodexLoginService,
   ICodexReadinessReader,
@@ -83,6 +84,8 @@ export class AuthRpcHandlers {
     'auth:setDirectAnthropicApiKey',
     'auth:deleteStoredKey',
     'auth:testConnection',
+    'auth:activateSavedCodexKey',
+    'auth:setCodexActiveAccountConsent',
     'auth:codexLogin',
     'auth:codexLoginCancel',
     'auth:getCodexReadiness',
@@ -176,6 +179,8 @@ export class AuthRpcHandlers {
     private readonly providerSessionAuth?: ProviderSessionAuthStatusProbe | null,
     @inject(ClaudeAmbientLoginStatusReader, { isOptional: true })
     ambientLogin?: Pick<ClaudeAmbientLoginStatusReader, 'read'>,
+    @inject(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_AUTH, { isOptional: true })
+    codexHomeAuth?: Pick<CodexHomeAuthService, 'snapshot' | 'transition'>,
   ) {
     this.connectionChecker = new ConnectionChecker({
       recorder: connectionChecks,
@@ -257,6 +262,8 @@ export class AuthRpcHandlers {
       invalidateAuthStatusCache,
       ambientCredentials,
       codexLogin,
+      codexHomeAuth,
+      statusCache: this.statusCache,
       nativeApiKeyAccess: nativeApiKeys,
     });
     this.interactiveLoginMethods = new InteractiveLoginMethods({
@@ -267,7 +274,8 @@ export class AuthRpcHandlers {
       providerModels,
       codexAuth,
       platformCommands,
-      invalidateAuthStatusCache,
+      codexHomeAuth,
+      statusCache: this.statusCache,
       webviewManager,
       codexLogin,
     });
@@ -300,6 +308,7 @@ export class AuthRpcHandlers {
     this.apiKeyMethods.registerGetStatus();
     this.connectionSettingsMethods.registerSaveSettings();
     this.apiKeyMethods.registerSetApiKey();
+    this.apiKeyMethods.registerCodexCommands();
     this.apiKeyMethods.registerSetDirectAnthropicApiKey();
     this.apiKeyMethods.registerDeleteStoredKey();
     this.connectionSettingsMethods.registerTestConnection();
@@ -319,25 +328,7 @@ export class AuthRpcHandlers {
     );
 
     this.logger.debug('Auth RPC handlers registered', {
-      methods: [
-        'auth:getHealth',
-        'auth:getAuthStatus',
-        'auth:checkConnection',
-        'auth:getStatus',
-        'auth:saveSettings',
-        'auth:setApiKey',
-        'auth:setDirectAnthropicApiKey',
-        'auth:deleteStoredKey',
-        'auth:testConnection',
-        'auth:codexLogin',
-        'auth:codexLoginCancel',
-        'auth:getCodexReadiness',
-        'auth:getApiKeyStatus',
-        'auth:getScope',
-        'auth:clearWorkspaceOverride',
-        'auth:verifyDraftConnection',
-        'auth:cancelDraftVerification',
-      ],
+      methods: AuthRpcHandlers.METHODS,
     });
   }
 

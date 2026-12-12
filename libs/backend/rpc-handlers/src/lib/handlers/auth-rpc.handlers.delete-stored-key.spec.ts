@@ -242,6 +242,14 @@ function makeHarness(
     undefined, // codexReadiness
     undefined, // providerSessionAuth
     undefined, // ambientLogin
+    {
+      snapshot: async () => ({
+        homeAccount: 'signedOut', installed: true, ptahActivated: false,
+        activeAccountConfirmed: false, revision: 1, busy: false,
+      }),
+      transition: async (_home, revision, _action, perform) =>
+        revision === 1 && !!perform && perform(),
+    },
   );
 
   return {
@@ -417,12 +425,12 @@ describe('AuthRpcHandlers — auth:deleteStoredKey', () => {
       // `getProviderAuthEnvVar` would default them onto ANTHROPIC_AUTH_TOKEN
       // and strip an unrelated provider's shell bearer token for the life of
       // the process (CodeRabbit review on #1719).
-      const h = makeHarness();
+      const h = makeHarness({ providerKeysSeed: { codex: 'sentinel-stored' } });
       h.handlers.register();
 
       const response = await h.rpcHandler.handleMessage({
         method: 'auth:deleteStoredKey',
-        params: { providerId } as AuthDeleteStoredKeyParams,
+        params: providerId === 'codex' ? { providerId, expectedRevision: 1, confirmation: 'D' } : { providerId },
         correlationId,
       });
 

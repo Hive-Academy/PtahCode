@@ -4,14 +4,16 @@ import type {
   SessionRuntimeIdentity,
 } from '../types/session-runtime.types';
 import {
+  isCodexConnectionId,
+  type CodexConnectionId,
   isGeminiConnectionId,
   type GeminiConnectionId,
 } from './native-connection-ids';
 
 /**
  * Restore projection for native sessions. It is directional: a stored
- * `antigravity-cli` session with key evidence reads as `gemini-api`, and no
- * stored `gemini-api` session ever reads as `antigravity-cli`. It does not
+ * legacy CLI or ChatGPT id with API evidence reads as the corresponding
+ * API connection. An explicit API id never projects back. It does not
  * replace the resume guards for workspace, home, profile or credential
  * availability. Do not merge it with the symmetric `sameStoredProvider`.
  */
@@ -28,7 +30,13 @@ export interface NativeSessionRestoreInput {
   readonly originalSeed?: Pick<
     ProviderSessionSeed,
     'providerId' | 'profile' | 'billingBasis' | 'credentialKind'
-  >;
+  > | {
+    readonly providerId: CodexConnectionId | 'codex';
+    readonly billingMode?: 'api-key' | 'subscription' | 'unknown';
+    readonly credentialKind?: SessionCredentialKind;
+    readonly profile?: never;
+    readonly billingBasis?: never;
+  };
   /** Billing modes recorded on the session's own usage. */
   readonly recordedBillingModes?: readonly (
     'api-key' | 'subscription' | 'unknown'
@@ -51,17 +59,19 @@ export type NativeSessionRestoreOutcome =
   | { readonly ok: false; readonly reason: NativeSessionRepairReason };
 
 const CREDENTIAL_KINDS: Readonly<
-  Record<GeminiConnectionId, SessionCredentialKind>
+  Record<GeminiConnectionId | CodexConnectionId, SessionCredentialKind>
 > = {
   'antigravity-cli': 'cli-sign-in',
   'gemini-api': 'api-key',
+  'openai-codex': 'cli-sign-in',
+  'codex-api': 'api-key',
 };
 
 /** The kind to persist for a new session; `undefined` when not owned here. */
 export function nativeSessionCredentialKind(
   providerId: string,
 ): SessionCredentialKind | undefined {
-  return isGeminiConnectionId(providerId)
+  return isGeminiConnectionId(providerId) || isCodexConnectionId(providerId)
     ? CREDENTIAL_KINDS[providerId]
     : undefined;
 }
@@ -71,31 +81,42 @@ export function resolveNativeSessionProvider(
 ): NativeSessionRestoreOutcome {
   const { identity, originalSeed: seed } = input;
   const storedId = identity.providerId;
-  if (!isGeminiConnectionId(storedId)) {
+  const codex = isCodexConnectionId(storedId) || storedId === 'codex';
+  if (!codex && !isGeminiConnectionId(storedId)) {
     return { ok: true, identity, writeBinding: identity };
   }
   if (
-    identity.runtime !== 'provider-session' ||
-    identity.providerSession.profile !== 'antigravity'
+    codex
+      ? identity.runtime !== 'codex-app-server'
+      : identity.runtime !== 'provider-session' ||
+        identity.providerSession.profile !== 'antigravity'
   ) {
     return { ok: false, reason: 'runtime-mismatch' };
   }
   if (
     seed &&
-    (seed.profile !== 'antigravity' ||
-      !isGeminiConnectionId(seed.providerId) ||
-      // An explicit API session cannot have started as the CLI connection.
-      (storedId === 'gemini-api' && seed.providerId !== 'gemini-api'))
+    (codex
+      ? seed.profile !== undefined || seed.billingBasis !== undefined ||
+        (!isCodexConnectionId(seed.providerId) && seed.providerId !== 'codex') ||
+        (storedId === 'codex-api' && seed.providerId !== 'codex-api')
+      : seed.profile !== 'antigravity' ||
+        !isGeminiConnectionId(seed.providerId) ||
+        (storedId === 'gemini-api' && seed.providerId !== 'gemini-api'))
   ) {
     return { ok: false, reason: 'contradictory-evidence' };
   }
 
-  // A seed without `billingBasis` adds no evidence.
+  // The family label alone never identifies a payer.
   const kinds = new Set<SessionCredentialKind>();
-  if (storedId === 'gemini-api' || seed?.providerId === 'gemini-api') {
+  if (storedId === 'gemini-api' || seed?.providerId === 'gemini-api' ||
+      storedId === 'codex-api' || seed?.providerId === 'codex-api') {
     kinds.add('api-key');
   }
-  if (seed?.billingBasis) kinds.add('api-key');
+  if (seed?.billingBasis && !codex) kinds.add('api-key');
+  if (codex && seed && 'billingMode' in seed) {
+    if (seed.billingMode === 'api-key') kinds.add('api-key');
+    if (seed.billingMode === 'subscription') kinds.add('cli-sign-in');
+  }
   if (seed?.credentialKind) kinds.add(seed.credentialKind);
   if (input.credentialKind) kinds.add(input.credentialKind);
   for (const mode of input.recordedBillingModes ?? []) {
@@ -103,16 +124,21 @@ export function resolveNativeSessionProvider(
     if (mode === 'subscription') kinds.add('cli-sign-in');
   }
 
-  // D-28: a stored `antigravity-cli` session with no evidence stays on the
-  // CLI sign-in. That connection can never bill a key, so this is not a guess
-  // about the payer. (A stored `gemini-api` session always has key evidence.)
+  if (storedId === 'codex' && kinds.size === 0) {
+    return { ok: false, reason: 'contradictory-evidence' };
+  }
+
+  // D-28 and D-73 keep legacy sign-in ids on sign-in when billing is absent.
+  // Codex admission still requires a live ChatGPT account before dispatch.
   const [kind = 'cli-sign-in', conflicting] = kinds;
   if (conflicting) return { ok: false, reason: 'contradictory-evidence' };
   return {
     ok: true,
     identity: {
       ...identity,
-      providerId: kind === 'api-key' ? 'gemini-api' : 'antigravity-cli',
+      providerId: codex
+        ? kind === 'api-key' ? 'codex-api' : 'openai-codex'
+        : kind === 'api-key' ? 'gemini-api' : 'antigravity-cli',
     },
     writeBinding: identity,
     credentialKind: kind,
