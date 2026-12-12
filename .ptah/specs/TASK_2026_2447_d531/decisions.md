@@ -10,4 +10,5 @@
 | 6 | Do not add a named Claude account or a Codex key, and do not save a main-agent change. | Adding an account starts a real sign-in; a saved provider change alters the Dev profile. #1731 note and the Codex API-key state are reported as not reached. |
 | 7 | Rate D1 (sibling-copy badge on 475/480 cards) Moderate, no issue. | Follows the 0f.2 design; no data loss or wrong action; issue rule is Serious or worse. |
 | 8 | Commit cropped screenshots only. | Full-window captures show local home paths in chat text. |
+| 10 | Do not force-add the screenshots (`git add -f`). Keep them in the worktree. | `.gitignore:124` `.ptah/specs/**/*.png` with the comment "Screenshots stay local: they are large binary evidence, not history." The brief asked to commit them; the repository rule wins unless the user says otherwise. |
 | 9 | No independent code review. | The task changes no code (lean rule 3: docs-only work gets no review). |

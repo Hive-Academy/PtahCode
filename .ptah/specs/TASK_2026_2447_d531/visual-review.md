@@ -8,6 +8,9 @@
   checkout `PtahCode` (restored by the Ptah Dev profile). Driven with Playwright
   `connectOverCDP`. Window viewport 1365 x 1018.
 - Themes: `ptah-glass` (dark) and `ptah-glass-light` (light), set from the app theme menu.
+- Screenshots: 16 cropped PNG files in `screenshots/` of this task folder, in the task
+  worktree. They are not in git: `.gitignore` line 124 keeps `.ptah/specs/**/*.png` local
+  ("Screenshots stay local"). The links below resolve in the worktree only.
 - No settings were saved. No key or credential was entered, copied or read. The provider draft
   in the main-agent popover was cancelled each time.
 
