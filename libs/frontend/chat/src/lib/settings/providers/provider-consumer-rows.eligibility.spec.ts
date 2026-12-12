@@ -5,6 +5,7 @@ import {
   TEST_BACKGROUND_ADMISSION_AGREEMENT as agreement,
   decideBackgroundAdmission,
   decideRoleAdmission,
+  toBackgroundMatrixProviderId,
   type BackgroundEligibilityResult,
   type BackgroundHostFacts,
   type BackgroundRole,
@@ -69,7 +70,7 @@ function eligibility(
   matrix: BackgroundRoleMatrix = BACKGROUND_ROLE_MATRIX,
 ): BackgroundEligibilityResult {
   const withHost = (roleCell: BackgroundRoleCell) => {
-    const cell = matrix[roleCell][providerId];
+    const cell = matrix[roleCell][toBackgroundMatrixProviderId(providerId)];
     return cell ? { [providerId]: { cell, host } } : {};
   };
   return {
@@ -142,16 +143,16 @@ it.each(['ready', 'loading'] as const)('keeps the native eligibility decision an
     error: null,
     data: {
       ...data,
-      facts: { ...data.facts, 'claude-cli': authenticated },
+      facts: { ...data.facts, 'anthropic': authenticated },
       cells: {
         ...data.cells,
         'memory-curator': {
           ...data.cells['memory-curator'],
-          ...eligibility('claude-cli', authenticated, availableHost).cells['memory-curator'],
+          ...eligibility('anthropic', authenticated, availableHost).cells['memory-curator'],
         },
       },
       inherited: { ...data.inherited, 'memory-curator': {
-        providerId: 'claude-cli', model: 'workspace-model', modelSource: 'tier',
+        providerId: 'anthropic', model: 'workspace-model', modelSource: 'tier',
       } },
     },
   });
@@ -238,38 +239,42 @@ describe.each(roles)('%s admission agreement', role => {
     }
   });
 
-  it.each(agreement.staleStates)('uses Claude CLI admission for saved and inherited Anthropic (stale=%s)', stale => {
-    const providerId = agreement.providers.sdk;
-    const facts = { ...authenticated, stale };
-    const data = eligibility(providerId, facts, availableHost);
-    const saved = consumerRow(role, providerId, data, 'anthropic');
-    const inherited = consumerRow(role, providerId, {
+  it.each([
+    { api: true, cli: false },
+    { api: false, cli: true },
+    { api: true, cli: true },
+  ])('uses separate Claude credentials for saved and inherited rows (API=$api, CLI=$cli)', ({ api, cli }) => {
+    const signedOut: NormalizedProviderFacts = { ...authenticated, auth: 'signed-out' };
+    const data = eligibility('claude-cli', cli ? authenticated : signedOut, availableHost);
+    const apiData = eligibility('anthropic', api ? authenticated : signedOut, availableHost);
+    const both = {
       ...data,
-      inherited: {
-        ...data.inherited,
-        [role]: { providerId: 'anthropic', model: 'example-model', modelSource: 'workspace' },
+      facts: { ...data.facts, ...apiData.facts },
+      cells: {
+        'setup-tools': { ...data.cells['setup-tools'], ...apiData.cells['setup-tools'] },
+        'setup-tools-off': { ...data.cells['setup-tools-off'], ...apiData.cells['setup-tools-off'] },
+        'memory-curator': { ...data.cells['memory-curator'], ...apiData.cells['memory-curator'] },
+        enhancement: { ...data.cells.enhancement, ...apiData.cells.enhancement },
       },
-    });
+    };
 
-    for (const isSavedPin of agreement.savedPinStates) {
-      const alias = decideConsumerAdmission(role, 'anthropic', data, isSavedPin);
-      const canonical = decideConsumerAdmission(role, providerId, data, isSavedPin);
-      const shared = sharedDecision(role, providerId, facts, availableHost, isSavedPin);
-      expect(alias).toEqual(canonical);
-      expect(alias).toMatchObject({
-        selectable: shared.selectable,
-        saveable: shared.saveable,
-        dispatchable: shared.dispatchable,
+    for (const [providerId, connected] of [['anthropic', api], ['claude-cli', cli]] as const) {
+      const saved = consumerRow(role, providerId, both, providerId);
+      const inherited = consumerRow(role, providerId, {
+        ...both,
+        inherited: {
+          ...both.inherited,
+          [role]: { providerId, model: 'example-model', modelSource: 'workspace' },
+        },
       });
+      expect(saved.readiness?.cause).toBe(connected ? undefined : 'signed-out');
+      expect(inherited.inheritedId).toBe(providerId);
+      expect(inherited.inheritedProvider?.id).toBe(connected ? providerId : undefined);
+      expect(pickerEnabled(inherited, providerId)).toBe(connected);
+      for (const isSavedPin of agreement.savedPinStates) {
+        expect(decideConsumerAdmission(role, providerId, both, isSavedPin).dispatchable).toBe(connected);
+      }
     }
-
-    expect(saved.provider).toBe('anthropic');
-    expect(pickerEnabled(saved, 'anthropic')).toBe(true);
-    expect(saved.readiness?.cause).toBe(stale ? 'stale-credentials' : undefined);
-    expect(inherited.inheritedId).toBe('anthropic');
-    expect(pickerEnabled(inherited, 'anthropic')).toBe(!stale);
-    expect(inherited.inheritedProvider?.id).toBe(stale ? undefined : 'anthropic');
-    expect(inherited.readiness?.cause).toBe(stale ? 'stale-credentials' : undefined);
   });
 
   it('allows a checked-on-open Kimi pin before a run-time auth recheck refuses dispatch', () => {

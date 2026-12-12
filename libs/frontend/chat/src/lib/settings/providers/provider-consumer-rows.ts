@@ -4,7 +4,7 @@ import {
   getAnthropicProvider,
   providerRuntimeFor,
   retiredProviderSuccessor,
-  toBackgroundMatrixProviderId,
+  claudeConnectionProviderId,
   type BackgroundAdmissionCause,
   type BackgroundDisclosureKey,
   type BackgroundEligibilityResult,
@@ -115,20 +115,24 @@ const SAVE_WITHOUT_ELIGIBILITY: BackgroundRoleAdmissionDecision = {
   saveable: true,
 };
 
+function connectionId(id: string): string {
+  return id === 'apiKey' || id === 'claudeCli' ? claudeConnectionProviderId(id) : id;
+}
+
 export function decideConsumerAdmission(
   role: ProviderConsumerId,
   providerId: string,
   eligibility: BackgroundEligibilityResult | null,
   isSavedPin = false,
 ): BackgroundRoleAdmissionDecision {
-  const matrixId = toBackgroundMatrixProviderId(providerId);
+  const id = connectionId(providerId);
   if (!eligibility) {
-    return !providerId || providerRuntimeFor(matrixId) === 'claude-sdk'
+    return !providerId || providerRuntimeFor(id) === 'claude-sdk'
       ? SAVE_WITHOUT_ELIGIBILITY
       : AVAILABILITY_UNCHECKED;
   }
-  const facts = Object.hasOwn(eligibility.facts, matrixId)
-    ? eligibility.facts[matrixId]
+  const facts = Object.hasOwn(eligibility.facts, id)
+    ? eligibility.facts[id]
     : undefined;
   const normalizedFacts = facts ?? {
     connection: 'disconnected',
@@ -137,14 +141,14 @@ export function decideConsumerAdmission(
   };
   const entries = eligibility.roleCells[role].map((cell) => [
     cell,
-    Object.hasOwn(eligibility.cells[cell], matrixId)
-      ? eligibility.cells[cell][matrixId]
+    Object.hasOwn(eligibility.cells[cell], id)
+      ? eligibility.cells[cell][id]
       : undefined,
   ] as const);
   if (role === 'setup') {
     return decideRoleAdmission(
       role,
-      matrixId,
+      id,
       Object.fromEntries(entries.map(([cell, entry]) => [cell, entry?.cell])),
       normalizedFacts,
       Object.fromEntries(entries.map(([cell, entry]) => [cell, entry?.host])),
@@ -154,7 +158,7 @@ export function decideConsumerAdmission(
   const entry = entries[0]?.[1];
   return decideBackgroundAdmission({
     role,
-    providerId: matrixId,
+    providerId: id,
     cell: entry?.cell,
     host: entry?.host,
     facts: normalizedFacts,
@@ -357,7 +361,7 @@ function makeRow(
     modelOverride = modelSource?.hasOverride === true;
   const inherited = eligibility?.inherited[id];
   const activeProvider = inherited &&
-    toBackgroundMatrixProviderId(inherited.providerId) !== toBackgroundMatrixProviderId(workspaceProvider?.id ?? '')
+    inherited.providerId !== workspaceProvider?.id
     ? { id: inherited.providerId, name: formatProviderDisplayName(inherited.providerId) }
     : workspaceProvider;
   const inheritedId = activeProvider?.id ?? '';
@@ -390,7 +394,7 @@ function makeRow(
     } else {
       const copy = decision.disclosures.map((key) => DISCLOSURE_COPY[key]);
       const toolsOffCell = id === 'setup' &&
-        eligibility?.cells['setup-tools-off'][toBackgroundMatrixProviderId(candidate)]?.cell;
+        eligibility?.cells['setup-tools-off'][connectionId(candidate)]?.cell;
       if (toolsOffCell && toolsOffCell.status === 'supported' &&
           decision.disclosures.includes('native-automatic-mode')) {
         copy.push('Setup’s tools-off steps run with no tools.');

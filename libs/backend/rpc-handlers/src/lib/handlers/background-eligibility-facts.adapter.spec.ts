@@ -84,7 +84,7 @@ describe('BackgroundEligibilityFactsAdapter', () => {
     { key: false, cli: false },
     { key: true, cli: true },
   ])('keeps Claude evidence separate for key=$key, CLI=$cli', async ({ key, cli }) => {
-    const { adapter, checks, secrets } = makeHarness();
+    const { adapter, checks, secrets, eligibility } = makeHarness();
     secrets.getCredential.mockResolvedValue(key ? 'stored-key' : undefined);
     checks.complete(checks.begin('claude-cli'), {
       status: cli ? 'verified' : 'failed',
@@ -98,6 +98,10 @@ describe('BackgroundEligibilityFactsAdapter', () => {
     expect(facts.get('claude-cli')?.authenticated).toBe(cli);
     expect(secrets.getCredential).toHaveBeenCalledTimes(1);
     expect(secrets.getCredential).toHaveBeenCalledWith('apiKey');
+
+    const result = await eligibility.getEligibility();
+    expect(result.facts['anthropic']?.auth).toBe(key ? 'authenticated' : 'signed-out');
+    expect(result.facts['claude-cli']?.auth).toBe(cli ? 'authenticated' : 'checked-on-open');
   });
 
   it('uses API evidence before consulting the shared Claude matrix at dispatch', async () => {

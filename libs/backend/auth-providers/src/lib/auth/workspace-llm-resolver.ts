@@ -891,55 +891,12 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
       };
     }
 
-    // A bare anthropic pin predates the split. Resolve it after model validation.
-    let mapped: ActiveAuth | undefined;
+    // A bare anthropic pin predates the split. Resolve the connection before checking its model list.
+    let activeAuth: ActiveAuth;
     const authMethod = directPinMethod(provider);
     if (authMethod) {
-      mapped = { authMethod, providerId: claudeConnectionProviderId(authMethod) };
+      activeAuth = { authMethod, providerId: claudeConnectionProviderId(authMethod) };
     } else if (provider === ANTHROPIC_DIRECT_PROVIDER_ID) {
-      mapped = undefined;
-    } else if (getAnthropicProvider(provider)) {
-      mapped = { authMethod: 'thirdParty', providerId: provider };
-    } else {
-      return {
-        kind: 'invalid',
-        source: 'setup',
-        provider,
-        model,
-        cause: 'provider-unknown',
-      };
-    }
-
-    // Keep live lists connection-specific even when tier settings are shared.
-    const catalogueProviderId = mapped?.providerId ?? provider;
-    const directAnthropic = isClaudeConnectionProviderId(catalogueProviderId);
-    const tierAlias = directAnthropic && isTierAliasModelId(model);
-    if (!isConcreteModelId(model) && !tierAlias) {
-      return {
-        kind: 'invalid',
-        source: 'setup',
-        provider,
-        model,
-        cause: 'model-stale',
-      };
-    }
-
-    const catalog = this.providerModels.getCachedModelIds(catalogueProviderId);
-    if ((directAnthropic && !isClaudeModel(model)) ||
-        (catalog !== null && !tierAlias && !catalog.includes(model))) {
-      return {
-        kind: 'invalid',
-        source: 'setup',
-        provider,
-        model,
-        cause: 'model-stale',
-      };
-    }
-
-    let activeAuth: ActiveAuth;
-    if (mapped) {
-      activeAuth = mapped;
-    } else {
       const resolvedDirect = await this.disambiguateDirectAnthropic(
         workspacePath,
         signal,
@@ -955,6 +912,41 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
         };
       }
       activeAuth = resolvedDirect;
+    } else if (getAnthropicProvider(provider)) {
+      activeAuth = { authMethod: 'thirdParty', providerId: provider };
+    } else {
+      return {
+        kind: 'invalid',
+        source: 'setup',
+        provider,
+        model,
+        cause: 'provider-unknown',
+      };
+    }
+
+    // Keep live lists connection-specific even when tier settings are shared.
+    const directAnthropic = isClaudeConnectionProviderId(activeAuth.providerId);
+    const tierAlias = directAnthropic && isTierAliasModelId(model);
+    if (!isConcreteModelId(model) && !tierAlias) {
+      return {
+        kind: 'invalid',
+        source: 'setup',
+        provider,
+        model,
+        cause: 'model-stale',
+      };
+    }
+
+    const catalog = tierAlias ? null : this.providerModels.getCachedModelIds(activeAuth.providerId);
+    if ((directAnthropic && !isClaudeModel(model)) ||
+        (catalog !== null && !catalog.includes(model))) {
+      return {
+        kind: 'invalid',
+        source: 'setup',
+        provider,
+        model,
+        cause: 'model-stale',
+      };
     }
 
     const built = await this.profileResolver.buildSetupProfile(

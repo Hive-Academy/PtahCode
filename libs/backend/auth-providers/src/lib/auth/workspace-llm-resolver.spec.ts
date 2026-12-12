@@ -1292,6 +1292,28 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
       },
     );
 
+    it.each([
+      ['claude-cli', 'claude-sonnet-4-5-20250929', 'set'],
+      ['claude-cli', 'claude-opus-4-1', 'invalid'],
+      ['anthropic', 'claude-opus-4-1', 'set'],
+      ['anthropic', 'claude-sonnet-4-5-20250929', 'invalid'],
+    ])('checks a legacy anthropic pin against the winning %s list for %s (%s)', async (winner, model, kind) => {
+      const h = await setupHarness({
+        global: { 'setup.provider': 'anthropic', 'setup.model': model },
+        ambientState: winner === 'claude-cli' ? 'connected' : 'signed-out',
+        apiKey: winner === 'anthropic' ? 'sk-ant-stored' : undefined,
+        configValues: {
+          'provider.anthropic.modelCatalog': catalog(['claude-opus-4-1']),
+          'provider.claude-cli.modelCatalog': catalog(['claude-sonnet-4-5-20250929']),
+        },
+      });
+      expect(await h.resolver.resolveSetup(WS_A)).toMatchObject(
+        kind === 'set'
+          ? { kind, snapshot: { providerId: winner, model } }
+          : { kind, cause: 'model-stale' },
+      );
+    });
+
     it('keeps a CLI-only model when the populated API catalogue differs', async () => {
       const h = await setupHarness({
         global: {

@@ -1,4 +1,5 @@
 import {
+  ANTHROPIC_DIRECT_PROVIDER_ID,
   BACKGROUND_ROLE_CELLS,
   BACKGROUND_ROLE_MATRIX,
   PROVIDER_SESSION_PROVIDER_IDS,
@@ -136,6 +137,7 @@ export class BackgroundEligibilityService {
 
   async getEligibility(workspaceRoot?: string, signal?: AbortSignal): Promise<BackgroundEligibilityResult> {
     const providerIds = [...new Set([
+      ANTHROPIC_DIRECT_PROVIDER_ID,
       ...ROLE_CELLS.flatMap(cell => Object.keys(this.matrix[cell])),
       ...getCustomProviderEntries().map(entry => entry.id),
     ])];
