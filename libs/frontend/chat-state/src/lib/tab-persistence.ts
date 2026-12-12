@@ -63,6 +63,7 @@ import type {
   TabViewMode,
 } from '@ptah-extension/chat-types';
 import { DEFAULT_SESSION_NAME_PATTERN } from './session-identity';
+import { restoredHandoffLineage } from './tab-handoff-lineage';
 
 function legacyTitleOrigin(tab: TabState): 'default' | 'history' {
   const isRecognizedDefaultName = (value: string): boolean =>
@@ -382,6 +383,7 @@ export function sanitizeRestoredTab(tab: TabState): TabState {
     // Persisted, but external input on the way back: a malformed record is
     // dropped and the tab restores as an ordinary one.
     agentOrigin: restoredAgentOrigin(tab),
+    handoffFrom: restoredHandoffLineage(tab.handoffFrom),
     commandCenterOrigin: validCommandCenterOrigin(tab.commandCenterOrigin)
       ? tab.commandCenterOrigin
       : undefined,

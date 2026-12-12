@@ -14,6 +14,7 @@ import {
   StreamingState,
   SendMessageOptions,
   type TitleOrigin,
+  type TabHandoffLink,
   type WorkflowKind,
   isWorkflowKind,
 } from '@ptah-extension/chat-types';
@@ -57,6 +58,7 @@ import { TabSessionBinding } from './tab-session-binding.service';
 import { ConversationRegistry } from './conversation-registry.service';
 import { TabId } from './identity/ids';
 import { withTerminalFailureSeq } from './terminal-failure-seq';
+import { buildHandoffLineage, lineageOnSessionWrite } from './tab-handoff-lineage';
 import { WorkflowSessionIndexService } from './workflow-session-index.service';
 import { SessionTurnActivityStore } from './session-turn-activity.store';
 import {
@@ -1269,7 +1271,17 @@ export class TabManagerService {
     );
     if (!source) return 'source-absent';
 
-    const tab = this.buildHandoffTab(tabId, payload);
+    const sourceTab = this.findTabByIdAcrossWorkspaces(source.tabId)?.tab ?? null;
+    const tab = this.buildHandoffTab(
+      tabId,
+      payload,
+      buildHandoffLineage(
+        source.tabId,
+        sourceTab,
+        payload.fromTabId,
+        payload.fromSessionId,
+      ),
+    );
 
     if (source.workspacePath === null) {
       this._tabs.update((tabs) => insertTabAfter(tabs, tab, source.tabId));
@@ -1313,6 +1325,7 @@ export class TabManagerService {
       return false;
     }
     this.updateTabInternal(tabId, {
+      handoffFrom: undefined,
       status: 'loaded',
       hasLiveSession: false,
       currentMessageId: null,
@@ -1419,11 +1432,13 @@ export class TabManagerService {
   private buildHandoffTab(
     tabId: TabId,
     payload: SessionHandoffOpenedPayload,
+    handoffFrom: readonly TabHandoffLink[],
   ): TabState {
     return {
       id: tabId,
       // Bound when the backend resolves the new session's SDK id.
       claudeSessionId: null,
+      handoffFrom,
       name: payload.label,
       title: payload.label,
       // The handing-off session named it; auto-titling must not overwrite it.
@@ -1706,6 +1721,7 @@ export class TabManagerService {
 
     this.updateTabInternal(tabId, {
       claudeSessionId: null,
+      handoffFrom: undefined,
       providerId: undefined,
       name: 'New Chat',
       title: 'New Chat',
@@ -2272,6 +2288,7 @@ export class TabManagerService {
   attachSession(tabId: string, sessionId: string): void {
     this.updateTabInternal(tabId, {
       claudeSessionId: SessionId.from(sessionId),
+      handoffFrom: lineageOnSessionWrite(this.findTabByIdAcrossWorkspaces(tabId)?.tab, sessionId),
     });
     const tab = this.findTabByIdAcrossWorkspaces(tabId)?.tab;
     if (tab && validCommandCenterOrigin(tab.commandCenterOrigin)) {
@@ -2641,6 +2658,7 @@ export class TabManagerService {
   detachSessionAndMarkLoaded(tabId: string): void {
     this.updateTabInternal(tabId, {
       claudeSessionId: null,
+      handoffFrom: lineageOnSessionWrite(this.findTabByIdAcrossWorkspaces(tabId)?.tab, null),
       olderHistoryCursor: undefined,
       status: 'loaded',
     });

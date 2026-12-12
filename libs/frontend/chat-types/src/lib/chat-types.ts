@@ -569,6 +569,19 @@ export interface TabAgentOrigin {
   readonly effortSource?: ChildSettingSource;
 }
 
+/** One predecessor of a handoff successor tab (TASK_2026_2449). Renderer-local. */
+export interface TabHandoffLink {
+  /** The predecessor's resolved local tab id. */
+  readonly tabId: string;
+  /** The payload's source tab id when it differs from the resolved id. */
+  readonly aliasId: string | null;
+  /** The payload's source SDK session id, when known. */
+  readonly sessionId: string | null;
+}
+
+/** Oldest links beyond this count are dropped. */
+export const TAB_HANDOFF_LINEAGE_MAX = 8;
+
 /**
  * Represents a single tab/session in the multi-session UI
  */
@@ -602,6 +615,9 @@ export interface TabState {
    * user opened.
    */
   agentOrigin?: TabAgentOrigin;
+
+  /** Persisted handoff predecessors, newest first. Validated on restore. */
+  handoffFrom?: readonly TabHandoffLink[];
 
   /** Persisted origin of a Command Center tab; never carries live voice state. */
   commandCenterOrigin?: {
