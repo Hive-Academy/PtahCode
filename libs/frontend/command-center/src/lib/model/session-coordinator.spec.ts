@@ -159,7 +159,7 @@ describe('CommandCenterSessionCoordinator', () => {
     );
   });
 
-  it('waits five seconds total and finishes later batches after a late rejection', async () => {
+  it('waits five seconds total, finishes later batches after a late rejection and re-reads the list', async () => {
     jest.useFakeTimers();
     try {
       records.readRunManifestRootIds.mockReturnValue(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'last']);
@@ -179,10 +179,98 @@ describe('CommandCenterSessionCoordinator', () => {
       rejectLate(new Error('late stamp'));
       await jest.advanceTimersByTimeAsync(0);
       expect(stampAndWait).toHaveBeenLastCalledWith('/repo', 'last');
+      await jest.advanceTimersByTimeAsync(0);
+      expect(rpc.call).toHaveBeenCalledTimes(2);
+      expect(rpc.call).toHaveBeenLastCalledWith(
+        'session:list',
+        expect.objectContaining({ offset: 0, origin: ['command-center'] }),
+        expect.anything(),
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('does not re-read the list after late stamps when the workspace changed', async () => {
+    jest.useFakeTimers();
+    try {
+      records.readRunManifestRootIds.mockReturnValue(['a']);
+      let finish!: () => void;
+      stampAndWait.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+      const opened = coordinator.openStart();
+      await jest.advanceTimersByTimeAsync(5000);
+      expect(stampAndWait).toHaveBeenCalledWith('/repo', 'a');
+      await opened;
+      expect(rpc.call).toHaveBeenCalledTimes(1);
+      tabs.activeWorkspacePath = '/other';
+      finish();
+      await jest.advanceTimersByTimeAsync(0);
       expect(rpc.call).toHaveBeenCalledTimes(1);
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it.each(['reopen', 'refresh', 'all sessions'])(
+    'cancels the late re-read after a newer %s',
+    async (change) => {
+      jest.useFakeTimers();
+      try {
+        records.readRunManifestRootIds.mockReturnValue(['a']);
+        let finish!: () => void;
+        stampAndWait.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+        const opened = coordinator.openStart();
+        await jest.advanceTimersByTimeAsync(5000);
+        await opened;
+        expect(rpc.call).toHaveBeenCalledTimes(1);
+        if (change === 'reopen') await coordinator.openStart();
+        else if (change === 'refresh') await coordinator.refreshSessions();
+        else coordinator.showAll.set(true);
+        const calls = rpc.call.mock.calls.length;
+        finish();
+        await jest.advanceTimersByTimeAsync(0);
+        expect(rpc.call).toHaveBeenCalledTimes(calls);
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
+
+  it('cancels the late re-read after a refresh that starts during the first read', async () => {
+    jest.useFakeTimers();
+    try {
+      records.readRunManifestRootIds.mockReturnValue(['a']);
+      let finish!: () => void;
+      stampAndWait.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+      const listed = {
+        success: true,
+        data: { sessions: [{ id: sdkId }], organizationAvailable: true },
+      };
+      let releaseFirst!: () => void;
+      rpc.call.mockImplementationOnce(
+        () => new Promise((resolve) => { releaseFirst = () => resolve(listed); }),
+      );
+      const opened = coordinator.openStart();
+      await jest.advanceTimersByTimeAsync(5000);
+      expect(rpc.call).toHaveBeenCalledTimes(1);
+      const manual = coordinator.refreshSessions();
+      releaseFirst();
+      await opened;
+      await manual;
+      finish();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(rpc.call).toHaveBeenCalledTimes(2);
+      expect(coordinator.listStatus()).toBe('ready');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('does not re-read the list when the backfill finishes before the deadline', async () => {
+    records.readRunManifestRootIds.mockReturnValue(['a', 'b']);
+    await coordinator.openStart();
+    await Promise.resolve();
+    expect(rpc.call).toHaveBeenCalledTimes(1);
   });
 
   it.each(['workspace', 'request'])(

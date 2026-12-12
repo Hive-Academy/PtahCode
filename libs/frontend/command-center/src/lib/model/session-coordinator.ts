@@ -50,6 +50,7 @@ export class CommandCenterSessionCoordinator {
   private readonly adoptedTabs = inject(ADOPTED_TABS);
   private backfillToken: { workspace: string } | null = null;
   private sessionListRequest = 0;
+  private openGeneration = 0;
   private readonly _sessions = signal<readonly ChatSessionSummary[]>([]);
   public readonly sessions = this._sessions.asReadonly();
   private readonly _listStatus = signal<'loading' | 'ready' | 'error'>(
@@ -78,6 +79,7 @@ export class CommandCenterSessionCoordinator {
   public async openStart(): Promise<string | null> {
     const workspace = this.tabs.activeWorkspacePath;
     if (this.backfillToken?.workspace !== workspace) this.backfillToken = null;
+    const generation = ++this.openGeneration;
     const request = ++this.sessionListRequest;
     this.stopVoiceLocally();
     this.store.setSession(null, null, workspace);
@@ -118,25 +120,62 @@ export class CommandCenterSessionCoordinator {
     for (const rootId of this.records.readRunManifestRootIds(workspace)) {
       ids.add(rootId);
     }
+    let lateWork: Promise<void> | null = null;
     if (ids.size) {
       const token = (this.backfillToken ??= { workspace });
       let timer: ReturnType<typeof setTimeout> | undefined;
-      // Bound only the wait for the first list. Late stamps publish organization changes.
+      const work = this.backfill([...ids], token);
+      // Bound only the wait for the first list.
       try {
-        await Promise.race([
-          this.backfill([...ids], token),
-          new Promise<void>((resolve) => {
-            timer = setTimeout(resolve, BACKFILL_WAIT_MS);
+        const timedOut = await Promise.race([
+          work.then(() => false),
+          new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(true), BACKFILL_WAIT_MS);
           }),
         ]);
+        if (timedOut) lateWork = work;
       } finally {
         clearTimeout(timer);
       }
     }
     if (this.isListRequestCurrent(request, workspace)) {
-      await this.refreshSessions(workspace);
+      const read = this.refreshSessions(workspace);
+      // refreshSessions takes its request id synchronously, so a load that
+      // starts while this read is pending is newer than listRequest.
+      const listRequest = this.sessionListRequest;
+      await read;
+      if (lateWork) {
+        this.refreshAfterLateStamps(lateWork, generation, workspace, listRequest);
+      }
     }
     return null;
+  }
+
+  /**
+   * The page does not follow organization pushes, so roots stamped after the
+   * deadline need one more filtered read. A newer page entry, any newer list
+   * load (a user refresh or pagination) or the All sessions mode cancels it.
+   */
+  private refreshAfterLateStamps(
+    work: Promise<void>,
+    generation: number,
+    workspace: string,
+    listRequest: number,
+  ): void {
+    void work
+      .then(() => {
+        if (
+          !this.destroyRef.destroyed &&
+          generation === this.openGeneration &&
+          listRequest === this.sessionListRequest &&
+          !this.showAll() &&
+          this.tabs.activeWorkspacePath === workspace
+        ) {
+          return this.refreshSessions(workspace);
+        }
+        return undefined;
+      })
+      .catch(() => undefined);
   }
 
   private async backfill(roots: string[], token: { workspace: string }): Promise<void> {
