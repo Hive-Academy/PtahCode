@@ -36,3 +36,29 @@ Implemented the delegate halo, body/status and interaction passes, independent c
 - The write set excludes scene-layout.ts, command-scene-status.ts and sprite-cache.ts. Removed renderer uses of CHILD_ORBIT_RADIUS and drawWaitingHalo and supplied inks on every body request. Their deprecated exports and the optional inks type remain for the owning lane to remove or tighten.
 - The component test dispatches events directly to the canvas. The integrated page still needs browser elementFromPoint verification at rendered centres and (643.43, 402) with the Batch D overlay. No Electron, serve, build, Nx or e2e target ran.
 
+
+## Review fix round
+
+- Item 7. In `command-scene.component.ts`, theme or device pixel ratio changes now use a separate SpriteCache because theme and voice halo lookups can release active canvases. Ordinary updates reuse the cache. The renderer receives the snapshot before pruning. The component spec forces a missing 2D context during a theme switch and verifies that the previous body and voice halo retain their dimensions and no swap occurs.
+- Item 8. Teardown clears hover locally without emitting. Logo callbacks from retired caches or a destroyed component are ignored. The component spec destroys a hovered scene and checks for exceptions and extra emissions. SpriteCache internals remain unchanged.
+- Item 9. In `command-scene-renderer.ts`, the original main circles keep priority. A second pass tests only visible delegate badges at the painted scale. The renderer spec covers the outer badge, a point just beyond it and a miss beside the main circle. Selection ticks remain outside the target as requested.
+
+Final focused checks
+
+- `npx jest --config libs/frontend/command-center/jest.config.ts --runInBand --coverage=false --runTestsByPath libs/frontend/command-center/src/lib/scene/command-scene.component.spec.ts libs/frontend/command-center/src/lib/scene/command-scene-renderer.spec.ts libs/frontend/command-center/src/lib/integration/{delegation-and-status,failure-and-fallback,accessibility-list,voice-turn-loop,session-identity-and-lock}.spec.ts` exited 0. All 102 tests passed across seven suites in 6.742 seconds.
+- `npx tsc --noEmit --project libs/frontend/command-center/tsconfig.lib.json` exited 0.
+- `npx eslint libs/frontend/command-center/src/lib/scene/command-scene.component.ts libs/frontend/command-center/src/lib/scene/command-scene-renderer.ts libs/frontend/command-center/src/lib/scene/command-scene.component.spec.ts libs/frontend/command-center/src/lib/scene/command-scene-renderer.spec.ts` exited 0 with no warnings.
+- Ptah diagnostics found no errors in the four requested files and 14 in sibling files outside this round. No sibling files were changed.
+
+## Review fix round 2
+
+- Finding 1. `command-scene.component.ts` passes the previous SpriteCache when staging a theme or DPR change. In `sprite-cache.ts`, the replacement reuses the same image without assigning its source again. A complete image with positive natural width is available on the first bake. Pending load and error handlers transfer to the new cache. The sprite cache spec covers first-bake drawing and pending callback ownership.
+- Finding 3. `command-scene-renderer.ts` now tests badges in reverse draw order after all main circles miss. Its spec verifies that the last of two overlapping badges wins.
+- Test gap 8. The component spec verifies one image creation and one source assignment across a successful theme change. Both old node bodies and the delegate halo go to 0 × 0. The renderer receives distinct, nonempty replacements. Voice halo disposal is separate finding 2 and remains unchanged outside this round.
+
+Focused checks
+
+- The first Jest attempt failed to write its transform cache in /tmp before any tests ran. `TMPDIR=/dev/shm npx jest --config libs/frontend/command-center/jest.config.ts --runInBand --coverage=false --runTestsByPath libs/frontend/command-center/src/lib/scene/command-scene.component.spec.ts libs/frontend/command-center/src/lib/scene/command-scene-renderer.spec.ts libs/frontend/command-center/src/lib/scene/sprite-cache.spec.ts libs/frontend/command-center/src/lib/integration/{delegation-and-status,failure-and-fallback,accessibility-list,voice-turn-loop,session-identity-and-lock}.spec.ts` exited 0. All 117 tests passed across eight suites in 7.162 seconds on the final run.
+- `npx tsc --noEmit --project libs/frontend/command-center/tsconfig.lib.json` exited 0.
+- `npx eslint libs/frontend/command-center/src/lib/scene/command-scene.component.ts libs/frontend/command-center/src/lib/scene/command-scene.component.spec.ts libs/frontend/command-center/src/lib/scene/command-scene-renderer.ts libs/frontend/command-center/src/lib/scene/command-scene-renderer.spec.ts libs/frontend/command-center/src/lib/scene/sprite-cache.ts libs/frontend/command-center/src/lib/scene/sprite-cache.spec.ts` exited 0 without warnings.
+- Ptah diagnostics reported no errors in the six requested files and 14 in sibling files.
