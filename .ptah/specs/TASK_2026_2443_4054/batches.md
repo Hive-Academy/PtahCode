@@ -882,7 +882,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:131
 
-## Batch G7e: G-COST — PENDING
+## Batch G7e: G-COST — COMPLETE
 
 - Goal: Analytics dedup tests for shared native thread/run identity; guard edits only if a test fails.
 - Shape: test (tests/guards only)
@@ -906,7 +906,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Gemini | Phase review: none if test-only; else in Gemini phase review
 - Brief: `brief-G7e.md` | Required Skills: none
 
-### Task G7e.1 — PENDING
+### Task G7e.1 — COMPLETE
 
 - Plan reference: implementation-plan.md:132,134
 
@@ -969,7 +969,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:144,145,146,148
 
-## Batch G8c: G-VIEW — PENDING
+## Batch G8c: G-VIEW — COMPLETE
 
 - Goal: Sibling key hint component and card binding.
 - Shape: logic
@@ -993,11 +993,11 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Gemini | Phase review: code-logic + visual
 - Brief: `brief-G8c.md` | Required Skills: angular-developer
 
-### Task G8c.1 — PENDING
+### Task G8c.1 — COMPLETE
 
 - Plan reference: implementation-plan.md:145,148
 
-## Batch G8d: G-VIEW — PENDING
+## Batch G8d: G-VIEW — COMPLETE
 
 - Goal: Move the Gemini key editor to the `gemini-api` drawer (`GeminiApiKeyBlockComponent`); credentials tab picks the API view by exact id; CLI drawer shows a pointer.
 - Shape: logic
@@ -1023,7 +1023,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Gemini | Phase review: code-logic + visual
 - Brief: `brief-G8d.md` | Required Skills: angular-developer
 
-### Task G8d.1 — PENDING
+### Task G8d.1 — COMPLETE
 
 - Plan reference: implementation-plan.md:149,150
 
@@ -1067,6 +1067,8 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/providers-settings.component.spec.ts`
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-usage.ts`
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-usage.spec.ts`
+  - modify (D-48): `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-connection-card.component.ts`
+  - modify (D-48): `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-connection-card.component.spec.ts`
 - Read set: plan rows :144, :147, :148, :150 and their anchors; design-spec.md:46-79,180-203
 - Contract excerpts: quoted in `brief-G8f.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/chat` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/chat` ; `npm run verify -- -t typecheck-templates -p ptah-extension-webview`

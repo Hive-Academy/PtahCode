@@ -16,7 +16,7 @@ import { isDisabledControl } from '../../feedback/busy-disabled.testing';
 import { SettingsSaveFeedbackService } from '../../feedback/settings-save-feedback.service';
 import { CodexAgentBehaviorComponent } from './codex-agent-behavior.component';
 import { CodexApiKeyBlockComponent } from './codex-api-key-block.component';
-import { AntigravityApiKeyBlockComponent } from './antigravity-api-key-block.component';
+import { GeminiApiKeyBlockComponent } from './gemini-api-key-block.component';
 import { ChangeDetectionStrategy, Component } from '@angular/core';
 
 @Component({ selector: 'ptah-codex-agent-behavior', standalone: true,
@@ -28,9 +28,9 @@ class AgentBehaviorStub {}
   changeDetection: ChangeDetectionStrategy.OnPush, template: '<section data-testid="codex-api-key-stub"></section>' })
 class CodexApiKeyStub {}
 
-@Component({ selector: 'ptah-antigravity-api-key-block', standalone: true,
-  changeDetection: ChangeDetectionStrategy.OnPush, template: '<section data-testid="antigravity-api-key-stub"></section>' })
-class AntigravityApiKeyStub {}
+@Component({ selector: 'ptah-gemini-api-key-block', standalone: true,
+  changeDetection: ChangeDetectionStrategy.OnPush, template: '<section data-testid="gemini-api-key-stub"></section>' })
+class GeminiApiKeyStub {}
 
 const connection = (overrides: Partial<ProvidersConnection> = {}): ProvidersConnection => ({
   id: 'requesty', name: 'Requesty', authMode: 'apiKey', hasKey: true, configured: true, custom: false,
@@ -104,8 +104,8 @@ describe('CredentialsTabComponent', () => {
         { provide: CodexSignInService, useValue: { state: codexState, nothingSeen: signal(false), start: jest.fn(), restart: jest.fn(), cancel: jest.fn() } },
       ],
     }).overrideComponent(CredentialsTabComponent, {
-      remove: { imports: [CodexAgentBehaviorComponent, CodexApiKeyBlockComponent, AntigravityApiKeyBlockComponent] },
-      add: { imports: [AgentBehaviorStub, CodexApiKeyStub, AntigravityApiKeyStub] },
+      remove: { imports: [CodexAgentBehaviorComponent, CodexApiKeyBlockComponent, GeminiApiKeyBlockComponent] },
+      add: { imports: [AgentBehaviorStub, CodexApiKeyStub, GeminiApiKeyStub] },
     });
     fixture = TestBed.createComponent(CredentialsTabComponent);
     element = fixture.nativeElement as HTMLElement;
@@ -452,6 +452,21 @@ describe('CredentialsTabComponent', () => {
     expect(action).toHaveBeenCalledWith('cli-check');
   });
 
+  it('selects the native Gemini editor by exact id before session or generic setup', () => {
+    const open = jest.fn();
+    fixture.componentInstance.openSiblingRequested.subscribe(open);
+    render({ connection: connection({ id: 'gemini-api', name: 'Gemini API' }), kind: 'claude-cli' });
+    expect(query('gemini-api-key-stub')).not.toBeNull();
+    expect(query('credentials-provider-session')).toBeNull();
+    expect(query('credentials-key')).toBeNull();
+    expect(query('credentials-get-key')?.getAttribute('href')).toBe('https://aistudio.google.com/apikey');
+    element.querySelector<HTMLButtonElement>('[aria-label="Open Antigravity connection"]')?.click();
+    expect(open).toHaveBeenCalledWith('antigravity-cli');
+    render({ connection: connection({ id: 'requesty', name: 'Gemini API' }), kind: 'api-key' });
+    expect(query('gemini-api-key-stub')).toBeNull();
+    expect(query('credentials-key')).not.toBeNull();
+  });
+
   it('Antigravity shows its own CLI sign-in session, not the Claude CLI copy', () => {
     const action = jest.fn();
     fixture.componentInstance.externalActionRequested.subscribe(action);
@@ -464,7 +479,14 @@ describe('CredentialsTabComponent', () => {
     expect(block?.textContent).toContain('Antigravity is not ready');
     expect(block?.textContent).not.toContain('Claude');
     expect(block?.textContent).not.toContain('No API key is stored');
-    expect(query('antigravity-api-key-stub')).not.toBeNull();
+    expect(query('gemini-api-key-stub')).toBeNull();
+    const open = jest.fn();
+    fixture.componentInstance.openSiblingRequested.subscribe(open);
+    expect(element.textContent).toContain('Gemini API key: moved to the Gemini API connection.');
+    query('sibling-hint-open')?.click();
+    expect(open).toHaveBeenCalledWith('gemini-api');
+    render({ showingSiblingHint: true });
+    expect(query('sibling-hint-open')).toBeNull();
     query('credentials-provider-session-check')?.click();
     expect(action).toHaveBeenCalledWith('cli-check');
   });

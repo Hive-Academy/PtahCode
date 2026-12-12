@@ -323,7 +323,8 @@ describe('resolveGeminiApiCardState (design §6.1 G1-G13)', () => {
       | 'authentication-deferred'
       | 'timeout'
       | 'unclassified'
-      | 'cancelled',
+      | 'cancelled'
+      | 'method-unsupported',
     checkedAt = '2026-12-12T10:01:00.000Z',
   ) => ({ status: 'failed' as const, reason, latencyMs: null, checkedAt });
   const input = (

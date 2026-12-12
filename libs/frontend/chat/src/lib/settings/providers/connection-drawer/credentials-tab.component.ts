@@ -20,7 +20,8 @@ import {
 } from '@ptah-extension/shared';
 import { CodexSignInBlockComponent } from './codex-sign-in-block.component';
 import { CodexApiKeyBlockComponent } from './codex-api-key-block.component';
-import { AntigravityApiKeyBlockComponent } from './antigravity-api-key-block.component';
+import { SiblingKeyHintComponent } from '../sibling-key-hint.component';
+import { GeminiApiKeyBlockComponent } from './gemini-api-key-block.component';
 import { CodexAgentBehaviorComponent } from './codex-agent-behavior.component';
 import type { ConnectionKind } from './connection-kind';
 import type { DrawerWriteOutcome } from './drawer-write';
@@ -119,16 +120,25 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
  * - OpenAI Codex: login state and Open login;
  * - claude-cli: the sign-in (`claude`) and npm install commands with Copy, both from the core constants;
  * - local: "no key needed".
- * Every write asks for an inline confirm or a passing check first; this component never writes itself.
+ * - gemini-api: the native key editor owns its writes independently of generic provider setup.
  */
 @Component({
   selector: 'ptah-connection-credentials-tab',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [SettingsBusyDisabledDirective, LucideAngularModule, NgTemplateOutlet, CodexSignInBlockComponent, CodexApiKeyBlockComponent, AntigravityApiKeyBlockComponent, CodexAgentBehaviorComponent, PtahButtonDirective, PtahIconButtonDirective, PtahFieldComponent, PtahInputDirective],
+  imports: [SettingsBusyDisabledDirective, LucideAngularModule, NgTemplateOutlet, CodexSignInBlockComponent, CodexApiKeyBlockComponent, GeminiApiKeyBlockComponent, SiblingKeyHintComponent, CodexAgentBehaviorComponent, PtahButtonDirective, PtahIconButtonDirective, PtahFieldComponent, PtahInputDirective],
   template: `
     <div class="space-y-4 text-sm" data-testid="connection-credentials">
       @switch (view()) {
+        @case ('gemini-api') {
+          <ptah-gemini-api-key-block />
+          @if (helpUrl(); as url) {
+            <a class="link text-xs text-info" [href]="url" target="_blank" rel="noopener noreferrer"
+              data-testid="credentials-get-key">Get a Gemini API key</a>
+          }
+          <button type="button" ptahButton variant="ghost" size="xs" (click)="openSiblingRequested.emit('antigravity-cli')"
+            aria-label="Open Antigravity connection">Open Antigravity</button>
+        }
         @case ('provider-session') {
           <!-- A provider session signs in through its own CLI; Ptah stores no credential. -->
           <div class="space-y-[var(--ptah-gap-controls)] rounded border border-base-300 bg-base-200 p-[var(--ptah-space-3)]" data-testid="credentials-provider-session">
@@ -145,8 +155,10 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
             <button type="button" ptahButton [busy]="busy() || externalBusy()" (click)="externalActionRequested.emit('cli-check')"
               data-testid="credentials-provider-session-check">{{ externalBusy() ? 'Checking…' : 'Check again' }}</button>
           </div>
-          @if (connection().id === 'antigravity-cli') {
-            <ptah-antigravity-api-key-block />
+          @if (connection().id === 'antigravity-cli' && !showingSiblingHint()) {
+            <ptah-sibling-key-hint variant="pointer" providerLabel="Gemini API" targetId="gemini-api"
+              class="rounded border border-base-300 bg-base-200 p-[var(--ptah-card-padding-sm)]"
+              (openRequested)="openSiblingRequested.emit('gemini-api')" />
           }
         }
         @case ('cli') {
@@ -372,6 +384,9 @@ export class CredentialsTabComponent {
   readonly externalAuth = input<CredentialsExternalAuth>({ status: 'idle', message: null });
   readonly verifyDraftConnection = input.required<VerifyDraftFn>();
   readonly cancelDraftVerification = input.required<CancelDraftFn>();
+  /** The drawer renders the saved-key alert in place of the migration pointer. */
+  readonly showingSiblingHint = input(false);
+  readonly openSiblingRequested = output<'gemini-api' | 'antigravity-cli'>();
   readonly replaceKeyRequested = output<ReplaceKeyRequest>();
   readonly deleteKeyRequested = output<void>();
   readonly externalActionRequested = output<CredentialsExternalAction>();
@@ -412,6 +427,7 @@ export class CredentialsTabComponent {
 
   protected readonly view = computed(() => {
     const connection = this.connection();
+    if (connection.id === 'gemini-api') return 'gemini-api';
     if (connection.id === 'openai-codex') return 'codex';
     if (isProviderSessionProviderId(connection.id)) return 'provider-session';
     switch (this.kind()) {

@@ -41,15 +41,35 @@ import {
   primaryConnectionAction,
   resolveConnectionState,
   type ConnectionCardAction,
+  type NativeCardState,
   type ProviderConnectionCardStatus,
   type ResolvedConnectionState,
+  type SiblingKeyHint,
 } from './provider-connection-card.state';
+import { SiblingKeyHintComponent } from './sibling-key-hint.component';
 
 interface InlineAction {
   readonly label: string;
   readonly testId: string;
   readonly ariaLabel: string;
   readonly emit: OutputEmitterRef<void>;
+}
+
+/** The one-line copy of a native state; empty when its status text already says everything. */
+function nativeStateCopy(native: NativeCardState, provider: string): string {
+  switch (native.state) {
+    case 'disabled':
+    case 'key-unreadable':
+      return '';
+    case 'authentication-deferred':
+      return native.picker.note ? `${native.picker.note}.` : '';
+    case 'not-installed':
+      return native.picker.reason ? `${native.picker.reason}.` : '';
+    case 'credential-rejected':
+      return connectionStateCopy('unauthenticated', provider, provider);
+    default:
+      return connectionStateCopy(native.state, provider, provider);
+  }
 }
 
 /**
@@ -66,6 +86,10 @@ interface InlineAction {
  * - A status that is not a confirmed success is never Connected; colour sits on the dot, avatar,
  *   spine and badges only, text stays `text-base-content` (D13, deviation 6).
  *
+ * A native API connection binds `nativeState` (design §6): it replaces the status, tone, dot, credential, action
+ * and "Used by" count that the card else derives, so the card and the drawer Overview cannot drift. A CLI card
+ * with a saved sibling key adds a third line (`siblingKeyHint`, design §8).
+ *
  * Every input and output of the pre-compact card is kept. `changeMainProviderRequested`,
  * `manageRequested`, `editConnectionRequested`, `installInstructionsRequested` and
  * `scopeOverrideRequested` are no longer emitted: their actions are in the drawer or on the page
@@ -81,6 +105,7 @@ interface InlineAction {
     PtahBadgeDirective,
     PtahButtonDirective,
     SettingScopeRowComponent,
+    SiblingKeyHintComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block min-w-0 self-start' },
@@ -108,16 +133,20 @@ interface InlineAction {
     .connection-face > span {
       grid-row: 1 / 3;
     }
-    .connection-face > div:last-child {
+    .connection-face > .connection-cluster {
       grid-column: 3;
       grid-row: 1;
     }
     .connection-face
-      > div:last-child
+      > .connection-cluster
       button[data-ptah-button]:is(.btn, #ptah-button) {
       height: var(--ptah-control-h-xs);
       min-height: var(--ptah-control-h-xs);
       padding-block: 0;
+    }
+    .connection-blocked,
+    .connection-hint {
+      grid-column: 2 / -1;
     }
     .connection-provenance {
       grid-column: 2 / -1;
@@ -138,8 +167,8 @@ interface InlineAction {
       density="compact"
       [tone]="cardTone()"
       [spine]="cardSpine()"
-      [attr.title]="keyUnreadable() ? keyUnreadableText : statusCopy()"
-      [attr.data-state]="resolvedState()"
+      [attr.title]="cardTitle()"
+      [attr.data-state]="nativeState()?.state ?? resolvedState()"
       data-testid="provider-connection-card"
     >
       <button
@@ -183,7 +212,7 @@ interface InlineAction {
                 >
               }
             </ng-template>
-            @if (usedByCount() !== null) {
+            @if (shownUsedByCount() !== null) {
               <span
                 class="min-w-0 max-w-full line-clamp-2 break-words text-xs text-base-content-muted"
                 #usage
@@ -194,7 +223,7 @@ interface InlineAction {
                   <span aria-hidden="true">&#32;&#183;&#160;</span>
                 }
                 <span data-testid="used-by-count"
-                  >Used by {{ usedByCount() }}</span
+                  >Used by {{ shownUsedByCount() }}</span
                 >
                 @if (usedByLabels().length) {
                   <span aria-hidden="true">&#32;&#183;&#160;</span>
@@ -211,42 +240,48 @@ interface InlineAction {
           </div>
         </div>
         <div
-          class="flex min-w-0 flex-nowrap items-center justify-end gap-ptah-inline text-xs"
+          class="connection-cluster flex min-w-0 flex-nowrap items-center justify-end gap-ptah-inline text-xs"
         >
-          <span
-            class="flex min-w-0 items-center gap-ptah-inline font-medium text-base-content"
-            data-testid="status-badge"
-          >
-            @if (isBlockedMain()) {
-              <lucide-angular
-                [img]="AlertTriangleIcon"
-                class="h-3.5 w-3.5"
-                aria-hidden="true"
-              />
-              <span data-testid="blocked-main-badge"
-                >Main agent · Needs attention ·</span
-              >
-            } @else if (keyUnreadable()) {
-              <lucide-angular
-                [img]="AlertTriangleIcon"
-                class="h-3.5 w-3.5 shrink-0 text-warning"
-                aria-hidden="true"
-              />
-            } @else {
-              <span
-                [class]="'h-2 w-2 shrink-0 rounded-full ' + dotClass()"
-                aria-hidden="true"
-              ></span>
-            }
-            @if (keyUnreadable()) {
-              <span data-testid="card-key-unreadable">{{
-                keyUnreadableText
-              }}</span>
-            } @else {
-              <span class="truncate" data-testid="status-copy">{{ statusLabel() }}</span>
-            }
-          </span>
-          @if (keyUnreadable()) {
+          @if (!nativeState()?.blockedMain) {
+            <span
+              class="flex min-w-0 items-center gap-ptah-inline font-medium text-base-content"
+              data-testid="status-badge"
+            >
+              @if (isBlockedMain()) {
+                <lucide-angular
+                  [img]="AlertTriangleIcon"
+                  class="h-3.5 w-3.5"
+                  aria-hidden="true"
+                />
+                <span data-testid="blocked-main-badge"
+                  >Main agent · Needs attention ·</span
+                >
+              } @else if (showWarningIcon()) {
+                <lucide-angular
+                  [img]="AlertTriangleIcon"
+                  class="h-3.5 w-3.5 shrink-0"
+                  [class.text-warning]="!nativeState()"
+                  [class.text-state-need]="!!nativeState()"
+                  aria-hidden="true"
+                />
+              } @else {
+                <span
+                  [class]="'h-2 w-2 shrink-0 rounded-full ' + dotClass()"
+                  aria-hidden="true"
+                ></span>
+              }
+              @if (unreadable()) {
+                <span data-testid="card-key-unreadable">{{
+                  keyUnreadableText
+                }}</span>
+              } @else {
+                <span class="truncate" data-testid="status-copy">{{
+                  shownStatusText()
+                }}</span>
+              }
+            </span>
+          }
+          @if (unreadable()) {
             <!-- M-6: the key's state is unknown, so the repair is a re-read, never "Add API key". -->
             <button
               type="button"
@@ -274,20 +309,8 @@ interface InlineAction {
               {{ action.label }}
             </button>
           }
-          @if (hasScope()) {
-            <ptah-setting-scope-row
-              class="pointer-events-auto relative z-20"
-              [scope]="scope()"
-              [hasOverride]="hasOverride()"
-              [supportedTargets]="supportedTargets()"
-              [workspaceName]="workspaceName()"
-              [workspaceCrossApp]="workspaceCrossApp()"
-              [fieldName]="displayName()"
-              (clearRequested)="scopeClearRequested.emit()"
-              (useGlobalRequested)="scopeUseGlobalRequested.emit()"
-              (copyGlobalRequested)="scopeCopyGlobalRequested.emit()"
-              data-testid="card-scope-wrapper"
-            />
+          @if (hasScope() && !siblingKeyHint()) {
+            <ng-container [ngTemplateOutlet]="scopeRow" />
           }
           @if (connectedAccounts(); as connected) {
             <span ptahBadge data-testid="connected-accounts-badge"
@@ -304,8 +327,53 @@ interface InlineAction {
             >
           }
         </div>
+        <!-- A blocked native main route has its own full-width line (design §4.2). -->
+        @if (nativeState()?.blockedMain) {
+          <p
+            class="connection-blocked flex items-start gap-ptah-inline text-xs font-medium text-base-content"
+            data-testid="status-badge"
+          >
+            <lucide-angular
+              [img]="AlertTriangleIcon"
+              class="h-3.5 w-3.5 shrink-0 text-state-need"
+              aria-hidden="true"
+            />
+            <span data-testid="status-copy">{{ shownStatusText() }}</span>
+          </p>
+        }
+        <!-- DOM order is the keyboard order: action, hint link, then the scope row (design §13). -->
+        @if (siblingKeyHint(); as hint) {
+          <div
+            class="connection-hint mt-1 flex flex-wrap items-center gap-ptah-inline"
+          >
+            <ptah-sibling-key-hint
+              variant="card"
+              [providerLabel]="hint.providerLabel"
+              [targetId]="hint.targetId"
+              (openRequested)="siblingHintRequested.emit($event)"
+            />
+            @if (hasScope()) {
+              <ng-container [ngTemplateOutlet]="scopeRow" />
+            }
+          </div>
+        }
       </div>
     </ptah-surface-card>
+    <ng-template #scopeRow>
+      <ptah-setting-scope-row
+        class="pointer-events-auto relative z-20"
+        [scope]="scope()"
+        [hasOverride]="hasOverride()"
+        [supportedTargets]="supportedTargets()"
+        [workspaceName]="workspaceName()"
+        [workspaceCrossApp]="workspaceCrossApp()"
+        [fieldName]="displayName()"
+        (clearRequested)="scopeClearRequested.emit()"
+        (useGlobalRequested)="scopeUseGlobalRequested.emit()"
+        (copyGlobalRequested)="scopeCopyGlobalRequested.emit()"
+        data-testid="card-scope-wrapper"
+      />
+    </ng-template>
   `,
 })
 export class ProviderConnectionCardComponent {
@@ -314,7 +382,7 @@ export class ProviderConnectionCardComponent {
 
   constructor() {
     afterRenderEffect((cleanup) => {
-      this.usedByCount();
+      this.shownUsedByCount();
       this.usedByLabels();
       const element = this.usage()?.nativeElement;
       const measure = () =>
@@ -402,6 +470,10 @@ export class ProviderConnectionCardComponent {
    * with Retry (`keyRetryRequested`) instead of its state label and action, so it never asks to add a key.
    */
   readonly keyUnreadable = input<boolean>(false);
+  /** Resolved view of a native API connection; `null` for every other connection. */
+  readonly nativeState = input<NativeCardState | null>(null);
+  /** D-14 hint of a CLI connection (`siblingKeyHint()`); `null` hides it. */
+  readonly siblingKeyHint = input<SiblingKeyHint | null>(null);
 
   // --- Actions ---
   /** The card itself was activated: open this connection's details (the drawer). */
@@ -419,6 +491,8 @@ export class ProviderConnectionCardComponent {
   readonly checkConnectionRequested = output<void>();
   /** Retry on an unreadable stored key: the parent re-reads the connections. */
   readonly keyRetryRequested = output<void>();
+  /** The hint link: open the named API connection on Credentials. No mutation. */
+  readonly siblingHintRequested = output<string>();
 
   // --- Scope badge intent forwarding ---
   readonly scopeOverrideRequested = output<void>();
@@ -457,6 +531,28 @@ export class ProviderConnectionCardComponent {
     ),
   );
 
+  protected readonly unreadable = computed(() => {
+    const native = this.nativeState();
+    return native ? native.state === 'key-unreadable' : this.keyUnreadable();
+  });
+  protected readonly showWarningIcon = computed(
+    () => this.nativeState()?.warningIcon ?? this.keyUnreadable(),
+  );
+  protected readonly shownStatusText = computed(
+    () => this.nativeState()?.statusText ?? this.statusLabel(),
+  );
+  protected readonly shownUsedByCount = computed(() => {
+    const native = this.nativeState();
+    if (!native) return this.usedByCount();
+    return native.usedBy.kind === 'count' ? native.usedBy.count : null;
+  });
+  protected readonly cardTitle = computed(() => {
+    const native = this.nativeState();
+    if (native)
+      return nativeStateCopy(native, this.displayName()) || native.statusText;
+    return this.keyUnreadable() ? this.keyUnreadableText : this.statusCopy();
+  });
+
   /** The host cannot check this connection (`unknown`/`skipped`): not checkable is not failed. */
   private readonly uncheckable = computed(
     () => this.status() === 'unknown' || this.status() === 'skipped',
@@ -465,8 +561,9 @@ export class ProviderConnectionCardComponent {
   /** The selected main route, currently blocked or failing. */
   protected readonly isBlockedMain = computed(
     () =>
-      (this.isActive() || this.isBlocked()) &&
-      this.resolvedState() !== 'active',
+      this.nativeState()?.blockedMain ??
+      ((this.isActive() || this.isBlocked()) &&
+        this.resolvedState() !== 'active'),
   );
 
   private readonly credentialRejected = computed(() => {
@@ -476,14 +573,18 @@ export class ProviderConnectionCardComponent {
     return modality === 'api-key' || modality === 'apiKey';
   });
 
-  protected readonly cardTone = computed(() =>
-    connectionCardTone(this.resolvedState(), this.isBlockedMain()),
+  protected readonly cardTone = computed(
+    () =>
+      this.nativeState()?.tone ??
+      connectionCardTone(this.resolvedState(), this.isBlockedMain()),
   );
-  protected readonly cardSpine = computed(() =>
-    connectionCardSpine(this.resolvedState(), this.isBlockedMain()),
+  protected readonly cardSpine = computed(
+    () =>
+      this.nativeState()?.spine ??
+      connectionCardSpine(this.resolvedState(), this.isBlockedMain()),
   );
-  protected readonly dotClass = computed(() =>
-    connectionStateDot(this.resolvedState()),
+  protected readonly dotClass = computed(
+    () => this.nativeState()?.dot ?? connectionStateDot(this.resolvedState()),
   );
   protected readonly statusLabel = computed(() =>
     connectionStateLabel(this.resolvedState(), this.credentialRejected()),
@@ -495,17 +596,24 @@ export class ProviderConnectionCardComponent {
       this.cliName() || `${this.displayName()} CLI`,
     ),
   );
-  protected readonly cardAriaLabel = computed(() =>
-    this.keyUnreadable()
+  protected readonly cardAriaLabel = computed(() => {
+    const native = this.nativeState();
+    if (native) {
+      const status = native.statusText.replace(/\.$/, '');
+      const copy = nativeStateCopy(native, this.displayName());
+      return `${this.displayName()}: ${status}. ${copy ? `${copy} ` : ''}Open connection details.`;
+    }
+    return this.keyUnreadable()
       ? `${this.displayName()}: ${this.isBlockedMain() ? 'main agent needs attention, ' : ''}${KEY_UNREADABLE_TEXT} Open connection details.`
-      : `${this.displayName()}: ${this.isBlockedMain() ? 'main agent needs attention, ' : ''}${this.statusLabel()}. ${this.statusCopy()} Open connection details.`,
-  );
+      : `${this.displayName()}: ${this.isBlockedMain() ? 'main agent needs attention, ' : ''}${this.statusLabel()}. ${this.statusCopy()} Open connection details.`;
+  });
 
   /** Provenance line: the stored credential, else the last connected / failed time, else the full modality. */
   protected readonly subtitle = computed(() => {
     const connected = this.lastConnectedText() || this.lastConnectedAt();
     const failed = this.lastFailedText();
     return (
+      this.nativeState()?.credential ||
       this.sourceLabel() ||
       (connected
         ? `Last connected ${connected}`
@@ -518,7 +626,7 @@ export class ProviderConnectionCardComponent {
 
   protected readonly triggerTitle = computed(() =>
     [
-      this.keyUnreadable() ? this.keyUnreadableText : this.statusCopy(),
+      this.cardTitle(),
       this.subtitle(),
       this.usageOverflows() && this.usedByLabels().length
         ? `Used for: ${this.usedForText()}`
@@ -529,8 +637,13 @@ export class ProviderConnectionCardComponent {
   );
 
   protected readonly inlineAction = computed<InlineAction | null>(() => {
+    const native = this.nativeState();
+    if (native) return native.action ? this.describe(native.action.id) : null;
     const state = this.resolvedState();
-    if (state === 'unauthenticated' && isProviderSessionProviderId(this.providerId()))
+    if (
+      state === 'unauthenticated' &&
+      isProviderSessionProviderId(this.providerId())
+    )
       return this.describe('check-again');
     const action = primaryConnectionAction(state, {
       uncheckable: this.uncheckable(),
@@ -574,7 +687,7 @@ export class ProviderConnectionCardComponent {
         return {
           label: 'Check again',
           testId: 'btn-check-again',
-          ariaLabel: `Check again for ${this.cliName() || `${name} CLI`}`,
+          ariaLabel: `Check again for ${this.cliName() || (this.nativeState() ? name : `${name} CLI`)}`,
           emit: this.checkAgainRequested,
         };
       case 'set-up':

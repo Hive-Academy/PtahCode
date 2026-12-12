@@ -22,6 +22,11 @@ import { join } from 'node:path';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { ProviderConnectionCardComponent } from './provider-connection-card.component';
 import type { SettingScopeDisplay } from './setting-scope-row.component';
+import {
+  resolveGeminiApiCardState,
+  siblingKeyHint,
+  type GeminiApiCardInput,
+} from './provider-connection-card.state';
 
 function overlay(): HTMLElement {
   return TestBed.inject(OverlayContainer).getContainerElement();
@@ -46,7 +51,11 @@ function query(
   fixture: ComponentFixture<ProviderConnectionCardComponent>,
   testId: string,
 ): HTMLElement | null {
-  return (fixture.nativeElement as HTMLElement).querySelector(`[data-testid="${testId}"]`) ?? overlay().querySelector(`[data-testid="${testId}"]`);
+  return (
+    (fixture.nativeElement as HTMLElement).querySelector(
+      `[data-testid="${testId}"]`,
+    ) ?? overlay().querySelector(`[data-testid="${testId}"]`)
+  );
 }
 
 /** The card's full-surface native details trigger. */
@@ -205,9 +214,7 @@ describe('ProviderConnectionCardComponent', () => {
       expect(query(fixture, 'card-avatar')?.className).toContain(
         'text-base-content',
       );
-      expect(query(fixture, 'provider-name')?.textContent?.trim()).toBe(
-        'Z.AI',
-      );
+      expect(query(fixture, 'provider-name')?.textContent?.trim()).toBe('Z.AI');
       expect(query(fixture, 'card-subtitle')?.textContent?.trim()).toBe(
         'Key stored on this machine',
       );
@@ -460,17 +467,18 @@ describe('ProviderConnectionCardComponent', () => {
       expect(status?.parentElement?.className).toContain('flex-nowrap');
       expect(status?.className).toContain('min-w-0');
       expect(query(fixture, 'status-copy')?.className).toContain('truncate');
-      expect(query(fixture, 'btn-check-connection')?.className).toContain('shrink-0');
-      expect(query(fixture, 'auth-modality')?.textContent?.trim()).toBe('Local');
+      expect(query(fixture, 'btn-check-connection')?.className).toContain(
+        'shrink-0',
+      );
+      expect(query(fixture, 'auth-modality')?.textContent?.trim()).toBe(
+        'Local',
+      );
       expect(fixture.nativeElement.className).toContain('self-start');
     });
 
     it('"Used by" is hidden while the count is unknown, and shows 0 when known and unused', () => {
       expect(
-        query(
-          createComponent({ ...Z_AI, usedByCount: null }),
-          'used-by-count',
-        ),
+        query(createComponent({ ...Z_AI, usedByCount: null }), 'used-by-count'),
       ).toBeNull();
       expect(
         query(
@@ -506,7 +514,11 @@ describe('ProviderConnectionCardComponent', () => {
       ],
       [
         'unauthenticated',
-        { providerId: 'copilot-cli', providerName: 'GitHub Copilot', authModality: 'cli' },
+        {
+          providerId: 'copilot-cli',
+          providerName: 'GitHub Copilot',
+          authModality: 'cli',
+        },
         'btn-check-again',
         'checkAgainRequested',
         'Check again for GitHub Copilot CLI',
@@ -565,9 +577,7 @@ describe('ProviderConnectionCardComponent', () => {
     it.each(['active', 'checking'] as const)(
       '%s carries no inline action',
       (status) => {
-        expect(buttons(createComponent({ ...Z_AI, status }))).toHaveLength(
-          1,
-        );
+        expect(buttons(createComponent({ ...Z_AI, status }))).toHaveLength(1);
       },
     );
 
@@ -833,6 +843,176 @@ describe('ProviderConnectionCardComponent', () => {
       fixture.componentInstance.detailsRequested.subscribe(details);
       surface(fixture).click();
       expect(details).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('native connection state (design §6.1)', () => {
+    const SENTINEL = 'sentinel-gemini-key-do-not-render';
+    const GEMINI = {
+      providerId: 'gemini-api',
+      providerName: 'Gemini API',
+      authModality: 'apiKey',
+    };
+
+    function native(input: Partial<GeminiApiCardInput> = {}) {
+      return resolveGeminiApiCardState({
+        hostSupported: true,
+        keyStatus: 'saved',
+        keyHint: '···· 8f21',
+        runtimeInstalled: true,
+        lastCheck: null,
+        checking: false,
+        isDriver: false,
+        usedByCount: 2,
+        now: Date.now(),
+        ...input,
+      });
+    }
+
+    it('binds status, credential, Used by and the one action from the resolved state', () => {
+      const fixture = createComponent({
+        ...GEMINI,
+        status: 'connected',
+        positiveProbeEvidence: true,
+        sourceLabel: 'Key stored on this machine',
+        nativeState: native(),
+      });
+      expect(query(fixture, 'status-copy')?.textContent?.trim()).toBe(
+        'Not checked',
+      );
+      expect(query(fixture, 'card-subtitle')?.textContent?.trim()).toBe(
+        'API key ···· 8f21 · pay-as-you-go',
+      );
+      expect(query(fixture, 'used-by-count')?.textContent?.trim()).toBe(
+        'Used by 2',
+      );
+      expect(surface(fixture).getAttribute('aria-label')).toBe(
+        'Gemini API: Not checked. Connection has not been verified. Open connection details.',
+      );
+      const check = jest.fn();
+      fixture.componentInstance.checkConnectionRequested.subscribe(check);
+      (query(fixture, 'btn-check-connection') as HTMLButtonElement).click();
+      expect(check).toHaveBeenCalledTimes(1);
+    });
+
+    it('hides "Used by" while the count loads', () => {
+      const fixture = createComponent({
+        ...GEMINI,
+        usedByCount: 4,
+        nativeState: native({ usedByCount: null }),
+      });
+      expect(query(fixture, 'used-by-segment')).toBeNull();
+    });
+
+    it('puts a blocked main route on its own line, outside the action cluster', () => {
+      const fixture = createComponent({
+        ...GEMINI,
+        nativeState: native({ keyStatus: 'missing', isDriver: true }),
+      });
+      const status = query(fixture, 'status-copy') as HTMLElement;
+      expect(status.textContent?.trim()).toBe(
+        'Main agent · Needs attention · Needs API key',
+      );
+      expect(status.closest('.connection-blocked')).not.toBeNull();
+      expect(status.closest('.connection-cluster')).toBeNull();
+      expect(query(fixture, 'btn-add-key')).not.toBeNull();
+      expect(
+        fixture.nativeElement
+          .querySelector('[data-tone]')
+          ?.getAttribute('data-tone'),
+      ).toBe('warning');
+    });
+
+    it('an unreadable key keeps Retry as a key re-read', () => {
+      const fixture = createComponent({
+        ...GEMINI,
+        nativeState: native({ keyStatus: 'unreadable' }),
+      });
+      const retry = jest.fn();
+      fixture.componentInstance.keyRetryRequested.subscribe(retry);
+      expect(query(fixture, 'btn-add-key')).toBeNull();
+      (
+        query(fixture, 'card-key-unreadable-retry') as HTMLButtonElement
+      ).click();
+      expect(retry).toHaveBeenCalledTimes(1);
+      expect(surface(fixture).getAttribute('aria-label')).toBe(
+        'Gemini API: Could not read the stored key. Open connection details.',
+      );
+    });
+
+    it('never renders a raw key', () => {
+      const fixture = createComponent({
+        ...GEMINI,
+        nativeState: native({
+          lastCheck: {
+            status: 'failed',
+            checkedAt: new Date().toISOString(),
+            reason: SENTINEL,
+          } as unknown as GeminiApiCardInput['lastCheck'],
+        }),
+      });
+      expect((fixture.nativeElement as HTMLElement).outerHTML).not.toContain(
+        SENTINEL,
+      );
+    });
+  });
+
+  describe('sibling key hint (D-14)', () => {
+    const AGY = {
+      providerId: 'antigravity-cli',
+      providerName: 'Antigravity',
+      authModality: 'cli',
+      status: 'connected',
+      positiveProbeEvidence: true,
+    };
+    const HINT = siblingKeyHint({
+      connectionId: 'antigravity-cli',
+      sibling: { hasKey: true },
+      usedBy: [{ kind: 'main-agent' }],
+    });
+
+    it('shows no third line without a hint', () => {
+      const fixture = createComponent(AGY);
+      expect(query(fixture, 'sibling-hint-card')).toBeNull();
+    });
+
+    it('shows the hint and emits only the hint intent from its link', () => {
+      const fixture = createComponent({ ...AGY, siblingKeyHint: HINT });
+      const opened = jest.fn();
+      const details = jest.fn();
+      fixture.componentInstance.siblingHintRequested.subscribe(opened);
+      fixture.componentInstance.detailsRequested.subscribe(details);
+      expect(query(fixture, 'sibling-hint-card')?.textContent).toContain(
+        'A Gemini API key is saved. Antigravity still uses your CLI sign-in.',
+      );
+      const link = query(fixture, 'sibling-hint-open') as HTMLButtonElement;
+      expect(link.getAttribute('aria-label')).toBe(
+        'Open Gemini API connection',
+      );
+      expect(link.className).toContain('pointer-events-auto');
+      expect(surface(fixture).contains(link)).toBe(false);
+      link.click();
+      expect(opened).toHaveBeenCalledWith('gemini-api');
+      expect(details).not.toHaveBeenCalled();
+    });
+
+    it('keeps the keyboard order: action, hint link, then the scope badge', () => {
+      const fixture = createComponent({
+        ...AGY,
+        status: 'unreachable',
+        siblingKeyHint: HINT,
+        scope: 'workspace' as SettingScopeDisplay,
+        hasOverride: true,
+        supportedTargets: ['global', 'workspace'],
+      });
+      expect(
+        buttons(fixture).map((button) => button.getAttribute('data-testid')),
+      ).toEqual([
+        'provider-card-details-trigger',
+        'btn-retry',
+        'sibling-hint-open',
+        'scope-badge',
+      ]);
     });
   });
 });
