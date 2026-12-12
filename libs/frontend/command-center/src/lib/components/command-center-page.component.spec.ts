@@ -163,6 +163,7 @@ describe('CommandCenterPageComponent', () => {
       activeWorkspacePath: '/workspace',
       tabs,
       backgroundTabsRevision,
+      isTabStreaming: () => false,
       findTabByIdAcrossWorkspaces: (id: string) => {
         const tab = tabs().find((candidate) => candidate.id === id)
           ?? backgroundTabs.find((candidate) => candidate.id === id);

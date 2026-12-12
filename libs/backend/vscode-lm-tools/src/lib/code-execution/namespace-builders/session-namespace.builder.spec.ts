@@ -34,6 +34,7 @@ function fakeSpawner(): jest.Mocked<ISessionSpawner> {
       followed: false,
       alreadyEnded: false,
     }),
+    clearFinishedAndCloseTabs: jest.fn().mockResolvedValue({ ok: true, cleared: [], skipped: [], tabs: [] }),
     clearFinished: jest
       .fn()
       .mockReturnValue({ ok: true, cleared: [], skipped: [] }),
@@ -94,6 +95,16 @@ describe('buildSessionNamespace', () => {
     expect(h.handoff.acknowledge).toHaveBeenCalledWith({ ...input, callerSessionId: 'tab-parent' });
     expect(h.getHandoff).toHaveBeenCalledTimes(2);
   });
+  it('requests guarded closure only when opted in', async () => {
+    const h = harness();
+    await h.session.clearFinished(undefined, { closeTabs: false });
+    expect(h.spawner.clearFinishedAndCloseTabs).not.toHaveBeenCalled();
+    await h.session.clearFinished(['c-1'], { closeTabs: true });
+    expect(h.spawner.clearFinishedAndCloseTabs).toHaveBeenCalledWith({
+      callerSessionId: 'tab-parent', childSessionIds: ['c-1'], closeTabs: true,
+    });
+  });
+
   it('passes the transport caller to every operation, never an argument', async () => {
     const h = harness();
 

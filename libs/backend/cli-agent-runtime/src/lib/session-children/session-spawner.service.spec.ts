@@ -1980,7 +1980,9 @@ describe('SessionSpawnerService — settle and completion push', () => {
     });
     h.phases.set(CHILD_SDK, 'idle');
 
-    h.turnEnded(CHILD_SDK);
+    h.turnEnded(CHILD_SDK, {
+      lastAssistantMessage: '<!-- spoken: omitted -->\ndone',
+    });
     await flush();
 
     expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);
@@ -4196,6 +4198,98 @@ describe('SessionSpawnerService.clearFinished (Defect D)', () => {
       ok: false,
       reason: 'unattributed-caller',
       detail: 'this call carries no live chat session id',
+    });
+  });
+
+  it.each([undefined, false])('preserves the clear result without tab closure (%s)', async closeTabs => {
+    const h = makeHarness();
+    const closer = { closeTabs: jest.fn() };
+    h.scope.register(CLI_AGENT_RUNTIME_TOKENS.CHILD_TAB_CLOSER, { useValue: closer });
+    const { childSessionId } = await h.startChild();
+    await h.spawner.stop({ callerSessionId: PARENT, childSessionId });
+    await expect(h.spawner.clearFinishedAndCloseTabs({
+      callerSessionId: PARENT, ...(closeTabs === undefined ? {} : { closeTabs }),
+    })).resolves.toStrictEqual({ ok: true, cleared: [childSessionId], skipped: [] });
+    expect(closer.closeTabs).not.toHaveBeenCalled();
+  });
+
+  it('closes only cleared tabs with their original SDK identity and maps replies by id', async () => {
+    const h = makeHarness();
+    const { childSessionId: held } = await h.startChild({ branch: 'feat/held' });
+    h.notifier.signalSessionChild.mockResolvedValueOnce({
+      delivered: false, reason: 'parent-session-not-active', envelope: envelope(1),
+    });
+    h.turnEnded(held);
+    await flush();
+    await h.spawner.stop({ callerSessionId: PARENT, childSessionId: held });
+    const { childSessionId: live } = await h.startChild({ branch: 'feat/live' });
+    const { childSessionId: first } = await h.startChild({ branch: 'feat/first' });
+    h.markRan(first);
+    const { childSessionId: second } = await h.startChild({ branch: 'feat/second' });
+    for (const childSessionId of [first, second]) {
+      await h.spawner.stop({ callerSessionId: PARENT, childSessionId });
+    }
+    const targets = [first, second].map(tabId => ({
+      tabId, sessionId: h.registry.get(tabId)?.sdkSessionId ?? null,
+    }));
+    expect(targets[0].sessionId).toBeTruthy();
+    const closeTabs = jest.fn().mockResolvedValue([
+      { tabId: second, outcome: 'skipped', reason: 'unsent-input' },
+      { tabId: first, outcome: 'closed' },
+    ]);
+    h.scope.register(CLI_AGENT_RUNTIME_TOKENS.CHILD_TAB_CLOSER, { useValue: { closeTabs } });
+    const result = await h.spawner.clearFinishedAndCloseTabs({
+      callerSessionId: PARENT, closeTabs: true,
+    });
+    expect(closeTabs).toHaveBeenCalledTimes(1);
+    expect(closeTabs).toHaveBeenCalledWith(targets);
+    expect(result).toEqual({
+      ok: true, cleared: [first, second],
+      skipped: [
+        { childSessionId: held, reason: 'held-completion' },
+        { childSessionId: live, reason: 'live' },
+      ],
+      tabs: [
+        { childSessionId: first, outcome: 'closed' },
+        { childSessionId: second, outcome: 'skipped', reason: 'unsent-input' },
+      ],
+    });
+  });
+
+  it('fills missing tab replies in cleared order and preserves a confirmed not-open', async () => {
+    const h = makeHarness();
+    const { childSessionId: first } = await h.startChild({ branch: 'feat/first' });
+    const { childSessionId: second } = await h.startChild({ branch: 'feat/second' });
+    for (const childSessionId of [first, second]) {
+      await h.spawner.stop({ callerSessionId: PARENT, childSessionId });
+    }
+    const closeTabs = jest.fn().mockResolvedValue([{ tabId: second, outcome: 'not-open' }]);
+    h.scope.register(CLI_AGENT_RUNTIME_TOKENS.CHILD_TAB_CLOSER, { useValue: { closeTabs } });
+    await expect(h.spawner.clearFinishedAndCloseTabs({
+      callerSessionId: PARENT, closeTabs: true,
+    })).resolves.toEqual({
+      ok: true, cleared: [first, second], skipped: [],
+      tabs: [
+        { childSessionId: first, outcome: 'unavailable' },
+        { childSessionId: second, outcome: 'not-open' },
+      ],
+    });
+  });
+
+  it.each(['absent', 'throwing'])('reports unavailable when the closer is %s', async mode => {
+    const h = makeHarness();
+    if (mode === 'throwing') {
+      h.scope.register(CLI_AGENT_RUNTIME_TOKENS.CHILD_TAB_CLOSER, {
+        useValue: { closeTabs: jest.fn().mockRejectedValue(new Error('offline')) },
+      });
+    }
+    const { childSessionId } = await h.startChild();
+    await h.spawner.stop({ callerSessionId: PARENT, childSessionId });
+    await expect(h.spawner.clearFinishedAndCloseTabs({
+      callerSessionId: PARENT, closeTabs: true,
+    })).resolves.toEqual({
+      ok: true, cleared: [childSessionId], skipped: [],
+      tabs: [{ childSessionId, outcome: 'unavailable' }],
     });
   });
 

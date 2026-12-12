@@ -63,6 +63,7 @@ export const CLI_AGENT_RUNTIME_TOKENS = {
    */
   SESSION_HANDOFF: Symbol.for('SessionHandoff'),
   SESSION_HANDOFF_ACK_STORE: Symbol.for('SessionHandoffAckStore'),
+  CHILD_TAB_CLOSER: Symbol.for('ChildTabCloser'),
   HANDOFF_PREDECESSOR_CLOSER: Symbol.for('HandoffPredecessorCloser'),
   /**
    * `IHandoffTurnFlush` on the same `SessionHandoffService` singleton as

@@ -43,6 +43,7 @@ import {
   TabManagerService,
   isValidSessionStatsSnapshot,
   commandCenterPersonaFor,
+  commandCenterSessionRoleFor,
   contextFillStats,
   type LiveModelStatsPayload,
 } from '@ptah-extension/chat-state';
@@ -1102,26 +1103,25 @@ export class SessionLoaderService {
       this.sessionManager.setStatus('resuming');
       this.streamingHandler.cleanupSessionDeduplication(sessionId);
       shellMs = performance.now() - startedAt;
+      const activate = opts?.activate === true && !targetTabId;
+      const resumeTab = activate
+        ? this.tabManager.findTabByIdAcrossWorkspaces(resolvedTabId)?.tab
+        : undefined;
+      const systemPrompt = resumeTab && commandCenterPersonaFor(resumeTab);
+      const sessionRole = resumeTab && commandCenterSessionRoleFor(resumeTab);
       const resumeStartedAt = performance.now();
       const resumeResult = await this.claudeRpcService.call(
         'chat:resume',
         {
           sessionId,
           tabId: resolvedTabId,
-          ...(opts?.activate === true
-            ? (() => {
-                const tab = this.tabManager.findTabByIdAcrossWorkspaces(resolvedTabId)?.tab;
-                const systemPrompt = tab && commandCenterPersonaFor(tab);
-                return systemPrompt ? { systemPrompt } : {};
-              })()
-            : {}),
+          ...(activate ? { activate: true } : {}),
+          ...(systemPrompt ? { systemPrompt } : {}),
+          ...(sessionRole ? { sessionRole } : {}),
           workspacePath,
           historyPage: this.historyPaging.tailRequest(),
           ...(replayClaim && (isResync || opts?.reason === 'compaction')
             ? { historyBlockOwners: true }
-            : {}),
-          ...(opts?.activate === true && !targetTabId
-            ? { activate: true }
             : {}),
           // A user-opened tab takes over the follow-up queue of a session
           // that is live under an earlier tab id.
@@ -1137,6 +1137,10 @@ export class SessionLoaderService {
       if (replayClaim && !this.historyReplayer.isCurrent(replayClaim)) {
         return { staleSnapshot: false };
       }
+      const enforced = resumeResult.data?.sessionRoleEnforced;
+      if (typeof enforced === 'boolean') {
+        this.tabManager.setCommandCenterRoleUnenforced(resolvedTabId, !enforced);
+      }
       if (resumeResult.data?.errorCode === 'SESSION_FOLDER_UNAVAILABLE') {
         this.unavailableSessionUntil.delete(sessionId);
         this.unavailableSessionUntil.set(sessionId, Date.now() + SessionLoaderService.UNAVAILABLE_SESSION_RECHECK_MS);
@@ -1151,11 +1155,7 @@ export class SessionLoaderService {
         if (isCurrentSwitch()) this.sessionManager.setStatus('loaded');
         return { staleSnapshot: false };
       }
-      if (
-        opts?.activate === true &&
-        !targetTabId &&
-        resumeResult.data?.activated === true
-      ) {
+      if (activate && resumeResult.data?.activated === true) {
         this.tabManager.markSessionActive(resolvedTabId);
       }
 

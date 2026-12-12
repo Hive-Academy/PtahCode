@@ -212,6 +212,7 @@ describe('CompletionHandlerService', () => {
       const order: string[] = [];
       finalization.finalizeCurrentMessage.mockImplementation(() => {
         order.push('finalize');
+        return null;
       });
       (tabManager.applyStatusErrorReset as jest.Mock).mockImplementation(() => {
         order.push('reset');

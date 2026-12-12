@@ -25,6 +25,7 @@
  * first-time send when `isFirstFlush === true`). We surface that flag so
  * the adapter can choose `sendMessage` vs `editMessage`.
  */
+import { stripSpokenBlock } from '@ptah-extension/shared';
 import type { ConversationKey, GatewayPlatform } from './types';
 
 export interface CoalescerOptions {
@@ -188,15 +189,16 @@ export class StreamCoalescer {
       return;
     }
 
-    state.flushing = true;
-    const isFirstFlush = !state.flushed;
-    const body = state.body;
+    const body = stripSpokenBlock(state.body);
     state.pendingDelta = '';
-    state.flushed = true;
     if (state.idleTimer) {
       clearTimeout(state.idleTimer);
       state.idleTimer = null;
     }
+    if (!body) return;
+    state.flushing = true;
+    const isFirstFlush = !state.flushed;
+    state.flushed = true;
     try {
       await this.flush({
         conversationKey,

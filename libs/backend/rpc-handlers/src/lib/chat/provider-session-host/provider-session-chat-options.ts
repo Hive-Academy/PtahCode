@@ -47,6 +47,7 @@ const supportedKeys = new Set<string>([
  * runtime but Claude.
  */
 const strippedKeys = new Set<string>([
+  'sessionRole',
   'workflowsDisabled',
   'includePartialMessages',
   'thinking',

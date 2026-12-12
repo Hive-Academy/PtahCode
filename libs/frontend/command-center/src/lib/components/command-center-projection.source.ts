@@ -1,12 +1,19 @@
 import { Injectable, inject } from '@angular/core';
 import { ChatStore } from '@ptah-extension/chat';
 import { CLI_PROVIDER_MARK_IDS } from '@ptah-extension/chat-ui';
-import { TabManagerService } from '@ptah-extension/chat-state';
+import {
+  SessionLivenessRegistry,
+  TabManagerService,
+} from '@ptah-extension/chat-state';
 import { AgentMonitorStore } from '@ptah-extension/chat-streaming';
 import type { TabState } from '@ptah-extension/chat-types';
 import { CLAUDE_CLI_PROVIDER_ID } from '@ptah-extension/shared';
 import { PROVIDER_BRAND_SLUGS, PROVIDER_MARKS } from '@ptah-extension/ui';
-import { workStateForStatus } from '../model/work-state';
+import {
+  workStateForLiveness,
+  workStateForStatus,
+  workStateForTurnPhase,
+} from '../model/work-state';
 import type { ProjectionInput } from '../model/work-projection';
 
 function provider(id: string | null | undefined): string | undefined {
@@ -52,6 +59,7 @@ function tabProvider(tab: TabState | undefined): string | undefined {
 export class CommandCenterProjectionSource {
   private readonly tabs = inject(TabManagerService);
   private readonly chat = inject(ChatStore);
+  private readonly liveness = inject(SessionLivenessRegistry);
   private readonly monitor = inject(AgentMonitorStore);
 
   public input(
@@ -92,6 +100,7 @@ export class CommandCenterProjectionSource {
         changed = true;
       }
     }
+    // The renderer has no source for host child-session outcomes yet.
     const children = tabs
       .filter((tab) => tab.id !== root.tabId && ownedTabs.has(tab.id))
       .map((tab) => ({
@@ -111,12 +120,21 @@ export class CommandCenterProjectionSource {
       .filter(
         (session) => session.id !== root.sessionId && owned.has(session.id),
       )
-      .map((session) => ({
-        sessionId: session.id,
-        parentSessionId:
-          session.organization?.parentSessionId ?? root.sessionId,
-        updatedAt: session.lastActivityAt,
-      }));
+      .map((session): ProjectionInput['persistedChildren'][number] => {
+        const tracked = this.liveness.statuses().get(session.id);
+        return {
+          sessionId: session.id,
+          parentSessionId:
+            session.organization?.parentSessionId ?? root.sessionId,
+          state:
+            tracked !== undefined
+              ? workStateForLiveness(tracked)
+              : session.livePhase
+                ? workStateForTurnPhase(session.livePhase)
+                : 'idle',
+          updatedAt: session.lastActivityAt,
+        };
+      });
     const cli = this.monitor
       .agents()
       .filter(
@@ -167,6 +185,7 @@ export class CommandCenterProjectionSource {
       rootSessionId: root.sessionId,
       now,
       rootTabStatus: rootTab?.status,
+      rootUpdatedAt: rootTab?.lastActivityAt,
       rootQuestionPending: this.chat
         .questionRequests()
         .some(

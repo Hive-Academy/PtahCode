@@ -5,10 +5,14 @@ import { ChatStore, MessageSenderService } from '@ptah-extension/chat';
 import {
   CommandCenterRecordsService,
   CommandCenterSendLockService,
+  ConversationRegistry,
+  TabSessionBinding,
   TabManagerService,
 } from '@ptah-extension/chat-state';
-import { ClaudeRpcService } from '@ptah-extension/core';
+import { ClaudeRpcService, ModelStateService, EffortStateService, PtahCliStateService, AuthStateService } from '@ptah-extension/core';
 import {
+  SessionManager,
+  StreamingHandlerService,
   AgentMonitorStore,
   type MonitoredAgent,
 } from '@ptah-extension/chat-streaming';
@@ -55,7 +59,7 @@ export class SceneStubComponent {
 }
 
 export function createHarness(
-  options: { realProjectionSource?: boolean } = {},
+  options: { realProjectionSource?: boolean; realSender?: boolean } = {},
 ) {
   const tabs = signal([root]);
   const questions = signal<readonly Question[]>([]);
@@ -77,6 +81,15 @@ export function createHarness(
     activeWorkspacePath$: signal<string | null>('/repo'),
     tabs,
     visibleTabIds,
+    isTabStreaming: () => false,
+    setCommandCenterHandsOn: (id: string, enabled: boolean) =>
+      tabs.update(items => items.map(tab => tab.id === id ? { ...tab, commandCenterHandsOn: enabled } : tab)),
+    createAbortController: () => new AbortController().signal,
+    getAbortSignal: () => undefined,
+    applyNewConversationStreaming: jest.fn(),
+    markTabStreaming: jest.fn(),
+    consumeFirstMessagePreamble: jest.fn(),
+    appendUserMessageAndResetStreaming: jest.fn(),
     registerVisibleTab: jest.fn((id: string) =>
       visibleTabIds.update((set) => new Set(set).add(id)),
     ),
@@ -108,7 +121,12 @@ export function createHarness(
   const agents = signal<MonitoredAgent[]>([]);
   const subagents = signal(new Map());
   const monitor = { agents, subagents };
-  const rpc = { call: jest.fn(async () => ({ success: true, data: null })) };
+  const rpc = {
+    call: jest.fn(async (_method: string, _params: unknown): Promise<{
+      success: boolean;
+      data: unknown;
+    }> => ({ success: true, data: null })),
+  };
   const sender = {
     send: jest.fn(async (_content: string, _options?: object) => ({
       success: true,
@@ -136,7 +154,17 @@ export function createHarness(
       { provide: TabManagerService, useValue: tabService },
       { provide: CommandCenterRecordsService, useValue: records },
       { provide: ClaudeRpcService, useValue: rpc },
-      { provide: MessageSenderService, useValue: sender },
+      ...(options.realSender ? [
+        MessageSenderService,
+        { provide: SessionManager, useValue: { clearNodeMaps: jest.fn(), setSessionId: jest.fn(), setStatus: jest.fn() } },
+        { provide: StreamingHandlerService, useValue: { recordUserPromptBoundary: jest.fn() } },
+        { provide: ModelStateService, useValue: { currentModel: () => 'model', availableModels: () => [] } },
+        { provide: EffortStateService, useValue: { currentEffort: () => undefined } },
+        { provide: PtahCliStateService, useValue: { selectedAgentId: () => null } },
+        { provide: ConversationRegistry, useValue: {} },
+        { provide: TabSessionBinding, useValue: { conversationFor: () => null } },
+        { provide: AuthStateService, useValue: {} },
+      ] : [{ provide: MessageSenderService, useValue: sender }]),
       { provide: ChatStore, useValue: chat },
       { provide: AgentMonitorStore, useValue: monitor },
       ...railStubProviders(),

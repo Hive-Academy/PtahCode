@@ -62,15 +62,22 @@ describe('TabManagerService last terminal pulse', () => {
       timestamp: revision,
     });
     service.applyTurnState(tabId, state('generating', 1), sessionId);
-    service.applyTurnState(tabId, state('idle', 2, 'completed'), sessionId);
+    service.applyTurnState(tabId, state('idle', 2, 'completed'), sessionId, {
+      finalAssistantMessageId: 'reply',
+    });
     const first = service.lastTerminalPulseByTab().get(tabId);
     expect(first?.seq).toBe(1);
+    expect(first?.finalAssistantMessageId).toBe('reply');
+    expect(first?.lastAssistantMessage).toBe('Reply 2');
     expect(service.takeTerminalTurnPulses()).toHaveLength(1);
     expect(service.terminalTurnPulses()).toHaveLength(0);
     expect(service.lastTerminalPulseByTab().get(tabId)).toBe(first);
 
     service.applyTurnState(tabId, state('generating', 3), sessionId);
     service.applyTurnState(tabId, state('idle', 4, 'completed'), sessionId);
+    expect(
+      service.lastTerminalPulseByTab().get(tabId)?.finalAssistantMessageId,
+    ).toBeNull();
     expect(service.lastTerminalPulseByTab().get(tabId)?.seq).toBeGreaterThan(
       first?.seq ?? 0,
     );
@@ -78,10 +85,24 @@ describe('TabManagerService last terminal pulse', () => {
     // Hidden tabs receive only the terminal status copy until their stream is
     // replayed. A prior error must not keep the rail card in Error.
     service.applyTurnState(tabId, state('generating', 5), sessionId);
-    service.applyHiddenTurnStateStatus(tabId, state('failed', 6, 'api_error'), sessionId);
-    expect(service.findTabByIdAcrossWorkspaces(tabId)?.tab.lastTerminalReason).toBe('api_error');
-    service.applyHiddenTurnStateStatus(tabId, state('idle', 7, 'completed'), sessionId);
-    expect(service.findTabByIdAcrossWorkspaces(tabId)?.tab.status).toBe('loaded');
-    expect(service.findTabByIdAcrossWorkspaces(tabId)?.tab.lastTerminalReason).toBe('completed');
+    service.applyHiddenTurnStateStatus(
+      tabId,
+      state('failed', 6, 'api_error'),
+      sessionId,
+    );
+    expect(
+      service.findTabByIdAcrossWorkspaces(tabId)?.tab.lastTerminalReason,
+    ).toBe('api_error');
+    service.applyHiddenTurnStateStatus(
+      tabId,
+      state('idle', 7, 'completed'),
+      sessionId,
+    );
+    expect(service.findTabByIdAcrossWorkspaces(tabId)?.tab.status).toBe(
+      'loaded',
+    );
+    expect(
+      service.findTabByIdAcrossWorkspaces(tabId)?.tab.lastTerminalReason,
+    ).toBe('completed');
   });
 });

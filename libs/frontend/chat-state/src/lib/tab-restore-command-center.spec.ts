@@ -25,7 +25,13 @@ describe('Command Center tab marker restore', () => {
     const stored = projectTabForPersist({
       ...baseTab,
       commandCenterOrigin: marker,
+      commandCenterHandsOn: true,
+      commandCenterRoleUnenforced: true,
     });
+    expect(stored.commandCenterRoleUnenforced).toBeUndefined();
+    const restored = sanitizeRestoredTab({ ...stored, commandCenterRoleUnenforced: true });
+    expect(restored.commandCenterRoleUnenforced).toBeUndefined();
+    expect(restored.commandCenterHandsOn).toBe(true);
     expect(stored.commandCenterOrigin).toEqual(marker);
     expect(sanitizeRestoredTab(stored).commandCenterOrigin).toEqual(marker);
   });

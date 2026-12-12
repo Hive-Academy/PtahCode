@@ -404,7 +404,7 @@ describe('CommandOverlayComponent', () => {
     );
   });
 
-  it('closes after 200 ms and cancels closing on card, trigger, or bridge entry', () => {
+  it('closes after 200 ms and cancels closing on trigger re-entry', () => {
     const { component, fixture } = setup();
     component.onLabelEnter('a');
     advance(COMMAND_OVERLAY_OPEN_DELAY_MS);
@@ -412,19 +412,234 @@ describe('CommandOverlayComponent', () => {
     component.onLabelLeave('a');
     advance(COMMAND_OVERLAY_CLOSE_DELAY_MS - 1);
     expect(component.activeNodeId()).toBe('a');
-    component.onCardEnter();
-    advance(1);
-    component.onCardLeave();
-    component.onBridgeEnter();
-    advance(COMMAND_OVERLAY_CLOSE_DELAY_MS);
-    expect(component.activeNodeId()).toBe('a');
-    component.onBridgeLeave();
     component.onLabelEnter('a');
     advance(COMMAND_OVERLAY_CLOSE_DELAY_MS);
     expect(component.activeNodeId()).toBe('a');
     component.onLabelLeave('a');
     advance(COMMAND_OVERLAY_CLOSE_DELAY_MS);
     expect(component.activeNodeId()).toBeNull();
+  });
+
+  it('leaves only plates interactive during hover and lets the neighbor pin', () => {
+    const { fixture, component, labels } = setup();
+    labels[0].dispatchEvent(new Event('pointerenter'));
+    advance(COMMAND_OVERLAY_OPEN_DELAY_MS);
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    const card = host.querySelector('[role="tooltip"]');
+    expect(card?.classList.contains('pointer-events-none')).toBe(true);
+    expect(host.querySelectorAll('.fixed')).toHaveLength(1);
+    expect(Array.from(host.querySelectorAll('.pointer-events-auto'))).toEqual(
+      Array.from(labels),
+    );
+    labels[1].dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+    fixture.detectChanges();
+    expect(host.querySelector('#command-node-card')).toBeNull();
+    labels[1].click();
+    fixture.detectChanges();
+    expect(component.pinnedNodeId()).toBe('b');
+    expect(TestBed.inject(CommandCenterStore).selectedId()).toBe('b');
+  });
+
+  it('suppresses pointerdown previews through focus until the pointer leaves', () => {
+    const { component, labels } = setup();
+    component.onLabelEnter('a');
+    advance(COMMAND_OVERLAY_OPEN_DELAY_MS - 1);
+    labels[0].dispatchEvent(new MouseEvent('pointerdown'));
+    labels[0].focus();
+    advance(COMMAND_OVERLAY_OPEN_DELAY_MS);
+    expect(component.activeNodeId()).toBeNull();
+    component.onLabelLeave('a');
+    component.onLabelEnter('a');
+    advance(COMMAND_OVERLAY_OPEN_DELAY_MS);
+    expect(component.activeNodeId()).toBe('a');
+    document.body.dispatchEvent(new Event('pointerdown'));
+    expect(component.activeNodeId()).toBeNull();
+  });
+
+  it.each([false, true])(
+    'reuses the preview on click (already positioned: %s)',
+    async (placed) => {
+      const { fixture, labels, component } = setup();
+      component.onLabelEnter('a');
+      advance(COMMAND_OVERLAY_OPEN_DELAY_MS);
+      fixture.detectChanges();
+      const card = fixture.nativeElement.querySelector(
+        '#command-node-card',
+      ) as HTMLElement;
+      if (placed) await jest.advanceTimersByTimeAsync(32);
+      labels[0].dispatchEvent(new MouseEvent('pointerdown', { button: 0 }));
+      fixture.detectChanges();
+      labels[0].click();
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('#command-node-card')).toBe(
+        card,
+      );
+      expect(card.getAttribute('role')).toBe('region');
+      expect(card.classList.contains('invisible')).toBe(true);
+      expect(card.style.visibility).toBe(placed ? 'visible' : '');
+      await jest.advanceTimersByTimeAsync(32);
+      expect(card.style.visibility).toBe('visible');
+    },
+  );
+
+  it('hides a fresh pin until placement', async () => {
+    const { fixture, labels } = setup();
+    labels[0].click();
+    fixture.detectChanges();
+    const card = fixture.nativeElement.querySelector(
+      '#command-node-card',
+    ) as HTMLElement;
+    expect(card.classList.contains('invisible')).toBe(true);
+    expect(card.style.visibility).toBe('');
+    await jest.advanceTimersByTimeAsync(32);
+    expect(card.style.visibility).toBe('visible');
+  });
+
+  it.each([
+    { button: 2, isPrimary: true },
+    { button: 1, isPrimary: true },
+    { button: 0, isPrimary: false },
+  ])(
+    'ignores pointerdown with button $button and isPrimary $isPrimary',
+    ({ button, isPrimary }) => {
+      const { component, labels } = setup();
+      const down = new MouseEvent('pointerdown', { button });
+      Object.defineProperty(down, 'isPrimary', { value: isPrimary });
+      labels[0].dispatchEvent(down);
+      labels[0].focus();
+      advance(COMMAND_OVERLAY_OPEN_DELAY_MS);
+      expect(component.activeNodeId()).toBe('a');
+    },
+  );
+
+  it.each([
+    { isComposing: true, keyCode: 0, prevented: false },
+    { isComposing: false, keyCode: 229, prevented: false },
+    { isComposing: false, keyCode: 0, prevented: true },
+  ])('ignores guarded Escape %j', ({ isComposing, keyCode, prevented }) => {
+    const { component } = setup();
+    component.pin('a');
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      cancelable: true,
+      isComposing,
+      keyCode,
+    });
+    if (prevented) escape.preventDefault();
+    const prevent = jest.spyOn(escape, 'preventDefault');
+    document.dispatchEvent(escape);
+    expect(prevent).not.toHaveBeenCalled();
+    expect(component.pinnedNodeId()).toBe('a');
+  });
+
+  it('consumes Escape only while there is something to dismiss', () => {
+    const { component } = setup();
+    const add = jest.spyOn(document, 'addEventListener');
+    component.onLabelEnter('a');
+    const handler = add.mock.calls.find(([type]) => type === 'keydown')?.[1];
+    add.mockRestore();
+    const pending = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      cancelable: true,
+    });
+    document.dispatchEvent(pending);
+    expect(pending.defaultPrevented).toBe(true);
+    const idle = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      cancelable: true,
+    });
+    // Replay the captured listener to exercise the idle guard even after teardown.
+    if (typeof handler !== 'function')
+      throw new Error('Missing Escape handler');
+    handler(idle);
+    expect(idle.defaultPrevented).toBe(false);
+  });
+
+  it('leaves Escape in a text field to the field while only a preview is open', () => {
+    const { component } = setup();
+    component.onLabelEnter('a');
+    const field = document.createElement('textarea');
+    document.body.appendChild(field);
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      cancelable: true,
+      bubbles: true,
+    });
+    field.dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(false);
+    field.remove();
+  });
+
+  it('describes a focused plate and supports Enter and Escape from the plate', () => {
+    const { fixture, labels, component } = setup();
+    labels[0].focus();
+    advance(COMMAND_OVERLAY_OPEN_DELAY_MS);
+    fixture.detectChanges();
+    expect(labels[0].getAttribute('aria-describedby')).toBe(
+      'command-node-card',
+    );
+    expect(
+      fixture.nativeElement.querySelector('[role="tooltip"]'),
+    ).not.toBeNull();
+    labels[0].dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    );
+    fixture.detectChanges();
+    expect(component.pinnedNodeId()).toBe('a');
+    labels[0].dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
+    fixture.detectChanges();
+    expect(document.activeElement).toBe(labels[0]);
+    expect(component.activeNodeId()).toBeNull();
+  });
+
+  it('handles Escape outside both previews and pins without moving outside focus', () => {
+    const { fixture, component } = setup();
+    const outside = document.body.appendChild(document.createElement('button'));
+    try {
+      outside.focus();
+      component.onLabelEnter('a');
+      advance(COMMAND_OVERLAY_OPEN_DELAY_MS);
+      fixture.detectChanges();
+      expect(component.activeNodeId()).toBe('a');
+      outside.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      expect(component.activeNodeId()).toBeNull();
+      component.pin('b');
+      fixture.detectChanges();
+      outside.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      expect(component.pinnedNodeId()).toBeNull();
+      expect(document.activeElement).toBe(outside);
+    } finally {
+      outside.remove();
+    }
+  });
+
+  it('keeps details interactive, allows re-pinning and dismisses on background pointerdown', () => {
+    const { fixture, labels, component } = setup();
+    labels[0].click();
+    fixture.detectChanges();
+    const card = fixture.nativeElement.querySelector('[role="region"]');
+    expect(card.classList.contains('pointer-events-auto')).toBe(true);
+    expect(card.getAttribute('aria-label')).toBe('Alpha details');
+    const close = card.querySelector('[aria-label="Close node details"]');
+    close.dispatchEvent(new Event('pointerdown'));
+    expect(component.pinnedNodeId()).toBe('a');
+    close.focus();
+    close.click();
+    fixture.detectChanges();
+    advance(COMMAND_OVERLAY_OPEN_DELAY_MS);
+    expect(component.activeNodeId()).toBeNull();
+    expect(document.activeElement).toBe(labels[0]);
+    labels[0].click();
+    labels[1].dispatchEvent(new MouseEvent('pointerdown'));
+    expect(component.pinnedNodeId()).toBe('a');
+    labels[1].click();
+    fixture.detectChanges();
+    expect(component.pinnedNodeId()).toBe('b');
+    fixture.nativeElement.dispatchEvent(new Event('pointerdown'));
+    expect(component.pinnedNodeId()).toBeNull();
   });
 
   it('pins by click and Enter, survives hover leave, and unpins on close, Escape, selection, and destroy', () => {
@@ -558,6 +773,8 @@ describe('CommandOverlayComponent', () => {
       card,
     );
     expect(card.textContent).toContain('Beta');
+    // The reused card stays hidden until the positioner places it for node b.
+    expect(card.style.visibility).toBe('hidden');
     labels[1].style.display = 'none';
     (card.querySelector('button') as HTMLButtonElement).focus();
     component.closePinned();
@@ -600,7 +817,8 @@ describe('CommandOverlayComponent', () => {
         return Promise.resolve();
       },
     );
-    component.pin('a');
+    component.onLabelEnter('a');
+    advance(COMMAND_OVERLAY_OPEN_DELAY_MS);
     fixture.detectChanges();
     const card = fixture.nativeElement.querySelector(
       '#command-node-card',
@@ -618,7 +836,40 @@ describe('CommandOverlayComponent', () => {
       );
     await jest.advanceTimersByTimeAsync(16);
     expect(card.style.top).toBe('8px');
+    // A subsequent FloatingUI auto-update can put the card back over the plate.
+    card.style.top = '145px';
+    await jest.advanceTimersByTimeAsync(16);
+    expect(card.style.top).toBe('8px');
     expect(card.style.visibility).toBe('visible');
+  });
+
+  it('reveals a crowded preview on pin at the least obstructed corner', async () => {
+    const { fixture, labels, component } = setup();
+    jest
+      .spyOn(labels[0], 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(300, 300, 44, 44));
+    jest
+      .spyOn(labels[1], 'getBoundingClientRect')
+      .mockReturnValue(
+        new DOMRect(0, 0, window.innerWidth - 80, window.innerHeight - 60),
+      );
+    component.onLabelEnter('a');
+    advance(COMMAND_OVERLAY_OPEN_DELAY_MS);
+    fixture.detectChanges();
+    const card = fixture.nativeElement.querySelector(
+      '#command-node-card',
+    ) as HTMLElement;
+    jest
+      .spyOn(card, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(300, 350, 256, 100));
+    await jest.advanceTimersByTimeAsync(32);
+    expect(card.style.visibility).toBe('hidden');
+    labels[0].click();
+    fixture.detectChanges();
+    await jest.advanceTimersByTimeAsync(32);
+    expect(card.style.visibility).toBe('visible');
+    expect(card.style.left).toBe(`${window.innerWidth - 256 - 8}px`);
+    expect(card.style.top).toBe(`${window.innerHeight - 100 - 8}px`);
   });
 
   it('removes card motion classes when reduced motion is set', () => {

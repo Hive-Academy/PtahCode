@@ -1,3 +1,4 @@
+export { stripSpokenBlock } from './strip-spoken-block';
 export { Result } from './result';
 export { mergeHarnessConfigUpdates } from './merge-harness-config-updates';
 export * from './retry.utils';
