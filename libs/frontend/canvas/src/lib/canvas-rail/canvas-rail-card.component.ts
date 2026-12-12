@@ -6,6 +6,7 @@ import {
   EnvironmentInjector,
   Injector,
   afterNextRender,
+  afterRenderEffect,
   computed,
   forwardRef,
   inject,
@@ -21,6 +22,7 @@ import {
   SendToMessagingComponent,
   SESSION_CARD_ACTIONS,
   SESSION_FORCED_CARD,
+  SessionOrganizationCache,
   TabManagerService,
   SessionOrganizerService,
   SessionRowActionsService,
@@ -28,13 +30,14 @@ import {
   WorkflowBadgeComponent,
   type SessionCardActions,
 } from '@ptah-extension/chat';
+import { validCommandCenterOrigin } from '@ptah-extension/chat-state';
 import {
   COMPACT_RAIL_CARD_HEIGHT,
   compactRailStateLabel,
   type CompactRailDensity,
   type CompactRailState,
 } from '@ptah-extension/chat-ui';
-import { NativePopoverComponent, PtahInputDirective, PtahButtonDirective } from '@ptah-extension/ui';
+import { NativePopoverComponent, PtahInputDirective, PtahButtonDirective, PtahBadgeDirective } from '@ptah-extension/ui';
 import { LoggingService, type AttentionItem } from '@ptah-extension/core';
 import { AttentionPermissionActionsComponent } from '@ptah-extension/notification-center';
 import { CircleAlert, LucideAngularModule } from 'lucide-angular';
@@ -59,6 +62,7 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
   imports: [
     PtahButtonDirective,
     PtahInputDirective,
+    PtahBadgeDirective,
     CompactSessionCardComponent,
     NgTemplateOutlet,
     NativePopoverComponent,
@@ -151,6 +155,11 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
         box-shadow: none;
         background: transparent;
       }
+      /* The overlay shares the compact card's fixed title row. Leave room
+         for it before the title, following the state dot and its gap. */
+      :host(:has(.rail-origin-overlay)) ::ng-deep .rc-title > .rc-ellipsis {
+        margin-inline-start: 28px;
+      }
     `,
   ],
   template: `
@@ -169,11 +178,12 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
         <button
           type="button"
           class="rail-collapsed flex h-14 w-8 shrink-0 items-center justify-center gap-1 rounded-lg border border-base-content/10 text-xs"
+          [class.flex-col]="isCommandCenter()"
           [attr.aria-label]="
-            current.title + ', ' + (attentionItems().length ? 'Needs input, ' + attentionItems().length : compactRailStateLabel(state())) + (focused() ? ', in focus' : '')
+            current.title + (isCommandCenter() ? ', Command Center' : '') + ', ' + (attentionItems().length ? 'Needs input, ' + attentionItems().length : compactRailStateLabel(state())) + (focused() ? ', in focus' : '')
           "
           [attr.aria-current]="focused() ? 'true' : null"
-          [attr.title]="current.title + ', ' + compactRailStateLabel(state())"
+          [attr.title]="current.title + (isCommandCenter() ? ', Command Center' : '') + ', ' + compactRailStateLabel(state())"
           [tabIndex]="tabStop() ? 0 : -1"
           (click)="openSession()"
         >
@@ -182,14 +192,34 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
             [style.background]="attentionItems().length ? 'var(--state-ink-need)' : 'var(--rail-state-ink)'"
             aria-hidden="true"
           ></span>
+          @if (isCommandCenter()) {
+            <span ptahBadge size="xs" aria-hidden="true" data-testid="rail-command-center-badge">CC</span>
+          }
           <span class="sr-only">{{ current.title }}</span>
         </button>
       } @else {
         @if (current.workflow) {
-          <ptah-workflow-badge
-            class="ml-4 shrink-0 self-start"
-            [workflow]="current.workflow"
-          />
+          @if (isCommandCenter()) {
+            <div class="ml-4 flex min-w-0 shrink-0 items-center gap-1 self-stretch">
+              <ptah-workflow-badge class="min-w-0 truncate" [workflow]="current.workflow" />
+              <span ptahBadge size="xs" title="Command Center" aria-hidden="true" data-testid="rail-command-center-badge">CC</span>
+            </div>
+          } @else {
+            <ptah-workflow-badge
+              class="ml-4 shrink-0 self-start"
+              [workflow]="current.workflow"
+            />
+          }
+        } @else if (isCommandCenter()) {
+          <span
+            ptahBadge
+            size="xs"
+            class="rail-origin-overlay absolute start-7 z-10 w-[24px] justify-center"
+            title="Command Center"
+            aria-hidden="true"
+            [style.top.px]="density() === 'comfortable' ? 10 : 9"
+            data-testid="rail-command-center-badge"
+          >CC</span>
         }
         @if (attentionItems().length) {
           <div class="rail-attention-frame relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-base-content/10" data-testid="rail-attention-frame">
@@ -226,6 +256,9 @@ export const SPLIT_ALREADY_FOCUSED_REASON =
           <ng-container [ngTemplateOutlet]="expandedCard" />
         }
         <ng-template #expandedCard>
+        @if (isCommandCenter()) {
+          <span #originName hidden>, Command Center</span>
+        }
         <ptah-compact-session-card
           class="min-w-0 flex-1"
           [tab]="current"
@@ -504,7 +537,20 @@ export class CanvasRailCardComponent implements SessionCardActions {
   readonly closeRequested = output<string>();
   readonly announcement = signal('');
   private announcementTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly originName = viewChild<ElementRef<HTMLElement>>('originName');
   constructor() {
+    // Self-reference keeps the compact card's live aria-label as the first
+    // part of the name, including later state, branch and focus changes.
+    afterRenderEffect((onCleanup) => {
+      const suffix = this.originName()?.nativeElement;
+      if (!suffix) return;
+      const button = this.host.nativeElement.querySelector<HTMLElement>('.rc-select');
+      if (!button) return;
+      button.id ||= 'rail-select-' + crypto.randomUUID();
+      suffix.id = button.id + '-origin';
+      button.setAttribute('aria-labelledby', button.id + ' ' + suffix.id);
+      onCleanup(() => button.removeAttribute('aria-labelledby'));
+    });
     this.destroyRef.onDestroy(() => {
       clearTimeout(this.announcementTimer);
       this.host.nativeElement.ownerDocument.removeEventListener('keydown', this.renameKeydown);
@@ -539,6 +585,20 @@ export class CanvasRailCardComponent implements SessionCardActions {
     () => this.tabs.findTabByIdAcrossWorkspaces(this.tabId())?.tab ?? null,
   );
   readonly sessionId = computed(() => this.tab()?.claudeSessionId ?? null);
+  protected readonly isCommandCenter = computed(() => {
+    const tab = this.tab();
+    if (!tab || tab.agentOrigin) return false;
+
+    const sessionId = this.sessionId();
+    const organization = sessionId && this.chatStore.organizationAvailable?.()
+      ? this.injector.get(SessionOrganizationCache).organizationFor(sessionId)()
+      : null;
+    if (organization?.parentSessionId || organization?.startedBy === 'agent') return false;
+
+    // The default chat origin may be cached before the root stamp succeeds.
+    return organization?.origin === 'command-center' ||
+      validCommandCenterOrigin(tab.commandCenterOrigin);
+  });
   /** This card's session is running: the menu offers Stop session. */
   readonly running = computed(() => this.canvasStore.isSessionRunning(this.tabId()));
   /**

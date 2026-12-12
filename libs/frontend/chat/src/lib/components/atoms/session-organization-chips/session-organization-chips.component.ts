@@ -2,7 +2,7 @@
  * SessionOrganizationChipsComponent — the organization summary shown on one
  * sidebar session row (TASK_2026_580, plan component 11).
  *
- * Renders, in order: pin, priority, workflow status, agent badge, linked
+ * Renders, in order: pin, priority, workflow status, session badges, linked
  * tasks (a deleted task folder reads "missing", AC6) and the PR count.
  * Defaults (`normal` priority, `active` status) are not drawn: every
  * unorganized row would otherwise repeat the same two chips. The live-phase
@@ -110,6 +110,15 @@ const STATUS_TINT: Readonly<Record<SessionWorkflowStatus, string>> = {
               aria-hidden="true"
             />
             Agent
+          </li>
+        }
+
+        @if (org.origin === 'command-center' && !org.parentSessionId && org.startedBy !== 'agent') {
+          <li
+            class="${CHIP_BASE} border-base-content/20 bg-base-content/5"
+            data-testid="session-chip-command-center"
+          >
+            Command Center
           </li>
         }
 

@@ -21,10 +21,12 @@ import {
   CompactSessionCardComponent,
   SendToMessagingComponent,
   SESSION_CARD_ACTIONS,
+  SessionOrganizationCache,
   SessionOrganizerService,
   SessionRowActionsService,
   TabManagerService,
 } from '@ptah-extension/chat';
+import type { TabState } from '@ptah-extension/chat-types';
 import {
   COMPACT_RAIL_CARD_HEIGHT,
   CompactRailCardComponent,
@@ -34,7 +36,11 @@ import {
   type CompactSessionSummary,
 } from '@ptah-extension/chat-ui';
 import { NativePopoverComponent } from '@ptah-extension/ui';
-import { SessionId } from '@ptah-extension/shared';
+import {
+  SESSION_ORGANIZATION_DEFAULTS,
+  SessionId,
+  type SessionOrganizationSummary,
+} from '@ptah-extension/shared';
 import { CanvasStore } from '../canvas.store';
 import { CanvasDetailService } from '../canvas-detail/canvas-detail.service';
 import {
@@ -213,6 +219,10 @@ describe('CanvasRailCardComponent', () => {
   const open = jest.fn();
   const sessionId = SessionId.create();
   const available = signal(false);
+  const organization = signal<SessionOrganizationSummary | null>(null);
+  const organizationFor = jest.fn(() => organization);
+  const marker = { workspaceId: '/local', createdAt: 1, version: 1 } as const;
+  let tabOrigins: Pick<TabState, 'agentOrigin' | 'commandCenterOrigin'>;
   let loaded = false;
   const rowFor = jest.fn(() => (loaded ? { id: sessionId } : null));
   const organizeOpen = jest.fn(
@@ -235,6 +245,8 @@ describe('CanvasRailCardComponent', () => {
     persisted = true;
     loaded = false;
     available.set(false);
+    organization.set(null);
+    tabOrigins = {};
     tabState.set('idle');
     running.set(false);
     viewMode.set('full');
@@ -253,6 +265,7 @@ describe('CanvasRailCardComponent', () => {
                 claudeSessionId: persisted ? sessionId : null,
                 workflow,
                 viewMode: viewMode(),
+                ...tabOrigins,
               },
             }),
             activeTabId,
@@ -266,7 +279,11 @@ describe('CanvasRailCardComponent', () => {
             isSessionRunning: (id: string) => id === 'a' && running(),
           },
         },
-        { provide: ChatStore, useValue: { abortWithConfirmation } },
+        {
+          provide: ChatStore,
+          useValue: { abortWithConfirmation, organizationAvailable: () => true },
+        },
+        { provide: SessionOrganizationCache, useValue: { organizationFor } },
         { provide: LoggingService, useValue: { error: logError } },
         { provide: CanvasDetailService, useValue: { open } },
         {
@@ -296,6 +313,124 @@ describe('CanvasRailCardComponent', () => {
     fixture.detectChanges();
     return fixture;
   }
+  function setOrganization(overrides: Partial<SessionOrganizationSummary>) {
+    organization.set({
+      ...SESSION_ORGANIZATION_DEFAULTS,
+      worktreePath: null,
+      branch: null,
+      parentSessionId: null,
+      forkOfSessionId: null,
+      tasks: [],
+      prLinks: [],
+      childCount: 0,
+      updatedAt: null,
+      todos: null,
+      ...overrides,
+    });
+  }
+
+  function originBadge(host: HTMLElement) {
+    return host.querySelector('[data-ptah-badge][data-testid="rail-command-center-badge"]');
+  }
+
+  it.each([false, true])(
+    'shows the cached origin without changing geometry (workflow present: %s)',
+    (withWorkflow) => {
+      if (withWorkflow) workflow = 'harness-configure';
+      const fixture = mount();
+      const host = fixture.nativeElement as HTMLElement;
+      for (const collapsed of [false, true]) {
+        fixture.componentRef.setInput('collapsed', collapsed);
+        organization.set(null);
+        fixture.detectChanges();
+        const height = host.style.height;
+        const heightAttributes = host.getAttributeNames().filter((name) => name.startsWith('data-'));
+        expect(originBadge(host)).toBeNull();
+
+        setOrganization({ origin: 'command-center' });
+        fixture.detectChanges();
+        const badge = originBadge(host);
+        expect(badge?.textContent?.trim()).toBe('CC');
+        expect(badge?.getAttribute('aria-hidden')).toBe('true');
+        expect(badge?.getAttribute('data-size')).toBe('xs');
+        if (collapsed) {
+          const button = host.querySelector('.rail-collapsed');
+          expect(button?.getAttribute('aria-label')).toContain('Command Center');
+          expect(button?.getAttribute('title')).toContain('Command Center');
+        } else {
+          expect(badge?.getAttribute('title')).toBe('Command Center');
+          const select = host.querySelector('button.rc-select');
+          const suffix = host.querySelector('[hidden][id$="-origin"]');
+          if (!select || !suffix) throw new Error('Missing select button or origin label');
+          expect(select.getAttribute('aria-labelledby')).toBe(select.id + ' ' + suffix.id);
+          expect(suffix.textContent).toBe(', Command Center');
+          if (withWorkflow) {
+            expect(badge?.previousElementSibling?.tagName).toBe('PTAH-WORKFLOW-BADGE');
+          } else {
+            expect(badge?.classList.contains('w-[24px]')).toBe(true);
+            expect(badge?.classList.contains('absolute')).toBe(true);
+          }
+        }
+        expect(host.style.height).toBe(height);
+        expect(host.getAttributeNames().filter((name) => name.startsWith('data-'))).toEqual(heightAttributes);
+      }
+      expect(organizationFor).toHaveBeenCalledWith(sessionId);
+    },
+  );
+
+  it('keeps a valid root marker while the cache still reports the default chat origin', () => {
+    tabOrigins = { commandCenterOrigin: marker };
+    const fixture = mount();
+    const host = fixture.nativeElement as HTMLElement;
+    expect(originBadge(host)?.textContent?.trim()).toBe('CC');
+
+    setOrganization({ origin: 'chat' });
+    fixture.detectChanges();
+    expect(originBadge(host)?.textContent?.trim()).toBe('CC');
+
+    setOrganization({ origin: 'chat', startedBy: 'agent' });
+    fixture.detectChanges();
+    expect(originBadge(host)).toBeNull();
+    expect(host.querySelector('.rc-select')?.hasAttribute('aria-labelledby')).toBe(false);
+  });
+
+  it('shows a marked draft without an organization lookup', () => {
+    persisted = false;
+    tabOrigins = { commandCenterOrigin: marker };
+    const host = mount().nativeElement as HTMLElement;
+    expect(originBadge(host)).not.toBeNull();
+    expect(organizationFor).not.toHaveBeenCalled();
+  });
+
+  it('hides the badge for an invalid local marker', () => {
+    tabOrigins = { commandCenterOrigin: { ...marker, workspaceId: '' } };
+    expect(originBadge(mount().nativeElement as HTMLElement)).toBeNull();
+  });
+
+  it.each<Partial<SessionOrganizationSummary>>([
+    { parentSessionId: SessionId.create() },
+    { startedBy: 'agent' },
+  ])('hides the badge for a cached child even with stale origin markers (%o)', (child) => {
+    tabOrigins = { commandCenterOrigin: marker };
+    setOrganization({ origin: 'command-center', ...child });
+    expect(originBadge(mount().nativeElement as HTMLElement)).toBeNull();
+  });
+
+  it('hides a local marker on an agent tab while cached origin is unknown', () => {
+    tabOrigins = {
+      commandCenterOrigin: marker,
+      agentOrigin: {
+        parentTabId: 'root',
+        parentSessionId: null,
+        label: 'Child',
+        branch: 'child',
+        worktreePath: '/local/child',
+        startedAt: 1,
+      },
+    };
+    expect(originBadge(mount().nativeElement as HTMLElement)).toBeNull();
+  });
+
   it('shows the pending chip and emits the inline action without selecting the session', () => {
     const fixture = mount();
     const item: AttentionItem = {
