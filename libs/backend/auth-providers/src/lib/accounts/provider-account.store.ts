@@ -3,9 +3,11 @@ import { z } from 'zod';
 import { PERSISTENCE_TOKENS, type SqliteConnectionService, type SqliteDatabase } from '@ptah-extension/persistence-sqlite';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import {
-  isProviderAccountLabelTaken, isProviderAccountOpaqueId, isProviderAccountOwnerKey, isSafeProviderAccountLabel,
-  PROVIDER_ACCOUNT_DUPLICATE_LABEL_SUMMARY, PROVIDER_ACCOUNT_DUPLICATE_ROUTE_SUMMARY, PROVIDER_ACCOUNT_STATES,
-  type ProviderAccountBinding, type ProviderAccountIdentityEvidence, type ProviderAccountScope, type ProviderAccountState,
+  CODEX_AMBIENT_DEFAULT_LABEL, isProviderAccountLabelTaken, isProviderAccountOpaqueId, isProviderAccountOwnerKey, isSafeProviderAccountLabel,
+  PROVIDER_ACCOUNT_DUPLICATE_LABEL_SUMMARY, PROVIDER_ACCOUNT_DUPLICATE_ROUTE_SUMMARY,
+  PROVIDER_ACCOUNT_PROVIDERS, PROVIDER_ACCOUNT_STATES, providerAccountLabelKey,
+  type CodexAccountProvider, type ProviderAccountBinding, type ProviderAccountIdentityEvidence,
+  type ProviderAccountProvider, type ProviderAccountScope, type ProviderAccountState,
 } from '@ptah-extension/shared';
 import type { ClaudeAccountRunReservation, ClaudeAccountAuthOperationReservation,
   ClaudeAccountReservationRelease, ClaudeAccountReservationRetain, ClaudeAccountRunChild } from '@ptah-extension/auth-providers-tokens';
@@ -44,8 +46,10 @@ const sdkSessionLookupSchema = z.object({
 }).strict();
 const sdkSessionAttachmentSchema = sdkSessionLookupSchema.extend({ runId: opaqueId, attachedAt: revision });
 const sessionLinkSchema = z.object({ run_id: opaqueId, sdk_session_id: sdkSessionId, attached_at: revision });
+const providerSchema = z.enum(PROVIDER_ACCOUNT_PROVIDERS);
+const codexProviderSchema = z.enum(['openai-codex', 'codex-api']);
 const profileSchema = z.object({
-  profile_id: opaqueId, provider: z.literal('claude'), label: z.string().refine(isSafeProviderAccountLabel),
+  profile_id: opaqueId, provider: providerSchema, label: z.string().refine(isSafeProviderAccountLabel),
   canonical_route: z.string(), route_fingerprint: fingerprint,
   physical_identity: z.string(), revision, route_revision: revision, auth_epoch: revision,
   state: z.enum(PROVIDER_ACCOUNT_STATES), removed_at: z.number().nullable(),
@@ -66,7 +70,15 @@ const operationHostSchema = z.object({
   child_pid: z.number().int().positive().nullable(), prior_state: z.enum(PROVIDER_ACCOUNT_STATES).nullable(),
 });
 export type StoredProviderAccount = z.infer<typeof profileSchema>;
+const ambientRouteSchema = z.object({
+  route_fingerprint: fingerprint, canonical_path: z.string().min(1),
+  registered_provider: codexProviderSchema, label: z.string().refine(isSafeProviderAccountLabel),
+  label_revision: revision, updated_at: revision,
+});
+export type StoredProviderAmbientRoute = z.infer<typeof ambientRouteSchema>;
+const lastPickSchema = z.object({ account_ref: z.union([opaqueId, z.literal('ambient')]).nullable() });
 const liveLabelSchema = z.object({ profile_id: z.string(), label: z.string() });
+const ambientLabelSchema = liveLabelSchema.pick({ label: true });
 const selectionSchema = z.object({ profile_id: opaqueId.nullable(), revision });
 export interface StoredAccountSelection { readonly profileId: string | null; readonly revision: number }
 export type AccountBindingLookup =
@@ -158,9 +170,10 @@ export class ProviderAccountStore {
     }
   }
 
-  private profile(db: SqliteDatabase, id: string, expected?: number): StoredProviderAccount {
+  private profile(db: SqliteDatabase, id: string, expected?: number,
+    provider: ProviderAccountProvider = 'claude'): StoredProviderAccount {
     if (!isProviderAccountOpaqueId(id)) throw new ProviderAccountStoreError('conflict');
-    const raw = db.prepare('SELECT * FROM provider_account_profiles WHERE profile_id = ?').get(id);
+    const raw = db.prepare('SELECT * FROM provider_account_profiles WHERE profile_id = ? AND provider = ?').get(id, provider);
     if (!raw) throw new ProviderAccountStoreError('missing-profile');
     const result = profileSchema.safeParse(raw);
     if (!result.success) throw new ProviderAccountStoreError('unavailable-storage');
@@ -169,15 +182,17 @@ export class ProviderAccountStore {
     return result.data;
   }
 
-  get(profileId: string): StoredProviderAccount {
-    return this.atomic(db => this.profile(db, profileId));
+  get(profileId: string, provider: ProviderAccountProvider = 'claude'): StoredProviderAccount {
+    this.validateProvider(provider);
+    return this.atomic(db => this.profile(db, profileId, undefined, provider));
   }
 
   /** The row for `profileId` even when removed; `undefined` when it was never added. */
-  find(profileId: string): StoredProviderAccount | undefined {
+  find(profileId: string, provider: ProviderAccountProvider = 'claude'): StoredProviderAccount | undefined {
     if (!isProviderAccountOpaqueId(profileId)) throw new ProviderAccountStoreError('conflict');
+    this.validateProvider(provider);
     return this.atomic(db => {
-      const raw = db.prepare('SELECT * FROM provider_account_profiles WHERE profile_id = ?').get(profileId);
+      const raw = db.prepare('SELECT * FROM provider_account_profiles WHERE profile_id = ? AND provider = ?').get(profileId, provider);
       if (!raw) return undefined;
       const result = profileSchema.safeParse(raw);
       if (!result.success) throw new ProviderAccountStoreError('unavailable-storage');
@@ -185,14 +200,16 @@ export class ProviderAccountStore {
     });
   }
 
-  list(): readonly StoredProviderAccount[] {
-    return this.atomic(db => db.prepare("SELECT * FROM provider_account_profiles WHERE provider = 'claude' AND removed_at IS NULL ORDER BY created_at, profile_id")
-      .all().map(row => profileSchema.parse(row)));
+  list(provider: ProviderAccountProvider = 'claude'): readonly StoredProviderAccount[] {
+    this.validateProvider(provider);
+    return this.atomic(db => db.prepare('SELECT * FROM provider_account_profiles WHERE provider = ? AND removed_at IS NULL ORDER BY created_at, profile_id')
+      .all(provider).map(row => profileSchema.parse(row)));
   }
 
   /** Stored identity reference of a live profile; null until a status recorded it. */
-  identityRef(profileId: string): string | null {
-    return this.atomic(db => this.profile(db, profileId).identity_ref);
+  identityRef(profileId: string, provider: ProviderAccountProvider = 'claude'): string | null {
+    this.validateProvider(provider);
+    return this.atomic(db => this.profile(db, profileId, undefined, provider).identity_ref);
   }
 
   /**
@@ -325,92 +342,214 @@ export class ProviderAccountStore {
   }
 
   /** Public Add never imports/adopts an existing credential directory. */
-  add(profileId: string, label: string, directory: string): StoredProviderAccount {
+  add(profileId: string, label: string, directory: string): StoredProviderAccount;
+  add(provider: ProviderAccountProvider, profileId: string, label: string, directory: string): StoredProviderAccount;
+  add(providerOrId: string, idOrLabel: string, labelOrDirectory: string, directory?: string): StoredProviderAccount {
+    if (directory === undefined && providerSchema.safeParse(providerOrId).success) {
+      throw new ProviderAccountStoreError('conflict');
+    }
+    const provider = directory === undefined ? 'claude' : this.validateProvider(providerOrId);
+    const profileId = directory === undefined ? providerOrId : idOrLabel;
+    const label = directory === undefined ? idOrLabel : labelOrDirectory;
     this.validateProfile(profileId, label);
-    return withNewProviderAccountDirectory(directory, (route, validateOwned) => this.insert(profileId, label, route, validateOwned));
+    return withNewProviderAccountDirectory(directory ?? labelOrDirectory,
+      (route, validateOwned) => this.insert(provider, profileId, label, route, validateOwned));
   }
 
-  private insert(profileId: string, label: string, route: CanonicalProviderAccountRoute, validateOwned: () => void): StoredProviderAccount {
+  private insert(provider: ProviderAccountProvider, profileId: string, label: string,
+    route: CanonicalProviderAccountRoute, validateOwned: () => void): StoredProviderAccount {
     revalidateProviderAccountRoute(route);
     return this.atomic(db => {
-      if (db.prepare('SELECT 1 FROM provider_account_profiles WHERE canonical_route = ? OR route_fingerprint = ?')
-        .get(route.canonicalPath, route.fingerprint)) {
-        throw new ProviderAccountStoreError('conflict', PROVIDER_ACCOUNT_DUPLICATE_ROUTE_SUMMARY);
-      }
-      this.assertLabelFree(db, label, null);
-      this.unoccupied(db, route.fingerprint, true);
+      this.assertNamedRouteFree(db, route.canonicalPath, route.fingerprint);
+      this.assertLabelFree(db, provider, label, null);
+      if (provider === 'claude') this.unoccupied(db, route.fingerprint, true);
       validateOwned();
       db.prepare(`INSERT INTO provider_account_profiles
         (profile_id, provider, label, canonical_route, route_fingerprint, physical_identity, created_at, updated_at)
-        VALUES (?, 'claude', ?, ?, ?, ?, ?, ?)`)
-        .run(profileId, label, route.canonicalPath, route.fingerprint, JSON.stringify(route.filesystemIdentity), Date.now(), Date.now());
-      return this.profile(db, profileId);
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(profileId, provider, label, route.canonicalPath, route.fingerprint, JSON.stringify(route.filesystemIdentity), Date.now(), Date.now());
+      return this.profile(db, profileId, undefined, provider);
     });
   }
 
-  rename(profileId: string, expectedRevision: number, label: string): StoredProviderAccount {
+  private assertNamedRouteFree(db: SqliteDatabase, canonicalPath: string, routeFingerprint: string): void {
+    if (db.prepare('SELECT 1 FROM provider_account_profiles WHERE canonical_route = ? OR route_fingerprint = ?')
+      .get(canonicalPath, routeFingerprint)) {
+      throw new ProviderAccountStoreError('conflict', PROVIDER_ACCOUNT_DUPLICATE_ROUTE_SUMMARY);
+    }
+  }
+
+  rename(profileId: string, expectedRevision: number, label: string,
+    provider: ProviderAccountProvider = 'claude'): StoredProviderAccount {
+    this.validateProvider(provider);
     this.validateRevision(expectedRevision);
     this.validateProfile(profileId, label);
     return this.atomic(db => {
-      const profile = this.profile(db, profileId, expectedRevision);
-      this.assertLabelFree(db, label, profileId);
-      this.unoccupied(db, profile.route_fingerprint, false);
-      db.prepare('UPDATE provider_account_profiles SET label = ?, revision = revision + 1, updated_at = ? WHERE profile_id = ?')
-        .run(label, Date.now(), profileId);
-      return this.profile(db, profileId);
+      const profile = this.profile(db, profileId, expectedRevision, provider);
+      this.assertLabelFree(db, provider, label, profileId);
+      if (provider === 'claude') this.unoccupied(db, profile.route_fingerprint, false);
+      db.prepare('UPDATE provider_account_profiles SET label = ?, revision = revision + 1, updated_at = ? WHERE profile_id = ? AND provider = ?')
+        .run(label, Date.now(), profileId, provider);
+      return this.profile(db, profileId, undefined, provider);
     });
   }
 
   /**
-   * D40: a new or renamed name must differ (trimmed, case-insensitive) from every
-   * live account and from the reserved ambient name. `exceptProfileId` is the
-   * renamed row, so a case-only change of its own name passes. Rows that already
-   * share a name are left as they are; only this write is checked.
+   * D40: a named label must differ from live named and ambient labels of this provider.
+   * Exclude the renamed profile so a case-only change of its own name passes.
    */
-  private assertLabelFree(db: SqliteDatabase, label: string, exceptProfileId: string | null): void {
-    const others = db.prepare("SELECT profile_id, label FROM provider_account_profiles WHERE provider = 'claude' AND removed_at IS NULL")
-      .all().map(row => liveLabelSchema.parse(row))
-      .filter(row => row.profile_id !== exceptProfileId).map(row => row.label);
-    if (isProviderAccountLabelTaken(label, others)) {
+  private assertLabelFree(db: SqliteDatabase, provider: ProviderAccountProvider, label: string, exceptProfileId: string | null): void {
+    const others = this.liveNamedLabels(db, provider, exceptProfileId);
+    if (provider !== 'claude') {
+      const ambientLabels = db.prepare('SELECT label FROM provider_account_ambient_routes WHERE registered_provider = ?')
+        .all(provider).map(row => ambientLabelSchema.parse(row).label);
+      others.push(...ambientLabels);
+    }
+    const taken = provider === 'claude'
+      ? isProviderAccountLabelTaken(label, others)
+      : this.hasLabel(others, label);
+    if (taken) {
       throw new ProviderAccountStoreError('conflict', PROVIDER_ACCOUNT_DUPLICATE_LABEL_SUMMARY);
     }
   }
 
-  remove(profileId: string, expectedRevision: number): void {
+  private liveNamedLabels(db: SqliteDatabase, provider: ProviderAccountProvider, exceptProfileId: string | null = null): string[] {
+    return db.prepare('SELECT profile_id, label FROM provider_account_profiles WHERE provider = ? AND removed_at IS NULL')
+      .all(provider).map(row => liveLabelSchema.parse(row))
+      .filter(row => row.profile_id !== exceptProfileId).map(row => row.label);
+  }
+
+  private hasLabel(labels: readonly string[], label: string): boolean {
+    const key = providerAccountLabelKey(label);
+    return labels.some(other => providerAccountLabelKey(other) === key);
+  }
+
+  remove(profileId: string, expectedRevision: number, provider: ProviderAccountProvider = 'claude'): void {
+    this.validateProvider(provider);
     this.validateRevision(expectedRevision);
     this.atomic(db => {
-      const profile = this.profile(db, profileId, expectedRevision);
-      this.unoccupied(db, profile.route_fingerprint, false);
-      db.prepare('UPDATE provider_account_profiles SET removed_at = ?, updated_at = ?, revision = revision + 1 WHERE profile_id = ?')
-        .run(Date.now(), Date.now(), profileId);
-      db.prepare('UPDATE provider_account_selections SET profile_id = NULL, revision = revision + 1, updated_at = ? WHERE profile_id = ?')
-        .run(Date.now(), profileId);
+      const profile = this.profile(db, profileId, expectedRevision, provider);
+      if (provider === 'claude') this.unoccupied(db, profile.route_fingerprint, false);
+      const now = Date.now();
+      db.prepare('UPDATE provider_account_profiles SET removed_at = ?, updated_at = ?, revision = revision + 1 WHERE profile_id = ? AND provider = ?')
+        .run(now, now, profileId, provider);
+      db.prepare('UPDATE provider_account_selections SET profile_id = NULL, revision = revision + 1, updated_at = ? WHERE provider = ? AND profile_id = ?')
+        .run(now, provider, profileId);
+      db.prepare('DELETE FROM provider_account_last_picks WHERE provider = ? AND account_ref = ?').run(provider, profileId);
     });
   }
 
-  selection(workspaceRoot: string, scope: ProviderAccountScope): StoredAccountSelection {
-    this.validateScope(workspaceRoot, scope);
-    return this.atomic(db => this.readSelection(db, workspaceRoot, scope));
+  selection(workspaceRoot: string, scope: ProviderAccountScope): StoredAccountSelection;
+  selection(workspaceRoot: string, provider: ProviderAccountProvider, scope: ProviderAccountScope): StoredAccountSelection;
+  selection(workspaceRoot: string, providerOrScope: ProviderAccountProvider | ProviderAccountScope,
+    scope?: ProviderAccountScope): StoredAccountSelection {
+    const provider = scope === undefined ? 'claude' : this.validateProvider(providerOrScope);
+    const selectionScope = scope ?? providerOrScope;
+    this.validateScope(workspaceRoot, selectionScope);
+    return this.atomic(db => this.readSelection(db, workspaceRoot, provider, selectionScope));
   }
 
   select(workspaceRoot: string, scope: ProviderAccountScope, profileId: string | null,
-    expectedRevision: number, expectedProfileRevision?: number): StoredAccountSelection {
+    expectedRevision: number, expectedProfileRevision?: number, provider: ProviderAccountProvider = 'claude'): StoredAccountSelection {
+    this.validateProvider(provider);
     this.validateScope(workspaceRoot, scope);
     this.validateRevision(expectedRevision, -1);
     return this.atomic(db => {
-      const current = this.readSelection(db, workspaceRoot, scope);
+      const current = this.readSelection(db, workspaceRoot, provider, scope);
       if (current.revision !== expectedRevision) throw new ProviderAccountStoreError('conflict');
       if (profileId !== null) {
         if (expectedProfileRevision === undefined) throw new ProviderAccountStoreError('conflict');
         this.validateRevision(expectedProfileRevision);
-        const profile = this.profile(db, profileId, expectedProfileRevision);
-        this.unoccupied(db, profile.route_fingerprint, false);
+        const profile = this.profile(db, profileId, expectedProfileRevision, provider);
+        if (provider === 'claude') this.unoccupied(db, profile.route_fingerprint, false);
       }
       db.prepare(`INSERT INTO provider_account_selections (workspace_root, provider, scope, profile_id, revision, updated_at)
-        VALUES (?, 'claude', ?, ?, ?, ?) ON CONFLICT(workspace_root, provider, scope)
+        VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(workspace_root, provider, scope)
         DO UPDATE SET profile_id = excluded.profile_id, revision = excluded.revision, updated_at = excluded.updated_at`)
-        .run(workspaceRoot, scope, profileId, current.revision + 1, Date.now());
+        .run(workspaceRoot, provider, scope, profileId, current.revision + 1, Date.now());
       return { profileId, revision: current.revision + 1 };
+    });
+  }
+
+  getAmbientRoute(routeFingerprint: string): StoredProviderAmbientRoute | undefined {
+    this.validateFingerprint(routeFingerprint);
+    return this.atomic(db => this.readAmbientRoute(db, routeFingerprint));
+  }
+
+  /** Call after a successful Codex account/read on this home. */
+  createAmbientRoute(routeFingerprint: string, canonicalPath: string,
+    registeredProvider: CodexAccountProvider): StoredProviderAmbientRoute {
+    this.validateFingerprint(routeFingerprint);
+    if (!canonicalPath || !codexProviderSchema.safeParse(registeredProvider).success) {
+      throw new ProviderAccountStoreError('conflict');
+    }
+    return this.atomic(db => {
+      this.assertNamedRouteFree(db, canonicalPath, routeFingerprint);
+      db.prepare(`INSERT INTO provider_account_ambient_routes
+        (route_fingerprint, canonical_path, registered_provider, label, updated_at)
+        VALUES (?, ?, ?, ?, ?) ON CONFLICT(route_fingerprint) DO NOTHING`)
+        .run(routeFingerprint, canonicalPath, registeredProvider, CODEX_AMBIENT_DEFAULT_LABEL, Date.now());
+      const route = this.readAmbientRoute(db, routeFingerprint);
+      if (!route) throw new ProviderAccountStoreError('unavailable-storage');
+      return route;
+    });
+  }
+
+  updateAmbientRegisteredProvider(routeFingerprint: string, registeredProvider: CodexAccountProvider): StoredProviderAmbientRoute {
+    this.validateFingerprint(routeFingerprint);
+    if (!codexProviderSchema.safeParse(registeredProvider).success) throw new ProviderAccountStoreError('conflict');
+    return this.atomic(db => {
+      const row = db.prepare(`UPDATE provider_account_ambient_routes SET registered_provider = ?, updated_at = ?
+        WHERE route_fingerprint = ? RETURNING *`).get(registeredProvider, Date.now(), routeFingerprint);
+      if (!row) throw new ProviderAccountStoreError('missing-profile');
+      return ambientRouteSchema.parse(row);
+    });
+  }
+
+  renameAmbientRoute(routeFingerprint: string, expectedLabelRevision: number, label: string): StoredProviderAmbientRoute {
+    this.validateFingerprint(routeFingerprint);
+    this.validateRevision(expectedLabelRevision);
+    if (typeof label !== 'string' || !isSafeProviderAccountLabel(label)) throw new ProviderAccountStoreError('conflict');
+    return this.atomic(db => {
+      const route = this.readAmbientRoute(db, routeFingerprint);
+      if (!route || route.label_revision !== expectedLabelRevision) throw new ProviderAccountStoreError('stale-revision');
+      if (this.hasLabel(this.liveNamedLabels(db, route.registered_provider), label)) {
+        throw new ProviderAccountStoreError('conflict', PROVIDER_ACCOUNT_DUPLICATE_LABEL_SUMMARY);
+      }
+      const row = db.prepare(`UPDATE provider_account_ambient_routes
+        SET label = ?, label_revision = label_revision + 1, updated_at = ?
+        WHERE route_fingerprint = ? AND label_revision = ? RETURNING *`)
+        .get(label, Date.now(), routeFingerprint, expectedLabelRevision);
+      if (!row) throw new ProviderAccountStoreError('stale-revision');
+      return ambientRouteSchema.parse(row);
+    });
+  }
+
+  private readAmbientRoute(db: SqliteDatabase, routeFingerprint: string): StoredProviderAmbientRoute | undefined {
+    const row = db.prepare('SELECT * FROM provider_account_ambient_routes WHERE route_fingerprint = ?').get(routeFingerprint);
+    return row ? ambientRouteSchema.parse(row) : undefined;
+  }
+
+  /** Remembered UI selection for this scope. */
+  getLastPick(workspaceRoot: string, provider: ProviderAccountProvider, scope: ProviderAccountScope): string | null {
+    this.validateProvider(provider);
+    this.validateScope(workspaceRoot, scope);
+    return this.atomic(db => {
+      const row = db.prepare('SELECT account_ref FROM provider_account_last_picks WHERE workspace_root = ? AND provider = ? AND scope = ?')
+        .get(workspaceRoot, provider, scope);
+      return row ? lastPickSchema.parse(row).account_ref : null;
+    });
+  }
+
+  setLastPick(workspaceRoot: string, provider: ProviderAccountProvider, scope: ProviderAccountScope, accountRef: string | null): void {
+    this.validateProvider(provider);
+    this.validateScope(workspaceRoot, scope);
+    this.atomic(db => {
+      if (accountRef !== null && accountRef !== 'ambient') this.profile(db, accountRef, undefined, provider);
+      db.prepare(`INSERT INTO provider_account_last_picks (workspace_root, provider, scope, account_ref, updated_at)
+        VALUES (?, ?, ?, ?, ?) ON CONFLICT(workspace_root, provider, scope)
+        DO UPDATE SET account_ref = excluded.account_ref, updated_at = excluded.updated_at`)
+        .run(workspaceRoot, provider, scope, accountRef, Date.now());
     });
   }
 
@@ -431,7 +570,7 @@ export class ProviderAccountStore {
         const s = request.selection;
         this.validateRevision(s.revision, -1);
         this.validateScope(s.workspaceRoot, s.scope);
-        const selected = this.readSelection(db, s.workspaceRoot, s.scope);
+        const selected = this.readSelection(db, s.workspaceRoot, 'claude', s.scope);
         if (selected.revision !== s.revision || selected.profileId !== request.profileId) throw new ProviderAccountStoreError('conflict');
       }
       const profile = this.routeProfile(db, request.profileId, request.expectedRevision, request.route);
@@ -500,7 +639,7 @@ export class ProviderAccountStore {
     this.validateIdentityRef(identityRef);
     this.atomic(db => {
       const raw = db.prepare(`SELECT profile_id, expected_revision FROM provider_account_operations
-        WHERE operation_id = ? AND owner_id = ? AND auth_epoch = ? AND kind = 'status'`)
+        WHERE operation_id = ? AND owner_id = ? AND auth_epoch = ? AND provider = 'claude' AND kind = 'status'`)
         .get(operationId, ownerId, authEpoch);
       if (!raw) throw new ProviderAccountStoreError('conflict');
       const op = z.object({ profile_id: opaqueId, expected_revision: revision }).parse(raw);
@@ -554,7 +693,7 @@ export class ProviderAccountStore {
     this.validateRevision(authEpoch);
     if (!Number.isSafeInteger(pid) || pid <= 0) throw new ProviderAccountStoreError('conflict');
     return this.atomic(db => db.prepare(`UPDATE provider_account_operations SET child_pid = ?
-      WHERE operation_id = ? AND owner_id = ? AND auth_epoch = ? AND kind IN ('sign-in', 'sign-out')`)
+      WHERE operation_id = ? AND owner_id = ? AND auth_epoch = ? AND provider = 'claude' AND kind IN ('sign-in', 'sign-out')`)
       .run(pid, operationId, ownerId, authEpoch).changes > 0);
   }
 
@@ -566,7 +705,8 @@ export class ProviderAccountStore {
     if (!PROVIDER_ACCOUNT_STATES.includes(state)) throw new ProviderAccountStoreError('conflict');
     this.validateIdentityRef(identityRef);
     this.atomic(db => {
-      const raw = db.prepare('SELECT profile_id, expected_revision FROM provider_account_operations WHERE operation_id = ? AND owner_id = ? AND auth_epoch = ?')
+      const raw = db.prepare(`SELECT profile_id, expected_revision FROM provider_account_operations
+        WHERE operation_id = ? AND owner_id = ? AND auth_epoch = ? AND provider = 'claude'`)
         .get(operationId, ownerId, authEpoch);
       if (!raw) throw new ProviderAccountStoreError('conflict');
       const op = z.object({ profile_id: opaqueId.nullable(), expected_revision: revision }).parse(raw);
@@ -618,7 +758,7 @@ export class ProviderAccountStore {
     this.validateIds(command.reservationId, command.operationId);
     this.validateRevision(command.authEpoch);
     const raw = db.prepare(`SELECT run_id, profile_id, route_fingerprint, auth_epoch, route_revision, lease_state
-      FROM provider_account_run_leases WHERE lease_id = ? AND owner_id = ?`)
+      FROM provider_account_run_leases WHERE lease_id = ? AND owner_id = ? AND provider = 'claude'`)
       .get(command.reservationId, command.operationId);
     if (!raw) throw new ProviderAccountStoreError('conflict');
     const parsed = leaseSchema.safeParse(raw);
@@ -651,8 +791,10 @@ export class ProviderAccountStore {
     return profile;
   }
 
-  private readSelection(db: SqliteDatabase, workspace: string, scope: ProviderAccountScope): StoredAccountSelection {
-    const raw = db.prepare("SELECT profile_id, revision FROM provider_account_selections WHERE workspace_root = ? AND provider = 'claude' AND scope = ?").get(workspace, scope);
+  private readSelection(db: SqliteDatabase, workspace: string, provider: ProviderAccountProvider,
+    scope: ProviderAccountScope): StoredAccountSelection {
+    const raw = db.prepare('SELECT profile_id, revision FROM provider_account_selections WHERE workspace_root = ? AND provider = ? AND scope = ?')
+      .get(workspace, provider, scope);
     if (!raw) return { profileId: null, revision: -1 };
     const row = selectionSchema.parse(raw);
     return { profileId: row.profile_id, revision: row.revision };
@@ -677,7 +819,7 @@ export class ProviderAccountStore {
    */
   private reclaimAbandoned(db: SqliteDatabase, fingerprint: string): void {
     const rows = db.prepare(`SELECT lease_id, host_pid, host_machine, child_pid FROM provider_account_run_leases
-      WHERE route_fingerprint = ? AND lease_state = 'live' AND host_pid IS NOT NULL AND host_machine = ?`)
+      WHERE route_fingerprint = ? AND provider = 'claude' AND lease_state = 'live' AND host_pid IS NOT NULL AND host_machine = ?`)
       .all(fingerprint, CURRENT_LEASE_HOST.machine);
     let reclaimed = 0;
     for (const raw of rows) {
@@ -714,7 +856,7 @@ export class ProviderAccountStore {
   private reclaimOperationRows(): readonly string[] {
     return this.atomic(db => {
       const rows = db.prepare(`SELECT operation_id, profile_id, kind, auth_epoch, host_pid, host_machine, child_pid, prior_state
-        FROM provider_account_operations WHERE host_pid IS NOT NULL AND host_pid <> ? AND host_machine = ?`)
+        FROM provider_account_operations WHERE provider = 'claude' AND host_pid IS NOT NULL AND host_pid <> ? AND host_machine = ?`)
         .all(CURRENT_LEASE_HOST.pid, CURRENT_LEASE_HOST.machine);
       const restored: string[] = [];
       let reclaimed = 0;
@@ -726,7 +868,7 @@ export class ProviderAccountStore {
         if (op.profile_id !== null && op.kind !== 'status') {
           if (op.prior_state === null) continue;
           const update = db.prepare(`UPDATE provider_account_profiles SET state = ?, revision = revision + 1, updated_at = ?
-            WHERE profile_id = ? AND state = 'pending' AND auth_epoch = ?`)
+            WHERE profile_id = ? AND provider = 'claude' AND state = 'pending' AND auth_epoch = ?`)
             .run(op.prior_state, Date.now(), op.profile_id, op.auth_epoch);
           if (update.changes > 0) restored.push(op.profile_id);
         }
@@ -742,6 +884,14 @@ export class ProviderAccountStore {
 
   private validateIds(...ids: string[]): void {
     if (!ids.every(id => typeof id === 'string' && isProviderAccountOpaqueId(id))) throw new ProviderAccountStoreError('conflict');
+  }
+  private validateProvider(value: string): ProviderAccountProvider {
+    const parsed = providerSchema.safeParse(value);
+    if (!parsed.success) throw new ProviderAccountStoreError('conflict');
+    return parsed.data;
+  }
+  private validateFingerprint(value: string): void {
+    if (!fingerprint.safeParse(value).success) throw new ProviderAccountStoreError('conflict');
   }
   private validateRevision(value: number, minimum = 0): void {
     if (!Number.isSafeInteger(value) || value < minimum) throw new ProviderAccountStoreError('conflict');
@@ -763,7 +913,7 @@ export class ProviderAccountStore {
     if (!parsed.success) throw new ProviderAccountStoreError('identity-unproved');
   }
 
-  private validateScope(workspace: string, scope: ProviderAccountScope): void {
+  private validateScope(workspace: string, scope: string): asserts scope is ProviderAccountScope {
     if (!workspace || (scope !== 'main' && scope !== 'lane')) throw new ProviderAccountStoreError('conflict');
   }
 }

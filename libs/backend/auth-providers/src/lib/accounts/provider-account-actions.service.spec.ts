@@ -22,7 +22,7 @@ jest.mock('@ptah-extension/platform-core', () => ({
 }));
 
 const Database = require('better-sqlite3') as new (path: string) => SqliteDatabase;
-const schema = [58, 59, 60, 61, 62].map(version => {
+const schema = [58, 59, 60, 61, 62, 95].map(version => {
   const migration = MIGRATIONS.find(entry => entry.version === version);
   if (!migration?.sql) throw new Error('Provider account migration is missing');
   return migration.sql;

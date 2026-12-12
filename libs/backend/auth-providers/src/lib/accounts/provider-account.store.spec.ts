@@ -6,7 +6,10 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, s
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MIGRATIONS, type SqliteDatabase } from '@ptah-extension/persistence-sqlite';
-import { PROVIDER_ACCOUNT_DUPLICATE_LABEL_SUMMARY, PROVIDER_ACCOUNT_RESERVED_LABEL } from '@ptah-extension/shared';
+import {
+  CODEX_AMBIENT_DEFAULT_LABEL, PROVIDER_ACCOUNT_DUPLICATE_LABEL_SUMMARY, PROVIDER_ACCOUNT_DUPLICATE_ROUTE_SUMMARY,
+  PROVIDER_ACCOUNT_PROVIDERS, PROVIDER_ACCOUNT_RESERVED_LABEL,
+} from '@ptah-extension/shared';
 import { ProviderAccountStore, type AccountRunAdmission, type AccountRunLease } from './provider-account.store';
 import { ProviderAccountStoreError, resolveProviderAccountRoute } from './provider-account-route';
 import { ProviderAccountService } from './provider-account.service';
@@ -14,11 +17,12 @@ import { CURRENT_LEASE_HOST } from './provider-account-host';
 
 // Real independent SQLite connections; no production/development DB path resolver.
 const Database = require('better-sqlite3') as new (path: string) => SqliteDatabase;
-const schema = [58, 59, 60, 61, 62].map(version => {
+function migrationSql(version: number): string {
   const migration = MIGRATIONS.find(entry => entry.version === version);
   if (!migration?.sql) throw new Error('Provider account migration is missing');
   return migration.sql;
-}).join('\n');
+}
+const schema = [58, 59, 60, 61, 62].map(migrationSql).join('\n');
 
 describe('ProviderAccountStore transactions', () => {
   let root: string;
@@ -32,6 +36,7 @@ describe('ProviderAccountStore transactions', () => {
     first = new Database(join(root, 'isolated.sqlite'));
     first.pragma('journal_mode = WAL');
     first.exec(schema);
+    first.exec(migrationSql(95));
     second = new Database(join(root, 'isolated.sqlite'));
     for (const db of [first, second]) {
       db.pragma('foreign_keys = ON');
@@ -96,6 +101,177 @@ describe('ProviderAccountStore transactions', () => {
   function refuses(action: () => unknown, code = 'conflict'): void {
     expect(action).toThrow(expect.objectContaining({ code }));
   }
+
+  it('scopes normalized label uniqueness and profile lookups to the provider', () => {
+    add();
+    const work = a.add('openai-codex', 'codex-0001', 'Work', join(root, 'codex'));
+    const personal = a.add('openai-codex', 'codex-0002', 'Personal', join(root, 'codex-personal'));
+    const api = a.add('codex-api', 'codex-api-0001', 'Work', join(root, 'codex-api'));
+
+    expect(b.list()).toEqual([a.get(profileId)]);
+    expect(b.list('openai-codex')).toEqual([work, personal]);
+    expect(b.list('codex-api')).toEqual([api]);
+    expect(b.find(work.profile_id)).toBeUndefined();
+    expect(b.find(work.profile_id, 'openai-codex')).toEqual(work);
+    refuses(() => b.get(work.profile_id), 'missing-profile');
+    refuses(() => b.remove(work.profile_id, work.revision), 'missing-profile');
+    refuses(() => a.add('openai-codex', 'codex-0003', 'WORK', join(root, 'duplicate')));
+    refuses(() => a.rename(personal.profile_id, personal.revision, 'Work', 'openai-codex'));
+    expect(a.rename(work.profile_id, work.revision, 'WORK', 'openai-codex').label).toBe('WORK');
+  });
+
+  it('refuses named Codex labels that match an ambient label of the same provider', () => {
+    const routeFingerprint = 'b'.repeat(64);
+    a.createAmbientRoute(routeFingerprint, join(root, 'ambient-home'), 'openai-codex');
+    b.renameAmbientRoute(routeFingerprint, 0, 'Work');
+    const duplicate = expect.objectContaining({ code: 'conflict', message: PROVIDER_ACCOUNT_DUPLICATE_LABEL_SUMMARY });
+    const duplicateDir = join(root, 'duplicate');
+    expect(() => a.add('openai-codex', 'codex-0001', 'WORK', duplicateDir)).toThrow(duplicate);
+    expect(existsSync(duplicateDir)).toBe(false);
+    const personal = a.add('openai-codex', 'codex-0002', 'Personal', join(root, 'personal'));
+    expect(() => b.rename(personal.profile_id, personal.revision, 'work', 'openai-codex')).toThrow(duplicate);
+    expect(b.get(personal.profile_id, 'openai-codex')).toEqual(personal);
+    expect(b.add('codex-api', 'codex-api-0001', 'Work', join(root, 'api')).label).toBe('Work');
+    expect(a.updateAmbientRegisteredProvider(routeFingerprint, 'codex-api')).toMatchObject({
+      registered_provider: 'codex-api', label: 'Work', label_revision: 1,
+    });
+  });
+
+  it('refuses an ambient rename that matches a live named label of its registered provider', () => {
+    const routeFingerprint = 'b'.repeat(64);
+    const ambient = a.createAmbientRoute(routeFingerprint, join(root, 'ambient-home'), 'openai-codex');
+    const named = a.add('openai-codex', 'codex-0001', 'Work', join(root, 'named'));
+    expect(() => b.renameAmbientRoute(routeFingerprint, 0, 'WORK')).toThrow(
+      expect.objectContaining({ code: 'conflict', message: PROVIDER_ACCOUNT_DUPLICATE_LABEL_SUMMARY }),
+    );
+    expect(b.getAmbientRoute(routeFingerprint)).toEqual(ambient);
+    a.remove(named.profile_id, named.revision, 'openai-codex');
+    a.add('codex-api', 'codex-api-0001', 'Work', join(root, 'api'));
+    expect(b.renameAmbientRoute(routeFingerprint, 0, 'WORK')).toMatchObject({ label: 'WORK', label_revision: 1 });
+  });
+
+  it('refuses a provider literal as the profile ID in the three-argument add', () => {
+    const directory = join(root, 'ambiguous');
+    for (const provider of PROVIDER_ACCOUNT_PROVIDERS) {
+      refuses(() => a.add(provider, 'Work', directory));
+    }
+    expect(b.list()).toEqual([]);
+    expect(existsSync(directory)).toBe(false);
+  });
+
+  it('refuses to create an ambient route that shares a path or fingerprint with a named profile', () => {
+    const profile = a.add('openai-codex', 'codex-0001', 'Work', join(root, 'named'));
+    const otherFingerprint = 'b'.repeat(64);
+    const duplicate = expect.objectContaining({ code: 'conflict', message: PROVIDER_ACCOUNT_DUPLICATE_ROUTE_SUMMARY });
+    expect(() => b.createAmbientRoute(profile.route_fingerprint, join(root, 'other-path'), 'codex-api')).toThrow(duplicate);
+    a.remove(profile.profile_id, profile.revision, 'openai-codex');
+    expect(() => b.createAmbientRoute(otherFingerprint, profile.canonical_route, 'openai-codex')).toThrow(duplicate);
+    expect(b.getAmbientRoute(profile.route_fingerprint)).toBeUndefined();
+    expect(b.getAmbientRoute(otherFingerprint)).toBeUndefined();
+  });
+
+  it('tracks selections independently by provider and refuses a profile from another provider', () => {
+    add();
+    const codex = a.add('openai-codex', 'codex-0001', 'Work', join(root, 'codex'));
+    a.select(root, 'main', profileId, -1, 0);
+    expect(b.selection(root, 'openai-codex', 'main')).toEqual({ profileId: null, revision: -1 });
+    refuses(() => b.select(root, 'main', profileId, -1, 0, 'openai-codex'), 'missing-profile');
+    b.select(root, 'main', codex.profile_id, -1, codex.revision, 'openai-codex');
+
+    expect(a.selection(root, 'main')).toEqual({ profileId, revision: 0 });
+    expect(a.selection(root, 'claude', 'main')).toEqual({ profileId, revision: 0 });
+    expect(a.selection(root, 'openai-codex', 'main')).toEqual({ profileId: codex.profile_id, revision: 0 });
+    expect(a.selection(root, 'openai-codex', 'lane')).toEqual({ profileId: null, revision: -1 });
+  });
+
+  it('keeps ambient routes virtual and renames labels only at the expected revision', () => {
+    const routeFingerprint = 'b'.repeat(64);
+    const otherFingerprint = 'c'.repeat(64);
+    const home = join(root, 'ambient-home');
+    expect(b.getAmbientRoute(routeFingerprint)).toBeUndefined();
+    const created = a.createAmbientRoute(routeFingerprint, home, 'openai-codex');
+    expect(created).toMatchObject({
+      route_fingerprint: routeFingerprint, canonical_path: home, registered_provider: 'openai-codex',
+      label: CODEX_AMBIENT_DEFAULT_LABEL, label_revision: 0,
+    });
+    const other = a.createAmbientRoute(otherFingerprint, join(root, 'other-home'), 'openai-codex');
+    const renamed = b.renameAmbientRoute(routeFingerprint, 0, 'Personal Codex');
+    expect(renamed).toMatchObject({ label: 'Personal Codex', label_revision: 1 });
+    refuses(() => a.renameAmbientRoute(routeFingerprint, 0, 'Stale'), 'stale-revision');
+    refuses(() => a.renameAmbientRoute(routeFingerprint, 1, '   '));
+    const registered = a.updateAmbientRegisteredProvider(routeFingerprint, 'codex-api');
+    expect(registered).toMatchObject({ canonical_path: home, registered_provider: 'codex-api',
+      label: 'Personal Codex', label_revision: 1 });
+    expect(b.createAmbientRoute(routeFingerprint, join(root, 'retry-home'), 'openai-codex')).toEqual(registered);
+    refuses(() => a.remove('ambient', 1, 'codex-api'));
+    expect(a.list('codex-api')).toEqual([]);
+    expect(b.getAmbientRoute(routeFingerprint)).toEqual(registered);
+    expect(b.getAmbientRoute(otherFingerprint)).toEqual(other);
+  });
+
+  it('remembers UI picks independently and clears only references to a removed profile', () => {
+    add();
+    const codex = a.add('openai-codex', 'codex-0001', 'Work', join(root, 'codex'));
+    const otherWorkspace = join(root, 'other-workspace');
+    a.select(root, 'main', profileId, -1, 0);
+    a.select(root, 'main', codex.profile_id, -1, codex.revision, 'openai-codex');
+    expect(b.getLastPick(root, 'openai-codex', 'main')).toBeNull();
+    a.setLastPick(root, 'claude', 'main', profileId);
+    a.setLastPick(root, 'openai-codex', 'main', 'ambient');
+    expect(b.getLastPick(root, 'openai-codex', 'main')).toBe('ambient');
+    expect(b.selection(root, 'openai-codex', 'main')).toEqual({ profileId: codex.profile_id, revision: 0 });
+    a.setLastPick(root, 'openai-codex', 'main', codex.profile_id);
+    a.setLastPick(root, 'openai-codex', 'lane', 'ambient');
+    a.setLastPick(otherWorkspace, 'openai-codex', 'lane', codex.profile_id);
+    expect(b.getLastPick(root, 'openai-codex', 'main')).toBe(codex.profile_id);
+    refuses(() => a.setLastPick(root, 'codex-api', 'main', codex.profile_id), 'missing-profile');
+
+    b.remove(codex.profile_id, codex.revision, 'openai-codex');
+    expect(a.getLastPick(root, 'openai-codex', 'main')).toBeNull();
+    expect(a.getLastPick(otherWorkspace, 'openai-codex', 'lane')).toBeNull();
+    expect(a.getLastPick(root, 'openai-codex', 'lane')).toBe('ambient');
+    expect(a.getLastPick(root, 'claude', 'main')).toBe(profileId);
+    expect(a.selection(root, 'openai-codex', 'main')).toEqual({ profileId: null, revision: 1 });
+    expect(a.selection(root, 'claude', 'main')).toEqual({ profileId, revision: 0 });
+    expect(a.find(codex.profile_id, 'openai-codex')?.removed_at).toEqual(expect.any(Number));
+    refuses(() => a.setLastPick(root, 'openai-codex', 'main', codex.profile_id), 'missing-profile');
+  });
+
+  it('preserves Claude reads and leaves a raw legacy codex profile untouched across migration 0095', () => {
+    const existing = new Database(':memory:');
+    try {
+      existing.exec(schema);
+      const before = new ProviderAccountStore({ db: existing });
+      before.add(profileId, 'Work', join(root, 'legacy-claude'));
+      before.select(root, 'main', profileId, -1, 0);
+      const legacyId = 'legacy-codex-0001';
+      existing.prepare(`INSERT INTO provider_account_profiles
+        (profile_id, provider, label, canonical_route, route_fingerprint, physical_identity, created_at, updated_at)
+        VALUES (?, 'codex', 'Work', ?, ?, '{}', 1, 1)`).run(legacyId, join(root, 'legacy-codex'), 'd'.repeat(64));
+      const legacyRow = existing.prepare('SELECT * FROM provider_account_profiles WHERE profile_id = ?');
+      const rowBefore = legacyRow.get(legacyId);
+      expect(rowBefore).toMatchObject({ provider: 'codex', removed_at: null });
+      const claudeBefore = before.list();
+      const selectionBefore = before.selection(root, 'main');
+
+      existing.exec(migrationSql(95));
+      const after = new ProviderAccountStore({ db: existing });
+      expect(after.list('claude')).toEqual(claudeBefore);
+      expect(after.selection(root, 'claude', 'main')).toEqual(selectionBefore);
+      expect(after.list('openai-codex')).toEqual([]);
+      expect(after.list('codex-api')).toEqual([]);
+      expect(after.find(legacyId)).toBeUndefined();
+      expect(after.find(legacyId, 'openai-codex')).toBeUndefined();
+      expect(after.selection(root, 'openai-codex', 'main')).toEqual({ profileId: null, revision: -1 });
+      const named = after.add('openai-codex', 'codex-0001', 'Work', join(root, 'new-codex'));
+      expect(after.list('openai-codex')).toEqual([named]);
+      after.remove(profileId, 0);
+      expect(after.selection(root, 'main')).toEqual({ profileId: null, revision: 1 });
+      expect(legacyRow.get(legacyId)).toEqual(rowBefore);
+    } finally {
+      existing.close();
+    }
+  });
 
   const attachment = { provider: 'claude', runId: 'run-00001', sdkSessionId: 'sdk-session-0001', attachedAt: 123 };
 
