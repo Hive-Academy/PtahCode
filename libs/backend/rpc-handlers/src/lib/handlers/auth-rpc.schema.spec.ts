@@ -30,7 +30,12 @@ import {
   setCustomProviderEntries,
 } from '@ptah-extension/agent-sdk';
 
-import { AuthSettingsSchema, parseAuthMethod } from './auth-rpc.schema';
+import {
+  AuthDeleteStoredKeySchema,
+  AuthSetApiKeySchema,
+  AuthSettingsSchema,
+  parseAuthMethod,
+} from './auth-rpc.schema';
 
 describe('AuthSettingsSchema', () => {
   describe('authMethod', () => {
@@ -321,5 +326,88 @@ describe('AuthSettingsSchema', () => {
       } as unknown as { authMethod: string });
       expect(result).toEqual({ authMethod: 'apiKey' });
     });
+  });
+});
+
+describe('native Gemini API connection', () => {
+  const SENTINEL = 'sentinel-gemini-key';
+  const UNKNOWN_ID = '__unknown-provider-id__';
+
+  it('accepts gemini-api as a selected provider and rejects an unknown id', () => {
+    const parse = (anthropicProviderId: string) =>
+      AuthSettingsSchema.safeParse({
+        authMethod: 'thirdParty',
+        anthropicProviderId,
+      }).success;
+
+    expect(parse('gemini-api')).toBe(true);
+    expect(parse(UNKNOWN_ID)).toBe(false);
+  });
+
+  it.each([SENTINEL, ''])(
+    'rejects a generic providerApiKey write of "%s" for gemini-api',
+    (providerApiKey) => {
+      const result = AuthSettingsSchema.safeParse({
+        authMethod: 'thirdParty',
+        anthropicProviderId: 'gemini-api',
+        providerApiKey,
+      });
+
+      expect(result.success).toBe(false);
+      expect(JSON.stringify(result.error)).not.toContain('sentinel');
+    },
+  );
+
+  it('takes a nonblank key for the antigravity slot', () => {
+    const result = AuthSetApiKeySchema.safeParse({
+      provider: 'antigravity',
+      apiKey: SENTINEL,
+    });
+
+    expect(result.success).toBe(true);
+  });
+
+  it.each(['', '   '])(
+    'rejects blank-as-delete "%s" for the antigravity slot',
+    (apiKey) => {
+      const result = AuthSetApiKeySchema.safeParse({
+        provider: 'antigravity',
+        apiKey,
+      });
+
+      expect(result.success).toBe(false);
+    },
+  );
+
+  it('keeps blank-as-delete for the codex slot', () => {
+    const result = AuthSetApiKeySchema.safeParse({
+      provider: 'codex',
+      apiKey: '',
+    });
+
+    expect(result.success).toBe(true);
+  });
+
+  it.each(['gemini-api', UNKNOWN_ID])(
+    'rejects a key write to "%s" without the key in the error',
+    (provider) => {
+      const result = AuthSetApiKeySchema.safeParse({
+        provider,
+        apiKey: SENTINEL,
+      });
+
+      expect(result.success).toBe(false);
+      expect(JSON.stringify(result.error)).not.toContain(SENTINEL);
+    },
+  );
+
+  it('deletes through the slot id only', () => {
+    const parse = (providerId: string) =>
+      AuthDeleteStoredKeySchema.safeParse({ providerId }).success;
+
+    expect(parse('antigravity')).toBe(true);
+    expect(parse('antigravity-cli')).toBe(true);
+    expect(parse('gemini-api')).toBe(false);
+    expect(parse(UNKNOWN_ID)).toBe(false);
   });
 });

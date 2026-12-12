@@ -145,7 +145,7 @@ const GLOBAL = {
 };
 
 describe('WorkspaceLlmResolver background snapshot', () => {
-  it.each(['openai-codex', 'kimi-cli'])('reads the %s pair for the requested root without building an SDK profile', async (providerId) => {
+  it.each(['openai-codex', 'kimi-cli', 'gemini-api', 'antigravity-cli'])('reads the %s pair for the requested root without building an SDK profile', async (providerId) => {
     const { resolver, buildProfileForPath, buildProfileForProvider } = await harness({
       global: GLOBAL,
       activePath: WS_B,
@@ -159,6 +159,19 @@ describe('WorkspaceLlmResolver background snapshot', () => {
       .resolves.toEqual({ kind: 'native', providerId, model: 'workspace-model', modelSource: 'workspace' });
     expect(buildProfileForPath).not.toHaveBeenCalled();
     expect(buildProfileForProvider).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['gemini-api', 'antigravity-cli'],
+    ['antigravity-cli', 'gemini-api'],
+  ])('only blocks %s on its own retry-after', async (providerId, otherId) => {
+    const { resolver } = await harness({
+      global: { ...GLOBAL, anthropicProviderId: providerId },
+      cooldowns: { [providerId]: 30_000 },
+    });
+    expect(() => resolver.assertBackgroundQuota(otherId)).not.toThrow();
+    await expect(resolver.resolveBackgroundForPath('enhancement', WS_A, 'mainAgent', ''))
+      .rejects.toMatchObject({ providerId, retryAfterMs: 30_000 });
   });
 
   it('builds a single isolated SDK snapshot for the provider and pin it selected', async () => {
@@ -891,7 +904,7 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
     });
 
     it('returns invalid/provider-unsupported with source="workspace" for Codex and provider sessions', async () => {
-      for (const unsupported of ['openai-codex', 'antigravity-cli']) {
+      for (const unsupported of ['openai-codex', 'antigravity-cli', 'gemini-api']) {
         const h = await setupHarness({
           workspaceA: {
             authMethod: 'thirdParty',
@@ -1229,7 +1242,7 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
         cause: 'provider-unknown',
       });
 
-      for (const unsupported of ['openai-codex', 'antigravity-cli']) {
+      for (const unsupported of ['openai-codex', 'antigravity-cli', 'gemini-api']) {
         const h = await setupHarness({
           global: {
             'setup.provider': unsupported,

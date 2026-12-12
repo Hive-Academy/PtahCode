@@ -34,8 +34,9 @@ import {
   CREDENTIAL_FAILURE_REASONS,
   closestLiveModel,
   getAnthropicProvider,
-  getProviderLiveModelCapabilities,
   getPtahCliLaneProvider,
+  isGeminiConnectionId,
+  isNativeApiProviderId,
   isOpenCodeProviderId,
   replaceProviderContextWindows,
   toCatalogueProviderId,
@@ -187,6 +188,18 @@ function stripContextSuffix(id: string): string {
   return id.replace(/\[[^\]]*\]$/, '');
 }
 
+// Native API connections reuse CLI discovery. Direct Claude connections
+// share tier settings but their credential-specific lists stay separate.
+function discoveryProviderId(id: string): string {
+  return isNativeApiProviderId(id) ? toCatalogueProviderId(id) : id;
+}
+
+// Native runtimes have registry metadata even though the SDK lane lookup
+// excludes them. Keep endpoint access restricted to SDK lane providers.
+function catalogMetadata(id: string): AnthropicProvider | undefined {
+  return getAnthropicProvider(id) ?? getPtahCliLaneProvider(id);
+}
+
 /**
  * Validate one persisted row. The record survives across releases, so every
  * field that drives behaviour is re-checked: `upstreamProtocol` is kept only
@@ -236,6 +249,10 @@ export class ProviderModelsService {
 
   /** Per-provider dynamic model fetcher callbacks */
   private readonly dynamicFetchers = new Map<string, DynamicModelFetcher>();
+  private readonly pendingCatalogs = new Map<
+    string,
+    Promise<ProviderModelList>
+  >();
   /** Sign-in readers registered with a fetcher ({@link DynamicFetcherOptions}). */
   private readonly fetcherSignIn = new Map<
     string,
@@ -322,10 +339,13 @@ export class ProviderModelsService {
    * provider provenance.
    */
   registerDynamicFetcher(
-    providerId: string,
+    connectionId: string,
     fetcher: DynamicModelFetcher,
     options: DynamicFetcherOptions = {},
   ): void {
+    const providerId = discoveryProviderId(connectionId);
+    if (providerId !== connectionId && this.dynamicFetchers.has(providerId))
+      return;
     this.dynamicFetchers.set(providerId, fetcher);
     if (options.signedIn) {
       this.fetcherSignIn.set(providerId, options.signedIn);
@@ -458,7 +478,8 @@ export class ProviderModelsService {
    * The versioned persisted catalog, for OpenCode request routing (attached
    * at DI registration). Same rules as the model-list chain's persisted rung.
    */
-  getPersistedCatalog(providerId: string): PersistedModelCatalog | null {
+  getPersistedCatalog(connectionId: string): PersistedModelCatalog | null {
+    const providerId = discoveryProviderId(connectionId);
     const saved = this.readPersistedCatalog(providerId);
     if (saved) this.recordContextWindows(saved.models, providerId);
     return saved;
@@ -469,7 +490,7 @@ export class ProviderModelsService {
    * request routing). Fire-and-forget, like every catalog write.
    */
   savePersistedCatalog(providerId: string, models: ProviderModelInfo[]): void {
-    void this.persistCatalog(providerId, models);
+    void this.persistCatalog(discoveryProviderId(providerId), models);
   }
 
   /**
@@ -522,19 +543,54 @@ export class ProviderModelsService {
    * Persisted and unavailable answers are not memory-cached, so a Retry runs
    * the live route again.
    *
-   * @param providerId - Provider ID to fetch models for
+   * @param connectionId - Selected provider ID to fetch models for
    * @param apiKey - Provider API key (endpoint providers only)
    * @param toolUseOnly - Keep only models that support tool use or do not
    *   report it; applied to the returned copy only
    */
   async fetchModels(
-    providerId: string,
+    connectionId: string,
     apiKey: string | null,
     toolUseOnly = false,
   ): Promise<ProviderModelList> {
+    const providerId = discoveryProviderId(connectionId);
+    const list = isGeminiConnectionId(connectionId)
+      ? await this.fetchSharedCatalog(providerId)
+      : await this.fetchCatalog(providerId, apiKey);
+    if (!toolUseOnly) return list;
+    return {
+      ...list,
+      models: list.models.filter(
+        (m) => m.supportsToolUse || m.toolUseUnknown === true,
+      ),
+    };
+  }
+
+  // Both cards may request the same CLI list concurrently. Share discovery
+  // before applying each caller's filter, without forwarding a saved key.
+  private async fetchSharedCatalog(
+    providerId: string,
+  ): Promise<ProviderModelList> {
+    const pending = this.pendingCatalogs.get(providerId);
+    if (pending) return pending;
+    const request = this.fetchCatalog(providerId, null);
+    this.pendingCatalogs.set(providerId, request);
+    try {
+      return await request;
+    } finally {
+      if (this.pendingCatalogs.get(providerId) === request) {
+        this.pendingCatalogs.delete(providerId);
+      }
+    }
+  }
+
+  private async fetchCatalog(
+    providerId: string,
+    apiKey: string | null,
+  ): Promise<ProviderModelList> {
     const provider = getPtahCliLaneProvider(providerId);
     const fetcher = this.dynamicFetchers.get(providerId);
-    if (!provider && !fetcher) {
+    if (!provider && !fetcher && !getAnthropicProvider(providerId)) {
       throw new SdkError(`Unknown provider: ${providerId}`);
     }
     const shape = (
@@ -542,9 +598,7 @@ export class ProviderModelsService {
       source: ProviderModelListSource,
       extra: Pick<ProviderModelList, 'savedAt' | 'failureReason'> = {},
     ): ProviderModelList => ({
-      models: toolUseOnly
-        ? models.filter((m) => m.supportsToolUse || m.toolUseUnknown === true)
-        : models,
+      models,
       totalCount: models.length,
       source,
       ...extra,
@@ -624,12 +678,11 @@ export class ProviderModelsService {
       }
       failureReason = 'empty';
     } catch (error: unknown) {
-      // degradation-audit: reported - classified into a closed failure reason that the returned list carries to the RPC caller; the raw message stays in the debug log.
+      // degradation-audit: reported - only the classified reason is safe to log and return.
       failureReason = classifyModelListFailure(error);
       this.logger.debug('[ProviderModelsService] Live model list failed', {
         providerId,
         failureReason,
-        error: errorMessage(error),
       });
     }
 
@@ -713,11 +766,10 @@ export class ProviderModelsService {
   ): Promise<boolean | undefined> {
     try {
       return await signedIn();
-    } catch (error: unknown) {
+    } catch {
       // degradation-audit: reported - an unreadable sign-in state proves nothing; the live route still reports its own classified failure.
       this.logger.debug('[ProviderModelsService] Sign-in state unreadable', {
         providerId,
-        error: errorMessage(error),
       });
       return undefined;
     }
@@ -763,7 +815,7 @@ export class ProviderModelsService {
     providerId: string,
     models: ProviderModelInfo[],
   ): ProviderModelInfo[] {
-    const capabilities = getProviderLiveModelCapabilities(providerId);
+    const capabilities = catalogMetadata(providerId)?.liveModelCapabilities;
     if (!capabilities) return models;
     return models.map((m) =>
       m.capabilities ? m : { ...m, capabilities: [...capabilities] },
@@ -1003,9 +1055,10 @@ export class ProviderModelsService {
    * feeds it has to be readable without awaiting.
    */
   private readLiveCatalog(
-    providerId: string,
+    connectionId: string,
     scope?: CatalogCredentialScope,
   ): ProviderModelInfo[] | null {
+    const providerId = discoveryProviderId(connectionId);
     // Only a list fetched under the provider's current credential counts,
     // and none after a credential failure ({@link catalogCredential}). A
     // scoped read requires the scope's own credential instead.
@@ -1088,11 +1141,12 @@ export class ProviderModelsService {
    * replacement warns once per provider and tier.
    */
   resolveEffectiveTiers(
-    providerId: string,
+    connectionId: string,
     userTiers: Partial<Record<ProviderModelTier, string | null | undefined>>,
     scope?: CatalogCredentialScope,
   ): Partial<Record<ProviderModelTier, string>> {
-    const defaults = getPtahCliLaneProvider(providerId)?.defaultTiers;
+    const providerId = discoveryProviderId(connectionId);
+    const defaults = catalogMetadata(providerId)?.defaultTiers;
     let knownIds: string[] | null = null;
     let catalogRead = false;
     const knownCatalog = (): string[] | null => {
@@ -1260,10 +1314,11 @@ export class ProviderModelsService {
    * would never resolve.
    */
   private async refreshTiersFromLiveCatalog(
-    providerId: string,
+    connectionId: string,
     apiKey: string | null,
     unresolved: string[],
   ): Promise<void> {
+    const providerId = discoveryProviderId(connectionId);
     if (this.tierRefreshInFlight.has(providerId)) return;
     this.tierRefreshInFlight.add(providerId);
     try {
@@ -1414,7 +1469,8 @@ export class ProviderModelsService {
       (m) => m.id === modelId,
     );
     const capabilities =
-      model?.capabilities ?? getProviderLiveModelCapabilities(providerId);
+      model?.capabilities ??
+      catalogMetadata(discoveryProviderId(providerId))?.liveModelCapabilities;
 
     // Carrier only. The paired `process.env` writes went with GitHub issue
     // #1715: `_SUPPORTED_CAPABILITIES` in the global env is the worst of the
@@ -1490,8 +1546,7 @@ export class ProviderModelsService {
    * Resolve the active provider ID based on the current auth method.
    *
    * Active connection id: apiKey uses anthropic, claudeCli uses claude-cli,
-   * and thirdParty uses the selected registry id. Only tier settings share
-   * a catalogue key across the two direct Claude connections.
+   * and thirdParty uses the selected registry id, even for a shared catalogue.
    */
   resolveActiveProviderId(): string {
     return this.activeProviderResolver.resolveActiveAuth().providerId;
@@ -1514,8 +1569,10 @@ export class ProviderModelsService {
    * deferred deletion succeeds, until a new live list is saved. Every clear
    * also makes the list requests in flight stale ({@link cacheGeneration}).
    */
-  clearCache(providerId?: string): void {
-    if (providerId) {
+  clearCache(connectionId?: string): void {
+    if (connectionId) {
+      const providerId = discoveryProviderId(connectionId);
+      this.pendingCatalogs.delete(providerId);
       this.cacheGeneration.set(
         providerId,
         (this.cacheGeneration.get(providerId) ?? 0) + 1,
@@ -1535,6 +1592,7 @@ export class ProviderModelsService {
         });
     } else {
       this.globalCacheGeneration += 1;
+      this.pendingCatalogs.clear();
       this.modelCache.clear();
     }
   }

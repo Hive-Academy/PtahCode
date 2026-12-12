@@ -12,8 +12,12 @@
 import 'reflect-metadata';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { AuthScope } from '@ptah-extension/shared';
+import { getAnthropicProvider, type AuthScope } from '@ptah-extension/shared';
+import { DraftVerificationService } from './draft-verification.service';
+import { ProviderAuthResolver } from './provider-auth-resolver';
 import { ProviderEnvResolver } from './provider-env-resolver';
+import { ProviderProxyPool } from './provider-proxy-pool';
+import { ApiKeyStrategy } from './strategies/api-key.strategy';
 import { ProviderAuthError } from './provider-auth.error';
 import { ProviderQuotaError } from './provider-quota.error';
 
@@ -75,6 +79,107 @@ function makeHarness(overrides: Mutable = {}) {
   );
   return { resolver, ...deps };
 }
+
+describe.each(['gemini-api', 'antigravity-cli', 'openai-codex'])(
+  'native connection %s',
+  (providerId) => {
+    const sentinel = 'NATIVE_KEY_SENTINEL';
+
+    it('returns an empty env without using generic credentials or proxies', async () => {
+      const h = makeHarness();
+      h.authSecrets.getProviderKey.mockResolvedValue(sentinel);
+      const findBinding = jest.spyOn(h.apiKeyProxyBindings, 'find');
+      const env = await h.resolver.resolve(laneScope(providerId));
+      expect(env).toMatchObject({ providerId, scopeKind: 'lane' });
+      expect(env.vars).toEqual({});
+      expect(env.emptyReason).toMatch(/native runtime|app-server/i);
+      expect(JSON.stringify(env)).not.toContain(sentinel);
+      expect(h.authSecrets.getCredential).not.toHaveBeenCalled();
+      expect(h.authSecrets.getProviderKey).not.toHaveBeenCalled();
+      expect(h.proxies.ensureProxy).not.toHaveBeenCalled();
+      expect(h.proxies.getRunningProxy).not.toHaveBeenCalled();
+      if (providerId === 'gemini-api') expect(findBinding).not.toHaveBeenCalled();
+
+      h.authSecrets.getCredential.mockResolvedValue('CLAUDE_KEY_SENTINEL');
+      const claude = await h.resolver.resolve(laneScope('anthropic'));
+      expect(claude.vars).toEqual({ ANTHROPIC_API_KEY: 'CLAUDE_KEY_SENTINEL' });
+      expect(JSON.stringify(claude)).not.toContain(sentinel);
+      for (const log of Object.values(h.logger)) {
+        expect(JSON.stringify(log.mock.calls)).not.toContain(sentinel);
+      }
+    });
+
+    it('refuses generic auth, proxies and draft probes before any key read or SDK call', async () => {
+      const h = makeHarness();
+      h.authSecrets.getProviderKey.mockResolvedValue(sentinel);
+      const models = {
+        ...h.providerModels,
+        resolveActiveProviderId: () => providerId,
+      };
+      const common = [h.logger as never, h.config as never, h.authSecrets as never] as const;
+      const auth = new ProviderAuthResolver(
+        ...common,
+        models as never,
+        h.proxies as never,
+        h.openRouterAuth as never,
+        h.quota as never,
+      );
+      const pool = new ProviderProxyPool(...common, h.openRouterAuth as never);
+      const strategy = new ApiKeyStrategy(...common, models as never, [], {} as never);
+      const execute = jest.fn();
+      const drafts = new DraftVerificationService(
+        h.logger as never,
+        models as never,
+        auth,
+        { execute } as never,
+        h.authSecrets as never,
+      );
+      const credential = { kind: 'apiKey', value: sentinel } as const;
+      const draft = { providerId, authMode: 'apiKey', credential } as const;
+      const provider = getAnthropicProvider(providerId);
+      if (!provider) throw new Error(`Missing provider ${providerId}`);
+      const refusal = {
+        name: 'AuthRequiredError',
+        providerId,
+        message: expect.not.stringContaining(sentinel),
+      };
+      await expect(auth.resolve(providerId)).rejects.toMatchObject(refusal);
+      await expect(auth.resolve('')).rejects.toMatchObject(refusal);
+      await expect(auth.buildDraftOverride(draft)).rejects.toMatchObject(refusal);
+      await expect(h.resolver.ensureProxy(providerId)).rejects.toMatchObject(refusal);
+      await expect(pool.acquire('/ws', providerId, provider)).rejects.toMatchObject(refusal);
+
+      const configured = await strategy.configure({
+        providerId,
+        envSnapshot: { ANTHROPIC_API_KEY: sentinel },
+      });
+      expect(configured.configured).toBe(false);
+      expect(JSON.stringify(configured)).not.toContain(sentinel);
+      for (const input of [credential, { kind: 'stored' } as const]) {
+        const result = await drafts.verify({
+          ...draft,
+          probeId: input.kind,
+          credential: input,
+        });
+        expect(result).toMatchObject({
+          outcome: 'failed',
+          reason: 'credential-rejected',
+          modelUsed: null,
+          latencyMs: null,
+        });
+        expect(JSON.stringify(result)).not.toContain(sentinel);
+      }
+      expect(execute).not.toHaveBeenCalled();
+      expect(h.authSecrets.getCredential).not.toHaveBeenCalled();
+      expect(h.authSecrets.getProviderKey).not.toHaveBeenCalled();
+      expect(h.proxies.ensureProxy).not.toHaveBeenCalled();
+      expect(h.proxies.getRunningProxy).not.toHaveBeenCalled();
+      for (const log of Object.values(h.logger)) {
+        expect(JSON.stringify(log.mock.calls)).not.toContain(sentinel);
+      }
+    });
+  },
+);
 
 describe('ProviderEnvResolver purity', () => {
   it('the module code contains no process.env reference at all', () => {

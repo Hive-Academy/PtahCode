@@ -54,6 +54,7 @@ import {
   emptyResolvedProviderEnv,
   getAnthropicProvider,
   getProviderAuthEnvVar,
+  isNativeApiProviderId,
   isProviderSessionProviderId,
   resolveStrategy,
   type AuthEnv,
@@ -66,6 +67,7 @@ import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
 import type { ProviderModelsService } from '../provider-models.service';
 import type { ApiKeyProxyBinding } from './auth-strategy.types';
 import { CuratorProxyManager } from './curator-proxy-manager';
+import { assertGenericAuthProvider } from './provider-auth-resolver';
 import { ProviderAuthError } from './provider-auth.error';
 import { ProviderQuotaError } from './provider-quota.error';
 import type { ProviderQuotaStore } from './provider-quota.store';
@@ -115,6 +117,15 @@ export class ProviderEnvResolver
     // store read.
     const providerId = await this.providerIdOf(scope);
     this.assertNotCoolingDown(providerId);
+
+    // Only the native child receives its key. Skip even proxy binding lookup.
+    if (isNativeApiProviderId(providerId)) {
+      return emptyResolvedProviderEnv(
+        providerId,
+        scope.kind,
+        `${providerId} authenticates in its native runtime only.`,
+      );
+    }
 
     // A proxy-backed resolution is NEVER cached. Its base URL and token
     // belong to a live loopback socket that `CuratorProxyManager` can dispose
@@ -220,6 +231,7 @@ export class ProviderEnvResolver
    * Idempotent, because `CuratorProxyManager.ensureProxy` already is.
    */
   async ensureProxy(providerId: string): Promise<ProxyBinding> {
+    assertGenericAuthProvider(providerId);
     await this.assertProxyAuthenticated(providerId);
     try {
       const handle = await this.proxies.ensureProxy(providerId);

@@ -1175,6 +1175,26 @@ describe('ProviderModelsService.clearCache', () => {
     supportsToolUse: true,
   };
 
+  it('detaches in-flight CLI discovery when the Gemini API catalogue is cleared', async () => {
+    const { service } = makeService({});
+    let release!: (rows: (typeof savedRow)[]) => void;
+    const pending = new Promise<(typeof savedRow)[]>((resolve) => {
+      release = resolve;
+    });
+    const discover = jest.fn()
+      .mockReturnValueOnce(pending)
+      .mockResolvedValueOnce([{ ...savedRow, id: 'fresh' }]);
+    service.registerDynamicFetcher('antigravity-cli', discover);
+    const stale = service.fetchModels('antigravity-cli', null);
+    service.clearCache('gemini-api');
+    const fresh = service.fetchModels('gemini-api', null);
+    release([savedRow]);
+    await Promise.all([stale, fresh]);
+    expect(discover).toHaveBeenCalledTimes(2);
+    expect(service.getCachedModelIds('antigravity-cli')).toEqual(['fresh']);
+    expect(service.getPersistedCatalog('gemini-api')?.models[0].id).toBe('fresh');
+  });
+
   it('hides the saved catalog at once and after a failed deletion', async () => {
     const { service, config } = makeService({
       configValues: { [SAVED_KEY]: liveCatalog([savedRow]) },
@@ -1281,6 +1301,66 @@ describe('ProviderModelsService credential-scoped catalog reads', () => {
 // ---------------------------------------------------------------------------
 
 describe('ProviderModelsService.registerDynamicFetcher', () => {
+  it('shares one Antigravity discovery, cache and tiers while preserving Gemini API selection and effort', async () => {
+    const { service, config, authEnv } = makeService({ activeProvider: 'gemini-api' });
+    const row = {
+      id: 'gemini-test',
+      name: 'Gemini test',
+      description: '',
+      contextLength: 8192,
+      supportsToolUse: true,
+      capabilities: ['thinking', 'effort'] as const,
+    };
+    const discover = jest.fn().mockResolvedValue([
+      row,
+      { ...row, id: 'text-only', supportsToolUse: false },
+    ]);
+    service.registerDynamicFetcher('antigravity-cli', discover);
+    const duplicate = jest.fn();
+    service.registerDynamicFetcher('gemini-api', duplicate);
+    const [api, cli] = await Promise.all([
+      service.fetchModels('gemini-api', null, true),
+      service.fetchModels('antigravity-cli', null),
+    ]);
+    expect(api).toMatchObject({ models: [row], totalCount: 2, source: 'live' });
+    expect(cli.models).toHaveLength(2);
+    expect(await service.fetchModels('gemini-api', null)).toEqual(cli);
+    expect(discover).toHaveBeenCalledTimes(1);
+    expect(duplicate).not.toHaveBeenCalled();
+    expect(config.set).toHaveBeenCalledTimes(1);
+    expect(service.getPersistedCatalog('gemini-api')?.models).toEqual(cli.models);
+    expect(service.getCachedModelIds('gemini-api')).toEqual([row.id, 'text-only']);
+    expect(service.resolveEffectiveTiers('gemini-api', {}))
+      .toEqual(service.resolveEffectiveTiers('antigravity-cli', {}));
+    await service.setModelTier('antigravity-cli', 'opus', row.id, 'mainAgent');
+    expect(service.getModelTiers('gemini-api', 'mainAgent').opus).toBe(row.id);
+    expect(authEnv.ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES).toBe('thinking,effort');
+    expect(service.resolveActiveProviderId()).toBe('gemini-api');
+    service.clearCache('gemini-api');
+    expect(service.getCachedModelIds('antigravity-cli')).toBeNull();
+    expect(service.getPersistedCatalog('gemini-api')).toBeNull();
+  });
+
+  it('keeps failed native discovery credential-free and reports only a classified failure', async () => {
+    const { service, config, logger } = makeService({ activeProvider: 'gemini-api' });
+    const sentinel = 'SENTINEL_GEMINI_KEY';
+    const missing = await service.fetchModels('gemini-api', sentinel);
+    expect(missing).toMatchObject({
+      source: 'unavailable', models: [], failureReason: 'no-live-source',
+    });
+    const discover = jest.fn().mockRejectedValue(new Error(sentinel));
+    service.registerDynamicFetcher('antigravity-cli', discover);
+    const result = await service.fetchModels('gemini-api', sentinel);
+    expect(discover).toHaveBeenCalledWith();
+    expect(result).toMatchObject({ source: 'unavailable', models: [], failureReason: expect.any(String) });
+    expect(service.resolveActiveProviderId()).toBe('gemini-api');
+    expect(config.set).not.toHaveBeenCalled();
+    expect(JSON.stringify([
+      missing, result, service.activeTierEnv(), logger.debug.mock.calls, logger.info.mock.calls,
+      logger.warn.mock.calls, logger.error.mock.calls,
+    ])).not.toContain(sentinel);
+  });
+
   it('registers a fetcher and uses it when fetchModels is called for that provider', async () => {
     const { service } = makeService({});
     const fetcher = jest.fn().mockResolvedValue([

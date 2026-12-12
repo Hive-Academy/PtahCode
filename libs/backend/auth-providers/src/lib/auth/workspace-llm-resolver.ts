@@ -38,6 +38,7 @@ import {
   CLAUDE_CLI_PROVIDER_ID,
   claudeConnectionProviderId,
   isClaudeConnectionProviderId,
+  isNativeApiProviderId,
   toCatalogueProviderId,
   BACKGROUND_ROLE_CELLS,
   getAnthropicProvider,
@@ -311,10 +312,12 @@ export class WorkspaceLlmResolver implements IWorkspaceLlmResolver {
   }
 
   assertBackgroundQuota(providerId: string): void {
-    // Shared quota bucket. Snapshot cooldowns still use the exact connection.
+    // Direct Claude connections share quota. Native API spend is independent
+    // of the CLI that supplies its models.
     const method = directPinMethod(providerId);
     const connection = method ? claudeConnectionProviderId(method) : providerId;
-    const retryAfterMs = this.quota.retryAfterMs(toCatalogueProviderId(connection));
+    const quotaId = isNativeApiProviderId(connection) ? connection : toCatalogueProviderId(connection);
+    const retryAfterMs = this.quota.retryAfterMs(quotaId);
     if (retryAfterMs > 0) {
       const minutes = Math.max(1, Math.ceil(retryAfterMs / 60_000));
       throw new ProviderQuotaError(

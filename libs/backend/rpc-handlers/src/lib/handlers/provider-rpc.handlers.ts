@@ -102,6 +102,7 @@ import {
   getPtahCliLaneProvider,
   getProviderSessionProfile,
   PROVIDER_SESSION_PROVIDER_IDS,
+  isNativeApiProviderId,
 } from '@ptah-extension/shared';
 import type {
   BackgroundEligibilityResult,
@@ -181,7 +182,10 @@ export class ProviderRpcHandlers {
     @inject(ClaudeAmbientLoginStatusReader)
     private readonly ambientLogin: Pick<ClaudeAmbientLoginStatusReader, 'read'>,
     @inject(BackgroundEligibilityService)
-    private readonly eligibility: Pick<BackgroundEligibilityService, 'getEligibility'>,
+    private readonly eligibility: Pick<
+      BackgroundEligibilityService,
+      'getEligibility'
+    >,
     /**
      * The host's admitted runtimes. The Electron bootstrap registers the final
      * value before the RPC surface (and so this handler) is resolved; absent in
@@ -227,16 +231,26 @@ export class ProviderRpcHandlers {
       ProviderGetBackgroundEligibilityParams,
       BackgroundEligibilityResult
     >('provider:getBackgroundEligibility', async (params) => {
-      const validated = z.object({
-        workspaceRoot: z.string().min(1).optional(),
-      }).safeParse(params ?? {});
+      const validated = z
+        .object({
+          workspaceRoot: z.string().min(1).optional(),
+        })
+        .safeParse(params ?? {});
       if (!validated.success) {
-        throw new RpcUserError('Invalid background eligibility parameters.', 'INVALID_PARAMS');
+        throw new RpcUserError(
+          'Invalid background eligibility parameters.',
+          'INVALID_PARAMS',
+        );
       }
       try {
-        return await this.eligibility.getEligibility(validated.data.workspaceRoot);
+        return await this.eligibility.getEligibility(
+          validated.data.workspaceRoot,
+        );
       } catch {
-        throw new RpcUserError('Could not check background provider eligibility.', 'MODEL_NOT_AVAILABLE');
+        throw new RpcUserError(
+          'Could not check background provider eligibility.',
+          'MODEL_NOT_AVAILABLE',
+        );
       }
     });
   }
@@ -709,7 +723,11 @@ export class ProviderRpcHandlers {
           providerId,
           toolUseOnly: validated.toolUseOnly,
         });
-        const apiKey = await this.authSecretsService.getProviderKey(providerId);
+        // A native connection has no generic key slot, and listing its
+        // catalogue never needs its key.
+        const apiKey = isNativeApiProviderId(providerId)
+          ? undefined
+          : await this.authSecretsService.getProviderKey(providerId);
         const result = await this.providerModels.fetchModels(
           providerId,
           apiKey ?? null,

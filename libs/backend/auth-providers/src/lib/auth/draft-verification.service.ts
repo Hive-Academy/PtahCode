@@ -69,6 +69,7 @@ import type {
 import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
 import type { ProviderModelsService } from '../provider-models.service';
 import {
+  assertGenericAuthProvider,
   ProviderAuthResolver,
   type DraftConnectionInput,
 } from './provider-auth-resolver';
@@ -310,6 +311,8 @@ export class DraftVerificationService {
       let override: OneShotAuthOverride;
       let model: string | null = null;
       try {
+        // Refuse before binding a stored credential, even for a saved endpoint.
+        assertGenericAuthProvider(draft.providerId);
         if (useStoredCredential) {
           // A stored key may only travel to the destination it was saved for.
           // Bind mode and endpoint to host-side config BEFORE the key is read;

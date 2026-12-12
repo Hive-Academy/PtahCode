@@ -24,6 +24,7 @@
 
 import { z } from 'zod';
 import { getAnthropicProvider } from '@ptah-extension/agent-sdk';
+import { isNativeApiProviderId } from '@ptah-extension/shared';
 
 /**
  * Secret-storage ids `auth:setApiKey` writes to that have no `AnthropicProvider`
@@ -34,6 +35,39 @@ import { getAnthropicProvider } from '@ptah-extension/agent-sdk';
  */
 export const CODEX_API_KEY_PROVIDER_ID = 'codex';
 export const ANTIGRAVITY_API_KEY_PROVIDER_ID = 'antigravity';
+
+/**
+ * Whether a generic key write or delete may name `id`. A native API
+ * connection (`gemini-api`) owns no slot of its own: its key is written
+ * through the physical slot id (`antigravity`).
+ */
+function isWritableKeyProviderId(id: string): boolean {
+  if (isNativeApiProviderId(id)) return false;
+  return (
+    id === 'anthropic' ||
+    id === CODEX_API_KEY_PROVIDER_ID ||
+    id === ANTIGRAVITY_API_KEY_PROVIDER_ID ||
+    getAnthropicProvider(id) !== undefined
+  );
+}
+
+/**
+ * `auth:setApiKey` params. A blank key means "delete the slot", except for
+ * `antigravity`, which takes a nonblank key only. Never include input in errors.
+ */
+export const AuthSetApiKeySchema = z
+  .object({
+    provider: z
+      .string()
+      .min(1)
+      .refine(isWritableKeyProviderId, { message: 'Unknown provider id' }),
+    apiKey: z.string(),
+  })
+  .refine(
+    ({ provider, apiKey }) =>
+      provider !== ANTIGRAVITY_API_KEY_PROVIDER_ID || apiKey.trim().length > 0,
+    { message: 'API key is required', path: ['apiKey'] },
+  );
 
 /** Secret-only direct Anthropic credential write. Never include input in errors. */
 export const AuthSetDirectAnthropicApiKeySchema = z
@@ -57,41 +91,43 @@ export const AuthSetDirectAnthropicApiKeySchema = z
  *                        user-defined entries (which only exist at runtime) are
  *                        accepted.
  */
-export const AuthSettingsSchema = z.object({
-  authMethod: z.enum(['apiKey', 'claudeCli', 'thirdParty']),
-  anthropicApiKey: z.string().optional(),
-  providerApiKey: z.string().optional(),
-  anthropicProviderId: z
-    .string()
-    .min(1)
-    .refine((id) => getAnthropicProvider(id) !== undefined, {
-      message: 'Unknown provider id',
-    })
-    .optional(),
-  applyTo: z.enum(['global', 'app', 'workspace']).optional(),
-});
+export const AuthSettingsSchema = z
+  .object({
+    authMethod: z.enum(['apiKey', 'claudeCli', 'thirdParty']),
+    anthropicApiKey: z.string().optional(),
+    providerApiKey: z.string().optional(),
+    anthropicProviderId: z
+      .string()
+      .min(1)
+      .refine((id) => getAnthropicProvider(id) !== undefined, {
+        message: 'Unknown provider id',
+      })
+      .optional(),
+    applyTo: z.enum(['global', 'app', 'workspace']).optional(),
+  })
+  .refine(
+    ({ anthropicProviderId, providerApiKey }) =>
+      providerApiKey === undefined ||
+      !isNativeApiProviderId(anthropicProviderId),
+    {
+      message: 'This connection does not take a key here',
+      path: ['providerApiKey'],
+    },
+  );
 
 export type AuthSettingsInput = z.infer<typeof AuthSettingsSchema>;
 
 /**
  * Validated shape for the `auth:deleteStoredKey` RPC method.
  *
- * `providerId` must be `'anthropic'` or an id in the merged provider registry.
+ * `providerId` must be `'anthropic'`, a secret-only slot id or an id in the
+ * merged provider registry. Native API connection ids are rejected.
  */
 export const AuthDeleteStoredKeySchema = z.object({
   providerId: z
     .string()
     .min(1)
-    .refine(
-      (id) =>
-        id === 'anthropic' ||
-        id === CODEX_API_KEY_PROVIDER_ID ||
-        id === ANTIGRAVITY_API_KEY_PROVIDER_ID ||
-        getAnthropicProvider(id) !== undefined,
-      {
-        message: 'Unknown provider id',
-      },
-    ),
+    .refine(isWritableKeyProviderId, { message: 'Unknown provider id' }),
 });
 
 export type AuthDeleteStoredKeyInput = z.infer<

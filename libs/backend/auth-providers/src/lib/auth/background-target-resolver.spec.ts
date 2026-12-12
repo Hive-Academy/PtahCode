@@ -159,6 +159,7 @@ describe('BackgroundTargetResolver', () => {
   it.each([
     ['openai-codex', 'codex-app-server'], ['kimi-cli', 'provider-session'],
     ['antigravity-cli', 'provider-session'], ['copilot-cli', 'provider-session'],
+    ['gemini-api', 'provider-session'],
   ])('routes %s to %s without SDK auth and preserves the pin', async (providerId, runtime) => {
     const { resolver, resolveAuth, profile } = harness();
     const target = await resolver.resolveTarget({ ...request, providerId });
@@ -168,6 +169,27 @@ describe('BackgroundTargetResolver', () => {
     expect(Object.isFrozen(target)).toBe(true);
     expect(resolveAuth).not.toHaveBeenCalled();
     expect(profile.buildProfileForProvider).not.toHaveBeenCalled();
+  });
+
+  it('keeps Gemini API as the Setup and dispatch target while sharing Antigravity tiers', async () => {
+    const { resolver, getModelTiers, resolveEffectiveTiers, getCachedModelIds, availability, quota, resolveAuth } = harness();
+    const provider = 'gemini-api';
+    const model = 'gemini-test';
+    getCachedModelIds.mockReturnValue([model]);
+    resolveEffectiveTiers.mockReturnValue({ opus: model });
+    quota.recordRateLimit('antigravity-cli', '90');
+    const target = await resolver.resolveTarget({ ...request, providerId: provider, model: '' });
+    expect(target).toMatchObject({ providerId: provider, model, modelSource: 'tier' });
+    expect(getModelTiers).toHaveBeenCalledWith('antigravity-cli', 'lane');
+    await expect(resolver.resolveSetupTarget(workspaceRoot, { provider, model }))
+      .resolves.toMatchObject({ kind: 'ready-native', target: { providerId: provider, model } });
+    expect(availability).toHaveBeenCalledWith(provider);
+    await expect(resolver.resolveSetupTarget(workspaceRoot, { provider, model: 'retired' }))
+      .resolves.toMatchObject({ state: { provider, model: 'retired', cause: 'model-stale' } });
+    quota.recordSuccess('antigravity-cli');
+    quota.recordRateLimit(provider, '90');
+    await expect(resolver.assertTargetDispatchable(target)).rejects.toBeInstanceOf(ProviderQuotaError);
+    expect(resolveAuth).not.toHaveBeenCalled();
   });
 
   it('inherits from the supplied root and shares the effective pair with the workspace preview', async () => {
