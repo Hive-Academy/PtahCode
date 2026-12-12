@@ -454,6 +454,13 @@ export class CommandCenterPageComponent {
   public readonly answersQuestion = computed(
     () => this.page.shownInput()?.kind === 'question' && !!this.page.ordinaryQuestion(),
   );
+  public readonly plateHoverId = signal<string | null>(null);
+  public readonly plateFocusId = signal<string | null>(null);
+  public readonly compactLabelIds = computed(
+    () => this.scene()?.layout().nodes
+      .filter((node) => node.compact && node.labelRect !== null)
+      .map((node) => node.node.id) ?? [],
+  );
   public readonly visibleLabelIds = computed(
     () =>
       this.scene()

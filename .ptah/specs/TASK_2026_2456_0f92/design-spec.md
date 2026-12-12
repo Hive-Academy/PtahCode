@@ -130,7 +130,7 @@ Definitions (new exported constants/functions in `scene-layout.ts`):
 - `haloRadiusOf(p) = 1.9 * p.radius` (the halo is visibly gone by `1.5r`).
 - `minDistance(a, b) = max(footprintOf(a) + footprintOf(b) + GAP, 0.75 * (haloRadiusOf(a) + haloRadiusOf(b)))`. For delegates the footprint term dominates (`r=29`: 96px).
 - Owned (grand-child) nodes: radius `24` (was 29, lane-proposed). Orbit ring `k` radius `R_k = footprint(owner) + footprint(owned) + GAP + k * (2 * footprint(owned) + GAP)`; capacity `floor(pi / asin((F_owned + 5) / R_k))`, max 4 rings.
-- Counts (spec-wide vocabulary): **projected** = nodes in the projection; **rendered** = what `layoutScene` keeps (today at most 24: 23 non-root plus the root, scene-layout.ts:113-116, 148-153, 174); **running** = rendered nodes in `running`. No cap change is proposed. An **overflow indicator** (`+N not shown`, with projected and rendered counts) is shown whenever projected > rendered; the existing overflow chip data (`overflowCompleted`, `overflowOther`) already carries it. Put the readout in a status strip below the stage with pointer-events:none.
+- Counts (spec-wide vocabulary): **projected** = nodes in the projection; **rendered** = what `layoutScene` keeps (today at most 24: 23 non-root plus the root, scene-layout.ts:149, 174); **running** = rendered nodes in `running`. No cap change is proposed. An **overflow indicator** (`+N not shown`, with projected and rendered counts) is shown whenever projected > rendered; the existing overflow chip data (`overflowCompleted`, `overflowOther`) already carries it. Put the readout in a status strip below the stage with pointer-events:none.
 
 Changes by function in `scene-layout.ts`:
 
@@ -260,7 +260,7 @@ Sprite cache (`sprite-cache.ts`):
 | D8 Priority plates exempt from the cap; compact plate degrade; no forced overlap | hard cap 12; exempt | keyboard access (review 4); decision from coordinator | yes |
 | D9 Plate icon mapping is a separate export; shared mapping untouched | change shared; scope | `command-state-icon.spec.ts:39-44` and `command-node-detail` consume it | yes |
 | D10 Dark halo alpha capped at 0.45 | cap or keyline | §3 measured 3.47 for the run halo and 3.07 minimum beside status strokes | yes |
-| D11 No cap change (24 rendered); overflow indicator shown | raise cap; keep | coordinator decision, scene-layout.ts:113-116 | yes |
+| D11 No cap change (24 rendered); overflow indicator shown | raise cap; keep | coordinator decision, scene-layout.ts:149 | yes |
 | D12 Packer replaces the whole-cluster grid; overflow is admission only | keep grid plus leaf drop; packer | the grid lost 13 and 20 nodes on the review trees and the `|| true` loop dropped regardless of ownership; the packer places every admitted id in 520 random solves | yes |
 | D13 Label comparison is NFC and case-sensitive | case-insensitive; case-sensitive | the plate shows case, so strings that differ only by case are visibly different and need no chip (tested: `codex cli` vs `Codex CLI` stay untagged) | yes |
 | D14 Chip: 4..5 id tail characters, else a 5-character hash, ordinal `.2`..`.99`; cap 10 characters and 72 px | longer tails; ordinals only; hash | tails of `a`+25`x` ids produced 27-character chips (189 px); `tagWidth('#abcdef.99') = 72.21 > 72` so tails stop at 5 | yes |
@@ -272,7 +272,8 @@ Sprite cache (`sprite-cache.ts`):
 
 | Rule | Tag |
 |---|---|
-| Atmospheric depth, glow, soft light, motion per state, more interaction, both themes, reduced motion and performance (context and revision brief §5) | user-requested |
+| Atmospheric depth, glow, soft light, motion per state, more interaction, both themes (`context.md`) | user-requested |
+| Reduced motion (inherited project rules, existing `reducedMotion` signal, §10) | project-rule |
 | Prevent overlaps, disambiguate labels and fall back to ChatSessionSummary.providerId | user-requested |
 | Exact hover, keyboard focus, selection and pin feedback, recognisable coin treatment, full-name and chip policy for accessible names and card | lane-proposed |
 | Preserve state inks and graphical contrast (scene-contrast.spec.ts), keyboard buttons and pin parity (command-overlay.component.ts:81–99,398–412), shared icons (command-state-icon.spec.ts:39–44), focused checks (CLAUDE.md) | project-rule |

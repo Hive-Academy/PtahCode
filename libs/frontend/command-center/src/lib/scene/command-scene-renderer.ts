@@ -1,17 +1,22 @@
 import type { CommandVoiceState } from '../model/command-center.store';
 import {
-  CHILD_ORBIT_RADIUS,
   type SceneLayout,
   type SceneNode,
   type SceneRect,
 } from './scene-layout';
 import { drawRootGlow, drawSceneDecoration } from './command-scene-decoration';
 import {
-  breathScale,
+  breathingDepthFactor,
   drawStatus,
   drawVoiceRing,
-  drawWaitingHalo,
 } from './command-scene-status';
+import {
+  drawHalo,
+  motionOf,
+  nodePhase,
+  NODE_THEMES,
+  STATE_LOOK,
+} from './node-look';
 import { VoiceRippleEmitter } from './command-scene-ripples';
 import { drawBackdropTwinkle } from './command-scene-twinkle';
 import { DelegationPulseEmitter } from './command-scene-pulses';
@@ -19,6 +24,7 @@ import { DelegationPulseEmitter } from './command-scene-pulses';
 export interface SceneSprite {
   readonly id: string;
   readonly image: CanvasImageSource;
+  readonly halo?: CanvasImageSource;
   readonly rim?: string;
 }
 
@@ -87,7 +93,13 @@ export class CommandSceneRenderer {
   private lastPaintTime = Number.NEGATIVE_INFINITY;
   private anchor: HTMLElement | null = null;
   private anchorNodeId: string | null = null;
-  private readonly spriteById = new Map<string, CanvasImageSource>();
+  private readonly spriteById = new Map<string, SceneSprite>();
+  private hoveredId: string | null = null;
+  private plateHoverId: string | null = null;
+  private focusedId: string | null = null;
+  private pinnedId: string | null = null;
+  private readonly hoverMix = new Map<string, number>();
+  private delegates: { node: SceneNode; scale: number }[] = [];
   private readonly labelById = new Map<string, SceneLabel>();
   private readonly labelStyles = new Map<
     HTMLElement,
@@ -126,7 +138,8 @@ export class CommandSceneRenderer {
       this.voice.voiceState !== snapshot.voiceState ||
       (this.snapshot?.reducedMotion === false && snapshot.reducedMotion) ||
       (this.snapshot && this.snapshot.theme !== snapshot.theme)
-    ) this.ripples.clear();
+    )
+      this.ripples.clear();
     if (
       this.snapshot &&
       (this.snapshot.theme !== snapshot.theme ||
@@ -135,7 +148,6 @@ export class CommandSceneRenderer {
       this.pulses.clear();
     this.pulses.observe(snapshot.layout, this.hidden || snapshot.reducedMotion);
     this.prepareBackdrop(snapshot);
-    this.prepareLinks(snapshot);
     this.snapshot = snapshot;
     this.voice = {
       voiceState: snapshot.voiceState,
@@ -150,10 +162,20 @@ export class CommandSceneRenderer {
     for (const tether of snapshot.layout.tethers ?? [])
       this.tetheredIds.add(tether.fromId);
     for (const sprite of snapshot.sprites)
-      this.spriteById.set(sprite.id, sprite.image);
+      this.spriteById.set(sprite.id, sprite);
     for (const label of snapshot.labels) this.labelById.set(label.id, label);
     for (const node of snapshot.layout.nodes)
       this.nodeById.set(node.node.id, node);
+    this.prepareLinks(snapshot);
+    this.hoveredId = snapshot.hoveredId;
+    this.delegates = snapshot.layout.nodes
+      .filter((n) => n.kind !== 'root')
+      .map((node) => ({
+        node: { ...node, radius: Math.round(node.radius * 2) / 2 },
+        scale: 1,
+      }));
+    for (const id of this.hoverMix.keys())
+      if (!this.nodeById.has(id)) this.hoverMix.delete(id);
     this.recomputeActive();
     this.invalidate();
   }
@@ -167,8 +189,26 @@ export class CommandSceneRenderer {
   }
 
   public setHoveredId(id: string | null): void {
-    if (!this.snapshot || this.snapshot.hoveredId === id) return;
-    this.snapshot = { ...this.snapshot, hoveredId: id };
+    if (this.hoveredId === id) return;
+    this.hoveredId = id;
+    this.invalidate();
+  }
+
+  public setPlateHoverId(id: string | null): void {
+    if (this.plateHoverId === id) return;
+    this.plateHoverId = id;
+    this.invalidate();
+  }
+
+  public setFocusedId(id: string | null): void {
+    if (this.focusedId === id) return;
+    this.focusedId = id;
+    this.invalidate();
+  }
+
+  public setPinnedId(id: string | null): void {
+    if (this.pinnedId === id) return;
+    this.pinnedId = id;
     this.invalidate();
   }
 
@@ -241,6 +281,8 @@ export class CommandSceneRenderer {
       this.backdrop = null;
     }
     if (this.anchor) this.anchor.style.transform = '';
+    this.delegates = [];
+    this.hoverMix.clear();
     this.snapshot = null;
   }
 
@@ -288,21 +330,13 @@ export class CommandSceneRenderer {
     const context = canvas.getContext('2d');
     if (!context) throw new Error('Canvas 2D context unavailable');
     context.setTransform(dpr, 0, 0, dpr, 0, 0);
-    drawSceneDecoration(
-      context,
-      width,
-      height,
-      snapshot.theme,
-      sceneRect,
-      orbitCount,
-    );
+    const { theme } = snapshot;
+    drawSceneDecoration(context, width, height, theme, sceneRect, orbitCount);
     this.backdrop = canvas;
   }
 
   private prepareLinks(snapshot: SceneRenderSnapshot): void {
-    const byId = new Map(
-      snapshot.layout.nodes.map((node) => [node.node.id, node]),
-    );
+    const byId = this.nodeById;
     const rims = new Map(
       snapshot.sprites.map((sprite) => [sprite.id, sprite.rim]),
     );
@@ -328,19 +362,110 @@ export class CommandSceneRenderer {
         node.x,
         node.y,
       );
-      gradient.addColorStop(
-        0,
-        rims.get(parent.node.id) ||
-          (snapshot.theme === 'dark' ? '#6b6388' : '#aaa1b1'),
-      );
-      gradient.addColorStop(
-        1,
-        rims.get(node.node.id) ||
-          (snapshot.theme === 'dark' ? '#6b6388' : '#aaa1b1'),
-      );
+      const fallback = snapshot.theme === 'dark' ? '#6b6388' : '#aaa1b1';
+      gradient.addColorStop(0, rims.get(parent.node.id) || fallback);
+      gradient.addColorStop(1, rims.get(node.node.id) || fallback);
       this.links.set(node.node.id, gradient);
     }
     this.linkSignature = signature;
+  }
+
+  private drawBody(node: SceneNode, scale: number): void {
+    const sprite = this.spriteById.get(node.node.id);
+    if (!sprite) return;
+    const size = node.radius * 4.4 * scale;
+    const { x, y } = node;
+    this.context.drawImage(
+      sprite.image,
+      x - size / 2,
+      y - size / 2,
+      size,
+      size,
+    );
+  }
+
+  private protectNeighbours(node: SceneNode, layout: SceneLayout): void {
+    const ctx = this.context;
+    const reach = node.radius + (node.kind === 'root' ? 36 : 22);
+    const exclude = (x: number, y: number, r: number) => {
+      if ((x - node.x) ** 2 + (y - node.y) ** 2 > (reach + r) ** 2) return;
+      ctx.beginPath();
+      ctx.rect(node.x - reach, node.y - reach, reach * 2, reach * 2);
+      ctx.moveTo(x + r, y);
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.clip('evenodd');
+    };
+    for (const other of layout.nodes) {
+      if (other === node || other.kind === 'root') continue;
+      const look = STATE_LOOK[other.node.state];
+      const peak =
+        look.motion === 'pulse' ? 1.06 : look.motion === 'breathe' ? 1.04 : 1;
+      const scale = peak * (1 + 0.04 * (this.hoverMix.get(other.node.id) ?? 0));
+      const r = Math.round(other.radius * 2) / 2;
+      exclude(
+        other.x,
+        other.y,
+        (r + (other.node.kind === 'child' ? 13.5 : 10.75)) * scale + 2,
+      );
+      if (look.badge) {
+        const offset = (r + 8) * scale * Math.SQRT1_2;
+        exclude(other.x + offset, other.y - offset, 11 * scale + 2);
+      }
+    }
+  }
+
+  private drawInteraction(
+    node: SceneNode,
+    snapshot: SceneRenderSnapshot,
+    time: number,
+  ): void {
+    const id = node.node.id;
+    const mix = this.hoverMix.get(id) ?? 0;
+    const pinned = id === this.pinnedId;
+    const selected = id === snapshot.selectedId;
+    const focused = id === this.focusedId;
+    if (mix <= 0.02 && !pinned && !selected && !focused) return;
+    const ctx = this.context;
+    const theme = NODE_THEMES[snapshot.theme];
+    const root = node.kind === 'root';
+    const ring = (offset: number, width: number, ink: string) => {
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      ctx.arc(node.x, node.y, node.radius + offset, 0, Math.PI * 2);
+      ctx.stroke();
+    };
+    ctx.save();
+    this.protectNeighbours(node, snapshot.layout);
+    if (mix > 0.02) {
+      ctx.globalAlpha = mix;
+      ring(root ? 31 : 16, 1.5, snapshot.inks.idle);
+      ctx.globalAlpha = 1;
+    }
+    if (selected || pinned) {
+      ctx.setLineDash(pinned ? [] : [2, 6]);
+      ctx.lineDashOffset = snapshot.reducedMotion || pinned ? 0 : -time * 0.004;
+      ring(root ? 26 : 17, 1.6, theme.gold);
+      ctx.setLineDash([]);
+      ctx.lineDashOffset = 0;
+      if (!root) {
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        const { x, y, radius: r } = node;
+        for (const sign of [-1, 1]) {
+          ctx.moveTo(x + sign * (r + 13), y);
+          ctx.lineTo(x + sign * (r + 20), y);
+          ctx.moveTo(x, y + sign * (r + 13));
+          ctx.lineTo(x, y + sign * (r + 20));
+        }
+        ctx.stroke();
+      }
+    }
+    if (focused) {
+      ring(root ? 34 : 20.5, root ? 4 : 3, theme.b1);
+      ring(root ? 34 : 20.5, 2, theme.bc);
+    }
+    ctx.restore();
   }
 
   private readonly draw = (time: number): void => {
@@ -357,6 +482,9 @@ export class CommandSceneRenderer {
       return;
     }
     this.needsPaint = false;
+    const dt = Number.isFinite(this.lastPaintTime)
+      ? Math.min(100, time - this.lastPaintTime)
+      : 16;
     this.lastPaintTime = time;
     const started = performance.now();
     const width = this.canvas.clientWidth;
@@ -404,23 +532,12 @@ export class CommandSceneRenderer {
       }
       // Tangent of the cubic at t=0.68, pointing from parent to child.
       const t = 0.68;
-      const midY = (parent.y + node.y) / 2;
-      const x =
-        (1 - t) ** 3 * parent.x +
-        3 * (1 - t) ** 2 * t * parent.x +
-        3 * (1 - t) * t * t * node.x +
-        t ** 3 * node.x;
-      const y =
-        (1 - t) ** 3 * parent.y +
-        3 * (1 - t) ** 2 * t * midY +
-        3 * (1 - t) * t * t * midY +
-        t ** 3 * node.y;
-      const dx =
-        3 * (1 - t) ** 2 * (parent.x - parent.x) +
-        6 * (1 - t) * t * (node.x - parent.x) +
-        3 * t * t * (node.x - node.x);
-      const dy =
-        3 * (1 - t) ** 2 * (midY - parent.y) + 3 * t * t * (node.y - midY);
+      const vx = node.x - parent.x;
+      const vy = node.y - parent.y;
+      const x = parent.x + vx * t * t * (3 - 2 * t);
+      const y = parent.y + vy * (1.5 * t * (1 - t) + t ** 3);
+      const dx = 6 * t * (1 - t) * vx;
+      const dy = 1.5 * ((1 - t) ** 2 + t * t) * vy;
       const length = Math.hypot(dx, dy) || 1;
       const ux = dx / length;
       const uy = dy / length;
@@ -442,35 +559,31 @@ export class CommandSceneRenderer {
     }
     context.setLineDash([]);
     context.lineDashOffset = 0;
-    for (const node of snapshot.layout.nodes) {
-      if (node.kind === 'root') {
-        const level = Math.max(this.voice.inputLevel, this.voice.outputLevel);
-        drawRootGlow(
-          context,
-          node.x,
-          node.y,
-          node.radius,
-          level,
-          snapshot.theme,
-          snapshot.reducedMotion,
-        );
-      }
-      if (
-        node.node.kind !== 'child' ||
-        !tethers.some((tether) => tether.toId === node.node.id)
-      )
-        continue;
-      context.strokeStyle = silver;
+    const orbits = new Set<string>();
+    for (const { toId, toX, toY, orbitRadius } of tethers) {
+      if (orbitRadius === undefined) continue;
+      const key = toId + ':' + orbitRadius;
+      if (orbits.has(key)) continue;
+      orbits.add(key);
       context.globalAlpha = 0.5;
-      context.lineWidth = 1;
       context.setLineDash([2, 6]);
       context.beginPath();
-      context.arc(node.x, node.y, CHILD_ORBIT_RADIUS, 0, Math.PI * 2);
+      context.arc(toX, toY, orbitRadius, 0, Math.PI * 2);
       context.stroke();
       context.setLineDash([]);
       context.globalAlpha = 1;
     }
     const root = snapshot.layout.nodes.find((node) => node.kind === 'root');
+    if (root)
+      drawRootGlow(
+        context,
+        root.x,
+        root.y,
+        root.radius,
+        Math.max(this.voice.inputLevel, this.voice.outputLevel),
+        snapshot.theme,
+        snapshot.reducedMotion,
+      );
     if (root?.labelRect) {
       const rect = root.labelRect;
       const edgeX = Math.max(rect.x, Math.min(root.x, rect.x + rect.width));
@@ -495,18 +608,9 @@ export class CommandSceneRenderer {
           : null;
         if (!parent) continue;
         const t = (time * 0.00025 + particles * 0.19) % 1;
-        const inverse = 1 - t;
-        const midY = (parent.y + node.y) / 2;
-        const px =
-          inverse * inverse * inverse * parent.x +
-          3 * inverse * inverse * t * parent.x +
-          3 * inverse * t * t * node.x +
-          t * t * t * node.x;
+        const px = parent.x + (node.x - parent.x) * t * t * (3 - 2 * t);
         const py =
-          inverse * inverse * inverse * parent.y +
-          3 * inverse * inverse * t * midY +
-          3 * inverse * t * t * midY +
-          t * t * t * node.y;
+          parent.y + (node.y - parent.y) * (1.5 * t * (1 - t) + t ** 3);
         context.fillStyle = '#e7bd74';
         context.fillRect(px, py, 2, 2);
         particles++;
@@ -519,120 +623,76 @@ export class CommandSceneRenderer {
     let runningCount = 0;
     for (const node of snapshot.layout.nodes)
       if (node.node.state === 'running') runningCount++;
+    const calm = breathingDepthFactor(runningCount);
+    const hover = this.hoveredId ?? this.plateHoverId;
+    let easing = false;
     for (const node of snapshot.layout.nodes) {
-      if (
-        node.kind === 'root' &&
-        snapshot.voiceHalo &&
-        this.voice.voiceState !== 'idle'
-      ) {
+      const { id } = node.node;
+      const target = id === hover ? 1 : 0;
+      const current = this.hoverMix.get(id) ?? 0;
+      let mix = snapshot.reducedMotion
+        ? target
+        : target + (current - target) * Math.exp(-dt / 70);
+      if (Math.abs(target - mix) < 0.01) mix = target;
+      else easing = true;
+      this.hoverMix.set(id, mix);
+    }
+    const { reducedMotion, theme, selectedId, voiceHalo } = snapshot;
+    for (const entry of this.delegates) {
+      const { node } = entry;
+      const { id, state } = node.node;
+      const mix = this.hoverMix.get(id) ?? 0;
+      const look = STATE_LOOK[state];
+      const motion = motionOf(look, time, nodePhase(id), reducedMotion, calm);
+      entry.scale = motion.sc * (1 + 0.04 * mix);
+      const halo = this.spriteById.get(id)?.halo;
+      const active = id === selectedId || id === this.pinnedId;
+      const { x, y, radius: r } = node;
+      if (halo)
+        drawHalo(context, halo, x, y, r, look, theme, motion, mix, active);
+    }
+
+    // Complete the halo pass before any opaque surface covers it.
+    for (const { node, scale } of this.delegates) {
+      this.drawBody(node, scale);
+      drawStatus(context, node, time, snapshot, scale);
+    }
+    if (root) {
+      const node = root;
+      if (voiceHalo && this.voice.voiceState !== 'idle') {
+        const { voiceState, outputLevel, inputLevel } = this.voice;
         const level = Math.max(
           0,
-          Math.min(
-            1,
-            this.voice.voiceState === 'speaking'
-              ? this.voice.outputLevel
-              : this.voice.inputLevel,
-          ),
+          Math.min(1, voiceState === 'speaking' ? outputLevel : inputLevel),
         );
         const size =
-          (node.radius + 37) *
-          2 *
-          (snapshot.reducedMotion ? 1 : 1 + level * 0.08);
-        context.globalAlpha = snapshot.reducedMotion
-          ? 0.18
-          : 0.12 + level * 0.3;
-        context.drawImage(
-          snapshot.voiceHalo,
-          node.x - size / 2,
-          node.y - size / 2,
-          size,
-          size,
-        );
+          (node.radius + 37) * 2 * (reducedMotion ? 1 : 1 + level * 0.08);
+        context.globalAlpha = reducedMotion ? 0.18 : 0.12 + level * 0.3;
+        const { x, y } = node;
+        context.drawImage(voiceHalo, x - size / 2, y - size / 2, size, size);
         context.globalAlpha = 1;
       }
-      const sprite = this.spriteById.get(node.node.id);
-      const persistedChild =
-        node.node.kind === 'child' &&
-        !node.node.tabId &&
-        node.node.state === 'unknown';
-      drawWaitingHalo(context, node, time, snapshot);
-      if (sprite) {
-        const paddedSize =
-          node.radius * 2 * 2.2 * breathScale(node, time, snapshot, runningCount);
-        if (persistedChild) context.globalAlpha = 0.52;
-        context.drawImage(
-          sprite,
-          node.x - paddedSize / 2,
-          node.y - paddedSize / 2,
-          paddedSize,
-          paddedSize,
-        );
-        context.globalAlpha = 1;
-      }
-      if (node.kind === 'root') {
-        context.strokeStyle = snapshot.theme === 'dark' ? '#f7deaa' : '#8f5b13';
-        context.lineWidth = 1.5;
+      this.drawBody(node, 1);
+      context.strokeStyle = NODE_THEMES[snapshot.theme].rootGold;
+      context.lineWidth = 1.5;
+      context.beginPath();
+      context.arc(node.x, node.y, node.radius + 8, 0, Math.PI * 2);
+      context.stroke();
+      if (this.voice.voiceState !== 'idle') {
+        context.setLineDash([1, 6]);
         context.beginPath();
-        context.arc(node.x, node.y, node.radius + 8, 0, Math.PI * 2);
-        context.stroke();
-        if (this.voice.voiceState !== 'idle') {
-          context.setLineDash([1, 6]);
-          context.beginPath();
-          context.arc(node.x, node.y, node.radius + 24, 0, Math.PI * 2);
-          context.stroke();
-          context.setLineDash([]);
-        }
-      }
-      drawStatus(context, node, time, snapshot);
-      if (node.node.kind === 'child') {
-        context.strokeStyle = silver;
-        context.lineWidth = 1;
-        context.setLineDash(persistedChild ? [3, 5] : []);
-        context.beginPath();
-        context.arc(node.x, node.y, node.radius + 13, 0, Math.PI * 2);
-        context.stroke();
-        context.setLineDash([]);
-        if (persistedChild) {
-          context.fillStyle = silver;
-          context.font = '600 11px sans-serif';
-          context.textAlign = 'center';
-          context.textBaseline = 'middle';
-          context.fillText('CS', node.x, node.y);
-        }
-      }
-      if (node.kind === 'root') {
-        this.ripples.update(this.voice, snapshot.inks, snapshot.reducedMotion, time);
-        this.ripples.draw(context, node.x, node.y, node.radius, time);
-        drawVoiceRing(context, this.voice, node, time, snapshot);
-      }
-      if (snapshot.selectedId === node.node.id) {
-        context.strokeStyle = snapshot.theme === 'dark' ? '#f4efe3' : '#554a45';
-        context.lineWidth = 1.5;
-        context.setLineDash([2, 6]);
-        context.beginPath();
-        context.arc(
-          node.x,
-          node.y,
-          node.radius + (node.kind === 'root' ? 26 : 16),
-          0,
-          Math.PI * 2,
-        );
+        context.arc(node.x, node.y, node.radius + 24, 0, Math.PI * 2);
         context.stroke();
         context.setLineDash([]);
       }
-      if (snapshot.hoveredId === node.node.id) {
-        context.strokeStyle = snapshot.inks.idle;
-        context.lineWidth = 1.5;
-        context.beginPath();
-        context.arc(
-          node.x,
-          node.y,
-          node.radius + (node.kind === 'root' ? 31 : 21),
-          0,
-          Math.PI * 2,
-        );
-        context.stroke();
-      }
+
+      this.ripples.update(this.voice, snapshot.inks, reducedMotion, time);
+      this.ripples.draw(context, node.x, node.y, node.radius, time);
+      drawVoiceRing(context, this.voice, node, time, snapshot);
+    }
+
+    for (const node of snapshot.layout.nodes) {
+      this.drawInteraction(node, snapshot, time);
       const label = this.labelById.get(node.node.id);
       if (label) {
         const display = node.labelRect ? '' : 'none';
@@ -668,6 +728,6 @@ export class CommandSceneRenderer {
       this.lastMeterTime = time;
     }
     this.lastFrameTime = time;
-    if (this.active) this.frameId = this.requestFrame(this.draw);
+    if (this.active || easing) this.frameId = this.requestFrame(this.draw);
   };
 }

@@ -32,6 +32,9 @@ import {
 export class SceneStubComponent {
   public readonly projection = input.required<ProjectionResult>();
   public readonly selectedId = input<string | null>(null);
+  public readonly plateHoverId = input<string | null>(null);
+  public readonly focusedId = input<string | null>(null);
+  public readonly pinnedId = input<string | null>(null);
   public readonly theme = input('dark');
   public readonly voiceState = input('idle');
   public readonly inputLevel = input(0);

@@ -36,6 +36,7 @@ describe('CommandSceneComponent', () => {
   });
   const disconnect = jest.fn();
   const motionRemove = jest.fn();
+  let onResize: ResizeObserverCallback;
   let getContext: jest.SpyInstance;
   let sprite: jest.SpyInstance;
 
@@ -52,6 +53,9 @@ describe('CommandSceneComponent', () => {
     Object.defineProperty(globalThis, 'ResizeObserver', {
       configurable: true,
       value: class {
+        public constructor(callback: ResizeObserverCallback) {
+          onResize = callback;
+        }
         public observe = jest.fn();
         public unobserve = jest.fn();
         public disconnect(): void {
@@ -72,6 +76,9 @@ describe('CommandSceneComponent', () => {
       .mockImplementation(() => context);
     sprite = jest
       .spyOn(SpriteCache.prototype, 'get')
+      .mockImplementation(() => document.createElement('canvas'));
+    jest
+      .spyOn(SpriteCache.prototype, 'getHalo')
       .mockImplementation(() => document.createElement('canvas'));
     jest
       .spyOn(SpriteCache.prototype, 'getVoiceHalo')
@@ -95,6 +102,43 @@ describe('CommandSceneComponent', () => {
     return fixture;
   };
 
+  it('forwards plate inputs independently and clears departed IDs on relayout', async () => {
+    const plate = jest.spyOn(CommandSceneRenderer.prototype, 'setPlateHoverId');
+    const focus = jest.spyOn(CommandSceneRenderer.prototype, 'setFocusedId');
+    const pin = jest.spyOn(CommandSceneRenderer.prototype, 'setPinnedId');
+    const fixture = await create();
+    const hover = jest.fn();
+    fixture.componentInstance.hoveredNodeId.subscribe(hover);
+    const child: CommandWorkNode = {
+      ...root,
+      id: 'delegate',
+      kind: 'agent',
+      parentId: root.id,
+    };
+    fixture.componentRef.setInput('projection', {
+      nodes: [root, child],
+      edges: [],
+    });
+    for (const input of ['plateHoverId', 'focusedId', 'pinnedId'])
+      fixture.componentRef.setInput(input, child.id);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    for (const setter of [plate, focus, pin])
+      expect(setter).toHaveBeenLastCalledWith(child.id);
+    expect(hover).not.toHaveBeenCalled();
+    const request = jest
+      .mocked(SpriteCache.prototype.getHalo)
+      .mock.calls.at(-1)?.[0];
+    expect(request?.inks).toBeDefined();
+    expect(sprite.mock.calls.some(([body]) => body === request)).toBe(true);
+    fixture.componentRef.setInput('projection', projection);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    for (const setter of [plate, focus, pin])
+      expect(setter).toHaveBeenLastCalledWith(null);
+    fixture.destroy();
+  });
+
   it('pauses off-screen painting and resumes when the canvas intersects', async () => {
     const original = globalThis.IntersectionObserver;
     let onIntersection: IntersectionObserverCallback = () => undefined;
@@ -112,10 +156,28 @@ describe('CommandSceneComponent', () => {
     try {
       const hidden = jest.spyOn(CommandSceneRenderer.prototype, 'setHidden');
       const fixture = await create();
-      const canvas = fixture.nativeElement.querySelector('canvas') as HTMLCanvasElement;
-      onIntersection([{ target: canvas, isIntersecting: false } as IntersectionObserverEntry], {} as IntersectionObserver);
+      const canvas = fixture.nativeElement.querySelector(
+        'canvas',
+      ) as HTMLCanvasElement;
+      onIntersection(
+        [
+          {
+            target: canvas,
+            isIntersecting: false,
+          } as unknown as IntersectionObserverEntry,
+        ],
+        {} as IntersectionObserver,
+      );
       expect(hidden).toHaveBeenLastCalledWith(true);
-      onIntersection([{ target: canvas, isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+      onIntersection(
+        [
+          {
+            target: canvas,
+            isIntersecting: true,
+          } as unknown as IntersectionObserverEntry,
+        ],
+        {} as IntersectionObserver,
+      );
       expect(hidden).toHaveBeenLastCalledWith(false);
       fixture.destroy();
       expect(intersectionDisconnect).toHaveBeenCalledTimes(1);
@@ -178,6 +240,60 @@ describe('CommandSceneComponent', () => {
       configurable: true,
       value: observer,
     });
+  });
+
+  it('AC-I4 routes every rendered centre through canvas hover and click with overflow', async () => {
+    Object.defineProperties(HTMLElement.prototype, {
+      clientWidth: { configurable: true, get: () => 860 },
+      clientHeight: { configurable: true, get: () => 430 },
+    });
+    const fixture = await create();
+    const delegates = Array.from({ length: 24 }, (_, i) => ({
+      ...root,
+      id: 'agent' + i,
+      kind: 'agent',
+      parentId: root.id,
+    }));
+    fixture.componentRef.setInput('projection', {
+      nodes: [root, ...delegates],
+      edges: [],
+    });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    const { nodes, overflowChip } = fixture.componentInstance.layout();
+    expect(overflowChip).toBeTruthy();
+    expect(nodes).toHaveLength(24);
+    const canvas: HTMLCanvasElement =
+      fixture.nativeElement.querySelector('canvas');
+    expect(
+      canvas.nextElementSibling?.classList.contains('pointer-events-none'),
+    ).toBe(true);
+    const hover = jest.fn(),
+      select = jest.fn();
+    fixture.componentInstance.hoveredNodeId.subscribe(hover);
+    fixture.componentInstance.selection.subscribe(select);
+    let hit: FrameRequestCallback | undefined;
+    const raf = jest
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb) => {
+        hit = cb;
+        return 1;
+      });
+    for (const { node, x, y } of nodes) {
+      const point = { clientX: x, clientY: y };
+      canvas.dispatchEvent(new MouseEvent('pointermove', point));
+      hit?.(1000);
+      expect(hover).toHaveBeenLastCalledWith(node.id);
+      expect(canvas.style.cursor).toBe('pointer');
+      canvas.dispatchEvent(new MouseEvent('click', point));
+      expect(select).toHaveBeenLastCalledWith(node.id);
+    }
+    raf.mockRestore();
+    fixture.componentRef.setInput('projection', projection);
+    fixture.detectChanges();
+    expect(hover).toHaveBeenLastCalledWith(null);
+    expect(canvas.style.cursor).toBe('');
+    fixture.destroy();
   });
 
   it('positions the overflow pill below the page caption', async () => {
@@ -419,6 +535,35 @@ describe('CommandSceneComponent', () => {
     expect(fixture.componentInstance.layout()).not.toBe(firstLayout);
     expect(sprite.mock.calls.length).toBeGreaterThan(firstSpriteCount);
     invalidate.mockRestore();
+    fixture.destroy();
+  });
+
+  it('AC-L2 rounds full measurements up and retains them across compact resizes', async () => {
+    const fixture = await create();
+    const element = document.createElement('button');
+    fixture.componentInstance.setOverlayLabels([
+      { id: root.id, element, width: 150, height: 40 },
+    ]);
+    const rect = jest.spyOn(element, 'getBoundingClientRect');
+    const resize = (width: number, height: number) => {
+      rect.mockReturnValue(new DOMRect(0, 0, width, height));
+      onResize(
+        [{ target: element } as unknown as ResizeObserverEntry],
+        {} as ResizeObserver,
+      );
+      fixture.detectChanges();
+      return fixture.componentInstance.layout();
+    };
+    const full = resize(160.1, 44.2);
+    expect(full.nodes[0].labelRect).toMatchObject({ width: 161, height: 45 });
+    element.classList.add('plate-compact');
+    expect(resize(44, 44)).toBe(full);
+    element.classList.remove('plate-compact');
+    expect(resize(0, 0)).toBe(full);
+    expect(resize(172.3, 46.7).nodes[0].labelRect).toMatchObject({
+      width: 173,
+      height: 47,
+    });
     fixture.destroy();
   });
 

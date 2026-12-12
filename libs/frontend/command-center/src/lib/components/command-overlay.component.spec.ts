@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { TestBed } from '@angular/core/testing';
 import { FloatingUIService } from '@ptah-extension/ui';
 import { GitBranch } from 'lucide-angular';
@@ -29,6 +31,8 @@ const nodes: CommandWorkNode[] = [
 ];
 
 describe('CommandOverlayComponent', () => {
+  // The Jest transform strips external styles. Exercise the production rules.
+  const css = readFileSync(join(__dirname, 'command-overlay.component.css'), 'utf8');
   const position = jest.fn().mockResolvedValue(undefined);
   const cleanup = jest.fn();
 
@@ -39,6 +43,7 @@ describe('CommandOverlayComponent', () => {
     });
     TestBed.overrideComponent(CommandOverlayComponent, {
       set: {
+        styles: [css],
         providers: [
           { provide: FloatingUIService, useValue: { position, cleanup } },
         ],
@@ -151,35 +156,43 @@ describe('CommandOverlayComponent', () => {
     expect(labels[0].getAttribute('aria-controls')).toBe('command-node-card');
   });
 
-  it('unpins a hidden plate and requests focus on its work-list row', () => {
-    const { fixture, component, labels } = setup();
-    const focus = jest.fn();
-    component.focusWorkListRow.subscribe(focus);
-    fixture.componentRef.setInput('visibleLabelIds', ['a', 'b']);
-    fixture.detectChanges();
-    component.pin('b');
-    fixture.detectChanges();
-    // The plate held focus (keyboard pin), so the relayout hands it over.
-    labels[1].focus();
-    fixture.componentRef.setInput('visibleLabelIds', ['a']);
-    fixture.detectChanges();
-    expect(component.pinnedNodeId()).toBeNull();
-    expect(focus).toHaveBeenCalledTimes(1);
-    expect(focus).toHaveBeenCalledWith('b');
-  });
+  it.each([true, false])(
+    'a hidden priority plate emits focusWorkListRow with its id, with and without a pin (pinned=%s)',
+    (pinned) => {
+      const { fixture, component, labels } = setup();
+      const focus = jest.fn();
+      component.focusWorkListRow.subscribe(focus);
+      fixture.componentRef.setInput('projection', {
+        nodes: [nodes[0], { ...nodes[1], state: 'failed' }],
+        edges: [],
+      });
+      fixture.componentRef.setInput('visibleLabelIds', ['a', 'b']);
+      fixture.detectChanges();
+      if (pinned) component.pin('b');
+      fixture.detectChanges();
+      jest.spyOn(labels[1], 'matches').mockReturnValue(false);
+      labels[1].focus();
+      fixture.componentRef.setInput('visibleLabelIds', ['a']);
+      fixture.detectChanges();
+      expect(component.pinnedNodeId()).toBeNull();
+      expect(focus).toHaveBeenCalledTimes(1);
+      expect(focus).toHaveBeenCalledWith('b');
+    },
+  );
 
-  it('unpins a hidden plate without stealing focus from a control outside the overlay', () => {
-    const { fixture, component } = setup();
+  it.each([true, false])('unrelated focus emits nothing (pinned=%s)', (pinned) => {
+    const { fixture, component, labels } = setup();
     const focus = jest.fn();
     component.focusWorkListRow.subscribe(focus);
     const outside = document.createElement('input');
     document.body.appendChild(outside);
     try {
-      outside.focus();
       fixture.componentRef.setInput('visibleLabelIds', ['a', 'b']);
       fixture.detectChanges();
-      component.pin('b');
+      if (pinned) component.pin('b');
       fixture.detectChanges();
+      labels[1].focus();
+      outside.focus();
       fixture.componentRef.setInput('visibleLabelIds', ['a']);
       fixture.detectChanges();
       expect(component.pinnedNodeId()).toBeNull();
@@ -188,6 +201,153 @@ describe('CommandOverlayComponent', () => {
     } finally {
       outside.remove();
     }
+  });
+
+  it('keeps focus across 13 to 14 nodes and hands off once on removal', () => {
+    const { fixture, component, labels } = setup();
+    const focus = jest.fn();
+    component.focusWorkListRow.subscribe(focus);
+    const project = (count: number) => {
+      const extra = Array.from({ length: count - 2 }, (_, i) => ({
+        ...nodes[1], id: String(i), label: String(i),
+      }));
+      fixture.componentRef.setInput('projection', { nodes: [...nodes, ...extra], edges: [] });
+      fixture.detectChanges();
+    };
+    project(13);
+    labels[1].focus();
+    project(14);
+    expect(document.activeElement).toBe(labels[1]);
+    expect(focus).not.toHaveBeenCalled();
+    fixture.componentRef.setInput('projection', { nodes: [nodes[0]], edges: [] });
+    fixture.detectChanges();
+    expect(focus).toHaveBeenCalledTimes(1);
+    expect(focus).toHaveBeenCalledWith('b');
+  });
+
+  it('compact priority plate renders and its accessible name ends with the state and voice word', () => {
+    const { fixture, labels } = setup();
+    TestBed.inject(CommandCenterStore).setVoiceOutputState('speaking');
+    fixture.componentRef.setInput('rootContextPercent', 62);
+    fixture.detectChanges();
+    expect(labels[0].querySelector('.plate-voice')?.textContent).toBe('speaking');
+    expect(labels[0].getAttribute('aria-label')).toMatch(/running, speaking$/);
+    fixture.componentRef.setInput('compactLabelIds', ['a']);
+    fixture.detectChanges();
+    expect(getComputedStyle(labels[0]).width).toBe('44px');
+    expect(getComputedStyle(labels[0].querySelector('.plate-title') as HTMLElement).display).toBe('none');
+    expect(labels[0].querySelector('.plate-context lucide-angular')).not.toBeNull();
+    expect(labels[0].getAttribute('aria-label')).toBe('Alpha, Codex, Context 62%, running, speaking');
+    expect(labels[1].classList.contains('plate-compact')).toBe(false);
+    expect(labels[1].getAttribute('aria-label')).not.toContain('speaking');
+  });
+
+  it('measures full candidates rounded up and restores hidden and compact plates', () => {
+    const { fixture, labels, component } = setup();
+    fixture.componentRef.setInput('compactLabelIds', ['a']);
+    fixture.detectChanges();
+    labels[1].style.display = 'none';
+    for (const plate of labels) {
+      jest.spyOn(plate, 'getBoundingClientRect').mockImplementation(() => {
+        const full = !plate.classList.contains('plate-compact') && plate.style.display !== 'none';
+        return { width: full ? 130.1 : 44, height: full ? 47.2 : 44 } as DOMRect;
+      });
+    }
+    expect(component.getOverlayLabels().map(({ width, height }) => [width, height]))
+      .toEqual([[131, 48], [131, 48]]);
+    expect(labels[0].classList.contains('plate-compact')).toBe(true);
+    expect(labels[1].style.display).toBe('none');
+  });
+
+  it('keeps Implementation visible without canvas and shortens longer titles only visually', () => {
+    const { fixture, labels } = setup();
+    const longTitle = 'Implementation coordination';
+    fixture.componentRef.setInput('projection', {
+      nodes: [
+        { ...nodes[0], label: 'Implementation' },
+        { ...nodes[1], label: 'Implementation   coordination' },
+      ],
+      edges: [],
+    });
+    fixture.detectChanges();
+
+    expect(labels[0].querySelector('.truncate')?.textContent).toBe('Implementation');
+    expect(labels[1].querySelector('.truncate')?.textContent).toContain('…');
+    expect(labels[1].textContent).not.toContain(longTitle);
+    expect(labels[1].getAttribute('aria-label')).toContain(longTitle);
+  });
+
+  it('AC-T3 fits a stable chip beside truncated text and preserves the full normalized name', () => {
+    const { fixture, labels } = setup();
+    const pair = nodes.map((node, i) => ({
+      ...node, kind: 'child', label: (i ? 'Cafe\u0301' : 'Café') + '   WWWWWWWWW123456',
+    }));
+    fixture.componentRef.setInput('projection', { nodes: pair, edges: [] });
+    fixture.detectChanges();
+    const names = Array.from(labels, (plate) => {
+      const row = plate.querySelector('.plate-label') as HTMLElement;
+      const title = row.querySelector('.truncate') as HTMLElement;
+      const chip = row.querySelector('.plate-chip') as HTMLElement;
+      expect(getComputedStyle(row).maxWidth).toBe('104px');
+      expect(getComputedStyle(chip).maxWidth).toBe('72px');
+      expect(chip.textContent?.length).toBeLessThanOrEqual(10);
+      expect(title.classList.contains('min-w-0')).toBe(true);
+      for (const element of [title, row]) {
+        if (element.clientWidth) expect(element.scrollWidth).toBeLessThanOrEqual(element.clientWidth);
+      }
+      expect(plate.getAttribute('aria-label')).toContain(`Café WWWWWWWWW123456 (${chip.textContent})`);
+      return row.textContent;
+    });
+    expect(new Set(names).size).toBe(2);
+    fixture.componentRef.setInput('projection', { nodes: pair.reverse(), edges: [] });
+    fixture.detectChanges();
+    expect(Array.from(labels, (plate) => plate.querySelector('.plate-label')?.textContent)).toEqual(names);
+  });
+
+  it('emits plate hover and only focus-visible IDs, clearing both on departure', () => {
+    const { component, labels } = setup();
+    const hover = jest.fn();
+    const focus = jest.fn();
+    component.plateHover.subscribe(hover);
+    component.plateFocus.subscribe(focus);
+    labels[1].dispatchEvent(new Event('pointerenter'));
+    labels[1].dispatchEvent(new Event('pointerleave'));
+    expect(hover.mock.calls).toEqual([['b'], [null]]);
+    const matches = jest.spyOn(labels[1], 'matches').mockReturnValue(false);
+    labels[1].focus();
+    expect(focus).not.toHaveBeenCalledWith('b');
+    labels[1].blur();
+    matches.mockReturnValue(true);
+    labels[1].focus();
+    expect(matches).toHaveBeenCalledWith(':focus-visible');
+    expect(focus).toHaveBeenLastCalledWith('b');
+    labels[1].blur();
+    expect(focus).toHaveBeenLastCalledWith(null);
+  });
+
+  it('retains the pin across the bridge and same selection, then clears it on a neighbour click', () => {
+    const { fixture, component, labels } = setup();
+    labels[0].click();
+    fixture.componentRef.setInput('selectedId', 'a');
+    fixture.detectChanges();
+    component.onLabelLeave('a');
+    component.onBridgeEnter();
+    component.onBridgeLeave();
+    component.onCardEnter();
+    component.selectFromCanvas('a');
+    advance(COMMAND_OVERLAY_CLOSE_DELAY_MS);
+    expect(component.pinnedNodeId()).toBe('a');
+    expect(labels[0].getAttribute('aria-expanded')).toBe('true');
+    component.selectFromCanvas('b');
+    expect(component.pinnedNodeId()).toBeNull();
+    expect(component.activeNodeId()).toBeNull();
+    fixture.componentRef.setInput('selectedId', TestBed.inject(CommandCenterStore).selectedId());
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('#command-node-card')).toBeNull();
+    expect(labels[0].getAttribute('aria-expanded')).toBe('false');
+    expect(labels[0].getAttribute('aria-pressed')).toBe('false');
+    expect(labels[1].getAttribute('aria-expanded')).toBe('false');
+    expect(labels[1].getAttribute('aria-pressed')).toBe('true');
   });
 
   it('keeps a pin whose plate was never laid out', () => {
