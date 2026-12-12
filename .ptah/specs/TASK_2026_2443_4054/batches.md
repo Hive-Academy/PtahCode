@@ -1203,7 +1203,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:165
 
-## Batch G9d: G-USE — PENDING
+## Batch G9d: G-USE — COMPLETE
 
 - Goal: Chat view and sender use the exact current or restored id; settings Used By rows and overview counts.
 - Shape: logic
@@ -1229,7 +1229,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Gemini | Phase review: code-logic + visual
 - Brief: `brief-G9d.md` | Required Skills: angular-developer
 
-### Task G9d.1 — PENDING
+### Task G9d.1 — COMPLETE
 
 - Plan reference: implementation-plan.md:162,163
 

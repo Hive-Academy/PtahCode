@@ -182,6 +182,9 @@ const draft: ProviderWizardCommit = {
 };
 
 class StateStub {
+  readonly planAccounts = signal<
+    ReturnType<ProvidersSettingsStateService['planAccounts']>
+  >([]);
   readonly connectionSetup = signal<
     ProvidersSettingsSection<{
       providerId: string;
@@ -1653,6 +1656,126 @@ describe('ProvidersSettingsComponent', () => {
     expect(consumed).toHaveBeenCalledTimes(2);
   });
 
+  describe('API key usage rows (G9d)', () => {
+    type Row = ReturnType<
+      ProvidersSettingsStateService['planAccounts']
+    >[number];
+    const period = (
+      patch: Partial<Record<string, number>> = {},
+    ): Record<string, number> => ({
+      startAt: 0,
+      endAt: 1,
+      knownCostMicroUsd: 1_500_000,
+      inputTokens: 1000,
+      outputTokens: 200,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      pricedEvents: 2,
+      unpricedEvents: 0,
+      ...patch,
+    });
+    const row = (
+      providerId: string,
+      key: string,
+      selected: boolean,
+      spend: unknown,
+      patch: Record<string, unknown> = {},
+    ) =>
+      ({
+        providerId,
+        selected,
+        owner: {
+          owner: { providerId, key },
+          status: 'available',
+          windows: [],
+          apiKeyUsage: spend,
+          ...patch,
+        },
+      }) as unknown as Row;
+    const spend = (patch: Record<string, unknown> = {}) => ({
+      kind: 'api-spend',
+      availability: 'available',
+      coverage: 'complete',
+      periods: {
+        today: period({ unpricedEvents: 1 }),
+        '7d': period(),
+        '30d': period(),
+      },
+      ...patch,
+    });
+    const rows = () =>
+      Array.from(
+        document.querySelectorAll<HTMLElement>('[data-testid="api-usage-row"]'),
+      );
+
+    it('shows no section without an API-key account', async () => {
+      state.planAccounts.set([row('anthropic', 'SENTINEL-a', true, spend())]);
+      await render();
+      expect(
+        document.querySelector('[data-testid="providers-api-usage"]'),
+      ).toBeNull();
+    });
+
+    it('lists one row per account, keeps the stale sibling, and never shows an owner key', async () => {
+      state.connections.set(
+        ready([{ ...connection('gemini-api'), name: 'Gemini API' }]),
+      );
+      state.planAccounts.set([
+        row('gemini-api', 'SENTINEL-key-one', true, spend()),
+        row('gemini-api', 'SENTINEL-key-two', false, spend(), {
+          status: 'stale',
+        }),
+        row('codex-api', 'SENTINEL-key-three', false, undefined),
+      ]);
+      await render();
+      expect(rows().map((node) => node.dataset['providerId'])).toEqual([
+        'gemini-api',
+        'gemini-api',
+        'codex-api',
+      ]);
+      expect(rows()[0].textContent).toContain('Gemini API · 1 of 2');
+      expect(rows()[0].textContent).toContain('In use');
+      expect(rows()[0].textContent).toContain('≥ $1.50');
+      expect(rows()[0].textContent).toContain('1,200 tokens');
+      expect(rows()[1].textContent).toContain('Not active');
+      expect(rows()[2].textContent).toContain('Usage data unavailable');
+      expect(rows()[2].textContent).toContain('Codex home total, all keys');
+      // No Codex API connection is listed, so its row offers no link.
+      expect(rows()[2].querySelector('[data-testid="api-usage-open"]')).toBeNull();
+      expect(document.body.innerHTML).not.toContain('SENTINEL-key');
+      rows()[2]
+        .querySelector<HTMLButtonElement>('[data-testid="api-usage-retry"]')
+        ?.click();
+      expect(state.refresh).toHaveBeenCalled();
+      rows()[1]
+        .querySelector<HTMLButtonElement>('[data-testid="api-usage-open"]')
+        ?.click();
+      await render();
+      expect(
+        (
+          fixture.componentInstance as unknown as {
+            drawerConnection(): ProvidersConnection | null;
+          }
+        ).drawerConnection()?.id,
+      ).toBe('gemini-api');
+    });
+
+    it('says that nothing is recorded instead of a zero cost', async () => {
+      const none = period({ pricedEvents: 0, knownCostMicroUsd: 0 });
+      state.planAccounts.set([
+        row(
+          'gemini-api',
+          'SENTINEL-key-one',
+          true,
+          spend({ periods: { today: none, '7d': none, '30d': none } }),
+        ),
+      ]);
+      await render();
+      expect(rows()[0].textContent).toContain('No spend recorded yet.');
+      expect(rows()[0].textContent).not.toContain('$');
+    });
+  });
+
   describe('connection pairs and the saved-key hint (G8f)', () => {
     const KEY_HINT = 'SENTINEL-hint';
     const geminiApi = (
@@ -1852,6 +1975,36 @@ describe('ProvidersSettingsComponent', () => {
       await render();
       expect(card('antigravity-cli')).not.toBeNull();
       expect(hintLink()).toBeNull();
+    });
+
+    it('moves only the main agent and its followers when the main agent switches, and keeps the pinned curator', async () => {
+      const users = () => {
+        const byProvider = (
+          fixture.componentInstance as unknown as {
+            usage(): { byProvider: Record<string, { id: string }[]> };
+          }
+        ).usage().byProvider;
+        return Object.fromEntries(
+          Object.entries(byProvider).map(([id, list]) => [
+            id,
+            list.map((entry) => entry.id),
+          ]),
+        );
+      };
+      state.memory.set(ready({ curatorProvider: 'gemini-api' }));
+      state.route.set(ready({ ...route, driverProviderId: 'first' }));
+      state.connections.set(ready(pair()));
+      await render();
+      expect(users()).toEqual({
+        first: ['main-agent', 'enhancement'],
+        'gemini-api': ['memory-curator'],
+      });
+      useAntigravity();
+      await render();
+      expect(users()).toEqual({
+        'antigravity-cli': ['main-agent', 'enhancement'],
+        'gemini-api': ['memory-curator'],
+      });
     });
 
     it('the hint opens the Gemini API drawer on Credentials without any write', async () => {

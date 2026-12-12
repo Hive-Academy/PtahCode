@@ -34,6 +34,7 @@ import type {
   AuthVerifyDraftConnectionParams,
   AuthCancelDraftVerificationParams,
   ConnectionCheckRecord,
+  LaneSpendPeriod,
 } from '@ptah-extension/shared';
 import {
   MainAgentScopeBadgesComponent,
@@ -110,6 +111,101 @@ export type ProvidersSettingsDrawerRequest =
 
 const CONTROL =
   'btn btn-outline btn-sm border-base-content-muted bg-base-100 text-base-content hover:bg-base-100 hover:text-base-content hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content';
+
+const USAGE_PERIODS = [
+  ['today', 'Today'],
+  ['7d', '7 days'],
+  ['30d', '30 days'],
+] as const;
+
+type PlanAccountRow = ReturnType<
+  ProvidersSettingsStateService['planAccounts']
+>[number];
+
+/**
+ * One period of Ptah's spend record. "≥" marks a lower bound, with the same rule as the Plan limits
+ * card (`apiKeyUsageOnly` in the dashboard, which this library cannot import).
+ */
+function usagePeriod(
+  label: string,
+  period: LaneSpendPeriod,
+  partial: boolean,
+) {
+  const requests = period.pricedEvents + period.unpricedEvents;
+  const lowerBound =
+    period.unpricedEvents > 0 || (partial && period.cacheCreationTokens > 0);
+  const usd = period.knownCostMicroUsd / 1_000_000;
+  const amount = usd > 0 && usd < 0.005 ? '<$0.01' : `$${usd.toFixed(2)}`;
+  const cost =
+    requests === 0
+      ? '—'
+      : period.pricedEvents === 0
+        ? 'Not priced'
+        : `${lowerBound ? '≥ ' : ''}${amount}`;
+  const tokens =
+    period.inputTokens +
+    period.outputTokens +
+    period.cacheReadTokens +
+    period.cacheCreationTokens;
+  return {
+    label,
+    requests: `${requests} request${requests === 1 ? '' : 's'}`,
+    tokens: `${tokens.toLocaleString('en-US')} tokens`,
+    cost,
+  };
+}
+
+/** One usage row per API-key owner. The owner key and account fields are never shown. */
+function apiUsageRows(accounts: readonly PlanAccountRow[]) {
+  const api = accounts.flatMap(({ providerId, owner, selected }) =>
+    providerId === 'gemini-api' || providerId === 'codex-api'
+      ? [{ providerId, owner, selected }]
+      : [],
+  );
+  return api.map(({ providerId, owner, selected }) => {
+    const name = credentialLabels(providerId)?.name ?? providerId;
+    const siblings = api.filter((row) => row.providerId === providerId);
+    const position = siblings.findIndex((row) => row.owner === owner) + 1;
+    const spend = owner.apiKeyUsage;
+    const periods =
+      spend && spend.availability !== 'unavailable' ? spend.periods : null;
+    const recorded =
+      !!periods &&
+      Object.values(periods).some(
+        (period) => period.pricedEvents + period.unpricedEvents > 0,
+      );
+    return {
+      id: `${providerId}:${owner.owner.key}`,
+      providerId,
+      name,
+      title:
+        siblings.length > 1
+          ? `${name} · ${position} of ${siblings.length}`
+          : name,
+      status: selected
+        ? 'In use'
+        : owner.status === 'stale' || owner.staleSince !== undefined
+          ? 'Not active'
+          : null,
+      scopeNote:
+        providerId === 'codex-api'
+          ? 'Codex home total, all keys. Not split by key.'
+          : null,
+      unavailable: !periods,
+      message: !periods
+        ? 'Usage data unavailable. Ptah could not read its spend record.'
+        : recorded
+          ? null
+          : 'No spend recorded yet.',
+      periods:
+        periods && recorded
+          ? USAGE_PERIODS.map(([key, label]) =>
+              usagePeriod(label, periods[key], spend?.coverage !== 'complete'),
+            )
+          : [],
+    };
+  });
+}
 
 /**
  * Providers tab composition. All host access and persistence belong to the injected state owner;
@@ -518,6 +614,95 @@ const CONTROL =
               }
             </div>
           </section>
+
+          <!-- Usage of the API-key connections (plan :166): Ptah's own record, one row per account. -->
+          @if (apiUsage().length) {
+            <section
+              aria-labelledby="providers-api-usage-heading"
+              class="space-y-3 border-t border-base-content/10 pt-6"
+              data-testid="providers-api-usage"
+            >
+              <h2
+                id="providers-api-usage-heading"
+                class="text-base font-semibold"
+              >
+                API key usage
+              </h2>
+              <p class="text-xs text-base-content-muted">
+                No plan limits for API keys. Showing usage only. Recorded by
+                Ptah. USD, from model rates per million tokens when each turn
+                completed.
+              </p>
+              <ul class="space-y-2">
+                @for (row of apiUsage(); track row.id) {
+                  <li
+                    class="space-y-1 rounded-md border border-base-content/10 px-3 py-2"
+                    data-testid="api-usage-row"
+                    [attr.data-provider-id]="row.providerId"
+                  >
+                    <div
+                      class="flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <div class="flex min-w-0 items-center gap-2">
+                        <h3 class="text-sm font-semibold">{{ row.title }}</h3>
+                        @if (row.status; as status) {
+                          <span ptahBadge data-testid="api-usage-status">{{
+                            status
+                          }}</span>
+                        }
+                      </div>
+                      @if (hasConnection(row.providerId)) {
+                        <button
+                          type="button"
+                          ptahButton
+                          variant="ghost"
+                          data-testid="api-usage-open"
+                          [attr.aria-label]="'Open ' + row.title + ' connection'"
+                          (click)="openDrawer(row.providerId)"
+                        >
+                          Open {{ row.name }}
+                        </button>
+                      }
+                    </div>
+                    @if (row.message; as message) {
+                      <p class="text-xs text-base-content-muted">
+                        {{ message }}
+                      </p>
+                    }
+                    @if (row.unavailable) {
+                      <button
+                        type="button"
+                        ptahButton
+                        variant="ghost"
+                        data-testid="api-usage-retry"
+                        (click)="state.refresh()"
+                      >
+                        Retry usage
+                      </button>
+                    }
+                    @if (row.periods.length) {
+                      <dl class="space-y-0.5 text-xs">
+                        @for (period of row.periods; track period.label) {
+                          <div class="flex flex-wrap justify-between gap-x-3">
+                            <dt class="text-base-content-muted">
+                              {{ period.label }}
+                            </dt>
+                            <dd class="text-right">
+                              {{ period.requests }} · {{ period.tokens }} ·
+                              {{ period.cost }}
+                            </dd>
+                          </div>
+                        }
+                      </dl>
+                    }
+                    @if (row.scopeNote; as note) {
+                      <p class="text-xs text-base-content-muted">{{ note }}</p>
+                    }
+                  </li>
+                }
+              </ul>
+            </section>
+          }
         </div>
         @if (state.externalAuth().data?.message; as message) {
           <p role="status" class="break-words text-sm">{{ message }}</p>
@@ -1058,6 +1243,13 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
     );
   });
   protected readonly noLabels: readonly string[] = [];
+  protected readonly apiUsage = computed(() =>
+    apiUsageRows(this.state.planAccounts()),
+  );
+  /** A usage row links to its connection only when the page can open it. */
+  protected hasConnection(id: string): boolean {
+    return !!this.state.connections().data?.some((entry) => entry.id === id);
+  }
   /** Design §7 wording of the Gemini pair's cards; `null` keeps the card's own wording. */
   protected pairLabels(id: string) {
     return id === 'gemini-api' || id === 'antigravity-cli'

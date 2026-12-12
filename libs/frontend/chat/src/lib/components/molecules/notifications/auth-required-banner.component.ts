@@ -7,7 +7,10 @@ import {
 } from '@angular/core';
 import { LucideAngularModule, KeyRound, X } from 'lucide-angular';
 
-import { isProviderSessionProviderId } from '@ptah-extension/shared';
+import {
+  isNativeApiProviderId,
+  isProviderSessionProviderId,
+} from '@ptah-extension/shared';
 import { PtahButtonDirective, PtahIconButtonDirective } from '@ptah-extension/ui';
 let nextId = 0;
 
@@ -127,7 +130,10 @@ export class AuthRequiredBannerComponent {
   protected readonly reauthLabel = computed(() => {
     const providerId = this.providerId();
     if (providerId === 'openai-codex') return 'Re-authenticate in terminal';
-    return providerId && isProviderSessionProviderId(providerId)
+    // A native API-key id opens Settings for its key; it never re-reads the CLI sign-in (D-12).
+    return providerId &&
+      isProviderSessionProviderId(providerId) &&
+      !isNativeApiProviderId(providerId)
       ? 'Check again'
       : 'Open Settings';
   });

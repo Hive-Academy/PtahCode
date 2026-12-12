@@ -105,4 +105,4 @@ continue with batch/implement.
 - Delivery (D-22): one PR, Gemini commits first. Final full-diff review (grok) before the first push; then
   degradation audit, `node scripts/check-home-paths.mjs`, push in background, PR, `in_review`, watch CI + reviews.
 - G-W7 committed (D-34..D-36). G-W8 committed (D-37..D-39; G4f added to G-W9 for warm-session retirement).
-  G-W9 committed (D-40..D-42). G-W10 committed (D-43..D-46). G-W11 committed (D-47..D-49). G-W12 committed (D-50..D-53). G-W13 committed (D-54..D-56). G-W14 committed (G9b + G4g, D-57..D-58). Next: G-W15 = G9d, then the Gemini gate.
+  G-W9 committed (D-40..D-42). G-W10 committed (D-43..D-46). G-W11 committed (D-47..D-49). G-W12 committed (D-50..D-53). G-W13 committed (D-54..D-56). G-W14 committed (G9b + G4g, D-57..D-58). G-W15 committed (D-59). All G batches complete. Next: the Gemini gate (phase review, visual review, release test).
