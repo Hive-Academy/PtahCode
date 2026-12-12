@@ -1,0 +1,688 @@
+<!doctype html>
+<html lang="en" data-theme="ptah-glass">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Session rail two-level tree — prototype rev 2 (TASK_2026_2449_e79d)</title>
+<style>
+/* Token values copied from apps/ptah-extension-webview/tailwind.config.js (themes ptah-glass,
+   ptah-glass-light) and src/styles.css (--surface-border*). Glass blur is off in this prototype. */
+:root[data-theme='ptah-glass'] {
+  color-scheme: dark;
+  --b1: #17191d; --b2: #202329; --b3: #2a2e35; --bc: #f2f2f1; --bcm: oklch(90.05% 0.0071 268.54);
+  --p: #e4b94a;
+  --state-ink-run: #93bdff; --state-ink-need: #ffb066; --state-ink-err: #ff9696;
+  --state-ink-done: #5fe0a0; --state-ink-idle: #dcdee3;
+}
+:root[data-theme='ptah-glass-light'] {
+  color-scheme: light;
+  --b1: #f7f3fd; --b2: #eee8f8; --b3: #e2daf1; --bc: #1e1936; --bcm: oklch(46.559% 0.0614 293.53);
+  --p: #7c5700;
+  --state-ink-run: #2449b0; --state-ink-need: #8f5200; --state-ink-err: #a31f26;
+  --state-ink-done: #0f6434; --state-ink-idle: #5f5878;
+}
+:root {
+  --surface-border: color-mix(in oklch, var(--bc) 14%, transparent);
+  --surface-border-strong: color-mix(in oklch, var(--bc) 22%, transparent);
+  --rail-active-fill: color-mix(in oklch, var(--p) 22%, var(--b3));
+  --ink-background: color-mix(in oklch, var(--state-ink-run) 55%, var(--state-ink-done));
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--b2); color: var(--bc); font-size: 14px; }
+button { font: inherit; color: inherit; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.muted { color: var(--bcm); }
+
+/* ---- prototype controls (not part of the design) ---- */
+.controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--surface-border); font-size: 12px; min-height: 44px; }
+.controls label { display: inline-flex; gap: 4px; align-items: center; }
+.controls select, .controls button { background: var(--b1); border: 1px solid var(--surface-border-strong); border-radius: 6px; padding: 2px 6px; font-size: 12px; }
+.stage { display: flex; height: calc(100vh - 45px); min-height: 520px; }
+/* Board width is the stage content width; the outline does not consume a pixel (rev 1 used a border). */
+.stage[data-board] { outline: 1px dashed var(--surface-border-strong); outline-offset: -1px; }
+
+/* ---- rail (canvas-rail.component.ts) ---- */
+.rail { display: flex; flex-direction: column; height: 100%; min-height: 0; border-right: 1px solid var(--surface-border); background: var(--b1); flex-shrink: 0; --elbow: 18px; }
+.rail.dense { --elbow: 17px; }
+.rail[data-w='xl'] { width: 384px; } .rail[data-w='md'] { width: 368px; } .rail[data-w='sm'] { width: 352px; } .rail[data-w='c'] { width: 56px; }
+.rail header { height: 72px; flex-shrink: 0; overflow: hidden; padding: 4px 8px; }
+.hrow { display: flex; height: 28px; align-items: center; gap: 4px; white-space: nowrap; }
+.hrow strong { flex: 1; font-size: 14px; }
+.rail[data-w='c'] .hrow { justify-content: center; }
+.ghost { background: none; border: 0; border-radius: 6px; padding: 0 6px; height: 24px; font-size: 12px; cursor: pointer; flex-shrink: 0; }
+.ghost:hover { background: color-mix(in oklch, var(--bc) 10%, transparent); }
+.ghost[aria-disabled='true'] { opacity: .6; cursor: default; }
+/* Real chip scroller: canvas-rail.component.ts:194 (overflow-x-auto, hidden scrollbar). */
+.chips { overflow-x: auto; scrollbar-width: none; }
+.chips::-webkit-scrollbar { display: none; }
+.chip-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: currentColor; margin-right: 4px; }
+.s-needs { color: var(--state-ink-need); } .s-error { color: var(--state-ink-err); } .s-running { color: var(--state-ink-run); }
+.s-background { color: var(--ink-background); } .s-done { color: var(--state-ink-done); } .s-idle { color: var(--state-ink-idle); }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
+.rail[data-w='c'] .scroll { scrollbar-width: none; overflow-x: hidden; }
+.group + .group { margin-top: 8px; }
+.ghead { margin: 0; font-size: 12px; font-weight: 600; }
+.ghead button { display: flex; width: 100%; min-height: 28px; align-items: center; gap: 4px; padding: 0 8px; background: none; border: 0; text-align: left; font-weight: 600; font-size: 12px; cursor: pointer; }
+.ghead button:focus-visible { outline: 2px solid var(--p); outline-offset: -2px; }
+.ghead .label { flex: 1; min-width: 0; }
+.gattn { color: var(--state-ink-need); flex-shrink: 0; }
+.list { list-style: none; margin: 0; padding: 0 8px 8px; display: flex; flex-direction: column; gap: 6px; }
+/* Finding 9: the author display rule must not defeat [hidden]. */
+.list[hidden], .children[hidden] { display: none; }
+.rail[data-w='c'] .list { padding: 0 0 6px; }
+
+/* ---- tree row (NEW) ---- */
+.node { position: relative; outline: none; }
+.row { display: flex; gap: 4px; position: relative; }
+.gutter { position: relative; width: 24px; flex-shrink: 0; }
+/* Chevron centre aligned with the card title centre (--elbow); 24 x 24 target. */
+.twisty { position: absolute; top: calc(var(--elbow) - 12px); left: 0; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 6px; color: var(--bcm); cursor: pointer; font-size: 14px; line-height: 1; }
+.twisty:hover { background: color-mix(in oklch, var(--bc) 10%, transparent); color: var(--bc); }
+.attn { position: absolute; top: calc(var(--elbow) + 14px); left: 0; width: 24px; text-align: center; font-size: 11px; font-weight: 600; color: var(--state-ink-need); font-variant-numeric: tabular-nums; }
+.children { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.child .row { padding-left: 40px; }
+/* Guide segments are drawn per child, so the last segment always ends at the last elbow,
+   whatever the child row height (attention frame, workflow badge). */
+.child::before { content: ''; position: absolute; left: 12px; top: -6px; height: calc(var(--elbow) + 6px); width: 1px; background: var(--surface-border-strong); }
+.child:not(:last-child)::after { content: ''; position: absolute; left: 12px; top: var(--elbow); bottom: 0; width: 1px; background: var(--surface-border-strong); }
+.child > .row::before { content: ''; position: absolute; left: 12px; top: var(--elbow); width: 24px; height: 1px; background: var(--surface-border-strong); }
+
+/* ---- card (compact-rail-card.component.ts look) ---- */
+.card { position: relative; flex: 1; min-width: 0; border: 1px solid var(--surface-border); border-radius: 8px; padding: 4px 10px 4px 14px; overflow: hidden; cursor: pointer; background: transparent; }
+.card::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 4px; background: var(--ink); }
+.card:hover { border-color: var(--ink); }
+.card[data-state='running'] { --ink: var(--state-ink-run); } .card[data-state='background'] { --ink: var(--ink-background); }
+.card[data-state='needs'] { --ink: var(--state-ink-need); } .card[data-state='error'] { --ink: var(--state-ink-err); }
+.card[data-state='done'] { --ink: var(--state-ink-done); } .card[data-state='idle'] { --ink: var(--state-ink-idle); }
+.card.current { border-color: var(--p); box-shadow: inset 0 0 0 1px var(--p); background: var(--rail-active-fill); }
+/* Finding 6: on the active fill, relation, glyph and small meta use base-content (9.13:1 light). */
+.card.current .relation, .card.current .glyph, .card.current .meta, .card.current .lanes, .card.current .foot { color: var(--bc); }
+.node:focus-visible > .row > .card, .node:focus-visible > .row .cbtn { outline: 2px solid var(--ink, var(--bc)); outline-offset: -4px; }
+.body { height: 100%; display: grid; grid-template-rows: 26px 16px 54px 22px; min-width: 0; }
+.dense .body { grid-template-rows: 24px 22px; }
+.line { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; white-space: nowrap; font-size: 12px; }
+.title { padding-right: 22px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ink); flex-shrink: 0; }
+.ttl { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.glyph { color: var(--bcm); flex-shrink: 0; }
+.pill { flex-shrink: 0; border-radius: 4px; padding: 0 4px; font-size: 10px; color: color-mix(in oklab, var(--ink) 60%, var(--bc)); background: color-mix(in oklch, var(--ink) 12%, transparent); }
+.l2 { font-size: 11px; }
+/* Relation slot: 60 % cap is a design choice; it never hides the visible total (the ⑂ N pill). */
+.relation { flex: 0 1 auto; min-width: 0; max-width: 60%; overflow: hidden; text-overflow: ellipsis; color: var(--bc); font-weight: 500; }
+.relation.compact { max-width: 88px; }
+.relation .rd { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: currentColor; margin: 0 3px 1px 0; vertical-align: middle; }
+.relation .off { color: var(--bcm); font-weight: 400; }
+.card.current .relation .off { color: var(--bc); }
+.orphan { color: var(--bcm); font-weight: 400; }
+.meta { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--bcm); }
+.lanes { font-size: 11px; color: var(--bcm); padding-top: 4px; overflow: hidden; min-height: 0; }
+.dense .lanes, .dense .foot { display: none; }
+.foot { color: var(--bcm); }
+/* Callout: compact-rail-card.component.ts:222-228 (rc-callout) and 159-168 (rc-action). */
+.callout { display: flex; align-items: center; gap: 4px; flex: 1 1 0; min-width: 0; height: 22px; padding: 0 4px; border: 1px solid var(--ink); border-radius: 4px; background: color-mix(in oklch, var(--ink) 14%, transparent); color: var(--bc); }
+.callout .msg { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.act { flex-shrink: 0; min-width: 39px; height: 18px; padding: 0 4px; border: 0; border-radius: 3px; font-size: 10px; line-height: 18px; cursor: pointer; }
+.act.allow { background: color-mix(in oklch, var(--state-ink-done) 20%, transparent); }
+.act.deny { background: color-mix(in oklch, var(--state-ink-err) 20%, transparent); }
+.act.open { background: var(--b3); }
+.lanes .callout { margin-top: 2px; }
+.kebab { position: absolute; top: 6px; right: 6px; width: 24px; height: 24px; border: 0; background: none; border-radius: 6px; color: var(--bcm); cursor: pointer; }
+.kebab:hover { background: color-mix(in oklch, var(--bc) 10%, transparent); color: var(--bc); }
+.kebab:focus-visible, .act:focus-visible, .kb:focus-visible { outline: 2px solid var(--ink, var(--bc)); outline-offset: 1px; }
+
+/* ---- 56 px collapsed form (finding 3): every session once, flattened, no folds ---- */
+.rail[data-w='c'] .gutter, .rail[data-w='c'] .child::before, .rail[data-w='c'] .child::after, .rail[data-w='c'] .child > .row::before { display: none; }
+.rail[data-w='c'] .child .row { padding-left: 0; }
+.rail[data-w='c'] .children { margin-top: 6px; }
+.ccell { display: flex; width: 56px; }
+.cbtn { display: flex; height: 56px; width: 32px; align-items: center; justify-content: center; border: 1px solid var(--surface-border); border-radius: 8px; position: relative; cursor: pointer; flex-shrink: 0; }
+.cbtn.current { background: var(--rail-active-fill); border-color: var(--p); }
+.cbtn .dot { width: 8px; height: 8px; }
+.child .cbtn .dot { width: 6px; height: 6px; }
+.child .cbtn::before { content: ''; position: absolute; left: 3px; top: 8px; bottom: 8px; width: 1px; background: var(--surface-border-strong); }
+.kb { width: 24px; height: 56px; border: 0; background: none; border-radius: 6px; color: var(--bcm); cursor: pointer; }
+.kb:hover { background: color-mix(in oklch, var(--bc) 10%, transparent); color: var(--bc); }
+
+footer { flex-shrink: 0; padding: 8px; display: flex; flex-direction: column; gap: 6px; min-height: 120px; }
+.rail[data-w='c'] footer { min-height: 82px; height: 82px; }
+.fbtn { height: 30px; border-radius: 9999px; border: 1px solid var(--surface-border-strong); background: none; font-size: 13px; cursor: pointer; white-space: nowrap; overflow: hidden; }
+.pane { flex: 1; min-width: 0; padding: 16px; color: var(--bcm); font-size: 13px; overflow: auto; }
+.pane h1 { font-size: 15px; color: var(--bc); margin: 0 0 8px; }
+.pane .w { font-variant-numeric: tabular-nums; }
+.pane code { color: var(--bc); }
+
+/* ---- FA-13 row actions menu + confirm (D26) ----
+   Menu: ptah-native-popover panel (native-popover.component.ts:65 surface-3 rounded-xl p-2) holding the
+   card's role=menu w-60 gap-0.5 (canvas-rail-card.component.ts:296-303); items ptahButton ghost sm compact.
+   Confirm: ptah-confirmation-dialog (confirmation-dialog.component.ts:38-89): daisyUI modal, modal-box max-w-sm,
+   ghost Cancel + btn-error confirm. Error tokens: tailwind.config.js ptah-glass :347-348, ptah-glass-light :392-393. */
+:root[data-theme='ptah-glass'] { --er: #ff6b6b; --erc: #2a0505; }
+:root[data-theme='ptah-glass-light'] { --er: #cf3a3a; --erc: #ffffff; }
+.menu { position: fixed; z-index: 20; width: 240px; display: flex; flex-direction: column; gap: 2px; padding: 8px; border-radius: 12px;
+  background: color-mix(in oklch, var(--b3) 86%, var(--b2)); border: 1px solid var(--surface-border-strong); box-shadow: 0 10px 28px rgb(0 0 0 / .28); }
+.menu[hidden] { display: none; }
+.mi { display: flex; align-items: center; height: 32px; padding: 0 12px; border: 0; border-radius: 8px; background: none; text-align: left; font-size: 14px; cursor: pointer; }
+.mi:hover, .mi:focus-visible { background: color-mix(in oklch, var(--bc) 10%, transparent); }
+.mi:focus-visible { outline: 2px solid var(--bc); outline-offset: -2px; }
+.msep { margin: 4px 0; border-top: 1px solid color-mix(in oklch, var(--bc) 10%, transparent); }
+.modal { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; background: rgb(0 0 0 / .4); }
+.modal[hidden] { display: none; }
+.modal-box { width: calc(100% - 2rem); max-width: 24rem; padding: 24px; border-radius: 16px; background: var(--b1); box-shadow: 0 20px 40px rgb(0 0 0 / .35); }
+.modal-box h3 { margin: 0; font-size: 18px; font-weight: 700; }
+.modal-box p { margin: 0; padding: 16px 0; color: var(--bcm); font-size: 14px; line-height: 1.45; }
+.modal-action { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.mbtn { height: 48px; padding: 0 16px; border-radius: 8px; border: 0; font-size: 14px; font-weight: 600; cursor: pointer; background: none; }
+.mbtn.ghost-btn:hover { background: color-mix(in oklch, var(--bc) 10%, transparent); }
+.mbtn.err { background: var(--er); color: var(--erc); }
+.mbtn:focus-visible { outline: 2px solid var(--bc); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<div class="controls" aria-label="Prototype controls">
+  <label>Theme <select id="c-theme"><option value="ptah-glass">ptah-glass (dark)</option><option value="ptah-glass-light">ptah-glass-light</option></select></label>
+  <label>Band <select id="c-band"><option value="xl">xl/lg 384</option><option value="md">md 368</option><option value="sm">sm 352</option><option value="c">collapsed 56</option></select></label>
+  <label>Board <select id="c-board"><option value="">full</option><option value="720">720</option><option value="719">719</option><option value="640">640</option></select></label>
+  <label>Density <select id="c-density"><option value="comfortable">comfortable</option><option value="dense">dense</option></select></label>
+  <label>Sort <select id="c-sort"><option value="recent">Recent</option><option value="manual">Manual</option></select></label>
+  <button id="c-answer" type="button">Simulate: “Reproduce bug” answered</button>
+  <button id="c-close" type="button">Simulate: close “Fix auth refresh”</button>
+  <button id="c-reset" type="button">Reset</button>
+</div>
+<div class="stage" id="stage">
+  <aside class="rail" id="rail" aria-label="Sessions" data-w="xl">
+    <header>
+      <div class="hrow">
+        <strong class="w-label">Sessions</strong>
+        <span class="muted wide-only" style="font-size:12px" id="running-count"></span>
+        <button class="ghost wide-only" type="button" id="sort-btn"></button>
+        <button class="ghost wide-only" type="button" id="dense-btn" aria-label="Dense cards" title="Dense cards">≡</button>
+        <button class="ghost" type="button" id="collapse-btn"></button>
+        <span id="rail-collapse-reason" class="sr-only">The board is too narrow for the expanded rail</span>
+      </div>
+      <div class="hrow chips wide-only" id="chips" aria-label="Jump to session status"></div>
+    </header>
+    <div class="scroll" id="scroll"><div id="groups"></div></div>
+    <footer>
+      <button class="fbtn" type="button" id="f-new"></button>
+      <button class="fbtn" type="button" id="f-prev"></button>
+    </footer>
+  </aside>
+  <main class="pane"><h1 id="pane-title"></h1>
+    <p>Pane width: <span class="w" id="pane-w"></span> px · Rail width: <span class="w" id="rail-w"></span> px · <span id="mode"></span></p>
+    <p>Keys on a session row: ↑ ↓ Home End move between sessions of every status group; → / ← open, enter or close a family; Enter selects;
+      Tab goes from the focused row to that row's own actions, then on to the next control outside the list (Shift+Tab reverses, Esc returns to the row);
+      Alt+Shift+↑/↓ moves in Manual sort.</p>
+    <p id="live" role="status" aria-live="polite"></p></main>
+</div>
+<div class="menu" id="row-menu" role="menu" aria-label="Session actions" hidden></div>
+<div class="modal" id="confirm" hidden>
+  <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-msg">
+    <h3 id="confirm-title"></h3><p id="confirm-msg"></p>
+    <div class="modal-action"><button class="mbtn ghost-btn" type="button" id="confirm-cancel">Keep Open</button><button class="mbtn err" type="button" id="confirm-ok">Close</button></div>
+  </div>
+</div>
+<script>
+const RANK = { needs: 1, error: 1, running: 2, background: 3, idle: 4, done: 5 };
+const LABEL = { needs: 'Needs input', error: 'Error', running: 'Running', background: 'Background', idle: 'Idle', done: 'Done' };
+const SHORT = { needs: 'need', error: 'err', running: 'run', background: 'bg', idle: 'idle', done: 'done' };
+const INK = { needs: 'var(--state-ink-need)', error: 'var(--state-ink-err)', running: 'var(--state-ink-run)', background: 'var(--ink-background)', idle: 'var(--state-ink-idle)', done: 'var(--state-ink-done)' };
+const GROUPS = [
+  { key: 'running', label: 'Running' }, { key: 'background', label: 'Background work' },
+  { key: 'waiting', label: 'Waiting / Needs input / Error / Idle' }, { key: 'finished', label: 'Finished' },
+];
+const groupOf = (s) => (s === 'running' ? 'running' : s === 'background' ? 'background' : s === 'done' ? 'finished' : 'waiting');
+const q = new URLSearchParams(location.search);
+const SCENE = q.get('scene') || 'default';
+const BASE = () => [
+  { id: 'orch', title: 'Orchestrator: session rail tree', state: 'done', act: 9, branch: 'feat/session-rail-tree', model: 'opus', el: '42m', task: 'TASK_2026_2449', off: 1 },
+  { id: 'des', parent: 'orch', title: 'Design lane: tree row spec', state: 'running', act: 10, branch: 'feat/session-rail-tree', model: 'opus', el: '6m' },
+  { id: 'arc', parent: 'orch', title: 'Architecture lane: tree builder', state: 'running', act: 8, branch: 'feat/session-rail-tree', model: 'opus', el: '4m' },
+  { id: 'tst', parent: 'orch', title: 'Tests: grouping util specs', state: 'done', act: 5, branch: 'feat/session-rail-tree', model: 'sonnet', el: '12m' },
+  { id: 'rev', parent: 'orch', title: 'Review: keyboard util', state: 'done', act: 4, branch: 'feat/session-rail-tree', model: 'sonnet', el: '9m' },
+  { id: 'mig', orphanOf: 'Release prep 2026.12', title: 'Migrate state inks to tokens', state: 'running', act: 7, branch: 'fix/state-inks', model: 'codex', el: '18m' },
+  { id: 'idx', title: 'Rebuild code index', state: 'background', act: 6, branch: 'main', model: 'haiku', el: '3m' },
+  { id: 'auth', title: 'Fix auth refresh loop', state: 'running', act: 3, branch: 'fix/auth-refresh', model: 'opus', el: '25m' },
+  { id: 'rep', parent: 'auth', title: 'Reproduce bug', state: 'needs', act: 2, branch: 'fix/auth-refresh', model: 'sonnet', el: '8m', req: { kind: 'permission', text: 'Bash: npm run test -- auth' } },
+  { id: 'pat', parent: 'auth', title: 'Patch token store', state: 'running', act: 3, branch: 'fix/auth-refresh', model: 'sonnet', el: '5m' },
+  { id: 'scr', title: 'Scratch notes', state: 'idle', act: 1, branch: '', model: '', el: '2h' },
+  { id: 'doc', title: 'Docs sweep', state: 'done', act: 0.5, branch: 'docs/sweep', model: 'haiku', el: '1h' },
+];
+// 352 px mixed-state case (finding 5): parent and child both carry a permission callout.
+const DENSE352 = () => [
+  { id: 'auth', title: 'Fix auth refresh loop', state: 'needs', act: 9, branch: 'fix/auth-refresh', model: 'opus', el: '25m', off: 2, req: { kind: 'permission', text: 'Edit: src/auth/token-store.ts' } },
+  { id: 'rep', parent: 'auth', title: 'Reproduce bug', state: 'needs', act: 8, branch: 'fix/auth-refresh', model: 'sonnet', el: '8m', req: { kind: 'permission', text: 'Bash: npm run test -- auth' } },
+  { id: 'chk', parent: 'auth', title: 'Lint auth module', state: 'error', act: 7, branch: 'fix/auth-refresh', model: 'haiku', el: '2m' },
+  { id: 'pat', parent: 'auth', title: 'Patch token store', state: 'running', act: 6, branch: 'fix/auth-refresh', model: 'sonnet', el: '5m', req: { kind: 'permission', text: 'Write: src/auth/store.ts' } },
+  { id: 'typ', parent: 'auth', title: 'Type-check', state: 'done', act: 4, branch: 'fix/auth-refresh', model: 'haiku', el: '1m' },
+  { id: 'mig', orphanOf: 'Release prep 2026.12', title: 'Migrate state inks to tokens', state: 'needs', act: 5, branch: 'fix/state-inks', model: 'codex', el: '18m', req: { kind: 'question', text: 'Keep the old ink names as aliases?' } },
+  { id: 'doc', title: 'Docs sweep', state: 'running', act: 3, branch: 'docs/sweep', model: 'haiku', el: '1h' },
+];
+const INITIAL = SCENE === 'dense352' ? DENSE352 : BASE;
+let tiles = INITIAL();
+let ui;
+function resetUi() {
+  ui = { collapsed: new Set(SCENE === 'dense352' ? [] : ['auth']), groupClosed: new Set(), current: SCENE === 'dense352' ? 'pat' : 'des', focus: SCENE === 'dense352' ? 'pat' : 'des',
+    density: 'comfortable', sort: 'recent', band: 'xl', board: '', order: tiles.map((t) => t.id), focusAfter: null, known: new Set(tiles.map((t) => t.id)) };
+}
+resetUi();
+
+/* Pure O(n) build: one index pass, one bucket pass, one sort per sibling list (no per-root filter, no indexOf). */
+function buildModel() {
+  const byId = new Map(); tiles.forEach((t) => byId.set(t.id, t));
+  const pos = new Map(); ui.order.forEach((id, i) => pos.set(id, i));
+  const kids = new Map(); const roots = [];
+  for (const t of tiles) {
+    if (t.parent && byId.has(t.parent) && !byId.get(t.parent).parent) { if (!kids.has(t.parent)) kids.set(t.parent, []); kids.get(t.parent).push(t); }
+    else roots.push(t);
+  }
+  const score = (t) => (t.state === 'running' ? Infinity : t.act);
+  const tie = (a, b) => (pos.get(a.id) ?? 0) - (pos.get(b.id) ?? 0);
+  const order = (a, b) => (ui.sort === 'recent' ? (score(b) - score(a)) || tie(a, b) : tie(a, b));
+  const trees = roots.map((r) => {
+    const children = (kids.get(r.id) || []).sort(order);
+    let top = r; let recency = score(r);
+    for (const c of children) { if (RANK[c.state] < RANK[top.state]) top = c; recency = Math.max(recency, score(c)); }
+    return { root: r, children, group: groupOf(top.state), recency };
+  });
+  trees.sort((a, b) => (ui.sort === 'recent' ? (b.recency - a.recency) || tie(a.root, b.root) : tie(a.root, b.root)));
+  const buckets = new Map(GROUPS.map((g) => [g.key, []]));
+  trees.forEach((t) => buckets.get(t.group).push(t));
+  return GROUPS.map((g) => ({ ...g, trees: buckets.get(g.key) })).filter((g) => g.trees.length);
+}
+function rollup(children) {
+  const n = { needs: 0, error: 0, running: 0, background: 0, idle: 0, done: 0 };
+  children.forEach((c) => n[c.state]++);
+  return ['needs', 'error', 'running', 'background', 'idle', 'done'].filter((s) => n[s]).map((s) => [s, n[s]]);
+}
+const word = (s, n) => (s === 'needs' ? 'need input' : s === 'error' ? (n === 1 ? 'error' : 'errors') : s);
+const rollupWords = (r) => r.map(([s, n]) => `${n} ${word(s, n)}`);
+/* A child counts once if it needs input, errored, or has a matched needs-you request (even while running). */
+const attentionCount = (children) => children.filter((c) => c.state === 'needs' || c.state === 'error' || c.req).length;
+const total = (t, children) => children.length + (t.off || 0);
+
+function calloutHTML(t) {
+  const r = t.req; if (!r) return '';
+  const acts = r.kind === 'permission'
+    ? `<button class="act allow" type="button" data-act tabindex="-1" aria-label="Allow ${r.text}">Allow</button><button class="act deny" type="button" data-act tabindex="-1" aria-label="Deny ${r.text}">Deny</button><button class="act open" type="button" data-act tabindex="-1" aria-label="Open ${t.title}">Open</button>`
+    : `<button class="act open" type="button" data-act tabindex="-1" aria-label="Answer ${r.text}">Answer</button>`;
+  return `<div class="callout" role="group" aria-label="${r.kind} request"><span class="msg" title="${r.text}">${r.text}</span>${acts}</div>`;
+}
+function relationHTML(t, children, compact) {
+  if (children.length) {
+    const r = rollup(children); const full = rollupWords(r).join(' · ') + (t.off ? ` · +${t.off} off board` : '');
+    if (compact) {
+      const [s, n] = r[0]; const rest = children.length - n;
+      return `<span class="relation compact" title="${full}" data-relation><span class="s-${s}"><span class="rd"></span></span>${n} ${SHORT[s]}${rest ? ` +${rest}` : ''}</span>`;
+    }
+    return `<span class="relation" title="${full}" data-relation>${r.map(([s, n], i) => `<span class="s-${s}"><span class="rd"></span></span>${n} ${word(s, n)}${i < r.length - 1 ? ' · ' : ''}`).join('')}${t.off ? `<span class="off"> · +${t.off} off board</span>` : ''}</span>`;
+  }
+  if (t.orphanOf) return `<span class="relation orphan ${compact ? 'compact' : ''}" title="Child of ${t.orphanOf}" data-relation>↳ ${compact ? '' : 'parent: '}${t.orphanOf}</span>`;
+  return '';
+}
+function cardHTML(t, children) {
+  const dense = ui.density === 'dense';
+  const meta = `${t.branch || '—'} · ${t.model || '—'} · ${t.el}`;
+  const rel = relationHTML(t, children, dense && !!t.req);
+  const sep = rel ? '<span class="muted" aria-hidden="true">·</span>' : '';
+  const n = total(t, children);
+  const pill = n ? `<span class="pill" title="${n} child session${n === 1 ? '' : 's'}" data-total>⑂ ${n}</span>` : '';
+  const line2 = dense ? (t.req ? rel + calloutHTML(t) : rel + sep + `<span class="meta">${t.task || 'TASK_2026_2449'} · 2 agents · 41%</span>`) : rel + sep + `<span class="meta">${meta}</span>`;
+  return `<div class="card ${ui.current === t.id ? 'current' : ''}" data-state="${t.state}" data-rail-card data-tab-id="${t.id}" style="height:${dense ? 56 : 128}px">
+    <div class="body">
+      <div class="line title"><span class="dot"></span>${t.orphanOf ? '<span class="glyph" aria-hidden="true">↳</span>' : ''}<span class="ttl" title="${t.title}">${t.title}</span>${pill}<span class="pill">${LABEL[t.state]}</span></div>
+      <div class="line l2">${line2}</div>
+      <div class="lanes">${t.req ? calloutHTML(t) : t.state === 'running' ? 'codex lane · running · 3/7 todos' : 'No lanes'}</div>
+      <div class="line foot">${t.task || 'TASK_2026_2449'} · 2 agents · 41% · +120 −18</div>
+    </div>
+    <button class="kebab" type="button" data-act tabindex="-1" aria-label="Session actions for ${t.title}" title="Session actions">⋮</button>
+  </div>`;
+}
+function collapsedHTML(t) {
+  const attn = t.req || t.state === 'needs';
+  return `<div class="ccell"><div class="cbtn ${ui.current === t.id ? 'current' : ''}" data-rail-card data-tab-id="${t.id}" title="${t.title}, ${LABEL[t.state]}" style="--ink:${attn ? 'var(--state-ink-need)' : INK[t.state]}"><span class="dot" style="background:var(--ink)"></span></div><button class="kb" type="button" data-act tabindex="-1" aria-label="Session actions for ${t.title}" title="Session actions">⋮</button></div>`;
+}
+/* Accessible name keeps selectName's information (compact-rail-card.component.ts:490-493); current state goes to aria-current. */
+function nameOf(t, children, hiddenAttn) {
+  let s = `${t.title}, ${LABEL[t.state]}`;
+  if (t.orphanOf) s += `, parent: ${t.orphanOf}`;
+  const n = children ? total(t, children) : 0;
+  if (n) s += `, ${n} child session${n === 1 ? '' : 's'}${children.length ? ': ' + rollupWords(rollup(children)).join(', ') : ''}${t.off && children.length ? `, ${t.off} not on the board` : ''}`;
+  if (hiddenAttn) s += `, ${hiddenAttn} ${hiddenAttn === 1 ? 'child needs' : 'children need'} input`;
+  if (t.branch) s += `, branch ${t.branch}`;
+  if (t.task) s += `, task ${t.task}`;
+  if (t.req && t.req.kind === 'permission') s += ', asks permission';
+  return s;
+}
+const narrow = () => ui.band === 'c';
+let visible = [];
+let model = [];
+function render() {
+  const first = capture();
+  model = buildModel();
+  const c = narrow();
+  visible = [];
+  const groupsHTML = model.map((g) => {
+    const open = c || !ui.groupClosed.has(g.key);
+    const count = g.trees.reduce((n, tr) => n + 1 + tr.children.length, 0);
+    const gAttn = g.trees.reduce((n, tr) => n + [tr.root, ...tr.children].filter((t) => t.req).length, 0);
+    const rows = g.trees.map((tr, ri) => {
+      const r = tr.root; const has = tr.children.length > 0; const exp = c || !ui.collapsed.has(r.id);
+      if (open) visible.push(r.id);
+      const hiddenAttn = has && !exp ? attentionCount(tr.children) : 0;
+      const kidsHTML = tr.children.map((k, ci) => {
+        if (open && exp) visible.push(k.id);
+        return `<li class="node child" role="treeitem" aria-level="2" aria-setsize="${tr.children.length}" aria-posinset="${ci + 1}" ${ui.current === k.id ? 'aria-current="true"' : ''} tabindex="-1" data-node="${k.id}" data-parent="${r.id}" aria-label="${nameOf(k)}" aria-describedby="desc-${k.id}"><span id="desc-${k.id}" hidden>Child of ${r.title}</span><div class="row" data-rail-row="${k.id}">${c ? collapsedHTML(k) : cardHTML(k, [])}</div></li>`;
+      }).join('');
+      const gutter = `<div class="gutter">${has ? `<span class="twisty" data-twisty="${r.id}" aria-hidden="true" title="${exp ? 'Collapse' : 'Expand'} child sessions">${exp ? '⌄' : '›'}</span>` : ''}${hiddenAttn ? `<span class="attn" aria-hidden="true" title="${hiddenAttn} ${hiddenAttn === 1 ? 'child needs' : 'children need'} input">●${hiddenAttn}</span>` : ''}</div>`;
+      return `<li class="node" role="treeitem" aria-level="1" aria-setsize="${g.trees.length}" aria-posinset="${ri + 1}" ${has ? `aria-expanded="${exp}"` : ''} ${ui.current === r.id ? 'aria-current="true"' : ''} tabindex="-1" data-node="${r.id}" data-rail-tree="${r.id}" aria-label="${nameOf(r, tr.children, hiddenAttn)}">
+        <div class="row" data-rail-row="${r.id}">${c ? collapsedHTML(r) : gutter + cardHTML(r, tr.children)}</div>
+        ${has ? `<ul class="children" role="group" data-rail-children ${exp ? '' : 'hidden'}>${kidsHTML}</ul>` : ''}</li>`;
+    }).join('');
+    const head = c ? '' : `<h2 class="ghead"><button type="button" data-rail-group-toggle="${g.key}" aria-controls="rail-${g.key}-tree" aria-expanded="${open}">
+        <span aria-hidden="true">${open ? '⌄' : '›'}</span><span class="label" id="rail-${g.key}-label">${g.label}</span>
+        ${!open && gAttn ? `<span class="gattn" title="${gAttn} need input"><span aria-hidden="true">● ${gAttn}</span><span class="sr-only">, ${gAttn} need input</span></span>` : ''}
+        <span class="muted">${count}</span></button></h2>`;
+    const named = c ? `aria-label="${g.label}"` : `aria-labelledby="rail-${g.key}-label"`;
+    return `<section class="group" data-rail-group="${g.key}">${head}<ul class="list" id="rail-${g.key}-tree" role="tree" ${named} ${open ? '' : 'hidden'}>${rows}</ul></section>`;
+  }).join('');
+  document.getElementById('groups').innerHTML = groupsHTML;
+  // One roving stop across every tree: keep it on a visible row (next visible after the old one, else previous).
+  if (!visible.includes(ui.focus)) ui.focus = nearestVisible(ui.focus);
+  const stop = ui.focus && document.querySelector(`[data-node="${ui.focus}"]`);
+  if (stop) stop.tabIndex = 0;
+  if (stop) setActions(ui.focus, 0);
+  chrome();
+  play(first);
+  const f = ui.focusAfter; ui.focusAfter = null;
+  if (f) {
+    const el = f.header ? document.querySelector(`[data-rail-group-toggle="${f.header}"]`) : document.querySelector(`[data-node="${f.row}"]`);
+    if (el) { el.focus({ preventScroll: true }); if (!f.header) (el.querySelector('.row') || el).scrollIntoView({ block: 'nearest' }); }
+  }
+}
+let lastVisible = [];
+function nearestVisible(id) {
+  const i = lastVisible.indexOf(id);
+  if (i >= 0) { for (let k = i + 1; k < lastVisible.length; k++) if (visible.includes(lastVisible[k])) return lastVisible[k]; for (let k = i - 1; k >= 0; k--) if (visible.includes(lastVisible[k])) return lastVisible[k]; }
+  return visible[0] || null;
+}
+function chrome() {
+  lastVisible = visible.slice();
+  const c = narrow();
+  const counts = {}; tiles.forEach((t) => counts[t.state] = (counts[t.state] || 0) + 1);
+  document.getElementById('running-count').textContent = `${counts.running || 0} / 9 running`;
+  document.getElementById('chips').innerHTML = ['needs', 'error', 'running', 'background', 'done', 'idle'].filter((s) => counts[s]).map((s) => `<button class="ghost s-${s}" type="button" data-jump="${s}" aria-label="${counts[s]} ${LABEL[s].toLowerCase()}, jump to the next session"><span class="chip-dot"></span><span style="color:var(--bc)">${LABEL[s]} </span>&nbsp;<span>${counts[s]}</span></button>`).join('');
+  document.getElementById('sort-btn').textContent = ui.sort === 'recent' ? 'Recent' : 'Manual';
+  const rail = document.getElementById('rail'); rail.dataset.w = ui.band; rail.classList.toggle('dense', ui.density === 'dense');
+  rail.querySelectorAll('.wide-only, .w-label').forEach((el) => el.style.display = c ? 'none' : '');
+  const auto = ui.board && Number(ui.board) < 720;
+  const cb = document.getElementById('collapse-btn');
+  cb.textContent = c ? '›' : '‹'; cb.setAttribute('aria-label', c ? 'Expand rail' : 'Collapse rail'); cb.setAttribute('aria-expanded', String(!c));
+  if (auto) { cb.setAttribute('aria-disabled', 'true'); cb.setAttribute('aria-describedby', 'rail-collapse-reason'); cb.title = 'The board is too narrow for the expanded rail'; }
+  else { cb.removeAttribute('aria-disabled'); cb.removeAttribute('aria-describedby'); cb.removeAttribute('title'); }
+  const fn = document.getElementById('f-new'), fp = document.getElementById('f-prev');
+  fn.textContent = c ? '+' : 'New session'; fp.textContent = c ? '⟲' : '⟲ Previous sessions';
+  [[fn, 'New session'], [fp, 'Previous sessions']].forEach(([b, l]) => { if (c) { b.setAttribute('aria-label', l); b.title = l; } else { b.removeAttribute('aria-label'); b.removeAttribute('title'); } });
+  const stage = document.getElementById('stage');
+  if (ui.board) { stage.style.width = ui.board + 'px'; stage.dataset.board = ui.board; } else { stage.style.width = ''; delete stage.dataset.board; }
+  const cur = tiles.find((t) => t.id === ui.current);
+  document.getElementById('pane-title').textContent = cur ? cur.title : 'No session';
+  document.getElementById('rail-w').textContent = Math.round(rail.getBoundingClientRect().width);
+  document.getElementById('pane-w').textContent = Math.round(document.querySelector('.pane').getBoundingClientRect().width);
+  document.getElementById('mode').textContent = auto ? 'auto-collapsed (board < 720)' : c ? 'collapsed by user' : 'expanded';
+}
+
+/* ---- FLIP (finding 7): one carried block per root id; wrapper includes gutter, guides and children ---- */
+const reduced = () => q.get('reduced') === '1' || matchMedia('(prefers-reduced-motion: reduce)').matches;
+let prevGroup = new Map();
+function capture() {
+  const snap = new Map();
+  document.querySelectorAll('[data-rail-tree]').forEach((el) => { if (el.getClientRects().length) snap.set('tree:' + el.dataset.railTree, el.getBoundingClientRect().top); });
+  document.querySelectorAll('[data-rail-row]').forEach((el) => { if (el.getClientRects().length) snap.set('row:' + el.dataset.railRow, el.getBoundingClientRect().top); });
+  document.querySelectorAll('[data-rail-group]').forEach((g) => { const h = g.querySelector(':scope > h2'); if (h) snap.set('group:' + g.dataset.railGroup, h.getBoundingClientRect().top); });
+  return { snap, shown: new Set(lastVisible), groups: new Map(prevGroup) };
+}
+function play(first) {
+  const nowGroup = new Map(); model.forEach((g) => g.trees.forEach((tr) => nowGroup.set(tr.root.id, g.key)));
+  prevGroup = nowGroup;
+  if (!first.snap.size) { visible.forEach((id) => ui.known.add(id)); return; }
+  const red = reduced();
+  const moves = [];
+  document.querySelectorAll('[data-rail-tree]').forEach((el) => {
+    const id = el.dataset.railTree; const before = first.snap.get('tree:' + id); if (before === undefined || !el.getClientRects().length) return;
+    moves.push({ el, id, delta: before - el.getBoundingClientRect().top, regroup: first.groups.get(id) && first.groups.get(id) !== nowGroup.get(id) });
+  });
+  const blockMoves = moves.filter((m) => Math.abs(m.delta) >= 1);
+  const carried = blockMoves.find((m) => m.regroup) || blockMoves.reduce((a, m) => (!a || Math.abs(m.delta) > Math.abs(a.delta) ? m : a), null);
+  const movedTrees = new Set(blockMoves.map((m) => m.id));
+  if (!red) {
+    for (const m of blockMoves) {
+      const isCarried = m === carried;
+      const dur = isCarried ? Math.min(1000, Math.max(700, 750 + Math.abs(m.delta) * 0.3)) : 600;
+      m.el.style.zIndex = isCarried ? '1' : '';
+      m.el.animate([{ transform: `translateY(${m.delta}px)` }, { transform: 'none' }], { duration: dur, delay: isCarried ? 0 : 80, fill: isCarried ? 'none' : 'backwards', easing: isCarried ? 'linear' : 'cubic-bezier(0.45, 0, 0.55, 1)' })
+        .onfinish = () => { m.el.style.zIndex = ''; };
+    }
+    // Child rows move on their own only when their block did not move (sibling swap, geometry).
+    document.querySelectorAll('.child [data-rail-row]').forEach((el) => {
+      const id = el.dataset.railRow; const parent = el.closest('[data-rail-tree]').dataset.railTree;
+      const before = first.snap.get('row:' + id); if (before === undefined || movedTrees.has(parent) || !el.getClientRects().length) return;
+      const d = before - el.getBoundingClientRect().top;
+      if (Math.abs(d) >= 1) el.animate([{ transform: `translateY(${d}px)` }, { transform: 'none' }], { duration: 600, delay: 80, fill: 'backwards', easing: 'cubic-bezier(0.45, 0, 0.55, 1)' });
+    });
+    document.querySelectorAll('[data-rail-group]').forEach((g) => {
+      const h = g.querySelector(':scope > h2'); const before = h && first.snap.get('group:' + g.dataset.railGroup); if (before === undefined || before === null) return;
+      const d = before - h.getBoundingClientRect().top;
+      if (Math.abs(d) >= 1) h.animate([{ transform: `translateY(${d}px)` }, { transform: 'none' }], { duration: 600, delay: 80, fill: 'backwards', easing: 'cubic-bezier(0.45, 0, 0.55, 1)' });
+    });
+  }
+  // Inserted (never seen) rows fade; revealed rows (expand, group open, jump) appear instantly under reduced motion.
+  for (const id of visible) {
+    const row = document.querySelector(`[data-rail-row="${id}"]`); if (!row || first.shown.has(id)) continue;
+    const inserted = !ui.known.has(id);
+    if (inserted) row.animate([{ opacity: 0 }, { opacity: 1 }], { duration: red ? 120 : 400 });
+    else if (!red) row.animate([{ opacity: 0, transform: 'translateY(-4px)' }, { opacity: 1, transform: 'none' }], { duration: 400, easing: 'cubic-bezier(0.2, 0, 0.2, 1)' });
+    ui.known.add(id);
+  }
+}
+
+/* ---- interaction ---- */
+const announce = (m) => { const l = document.getElementById('live'); l.textContent = ''; setTimeout(() => (l.textContent = m), 30); };
+const byId = (id) => tiles.find((t) => t.id === id);
+function setActions(id, v) { const row = document.querySelector(`[data-rail-row="${id}"]`); if (row) row.querySelectorAll('[data-act]').forEach((b) => (b.tabIndex = v)); }
+function focusRowEl(id) {
+  document.querySelectorAll('[role="treeitem"][tabindex="0"]').forEach((el) => { el.tabIndex = -1; setActions(el.dataset.node, -1); });
+  const el = document.querySelector(`[data-node="${id}"]`); if (!el) return;
+  ui.focus = id; el.tabIndex = 0; setActions(id, 0); el.focus({ preventScroll: true }); (el.querySelector('.row') || el).scrollIntoView({ block: 'nearest' });
+}
+function rootOf(id) { const t = byId(id); return t && t.parent && byId(t.parent) ? t.parent : id; }
+function treeGroupOf(id) { const root = rootOf(id); for (const g of model) if (g.trees.some((tr) => tr.root.id === root)) return g; return null; }
+function reveal(id) {
+  const g = treeGroupOf(id); const parts = [];
+  if (g && ui.groupClosed.has(g.key)) { ui.groupClosed.delete(g.key); parts.push(g.label); }
+  const root = rootOf(id); if (root !== id && ui.collapsed.has(root)) { ui.collapsed.delete(root); parts.push(byId(root).title); }
+  return parts;
+}
+function select(id) {
+  const opened = reveal(id);
+  ui.current = id; ui.focus = id; ui.focusAfter = { row: id }; render();
+  if (opened.length) announce(`${byId(id).title} shown: opened ${opened.join(' and ')}`);
+}
+const groups = document.getElementById('groups');
+groups.addEventListener('click', (e) => {
+  const gt = e.target.closest('[data-rail-group-toggle]');
+  if (gt) { const k = gt.dataset.railGroupToggle; ui.groupClosed.has(k) ? ui.groupClosed.delete(k) : ui.groupClosed.add(k); ui.focusAfter = { header: k }; render(); return; }
+  const tw = e.target.closest('[data-twisty]');
+  if (tw) { const id = tw.dataset.twisty; ui.collapsed.has(id) ? ui.collapsed.delete(id) : ui.collapsed.add(id); ui.focus = id; ui.focusAfter = { row: id }; render(); return; }
+  const act = e.target.closest('[data-act]');
+  if (act) {
+    e.stopPropagation();
+    const id = act.closest('[data-node]').dataset.node; const t = byId(id);
+    if (act.classList.contains('kebab') || act.classList.contains('kb')) { openMenu(id, act); return; }
+    if (act.classList.contains('allow') || act.classList.contains('deny')) { delete t.req; if (t.state === 'needs') t.state = 'running'; ui.focusAfter = { row: id }; render(); announce(`${act.textContent} sent for ${t.title}`); }
+    else announce(`${act.getAttribute('aria-label')} (not modelled in the prototype)`);
+    return;
+  }
+  const node = e.target.closest('[data-node]');
+  if (node) select(node.dataset.node);
+});
+groups.addEventListener('keydown', (e) => {
+  const gt = e.target.closest('[data-rail-group-toggle]');
+  if (gt) {
+    if (e.key === 'ArrowDown' && gt.getAttribute('aria-expanded') === 'true') {
+      const firstRow = document.querySelector(`#rail-${gt.dataset.railGroupToggle}-tree > [role="treeitem"]`);
+      if (firstRow) { e.preventDefault(); focusRowEl(firstRow.dataset.node); }
+    }
+    return;
+  }
+  const act = e.target.closest('[data-act]');
+  if (act) {
+    // D17: Tab / Shift+Tab are native (row -> its own actions -> next chrome control); Escape returns to the row.
+    if (e.key === 'Escape') { e.preventDefault(); focusRowEl(act.closest('[data-node]').dataset.node); }
+    return;
+  }
+  const node = e.target.closest('[role="treeitem"]'); if (!node || e.target !== node) return;
+  const id = node.dataset.node; const t = byId(id);
+  const i = visible.indexOf(id);
+  const isParent = node.hasAttribute('aria-expanded'); const exp = node.getAttribute('aria-expanded') === 'true';
+  let handled = true;
+  if (e.altKey && e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { move(id, e.key === 'ArrowUp' ? -1 : 1); e.preventDefault(); return; }
+  switch (e.key) {
+    case 'ArrowDown': focusRowEl(visible[Math.min(visible.length - 1, i + 1)]); break;
+    case 'ArrowUp': focusRowEl(visible[Math.max(0, i - 1)]); break;
+    case 'Home': focusRowEl(visible[0]); break;
+    case 'End': focusRowEl(visible[visible.length - 1]); break;
+    case 'ArrowRight':
+      if (isParent && !exp && !narrow()) { ui.collapsed.delete(id); ui.focus = id; ui.focusAfter = { row: id }; render(); announce(`${t.title} expanded`); }
+      else if (isParent && exp) focusRowEl(visible[i + 1]);
+      break;
+    case 'ArrowLeft':
+      if (isParent && exp && !narrow()) { ui.collapsed.add(id); ui.focus = id; ui.focusAfter = { row: id }; render(); announce(`${t.title} collapsed`); }
+      else if (node.dataset.parent) focusRowEl(node.dataset.parent);
+      break;
+    case 'Enter': case ' ': select(id); break;
+    default: handled = false;
+  }
+  if (handled) e.preventDefault();
+});
+function move(id, dir) {
+  if (ui.sort !== 'manual') { announce('Switch to Manual sort to move sessions.'); return; }
+  const t = byId(id); const parentId = t.parent && byId(t.parent) ? t.parent : null;
+  let sibs;
+  if (parentId) sibs = model.flatMap((g) => g.trees).find((tr) => tr.root.id === parentId).children.map((c) => c.id);
+  else sibs = treeGroupOf(id).trees.map((tr) => tr.root.id);
+  const k = sibs.indexOf(id); const other = sibs[k + dir];
+  if (!other) { announce('This session cannot move in that direction.'); return; }
+  const a = ui.order.indexOf(id), b = ui.order.indexOf(other); [ui.order[a], ui.order[b]] = [ui.order[b], ui.order[a]];
+  ui.focus = id; ui.focusAfter = { row: id }; render();
+  announce(`${t.title} moved ${dir < 0 ? 'above' : 'below'} ${byId(other).title}`);
+}
+document.getElementById('chips').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-jump]'); if (!b) return;
+  const all = buildModel().flatMap((g) => g.trees.flatMap((tr) => [tr.root, ...tr.children]));
+  const matches = all.filter((t) => t.state === b.dataset.jump); const k = matches.findIndex((t) => t.id === ui.current);
+  select(matches[(k + 1) % matches.length].id);
+});
+document.getElementById('sort-btn').onclick = () => { ui.sort = ui.sort === 'recent' ? 'manual' : 'recent'; render(); };
+document.getElementById('dense-btn').onclick = () => { ui.density = ui.density === 'dense' ? 'comfortable' : 'dense'; render(); };
+document.getElementById('collapse-btn').onclick = () => { if (ui.board && Number(ui.board) < 720) return; ui.band = narrow() ? (ui.prevBand || 'xl') : (ui.prevBand = ui.band, 'c'); render(); };
+const bind = (id, fn) => document.getElementById(id).addEventListener('change', (e) => { fn(e.target); render(); });
+bind('c-theme', (el) => (document.documentElement.dataset.theme = el.value));
+bind('c-band', (el) => (ui.band = el.value));
+bind('c-board', (el) => applyBoard(el.value));
+bind('c-density', (el) => (ui.density = el.value));
+bind('c-sort', (el) => (ui.sort = el.value));
+/* D16: below 720 px the rail is forced to 56 px; 720-1119 is the sm band (352). Folds are kept in memory. */
+function applyBoard(v) { ui.board = v; if (!v) { ui.band = ui.prevBand || 'xl'; return; } ui.prevBand = ui.prevBand || ui.band; ui.band = Number(v) < 720 ? 'c' : 'sm'; }
+function answer() { const t = byId('rep'); t.state = 'running'; t.act = 11; delete t.req; ui.focusAfter = null; render(); announce('Fix auth refresh loop moved to Running'); }
+function closeParent() {
+  const gone = byId('auth'); if (!gone) return;
+  tiles = tiles.filter((t) => t.id !== 'auth').map((t) => (t.parent === 'auth' ? { ...t, parent: undefined, orphanOf: gone.title } : t));
+  if (ui.current === 'auth') ui.current = 'pat'; render();
+}
+/* ---- FA-13 Clear finished (D25, D26): kebab menu item + global confirm ---- */
+const menuEl = document.getElementById('row-menu'); const confirmEl = document.getElementById('confirm');
+// Finished = done / stopped / handed off (the prototype models only 'done'); never live, waiting or with a request.
+const finishedKids = (id) => { const p = byId(id); return p && !p.parent ? tiles.filter((k) => k.parent === id && k.state === 'done' && !k.req) : []; };
+const kebabOf = (id) => document.querySelector(`[data-rail-row="${id}"] .kebab, [data-rail-row="${id}"] .kb`);
+let menuFor = null; let confirmFor = null;
+function openMenu(id, trigger) {
+  const t = byId(id); const n = finishedKids(id).length; const running = t.state === 'running';
+  menuFor = id; trigger.setAttribute('aria-haspopup', 'menu'); trigger.setAttribute('aria-expanded', 'true');
+  menuEl.innerHTML = `<button class="mi" type="button" role="menuitem" tabindex="-1" data-mi="beside">Open beside</button>
+    <button class="mi" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" data-mi="rename">Rename</button>
+    <div class="msep" role="separator"></div>
+    <button class="mi" type="button" role="menuitem" tabindex="-1" data-mi="view">Switch to compact view</button>
+    ${running ? '<button class="mi" type="button" role="menuitem" tabindex="-1" data-mi="stop">Stop session</button>' : ''}
+    <div class="msep" role="separator"></div>
+    ${n ? `<button class="mi" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" data-mi="clear" data-action="clear-finished" title="Close the ${n} finished child session${n === 1 ? '' : 's'} of this session">Clear finished (${n})</button>` : ''}
+    <button class="mi" type="button" role="menuitem" tabindex="-1" data-mi="close">Close session</button>`;
+  menuEl.hidden = false;
+  const r = trigger.getBoundingClientRect();
+  menuEl.style.top = `${Math.min(r.bottom + 4, innerHeight - menuEl.offsetHeight - 8)}px`;
+  menuEl.style.left = `${Math.max(8, r.right - menuEl.offsetWidth)}px`;
+  menuEl.querySelector('.mi').focus();
+}
+function closeMenu(refocus) {
+  if (menuFor === null) return; const id = menuFor; menuFor = null; menuEl.hidden = true;
+  const k = kebabOf(id); if (k) k.setAttribute('aria-expanded', 'false');
+  if (refocus) { focusRowEl(id); const k2 = kebabOf(id); if (k2) k2.focus(); }
+  return id;
+}
+menuEl.addEventListener('keydown', (e) => {
+  const items = [...menuEl.querySelectorAll('.mi')]; const i = items.indexOf(document.activeElement);
+  if (e.key === 'ArrowDown') { e.preventDefault(); items[(i + 1) % items.length].focus(); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
+  else if (e.key === 'Home') { e.preventDefault(); items[0].focus(); }
+  else if (e.key === 'End') { e.preventDefault(); items[items.length - 1].focus(); }
+  else if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); closeMenu(true); }
+});
+menuEl.addEventListener('click', (e) => {
+  const mi = e.target.closest('.mi'); if (!mi) return;
+  const id = menuFor;
+  if (mi.dataset.mi === 'clear') { closeMenu(false); openConfirm(id); return; }
+  closeMenu(true); announce(`${mi.textContent.trim()} (not modelled in the prototype)`);
+});
+document.addEventListener('pointerdown', (e) => { if (menuFor !== null && !menuEl.contains(e.target) && !e.target.closest('.kebab, .kb')) closeMenu(false); });
+function openConfirm(id) {
+  const n = finishedKids(id).length; const p = byId(id).title; confirmFor = id;
+  document.getElementById('confirm-title').textContent = n === 1 ? 'Close 1 finished session?' : `Close ${n} finished sessions?`;
+  document.getElementById('confirm-msg').textContent = n === 1
+    ? `Closes the tab of the 1 finished child session of “${p}” on this board. The parent and its running or waiting children stay open.`
+    : `Closes the tabs of the ${n} finished child sessions of “${p}” on this board. The parent and its running or waiting children stay open.`;
+  confirmEl.hidden = false; document.getElementById('confirm-cancel').focus();
+}
+function endConfirm(ok) {
+  if (confirmFor === null) return; const id = confirmFor; confirmFor = null; confirmEl.hidden = true;
+  if (!ok) { focusRowEl(id); const k = kebabOf(id); if (k) k.focus(); return; }
+  const set = finishedKids(id); const n = set.length; // recomputed at confirm time (AC-13.4)
+  const gone = new Set(set.map((k) => k.id)); tiles = tiles.filter((t) => !gone.has(t.id)); const k = n; // every tab closes in the prototype
+  ui.focus = id; ui.focusAfter = { row: id }; render();
+  announce(n === 0 ? 'No finished sessions to close' : k === n ? (n === 1 ? 'Closed 1 finished session' : `Closed ${n} finished sessions`) : `Closed ${k} of ${n} finished sessions`);
+}
+document.getElementById('confirm-cancel').onclick = () => endConfirm(false);
+document.getElementById('confirm-ok').onclick = () => endConfirm(true);
+confirmEl.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { e.preventDefault(); endConfirm(false); }
+  if (e.key === 'Tab') { e.preventDefault(); const a = document.getElementById('confirm-cancel'), b = document.getElementById('confirm-ok'); (document.activeElement === a ? b : a).focus(); }
+});
+confirmEl.addEventListener('click', (e) => { if (e.target === confirmEl) endConfirm(false); });
+document.getElementById('c-answer').onclick = answer;
+document.getElementById('c-close').onclick = closeParent;
+document.getElementById('c-reset').onclick = () => { tiles = INITIAL(); resetUi(); render(); };
+// URL state for screenshots: ?theme=&band=&density=&board=&expand=1&current=&scene=dense352&reduced=1
+if (q.get('theme')) { document.documentElement.dataset.theme = q.get('theme'); document.getElementById('c-theme').value = q.get('theme'); }
+if (q.get('band')) ui.band = document.getElementById('c-band').value = q.get('band');
+if (q.get('density')) ui.density = document.getElementById('c-density').value = q.get('density');
+if (q.get('board')) { document.getElementById('c-board').value = q.get('board'); applyBoard(q.get('board')); }
+if (q.get('expand') === '1') ui.collapsed.clear();
+if (q.get('fold')) q.get('fold').split(',').forEach((id) => ui.collapsed.add(id));
+if (q.get('current')) ui.current = ui.focus = q.get('current');
+window.addEventListener('resize', chrome);
+render();
+// FA-13 screenshot states: ?menu=<parentId> opens its actions menu on "Clear finished (N)"; ?confirm=<parentId> opens the confirm.
+if (q.get('menu')) { const id = q.get('menu'); focusRowEl(id); const k = kebabOf(id); if (k) { openMenu(id, k); const c = menuEl.querySelector('[data-mi="clear"]'); if (c) c.focus(); } }
+if (q.get('confirm')) { focusRowEl(q.get('confirm')); openConfirm(q.get('confirm')); }
+</script>
+</body>
+</html>
