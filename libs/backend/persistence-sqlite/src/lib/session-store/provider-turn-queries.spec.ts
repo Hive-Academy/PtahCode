@@ -1,0 +1,49 @@
+import 'reflect-metadata';
+import { DatabaseSync } from 'node:sqlite';
+import { SqliteMigrationRunner } from '../migration-runner';
+import type { SqliteDatabase } from '../sqlite-connection.service';
+import { ledgerWorkspaceKey } from './ledger-workspace-key';
+import { hasWorkspaceCodexRun } from './provider-turn-queries';
+import { SESSION_STORE_MIGRATIONS } from './session-store-migrations';
+
+const logger = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() };
+
+describe('hasWorkspaceCodexRun', () => {
+  it.each(['codex-checkpoint', 'cli-lane'])('scopes %s matches by account', async (producer) => {
+    const raw = new DatabaseSync(':memory:');
+    try {
+      const db = raw as unknown as SqliteDatabase;
+      await new SqliteMigrationRunner(db, logger).applyAll(SESSION_STORE_MIGRATIONS, { vecExtensionLoaded: false });
+      const workspace = '/work/a';
+      const thread = 'shared-thread';
+      const insert = raw.prepare(`INSERT INTO session_usage_turns
+        (session_id, producer, run_id, turn_id, model_id, event_key, occurred_at_ms, provider_id,
+         input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_authority,
+         source, revision, workspace_key, native_thread_id)
+        VALUES (?, ?, 'run', 'turn', 'gpt-5', 'event', ?, 'openai-codex',
+          100, 20, 0, 0, 'unpriced', 'live', 1, ?, ?)`);
+      insert.run('named-session', producer, 100, ledgerWorkspaceKey(workspace), thread);
+      insert.run('legacy-session', producer, 200, ledgerWorkspaceKey(workspace), thread);
+      raw.prepare(`INSERT INTO session_usage_turn_accounts (session_id, producer, event_key, account_ref)
+        VALUES ('named-session', ?, 'event', 'account-a')`).run(producer);
+      const store = { ready: async () => db };
+
+      expect(await hasWorkspaceCodexRun(store, workspace, thread, 'account-a', 0, 150)).toBe(true);
+      expect(await hasWorkspaceCodexRun(store, workspace, thread, 'account-b', 0, 300)).toBe(false);
+      expect(await hasWorkspaceCodexRun(store, workspace, thread, 'ambient', 0, 150)).toBe(false);
+      expect(await hasWorkspaceCodexRun(store, workspace, thread, 'ambient', 150, 300)).toBe(true);
+      expect(await hasWorkspaceCodexRun(store, workspace, thread, 'account-a', 150, 300)).toBe(false);
+    } finally {
+      raw.close();
+    }
+  });
+
+  it.each([['empty', ''], ['too long', 'a'.repeat(129)]])(
+    'refuses an %s account reference before the query',
+    async (_name, accountRef) => {
+      const ready = jest.fn();
+      await expect(hasWorkspaceCodexRun({ ready }, '/work/a', 'thread', accountRef, 0, 1)).rejects.toThrow();
+      expect(ready).not.toHaveBeenCalled();
+    },
+  );
+});

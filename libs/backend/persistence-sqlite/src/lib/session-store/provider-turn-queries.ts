@@ -15,6 +15,8 @@ import {
  */
 export type TurnMatch = 'live' | 'any';
 const turnMatchSchema = z.enum(['live', 'any']);
+/** Non-secret account reference of a usage turn (R1-G): 'ambient', 'ambient:<fp>' or a profile id. */
+const accountRefInput = z.string().min(1).max(128);
 /** A fixed SQL literal for the match mode; never built from input. */
 const turnMatchSql = (match: TurnMatch): string =>
   turnMatchSchema.parse(match) === 'live' ? "AND t.source = 'live'" : '';
@@ -190,29 +192,38 @@ export async function getGrokReplayCostEvidence(
   return [...evidence.values()];
 }
 
-/** Match Codex's native thread identity, which differs from the Ptah session id. */
+/** Match Codex's native thread identity within its account. */
 export async function hasWorkspaceCodexRun(
-  store: UsageStore, workspaceKey: string, nativeThreadId: string, fromMs: number, untilMs: number): Promise<boolean> {
+  store: UsageStore, workspaceKey: string, nativeThreadId: string, accountRef: string, fromMs: number, untilMs: number,
+): Promise<boolean> {
   const from = safeInteger.parse(fromMs);
   const until = safeInteger.parse(untilMs);
   if (until <= from) throw new Error('Usage range must be increasing');
+  const thread = text.parse(nativeThreadId);
+  const account = accountRefInput.parse(accountRef);
+  const workspace = workspaceKeyInput.parse(workspaceKey);
   const db = await store.ready();
   const row: unknown = db.prepare(`SELECT 1 AS present FROM session_usage_turns t
     LEFT JOIN sessions s ON s.session_id = t.session_id
+    LEFT JOIN session_usage_turn_accounts a
+      ON a.session_id = t.session_id AND a.producer = t.producer AND a.event_key = t.event_key
     WHERE t.producer = 'codex-checkpoint' AND COALESCE(t.native_thread_id, t.run_id) = ?
+      AND COALESCE(a.account_ref, 'ambient') = ?
       AND ${billableAnalyticsUsageSql('t')}
       AND COALESCE(s.ledger_workspace_key, t.workspace_key) = ?
       AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ?
     UNION ALL
     SELECT 1 AS present FROM session_usage_turns t
     LEFT JOIN sessions s ON s.session_id = t.session_id
+    LEFT JOIN session_usage_turn_accounts a
+      ON a.session_id = t.session_id AND a.producer = t.producer AND a.event_key = t.event_key
     WHERE t.producer = 'cli-lane' AND COALESCE(t.native_thread_id, t.session_id) = ?
+      AND COALESCE(a.account_ref, 'ambient') = ?
       AND ${billableAnalyticsUsageSql('t')}
       AND ${canonicalProviderSql('t')} = 'openai-codex'
       AND COALESCE(s.ledger_workspace_key, t.workspace_key) = ?
       AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ? LIMIT 1`)
-    .get(text.parse(nativeThreadId), workspaceKeyInput.parse(workspaceKey), from, until,
-      text.parse(nativeThreadId), workspaceKeyInput.parse(workspaceKey), from, until);
+    .get(thread, account, workspace, from, until, thread, account, workspace, from, until);
   return row !== undefined;
 }
 

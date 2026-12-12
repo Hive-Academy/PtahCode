@@ -35,6 +35,7 @@ export const sessionUsageContributionSchema = z.object({
   eventKey: text,
   modelId: text,
   providerId: text,
+  accountRef: z.string().min(1).max(128).optional(),
   occurredAtMs: safeInteger,
   inputTokens: safeInteger.nullable(),
   outputTokens: safeInteger.nullable(),
@@ -197,8 +198,13 @@ export class SessionStatsRepository {
     return providerTurns.getGrokReplayCostEvidence(this.store, workspaceKey, fromMs, untilMs);
   }
 
-  hasWorkspaceCodexRun(workspaceKey: string, nativeThreadId: string, fromMs: number, untilMs: number) {
-    return providerTurns.hasWorkspaceCodexRun(this.store, workspaceKey, nativeThreadId, fromMs, untilMs);
+  hasWorkspaceCodexRun(
+    workspaceKey: string,
+    nativeThreadId: string,
+    ...range: [accountRef: string, fromMs: number, untilMs: number] | [fromMs: number, untilMs: number]
+  ) {
+    const [accountRef, fromMs, untilMs] = range.length === 3 ? range : ['ambient', ...range] as const;
+    return providerTurns.hasWorkspaceCodexRun(this.store, workspaceKey, nativeThreadId, accountRef, fromMs, untilMs);
   }
 
   async recordUsage(value: SessionUsageContribution): Promise<void> {
@@ -268,6 +274,10 @@ export class SessionStatsRepository {
     }
     if (new Set(inputs.map((input) => input.modelId)).size !== inputs.length) {
       throw new Error('Usage event contains duplicate model rows');
+    }
+    const accountRef = inputs.find((input) => input.accountRef !== undefined)?.accountRef;
+    if (inputs.some((input) => input.accountRef !== undefined && input.accountRef !== accountRef)) {
+      throw new Error('Usage event rows must share one account reference');
     }
       const prior = preparedStatement(db, `SELECT MAX(revision) AS revision,
         MAX(cost_authority = 'provider-reported') AS reported
@@ -364,6 +374,12 @@ export class SessionStatsRepository {
           input.phaseKind ?? null,
           input.executorType ?? null,
         );
+      }
+      // A turn has one account, fixed by its first write: a later revision never adds or moves it.
+      if (prior.revision === null && accountRef !== undefined && accountRef !== 'ambient') {
+        preparedStatement(db, `INSERT INTO session_usage_turn_accounts (session_id, producer, event_key, account_ref)
+          VALUES (?, ?, ?, ?) ON CONFLICT (session_id, producer, event_key) DO NOTHING`)
+          .run(first.sessionId, first.producer, first.eventKey, accountRef);
       }
       const affectedReplaySessions: string[] = [];
       const liveCodexThread = first.source === 'live' && isCodex

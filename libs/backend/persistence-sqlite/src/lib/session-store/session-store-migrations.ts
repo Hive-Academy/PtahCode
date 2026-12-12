@@ -285,6 +285,21 @@ CREATE INDEX idx_session_usage_live_codex_run ON session_usage_turns
   WHERE producer = 'codex-checkpoint' AND source = 'live' AND billable = 1;
 `;
 
+const S0014_USAGE_TURN_ACCOUNTS = `
+CREATE TABLE IF NOT EXISTS session_usage_turn_accounts (
+  session_id TEXT NOT NULL,
+  producer TEXT NOT NULL,
+  event_key TEXT NOT NULL,
+  account_ref TEXT NOT NULL,
+  PRIMARY KEY (session_id, producer, event_key)
+);
+CREATE TABLE IF NOT EXISTS codex_import_key_scope (
+  route_fingerprint TEXT NOT NULL PRIMARY KEY,
+  legacy_keys INTEGER NOT NULL,
+  claimed_at INTEGER NOT NULL
+);
+`;
+
 export const SESSION_STORE_MIGRATIONS: readonly Migration[] = [
   { version: 1, name: 'S0001_sessions', sql: S0001_SESSIONS },
   { version: 2, name: 'S0002_session_stats', sql: S0002_SESSION_STATS },
@@ -299,4 +314,5 @@ export const SESSION_STORE_MIGRATIONS: readonly Migration[] = [
   { version: 11, name: 'S0011_usage_cost_basis', sql: S0011_USAGE_COST_BASIS },
   { version: 12, name: 'S0012_usage_import_status', sql: S0012_USAGE_IMPORT_STATUS },
   { version: 13, name: 'S0013_usage_live_owner_lookup', sql: S0013_USAGE_LIVE_OWNER_LOOKUP },
+  { version: 14, name: 'S0014_usage_turn_accounts', sql: S0014_USAGE_TURN_ACCOUNTS },
 ];
