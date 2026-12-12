@@ -44,12 +44,12 @@ async function shot(page: Page, step: string): Promise<void> {
 }
 
 async function newTab(page: Page): Promise<string> {
-  const before = await page.locator('li[ptah-canvas-rail-card][data-tab-id]').evaluateAll(
+  const before = await page.locator('[ptah-canvas-rail-card][data-tab-id]').evaluateAll(
     (nodes) => nodes.map((node) => node.getAttribute('data-tab-id')),
   );
   await (await visibleNewSessionTrigger(page)).click();
   await page.getByRole('button', { name: 'Create', exact: true }).click();
-  const card = page.locator('li[ptah-canvas-rail-card][data-tab-id]:visible');
+  const card = page.locator('[ptah-canvas-rail-card][data-tab-id]:visible');
   await expect.poll(async () => card.count()).toBeGreaterThan(before.length);
   const ids = await card.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-tab-id')));
   const id = ids.find((value) => value && !before.includes(value));
@@ -142,7 +142,7 @@ test('@live backend follow-up queue delivers to a hidden tab and restores on Sto
     const ui = new UiDriver(app, page);
     const bridge = new RpcBridge(app);
     await ui.goto('chat');
-    const firstTab = await page.locator('li[ptah-canvas-rail-card][data-tab-id]').first().getAttribute('data-tab-id');
+    const firstTab = await page.locator('[ptah-canvas-rail-card][data-tab-id]').first().getAttribute('data-tab-id');
     if (!firstTab) throw new Error('Initial canvas tab has no data-tab-id');
 
     const listed = modelsSchema.parse(await rpc(bridge, 'config:models-list', { workspacePath: scratch }));
@@ -165,8 +165,8 @@ test('@live backend follow-up queue delivers to a hidden tab and restores on Sto
     await expect.poll(() => assistantHas(bridge, firstSession, firstTab, scratch, 'FOLLOWUP-ONE'),
       { timeout: 120_000, intervals: [1_000, 2_000, 3_000] }).toBe(true);
     await shot(page, '04-hidden-delivery-complete');
-    await expect.soft(page.locator(`li[ptah-canvas-rail-card][data-tab-id="${firstTab}"] ptah-compact-rail-card`), 'hidden tab must not show Error').not.toHaveAttribute('data-state', 'error');
-    await page.locator(`li[ptah-canvas-rail-card][data-tab-id="${firstTab}"] ptah-compact-rail-card`).click();
+    await expect.soft(page.locator(`[ptah-canvas-rail-card][data-tab-id="${firstTab}"] ptah-compact-rail-card`), 'hidden tab must not show Error').not.toHaveAttribute('data-state', 'error');
+    await page.locator(`[ptah-canvas-rail-card][data-tab-id="${firstTab}"] ptah-compact-rail-card`).click();
     await assertOrder(page, ONE, 'FOLLOWUP-ONE', '05');
     await expect(page.locator(QUEUE)).toHaveCount(0);
     await shot(page, '05-first-tab-history');
