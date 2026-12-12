@@ -26,9 +26,12 @@ import {
   CLAUDE_CLI_PROVIDER_ID,
   toCatalogueProviderId,
 } from './claude-connection-ids';
-import { isNativeApiProviderId } from './native-connection-ids';
+import { isCodexConnectionId, isNativeApiProviderId } from './native-connection-ids';
 import { isValidProviderBaseUrl } from './provider-base-url';
-import { CODEX_PROVIDER_ENTRY } from './entries/codex-provider-entry';
+import {
+  CODEX_API_PROVIDER_ENTRY,
+  CODEX_PROVIDER_ENTRY,
+} from './entries/codex-provider-entry';
 import {
   OLLAMA_PROVIDER_ENTRY,
   OLLAMA_CLOUD_PROVIDER_ENTRY,
@@ -245,6 +248,7 @@ export const ANTHROPIC_PROVIDERS = [
     },
   },
   CODEX_PROVIDER_ENTRY,
+  CODEX_API_PROVIDER_ENTRY,
   OLLAMA_PROVIDER_ENTRY,
   OLLAMA_CLOUD_PROVIDER_ENTRY,
   LM_STUDIO_PROVIDER_ENTRY,
@@ -267,6 +271,7 @@ export type AnthropicProviderId =
   | 'openrouter'
   | 'z-ai'
   | 'openai-codex'
+  | 'codex-api'
   | 'ollama'
   | 'ollama-cloud'
   | 'lm-studio'
@@ -661,7 +666,7 @@ export function getProviderSessionProfile(
  * provider-session entry bills its CLI's own account, whose owners are keyed
  * by the profile (`antigravity-cli` -> `antigravity`). Both direct Claude
  * connections use the `anthropic` owner prefix. A native API-key connection
- * (`gemini-api`) bills its own key, never the CLI plan of its profile, so it
+ * (`gemini-api` or `codex-api`) bills its own key, never the sign-in plan, so it
  * keeps its own id.
  */
 export function planOwnerProviderId(providerId: string): string {
@@ -691,7 +696,7 @@ export function providerSessionNativeRuntimeRequiredMessage(
 
 /** The runtime that serves a new main-chat session on `providerId`. */
 export function providerRuntimeFor(providerId: string): SessionRuntimeKind {
-  if (providerId === CODEX_PROVIDER_ENTRY.id) return 'codex-app-server';
+  if (isCodexConnectionId(providerId)) return 'codex-app-server';
   return getProviderSessionProfile(providerId) === undefined
     ? 'claude-sdk'
     : 'provider-session';

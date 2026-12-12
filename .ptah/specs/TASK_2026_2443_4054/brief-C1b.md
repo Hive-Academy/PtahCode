@@ -51,3 +51,4 @@ npx tsc --noEmit --project libs/shared/tsconfig.lib.json
 npx tsc --noEmit --project libs/shared/tsconfig.spec.json
 npx eslint libs/shared/src/lib/providers/claude-connection-ids.ts libs/shared/src/lib/providers/claude-connection-ids.spec.ts libs/shared/src/lib/providers/background-role-matrix.ts libs/shared/src/lib/providers/background-role-matrix.spec.ts libs/shared/src/lib/types/session-runtime.types.ts
 ```
+- Coordinator (D-67, C-W1): `background-role-matrix.ts` `NativeProviderId` already includes `'codex-api'` (type-only fix after C1a widened `AnthropicProviderId`; it restored zero shared tsc errors). C1b still owns the `codex-api` role cells and their spec; until then `codex-api` has no cell, so no background role is eligible for it.

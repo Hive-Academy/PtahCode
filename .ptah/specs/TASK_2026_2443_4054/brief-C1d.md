@@ -53,3 +53,4 @@ npx tsc --noEmit --project libs/backend/rpc-handlers/tsconfig.lib.json
 npx tsc --noEmit --project libs/backend/rpc-handlers/tsconfig.spec.json
 npx eslint libs/backend/rpc-handlers/src/lib/handlers/auth-rpc.schema.ts libs/backend/rpc-handlers/src/lib/handlers/auth-rpc.schema.spec.ts libs/backend/auth-providers/src/lib/auth/workspace-llm-resolver.spec.ts libs/backend/auth-providers/src/lib/auth/background-target-resolver.spec.ts
 ```
+- Coordinator (D-67, from report-C1a.md caller audit): write set extended with `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/llm-rpc-app.handlers.ts` + its spec. At :187 the provider-session condition is false for `codex-api`, so `includeNativeApi` does not gate the new entry; check host availability (a host without the Codex App Server must not list `codex-api` as usable) and test it. In `auth-rpc.schema.ts` fix the stale proxy comment at :30-34.

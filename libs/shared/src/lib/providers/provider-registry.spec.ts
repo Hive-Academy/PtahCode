@@ -21,6 +21,7 @@
 
 import {
   ANTHROPIC_PROVIDERS,
+  PROVIDER_SESSION_PROVIDER_IDS,
   CustomProviderEntrySchema,
   clearCustomProviderEntries,
   customEntryToAnthropicProvider,
@@ -209,20 +210,20 @@ describe('custom provider entries', () => {
   });
 
   describe('id collision with a built-in', () => {
-    it('keeps rejected Gemini API data out of errors, logs and CLI results', () => {
-      const sentinel = 'SENTINEL_GEMINI_KEY';
+    it.each(['gemini-api', 'codex-api'])('keeps rejected %s data out of errors, logs and CLI results', (id) => {
+      const sentinel = 'SENTINEL_NATIVE_KEY';
       const logs = (['log', 'info', 'warn', 'error', 'debug'] as const).map(
         (level) => jest.spyOn(console, level).mockImplementation(() => undefined),
       );
       try {
         const result = setCustomProviderEntries([
-          makeEntry({ id: 'gemini-api', name: sentinel }),
+          makeEntry({ id, name: sentinel }),
         ]);
         expect(result.rejected[0].reason).toMatch(/built-in/i);
-        expect(getCustomProviderEntry('gemini-api')).toBeUndefined();
+        expect(getCustomProviderEntry(id)).toBeUndefined();
         const outputs = [
           result,
-          getPtahCliLaneProvider('gemini-api'),
+          getPtahCliLaneProvider(id),
           getPtahCliLaneProvider('anthropic-api'),
           ...logs.map((log) => log.mock.calls),
         ];
@@ -414,6 +415,19 @@ describe('custom provider entries', () => {
 });
 
 describe('native connections', () => {
+  it.each(['openai-codex', 'codex-api'])(
+    'registers %s once with its own plan owner and only the App Server runtime',
+    (id) => {
+      expect(isBuiltInProviderId(id)).toBe(true);
+      expect(ANTHROPIC_PROVIDERS.filter((p) => p.id === id)).toHaveLength(1);
+      expect(planOwnerProviderId(id)).toBe(id);
+      expect(providerRuntimeFor(id)).toBe('codex-app-server');
+      expect(PROVIDER_SESSION_PROVIDER_IDS).not.toContain(id);
+      expect(isProviderSessionProviderId(id)).toBe(false);
+      expect(getProviderSessionProfile(id)).toBeUndefined();
+    },
+  );
+
   it('keeps the Gemini API plan owner apart from the Antigravity CLI plan', () => {
     expect(planOwnerProviderId('gemini-api')).toBe('gemini-api');
     expect(planOwnerProviderId('antigravity-cli')).toBe('antigravity');
@@ -445,6 +459,7 @@ describe('native connections', () => {
     'gemini-api',
     'antigravity-cli',
     'openai-codex',
+    'codex-api',
     'copilot-cli',
     'kimi-cli',
   ])('excludes %s from generic Ptah CLI instances', (id) => {

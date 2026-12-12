@@ -31,6 +31,7 @@ import {
   isProviderSessionProviderId,
   type AnthropicProvider,
 } from '../providers/provider-registry';
+import { isNativeApiProviderId } from '../providers/native-connection-ids';
 
 /**
  * `ANTHROPIC_PROVIDERS` is declared `as const satisfies readonly
@@ -205,8 +206,9 @@ describe('resolveStrategy — live ANTHROPIC_PROVIDERS registry', () => {
    * (`providerSessionNativeRuntimeRequired` in auth-providers), so they carry
    * no route here.
    */
+  // Native API connections (`codex-api`) are refused on the same paths.
   const SDK_REGISTRY = REGISTRY.filter(
-    (p) => !isProviderSessionProviderId(p.id),
+    (p) => !isProviderSessionProviderId(p.id) && !isNativeApiProviderId(p.id),
   );
 
   it('names exactly the provider-session entries that bypass strategy routing', () => {

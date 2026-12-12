@@ -650,11 +650,28 @@ describe('LlmRpcHandlers', () => {
       h.handlers.register();
 
       const result = await call<{ success: boolean }>(h, 'llm:removeApiKey', {
-        provider: 'codex',
+        provider: 'not-a-registered-provider',
       });
 
       expect(result.success).toBe(true);
-      expect(h.authSecrets.deleteProviderKey).toHaveBeenCalledWith('codex');
+      expect(h.authSecrets.deleteProviderKey).toHaveBeenCalledWith(
+        'not-a-registered-provider',
+      );
+      expect(
+        h.ambientCredentials.forgetAmbientCredential,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('refuses the generic removal of the codex slot that codex-api owns (D-12)', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+
+      const result = await call<{ success: boolean }>(h, 'llm:removeApiKey', {
+        provider: 'codex',
+      });
+
+      expect(result.success).toBe(false);
+      expect(h.authSecrets.deleteProviderKey).not.toHaveBeenCalled();
       expect(
         h.ambientCredentials.forgetAmbientCredential,
       ).not.toHaveBeenCalled();

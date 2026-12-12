@@ -55,7 +55,8 @@ const SDK_CELL = {
   observation: 'inferred',
 } as const satisfies MatrixCell;
 
-type NativeProviderId = 'openai-codex' | ProviderSessionProviderId;
+// `codex-api` is native too; its role cells come with C1b (no cell = not eligible).
+type NativeProviderId = 'openai-codex' | 'codex-api' | ProviderSessionProviderId;
 type SdkProviderId = Exclude<AnthropicProviderId, NativeProviderId>;
 
 const SDK_CELLS = {
@@ -122,6 +123,8 @@ export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
       disclosures: ACP_DISCLOSURES,
     }),
     'copilot-cli': COPILOT_CELL,
+    // D-68: deferred (not eligible) until C1b sets the Codex API role cells.
+    'codex-api': DEFERRED_CELL,
     'grok-cli': DEFERRED_CELL,
     'opencode-cli': DEFERRED_CELL,
   },
@@ -153,6 +156,8 @@ export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
       differenceRef: 'tools-off-reads-workspace',
       disclosures: [...ACP_TOOLS_OFF_DISCLOSURES, 'not-verified'],
     },
+    // D-68: deferred (not eligible) until C1b sets the Codex API role cells.
+    'codex-api': DEFERRED_CELL,
     'grok-cli': DEFERRED_CELL,
     'opencode-cli': DEFERRED_CELL,
   },
@@ -177,6 +182,8 @@ export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
       disclosures: ACP_DISCLOSURES,
     }),
     'copilot-cli': COPILOT_CELL,
+    // D-68: deferred (not eligible) until C1b sets the Codex API role cells.
+    'codex-api': DEFERRED_CELL,
     'grok-cli': DEFERRED_CELL,
     'opencode-cli': DEFERRED_CELL,
   },
@@ -206,6 +213,8 @@ export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
       differenceRef: 'tools-off-reads-workspace',
       disclosures: [...ACP_TOOLS_OFF_DISCLOSURES, 'not-verified'],
     },
+    // D-68: deferred (not eligible) until C1b sets the Codex API role cells.
+    'codex-api': DEFERRED_CELL,
     'grok-cli': DEFERRED_CELL,
     'opencode-cli': DEFERRED_CELL,
   },

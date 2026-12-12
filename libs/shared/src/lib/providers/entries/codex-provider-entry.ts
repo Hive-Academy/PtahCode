@@ -1,8 +1,8 @@
 /**
  * Codex Provider Entry
  *
- * Static provider definition for OpenAI Codex.
- * Registered into the Anthropic-compatible provider registry.
+ * Both Codex connections use App Server for transport and model discovery.
+ * Neither uses an Anthropic endpoint.
  */
 
 import type { AnthropicProvider } from '../provider-registry';
@@ -27,17 +27,8 @@ export function resolveCodexModel(model: string): string {
 }
 
 /**
- * OpenAI Codex provider entry for the Anthropic-compatible provider registry.
- *
- * - `baseUrl` is empty -- set dynamically to the translation proxy URL at runtime
- * - `authType: 'oauth'` -- uses file-based OAuth from Codex CLI
- * - `requiresProxy: true` -- needs the translation proxy to convert protocols
- *
- * No built-in model list: a hardcoded ID list would hide every future OpenAI model
- * until a Ptah release. Visible models come only from dynamic discovery: the
- * selected app-server catalog (`model/list`) and the account API
- * (`CodexAuthService.listModels`, codex-home-auth.service.ts). A model that
- * discovery does not return stays hidden rather than guessed.
+ * ChatGPT sign-in only. The physical key slot `codex` belongs to `codex-api`.
+ * Keep the model list dynamic so App Server can advertise new models.
  */
 export const CODEX_PROVIDER_ENTRY: AnthropicProvider = {
   id: 'openai-codex',
@@ -45,6 +36,7 @@ export const CODEX_PROVIDER_ENTRY: AnthropicProvider = {
   baseUrl: '',
   authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
   authType: 'oauth',
+  // D-68: the stale flag still routes resolveStrategy to 'oauth-proxy'; C1c flips it with the route.
   requiresProxy: true,
   keyPrefix: '',
   helpUrl: 'https://chatgpt.com/codex',
@@ -53,4 +45,21 @@ export const CODEX_PROVIDER_ENTRY: AnthropicProvider = {
   maskedKeyDisplay: 'Codex (connected)',
   defaultTiers: CODEX_DEFAULT_TIERS,
   pricingModel: 'subscription',
+};
+
+/** App Server API-key connection. The registry's authEnvVar is unused. */
+export const CODEX_API_PROVIDER_ENTRY: AnthropicProvider = {
+  id: 'codex-api',
+  name: 'Codex (API)',
+  baseUrl: '',
+  authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
+  authType: 'apiKey',
+  requiresProxy: false,
+  keyPrefix: '',
+  helpUrl: 'https://platform.openai.com/api-keys',
+  description: 'GPT models via Codex App Server with an API key',
+  keyPlaceholder: 'Enter your OpenAI API key',
+  maskedKeyDisplay: 'Codex (API) key saved',
+  defaultTiers: CODEX_DEFAULT_TIERS,
+  pricingModel: 'usage',
 };

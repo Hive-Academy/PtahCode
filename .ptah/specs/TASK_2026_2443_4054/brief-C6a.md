@@ -56,3 +56,4 @@ npx eslint libs/frontend/chat/src/lib/settings/providers/main-agent-options.ts l
 ```
 - Coordinator (from G8a, G-W9): `credentialLabels('openai-codex')` (libs/frontend/core connection-credential-labels.ts) returns the literal card subtitle `ChatGPT sign-in · plan` (design §7 line 169). If "plan" is a placeholder for the ChatGPT plan name, add a non-secret plan detail field and use it; otherwise keep the literal. `codexSignInLabels` is removed by this batch.
 - Coordinator (from G8e, D-51): the `antigravity-cli` drawer still shows "CLI subscription" (connection-detail-drawer.component.ts auth mode). If §7 exact-id labels apply to the drawer, change it here with the Codex labels; else record why not.
+- Coordinator (D-65): connection display names come from the shared map that N1 adds (`Codex (subscription)` / `Codex (API)`). Use it; never add a string copy. Keep the credential kind as a separate descriptor, not appended to the name.

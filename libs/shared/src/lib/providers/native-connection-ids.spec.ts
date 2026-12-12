@@ -1,4 +1,5 @@
 import {
+  isCodexConnectionId,
   isGeminiConnectionId,
   isNativeApiKeySlot,
   isNativeApiProviderId,
@@ -16,6 +17,22 @@ describe('native connection ids', () => {
     expect(nativeApiProviderIdForSlot('antigravity')).toBe('gemini-api');
   });
 
+  it('reserves the Codex key slot for the API connection', () => {
+    expect(isCodexConnectionId('openai-codex')).toBe(true);
+    expect(isCodexConnectionId('codex-api')).toBe(true);
+    expect(isNativeApiProviderId('codex-api')).toBe(true);
+    expect(nativeApiKeySlotFor('codex-api')).toBe('codex');
+    expect(isNativeApiKeySlot('codex')).toBe(true);
+    expect(nativeApiProviderIdForSlot('codex')).toBe('codex-api');
+    expect(isNativeApiProviderId('codex')).toBe(false);
+    expect(nativeApiKeySlotFor('codex')).toBeUndefined();
+    for (const id of ['codex', 'antigravity-cli', 'gemini-api', 'codex-api ']) {
+      expect(isCodexConnectionId(id)).toBe(false);
+    }
+    expect(isGeminiConnectionId('codex-api')).toBe(false);
+    expect(isGeminiConnectionId('openai-codex')).toBe(false);
+  });
+
   it.each(['antigravity-cli', 'openai-codex'])(
     'never gives the sign-in connection %s a saved key',
     (id) => {
@@ -28,7 +45,7 @@ describe('native connection ids', () => {
     expect(isGeminiConnectionId('antigravity')).toBe(false);
     expect(isNativeApiProviderId('antigravity')).toBe(false);
     expect(nativeApiKeySlotFor('antigravity')).toBeUndefined();
-    for (const id of ['gemini-api', 'antigravity-cli', 'openai-codex']) {
+    for (const id of ['gemini-api', 'antigravity-cli', 'openai-codex', 'codex-api']) {
       expect(isNativeApiKeySlot(id)).toBe(false);
       expect(nativeApiProviderIdForSlot(id)).toBeUndefined();
     }
@@ -38,6 +55,7 @@ describe('native connection ids', () => {
     'rejects unrelated or malformed input %p',
     (value) => {
       expect(isGeminiConnectionId(value)).toBe(false);
+      expect(isCodexConnectionId(value)).toBe(false);
       expect(isNativeApiProviderId(value)).toBe(false);
       expect(isNativeApiKeySlot(value)).toBe(false);
     },

@@ -74,6 +74,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 | G-W14 | G9b |
 | G-W15 | G9d |
 | C-W1 | C1a |
+| C-W1b | N1 (D-65, alone) |
 | C-W2 | C1b || C1c || C2a |
 | C-W3 | C1d || C2b || C3b |
 | C-W4 | C3a |
@@ -1303,7 +1304,17 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:166,168
 
-## Batch C1a: C-ID — PENDING
+## Batch N1: C-NAMES — PENDING
+
+- Goal: Consistent connection display names from one shared source (D-65).
+- Write set: see `brief-N1.md` (shared, frontend libs and specs; runs alone).
+- Verify (coordinator inner loop): `--related` and lint,typecheck for every touched project; `typecheck-templates -p ptah-extension-webview`.
+- Tasks: 1 | Depends on: C1a
+- Brief: `brief-N1.md`
+
+### Task N1.1 — PENDING
+
+## Batch C1a: C-ID — COMPLETE
 
 - Goal: Register `codex-api` (App Server runtime, usage pricing, empty endpoint); set stale `requiresProxy: true` on OpenAI Codex to false; extend native id guards.
 - Shape: contract
@@ -1329,7 +1340,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Codex | Phase review: code-logic
 - Brief: `brief-C1a.md` | Required Skills: none
 
-### Task C1a.1 — PENDING
+### Task C1a.1 — COMPLETE
 
 - Plan reference: implementation-plan.md:178,182,183
 
@@ -1375,6 +1386,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
   - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/codex-native-runtime-refusal.spec.ts`
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/strategies/oauth-proxy.strategy.ts`
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/curator-proxy-manager.ts`
+  - modify (D-67): `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/provider-auth-resolver.ts` + spec
 - Read set: plan rows :183, :186 and their anchors
 - Contract excerpts: quoted in `brief-C1c.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/auth-providers` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/auth-providers`
@@ -1403,6 +1415,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth-rpc.schema.spec.ts`
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/workspace-llm-resolver.spec.ts`
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/background-target-resolver.spec.ts`
+  - modify (D-67): `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/llm-rpc-app.handlers.ts` + spec
 - Read set: plan rows :184, :186 and their anchors
 - Contract excerpts: quoted in `brief-C1d.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/auth-providers,@ptah-extension/rpc-handlers` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/auth-providers,@ptah-extension/rpc-handlers`

@@ -5,9 +5,17 @@ export function isGeminiConnectionId(id: unknown): id is GeminiConnectionId {
   return id === 'antigravity-cli' || id === 'gemini-api';
 }
 
+/** Both connections run on App Server. The physical slot 'codex' is not a connection. */
+export type CodexConnectionId = 'openai-codex' | 'codex-api';
+
+export function isCodexConnectionId(id: unknown): id is CodexConnectionId {
+  return id === 'openai-codex' || id === 'codex-api';
+}
+
 // Only API connections own key slots. Never infer a slot from a runtime profile.
 const NATIVE_API_KEYS = [
   { providerId: 'gemini-api', slot: 'antigravity' },
+  { providerId: 'codex-api', slot: 'codex' },
 ] as const;
 
 export type NativeApiProviderId = (typeof NATIVE_API_KEYS)[number]['providerId'];
