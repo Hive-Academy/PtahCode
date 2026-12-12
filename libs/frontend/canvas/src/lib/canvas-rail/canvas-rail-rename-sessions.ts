@@ -3,6 +3,8 @@ import type { SessionRowActionsService } from '@ptah-extension/chat';
 
 type RenameResult = Awaited<ReturnType<SessionRowActionsService['rename']>>;
 
+const RENAME_FAILED = "Couldn't rename. Try again.";
+
 export interface RailRenameEntry {
   readonly tabId: string;
   readonly token: number;
@@ -16,6 +18,8 @@ export interface RailRenameEntry {
 export class CanvasRailRenameSessions {
   private readonly entries = signal<ReadonlyMap<string, RailRenameEntry>>(new Map());
   private nextToken = 0;
+  /** Tokens of submits whose panel closed while the request ran, mapped to their tab id. */
+  private readonly dismissedInFlight = new Map<number, string>();
 
   readonly composing = computed<ReadonlySet<string>>(() =>
     new Set([...this.entries().values()].filter(entry => entry.composing).map(entry => entry.tabId)),
@@ -26,6 +30,9 @@ export class CanvasRailRenameSessions {
   }
 
   open(tabId: string, draft: string): number {
+    // A submit in flight keeps its entry, so its result still closes the panel or shows the error.
+    const inFlight = this.entries().get(tabId);
+    if (inFlight?.renaming) return inFlight.token;
     const token = ++this.nextToken;
     this.write(tabId, { tabId, token, draft, composing: false, renaming: false, error: '' });
     return token;
@@ -49,10 +56,16 @@ export class CanvasRailRenameSessions {
   }
 
   close(tabId: string, token: number): void {
-    if (this.current(tabId, token)) this.write(tabId, null);
+    const entry = this.current(tabId, token);
+    if (!entry) return;
+    if (entry.renaming) this.dismissedInFlight.set(token, tabId);
+    this.write(tabId, null);
   }
 
   retain(tabIds: ReadonlySet<string>): void {
+    for (const [token, tabId] of this.dismissedInFlight) {
+      if (!tabIds.has(tabId)) this.dismissedInFlight.delete(token);
+    }
     this.entries.update(entries => {
       const retained = new Map([...entries].filter(([id]) => tabIds.has(id)));
       return retained.size === entries.size ? entries : retained;
@@ -71,7 +84,22 @@ export class CanvasRailRenameSessions {
     }
 
     const entry = this.current(tabId, token);
-    if (!entry) return;
+    if (!entry) {
+      // The panel was dismissed during the request. A failure opens it again with the error,
+      // unless a newer Rename of this tab is open or the tab is gone.
+      const dismissed = this.dismissedInFlight.delete(token);
+      if (dismissed && result === 'failed' && !this.entries().has(tabId)) {
+        this.write(tabId, {
+          tabId,
+          token: ++this.nextToken,
+          draft,
+          composing: false,
+          renaming: false,
+          error: RENAME_FAILED,
+        });
+      }
+      return;
+    }
     if (result !== 'failed') {
       this.close(tabId, token);
       return;
@@ -81,7 +109,7 @@ export class CanvasRailRenameSessions {
       ...entry,
       token: ++this.nextToken,
       renaming: false,
-      error: "Couldn't rename. Try again.",
+      error: RENAME_FAILED,
     });
   }
 

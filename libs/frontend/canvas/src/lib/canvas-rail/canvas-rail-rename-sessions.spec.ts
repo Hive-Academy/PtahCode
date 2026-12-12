@@ -63,6 +63,55 @@ describe('CanvasRailRenameSessions', () => {
     expect(sessions.entry('a')()).toBeNull();
   });
 
+  it('reopens with the error when a submit fails after its panel was dismissed (G1)', async () => {
+    const sessions = new CanvasRailRenameSessions();
+    const token = sessions.open('a', 'Draft');
+    let reject!: () => void;
+    sessions.submit('a', token, () => new Promise((_, fail) => { reject = () => fail(new Error('rpc')); }));
+    sessions.close('a', token);
+    expect(sessions.entry('a')()).toBeNull();
+
+    reject();
+    await Promise.resolve();
+    await Promise.resolve();
+    const reopened = sessions.entry('a')();
+    expect(reopened).toMatchObject({
+      draft: 'Draft', error: "Couldn't rename. Try again.", renaming: false, composing: false,
+    });
+    expect(reopened?.token).not.toBe(token);
+  });
+
+  it('stays closed when a dismissed submit succeeds or its tab is removed (G1)', async () => {
+    const sessions = new CanvasRailRenameSessions();
+    const ok = sessions.open('a', 'A');
+    sessions.submit('a', ok, async () => 'renamed');
+    sessions.close('a', ok);
+    const gone = sessions.open('b', 'B');
+    sessions.submit('b', gone, async () => 'failed');
+    sessions.close('b', gone);
+    sessions.retain(new Set(['a']));
+    await Promise.resolve();
+    expect(sessions.entry('a')()).toBeNull();
+    expect(sessions.entry('b')()).toBeNull();
+  });
+
+  it('keeps an in-flight submit when Rename opens again for the same tab (G2)', async () => {
+    const sessions = new CanvasRailRenameSessions();
+    const first = sessions.open('a', 'First');
+    let resolve!: () => void;
+    const run = jest.fn(() => new Promise<'renamed'>((done) => { resolve = () => done('renamed'); }));
+    sessions.submit('a', first, run);
+    expect(sessions.open('a', 'Second')).toBe(first);
+    expect(sessions.entry('a')()).toMatchObject({ draft: 'First', renaming: true });
+    sessions.submit('a', first, run);
+    expect(run).toHaveBeenCalledTimes(1);
+
+    resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(sessions.entry('a')()).toBeNull();
+  });
+
   it('retain drops removed tabs and their composition or pending completion', async () => {
     const sessions = new CanvasRailRenameSessions();
     const token = sessions.open('a', 'Pending');
