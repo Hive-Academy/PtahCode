@@ -496,8 +496,9 @@ export class CommandVoiceLoop {
     try {
       await capture.start();
     } catch (error: unknown) {
-      if (epoch !== this.captureEpoch) return false;
       // degradation-audit: reported — typed capture failure is shown to the user with a text fallback
+      // A cancelled start (Stop, reset) reports nothing: the user ended voice on purpose.
+      if (epoch !== this.captureEpoch) return false;
       const reason =
         error instanceof CaptureError ? error.reason : 'unavailable';
       const voiceError =

@@ -191,7 +191,9 @@ export class CommandCenterVoiceService {
       const sessionId = this.store.sessionId();
       const workspace = this.tabs.activeWorkspacePath$();
       // A pending session refresh can leave the previous tab marked.
-      const switchedWorkspace = workspace !== previousWorkspace;
+      // The first path after startup is not a switch: voice cannot run without a workspace.
+      const switchedWorkspace =
+        previousWorkspace !== null && workspace !== previousWorkspace;
       previousWorkspace = workspace;
       // A fresh tab gains its first session id on send. Only a bound id can change.
       const rebound = previousSessionId && previousSessionId !== sessionId && this.active();
