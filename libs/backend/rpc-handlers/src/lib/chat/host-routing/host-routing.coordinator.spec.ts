@@ -355,7 +355,7 @@ function harness(options: {
     options.linkedTask && {
       queryWorkspace: (): Map<string, StoredOrganization> => new Map([[SDK, {
         sessionId: SDK, priority: 'high', status: 'waiting', pinned: false, worktreePath: null,
-        branch: null, parentSessionId: null, forkOfSessionId: null, startedBy: 'user', updatedAt: null,
+        branch: null, parentSessionId: null, forkOfSessionId: null, startedBy: 'user', origin: 'chat', updatedAt: null,
         tasks: [{
           taskId: options.linkedTask?.() ?? '', role: 'primary', source: 'user',
           createdAt: Date.now(), autoRule: null, autoEvidence: null,

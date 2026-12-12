@@ -40,6 +40,7 @@ import {
 import { ConfirmationDialogService } from './confirmation-dialog.service';
 import { isActiveWorkspaceTabSet } from './active-workspace-tab-set';
 import { CommandCenterRecordsService } from './command-center-records';
+import { COMMAND_CENTER_ORIGIN_STAMP } from './command-center-origin-stamp';
 import { CommandCenterSendLockService } from './command-center-send-lock.service';
 import { MODEL_REFRESH_CONTROL } from './model-refresh-control';
 import {
@@ -246,6 +247,9 @@ export class TabManagerService {
 
   private readonly confirmationDialog = inject(ConfirmationDialogService);
   private readonly commandCenterRecords = inject(CommandCenterRecordsService);
+  private readonly commandCenterOriginStamp = inject(
+    COMMAND_CENTER_ORIGIN_STAMP,
+  );
   private readonly commandCenterSendLock = inject(CommandCenterSendLockService);
   private readonly workspacePartition = inject(TabWorkspacePartitionService);
   readonly backgroundTabsRevision = this.workspacePartition.backgroundRevision$;
@@ -2064,6 +2068,15 @@ export class TabManagerService {
       this._lastTerminalPulseByTab.update((current) =>
         new Map(current).set(tabId, pulse),
       );
+      if (
+        validCommandCenterOrigin(tab.commandCenterOrigin) &&
+        tab.commandCenterOrigin.workspaceId === lookup.workspacePath
+      ) {
+        this.commandCenterOriginStamp.stamp(
+          lookup.workspacePath,
+          resolvedSessionId,
+        );
+      }
     }
   }
 
@@ -2306,6 +2319,7 @@ export class TabManagerService {
           updatedAt: Date.now(),
         }),
       );
+      this.commandCenterOriginStamp.stamp(workspacePath, sessionId);
     }
   }
 
@@ -2320,7 +2334,11 @@ export class TabManagerService {
   }
 
   setCommandCenterHandsOn(tabId: string, enabled: boolean): void {
-    this.updateTabInternal(tabId, { commandCenterHandsOn: enabled });
+    this.updateTabInternal(tabId, { commandCenterHandsOn: enabled, commandCenterRolePending: false });
+  }
+
+  setCommandCenterRolePending(tabId: string, pending: boolean): void {
+    this.updateTabInternal(tabId, { commandCenterRolePending: pending });
   }
 
   setCommandCenterRoleUnenforced(tabId: string, unenforced: boolean): void {

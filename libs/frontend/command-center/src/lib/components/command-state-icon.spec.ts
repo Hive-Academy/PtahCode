@@ -1,5 +1,13 @@
 import {
   Ban,
+  Check,
+  Circle,
+  CircleQuestionMark,
+  Ellipsis,
+  Play,
+  Slash,
+  Sparkle,
+  X,
   CircleCheck,
   CircleDashed,
   LoaderCircle,
@@ -7,6 +15,7 @@ import {
 } from 'lucide-angular';
 import type { CommandWorkState } from '../model/command-center.store';
 import {
+  PLATE_STATE_ICONS,
   stateBorder,
   stateColor,
   stateIcon,
@@ -14,6 +23,20 @@ import {
 } from './command-state-icon';
 
 describe('command state helpers', () => {
+  it('matches the plate glyphs to the scene badges independently of detail icons', () => {
+    expect(PLATE_STATE_ICONS).toEqual({
+      idle: Circle,
+      unknown: CircleQuestionMark,
+      queued: Ellipsis,
+      starting: Sparkle,
+      running: Play,
+      'awaiting input': CircleQuestionMark,
+      completed: Check,
+      failed: X,
+      cancelled: Slash,
+    });
+  });
+
   it('labels every work state in sentence case', () => {
     const labels: Record<CommandWorkState, string> = {
       idle: 'Idle',

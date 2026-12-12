@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import type { TabState } from '@ptah-extension/chat-types';
 import { ConfirmationDialogService } from './confirmation-dialog.service';
+import { COMMAND_CENTER_ORIGIN_STAMP } from './command-center-origin-stamp';
 import { CommandCenterRecordsService } from './command-center-records';
 import { CommandCenterSendLockService } from './command-center-send-lock.service';
 import { MODEL_REFRESH_CONTROL } from './model-refresh-control';
@@ -24,10 +25,12 @@ describe('TabManagerService Command Center lifecycle', () => {
   let lock: CommandCenterSendLockService;
   let confirm: jest.Mock;
   let switchWorkspace: jest.Mock;
+  let stamp: jest.Mock;
 
   beforeEach(() => {
     localStorage.clear();
     confirm = jest.fn().mockResolvedValue(true);
+    stamp = jest.fn();
     switchWorkspace = jest
       .fn()
       .mockReturnValue({ tabs: [], activeTabId: null });
@@ -35,6 +38,7 @@ describe('TabManagerService Command Center lifecycle', () => {
       providers: [
         TabManagerService,
         { provide: ConfirmationDialogService, useValue: { confirm } },
+        { provide: COMMAND_CENTER_ORIGIN_STAMP, useValue: { stamp } },
         {
           provide: MODEL_REFRESH_CONTROL,
           useValue: { refreshModels: jest.fn().mockResolvedValue(undefined) },
@@ -79,6 +83,38 @@ describe('TabManagerService Command Center lifecycle', () => {
     tabs.unregisterVisibleTab('shared-tab');
     tabs.unregisterVisibleTab('shared-tab');
     expect(tabs.visibleTabIds().has('shared-tab')).toBe(false);
+  });
+
+  it('stamps only marked tabs on attach and when their turn becomes terminal', () => {
+    const marked = tabs.createCommandCenterTab();
+    const unmarked = tabs.createTab();
+    const markedSession = '11111111-1111-4111-8111-111111111111';
+    const unmarkedSession = '22222222-2222-4222-8222-222222222222';
+    tabs.attachSession(marked, markedSession);
+    tabs.attachSession(unmarked, unmarkedSession);
+    expect(stamp.mock.calls).toEqual([['/workspace', markedSession]]);
+
+    const terminal = {
+      phase: 'idle',
+      revision: 2,
+      backgroundTasks: [],
+      sessionCrons: [],
+      terminalReason: 'completed',
+      timestamp: 1,
+    } as const;
+    tabs.markStreaming(marked);
+    tabs.markStreaming(unmarked);
+    tabs.applyTurnState(marked, terminal, markedSession);
+    tabs.applyTurnState(unmarked, terminal, unmarkedSession);
+    tabs.applyTurnState(marked, terminal, markedSession);
+    expect(stamp.mock.calls).toEqual([
+      ['/workspace', markedSession],
+      ['/workspace', markedSession],
+    ]);
+    expect(tabs.terminalTurnPulses().map((pulse) => pulse.tabId)).toEqual([
+      marked,
+      unmarked,
+    ]);
   });
 
   it('marks and activates an ordinary tab, then rekeys the lock and records its resolved SDK ID', () => {

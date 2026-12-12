@@ -73,6 +73,13 @@ export class CommandCenterProjectionSource {
         tab.claudeSessionId ? [[tab.id, tab.claudeSessionId] as const] : [],
       ),
     );
+    // A known tab provider wins. The stored session provider is the fallback.
+    const storedProvider = (sessionId: string | undefined) =>
+      sessionId
+        ? provider(
+            sessions.find((session) => session.id === sessionId)?.providerId,
+          )
+        : undefined;
     const ownedTabs = new Set([root.tabId]);
     const owned = new Set([root.sessionId]);
     let changed = true;
@@ -111,7 +118,8 @@ export class CommandCenterProjectionSource {
             ? root.sessionId
             : (tab.agentOrigin?.parentTabId ?? root.sessionId)),
         name: tab.name,
-        providerId: tabProvider(tab),
+        providerId:
+          tabProvider(tab) ?? storedProvider(tab.claudeSessionId ?? undefined),
         state: workStateForStatus(tab.status),
         updatedAt: tab.lastActivityAt,
       }));
@@ -125,6 +133,7 @@ export class CommandCenterProjectionSource {
           sessionId: session.id,
           parentSessionId:
             session.organization?.parentSessionId ?? root.sessionId,
+          providerId: provider(session.providerId),
           state:
             tracked !== undefined
               ? workStateForLiveness(tracked)
