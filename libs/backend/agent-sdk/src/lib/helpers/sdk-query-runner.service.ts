@@ -67,11 +67,11 @@ import {
   AUTH_PROVIDERS_TOKENS,
   type ProviderAccountAdmissionPort,
 } from '@ptah-extension/auth-providers-tokens';
+import { CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE, SdkError } from '../errors';
 import {
-  AuthRequiredError,
-  CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
-  SdkError,
-} from '../errors';
+  assertNotProviderSession,
+  assertSdkAuthProvider,
+} from '../errors/auth-required.error';
 import { SdkModuleLoader } from './sdk-module-loader';
 import { SdkModelService } from './sdk-model-service';
 import { SdkRuntimeStateService } from './sdk-runtime-state.service';
@@ -178,6 +178,8 @@ export function selfContainedOverrideEnv(
   auth: OneShotAuthOverride,
   platform: NodeJS.Platform = process.platform,
 ): ResolvedProviderEnv {
+  const providerId = authEnvProviderId(auth.env);
+  assertSdkAuthProvider(providerId);
   const providerNames = providerEnvStripSet(platform);
   const vars: Record<string, string> = {};
   for (const [name, value] of Object.entries(auth.env)) {
@@ -187,7 +189,6 @@ export function selfContainedOverrideEnv(
       vars[name] = value;
     }
   }
-  const providerId = authEnvProviderId(auth.env);
   return Object.keys(vars).length > 0
     ? createResolvedProviderEnv({ providerId, scopeKind: 'one-shot', vars })
     : emptyResolvedProviderEnv(
@@ -450,9 +451,7 @@ export class SdkQueryRunner {
       (options.env ?? process.env)['ANTHROPIC_AUTH_TOKEN'] ===
       CODEX_PROXY_TOKEN_PLACEHOLDER
     ) {
-      throw new AuthRequiredError(CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE, {
-        providerId: 'openai-codex',
-      });
+      assertSdkAuthProvider('openai-codex');
     }
     const startedAt = Date.now();
     const result = invoke();
@@ -493,6 +492,12 @@ export class SdkQueryRunner {
       cwd: this.resolveSafeCwd(rawInput.cwd),
     };
 
+    if (
+      input.dispatch?.providerSource === 'override' &&
+      input.dispatch.overrideProviderId
+    ) {
+      assertNotProviderSession(input.dispatch.overrideProviderId.trim());
+    }
     this.verifyHealth(input.auth);
 
     const cliJsPath =
@@ -520,6 +525,7 @@ export class SdkQueryRunner {
     try {
       input.assertAmbientProviderCurrent?.();
       const resolvedProviderEnv = await this.resolveOneShotProviderEnv(input);
+      assertSdkAuthProvider(resolvedProviderEnv.providerId);
       const options = this.buildOneShotOptions(
         input,
         abortController,
@@ -772,6 +778,7 @@ export class SdkQueryRunner {
       input.auth?.providerId ??
       this.authEnvProvider?.resolveActiveAuth().providerId ??
       authEnvProviderId({});
+    assertSdkAuthProvider(providerId);
     const oneShotScope: AuthScope = { kind: 'one-shot', providerId };
     return this.providerEnvResolver.resolve(oneShotScope);
   }

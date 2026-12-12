@@ -8,6 +8,23 @@ import {
 } from './claude-connection-ids';
 import { ANTHROPIC_DIRECT_PROVIDER_ID, planOwnerProviderId } from './provider-registry';
 
+describe('Gemini connection ids', () => {
+  it('keeps Gemini API quota separate from the Antigravity CLI plan', () => {
+    expect(planOwnerProviderId('gemini-api')).toBe('gemini-api');
+    expect(planOwnerProviderId('antigravity-cli')).toBe('antigravity');
+  });
+
+  it.each([
+    ['gemini-api', 'antigravity-cli'],
+    ['antigravity-cli', 'gemini-api'],
+  ])('shares the catalogue but keeps stored %s distinct from active %s', (stored, active) => {
+    expect(toCatalogueProviderId(stored)).toBe('antigravity-cli');
+    expect(isClaudeConnectionProviderId(stored)).toBe(false);
+    expect(sameStoredProvider(stored, active)).toBe(false);
+    expect(reconcileStoredProviderId(stored, active)).toBe(stored);
+  });
+});
+
 describe('Claude connection ids', () => {
   it('derives a distinct connection from each direct auth method', () => {
     expect(claudeConnectionProviderId('apiKey')).toBe(ANTHROPIC_DIRECT_PROVIDER_ID);

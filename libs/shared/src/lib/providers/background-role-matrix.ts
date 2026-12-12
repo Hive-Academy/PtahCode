@@ -96,6 +96,10 @@ const DEFERRED_CELL = {
   reasonKey: 'deferred-provider',
 } as const satisfies MatrixCell;
 
+function geminiCells(cell: MatrixCell) {
+  return { 'antigravity-cli': cell, 'gemini-api': cell } as const;
+}
+
 export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
   'setup-tools': {
     ...SDK_CELLS,
@@ -111,12 +115,12 @@ export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
       observation: 'observed',
       disclosures: ACP_DISCLOSURES,
     },
-    'antigravity-cli': {
+    ...geminiCells({
       status: 'supported',
       evidence: ['P1', 'P2'],
       observation: 'observed',
       disclosures: ACP_DISCLOSURES,
-    },
+    }),
     'copilot-cli': COPILOT_CELL,
     'grok-cli': DEFERRED_CELL,
     'opencode-cli': DEFERRED_CELL,
@@ -137,13 +141,13 @@ export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
       differenceRef: 'tools-off-reads-workspace',
       disclosures: ACP_TOOLS_OFF_DISCLOSURES,
     },
-    'antigravity-cli': {
+    ...geminiCells({
       status: 'supported-with-difference',
       evidence: ['P3', 'Capability decision 4'],
       observation: 'observed',
       differenceRef: 'tools-off-reads-workspace',
       disclosures: ACP_TOOLS_OFF_DISCLOSURES,
-    },
+    }),
     'copilot-cli': {
       ...COPILOT_CELL,
       differenceRef: 'tools-off-reads-workspace',
@@ -166,12 +170,12 @@ export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
       observation: 'observed',
       disclosures: ACP_DISCLOSURES,
     },
-    'antigravity-cli': {
+    ...geminiCells({
       status: 'supported',
       evidence: ['Q8', 'P1', 'P2', 'P5a', 'P5b'],
       observation: 'observed',
       disclosures: ACP_DISCLOSURES,
-    },
+    }),
     'copilot-cli': COPILOT_CELL,
     'grok-cli': DEFERRED_CELL,
     'opencode-cli': DEFERRED_CELL,
@@ -190,13 +194,13 @@ export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
       differenceRef: 'tools-off-reads-workspace',
       disclosures: ACP_TOOLS_OFF_DISCLOSURES,
     },
-    'antigravity-cli': {
+    ...geminiCells({
       status: 'supported-with-difference',
       evidence: ['P3', 'P4'],
       observation: 'observed',
       differenceRef: 'tools-off-reads-workspace',
       disclosures: ACP_TOOLS_OFF_DISCLOSURES,
-    },
+    }),
     'copilot-cli': {
       ...COPILOT_CELL,
       differenceRef: 'tools-off-reads-workspace',

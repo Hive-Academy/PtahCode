@@ -26,6 +26,7 @@ import {
   customEntryToAnthropicProvider,
   getAllAnthropicProviders,
   getAnthropicProvider,
+  planOwnerProviderId,
   getCustomProviderEntries,
   getCustomProviderEntry,
   getProviderSessionProfile,
@@ -413,6 +414,12 @@ describe('custom provider entries', () => {
 });
 
 describe('native connections', () => {
+  it('keeps the Gemini API plan owner apart from the Antigravity CLI plan', () => {
+    expect(planOwnerProviderId('gemini-api')).toBe('gemini-api');
+    expect(planOwnerProviderId('antigravity-cli')).toBe('antigravity');
+    expect(planOwnerProviderId('claude-cli')).toBe('anthropic');
+  });
+
   it('registers Gemini API once with the existing Antigravity profile', () => {
     expect(isBuiltInProviderId('gemini-api')).toBe(true);
     expect(

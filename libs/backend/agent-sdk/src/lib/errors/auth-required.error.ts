@@ -42,6 +42,26 @@ export class AuthRequiredError extends SdkError {
 export const CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE =
   'Codex chat requires a host with the native Codex runtime.';
 
+/** Provider-session profiles and dispatch overrides have no Claude SDK path. */
+export function assertNotProviderSession(providerId: string): void {
+  if (isProviderSessionProviderId(providerId)) {
+    throw new AuthRequiredError(
+      providerSessionNativeRuntimeRequiredMessage(providerId),
+      { providerId },
+    );
+  }
+}
+
+/** Reject native auth scopes before resolving credentials or composing a child env. */
+export function assertSdkAuthProvider(providerId: string): void {
+  if (providerId === 'openai-codex') {
+    throw new AuthRequiredError(CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE, {
+      providerId,
+    });
+  }
+  assertNotProviderSession(providerId);
+}
+
 /**
  * True only for the deliberate Codex native-runtime refusal.
  * Any other `AuthRequiredError` (including Codex id with a different message)

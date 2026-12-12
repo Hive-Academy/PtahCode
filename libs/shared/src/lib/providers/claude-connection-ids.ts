@@ -5,11 +5,12 @@ export const ANTHROPIC_DIRECT_PROVIDER_ID = 'anthropic';
 export const CLAUDE_CLI_PROVIDER_ID = 'claude-cli' as const;
 
 /**
- * Connection ids shared for tier settings, Claude model rules and quota owner
- * prefixes. Live model lists remain keyed by the individual connection id.
+ * Connections sharing model catalogues and tier settings. A shared catalogue
+ * does not imply a shared session, credential or quota owner.
  */
 export const CATALOGUE_PROVIDER_IDS: Readonly<Record<string, string>> = {
   [CLAUDE_CLI_PROVIDER_ID]: ANTHROPIC_DIRECT_PROVIDER_ID,
+  'gemini-api': 'antigravity-cli',
 };
 
 export function toCatalogueProviderId(id: string): string {

@@ -38,13 +38,21 @@ describe('Phase 1 background role matrix', () => {
     }
   });
 
+  it.each(CELLS)('gives Gemini API the Antigravity ACP policy in %s', role => {
+    const cell = getBackgroundRoleCell(role, 'gemini-api');
+    expect(cell).toEqual(getBackgroundRoleCell(role, 'antigravity-cli'));
+    if (role === 'setup-tools' || role === 'memory-curator') {
+      expect(cell?.status).toBe('supported');
+    }
+  });
+
   it.each(CELLS)('keeps Codex ephemeral, Copilot unverified, and excluded providers deferred in %s', (roleCell) => {
     const providers = BACKGROUND_ROLE_MATRIX[roleCell];
 
     const toolsOff = roleCell === 'setup-tools-off' || roleCell === 'enhancement';
     expect(providers['openai-codex']?.disclosures).toEqual(toolsOff ? undefined : ['native-automatic-mode']);
     expect(providers['copilot-cli']?.status).toBe('supported-unverified');
-    for (const providerId of ['kimi-cli', 'antigravity-cli', 'copilot-cli']) {
+    for (const providerId of ['kimi-cli', 'antigravity-cli', 'gemini-api', 'copilot-cli']) {
       expect(providers[providerId]?.disclosures).toEqual(expect.arrayContaining([
         'vendor-retains-history',
         toolsOff ? 'tools-off-reads-workspace' : 'native-automatic-mode',
@@ -57,7 +65,7 @@ describe('Phase 1 background role matrix', () => {
 
   it.each(['setup-tools-off', 'enhancement'] as const)('records plan-mode workspace access for %s', role => {
     const cells = BACKGROUND_ROLE_MATRIX[role];
-    for (const providerId of ['kimi-cli', 'antigravity-cli']) {
+    for (const providerId of ['kimi-cli', 'antigravity-cli', 'gemini-api']) {
       expect(cells[providerId]).toMatchObject({
         status: 'supported-with-difference',
         differenceRef: 'tools-off-reads-workspace',
@@ -99,7 +107,7 @@ describe('Phase 1 background role matrix', () => {
     for (const alias of ['anthropic', 'apiKey', 'claudeCli', 'claude-cli']) {
       expect(toBackgroundMatrixProviderId(alias)).toBe('claude-cli');
     }
-    for (const providerId of ['openai-codex', 'openrouter', 'my-custom', '']) {
+    for (const providerId of ['openai-codex', 'antigravity-cli', 'gemini-api', 'openrouter', 'my-custom', '']) {
       expect(toBackgroundMatrixProviderId(providerId)).toBe(providerId);
     }
     for (const roleCell of CELLS) {

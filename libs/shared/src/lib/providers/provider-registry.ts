@@ -26,6 +26,7 @@ import {
   CLAUDE_CLI_PROVIDER_ID,
   toCatalogueProviderId,
 } from './claude-connection-ids';
+import { isNativeApiProviderId } from './native-connection-ids';
 import { isValidProviderBaseUrl } from './provider-base-url';
 import { CODEX_PROVIDER_ENTRY } from './entries/codex-provider-entry';
 import {
@@ -659,9 +660,12 @@ export function getProviderSessionProfile(
  * The provider id a plan-limit owner of `providerId` carries. A
  * provider-session entry bills its CLI's own account, whose owners are keyed
  * by the profile (`antigravity-cli` -> `antigravity`). Both direct Claude
- * connections use the `anthropic` owner prefix.
+ * connections use the `anthropic` owner prefix. A native API-key connection
+ * (`gemini-api`) bills its own key, never the CLI plan of its profile, so it
+ * keeps its own id.
  */
 export function planOwnerProviderId(providerId: string): string {
+  if (isNativeApiProviderId(providerId)) return providerId;
   return getProviderSessionProfile(providerId) ?? toCatalogueProviderId(providerId);
 }
 

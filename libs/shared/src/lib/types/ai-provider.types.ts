@@ -38,7 +38,7 @@ export type SessionEndCause =
  * matches the `runtime` value of a native Codex execution profile.
  * `provider-session` labels the provider-session chat adapter (ACP agents such
  * as Antigravity) the same way; the session's own provider (for example
- * `antigravity-cli`) stays on its runtime identity and metadata.
+ * `antigravity-cli` or `gemini-api`) stays on its runtime identity and metadata.
  */
 export type ProviderId =
   | typeof CLAUDE_CLI_PROVIDER_ID
