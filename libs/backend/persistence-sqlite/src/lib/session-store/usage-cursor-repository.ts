@@ -82,6 +82,7 @@ const replaySchema = z.object({
   executorType: usageExecutorTypeSchema.nullable().optional(),
   sessionId: nonempty, producer: z.literal('transcript-replay'), runId: nonempty,
   nativeThreadId: nonempty.nullable().optional(), turnId: nonempty.nullable(),
+  accountRef: z.string().min(1).max(128).optional(),
   eventKey: nonempty, providerId: nonempty.nullable(), occurredAtMs: safeInteger,
   revision: safeInteger, models: z.array(modelSchema).max(256),
   totalCostMicroUsd: safeInteger.nullable(),
@@ -105,6 +106,7 @@ function toRows(event: CollectedUsage): UsageRow[] {
   const rows: UsageRow[] = models.map((model) => ({
     sessionId: parsed.sessionId, producer: parsed.producer, runId: parsed.runId,
     nativeThreadId: parsed.nativeThreadId ?? null, turnId: parsed.turnId ?? '',
+    accountRef: parsed.accountRef,
     eventKey: parsed.eventKey, modelId: model.modelId ?? UNATTRIBUTED_MODEL_ID,
     providerId: canonicalUsageProviderId(parsed.providerId, model.modelId), occurredAtMs: parsed.occurredAtMs,
     revision: parsed.revision, inputTokens: model.inputTokens,

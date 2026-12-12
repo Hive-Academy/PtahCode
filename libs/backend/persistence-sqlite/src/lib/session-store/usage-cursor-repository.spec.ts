@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { DatabaseSync } from 'node:sqlite';
 import type { SessionUsageContribution } from '@ptah-extension/platform-core';
+import { SESSION_RESIDUAL_MODEL_ID, UNATTRIBUTED_MODEL_ID } from '@ptah-extension/shared';
 import type { Logger } from '@ptah-extension/vscode-core';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 import { SqliteMigrationRunner } from '../migration-runner';
@@ -56,6 +57,16 @@ const replay: SessionUsageContribution = {
   source: 'replay', missingReason: null, billable: true,
   coverageStartMs: null, coverageEndMs: null,
 };
+
+const namedRef = 'profile-a';
+
+function accountRows(raw: DatabaseSync) {
+  return raw.prepare('SELECT session_id, producer, event_key, account_ref FROM session_usage_turn_accounts').all();
+}
+
+function expectedAccountRow(eventKey: string) {
+  return { session_id: replay.sessionId, producer: replay.producer, event_key: eventKey, account_ref: namedRef };
+}
 
 describe('SqliteUsageCursorRepository', () => {
   it.each(['claude-cli', 'unknown'])('canonicalizes replay provider %s using the model id', async (providerId) => {
@@ -187,17 +198,88 @@ describe('SqliteUsageCursorRepository', () => {
     } finally { raw.close(); }
   });
 
+  it.each([
+    { kind: 'model', overrides: {}, modelIds: ['model-a'] },
+    { kind: 'unattributed', overrides: { models: [] }, modelIds: [UNATTRIBUTED_MODEL_ID] },
+    { kind: 'residual', overrides: { totalCostMicroUsd: 8 }, modelIds: ['model-a', SESSION_RESIDUAL_MODEL_ID] },
+  ])('carries a named reference on every $kind replay row', async ({ overrides, modelIds }) => {
+    const { raw, cursors, stats } = openStore();
+    try {
+      const write = jest.spyOn(stats, 'writeEventsInTransaction');
+      await cursors.commit(cursor, [{ ...replay, ...overrides, accountRef: namedRef }]);
+
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(write).toHaveBeenCalledWith(expect.anything(), [
+        modelIds.map((modelId) => expect.objectContaining({ modelId, accountRef: namedRef })),
+      ]);
+      expect(raw.prepare('SELECT model_id FROM session_usage_turns').all()).toEqual(
+        expect.arrayContaining(modelIds.map((model_id) => ({ model_id }))),
+      );
+      expect(accountRows(raw)).toEqual([expectedAccountRow(replay.eventKey)]);
+      expect(await cursors.load(cursor.sourceId, cursor.sourcePath)).toEqual(cursor);
+    } finally { raw.close(); }
+  });
+
+  it.each([
+    ['explicit ambient', { accountRef: 'ambient' }],
+    ['absent reference', {}],
+  ])('commits replay without an account row for an %s', async (_label, account) => {
+    const { raw, cursors } = openStore();
+    try {
+      await cursors.commit(cursor, [{ ...replay, ...account }]);
+      expect(raw.prepare('SELECT event_key FROM session_usage_turns').all()).toEqual([{ event_key: replay.eventKey }]);
+      expect(accountRows(raw)).toEqual([]);
+      expect(await cursors.load(cursor.sourceId, cursor.sourcePath)).toEqual(cursor);
+    } finally { raw.close(); }
+  });
+
+  it.each([0, 129])('rejects a replay reference of length %i before writing the chunk', async (length) => {
+    const { raw, cursors, store, stats } = openStore();
+    try {
+      const ready = jest.spyOn(store, 'ready');
+      const write = jest.spyOn(stats, 'writeEventsInTransaction');
+      await expect(cursors.commit(cursor, [
+        { ...replay, accountRef: namedRef },
+        { ...replay, eventKey: 'bad', accountRef: 'x'.repeat(length) },
+      ])).rejects.toMatchObject({
+        issues: [expect.objectContaining({ path: ['accountRef'] })],
+      });
+      expect(ready).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
+      expect(raw.prepare('SELECT event_key FROM session_usage_turns').all()).toEqual([]);
+      expect(accountRows(raw)).toEqual([]);
+      expect(await cursors.load(cursor.sourceId, cursor.sourcePath)).toBeNull();
+    } finally { raw.close(); }
+  });
+
   it('rolls back the cursor and all replay rows when a later replay write fails', async () => {
     const { raw, cursors } = openStore();
     try {
-      await cursors.commit(cursor, [replay]);
+      await cursors.commit(cursor, [{ ...replay, accountRef: namedRef }]);
       const next = { ...cursor, byteOffset: 40, lastEventKey: 'bad' };
       const bad = { ...replay, eventKey: 'bad', occurredAtMs: 200,
         models: [{ ...replay.models[0], inputTokens: Number.MAX_SAFE_INTEGER }] };
-      await expect(cursors.commit(next, [{ ...replay, eventKey: 'replay-2' }, bad]))
+      await expect(cursors.commit(next, [{ ...replay, eventKey: 'replay-2', accountRef: 'profile-b' }, bad]))
         .rejects.toThrow();
       expect(await cursors.load(cursor.sourceId, cursor.sourcePath)).toEqual(cursor);
       expect(raw.prepare('SELECT COUNT(*) AS count FROM session_usage_turns').get()).toMatchObject({ count: 1 });
+      expect(accountRows(raw)).toEqual([expectedAccountRow(replay.eventKey)]);
+    } finally { raw.close(); }
+  });
+
+  it('rolls back usage and account rows when the cursor write fails', async () => {
+    const { raw, cursors } = openStore();
+    try {
+      await cursors.commit(cursor, [{ ...replay, accountRef: namedRef }]);
+      raw.exec(`CREATE TRIGGER refuse_cursor_update BEFORE UPDATE ON usage_source_cursor
+        BEGIN SELECT RAISE(ABORT, 'cursor write refused'); END`);
+
+      const next = { ...cursor, byteOffset: 40, lastEventKey: 'replay-2' };
+      await expect(cursors.commit(next, [{ ...replay, eventKey: 'replay-2', accountRef: 'profile-b' }]))
+        .rejects.toThrow('cursor write refused');
+      expect(await cursors.load(cursor.sourceId, cursor.sourcePath)).toEqual(cursor);
+      expect(raw.prepare('SELECT event_key FROM session_usage_turns').all()).toEqual([{ event_key: replay.eventKey }]);
+      expect(accountRows(raw)).toEqual([expectedAccountRow(replay.eventKey)]);
     } finally { raw.close(); }
   });
 
