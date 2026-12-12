@@ -24,6 +24,7 @@ import type {
 } from '@ptah-extension/cli-agent-runtime';
 import type {
   PlanLimitOwnerSnapshot,
+  PlanLimitSessionOwner,
   QuotaOwnerRef,
   SessionRuntimeIdentity,
 } from '@ptah-extension/shared';
@@ -72,6 +73,7 @@ function build(
     } | null>;
   },
   ownerResolver?: { ownerForCodexHome(home?: string): QuotaOwnerRef },
+  sessionOwners: Record<string, PlanLimitSessionOwner> = {},
 ) {
   const logger: MockLogger = createMockLogger();
   const discoverTargets = jest.fn<Promise<DiscoveredPlanOwner[]>, [unknown, number?]>(
@@ -95,7 +97,7 @@ function build(
     { getOwnerSnapshot },
     {
       snapshotFor: jest.fn(() => undefined),
-      sessionOwners: jest.fn(() => ({})),
+      sessionOwners: jest.fn(() => sessionOwners),
     },
     metadata,
     ownerResolver,
@@ -311,6 +313,94 @@ describe('PlanLimitsSnapshotService', () => {
         [nativeId]: { ownerKey: ambientOwner.key },
         [otherId]: { ownerKey: null },
       } });
+  });
+
+  it('uses only the Gemini credential bound to that session, including after rotation and refresh', async () => {
+    const id = SessionId.from('32345678-1234-4234-8234-123456789abc');
+    const other = SessionId.from('42345678-1234-4234-8234-123456789abc');
+    const cli: QuotaOwnerRef = {
+      key: 'antigravity#cli-store:d4', providerId: 'antigravity',
+      identityKind: 'cli-store', label: 'Antigravity',
+    };
+    const launch: QuotaOwnerRef = {
+      key: 'gemini-api#credential:11', providerId: 'gemini-api',
+      identityKind: 'credential', label: 'Gemini',
+    };
+    const replacement = { ...launch, key: 'gemini-api#credential:22' };
+    const metadata = { get: jest.fn(async (sessionId: string) => ({
+      providerSessionExecution: {
+        version: 1 as const, sessionId: SessionId.from(sessionId),
+        runtime: 'provider-session' as const, providerId: 'gemini-api', workspaceId: '/work',
+        providerSession: { profile: 'antigravity' as const },
+      },
+    })) };
+    const s = build(metadata, undefined, { [id]: { ownerKey: launch.key, modelScope: null } });
+    const entries: DiscoveredPlanOwner[] = [
+      { kind: 'read', origin: 'cli-store', target: { providerId: 'antigravity', ownerRef: cli } },
+      { kind: 'known', origin: 'selected-provider', snapshot: available(replacement) },
+    ];
+    s.discoverTargets.mockResolvedValueOnce([
+      ...entries, { kind: 'known', origin: 'lane', snapshot: available(launch) },
+    ]).mockResolvedValue(entries);
+    const scope = { providerId: 'gemini-api', sessionIds: [id, other], ownerKeys: [replacement.key] };
+    await expect(s.service.snapshot(scope)).resolves.toMatchObject({ sessionOwners: {
+      [id]: { ownerKey: launch.key }, [other]: { ownerKey: null },
+    } });
+    await expect(s.service.snapshot({ ...scope, refresh: true })).resolves.toMatchObject({
+      sessionOwners: { [id]: { ownerKey: null }, [other]: { ownerKey: null } },
+    });
+    expect(s.getOwnerSnapshot).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ refresh: false }));
+  });
+
+  it('forces refresh only for the requested session’s exact home among Codex owners', async () => {
+    const other = { ...CODEX, key: 'openai-codex#cli-store:b2' };
+    const s = build(undefined, undefined, {
+      requested: { ownerKey: CODEX.key, modelScope: null },
+      unrelated: { ownerKey: other.key, modelScope: null },
+    });
+    s.discoverTargets.mockResolvedValue([
+      { kind: 'read', origin: 'lane', target: { providerId: CODEX.providerId, ownerRef: other } },
+      { kind: 'read', origin: 'selected-provider', target: { providerId: CODEX.providerId, ownerRef: CODEX } },
+    ]);
+    await s.service.snapshot({ providerId: 'openai-codex', sessionIds: ['requested'], refresh: true });
+    expect(s.getOwnerSnapshot.mock.calls.map(([, options]) => options)).toEqual([
+      expect.objectContaining({ refresh: false }), expect.objectContaining({ refresh: true }),
+    ]);
+  });
+
+  it('rejects a CLI discovery for an API lookup without reading its plan', async () => {
+    const s = build();
+    s.discoverTargets.mockResolvedValue([
+      { kind: 'read', origin: 'selected-provider', target: { providerId: CODEX.providerId, ownerRef: CODEX } },
+    ]);
+    await expect(s.service.ownerSnapshotForProvider('codex-api', true)).resolves.toEqual({ kind: 'no-owner' });
+    expect(s.getOwnerSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('separates ChatGPT and API sessions on the same home and rejects mismatched session ids', async () => {
+    const api = SessionId.from('32345678-1234-4234-8234-123456789abc');
+    const chat = SessionId.from('42345678-1234-4234-8234-123456789abc');
+    const wrong = SessionId.from('52345678-1234-4234-8234-123456789abc');
+    const s = build({ get: async (id) => ({ codexExecution: {
+      version: 1, sessionId: id === chat ? chat : api, runtime: 'codex-app-server',
+      providerId: id === chat ? 'openai-codex' : 'codex-api', workspaceId: '/work',
+      codex: { normalizedHome: '/home/codex' },
+    } }) }, { ownerForCodexHome: () => CODEX });
+    const spend: PlanLimitOwnerSnapshot = {
+      ...available(CODEX), windowSetEstablished: false,
+      apiKeyUsage: { kind: 'api-spend', availability: 'unavailable', revision: 0, asOf: 0,
+        periods: null, cumulative: null, coverage: 'none', budget: null, creditEvidence: [] },
+    };
+    s.discoverTargets.mockResolvedValueOnce([
+      { kind: 'known', origin: 'selected-provider', snapshot: spend },
+    ]).mockResolvedValue([{ kind: 'known', origin: 'selected-provider', snapshot: available(CODEX) }]);
+    const sessionIds = [api, chat, wrong];
+    await expect(s.service.snapshot({ sessionIds })).resolves.toMatchObject({ sessionOwners: {
+      [api]: { ownerKey: CODEX.key }, [chat]: { ownerKey: null }, [wrong]: { ownerKey: null },
+    } });
+    await expect(s.service.snapshot({ sessionIds, refresh: true })).resolves.toMatchObject({ sessionOwners: {
+      [api]: { ownerKey: null }, [chat]: { ownerKey: CODEX.key }, [wrong]: { ownerKey: null },
+    } });
   });
 
   it('binds a provider-session (Antigravity) session to its listed CLI account (issue #1459)', async () => {

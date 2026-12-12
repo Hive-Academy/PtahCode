@@ -109,6 +109,7 @@ type CloseReason =
   | 'evicted'
   | 'history-reopen'
   | 'options-changed'
+  | 'key-changed'
   | 'shutdown';
 
 export type ProviderSessionHistoryErrorReason =
@@ -157,6 +158,7 @@ interface PoolEntry {
   readonly openOptionsKey: string | undefined;
   readonly row: LedgerRow;
   lastActiveAt: number;
+  retireAfterTurn?: boolean;
 }
 
 /**
@@ -292,6 +294,20 @@ export class ProviderSessionPool {
       const entry = this.entries.get(sessionId);
       if (entry) await this.closeEntry(entry, reason);
     });
+  }
+
+  /** Retire only the processes observed at notification time, never their replacements. */
+  async retireStaleKeys(providerId: string, currentRevision: number | undefined): Promise<void> {
+    if (this.disposed) return;
+    const stale = [...this.entries.values()].filter(entry =>
+      entry.providerId === providerId && entry.keyRevision !== undefined &&
+      entry.keyRevision !== currentRevision,
+    );
+    await Promise.all(stale.map(entry => this.withLock(entry.sessionId, async () => {
+      if (this.disposed || this.entries.get(entry.sessionId) !== entry) return;
+      if (entry.session.isTurnRunning()) entry.retireAfterTurn = true;
+      else await this.closeEntry(entry, 'key-changed');
+    })));
   }
 
   /** Close every live entry; the pool stays usable. */
@@ -642,7 +658,7 @@ export class ProviderSessionPool {
     this.sweepTimer = undefined;
   }
 
-  /** Closes entries with no turn for the idle window; a running turn counts as active. */
+  /** A retired entry skips the idle window once its admitted turn finishes. */
   private sweep(): void {
     const now = Date.now();
     for (const entry of [...this.entries.values()]) {
@@ -651,7 +667,8 @@ export class ProviderSessionPool {
         entry.lastActiveAt = now;
         continue;
       }
-      if (now - entry.lastActiveAt >= PROVIDER_SESSION_IDLE_CLOSE_MS)
+      if (entry.retireAfterTurn) void this.closeEntry(entry, 'key-changed');
+      else if (now - entry.lastActiveAt >= PROVIDER_SESSION_IDLE_CLOSE_MS)
         void this.closeEntry(entry, 'idle');
     }
   }

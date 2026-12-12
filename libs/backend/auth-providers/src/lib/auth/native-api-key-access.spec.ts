@@ -20,6 +20,25 @@ function setup() {
 describe('NativeApiKeyAccess', () => {
   afterEach(() => jest.restoreAllMocks());
 
+  it('notifies observers independently after successful writes until unsubscribed', async () => {
+    const { store, access } = setup();
+    access.onRevisionChange(() => { throw new Error(sentinel); });
+    const observed = jest.fn((_slot: string) => access.revision(provider));
+    const unsubscribe = access.onRevisionChange(observed);
+    store.setProviderKey.mockRejectedValueOnce(new Error(sentinel));
+    expect(await access.save(slot, sentinel)).toBe(false);
+    expect(observed).not.toHaveBeenCalled();
+    expect(access.revision(provider)).toBe(0);
+
+    expect(await access.save(slot, sentinel)).toBe(true);
+    expect(await access.delete(slot)).toBe(true);
+    expect(observed.mock.calls).toEqual([[slot], [slot]]);
+    expect(observed.mock.results.map(result => result.value)).toEqual([1, 2]);
+    unsubscribe();
+    expect(await access.save(slot, sentinel)).toBe(true);
+    expect(observed).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['antigravity-cli', 'openai-codex', 'antigravity', 'codex', 'unknown'])(
     'never reads a key for %s',
     async (id) => {

@@ -94,12 +94,13 @@ import {
   type ProviderSessionPoolRuntime,
   type SessionControlSettings,
 } from '@ptah-extension/rpc-handlers';
-import type {
-  EffortLevel,
-  ProviderInfo,
-  ProviderSessionProfileId,
-  RuntimeHostCapabilities,
-  SessionId,
+import {
+  nativeApiKeySlotFor,
+  type EffortLevel,
+  type ProviderInfo,
+  type ProviderSessionProfileId,
+  type RuntimeHostCapabilities,
+  type SessionId,
 } from '@ptah-extension/shared';
 import type { ElectronCodexIdentityLookup } from './codex-binding.types';
 import type { ElectronNativeChatCore } from './native-chat-core-composition';
@@ -385,8 +386,10 @@ type LiveSession = Awaited<ReturnType<SessionRuntime['open']>>;
 
 /** The recorder is registered later in bootstrap. Resolve it only on a current rejection. */
 function geminiCredentials(container: DependencyContainer) {
-  const keys = () => container.resolve(NativeApiKeyAccess);
-  const revision = () => keys().revision('gemini-api');
+  const keys = container.isRegistered(NativeApiKeyAccess, true)
+    ? container.resolve(NativeApiKeyAccess)
+    : undefined;
+  const revision = () => keys?.revision('gemini-api');
   const ownerKey = (key: string) => {
     const owner = container.resolve<ProviderOwnerResolver>(AUTH_PROVIDERS_TOKENS.PROVIDER_OWNER_RESOLVER)
       .ownerForCredential('gemini-api', key);
@@ -460,7 +463,7 @@ function backgroundRunner(
           if (!launch || signal.aborted) return undefined;
           const revision = credentials.revision();
           if (revision === undefined) return undefined;
-          const credential = await credentials.keys().forLaunch('gemini-api', revision);
+          const credential = await credentials.keys?.forLaunch('gemini-api', revision);
           if (!credential || signal.aborted || credentials.revision() !== revision) return undefined;
           launch.ownerKey = credentials.ownerKey(credential.apiKey);
           launch.revision = revision;
@@ -612,6 +615,12 @@ export function bindElectronProviderSessionChat(
     pidLedger: input.pidLedger,
     logger,
   });
+  const unsubscribeKeys = gemini.keys?.onRevisionChange(slot => {
+    if (slot !== nativeApiKeySlotFor('gemini-api')) return;
+    void pool.retireStaleKeys('gemini-api', gemini.revision()).catch(() => {
+      logger.warn('Failed to retire stale Gemini API sessions.');
+    });
+  });
   const readSavedPermissionLevel = (workspacePath: string) =>
     resolveSavedCodexPermissionLevel(
       (name) => input.scopeResolver.readForPath(name, workspacePath, true),
@@ -639,7 +648,7 @@ export function bindElectronProviderSessionChat(
         ? PROFILE_TABLE[profile].ptahMcpServerName
         : undefined,
     keyRevision: gemini.revision,
-    apiKeyEnv: async (id, revision) => (await gemini.keys().forLaunch(id, revision))?.env,
+    apiKeyEnv: async (id, revision) => (await gemini.keys?.forLaunch(id, revision))?.env,
     logger,
   });
   // The resolver admits a provider session only on a host that lists its
@@ -857,6 +866,7 @@ export function bindElectronProviderSessionChat(
   let unregisterBackground: (() => void) | undefined;
   const dispose = (): Promise<void> => {
     if (!disposed) {
+      unsubscribeKeys?.();
       unregisterBackground?.();
       unregisterBackground = undefined;
       const refresh = copilotRefresh;

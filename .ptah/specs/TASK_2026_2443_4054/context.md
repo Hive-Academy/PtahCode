@@ -105,4 +105,4 @@ continue with batch/implement.
 - Delivery (D-22): one PR, Gemini commits first. Final full-diff review (grok) before the first push; then
   degradation audit, `node scripts/check-home-paths.mjs`, push in background, PR, `in_review`, watch CI + reviews.
 - G-W7 committed (D-34..D-36). G-W8 committed (D-37..D-39; G4f added to G-W9 for warm-session retirement).
-  Next: G-W9 = G6b || G7d || G8a || G4f.
+  G-W9 committed (D-40..D-42). Next: G-W10 = G7a || G7c || G8b (G7a write set includes the Electron composition, D-41).

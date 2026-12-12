@@ -4,6 +4,7 @@ import type { Logger } from '@ptah-extension/vscode-core';
 import type { SessionRuntimeIdentityLookup } from '../codex-app-server/session-runtime-identity';
 import {
   nativeExecutionOf,
+  ProviderSessionMetadataError,
   type SessionMetadata,
   type SessionMetadataStore,
 } from '../session-metadata-store';
@@ -28,7 +29,7 @@ export async function initializeSessionRuntimeIdentityLookup(
   >,
   logger: Logger,
 ): Promise<InitializedSessionRuntimeIdentityLookup> {
-  const entries = new Map<string, SessionRuntimeIdentity>();
+  const entries = new Map<string, SessionRuntimeIdentity | ProviderSessionMetadataError>();
   const workspacePaths = new Map<string, string>();
   const sequences = new Map<string, number>();
   const writes = new Map<string, object>();
@@ -42,6 +43,10 @@ export async function initializeSessionRuntimeIdentityLookup(
     sequences.set(id, next);
     if (loading) initialChanges.add(id);
     return next;
+  };
+  const refuse = (id: string, error: ProviderSessionMetadataError) => {
+    entries.set(id, error);
+    workspacePaths.delete(id);
   };
   const replace = (id: string, metadata: SessionMetadata | null) => {
     // Only a delete event may remove a known native binding.
@@ -60,16 +65,18 @@ export async function initializeSessionRuntimeIdentityLookup(
         : undefined);
     if (workspacePath === undefined) workspacePaths.delete(id);
     else workspacePaths.set(id, workspacePath);
-    entries.set(
-      id,
-      nativeExecutionOf(metadata) ?? {
+    try {
+      entries.set(id, nativeExecutionOf(metadata) ?? {
         version: 1,
         sessionId: SessionId.from(id),
         runtime: 'claude-sdk',
         providerId: metadata.providerId ?? 'claude-cli',
         workspaceId: metadata.workspaceId,
-      },
-    );
+      });
+    } catch (error) {
+      if (!(error instanceof ProviderSessionMetadataError)) throw error;
+      refuse(id, error);
+    }
   };
   const unsubscribe = store.onMetadataChanged(({ sessionId, kind }) => {
     if (disposed) return;
@@ -88,7 +95,12 @@ export async function initializeSessionRuntimeIdentityLookup(
         if (!disposed && sequences.get(sessionId) === version)
           replace(sessionId, metadata);
       })
-      .catch(() => {
+      .catch((error: unknown) => {
+        if (error instanceof ProviderSessionMetadataError) {
+          if (!disposed && sequences.get(sessionId) === version)
+            refuse(sessionId, error);
+          return;
+        }
         if (!disposed)
           logger.warn(
             '[CodexRuntimeComposition] Runtime identity refresh failed; retaining binding',
@@ -121,6 +133,7 @@ export async function initializeSessionRuntimeIdentityLookup(
   return {
     lookup: (id) => {
       const persisted = entries.get(id);
+      if (persisted instanceof ProviderSessionMetadataError) throw persisted;
       return persisted
         ? { persisted, workspacePath: workspacePaths.get(id) }
         : undefined;
@@ -174,7 +187,9 @@ export async function initializeSessionRuntimeIdentityLookup(
     incrementCodexMessageCount: (id) => store.incrementCodexMessageCount(id),
     releaseSession: (id) => {
       // Native bindings (Codex or provider session) outlive the live session.
-      const runtime = entries.get(id)?.runtime;
+      const entry = entries.get(id);
+      if (entry instanceof ProviderSessionMetadataError) return;
+      const runtime = entry?.runtime;
       if (runtime === 'codex-app-server' || runtime === 'provider-session')
         return;
       entries.delete(id);

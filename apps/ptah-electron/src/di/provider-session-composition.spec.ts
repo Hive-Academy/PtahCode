@@ -712,8 +712,35 @@ describe('Gemini launch credentials', () => {
     const env = () => transportFactory.mock.calls[0]?.[0].env;
     const logs = () => JSON.stringify(Object.values(h.scope.resolve<Logger>(TOKENS.LOGGER))
       .filter(jest.isMockFunction).map(fn => fn.mock.calls));
-    return { agent, keys, checks, read, ownerForCredential, open, run, env, logs, transportFactory };
+    return { agent, binding, keys, checks, read, ownerForCredential, open, run, env, logs, transportFactory };
   }
+
+  it('retires only Gemini revisions until the binding is disposed', async () => {
+    const retire = jest.spyOn(ProviderSessionPool.prototype, 'retireStaleKeys');
+    const subscribe = jest.spyOn(NativeApiKeyAccess.prototype, 'onRevisionChange');
+    const h = setup();
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(await h.keys.save('antigravity', sentinel)).toBe(true);
+    expect(retire.mock.calls).toEqual([['gemini-api', 1]]);
+    // Only antigravity is registered today. Simulate a future sibling notification.
+    const [notify] = subscribe.mock.calls[0];
+    notify('codex' as never);
+    expect(retire).toHaveBeenCalledTimes(1);
+    expect(await h.keys.delete('antigravity')).toBe(true);
+    expect(retire.mock.calls[1]).toEqual(['gemini-api', 2]);
+    await h.binding.dispose();
+    await h.keys.save('antigravity', sentinel);
+    expect(retire).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps retirement failures out of the mutation result and log details', async () => {
+    jest.spyOn(ProviderSessionPool.prototype, 'retireStaleKeys').mockRejectedValueOnce(new Error(sentinel));
+    const h = setup();
+    expect(await h.keys.save('antigravity', sentinel)).toBe(true);
+    await Promise.resolve();
+    expect(h.logs()).toContain('Failed to retire stale Gemini API sessions.');
+    expect(h.logs()).not.toContain(sentinel);
+  });
 
   it.each(['open', 'run'] as const)('keeps CLI %s independent of stored and inherited keys', async operation => {
     const h = setup('antigravity-cli');

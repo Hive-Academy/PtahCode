@@ -52,3 +52,4 @@ npx tsc --noEmit --project libs/backend/cli-agent-runtime/tsconfig.lib.json
 npx tsc --noEmit --project libs/backend/cli-agent-runtime/tsconfig.spec.json
 npx eslint libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/lane-owner.resolver.ts libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/plan-limit-owner-discovery.service.ts libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/plan-limit-owner-discovery.service.spec.ts libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/codex/codex-rollout-usage.reader.ts libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/codex/codex-rollout-usage.reader.spec.ts
 ```
+- Coordinator (D-41, from G7d): the plan-limit snapshot resolves a `codex-api` session only through a known spend entry with the same `ownerForCodexHome` key and either `apiKeyUsage` or an explicit `codex-api` provider. Make sure that entry exists (C5c discovery) and is selected (C5d snapshot). Read report-G7d.md.

@@ -546,7 +546,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:85,86,88,90
 
-## Batch G4f: G-ACP — PENDING
+## Batch G4f: G-ACP — COMPLETE
 
 - Goal: Retire warm `gemini-api` pool entries after a Gemini key save or delete (added by the coordinator, D-37).
 - Shape: logic
@@ -572,7 +572,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Gemini | Phase review: code-logic
 - Brief: `brief-G4f.md` | Required Skills: none
 
-### Task G4f.1 — PENDING
+### Task G4f.1 — COMPLETE
 
 - Plan reference: implementation-plan.md:70,85,86
 
@@ -693,7 +693,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:110,114,117
 
-## Batch G6b: G-RESUME — PENDING
+## Batch G6b: G-RESUME — COMPLETE
 
 - Goal: Metadata store and chat restore read through the projection; writes match the original immutable binding.
 - Shape: logic
@@ -706,6 +706,8 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/session/chat-runtime-profile.service.spec.ts`
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/session/chat-carry-over.service.ts`
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/session/chat-carry-over.service.spec.ts`
+  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/wiring/session-runtime-identity-cache.ts` (added in-wave, D-40)
+  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/wiring/session-runtime-identity-cache.spec.ts` (added in-wave, D-40)
 - Read set: plan rows :114, :115, :117, :119 and their anchors
 - Contract excerpts: quoted in `brief-G6b.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/agent-sdk,@ptah-extension/rpc-handlers` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/agent-sdk,@ptah-extension/rpc-handlers`
@@ -719,7 +721,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Gemini | Phase review: code-logic
 - Brief: `brief-G6b.md` | Required Skills: none
 
-### Task G6b.1 — PENDING
+### Task G6b.1 — COMPLETE
 
 - Plan reference: implementation-plan.md:114,115,117,119
 
@@ -764,6 +766,8 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/provider-session/provider-session-usage-capture.ts`
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/provider-session/provider-session-usage-capture.spec.ts`
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/utils/pricing.utils.ts`
+  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/provider-session-composition.ts` (added, D-41; after G4f)
+  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/provider-session-composition.spec.ts` (added, D-41; after G4f)
 - Read set: plan rows :129, :134 and their anchors
 - Contract excerpts: quoted in `brief-G7a.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/agent-sdk,@ptah-extension/shared` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/agent-sdk,@ptah-extension/shared`
@@ -839,7 +843,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:129,131
 
-## Batch G7d: G-COST — PENDING
+## Batch G7d: G-COST — COMPLETE
 
 - Goal: Spend ledger upserts by owner/run/event/revision; plan-limit snapshot selects by exact session, provider and owner.
 - Shape: logic
@@ -863,7 +867,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Gemini | Phase review: code-logic
 - Brief: `brief-G7d.md` | Required Skills: none
 
-### Task G7d.1 — PENDING
+### Task G7d.1 — COMPLETE
 
 - Plan reference: implementation-plan.md:131
 
@@ -895,7 +899,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:132,134
 
-## Batch G8a: G-VIEW — PENDING
+## Batch G8a: G-VIEW — COMPLETE
 
 - Goal: Pure `credentialLabels(id)` (design §7) and `CONNECTION_PAIRS` / `orderConnectionsByPair`.
 - Shape: logic
@@ -921,7 +925,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Gemini | Phase review: code-logic
 - Brief: `brief-G8a.md` | Required Skills: angular-developer
 
-### Task G8a.1 — PENDING
+### Task G8a.1 — COMPLETE
 
 - Plan reference: implementation-plan.md:144,147
 

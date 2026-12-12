@@ -29,6 +29,8 @@ import {
   AgentOutputCursorStaleError,
   CodexSessionMetadataError,
   SessionMetadataStore,
+  toSessionRecordInput,
+  type SessionMetadata,
   SESSION_METADATA_MIGRATION,
   flushSessionMetadataStores,
   type PersistedAgentOutput,
@@ -296,6 +298,133 @@ describe('SessionMetadataStore', () => {
   // -------------------------------------------------------------------------
   // create / createChild — idempotence + child flag
   // -------------------------------------------------------------------------
+
+  describe('Gemini restore', () => {
+    const sessionId = SessionId.from('22222222-3333-4444-8555-666666666666');
+    const workspaceId = resolve(WORKSPACE);
+    const binding = Object.freeze({
+      sessionId,
+      version: 1,
+      providerId: 'antigravity-cli',
+      runtime: 'provider-session',
+      workspaceId,
+      providerSession: Object.freeze({ profile: 'antigravity' }),
+    } as const);
+    const seed = Object.freeze({
+      providerId: binding.providerId,
+      profile: 'antigravity',
+      billingBasis: 'api-key',
+    } as const);
+    const original: SessionMetadata = Object.freeze({
+      sessionId, workspaceId, name: 'saved', createdAt: 1, lastActiveAt: 1,
+      totalCost: 1, totalTokens: { input: 2, output: 3 },
+      providerId: binding.providerId,
+      providerSessionExecution: binding,
+      providerSessionSeed: seed,
+      providerSessionThread: { nativeSessionId: 'native', processGeneration: 1 },
+    });
+
+    it.each([
+      ['antigravity-cli', 'cli-sign-in'],
+      ['gemini-api', 'api-key'],
+    ])('persists only the kind beside a new %s binding', async (providerId, credentialKind) => {
+      await store.updateProviderSessionExecution(sessionId, () => ({ ...binding, providerId }));
+      const reopened = new SessionMetadataStore(storage, asLogger(logger));
+      const saved = await reopened.get(sessionId);
+      expect(saved).toMatchObject({ providerId, credentialKind });
+      expect(saved?.providerSessionExecution).not.toHaveProperty('credentialKind');
+      expect(saved).not.toHaveProperty('providerSessionSeed');
+      await expect(reopened.updateProviderSessionExecution(sessionId, () => ({
+        ...binding, providerId: providerId === 'gemini-api' ? 'antigravity-cli' : 'gemini-api',
+      }))).rejects.toMatchObject({ code: 'binding-change' });
+    });
+
+    it('projects original API evidence for host and gateway while writes retain the original row', async () => {
+      const records = createMockSessionRecordRepository();
+      await records.upsert(toSessionRecordInput(original));
+      const writes = jest.spyOn(records, 'upsert').mockClear();
+      const unit = new SessionMetadataStore(storage, asLogger(logger), records);
+      const projected = { ...binding, providerId: 'gemini-api' };
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect((await unit.get(sessionId))?.providerSessionExecution).toEqual(projected);
+        expect((await unit.getForWorkspace(workspaceId))[0].providerId).toBe('gemini-api');
+        const cache = await initializeSessionRuntimeIdentityLookup(unit, asLogger(logger));
+        expect(cache.lookup(sessionId)?.persisted).toEqual(projected);
+        cache.dispose();
+      }
+      expect(writes).not.toHaveBeenCalled();
+      expect(storage.update).not.toHaveBeenCalled();
+      await unit.updateProviderSessionExecution(sessionId, () => projected, () => ({
+        nativeSessionId: 'native', processGeneration: 2,
+      }));
+      await unit.rename(sessionId, 'renamed');
+      const raw = (await records.get(sessionId))?.detail;
+      expect(raw).toMatchObject({
+        providerId: binding.providerId, providerSessionExecution: binding,
+        providerSessionSeed: seed, providerSessionThread: { processGeneration: 2 },
+      });
+      expect(raw).not.toHaveProperty('credentialKind');
+      expect((await unit.get(sessionId))?.providerId).toBe('gemini-api');
+      for (const change of [
+        { providerId: binding.providerId },
+        { workspaceId: resolve('/other') },
+        { providerSession: { profile: 'antigravity' as const, normalizedHome: '/other' } },
+      ]) {
+        await expect(unit.updateProviderSessionExecution(sessionId, () => ({
+          ...projected, ...change,
+        }))).rejects.toThrow();
+      }
+    });
+
+    it('keeps totals-only sessions on sign-in without backfill', async () => {
+      await storage.update(METADATA_KEY, [{ ...original, providerSessionSeed: undefined }]);
+      storage.update.mockClear();
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect((await store.get(sessionId))?.providerSessionExecution).toEqual(binding);
+      }
+      expect(storage.update).not.toHaveBeenCalled();
+    });
+
+    it('keeps malformed evidence out of errors and logs and permits explicit deletion', async () => {
+      const sentinel = 'SENTINEL_ONLY';
+      await storage.update(METADATA_KEY, [{ ...original, credentialKind: sentinel }]);
+      const cache = await initializeSessionRuntimeIdentityLookup(store, asLogger(logger));
+      expect(() => cache.lookup(sessionId)).toThrow('Invalid session credential evidence');
+      await expect(store.get(sessionId)).rejects.not.toThrow(sentinel);
+      await store.delete(sessionId);
+      expect(cache.lookup(sessionId)).toBeUndefined();
+      expect(JSON.stringify([
+        logger.debug.mock.calls, logger.info.mock.calls,
+        logger.warn.mock.calls, logger.error.mock.calls,
+      ])).not.toContain(sentinel);
+      cache.dispose();
+    });
+
+    it('uses recorded billing without a creation seed and rejects evidence edits', async () => {
+      await storage.update(METADATA_KEY, [{
+        ...original, providerSessionSeed: undefined, recordedBillingModes: ['api-key'],
+      }]);
+      const row = await store.get(sessionId);
+      expect(row?.providerId).toBe('gemini-api');
+      if (!row) throw new Error('missing row');
+      await expect(store.save({ ...row, credentialKind: 'cli-sign-in' }))
+        .rejects.toMatchObject({ code: 'direct-runtime-write' });
+      await expect(store.save({ ...row, recordedBillingModes: ['subscription'] }))
+        .rejects.toMatchObject({ code: 'direct-runtime-write' });
+    });
+
+    it('blocks conflicting evidence and never stages another row’s projection', async () => {
+      await storage.update(METADATA_KEY, [original]);
+      await store.create('other', workspaceId, 'other');
+      expect(storage.get<SessionMetadata[]>(METADATA_KEY)).toContainEqual(original);
+      await storage.update(METADATA_KEY, [{ ...original, recordedBillingModes: ['subscription'] }]);
+      storage.update.mockClear();
+      await expect(store.get(sessionId)).rejects.toMatchObject({ code: 'invalid-identity' });
+      await expect(store.updateProviderSessionExecution(sessionId, () => binding))
+        .rejects.toMatchObject({ code: 'invalid-identity' });
+      expect(storage.update).not.toHaveBeenCalled();
+    });
+  });
 
   describe('create / createChild', () => {
     it('persists the latest known provider without losing it on unrelated writes', async () => {
@@ -3372,7 +3501,7 @@ describe('Codex metadata identity', () => {
   }
 
   describe('API-key spend attribution (issue #1583)', () => {
-    const OWNER = 'openai-codex#unknown:0123456789abcdef';
+    const OWNER = 'codex-api#unknown:0123456789abcdef';
     const turn = (owner: CodexSessionUsageOwner) =>
       owner.accept({
         threadId: 'native-root', turnId: 'turn-1', timestamp: 1, terminalState: 'failed',
@@ -3395,7 +3524,10 @@ describe('Codex metadata identity', () => {
           return ledger.recordUsage(value);
         } },
       );
-      await store.updateCodexExecution(threadId, () => execution);
+      await store.updateCodexExecution(threadId, () => ({
+        ...execution,
+        providerId: attribution?.billingMode === 'api-key' ? 'codex-api' : 'openai-codex',
+      }));
       const owner = new CodexSessionUsageOwner(threadId, 'native-root');
       turn(owner);
       await store.updateCodexUsageCheckpoint(threadId, owner.serialize(), undefined, attribution);
@@ -3408,7 +3540,7 @@ describe('Codex metadata identity', () => {
 
       expect(contributions).toHaveLength(1);
       expect(contributions[0]).toMatchObject({
-        producer: 'codex-checkpoint', billingMode: 'api-key', ownerKey: OWNER,
+        producer: 'codex-checkpoint', providerId: 'codex-api', billingMode: 'api-key', ownerKey: OWNER,
       });
       expect(spend.cumulative).toMatchObject({ inputTokens: 5, outputTokens: 2, cacheReadTokens: 3 });
     });

@@ -54,3 +54,4 @@ npx tsc --noEmit --project libs/shared/tsconfig.lib.json
 npx tsc --noEmit --project libs/shared/tsconfig.spec.json
 npx eslint libs/backend/rpc-handlers/src/lib/services/plan-limits-snapshot.service.ts libs/backend/rpc-handlers/src/lib/services/plan-limits-snapshot.service.spec.ts libs/shared/src/lib/providers/usage-attribution.ts libs/shared/src/lib/providers/usage-attribution.spec.ts
 ```
+- Coordinator (D-41, from G7d): the plan-limit snapshot resolves a `codex-api` session only through a known spend entry with the same `ownerForCodexHome` key and either `apiKeyUsage` or an explicit `codex-api` provider. Make sure that entry exists (C5c discovery) and is selected (C5d snapshot). Read report-G7d.md.

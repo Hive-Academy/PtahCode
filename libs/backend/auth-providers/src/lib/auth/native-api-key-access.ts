@@ -34,10 +34,16 @@ class GeminiLaunchCredential {
 export class NativeApiKeyAccess {
   private readonly revisions = new Map<NativeApiKeySlot, number>();
   private readonly pending = new Map<NativeApiKeySlot, Promise<boolean>>();
+  private readonly listeners = new Set<(slot: NativeApiKeySlot) => void>();
 
   constructor(
     @inject(TOKENS.AUTH_SECRETS_SERVICE) private readonly secrets: KeyStore,
   ) {}
+
+  onRevisionChange(listener: (slot: NativeApiKeySlot) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
 
   revision(providerId: string): number | undefined {
     const slot = nativeApiKeySlotFor(providerId);
@@ -122,6 +128,12 @@ export class NativeApiKeyAccess {
     this.pending.set(slot, mutation);
     const success = await mutation;
     if (this.pending.get(slot) === mutation) this.pending.delete(slot);
+    if (success) {
+      // Keep observers outside the write queue and discard any sensitive errors.
+      for (const listener of this.listeners) {
+        void Promise.resolve().then(() => listener(slot)).catch(() => undefined);
+      }
+    }
     return success;
   }
 }
