@@ -566,6 +566,48 @@ describe('UsageAnalyticsService with the session store', () => {
   const source = (summary: UsageSummary, sourceId: string): UsageSourceStatus | undefined =>
     summary.sources.find((status) => status.sourceId === sourceId);
 
+  it.each([
+    { label: 'named accounts', heldRef: 'profile-a', fallbackRef: 'profile-b' },
+    { label: 'legacy ambient with no reference', heldRef: 'ambient:beef', fallbackRef: undefined },
+    { label: 'legacy ambient with an explicit reference', heldRef: 'ambient:beef', fallbackRef: 'ambient' },
+  ])('suppresses Codex fallback only for the account with a live turn ($label)', async ({ heldRef, fallbackRef }) => {
+    const sessionId = 'shared-thread';
+    const fallbackAccount = fallbackRef === undefined ? {} : { accountRef: fallbackRef };
+    const matches = jest.mocked(repository.hasWorkspaceCodexRun);
+    matches.mockImplementation(async (...args) => args[2] === heldRef);
+    jest.mocked(repository.getWorkspaceUsageGroups).mockResolvedValue([
+      ledgerRow({ provider_id: 'openai-codex', model_id: 'gpt', input_tokens: 30, output_tokens: 0 }),
+    ]);
+    jest.mocked(repository.getWorkspaceMessageCount).mockResolvedValue(1);
+    const held = turn('codex', 'held', today, { sessionId, accountRef: heldRef, inputUncachedTokens: 90 });
+    const fallback = turn('codex', 'fallback', today, { sessionId, ...fallbackAccount });
+    jest.mocked(CodexSource.prototype.read).mockResolvedValue(liveResult('codex', [held, fallback, held, fallback]));
+
+    const summary = await summarize();
+
+    expect(liveTokens(summary, 'claude-ledger')).toBe(30);
+    expect(liveTokens(summary, 'codex')).toBe(11);
+    expect(summary.messageCount).toBe(2);
+    expect(matches).toHaveBeenCalledTimes(2);
+    expect(matches).toHaveBeenCalledWith(expect.any(String), sessionId, heldRef, expect.any(Number), expect.any(Number));
+    expect(matches).toHaveBeenCalledWith(expect.any(String), sessionId, fallbackRef ?? 'ambient', expect.any(Number), expect.any(Number));
+  });
+
+  it('counts equal Codex contribution keys once per account', async () => {
+    const first = turn('codex', 'shared-key', today, { accountRef: 'profile-a' });
+    const second = { ...first, accountRef: 'profile-b', inputUncachedTokens: 20 };
+    const legacy = turn('codex', 'shared-key', today, { inputUncachedTokens: 30 });
+    const explicitAmbient = { ...legacy, accountRef: 'ambient' };
+    jest.mocked(CodexSource.prototype.read).mockResolvedValue(
+      liveResult('codex', [first, second, first, legacy, explicitAmbient]),
+    );
+
+    const summary = await summarize();
+
+    expect(liveTokens(summary, 'codex')).toBe(63);
+    expect(summary.messageCount).toBe(3);
+  });
+
   it('reads caught-up providers from storage and their live readers only for the 10 min tail (AC 1.2)', async () => {
     const lastPassAtMs = Date.now() - 60_000;
     jest.mocked(repository.getUsageImportStatuses).mockResolvedValue(['grok-updates', 'kimi-wire', 'opencode-db', 'antigravity-transcript']

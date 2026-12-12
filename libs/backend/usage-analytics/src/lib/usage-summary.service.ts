@@ -392,7 +392,11 @@ export class UsageAnalyticsService {
           // (while the import is not running it is missing, which the not-running note states).
           if (plannedSource.mode === 'tail' && contribution.timestampFromFile) continue;
           if (await this.ledgerHoldsTurn(plannedSource, contribution, workspaceKey, since, until, turnChecks)) continue;
-          const dedupKey = `${contribution.sourceId}:${contribution.key}`;
+          const dedupKey = JSON.stringify([
+            contribution.sourceId,
+            contribution.accountRef ?? 'ambient',
+            contribution.key,
+          ]);
           if (seen.has(dedupKey)) continue;
           seen.add(dedupKey);
           const priced = await untilAborted(this.pricing.price(contribution, catalogBudget), signal);
@@ -514,7 +518,7 @@ export class UsageAnalyticsService {
 
   /**
    * Whether the ledger already counts a live reader row. Codex runs match per
-   * session. A live-mode Grok or Kimi row matches live ledger rows only (its
+   * account and session. A live-mode Grok or Kimi row matches live ledger rows only (its
    * replay rows are left out of the ledger read); live-mode OpenCode has no
    * live producer to match. A tail row matches every billable ledger row of
    * its provider, live or imported, on native session id and turn time, so a
@@ -527,13 +531,20 @@ export class UsageAnalyticsService {
     if (!repository || workspaceKey === undefined || !sessionId) return false;
     const perSession = planned.id === 'codex';
     if (!perSession && planned.mode === 'all') return false;
-    const key = JSON.stringify([planned.id, planned.mode, sessionId, perSession ? null : contribution.timestampMs]);
+    const accountRef = contribution.accountRef ?? 'ambient';
+    const key = JSON.stringify([
+      planned.id,
+      planned.mode,
+      accountRef,
+      sessionId,
+      perSession ? null : contribution.timestampMs,
+    ]);
     const cached = cache.get(key);
     if (cached !== undefined) return cached;
     const match = planned.mode === 'tail' ? 'any' as const : 'live' as const;
     let held = false;
     if (perSession) {
-      held = await repository.hasWorkspaceCodexRun(workspaceKey, sessionId, since, until);
+      held = await repository.hasWorkspaceCodexRun(workspaceKey, sessionId, accountRef, since, until);
     } else if (planned.id === 'grok') {
       // Base behaviour: a live-mode prompt timed by file mtime has no turn to match.
       held = !contribution.timestampFromFile &&
