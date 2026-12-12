@@ -3,6 +3,7 @@ import {
   Component,
   Input,
   NgModule,
+  NO_ERRORS_SCHEMA,
   OnDestroy,
 } from '@angular/core';
 jest.mock('ngx-markdown', () => {
@@ -29,7 +30,7 @@ jest.mock('ngx-markdown', () => {
     SANITIZE: 'SANITIZE',
   };
 });
-import { input, output, signal } from '@angular/core';
+import { input, output, signal, viewChild } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { FormsModule } from '@angular/forms';
@@ -40,13 +41,16 @@ import {
   BackOfficeActivityService,
   SURFACE_ACTIVE,
 } from '@ptah-extension/core';
-import { ChatStore, TabManagerService } from '@ptah-extension/chat';
+import { ChatStore, SessionOrganizationCache, TabManagerService } from '@ptah-extension/chat';
 import { DEFAULT_SESSION_NAME_PATTERN } from '@ptah-extension/chat-state';
 import type { OrchestraCanvasComponent as OrchestraCanvasType } from './orchestra-canvas.component';
 import { CanvasStore } from './canvas.store';
 import { CanvasLayoutService } from './canvas-layout.service';
 import { CanvasLayoutPersistenceService } from './canvas-layout-persistence.service';
 import { CanvasDetailService } from './canvas-detail/canvas-detail.service';
+import type { CompactRailState } from '@ptah-extension/chat-ui';
+import { CANVAS_RAIL_VIEW } from './canvas-rail/canvas-rail-view';
+import { CanvasRailCardComponent } from './canvas-rail/canvas-rail-card.component';
 import { CanvasRailComponent } from './canvas-rail/canvas-rail.component';
 import { RUNNING_CAP_MESSAGE } from './canvas-running-cap';
 import type { CanvasBoardNotice } from './canvas-rail/canvas-rail-board.component';
@@ -57,6 +61,10 @@ const { OrchestraCanvasComponent } =
 
 const savedDraft = signal('');
 const canStart = signal(true);
+const parentFor = signal<Readonly<Record<string, string>>>({});
+const selected = signal('a');
+const collapsed = signal(false);
+const states = signal<ReadonlyMap<string, CompactRailState>>(new Map());
 const tiles = signal<
   {
     tabId: string;
@@ -72,6 +80,20 @@ const tile = (tabId: string, order: number) => ({
   rowBreakBefore: false,
 });
 
+@Component({
+  // The real Rail attaches its card component to an existing row element.
+  // eslint-disable-next-line @angular-eslint/component-selector
+  selector: '[ptah-canvas-rail-card]',
+  standalone: true,
+  template: `<button type="button" [class.rail-collapsed]="collapsed()" class="rail-inner">
+    {{ tabId() }}
+  </button>`,
+})
+class KeyboardCardStub {
+  readonly tabId = input.required<string>();
+  readonly collapsed = input(false);
+}
+
 /**
  * Board stub with the real Rail footer. The footer and the zero-tile
  * empty-board trigger both route to `newSessionRequested`, as the real
@@ -84,7 +106,9 @@ const tile = (tabId: string, order: number) => ({
   imports: [CanvasRailComponent],
   template: `@if (visible()) {
     <ptah-canvas-rail
-      [canStart]="canStart()"
+      [canStart]="canStart()" [tiles]="orderedTiles()" [workspacePath]="workspacePath()"
+      [focusedTabId]="focusedId()" [collapsed]="collapsed()" [states]="states()" [sort]="'manual'"
+      (focusRequested)="focus($event)" (moveDownRequested)="moveDown($event)"
       (newSession)="newSessionRequested.emit($event)"
     />
     @if (orderedTiles().length === 0) {
@@ -102,13 +126,7 @@ const tile = (tabId: string, order: number) => ({
         </button>
       </div>
     }
-    <div data-rail-card data-tab-id="a">
-      <div aria-hidden="true" style="display: none">
-        <button class="rc-select">Hidden</button>
-      </div>
-      <button class="rail-visible">Visible</button
-      ><button class="rail-inner">Inner</button>
-    </div>
+    <button type="button" class="pane-control">Pane action</button>
     <div class="rail-draft">
       <input
         aria-label="Rail draft"
@@ -127,8 +145,12 @@ class RailStub implements OnDestroy {
   readonly draft = signal(savedDraft());
   readonly canStart = canStart;
   readonly orderedTiles = () => tiles();
-  readonly focusedId = () => 'a';
-  readonly focus = jest.fn();
+  readonly focusedId = selected;
+  readonly collapsed = collapsed;
+  readonly states = states;
+  readonly railView = viewChild(CANVAS_RAIL_VIEW);
+  readonly focus = jest.fn((id: string) => selected.set(id));
+  readonly moveDown = jest.fn<void, [string]>();
   readonly sessionCreated = jest.fn();
   onInput(event: Event): void {
     if (event.target instanceof HTMLInputElement)
@@ -197,6 +219,10 @@ describe('OrchestraCanvasComponent Rail integration', () => {
     modes.clear();
     savedDraft.set('');
     tiles.set([tile('a', 0)]);
+    parentFor.set({});
+    selected.set('a');
+    collapsed.set(false);
+    states.set(new Map());
     writeFailed.set(false);
     canStart.set(true);
     canAddTile.set(true);
@@ -215,6 +241,16 @@ describe('OrchestraCanvasComponent Rail integration', () => {
           provide: TabManagerService,
           useValue: {
             tabs: signal([]),
+            backgroundTabsRevision: signal(0),
+            getWorkspaceTabs: () => tiles().map(({ tabId }) => ({
+              id: tabId,
+              title: tabId,
+              claudeSessionId: 'sdk-' + tabId,
+              status: 'loaded',
+              agentOrigin: { parentTabId: parentFor()[tabId] },
+            })),
+            findTabByIdAcrossWorkspaces: () => null,
+            findTabBySessionId: () => null,
             activeWorkspacePath$: path,
             removedWorkspace$: signal(null),
             closedTab: signal(null),
@@ -223,7 +259,8 @@ describe('OrchestraCanvasComponent Rail integration', () => {
             closeTab: stop,
           },
         },
-        { provide: ChatStore, useValue: { switchSession: reload } },
+        { provide: ChatStore, useValue: { switchSession: reload, sessions: signal([]) } },
+        { provide: SessionOrganizationCache, useValue: { organizationFor: () => () => null } },
         {
           provide: AppStateManager,
           useValue: {
@@ -260,6 +297,13 @@ describe('OrchestraCanvasComponent Rail integration', () => {
           { provide: CanvasLayoutPersistenceService, useValue: persistence },
         ],
       },
+    });
+    TestBed.overrideComponent(CanvasRailComponent, {
+      remove: { imports: [CanvasRailCardComponent] },
+      add: { imports: [KeyboardCardStub] },
+    });
+    TestBed.overrideComponent(CanvasRailComponent, {
+      set: { schemas: [NO_ERRORS_SCHEMA] },
     });
     fixture = TestBed.createComponent(OrchestraCanvasComponent);
     // The host queries `viewChildren(CanvasRailBoardComponent)`; route that
@@ -549,28 +593,82 @@ describe('OrchestraCanvasComponent Rail integration', () => {
     expect(addTile).not.toHaveBeenCalled();
   });
 
-  it('returns Escape focus to the visible collapsed Rail button', () => {
-    Object.defineProperty(fixture.componentInstance, 'activeRailBoards', {
-      value: () => [
-        {
-          visible: () => true,
-          orderedTiles: () => tiles(),
-          focusedId: () => 'a',
-          focus: jest.fn(),
-        },
-      ],
+  const row = (id: string) => find('[data-rail-row-id="' + id + '"]')!;
+  const key = (target: HTMLElement, value: string, modifiers: KeyboardEventInit = {}) => {
+    target.focus();
+    const event = new KeyboardEvent('keydown', {
+      ...modifiers, key: value, bubbles: true, cancelable: true,
     });
-    const inner = find<HTMLButtonElement>('.rail-inner');
-    const visible = find<HTMLButtonElement>('.rail-visible');
-    inner?.focus();
-    inner?.dispatchEvent(
-      new KeyboardEvent('keydown', {
-        key: 'Escape',
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
-    expect(document.activeElement).toBe(visible);
+    target.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+
+  it('returns outside Escape focus to the tree row containing the visible collapsed Rail button', () => {
+    collapsed.set(true);
+    fixture.detectChanges();
+    expect(row('a').querySelector('.rail-collapsed')?.textContent?.trim()).toBe('a');
+    expect(key(find('.pane-control')!, 'Escape')).toBe(true);
+    expect(document.activeElement).toBe(row('a'));
+    expect(railBoards()[0].focus).not.toHaveBeenCalled();
+  });
+
+  it('keeps collapsed Up and Down on the complete tree order even when a parent is folded', () => {
+    tiles.set([tile('a', 0), tile('child', 1), tile('b', 2)]);
+    parentFor.set({ child: 'a' });
+    fixture.detectChanges();
+    key(row('a'), 'ArrowLeft');
+    collapsed.set(true);
+    fixture.detectChanges();
+    expect(key(row('a'), 'ArrowDown')).toBe(true);
+    expect(document.activeElement).toBe(row('child'));
+    expect(key(row('child'), 'ArrowUp')).toBe(true);
+    expect(document.activeElement).toBe(row('a'));
+    expect(railBoards()[0].focus).not.toHaveBeenCalled();
+  });
+
+  it('gives outside Escape to the roving row when selection is hidden, then to the folded header', () => {
+    tiles.set([tile('a', 0), tile('b', 1)]);
+    states.set(new Map([['a', 'done']]));
+    fixture.detectChanges();
+    const finished = find<HTMLButtonElement>('[data-rail-group-toggle="finished"]')!;
+    finished.click();
+    fixture.detectChanges();
+    expect(key(find('.pane-control')!, 'Escape')).toBe(true);
+    expect(document.activeElement).toBe(row('b'));
+    find<HTMLButtonElement>('[data-rail-group-toggle="waiting"]')!.click();
+    fixture.detectChanges();
+    expect(key(find('.pane-control')!, 'Escape')).toBe(true);
+    expect(document.activeElement?.matches('[data-rail-group-toggle][aria-expanded="false"]')).toBe(true);
+    expect(railBoards()[0].focus).not.toHaveBeenCalled();
+  });
+
+  it('leaves leaf Right, folded parent Left and inner controls with the Rail as they bubble', () => {
+    tiles.set([tile('a', 0), tile('child', 1), tile('b', 2)]);
+    parentFor.set({ child: 'a' });
+    fixture.detectChanges();
+    key(row('a'), 'ArrowLeft');
+    fixture.detectChanges();
+    expect(row('a').getAttribute('aria-expanded')).toBe('false');
+    expect(key(row('a'), 'ArrowLeft')).toBe(false);
+    expect(key(row('b'), 'ArrowRight')).toBe(false);
+    const inner = row('b').querySelector<HTMLButtonElement>('.rail-inner')!;
+    expect(key(inner, 'ArrowLeft')).toBe(false);
+    expect(key(inner, 'Escape')).toBe(true);
+    expect(document.activeElement).toBe(row('b'));
+    expect(railBoards()[0].focus).not.toHaveBeenCalled();
+  });
+
+  it('bubbles a valid move once, keeps a boundary silent and still wraps from a pane', () => {
+    tiles.set([tile('a', 0), tile('b', 1)]);
+    fixture.detectChanges();
+    const modifiers = { altKey: true, shiftKey: true };
+    expect(key(row('a'), 'ArrowDown', modifiers)).toBe(true);
+    expect(key(row('b'), 'ArrowDown', modifiers)).toBe(true);
+    expect(railBoards()[0].moveDown.mock.calls).toEqual([['a']]);
+    expect(railBoards()[0].focus).not.toHaveBeenCalled();
+    expect(key(find('.pane-control')!, 'ArrowLeft')).toBe(true);
+    expect(railBoards()[0].focus).toHaveBeenCalledWith('b');
+    expect(document.activeElement).toBe(row('b'));
   });
 
   it('ranks notices and resets dismissal on source refresh and workspace change', () => {

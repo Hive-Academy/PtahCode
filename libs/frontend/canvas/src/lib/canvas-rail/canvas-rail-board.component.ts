@@ -44,12 +44,15 @@ import { AgentMonitorStore, BackgroundAgentStore } from '@ptah-extension/chat-st
 import { CanvasInspectorDockComponent, injectCanvasInspectorDockState, isCanvasInspectorTabbable } from './canvas-inspector-dock.component';
 import { CanvasRailComponent } from './canvas-rail.component';
 import {
-  groupRailTiles,
-  neighbouringVisibleId,
-  sameGroupMoveIds,
   sameTileOrder,
   sortRailTiles,
 } from './canvas-rail-grouping.util';
+import {
+  nextRailStatusMatch,
+  railNeighbourAfterRemoval,
+  railTreeMove,
+} from './canvas-rail-tree';
+import { CANVAS_RAIL_VIEW } from './canvas-rail-view';
 import { CanvasFocusAreaComponent } from './canvas-focus-area.component';
 import { focusNeighbourCard, restoreBoardFocus } from './canvas-board-focus';
 import { LucideAngularModule, RotateCw, TriangleAlert, X } from 'lucide-angular';
@@ -59,6 +62,7 @@ import { CanvasEmptyBoardComponent } from './canvas-empty-board.component';
 import {
   checkRailGeometry,
   railCardHeight,
+  sampleRailGeometry,
   type RailGeometryBaseline,
 } from './canvas-rail-geometry';
 
@@ -68,13 +72,25 @@ const TABBABLE =
 const PANE_OVERLAYS =
   '[role="dialog"], [role="menu"]';
 // Compact the left rail before two rails crowd the session pane.
-const RAIL_AUTO_COLLAPSE_PX = 640;
+const RAIL_AUTO_COLLAPSE_PX = 720;
 
 /** One current board condition, stamped by the shell so a refreshed source can reappear. */
 export interface CanvasBoardNotice {
   readonly kind: 'write-failure' | 'read-only' | 'cap';
   readonly text: string;
   readonly key: string;
+}
+
+interface RailCloseRequest {
+  readonly requestId: number;
+  readonly workspacePath: string;
+  readonly removedId: string;
+  readonly previousVisible: readonly string[];
+  readonly wasSelected: boolean;
+  readonly wasSplit: boolean;
+  readonly survivor: string | null;
+  readonly focusOwner: Element | null;
+  readonly removalComplete: boolean;
 }
 
 @Component({
@@ -103,6 +119,7 @@ export interface CanvasBoardNotice {
     '[attr.data-canvas-live-views]': 'liveViews()',
     '[attr.data-canvas-focus-swaps]': 'focusSwaps()',
     '[attr.data-canvas-rail-shifts]': 'railShifts()',
+    '[attr.data-canvas-rail-order-mismatches]': 'railOrderMismatches()',
     '(keydown)': 'onTabKey($event)',
   },
   styles: [
@@ -142,6 +159,7 @@ export interface CanvasBoardNotice {
           [attr.inert]="compactSheetOpen() ? '' : null" [tiles]="orderedTiles()"
           [workspacePath]="workspacePath()" [states]="railStates()"
           [focusedTabId]="focusedId()" [density]="board().railDensity" [sort]="board().railSort"
+          [revealRequest]="store.revealRequest()" [repairHold]="closeRepairHold()"
           [collapsed]="effectiveCollapsed()" [autoCollapsed]="autoCollapsed()"
           [band]="band()" [runningCount]="store.runningSessionCount()"
           [canStart]="store.canStartRunningSession()" [canAdd]="store.canAddTile()"
@@ -153,6 +171,7 @@ export interface CanvasBoardNotice {
           (newSession)="newSession($event)" (previousSessionsRequested)="previousSessions.open()"
           (scrolled)="store.setRailScrollTop(workspacePath(), $event)"
           (railState)="onRailState($event)"
+          (announced)="announce($event)"
           (staleAction)="
             announce('This request has changed. Open the current request.')
           "
@@ -292,7 +311,7 @@ export interface CanvasBoardNotice {
           (layoutChanged)="anchor()"
         />
       </div>
-      <div class="sr-only" aria-live="polite">{{ announcement() }}</div>
+        <div class="sr-only" aria-live="polite" data-canvas-rail-announcement>{{ announcement() }}</div>
     }
   `,
 })
@@ -326,6 +345,7 @@ export class CanvasRailBoardComponent {
   }
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   readonly boardElement = this.host.nativeElement;
+  readonly railView = viewChild(CANVAS_RAIL_VIEW);
   private readonly inspector = viewChild(CanvasInspectorDockComponent);
   private readonly injector = inject(Injector);
   private readonly destroyRef = inject(DestroyRef);
@@ -353,6 +373,15 @@ export class CanvasRailBoardComponent {
       ? 'Open another session first to split'
       : null,
   );
+  private closeSeq = 0;
+  private readonly pendingClose = signal<RailCloseRequest | null>(null);
+  private readonly currentClose = computed(() => {
+    const request = this.pendingClose();
+    return request?.workspacePath === this.workspacePath() && this.visible()
+      ? request
+      : null;
+  });
+  readonly closeRepairHold = computed(() => this.currentClose() !== null);
   private lastFocusedId: string | null = null;
   private lastOrderedIds: readonly string[] = [];
   private readonly parentActive =
@@ -376,6 +405,8 @@ export class CanvasRailBoardComponent {
     this.metrics.version();
     return this.metrics.snapshot().railShifts;
   });
+  private readonly geometryOrderMismatches = signal(0);
+  readonly railOrderMismatches = this.geometryOrderMismatches.asReadonly();
   readonly board = computed(() => this.store.boardFor(this.workspacePath()));
   /** Display order before grouping; the same order the rail renders. */
   readonly orderedTiles = computed(
@@ -403,9 +434,16 @@ export class CanvasRailBoardComponent {
   readonly focusedId = computed(() => {
     const tiles = this.orderedTiles();
     const id = this.store.focusedTabIdFor(this.workspacePath());
-    return (
-      tiles.find((tile) => tile.tabId === id)?.tabId ?? tiles[0]?.tabId ?? null
-    );
+    const ids = new Set(tiles.map((tile) => tile.tabId));
+    const request = this.currentClose();
+    if (request?.wasSelected && !ids.has(request.removedId)) {
+      return railNeighbourAfterRemoval(
+        request.previousVisible,
+        request.previousVisible.filter((candidate) => ids.has(candidate)),
+        request.removedId,
+      );
+    }
+    return id && ids.has(id) ? id : tiles[0]?.tabId ?? null;
   });
   readonly focusedTab = computed(() => {
     const id = this.focusedId();
@@ -548,6 +586,8 @@ export class CanvasRailBoardComponent {
       const focused = this.store.focusedTabIdFor(this.workspacePath());
       const other = this.otherTabId();
       const writable = this.surfaceActive();
+      const request = this.currentClose();
+      if (request && !ids.has(request.removedId)) return;
       if (!other && !this.activeId() && ids.size) {
         const removedAt = this.lastOrderedIds.indexOf(this.lastFocusedId ?? '');
         const neighbours =
@@ -573,7 +613,7 @@ export class CanvasRailBoardComponent {
       if (!other && ids.size && (!focused || !ids.has(focused))) {
         const id = this.activeId() ?? [...ids][0];
         this.lastFocusedId = id;
-        if (writable && focused !== id) this.store.focusTile(id);
+        if (writable && focused !== id) this.store.focusTile(id, { reveal: false });
         return;
       }
       if (
@@ -583,7 +623,7 @@ export class CanvasRailBoardComponent {
         const survivor = ids.has(other) ? other : this.activeId();
         this.collapseSplit();
         if (writable && survivor && focused !== survivor)
-          this.store.focusTile(survivor);
+          this.store.focusTile(survivor, { reveal: false });
         this.lastFocusedId = survivor;
         this.announce('Split closed because a session was removed.');
         return;
@@ -639,6 +679,22 @@ export class CanvasRailBoardComponent {
       }
     });
     afterRenderEffect(() => {
+      const request = this.pendingClose();
+      if (!request) return;
+      if (this.currentClose() !== request) {
+        this.pendingClose.set(null);
+        return;
+      }
+      const rail = this.railView();
+      if (
+        !request.removalComplete ||
+        !rail ||
+        rail.consumedTileIds().has(request.removedId) ||
+        rail.visibleIds().includes(request.removedId)
+      ) return;
+      untracked(() => this.applyClose(request, rail.visibleIds()));
+    });
+    afterRenderEffect(() => {
       // Pane hosts mount and unmount with the pane tabs (Open beside, Close pane),
       // so the live-view count must re-measure when they change.
       for (const side of this.sides) this.paneTab(side);
@@ -647,7 +703,7 @@ export class CanvasRailBoardComponent {
       ).length;
       if (this.liveViews() !== mounted) this.liveViews.set(mounted);
       if (!this.visible()) return;
-      const tiles = this.orderedTiles();
+      const rail = this.railView();
       const density = this.board().railDensity;
       const collapsed = this.effectiveCollapsed();
       this.railStates();
@@ -665,22 +721,17 @@ export class CanvasRailBoardComponent {
           );
         }
       }
-      if (cards.length !== tiles.length) return;
-      const sample = {
-        key: `${density}|${collapsed}`,
-        order: cards.map((card) => card.dataset['tabId'] ?? ''),
-        heights: cards.map(
-          (card) =>
-            card.getBoundingClientRect().height -
-            Number(card.dataset['attentionExtra'] ?? 0),
-        ),
-      };
+      if (!rail || this.railHidden()) return;
+      const sample = sampleRailGeometry(cards, `${density}|${collapsed}|${rail.layoutKey()}`);
       const result = checkRailGeometry(
         this.geometryBaseline,
         sample,
         railCardHeight(density, collapsed),
+        rail.visibleIds(),
       );
       this.geometryBaseline = result.baseline;
+      if (result.orderMismatches)
+        this.geometryOrderMismatches.update((count) => count + result.orderMismatches);
       if (result.shifts) this.metrics.increment('railShifts', result.shifts);
     });
   }
@@ -729,6 +780,10 @@ export class CanvasRailBoardComponent {
   }
   private activeId(): string | null {
     const ids = this.orderedTiles().map((tile) => tile.tabId);
+    const request = this.currentClose();
+    if (request?.wasSelected && !ids.includes(request.removedId)) {
+      return request.wasSplit ? null : this.focusedId();
+    }
     const focused = this.store.focusedTabIdFor(this.workspacePath());
     if (focused && ids.includes(focused)) return focused;
     return this.lastFocusedId && ids.includes(this.lastFocusedId)
@@ -846,7 +901,7 @@ export class CanvasRailBoardComponent {
         survivor &&
         this.store.focusedTabIdFor(this.workspacePath()) !== survivor
       )
-        this.store.focusTile(survivor);
+        this.store.focusTile(survivor, { reveal: false });
     }
     this.announce(`Pane closed. ${this.title(survivor ?? '')} stays open.`);
     this.restoreHeaderFocus();
@@ -870,36 +925,23 @@ export class CanvasRailBoardComponent {
       this.announce('Switch the rail to manual order to move sessions.');
       return;
     }
-    const tiles = this.orderedTiles();
-    const storedIds = tiles.map(tile => tile.tabId);
-    const ids = sameGroupMoveIds(storedIds, this.railStates(), id, direction);
-    if (!ids) {
+    const rail = this.railView();
+    const storedIds = this.store.tilesFor(this.workspacePath())().map((tile) => tile.tabId);
+    const move = rail && railTreeMove(storedIds, rail.tree(), id, direction);
+    if (!move) {
       this.announce('This session cannot move in that direction.');
       return;
     }
-    const destination = groupRailTiles(ids.map(tabId => ({ tabId })), this.railStates())
-      .displayedIds.indexOf(id);
-    this.geometryBaseline = {
-      key: `${this.board().railDensity}|${this.effectiveCollapsed()}`,
-      order: ids,
-    };
-    this.store.reorderTiles(ids);
+    this.geometryBaseline = null;
+    this.store.reorderTiles(move.ids);
     this.announce(
-      `${this.title(id)} moved to position ${destination + 1} of ${ids.length}.`,
+      `${this.title(id)} moved to position ${move.position} of ${move.siblingCount}.`,
     );
     afterNextRender(
-      () => {
-        const card = [
-          ...(this.list()?.querySelectorAll<HTMLElement>('[data-rail-card]') ??
-            []),
-        ].find((node) => node.dataset['tabId'] === id);
-        card
-          ?.querySelector<HTMLElement>('.rc-select, .rail-collapsed')
-          ?.focus();
-        this.anchor(id);
-      },
+      () => this.railView()?.focusRow(id),
       { injector: this.injector },
     );
+    this.anchor(id);
   }
 
   focus(id: string): void {
@@ -964,51 +1006,69 @@ export class CanvasRailBoardComponent {
     this.focus(id);
   }
   async close(id: string): Promise<void> {
-    const list = this.list();
-    const visibleIds = list
-      ? [...list.querySelectorAll<HTMLElement>('[data-rail-card]')]
-          .map((card) => card.dataset['tabId'] ?? '')
-      : groupRailTiles(this.orderedTiles(), this.railStates()).displayedIds;
-    const neighbour = neighbouringVisibleId(
-      visibleIds,
-      visibleIds.filter((candidate) => candidate !== id),
-      id,
-    );
     const active = this.activeId();
-    const wasFocused = active === id;
-    const wasSplit = this.splitDisplayed();
-    const survivor = wasSplit
-      ? wasFocused
-        ? this.otherTabId()
-        : active
-      : null;
-    await this.store.removeTile(id);
-    if (this.orderedTiles().some((tile) => tile.tabId === id)) return;
+    const other = this.otherTabId();
+    const board = this.host.nativeElement;
+    const request: RailCloseRequest = {
+      requestId: ++this.closeSeq,
+      workspacePath: this.workspacePath(),
+      removedId: id,
+      previousVisible: this.railView()?.visibleIds() ?? [],
+      wasSelected: active === id,
+      wasSplit: other !== null,
+      survivor: active === id ? other : active,
+      focusOwner: board.ownerDocument.activeElement,
+      removalComplete: false,
+    };
+    this.pendingClose.set(request);
+    let waitForRender = false;
+    try {
+      await this.store.removeTile(id);
+      waitForRender =
+        request.requestId === this.closeSeq &&
+        this.currentClose() === request &&
+        !this.orderedTiles().some((tile) => tile.tabId === id);
+      if (waitForRender) this.pendingClose.set({ ...request, removalComplete: true });
+    } finally {
+      if (!waitForRender && this.pendingClose() === request) this.pendingClose.set(null);
+    }
+  }
+
+  private applyClose(request: RailCloseRequest, visibleIds: readonly string[]): void {
+    const next = railNeighbourAfterRemoval(request.previousVisible, visibleIds, request.removedId);
     this.geometryBaseline = null;
-    if (wasSplit) {
+    if (request.wasSplit) {
+      const survivor = this.orderedTiles().find((tile) => tile.tabId === request.survivor)?.tabId ?? null;
       this.collapseSplit();
-      if (survivor) {
-        this.lastFocusedId = survivor;
-        if (this.store.focusedTabIdFor(this.workspacePath()) !== survivor)
-          this.store.focusTile(survivor);
+      this.lastFocusedId = survivor;
+      if (request.wasSelected && survivor) {
+        this.activeSide.update((side) => this.opposite(side));
+        if (this.surfaceActive() && this.store.focusedTabIdFor(request.workspacePath) !== survivor)
+          this.store.focusTile(survivor, { reveal: false });
       }
-    } else if (wasFocused && neighbour) {
-      this.lastFocusedId = neighbour;
-      this.store.focusTile(neighbour);
+      this.announce('Split closed because a session was removed.');
+    } else if (request.wasSelected && next) {
+      this.lastFocusedId = next;
+      if (this.surfaceActive()) this.store.focusTile(next, { reveal: false });
     }
     this.anchor();
-    focusNeighbourCard(this.host.nativeElement, neighbour, this.injector);
-  }
-  jumpTo(state: CompactRailState): void {
-    const ids = groupRailTiles(this.orderedTiles(), this.railStates()).displayedIds;
-    const start = ids.indexOf(this.focusedId() ?? '');
-    for (let step = 1; step <= ids.length; step++) {
-      const id = ids[(start + step) % ids.length];
-      if ((this.railStates().get(id) ?? 'idle') === state) {
-        this.focus(id);
-        return;
-      }
+    const board = this.host.nativeElement;
+    const owner = request.focusOwner;
+    if (!owner?.isConnected || owner === board.ownerDocument.body || board.contains(owner)) {
+      const active = board.ownerDocument.activeElement;
+      if (next && (!active?.isConnected || active === board.ownerDocument.body))
+        this.railView()?.focusRow(next);
+      else
+        focusNeighbourCard(board, next, this.injector);
     }
+    this.pendingClose.set(null);
+  }
+
+  jumpTo(state: CompactRailState): void {
+    const tree = this.railView()?.tree();
+    if (!tree) return;
+    const id = nextRailStatusMatch(tree, this.railStates(), this.focusedId(), state);
+    if (id) this.focus(id);
   }
   onRailState(event: { tabId: string; state: CompactRailState }): void {
     const previous = this.railStates().get(event.tabId);

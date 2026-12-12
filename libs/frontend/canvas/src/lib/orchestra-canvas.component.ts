@@ -39,10 +39,7 @@ import {
   CanvasRailBoardComponent,
   type CanvasBoardNotice,
 } from './canvas-rail/canvas-rail-board.component';
-import {
-  focusRailSelectButton,
-  handleCanvasRailKeydown,
-} from './canvas-rail/canvas-rail-keyboard';
+import { handleCanvasRailKeydown } from './canvas-rail/canvas-rail-keyboard';
 
 /** Same wording as the Rail footer's disabled reason (`canvas-rail.component.ts`). */
 const TILE_BOUND_MESSAGE = `The board holds ${MAX_CANVAS_TILES} sessions. Close one to add another.`;
@@ -206,15 +203,8 @@ export class OrchestraCanvasComponent implements OnDestroy {
       orderedIds: board.orderedTiles().map((tile) => tile.tabId),
       focusedId: board.focusedId(),
       focus: (id) => board.focus(id),
-      focusSelectButton: (id) => {
-        const card = [
-          ...(this.sessionViewport()?.nativeElement.querySelectorAll<HTMLElement>(
-            '[data-rail-card]',
-          ) ?? []),
-        ].find((item) => item.dataset['tabId'] === id);
-        focusRailSelectButton(card);
-      },
-      focusInnerButtons: true,
+      focusRow: (id) => board.railView()?.focusRow(id),
+      focusEscapeTarget: () => board.railView()?.focusEscapeTarget() ?? false,
     });
   }
 

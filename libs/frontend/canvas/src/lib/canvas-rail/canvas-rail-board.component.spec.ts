@@ -6,6 +6,8 @@ import {
   Component,
   computed,
   effect,
+  ElementRef,
+  inject,
   Injector,
   input,
   NO_ERRORS_SCHEMA,
@@ -63,16 +65,28 @@ import { CanvasInspectorDockComponent } from './canvas-inspector-dock.component'
 import { CanvasRailBoardComponent } from './canvas-rail-board.component';
 import { CanvasRailCardComponent } from './canvas-rail-card.component';
 import { CanvasFocusAreaComponent } from './canvas-focus-area.component';
-import { groupRailTiles } from './canvas-rail-grouping.util';
+import { buildRailTree } from './canvas-rail-tree';
+import { CANVAS_RAIL_VIEW } from './canvas-rail-view';
+import type { RailRevealRequest } from './canvas-rail-reveal';
 
 const sourceState = signal<CompactRailState>('idle');
 type TestHost = Omit<HTMLElement, 'querySelector'> & {
   querySelector<T extends Element = Element>(selector: string): T;
 };
 
+const railViewMethods = () => ({
+  moveBounds: jest.fn(),
+  focusRow: jest.fn(),
+  focusEscapeTarget: jest.fn(() => false),
+  clearFinishedView: jest.fn(() => null),
+  clearFinishedCheck: jest.fn(),
+  focusClearFinishedTrigger: jest.fn(() => false),
+});
+
 @Component({
   selector: 'ptah-canvas-rail',
   standalone: true,
+  providers: [{ provide: CANVAS_RAIL_VIEW, useExisting: RailStub }],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `<div class="overflow-y-auto" style="height:200px">
     <ul>
@@ -97,13 +111,39 @@ class RailStub {
   readonly tiles = input<readonly CanvasTile[]>([]);
   readonly states = input<ReadonlyMap<string, CompactRailState>>(new Map());
   readonly displayedTiles = computed(() => {
-    const grouped = groupRailTiles(this.tiles(), this.states());
-    return grouped.groups.flatMap((group) =>
-      group.key === 'finished' && !this.collapsed() && grouped.counts.done > 3
+    return this.tree().groups.flatMap((group) =>
+      group.key === 'finished' && !this.collapsed() && group.size > 3
         ? []
-        : group.tiles,
+        : group.roots.map(({ tile }) => tile),
     );
   });
+  readonly tree = computed(() => buildRailTree({
+    tiles: this.tiles(),
+    parents: new Map(),
+    states: this.states(),
+    // The Board supplies this flat fixture in display-sort order.
+    sort: 'recent',
+    activity: (id) => this.tiles().length - this.tiles().findIndex((tile) => tile.tabId === id),
+  }));
+  readonly visibleIds = jest.fn(() => this.displayedTiles().map(({ tabId }) => tabId));
+  readonly layoutKey = jest.fn(() => this.tree().shapeKey);
+  readonly consumedTileIds = jest.fn(() => new Set(this.tree().completeOrder));
+  private readonly methods = railViewMethods();
+  readonly moveBounds = this.methods.moveBounds;
+  readonly focusEscapeTarget = this.methods.focusEscapeTarget;
+  readonly clearFinishedView = this.methods.clearFinishedView;
+  readonly clearFinishedCheck = this.methods.clearFinishedCheck;
+  readonly focusClearFinishedTrigger = this.methods.focusClearFinishedTrigger;
+  private readonly element = inject<ElementRef<HTMLElement>>(ElementRef);
+  readonly focusRow = jest.fn((id: string) => {
+    const card = [...this.element.nativeElement.querySelectorAll<HTMLElement>('[data-rail-card]')]
+      .find((node) => node.dataset['tabId'] === id);
+    card?.querySelector<HTMLElement>('.rc-select')?.focus();
+  });
+  readonly workspacePath = input('');
+  readonly revealRequest = input<RailRevealRequest | null>(null);
+  readonly repairHold = input(false);
+  readonly announced = output<string>();
   readonly focusedTabId = input<string | null>(null);
   readonly density = input<CompactRailDensity>('comfortable');
   readonly sort = input<CanvasRailSort>('manual');
@@ -161,6 +201,10 @@ class SelectCardStub {
   readonly tabStop = input(false);
   readonly holdText = input(false);
   readonly reserveActionCorner = input(false);
+  readonly railRelation = input<unknown>(null);
+  readonly railNameId = input<string>();
+  readonly railTintParentId = input<string | null>(null);
+  readonly railRowFocused = input(false);
   readonly expandToFull = output<void>();
   readonly railState = output<CompactRailState>();
   readonly staleAction = output<void>();
@@ -369,6 +413,15 @@ describe('CanvasRailBoardComponent actions', () => {
       workspacePath: () => 'workspace',
       orderedTiles: () => [{ tabId: 'a' }, { tabId: 'b' }],
       railStates: () => new Map<string, CompactRailState>(),
+      railView: signal({
+        ...railViewMethods(),
+        tree: signal(buildRailTree<CanvasTile>({
+          tiles: [], parents: new Map(), states: new Map(), sort: 'manual', activity: () => undefined,
+        })),
+        visibleIds: jest.fn((): readonly string[] => []),
+        layoutKey: jest.fn(() => ''),
+        consumedTileIds: jest.fn((): ReadonlySet<string> => new Set()),
+      }),
       otherTabId: signal<string | null>(null),
       activeSide: signal<'left' | 'right'>('left'),
       visualOrder: signal<readonly ('left' | 'right')[]>(['left', 'right']),
@@ -400,18 +453,6 @@ describe('CanvasRailBoardComponent actions', () => {
     expect(
       (instance as unknown as { geometryBaseline: unknown }).geometryBaseline,
     ).toBeNull();
-  });
-
-  it('focuses the next neighbour after closing a focused session', async () => {
-    const { instance, removeTile, focusTile } = board();
-    let remaining = [{ tabId: 'a' }, { tabId: 'b' }];
-    Object.assign(instance, { orderedTiles: () => remaining });
-    removeTile.mockImplementation(async () => {
-      remaining = [{ tabId: 'b' }];
-    });
-    await instance.close('a');
-    expect(removeTile).toHaveBeenCalledWith('a');
-    expect(focusTile).toHaveBeenCalledWith('b');
   });
 
   it.each([
@@ -454,6 +495,9 @@ describe('CanvasRailBoardComponent rendering', () => {
     realFocus = false,
   ) {
     sourceState.set('idle');
+    jest.spyOn(HTMLElement.prototype, 'getClientRects').mockImplementation(function (this: HTMLElement) {
+      return (this.matches('[data-rail-card]') ? [this.getBoundingClientRect()] : []) as unknown as DOMRectList;
+    });
     jest
       .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
       .mockImplementation(function (this: HTMLElement) {
@@ -535,7 +579,8 @@ describe('CanvasRailBoardComponent rendering', () => {
       runningSessionCount: () => 0,
       canStartRunningSession: () => canStart(),
       canAddTile: () => true,
-      focusTile: jest.fn((id: string) => focused.set(id)),
+      revealRequest: signal<RailRevealRequest | null>(null),
+      focusTile: jest.fn((id: string, _options?: { reveal?: boolean }) => focused.set(id)),
       setRailCollapsed,
       setRailDensity,
       setRailSort,
@@ -970,12 +1015,12 @@ describe('CanvasRailBoardComponent rendering', () => {
     const card =
       fixture.nativeElement.querySelector<HTMLElement>('[data-rail-card]');
     card.getBoundingClientRect = () => ({ height: 17 }) as DOMRect;
-    fixture.componentInstance.onRailState({ tabId: 'a', state: 'running' });
+    fixture.componentInstance.onRailState({ tabId: 'a', state: 'needs' });
     fixture.detectChanges();
     expect(metrics.snapshot().railShifts).toBe(1);
     focused.set('b');
     fixture.detectChanges();
-    fixture.componentInstance.onRailState({ tabId: 'a', state: 'needs' });
+    fixture.componentInstance.onRailState({ tabId: 'a', state: 'error' });
     fixture.detectChanges();
     expect(metrics.snapshot().railShifts).toBeGreaterThan(1);
     fixture.detectChanges();
@@ -993,11 +1038,11 @@ describe('CanvasRailBoardComponent rendering', () => {
       if (!card) throw new Error('Missing rail card');
       card.dataset['attentionExtra'] = String(extra);
       card.style.height = `${COMPACT_RAIL_CARD_HEIGHT.comfortable + extra}px`;
-      fixture.componentInstance.onRailState({ tabId: 'a', state: 'needs' });
+      fixture.componentInstance.onRailState({ tabId: 'a', state: 'error' });
       fixture.detectChanges();
       expect(metrics.snapshot().railShifts).toBe(0);
       card.dataset['attentionExtra'] = String(extra - 1);
-      fixture.componentInstance.onRailState({ tabId: 'a', state: 'running' });
+      fixture.componentInstance.onRailState({ tabId: 'a', state: 'idle' });
       fixture.detectChanges();
       expect(metrics.snapshot().railShifts).toBe(1);
     },
@@ -1103,25 +1148,28 @@ describe('CanvasRailBoardComponent rendering', () => {
     expect(tab).toBeNull();
     expect(fixture.nativeElement.querySelector('[data-stats-tab]')).toBeNull();
     expect(aside?.style.width).toBe(
-      `${inspectorDockWidth(null, 1400 - 304)}px`,
+      `${inspectorDockWidth(null, 1400 - 384)}px`,
     );
     expect(aside?.style.width).toBe('336px');
-    // The grip keeps 560 px of chat (1096 - 560), below the 360 px floor's max.
-    expect(inspectorMaxWidthFor(1096)).toBe(560);
-    expect(separator?.getAttribute('aria-valuemax')).toBe('536');
+    // The grip keeps 560 px of chat (1016 - 560), below the 360 px floor's max.
+    expect(inspectorMaxWidthFor(1016)).toBe(560);
+    expect(separator?.getAttribute('aria-valuemax')).toBe('456');
     expect(separator?.getAttribute('aria-valuemin')).toBe('300');
     expect(separator?.getAttribute('aria-orientation')).toBe('vertical');
   });
 
-  it('md: the dock is open at the default width beside the Stats tab', () => {
+  it('md: 1200 px overlays and 1264 px docks at the default width', () => {
     const { fixture, width } = mount();
     width.set(1200);
+    fixture.detectChanges();
+    expect(dockParts(fixture.nativeElement).aside?.getAttribute('role')).toBe('dialog');
+    expect(dockParts(fixture.nativeElement).separator).toBeNull();
+    width.set(1264);
     fixture.detectChanges();
     const { tab, separator, aside } = dockParts(fixture.nativeElement);
     expect(tab).toBeNull();
     expect(aside?.style.width).toBe('336px');
-    // 912 px shared: the grip stops where the chat keeps 560 px.
-    expect(separator?.getAttribute('aria-valuemax')).toBe('352');
+    expect(separator?.getAttribute('aria-valuemax')).toBe('336');
   });
 
   it('sm: the dock starts closed behind a collapsed Stats tab, with no aside and no 44 px strip', async () => {
@@ -1201,14 +1249,14 @@ describe('CanvasRailBoardComponent rendering', () => {
 
   it('crossing md to sm closes the dock and sm to md opens it again', () => {
     const { fixture, width } = mount();
-    width.set(1200);
+    width.set(1264);
     fixture.detectChanges();
     expect(fixture.componentInstance.dockOpen()).toBe(true);
     width.set(760);
     fixture.detectChanges();
     expect(fixture.componentInstance.dockOpen()).toBe(false);
     expect(dockParts(fixture.nativeElement).aside).toBeNull();
-    width.set(1200);
+    width.set(1264);
     fixture.detectChanges();
     expect(fixture.componentInstance.dockOpen()).toBe(true);
     const docked = dockParts(fixture.nativeElement).aside;
@@ -1356,11 +1404,12 @@ describe('CanvasRailBoardComponent rendering', () => {
   });
 
   it.each([
-    // [board width, valuemax]: lg 1064 px shared, md 880, sm 672 (rail auto-collapsed), sm 552.
-    [1400, 536],
-    [1200, 352],
-    [760, 344],
-    [640, 300],
+    // Below 896 px available to the pane and dock, the inspector overlays.
+    [1400, 456],
+    [1200, null],
+    [1264, 336],
+    [760, null],
+    [720, null],
   ])(
     'single-focus floor (560 px chat beside the dock): at %p px the separator max is %p',
     (boardWidth, max) => {
@@ -1372,7 +1421,7 @@ describe('CanvasRailBoardComponent rendering', () => {
         fixture.detectChanges();
       }
       const separator = dockParts(fixture.nativeElement).separator;
-      if (boardWidth < 1000) {
+      if (max === null) {
         expect(separator).toBeNull();
         expect(
           dockParts(fixture.nativeElement).aside?.classList.contains(
@@ -1881,6 +1930,7 @@ describe('CanvasRailBoardComponent rendering', () => {
     await fixture.componentInstance.close('b');
     fixture.detectChanges();
     fixture.detectChanges();
+    fixture.detectChanges();
     expect(store.removeTile).toHaveBeenCalledWith('b');
     expect(
       fixture.nativeElement.querySelectorAll('[data-rail-card]'),
@@ -2049,8 +2099,8 @@ describe('CanvasRailBoardComponent rendering', () => {
 
   it.each([
     [0, false],
-    [639, true],
-    [640, false],
+    [719, true],
+    [720, false],
   ])(
     'width %i gives display collapse %s without persisting it',
     (pixels, collapsed) => {
@@ -2068,9 +2118,9 @@ describe('CanvasRailBoardComponent rendering', () => {
     },
   );
 
-  it('width 639: the Rail toggle is auto-disabled and a click never writes the persisted collapse', () => {
+  it('width 719: the Rail toggle is auto-disabled and a click never writes the persisted collapse', () => {
     const { fixture, width, board, store } = mount();
-    width.set(639);
+    width.set(719);
     fixture.detectChanges();
     const rail = fixture.debugElement.query(By.directive(RailStub))
       .componentInstance as RailStub;
@@ -2082,9 +2132,9 @@ describe('CanvasRailBoardComponent rendering', () => {
     expect(rail.collapsed()).toBe(true);
   });
 
-  it('width 640: the Rail toggle persists the collapse as before', () => {
+  it('width 720: the Rail toggle persists the collapse as before', () => {
     const { fixture, width, board, store } = mount();
-    width.set(640);
+    width.set(720);
     fixture.detectChanges();
     const rail = fixture.debugElement.query(By.directive(RailStub))
       .componentInstance as RailStub;
@@ -2935,7 +2985,7 @@ describe('CanvasRailBoardComponent rendering', () => {
     fixture.detectChanges();
     expect(focused()).toBe('a');
     expect(instance.otherTabId()).toBeNull();
-    expect(store.focusTile).toHaveBeenCalledWith('a');
+    expect(store.focusTile).toHaveBeenCalledWith('a', { reveal: false });
   });
 
   it('cancelled close keeps both panes and their focus', async () => {
@@ -2994,7 +3044,7 @@ describe('CanvasRailBoardComponent rendering', () => {
     await fixture.componentInstance.close('b');
     fixture.detectChanges();
     await fixture.whenStable();
-    expect(store.focusTile).toHaveBeenLastCalledWith('d');
+    expect(store.focusTile).toHaveBeenLastCalledWith('d', { reveal: false });
     expect(document.activeElement).toBe(card('d'));
   });
 
@@ -3024,7 +3074,7 @@ describe('CanvasRailBoardComponent rendering', () => {
     await fixture.componentInstance.close('b');
     fixture.detectChanges();
     await fixture.whenStable();
-    expect(store.focusTile).toHaveBeenLastCalledWith('f');
+    expect(store.focusTile).toHaveBeenLastCalledWith('f', { reveal: false });
     expect(document.activeElement).toBe(card('f'));
   });
 
@@ -3069,7 +3119,7 @@ describe('CanvasRailBoardComponent rendering', () => {
     surface.set(true);
     fixture.detectChanges();
     expect(store.focusTile).toHaveBeenCalledTimes(1);
-    expect(store.focusTile).toHaveBeenCalledWith('c');
+    expect(store.focusTile).toHaveBeenCalledWith('c', { reveal: false });
     fixture.detectChanges();
     expect(store.focusTile).toHaveBeenCalledTimes(1);
     expect(focused()).toBe('c');
