@@ -3,19 +3,11 @@
 Issue #1733: multiple Codex accounts, one `CODEX_HOME` each. Planning only. No source change in this
 phase.
 
-> [!WARNING]
-> **Gate 2 not passed.** The cross-side review is REVISE after the revise cap and one
-> user-approved extra round (decisions.md U-3). Fix these open items before batch B11f starts
-> (`implementation-plan-review.md` § Re-review round 3):
->
-> 1. **Serious:** a second ambient home loses its identity on live turns. Resolve the usage
->    reference once per database and physical home for chat, lane and import (also when live usage
->    comes first). Only the legacy owner may omit the turn-to-account row. Every other ambient home
->    stores its scoped reference. Test: A claims the legacy keys, live B, then imports A and B with
->    equal thread ids. Count B once and keep A (G-4, AC-43).
-> 2. **Moderate:** add `codex-session-usage-owner.ts` (type) and `codex-chat-adapter.ts`
->    (producer) with their specs to B11f, within six files. Pass the admitted usage reference
->    through the adapter to the checkpoint writer.
+> [!NOTE]
+> **Gate 2 APPROVED** (scoped re-review round 6). The open items were closed in rounds 4-6; see
+> Revision log. The plan was re-checked against `main` 4ac417cf42 (#1758 one provider id per
+> connection, #1730 Codex sign-in mode card). Startable batches and the #1732 split: decisions.md
+> D-15.
 
 ## Summary
 
@@ -125,8 +117,8 @@ shows under `codex-api` only. This needs the `codex-api` id and runs after #1732
 | Lane admission returns `undefined` unless `cli === 'claude'`. | `libs/backend/cli-agent-runtime/src/lib/cli-agents/agent-process-manager.service.ts:1072,1116` (Verified) | Add a Codex branch; keep the Claude branch. |
 | Singleton home: `resolve(override \|\| env.CODEX_HOME \|\| ~/.codex)` once. | `libs/backend/auth-providers/src/lib/providers/codex/codex-home-resolver.ts:15,25` (Verified) | Keep for ambient; truthy override and symlink stay accepted (AC-40). |
 | DI registers `SDK_CODEX_HOME_AUTH`, `SDK_CODEX_USAGE_CLIENT`, `SDK_CODEX_HOME_RESOLVER`. | `libs/backend/auth-providers/src/lib/providers/register-providers.ts:82,88-91,101` (Verified) | Register the registry next to them. |
-| Chat route reads the singleton path per request. | `libs/backend/auth-providers/src/lib/auth/workspace-provider-profile-resolver.ts:252-253,322` (Verified) | Resolve the selected instance instead. |
-| Plan-usage table passes home `undefined` for `openai-codex`. | `libs/backend/auth-providers/src/lib/quota/plan-usage.service.ts:257` (Verified) | Reader must take the owner's home. |
+| Chat route reads the singleton path per request. | `libs/backend/auth-providers/src/lib/auth/workspace-provider-profile-resolver.ts:254-255,324` (Verified) | Resolve the selected instance instead. |
+| Plan-usage table passes home `undefined` for `openai-codex`. | `libs/backend/auth-providers/src/lib/quota/plan-usage.service.ts:258` (Verified) | Reader must take the owner's home. |
 | Electron `profileForHome` throws when no live session owns the home. | `apps/ptah-electron/src/di/codex-runtime-composition.ts:491-497` (Verified) | Build an idle profile from the registry. |
 | ChatGPT sign-in spawns `codex login` / `codex login --device-auth`. | `libs/backend/auth-providers/src/lib/providers/codex/codex-login.service.ts:201-216` (Verified) | Named homes use RPC. Device auth: see Proposed Removals. |
 | Login client sends `account/login/start` and `account/logout` on a short-lived child. | `libs/backend/codex-runtime/src/lib/codex-account-login-client.ts:36,67,76` (Verified) | Extend for ChatGPT (open until completion or cancel). |
@@ -265,7 +257,7 @@ No `codex-runtime` import enters `shared`. No new `vscode-core` import enters a 
   only in R1-B (steps 0-5). No caller reads a stored selection or falls back to ambient outside
   that service. The marked default is the only stored selection admission reads; the last pick is
   a UI pre-selection sent as an explicit selection (R1-B).
-- `WorkspaceProviderProfileResolver` (`workspace-provider-profile-resolver.ts:252-253,322`) calls
+- `WorkspaceProviderProfileResolver` (`workspace-provider-profile-resolver.ts:254-255,324`) calls
   the admission service for new runs. The start captures the result once; later selection writes
   do not change it (FR-10a, AC-30). The resolved label goes into the launch preview (FR-12a).
 - Guards: the admission service is the only place that picks an instance. It reads no usage,
@@ -314,13 +306,19 @@ No `codex-runtime` import enters `shared`. No new `vscode-core` import enters a 
 - Electron idle profile: `profileForHome` (`codex-runtime-composition.ts:491-497`) builds a
   profile from `CodexHomeRegistry.resolve` when no live session owns the home, instead of
   throwing (AC-17).
-- Plan reader: the `openai-codex` entry at `plan-usage.service.ts:257` gets a home callback that
+- Plan reader: the `openai-codex` entry at `plan-usage.service.ts:258` gets a home callback that
   resolves the owner's home from the registry (`codex-plan-usage.reader.ts:59-75`, R1).
 - Probe set: `rateLimits/read` runs only for instances that are signed in with kind `chatgpt`
   (FR-16). Signed-out and wrong-kind homes show status only.
 - Owner keys: ChatGPT plan owners keep the identity digest per home
   (`codex-account-identity.ts:20-35`, R1). Two homes on one subscription stay two owners
-  (AC-16). `codex-api` spend owner (API-2) = `codex-api:<profileId>`; the ambient instance keeps
+  (AC-16). `codex-api` spend owner (API-2) = `accountOwnerKey('codex-api', profileId)`, i.e.
+  `codex-api#account:<fingerprint>` (`provider-owner.resolver.ts:200-206`); a bare
+  `codex-api:<profileId>` fails the owner-key grammar of `quotaOwnerRefFromKey` (`:246-259`).
+  The provider part goes through `normaliseOwnerProviderId`, which since #1758 maps through
+  `toCatalogueProviderId` (`:232-240`); Codex ids map to themselves
+  (`libs/shared/src/lib/providers/claude-connection-ids.ts:11-19`). `ownerForCodexHome(home)`
+  already takes a home (`provider-owner.resolver.ts:461-485`). The ambient instance keeps
   today's key unchanged so single-account figures stay equal (AC-41).
 - Stale drop (FR-26): each probe captures the R1-A `credential_revision` at start and re-reads it before it
   publishes. A different revision or a live reservation drops the result. The record is shared by both hosts,
@@ -461,8 +459,9 @@ This section is the single definition of the items below.
   `SqliteConnectionService` holds a private `factory` defaulting to `defaultBetterSqlite3Factory`
   (`sqlite-connection.service.ts:137,873`). The package index exports only the type
   `SqliteDatabaseFactory` (`persistence-sqlite/src/index.ts:11-16`). The coordinator takes a
-  `SqliteDatabaseFactory` constructor argument; B4b adds `defaultBetterSqlite3Factory` to the
-  `persistence-sqlite` index exports (one line) so each host composition passes it. `auth-providers`
+  `SqliteDatabaseFactory` constructor argument; B11h (round 6: before B4c and B4b) adds
+  `defaultBetterSqlite3Factory` and `CodexUsageScopeRepository` to the `persistence-sqlite` index
+  exports so each host composition passes the factory and B4c can import the repository. `auth-providers`
   already imports `@ptah-extension/persistence-sqlite` (`provider-account.store.ts:3`), so no new
   dependency edge.
 - Rejected: (1) shared main database (fails for different profiles or `PTAH_DB_PATH`, review 1);
@@ -487,7 +486,7 @@ This section is the single definition of the items below.
   `chatgpt` -> `openai-codex`; `apiKey` -> `codex-api`; signed out -> `openai-codex` (D-9 c). No
   NULL registration. Two hosts with different ambient homes on one database get two rows.
 - One admission path: `CodexAccountAdmissionService.admit(request)` in `auth-providers`. Callers:
-  chat resolver (`workspace-provider-profile-resolver.ts:252-253,322`), lane manager through the
+  chat resolver (`workspace-provider-profile-resolver.ts:254-255,324`), lane manager through the
   port, schedules, benchmarks. Order:
   0. No coordinator registered or coordinator unavailable -> refuse `unavailable-storage` (D-13 a).
   1. No account store registered (benchmark, isolated CLI; FR-15): an explicit named selection is
@@ -686,18 +685,75 @@ This section is the single definition of the items below.
     `sessionUsageContributionSchema`, which ends at `session-stats-repository.ts:61`; 1..128
     chars). The repository write that inserts the turn
     rows (`session-stats-repository.ts:302-311`) upserts the account row in the same transaction.
-  - Legacy ambient rule: a turn with no account row is ambient. Writers write no row when
-    `accountRef` is absent or `'ambient'`. Existing rows, keys and figures stay unchanged (AC-41).
+  - Legacy ambient rule: a turn with no account row belongs to the legacy owner (the one ambient
+    fingerprint that holds the legacy key scope, "Usage reference resolver" below). Writers write
+    no row only when `accountRef` is `'ambient'` (the legacy owner) or absent (an older caller
+    without the resolver). Every other home writes its row (`profileId` or
+    `ambient:<fingerprint>`). Existing rows, keys and figures stay unchanged (AC-41).
     The match reads `COALESCE(a.account_ref, 'ambient')` through a `LEFT JOIN` on
     `(session_id, producer, event_key)`.
+  - Usage reference resolver (round 4, Gate 2 item 1). One resolver,
+    `CodexUsageRefResolver.resolve({ routeFingerprint, profileId })` in
+    `auth-providers/src/lib/providers/codex/codex-usage-ref.resolver.ts` (new, B4c), gives the
+    `accountRef` for chat, lane and import alike:
+    - Named home -> `profileId`.
+    - Ambient home -> claim the legacy owner, then `'ambient'` when this fingerprint is the
+      owner, else `'ambient:' + routeFingerprint`.
+    - Claim authority (round 5): the SESSION LEDGER database (`sessions.sqlite`), not the main
+      database and not the account store. Reason: `PTAH_DB_PATH` (`db-path.ts:54-64`) and
+      `PTAH_SESSIONS_DB_PATH` (`session-store-db-path.ts:20-31`) are independent, so two main
+      files can share one ledger; and the account store is optional (no-store CLI). The table
+      `codex_import_key_scope` is created by session-store migration S0014 (B11e). The new
+      repository `CodexUsageScopeRepository`
+      (`persistence-sqlite/src/lib/session-store/codex-usage-scope.repository.ts`, B11h) runs one
+      `INSERT INTO codex_import_key_scope(route_fingerprint, legacy_keys, claimed_at)
+      SELECT ?, 1, ? WHERE NOT EXISTS (SELECT 1 FROM codex_import_key_scope WHERE legacy_keys = 1)`
+      plus `INSERT OR IGNORE` of the caller's row with `legacy_keys = 0`, and a read of the owner
+      row, in one transaction. `registerSessionStoreServices` constructs it and registers it by
+      class (`register-session-store.ts:62-64` pattern), so every host that has a ledger has the
+      claim, with or without the account store. The first ambient fingerprint resolved on that
+      ledger wins and stays the owner for good: no release, no re-claim, no reassignment on host
+      removal. The first call is
+      normally the ambient registration in R1-B (after `account/read`), but every caller runs the
+      same claim, so the order of chat, lane and import does not matter (live usage first is
+      covered). Other ambient fingerprints are recorded with `legacy_keys = 0`.
+    - The resolver keeps an in-process memo per fingerprint only after a committed claim read.
+      The database row is the authority; a restart returns the same value.
+    - Failure: a ledger error -> admission refuses `unavailable-storage` (chat and lane, R1-B
+      step 0); the importer skips that root for this pass with a logged diagnostic and never
+      imports under a guessed reference. A missing account store is NOT a failure: the resolver
+      depends only on the ledger repository, so an ambient CLI launch without the account store
+      still gets its reference.
+    - Callers: admission (B7a) puts the result on `CodexAdmittedRoute.usageRef` (Contracts), so
+      chat and lane read the value admitted for that run. Root listing (`listCodexRoots`, B11b in
+      Electron `phase-2-libraries.ts`, B12 in `cli-engine/src/lib/container.ts`) resolves each
+      distinct root through the same resolver.
+    - The earlier pairing assumption (main database and ledger one-to-one) is withdrawn (round 5):
+      the claim and the turn rows live in the same ledger, so the invariant holds whatever main
+      database a host opens.
   - Writers: live chat turns: `checkpointTurnContribution`
     (`agent-sdk/src/lib/session-metadata-store.ts:345-351,416-422`) sets `accountRef` from its
-    `CodexUsageAttribution` input (B11f). Assumption: the producer of that attribution can carry the
-    admitted chat route; B11f checks with `ptah_code_search_symbols CodexUsageAttribution` and
-    stops if the producer is outside its write set. Lane turns: `recordLaneUsageOutcome`
+    `CodexUsageAttribution` input (B11f) for every billing mode; `ownerKey` stays API-key only
+    (`:418-420`). Producer (Verified, round 4): `CodexUsageAttribution` has only `billingMode` and
+    `ownerKey` (`agent-sdk/src/lib/codex-app-server/codex-session-usage-owner.ts:89-93`); the
+    adapter builds it at `codex-chat-adapter.ts:1091-1097` from the session fields set by
+    `publishSession` (`:744-765`, called at `:571-579`), which come from the host port result
+    (`resolveBilling`, `:114-121`). Contract (round 5, replaces the earlier billing-result path and
+    its Assumption): `resolveBilling` takes only context, home and signal
+    (`codex-chat-adapter.ts:114-121,652-671`) and its result replaces the prepared fallback at
+    `:484-486`, so it cannot carry a session-specific value. Instead: (1) B7a puts the admitted
+    `usageRef` on the resolved execution that `workspace-provider-profile-resolver.ts` returns,
+    and B7d keeps that execution for both start and resume; (2) the execution reaches the host
+    `profile()` through `chat-runtime-profile.service.ts:144-153` and
+    `codex-chat-host-ports.ts:380-386`; B11g returns `usageRef` there, next to the prepared
+    profile; (3) B11f stores it as its own session field when the session is prepared or opened,
+    independent of billing: a billing result never sets or clears it. Path: admitted route
+    `usageRef` -> resolved execution (B7a/B7d) -> host `profile()` (B11g) -> adapter session field
+    (B11f) -> `persistUsage` attribution `accountRef` -> checkpoint writer. Lane turns:
+    `recordLaneUsageOutcome`
     (`cli-agent-runtime/src/lib/cli-agents/lane-completion-outcome.ts:224-234`) sets it from the
-    admitted lane route (B11b). Assumption: the lane `info` there carries the route that B8a
-    threads; B11b checks with `ptah_grep codexAccount` in that file and stops if not. Imported
+    admitted lane route `usageRef` (B11b). Assumption: the lane `info` there carries the route that
+    B8a threads; B11b checks with `ptah_grep codexAccount` in that file and stops if not. Imported
     turns: the collector sets it from the root `accountRef` (B11b, `codex-rollout-usage.reader.ts`).
   - Match: `hasWorkspaceCodexRun(workspaceKey, nativeThreadId, accountRef, fromMs, untilMs)` adds
     `COALESCE(a.account_ref, 'ambient') = ?` to both arms of the query
@@ -706,7 +762,18 @@ This section is the single definition of the items below.
   - Tests: provider-turn-queries spec (B11e): a live `codex-checkpoint` row with account A and a
     legacy row with no account row; the match for A is true, for B false, for `'ambient'` true only
     for the legacy row. Usage-summary spec (B11d): live turn in A, plus imported turns in A and B
-    with equal thread ids -> A counted once, B kept.
+    with equal thread ids -> A counted once, B kept. Round 4 case (G-4, AC-43): ambient A holds the
+    legacy scope; a live turn in ambient B (`accountRef = 'ambient:<fp B>'`, account row written);
+    then imports from A (legacy key, no row) and B (prefixed key, `ambient:<fp B>`) with equal
+    thread ids -> B counted once, A kept. Resolver spec (B4c): first claim wins and persists across
+    a new resolver instance; a second ambient fingerprint gets `ambient:<fp>`; live-first and
+    import-first orders give the same values; named -> `profileId`; ledger error -> no value.
+    Round 5 cases: two main database files (different `PTAH_DB_PATH`) that share one ledger ->
+    exactly one legacy owner (B11h repository spec with two repository instances on one ledger
+    file); restart -> same owner; ambient CLI launch with no account store -> reference resolved
+    (B4c, B12). Adapter cases (B11f/B11g): two concurrent sessions opened with different
+    `usageRef` values keep their own; a billing result without an owner key keeps the session
+    `usageRef`.
 - Root record and worker protocol (D-13 e). Today the roots are plain strings at every step:
   `listCodexRoots(): Promise<readonly string[]>` (`usage-reconciliation.types.ts:67`,
   `usage-reconciliation.service.ts:492-494`); Electron forwards them at `usage-import-start.ts:85`;
@@ -726,10 +793,13 @@ This section is the single definition of the items below.
     sets it on the contribution, and the repository writes it to `session_usage_turn_accounts`.
     `hasWorkspaceCodexRun(workspaceKey, nativeThreadId, accountRef, fromMs, untilMs)` and
     `provider-turn-queries.ts:194-215` match on it (Ledger account table above).
-  - Key scope (D-13 e, ambient rows at R1-B): the first ambient fingerprint that imports into a
-    database claims the legacy scope in the new table `codex_import_key_scope(route_fingerprint PK,
-    legacy_keys INTEGER NOT NULL, claimed_at)` (B2, 0095; one `INSERT ... WHERE NOT EXISTS` in one
-    transaction). That root uses `accountRef = 'ambient'` and today's keys
+  - Key scope (D-13 e, ambient rows at R1-B): the first ambient fingerprint resolved on a
+    database (any of chat, lane, import; "Usage reference resolver" above) claims the legacy scope
+    in the new table `codex_import_key_scope(route_fingerprint PK, legacy_keys INTEGER NOT NULL,
+    claimed_at)` (B11e, session-store S0014 in the ledger database, round 5; one
+    `INSERT ... WHERE NOT EXISTS` in one transaction through `CodexUsageScopeRepository`, B11h). The table name
+    is kept; it governs live and imported usage alike. That root uses `accountRef = 'ambient'` and
+    today's keys
     (`codex:${threadId}:0:${lineOffset}`), so a single-home user sees no key change. Another
     ambient fingerprint on the same database uses `accountRef = 'ambient:' + fingerprint` and the
     prefixed key. Named roots use `profileId` and the prefixed key.
@@ -807,6 +877,7 @@ export interface CodexAdmittedRoute {
   readonly label: string;
   readonly credentialRevision: number; // R1-A revision
   readonly leaseId: string;            // R1-A lease row; not a reservation id
+  readonly usageRef: string;           // round 4: CodexUsageRefResolver value ('ambient' = legacy owner, 'ambient:<fp>', or profileId); non-secret
 }
 export type CodexAccountAdmissionOutcome =
   | { readonly ok: true; readonly route: CodexAdmittedRoute }
@@ -887,7 +958,8 @@ selection(workspaceRoot: string, provider: ProviderAccountProvider, scope: Provi
   - `provider_account_last_picks`: R1-B.
   - `provider_account_codex_run_evidence`: R1-D (retained `canonical_path`, `route_fingerprint`,
     `credential_revision` snapshot, `label_at_start`), plus an index on `profile_id`.
-  - `codex_import_key_scope`: R1-G.
+- `codex_import_key_scope` is NOT in 0095 (round 5). It is in session-store migration S0014 in the
+  ledger database, next to `session_usage_turn_accounts` (B11e; claim repository B11h; R1-G).
 - The live credential revision counter, reservations and leases are not stored in the main
   database. They live in the separate per-user coordination file of R1-A, which the coordinator
   creates itself (not 0095). The evidence row holds only a read-only snapshot of that counter,
@@ -940,18 +1012,19 @@ Rules for every batch (finding 9, 10, `CLAUDE.md` "Verification commands"):
 | --- | --- | --- | --- | --- | --- |
 | B1 | #1758 | `libs/shared/src/lib/types/provider-account.types.ts(+spec)`, `.../provider-account.schemas.ts(+spec)`, `.../rpc/rpc-provider-accounts.types.ts(+spec)` | shared, ptah-electron, ptah-extension-webview | none | contract shapes; tuple holds both ids (A-15); codes `named-unavailable`, `preview-stale`, `stale-revision`; `ProviderAccountPreview`; `ProviderReleaseCodexHomeHoldParams` (`confirm: true` required); `apiKey` field declared, no API behavior |
 | B1b | #1758 | `libs/shared/src/lib/types/agent-process.types.ts` (doc comment of `accountSelection`, `:684-691`; no shape change) | shared, ptah-electron, ptah-extension-webview | none | comment states Codex lanes take a selection and the provider comes from the lane connection (R1-C) |
-| B2 | #1758 | `persistence-sqlite/src/lib/migrations/0095_provider_account_codex.ts(+spec)`, `.../migrations/index.ts` | persistence-sqlite, ptah-electron | none | idempotent; Claude rows unchanged; last-pick, ambient and `codex_import_key_scope` tables (R1-G) |
-| B3a | B1, B2 | `auth-providers/src/lib/accounts/provider-account.store.ts(+spec)`, `.../usage-profile-roots.adapter.ts(+spec)` | auth-providers, ptah-electron, cli-engine | none | AC-23 (dir), AC-26; Claude specs unchanged |
+| B2 | #1758 | `persistence-sqlite/src/lib/migrations/0095_provider_account_codex.ts(+spec)`, `.../migrations/index.ts` | persistence-sqlite, ptah-electron | none | idempotent; Claude rows unchanged; last-pick and ambient tables (`codex_import_key_scope` moved to session-store S0014, B11e, round 5) |
+| B3a | B1, B2 | `auth-providers/src/lib/accounts/provider-account.store.ts(+spec)`, `.../usage-profile-roots.adapter.ts(+spec)` | auth-providers, ptah-electron, cli-engine | none | AC-23 (dir), AC-26; Claude specs unchanged (the legacy usage-scope claim is NOT in the account store, round 5: B11h) |
 | B3b | B3a | `.../accounts/provider-account.service.ts(+spec)` | auth-providers, ptah-electron, cli-engine | none | AC-4, AC-36 (label), default vs last pick write split |
-| B4a | B3b | `.../providers/codex/codex-home-registry.ts(+spec)`, `auth-providers-tokens/src/lib/tokens.ts`, `auth-providers-tokens/src/lib/codex-account-admission.port.ts`, `auth-providers-tokens/src/index.ts` | auth-providers, auth-providers-tokens, ptah-electron, cli-engine | none | AC-24, AC-40 |
-| B4b | B4a | `.../providers/codex/codex-home-coordinator.ts(+spec)`, `.../providers/register-providers.ts(+spec)`, `libs/backend/persistence-sqlite/src/index.ts` (one export line) | auth-providers, persistence-sqlite, ptah-electron, cli-engine | none | R1-A matrix (AC-25, AC-33, AC-34 store level); coordinator registered outside the account-store branch (D-13 a); `acquireLease` compares `expectedRevision` atomically; `recordLeaseChild`; reclaim only proven local death; `releaseHold` deletes one row by id and bumps the revision |
+| B4a | B3b | `.../providers/codex/codex-home-registry.ts(+spec)`, `auth-providers-tokens/src/lib/tokens.ts`, `auth-providers-tokens/src/lib/codex-account-admission.port.ts`, `auth-providers-tokens/src/index.ts` | auth-providers, auth-providers-tokens, ptah-electron, cli-engine | none | AC-24, AC-40; `CodexAdmittedRoute.usageRef` declared (Contracts) |
+| B4c | B4a, B11h | `auth-providers/.../providers/codex/codex-usage-ref.resolver.ts(+spec)` (no registration; B4b registers it, round 5) | auth-providers, ptah-electron, cli-engine | none | round 5: R1-G "Usage reference resolver"; injects `CodexUsageScopeRepository` by class, no account-store dependency; resolver spec cases listed in R1-G tests incl. no-store ambient |
+| B4b | B4a, B4c | `.../providers/codex/codex-home-coordinator.ts(+spec)`, `.../providers/register-providers.ts(+spec)` (registers the coordinator AND `CodexUsageRefResolver`) | auth-providers, ptah-electron, cli-engine | none | single writer of `register-providers.ts` before API-1 (E-1 unchanged); resolver registered outside the account-store branch; R1-A matrix (AC-25, AC-33, AC-34 store level); coordinator registered outside the account-store branch (D-13 a); `acquireLease` compares `expectedRevision` atomically; `recordLeaseChild`; reclaim only proven local death; `releaseHold` deletes one row by id and bumps the revision |
 | B5a | B4b | `codex-runtime/src/lib/codex-account-login-client.ts(+spec)`, `codex-runtime/src/lib/codex-app-server-process.ts(+spec)` | codex-runtime, ptah-electron, cli-engine | none | AC-2, AC-35; `spawnedPid()` per the R1-A PID source rules (synchronous `child.pid`, else a valid `whenSpawned` value; no `initialize` before it; failed spawn separate), tests for both spawn paths and the failed spawn |
 | B5b | B5a | `auth-providers/.../accounts/codex-account-actions.service.ts(+spec)`, `.../providers/codex/codex-login.service.ts(+spec)` | auth-providers, ptah-electron, cli-engine | none | AC-1, AC-7, AC-8, AC-25, R1-H tests; `releaseHomeHold` refuses this host's own rows; no API-key sign-in code (API-1 owns it) |
 | B6a | B5b | `rpc-handlers/src/lib/handlers/provider-account-rpc.handlers.ts(+spec)`, `.../provider-account-rpc.schema.ts(+spec)`, `.../handlers/auth/interactive-login-methods.ts` | rpc-handlers, ptah-electron | none | AC-1, AC-2, AC-4, AC-26, AC-36 at RPC; `provider:previewAccountAdmission` returns `ProviderAccountPreview`; `provider:releaseCodexHomeHold` refuses without `confirm: true`; schema refuses `apiKey`; allowlist spec |
 | B6b | B6a | `rpc-handlers/.../auth/api-key-methods.ts(+spec)`, `apps/ptah-electron/src/di/codex-login-composition.ts`, `apps/ptah-electron/src/di/expected-resolvable.ts` | rpc-handlers, ptah-electron | none | slot push reserves (R1-H); Electron registers coordinator + admission service with the coordination file path (D-13 a); `container.smoke.spec.ts`, `rpc-surface.spec.ts` pass |
-| B7a | B6b | `auth-providers/.../accounts/codex-account-admission.service.ts(+spec)`, `.../auth/workspace-provider-profile-resolver.ts(+spec)` | auth-providers, ptah-electron, cli-engine | none | R1-B tests incl. preview binding, admission-gap mutation, no-store rules; AC-9, AC-11, AC-12, AC-13, AC-14 (chat), AC-28 b/c/e1, AC-29, AC-30 (openai-codex); pre-#1732 cases only |
+| B7a | B6b, B4b | `auth-providers/.../accounts/codex-account-admission.service.ts(+spec)`, `.../auth/workspace-provider-profile-resolver.ts(+spec)` | auth-providers, ptah-electron, cli-engine | none | admitted route carries `usageRef` from `CodexUsageRefResolver` (resolver error -> `unavailable-storage`); round 5: the resolved execution returned by `workspace-provider-profile-resolver.ts` carries the admitted `usageRef` for start and resume (R1-G Writers contract); R1-B tests incl. preview binding, admission-gap mutation, no-store rules; AC-9, AC-11, AC-12, AC-13, AC-14 (chat), AC-28 b/c/e1, AC-29, AC-30 (openai-codex); pre-#1732 cases only |
 | B7c | B1, B7a | `libs/shared/src/lib/types/rpc/rpc-chat.types.ts`, `rpc-handlers/src/lib/handlers/chat-rpc.schema.ts(+spec)` | shared, rpc-handlers, ptah-electron, ptah-extension-webview, cli-engine | none | `ChatStartParams.expectedAdmission` (R1-B "Chat start path"); strict schema; `conflict` on a mismatched selection; malformed value refused; existing Claude schema cases unchanged; template check per batch rules |
-| B7d | B7c, B7b | `rpc-handlers/src/lib/chat/session/chat-session.service.ts(+spec)`, `rpc-handlers/src/lib/chat/session/chat-slash-command-router.service.ts(+spec)` | rpc-handlers, ptah-electron | none | Codex start through R1-B admission with `expectedAdmission`; Codex resume through R1-D and a lease with the saved snapshot; lease kept per session and released by id at session end or failed start; Claude path at `chat-slash-command-router.service.ts:133-165` unchanged; chat RPC tests: preview A + default B -> A, stale revision -> `preview-stale`, valid named resume passes; end hook and `authMethod` Assumptions resolved before edit |
+| B7d | B7c, B7b | `rpc-handlers/src/lib/chat/session/chat-session.service.ts(+spec)`, `rpc-handlers/src/lib/chat/session/chat-slash-command-router.service.ts(+spec)` | rpc-handlers, ptah-electron | none | Codex start through R1-B admission with `expectedAdmission`; Codex resume through R1-D and a lease with the saved snapshot; round 5: the resolved execution with its admitted `usageRef` is kept for both start and resume and reaches `chat-runtime-profile.service.ts:144-153`; lease kept per session and released by id at session end or failed start; Claude path at `chat-slash-command-router.service.ts:133-165` unchanged; chat RPC tests: preview A + default B -> A, stale revision -> `preview-stale`, valid named resume passes; end hook and `authMethod` Assumptions resolved before edit |
 | B7b | B7a | `.../accounts/codex-run-evidence.gate.ts(+spec)`, `apps/ptah-electron/src/di/codex-runtime-composition.ts(+spec)` | auth-providers, ptah-electron, cli-engine | none | AC-17 (Electron), AC-19 (removed profile: history yes, execution blocked), AC-37 text, AC-38 (fingerprint re-check before any read of the retained path) |
 | B8a | B7b | `cli-agent-runtime/src/lib/cli-agents/agent-process-manager.service.ts(+spec)`, `.../cli-adapters/codex/codex-app-server-lane.adapter.ts(+spec)`, `.../cli-adapters/cli-adapter.interface.ts`, `cli-agent-runtime/src/lib/background-run/codex-background-runner.ts` | cli-agent-runtime, ptah-electron, cli-engine | none | `CodexCliCommandOptions` (D-13 d); provider from the lane connection; launch checks use the admitted home, detection stays ambient; lease held until `done` settles, released by `leaseId` on failed start or confirmed exit; child pid recorded; AC-12, AC-14 (lane), AC-32; `openai-codex` through the real manager entry |
 | B8b | B8a | `apps/ptah-electron/src/di/codex-lane-composition.ts(+spec)`, `cli-engine/src/lib/codex-lane-runtime-composition.ts(+spec)` | ptah-electron, cli-engine | none | AC-10, AC-31, AC-19 (lanes) |
@@ -961,11 +1034,13 @@ Rules for every batch (finding 9, 10, `CLAUDE.md` "Verification commands"):
 | B10 | B8b | `cli-agent-runtime/.../codex/codex-user-mcp-servers.ts(+spec)`, `cli-agent-runtime/src/lib/mcp-directory/mcp-install.service.ts(+spec)`, `harness-sync/src/lib/targets/mcp/mcp-facet.registry.ts(+spec)` | cli-agent-runtime, harness-sync, ptah-electron, cli-engine | none | AC-20, AC-21 (backend), AC-35 |
 | B11a | B4a | `usage-analytics/src/lib/usage-reconciliation.types.ts`, `usage-analytics/src/lib/usage-reconciliation.service.ts`, `usage-analytics/src/lib/usage-reconciliation.spec.ts`, `usage-analytics/src/lib/sources/codex.source.ts(+spec)` | usage-analytics, ptah-electron, cli-engine | none | `CodexImportRoot` through `listCodexRoots`, `listRoots`, file listing and collector input (R1-G); equal thread ids in two homes stay apart |
 | B11c | B11a | `usage-analytics/src/lib/import-worker/usage-import-worker-protocol.ts(+spec)`, `.../import-worker/usage-import-worker-runtime.ts(+spec)`, `.../import-worker/usage-import-worker-client.ts(+spec)` | usage-analytics, ptah-electron, cli-engine | none | real schema accepts string roots and records for `init` and `roots`; strings normalize to `ambient`; client root key includes `accountRef` (D-13 e) |
-| B11d | B11c, B11e | `usage-analytics/src/lib/usage-summary.service.ts(+spec)`, `apps/ptah-electron/src/activation/usage-import-start.ts`, `apps/ptah-electron/src/usage-import/usage-import-worker-composition.ts` | usage-analytics, ptah-electron, cli-engine | none | report dedup by `accountRef`; lookup cache key at `usage-summary.service.ts:530` includes `accountRef` and `:536` passes it; test: live A + imported A and B with equal thread ids -> A counted once, B kept; Electron forwards records to the worker (`usage-import-start.ts:85`) and back (`usage-import-worker-composition.ts:73`) |
-| B11e | B11a | `persistence-sqlite/src/lib/session-store/session-store-migrations.ts(+spec)`, `persistence-sqlite/src/lib/session-store/provider-turn-queries.ts(+spec)`, `persistence-sqlite/src/lib/session-store/session-stats-repository.ts`, `platform-core/src/interfaces/session-usage-sink.interface.ts` | persistence-sqlite, platform-core, ptah-electron, cli-engine | none | S0014 `session_usage_turn_accounts` (additive, no ALTER); optional `accountRef` on `SessionUsageContribution`; account row written in the turn transaction, none for ambient; `hasWorkspaceCodexRun` takes `accountRef` with the legacy `'ambient'` rule (R1-G "Ledger account table"); existing session-store specs pass |
-| B11b | B11e, B10, B8a | `cli-agent-runtime/.../codex/codex-rollout-usage.reader.ts(+spec)`, `cli-agent-runtime/src/lib/cli-agents/lane-completion-outcome.ts(+spec)`, `apps/ptah-electron/src/di/phase-2-libraries.ts` | cli-agent-runtime, ptah-electron, cli-engine | none | AC-22 (Electron), AC-41; imported and lane turns set `accountRef` (writers in R1-G); legacy key scope claimed once per database |
-| B11f | B11e, B7d | `agent-sdk/src/lib/session-metadata-store.ts(+spec)` | agent-sdk, ptah-electron, cli-engine | none | live chat checkpoint turns set `accountRef` from `CodexUsageAttribution`; ambient sets none; attribution-producer Assumption resolved before edit (R1-G) |
-| B12 | B8b, B9c, B11b, B11d (root wiring) | `cli-engine/src/lib/container.ts`, `cli-engine/src/lib/container.codex-accounts.spec.ts` (new CLI import test: coordinator, registry, admission port, usage client, roots resolve) | cli-engine | none | AC-22 (CLI), AC-27, AC-34 (CLI side); coordinator registered without the account store; through the cli-engine container (benchmark interface): no coordinator -> refuse, busy ambient -> `busy`, valid ambient -> leased start, explicit named with no store -> `named-unavailable` |
+| B11d | B11c, B11e | `usage-analytics/src/lib/usage-summary.service.ts(+spec)`, `apps/ptah-electron/src/activation/usage-import-start.ts`, `apps/ptah-electron/src/usage-import/usage-import-worker-composition.ts` | usage-analytics, ptah-electron, cli-engine | none | report dedup by `accountRef`; lookup cache key at `usage-summary.service.ts:530` includes `accountRef` and `:536` passes it; test: live A + imported A and B with equal thread ids -> A counted once, B kept; round 4: A holds the legacy scope, live B (`ambient:<fp B>`), imports A and B with equal thread ids -> B counted once, A kept (G-4, AC-43); Electron forwards records to the worker (`usage-import-start.ts:85`) and back (`usage-import-worker-composition.ts:73`) |
+| B11e | B11a | `persistence-sqlite/src/lib/session-store/session-store-migrations.ts(+spec)`, `persistence-sqlite/src/lib/session-store/provider-turn-queries.ts(+spec)`, `persistence-sqlite/src/lib/session-store/session-stats-repository.ts`, `platform-core/src/interfaces/session-usage-sink.interface.ts` | persistence-sqlite, platform-core, ptah-electron, cli-engine | none | S0014 `session_usage_turn_accounts` and `codex_import_key_scope` (round 5; additive, no ALTER); B11e does not edit `session-stats-repository.spec.ts` (D-15: #1732 G-COST uses it); the account-row repository tests are in the NEW file `session-stats-repository.account-ref.spec.ts`, written by B11h; optional `accountRef` on `SessionUsageContribution`; account row written in the turn transaction, none for ambient; `hasWorkspaceCodexRun` takes `accountRef` with the legacy `'ambient'` rule (R1-G "Ledger account table"); existing session-store specs pass |
+| B11h | B11e | `persistence-sqlite/src/lib/session-store/codex-usage-scope.repository.ts(+spec)` (new), `persistence-sqlite/src/lib/session-store/register-session-store.ts` (construct, register by class, `RegisteredSessionStore` field), `persistence-sqlite/src/lib/session-store/session-stats-repository.account-ref.spec.ts` (new), `libs/backend/persistence-sqlite/src/index.ts` (round 6: export lines `defaultBetterSqlite3Factory` and `CodexUsageScopeRepository`; single writer of this file) | persistence-sqlite, ptah-electron, cli-engine | none | round 6: the package exports exist before B4c imports the repository and before B4b passes the factory; round 5: legacy-owner claim in the ledger database, one transaction (R1-G "Usage reference resolver"); two repository instances on one ledger file -> exactly one legacy owner; restart -> same owner; account-row repository tests for B11e; no edit to `session-stats-repository.spec.ts` (D-15); `register-session-store.ts` is not in #1732's write set |
+| B11b | B11e, B10, B8a, B4b | `cli-agent-runtime/.../codex/codex-rollout-usage.reader.ts(+spec)`, `cli-agent-runtime/src/lib/cli-agents/lane-completion-outcome.ts(+spec)`, `apps/ptah-electron/src/di/phase-2-libraries.ts` | cli-agent-runtime, ptah-electron, cli-engine | none | AC-22 (Electron), AC-41; imported and lane turns set `accountRef` (writers in R1-G); roots and lane routes take `accountRef` from `CodexUsageRefResolver` (one claim per database, any order) |
+| B11f | B11e, B7d | `agent-sdk/src/lib/codex-app-server/codex-session-usage-owner.ts(+spec)`, `agent-sdk/src/lib/codex-app-server/codex-chat-adapter.ts(+spec)`, `agent-sdk/src/lib/session-metadata-store.ts(+spec)` | agent-sdk, ptah-electron, cli-engine | none | round 4: `CodexUsageAttribution` gains `accountRef?` (`codex-session-usage-owner.ts:89-93`); round 5: the adapter keeps `usageRef` as its own session field, set from the host `profile()` result when the session is prepared or opened (not from `resolveBilling`, which never sets or clears it), and passes it at `:1091-1097`; `checkpointTurnContribution` sets `accountRef` for every billing mode, `ownerKey` still API-key only. Tests: named subscription without owner key -> `accountRef = profileId`, no `ownerKey`; second ambient home -> `ambient:<fp>`; legacy owner -> `'ambient'`; no `usageRef` -> no `accountRef` (older host); two concurrent sessions with different `usageRef` keep their own; billing result without owner key keeps the session `usageRef` |
+| B11g | B11f, B7d | `rpc-handlers/src/lib/chat/codex-host/codex-chat-host-ports.ts`, `rpc-handlers/src/lib/chat/codex-host/codex-chat-native-contract.spec.ts` | rpc-handlers, ptah-electron, cli-engine | none | round 5: host `profile()` (`codex-chat-host-ports.ts:380-386`) returns the admitted `usageRef` from the resolved execution (B7a/B7d) next to the prepared profile; `resolveBilling` (`:296-303`) unchanged for `usageRef`; test: named and second-ambient sessions return their `usageRef` through `profile()` |
+| B12 | B8b, B9c, B11b, B11d, B11g (root wiring) | `cli-engine/src/lib/container.ts`, `cli-engine/src/lib/container.codex-accounts.spec.ts` (new CLI import test: coordinator, registry, admission port, usage client, roots resolve) | cli-engine | none | AC-22 (CLI), AC-27, AC-34 (CLI side); coordinator registered without the account store; through the cli-engine container (benchmark interface): no coordinator -> refuse, busy ambient -> `busy`, valid ambient -> leased start, explicit named with no store -> `named-unavailable`; round 5: valid ambient launch with no account store gets its `usageRef` from the ledger claim |
 | B13-core | B6b | `libs/frontend/core/src/lib/services/provider-accounts-state.service.ts(+spec)` | core, ptah-extension-webview | angular-developer, angular-frontend-patterns | last pick, ambient field; keeps the preview result and sends it as `expectedAdmission`; re-previews on `preview-stale`; calls `provider:releaseCodexHomeHold` only after confirm |
 | B13 design | B6b, #1730 | design handoff only (`ui-ux-designer`) | none | ui-ux-designer | covers B14a..B14c3 and API-3, incl. the busy-holder notice and the release confirm dialog |
 | B14a | B13-core, B13 design | `libs/frontend/chat/src/lib/settings/providers/accounts/accounts-tab.component.ts(+spec)`, `.../accounts/account-detail-view.component.ts(+spec)`, `.../accounts/account-presentation.ts`, `.../providers/providers-settings.component.ts` | chat, ptah-extension-webview | angular-developer, angular-frontend-patterns | AC-4, AC-5 (accounts), AC-26, AC-36, AC-37 text; foreign/unknown holder shown busy with confirmed "Release lock"; dark/light review |
@@ -1062,7 +1137,7 @@ API-1..API-3. No `codex-api` case is tested before API-1.
 | A-5 | Per-home serialization uses R1-A reservations, not the main operations table. | Main operations table (database-bound). | Review 1; `provider-account.store.ts:521-524` (Claude kinds only). | Yes |
 | A-6 | Credential revision = `credential_revision` in the R1-A record, for named and ambient homes alike. Codex does not use the profile `auth_epoch`. | Profile `auth_epoch` (one database only). | Review 1. | Yes |
 | D-6 | A named `codex-api` instance keeps its key only in its home. Ptah sends it once in `account/login/start` and does not persist it. The `codex` slot is untouched and stays with its #1732 owner. | Per-instance secret slot `codex-api:<profileId>`; home only. | Smaller disclosure surface (one copy, in the vendor's store); D-9 b says Ptah MAY hold, not must; FR-24 slot unchanged either way; #1732 owns the slot model. Cost: after an external logout the user enters the key again (UI says so). Upgrades keep home state (Codex stores state under `CODEX_HOME`, R1). | Yes (slots can be added later) |
-| A-7 | Key replacement inside a `codex-api` instance keeps its spend owner (`codex-api:<profileId>`) and bumps the R1-A credential revision; runs bound before block on resume. Answers open question 6. | New owner per key. | FR-18 (owner per instance, never by key); FR-14. | Yes |
+| A-7 | Key replacement inside a `codex-api` instance keeps its spend owner (`accountOwnerKey('codex-api', profileId)`, C9) and bumps the R1-A credential revision; runs bound before block on resume. Answers open question 6. | New owner per key. | FR-18 (owner per instance, never by key); FR-14. | Yes |
 | A-8 | Ambient keeps today's owner keys. Analytics keeps today's keys only for the ambient root that claims the legacy key scope (R1-G). | Re-key ambient. | AC-41 (same figures). | Yes |
 | A-9 | Codex lane admission is a new port beside the Claude port. | Widen the Claude port. | Claude port is Claude-typed (`provider-account-admission.port.ts:226,293`); keeps Claude untouched. | Yes |
 | A-10 | Device-auth stays for the ambient home only, routed through R1-H (reservation, revision bump, `account/read` check). Approved FR-5 exception (user decision U-6). | Remove device auth; keep CLI for named homes. | No device-code type in the App Server schema; FR-5; removal is user-reserved (Q3). | Yes |
@@ -1176,3 +1251,38 @@ this round.
 | 4, Row 8 | Test strategy: B5 limited to pre-#1732 cases, `apiKey` login moved to API-1; selector spec limited to AC-28 b, c, e1; API-1 row names all API sign-in tests and AC-28 a, d, e2. B7a row says pre-#1732 cases only. |
 | Row 9 | Chat writers (B7c, B7d, B11f) and ledger migration (B11e) assigned; each batch at most 6 files. |
 | Open questions 1-3 | Closed with U-4, U-5, U-6; section now "None". Summary, R1-H device flow, Data and migration, A-10 and Proposed Removals say "approved FR-5 exception (U-6)". |
+
+### Round 4 (post-#1758)
+
+Base: `main` 4ac417cf42 (#1758 via PR #1767, #1730). Gate 2 items from
+`implementation-plan-review.md` § "Re-review round 3 (extra, U-3)" and a re-check of every plan
+claim that cites a file changed in `git diff 9dd5f545e1 4ac417cf42 -- libs apps`.
+
+| Item / claim | Result | Plan change |
+| --- | --- | --- |
+| Gate 2 item 1 (Serious): second ambient home loses its usage reference on live turns | Closed | R1-G "Usage reference resolver": one `CodexUsageRefResolver` (B4c) for chat, lane and import; first ambient fingerprint resolved on a database claims the legacy owner in `codex_import_key_scope` (persisted, never reassigned, order-independent); only `'ambient'` (legacy owner) omits the account row; other ambient homes write `ambient:<fp>`; `CodexAdmittedRoute.usageRef` added (Contracts); store claim method in B3a; B7a, B11b, B12 read the resolver; B11d and B4c tests incl. A legacy + live B + imports A/B equal thread ids -> B once, A kept |
+| Gate 2 item 2 (Moderate): B11f omits producer and type | Closed | B11f = `codex-session-usage-owner.ts(+spec)`, `codex-chat-adapter.ts(+spec)`, `session-metadata-store.ts(+spec)` (6 files); host port moved to new B11g (`codex-chat-host-ports.ts`, `codex-chat-native-contract.spec.ts`). Verified type `codex-session-usage-owner.ts:89-93`, producer `codex-chat-adapter.ts:1091-1097`, port `:114-121`, session publish `:571-579,744-765`, host port `codex-chat-host-ports.ts:296-303`. Tests: named subscription without owner key, second ambient home |
+| `workspace-provider-profile-resolver.ts:252-253,322` (singleton home) | Updated: `:254-255` (injected `CodexHomeResolver`), `:324` (`this.codexHome.path`) | Citations replaced (Codebase evidence, C6, R1-B). #1758 `sameStoredProvider` (`:422`, `:516-519`, `:535`) relaxes only Claude ids; Codex resume still exact. No design change |
+| `plan-usage.service.ts:257` (`openai-codex` reader, home `undefined`) | Updated: `:258`; behavior unchanged | Citations replaced (Codebase evidence, C9) |
+| `provider-owner.resolver.ts` (B9c owners per home) | Changed behavior: `normaliseOwnerProviderId` maps through `toCatalogueProviderId` (`:232-240`); Codex ids unaffected (`claude-connection-ids.ts:11-19`) | C9 and A-7: `codex-api` spend owner is `accountOwnerKey('codex-api', profileId)` (`:200-206`); the old `codex-api:<profileId>` text failed the key grammar (`:246-259`). `ownerForCodexHome(home)` (`:461-485`) confirmed |
+| `session-runtime-identity.ts` (resume identity) | Still valid: Claude-only reconcile (`:65-70`); Codex compares strictly | None (R1-D unchanged) |
+| Provider ids / catalogue ids (`claude-connection-ids.ts`, `ai-provider.types.ts`) | Still valid: Codex ids not in `CATALOGUE_PROVIDER_IDS` (`:11-13`); account vocabulary `provider-account.types.ts:12` untouched by #1758 | None: account-store provider `'claude'` stays separate from connection ids `anthropic` / `claude-cli`; B1 tuple unchanged |
+| `account-presentation.ts` (B14a) | Still valid: #1758 adds only `ACCOUNT_COPY.apiKeyRouteNote` (`:177-179`) | None; B14a keeps the new copy key |
+| `codex-sign-in-mode.ts` (#1730) | New: `codexSignInLabels` derives the mode from `openai-codex` + `signInMode` with `TODO(#1732, #1758)` to switch to `codex-api` | None in this plan's core batches; the API-1/API-3 owner replaces this derivation when `codex-api` lands (#1732) |
+| `active-provider-resolver.ts`, `background-target-resolver.ts`, `codex-api-key-block.component.ts` | Not cited by the plan | None |
+
+### Round 5 (orchestrator, scoped re-review round 4 findings)
+
+| Finding | Change |
+| --- | --- |
+| 1 (Serious): two main files can share one ledger; the optional account store cannot own the claim | R1-G "Usage reference resolver": claim authority moved to the ledger database. `codex_import_key_scope` moved from 0095 (B2) to session-store S0014 (B11e). New batch B11h: `CodexUsageScopeRepository` (one-transaction claim) registered by class in `registerSessionStoreServices`, so it exists with or without the account store. B3a no longer has a claim method. B4c injects the repository; pairing assumption withdrawn. Data and migration section updated. Tests: two main files on one ledger -> one owner (B11h), restart, no-store ambient CLI (B4c, B12) |
+| 2 (Moderate): host check too late for the adapter contract | R1-G Writers: `resolveBilling` no longer carries `usageRef`. B7a puts the admitted `usageRef` on the resolved execution; B7d keeps it for start and resume; B11g returns it from host `profile()` (`codex-chat-host-ports.ts:380-386`) next to the prepared profile; B11f stores it as its own session field at prepare/open, never set or cleared by billing. Tests: concurrent sessions with different refs; billing without owner key |
+| 3 (Moderate): duplicate `register-providers.ts` writer | B4c writes only the resolver and its spec (depends B4a, B11h). B4b depends on B4c and registers both the coordinator and the resolver; B4b is the only writer before API-1 (E-1 unchanged). B7a and B11b depend on B4b |
+
+Batch order of the startable set after round 5: B1, B2, B3a, B3b, B4a, B11a, B11e, B11h, B4c, B4b, B11c, B11d.
+
+### Round 6 (orchestrator, scoped re-review round 5 finding)
+
+| Finding | Change |
+| --- | --- |
+| New Serious: B4c imports `CodexUsageScopeRepository`, which B4b (a successor) first exported | `persistence-sqlite/src/index.ts` and both export lines (`defaultBetterSqlite3Factory`, `CodexUsageScopeRepository`) moved from B4b to B11h, which runs before B4c and B4b. R1-A "Factory" text updated. B11h writes 5 files, B4b writes 4. Batch order unchanged. |

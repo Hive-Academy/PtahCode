@@ -175,3 +175,52 @@ Line numbers refer to the revised `implementation-plan.md`.
 1. **Serious — implementation-plan.md:675–691, 715–725, 953. A second ambient home loses its identity on live chat turns.** B11f says ambient writes no reference. The join then treats every such turn as `ambient`. If home A has claimed the legacy keys, an import from home B uses `ambient:<fingerprint B>`. A live B turn cannot suppress its own import. It can instead suppress an A import with the same workspace and thread id. This violates G-4 and AC-43 (`task-description.md:154,212`). Both query arms use the thread and workspace, and the report caches the result (`provider-turn-queries.ts:200–215`, `usage-summary.service.ts:530–536`). **Fix** — Resolve the usage reference once per database and physical home for chat, lane and import, including when live usage comes first. Only the legacy owner may omit the row. Store the scoped reference for every other ambient home. Test A claiming legacy keys, live B, then imports A and B with equal thread ids. Count B once and retain A.
 
 2. **Moderate — implementation-plan.md:679–683, 953. The B11f stop condition already applies.** The only assigned source is `session-metadata-store.ts`. The type at `codex-session-usage-owner.ts:89–93` has only billing mode and an optional owner key. The producer at `codex-chat-adapter.ts:1091–1097` sends only those fields. **Fix** — Add both files and their focused specs to B11f within the six-file limit. Pass the admitted usage reference through the adapter to the checkpoint writer. Test a named subscription without an owner key and the second ambient home in finding 1.
+
+## Re-review round 4 (post-#1758, scoped)
+
+Verdict: REVISE
+
+Reviewed the round-4 changes against merge `8c2b049736` containing `4ac417cf42`. Line numbers below refer to the current implementation plan unless a source file is named. Static review only.
+
+| Scope | Status | Evidence |
+| --- | --- | --- |
+| Round 3 finding 1 (Serious) | Partly resolved | 686–716, 739–751, 771–784, 854, 998, 1010–1015. Chat, lane and import share the reference rule. Only the legacy owner among resolved homes omits the row. The A/B test covers equal thread ids. The claim still belongs to the wrong database and requires an optional store. |
+| Round 3 finding 2 (Moderate) | Resolved | 721–733, 1013–1014. B11f owns the attribution type, adapter, checkpoint writer and three specs. The subscription and second-home cases are explicit. The separate host handoff needs the contract below. |
+| Merged citations and behavior | Verified | 119–120, 259, 308–320, 487, 1112, 1237–1243. Singleton injection/read at `workspace-provider-profile-resolver.ts:254–255,324` and undefined home at `plan-usage.service.ts:258` match. Only Claude ids reconcile or alias (`claude-connection-ids.ts:11–19,36–43`, `session-runtime-identity.ts:65–71`). `provider-owner.resolver.ts:200–206,232–259,461–485` supports `accountOwnerKey('codex-api', profileId)` and per-home lookup. The account tuple, copy addition and interim sign-in derivation match `provider-account.types.ts:12`, `account-presentation.ts:177–179` and `codex-sign-in-mode.ts:3–13`. |
+| B4c / B11f / B11g | 3 / 6 / 2 writes | 962–984, 991–993, 998, 1012–1015. Dependencies order B3a/B4b before B4c, B11e/B7d before B11f, then B11g before B12. The shared focused Jest, TypeScript and ESLint commands and separate coordinator checks apply. All three declare Required Skills as none. B11f and B11g have unique writers. B4c conflicts with B4b. |
+
+### Findings
+
+1. **Serious — 693–720, 771–779, 989, 992. The database pairing assumption already fails.** `db-path.ts:54–64` honors `PTAH_DB_PATH` independently of `PTAH_SESSIONS_DB_PATH` in `session-store-db-path.ts:20–31`. Electron and CLI both use the latter default (`phase-1-infra.ts:168–170`, `container.ts:536–538`, `register-session-store.ts:40–45`). Two main files can share one ledger even in the same directory. Each can elect a different legacy home, so both omit the row and use identical legacy import keys. A live B turn can again suppress A's import (G-4, AC-43). Also, B3a puts the claim on the account store, which 447–454, 490–493 and 1015 explicitly allow to be absent. Refusal on store failure cannot satisfy the valid ambient CLI case. **Fix** — Make the session ledger authoritative for the atomic claim through a port available independently of account registration. Assign the migration, port and host wiring before B4c consumers. Test two main files sharing a ledger, restart, and an ambient CLI launch without the account store. A parent-directory check cannot establish this invariant.
+
+2. **Moderate — 527–537, 728–733, 1013–1014. The host check comes too late for the adapter contract.** The execution result can reach `profile()` through `chat-runtime-profile.service.ts:144–153` and `codex-chat-host-ports.ts:380–386`. But `resolveBilling` is a separate call taking only context, home and signal (`codex-chat-adapter.ts:114–121,652–671`, `codex-chat-host-ports.ts:296–303`). At adapter lines 484–486 its result replaces the prepared fallback. Adding a return field alone supplies no session-specific input. **Fix** — Require B7a/B7d to expose the already admitted reference on the resolved execution for start and resume. Have B11g return it alongside the prepared profile and B11f retain it independently of billing, or pass it explicitly into billing. Set that contract before B11f closes. Test concurrent opens with different references and a billing result without an owner key.
+
+3. **Moderate — 965–967, 992–993, 1023, 1122. Duplicate registration writer.** B4b and B4c both write `register-providers.ts`. Sequential execution avoids overlap, but E-1 covers only API-1. **Fix** — Let B4c create the resolver and spec after B3a/B4a, then let B4b own both registrations and make B7a depend on the completed registration. Preserve the existing API-1 exception.
+
+## Re-review round 5 (scoped)
+
+Verdict: REVISE
+
+All three round-4 findings are resolved. One new Serious dependency issue remains. References below use current plan lines unless a source file is named. Static review only.
+
+| Round-4 finding | Status | Evidence |
+| --- | --- | --- |
+| 1. Ledger authority and optional account store | Resolved | 693–731, 766–772, 949–960, 1013–1014, 1036–1038, 1041. S0014 owns the claim and account rows. B11h claims and reads the owner in one ledger transaction. Electron and CLI both call the shared registration (`phase-1-infra.ts:168–170`, `container.ts:536–540`). `register-session-store.ts:38–64` constructs repositories on the same database and registers them by class. The planned cases cover two main files sharing one ledger, restart and ambient CLI without an account store. |
+| 2. Session reference independent of billing | Resolved | 732–750, 772–774, 1023, 1025, 1039–1040. B7a/B7d retain the admitted reference for start and resume. The execution spread at `chat-runtime-profile.service.ts:144–153` reaches `codex-chat-host-ports.ts:380–386`. B11g returns the reference beside the profile. B11f keeps it separately from the billing fallback at `codex-chat-adapter.ts:484–486` through attribution at 1091–1097. Concurrent sessions and missing owner keys have explicit cases. |
+| 3. Duplicate registration writer | Resolved | 1017–1018, 1023, 1038, 1049. B4c writes only the resolver and spec. B4b owns both registrations before the existing API-1 exception. B7a and B11b depend on B4b. |
+
+**Batch checks** (1013–1041). Write counts including specs are B2 3, B3a 4, B4b 5, B4c 2, B7a 4, B7d 4, B11b 5, B11e 6, B11f 6, B11g 2, B11h 4 and B12 2. No additional duplicate writer was found. The declared graph is acyclic, including B4a → B11a → B11e → B11h → B4c → B4b → B7a. It omits the dependency below.
+
+### Finding
+
+1. **Serious — 1017–1018, 1037, 1280. B4c needs a runtime export assigned to its successor.** B11h creates and registers `CodexUsageScopeRepository`. B4c injects it by class, which requires the class value. The package alias resolves to `libs/backend/persistence-sqlite/src/index.ts` (`tsconfig.base.json:178–180`). That entry point lists explicit exports (`index.ts:124–127,164–173`). Only B4b adds the class export, and B4b depends on B4c. B4c therefore cannot type-check its package import in the prescribed order. Adding the reverse dependency would create a cycle. **Fix** — Move sole ownership of `persistence-sqlite/src/index.ts` and both planned exports, including `defaultBetterSqlite3Factory`, to B11h. Update the ownership note at 461–462. B11h then writes five files and B4b four. The declared order and single-writer rule remain intact.
+
+## Re-review round 6 (scoped)
+
+Verdict: APPROVED
+
+- **Round 5 Serious finding resolved.** B11h (1038) exports both `CodexUsageScopeRepository` and `defaultBetterSqlite3Factory` before B4c imports the repository and B4b consumes the factory (1018–1019, 1281).
+- **R1-A matches.** The factory text (460–463) assigns both exports to B11h.
+- **File limits pass.** Including specs, B11h writes five files and B4b writes four.
+- **Ownership passes.** B11h alone writes `libs/backend/persistence-sqlite/src/index.ts`. B4b owns the coordinator and registration files, subject to the existing API-1 exception for `register-providers.ts` (1050, 1149).
+- **No stale assignment found.** The round-6 log (1287) describes the former B4b assignment only as history. No Blocking or Serious finding remains in scope.
