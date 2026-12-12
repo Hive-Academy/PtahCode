@@ -170,6 +170,18 @@ describe('ProviderAccountStore transactions', () => {
     expect(b.getAmbientRoute(otherFingerprint)).toBeUndefined();
   });
 
+  it('refuses a named Codex route that shares an ambient path and removes its new leaf', () => {
+    const directory = join(realpathSync.native(root), 'named-alias');
+    const ambient = a.createAmbientRoute('b'.repeat(64), directory, 'codex-api');
+
+    expect(() => b.add('openai-codex', 'codex-0001', 'Work', directory)).toThrow(
+      expect.objectContaining({ code: 'conflict', message: PROVIDER_ACCOUNT_DUPLICATE_ROUTE_SUMMARY }),
+    );
+    expect(existsSync(directory)).toBe(false);
+    expect(count('profiles')).toBe(0);
+    expect(a.getAmbientRoute(ambient.route_fingerprint)).toEqual(ambient);
+  });
+
   it('tracks selections independently by provider and refuses a profile from another provider', () => {
     add();
     const codex = a.add('openai-codex', 'codex-0001', 'Work', join(root, 'codex'));

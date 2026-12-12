@@ -13,11 +13,12 @@ import type { ProviderAccountAdmissionPort, ClaudeAccountAdmissionRequest, Claud
 import { accountActionResult } from './claude-account-command';
 import { ClaudeRouteCertifier, type ClaudeRouteCertification } from './claude-route-certifier';
 import type { SqliteConnectionService, SqliteDatabase } from '@ptah-extension/persistence-sqlite';
-import { isProviderAccountOpaqueId, isSafeProviderAccountLabel, type ProviderAccountBinding,
+import { isProviderAccountOpaqueId, isSafeProviderAccountLabel, PROVIDER_ACCOUNT_PROVIDERS,
+  type CodexAccountProvider, type ProviderAccountBinding, type ProviderAccountProvider,
   type ProviderAccountScope, type ProviderAccountSummary } from '@ptah-extension/shared';
 import { ProviderAccountStore, type StoredProviderAccount, type StoredAccountSelection, type AccountBindingLookup,
   type AccountRunBindingCommit, type AccountRunLease, type AccountSdkSessionAttachment, type AccountSdkSessionAttachmentResult,
-  type AccountSdkSessionLookup } from './provider-account.store';
+  type AccountSdkSessionLookup, type StoredProviderAmbientRoute } from './provider-account.store';
 import { ProviderAccountStoreError, providerAccountErrorCode, resolveProviderAccountRoute,
   type CanonicalProviderAccountRoute } from './provider-account-route';
 
@@ -28,6 +29,16 @@ function isRunWorkingDirectory(value: string): boolean {
 
 /** Every named run certifies with the CLI's default setting sources (Component 7). */
 const RUN_SETTING_SOURCES = ['user', 'project', 'local'] as const;
+const providerSchema = z.enum(PROVIDER_ACCOUNT_PROVIDERS);
+
+type DefaultRevisions = Readonly<Record<ProviderAccountScope, number>>;
+type DefaultSelections = Readonly<Record<ProviderAccountScope, StoredAccountSelection>>;
+type ClaudeSelectArgs = [scope: ProviderAccountScope, profileId: string | null, expectedRevision: number, expectedProfileRevision?: number];
+type ProviderSelectArgs = [provider: ProviderAccountProvider, ...ClaudeSelectArgs];
+
+function isClaudeSelect(args: ClaudeSelectArgs | ProviderSelectArgs): args is ClaudeSelectArgs {
+  return typeof args[2] === 'number';
+}
 
 function storeCode(error: unknown): ProviderAccountPortRefusal['code'] {
   return error instanceof ProviderAccountStoreError ? error.code : 'unavailable-storage';
@@ -211,29 +222,44 @@ export class ProviderAccountService implements ProviderAccountAdmissionPort, Cla
     return this.refusal(code);
   }
 
+  add(label: string, requestId?: string): ProviderAccountSummary {
+    return this.addNamedAccount('claude', label, requestId);
+  }
+
+  addCodexAccount(provider: CodexAccountProvider, label: string, requestId?: string): ProviderAccountSummary {
+    if (provider !== 'openai-codex' && provider !== 'codex-api') throw new ProviderAccountStoreError('conflict');
+    return this.addNamedAccount(provider, label, requestId);
+  }
+
   /**
    * Adds a profile. With a `requestId` the profile ID is derived from it, so
    * the primary key makes the request durable: a replay after a restart
-   * returns the stored account, a replay with another label or after removal
-   * is `conflict`, and nothing is created twice.
+   * returns the stored account. A replay with another provider or label, or
+   * after removal, is `conflict`.
    */
-  add(label: string, requestId?: string): ProviderAccountSummary {
-    if (!isSafeProviderAccountLabel(label)) throw new ProviderAccountStoreError('conflict');
-    if (requestId !== undefined && !isProviderAccountOpaqueId(requestId)) {
+  private addNamedAccount(provider: ProviderAccountProvider, label: string, requestId?: string): ProviderAccountSummary {
+    if (typeof label !== 'string' || !isSafeProviderAccountLabel(label)) {
+      throw new ProviderAccountStoreError('conflict');
+    }
+    if (requestId !== undefined && (typeof requestId !== 'string' || !isProviderAccountOpaqueId(requestId))) {
       throw new ProviderAccountStoreError('conflict');
     }
     const profileId = requestId === undefined ? randomUUID() : profileIdForRequest(requestId);
     const dbPath = this.connection.dbPath;
     if (!isAbsolute(dbPath)) throw new ProviderAccountStoreError('unavailable-storage');
     try {
-      const prior = requestId === undefined ? undefined : this.store.find(profileId);
-      if (prior) {
-        if (prior.removed_at !== null || prior.label !== label) throw new ProviderAccountStoreError('conflict');
-        return this.summary(prior);
+      if (requestId !== undefined) {
+        const prior = this.store.find(profileId, provider);
+        if (prior) {
+          if (prior.removed_at !== null || prior.label !== label) throw new ProviderAccountStoreError('conflict');
+          return this.summary(prior);
+        }
+        if (this.connection.db.prepare('SELECT 1 FROM provider_account_profiles WHERE profile_id = ? AND provider <> ?')
+          .get(profileId, provider)) throw new ProviderAccountStoreError('conflict');
       }
       // Check each owned parent; do not follow a substituted symlink or junction.
       let parent = dirname(dbPath);
-      for (const segment of ['provider-accounts', 'claude']) {
+      for (const segment of ['provider-accounts', provider]) {
         parent = join(parent, segment);
         try { mkdirSync(parent, { mode: 0o700 }); }
         catch (error: unknown) {
@@ -242,7 +268,7 @@ export class ProviderAccountService implements ProviderAccountAdmissionPort, Cla
         const stat = lstatSync(parent);
         if (stat.isSymbolicLink() || !stat.isDirectory()) throw new ProviderAccountStoreError('unsupported-store');
       }
-      return this.summary(this.store.add(profileId, label, join(parent, profileId)));
+      return this.summary(this.store.add(provider, profileId, label, join(parent, profileId)));
     } catch (error: unknown) {
       if (error instanceof ProviderAccountStoreError) throw error;
       throw new ProviderAccountStoreError('unavailable-storage');
@@ -254,26 +280,97 @@ export class ProviderAccountService implements ProviderAccountAdmissionPort, Cla
    * the actions service, which notifies its listeners), so the list never shows
    * a dead operation's 'pending' and revision.
    */
-  list(): readonly ProviderAccountSummary[] {
-    this.store.reclaimAbandonedOperations();
-    return this.store.list().map(profile => this.summary(profile));
+  list(provider: ProviderAccountProvider = 'claude'): readonly ProviderAccountSummary[] {
+    if (provider === 'claude') this.store.reclaimAbandonedOperations();
+    return this.store.list(provider).map(profile => this.summary(profile));
   }
-  rename(profileId: string, expectedRevision: number, label: string): ProviderAccountSummary {
-    return this.summary(this.store.rename(profileId, expectedRevision, label));
+
+  rename(profileId: string, expectedRevision: number, label: string): ProviderAccountSummary;
+  rename(provider: ProviderAccountProvider, profileId: string, expectedRevision: number, label: string): ProviderAccountSummary;
+  rename(...args: [string, number, string] | [ProviderAccountProvider, string, number, string]): ProviderAccountSummary {
+    const [provider, profileId, expectedRevision, label] = args.length === 3 ? ['claude' as const, ...args] : args;
+    return this.summary(this.store.rename(profileId, expectedRevision, label, provider));
   }
-  remove(profileId: string, expectedRevision: number): void { this.store.remove(profileId, expectedRevision); }
-  selection(workspaceRoot: string, scope: ProviderAccountScope): StoredAccountSelection {
-    return this.store.selection(workspaceRoot, scope);
+
+  remove(profileId: string, expectedRevision: number): void;
+  remove(provider: ProviderAccountProvider, profileId: string, expectedRevision: number): void;
+  remove(...args: [string, number] | [ProviderAccountProvider, string, number]): void {
+    const [provider, profileId, expectedRevision] = args.length === 2 ? ['claude' as const, ...args] : args;
+    if (profileId === 'ambient') throw new ProviderAccountStoreError('conflict');
+    this.store.remove(profileId, expectedRevision, provider);
   }
+
+  selection(workspaceRoot: string, scope: ProviderAccountScope): StoredAccountSelection;
+  selection(workspaceRoot: string, provider: ProviderAccountProvider, scope: ProviderAccountScope): StoredAccountSelection;
+  selection(workspaceRoot: string,
+    ...args: [ProviderAccountScope] | [ProviderAccountProvider, ProviderAccountScope]): StoredAccountSelection {
+    return args.length === 1 ? this.store.selection(workspaceRoot, args[0]) : this.store.selection(workspaceRoot, ...args);
+  }
+
   select(workspaceRoot: string, scope: ProviderAccountScope, profileId: string | null,
-    expectedRevision: number, expectedProfileRevision?: number): StoredAccountSelection {
-    return this.store.select(workspaceRoot, scope, profileId, expectedRevision, expectedProfileRevision);
+    expectedRevision: number, expectedProfileRevision?: number): StoredAccountSelection;
+  select(workspaceRoot: string, provider: ProviderAccountProvider, scope: ProviderAccountScope, profileId: string | null,
+    expectedRevision: number, expectedProfileRevision?: number): StoredAccountSelection;
+  select(workspaceRoot: string, ...args: ClaudeSelectArgs | ProviderSelectArgs): StoredAccountSelection {
+    if (isClaudeSelect(args)) return this.store.select(workspaceRoot, ...args);
+    const [provider, scope, profileId, expectedRevision, expectedProfileRevision] = args;
+    return this.store.select(workspaceRoot, scope, profileId, expectedRevision, expectedProfileRevision, provider);
+  }
+
+  /** The caller confirms the credential kind via account/read before registration. */
+  registerAmbient(routeFingerprint: string, canonicalPath: string, provider: CodexAccountProvider): StoredProviderAmbientRoute {
+    if (!isAbsolute(canonicalPath) || canonicalPath.includes('\0')) throw new ProviderAccountStoreError('conflict');
+    return this.store.createAmbientRoute(routeFingerprint, canonicalPath, provider);
+  }
+
+  renameAmbient(routeFingerprint: string, expectedLabelRevision: number, label: string): StoredProviderAmbientRoute {
+    if (typeof label !== 'string' || !isSafeProviderAccountLabel(label)) throw new ProviderAccountStoreError('conflict');
+    return this.store.renameAmbientRoute(routeFingerprint, expectedLabelRevision, label);
+  }
+
+  rememberPick(workspaceRoot: string, provider: ProviderAccountProvider, scope: ProviderAccountScope, accountRef: string | null): void {
+    this.store.setLastPick(workspaceRoot, provider, scope, accountRef);
+  }
+
+  /**
+   * The remembered pick, or null when it names no instance the picker shows (D-16).
+   * Claude always shows its ambient instance. A Codex `ambient` pick is visible only
+   * when the caller passes the CURRENT ambient fingerprint and that route is
+   * registered to this provider; a stale fingerprint row never makes it visible.
+   */
+  readLastPick(workspaceRoot: string, provider: ProviderAccountProvider, scope: ProviderAccountScope,
+    currentAmbientFingerprint?: string): string | null {
+    const pick = this.store.getLastPick(workspaceRoot, provider, scope);
+    if (pick === null) return null;
+    if (pick === 'ambient') {
+      if (provider === 'claude') return pick;
+      if (currentAmbientFingerprint === undefined) return null;
+      return this.store.getAmbientRoute(currentAmbientFingerprint)?.registered_provider === provider ? pick : null;
+    }
+    const profile = this.store.find(pick, provider);
+    return profile?.removed_at === null ? pick : null;
+  }
+
+  setDefault(workspaceRoot: string, profileId: string | null, expected: DefaultRevisions,
+    expectedProfileRevision?: number): DefaultSelections;
+  setDefault(workspaceRoot: string, provider: ProviderAccountProvider, profileId: string | null, expected: DefaultRevisions,
+    expectedProfileRevision?: number): DefaultSelections;
+  setDefault(workspaceRoot: string, providerOrProfileId: string | null, profileIdOrExpected: string | null | DefaultRevisions,
+    expectedOrProfileRevision?: DefaultRevisions | number, expectedProfileRevision?: number): DefaultSelections {
+    if (typeof profileIdOrExpected === 'object' && profileIdOrExpected !== null) {
+      return this.writeDefault(workspaceRoot, 'claude', providerOrProfileId, profileIdOrExpected,
+        typeof expectedOrProfileRevision === 'number' ? expectedOrProfileRevision : undefined);
+    }
+    const provider = providerSchema.safeParse(providerOrProfileId);
+    if (!provider.success || typeof expectedOrProfileRevision !== 'object' || expectedOrProfileRevision === null) {
+      throw new ProviderAccountStoreError('conflict');
+    }
+    return this.writeDefault(workspaceRoot, provider.data, profileIdOrExpected, expectedOrProfileRevision, expectedProfileRevision);
   }
 
   /** Both scope CAS checks and both writes share one immediate transaction. */
-  setDefault(workspaceRoot: string, profileId: string | null,
-    expected: Readonly<Record<ProviderAccountScope, number>>, expectedProfileRevision?: number):
-    Readonly<Record<ProviderAccountScope, StoredAccountSelection>> {
+  private writeDefault(workspaceRoot: string, provider: ProviderAccountProvider, profileId: string | null,
+    expected: DefaultRevisions, expectedProfileRevision?: number): DefaultSelections {
     if (!workspaceRoot || (profileId !== null && !isProviderAccountOpaqueId(profileId)) ||
       ![expected.main, expected.lane].every(value => Number.isSafeInteger(value) && value >= -1) ||
       (profileId !== null && (!Number.isSafeInteger(expectedProfileRevision) || (expectedProfileRevision ?? -1) < 0))) {
@@ -287,22 +384,25 @@ export class ProviderAccountService implements ProviderAccountAdmissionPort, Cla
       db.exec('BEGIN IMMEDIATE');
       started = true;
       if (profileId !== null) {
-        const raw = db.prepare("SELECT revision, route_fingerprint FROM provider_account_profiles WHERE profile_id = ? AND provider = 'claude' AND removed_at IS NULL").get(profileId);
+        const raw = db.prepare('SELECT revision, route_fingerprint FROM provider_account_profiles WHERE profile_id = ? AND provider = ? AND removed_at IS NULL')
+          .get(profileId, provider);
         if (!raw) throw new ProviderAccountStoreError('missing-profile');
         const profile = z.object({ revision: z.number().int().nonnegative(), route_fingerprint: z.string() }).parse(raw);
         if (profile.revision !== expectedProfileRevision) throw new ProviderAccountStoreError('conflict');
-        if (db.prepare('SELECT 1 FROM provider_account_operations WHERE route_fingerprint = ?').get(profile.route_fingerprint)) {
+        if (provider === 'claude' &&
+          db.prepare('SELECT 1 FROM provider_account_operations WHERE route_fingerprint = ?').get(profile.route_fingerprint)) {
           throw new ProviderAccountStoreError('busy');
         }
       }
       for (const scope of ['main', 'lane'] as const) {
-        const raw = db.prepare("SELECT revision FROM provider_account_selections WHERE workspace_root = ? AND provider = 'claude' AND scope = ?").get(workspaceRoot, scope);
+        const raw = db.prepare('SELECT revision FROM provider_account_selections WHERE workspace_root = ? AND provider = ? AND scope = ?')
+          .get(workspaceRoot, provider, scope);
         const revision = raw ? z.object({ revision: z.number().int().nonnegative() }).parse(raw).revision : -1;
         if (revision !== expected[scope]) throw new ProviderAccountStoreError('conflict');
         db.prepare(`INSERT INTO provider_account_selections (workspace_root, provider, scope, profile_id, revision, updated_at)
-          VALUES (?, 'claude', ?, ?, ?, ?) ON CONFLICT(workspace_root, provider, scope)
+          VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(workspace_root, provider, scope)
           DO UPDATE SET profile_id = excluded.profile_id, revision = excluded.revision, updated_at = excluded.updated_at`)
-          .run(workspaceRoot, scope, profileId, revision + 1, Date.now());
+          .run(workspaceRoot, provider, scope, profileId, revision + 1, Date.now());
       }
       db.exec('COMMIT');
       return { main: { profileId, revision: expected.main + 1 }, lane: { profileId, revision: expected.lane + 1 } };
@@ -323,9 +423,13 @@ export class ProviderAccountService implements ProviderAccountAdmissionPort, Cla
 
   private summary(profile: StoredProviderAccount): ProviderAccountSummary {
     try {
-      const row = this.connection.db.prepare('SELECT COUNT(*) AS count FROM provider_account_run_leases WHERE route_fingerprint = ?').get(profile.route_fingerprint);
-      const activeRunCount = z.object({ count: z.number().int().nonnegative() }).parse(row).count;
-      return { profileId: profile.profile_id, provider: 'claude', label: profile.label, state: profile.state,
+      let activeRunCount = 0;
+      if (profile.provider === 'claude') {
+        const row = this.connection.db.prepare('SELECT COUNT(*) AS count FROM provider_account_run_leases WHERE route_fingerprint = ?')
+          .get(profile.route_fingerprint);
+        activeRunCount = z.object({ count: z.number().int().nonnegative() }).parse(row).count;
+      }
+      return { profileId: profile.profile_id, provider: profile.provider, label: profile.label, state: profile.state,
         revision: profile.revision, owner: 'unknown', activeRunCount };
     } catch (error: unknown) {
       if (error instanceof ProviderAccountStoreError) throw error;

@@ -361,6 +361,11 @@ export class ProviderAccountStore {
     revalidateProviderAccountRoute(route);
     return this.atomic(db => {
       this.assertNamedRouteFree(db, route.canonicalPath, route.fingerprint);
+      if (provider !== 'claude' && db.prepare(
+        'SELECT 1 FROM provider_account_ambient_routes WHERE canonical_path = ? OR route_fingerprint = ?',
+      ).get(route.canonicalPath, route.fingerprint)) {
+        throw new ProviderAccountStoreError('conflict', PROVIDER_ACCOUNT_DUPLICATE_ROUTE_SUMMARY);
+      }
       this.assertLabelFree(db, provider, label, null);
       if (provider === 'claude') this.unoccupied(db, route.fingerprint, true);
       validateOwned();
