@@ -1,3 +1,4 @@
+import { codexSignInLabels } from './codex-sign-in-mode';
 import {
   applyRecordedCheck,
   authModalityBadge,
@@ -13,6 +14,18 @@ import {
   resolveConnectionState,
   type ResolvedConnectionState,
 } from './provider-connection-card.state';
+
+describe('codexSignInLabels', () => {
+  it('supplies the card badge and full label for known modes', () => {
+    expect(codexSignInLabels('openai-codex', 'api-key')).toEqual({ badge: 'API key', label: 'API key' });
+    expect(codexSignInLabels('openai-codex', 'chatgpt')).toEqual({ badge: 'ChatGPT', label: 'ChatGPT sign-in' });
+  });
+
+  it('leaves unreadable keys and other providers to the usual modality labels', () => {
+    expect(codexSignInLabels('openai-codex', undefined)).toBeNull();
+    expect(codexSignInLabels('other', 'api-key')).toBeNull();
+  });
+});
 
 describe('resolveConnectionState: a status that is not a confirmed success is never Connected', () => {
   it.each([

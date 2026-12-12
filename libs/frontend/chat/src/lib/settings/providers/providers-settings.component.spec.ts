@@ -604,6 +604,22 @@ describe('ProvidersSettingsComponent', () => {
         expect(state.refreshConnections).toHaveBeenCalledTimes(2);
       });
 
+      it.each([
+        ['openai-codex', 'api-key', 'API key', 'API key'],
+        ['openai-codex', 'chatgpt', 'ChatGPT', 'ChatGPT sign-in'],
+        ['openai-codex', undefined, 'OAuth', 'OAuth'],
+        ['other', 'api-key', 'OAuth', 'OAuth'],
+      ] as const)('labels the %s card with mode %s', async (id, signInMode, badge, subtitle) => {
+        const provider: ProvidersConnection = {
+          ...connection(id), authMode: 'oauth', hasKey: false, signInMode,
+        };
+        state.connections.set(ready([connection('first'), connection('second'), provider]));
+        await render();
+        const card = element.querySelector(`[data-connection-id="${id}"]`);
+        expect(card?.querySelector('[data-testid="auth-modality"]')?.textContent?.trim()).toBe(badge);
+        expect(card?.querySelector('[data-testid="card-subtitle"]')?.textContent?.trim()).toBe(subtitle);
+      });
+
       it('counts the enabled Codex CLI under OpenAI Codex, and waits for the CLI read before counting', async () => {
         state.connections.set(
           ready([

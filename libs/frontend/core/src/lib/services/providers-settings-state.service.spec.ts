@@ -3227,6 +3227,24 @@ describe('ProvidersSettingsStateService', () => {
       expect(JSON.stringify(service.connections())).not.toContain('sk-or-v1');
     });
 
+    it.each([
+      [{ hasApiKey: true }, 'api-key'],
+      [{ hasApiKey: false }, 'chatgpt'],
+      [{ hasApiKey: false, keyUnreadable: true }, undefined],
+      [null, 'chatgpt'],
+    ] as const)('derives only the Codex display mode from %j', async (row, mode) => {
+      handlers.set('auth:getApiKeyStatus', async () =>
+        success({ providers: row ? [{ provider: 'codex', ...row }] : [] }),
+      );
+      await service.refreshConnections();
+      const entries = service.connections().data ?? [];
+      const codex = entries.find((entry) => entry.id === 'openai-codex');
+      expect(codex).toMatchObject({ authMode: 'oauth', hasKey: false });
+      if (mode) expect(codex?.signInMode).toBe(mode);
+      else expect(codex).not.toHaveProperty('signInMode');
+      expect(entries.some((entry) => entry.id !== 'openai-codex' && 'signInMode' in entry)).toBe(false);
+    });
+
     it('maps a keyUnreadable row as configured with an unknown key: keyUnreadable set, hasKey false, no hint (final review M-6)', async () => {
       handlers.set('auth:getApiKeyStatus', async () =>
         success({

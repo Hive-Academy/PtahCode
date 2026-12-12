@@ -670,6 +670,7 @@ export class ProvidersSettingsStateService {
           this.require('auth:getAuthStatus', {}),
         ]);
         const customIds = new Set(accepted.map((entry) => entry.id));
+        const codexKey = status.providers.find((row) => row.provider === 'codex');
         const entries = getAllAnthropicProviders();
         const savedSetupIds = new Set(
           await Promise.all(
@@ -709,6 +710,9 @@ export class ProvidersSettingsStateService {
               id: entry.id,
               name: entry.name,
               hasKey: host?.hasApiKey === true,
+              ...(entry.id === 'openai-codex' && !codexKey?.keyUnreadable
+                ? { signInMode: codexKey?.hasApiKey ? 'api-key' : 'chatgpt' }
+                : {}),
               ...hostKeyHint(host?.hasApiKey ? host.keyHint : undefined),
               // An unreadable key (M-6) is unknown, not absent: configured, with no hint and `hasKey` false.
               ...(host?.keyUnreadable === true ? { keyUnreadable: true } : {}),
