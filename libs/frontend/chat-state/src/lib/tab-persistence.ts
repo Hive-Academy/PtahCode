@@ -92,6 +92,7 @@ export const PERSISTED_TAB_STATE_VERSION = 2;
 const NON_PERSISTED_TAB_KEYS: ReadonlySet<string> = new Set([
   'streamingState',
   'attachedBinding',
+  'commandCenterRoleUnenforced',
   'lastTurnStateRevision',
   'lastTurnStateSessionId',
   'liveBudgetStage',
@@ -131,6 +132,7 @@ export function projectTabForPersist(tab: TabState): TabState {
     titleOrigin: tab.titleOrigin ?? legacyTitleOrigin(tab),
     streamingState: null,
     attachedBinding: null,
+    commandCenterRoleUnenforced: undefined,
     lastTurnStateRevision: undefined,
     lastTurnStateSessionId: undefined,
     // A live budget stage belongs to the turn that produced it.
@@ -387,6 +389,9 @@ export function sanitizeRestoredTab(tab: TabState): TabState {
     commandCenterOrigin: validCommandCenterOrigin(tab.commandCenterOrigin)
       ? tab.commandCenterOrigin
       : undefined,
+    commandCenterHandsOn:
+      validCommandCenterOrigin(tab.commandCenterOrigin) &&
+      tab.commandCenterHandsOn === true,
     viewMode: restoredViewMode(tab),
     // Mirror projectTabForPersist explicitly. Only a recognized placeholder or
     // generated name on an empty draft is safe to treat as default.
@@ -403,6 +408,7 @@ export function sanitizeRestoredTab(tab: TabState): TabState {
     // Messaging attachment is a live, push-driven flag — a restored tab is
     // never attached. Clear so a stale flag can't leave it read-only.
     attachedBinding: null,
+    commandCenterRoleUnenforced: undefined,
     // The backend revision counter belongs to the old process too; the
     // reconciler's first `turn_state` must never be dropped as a replay.
     lastTurnStateRevision: undefined,

@@ -2212,17 +2212,20 @@ describe('MemoryTriggerService — observation queue side effects', () => {
     );
   });
 
-  it('onStop inserts an assistant-turn row capturing the assistant message', () => {
-    const { service, stop, queue } = buildService();
-    service.start();
-    stop.fire(stopPayload({ lastAssistantMessage: 'turn body content' }));
-    expect(queue.inserts).toContainEqual(
-      expect.objectContaining({
-        kind: 'assistant-turn',
-        assistantMessage: 'turn body content',
-      }),
-    );
-  });
+  it.each(['turn body content', '<!-- spoken: omitted -->\nturn body content'])(
+    'onStop captures only the visible assistant message (%#)',
+    (lastAssistantMessage) => {
+      const { service, stop, queue } = buildService();
+      service.start();
+      stop.fire(stopPayload({ lastAssistantMessage }));
+      expect(queue.inserts).toContainEqual(
+        expect.objectContaining({
+          kind: 'assistant-turn',
+          assistantMessage: 'turn body content',
+        }),
+      );
+    },
+  );
 
   it('onToolFailure inserts a tool-failure row', () => {
     const { service, toolFailure, queue } = buildService();

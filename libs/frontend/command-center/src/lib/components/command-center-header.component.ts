@@ -34,13 +34,28 @@ import { AudioLines, CircleGauge, LucideAngularModule, Moon, Settings, Sparkles,
             @if (contextWarning()) { <span>· Warning</span> }
           </span>
         }
+        <button type="button" ptahButton aria-label="Hands-on"
+          title="Off means the Command Center only delegates. On lets it edit files, run commands and build itself."
+          [attr.aria-pressed]="handsOn()" [disabled]="handsOnDisabled()"
+          (click)="handsOnChange.emit(!handsOn())">
+          Hands-on <span ptahBadge [tone]="handsOn() ? 'warn' : 'neutral'" aria-hidden="true">{{ handsOn() ? 'On' : 'Off' }}</span>
+        </button>
         <button type="button" ptahButton (click)="voiceSettings.emit()"><lucide-angular [img]="settingsIcon" class="mr-1 size-4" aria-hidden="true" />Voice settings</button>
         <button type="button" ptahIconButton variant="secondary" [label]="darkMode() ? 'Switch to light theme' : 'Switch to dark theme'" (click)="themeToggle.emit()"><lucide-angular [img]="darkMode() ? sunIcon : moonIcon" class="size-4" aria-hidden="true" /></button>
       </div>
+      @if (roleUnenforced() && !handsOn()) {
+        <p role="status" class="w-full border-l-2 border-warning pl-2 text-sm">
+          This provider cannot block tools. Only the prompt instructs the Command Center to delegate engineering work.
+        </p>
+      }
     </header>
   `,
 })
 export class CommandCenterHeaderComponent {
+  public readonly handsOn = input(false);
+  public readonly handsOnDisabled = input(false);
+  public readonly roleUnenforced = input(false);
+  public readonly handsOnChange = output<boolean>();
   public readonly sessionId = input<string | null>(null);
   public readonly sessionStatus = input('idle');
   public readonly voiceProviderText = input('Voice unavailable');
