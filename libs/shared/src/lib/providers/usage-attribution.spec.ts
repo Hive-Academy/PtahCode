@@ -21,8 +21,14 @@ describe('canonicalUsageProviderId', () => {
     expect(USAGE_PROVIDER_ALIASES['gemini-api']).toBe('antigravity');
   });
 
-  it('keeps the Codex connections apart', () => {
-    expect(canonicalUsageProviderId('codex-api')).toBe('codex-api');
-    expect(canonicalUsageProviderId('codex-cli')).toBe('openai-codex');
+  it.each(['codex-api', 'codex', 'codex-cli', 'openai-codex'])(
+    'attributes %s to the same usage family as Codex rollout replay',
+    (providerId) => {
+      expect(canonicalUsageProviderId(providerId)).toBe('openai-codex');
+    },
+  );
+
+  it('publishes the codex-api alias for the SQL readers', () => {
+    expect(USAGE_PROVIDER_ALIASES['codex-api']).toBe('openai-codex');
   });
 });

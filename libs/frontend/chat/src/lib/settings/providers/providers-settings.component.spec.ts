@@ -26,6 +26,7 @@ import {
   type ClaudeAmbientStatusView,
   type ProviderAccountsView,
 } from '@ptah-extension/core';
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 import type {
   AuthVerifyDraftConnectionResult,
   ConfigGetScopesResult,
@@ -615,17 +616,17 @@ describe('ProvidersSettingsComponent', () => {
       });
 
       it.each([
-        ['openai-codex', 'api-key', 'API key', 'API key'],
-        ['openai-codex', 'chatgpt', 'ChatGPT', 'ChatGPT sign-in'],
-        ['openai-codex', undefined, 'OAuth', 'OAuth'],
-        ['other', 'api-key', 'OAuth', 'OAuth'],
-      ] as const)('labels the %s card with mode %s', async (id, signInMode, badge, subtitle) => {
+        ['openai-codex', 'ChatGPT', 'ChatGPT sign-in · plan'],
+        ['codex-api', 'API key', 'API key · pay-as-you-go'],
+        ['other', 'OAuth', 'OAuth'],
+      ] as const)('labels the %s card by id even with the same OAuth metadata', async (id, badge, subtitle) => {
         const provider: ProvidersConnection = {
-          ...connection(id), authMode: 'oauth', hasKey: false, signInMode,
+          ...connection(id), authMode: 'oauth', hasKey: false,
         };
         state.connections.set(ready([connection('first'), connection('second'), provider]));
         await render();
         const card = element.querySelector(`[data-connection-id="${id}"]`);
+        if (id !== 'other') expect(card?.textContent).toContain(CONNECTION_DISPLAY_NAMES[id]);
         expect(card?.querySelector('[data-testid="auth-modality"]')?.textContent?.trim()).toBe(badge);
         expect(card?.querySelector('[data-testid="card-subtitle"]')?.textContent?.trim()).toBe(subtitle);
       });
@@ -643,13 +644,7 @@ describe('ProvidersSettingsComponent', () => {
         state.route.set(ready(route));
         await render();
         const codexCount = () =>
-          Array.from(
-            document.querySelectorAll(
-              '[data-testid="provider-connection-card"]',
-            ),
-          )
-            .find((card) => card.textContent?.includes('openai-codex'))
-            ?.querySelector('[data-testid="used-by-count"]')
+          element.querySelector('[data-connection-id="openai-codex"] [data-testid="used-by-count"]')
             ?.textContent?.trim();
         expect(codexCount()).toBeUndefined();
         state.orchestration.set(

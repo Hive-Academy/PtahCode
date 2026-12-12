@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 import { Component, signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import {
@@ -8,13 +9,12 @@ import { mainAgentProviderOptions } from './main-agent-options';
 
 describe('mainAgentProviderOptions', () => {
   it.each([
-    ['openai-codex', 'api-key', 'Codex (subscription)'],
-    ['openai-codex', 'chatgpt', 'Codex (subscription)'],
-    ['openai-codex', undefined, 'Codex (subscription)'],
-    ['other', 'api-key', 'Provider · OAuth'],
-  ] as const)('labels %s with mode %s', (id, signInMode, label) => {
+    ['openai-codex', CONNECTION_DISPLAY_NAMES['openai-codex']],
+    ['codex-api', CONNECTION_DISPLAY_NAMES['codex-api']],
+    ['other', 'Provider · OAuth'],
+  ] as const)('labels %s by provider id', (id, label) => {
     const [option] = mainAgentProviderOptions([{
-      id, name: 'Provider', authMode: 'oauth', signInMode, hasKey: false,
+      id, name: 'Provider', authMode: 'oauth', hasKey: false,
       configured: true, custom: false, defaultsResolvable: false, accountLabel: null, tokenStale: false,
     }], [{ id, status: 'connected' }], id);
     expect(option.label).toBe(label);

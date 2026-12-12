@@ -61,7 +61,7 @@ import { createCodexChatUserQuestions } from './codex-chat-user-questions';
 import { createCodexChatEventCallbacks } from './codex-chat-event-callbacks';
 import {
   createCodexChatHostPorts,
-  resolveApiKeyOwnerKey,
+  resolveCodexBillingOwner,
   resolveBillingMode,
   type CodexChatHostPorts,
 } from './codex-chat-host-ports';
@@ -119,26 +119,38 @@ it('resolves billing mode from the App Server account for the requested home', a
   expect(accountProbe.probe).toHaveBeenCalledTimes(accounts.size);
 });
 
-it('names the spend owner only for an API-key home and never fails the open (issue #1583)', () => {
-  const ownerForCodexHome = jest.fn((home: string) => ({
-    providerId: 'openai-codex',
-    identityKind: 'unknown' as const,
-    key: `openai-codex#unknown:${home.length.toString(16).padStart(16, '0')}`,
-    label: 'Codex identity unavailable',
-  }));
+it('separates the API home spend address from API and cached ChatGPT owners (#1583)', () => {
+  const home = '/codex';
+  const chat = { providerId: 'openai-codex', identityKind: 'unknown' as const,
+    key: 'cached-chatgpt', label: 'ChatGPT' };
+  const api = { ...chat, providerId: 'codex-api', key: 'api-display', label: 'Codex API' };
+  const spend = 'openai-codex#unknown:0000000000000006';
+  const owners = {
+    ownerForCodexHome: jest.fn(() => chat),
+    ownerForCodexApiHome: jest.fn(() => api),
+    codexApiSpendOwnerKey: jest.fn(() => spend),
+  };
   const logger = createMockLogger();
-
-  expect(resolveApiKeyOwnerKey('/codex', 'api-key', { ownerForCodexHome }, logger)).toBe(
-    'openai-codex#unknown:0000000000000006',
-  );
-  expect(ownerForCodexHome).toHaveBeenCalledWith('/codex');
-  expect(resolveApiKeyOwnerKey('/codex', 'subscription', { ownerForCodexHome }, logger)).toBeUndefined();
-  expect(resolveApiKeyOwnerKey('/codex', 'unknown', { ownerForCodexHome }, logger)).toBeUndefined();
-  expect(resolveApiKeyOwnerKey('/codex', 'api-key', undefined, logger)).toBeUndefined();
-  expect(ownerForCodexHome).toHaveBeenCalledTimes(1);
-  const failing = { ownerForCodexHome: jest.fn(() => { throw new Error('resolver'); }) };
-  expect(resolveApiKeyOwnerKey('/codex', 'api-key', failing, logger)).toBeUndefined();
+  expect(resolveCodexBillingOwner(home, 'codex-api', 'api-key', owners, logger))
+    .toEqual({ owner: api, ownerKey: spend });
+  expect(owners.ownerForCodexApiHome).toHaveBeenCalledWith(home);
+  expect(owners.codexApiSpendOwnerKey).toHaveBeenCalledWith(home);
+  for (const incomplete of [undefined, { ownerForCodexHome: owners.ownerForCodexHome }]) {
+    expect(resolveCodexBillingOwner(home, 'codex-api', 'api-key', incomplete, logger)).toEqual({});
+  }
+  expect(resolveCodexBillingOwner(home, 'openai-codex', 'api-key', owners, logger)).toEqual({});
+  expect(resolveCodexBillingOwner(home, 'codex-api', 'subscription', owners, logger)).toEqual({});
+  expect(resolveCodexBillingOwner(home, 'codex-api', 'unknown', owners, logger)).toEqual({});
+  expect(owners.ownerForCodexHome).not.toHaveBeenCalled();
+  expect(resolveCodexBillingOwner(home, 'openai-codex', 'subscription', owners, logger))
+    .toEqual({ owner: chat });
+  expect(owners.ownerForCodexHome).toHaveBeenCalledWith(home);
+  expect(owners.codexApiSpendOwnerKey).toHaveBeenCalledTimes(1);
+  owners.codexApiSpendOwnerKey.mockImplementation(() => { throw new Error('SENTINEL_ONLY'); });
+  expect(resolveCodexBillingOwner(home, 'codex-api', 'api-key', owners, logger)).toEqual({});
+  expect(owners.ownerForCodexHome).toHaveBeenCalledTimes(1);
   expect(logger.warn).toHaveBeenCalled();
+  expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('SENTINEL_ONLY');
 });
 
 it('keeps billing unknown when the account reader rejects', async () => {

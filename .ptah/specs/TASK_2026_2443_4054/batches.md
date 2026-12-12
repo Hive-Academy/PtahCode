@@ -1747,7 +1747,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:247,249
 
-## Batch C5a: C-COST — PENDING
+## Batch C5a: C-COST — COMPLETE
 
 - Goal: Dispatch-time mode and owner on Codex turns and checkpoints.
 - Shape: logic
@@ -1773,7 +1773,9 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Codex | Phase review: code-logic
 - Brief: `brief-C5a.md` | Required Skills: none
 
-### Task C5a.1 — PENDING
+### Task C5a.1 — COMPLETE
+
+- Lane: codex 4b4fcdca; report: `report-C5a.md`. Coordinator fixes: D-76.
 
 - Plan reference: implementation-plan.md:261
 
@@ -1840,7 +1842,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:262,263,264
 
-## Batch C5d: C-COST — PENDING
+## Batch C5d: C-COST — COMPLETE
 
 - Goal: Snapshot selection by projected connection and owner; `codex-api -> openai-codex` family mapping.
 - Shape: logic
@@ -1864,11 +1866,13 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Codex | Phase review: code-logic
 - Brief: `brief-C5d.md` | Required Skills: none
 
-### Task C5d.1 — PENDING
+### Task C5d.1 — COMPLETE
+
+- Lane: codex 427566ac; report: `report-C5d.md`. Coordinator fixes: D-76.
 
 - Plan reference: implementation-plan.md:263,264,266
 
-## Batch C6a: C-VIEW — PENDING
+## Batch C6a: C-VIEW — COMPLETE
 
 - Goal: D-9, #1764-merged path: delete the `codexSignInLabels` helper; label sites read `credentialLabels(id)`; replace "Provider sign-in" drawer copy (issue #1771 D4).
 - Shape: logic
@@ -1894,7 +1898,9 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Codex | Phase review: code-logic + visual
 - Brief: `brief-C6a.md` | Required Skills: angular-developer
 
-### Task C6a.1 — PENDING
+### Task C6a.1 — COMPLETE
+
+- Lane: codex 873f3836; report: `report-C6a.md`. Coordinator fixes: D-76.
 
 - Plan reference: implementation-plan.md:276,277
 

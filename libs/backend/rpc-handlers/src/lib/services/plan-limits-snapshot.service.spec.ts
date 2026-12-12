@@ -42,6 +42,13 @@ const CODEX: QuotaOwnerRef = {
   identityKind: 'cli-store',
   label: 'Codex account',
 };
+const CODEX_API: QuotaOwnerRef = {
+  key: 'codex-api#unknown:1111111111111111',
+  providerId: 'codex-api',
+  identityKind: 'unknown',
+  label: 'Codex API',
+};
+const SPEND_KEY = 'openai-codex#unknown:1111111111111111';
 const OLLAMA: QuotaOwnerRef = {
   key: 'ollama-cloud#credential:b2',
   providerId: 'ollama-cloud',
@@ -72,7 +79,11 @@ function build(
       providerSessionExecution?: SessionRuntimeIdentity;
     } | null>;
   },
-  ownerResolver?: { ownerForCodexHome(home?: string): QuotaOwnerRef },
+  ownerResolver?: {
+    ownerForCodexHome(home?: string): QuotaOwnerRef;
+    ownerForCodexApiHome?(home?: string): QuotaOwnerRef;
+    codexApiSpendOwnerKey?(home?: string): string;
+  },
   sessionOwners: Record<string, PlanLimitSessionOwner> = {},
 ) {
   const logger: MockLogger = createMockLogger();
@@ -100,7 +111,11 @@ function build(
       sessionOwners: jest.fn(() => sessionOwners),
     },
     metadata,
-    ownerResolver,
+    ownerResolver && {
+      ownerForCodexApiHome: () => CODEX_API,
+      codexApiSpendOwnerKey: () => SPEND_KEY,
+      ...ownerResolver,
+    },
   );
   return {
     service,
@@ -387,20 +402,90 @@ describe('PlanLimitsSnapshotService', () => {
       codex: { normalizedHome: '/home/codex' },
     } }) }, { ownerForCodexHome: () => CODEX });
     const spend: PlanLimitOwnerSnapshot = {
-      ...available(CODEX), windowSetEstablished: false,
+      ...available(CODEX_API), windowSetEstablished: false,
       apiKeyUsage: { kind: 'api-spend', availability: 'unavailable', revision: 0, asOf: 0,
         periods: null, cumulative: null, coverage: 'none', budget: null, creditEvidence: [] },
     };
     s.discoverTargets.mockResolvedValueOnce([
-      { kind: 'known', origin: 'selected-provider', snapshot: spend },
+      { kind: 'known', origin: 'selected-provider', snapshot: spend, spendOwnerKey: SPEND_KEY },
+      { kind: 'known', origin: 'lane', snapshot: available(CODEX) },
     ]).mockResolvedValue([{ kind: 'known', origin: 'selected-provider', snapshot: available(CODEX) }]);
     const sessionIds = [api, chat, wrong];
     await expect(s.service.snapshot({ sessionIds })).resolves.toMatchObject({ sessionOwners: {
-      [api]: { ownerKey: CODEX.key }, [chat]: { ownerKey: null }, [wrong]: { ownerKey: null },
+      [api]: { ownerKey: CODEX_API.key }, [chat]: { ownerKey: CODEX.key }, [wrong]: { ownerKey: null },
     } });
     await expect(s.service.snapshot({ sessionIds, refresh: true })).resolves.toMatchObject({ sessionOwners: {
       [api]: { ownerKey: null }, [chat]: { ownerKey: CODEX.key }, [wrong]: { ownerKey: null },
     } });
+    s.discoverTargets.mockResolvedValue([
+      { kind: 'known', origin: 'selected-provider', snapshot: { ...spend, owner: CODEX } },
+    ]);
+    await expect(s.service.ownerSnapshotForProvider('codex-api', true)).resolves.toEqual({ kind: 'no-owner' });
+    await expect(s.service.ownerSnapshotForProvider('openai-codex', true)).resolves.toEqual({ kind: 'no-owner' });
+    await expect(s.service.snapshot({ sessionIds, refresh: true })).resolves.toMatchObject({ sessionOwners: {
+      [api]: { ownerKey: null }, [chat]: { ownerKey: null },
+    } });
+  });
+
+  it('prefers the API display owner and scopes legacy spend matches to known API entries', async () => {
+    const id = SessionId.from('32345678-1234-4234-8234-123456789abc');
+    const home = '/home/codex';
+    const resolver = {
+      ownerForCodexHome: jest.fn(() => CODEX),
+      ownerForCodexApiHome: jest.fn(() => CODEX_API),
+      codexApiSpendOwnerKey: jest.fn(() => SPEND_KEY),
+    };
+    const s = build({ get: async () => ({ codexExecution: {
+      version: 1, sessionId: id, runtime: 'codex-app-server', providerId: 'codex-api',
+      workspaceId: '/work', codex: { normalizedHome: home },
+    } }) }, resolver, { [id]: { ownerKey: SPEND_KEY, modelScope: null } });
+    const collision: DiscoveredPlanOwner = {
+      kind: 'known', origin: 'lane', spendOwnerKey: SPEND_KEY,
+      snapshot: available({ ...CODEX, identityKind: 'unknown', key: SPEND_KEY }),
+    };
+    const other = { ...CODEX_API, key: 'codex-api#unknown:2222222222222222' };
+    const alias: DiscoveredPlanOwner = {
+      kind: 'known', origin: 'lane', spendOwnerKey: SPEND_KEY, snapshot: available(other),
+    };
+    const exact: DiscoveredPlanOwner = {
+      kind: 'known', origin: 'selected-provider',
+      snapshot: { ...available(CODEX_API), status: 'unsupported-auth', windowSetEstablished: false },
+    };
+    const request = { providerId: 'codex-api', sessionIds: [id], refresh: true };
+    s.discoverTargets.mockResolvedValue([collision, alias, exact]);
+    await expect(s.service.snapshot(request)).resolves.toMatchObject({
+      owners: [collision.snapshot, alias.snapshot, exact.snapshot],
+      sessionOwners: { [id]: { ownerKey: CODEX_API.key } },
+    });
+    await expect(s.service.ownerSnapshotForProvider('codex-api', true))
+      .resolves.toEqual({ kind: 'snapshot', snapshot: exact.snapshot });
+    s.discoverTargets.mockResolvedValue([collision, alias]);
+    await expect(s.service.snapshot(request)).resolves.toMatchObject({
+      sessionOwners: { [id]: { ownerKey: other.key } },
+    });
+    s.discoverTargets.mockResolvedValue([collision, { ...alias, spendOwnerKey: 'other-home' }]);
+    await expect(s.service.snapshot(request)).resolves.toMatchObject({
+      sessionOwners: { [id]: { ownerKey: null } },
+    });
+    expect(resolver.ownerForCodexApiHome).toHaveBeenCalledWith(home);
+    expect(resolver.codexApiSpendOwnerKey).toHaveBeenCalledWith(home);
+    expect(resolver.ownerForCodexHome).not.toHaveBeenCalled();
+    expect(s.getOwnerSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('keeps API owner lookup errors out of snapshots and logs', async () => {
+    const id = SessionId.from('32345678-1234-4234-8234-123456789abc');
+    const sentinel = 'SENTINEL_PRIVATE_VALUE';
+    const s = build({ get: async () => ({ codexExecution: {
+      version: 1, sessionId: id, runtime: 'codex-app-server', providerId: 'codex-api',
+      workspaceId: '/work', codex: { normalizedHome: '/home/codex' },
+    } }) }, {
+      ownerForCodexHome: () => CODEX,
+      ownerForCodexApiHome: () => { throw new Error(sentinel); },
+    });
+    const result = await s.service.snapshot({ sessionIds: [id] });
+    expect(result.sessionOwners[id].ownerKey).toBeNull();
+    expect(JSON.stringify([result, s.logger.warn.mock.calls, s.logger.debug.mock.calls])).not.toContain(sentinel);
   });
 
   it('binds a provider-session (Antigravity) session to its listed CLI account (issue #1459)', async () => {

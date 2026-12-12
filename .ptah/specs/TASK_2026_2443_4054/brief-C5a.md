@@ -52,3 +52,13 @@ npx tsc --noEmit --project libs/backend/agent-sdk/tsconfig.spec.json
 npx tsc --noEmit --project libs/backend/rpc-handlers/tsconfig.lib.json
 npx eslint libs/backend/agent-sdk/src/lib/codex-app-server/codex-chat-turn-stream.ts libs/backend/agent-sdk/src/lib/codex-app-server/codex-chat-turn-stream.spec.ts libs/backend/agent-sdk/src/lib/codex-app-server/codex-session-usage-owner.ts libs/backend/agent-sdk/src/lib/codex-app-server/codex-session-usage-owner.spec.ts libs/backend/agent-sdk/src/lib/session-metadata-store.ts libs/backend/rpc-handlers/src/lib/chat/codex-host/codex-chat-host-ports.ts
 ```
+
+## Coordinator note (C4b, C4e, D-73..D-75)
+
+- C4e (report-C4e.md "Rebase check 5"): the usage owner accepts a legacy checkpoint `billingMode` but its
+  serializer omits it. Record the dispatch-time billing mode (the live mode that passed admission for this
+  turn) in the checkpoint, so later restores have evidence. Never derive the mode from pricing, the
+  current home or a stored key. Keep the C4e checkpoint validation and the D-73 restore rule intact.
+- C4b put `admitChatDispatch` on the frozen chat profile in `codex-chat-host-ports.ts`; keep it. Usage for
+  `codex-api` goes to `codexApiSpendOwnerKey(home)` and the owner to `ownerForCodexApiHome(home)` (C5b,
+  D-75); `openai-codex` keeps `ownerForCodexHome(home)`. Never use a cached ChatGPT key for API spend.

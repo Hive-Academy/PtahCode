@@ -2090,10 +2090,20 @@ export class SessionMetadataStore {
         );
       }
       workspaceId = current.workspaceId;
-      // The usage owner serializes counters without the legacy payer label.
-      const nextCheckpoint = stored?.billingMode && (!validated.billingMode || validated.billingMode === 'unknown')
-        ? { ...validated, billingMode: stored.billingMode } : validated;
-      restoreBinding(current.codexExecution, {
+      // Older callers may supply the admitted mode only on the write. Never
+      // use retained restore evidence to attribute an unknown dispatch.
+      const mode = attribution?.billingMode;
+      if (mode && mode !== 'unknown' && validated.billingMode &&
+          validated.billingMode !== 'unknown' && validated.billingMode !== mode) {
+        throw new CodexSessionMetadataError('invalid-identity', 'Conflicting usage billing modes');
+      }
+      const nextCheckpoint = validated;
+      if (mode && mode !== 'unknown') {
+        nextCheckpoint.billingMode = mode;
+      } else if (stored?.billingMode && (!validated.billingMode || validated.billingMode === 'unknown')) {
+        nextCheckpoint.billingMode = stored.billingMode;
+      }
+      const accepted = restoreBinding(current.codexExecution, {
         ...current,
         credentialKind: restored.credentialKind,
         codexUsageCheckpoint: nextCheckpoint,
@@ -2114,7 +2124,7 @@ export class SessionMetadataStore {
       // checkpoint is in scope: a failed write captures nothing, and the
       // next delivery of the same checkpoint recomputes the same deltas
       // against the old base. Capture never undoes the write above.
-      this.captureCheckpointUsage(sessionId, restored.identity.providerId, nextCheckpoint, stored, attribution);
+      this.captureCheckpointUsage(sessionId, accepted.identity.providerId, nextCheckpoint, stored, attribution);
     });
     if (workspaceId) this.emitChange('updated', sessionId, workspaceId);
   }

@@ -26,7 +26,6 @@ import type {
   ProvidersSetupRowState,
 } from '@ptah-extension/core';
 import type { SettingScopeDisplay } from './setting-scope-row.component';
-import { codexSignInLabels } from './codex-sign-in-mode';
 
 /**
  * Background-role rows (Batch 35, plan :765-774): the row derivation moved out of
@@ -300,16 +299,15 @@ const AUTH_MODALITY_LABELS: Readonly<Record<string, string>> = {
   local: 'Local',
 };
 
-type ConsumerConnections = readonly Pick<ProvidersConnection, 'id' | 'signInMode'>[];
+type ConsumerConnections = readonly Pick<ProvidersConnection, 'id'>[];
 
-export function inheritedConsumerProvider(route: ConsumerRouteInfo | null, connections?: ConsumerConnections) {
+export function inheritedConsumerProvider(route: ConsumerRouteInfo | null, _connections?: ConsumerConnections) {
   const id = route?.driverProviderId;
   if (!id) return null;
-  const native = connectionDisplayName(id);
+  const native = credentialLabels(id)?.usedBy ?? connectionDisplayName(id);
   if (native) return { id, name: native };
   const provider = formatProviderDisplayName(id);
-  const mode = connections?.find((entry) => entry.id === id)?.signInMode;
-  const modality = codexSignInLabels(id, mode)?.label ?? AUTH_MODALITY_LABELS[route.resolvedAuthModality ?? ''];
+  const modality = AUTH_MODALITY_LABELS[route.resolvedAuthModality ?? ''];
   return {
     id,
     name: modality && id !== 'claude-cli' ? `${provider} · ${modality}` : provider,

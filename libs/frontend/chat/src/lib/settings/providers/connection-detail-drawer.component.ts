@@ -4,7 +4,7 @@ import {
   type ProvidersConnection, type ProvidersConnectionDraft,
 } from '@ptah-extension/core';
 import {
-  isNativeApiProviderId, isProviderSessionProviderId, toCatalogueProviderId, type ConnectionCheckRecord,
+  connectionDisplayName, isNativeApiProviderId, isProviderSessionProviderId, toCatalogueProviderId, type ConnectionCheckRecord,
 } from '@ptah-extension/shared';
 import { NativeDrawerComponent, NativeTabGroupComponent, PtahButtonDirective } from '@ptah-extension/ui';
 import type { UsedBy } from './connection-usage';
@@ -30,7 +30,7 @@ import { SiblingKeyHintComponent } from './sibling-key-hint.component';
 const AUTH_MODE_LABELS: Readonly<Record<ConnectionKind, string>> = {
   'claude-cli': 'CLI subscription',
   'api-key': 'API key',
-  oauth: 'Provider sign-in',
+  oauth: 'OAuth',
   local: 'Local server',
   custom: 'Custom endpoint',
 };
@@ -75,13 +75,13 @@ const CREDENTIALS_COMPLETE: ReadonlySet<ConnectionKind> = new Set(['api-key', 'o
     PtahButtonDirective, SiblingKeyHintComponent],
   template: `
     <ptah-native-drawer [isOpen]="connection() !== null" widthClass="w-full max-w-lg"
-      [ariaLabel]="(connection()?.name ?? 'Connection') + ' connection details'" (closed)="closed.emit()">
+      [ariaLabel]="heading() + ' connection details'" (closed)="closed.emit()">
       <!-- One projectable node per @if: a multi-node @if cannot project into the drawer's slots (NG8011). -->
-      @if (connection(); as current) {
+      @if (connection()) {
         <div drawer-header class="flex items-center gap-2.5" data-testid="connection-detail-drawer">
           <span [class]="avatarClass()" aria-hidden="true" data-testid="connection-drawer-avatar">{{ initials() }}</span>
           <div class="min-w-0">
-            <h2 class="text-sm font-semibold text-base-content break-words" data-testid="connection-drawer-title">{{ current.name }}</h2>
+            <h2 class="text-sm font-semibold text-base-content break-words" data-testid="connection-drawer-title">{{ heading() }}</h2>
             <p class="text-xs text-base-content-muted" data-testid="connection-drawer-subtitle">{{ subtitle() }}</p>
           </div>
         </div>
@@ -238,13 +238,22 @@ export class ConnectionDetailDrawerComponent {
   /** The bound id when it is one of this connection's tabs, otherwise Overview. */
   protected readonly activeTabId = computed<ConnectionDrawerTabId>(() =>
     this.tabs().find((tab) => tab.id === this.activeTab())?.id ?? 'overview');
-  /** Wording of a native API connection; `null` for every other connection (C6a owns the CLI wording). */
-  private readonly apiLabels = computed(() => {
-    const id = this.connection()?.id;
-    return isNativeApiProviderId(id) ? credentialLabels(id) : null;
+  protected readonly heading = computed(() => {
+    const current = this.connection();
+    return current ? connectionDisplayName(current.id) ?? current.name : 'Connection';
   });
-  protected readonly authModeLabel = computed(() => this.apiLabels()?.authMode ?? AUTH_MODE_LABELS[this.kind()]);
-  protected readonly billingLine = computed(() => this.apiLabels()?.billing ?? null);
+  private readonly labels = computed(() => {
+    const current = this.connection();
+    if (!current) return null;
+    return credentialLabels(current.id, {
+      account: current.id === 'openai-codex' ? current.accountLabel ?? undefined : undefined,
+      keyState: isNativeApiProviderId(current.id)
+        ? current.keyUnreadable ? 'unreadable' : current.hasKey ? 'stored' : 'none'
+        : undefined,
+    });
+  });
+  protected readonly authModeLabel = computed(() => this.labels()?.authMode ?? AUTH_MODE_LABELS[this.kind()]);
+  protected readonly billingLine = computed(() => this.labels()?.billing ?? null);
   /** The CLI connection whose model catalogue this API connection shares. */
   protected readonly siblingLink = computed(() => {
     const id = this.connection()?.id;
@@ -270,7 +279,7 @@ export class ConnectionDetailDrawerComponent {
   /** Overview "Authentication mode" value: a custom endpoint names its key when it stores one. */
   protected readonly authModeRowLabel = computed(() =>
     this.kind() === 'custom' && this.connection()?.hasKey ? 'API key (custom endpoint)' : this.authModeLabel());
-  protected readonly initials = computed(() => connectionInitials(this.connection()?.name ?? ''));
+  protected readonly initials = computed(() => connectionInitials(this.heading()));
   protected readonly avatarClass = computed(() =>
     `flex h-8 w-8 shrink-0 items-center justify-center rounded border text-xs font-bold text-base-content ${connectionAvatarTone(this.connection()?.id ?? '')}`);
   /**
@@ -279,6 +288,8 @@ export class ConnectionDetailDrawerComponent {
    */
   protected readonly subtitle = computed(() => {
     const current = this.connection();
+    const subtitle = this.labels()?.drawerSubtitle;
+    if (subtitle) return subtitle;
     switch (this.kind()) {
       case 'custom': {
         const protocol = this.customProtocol();
@@ -289,7 +300,7 @@ export class ConnectionDetailDrawerComponent {
       case 'api-key': return current?.hasKey ? 'API key · Stored locally'
         : current?.keyUnreadable ? 'API key · Stored key unreadable' : 'API key · No key stored';
       case 'oauth':
-        return current?.accountLabel ? `Provider sign-in · ${current.accountLabel}` : 'Provider sign-in';
+        return current?.accountLabel ? `OAuth · ${current.accountLabel}` : 'OAuth';
       case 'local': return current?.hasKey ? 'Local server · Key stored locally'
         : current?.keyUnreadable ? 'Local server · Stored key unreadable' : 'Local server';
       default: return `CLI subscription · ${current ? cliLoginName(current) : 'Claude CLI'} login`;
@@ -297,10 +308,12 @@ export class ConnectionDetailDrawerComponent {
   });
   protected readonly credentialLabel = computed(() => {
     const current = this.connection();
+    const credential = this.labels()?.overviewCredential;
+    if (credential) return credential;
     switch (this.kind()) {
       case 'claude-cli': return `${current ? cliLoginName(current) : 'Claude CLI'} login session`;
       case 'oauth':
-        return current?.accountLabel ? `Signed in as ${current.accountLabel}` : 'Provider sign-in session';
+        return current?.accountLabel ? `Signed in as ${current.accountLabel}` : 'OAuth session';
       case 'local': return current?.hasKey ? 'Optional key stored on this machine'
         : current?.keyUnreadable ? KEY_UNREADABLE_TEXT : 'No key needed';
       default: return current?.hasKey ? 'Stored on this machine' : current?.keyUnreadable ? KEY_UNREADABLE_TEXT : 'No key stored';

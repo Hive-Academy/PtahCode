@@ -1,4 +1,3 @@
-import { codexSignInLabels } from './codex-sign-in-mode';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -529,8 +528,7 @@ function apiUsageRows(
                  name, status and badges of a card on one line; below 27 rem the one column shrinks to the container (onboarding's 400 px). -->
             <div ptahCardGrid variant="wide" data-testid="connections-grid">
               @for (connection of shownConnections(); track connection.id) {
-                @let signIn = codexSignInLabels(connection.id, connection.signInMode);
-                @let labels = pairLabels(connection.id);
+                @let labels = credentialLabels(connection.id);
                 <ptah-provider-connection-card
                   [attr.data-connection-id]="connection.id"
                   [providerId]="connection.id"
@@ -538,12 +536,10 @@ function apiUsageRows(
                   [authModality]="connection.authMode"
                   [sourceLabel]="
                     labels?.cardSubtitle ??
-                    signIn?.label ??
                     (connection.hasKey ? 'Key stored locally' : null)
                   "
                   [authModalityText]="
                     labels?.badge ??
-                    signIn?.badge ??
                     (connection.custom ? 'Custom' : null)
                   "
                   [nativeState]="
@@ -978,7 +974,7 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   /** The page toast: this page's own outcomes (setup, clear override) go there, never inline. */
   private readonly feedback = inject(SettingsSaveFeedbackService);
   private focusedTarget: ProvidersSettingsFocusTarget | null = null;
-  protected readonly codexSignInLabels = codexSignInLabels;
+  protected readonly credentialLabels = credentialLabels;
   private lastInputFocus: ProvidersSettingsFocusTarget | null = null;
   private clearContext: ProvidersEditContext | null = null;
   private readonly wizardContext = signal<ProvidersEditContext | null>(null);
@@ -1268,12 +1264,6 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   /** A usage row links to its connection only when the page can open it. */
   protected hasConnection(id: string): boolean {
     return !!this.state.connections().data?.some((entry) => entry.id === id);
-  }
-  /** Design §7 wording of the Gemini pair's cards; `null` keeps the card's own wording. */
-  protected pairLabels(id: string) {
-    return id === 'gemini-api' || id === 'antigravity-cli'
-      ? credentialLabels(id)
-      : null;
   }
   /** Ages the Gemini API card's last-check text and dates the usage rows. */
   private readonly now = injectWallClock('coarse', () =>

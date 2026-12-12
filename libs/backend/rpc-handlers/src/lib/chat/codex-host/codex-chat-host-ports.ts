@@ -74,7 +74,8 @@ export interface CodexChatHostPortsDeps
    * ledger (issue #1583). Absent: API-key usage is recorded without an owner,
    * which the ledger ignores, as before.
    */
-  readonly codexOwner?: Pick<ProviderOwnerResolver, 'ownerForCodexHome'>;
+  readonly codexOwner?: Pick<ProviderOwnerResolver, 'ownerForCodexHome'> &
+    Partial<Pick<ProviderOwnerResolver, 'ownerForCodexApiHome' | 'codexApiSpendOwnerKey'>>;
   broadcaster: Pick<ChatStreamBroadcaster, 'streamEventsToWebview'>;
   tabId(sessionId: SessionId): string;
   mcpCredentials?: IMcpCallerCredentials;
@@ -243,28 +244,30 @@ export async function resolveBillingMode(
   }
 }
 
-/**
- * The owner key of an API-key home, the same `ownerForCodexHome` key plan
- * discovery reads its spend under. Synchronous and in-memory; any failure
- * leaves the session unattributed rather than failing the open.
- */
-export function resolveApiKeyOwnerKey(
+/** API display identity and the historical home spend address are distinct. */
+export function resolveCodexBillingOwner(
   home: string,
+  providerId: string,
   billingMode: 'api-key' | 'subscription' | 'unknown',
   owners: CodexChatHostPortsDeps['codexOwner'],
   logger: Pick<CodexChatHostPortsDeps['logger'], 'warn'>,
-): string | undefined {
-  if (billingMode !== 'api-key' || !owners) return undefined;
+): { owner?: ReturnType<ProviderOwnerResolver['ownerForCodexHome']>; ownerKey?: string } {
+  if (!owners) return {};
   try {
-    return owners.ownerForCodexHome(home).key;
-  } catch (error: unknown) {
-    // degradation-audit: reported - the session opens; only its spend
-    // attribution is skipped, and the failure is logged here.
-    logger.warn('[CodexChatHostPorts] API-key owner unresolved; spend not attributed', {
-      kind: error instanceof Error ? error.name : 'unknown',
-    });
-    return undefined;
+    if (providerId === 'openai-codex' && billingMode === 'subscription')
+      return { owner: owners.ownerForCodexHome(home) };
+    if (providerId === 'codex-api' && billingMode === 'api-key' &&
+        owners.ownerForCodexApiHome && owners.codexApiSpendOwnerKey) {
+      return {
+        owner: owners.ownerForCodexApiHome(home),
+        ownerKey: owners.codexApiSpendOwnerKey(home),
+      };
+    }
+  } catch {
+    // degradation-audit: reported - keep usage unattributed on resolver failure.
+    logger.warn('[CodexChatHostPorts] Codex owner unresolved. Usage is unattributed.');
   }
+  return {};
 }
 
 export function createCodexChatHostPorts(
@@ -298,10 +301,10 @@ export function createCodexChatHostPorts(
       const billingMode = await resolveBillingMode(
         home, deps.billingAuth, deps.logger, context, signal,
       );
-      const ownerKey = resolveApiKeyOwnerKey(
-        home, billingMode, deps.codexOwner, deps.logger,
+      const attribution = resolveCodexBillingOwner(
+        home, context.identity.providerId, billingMode, deps.codexOwner, deps.logger,
       );
-      return { billingMode, ...(ownerKey && { ownerKey }) };
+      return { billingMode, ...attribution };
     },
     checkOptions(config) {
       const { rejected } = classifyCodexChatOptions(

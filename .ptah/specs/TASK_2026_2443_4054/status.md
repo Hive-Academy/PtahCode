@@ -32,3 +32,8 @@ session with no billing evidence restores as openai-codex (live admit enforces C
 #1732 C-W6 committed as 5c8f31b4e5 (C4a, C4b, C4d, D-74). Fixed a C2b regression: the Electron
 background open wrapper dropped `exited`, so background Codex runs failed as unreachable. Checks:
 --related 6 projects pass except the known no_proxy case; lint,typecheck exit 0. Next: C-W7.
+
+## 2026-12-13 C-W7 (parent report path refuses this session: unattributed-caller)
+
+#1732 C-W7 committed as e84c2e0b8f (C4c, C5b, C5c, D-75). Checks: --related 5 projects pass except the
+known no_proxy case; lint,typecheck exit 0. Next: C-W8 (C5a || C5d || C6a).

@@ -1,6 +1,7 @@
 import {
   BACKGROUND_ROLE_CELLS,
   BACKGROUND_ROLE_MATRIX,
+  CONNECTION_DISPLAY_NAMES,
   TEST_BACKGROUND_ADMISSION_AGREEMENT,
   type BackgroundEligibilityResult,
   type BackgroundRoleMatrix,
@@ -71,16 +72,14 @@ const available: ProvidersBackgroundEligibilitySection = {
 
 describe('provider consumer rows', () => {
   it.each([
-    ['openai-codex', 'api-key', 'Codex (subscription)'],
-    ['codex-api', 'chatgpt', 'Codex (API)'],
-    ['gemini-api', undefined, 'Antigravity (API)'],
-    ['antigravity-cli', 'api-key', 'Antigravity (subscription)'],
-    ['openai-codex', 'chatgpt', 'Codex (subscription)'],
-    ['openai-codex', undefined, 'Codex (subscription)'],
-    ['other', 'api-key', ' · OAuth'],
-  ] as const)('labels inherited %s with mode %s', (id, signInMode, label) => {
+    ['openai-codex', CONNECTION_DISPLAY_NAMES['openai-codex']],
+    ['codex-api', CONNECTION_DISPLAY_NAMES['codex-api']],
+    ['gemini-api', CONNECTION_DISPLAY_NAMES['gemini-api']],
+    ['antigravity-cli', CONNECTION_DISPLAY_NAMES['antigravity-cli']],
+    ['other', ' · OAuth'],
+  ] as const)('labels inherited %s by provider id', (id, label) => {
     const driver = { driverProviderId: id, resolvedAuthModality: 'oauth' };
-    const connections = [{ id, signInMode }];
+    const connections = [{ id }];
     const [, memory] = buildConsumerRows(sources(), driver, () => null, available, undefined, connections);
     expect(memory.resolvedSummary).toContain(`${label} →`);
     expect(formatResolvedSummary(driver, '', '', 'haiku', connections)).toBe(memory.resolvedSummary);

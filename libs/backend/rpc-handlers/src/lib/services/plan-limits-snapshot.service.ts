@@ -92,7 +92,8 @@ interface NativeSessionMetadata {
     providerSessionExecution?: SessionRuntimeIdentity;
   } | null>;
 }
-type CodexHomeOwnerResolver = Pick<ProviderOwnerResolver, 'ownerForCodexHome'>;
+type CodexHomeOwnerResolver = Pick<ProviderOwnerResolver,
+  'ownerForCodexHome' | 'ownerForCodexApiHome' | 'codexApiSpendOwnerKey'>;
 /**
  * Leaves six seconds for RPC transport and rendering (30 second client
  * timeout). Not lowered further (TASK startup-rpc-timeouts): discovery gets
@@ -306,6 +307,7 @@ export class PlanLimitsSnapshotService {
       scope.sessionIds ?? [],
       known,
       owners,
+      entries,
       deadlineAt,
       () => { cacheable = false; },
     );
@@ -418,6 +420,7 @@ export class PlanLimitsSnapshotService {
     sessionIds: readonly string[],
     known: Record<string, PlanLimitSessionOwner>,
     owners: readonly PlanLimitOwnerSnapshot[],
+    entries: readonly DiscoveredPlanOwner[],
     deadlineAt: number,
     onFallback?: () => void,
   ): Promise<Record<string, PlanLimitSessionOwner>> {
@@ -478,12 +481,18 @@ export class PlanLimitsSnapshotService {
               result[sessionId] = { ownerKey: null, modelScope: null };
               if (execution && providerSession) return;
               if (execution?.runtime === 'codex-app-server' && execution.sessionId === sessionId) {
-                const home = ownerResolver?.ownerForCodexHome(execution.codex.normalizedHome);
-                if (!home || (bound && bound !== home.key)) return;
-                const listed = owners.some((entry) =>
-                  entry.owner.key === home.key && codexConnection(entry) === execution.providerId,
-                );
-                if (listed) result[sessionId] = { ownerKey: home.key, modelScope: null };
+                if (!ownerResolver) return;
+                const home = execution.codex.normalizedHome;
+                if (execution.providerId === 'codex-api') {
+                  const ownerKey = codexApiSessionOwnerKey(entries, ownerResolver, home, bound);
+                  if (ownerKey) result[sessionId] = { ownerKey, modelScope: null };
+                } else if (execution.providerId === 'openai-codex') {
+                  const { key } = ownerResolver.ownerForCodexHome(home);
+                  if (bound && bound !== key) return;
+                  if (owners.some(({ owner, apiKeyUsage }) =>
+                    owner.providerId === 'openai-codex' && !apiKeyUsage && owner.key === key,
+                  )) result[sessionId] = { ownerKey: key, modelScope: null };
+                }
               } else if (providerSession?.runtime === 'provider-session' && providerSession.sessionId === sessionId) {
                 const { providerId, providerSession: { profile } } = providerSession;
                 const ownerKey = providerSessionOwnerKey(providerId, profile, owners, bound);
@@ -519,11 +528,23 @@ function matchesRefreshOwner(entry: DiscoveredPlanOwner, keys: ReadonlySet<strin
   return true;
 }
 
-// Both Codex routes use the same home key. Only API discovery carries spend.
-function codexConnection(entry: PlanLimitOwnerSnapshot): string | undefined {
-  if (entry.owner.providerId === 'codex-api') return 'codex-api';
-  if (entry.owner.providerId !== 'openai-codex') return undefined;
-  return entry.apiKeyUsage ? 'codex-api' : 'openai-codex';
+function codexApiSessionOwnerKey(
+  entries: readonly DiscoveredPlanOwner[],
+  resolver: CodexHomeOwnerResolver,
+  home: string,
+  bound?: string | null,
+): string | undefined {
+  const { key } = resolver.ownerForCodexApiHome(home);
+  const spendKey = resolver.codexApiSpendOwnerKey(home);
+  if (bound && bound !== key && bound !== spendKey) return undefined;
+  // The legacy spend address can also identify an unknown ChatGPT home.
+  let spendMatch: string | undefined;
+  for (const entry of entries) {
+    if (entry.kind !== 'known' || entry.snapshot.owner.providerId !== 'codex-api') continue;
+    if (entry.snapshot.owner.key === key) return key;
+    if (entry.spendOwnerKey === spendKey) spendMatch = entry.snapshot.owner.key;
+  }
+  return spendMatch;
 }
 
 function matchesConnection(providerId: string | undefined, entry: DiscoveredPlanOwner): boolean {
@@ -535,9 +556,9 @@ function matchesConnection(providerId: string | undefined, entry: DiscoveredPlan
     case 'antigravity-cli':
       return owner.providerId === 'antigravity' && owner.identityKind === 'cli-store';
     case 'codex-api':
-      return !!snapshot && codexConnection(snapshot) === providerId;
+      return !!snapshot && owner.providerId === providerId;
     case 'openai-codex':
-      return snapshot ? codexConnection(snapshot) === providerId : owner.providerId === providerId;
+      return owner.providerId === providerId && !snapshot?.apiKeyUsage;
     default:
       return true;
   }

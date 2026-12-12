@@ -25,6 +25,7 @@ export const USAGE_PROVIDER_ALIASES: Readonly<Record<string, string>> = {
   'claude-subscription': 'anthropic',
   codex: 'openai-codex',
   'codex-cli': 'openai-codex',
+  'codex-api': 'openai-codex',
   'antigravity-cli': 'antigravity',
   // Usage family only: the credential and quota owner stay `gemini-api`.
   'gemini-api': 'antigravity',

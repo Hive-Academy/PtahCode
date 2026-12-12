@@ -246,6 +246,10 @@ export async function* streamCodexChatTurn(
     const receipt: CodexTurnReceipt = await session.context.startTurn({
       ...input, signal: subscription.signal,
     });
+    // startTurn only returns a receipt after revalidating the bound home and
+    // payer. Freeze that evidence before callbacks, early results or drains.
+    const { billingMode } = session;
+    session.usageOwner.recordDispatchBillingMode(billingMode);
     session.turnId = receipt.turnId;
     admittedTurnId = receipt.turnId;
     admitted = true;
@@ -281,7 +285,7 @@ export async function* streamCodexChatTurn(
       )?.modelId;
       const model = evidenceModel ?? session.settings?.model;
       const pricingOptions = {
-        billingMode: session.billingMode,
+        billingMode,
         cacheSemantics: checkpoint.cacheSemanticsAmbiguous
           ? 'ambiguous' as const : 'disjoint' as const,
         usageObserved: turnUsageObserved,

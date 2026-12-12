@@ -67,3 +67,10 @@ npx eslint libs/frontend/core/src/lib/services/providers-settings.types.ts libs/
 - Coordinator (from G8b, D-45c): `siblingKeyHint` (provider-connection-card.state.ts) answers only for `antigravity-cli`. Add the Codex O1 case for `openai-codex` with a saved `codex-api` key, and its spec. Read report-G8b.md.
 - Coordinator (D-65): connection display names come from the shared map that N1 adds (`Codex (subscription)` / `Codex (API)`). Use it; never add a string copy. Keep the credential kind as a separate descriptor, not appended to the name.
 - Coordinator (D-67, from report-C1a.md caller audit): in `providers-settings-state.service.ts` (:749-794) `runtimeInstalled` comes from the provider-session row, which the Codex App Server does not have. Derive `codex-api` readiness from the Codex runtime status instead, and test it.
+
+## Coordinator note (C6a, D-76)
+
+- C6a deleted `codexSignInLabels` / `codex-sign-in-mode.ts` and removed its describe block from
+  `provider-connection-card.state.spec.ts`. Add the replacement tests there: Codex card labels come from
+  the provider id (`openai-codex` -> `CONNECTION_DISPLAY_NAMES['openai-codex']`, `codex-api` ->
+  `CONNECTION_DISPLAY_NAMES['codex-api']`), never from a billing/sign-in mode.

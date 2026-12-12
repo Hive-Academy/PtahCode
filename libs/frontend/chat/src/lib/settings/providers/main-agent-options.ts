@@ -8,7 +8,6 @@ import type {
 } from '@ptah-extension/core';
 import type { AccountSelectorValue } from './accounts/account-presentation';
 import type { EffortLevel, ProviderModelInfo } from '@ptah-extension/shared';
-import { codexSignInLabels } from './codex-sign-in-mode';
 
 export const ACTIVATABLE: ReadonlySet<string> = new Set([
   'connected',
@@ -87,9 +86,8 @@ export function mainAgentProviderOptions(
     if (!eligible && entry.id !== driverId) return [];
 
     const labels = credentialLabels(entry.id);
-    const modality = codexSignInLabels(entry.id, entry.signInMode)?.label ??
-      MODALITY[entry.authMode] ?? entry.authMode;
-    const name = connectionDisplayName(entry.id);
+    const modality = MODALITY[entry.authMode] ?? entry.authMode;
+    const name = labels?.pickerOption ?? connectionDisplayName(entry.id);
     const label = name ?? `${entry.name} · ${modality}`;
     const caveat = status === 'not-installed' && (labels || entry.authMode === 'cli')
       ? ' · Not installed'

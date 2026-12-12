@@ -908,6 +908,14 @@ function createElectronCodexAdapterPorts(
             AUTH_PROVIDERS_TOKENS.PROVIDER_OWNER_RESOLVER,
           )
           .ownerForCodexHome(home),
+      ownerForCodexApiHome: (home) =>
+        container.resolve<ProviderOwnerResolver>(
+          AUTH_PROVIDERS_TOKENS.PROVIDER_OWNER_RESOLVER,
+        ).ownerForCodexApiHome(home),
+      codexApiSpendOwnerKey: (home) =>
+        container.resolve<ProviderOwnerResolver>(
+          AUTH_PROVIDERS_TOKENS.PROVIDER_OWNER_RESOLVER,
+        ).codexApiSpendOwnerKey(home),
     },
     readSavedPermissionLevel: (workspacePath) =>
       resolveSavedCodexPermissionLevel(
