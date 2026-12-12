@@ -1501,7 +1501,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:199
 
-## Batch C3a: C-ACTION — PENDING
+## Batch C3a: C-ACTION — COMPLETE
 
 - Goal: Optional Codex-only consent fields on shared key RPCs; new `auth:activateSavedCodexKey` and `auth:setCodexActiveAccountConsent`; RPC map, exposure and baseline.
 - Shape: contract
@@ -1527,7 +1527,9 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Codex | Phase review: code-logic
 - Brief: `brief-C3a.md` | Required Skills: none
 
-### Task C3a.1 — PENDING
+### Task C3a.1 — COMPLETE
+
+- Lane: codex 2bb9a376; report: `report-C3a.md`. Coordinator fixes: D-72.
 
 - Plan reference: implementation-plan.md:213,216,218
 

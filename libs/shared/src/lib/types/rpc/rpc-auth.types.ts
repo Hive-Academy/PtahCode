@@ -98,14 +98,64 @@ export interface CodexLoginState {
   readonly error?: string;
 }
 
-/** Parameters for auth:codexLogin RPC method; an empty object remains valid. */
+/** Safe projection of the host snapshot. Only the host resolves the home. */
+export interface CodexHomeSnapshot {
+  readonly homeAccount: 'chatgpt' | 'apiKey' | 'signedOut' | 'unknown';
+  readonly installed: boolean;
+  readonly ptahActivated: boolean;
+  readonly activeAccountConfirmed: boolean;
+  readonly revision: number;
+  readonly busy: boolean;
+  readonly reason?: 'missing-executable' | 'unknown' | 'storage' | 'slot' | 'stale';
+}
+
+export type CodexActivationConfirmation = 'A' | 'F' | 'H';
+export type CodexKeyIntent = 'store-only' | 'store-and-activate';
+
+export interface AuthActivateSavedCodexKeyParams {
+  readonly expectedRevision: number;
+  readonly confirmation: CodexActivationConfirmation;
+}
+
+export type AuthSetCodexActiveAccountConsentParams = {
+  readonly expectedRevision: number;
+} & (
+  | { readonly use: true; readonly confirmation: 'E' }
+  | { readonly use: false; readonly confirmation?: never }
+);
+
+/** For a key mutation, success describes storage even if login or logout fails. */
+export interface CodexCommandResult {
+  readonly success: boolean;
+  readonly codexHome: CodexHomeSnapshot;
+  readonly storage: 'unchanged' | 'saved' | 'deleted' | 'failed';
+  readonly activation: 'unchanged' | 'activated' | 'failed' | 'unconfirmed';
+  readonly logout: 'unchanged' | 'signed-out' | 'skipped' | 'failed';
+  readonly reason?:
+    | 'confirmation-required'
+    | 'busy'
+    | 'unavailable'
+    | 'key-missing'
+    | 'key-unreadable'
+    | 'storage-failed'
+    | 'activation-failed'
+    | 'ownership-unconfirmed'
+    | 'logout-failed'
+    | 'consent-failed';
+}
+
+/** B is required when switching away from an API or unknown account. */
 export interface AuthCodexLoginParams {
+  readonly expectedRevision: number;
+  readonly confirmation?: 'B';
   readonly mode?: CodexLoginMode;
   readonly restart?: boolean;
 }
 
 /** Response from auth:codexLogin RPC method */
 export interface AuthCodexLoginResponse {
+  readonly codexHome?: CodexHomeSnapshot;
+  readonly reason?: CodexCommandResult['reason'];
   /** With state, true for a live or succeeded attempt; false for failed or cancelled. */
   success: boolean;
   /** Fixed copy for failed attempts; absent for cancelled attempts. */
@@ -250,6 +300,7 @@ export type NativeApiKeyStatus =
  * characters).
  */
 export interface AuthGetAuthStatusResponse {
+  readonly codexHome?: CodexHomeSnapshot;
   /** Whether API key is configured in SecretStorage */
   hasApiKey: boolean;
   /** Masked hint of the stored Claude API key; see {@link StoredKeyHint}. */
@@ -363,6 +414,7 @@ export type ConnectionCheckFailureReason =
  * finishes late never does.
  */
 export interface ConnectionCheckRecord {
+  readonly codexHome?: CodexHomeSnapshot;
   status: 'verified' | 'failed';
   /** `null` only when `status` is `'verified'`. */
   reason: ConnectionCheckFailureReason | null;
@@ -679,9 +731,26 @@ export interface AuthCancelDraftVerificationResult {
   cancelled: boolean;
 }
 
-/** Parameters for auth:deleteStoredKey RPC method */
+/** Only the physical codex slot interprets consent fields. */
+export interface AuthSetApiKeyParams {
+  provider: string;
+  apiKey: string;
+  intent?: CodexKeyIntent;
+  expectedRevision?: number;
+  confirmation?: CodexActivationConfirmation;
+}
+
+export interface AuthSetApiKeyResult extends Partial<CodexCommandResult> {
+  success: boolean;
+  error?: string;
+}
+
+/** Codex deletion requires C, D or I and never activates a key. */
 export interface AuthDeleteStoredKeyParams {
   providerId: string;
+  intent?: CodexKeyIntent;
+  expectedRevision?: number;
+  confirmation?: 'C' | 'D' | 'I';
 }
 
 /** One provider row of auth:getApiKeyStatus. */
@@ -715,7 +784,7 @@ export interface AuthGetApiKeyStatusResult {
 }
 
 /** Response from auth:deleteStoredKey RPC method */
-export interface AuthDeleteStoredKeyResult {
+export interface AuthDeleteStoredKeyResult extends Partial<CodexCommandResult> {
   success: boolean;
   error?: string;
 }

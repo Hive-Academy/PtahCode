@@ -31,11 +31,14 @@ import {
 } from '@ptah-extension/agent-sdk';
 
 import {
+  AuthActivateSavedCodexKeySchema,
+  AuthSetCodexActiveAccountConsentSchema,
   AuthDeleteStoredKeySchema,
   AuthSetApiKeySchema,
   AuthSettingsSchema,
   parseAuthMethod,
 } from './auth-rpc.schema';
+import { CodexLoginParamsSchema } from './provider-account-rpc.schema';
 
 describe('AuthSettingsSchema', () => {
   describe('authMethod', () => {
@@ -365,13 +368,13 @@ describe('native API connections', () => {
     },
   );
 
-  it.each(['antigravity', 'codex'])('takes a nonblank key for the %s slot', (provider) => {
-    const result = AuthSetApiKeySchema.safeParse({
-      provider,
-      apiKey: SENTINEL,
-    });
-
-    expect(result.success).toBe(true);
+  it.each(['antigravity', 'openrouter'])('ignores consent on %s', (provider) => {
+    const save = { provider, apiKey: SENTINEL };
+    const remove = { providerId: provider };
+    for (const extra of [{}, { intent: false, expectedRevision: -1, confirmation: SENTINEL }]) {
+      expect(AuthSetApiKeySchema.parse({ ...save, ...extra })).toEqual(save);
+      expect(AuthDeleteStoredKeySchema.parse({ ...remove, ...extra })).toEqual(remove);
+    }
   });
 
   it.each(['', '   '])(
@@ -386,13 +389,67 @@ describe('native API connections', () => {
     },
   );
 
-  it('keeps blank-as-delete for the codex slot', () => {
-    const result = AuthSetApiKeySchema.safeParse({
-      provider: 'codex',
-      apiKey: '',
-    });
+  const revision = { expectedRevision: 0 };
+  const save = { ...revision, provider: 'codex', apiKey: SENTINEL, intent: 'store-only' };
+  const remove = { ...revision, providerId: 'codex' };
 
-    expect(result.success).toBe(true);
+  it('stores only a trimmed nonblank key with an explicit intent', () => {
+    expect(AuthSetApiKeySchema.parse({ ...save, apiKey: ' ' + SENTINEL + ' ' })).toEqual(save);
+    for (const invalid of [
+      { apiKey: '' }, { apiKey: '  ' }, { expectedRevision: undefined },
+      { confirmation: 'A' }, { intent: undefined }, { intent: 'store-and-activate' },
+      { intent: 'store-and-activate', confirmation: 'B' }, { home: 'override' },
+    ]) {
+      const result = AuthSetApiKeySchema.safeParse({ ...save, ...invalid });
+      expect(result.success).toBe(false);
+      expect(JSON.stringify(result.error)).not.toContain(SENTINEL);
+    }
+  });
+
+  it.each(['A', 'F', 'H'])('accepts activation %s with or without saving', confirmation => {
+    const activate = { ...revision, confirmation };
+    expect(AuthActivateSavedCodexKeySchema.parse(activate)).toEqual(activate);
+    const input = { ...save, intent: 'store-and-activate', confirmation };
+    expect(AuthSetApiKeySchema.parse(input)).toEqual(input);
+  });
+
+  it.each(['C', 'D', 'I'])('accepts deletion %s', confirmation => {
+    const input = { ...remove, confirmation };
+    expect(AuthDeleteStoredKeySchema.parse(input)).toEqual(input);
+  });
+
+  it('requires E to start using an external account and no confirmation to stop', () => {
+    const start = { ...revision, use: true, confirmation: 'E' };
+    const stop = { ...revision, use: false };
+    expect(AuthSetCodexActiveAccountConsentSchema.parse(start)).toEqual(start);
+    expect(AuthSetCodexActiveAccountConsentSchema.parse(stop)).toEqual(stop);
+    expect(AuthSetCodexActiveAccountConsentSchema.safeParse({ ...revision, use: true }).success).toBe(false);
+    expect(AuthSetCodexActiveAccountConsentSchema.safeParse({ ...start, use: false }).success).toBe(false);
+  });
+
+  it('accepts ChatGPT login with or without B pending the fresh home check', () => {
+    expect(CodexLoginParamsSchema.parse(revision)).toEqual(revision);
+    const input = { ...revision, confirmation: 'B', mode: 'device', restart: true };
+    expect(CodexLoginParamsSchema.parse(input)).toEqual(input);
+  });
+
+  it('rejects forged authority, invalid revisions and unrelated confirmations without echoing secrets', () => {
+    for (const [schema, input] of [
+      [AuthActivateSavedCodexKeySchema, { ...revision, confirmation: 'A' }],
+      [AuthSetCodexActiveAccountConsentSchema, { ...revision, use: true, confirmation: 'E' }],
+      [AuthDeleteStoredKeySchema, { ...remove, confirmation: 'I' }],
+      [CodexLoginParamsSchema, { ...revision, confirmation: 'B' }],
+    ] as const) {
+      for (const invalid of [
+        { apiKey: SENTINEL }, { provider: 'codex-api' }, { home: 'override' },
+        { ptahActivated: true }, { consumers: [] }, { confirmation: SENTINEL },
+        { expectedRevision: undefined }, { expectedRevision: -1 }, { expectedRevision: 0.5 },
+      ]) {
+        const result = schema.safeParse({ ...input, ...invalid });
+        expect(result.success).toBe(false);
+        expect(JSON.stringify(result.error)).not.toContain(SENTINEL);
+      }
+    }
   });
 
   it.each(['gemini-api', 'codex-api', UNKNOWN_ID])(
@@ -415,7 +472,7 @@ describe('native API connections', () => {
     expect(parse('antigravity')).toBe(true);
     expect(parse('antigravity-cli')).toBe(true);
     expect(parse('gemini-api')).toBe(false);
-    expect(parse('codex')).toBe(true);
+    expect(parse('codex')).toBe(false);
     expect(parse('codex-api')).toBe(false);
     expect(parse(UNKNOWN_ID)).toBe(false);
   });

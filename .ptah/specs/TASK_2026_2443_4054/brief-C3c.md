@@ -80,3 +80,26 @@ npx eslint libs/backend/rpc-handlers/src/lib/handlers/auth/api-key-methods.ts li
   `transition(...)` (see the C2b note). Do not widen `forLaunch`; Codex launches against a verified home.
 - C3b already refuses blank keys, maps transport errors to fixed copy, and strips ambient
   `OPENAI_API_KEY` / `CODEX_API_KEY` from the browser and device login subprocesses.
+
+## Coordinator note (C3a, D-72)
+
+- C3a committed the contract (report-C3a.md): `CodexHomeSnapshot`, `CodexCommandResult`, strict Codex
+  variants for `auth:setApiKey` / `auth:deleteStoredKey` on the physical `codex` slot,
+  `auth:activateSavedCodexKey`, `auth:setCodexActiveAccountConsent`, and `CodexLoginParamsSchema`
+  (now requires `expectedRevision`, optional `confirmation: 'B'`).
+- These rpc-handlers tests fail on HEAD after C3a and are yours to fix (8 tests, expected):
+  `handlers/auth/api-key-methods.spec.ts` (5 Codex tests send revisionless fixtures),
+  `handlers/auth-rpc.handlers.delete-stored-key.spec.ts` (`codex` delete without consent),
+  `handlers/auth-rpc.handlers.spec.ts` (Jest worker crash near :544 on `auth:codexLogin`),
+  `host-profile/manifest.spec.ts` and `rpc-allowlist.spec.ts` ("claims every registry method exactly
+  once": add both new names to the `AuthRpcHandlers` method list at auth-rpc.handlers.ts:87 and register
+  them). Pre-approved write-set extension: `auth-rpc.handlers.spec.ts`,
+  `auth-rpc.handlers.delete-stored-key.spec.ts`, and those two manifest specs only if a fixture there
+  lists methods by hand. Run all five in your focused Jest run.
+- Map an absent or wrong consent, a stale revision and any Codex-branch schema failure to
+  `reason: 'confirmation-required'` with zero mutation (C3a notes that the existing invalid-params path
+  does not do this).
+- Interim coordinator change in `libs/frontend/core/src/lib/services/codex-sign-in.service.ts`: it sends
+  `expectedRevision: expectedRevision ?? 0` until C6e passes the snapshot revision. Your handler must
+  treat that like any other revision: compare it with the fresh snapshot, and still require B for an
+  API or unknown home.

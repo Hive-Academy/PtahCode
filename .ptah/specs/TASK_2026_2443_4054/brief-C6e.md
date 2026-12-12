@@ -57,3 +57,10 @@ npx tsc --noEmit --project libs/frontend/core/tsconfig.lib.json
 npx tsc --noEmit --project libs/frontend/core/tsconfig.spec.json
 npx eslint libs/frontend/chat/src/lib/settings/providers/connection-drawer/codex-sign-in-block.component.ts libs/frontend/chat/src/lib/settings/providers/connection-drawer/codex-sign-in-block.component.spec.ts libs/frontend/chat/src/lib/settings/providers/connection-drawer/codex-agent-behavior.component.ts libs/frontend/core/src/lib/services/codex-sign-in.service.ts libs/frontend/core/src/lib/services/codex-sign-in.service.spec.ts libs/frontend/core/src/lib/services/auth-state.service.ts
 ```
+
+## Coordinator note (C3a, D-72)
+
+- `CodexSignInService.start/restart(mode, expectedRevision?)` currently sends `expectedRevision ?? 0`
+  (interim, marked with a comment). Pass the real `codexHome.revision` from the latest status snapshot,
+  send `confirmation: 'B'` only after the user confirms switching away from an API or unknown account,
+  and remove the `?? 0` fallback. Handle `reason: 'confirmation-required'` and `'busy'` in the UI.

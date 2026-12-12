@@ -6,3 +6,10 @@ both resumed by session id and finished. Write-set extensions recorded in D-70. 
 rpc-handlers specs still expected the pre-D-65 "Default (chosen by Antigravity)". Checks: --related
 5 projects pass except the known auth-providers no_proxy case; lint,typecheck 5 projects exit 0.
 Next: C-W3 (C1d || C2b || C3b).
+
+## 2026-12-12 C-W3 (report to parent not delivered: unattributed-caller)
+
+#1732 C-W3 committed as 0fc71de437 (C1d, C2b, C3b, D-71). Extensions: workspace-llm-resolver.ts (C1d),
+auth-status-cache.spec + codex-runtime-composition.spec (C2b). Handoffs written into briefs C3c, C4b,
+C4c, C4d. Checks: --related 4 projects pass except the known auth-providers no_proxy case;
+lint,typecheck exit 0. Next: C-W4 (C3a).

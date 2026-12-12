@@ -382,6 +382,11 @@ import type {
   AuthGetAuthStatusParams,
   AuthGetAuthStatusResponse,
   AuthCodexLoginParams,
+  AuthActivateSavedCodexKeyParams,
+  AuthSetCodexActiveAccountConsentParams,
+  CodexCommandResult,
+  AuthSetApiKeyParams,
+  AuthSetApiKeyResult,
   AuthCodexLoginResponse,
   AuthCodexLoginCancelParams,
   AuthCodexLoginCancelResponse,
@@ -1553,6 +1558,14 @@ export interface RpcMethodRegistry
     params: AuthGetAuthStatusParams;
     result: AuthGetAuthStatusResponse;
   };
+  'auth:activateSavedCodexKey': {
+    params: AuthActivateSavedCodexKeyParams;
+    result: CodexCommandResult;
+  };
+  'auth:setCodexActiveAccountConsent': {
+    params: AuthSetCodexActiveAccountConsentParams;
+    result: CodexCommandResult;
+  };
   'auth:codexLogin': {
     params: AuthCodexLoginParams;
     result: AuthCodexLoginResponse;
@@ -2335,8 +2348,8 @@ export interface RpcMethodRegistry
     result: { success: boolean };
   };
   'auth:setApiKey': {
-    params: { provider: string; apiKey: string };
-    result: { success: boolean; error?: string };
+    params: AuthSetApiKeyParams;
+    result: AuthSetApiKeyResult;
   };
   'auth:setDirectAnthropicApiKey': {
     params: { apiKey: string | null };
@@ -3945,6 +3958,8 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'auth:testConnection': true,
   'auth:getAuthStatus': true,
   'auth:codexLogin': true,
+  'auth:activateSavedCodexKey': true,
+  'auth:setCodexActiveAccountConsent': true,
   'auth:codexLoginCancel': true,
   'auth:getCodexReadiness': true,
   'auth:getEffectiveRoute': true,

@@ -45,15 +45,15 @@ export class CodexSignInService implements MessageHandler {
     if (state) this.accept(state);
   }
 
-  start(mode: CodexLoginMode = 'browser'): Promise<void> {
-    return this.launch(mode, false);
+  start(mode: CodexLoginMode = 'browser', expectedRevision?: number): Promise<void> {
+    return this.launch(mode, false, expectedRevision);
   }
 
-  restart(mode: CodexLoginMode = 'browser'): Promise<void> {
-    return this.launch(mode, true);
+  restart(mode: CodexLoginMode = 'browser', expectedRevision?: number): Promise<void> {
+    return this.launch(mode, true, expectedRevision);
   }
 
-  private async launch(mode: CodexLoginMode, restart: boolean): Promise<void> {
+  private async launch(mode: CodexLoginMode, restart: boolean, expectedRevision?: number): Promise<void> {
     if (!this.vscode.isElectron || this.disposed) return;
     const generation = ++this.generation;
     this.refreshFailedValue.set(false);
@@ -66,7 +66,9 @@ export class CodexSignInService implements MessageHandler {
       this.clearTimer();
     }
     try {
-      const result = await this.rpc.call('auth:codexLogin', { mode, restart }, { timeout: RPC_TIMEOUT_MS });
+      // Interim until C6e passes the snapshot revision: the host refuses a stale revision with no change.
+      const params = { mode, restart, expectedRevision: expectedRevision ?? 0 };
+      const result = await this.rpc.call('auth:codexLogin', params, { timeout: RPC_TIMEOUT_MS });
       if (generation !== this.generation || this.disposed) return;
       if (!result.isSuccess()) {
         this.localFailure(mode);

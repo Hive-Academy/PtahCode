@@ -29,7 +29,7 @@ describe('CodexSignInService', () => {
     rpc.call.mockResolvedValue(rpcSuccess({ success: false, state: cancelled }));
     await service.start();
     expect(service.state()).toEqual(cancelled);
-    expect(rpc.call).toHaveBeenCalledWith('auth:codexLogin', { mode: 'browser', restart: false }, { timeout: 15_000 });
+    expect(rpc.call).toHaveBeenCalledWith('auth:codexLogin', { mode: 'browser', restart: false, expectedRevision: 0 }, { timeout: 15_000 });
   });
 
   it('keeps a push cancelled against a late running response', async () => {
