@@ -5,6 +5,7 @@ import type { SceneLabel } from '../scene/command-scene-renderer';
 export class CommandOverlayPositioner {
   private frame = 0;
   private observer: MutationObserver | null = null;
+  private lastCardStyle = '';
   private lastAnchor: HTMLElement | null = null;
   private lastRect = '';
   private destroyed = false;
@@ -15,7 +16,7 @@ export class CommandOverlayPositioner {
     private readonly labels: () => readonly SceneLabel[],
     private readonly sphereAnchor: () => HTMLElement,
     private readonly card: () => HTMLElement | null,
-    private readonly bridge: () => HTMLElement | null,
+    private readonly pinned: () => boolean,
   ) {}
 
   public schedule(): void {
@@ -36,6 +37,9 @@ export class CommandOverlayPositioner {
     this.lastAnchor = null;
     this.lastRect = '';
     this.floating.cleanup();
+    // A reused card must not show new content at the old node's slot.
+    const card = this.card();
+    if (card) card.style.visibility = 'hidden';
   }
 
   public destroy(): void {
@@ -44,7 +48,17 @@ export class CommandOverlayPositioner {
   }
 
   private observe(): void {
+    const card = this.card();
     this.observer = new MutationObserver((changes) => {
+      // FloatingUI also writes coordinates on scroll and resize, after position() resolves.
+      if (
+        card &&
+        changes.some((change) => change.target === card) &&
+        card.style.cssText !== this.lastCardStyle &&
+        this.lastAnchor
+      ) {
+        this.avoidNeighborPlates(this.lastAnchor, card, this.neighbors());
+      }
       if (
         changes.some(
           (change) =>
@@ -55,6 +69,11 @@ export class CommandOverlayPositioner {
         this.schedule();
       }
     });
+    if (card)
+      this.observer.observe(card, {
+        attributes: true,
+        attributeFilter: ['style'],
+      });
     const firstLabel = this.labels()[0]?.element;
     if (firstLabel?.parentElement)
       this.observer.observe(firstLabel.parentElement, {
@@ -68,6 +87,16 @@ export class CommandOverlayPositioner {
     });
   }
 
+  private neighbors(): readonly SceneLabel[] {
+    const id = this.activeId();
+    return this.labels().filter(
+      ({ id: other, element }) =>
+        other !== id &&
+        element.style.display !== 'none' &&
+        element.style.visibility !== 'hidden',
+    );
+  }
+
   private position(): void {
     const id = this.activeId();
     const card = this.card();
@@ -76,13 +105,11 @@ export class CommandOverlayPositioner {
     const anchor =
       label && label.style.display !== 'none' ? label : this.sphereAnchor();
     const rect = anchor.getBoundingClientRect();
-    const neighbors = this.labels().filter(
-      (item) => item.id !== id && item.element.style.display !== 'none',
-    );
-    const key = `${id}:${rect.left}:${rect.top}:${rect.width}:${rect.height}:${neighbors
+    const neighbors = this.neighbors();
+    const key = `${this.pinned()}:${id}:${rect.left}:${rect.top}:${rect.width}:${rect.height}:${neighbors
       .map((item) => {
         const neighbor = item.element.getBoundingClientRect();
-        return `${item.id}:${neighbor.left}:${neighbor.top}`;
+        return `${item.id}:${neighbor.left}:${neighbor.top}:${neighbor.width}:${neighbor.height}`;
       })
       .join('|')}`;
     if (anchor === this.lastAnchor && key === this.lastRect) return;
@@ -91,9 +118,12 @@ export class CommandOverlayPositioner {
     void this.floating
       .position(anchor, card, { offset: 8, flip: true, shift: true })
       .then(() => {
-        if (this.activeId() === id && this.lastAnchor === anchor) {
+        if (
+          this.activeId() === id &&
+          this.lastAnchor === anchor &&
+          this.lastRect === key
+        ) {
           this.avoidNeighborPlates(anchor, card, neighbors);
-          this.rebuildBridge(anchor, card);
         }
       });
   }
@@ -107,48 +137,53 @@ export class CommandOverlayPositioner {
       item.element.getBoundingClientRect(),
     );
     const cardRect = card.getBoundingClientRect();
-    const overlaps = (left: number, top: number): boolean =>
-      plates.some(
-        (plate) =>
-          left < plate.right + 6 &&
-          left + cardRect.width + 6 > plate.left &&
-          top < plate.bottom + 6 &&
-          top + cardRect.height + 6 > plate.top,
-      );
-    if (!overlaps(cardRect.left, cardRect.top)) {
-      card.style.visibility = 'visible';
-      return;
-    }
+    const { width, height } = cardRect;
     const rect = anchor.getBoundingClientRect();
-    const clamp = (value: number, max: number): number =>
-      Math.max(8, Math.min(value, Math.max(8, max - 8)));
+    const right = Math.max(8, window.innerWidth - width - 8);
+    const bottom = Math.max(8, window.innerHeight - height - 8);
     const candidates = [
+      [cardRect.left, cardRect.top],
       [rect.right + 8, rect.top],
-      [rect.left - cardRect.width - 8, rect.top],
+      [rect.left - width - 8, rect.top],
       [rect.left, rect.bottom + 8],
-      [rect.left, rect.top - cardRect.height - 8],
+      [rect.left, rect.top - height - 8],
+      [8, rect.top],
+      [right, rect.top],
+      [rect.left, 8],
+      [rect.left, bottom],
+      [8, 8],
+      [right, 8],
+      [8, bottom],
+      [right, bottom],
     ] as const;
+    let bestArea = Infinity;
+    let bestLeft = 0;
+    let bestTop = 0;
     for (const [x, y] of candidates) {
-      const left = clamp(x, window.innerWidth - cardRect.width);
-      const top = clamp(y, window.innerHeight - cardRect.height);
-      if (overlaps(left, top)) continue;
-      card.style.left = `${left}px`;
-      card.style.top = `${top}px`;
-      card.style.visibility = 'visible';
-      return;
+      const left = Math.max(8, Math.min(x, right));
+      const top = Math.max(8, Math.min(y, bottom));
+      let area = 0;
+      for (const plate of plates) {
+        const dx =
+          Math.min(left + width, plate.right) - Math.max(left, plate.left);
+        const dy =
+          Math.min(top + height, plate.bottom) - Math.max(top, plate.top);
+        if (dx > 0 && dy > 0) area += dx * dy;
+      }
+      if (area < bestArea) {
+        bestArea = area;
+        bestLeft = left;
+        bestTop = top;
+        if (!area) break;
+      }
     }
-    card.style.visibility = 'hidden';
-  }
-
-  private rebuildBridge(anchor: HTMLElement, card: HTMLElement): void {
-    const bridge = this.bridge();
-    if (!bridge) return;
-    const a = anchor.getBoundingClientRect();
-    const b = card.getBoundingClientRect();
-    bridge.style.left = `${Math.min(a.left, b.left)}px`;
-    bridge.style.top = `${Math.min(a.top, b.top)}px`;
-    bridge.style.width = `${Math.max(a.right, b.right) - Math.min(a.left, b.left)}px`;
-    bridge.style.height = `${Math.max(a.bottom, b.bottom) - Math.min(a.top, b.top)}px`;
-    bridge.style.zIndex = '19';
+    if (bestArea === 0 || this.pinned()) {
+      card.style.left = `${bestLeft}px`;
+      card.style.top = `${bestTop}px`;
+      card.style.visibility = 'visible';
+    } else {
+      card.style.visibility = 'hidden';
+    }
+    this.lastCardStyle = card.style.cssText;
   }
 }

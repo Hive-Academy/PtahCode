@@ -6,6 +6,7 @@ import {
   WORK_LABEL_MAX_LENGTH,
 } from './work-projection';
 import { buildStatusContext } from './status-context';
+import { workStateForStatus, workStateForTurnPhase } from './work-state';
 
 const base = {
   rootTabId: 'tab',
@@ -16,6 +17,102 @@ const base = {
 } as const;
 
 describe('projectOwnedWork', () => {
+  it('computes the root age from its last activity', () => {
+    const { nodes } = projectOwnedWork({ ...base, rootUpdatedAt: 1000 });
+    expect(nodes[0].updatedAt).toBe(1000);
+    expect(computeAgesMs(nodes, 4000).get('root:tab')).toBe(3000);
+  });
+
+  it.each([
+    ['loaded', 'idle'],
+    ['completed', 'completed'],
+    ['stopped', 'cancelled'],
+    ['failed', 'failed'],
+    ['streaming', 'running'],
+  ])('keeps the live child state for %s', (status, expected) => {
+    const { nodes } = projectOwnedWork({
+      ...base,
+      children: [
+        {
+          tabId: 'child-tab',
+          sessionId: 'child',
+          parentSessionId: 'root',
+          state: workStateForStatus(status),
+        },
+      ],
+      persistedChildren: [{ sessionId: 'child', parentSessionId: 'root' }],
+    });
+    expect(nodes).toHaveLength(2);
+    expect(nodes[1]).toMatchObject({ id: 'child:child', state: expected });
+  });
+
+  it.each([
+    ['stopped', 'cancelled'],
+    ['failed', 'failed'],
+    ['completed', 'completed'],
+    ['unknown', 'idle'],
+  ] as const)('applies %s to both child sources', (outcome, expected) => {
+    const { nodes } = projectOwnedWork({
+      ...base,
+      children: [
+        {
+          tabId: 'open',
+          parentSessionId: 'root',
+          state: workStateForStatus('loaded'),
+          outcome,
+        },
+      ],
+      persistedChildren: [
+        {
+          sessionId: 'saved',
+          parentSessionId: 'root',
+          state: workStateForTurnPhase('idle'),
+          outcome,
+        },
+      ],
+    });
+    expect(nodes[1]).toMatchObject({ id: 'child:open', state: expected });
+    expect(nodes[2]).toMatchObject({ id: 'child:saved', state: expected });
+  });
+
+  it.each([
+    'running',
+    'awaiting input',
+    'starting',
+    'queued',
+    'failed',
+  ] as const)(
+    'preserves %s despite a completed outcome for either child source',
+    (state) => {
+      const child = {
+        parentSessionId: 'root',
+        state,
+        outcome: 'completed',
+      } as const;
+      const { nodes } = projectOwnedWork({
+        ...base,
+        children: [{ ...child, tabId: 'open' }],
+        persistedChildren: [{ ...child, sessionId: 'saved' }],
+      });
+      expect(nodes[1]).toMatchObject({ id: 'child:open', state });
+      expect(nodes[2]).toMatchObject({ id: 'child:saved', state });
+    },
+  );
+
+  it('keeps the mapped state of a persisted child without a tab', () => {
+    const { nodes } = projectOwnedWork({
+      ...base,
+      persistedChildren: [
+        {
+          sessionId: 'saved',
+          parentSessionId: 'root',
+          state: workStateForTurnPhase('failed'),
+        },
+      ],
+    });
+    expect(nodes[1]).toMatchObject({ id: 'child:saved', state: 'failed' });
+  });
+
   it('derives the root state from streaming and pending-question context', () => {
     const rootState = (input: Parameters<typeof projectOwnedWork>[0]) =>
       projectOwnedWork(input).nodes[0]?.state;
@@ -289,9 +386,4 @@ describe('projectOwnedWork', () => {
       'child:child | running | 4s',
     );
   });
-
-
-
-
-
 });
