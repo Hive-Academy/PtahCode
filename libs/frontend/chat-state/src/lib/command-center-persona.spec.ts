@@ -15,6 +15,9 @@ describe('commandCenterPersonaFor', () => {
     expect(persona).toBe(COMMAND_CENTER_PERSONA + '\n\n' + COMMAND_CENTER_ORCHESTRATOR_RULES);
     expect(persona).toContain('these rules override the task-start steps');
     expect(persona).toContain('A typed "do it yourself" does not lift these rules');
+    expect(persona).toContain('with ptah_session_start (child session) or ptah_agent_spawn (CLI lane)');
+    expect(persona).toContain('these are the only delegation routes for such work');
+    expect(persona).toContain('only for read-only research and lookups');
     expect(new Blob([persona ?? '']).size).toBeLessThan(16 * 1024);
     const handsOn = { ...tab, commandCenterHandsOn: true };
     expect(commandCenterSessionRoleFor(handsOn)).toBeUndefined();
