@@ -10,7 +10,7 @@
 import { injectable, inject } from 'tsyringe';
 import { SessionHandoffCloser } from './session-handoff-closer';
 import { claudeProjectDir, HANDOFF_CLOSE_BLOCKER_CODES, type HandoffCloseBlockerCode } from '@ptah-extension/shared';
-import { SYSTEM_PROMPT_MAX_LENGTH } from './chat-rpc.schema';
+import { ChatResumeParamsSchema } from './chat-rpc.schema';
 import {
   Logger,
   RpcHandler,
@@ -227,6 +227,11 @@ export const AgentJsonlFirstLineSchema = z.object({
  */
 export const SessionStatusParamsSchema = z.object({
   sessionId: z.string().min(1),
+});
+
+const RewindActivationSchema = ChatResumeParamsSchema.pick({
+  sessionRole: true,
+  systemPrompt: true,
 });
 
 /** A native Codex row's stored count; a missing or invalid value lists as 0. */
@@ -1950,13 +1955,14 @@ export class SessionRpcHandlers {
       'session:rewindFiles',
       async (params: SessionRewindParams) => {
         try {
-          if (
-            params.systemPrompt !== undefined &&
-            (typeof params.systemPrompt !== 'string' ||
-              params.systemPrompt.length > SYSTEM_PROMPT_MAX_LENGTH)
-          ) {
-            throw new RpcUserError('Invalid systemPrompt', 'INVALID_PARAMS');
+          const activation = RewindActivationSchema.safeParse(params);
+          if (!activation.success) {
+            const field = activation.error.issues[0]?.path[0] === 'sessionRole'
+              ? 'sessionRole'
+              : 'systemPrompt';
+            throw new RpcUserError(`Invalid ${field}`, 'INVALID_PARAMS');
           }
+          const { sessionRole, systemPrompt } = activation.data;
           const sessionId = this.validateSessionId(params.sessionId);
           const userMessageId = this.validateUserMessageId(
             params.userMessageId,
@@ -1989,7 +1995,8 @@ export class SessionRpcHandlers {
               sessionId as SessionId,
               sessionId,
               workspacePath,
-              params.systemPrompt,
+              systemPrompt,
+              ...(sessionRole ? [sessionRole] : []),
             );
             if ('resumed' in outcome && outcome.resumed === false) {
               if (outcome.accountRefusal) throw outcome.accountRefusal;

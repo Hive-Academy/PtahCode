@@ -657,7 +657,7 @@ describe('slash routes on a bound session', () => {
         ROOT,
         continueParams('/compact'),
       ),
-    ).toEqual({ success: true, sessionId: SESSION });
+    ).toEqual({ success: true, sessionId: SESSION, startedQuery: true });
     expect(h.sdk.executeSlashCommand).toHaveBeenCalledWith(
       SESSION,
       '/compact',
@@ -665,6 +665,24 @@ describe('slash routes on a bound session', () => {
     );
     expectNoRouteReservation(h);
   });
+
+  it.each([undefined, 'command-center'] as const)(
+    'keeps the slash launch marker out of chat:continue for role %s',
+    async (sessionRole) => {
+      const h = harness(true);
+      const result = await h.service.continueSession({
+        ...continueParams('/compact'),
+        ...(sessionRole ? { sessionRole } : {}),
+      });
+      expect(h.sdk.executeSlashCommand).toHaveBeenCalledTimes(1);
+      expect(result).not.toHaveProperty('startedQuery');
+      expect(result).toStrictEqual({
+        success: true,
+        sessionId: SESSION,
+        ...(sessionRole ? { sessionRoleEnforced: true } : {}),
+      });
+    },
+  );
 
   it('direct slash with a conflicting selection refuses before compact cost admission and context', async () => {
     const h = harness(true);

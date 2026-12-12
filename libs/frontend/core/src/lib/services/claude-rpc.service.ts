@@ -11,6 +11,7 @@ import {
   SessionLoadResult,
   SessionForkResult,
   SessionRewindResult,
+  type ChatSessionRole,
   MessageAnchorHint,
   MESSAGE_TYPES,
   SubagentQueryResult,
@@ -390,6 +391,7 @@ export class ClaudeRpcService implements MessageHandler {
     dryRun?: boolean,
     anchorHint?: MessageAnchorHint,
     systemPrompt?: string,
+    sessionRole?: ChatSessionRole,
   ): Promise<RpcResult<SessionRewindResult>> {
     const timeout = dryRun === true ? 15000 : 60000;
     return this.call(
@@ -400,6 +402,7 @@ export class ClaudeRpcService implements MessageHandler {
         dryRun,
         anchorHint,
         ...(systemPrompt !== undefined ? { systemPrompt } : {}),
+        ...(sessionRole ? { sessionRole } : {}),
       },
       { timeout },
     );

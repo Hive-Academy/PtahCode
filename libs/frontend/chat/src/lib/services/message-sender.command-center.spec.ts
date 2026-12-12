@@ -10,6 +10,7 @@ import {
 import {
   CommandCenterSendLockService,
   COMMAND_CENTER_PERSONA,
+  COMMAND_CENTER_ORCHESTRATOR_RULES,
   ConversationRegistry,
   TabManagerService,
   TabSessionBinding,
@@ -22,7 +23,12 @@ import { MessageValidationService } from './message-validation.service';
 import { MessageSenderService } from './message-sender.service';
 import { UltracodeStateService } from './ultracode-state.service';
 
+import { SessionId } from '@ptah-extension/shared';
+
 describe('Command Center sender', () => {
+  const delegated = COMMAND_CENTER_PERSONA + '\n\n' + COMMAND_CENTER_ORCHESTRATOR_RULES;
+  const setHint = jest.fn();
+  let enforced: boolean | undefined;
   const marked = {
     id: 'root',
     claudeSessionId: 'sdk',
@@ -39,12 +45,14 @@ describe('Command Center sender', () => {
   };
   const markedNew = { ...marked, id: 'new-root', claudeSessionId: null };
   const plainNew = { ...plain, id: 'new-plain', claudeSessionId: null };
-  const tabs = [marked, plain, markedNew, plainNew];
+  const hands = { ...marked, id: 'hands', commandCenterHandsOn: true };
+  const tabs = [marked, plain, markedNew, plainNew, hands,
+    { ...markedNew, id: 'hands-new', commandCenterHandsOn: true }];
   const call = jest.fn((method: string, _params: object) =>
     Promise.resolve(
       method === 'session:validate'
         ? { success: true, data: { exists: true } }
-        : { success: true, data: { success: true } },
+        : { success: true, data: { success: true, sessionRoleEnforced: enforced } },
     ),
   );
   let sender: MessageSenderService;
@@ -52,6 +60,8 @@ describe('Command Center sender', () => {
 
   beforeEach(() => {
     call.mockClear();
+    setHint.mockClear();
+    enforced = undefined;
     TestBed.configureTestingModule({
       providers: [
         MessageSenderService,
@@ -64,6 +74,7 @@ describe('Command Center sender', () => {
         {
           provide: TabManagerService,
           useValue: {
+            setCommandCenterRoleUnenforced: setHint,
             activeTabId: () => 'root',
             activeTab: () => marked,
             activeWorkspacePath: '/repo',
@@ -145,7 +156,7 @@ describe('Command Center sender', () => {
     await sender.send('allowed', { tabId: 'root', ownerToken: 'owner' });
     expect(call).toHaveBeenCalledWith(
       'chat:continue',
-      expect.objectContaining({ systemPrompt: COMMAND_CENTER_PERSONA }),
+      expect.objectContaining({ systemPrompt: delegated, sessionRole: 'command-center' }),
       expect.anything(),
     );
   });
@@ -157,7 +168,7 @@ describe('Command Center sender', () => {
       .filter(([method]) => method === 'chat:continue')
       .map(([, p]) => p);
     expect(params[0]).toEqual(
-      expect.objectContaining({ systemPrompt: COMMAND_CENTER_PERSONA }),
+      expect.objectContaining({ systemPrompt: delegated, sessionRole: 'command-center' }),
     );
     expect(params[1]).not.toHaveProperty('systemPrompt');
   });
@@ -167,8 +178,9 @@ describe('Command Center sender', () => {
     const start = call.mock.calls.find(([method]) => method === 'chat:start');
     expect(start?.[1]).toEqual(
       expect.objectContaining({
+        sessionRole: 'command-center',
         options: expect.objectContaining({
-          systemPrompt: COMMAND_CENTER_PERSONA,
+          systemPrompt: delegated,
         }),
       }),
     );
@@ -182,6 +194,50 @@ describe('Command Center sender', () => {
       .map(([, p]) => p as { prompt: string; systemPrompt?: string });
 
   const reminder = `\n\n<system-reminder>\n${context}\n</system-reminder>`;
+  const queue = (tabId: string) => sender.submitQueuedFollowUp({
+    content: 'Status',
+    tabId,
+    sessionId: SessionId.from('00000000-0000-4000-8000-000000000001'),
+    clientMessageId: 'queued',
+    options: { commandCenterStatusContext: context },
+  });
+
+  it('sends the role and status context on a queued turn', async () => {
+    await queue('root');
+    expect(continueParams()[0]).toMatchObject({
+      sessionRole: 'command-center', systemPrompt: delegated, prompt: 'Status' + reminder,
+    });
+  });
+
+  it.each([['plain', 'new-plain'], ['hands', 'hands-new']])(
+    'omits the role across all sends for %s', async (tabId, fresh) => {
+      await sender.send('Start', { tabId: fresh });
+      await sender.send('Continue', { tabId });
+      await queue(tabId);
+      const messages = call.mock.calls.filter(([method]) => method.startsWith('chat:'));
+      expect(messages).toHaveLength(3);
+      for (const [, params] of messages) expect(params).not.toHaveProperty('sessionRole');
+      if (tabId === 'hands') {
+        expect(messages[0][1]).toHaveProperty('options.systemPrompt', COMMAND_CENTER_PERSONA);
+        expect(continueParams().map(p => p.systemPrompt)).toEqual([COMMAND_CENTER_PERSONA, COMMAND_CENTER_PERSONA]);
+      }
+    },
+  );
+
+  it('updates the provider warning only for explicit results', async () => {
+    enforced = false;
+    await sender.send('Start', { tabId: 'new-root' });
+    expect(setHint).toHaveBeenLastCalledWith('new-root', true);
+    await queue('root');
+    expect(setHint).toHaveBeenLastCalledWith('root', true);
+    enforced = true;
+    await sender.send('Continue', { tabId: 'root' });
+    expect(setHint).toHaveBeenLastCalledWith('root', false);
+    enforced = undefined;
+    await queue('root');
+    expect(setHint).toHaveBeenCalledTimes(3);
+  });
+
   const stripped = (prompt: string) =>
     prompt.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
 
@@ -195,7 +251,7 @@ describe('Command Center sender', () => {
     });
     const [params] = continueParams();
     expect(params.prompt).toBe(`Status${reminder}`);
-    expect(params.systemPrompt).toBe(COMMAND_CENTER_PERSONA);
+    expect(params.systemPrompt).toBe(delegated);
     const persisted = tabManager.setMessages.mock.calls.at(-1)?.[1] as {
       rawContent?: string;
     }[];
@@ -224,7 +280,7 @@ describe('Command Center sender', () => {
     expect(params.map((p) => p.prompt).sort()).toEqual(
       ['Next step', `Status${reminder}`].sort(),
     );
-    expect(params.every((p) => p.systemPrompt === COMMAND_CENTER_PERSONA)).toBe(
+    expect(params.every((p) => p.systemPrompt === delegated)).toBe(
       true,
     );
   });
@@ -239,7 +295,7 @@ describe('Command Center sender', () => {
       options: { systemPrompt?: string };
     };
     expect(start.prompt).toBe(`Status${reminder}`);
-    expect(start.options.systemPrompt).toBe(COMMAND_CENTER_PERSONA);
+    expect(start.options.systemPrompt).toBe(delegated);
   });
 
   it('defuses reminder tags inside the context so stripping still hides all of it', async () => {

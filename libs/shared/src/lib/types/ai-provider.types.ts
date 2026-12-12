@@ -6,6 +6,7 @@
 import { CLAUDE_CLI_PROVIDER_ID } from '../providers/claude-connection-ids';
 import { SessionId, CorrelationId } from './branded.types';
 import type { FlatStreamEventUnion } from './execution';
+import type { ChatSessionRole } from './rpc/rpc-chat.types';
 
 /** Causes passed through host-neutral adapter methods. */
 export type SessionEndCause =
@@ -218,6 +219,11 @@ export interface AISessionConfig {
    * `apps`. Read by `SdkQueryOptionsBuilder.buildMcpServers`.
    */
   readonly mcpToolProfile?: McpToolProfile;
+  /**
+   * Session role. `command-center` makes `SdkQueryOptionsBuilder` deny the
+   * engineering tools; absent means an ordinary session.
+   */
+  readonly sessionRole?: ChatSessionRole;
   /** Whether the Electron chat client can render `ptah-ui` blocks. */
   readonly ptahUiFence?: boolean;
   readonly projectPath?: string;

@@ -1,6 +1,10 @@
 
     <ptah-command-center-header
       [sessionId]="page.selectedSessionId()"
+      [handsOn]="commandTab()?.commandCenterHandsOn === true"
+      [roleUnenforced]="commandTab()?.commandCenterRoleUnenforced === true"
+      [handsOnDisabled]="handsOnDisabled()"
+      (handsOnChange)="setHandsOn($event)"
       [sessionStatus]="page.shownSessionStatus()"
       [voiceProviderText]="voiceChipText()"
       [voiceAriaStatus]="voiceChipAriaLabel()"

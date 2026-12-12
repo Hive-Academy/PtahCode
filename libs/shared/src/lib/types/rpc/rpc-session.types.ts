@@ -7,6 +7,7 @@ import type { ContextCapacity } from '../../utils/pricing.utils';
  */
 
 import type { SessionId } from '../branded.types';
+import type { ChatSessionRole } from './rpc-chat.types';
 import type {
   ChatSessionSummary,
   FlatStreamEventUnion,
@@ -657,6 +658,8 @@ export interface SessionForkResult {
 export interface SessionRewindParams {
   /** Per-tab persona for an inactive SDK resume; ignored by an active turn. */
   systemPrompt?: string;
+  /** Session role for an inactive SDK resume; same contract as `ChatContinueParams.sessionRole`. */
+  sessionRole?: ChatSessionRole;
   /** Active session whose tracked files should be rewound */
   sessionId: SessionId;
   /** UUID of the user message to rewind file state to */

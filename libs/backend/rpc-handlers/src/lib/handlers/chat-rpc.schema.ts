@@ -74,6 +74,7 @@ export const ChatStartParamsSchema = z
       .optional(),
     surfaceMode: z.boolean().optional(),
     mcpToolProfile: z.enum(MCP_TOOL_PROFILES).optional(),
+    sessionRole: z.literal('command-center').optional(),
     ptahUiFence: z.boolean().optional(),
     accountSelection: ProviderAccountSelectionSchema.optional(),
   })
@@ -119,6 +120,7 @@ export const ChatContinueParamsSchema = z
     sessionId: uuidString('sessionId'),
     surfaceMode: z.boolean().optional(),
     mcpToolProfile: z.enum(MCP_TOOL_PROFILES).optional(),
+    sessionRole: z.literal('command-center').optional(),
     ptahUiFence: z.boolean().optional(),
     accountSelection: ProviderAccountSelectionSchema.optional(),
     /** Backend-owned follow-up (TASK_2026_884). */
@@ -191,6 +193,7 @@ export const ChatResumeParamsSchema = z
     tabId: uuidString('tabId'),
     sessionId: uuidString('sessionId'),
     ptahUiFence: z.boolean().optional(),
+    sessionRole: z.literal('command-center').optional(),
     historyBlockOwners: z.literal(true).optional(),
     adoptFollowUps: z.literal(true).optional(),
     historyPage: z

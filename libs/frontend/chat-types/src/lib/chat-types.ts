@@ -603,6 +603,11 @@ export interface TabState {
    */
   agentOrigin?: TabAgentOrigin;
 
+  /** Per-tab override, persisted only for Command Center sessions. */
+  commandCenterHandsOn?: boolean;
+  /** Runtime feedback from the last provider to report role enforcement. */
+  commandCenterRoleUnenforced?: boolean;
+
   /** Persisted origin of a Command Center tab; never carries live voice state. */
   commandCenterOrigin?: {
     workspaceId: string;
