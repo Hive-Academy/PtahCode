@@ -261,6 +261,7 @@ export class AuthRpcHandlers {
     });
     this.codexReadinessMethod = new CodexReadinessMethod(rpcHandler, codexReadiness);
     this.workspaceScopeMethods = new WorkspaceScopeMethods({
+      connectionChecks,
       logger,
       rpcHandler,
       sentryService,

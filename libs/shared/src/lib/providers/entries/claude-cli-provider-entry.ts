@@ -20,10 +20,11 @@
  *   `supportedModels()`; a failed read reports the saved or unavailable list.
  */
 
+import { CLAUDE_CLI_PROVIDER_ID } from '../claude-connection-ids';
 import type { AnthropicProvider } from '../provider-registry';
 
 export const CLAUDE_CLI_PROVIDER_ENTRY: AnthropicProvider = {
-  id: 'claude-cli',
+  id: CLAUDE_CLI_PROVIDER_ID,
   name: 'Claude (Subscription)',
   baseUrl: '',
   authEnvVar: 'ANTHROPIC_API_KEY',

@@ -38,6 +38,7 @@ import {
   getPtahCliLaneProvider,
   isOpenCodeProviderId,
   replaceProviderContextWindows,
+  toCatalogueProviderId,
   updatePricingMap,
   type AnthropicProvider,
 } from '@ptah-extension/shared';
@@ -353,7 +354,7 @@ export class ProviderModelsService {
     tier: ProviderModelTier,
     scope: ProviderTierScope,
   ): string {
-    return `provider.${providerId}.${scope}.modelTier.${tier}`;
+    return `provider.${toCatalogueProviderId(providerId)}.${scope}.modelTier.${tier}`;
   }
 
   /** Config key holding the last catalog a provider successfully returned. */
@@ -501,7 +502,7 @@ export class ProviderModelsService {
     providerId: string,
     tier: ProviderModelTier,
   ): string {
-    return `provider.${providerId}.modelTier.${tier}`;
+    return `provider.${toCatalogueProviderId(providerId)}.modelTier.${tier}`;
   }
 
   /**
@@ -882,7 +883,7 @@ export class ProviderModelsService {
     // not the active one must not change it; it is applied by
     // switchActiveProvider -> applyPersistedTiers when that provider is activated.
     const appliesToRuntime =
-      scope === 'mainAgent' && providerId === this.resolveActiveProviderId();
+      scope === 'mainAgent' && this.isActiveTierProvider(providerId);
     if (appliesToRuntime) {
       this.tierEnv[envVar as keyof AuthEnv] = modelId;
       this.applyTierMetadata(providerId, tier, modelId);
@@ -961,10 +962,7 @@ export class ProviderModelsService {
         await this.config.set(legacyKey, undefined);
       }
     }
-    if (
-      scope === 'mainAgent' &&
-      providerId === this.resolveActiveProviderId()
-    ) {
+    if (scope === 'mainAgent' && this.isActiveTierProvider(providerId)) {
       // The carrier feeds the next SDK launch, so fall back to the tier that
       // `resolveEffectiveTiers` selects with no user tier (the rule
       // applyPersistedTiers uses), or remove the tier and its metadata when
@@ -1355,7 +1353,7 @@ export class ProviderModelsService {
    */
   reapplyTiersForWarmedCatalog(providerId: string): void {
     try {
-      if (providerId !== this.resolveActiveProviderId()) return;
+      if (!this.isActiveTierProvider(providerId)) return;
 
       const userTiers = this.getModelTiers(providerId, 'mainAgent');
       const effectiveTiers = this.resolveEffectiveTiers(providerId, userTiers);
@@ -1491,16 +1489,19 @@ export class ProviderModelsService {
   /**
    * Resolve the active provider ID based on the current auth method.
    *
-   * Single source of truth for auth-method → provider-ID mapping.
-   * Used by config:models-list (tier overrides) and anywhere else
-   * that needs to know which provider's tier config is active.
-   *
-   * Mapping:
-   *  - apiKey / claudeCli     → ANTHROPIC_DIRECT_PROVIDER_ID (Anthropic native)
-   *  - thirdParty             → saved anthropicProviderId (OpenRouter, Z.AI, etc.)
+   * Active connection id: apiKey uses anthropic, claudeCli uses claude-cli,
+   * and thirdParty uses the selected registry id. Only tier settings share
+   * a catalogue key across the two direct Claude connections.
    */
   resolveActiveProviderId(): string {
     return this.activeProviderResolver.resolveActiveAuth().providerId;
+  }
+
+  private isActiveTierProvider(providerId: string): boolean {
+    return (
+      toCatalogueProviderId(providerId) ===
+      toCatalogueProviderId(this.resolveActiveProviderId())
+    );
   }
 
   /**

@@ -155,7 +155,7 @@ const providerOf = (entry: DiscoveredPlanOwner): string =>
 
 const CLAUDE_CLI: ActiveAuth = {
   authMethod: 'claudeCli',
-  providerId: 'anthropic',
+  providerId: 'claude-cli',
 };
 const THIRD_PARTY = (providerId: string): ActiveAuth => ({
   authMethod: 'thirdParty',
@@ -644,6 +644,23 @@ describe('PlanLimitOwnerDiscoveryService', () => {
     expect(first.kind === 'read' && first.target.sessionHandle).toEqual({
       kind: 'session',
       sessionId: 'sess-tracked',
+    });
+  });
+
+  it('selects the stored API key even with a native Claude session active', async () => {
+    const h = createHarness(CLAUDE_CLI);
+    h.routes.set('ambient', 'native');
+
+    const [first] = await h.service.discoverTargets({
+      selectedProviderId: 'anthropic',
+      sessionIds: ['ambient'],
+    });
+
+    expect(h.owners.ownerForProviderKey).toHaveBeenCalledWith('anthropic');
+    expect(first).toMatchObject({
+      kind: 'known',
+      origin: 'selected-provider',
+      snapshot: { owner: CLAUDE_KEY, status: 'unsupported-auth' },
     });
   });
 

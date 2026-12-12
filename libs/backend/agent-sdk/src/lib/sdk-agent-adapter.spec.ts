@@ -1456,6 +1456,26 @@ describe('SdkAgentAdapter', () => {
       expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(2);
     });
 
+    it('re-initializes when the direct Anthropic key changes while the CLI login is active', async () => {
+      // A saved key can flip the unconfigured default between the CLI login
+      // and the key, as it did when both connections shared the id `anthropic`.
+      const h = makeAdapter();
+      h.authManager.resolveActiveAuth.mockReturnValue({
+        authMethod: 'claudeCli',
+        providerId: 'claude-cli',
+      });
+      await h.adapter.initialize();
+
+      h.events.emitConfigChanged({
+        key: 'ptah.auth.provider.anthropic',
+        timestamp: Date.now(),
+      });
+      await flush();
+
+      expect(h.sessionLifecycle.disposeAllSessions).not.toHaveBeenCalled();
+      expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(2);
+    });
+
     it('ends only the sessions of a workspace that uses the changed provider', async () => {
       const h = makeAdapter();
       await h.adapter.initialize(); // active: apiKey / anthropic
@@ -4977,7 +4997,7 @@ describe('SdkAgentAdapter', () => {
         },
       );
 
-      it('emits the resumed session ID when the provider write fails', async () => {
+      it.each(['openrouter', 'anthropic', 'claude-cli'])('emits the resumed session ID when the %s provider write fails', async (providerId) => {
         const h = makeAdapter();
         await h.adapter.initialize();
         const failure = new Error('storage unavailable');
@@ -4995,9 +5015,13 @@ describe('SdkAgentAdapter', () => {
 
         await h.adapter.resumeSession(
           REAL_ID as SessionId,
-          makeSessionConfig({ tabId: TAB_ID }),
+          {
+            ...makeSessionConfig({ tabId: TAB_ID }),
+            ...(providerId !== 'openrouter' && { providerProfile: { providerId } as ProviderProfile }),
+          },
         );
         await expect(deliverInit(h, REAL_ID)).resolves.toBeUndefined();
+        expect(h.metadataStore.updateProvider).toHaveBeenCalledWith(REAL_ID, providerId);
         expect(resolved).toHaveBeenCalledWith(TAB_ID, REAL_ID);
         expect(h.logger.error).toHaveBeenCalledWith(
           expect.stringContaining('Failed to update resumed session provider'),

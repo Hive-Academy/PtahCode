@@ -26,7 +26,7 @@ function cache(rows: Array<ProviderSessionAuthStatusRows | undefined>, bound = t
   const subject = new AuthStatusCache({
     logger: { debug: jest.fn(), warn: jest.fn(), info: jest.fn() },
     scopeResolver: { getActivePath: () => '/ws' },
-    activeProviderResolver: { resolveActiveAuth: () => ({ authMethod: 'claudeCli', providerId: 'anthropic' }) },
+    activeProviderResolver: { resolveActiveAuth: () => ({ authMethod: 'claudeCli', providerId: 'claude-cli' }) },
     cliDetector: {},
     probes,
   } as unknown as AuthStatusCacheDeps);

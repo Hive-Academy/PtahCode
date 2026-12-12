@@ -9,7 +9,7 @@ import { DEFAULT_PROVIDER_ID } from '@ptah-extension/agent-sdk';
 import type { SdkAgentAdapter } from '@ptah-extension/agent-sdk';
 import type { ProviderModelsService } from '@ptah-extension/auth-providers';
 import type { WorkspaceScopeResolver } from '@ptah-extension/settings-core';
-import { ANTHROPIC_DIRECT_PROVIDER_ID } from '@ptah-extension/shared';
+import { ANTHROPIC_DIRECT_PROVIDER_ID, normalizeAuthMethod } from '@ptah-extension/shared';
 import type {
   AuthCheckConnectionResult,
   AuthTestConnectionResponse,
@@ -166,6 +166,7 @@ export class ConnectionSettingsMethods {
       providerModels,
       connectionChecks,
     } = this.deps;
+    const previousMethod = normalizeAuthMethod(scopeResolver.read<string>('authMethod', true));
     await scopeResolver.write(
       'authMethod',
       validated.authMethod,
@@ -173,6 +174,9 @@ export class ConnectionSettingsMethods {
       true,
     );
     await scopeResolver.clearMoreSpecific('authMethod', applyTo, true);
+    if (previousMethod !== validated.authMethod) {
+      connectionChecks.clearClaudeConnections();
+    }
     if (validated.anthropicApiKey !== undefined) {
       if (validated.anthropicApiKey.trim()) {
         await authSecretsService.setCredential(

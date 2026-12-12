@@ -70,7 +70,7 @@ describe('resolveEffectiveAuthRoute — claude-cli (nativeAuth)', () => {
     }
   });
 
-  it('agrees with the legacy claudeCli auth method, which also drives claude-cli', () => {
+  it('uses the same CLI driver for the auth method and registry selection', () => {
     const viaLegacy = resolveEffectiveAuthRoute(
       config({ authMethod: 'claude-cli' }),
       [{ id: 'claude-cli', type: 'cli', status: 'connected' }],
@@ -147,7 +147,7 @@ describe('resolveEffectiveAuthRoute — driver identity matches ActiveProviderRe
       }),
       connected,
     );
-    // Runtime: active-provider-resolver.ts returns ANTHROPIC_DIRECT_PROVIDER_ID for apiKey.
+    // The API key and CLI login have separate runtime connection ids.
     expect(result.driverProviderId).toBe('anthropic');
     expect(result.route).toBe('api-key');
     expect(result.ready).toBe(true);

@@ -57,12 +57,15 @@ function makeEligibility(
   matrix: BackgroundRoleMatrix = BACKGROUND_ROLE_MATRIX,
 ): BackgroundEligibilityResult {
   const facts: BackgroundEligibilityResult['facts'] = Object.fromEntries([
-    'z-ai', 'ollama', 'claude-cli', 'openai-codex', 'kimi-cli',
+    'z-ai', 'ollama', 'anthropic', 'claude-cli', 'openai-codex', 'kimi-cli',
   ].map((id) => [id, {
     connection: 'connected', auth: id === 'kimi-cli' ? 'checked-on-open' : 'authenticated', stale: false,
   } satisfies NormalizedProviderFacts]));
   const withHost = (cell: keyof BackgroundEligibilityResult['cells']) =>
-    Object.fromEntries(Object.entries(matrix[cell]).flatMap(([id, entry]) => entry ? [[id, {
+    Object.fromEntries(Object.entries({
+      ...matrix[cell],
+      anthropic: matrix[cell]['claude-cli'],
+    }).flatMap(([id, entry]) => entry ? [[id, {
       cell: entry,
       host: { runner: 'present', availability: 'available' } as const,
     }]] : []));

@@ -44,6 +44,7 @@ import {
   getProviderBaseUrl,
   getProviderAuthEnvVar,
   ANTHROPIC_DIRECT_PROVIDER_ID,
+  CLAUDE_CLI_PROVIDER_ID,
 } from '@ptah-extension/shared';
 import type { ITranslationProxy } from '../../translation';
 import {
@@ -100,6 +101,9 @@ export class ApiKeyStrategy implements IAuthStrategy {
 
   async configure(context: AuthConfigureContext): Promise<AuthConfigureResult> {
     const { providerId, envSnapshot } = context;
+    if (providerId === CLAUDE_CLI_PROVIDER_ID) {
+      return { configured: false, details: [], errorMessage: 'Claude CLI login does not use an API key.' };
+    }
     if (
       providerId === ANTHROPIC_DIRECT_PROVIDER_ID ||
       providerId === 'apiKey'

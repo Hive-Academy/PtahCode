@@ -49,7 +49,6 @@ import {
   type ICapabilityResolver,
   type ModelPair,
   type ResolvedProviderEnv,
-  ANTHROPIC_DIRECT_PROVIDER_ID,
   createResolvedProviderEnv,
   emptyResolvedProviderEnv,
 } from '@ptah-extension/shared';
@@ -82,8 +81,6 @@ import { OffThreadProcessSpawner } from './off-thread-process-spawner';
 import { secureMcpServersDelivery } from './mcp-servers-delivery';
 import {
   authEnvProviderId,
-  authScopeProviderId,
-  hasApiCredential,
   buildFlagSettings,
   buildModelIdentityPrompt,
   capabilityFlagsFor,
@@ -155,26 +152,6 @@ export interface OneShotAuthOverride {
   readonly baseUrl?: string;
   /** Canonical provider ID for the isolated credentials, when known. */
   readonly providerId?: string;
-}
-
-/**
- * The provider id a one-shot's own explicit override is resolved for.
- *
- * A workspace snapshot names a Claude CLI login as the direct Anthropic
- * provider (`anthropic`) with its credential slots blanked, the same as the
- * active-auth reader does (see `authScopeProviderId`). The per-scope env
- * resolver reads `anthropic` as "inject the stored API key", so that
- * override must reach it as `claudeCli`: an `anthropic` override that
- * carries no API credential is a CLI login, never a direct key.
- */
-export function explicitOneShotProviderId(
-  auth: OneShotAuthOverride | undefined,
-): string | undefined {
-  if (!auth?.providerId) return undefined;
-  return auth.providerId === ANTHROPIC_DIRECT_PROVIDER_ID &&
-    !hasApiCredential(auth.env)
-    ? 'claudeCli'
-    : auth.providerId;
 }
 
 /**
@@ -792,10 +769,9 @@ export class SdkQueryRunner {
       return selfContainedOverrideEnv(input.auth);
     }
     const providerId =
-      explicitOneShotProviderId(input.auth) ??
-      (this.authEnvProvider
-        ? authScopeProviderId(this.authEnvProvider.resolveActiveAuth())
-        : authEnvProviderId({}));
+      input.auth?.providerId ??
+      this.authEnvProvider?.resolveActiveAuth().providerId ??
+      authEnvProviderId({});
     const oneShotScope: AuthScope = { kind: 'one-shot', providerId };
     return this.providerEnvResolver.resolve(oneShotScope);
   }

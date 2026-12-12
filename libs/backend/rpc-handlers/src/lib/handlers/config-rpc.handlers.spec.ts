@@ -1183,9 +1183,9 @@ describe('ConfigRpcHandlers', () => {
       );
     });
 
-    it('skips tier overrides when active provider is "anthropic"', async () => {
+    it.each(['anthropic', 'claude-cli'])('skips tier overrides for %s', async (providerId) => {
       const h = makeHarness({ modelSelected: 'claude-sonnet-4-6' });
-      h.providerModels.resolveActiveProviderId.mockReturnValue('anthropic');
+      h.providerModels.resolveActiveProviderId.mockReturnValue(providerId);
       h.sdkAdapter.getSupportedModels.mockResolvedValue([
         { value: 'claude-sonnet-4-6', displayName: 'Sonnet', description: '' },
       ] as unknown as Awaited<
@@ -1200,7 +1200,6 @@ describe('ConfigRpcHandlers', () => {
       }>(h, 'config:models-list');
 
       expect(result.models[0].providerModelId).toBeNull();
-      // No tier lookup should happen for direct Anthropic
       expect(h.providerModels.getModelTiers).not.toHaveBeenCalled();
     });
 
@@ -1651,12 +1650,15 @@ describe('ConfigRpcHandlers', () => {
         }
       });
 
-      it('appends a cached-catalog Claude id for an explicit claude-cli workspace with empty native auth env', async () => {
+      it.each([
+        ['thirdParty', 'provider.thirdParty.claude-cli.selectedModel'],
+        ['claudeCli', 'provider.claudeCli.selectedModel'],
+      ])('uses the CLI cache without remapping tiers for a %s workspace', async (authMethod, key) => {
         const claudeWorkspace = 'D:/projects/claude-cli-workspace';
         const resolver = await scopedResolver(claudeWorkspace, {
-          authMethod: 'thirdParty',
+          authMethod,
           anthropicProviderId: 'claude-cli',
-          'provider.thirdParty.claude-cli.selectedModel': 'claude-haiku-4-5',
+          [key]: 'claude-haiku-4-5',
         });
         const authEnv: AuthEnv = {};
         const h = makeHarness({
@@ -1692,6 +1694,7 @@ describe('ConfigRpcHandlers', () => {
         expect(h.providerModels.getCachedModelIds).toHaveBeenCalledWith(
           'claude-cli',
         );
+        expect(h.providerModels.getModelTiers).not.toHaveBeenCalled();
         expect(h.modelResolver.resolve.mock.calls[0]?.[0]).toBe(
           'claude-haiku-4-5',
         );

@@ -69,10 +69,11 @@ function fakes(options: { bound?: boolean; stored?: string | null; authMethod?: 
     admitClaudeRoute: jest.fn(),
     releaseReservation: jest.fn(),
   };
+  const authMethod = options.authMethod ?? 'claudeCli';
   const activeProvider = {
     resolveActiveAuthForPath: jest.fn().mockReturnValue({
-      authMethod: options.authMethod ?? 'claudeCli',
-      providerId: 'anthropic',
+      authMethod,
+      providerId: authMethod === 'claudeCli' ? 'claude-cli' : authMethod === 'apiKey' ? 'anthropic' : 'openrouter',
     }),
   };
   const metadata = {

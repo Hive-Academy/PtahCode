@@ -4,6 +4,7 @@ import { CLI_PROVIDER_MARK_IDS } from '@ptah-extension/chat-ui';
 import { TabManagerService } from '@ptah-extension/chat-state';
 import { AgentMonitorStore } from '@ptah-extension/chat-streaming';
 import type { TabState } from '@ptah-extension/chat-types';
+import { CLAUDE_CLI_PROVIDER_ID } from '@ptah-extension/shared';
 import { PROVIDER_BRAND_SLUGS, PROVIDER_MARKS } from '@ptah-extension/ui';
 import { workStateForStatus } from '../model/work-state';
 import type { ProjectionInput } from '../model/work-projection';
@@ -132,6 +133,18 @@ export class CommandCenterProjectionSource {
         startedAt: agent.startedAt,
         updatedAt: agent.completedAt ?? agent.startedAt,
       }));
+    // SDK subagents run on their parent session's connection. Brand them
+    // with it when a tab of that session is known, else as the Claude CLI.
+    const providerBySession = new Map<string, string | undefined>(
+      tabs.flatMap((tab) =>
+        tab.claudeSessionId
+          ? [[tab.claudeSessionId, tabProvider(tab)] as const]
+          : [],
+      ),
+    );
+    if (rootTab && !providerBySession.get(root.sessionId)) {
+      providerBySession.set(root.sessionId, tabProvider(rootTab));
+    }
     const sdk = [...this.monitor.subagents().values()]
       .filter(
         (agent) => agent.parentSessionId && owned.has(agent.parentSessionId),
@@ -141,7 +154,9 @@ export class CommandCenterProjectionSource {
         kind: 'sdk' as const,
         parentSessionId: agent.parentSessionId ?? root.sessionId,
         state: workStateForStatus(agent.status),
-        providerId: 'anthropic',
+        providerId:
+          providerBySession.get(agent.parentSessionId ?? root.sessionId) ??
+          CLAUDE_CLI_PROVIDER_ID,
         displayName: agent.teammateName ?? agent.agentType,
         task: agent.taskDescription ?? agent.description,
         startedAt: agent.startedAt,

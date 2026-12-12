@@ -41,6 +41,7 @@ import {
 import { SETTINGS_TOKENS } from '@ptah-extension/settings-core';
 import {
   ANTHROPIC_DIRECT_PROVIDER_ID,
+  CLAUDE_CLI_PROVIDER_ID,
   AUTH_ENV_KEYS,
   emptyResolvedProviderEnv,
   type AuthScope,
@@ -67,9 +68,9 @@ const chatScope: AuthScope = {
   kind: 'chat-session',
   sessionId: 'session-1',
   workspacePath: 'workspace-1',
-  providerId: 'claudeCli',
+  providerId: CLAUDE_CLI_PROVIDER_ID,
 };
-const oneShotScope: AuthScope = { kind: 'one-shot', providerId: 'claudeCli' };
+const oneShotScope: AuthScope = { kind: 'one-shot', providerId: CLAUDE_CLI_PROVIDER_ID };
 
 /** What `resolveRemovedAmbientVar(ANTHROPIC_DIRECT_PROVIDER_ID)` yields. */
 const REMOVED_VAR = 'ANTHROPIC_API_KEY';
@@ -208,6 +209,7 @@ describe('ambient credential deletion (end to end)', () => {
     const entries = [
       view.active(),
       view.get(ANTHROPIC_DIRECT_PROVIDER_ID),
+      view.get(CLAUDE_CLI_PROVIDER_ID),
       view.get('apiKey'),
     ];
     for (const entry of entries) {

@@ -93,6 +93,7 @@ import {
   ProviderGetAccountUsageResult,
   ProviderGetPlanLimitsParams,
   ProviderGetPlanLimitsResult,
+  CLAUDE_CLI_PROVIDER_ID,
   getModelPricingDescription,
   getModelContextWindow,
   isDirectAnthropic,
@@ -553,9 +554,7 @@ export class ProviderRpcHandlers {
       }));
     };
 
-    // The virtual 'anthropic' direct provider and the native 'claude-cli'
-    // ptah-cli provider share the same auth path — both resolve models from the
-    // host's Claude login via the SDK (no API key needed).
+    // Keep separate cache entries and sign-in gates for the API and CLI.
     // While the native Claude login supplies the credential (the fetcher's
     // `usesNativeLogin` case), a login signed out since the last fetch must
     // not serve the cached list. An API key or OAuth token authenticates for
@@ -592,7 +591,7 @@ export class ProviderRpcHandlers {
       return status.state === 'signed-out' ? false : undefined;
     };
     this.providerModels.registerDynamicFetcher(
-      'claude-cli',
+      CLAUDE_CLI_PROVIDER_ID,
       async () => {
         const models = await this.sdkAdapter.getLiveNativeClaudeModels();
         if (models.length === 0) {

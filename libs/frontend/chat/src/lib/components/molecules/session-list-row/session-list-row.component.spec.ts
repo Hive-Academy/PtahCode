@@ -592,6 +592,8 @@ describe('SessionListRowComponent — session account (U6)', () => {
         summary({ isActive, providerId: 'anthropic' }),
       );
       expect(accountText(anthropic)).toBe('Default');
+      const cli = render(summary({ isActive, providerId: 'claude-cli' }));
+      expect(accountText(cli)).toBe('Default');
       expect(opened).toEqual([]);
     },
   );

@@ -116,10 +116,15 @@ describe('assertBackgroundPinSaveable', () => {
     await expect(assertBackgroundPinSaveable(eligibility, 'memory-curator', provider)).resolves.toBeUndefined();
   });
 
-  it.each(['anthropic', 'apiKey', 'claudeCli'])('checks %s against the Claude matrix entry', async pin => {
+  it.each([
+    ['anthropic', 'anthropic'],
+    ['apiKey', 'anthropic'],
+    ['claudeCli', 'claude-cli'],
+    ['claude-cli', 'claude-cli'],
+  ])('checks %s with the evidence for %s', async (pin, connection) => {
     const { eligibility, readProviderFacts } = eligibilityWith(connected);
     await expect(assertBackgroundPinSaveable(eligibility, 'setup', pin)).resolves.toBeUndefined();
-    expect(readProviderFacts).toHaveBeenCalledWith(['claude-cli'], undefined, undefined);
+    expect(readProviderFacts).toHaveBeenCalledWith([connection], undefined, undefined);
   });
 
   it('returns a fixed RPC error if the eligibility lookup throws', async () => {

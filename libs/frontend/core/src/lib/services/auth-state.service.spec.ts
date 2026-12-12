@@ -35,6 +35,7 @@ import { ModelStateService } from './model-state.service';
 import { EffortStateService } from './effort-state.service';
 import { AuthStateService } from './auth-state.service';
 import { PlanLimitsStore } from './plan-limits.store';
+import { planOwnerProviderId } from '@ptah-extension/shared';
 import {
   createMockRpcService,
   rpcError,
@@ -1057,14 +1058,14 @@ describe('AuthStateService', () => {
       await service.loadAuthStatus();
 
       // Routing reassign: Codex -> Claude CLI; the stale anthropicProviderId
-      // still names Codex, but the active provider is Anthropic.
+      // still names Codex, but the active provider is the Claude CLI login.
       statusOnce('claudeCli', 'openai-codex');
       await service.refreshAuthStatus();
 
       expect(modelState.refreshModels).toHaveBeenCalledTimes(1);
       expect(effortState.refreshEffort).toHaveBeenCalledTimes(1);
-      expect(planLimits.load).toHaveBeenCalledWith({ providerId: 'anthropic' });
-      expect(service.activeProviderId()).toBe('anthropic');
+      expect(planLimits.load).toHaveBeenCalledWith({ providerId: 'claude-cli' });
+      expect(service.activeProviderId()).toBe('claude-cli');
 
       // And back to Codex.
       statusOnce('thirdParty', 'openai-codex');
@@ -1490,11 +1491,42 @@ describe('AuthStateService', () => {
       expect(service.showProviderModels()).toBe(true);
     });
 
-    it('effectiveProviderId returns "anthropic" for direct auth', async () => {
+    it('effectiveProviderId returns "anthropic" for the direct API key', async () => {
       const service = await loadedWith(
         makeAuthStatusResponse({ authMethod: 'apiKey' }),
       );
       expect(service.effectiveProviderId()).toBe('anthropic');
+    });
+
+    it('effectiveProviderId returns "claude-cli" for the Claude CLI login', async () => {
+      const service = await loadedWith(
+        makeAuthStatusResponse({ authMethod: 'claudeCli' }),
+      );
+      expect(service.effectiveProviderId()).toBe('claude-cli');
+    });
+
+    it('activeProviderId returns "anthropic" for the direct API key', async () => {
+      const api = await loadedWith(
+        makeAuthStatusResponse({ authMethod: 'apiKey', anthropicProviderId: 'z-ai' }),
+      );
+      expect(api.activeProviderId()).toBe('anthropic');
+    });
+
+    it('activeProviderId returns "claude-cli" for the Claude CLI login', async () => {
+      const cli = await loadedWith(
+        makeAuthStatusResponse({ authMethod: 'claudeCli', anthropicProviderId: 'z-ai' }),
+      );
+      expect(cli.activeProviderId()).toBe('claude-cli');
+      // Plan-limit views still find the `anthropic` quota owner for a CLI login.
+      expect(planOwnerProviderId(cli.activeProviderId())).toBe('anthropic');
+    });
+
+    it('setAuthMethod selects the connection id of the direct method', () => {
+      const service = createService();
+      service.setAuthMethod('claudeCli');
+      expect(service.selectedProviderId()).toBe('claude-cli');
+      service.setAuthMethod('apiKey');
+      expect(service.selectedProviderId()).toBe('anthropic');
     });
 
     it('effectiveProviderId returns the selected provider for thirdParty', async () => {

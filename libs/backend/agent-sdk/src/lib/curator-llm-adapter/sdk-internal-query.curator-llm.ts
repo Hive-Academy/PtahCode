@@ -15,7 +15,6 @@ import {
   type IMcpServerStatus,
   type IWorkspaceProvider,
 } from '@ptah-extension/platform-core';
-import { ANTHROPIC_DIRECT_PROVIDER_ID } from '@ptah-extension/shared';
 import type { IBackgroundTargetResolver } from '../auth/background-target-resolver.port';
 import { BackgroundEligibilityService } from '../background-run/background-eligibility.service';
 import {
@@ -259,10 +258,7 @@ export class SdkInternalQueryCuratorLlm implements ICuratorLLM {
   private async resolveFallback(request: BackgroundRunRequest, signal: AbortSignal): Promise<BackgroundRunTarget> {
     const target = await this.targetResolver.resolveFallbackTarget(request.role, request.workspaceRoot, signal);
     signal.throwIfAborted();
-    const providerId = target.runtime === 'claude-sdk' && target.providerId === ANTHROPIC_DIRECT_PROVIDER_ID
-      ? 'claude-cli'
-      : target.providerId;
-    const admission = await this.eligibility.decideCell('memory-curator', providerId, {
+    const admission = await this.eligibility.decideCell('memory-curator', target.providerId, {
       workspaceRoot: request.workspaceRoot,
       signal,
     });

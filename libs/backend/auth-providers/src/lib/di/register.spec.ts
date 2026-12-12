@@ -52,7 +52,10 @@ describe('required auth registration without the memory curator', () => {
     c.registerInstance(TOKENS.LOGGER, logger);
     c.registerInstance(TOKENS.CONFIG_MANAGER, { get: jest.fn() });
     c.registerInstance(TOKENS.AUTH_SECRETS_SERVICE, {});
-    c.registerInstance(SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER, {});
+    c.registerInstance(SETTINGS_TOKENS.WORKSPACE_SCOPE_RESOLVER, {
+      isStored: () => true,
+      read: () => 'claudeCli',
+    });
     c.registerInstance(SDK_TOKENS.SDK_INTERNAL_QUERY_SERVICE, {});
     // The Codex proxy reads its quota owner from the Codex account service,
     // which needs these two agent-sdk boundaries (registered by every host).
@@ -249,7 +252,7 @@ describe('required auth registration without the memory curator', () => {
     ).toBe(invalidator);
   });
 
-  it("republishes the active view on a tier apply through AuthManager's own subscription", () => {
+  it('republishes the active CLI view when Anthropic tiers are applied', () => {
     const { c } = setup();
     c.registerInstance(TOKENS.SENTRY_SERVICE, {
       captureException: jest.fn(),
@@ -261,6 +264,7 @@ describe('required auth registration without the memory curator', () => {
     const providerModels = c.resolve<ProviderModelsService>(
       AUTH_PROVIDERS_TOKENS.SDK_PROVIDER_MODELS,
     );
+    expect(providerModels.resolveActiveProviderId()).toBe('claude-cli');
     const resolve = jest.spyOn(c, 'resolve');
     // Before AuthManager exists, a tier apply must not make the composition
     // root resolve (and so construct) it from inside the callback.
@@ -274,7 +278,7 @@ describe('required auth registration without the memory curator', () => {
       AUTH_PROVIDERS_TOKENS.SDK_AUTH_MANAGER,
     );
     const republish = jest.spyOn(manager, 'republishActiveAuthEnvView');
-    providerModels.applyPersistedTiers('anthropic', 'mainAgent');
+    providerModels.applyPersistedTiers('claude-cli', 'mainAgent');
     expect(republish).toHaveBeenCalled();
   });
 

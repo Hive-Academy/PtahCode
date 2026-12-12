@@ -2074,6 +2074,29 @@ describe('MessageSenderService', () => {
         expect(callsOf('chat:continue')).toHaveLength(1);
       });
 
+      it.each(['anthropic', 'claude-cli'])(
+        'a failed check for a tab stamped %s under the other direct Claude connection runs today\'s /compact',
+        async (stored) => {
+          tabsSignal.set([
+            makeTab({
+              id: 'tab-1',
+              claudeSessionId: 'sess-X',
+              name: 'Old chat',
+              providerId: stored,
+            }),
+          ]);
+          activeProvider.set(stored === 'anthropic' ? 'claude-cli' : 'anthropic');
+          routeRpc({
+            'chat:carry-over-check': () =>
+              Promise.resolve(rpcError('Request timed out')),
+          });
+
+          await service.send('/compact', { tabId: 'tab-1' });
+
+          expect(callsOf('chat:continue')).toHaveLength(1);
+        },
+      );
+
       it('a failed check for a background-workspace tab runs today\'s /compact', async () => {
         backgroundTabsSignal.set([
           makeTab({

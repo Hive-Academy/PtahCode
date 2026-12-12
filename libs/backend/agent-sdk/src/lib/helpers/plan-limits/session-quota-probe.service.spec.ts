@@ -81,7 +81,7 @@ function fakeRecord(options: FakeRecordOptions = {}): SessionRecord {
     tabId: options.tabId ?? 'tab-1',
     realSessionId: options.realSessionId ?? null,
     query: (options.query ?? null) as SessionRecord['query'],
-    capacityRoute: options.route ?? { kind: 'native', providerId: 'anthropic' },
+    capacityRoute: options.route ?? { kind: 'native', providerId: 'claude-cli' },
     accountingAuthEnv: options.authEnv ?? {},
   } as unknown as SessionRecord;
 }
@@ -464,17 +464,17 @@ describe('SessionQuotaProbeService', () => {
       [
         'native subscription',
         {},
-        { providerId: 'anthropic', routeKind: 'native' },
+        { providerId: 'claude-cli', routeKind: 'native' },
       ],
       [
         'direct API key',
-        { authEnv: { ANTHROPIC_API_KEY: 'sk-test' } },
+        { route: { kind: 'native', providerId: 'anthropic' }, authEnv: { ANTHROPIC_API_KEY: 'sk-test' } },
         { providerId: 'anthropic', routeKind: 'direct-key' },
       ],
       [
         'blank API key stays native',
         { authEnv: { ANTHROPIC_API_KEY: '  ' } },
-        { providerId: 'anthropic', routeKind: 'native' },
+        { providerId: 'claude-cli', routeKind: 'native' },
       ],
       [
         'known proxy',
