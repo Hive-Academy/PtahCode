@@ -12,6 +12,7 @@ import {
 } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import {
+  AuthStateService,
   ClaudeRpcService,
   RpcResult,
   ProvidersSettingsStateService,
@@ -29,6 +30,8 @@ import {
 import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 import type {
   AuthVerifyDraftConnectionResult,
+  CodexHomeSnapshot,
+  CodexCommandResult,
   ConfigGetScopesResult,
   SettingScope,
   ProviderAccountState,
@@ -296,8 +299,15 @@ describe('ProvidersSettingsComponent', () => {
   let fixture: ComponentFixture<ProvidersSettingsComponent>;
   let state: StateStub;
   let element: HTMLElement;
+  const chatHome: CodexHomeSnapshot = {
+    homeAccount: 'chatgpt', installed: true, revision: 4, busy: false,
+    ptahActivated: false, activeAccountConfirmed: false,
+  };
+  const authHome = signal<CodexHomeSnapshot | undefined>(undefined);
+  const outcome = signal<{ result: CodexCommandResult } | null>(null);
+  const checkRpc = jest.fn();
   const listModels = jest.fn(
-    async () =>
+    async (..._args: unknown[]) =>
       new RpcResult(true, {
         models: [{ id: 'catalog-model', name: 'Catalogue model' }],
       }),
@@ -311,11 +321,21 @@ describe('ProvidersSettingsComponent', () => {
     });
     state = new StateStub();
     listModels.mockClear();
+    authHome.set(undefined);
+    outcome.set(null);
+    checkRpc.mockReset();
     await TestBed.configureTestingModule({
       imports: [ProvidersSettingsComponent],
       providers: [
         { provide: ProvidersSettingsStateService, useValue: state },
-        { provide: ClaudeRpcService, useValue: { call: listModels } },
+        { provide: AuthStateService, useValue: {
+          codexHome: authHome, codexCommandOutcome: outcome,
+          codexKey: signal(undefined), refreshAuthStatus: async () => true,
+        } },
+        { provide: ClaudeRpcService, useValue: {
+          call: (method: string, ...args: unknown[]) =>
+            (method === 'auth:checkConnection' ? checkRpc : listModels)(method, ...args),
+        } },
         SHELL_LOADER,
         SettingsSaveFeedbackService,
       ],
@@ -617,7 +637,7 @@ describe('ProvidersSettingsComponent', () => {
 
       it.each([
         ['openai-codex', 'ChatGPT', 'ChatGPT sign-in · plan'],
-        ['codex-api', 'API key', 'API key · pay-as-you-go'],
+        ['codex-api', 'API key', 'API key · No key saved'],
         ['other', 'OAuth', 'OAuth'],
       ] as const)('labels the %s card by id even with the same OAuth metadata', async (id, badge, subtitle) => {
         const provider: ProvidersConnection = {
@@ -636,7 +656,7 @@ describe('ProvidersSettingsComponent', () => {
           ready([
             connection('first'),
             connection('second'),
-            connection('openai-codex'),
+            { ...connection('openai-codex'), codexHome: chatHome },
           ]),
         );
         state.memory.set(ready({ curatorProvider: 'openai-codex' }));
@@ -659,6 +679,13 @@ describe('ProvidersSettingsComponent', () => {
         expect(
           document.querySelector('[data-used-by="codex-cli"]')?.textContent,
         ).toContain('Codex CLI');
+        state.connections.set(ready([
+          connection('first'), connection('second'),
+          { ...connection('openai-codex'), codexHome: { ...chatHome, homeAccount: 'unknown' as const } },
+        ]));
+        await render();
+        expect(codexCount()).toBeUndefined();
+        expect(document.querySelector('[data-testid="connection-used-by-error"] button')).toBeTruthy();
         state.orchestration.set(
           ready({
             detectedClis: [{ cli: 'codex', installed: true }],
@@ -1913,6 +1940,151 @@ describe('ProvidersSettingsComponent', () => {
       element
         .querySelector('[data-testid="connections-count"]')
         ?.textContent?.trim();
+    const apiHome = { ...chatHome, homeAccount: 'apiKey', ptahActivated: true } as const;
+    function codexPair(codexHome: CodexHomeSnapshot, hasKey = true) {
+      state.connections.set(ready([
+        connection('first'),
+        { ...connection('openai-codex'), hasKey: false, codexHome },
+        { ...connection('codex-api'), hasKey, codexHome, keyHint: 'SENTINEL' },
+      ]));
+    }
+    const apiButton = (id: string) =>
+      card('codex-api')?.querySelector<HTMLButtonElement>(`[data-testid="btn-${id}"]`);
+    const apiState = () => card('codex-api')?.querySelector('[data-state]')?.getAttribute('data-state');
+    const pageState = () => fixture.componentInstance as unknown as {
+      drawerConnection(): ProvidersConnection | null;
+      drawerTab(): string;
+    };
+
+    it('excludes system-only use from O1 and opens Credentials without activating', async () => {
+      state.route.set(ready(route));
+      state.orchestration.set(ready({ detectedClis: [{ cli: 'codex', installed: true }], disabledClis: [] }));
+      codexPair(chatHome);
+      const hint = () => card('openai-codex')?.querySelector<HTMLButtonElement>('ptah-sibling-key-hint button');
+      await render();
+      expect(hint()).toBeNull();
+      state.memory.set(ready({ curatorProvider: 'openai-codex' }));
+      await render();
+      expect(hint()?.textContent).toContain(CONNECTION_DISPLAY_NAMES['codex-api']);
+      hint()?.click();
+      await render();
+      expect(pageState().drawerConnection()?.id).toBe('codex-api');
+      expect(pageState().drawerTab()).toBe('credentials');
+      expect(state.activateConnection).not.toHaveBeenCalled();
+      expect(state.connectProvider).not.toHaveBeenCalled();
+      expect(element.textContent).not.toContain('SENTINEL');
+      codexPair(apiHome);
+      await render();
+      expect(hint()).toBeNull();
+    });
+
+    it.each(['activate-key', 'save-key'] as const)('routes %s to Credentials only', async intent => {
+      state.route.set(ready(route));
+      const activate = intent === 'activate-key';
+      codexPair(activate ? chatHome : { ...apiHome, ptahActivated: false }, activate);
+      await render();
+      apiButton(intent)?.click();
+      await render();
+      if (activate) expect(state.refreshConnections).toHaveBeenCalled();
+      expect(pageState().drawerConnection()?.id).toBe('codex-api');
+      expect(pageState().drawerTab()).toBe('credentials');
+      expect(state.activateConnection).not.toHaveBeenCalled();
+      expect(checkRpc).not.toHaveBeenCalled();
+    });
+
+    it('uses only matching host reply evidence and reconciles after a home switch', async () => {
+      const lastCheck = { status: 'verified', reason: null, latencyMs: 1, checkedAt: route.probedAt } as const;
+      state.route.set(ready({ ...route, providers: [
+        { id: 'codex-api', type: 'apiKey', status: 'connected', lastCheck },
+      ] }));
+      codexPair(apiHome);
+      await render();
+      expect(apiState()).toBe('not-checked');
+      checkRpc.mockResolvedValueOnce(new RpcResult(true, { ...lastCheck, codexHome: apiHome }));
+      apiButton('check-connection')?.click();
+      await render();
+      expect(checkRpc).toHaveBeenCalledWith('auth:checkConnection', { providerId: 'codex-api' }, expect.anything());
+      expect(apiState()).toBe('connected');
+      expect(card('codex-api')?.textContent).toContain('API key · pay-as-you-go');
+      state.refresh.mockClear();
+      const next = { ...apiHome, revision: 5 };
+      authHome.set(next);
+      codexPair(next);
+      await render();
+      expect(state.refresh).toHaveBeenCalledTimes(1);
+      expect(apiState()).toBe('not-checked');
+      checkRpc.mockResolvedValueOnce(new RpcResult(true, { ...lastCheck, codexHome: apiHome }));
+      apiButton('check-connection')?.click();
+      await render();
+      expect(apiState()).toBe('not-checked');
+      expect(element.textContent).not.toContain('SENTINEL');
+    });
+
+    it('drops missing proof and never exposes check errors or unmasked hints', async () => {
+      state.route.set(ready(route));
+      codexPair(apiHome);
+      await render();
+      const error = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        checkRpc.mockResolvedValueOnce(new RpcResult(true, { status: 'verified' }))
+          .mockRejectedValueOnce(new Error('SENTINEL'));
+        for (let attempt = 0; attempt < 2; attempt++) {
+          apiButton('check-connection')?.click();
+          await render();
+          expect(apiState()).toBe('not-checked');
+        }
+        expect(checkRpc).toHaveBeenCalledTimes(2);
+        expect(element.textContent).not.toContain('SENTINEL');
+        expect(error).not.toHaveBeenCalled();
+        expect(warn).not.toHaveBeenCalled();
+      } finally {
+        error.mockRestore();
+        warn.mockRestore();
+      }
+    });
+
+    it('shows only the latest matching command and never infers consent time', async () => {
+      state.route.set(ready(route));
+      codexPair(chatHome);
+      const result: CodexCommandResult = {
+        codexHome: chatHome, activation: 'failed', storage: 'saved', logout: 'unchanged', success: true,
+      };
+      outcome.set({ result });
+      await render();
+      expect(apiState()).toBe('activation-failed');
+      outcome.set({ result: { ...result, activation: 'activated', codexHome: apiHome } });
+      codexPair(apiHome);
+      await render();
+      expect(apiState()).toBe('not-checked');
+      codexPair({ ...apiHome, revision: 6, ptahActivated: false, activeAccountConfirmed: true }, false);
+      await render();
+      expect(apiState()).toBe('api-active-confirmed');
+      expect(card('codex-api')?.textContent).not.toContain('SENTINEL');
+    });
+
+    it('re-reads the home on activation failure and unknown status without logging in', async () => {
+      state.route.set(ready(route));
+      codexPair(chatHome);
+      outcome.set({ result: {
+        codexHome: chatHome, activation: 'failed', storage: 'saved', logout: 'unchanged', success: true,
+      } });
+      await render();
+      expect(apiState()).toBe('activation-failed');
+      state.refreshConnections.mockImplementationOnce(async () => {
+        codexPair({ ...chatHome, revision: 5, homeAccount: 'unknown' });
+      });
+      apiButton('retry')?.click();
+      await render();
+      expect(apiState()).toBe('home-unknown');
+      expect(pageState().drawerConnection()).toBeNull();
+      apiButton('retry')?.click();
+      await render();
+      expect(state.refresh).toHaveBeenCalled();
+      expect(checkRpc).not.toHaveBeenCalled();
+      expect(state.performExternalAuth).not.toHaveBeenCalled();
+    });
+
     const hintLink = () =>
       card('antigravity-cli')?.querySelector<HTMLButtonElement>(
         'ptah-sibling-key-hint button',

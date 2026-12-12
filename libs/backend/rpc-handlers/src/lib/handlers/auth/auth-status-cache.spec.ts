@@ -130,6 +130,30 @@ describe('AuthStatusCache Codex transitions', () => {
     await pending;
   });
 
+  it('keeps Codex evidence across generic invalidation without caching it', async () => {
+    const native = {
+      'gemini-api': { status: 'missing' },
+      'codex-api': { status: 'saved' },
+    } as const;
+    const snapshot = jest.fn(async () => {
+      subject.invalidate();
+      return home;
+    });
+    const { subject, probeCodex } = cache([], false, native, { snapshot });
+    probeCodex.mockResolvedValueOnce({
+      codexAuthenticated: true,
+      codexTokenStale: false,
+    });
+    const key = subject.cacheKey({});
+    expect(await subject.compute(key, {})).toMatchObject({
+      codexHome: home,
+      nativeApiKeyStatus: native,
+      codexAuthenticated: true,
+      codexTokenStale: false,
+    });
+    expect(subject.getFresh(key)).toBeUndefined();
+  });
+
   it('discards late positive evidence even after the command has settled', async () => {
     const { subject, probeCodex } = cache(
       [],

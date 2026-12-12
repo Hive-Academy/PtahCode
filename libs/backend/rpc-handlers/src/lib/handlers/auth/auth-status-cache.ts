@@ -88,6 +88,7 @@ export class AuthStatusCache {
    * write nothing if the world moved on.
    */
   private cacheGeneration = 0;
+  private codexGeneration = 0;
   private pendingCodexTransitions = 0;
 
   /** The home service serializes commands. Count queued commands here too so
@@ -95,11 +96,11 @@ export class AuthStatusCache {
   async duringCodexTransition<T>(command: () => Promise<T>): Promise<T> {
     this.pendingCodexTransitions++;
     try {
-      this.invalidate();
+      this.invalidateCodex();
       return await command();
     } finally {
       this.pendingCodexTransitions--;
-      this.invalidate();
+      this.invalidateCodex();
     }
   }
 
@@ -156,6 +157,7 @@ export class AuthStatusCache {
     // Captured BEFORE the first await. Everything this computation writes
     // back is conditional on it still being current when the write happens.
     const generation = this.cacheGeneration;
+    const codexGeneration = this.codexGeneration;
     const pending: Promise<AuthGetAuthStatusResponse> = this.computeAuthStatus(
       safeParams,
       generation,
@@ -164,7 +166,7 @@ export class AuthStatusCache {
         // A late reply can repaint the original caller's card even if we
         // never cache it. Withhold both routes' evidence from that caller.
         if (
-          generation !== this.cacheGeneration ||
+          codexGeneration !== this.codexGeneration ||
           this.pendingCodexTransitions ||
           value.codexHome?.busy ||
           value.codexHome?.reason === 'stale'
@@ -180,6 +182,7 @@ export class AuthStatusCache {
             codexTokenStale: undefined,
           };
         }
+        if (generation !== this.cacheGeneration) return value;
         // Explicit Codex checks must reconcile the home on every request.
         if (isCodexConnectionId(safeParams.providerId)) return value;
         // A payload whose provider-session probe timed out before its first
@@ -229,6 +232,11 @@ export class AuthStatusCache {
     this.deps.probes.forgetSharedProviderSessionProbe?.();
   }
 
+  invalidateCodex(): void {
+    this.codexGeneration++;
+    this.invalidate();
+  }
+
   private staleHome(home: CodexHomeSnapshot): CodexHomeSnapshot {
     return {
       installed: home.installed,
@@ -245,11 +253,11 @@ export class AuthStatusCache {
   async readCodexHome(): Promise<CodexHomeSnapshot | undefined> {
     const { codexHomeAuth } = this.deps;
     if (!codexHomeAuth) return undefined;
-    const generation = this.cacheGeneration;
+    const generation = this.codexGeneration;
     try {
       const home = await codexHomeAuth.snapshot(resolveCodexHome());
       if (
-        generation !== this.cacheGeneration ||
+        generation !== this.codexGeneration ||
         this.pendingCodexTransitions ||
         home.busy ||
         home.reason === 'stale'

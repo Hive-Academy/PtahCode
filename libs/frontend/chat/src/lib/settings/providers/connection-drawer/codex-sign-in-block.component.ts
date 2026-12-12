@@ -177,6 +177,7 @@ export class CodexSignInBlockComponent {
       curatorProvider: memory.status === 'ready' ? memory.data?.curatorProvider ?? '' : null,
       enhancementProvider: enhancement.status === 'ready' ? enhancement.data?.provider ?? '' : null,
       cliAgents: agents.status === 'ready' ? agents.data : null,
+      codexHome: this.service.home(),
       systemClis: clis.status === 'ready' ? clis.data : null,
     });
     const labels = (usage.byProvider['codex-api'] ?? []).map(user => user.label);

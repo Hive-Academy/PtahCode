@@ -18,6 +18,8 @@ import {
 } from '@angular/core';
 import {
   API_SPEND_UNAVAILABLE,
+  AuthStateService,
+  ClaudeRpcService,
   ClaudeAmbientStatusService,
   credentialLabels,
   injectWallClock,
@@ -48,7 +50,9 @@ import { ProviderConnectionCardComponent } from './provider-connection-card.comp
 import {
   applyRecordedCheck,
   resolveConnectionState,
+  resolveCodexApiCardState,
   resolveGeminiApiCardState,
+  type CodexApiCardInput,
   siblingKeyHint,
   type NativeCardState,
   type ProviderConnectionCardStatus,
@@ -543,13 +547,10 @@ function apiUsageRows(
                     (connection.custom ? 'Custom' : null)
                   "
                   [nativeState]="
-                    connection.id === 'gemini-api' ? geminiApiState() : null
+                    connection.id === 'gemini-api' ? geminiApiState() :
+                      connection.id === 'codex-api' ? codexApiState() : null
                   "
-                  [siblingKeyHint]="
-                    connection.id === 'antigravity-cli'
-                      ? antigravityKeyHint()
-                      : null
-                  "
+                  [siblingKeyHint]="keyHintFor(connection.id)"
                   (siblingHintRequested)="openDrawer($event, 'credentials')"
                   [status]="connectionStatus(connection)"
                   [isActive]="activeId() === connection.id"
@@ -570,8 +571,10 @@ function apiUsageRows(
                   (keyRetryRequested)="state.refreshConnections()"
                   (detailsRequested)="openDrawer(connection.id)"
                   (setupRequested)="openWizard(connection.id)"
-                  (addKeyRequested)="openWizard(connection.id)"
-                  (replaceKeyRequested)="openWizard(connection.id)"
+                  (addKeyRequested)="editKey(connection.id)"
+                  (replaceKeyRequested)="editKey(connection.id)"
+                  (activateKeyRequested)="openCodexKey()"
+                  (saveKeyRequested)="openDrawer(connection.id, 'credentials')"
                   (signInRequested)="externalAction(connection.id, 'sign-in')"
                   (retryRequested)="checkFromCard(connection.id)"
                   (checkAgainRequested)="checkAgain(connection.id)"
@@ -724,6 +727,9 @@ function apiUsageRows(
             [connection]="connection"
             [status]="drawerStatus(connection)"
             [lastCheck]="lastCheckOf(connection.id)"
+            [codexCheck]="
+              connection.id === 'codex-api' ? codexCheck() : undefined
+            "
             [positiveProbeEvidence]="hasProbeEvidence(connection.id)"
             [isActive]="activeId() === connection.id"
             [isDriver]="knownDriverId() === connection.id"
@@ -749,9 +755,7 @@ function apiUsageRows(
             [accountsAvailable]="accountsAvailable"
             [initialTab]="drawerTab()"
             (closed)="closeDrawer()"
-            (checkConnectionRequested)="
-              state.checkProviderConnection(connection.id)
-            "
+            (checkConnectionRequested)="checkProvider(connection.id)"
             (retryUsageRequested)="state.refresh()"
             (setupRequested)="setupFromDrawer($event)"
             (replaceKeyRequested)="replaceKey($event)"
@@ -760,9 +764,7 @@ function apiUsageRows(
               drawerExternalAction(connection.id, $event)
             "
             (keyRetryRequested)="state.refreshConnections()"
-            [siblingKeyHint]="
-              connection.id === 'antigravity-cli' ? antigravityKeyHint() : null
-            "
+            [siblingKeyHint]="keyHintFor(connection.id)"
             (openSiblingRequested)="openSibling($event)"
           />
         </div>
@@ -856,6 +858,9 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
         .data?.some((connection) => connection.id === 'openai-codex') ?? false,
   );
   protected readonly state = inject(ProvidersSettingsStateService);
+  private readonly authState = inject(AuthStateService);
+  private readonly rpc = inject(ClaudeRpcService);
+  protected readonly codexCheck = signal<CodexApiCardInput['check']>(undefined);
   /** Accounts is Electron only (D34): elsewhere the drawer tab is absent and the account reads never run. */
   protected readonly accountsAvailable = inject(VSCodeService).isElectron;
   private readonly accounts = this.accountsAvailable
@@ -1102,6 +1107,7 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
     return new Set(
       this.connections()
         .filter((entry) => {
+          if (entry.id === 'codex-api') return this.codexApiState()?.picker.available === true;
           const status = applyRecordedCheck(
             resolveConnectionState(
               this.connectionStatus(entry),
@@ -1220,7 +1226,7 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
           ? (enhancement.data?.provider ?? '')
           : null,
       cliAgents: agents.status === 'ready' ? agents.data : null,
-      // The Codex CLI's detection and on/off state (`agent:getConfig`); "Codex CLI" counts under OpenAI Codex.
+      codexHome: this.codexHome(),
       systemClis: clis.status === 'ready' ? clis.data : null,
     });
   });
@@ -1265,62 +1271,79 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   protected hasConnection(id: string): boolean {
     return !!this.state.connections().data?.some((entry) => entry.id === id);
   }
-  /** Ages the Gemini API card's last-check text and dates the usage rows. */
+  /** Ages each native API card's last-check text and dates the usage rows. */
   private readonly now = injectWallClock('coarse', () =>
     this.connections().some(
       (entry) => entry.id === 'gemini-api' || entry.id === 'codex-api',
     ),
   );
-  /** The same mapping the drawer Overview uses (`geminiApiCardInput`), so both agree. */
-  protected readonly geminiApiState = computed<NativeCardState | null>(() => {
-    const current = this.connections().find(
-      (entry) => entry.id === 'gemini-api',
-    );
+  private readonly codexHome = computed(() => {
+    const connections = this.state.connections();
+    return connections.status === 'ready'
+      ? connections.data?.find(entry => entry.codexHome)?.codexHome
+      : undefined;
+  });
+  protected readonly geminiApiState = computed(() => this.apiState('gemini-api'));
+  protected readonly codexApiState = computed(() => this.apiState('codex-api'));
+
+  private apiState(id: 'gemini-api' | 'codex-api'): NativeCardState | null {
+    const current = this.connections().find(entry => entry.id === id);
     if (!current) return null;
     const usage = this.usage();
-    return resolveGeminiApiCardState(
-      geminiApiCardInput(current, {
-        statusReadFailed: this.state.connections().status === 'error',
-        lastCheck: this.lastCheckOf(current.id),
-        checking:
-          this.state.route().status === 'loading' ||
-          this.drawerCheckRunning(current.id),
-        isDriver: this.knownDriverId() === current.id,
-        usedByCount:
-          usage.complete && !this.usageError()
-            ? (usage.byProvider[current.id]?.length ?? 0)
-            : null,
-        now: this.now(),
-      }),
-    );
-  });
-  /** D-14: the card and the drawer alert of Antigravity bind this one value. */
-  protected readonly antigravityKeyHint = computed<SiblingKeyHint | null>(() => {
+    const input = geminiApiCardInput(current, {
+      statusReadFailed: this.state.connections().status === 'error',
+      lastCheck: this.lastCheckOf(current.id),
+      checking:
+        this.state.route().status === 'loading' ||
+        this.drawerCheckRunning(current.id),
+      isDriver: this.knownDriverId() === current.id,
+      usedByCount:
+        usage.complete && !this.usageError()
+          ? (usage.byProvider[current.id]?.length ?? 0)
+          : null,
+      now: this.now(),
+    });
+    if (id === 'gemini-api') return resolveGeminiApiCardState(input);
+    return resolveCodexApiCardState({
+      ...input,
+      codexHome: current.codexHome,
+      check: this.codexCheck(),
+      command: this.authState.codexCommandOutcome()?.result,
+    });
+  }
+
+  /** D-14: the card and drawer share the same selection and sibling evidence. */
+  protected keyHintFor(id: string): SiblingKeyHint | null {
+    if (id !== 'antigravity-cli' && id !== 'openai-codex') return null;
+    const siblingId = id === 'openai-codex' ? 'codex-api' : 'gemini-api';
     const connections = this.state.connections();
     const setup = this.state.setupModel();
     if (connections.status !== 'ready' || this.usageError()) return null;
     return siblingKeyHint({
-      connectionId: 'antigravity-cli',
-      sibling:
-        connections.data?.find((entry) => entry.id === 'gemini-api') ?? null,
+      connectionId: id,
+      sibling: connections.data?.find(entry => entry.id === siblingId) ?? null,
       usedBy: siblingHintConsumers(
         this.usage(),
-        'antigravity-cli',
+        id,
         setup.status === 'ready'
           ? (setup.data?.committed?.provider ?? '')
           : null,
       ),
     });
-  });
-  protected readonly usageError = computed(() =>
-    [
+  }
+  protected readonly usageError = computed(() => {
+    const sources = [
       this.state.route(),
       this.state.memory(),
       this.state.enhancement(),
       this.state.cliAgents(),
       this.state.orchestration(),
-    ].some((section) => section.status === 'error'),
-  );
+    ];
+    // Once reads settle, unresolved system ownership needs Retry instead of a perpetual spinner.
+    return sources.some(section => section.status === 'error') ||
+      (!this.usage().complete && sources.every(section => section.status === 'ready') &&
+        this.state.connections().status !== 'loading');
+  });
   /** The Main Agent region's reads other than the route (whose error and Retry live in the Main Agent node). */
   private readonly mainReads = computed(() => [
     {
@@ -1381,6 +1404,16 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   }
 
   constructor() {
+    // The drawer and ChatGPT sign-in reconcile through the shared auth reader.
+    let previous = this.authState.codexHome();
+    effect(() => {
+      const home = this.authState.codexHome();
+      if (home?.revision === previous?.revision && home?.busy === previous?.busy &&
+          home?.homeAccount === previous?.homeAccount && home?.reason === previous?.reason &&
+          home?.installed === previous?.installed) return;
+      previous = home;
+      untracked(() => void this.state.refresh());
+    });
     effect(() => {
       const route = this.state.route();
       if (route.status === 'ready')
@@ -1575,9 +1608,9 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
       void this.state.checkConnection();
       return;
     }
-    if (this.saving() || this.state.connectionCheck()?.status === 'checking')
+    if (this.saving() || this.codexCheck()?.checking || this.state.connectionCheck()?.status === 'checking')
       return;
-    void this.state.checkProviderConnection(id);
+    void this.checkProvider(id);
     afterNextRender(
       () =>
         this.element.nativeElement
@@ -1588,12 +1621,42 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
       { injector: this.injector },
     );
   }
+  protected async checkProvider(id: string): Promise<void> {
+    if (id !== 'codex-api') return this.state.checkProviderConnection(id);
+    const home = this.codexHome();
+    if (this.codexCheck()?.checking || home?.busy) return;
+    const state = this.codexApiState()?.state;
+    if (state === 'activation-failed') return this.openCodexKey();
+    if (state === 'key-unreadable' || home?.homeAccount !== 'apiKey' || home.reason ||
+        !(home.ptahActivated || home.activeAccountConfirmed)) return this.state.refresh();
+
+    // The recorded route check omits the revision. Only the RPC reply proves what was checked.
+    const scope = this.state.reviewContext()?.scopeKey;
+    this.codexCheck.set({ revision: home.revision, checking: true, lastCheck: null });
+    let record: ConnectionCheckRecord | undefined;
+    try {
+      const reply = await this.rpc.call('auth:checkConnection', { providerId: id }, { timeout: 35000 });
+      if (reply.isSuccess()) record = reply.data;
+    } catch {
+      // Never surface host error text.
+    }
+    this.codexCheck.set(record?.codexHome && this.state.reviewContext()?.scopeKey === scope
+      ? { revision: record.codexHome.revision, checking: false, lastCheck: record }
+      : undefined);
+    await this.state.refresh();
+  }
+
   protected drawerCheckRunning(id: string): boolean {
+    if (id === 'codex-api') return !!this.codexCheck()?.checking;
     const check = this.state.connectionCheck();
     return check?.providerId === id && check.status === 'checking';
   }
   /** The connection's last recorded check, from the route read (`auth:getEffectiveRoute` `providers[].lastCheck`). */
   protected lastCheckOf(id: string): ConnectionCheckRecord | null {
+    if (id === 'codex-api') {
+      const check = this.codexCheck();
+      return check && check.revision === this.codexHome()?.revision ? check.lastCheck : null;
+    }
     return (
       this.state.route().data?.providers.find((provider) => provider.id === id)
         ?.lastCheck ?? null
@@ -1640,9 +1703,24 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
     this.openDrawer(providerId, 'credentials');
     this.drawerOpener = opener;
   }
+  protected editKey(id: string): void {
+    if (id === 'codex-api') this.openDrawer(id, 'credentials');
+    else this.openWizard(id);
+  }
+
+  protected async openCodexKey(): Promise<void> {
+    const session = this.drawerSession;
+    await this.state.refreshConnections();
+    const home = this.codexHome();
+    if (session === this.drawerSession && home?.installed && !home.busy &&
+        home.homeAccount !== 'unknown' && !home.reason)
+      this.openDrawer('codex-api', 'credentials');
+  }
+
   /** The native API connection has no external sign-in check: re-read it (runtime and key status). */
   protected checkAgain(providerId: string): void {
-    if (providerId === 'gemini-api') void this.state.refreshConnections();
+    if (providerId === 'codex-api') void this.state.refresh();
+    else if (providerId === 'gemini-api') void this.state.refreshConnections();
     else this.externalAction(providerId, 'cli-check');
   }
   /**

@@ -255,6 +255,26 @@ describe('Codex payer admission', () => {
     expect(await owner.admit(other, 'codex-api')).toBe(false);
   });
 
+  it('refuses a second preflighted login without waiting for the first', async () => {
+    const { owner, create } = setup();
+    const peer = create();
+    const first = await owner.snapshot(home);
+    const second = await peer.snapshot(home);
+    let finish!: (ok: boolean) => void;
+    const pending = new Promise<boolean>((resolve) => { finish = resolve; });
+    const login = owner.transition(home, first.revision, 'chatgpt', () => pending);
+    const restart = jest.fn(async () => true);
+    try {
+      expect(await peer.transition(home, second.revision, 'chatgpt', restart)).toBe(false);
+      expect(await peer.snapshot(home)).toMatchObject({ busy: true, revision: first.revision });
+      expect(restart).not.toHaveBeenCalled();
+    } finally {
+      finish(false);
+      await login;
+    }
+    expect((await peer.snapshot(home)).busy).toBe(false);
+  });
+
   it('blocks both routes across windows through terminal cancellation', async () => {
     const { owner, create } = setup();
     const peer = create();

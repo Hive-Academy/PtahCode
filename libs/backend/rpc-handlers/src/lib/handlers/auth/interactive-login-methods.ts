@@ -26,6 +26,9 @@ import { asAuthCommandRunner } from '../auth-command-runner';
 import { CodexLoginParamsSchema } from '../provider-account-rpc.schema';
 import { CODEX_PROVIDER_ID } from './auth-provider-ids';
 
+// CodexLoginService's ten-minute CLI timeout plus time for process cleanup.
+const LOGIN_DEADLINE_MS = 10 * 60_000 + 30_000;
+
 export interface InteractiveLoginMethodsDeps {
   readonly logger: Logger;
   readonly rpcHandler: RpcHandler;
@@ -93,6 +96,8 @@ export class InteractiveLoginMethods {
       let started = false;
       const perform = async () => {
         started = true;
+        let closed = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           const login = this.deps.codexLogin;
           if (!login) return await this.runCommand();
@@ -100,7 +105,13 @@ export class InteractiveLoginMethods {
           const done = new Promise<CodexLoginState>((resolve) => {
             finish = resolve;
           });
+          // Only a newly created attempt emits to this observer. Reused
+          // attempts return their state to start() without attaching it.
+          let attemptId: string | undefined;
           const observe = (state: CodexLoginState) => {
+            if (closed || terminal) return;
+            attemptId ??= state.attemptId;
+            if (state.attemptId !== attemptId) return;
             if (
               state.status === 'succeeded' ||
               state.status === 'cancelled' ||
@@ -110,13 +121,28 @@ export class InteractiveLoginMethods {
               finish(terminal);
             } else this.broadcast(this.safeState(state));
           };
-          const state = await login.start(
+          const mode = parsed.data.mode ?? 'browser';
+          const deadline = new Promise<undefined>((resolve) => {
+            timer = setTimeout(() => {
+              if (attemptId && !terminal)
+                observe({ attemptId, mode, status: 'failed', errorCode: 'timeout' });
+              resolve(undefined);
+            }, LOGIN_DEADLINE_MS);
+            timer.unref();
+          });
+          const start = login.start(
             {
-              mode: parsed.data.mode ?? 'browser',
+              mode,
               restart: parsed.data.restart ?? false,
             },
             observe,
           );
+          const state = await Promise.race([start, deadline]);
+          if (!state) return false;
+          if (!attemptId || state.attemptId !== attemptId) {
+            terminal = undefined;
+            return false;
+          }
           if (!terminal) {
             if (
               state.status === 'starting' ||
@@ -126,7 +152,8 @@ export class InteractiveLoginMethods {
               publish({ success: true, state: this.safeState(state) });
             else observe(state);
           }
-          return (await done).status === 'succeeded';
+          const result = await Promise.race([done, deadline]);
+          return result?.status === 'succeeded';
         } catch {
           this.deps.sentryService.captureException(
             new Error('Codex sign-in failed'),
@@ -135,6 +162,9 @@ export class InteractiveLoginMethods {
             },
           );
           return false;
+        } finally {
+          closed = true;
+          clearTimeout(timer);
         }
       };
       const settled = this.deps.statusCache
@@ -147,7 +177,7 @@ export class InteractiveLoginMethods {
           if (!started)
             return {
               success: false,
-              reason: 'confirmation-required',
+              reason: codexHome?.busy ? 'busy' : 'confirmation-required',
               codexHome,
             };
           if (success) this.refresh();

@@ -1,3 +1,4 @@
+import { groupProviderAccounts } from '../provider-account-card/provider-account-grouping.model';
 import type {
   ApiLaneSpend,
   LaneSpendPeriod,
@@ -416,7 +417,7 @@ describe('provider-limit-card.view-model', () => {
 
     it.each([
       ['gemini-api', 'Antigravity (API)'],
-      ['codex-api', 'Codex (API)'],
+      ['codex-api', 'Codex (API) · API key · pay-as-you-go'],
     ])('shows only Ptah spend for %s and links to its settings', (providerId, title) => {
       const sentinel = 'SENTINEL_PRIVATE_LABEL';
       const snapshot = owner([win()], {
@@ -454,13 +455,34 @@ describe('provider-limit-card.view-model', () => {
 
     it('keeps same-home Codex API discovery separate from the ChatGPT plan', () => {
       const home = { ...apiOwner, providerId: 'openai-codex', label: 'OpenAI Codex' };
-      const cli = card(owner([win()], { owner: home }), true).vm;
-      const api = card(owner([], { owner: home, apiKeyUsage: spend() })).vm;
+      const plan = owner([win()], { owner: home });
+      const spendOnly = owner([], { owner: home, apiKeyUsage: spend() });
+      const views = (active: string) => {
+        const groups = groupProviderAccounts([plan, spendOnly, plan], active, NOW, TIME);
+        return [...groups.selected, ...groups.other, ...groups.withoutReadings]
+          .map(record => card(record.owner, record.isSelectedProvider).vm);
+      };
+      const [cli, api] = views('openai-codex');
+      for (const id of ['openai-codex', 'codex-api']) {
+        const cards = views(id);
+        expect(cards).toHaveLength(2);
+        expect(cards.filter(vm => vm.selected).map(vm => vm.providerId)).toEqual([id]);
+      }
       expect(cli.id).not.toBe(api.id);
       expect(cli.pools.length).toBeGreaterThan(0);
       expect(cli.usageOnly).toBeNull();
       expect(api.providerId).toBe('codex-api');
       expect(api.action?.providerId).toBe('codex-api');
+    });
+
+    it('keeps the home total on the selected API card even when usage is unavailable', () => {
+      const home = { ...apiOwner, providerId: 'openai-codex' };
+      const cli = card(owner([win()], { owner: home, status: 'stale' })).vm;
+      const api = card(owner([], { owner: { ...home, providerId: 'codex-api' } }), true).vm;
+      expect([cli.selected, api.selected]).toEqual([false, true]);
+      expect(api.notice).toBe('Codex home total, all keys. Not split by key.');
+      expect(api.usageOnly?.summary).toBe('API key · usage unavailable');
+      expect(api.action).toMatchObject({ kind: 'retry', providerId: 'codex-api' });
     });
 
     it('distinguishes empty, unpriced, partial and unreadable Gemini records', () => {

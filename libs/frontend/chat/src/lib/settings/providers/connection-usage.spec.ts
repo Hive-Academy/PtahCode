@@ -4,7 +4,12 @@ import {
   type ConnectionUsageSources,
 } from './connection-usage';
 
+const home = {
+  homeAccount: 'chatgpt', installed: true, busy: false, revision: 1,
+  ptahActivated: false, activeAccountConfirmed: false,
+} as const;
 const loaded: ConnectionUsageSources = {
+  codexHome: home,
   mainProviderId: 'anthropic',
   curatorProvider: '',
   enhancementProvider: 'z-ai',
@@ -28,6 +33,26 @@ describe('connection usage', () => {
     ]);
     expect(result.byProvider['openai-codex'].map((entry) => entry.label)).toEqual(['Codex CLI']);
   });
+
+  it('moves only the system lane, including an API home needing repair', () => {
+    const result = connectionUsage({
+      ...loaded, mainProviderId: 'openai-codex', enhancementProvider: 'codex-api',
+      codexHome: { ...home, homeAccount: 'apiKey' },
+    });
+    expect(result.complete).toBe(true);
+    expect(result.byProvider['openai-codex'].map(user => user.id)).toEqual(['main-agent', 'memory-curator']);
+    expect(result.byProvider['codex-api'].map(user => user.id)).toEqual(['enhancement', 'codex-cli']);
+  });
+
+  it.each([undefined, { homeAccount: 'unknown' }, { homeAccount: 'signedOut' },
+    { busy: true }, { reason: 'stale' }, { installed: false }] as const)(
+    'keeps attribution incomplete without a confirmed account (%j)', patch => {
+      const result = connectionUsage({ ...loaded, codexHome: patch && { ...home, ...patch } });
+      expect(result.complete).toBe(false);
+      expect(result.byProvider['openai-codex']).toBeUndefined();
+      expect(result.byProvider['codex-api']).toBeUndefined();
+    },
+  );
 
   it('attributes an inherited enhancement assignment to the main provider', () => {
     const result = connectionUsage({ ...loaded, enhancementProvider: '' });
@@ -61,6 +86,7 @@ describe('connection usage', () => {
   it('does not count a disabled Codex CLI or unassigned Ptah CLI agent', () => {
     const result = connectionUsage({
       ...loaded,
+      codexHome: undefined,
       cliAgents: [{ id: 'one', name: 'One', providerId: ' ' }],
       systemClis: {
         detectedClis: [{ cli: 'codex', installed: true }],
@@ -68,6 +94,7 @@ describe('connection usage', () => {
       },
     });
     expect(result.byProvider['openai-codex']).toBeUndefined();
+    expect(result.complete).toBe(true);
     expect(result.byProvider['z-ai'].map((entry) => entry.id)).toEqual(['enhancement']);
   });
   it('keeps readable connection usage when CLI summaries are not an array', () => {

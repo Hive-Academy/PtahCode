@@ -413,11 +413,35 @@ describe('CredentialsTabComponent', () => {
     expect(query('credentials-codex-copy')?.textContent).toContain('Codex CLI sign-in has expired');
     // The block is mounted; in its idle compact state it renders no bordered body.
     expect(element.querySelector('ptah-codex-sign-in-block')).not.toBeNull();
-    expect(query('codex-api-key-stub')).not.toBeNull();
+    expect(query('codex-api-key-stub')).toBeNull();
+    const open = jest.fn();
+    fixture.componentInstance.openSiblingRequested.subscribe(open);
+    element.querySelector<HTMLButtonElement>('ptah-sibling-key-hint button')?.click();
+    expect(open).toHaveBeenCalledWith('codex-api');
     query('credentials-open-login')?.click();
     expect(action).toHaveBeenCalledWith('sign-in');
     render({ connection: connection({ id: 'openai-codex', name: 'Codex (subscription)', authMode: 'oauth', hasKey: false, tokenStale: false }) });
     expect(query('credentials-codex-copy')?.textContent).toContain('reads the Codex CLI sign-in');
+  });
+
+  it('mounts only the native editor on codex-api and links to subscription behavior', () => {
+    const open = jest.fn();
+    fixture.componentInstance.openSiblingRequested.subscribe(open);
+    render({ connection: connection({ id: 'codex-api', authMode: 'apiKey' }), kind: 'api-key' });
+    expect(query('codex-api-key-stub')).not.toBeNull();
+    expect(query('credentials-codex')).toBeNull();
+    expect(query('codex-agent-behavior-placeholder')).toBeNull();
+    expect(element.querySelector('input, ptah-codex-sign-in-block')).toBeNull();
+    query('credentials-open-subscription')?.click();
+    expect(open).toHaveBeenCalledWith('openai-codex');
+  });
+
+  it.each(['apiKey', 'signedOut', 'unknown'] as const)('does not claim ChatGPT sign-in on a %s home', homeAccount => {
+    const codexHome = { homeAccount, installed: true, ptahActivated: false, activeAccountConfirmed: false, revision: 1, busy: false };
+    render({ connection: connection({ id: 'openai-codex', codexHome, authMode: 'oauth' }), kind: 'oauth', showingSiblingHint: true });
+    expect(query('credentials-codex')?.querySelector('[role=alert]')).not.toBeNull();
+    expect(element.textContent).not.toContain('Signed in with ChatGPT');
+    expect(element.querySelector('ptah-sibling-key-hint, ptah-codex-api-key-block')).toBeNull();
   });
 
   it('offers deferred Agent behavior after sign-in even while Codex is signed out', async () => {
@@ -504,7 +528,7 @@ describe('CredentialsTabComponent', () => {
     it('while the sign-in starts, the button is disabled', () => {
       render({ connection: codex, kind: 'oauth', externalAuth: { status: 'loading', message: null } });
       expect(isDisabledControl(query<HTMLButtonElement>('credentials-open-login'))).toBe(true);
-      expect(query('credentials-open-login')?.textContent?.trim()).toBe('Sign in with Codex');
+      expect(query('credentials-open-login')?.textContent?.trim()).toBe('Sign in with ChatGPT');
       expect(query('credentials-external-busy')?.getAttribute('role')).toBe('status');
     });
 

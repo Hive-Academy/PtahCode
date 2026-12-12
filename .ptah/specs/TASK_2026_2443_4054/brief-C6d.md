@@ -57,3 +57,7 @@ npx eslint libs/frontend/chat/src/lib/settings/providers/connection-drawer/codex
 ## Coordinator note (C-W9 result, C6c)
 
 Use C6c's pure model `libs/frontend/chat/src/lib/settings/providers/codex-connection-confirmation.ts` (read-only): `codexConnectionConfirmation(action, context)` returns null (unavailable), a null prompt (dispatch directly) or a `CodexConfirmation` to show; call `confirmedCodexCommand(action, freshContext, pending)` right before dispatch (null = re-read and reselect), strip the local `action` field, and send `expectedRevision` plus `confirmation` from it. Actions for this block: `save`, `save-only` (ChatGPT home only), `activate`, `delete`. Progress/outcome copy: `CODEX_ACTIVATING`, `codexCommandMessage`. Context = `{ home: codexHome, slot, apiConsumers, subscriptionConsumers }`. `codexHome` comes from `auth:getAuthStatus` and `auth:checkConnection` (C3d, D-77); fail closed ("Check again") when absent.
+
+## Coordinator note 2 (C-W9 result)
+
+`AuthStateService.codexHome()` and `codexKey()` (C6e) hold the latest snapshot and the `codex-api` slot status from auth:getAuthStatus. `CodexSignInService` handles only ChatGPT login; your block dispatches save/activate/delete through the confirmed RPCs from C3a/C3c with `expectedRevision` from the snapshot, then refreshes auth status.

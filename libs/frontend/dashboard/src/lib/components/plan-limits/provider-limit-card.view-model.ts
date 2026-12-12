@@ -471,7 +471,9 @@ function apiSpendCard(
   const vm: PlanLimitCardVm = {
     id: tile.key,
     providerId,
-    title: tile.titleName,
+    title: providerId === 'codex-api'
+      ? `${tile.titleName} · API key · pay-as-you-go`
+      : tile.titleName,
     accountLine: null,
     accountChip: null,
     selected,

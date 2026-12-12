@@ -1961,7 +1961,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:272,279
 
-## Batch C6d: C-VIEW — PENDING
+## Batch C6d: C-VIEW — COMPLETE (codex 0903bc1f, C-W10)
 
 - Goal: Codex key editor moves to the `codex-api` drawer with confirmations.
 - Shape: logic
@@ -1985,7 +1985,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Codex | Phase review: code-logic + visual
 - Brief: `brief-C6d.md` | Required Skills: angular-developer
 
-### Task C6d.1 — PENDING
+### Task C6d.1 — COMPLETE
 
 - Plan reference: implementation-plan.md:279
 
@@ -2019,7 +2019,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:280,293
 
-## Batch C6f: C-VIEW — PENDING
+## Batch C6f: C-VIEW — COMPLETE (codex d3aaeca2, C-W10)
 
 - Goal: Consumers and dashboard for the Codex pair: system lane counted once under the confirmed id; O1 hint; Codex API usage-only title.
 - Shape: logic
@@ -2045,7 +2045,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Codex | Phase review: code-logic + visual
 - Brief: `brief-C6f.md` | Required Skills: angular-developer
 
-### Task C6f.1 — PENDING
+### Task C6f.1 — COMPLETE
 
 - Plan reference: implementation-plan.md:280,281,293
 

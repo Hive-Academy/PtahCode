@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
 import {
-  credentialLabels, injectWallClock, ProvidersSettingsStateService,
+  AuthStateService, credentialLabels, injectWallClock, ProvidersSettingsStateService,
   type ProvidersConnection, type ProvidersConnectionDraft,
 } from '@ptah-extension/core';
 import {
@@ -23,7 +23,7 @@ import { AccountsTabComponent } from './accounts/accounts-tab.component';
 // The card uses the same avatar, so a connection looks the same on the card and in its drawer.
 import {
   connectionAvatarTone, connectionInitials, KEY_UNREADABLE_TEXT, resolveGeminiApiCardState,
-  type NativeCardState, type SiblingKeyHint,
+  resolveCodexApiCardState, type CodexApiCardInput, type NativeCardState, type SiblingKeyHint,
 } from './provider-connection-card.state';
 import { SiblingKeyHintComponent } from './sibling-key-hint.component';
 
@@ -217,10 +217,13 @@ export class ConnectionDetailDrawerComponent {
   readonly setupRequested = output<string>();
   /** D-14 hint of this CLI connection, the value its card binds (`siblingKeyHint()`); `null` hides the alert. */
   readonly siblingKeyHint = input<SiblingKeyHint | null>(null);
+  /** Only the parent knows the home revision captured when a Codex check began. */
+  readonly codexCheck = input<CodexApiCardInput['check']>();
   /** Open the named sibling connection on Credentials (the parent switches the drawer). No mutation. */
   readonly openSiblingRequested = output<string>();
 
   private readonly state = inject(ProvidersSettingsStateService);
+  private readonly auth = inject(AuthStateService);
 
   protected readonly activeTab = signal<string | null>('overview');
   protected readonly kind = computed<ConnectionKind>(() => {
@@ -263,18 +266,26 @@ export class ConnectionDetailDrawerComponent {
     return label ? { id: siblingId, label } : null;
   });
   /** Ages the last-check text of a native state while the drawer shows one. */
-  private readonly now = injectWallClock('coarse', () => this.connection()?.id === 'gemini-api');
+  private readonly now = injectWallClock('coarse', () => isNativeApiProviderId(this.connection()?.id));
   protected readonly nativeState = computed<NativeCardState | null>(() => {
     const current = this.connection();
-    if (current?.id !== 'gemini-api') return null;
-    return resolveGeminiApiCardState(geminiApiCardInput(current, {
+    if (!current || !isNativeApiProviderId(current.id)) return null;
+    const input = geminiApiCardInput(current, {
       statusReadFailed: this.state.connections().status === 'error',
       lastCheck: this.lastCheck(),
       checking: this.checking(),
       isDriver: this.isDriver(),
       usedByCount: this.usageComplete() && !this.usageError() ? this.usedBy().length : null,
       now: this.now(),
-    }));
+    });
+    if (current.id === 'gemini-api') return resolveGeminiApiCardState(input);
+    // Keep the home and slot from the same settings read as the card.
+    return resolveCodexApiCardState({
+      ...input,
+      codexHome: current.codexHome,
+      check: this.codexCheck(),
+      command: this.auth.codexCommandOutcome()?.result,
+    });
   });
   /** Overview "Authentication mode" value: a custom endpoint names its key when it stores one. */
   protected readonly authModeRowLabel = computed(() =>

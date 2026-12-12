@@ -45,7 +45,9 @@ describe('CodexSignInBlockComponent', () => {
       providers: [
         { provide: ProvidersSettingsStateService, useValue: {
           route: () => ({ status: 'ready', data: { driverProviderId: 'codex-api' } }),
-          memory: () => ({}), enhancement: () => ({}), cliAgents: () => ({}), orchestration: () => ({}),
+          memory: () => ({}), enhancement: () => ({}), cliAgents: () => ({}), orchestration: () => ({
+            status: 'ready', data: { detectedClis: [{ cli: 'codex', installed: true }], disabledClis: [] },
+          }),
         } },
         { provide: CodexSignInService, useValue: {
           home: () => pendingSwitch()?.home, key: () => pendingSwitch()?.key,
@@ -64,6 +66,7 @@ describe('CodexSignInBlockComponent', () => {
     expect(element.textContent).toContain(CONNECTION_DISPLAY_NAMES['codex-api']);
     expect(element.textContent).toContain('•••• 0000');
     expect(element.textContent).toContain('Affected now: Main agent');
+    expect(element.textContent).toContain('Codex CLI');
     button('Cancel')?.click();
     fixture.detectChanges();
     expect(confirmSwitch).not.toHaveBeenCalled();
@@ -73,6 +76,7 @@ describe('CodexSignInBlockComponent', () => {
     pendingSwitch.set({ ...request, home: { ...request.home, homeAccount: 'unknown', ptahActivated: false } });
     fixture.detectChanges();
     expect(element.textContent).toContain('replaces whatever account');
+    expect(element.textContent).not.toContain('Codex CLI');
     expect(element.textContent).not.toContain('saved key');
     button('Continue to ChatGPT sign-in')?.click();
     expect(confirmSwitch).toHaveBeenCalledWith(pendingSwitch(), { expectedRevision: 45, confirmation: 'B' });

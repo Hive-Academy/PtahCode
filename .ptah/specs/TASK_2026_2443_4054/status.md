@@ -42,3 +42,11 @@ known no_proxy case; lint,typecheck exit 0. Next: C-W8 (C5a || C5d || C6a).
 
 #1732 C-W8 committed as eb80040f32 (C5a, C5d, C6a incl. #1771 D4, D-76). Checks: lint,typecheck 6
 projects exit 0; --related 6 projects exit 0; typecheck-templates exit 0. Next: C-W9 (C6b || C6c || C6e).
+
+## 2026-12-13 C-W9 (parent report path refuses this session: unattributed-caller)
+
+#1732 C-W9 committed as 2047fd705f (C6b, C6c, C6e and coordinator follow-up C3d, D-77). C3d closed
+the gap C6e/C6b found: the host now publishes `codexHome` on auth:getAuthStatus and on the
+auth:checkConnection reply. Coordinator fix: restored the ChatGPT token freshness check in C3d's
+connection check. Checks: lint,typecheck 4 projects exit 0; --related 4 projects exit 0;
+typecheck-templates exit 0. Next: C-W10 (C6d || C6f).

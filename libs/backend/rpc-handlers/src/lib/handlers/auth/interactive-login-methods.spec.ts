@@ -98,6 +98,60 @@ function setup(homeAccount: CodexHomeSnapshot['homeAccount'], runner = false) {
 }
 
 describe('ChatGPT login consent', () => {
+  it('reports the fresh busy snapshot when another login wins after preflight', async () => {
+    const h = setup('signedOut');
+    const busy = {
+      ...(await h.snapshot()),
+      homeAccount: 'unknown',
+      busy: true,
+      revision: 5,
+      reason: 'stale',
+    } as const;
+    h.transition.mockImplementationOnce(async () => {
+      h.snapshot.mockResolvedValueOnce(busy);
+      return false;
+    });
+    expect(await h.call({ expectedRevision: 4 })).toEqual({
+      success: false,
+      reason: 'busy',
+      codexHome: busy,
+    });
+    expect(h.login.start).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('rejects a foreign start result (callback attached %s)', async (attached) => {
+    const h = setup('signedOut');
+    h.login.start.mockImplementationOnce(async (_, observe) => {
+      if (attached) observe(initial);
+      return { ...initial, attemptId: 'foreign', userCode: sentinel };
+    });
+    expect(await h.call({ expectedRevision: 4 })).toMatchObject({ success: false });
+    expect(h.settled).toHaveBeenCalledTimes(1);
+    expect(h.login.cancel).not.toHaveBeenCalled();
+  });
+
+  it('releases the transition after the CLI timeout and ignores late events', async () => {
+    jest.useFakeTimers();
+    try {
+      const h = setup('signedOut');
+      expect(await h.call({ expectedRevision: 4, mode: 'device' })).toMatchObject({
+        success: true,
+      });
+      h.login.emit({ ...initial, attemptId: 'foreign', status: 'succeeded' });
+      await jest.advanceTimersByTimeAsync(600_000);
+      expect(h.settled).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(30_000);
+      expect(h.settled).toHaveBeenCalledTimes(1);
+      h.login.emit(initial);
+      expect(h.broadcastMessage).toHaveBeenLastCalledWith(
+        'auth:codexLoginStatus',
+        expect.objectContaining({ status: 'failed', errorCode: 'timeout' }),
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it.each([{}, { confirmation: 'B' }])(
     'refuses restart %j before the active attempt settles',
     async (extra) => {

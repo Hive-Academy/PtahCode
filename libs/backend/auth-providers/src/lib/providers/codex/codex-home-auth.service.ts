@@ -139,6 +139,9 @@ export class CodexHomeAuthService implements CodexHomeAuthReader {
     // committed storage result separately, even when follow-up is refused.
     afterStorage?: (nativeRevision: number) => Promise<boolean>,
   ): Promise<boolean> {
+    // Two windows can both finish their consent snapshots before either
+    // enqueues. Refuse synchronously so the caller can read the busy snapshot.
+    if (this.queue.pending) return Promise.resolve(false);
     this.queue.pending++;
     return this.queue.run(async () => {
       const path = accountHome(home);
