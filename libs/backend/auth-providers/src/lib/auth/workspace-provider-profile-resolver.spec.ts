@@ -116,6 +116,7 @@ interface Harness {
   /** Mutable: what the shared AuthEnv is configured for. */
   shared: { auth: ActiveAuth | null };
   logger: ReturnType<typeof createMockLogger>;
+  getProviderKey: IAuthSecretsService['getProviderKey'];
   /** The ambient Claude CLI login read. */
   ambientRead: jest.Mock<Promise<ProviderAmbientClaudeStatus>, []>;
 }
@@ -213,6 +214,7 @@ function createHarness(opts: {
     shared,
     configureAuthentication,
     logger: mockLogger,
+    getProviderKey: authSecrets.getProviderKey,
     ambientRead,
   };
 }
@@ -889,6 +891,24 @@ describe('resolveExecutionProfile', () => {
       },
     });
   }
+
+  it('keeps ChatGPT sign-in independent of a saved Codex API key', async () => {
+    const sentinel = 'sentinel-codex-secret';
+    const { resolver, getProviderKey } = createHarness({
+      workspaceSettings: {
+        authMethod: 'thirdParty',
+        anthropicProviderId: 'openai-codex',
+      },
+      providerKeys: { codex: sentinel },
+    });
+    const execution = await resolver.resolveExecutionProfile(input);
+    expect(execution).toMatchObject({
+      runtime: 'codex-app-server',
+      seed: { providerId: 'openai-codex' },
+    });
+    expect(getProviderKey).not.toHaveBeenCalled();
+    expect(JSON.stringify(execution)).not.toContain(sentinel);
+  });
 
   it.each([
     ['apiKey', 'anthropic', 'claude-cli'],
@@ -1928,6 +1948,25 @@ describe('WorkspaceProviderProfileResolver — Setup profile builder', () => {
         expect(ollamaRes.profile.model).toBe('devstral');
         expect(ollamaRes.profile.providerId).toBe('ollama');
       }
+    });
+
+    it('keeps the Gemini key out of generic setup profiles', async () => {
+      const sentinel = 'sentinel-setup-secret';
+      const { resolver, getProviderKey } = createHarness({
+        providerKeys: { antigravity: sentinel },
+      });
+      const result = await resolver.buildSetupProfile(
+        { authMethod: 'thirdParty', providerId: 'gemini-api' },
+        WORKSPACE,
+        'gemini-3',
+      );
+      expect(result).toEqual({
+        ok: false,
+        kind: 'invalid',
+        cause: 'provider-unsupported',
+      });
+      expect(getProviderKey).not.toHaveBeenCalled();
+      expect(JSON.stringify(result)).not.toContain(sentinel);
     });
 
     it('rejects unsupported and unknown providers with typed causes', async () => {

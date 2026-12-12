@@ -10,6 +10,7 @@
 import type {
   AppliedSettings,
   ProviderSessionProfileId,
+  SessionCredentialKind,
 } from '@ptah-extension/shared';
 import type {
   ProviderApprovalSink,
@@ -93,10 +94,11 @@ export interface ProviderSessionOpenRequest {
   readonly attach?: ProviderSessionAttach;
   readonly approvals: ProviderApprovalSink;
   readonly baseEnv: Readonly<Record<string, string | undefined>>;
+  /** Derived from the selected provider id. Omission means sign-in. */
+  readonly credentialKind?: SessionCredentialKind;
   /**
    * Provider API-key variables from Ptah's secret store (e.g. agy's
-   * `GEMINI_API_KEY`), set on the agent process only. Absent: the agent uses
-   * its own sign-in.
+   * `GEMINI_API_KEY`), set on the agent process only for API-key sessions.
    */
   readonly apiKeyEnv?: Readonly<Record<string, string>>;
   readonly consumer: 'chat' | 'lane';

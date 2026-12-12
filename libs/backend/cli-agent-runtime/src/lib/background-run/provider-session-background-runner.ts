@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   ACP_AUTH_REQUIRED_CODE,
+  antigravityApiKeyEnv,
   createAcpSession,
   copilotPromptLimit,
   type AcpSession,
@@ -9,7 +10,7 @@ import {
   type AcpPromptError,
 } from '@ptah-extension/acp-runtime';
 import { killProcessTree, type SpawnedProcessHandle } from '@ptah-extension/platform-core';
-import { resolveRelativeReset } from '@ptah-extension/shared';
+import { isGeminiConnectionId, resolveRelativeReset } from '@ptah-extension/shared';
 import {
   BackgroundRunError,
   toBackgroundRunResultTarget,
@@ -46,6 +47,7 @@ import {
 
 const COMMANDS = {
   'antigravity-cli': 'agy',
+  'gemini-api': 'agy',
   'kimi-cli': 'kimi',
   'copilot-cli': 'copilot',
 } satisfies Record<BackgroundAcpProviderId, string>;
@@ -63,6 +65,11 @@ export interface BackgroundAcpProviderBinding {
   detect(signal: AbortSignal): Promise<{ readonly installed: boolean; readonly path?: string }>;
   /** Synchronous installation snapshot, when the host has one. */
   isInstalled?(): boolean | undefined;
+  /**
+   * The child-only key environment. Required for `gemini-api` and called for no
+   * other id. It returns undefined when the saved key is missing or stale.
+   */
+  apiKeyEnv?(signal: AbortSignal): Promise<Readonly<Record<string, string>> | undefined>;
 }
 
 export interface ProviderSessionBackgroundRunnerOptions {
@@ -81,6 +88,11 @@ export interface ProviderSessionBackgroundRunResult extends BackgroundRunResult 
 
 function isBackgroundAcpProviderId(id: string): id is BackgroundAcpProviderId {
   return Object.prototype.hasOwnProperty.call(COMMANDS, id);
+}
+
+/** A `gemini-api` binding without a key source cannot run: no other credential may serve it. */
+function canAuthorize(providerId: BackgroundAcpProviderId, binding: BackgroundAcpProviderBinding): boolean {
+  return providerId !== 'gemini-api' || !!binding.apiKeyEnv;
 }
 
 function codeOnlyLogger(
@@ -142,7 +154,7 @@ async function confirmModel(
     await delay(25, undefined, { signal });
   }
 
-  const suffix = providerId === 'antigravity-cli' ? ANTIGRAVITY_EFFORT_SUFFIX.exec(requested) : null;
+  const suffix = isGeminiConnectionId(providerId) ? ANTIGRAVITY_EFFORT_SUFFIX.exec(requested) : null;
   const effort = suffix ? { requestedEffort: suffix[1] } : {};
   if (model === requested) return { model, modelConfirmation: 'exact', ...effort };
   if (suffix && model === requested.slice(0, suffix.index)) {
@@ -196,7 +208,7 @@ function promptFailure(
   if (providerId === 'kimi-cli' && /^API Error: Request rejected \(429\) · Kimi Code API rate limit exceeded\.?$/i.test(detail.trim())) {
     return { cause: 'quota' };
   }
-  if (providerId === 'antigravity-cli') {
+  if (isGeminiConnectionId(providerId)) {
     const quota = /^Error 429 RESOURCE_EXHAUSTED: quota exceeded(?:, reset after ([\ddhms. ]+?))?\.?$/i.exec(detail.trim());
     if (quota || /^HTTP 429 Too Many Requests: rate limit exceeded\.?$/i.test(detail.trim())) {
       const reset = quota?.[1] && resolveRelativeReset(quota[1], now);
@@ -280,7 +292,7 @@ export class ProviderSessionBackgroundRunner implements IBackgroundNativeRunner 
 
   availability(providerId: string): BackgroundNativeRunnerAvailability {
     const binding = isBackgroundAcpProviderId(providerId) && this.options.providers[providerId];
-    if (!binding) return 'not-admitted';
+    if (!binding || !canAuthorize(providerId as BackgroundAcpProviderId, binding)) return 'not-admitted';
     return binding.isInstalled?.() === false ? 'not-installed' : 'available';
   }
 
@@ -301,7 +313,9 @@ export class ProviderSessionBackgroundRunner implements IBackgroundNativeRunner 
         throw owner.classify({ cause: 'unsupported-on-host' });
       }
       const binding = this.options.providers[providerId];
-      if (!binding) throw owner.classify({ cause: 'unsupported-on-host' });
+      if (!binding || !canAuthorize(providerId, binding)) {
+        throw owner.classify({ cause: 'unsupported-on-host' });
+      }
 
       const autoApprove = request.toolPolicy === 'default';
       // Tools-off refuses every permission request. Kimi's plan mode ends a task by asking to
@@ -339,8 +353,22 @@ export class ProviderSessionBackgroundRunner implements IBackgroundNativeRunner 
       const toolCalls: { name: string }[] = [];
       const turnTools = new Map<string, { name: string }>();
       const approvedNames = new Map<string, string>();
-      const bearerIn = (value: string) => !!bearer && value.includes(bearer);
-      const safeName = (name: string | undefined) => name && !bearerIn(name) ? name : undefined;
+      // Read at launch, and only for the API connection. The store's error is dropped: it may carry the key.
+      const apiKeyEnv = providerId === 'gemini-api'
+        ? await whileActive(signal, async () => {
+          try {
+            return antigravityApiKeyEnv((await binding.apiKeyEnv?.(signal))?.['GEMINI_API_KEY']);
+          } catch {
+            return undefined;
+          }
+        })
+        : undefined;
+      if (providerId === 'gemini-api' && !apiKeyEnv) {
+        throw owner.classify({ cause: 'auth', code: 'signed-out' });
+      }
+      const secrets = [bearer, apiKeyEnv?.['GEMINI_API_KEY']].filter((value): value is string => !!value);
+      const secretIn = (value: string) => secrets.some(secret => value.includes(secret));
+      const safeName = (name: string | undefined) => name && !secretIn(name) ? name : undefined;
 
       const approvals = new BackgroundApprovalSink(providerId, (toolCallId, name) => {
         const label = safeName(name);
@@ -421,7 +449,11 @@ export class ProviderSessionBackgroundRunner implements IBackgroundNativeRunner 
             workingDirectory: request.cwd,
             consumer: 'lane',
             autoApprove,
-            ...(providerId === 'antigravity-cli' && { permission: autoApprove ? 'yolo' : 'plan' }),
+            ...(isGeminiConnectionId(providerId) && {
+              permission: autoApprove ? 'yolo' : 'plan',
+              credentialKind: providerId === 'gemini-api' ? 'api-key' : 'cli-sign-in',
+            }),
+            ...(apiKeyEnv && { apiKeyEnv }),
             mcp,
             instructions: request.systemPrompt,
             model: requestedModel,
@@ -468,7 +500,7 @@ export class ProviderSessionBackgroundRunner implements IBackgroundNativeRunner 
         throw owner.classify(failure);
       }
       const modelConfirmationDeadline = performance.now() + MODEL_CONFIRMATION_WINDOW_MS;
-      if (providerId !== 'antigravity-cli' && !(await whileActive(signal, () => session.setMode(requiredMode)))) {
+      if (!isGeminiConnectionId(providerId) && !(await whileActive(signal, () => session.setMode(requiredMode)))) {
         throw owner.classify(modeFailure());
       }
       if (session.currentModeId !== requiredMode) throw owner.classify(modeFailure());
@@ -479,7 +511,7 @@ export class ProviderSessionBackgroundRunner implements IBackgroundNativeRunner 
       const attribution = await confirmModel(
         session, requestedModel, providerId, signal, owner, modelConfirmationDeadline,
       );
-      if (bearerIn(attribution.model)) throw owner.classify({ cause: 'model-unavailable' });
+      if (secretIn(attribution.model)) throw owner.classify({ cause: 'model-unavailable' });
       owner.setStage('turn');
       const output = await runBackgroundOutputCorrection({
         ...request,
@@ -509,7 +541,7 @@ export class ProviderSessionBackgroundRunner implements IBackgroundNativeRunner 
         });
         if (exit !== 0) throw owner.classify();
         const text = turnText.join('');
-        if (bearerIn(text)) {
+        if (secretIn(text)) {
           owner.recordTerminal({ cause: 'bad-output' });
           throw owner.classify();
         }
@@ -517,7 +549,8 @@ export class ProviderSessionBackgroundRunner implements IBackgroundNativeRunner 
         return text;
       });
       signal.throwIfAborted();
-      if (bearer && JSON.stringify(output.json)?.includes(JSON.stringify(bearer).slice(1, -1))) {
+      const json = JSON.stringify(output.json);
+      if (secrets.some(secret => json?.includes(JSON.stringify(secret).slice(1, -1)))) {
         throw owner.classify({ cause: 'bad-output' });
       }
       return {

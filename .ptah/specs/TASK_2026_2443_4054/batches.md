@@ -406,7 +406,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:72
 
-## Batch G4a: G-ACP — PENDING
+## Batch G4a: G-ACP — COMPLETE
 
 - Goal: Pure billing basis by id (`api-key` only for `gemini-api`); preserve the id through provider-session execution.
 - Shape: logic
@@ -462,7 +462,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:87,104
 
-## Batch G4c: G-ACP — PENDING
+## Batch G4c: G-ACP — COMPLETE
 
 - Goal: ACP session runtime requires advertised `gemini-api-key` and successful auth before API session work; CLI keeps `oauth-personal`.
 - Shape: logic
@@ -489,7 +489,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:87
 
-## Batch G4d: G-ACP — PENDING
+## Batch G4d: G-ACP — COMPLETE
 
 - Goal: Separate Gemini background binding: approval sink, runner, eligibility.
 - Shape: logic

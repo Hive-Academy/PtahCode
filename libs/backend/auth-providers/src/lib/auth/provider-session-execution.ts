@@ -49,6 +49,11 @@ export function providerSessionTargetOf(
   return profile ? { providerId, profile } : undefined;
 }
 
+// The shared Antigravity profile cannot identify who pays for a session.
+function providerSessionBillingBasis(providerId: string): 'api-key' | undefined {
+  return providerId === 'gemini-api' ? 'api-key' : undefined;
+}
+
 /**
  * Credential-free seed for a provider-session chat. Only the main chat may
  * run one (A9: gateway and lanes are refused), only on a host that lists
@@ -59,12 +64,16 @@ export function resolveProviderSessionExecution(
   target: ProviderSessionTarget,
   cachedModelIds: CachedModelIdsReader,
   activeProviderId: () => string,
-  /** `api-key`: the session runs on a Ptah-stored provider API key. */
-  billingBasis?: 'api-key',
 ): Extract<ResolvedExecutionProfile, { runtime: 'provider-session' }> {
   const { workspacePath, requestedModel, existingIdentity } = input;
   const { providerId, profile } = target;
   const name = getAnthropicProvider(providerId)?.name ?? providerId;
+  if (getProviderSessionProfile(providerId) !== profile) {
+    const action = existingIdentity ? 'resume' : 'start';
+    throw new AuthRequiredError(
+      `Cannot ${action} ${name} session: profile changed.`,
+    );
+  }
   if (input.consumer !== 'chat') {
     const recoveryHint =
       'Choose another provider for this workspace in Settings and retry.';
@@ -106,24 +115,17 @@ export function resolveProviderSessionExecution(
     );
   }
   if (resume) {
-    // The stored provider must still name the same profile on this build.
-    const currentProfile = getProviderSessionProfile(resume.providerId);
-    const mismatch = currentProfile
-      ? sessionRuntimeIdentityMismatch(
-          { ...resume, workspaceId: storedWorkspaceId ?? workspaceId },
-          {
-            ...resume,
-            workspaceId,
-            providerSession: { profile: currentProfile },
-          },
-        )
-      : 'profile';
+    const mismatch = sessionRuntimeIdentityMismatch(
+      { ...resume, workspaceId: storedWorkspaceId ?? workspaceId },
+      { ...resume, providerId, workspaceId, providerSession: { profile } },
+    );
     if (mismatch) {
       throw new AuthRequiredError(
         `Cannot resume ${name} session: ${mismatch} changed.`,
       );
     }
   }
+  const billingBasis = providerSessionBillingBasis(providerId);
   const model = providerSessionModel(
     providerId,
     cachedModelIds,

@@ -46,7 +46,6 @@ import {
   type RuntimeConsumer,
   type CodexProfileSeed,
   type ProviderSessionSeed,
-  type ProviderSessionProfileId,
   sessionRuntimeIdentityMismatch,
   type AnthropicProvider,
   createEmptyAuthEnv,
@@ -78,6 +77,7 @@ import {
 } from './active-provider-resolver';
 import type { AuthManager } from './auth-manager';
 import type { ModelResolver } from './model-resolver';
+import { NativeApiKeyAccess } from './native-api-key-access';
 import type { ProviderProxyPool } from './provider-proxy-pool';
 import { isStoredModelOffered } from './stored-model-offer';
 import {
@@ -257,6 +257,9 @@ export class WorkspaceProviderProfileResolver {
     ambientLogin: Pick<ClaudeAmbientLoginStatusReader, 'read'>,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_OPENROUTER_AUTH, { isOptional: true })
     private readonly openRouterAuth?: IOpenRouterAuthService,
+    @inject(NativeApiKeyAccess)
+    private readonly nativeKeys: Pick<NativeApiKeyAccess, 'status'> =
+      new NativeApiKeyAccess(authSecrets),
   ) {
     this.credentialProbe = {
       hasAnthropicApiKey: async () =>
@@ -272,20 +275,6 @@ export class WorkspaceProviderProfileResolver {
    */
   getSetupCredentialProbe(): AuthCredentialProbe {
     return this.credentialProbe;
-  }
-
-  /**
-   * `api-key` when the provider session signs in with a key the user stored
-   * in Ptah: Antigravity with a Gemini key in its `getProviderKey` slot (the
-   * same slot the chat host puts in agy's `GEMINI_API_KEY`). Otherwise the
-   * profile's own billing applies.
-   */
-  private async providerSessionBillingBasis(
-    profile: ProviderSessionProfileId,
-  ): Promise<'api-key' | undefined> {
-    if (profile !== 'antigravity') return undefined;
-    const key = (await this.authSecrets.getProviderKey('antigravity'))?.trim();
-    return key ? 'api-key' : undefined;
   }
 
   /**
@@ -398,15 +387,25 @@ export class WorkspaceProviderProfileResolver {
           .providerId,
     );
     if (providerSession) {
-      return resolveProviderSessionExecution(
+      const execution = resolveProviderSessionExecution(
         input,
         providerSession,
         (id) => this.providerModels.getCachedModelIds(id),
         () =>
           this.activeProviderResolver.resolveActiveAuthForPath(workspacePath)
             .providerId,
-        await this.providerSessionBillingBasis(providerSession.profile),
       );
+      const { providerId } = execution.seed;
+      if (
+        providerId === 'gemini-api' &&
+        (await this.nativeKeys.status(providerId)).status !== 'saved'
+      ) {
+        throw new AuthRequiredError('Gemini API requires a saved API key.', {
+          providerId,
+          recoveryHint: 'Save a Gemini API key in Settings and retry.',
+        });
+      }
+      return execution;
     }
     // A stored Claude SDK session can resume with either direct Claude
     // connection. Other stored providers must still match exactly.
