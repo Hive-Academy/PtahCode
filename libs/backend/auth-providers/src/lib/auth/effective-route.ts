@@ -101,6 +101,7 @@ export function resolveEffectiveAuthRoute(
   // module: doctor must report the route a real run would take.
   const registryEntry = getAnthropicProvider(driverProviderId);
   const route = resolveStrategy(legacy, {
+    id: driverProviderId,
     authType:
       driver?.type === 'apiKey' || driver?.type === 'oauth'
         ? driver.type

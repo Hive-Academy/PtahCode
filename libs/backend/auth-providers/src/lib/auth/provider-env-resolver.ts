@@ -54,6 +54,7 @@ import {
   emptyResolvedProviderEnv,
   getAnthropicProvider,
   getProviderAuthEnvVar,
+  isCodexConnectionId,
   isNativeApiProviderId,
   isProviderSessionProviderId,
   resolveStrategy,
@@ -118,6 +119,14 @@ export class ProviderEnvResolver
     const providerId = await this.providerIdOf(scope);
     this.assertNotCoolingDown(providerId);
 
+    // The legacy dispatch alias has no credential authority.
+    if (isCodexConnectionId(providerId) || providerId === 'codex') {
+      return emptyResolvedProviderEnv(
+        providerId,
+        scope.kind,
+        'Codex authenticates through its own app-server session, not through environment variables.',
+      );
+    }
     // Only the native child receives its key. Skip even proxy binding lookup.
     if (isNativeApiProviderId(providerId)) {
       return emptyResolvedProviderEnv(
@@ -209,7 +218,9 @@ export class ProviderEnvResolver
     const provider = getAnthropicProvider(providerId);
     if (!provider) return false;
     const strategy = resolveStrategy('thirdParty', provider);
-    return strategy === 'oauth-proxy' || strategy === 'local-proxy';
+    // Codex shares the OAuth refusal strategy without a translation proxy.
+    return strategy === 'local-proxy' ||
+      (strategy === 'oauth-proxy' && provider.requiresProxy === true);
   }
 
   /**
@@ -250,13 +261,6 @@ export class ProviderEnvResolver
     scope: AuthScope,
     providerId: string,
   ): Promise<ResolvedProviderEnv> {
-    if (providerId === 'openai-codex' || providerId === 'codex') {
-      return emptyResolvedProviderEnv(
-        providerId,
-        scope.kind,
-        'Codex authenticates through its own app-server session, not through environment variables.',
-      );
-    }
     if (isProviderSessionProviderId(providerId)) {
       return emptyResolvedProviderEnv(
         providerId,

@@ -11,6 +11,8 @@
  * an actionable banner instead of a cryptic message.
  */
 import {
+  type CodexConnectionId,
+  isCodexConnectionId,
   isProviderSessionProviderId,
   providerSessionNativeRuntimeRequiredMessage,
   type ProviderSessionProviderId,
@@ -54,7 +56,7 @@ export function assertNotProviderSession(providerId: string): void {
 
 /** Reject native auth scopes before resolving credentials or composing a child env. */
 export function assertSdkAuthProvider(providerId: string): void {
-  if (providerId === 'openai-codex') {
+  if (isCodexConnectionId(providerId)) {
     throw new AuthRequiredError(CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE, {
       providerId,
     });
@@ -72,7 +74,7 @@ export function isCodexNativeRuntimeRefusal(
 ): error is AuthRequiredError {
   return (
     error instanceof AuthRequiredError &&
-    error.providerId === 'openai-codex' &&
+    isCodexConnectionId(error.providerId) &&
     error.message === CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE
   );
 }
@@ -97,7 +99,7 @@ export function isProviderSessionNativeRuntimeRefusal(
 export function isNativeRuntimeRefusal(
   error: unknown,
 ): error is AuthRequiredError & {
-  readonly providerId: 'openai-codex' | ProviderSessionProviderId;
+  readonly providerId: CodexConnectionId | ProviderSessionProviderId;
 } {
   return (
     isCodexNativeRuntimeRefusal(error) ||

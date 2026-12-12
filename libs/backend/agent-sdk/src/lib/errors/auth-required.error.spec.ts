@@ -4,6 +4,7 @@ import {
   AuthRequiredError,
   CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
   isCodexNativeRuntimeRefusal,
+  isNativeRuntimeRefusal,
 } from './auth-required.error';
 
 /** Named like the auth-providers class. agent-sdk must not import that library. */
@@ -18,6 +19,22 @@ class ProviderAuthError extends Error {
 }
 
 describe('assertSdkAuthProvider', () => {
+  it.each(['openai-codex', 'codex-api'])('refuses %s before SDK construction', (providerId) => {
+    const createSdk = jest.fn();
+    let error: unknown;
+    try {
+      assertSdkAuthProvider(providerId);
+      createSdk();
+    } catch (caught) {
+      error = caught;
+    }
+    expect(createSdk).not.toHaveBeenCalled();
+    expect(error).toMatchObject({ providerId, message: CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE });
+    expect(isCodexNativeRuntimeRefusal(error)).toBe(true);
+    expect(isNativeRuntimeRefusal(error)).toBe(true);
+    expect(isCodexNativeRuntimeRefusal(new AuthRequiredError('other', { providerId }))).toBe(false);
+  });
+
   it('refuses Gemini API with the provider-session message', () => {
     expect(() => assertSdkAuthProvider('gemini-api')).toThrow(
       providerSessionNativeRuntimeRequiredMessage('gemini-api'),

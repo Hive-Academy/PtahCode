@@ -13,7 +13,7 @@ import {
 } from './provider-registry';
 
 const CELLS = ['setup-tools', 'setup-tools-off', 'memory-curator', 'enhancement'] as const;
-const NATIVE_IDS = ['openai-codex', ...PROVIDER_SESSION_PROVIDER_IDS] as const;
+const NATIVE_IDS = ['openai-codex', 'codex-api', ...PROVIDER_SESSION_PROVIDER_IDS] as const;
 const REGISTRY_IDS = new Set([
   ...ANTHROPIC_PROVIDERS.map(({ id }) => id),
   ...PROVIDER_SESSION_PROVIDER_IDS,
@@ -36,6 +36,12 @@ describe('Phase 1 background role matrix', () => {
       expect(cell?.evidence).toEqual(expect.arrayContaining([expect.stringMatching(/^(P\d|Q\d|Capability decision \d)/)]));
       expect(['observed', 'inferred']).toContain(cell?.observation);
     }
+  });
+
+  it.each(CELLS)('gives Codex API the same supported policy and disclosures as ChatGPT sign-in in %s', role => {
+    const cell = getBackgroundRoleCell(role, 'codex-api');
+    expect(cell?.status).toBe('supported');
+    expect(cell).toEqual(getBackgroundRoleCell(role, 'openai-codex'));
   });
 
   it.each(CELLS)('gives Gemini API the Antigravity ACP policy in %s', role => {
@@ -107,7 +113,7 @@ describe('Phase 1 background role matrix', () => {
     for (const alias of ['anthropic', 'apiKey', 'claudeCli', 'claude-cli']) {
       expect(toBackgroundMatrixProviderId(alias)).toBe('claude-cli');
     }
-    for (const providerId of ['openai-codex', 'antigravity-cli', 'gemini-api', 'openrouter', 'my-custom', '']) {
+    for (const providerId of ['openai-codex', 'codex-api', 'antigravity-cli', 'gemini-api', 'openrouter', 'my-custom', '']) {
       expect(toBackgroundMatrixProviderId(providerId)).toBe(providerId);
     }
     for (const roleCell of CELLS) {

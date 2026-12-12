@@ -80,7 +80,7 @@ function makeHarness(overrides: Mutable = {}) {
   return { resolver, ...deps };
 }
 
-describe.each(['gemini-api', 'antigravity-cli', 'openai-codex'])(
+describe.each(['gemini-api', 'antigravity-cli', 'openai-codex', 'codex-api'])(
   'native connection %s',
   (providerId) => {
     const sentinel = 'NATIVE_KEY_SENTINEL';
@@ -98,7 +98,7 @@ describe.each(['gemini-api', 'antigravity-cli', 'openai-codex'])(
       expect(h.authSecrets.getProviderKey).not.toHaveBeenCalled();
       expect(h.proxies.ensureProxy).not.toHaveBeenCalled();
       expect(h.proxies.getRunningProxy).not.toHaveBeenCalled();
-      if (providerId === 'gemini-api') expect(findBinding).not.toHaveBeenCalled();
+      if (providerId !== 'antigravity-cli') expect(findBinding).not.toHaveBeenCalled();
 
       h.authSecrets.getCredential.mockResolvedValue('CLAUDE_KEY_SENTINEL');
       const claude = await h.resolver.resolve(laneScope('anthropic'));
@@ -125,6 +125,10 @@ describe.each(['gemini-api', 'antigravity-cli', 'openai-codex'])(
         h.quota as never,
       );
       const pool = new ProviderProxyPool(...common, h.openRouterAuth as never);
+      const createProxy = jest.spyOn(
+        pool as unknown as { createProxy(): Promise<unknown> },
+        'createProxy',
+      );
       const strategy = new ApiKeyStrategy(...common, models as never, [], {} as never);
       const execute = jest.fn();
       const drafts = new DraftVerificationService(
@@ -170,6 +174,7 @@ describe.each(['gemini-api', 'antigravity-cli', 'openai-codex'])(
         expect(JSON.stringify(result)).not.toContain(sentinel);
       }
       expect(execute).not.toHaveBeenCalled();
+      expect(createProxy).not.toHaveBeenCalled();
       expect(h.authSecrets.getCredential).not.toHaveBeenCalled();
       expect(h.authSecrets.getProviderKey).not.toHaveBeenCalled();
       expect(h.proxies.ensureProxy).not.toHaveBeenCalled();
@@ -277,6 +282,9 @@ describe('ProviderEnvResolver.resolve', () => {
   it('treats Codex as a first-class empty env, not a failure', async () => {
     const h = makeHarness();
     const env = await h.resolver.resolve(laneScope('codex'));
+    expect(env.providerId).toBe('codex');
+    expect(h.authSecrets.getProviderKey).not.toHaveBeenCalled();
+    expect(h.proxies.ensureProxy).not.toHaveBeenCalled();
     expect(env.vars).toEqual({});
     expect(env.emptyReason).toMatch(/app-server/i);
   });

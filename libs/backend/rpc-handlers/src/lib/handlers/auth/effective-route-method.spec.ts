@@ -7,7 +7,7 @@ import { EffectiveRouteMethod, type EffectiveRouteMethodDeps } from './effective
 
 const sentinel = 'SENTINEL_TEST_CREDENTIAL_ONLY';
 
-function setup(status?: string, authenticated = true, installed = true) {
+function setup(status?: string, authenticated = true, installed = true, driver = 'gemini-api') {
   let read!: () => Promise<AuthGetEffectiveRouteResult>;
   const logger = createMockLogger();
   const connectionChecks = new ConnectionCheckRecorder();
@@ -19,7 +19,7 @@ function setup(status?: string, authenticated = true, installed = true) {
     codexAuthenticated: false,
   };
   const catalogue = {
-    providers: ['antigravity-cli', 'gemini-api', 'openai-codex'].map(name => ({
+    providers: ['antigravity-cli', 'gemini-api', 'openai-codex', 'codex-api'].map(name => ({
       name, authType: 'apiKey', hasApiKey: true, isLocal: false, requiresProxy: false,
     })),
   };
@@ -37,7 +37,7 @@ function setup(status?: string, authenticated = true, installed = true) {
     scopeResolver: {
       effectiveKey: () => 'authMethod',
       getActivePath: () => undefined,
-      read: (key: string) => key === 'authMethod' ? 'thirdParty' : 'gemini-api',
+      read: (key: string) => key === 'authMethod' ? 'thirdParty' : driver,
     },
     configManager: { get: jest.fn() },
   } as unknown as EffectiveRouteMethodDeps).registerGetEffectiveRoute();
@@ -45,6 +45,19 @@ function setup(status?: string, authenticated = true, installed = true) {
 }
 
 describe('auth:getEffectiveRoute native connections', () => {
+  it.each([
+    ['openai-codex', 'oauth'],
+    ['codex-api', 'api-key'],
+  ])('reports the %s credential separately from its refusal strategy', async (driver, modality) => {
+    const result = await setup('saved', true, true, driver).read();
+    expect(result).toMatchObject({
+      driverProviderId: driver,
+      route: 'oauth-proxy',
+      resolvedAuthModality: modality,
+    });
+    expect(JSON.stringify(result)).not.toContain(sentinel);
+  });
+
   it.each([
     ['saved', 'authentication-deferred', true],
     ['missing', 'needs-key', false],

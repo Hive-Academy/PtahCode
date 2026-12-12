@@ -1,3 +1,4 @@
+import type { CodexConnectionId } from '../providers/native-connection-ids';
 import type { EffortLevel } from './ai-provider.types';
 import type { SessionId } from './branded.types';
 import type { PermissionLevel } from './model-autopilot.types';
@@ -93,7 +94,7 @@ export type SessionCredentialKind = 'cli-sign-in' | 'api-key';
 
 /** Credential-free seed: never carries tokens, env, proxy URLs or headers. */
 export interface CodexProfileSeed {
-  readonly providerId: 'openai-codex';
+  readonly providerId: CodexConnectionId;
   readonly consumer: RuntimeConsumer;
   readonly workspacePath: string;
   /** Case-preserving resolved path. */

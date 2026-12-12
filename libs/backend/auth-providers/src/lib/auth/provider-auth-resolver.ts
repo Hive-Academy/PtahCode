@@ -15,6 +15,7 @@ import {
   OLLAMA_AUTH_TOKEN_PLACEHOLDER,
   getAnthropicProvider,
   getProviderAuthEnvVar,
+  isCodexConnectionId,
   isNativeApiProviderId,
   isProviderSessionProviderId,
   resolveStrategy,
@@ -40,8 +41,8 @@ import type { IOpenRouterAuthService } from '../providers/openrouter/openrouter-
 /** Reject native connections before generic auth can read a key or start a proxy. */
 export function assertGenericAuthProvider(id: string): void {
   const providerId = id.trim();
-  if (providerId === 'openai-codex') {
-    throw codexNativeRuntimeRequired();
+  if (isCodexConnectionId(providerId)) {
+    throw codexNativeRuntimeRequired(undefined, providerId);
   }
   if (isNativeApiProviderId(providerId) || isProviderSessionProviderId(providerId)) {
     throw providerSessionNativeRuntimeRequired(providerId);

@@ -1346,7 +1346,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:178,182,183
 
-## Batch C1b: C-ID — PENDING
+## Batch C1b: C-ID — COMPLETE
 
 - Goal: Catalogue row `codex-api -> openai-codex`; Codex role cells; widen `CodexProfileSeed.providerId`.
 - Shape: contract
@@ -1371,11 +1371,13 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Codex | Phase review: code-logic
 - Brief: `brief-C1b.md` | Required Skills: none
 
-### Task C1b.1 — PENDING
+### Task C1b.1 — COMPLETE
+
+- Lane: codex ffc03dc5; report: `report-C1b.md`. Coordinator fixes: D-70.
 
 - Plan reference: implementation-plan.md:183,184
 
-## Batch C1c: C-ID — PENDING
+## Batch C1c: C-ID — COMPLETE
 
 - Goal: Empty env for both Codex ids with the legacy `codex` alias kept; native refusal and proxy guards.
 - Shape: logic
@@ -1402,7 +1404,9 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Codex | Phase review: code-logic
 - Brief: `brief-C1c.md` | Required Skills: none
 
-### Task C1c.1 — PENDING
+### Task C1c.1 — COMPLETE
+
+- Lane: codex 4735eb96 (resumed 570967e0 after host restart); report: `report-C1c.md`. Coordinator fixes: D-70.
 
 - Plan reference: implementation-plan.md:183,186
 
@@ -1435,7 +1439,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:184,186
 
-## Batch C2a: C-HOME — PENDING
+## Batch C2a: C-HOME — COMPLETE
 
 - Goal: Four home kinds from fresh `account/read`; shared snapshot and admission in the home-auth service; create `codex-activation-state.ts` (no key material, keyed by home digest).
 - Shape: logic
@@ -1461,7 +1465,9 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Codex | Phase review: code-logic
 - Brief: `brief-C2a.md` | Required Skills: none
 
-### Task C2a.1 — PENDING
+### Task C2a.1 — COMPLETE
+
+- Lane: codex be1872a4 (resumed 630d7f72 after host restart); report: `report-C2a.md`. Coordinator fixes: D-70.
 
 - Plan reference: implementation-plan.md:192,196,197,198,201,203
 

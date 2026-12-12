@@ -11,6 +11,7 @@ export const CLAUDE_CLI_PROVIDER_ID = 'claude-cli' as const;
 export const CATALOGUE_PROVIDER_IDS: Readonly<Record<string, string>> = {
   [CLAUDE_CLI_PROVIDER_ID]: ANTHROPIC_DIRECT_PROVIDER_ID,
   'gemini-api': 'antigravity-cli',
+  'codex-api': 'openai-codex',
 };
 
 export function toCatalogueProviderId(id: string): string {

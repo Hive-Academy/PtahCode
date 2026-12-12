@@ -1,3 +1,4 @@
+import type { CodexProfileSeed } from '../types/session-runtime.types';
 import {
   CLAUDE_CLI_PROVIDER_ID,
   claudeConnectionProviderId,
@@ -7,6 +8,22 @@ import {
   toCatalogueProviderId,
 } from './claude-connection-ids';
 import { ANTHROPIC_DIRECT_PROVIDER_ID, planOwnerProviderId } from './provider-registry';
+
+describe('Codex connection ids', () => {
+  const connections: readonly CodexProfileSeed['providerId'][] = ['openai-codex', 'codex-api'];
+
+  it.each(connections)('shares the model catalogue while preserving the %s seed identity', stored => {
+    const active = stored === 'codex-api' ? 'openai-codex' : 'codex-api';
+    expect(toCatalogueProviderId(stored)).toBe('openai-codex');
+    expect(sameStoredProvider(stored, active)).toBe(false);
+    expect(reconcileStoredProviderId(stored, active)).toBe(stored);
+  });
+
+  it('keeps Codex API quota separate from the ChatGPT plan', () => {
+    expect(planOwnerProviderId('codex-api')).toBe('codex-api');
+    expect(planOwnerProviderId('openai-codex')).not.toBe('codex-api');
+  });
+});
 
 describe('Gemini connection ids', () => {
   it('keeps Gemini API quota separate from the Antigravity CLI plan', () => {

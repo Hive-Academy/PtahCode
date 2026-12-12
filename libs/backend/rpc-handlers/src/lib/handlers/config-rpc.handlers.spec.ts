@@ -1256,7 +1256,7 @@ describe('ConfigRpcHandlers', () => {
           'gemini-4-neon',
           'gemini-4-hydrogen-low',
         ]);
-        expect(result.models[0].name).toBe('Default (chosen by Antigravity)');
+        expect(result.models[0].name).toBe('Default (chosen by Antigravity (subscription))');
         expect(
           result.models.filter((m) => m.isSelected).map((m) => m.id),
         ).toEqual(['gemini-4-hydrogen-low']);

@@ -305,7 +305,9 @@ export class EffectiveRouteMethod {
             ...effective,
             resolvedAuthModality:
               effective.route === 'oauth-proxy'
-                ? 'oauth'
+                ? effective.driverProviderId === 'codex-api'
+                  ? 'api-key'
+                  : 'oauth'
                 : effective.route === 'local-native' ||
                     effective.route === 'local-proxy'
                   ? 'local'

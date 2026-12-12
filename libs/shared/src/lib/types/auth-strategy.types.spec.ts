@@ -31,7 +31,6 @@ import {
   isProviderSessionProviderId,
   type AnthropicProvider,
 } from '../providers/provider-registry';
-import { isNativeApiProviderId } from '../providers/native-connection-ids';
 
 /**
  * `ANTHROPIC_PROVIDERS` is declared `as const satisfies readonly
@@ -190,8 +189,9 @@ describe('resolveStrategy — live ANTHROPIC_PROVIDERS registry', () => {
     // the SDK one stable base URL across all three (TASK_2026_526).
     'opencode-zen': 'api-key',
     'opencode-go': 'api-key',
-    // OAuth + translation proxy — unchanged.
+    // The legacy strategy refuses SDK auth for both native connections.
     'openai-codex': 'oauth-proxy',
+    'codex-api': 'oauth-proxy',
     // Local providers — unchanged. These are the routes claude-cli must NOT share.
     ollama: 'local-native',
     'ollama-cloud': 'local-native',
@@ -206,9 +206,8 @@ describe('resolveStrategy — live ANTHROPIC_PROVIDERS registry', () => {
    * (`providerSessionNativeRuntimeRequired` in auth-providers), so they carry
    * no route here.
    */
-  // Native API connections (`codex-api`) are refused on the same paths.
   const SDK_REGISTRY = REGISTRY.filter(
-    (p) => !isProviderSessionProviderId(p.id) && !isNativeApiProviderId(p.id),
+    (p) => !isProviderSessionProviderId(p.id),
   );
 
   it('names exactly the provider-session entries that bypass strategy routing', () => {

@@ -23,7 +23,7 @@ describe('CODEX_PROVIDER_ENTRY', () => {
       id: 'openai-codex',
       authType: 'oauth',
       baseUrl: '',
-      requiresProxy: true, // D-68: C1c changes it with the strategy route
+      requiresProxy: false,
       pricingModel: 'subscription',
     });
     expect(CODEX_API_PROVIDER_ENTRY).toMatchObject({

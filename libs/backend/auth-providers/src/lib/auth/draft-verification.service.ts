@@ -58,6 +58,7 @@ import {
   ANTHROPIC_DIRECT_PROVIDER_ID,
   CLAUDE_CLI_PROVIDER_ID,
   getAnthropicProvider,
+  isCodexConnectionId,
   isProviderSessionProviderId,
   providerSessionNativeRuntimeRequiredMessage,
 } from '@ptah-extension/shared';
@@ -777,7 +778,7 @@ function isCodexRuntimeRefusal(error: unknown): boolean {
     typeof error === 'object' &&
     error !== null &&
     'providerId' in error &&
-    error['providerId'] === 'openai-codex'
+    isCodexConnectionId(error['providerId'])
   );
 }
 

@@ -55,7 +55,7 @@ describe('providerSessionModelOptions', () => {
     );
 
     expect(models.map((model) => [model.id, model.name])).toEqual([
-      ['default', 'Default (chosen by Antigravity)'],
+      ['default', 'Default (chosen by Antigravity (subscription))'],
       ['model-a', 'Model A'],
       ['model-b', 'model-b'],
     ]);

@@ -2,8 +2,13 @@ import { realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { parse, type TomlTable } from 'smol-toml';
+import type { DependencyContainer } from 'tsyringe';
+import { PLATFORM_TOKENS, type IStateStorage } from '@ptah-extension/platform-core';
+import type { CodexConnectionId } from '@ptah-extension/shared';
+import { CodexAccountProbe } from '@ptah-extension/codex-runtime';
+import { NativeApiKeyAccess } from '../../auth/native-api-key-access';
+import { CodexActivationState, codexHomeDigest } from './codex-activation-state';
 import type {
-  CodexAccountProbe,
   CodexAccountProbeResult,
   CodexHomeAuthReader,
   CodexUsageEligibility,
@@ -34,15 +39,203 @@ function accountHome(home: string): string {
   }
 }
 
+type HomeAccount = 'chatgpt' | 'apiKey' | 'signedOut' | 'unknown';
+type Slot = 'saved' | 'missing' | 'unreadable';
+type Action = 'confirm' | 'stop' | 'activate' | 'logout' | 'chatgpt' | 'save' | 'delete';
+type Probe = Pick<CodexAccountProbe, 'probe' | 'clearCache' | 'watch'>;
+
+export interface CodexHomeSnapshot {
+  readonly homeAccount: HomeAccount;
+  readonly installed: boolean;
+  readonly ptahActivated: boolean;
+  readonly activeAccountConfirmed: boolean;
+  readonly revision: number;
+  readonly busy: boolean;
+  readonly reason?: 'missing-executable' | 'unknown' | 'storage' | 'slot' | 'stale';
+}
+
+function kind(result: CodexAccountProbeResult): HomeAccount {
+  if (result.status === 'signed-out') return 'signedOut';
+  if (result.status !== 'signed-in') return 'unknown';
+  const type = result.account?.type;
+  return type === 'chatgpt' || type === 'apiKey' ? type : 'unknown';
+}
+
+class HostQueue {
+  private tail = Promise.resolve();
+  pending = 0;
+  revision = 0;
+  accountEvidence = '';
+  slotEvidence = '';
+
+  run<T>(work: () => Promise<T>): Promise<T> {
+    const result = this.tail.then(work);
+    this.tail = result.then(() => undefined, () => undefined);
+    return result;
+  }
+}
+
+const queues = new WeakMap<IStateStorage, HostQueue>();
+
 export class CodexHomeAuthService implements CodexHomeAuthReader {
-  constructor(private readonly accountProbe: () => Pick<CodexAccountProbe, 'probe' | 'clearCache' | 'watch'>) {}
+  private readonly state: CodexActivationState;
+  private readonly queue: HostQueue;
+
+  static forHost(c: DependencyContainer): CodexHomeAuthService {
+    const token = PLATFORM_TOKENS.STATE_STORAGE;
+    return new CodexHomeAuthService(
+      () => c.resolve(CodexAccountProbe),
+      c.isRegistered(token, true) ? c.resolve<IStateStorage>(token) : undefined,
+      () => c.resolve(NativeApiKeyAccess),
+    );
+  }
+
+  constructor(
+    private readonly accountProbe: () => Probe,
+    storage?: IStateStorage,
+    private readonly keys?: () => Pick<NativeApiKeyAccess, 'status' | 'revision'>,
+  ) {
+    this.state = new CodexActivationState(storage);
+    this.queue = (storage && queues.get(storage)) ?? new HostQueue();
+    if (storage) queues.set(storage, this.queue);
+  }
+
+  snapshot(home: string): Promise<CodexHomeSnapshot> {
+    return this.inspect(home, true);
+  }
+
+  async admit(home: string, provider: CodexConnectionId): Promise<boolean> {
+    const snapshot = await this.inspect(home, provider === 'codex-api');
+    if (snapshot.busy || this.queue.pending || snapshot.revision !== this.queue.revision)
+      return false;
+    if (provider === 'openai-codex') return snapshot.homeAccount === 'chatgpt';
+    return provider === 'codex-api' && snapshot.homeAccount === 'apiKey' &&
+      (snapshot.ptahActivated || snapshot.activeAccountConfirmed);
+  }
+
+  private inspect(home: string, withSlot: boolean): Promise<CodexHomeSnapshot> {
+    if (this.queue.pending) return Promise.resolve(this.unknown(true));
+    return this.queue.run(async () => {
+      if (this.queue.pending) return this.unknown(true);
+      const { snapshot } = await this.reconcile(home, withSlot);
+      return this.queue.pending ? this.unknown(true) : snapshot;
+    });
+  }
+
+  private unknown(busy: boolean): CodexHomeSnapshot {
+    return {
+      homeAccount: 'unknown', installed: true, busy, revision: this.queue.revision,
+      ptahActivated: false, activeAccountConfirmed: false, reason: 'stale',
+    };
+  }
+
+  /** Keep interactive login in the queue until its terminal result. Only the
+   * host's confirmed saved-key login may supply the activate callback. */
+  transition(
+    home: string, revision: number, action: Action,
+    perform?: () => Promise<boolean>,
+  ): Promise<boolean> {
+    this.queue.pending++;
+    return this.queue.run(async () => {
+      const path = accountHome(home);
+      try {
+        const { snapshot, slot, nativeRevision } = await this.reconcile(home, true);
+        if (revision !== snapshot.revision || snapshot.reason === 'stale' ||
+            path !== accountHome(home)) return false;
+        const api = snapshot.homeAccount === 'apiKey';
+        if (action === 'confirm')
+          return api && slot === 'missing' && await this.state.set(path, 'external');
+        if (action === 'stop')
+          return snapshot.activeAccountConfirmed && await this.state.set(path, undefined);
+        if (!perform) return false;
+        if (action === 'save' || action === 'delete') {
+          if (!await this.state.invalidateSlot()) return false;
+        } else if (action === 'activate' || action === 'logout') {
+          if (action === 'activate' && (slot !== 'saved' || snapshot.homeAccount === 'unknown'))
+            return false;
+          if (action === 'logout' && !snapshot.ptahActivated) return false;
+          if (!await this.state.set(path, undefined, true)) return false;
+        } else if (action !== 'chatgpt') return false;
+        const success = await Promise.resolve().then(perform).catch(() => false);
+        if (success && action === 'chatgpt') await this.state.set(path, undefined);
+        const after = await this.reconcile(home, true);
+        if (!success || path !== accountHome(home)) return false;
+        if (action === 'activate')
+          return after.snapshot.homeAccount === 'apiKey' && after.slot === 'saved' &&
+            after.nativeRevision === nativeRevision && await this.state.set(path, 'ptah');
+        return true;
+      } finally {
+        this.queue.revision++;
+        this.queue.pending--;
+      }
+    });
+  }
+
+  private async reconcile(home: string, withSlot: boolean): Promise<{
+    snapshot: CodexHomeSnapshot; slot?: Slot; nativeRevision?: number;
+  }> {
+    if (!home.trim() || home.includes('\0')) return { snapshot: this.unknown(false) };
+    const path = accountHome(home);
+    let stale = false;
+    let result: CodexAccountProbeResult | undefined;
+    let slot: Slot | undefined;
+    let nativeRevision: number | undefined;
+    let watch: ReturnType<Probe['watch']> | undefined;
+    try {
+      const probe = this.accountProbe();
+      watch = probe.watch(path, () => { stale = true; });
+      result = await probe.probe(path, { refresh: true });
+      if (withSlot) {
+        slot = 'unreadable';
+        const keys = this.keys?.();
+        nativeRevision = keys?.revision('codex-api');
+        const status = await keys?.status('codex-api');
+        if (status?.status === 'saved' || status?.status === 'missing') slot = status.status;
+        if (nativeRevision !== keys?.revision('codex-api')) stale = true;
+      }
+    } catch {
+      // degradation-audit: reported - expose only unknown account or unreadable slot.
+    } finally {
+      watch?.dispose();
+    }
+    if (stale || path !== accountHome(home)) {
+      this.queue.revision++;
+      return { snapshot: this.unknown(false) };
+    }
+    const homeAccount = result ? kind(result) : 'unknown';
+    const installed = !(result?.status === 'unavailable' && result.missingExecutable);
+    let marker = this.state.read(path);
+    if (marker && (homeAccount !== 'apiKey' ||
+        (marker.ptahActivated && slot === 'missing') ||
+        (marker.activeAccountConfirmed && slot === 'saved'))) {
+      await this.state.set(path, undefined);
+      marker = this.state.read(path);
+    }
+    // A ChatGPT-only admission must neither read the slot nor invalidate a
+    // pending confirmation simply because it did not observe the slot.
+    const accountEvidence = JSON.stringify([codexHomeDigest(path), homeAccount, installed, marker]);
+    const slotEvidence = withSlot ? JSON.stringify([slot, nativeRevision]) : this.queue.slotEvidence;
+    if (this.queue.accountEvidence !== accountEvidence || this.queue.slotEvidence !== slotEvidence) {
+      this.queue.accountEvidence = accountEvidence;
+      this.queue.slotEvidence = slotEvidence;
+      this.queue.revision++;
+    }
+    const reason = !installed ? 'missing-executable' : homeAccount === 'unknown'
+      ? 'unknown' : !marker ? 'storage' : slot === 'unreadable' ? 'slot' : undefined;
+    return { slot, nativeRevision, snapshot: {
+      homeAccount, installed, revision: this.queue.revision, busy: false,
+      ptahActivated: homeAccount === 'apiKey' && slot === 'saved' && !!marker?.ptahActivated,
+      activeAccountConfirmed: homeAccount === 'apiKey' && slot === 'missing' && !!marker?.activeAccountConfirmed,
+      ...(reason ? { reason } : {}),
+    } };
+  }
 
   forHome(home: string): ICodexAuthService {
-    return new HomeAuthState(accountHome(home), this.accountProbe);
+    return new HomeAuthState(accountHome(home), this.accountProbe, () => this.inspect(home, false));
   }
 
   isAuthenticated(home: string): Promise<boolean> {
-    return this.forHome(home).isAuthenticated();
+    return this.admit(home, 'openai-codex');
   }
 
   getUsageEligibility(home: string): Promise<CodexUsageEligibility> {
@@ -58,6 +251,7 @@ class HomeAuthState implements ICodexAuthService {
   constructor(
     private readonly home: string,
     private readonly accountProbe: () => Pick<CodexAccountProbe, 'probe' | 'clearCache'>,
+    private readonly fresh: () => Promise<CodexHomeSnapshot>,
   ) {}
 
   async getAccountUsageEligibility(): Promise<CodexUsageEligibility> {
@@ -89,14 +283,14 @@ class HomeAuthState implements ICodexAuthService {
   }
 
   async isAuthenticated(): Promise<boolean> {
-    return (await this.readAccount()).status === 'signed-in';
+    return (await this.fresh()).homeAccount === 'chatgpt';
   }
 
   async getTokenStatus() {
-    const result = await this.readAccount();
-    if (result.status === 'unavailable' || result.status === 'timeout')
+    const { homeAccount } = await this.fresh();
+    if (homeAccount === 'unknown')
       return { authenticated: false, stale: false, unavailable: true as const };
-    return { authenticated: result.status === 'signed-in', stale: false };
+    return { authenticated: homeAccount === 'chatgpt', stale: false };
   }
 
   async getBillingMode(): Promise<'api-key' | 'subscription' | undefined> {
@@ -108,10 +302,9 @@ class HomeAuthState implements ICodexAuthService {
   }
 
   async getSignInOutcome(): Promise<'signed-in' | 'signed-out' | 'unreadable'> {
-    const result = await this.readAccount(true);
-    return result.status === 'unavailable' || result.status === 'timeout'
-      ? 'unreadable'
-      : result.status;
+    const { homeAccount: account } = await this.fresh();
+    return account === 'unknown' ? 'unreadable' :
+      account === 'signedOut' ? 'signed-out' : 'signed-in';
   }
 
   clearCache(): void {

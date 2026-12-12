@@ -55,7 +55,6 @@ const SDK_CELL = {
   observation: 'inferred',
 } as const satisfies MatrixCell;
 
-// `codex-api` is native too; its role cells come with C1b (no cell = not eligible).
 type NativeProviderId = 'openai-codex' | 'codex-api' | ProviderSessionProviderId;
 type SdkProviderId = Exclude<AnthropicProviderId, NativeProviderId>;
 
@@ -97,6 +96,10 @@ const DEFERRED_CELL = {
   reasonKey: 'deferred-provider',
 } as const satisfies MatrixCell;
 
+function codexCells(cell: MatrixCell) {
+  return { 'openai-codex': cell, 'codex-api': cell } as const;
+}
+
 function geminiCells(cell: MatrixCell) {
   return { 'antigravity-cli': cell, 'gemini-api': cell } as const;
 }
@@ -104,12 +107,12 @@ function geminiCells(cell: MatrixCell) {
 export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
   'setup-tools': {
     ...SDK_CELLS,
-    'openai-codex': {
+    ...codexCells({
       status: 'supported',
       evidence: ['P2'],
       observation: 'observed',
       disclosures: CODEX_DISCLOSURES,
-    },
+    }),
     'kimi-cli': {
       status: 'supported',
       evidence: ['P1', 'P2'],
@@ -123,19 +126,17 @@ export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
       disclosures: ACP_DISCLOSURES,
     }),
     'copilot-cli': COPILOT_CELL,
-    // D-68: deferred (not eligible) until C1b sets the Codex API role cells.
-    'codex-api': DEFERRED_CELL,
     'grok-cli': DEFERRED_CELL,
     'opencode-cli': DEFERRED_CELL,
   },
   'setup-tools-off': {
     ...SDK_CELLS,
-    'openai-codex': {
+    ...codexCells({
       status: 'supported',
       // P3b observed no shell calls. Disabling user MCP by name is inferred.
       evidence: ['P3b', 'P4'],
       observation: 'inferred',
-    },
+    }),
     'kimi-cli': {
       status: 'supported-with-difference',
       // P3 observed built-in reads in plan mode.
@@ -156,19 +157,17 @@ export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
       differenceRef: 'tools-off-reads-workspace',
       disclosures: [...ACP_TOOLS_OFF_DISCLOSURES, 'not-verified'],
     },
-    // D-68: deferred (not eligible) until C1b sets the Codex API role cells.
-    'codex-api': DEFERRED_CELL,
     'grok-cli': DEFERRED_CELL,
     'opencode-cli': DEFERRED_CELL,
   },
   'memory-curator': {
     ...SDK_CELLS,
-    'openai-codex': {
+    ...codexCells({
       status: 'supported',
       evidence: ['Q2', 'P2', 'P5a', 'P5b'],
       observation: 'observed',
       disclosures: CODEX_DISCLOSURES,
-    },
+    }),
     'kimi-cli': {
       status: 'supported',
       evidence: ['Q8', 'P1', 'P2', 'P5a', 'P5b'],
@@ -182,18 +181,16 @@ export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
       disclosures: ACP_DISCLOSURES,
     }),
     'copilot-cli': COPILOT_CELL,
-    // D-68: deferred (not eligible) until C1b sets the Codex API role cells.
-    'codex-api': DEFERRED_CELL,
     'grok-cli': DEFERRED_CELL,
     'opencode-cli': DEFERRED_CELL,
   },
   enhancement: {
     ...SDK_CELLS,
-    'openai-codex': {
+    ...codexCells({
       status: 'supported',
       evidence: ['P3b', 'P4'],
       observation: 'inferred',
-    },
+    }),
     'kimi-cli': {
       status: 'supported-with-difference',
       evidence: ['P3', 'P4'],
@@ -213,8 +210,6 @@ export const BACKGROUND_ROLE_MATRIX: BackgroundRoleMatrix = {
       differenceRef: 'tools-off-reads-workspace',
       disclosures: [...ACP_TOOLS_OFF_DISCLOSURES, 'not-verified'],
     },
-    // D-68: deferred (not eligible) until C1b sets the Codex API role cells.
-    'codex-api': DEFERRED_CELL,
     'grok-cli': DEFERRED_CELL,
     'opencode-cli': DEFERRED_CELL,
   },

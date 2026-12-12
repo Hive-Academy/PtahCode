@@ -37,8 +37,7 @@ export const CODEX_PROVIDER_ENTRY: AnthropicProvider = {
   baseUrl: '',
   authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
   authType: 'oauth',
-  // D-68: the stale flag still routes resolveStrategy to 'oauth-proxy'; C1c flips it with the route.
-  requiresProxy: true,
+  requiresProxy: false,
   keyPrefix: '',
   helpUrl: 'https://chatgpt.com/codex',
   description: 'GPT models via a ChatGPT subscription',
