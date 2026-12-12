@@ -332,6 +332,17 @@ export class MainAgentReassignPopoverComponent {
     const model = this.accountModel();
     return model?.visible ? model : null;
   });
+  /** A named account exists (signed in or not), but the drafted provider cannot use it. Silent until that provider's entry is read. */
+  protected readonly accountNote = computed(
+    () =>
+      !this.claudeCliDraft() &&
+      (!!this.accountModel()?.visible ||
+        (this.accounts?.state('claude')().snapshot?.accounts.length ?? 0) >
+          0) &&
+      (this.state.connections().data ?? []).some(
+        (connection) => connection.id === this.providerId(),
+      ),
+  );
   protected readonly accountValue = computed<AccountSelectorValue | null>(
     () => {
       const model = this.accountModel(),
