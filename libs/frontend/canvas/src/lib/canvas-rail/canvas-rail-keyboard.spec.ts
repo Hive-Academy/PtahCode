@@ -1,6 +1,5 @@
 import {
   focusRailRow,
-  focusRailSelectButton,
   handleCanvasRailKeydown,
   handleMenuKeydown,
   handleRailTreeKeydown,
@@ -11,10 +10,11 @@ import {
 
 describe('handleCanvasRailKeydown', () => {
   const focus = jest.fn();
-  const focusSelectButton = jest.fn();
+  const focusRow = jest.fn();
+  const focusEscapeTarget = jest.fn(() => true);
   const ctx: CanvasRailKeyboardContext = {
     surfaceActive: true, orderedIds: ['a', 'b', 'c'], focusedId: 'b',
-    focus, focusSelectButton, focusInnerButtons: true,
+    focus, focusRow, focusEscapeTarget,
   };
   beforeEach(() => jest.clearAllMocks());
 
@@ -31,7 +31,7 @@ describe('handleCanvasRailKeydown', () => {
     expect(focus).toHaveBeenCalledWith('a');
     focus.mockClear();
     expect(dispatch(target, 'Escape').defaultPrevented).toBe(true);
-    expect(focusSelectButton).toHaveBeenCalledWith('b');
+    expect(focusEscapeTarget).toHaveBeenCalledTimes(1);
     expect(focus).not.toHaveBeenCalled();
   });
 
@@ -42,7 +42,7 @@ describe('handleCanvasRailKeydown', () => {
       const event = dispatch(document.body, 'ArrowRight', { ...ctx, host });
       expect(event.defaultPrevented).toBe(true);
       expect(focus).toHaveBeenCalledWith('c');
-      expect(focusSelectButton).toHaveBeenCalledWith('c');
+      expect(focusRow).toHaveBeenCalledWith('c');
     } finally {
       host.remove();
     }
@@ -98,8 +98,8 @@ describe('handleCanvasRailKeydown', () => {
     const card = document.createElement('li'); card.dataset['railCard'] = ''; card.dataset['tabId'] = 'b';
     const inner = document.createElement('button'); card.append(inner);
     expect(dispatch(inner, 'Escape').defaultPrevented).toBe(true);
-    expect(focusSelectButton).toHaveBeenCalledWith('b');
-    focusSelectButton.mockClear();
+    expect(focusEscapeTarget).toHaveBeenCalledTimes(1);
+    focusRow.mockClear();
     for (const target of ['input', '[role="menu"]', '[role="dialog"]', '[role="tablist"]']) {
       const el = target === 'input' ? document.createElement('input') : document.createElement('div');
       if (target !== 'input') el.setAttribute('role', target.slice(7, -2));
@@ -138,10 +138,10 @@ describe('handleCanvasRailKeydown', () => {
     row.removeAttribute('data-rail-row-id');
     expect(dispatch(card, 'ArrowDown').defaultPrevented).toBe(false);
     expect(focus).not.toHaveBeenCalled();
-    expect(focusSelectButton).not.toHaveBeenCalled();
+    expect(focusRow).not.toHaveBeenCalled();
   });
 
-  it('prefers the new focus callbacks and prevents Escape only on a successful restore', () => {
+  it('uses the focus callbacks and prevents Escape only on a successful restore', () => {
     const target = document.createElement('section');
     const focusRow = jest.fn();
     const focusEscapeTarget = jest.fn().mockReturnValueOnce(true).mockReturnValueOnce(false);
@@ -152,7 +152,7 @@ describe('handleCanvasRailKeydown', () => {
     expect(dispatch(target, 'Escape', context).defaultPrevented).toBe(true);
     expect(dispatch(target, 'Escape', context).defaultPrevented).toBe(false);
     expect(focusEscapeTarget).toHaveBeenCalledTimes(2);
-    expect(focusSelectButton).not.toHaveBeenCalled();
+    expect(focusRow).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -354,13 +354,12 @@ describe('focusRailRow', () => {
     }
   });
 
-  it('keeps the interim alias and focuses a pre-tree select or collapsed dot', () => {
+  it('focuses a pre-tree select or collapsed dot', () => {
     const card = document.createElement('div');
     card.innerHTML = '<button class="rc-select"></button><button class="rail-collapsed"></button>';
     document.body.append(card);
     try {
-      expect(focusRailSelectButton).toBe(focusRailRow);
-      focusRailSelectButton(card);
+      focusRailRow(card);
       expect(document.activeElement).toBe(card.querySelector('.rc-select'));
       card.querySelector('.rc-select')?.setAttribute('aria-hidden', 'true');
       focusRailRow(card);

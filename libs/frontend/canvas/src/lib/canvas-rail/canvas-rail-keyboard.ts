@@ -4,12 +4,8 @@ export interface CanvasRailKeyboardContext {
   readonly orderedIds: readonly string[];
   readonly focusedId: string | null;
   focus(id: string): void;
-  focusRow?(id: string): void;
-  focusEscapeTarget?(): boolean;
-  /** @deprecated Use focusRow and focusEscapeTarget. */
-  focusSelectButton?(id: string): void;
-  /** @deprecated Interim support for Escape inside pre-tree cards. */
-  readonly focusInnerButtons?: boolean;
+  focusRow(id: string): void;
+  focusEscapeTarget(): boolean;
 }
 
 const ROW = '[data-rail-row-id]';
@@ -46,9 +42,6 @@ export function focusRailRow(element: HTMLElement | undefined): void {
     .find((control) => !control.closest('[aria-hidden="true"]'))
     ?.focus();
 }
-
-/** @deprecated Use focusRailRow. */
-export const focusRailSelectButton = focusRailRow;
 
 /** Focus `items[index]`, wrapping a negative or past-the-end index. */
 export function focusMenuItem(items: readonly HTMLElement[], index: number): void {
@@ -172,11 +165,6 @@ function handleRowAction(key: string, row: RailTreeKeyboardRow, ctx: RailTreeKey
   }
 }
 
-function focusRowOf(ctx: CanvasRailKeyboardContext, id: string): void {
-  if (ctx.focusRow) ctx.focusRow(id);
-  else ctx.focusSelectButton?.(id);
-}
-
 export function handleCanvasRailKeydown(
   event: KeyboardEvent,
   ctx: CanvasRailKeyboardContext,
@@ -186,15 +174,7 @@ export function handleCanvasRailKeydown(
 
   const card = target.closest<HTMLElement>('[data-rail-card]');
   if (event.key === 'Escape') {
-    if (ctx.focusEscapeTarget) {
-      if (ctx.focusEscapeTarget()) event.preventDefault();
-    } else if (card && !target.matches('.rc-select') && ctx.focusInnerButtons) {
-      focusRowOf(ctx, card.dataset['tabId'] ?? ctx.focusedId ?? '');
-      event.preventDefault();
-    } else if (!card && ctx.focusedId) {
-      focusRowOf(ctx, ctx.focusedId);
-      event.preventDefault();
-    }
+    if (ctx.focusEscapeTarget()) event.preventDefault();
     return;
   }
   if (card || hasModifiers(event) || target.closest('[role="tablist"], [role="tab"]')) return;
@@ -205,7 +185,7 @@ export function handleCanvasRailKeydown(
   const step = event.key === 'ArrowLeft' ? -1 : 1;
   const id = ctx.orderedIds[(index + step + ctx.orderedIds.length) % ctx.orderedIds.length];
   ctx.focus(id);
-  focusRowOf(ctx, id);
+  ctx.focusRow(id);
   event.preventDefault();
 }
 
