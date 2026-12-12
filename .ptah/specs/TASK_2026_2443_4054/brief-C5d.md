@@ -56,3 +56,15 @@ npx eslint libs/backend/rpc-handlers/src/lib/services/plan-limits-snapshot.servi
 ```
 - Coordinator (D-41, from G7d): the plan-limit snapshot resolves a `codex-api` session only through a known spend entry with the same `ownerForCodexHome` key and either `apiKeyUsage` or an explicit `codex-api` provider. Make sure that entry exists (C5c discovery) and is selected (C5d snapshot). Read report-G7d.md.
 - Coordinator (from G7e, G-W11): G7e tests start at the canonical checkpoint family and raw `codex` replay. After you add the raw `codex-api -> openai-codex` alias to the shared map, cover the raw `codex-api` alias in `usage-attribution.spec.ts` (your write set) and report to the coordinator if a SQLite dedup test (`session-stats-repository.spec.ts`, outside your set) is still needed; never add a duplicate alias in SQLite. Read report-G7e.md.
+
+## Coordinator note (C5b/C5c contract, D-75)
+
+- `ProviderOwnerResolver.ownerForCodexApiHome(home?)` (snapshot owner, key `unknownOwnerKey('codex-api', ownerHome)`)
+  and `codexApiSpendOwnerKey(home?)` (durable API spend address = legacy `unknownOwnerKey('openai-codex', ownerHome)`)
+  come from C5b. C5c discovery emits `{ owner, spendOwnerKey }` for `codex-api`. The snapshot selects the
+  `codex-api` spend entry by `spendOwnerKey`, never by a cached ChatGPT account key. This refines the D-41 note above.
+- C5c exposes an optional `spendOwnerKey` on a known `DiscoveredPlanOwner` for `codex-api`. Match the snapshot
+  owner with `ownerForCodexApiHome(home).key` and the spend entry with `codexApiSpendOwnerKey(home)`.
+- From C5c: check the provider (`codex-api`) BEFORE comparing `entry.spendOwnerKey` with
+  `codexApiSpendOwnerKey(home)`. The legacy spend address alone can equal an unknown ChatGPT home's key.
+  Prefer matching the explicit `codex-api` entry by `snapshot.owner.key` for the normalized home.

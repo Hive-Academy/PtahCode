@@ -497,6 +497,50 @@ describe('ProviderOwnerResolver', () => {
     expectRestorable(unknown);
   });
 
+  it('uses the same home material for Codex snapshots and the legacy API ledger', () => {
+    const { resolver, codexHome } = harness();
+    const other = resolve('other-codex-home');
+    for (const home of [undefined, codexHome.path, codexHome.path + '/.', other]) {
+      const material = home === other ? other : codexHome.path;
+      const api = resolver.ownerForCodexApiHome(home);
+      expectRestorable(api);
+      expect(api.key).toBe(unknownOwnerKey('codex-api', material));
+      const spend = resolver.codexApiSpendOwnerKey(home);
+      expect(spend).toBe(unknownOwnerKey('openai-codex', material));
+      expect(spend).toBe(resolver.ownerForCodexHome(home).key);
+      expect(spend).not.toBe(api.key);
+    }
+    expect(resolver.codexApiSpendOwnerKey(other)).not.toBe(resolver.codexApiSpendOwnerKey());
+    expect(resolver.ownerForCodexApiHome(other)).not.toEqual(resolver.ownerForCodexApiHome());
+  });
+
+  it('keeps API spend independent of cached ChatGPT identity and key replacement', async () => {
+    const known = accountOwnerKey('openai-codex', EMAIL);
+    const h = harness({
+      codexOwnerKey: known,
+      keys: { codex: 'sentinel-codex-first' },
+      route: { providerId: 'codex-api', routeKind: 'proxy' } as SessionQuotaRoute,
+    });
+    const current = jest.spyOn(h.codexAccountUsage, 'currentOwnerKey');
+    const api = h.resolver.ownerForCodexApiHome();
+    const spend = h.resolver.codexApiSpendOwnerKey();
+    expect(spend).toBe(unknownOwnerKey('openai-codex', h.codexHome.path));
+    expect(spend).not.toBe(known);
+    expect(api.providerId).toBe('codex-api');
+    await expect(h.resolver.ownerForProviderKey('codex-api')).resolves.toEqual(api);
+    await expect(h.resolver.ownerForSession('session-1')).resolves.toEqual(api);
+    for (const key of ['sentinel-codex-first', 'sentinel-codex-second']) {
+      expect(h.resolver.ownerForCredential('codex-api', key)).toEqual(api);
+      expect(h.resolver.codexApiSpendOwnerKey()).toBe(spend);
+    }
+    expect(current).not.toHaveBeenCalled();
+    expect(h.codexAccountUsage.getAccountUsage).not.toHaveBeenCalled();
+    expect(h.resolver.ownerForCodexHome().key).toBe(known);
+    await expect(h.resolver.ownerForProviderKey('openai-codex')).resolves.toMatchObject({ key: known });
+    expect(h.getProviderKey).not.toHaveBeenCalled();
+    expect(JSON.stringify({ api, spend, logger: h.logger })).not.toContain('sentinel-codex');
+  });
+
   it('reads Codex account usage before resolving its discovery owner', async () => {
     const known = accountOwnerKey(
       'openai-codex',

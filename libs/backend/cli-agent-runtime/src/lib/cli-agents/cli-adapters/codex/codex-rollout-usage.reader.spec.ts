@@ -8,6 +8,7 @@ import {
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
+  CodexRolloutUsageCollector,
   lastRequestInputTokensIn,
   readCodexRolloutUsage,
 } from './codex-rollout-usage.reader';
@@ -41,6 +42,30 @@ describe('readCodexRolloutUsage', () => {
     writeFileSync(file, content);
     return file;
   }
+
+  it('keeps one raw Codex event per revision and ignores transcript credentials', async () => {
+    const sentinel = 'sentinel-transcript';
+    const data = Buffer.from([
+      JSON.stringify({ type: 'session_meta', payload: { id: THREAD_ID, api_key: sentinel } }),
+      JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', info: {
+        total_token_usage: { input_tokens: 10, output_tokens: 2 },
+      } } }),
+      '',
+    ].join('\n'));
+    const collector = new CodexRolloutUsageCollector({
+      lstat: jest.fn().mockResolvedValue({ size: data.length, mtime: 1 }),
+      readFileRangeNoFollow: jest.fn().mockResolvedValue({ bytes: data }),
+    });
+    const file = join(sessionsDir, `rollout-test-${THREAD_ID}.jsonl`);
+    const first = await collector.collect(file, null, data.length);
+    expect(first.events).toEqual([expect.objectContaining({
+      providerId: 'codex', nativeThreadId: THREAD_ID, revision: data.length,
+      eventKey: `codex:${THREAD_ID}:0:${data.length}`, billable: true,
+    })]);
+    expect(JSON.stringify(first)).not.toContain(sentinel);
+    expect((await collector.collect(file, first.next, data.length)).events).toEqual([]);
+    expect((await collector.collect(file, null, data.length)).events).toEqual(first.events);
+  });
 
   it('reads last_token_usage.input_tokens of the last token_count, not the running total', async () => {
     const file = writeRollout(

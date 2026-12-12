@@ -5114,6 +5114,8 @@ describe('AgentProcessManager - SDK Execution Path', () => {
 
     it('files Copilot quota against the run when the production owner is unknown', async () => {
       const ownerSource: LaneOwnerSource = {
+        ownerForCodexApiHome: jest.fn(),
+        codexApiSpendOwnerKey: jest.fn(),
         ownerForCodexHome: jest.fn(),
         resolveCodexHomeOwner: jest.fn(),
         ownerForCliStore: jest.fn(),
@@ -5177,6 +5179,24 @@ describe('AgentProcessManager - SDK Execution Path', () => {
       expect(manager.getStatus(agentId)).toMatchObject({ status: 'failed', stopReason: undefined });
       expect(planLimits.recordCooldown).not.toHaveBeenCalled();
       expect(planLimits.recordOwnerEvidence).not.toHaveBeenCalled();
+    });
+
+    it.each(['codex-api', 'openai-codex'])('projects confirmed %s to the lane owner', async (providerId) => {
+      Object.assign(sdkControls.handle, { providerId });
+      const expected = providerId === 'codex-api' ? owner('codex-api', 'unknown') : codexAccount;
+      laneOwners.ownerForLane.mockReturnValue(expected);
+      const agentId = await spawnLane('codex', 'gpt-test');
+      expect(manager.getStatus(agentId)).toMatchObject({ quotaOwner: expected });
+      if (providerId === 'codex-api') {
+        expect(laneOwners.ownerForLane).toHaveBeenCalledWith('codex', 'gpt-test', 'codex-api');
+        expect(manager.getStatus(agentId)).toMatchObject({ providerId });
+        sdkControls.resolve(0);
+        await settle();
+        expect(laneOwners.ownerForLane).toHaveBeenCalledTimes(1);
+        expect(laneOwners.rememberLaneOwner).not.toHaveBeenCalled();
+      } else {
+        expect(laneOwners.ownerForLane).toHaveBeenCalledWith('codex', 'gpt-test');
+      }
     });
 
     it('records the lane owner at spawn and announces it on agent:spawned', async () => {

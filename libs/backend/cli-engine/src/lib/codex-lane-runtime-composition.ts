@@ -1,3 +1,5 @@
+import { AUTH_PROVIDERS_TOKENS, type CodexHomeAuthService } from '@ptah-extension/auth-providers';
+import { isCodexConnectionId, type CodexConnectionId } from '@ptah-extension/shared';
 import { randomUUID } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -151,6 +153,31 @@ export function registerCliCodexLaneFactory(
       return identity?.threadId === threadId ? identity : undefined;
     },
   };
+  const billingAuth = {
+    admit: (accountHome: string, providerId: CodexConnectionId) =>
+      container.resolve<CodexHomeAuthService>(
+        AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_AUTH,
+      ).admit(accountHome, providerId),
+  };
+  async function confirmedConnection(
+    accountHome: string,
+    binaryPath?: string,
+    selection?: CodexSelection,
+  ): Promise<CodexConnectionId> {
+    try {
+      const current = selection ?? await selectionSnapshot().selectForOpen();
+      const result = await runtime.probeAccount?.(
+        binaryPath ?? current.selected.path, accountHome, current,
+      );
+      if (result?.status === 'signed-in') {
+        if (result.account?.type === 'chatgpt') return 'openai-codex';
+        if (result.account?.type === 'apiKey') return 'codex-api';
+      }
+    } catch {
+      // degradation-audit: reported - native probe diagnostics stay private.
+    }
+    throw new Error('Codex lane account unavailable.');
+  }
   const profiles: CodexLaneProfileResolver = {
     resolve: async (options, variant) => {
       const selectedHome = await home();
@@ -158,6 +185,9 @@ export function registerCliCodexLaneFactory(
       const prior = options.resumeSessionId
         ? await identities.readByThreadId(options.resumeSessionId)
         : undefined;
+      const providerId = await confirmedConnection(selectedHome);
+      if (prior && prior.providerId !== providerId)
+        throw new Error('Codex lane account unavailable.');
       const budgets = options.laneBudgets ?? {
         // floor(agentBudget.warnRatio 0.85 x agentBudget.handoffContextTokens 150000)
         autoCompactTokens: 127500,
@@ -173,7 +203,7 @@ export function registerCliCodexLaneFactory(
           identity: {
             contextId: prior?.contextId ?? randomUUID(),
             normalizedHome: selectedHome,
-            providerId: 'codex',
+            providerId,
             workspaceId: cwd,
             ...(options.model ? { model: options.model } : {}),
           },
@@ -214,7 +244,7 @@ export function registerCliCodexLaneFactory(
         executable: async () => (await selectionSnapshot().selectForOpen()).selected,
         profileForHome: buildCodexAccountProbeProfile,
       });
-      return accountProbe.probe(canonical(accountHome), { executable });
+      return accountProbe.probe(canonical(accountHome), { executable, refresh: true });
     },
     open: async (
       profile,
@@ -229,7 +259,7 @@ export function registerCliCodexLaneFactory(
       return open(profile, resume, approvals, binaryPath, selection, secrets);
     },
     openCatalog: async (binaryPath, selectedHome, selection) => {
-      const accountHome = selectedHome ?? (await home());
+      const accountHome = selectedHome ? canonical(selectedHome) : await home();
       const cwd = canonical(tmpdir());
       const profile = buildCodexExecutionProfile({
         session: {
@@ -239,7 +269,7 @@ export function registerCliCodexLaneFactory(
           contextId: randomUUID(),
           consumer: 'lane',
           normalizedHome: accountHome,
-          providerId: 'codex',
+          providerId: await confirmedConnection(accountHome, binaryPath, selection),
           workspaceId: cwd,
           cwd,
           model: undefined,
@@ -303,6 +333,15 @@ export function registerCliCodexLaneFactory(
       throw new Error(
         'Codex executable does not match the selected executable',
       );
+    const { normalizedHome, providerId } = profile;
+    // RuntimeContext reads the live child's account before calling this hook
+    // for thread open, turns, steering and compaction. admit re-probes the home.
+    const admitChatDispatch = async (accountHome: string, connection: string) =>
+      accountHome === normalizedHome && connection === providerId &&
+      isCodexConnectionId(connection) && billingAuth.admit(accountHome, connection);
+    if (!await admitChatDispatch(normalizedHome, providerId).catch(() => false))
+      throw new Error('Codex lane account unavailable.');
+    const guardedProfile = Object.freeze({ ...profile, admitChatDispatch });
     const boundSnapshot: CodexSelectionSnapshotPort = {
       selectForOpen: async () => openedSelection,
       current: () => openedSelection.selected,
@@ -372,8 +411,11 @@ export function registerCliCodexLaneFactory(
       const context = await resolveCliCodexLaneRuntime(
         scope,
         input.platform,
-      ).open(profile, resume, secrets);
-      return ownCodexContext(context, dispose);
+      ).open(guardedProfile, resume, secrets);
+      // The scope owner forwards lifecycle operations but omits the live billing read.
+      return Object.assign(ownCodexContext(context, dispose), {
+        readBillingMode: context.readBillingMode?.bind(context),
+      });
     } catch (error) {
       try {
         await dispose();

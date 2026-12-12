@@ -2035,8 +2035,11 @@ export class AgentProcessManager {
       AgentProcessManager.resolveInactivityTimeout(requestedTimeout);
     const supportsContinuation = sdkHandle.supportsContinuation?.() === true;
     // Recorded at spawn so the `agent:spawned` reference already carries it.
-    const quotaOwner =
-      upgradeQuotaOwner(
+    // The host confirms Codex on the handle. Spawn input only selects Gemini.
+    const codexApi = info.cli === 'codex' && sdkHandle.providerId === 'codex-api';
+    const quotaOwner = codexApi
+      ? this.laneOwners.ownerForLane('codex', info.model, 'codex-api')
+      : upgradeQuotaOwner(
         info.quotaOwner,
         info.nativeConnectionId
           ? this.laneOwners.ownerForLane(info.cli, info.model, info.nativeConnectionId, sdkHandle.launchOwner)
@@ -2045,6 +2048,7 @@ export class AgentProcessManager {
     const modelScope = resolveModelScope(info.cli, info.model);
     const trackedInfo: AgentProcessInfo = {
       ...info,
+      ...(codexApi && { providerId: 'codex-api', quotaOwner }),
       ...(supportsContinuation ? { supportsContinuation: true } : {}),
       ...(quotaOwner ? { quotaOwner } : {}),
       modelScope,
@@ -2377,7 +2381,7 @@ export class AgentProcessManager {
    */
   recordQuotaOwner(agentId: string, owner: QuotaOwnerRef): boolean {
     const tracked = this.agents.get(agentId);
-    if (!tracked || tracked.restored || tracked.info.nativeConnectionId === 'gemini-api') return false;
+    if (!tracked || tracked.restored || tracked.info.nativeConnectionId === 'gemini-api' || tracked.info.providerId === 'codex-api') return false;
     const upgraded = upgradeQuotaOwner(tracked.info.quotaOwner, owner);
     if (!upgraded) return false;
     tracked.info = { ...tracked.info, quotaOwner: upgraded };
@@ -4675,6 +4679,8 @@ export class AgentProcessManager {
     observedAt: number,
     copilotLimit?: CopilotPromptLimit,
   ): void {
+    // API home spend never becomes ChatGPT plan evidence on exit.
+    if (tracked.info.providerId === 'codex-api') return;
     const current = tracked.info.quotaOwner;
     // A cli-store owner is re-resolved too: the account it serves may have
     // been read while the lane ran, and `upgradeQuotaOwner` moves the run to
@@ -4800,7 +4806,7 @@ export class AgentProcessManager {
    * whose binding is unreadable is not remembered at all (fail closed).
    */
   private rememberLaneOwner(info: AgentProcessInfo): void {
-    if (!info.quotaOwner || info.nativeConnectionId === 'gemini-api') return;
+    if (!info.quotaOwner || info.nativeConnectionId === 'gemini-api' || info.providerId === 'codex-api') return;
     const fingerprint = laneRouteFingerprint(info);
     if (fingerprint === null) return;
     this.laneOwners.rememberLaneOwner(

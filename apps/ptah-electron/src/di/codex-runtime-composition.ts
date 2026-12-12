@@ -651,7 +651,7 @@ export function createElectronCodexHistoryPort(
         !execution ||
         execution.runtime !== 'codex-app-server' ||
         execution.sessionId !== session.sessionId ||
-        execution.providerId !== 'openai-codex'
+        !isCodexConnectionId(execution.providerId)
       )
         throw new ElectronCodexHistoryError('invalidIdentity');
       const savedHome = normalizeCodexHomeKey(
@@ -681,6 +681,7 @@ export function createElectronCodexHistoryPort(
       const candidate = deps.liveProfiles.get(execution.sessionId)?.profile;
       const live =
         candidate?.normalizedHome === savedHome &&
+        candidate.providerId === execution.providerId &&
         normalizeCodexWorkspaceKey(candidate.workspaceId, process.platform) ===
           execution.workspaceId
           ? candidate
@@ -846,6 +847,18 @@ export function createElectronCodexHomeAuth(container: DependencyContainer) {
     isCodexConnectionId(providerId) && owner().admit(home, providerId);
   return {
     forHome: (home: string) => owner().forHome(home),
+    guardChatRuntime(runtime: CodexRuntime): CodexRuntime {
+      const open: CodexRuntime['open'] = async (profile, ...args) => {
+        const { normalizedHome, providerId } = profile;
+        if (!await admit(normalizedHome, providerId).catch(() => false))
+          throw new Error('Codex account unavailable for the selected connection.');
+        return runtime.open(profile, ...args);
+      };
+      // Keep the scoped runtime intact for history and disposal.
+      return new Proxy(runtime, {
+        get: (target, key) => key === 'open' ? open : Reflect.get(target, key),
+      });
+    },
     admit,
     async requirePayer(
       identity: Pick<CodexThreadIdentity, 'normalizedHome' | 'providerId'>,
@@ -993,7 +1006,9 @@ function createElectronCodexAdapterPorts(
       return billing;
     },
     resolveRuntime: (scope, _consumer) => {
-      return scope.resolve<CodexRuntime>(CODEX_RUNTIME_TOKENS.Runtime);
+      return billingAuth.guardChatRuntime(
+        scope.resolve<CodexRuntime>(CODEX_RUNTIME_TOKENS.Runtime),
+      );
     },
     profile: async (...args: Parameters<CodexChatAdapterPorts['profile']>) => {
       const prepared = await ports.profile(...args);

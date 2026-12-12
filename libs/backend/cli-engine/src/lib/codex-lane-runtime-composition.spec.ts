@@ -1,7 +1,12 @@
 import 'reflect-metadata';
+import { realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers';
+import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { container as rootContainer } from 'tsyringe';
-import { CLI_AGENT_RUNTIME_TOKENS, type CodexAdapterFactory } from '@ptah-extension/cli-agent-runtime';
-import { CODEX_RUNTIME_TOKENS, type CodexSelectionSnapshotPort } from '@ptah-extension/codex-runtime';
+import { CLI_AGENT_RUNTIME_TOKENS, type CodexAdapterFactory, type CodexLaneProfileResolver, type CodexLaneRuntimeProvider } from '@ptah-extension/cli-agent-runtime';
+import { CODEX_RUNTIME_TOKENS, CodexAccountProbe, CodexRuntime, CodexSelectionSnapshot, type CodexContext, type CodexExecutionProfile, type CodexSelectionSnapshotPort } from '@ptah-extension/codex-runtime';
 import { Logger } from '@ptah-extension/vscode-core';
 import { registerCliCodexLaneFactory } from './codex-lane-runtime-composition';
 
@@ -86,6 +91,83 @@ describe('CLI Codex lane composition', () => {
       expect(container.resolve(CODEX_RUNTIME_TOKENS.SelectionSnapshot)).toBe(snapshot);
     } finally {
       await container.dispose();
+    }
+  });
+
+  it.each([
+    ['chatgpt', 'openai-codex', 'subscription'],
+    ['apiKey', 'codex-api', 'api-key'],
+  ])('pins %s to %s for execution and catalog and rechecks dispatch', async (type, providerId, mode) => {
+    const scope = rootContainer.createChildContainer();
+    const home = realpathSync(tmpdir());
+    const log = jest.fn();
+    const laneLogger = { debug: log, info: log, warn: log, error: log } as unknown as Logger;
+    const probe = jest.fn().mockResolvedValue({ status: 'signed-in', account: { type } });
+    const admit = jest.fn().mockResolvedValue(true);
+    const readBillingMode = jest.fn().mockResolvedValue(mode);
+    const open = jest.spyOn(CodexRuntime.prototype, 'open').mockResolvedValue(
+      { readBillingMode } as unknown as CodexContext,
+    );
+    const selection = new CodexSelectionSnapshot({
+      installedCandidates: async () => ['/installed'],
+      bundledCandidate: async () => '/bundled',
+      canonicalNativePath: async (path) => path,
+      readVersion: async () => 'codex-cli 0.166.0',
+    });
+    scope.registerInstance(CODEX_RUNTIME_TOKENS.SelectionSnapshot, selection);
+    scope.registerInstance(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_AUTH, { admit });
+    scope.registerInstance(SDK_TOKENS.SDK_SESSION_METADATA_STORE, {});
+    scope.registerInstance(SDK_TOKENS.SDK_PROCESS_SPAWNER, {});
+    scope.registerInstance(PLATFORM_TOKENS.WORKSPACE_PROVIDER, {
+      getConfiguration: (_section: string, _key: string, fallback: unknown) => fallback,
+    });
+    jest.spyOn(CodexAccountProbe, 'forHost').mockReturnValue({ probe } as unknown as CodexAccountProbe);
+    try {
+      registerCliCodexLaneFactory(scope, laneLogger, {
+        env: { CODEX_HOME: home }, platform: { platform: 'linux', arch: 'x64' },
+      });
+      const { profiles, runtime } = scope.resolve<CodexAdapterFactory>(
+        CLI_AGENT_RUNTIME_TOKENS.CODEX_ADAPTER_FACTORY,
+      ).create() as unknown as {
+        profiles: CodexLaneProfileResolver;
+        runtime: CodexLaneRuntimeProvider;
+      };
+      const options = { workingDirectory: home, task: 'fixture' };
+      const { lane } = await profiles.resolve(options, 'first-turn');
+      expect(lane.identity).toMatchObject({ normalizedHome: home, providerId });
+      expect(probe).toHaveBeenCalledWith(home, expect.objectContaining({ refresh: true }));
+
+      const context = await runtime.openCatalog('/installed', home);
+      try {
+        expect(admit).toHaveBeenCalledWith(home, providerId);
+        expect(admit.mock.invocationCallOrder[0]).toBeLessThan(open.mock.invocationCallOrder[0]);
+        await expect(context.readBillingMode?.()).resolves.toBe(mode);
+        const profile = open.mock.calls[0][0] as CodexExecutionProfile & {
+          admitChatDispatch(home: string, id: string): Promise<boolean>;
+        };
+        expect(profile.providerId).toBe(providerId);
+        await expect(profile.admitChatDispatch(home, providerId)).resolves.toBe(true);
+        admit.mockResolvedValue(false);
+        await expect(profile.admitChatDispatch(home, providerId)).resolves.toBe(false);
+        await expect(profile.admitChatDispatch(home, 'codex')).resolves.toBe(false);
+        await expect(profile.admitChatDispatch(home + '-other', providerId)).resolves.toBe(false);
+        expect(admit).toHaveBeenCalledTimes(3);
+        await expect(runtime.openCatalog('/installed', home)).rejects.toThrow('Codex lane account unavailable.');
+        expect(open).toHaveBeenCalledTimes(1);
+      } finally {
+        await context.close();
+      }
+      probe.mockResolvedValueOnce({ status: 'signed-in' });
+      await expect(profiles.resolve(options, 'first-turn')).rejects.toThrow('Codex lane account unavailable.');
+      probe.mockRejectedValueOnce(new Error('PRIVATE_SENTINEL'));
+      await expect(profiles.resolve(options, 'first-turn')).rejects.toThrow(/^Codex lane account unavailable\.$/);
+      const output = JSON.stringify({ lane, logs: log.mock.calls }, (_key, value) =>
+        value instanceof Error ? value.message : value,
+      );
+      expect(output).not.toContain('PRIVATE_SENTINEL');
+    } finally {
+      jest.restoreAllMocks();
+      await scope.dispose();
     }
   });
 });

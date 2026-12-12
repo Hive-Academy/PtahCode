@@ -26,3 +26,9 @@ the two new methods and updates fixtures (expected; listed in brief-C3c). Next: 
 session with no billing evidence restores as openai-codex (live admit enforces ChatGPT); without it
 61+10 tests failed and most existing ChatGPT sessions would not resume. Cite in PR. Checks: --related
 5 projects pass except the known no_proxy case; lint,typecheck exit 0. Running: C-W6 (C4a, C4b, C4d).
+
+## 2026-12-13 C-W6 (parent report path refuses this session: unattributed-caller)
+
+#1732 C-W6 committed as 5c8f31b4e5 (C4a, C4b, C4d, D-74). Fixed a C2b regression: the Electron
+background open wrapper dropped `exited`, so background Codex runs failed as unreachable. Checks:
+--related 6 projects pass except the known no_proxy case; lint,typecheck exit 0. Next: C-W7.

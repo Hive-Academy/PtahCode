@@ -23,6 +23,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { inject, injectable } from 'tsyringe';
 import {
+  CONNECTION_DISPLAY_NAMES,
   isClaudeConnectionProviderId,
   isNativeApiKeySlot,
   isNativeApiProviderId,
@@ -98,6 +99,7 @@ const PLACEHOLDER_CREDENTIALS: ReadonlySet<string> = new Set([
 const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   [CLAUDE_PROVIDER_ID]: 'Claude',
   [CODEX_PROVIDER_ID]: 'Codex',
+  'codex-api': CONNECTION_DISPLAY_NAMES['codex-api'],
   'ollama-cloud': 'Ollama Cloud',
   opencode: 'OpenCode',
   'opencode-go': 'OpenCode',
@@ -382,6 +384,8 @@ export class ProviderOwnerResolver {
    * {@link ownerForCredential} with the key bound at launch instead.
    */
   async ownerForProviderKey(providerId: string): Promise<QuotaOwnerRef> {
+    if (providerId === 'codex-api') return this.ownerForCodexApiHome();
+    if (providerId === CODEX_PROVIDER_ID) return this.ownerForCodexHome();
     const slot = providerKeySlot(providerId);
     const credential = slot
       ? await this.readSecret(slot, providerId)
@@ -408,6 +412,8 @@ export class ProviderOwnerResolver {
    * correct for the key it actually billed with.
    */
   ownerForCredential(providerId: string, rawCredential: string): QuotaOwnerRef {
+    if (providerId === 'codex-api') return this.ownerForCodexApiHome();
+    if (providerId === CODEX_PROVIDER_ID) return this.ownerForCodexHome();
     const credential = realCredential(rawCredential);
     return quotaOwnerRefFromKey(
       credential
@@ -485,28 +491,43 @@ export class ProviderOwnerResolver {
    */
   ownerForCodexHome(home?: string): QuotaOwnerRef {
     const key = this.codexAccountUsage.currentOwnerKey(home);
-    let ownerHome = home ?? this.codexHome.path;
-    if (!key && home !== undefined) {
+    if (key) return quotaOwnerRefFromKey(key);
+    const owner = quotaOwnerRefFromKey(
+      unknownOwnerKey(CODEX_PROVIDER_ID, this.codexOwnerHome(home)),
+    );
+    return this.mark(
+      { ...owner, label: 'Codex identity unavailable' },
+      { unknownReason: 'codex-not-read' },
+    );
+  }
+
+  /** Snapshot identity only. Saved and externally confirmed keys share the home. */
+  ownerForCodexApiHome(home?: string): QuotaOwnerRef {
+    return {
+      ...quotaOwnerRefFromKey(unknownOwnerKey('codex-api', this.codexOwnerHome(home))),
+      label: CONNECTION_DISPLAY_NAMES['codex-api'],
+    };
+  }
+
+  /** Keep all API spend at the original home address across key replacements. */
+  codexApiSpendOwnerKey(home?: string): string {
+    return unknownOwnerKey(CODEX_PROVIDER_ID, this.codexOwnerHome(home));
+  }
+
+  private codexOwnerHome(home?: string): string {
+    if (home !== undefined) {
       try {
         if (
           normalizeCodexHomeKey(home, process.platform) ===
           normalizeCodexHomeKey(this.codexHome.path, process.platform)
         ) {
-          ownerHome = this.codexHome.path;
+          return this.codexHome.path;
         }
       } catch {
         // Invalid homes remain isolated unknown owners, without failing discovery.
       }
     }
-    const owner = quotaOwnerRefFromKey(
-      key ?? unknownOwnerKey(CODEX_PROVIDER_ID, ownerHome),
-    );
-    return key
-      ? owner
-      : this.mark(
-          { ...owner, label: 'Codex identity unavailable' },
-          { unknownReason: 'codex-not-read' },
-        );
+    return home ?? this.codexHome.path;
   }
 
   /**
@@ -631,6 +652,7 @@ export class ProviderOwnerResolver {
         },
       );
     }
+    if (route.providerId === 'codex-api') return this.ownerForCodexApiHome();
     // The route records no launch key. Reading the current slot would move
     // spend when the key is replaced, so the run stays unattributed.
     if (isNativeApiProviderId(route.providerId)) {

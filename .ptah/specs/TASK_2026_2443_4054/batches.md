@@ -1655,7 +1655,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:245
 
-## Batch C4c: C-RUN — PENDING
+## Batch C4c: C-RUN — COMPLETE
 
 - Goal: System lane takes the selected home confirmed account id; the probe label stays non-payer.
 - Shape: logic
@@ -1680,7 +1680,9 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Codex | Phase review: code-logic
 - Brief: `brief-C4c.md` | Required Skills: none
 
-### Task C4c.1 — PENDING
+### Task C4c.1 — COMPLETE
+
+- Lane: codex d03df095; report: `report-C4c.md`. Coordinator fixes: D-75.
 
 - Plan reference: implementation-plan.md:246
 
@@ -1775,7 +1777,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:261
 
-## Batch C5b: C-COST — PENDING
+## Batch C5b: C-COST — COMPLETE
 
 - Goal: Home API spend address separate from the snapshot owner; ChatGPT-only quota.
 - Shape: logic
@@ -1801,11 +1803,13 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Codex | Phase review: code-logic
 - Brief: `brief-C5b.md` | Required Skills: none
 
-### Task C5b.1 — PENDING
+### Task C5b.1 — COMPLETE
+
+- Lane: codex 99b9c77d; report: `report-C5b.md`. Coordinator fixes: D-75.
 
 - Plan reference: implementation-plan.md:262,263
 
-## Batch C5c: C-COST — PENDING
+## Batch C5c: C-COST — COMPLETE
 
 - Goal: Lane owner and plan-limit discovery separate `spendOwnerKey`; the rollout reader keeps raw `codex`.
 - Shape: logic
@@ -1830,7 +1834,9 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Codex | Phase review: code-logic
 - Brief: `brief-C5c.md` | Required Skills: none
 
-### Task C5c.1 — PENDING
+### Task C5c.1 — COMPLETE
+
+- Lane: codex 3fc5323c; report: `report-C5c.md`. Coordinator fixes: D-75.
 
 - Plan reference: implementation-plan.md:262,263,264
 

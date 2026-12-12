@@ -14,9 +14,8 @@
  *      through that session's probe handle; "no open session" without one.
  *    - `anthropic` on an API key → never read; its Ptah-recorded spend
  *      (`apiKeyUsage`) when the spend ledger is bound, else `unsupported-auth`.
- *    - `openai-codex` → the Codex account home, no credential reference. A
- *      home signed in with an API key is never plan-read; it gets its spend
- *      like the Anthropic key above.
+ *    - `openai-codex` → ChatGPT plan only on a verified subscription.
+ *    - `codex-api` → spend at the default home, independent of its current login.
  *    - `ollama-cloud`, `opencode-go`, `opencode-zen` → the stored provider key.
  *    - a provider-session entry (`antigravity-cli`, `grok-cli`, OpenCode) →
  *      its CLI's own account owner, read like its CLI-store card.
@@ -145,6 +144,8 @@ export type DiscoveredPlanOwner =
       readonly kind: 'known';
       readonly origin: PlanOwnerOrigin;
       readonly snapshot: PlanLimitOwnerSnapshot;
+      /** Historical ledger address when different from the displayed owner. */
+      readonly spendOwnerKey?: string;
     };
 
 export interface PlanOwnerDiscoveryRequest {
@@ -167,6 +168,8 @@ export type DiscoveryOwnerSource = Pick<
   | 'ownerForPtahCli'
   | 'ownerForClaudeAccount'
   | 'ownerForCodexHome'
+  | 'ownerForCodexApiHome'
+  | 'codexApiSpendOwnerKey'
   | 'resolveCodexHomeOwner'
   | 'ownerForCliStore'
   | 'ownerForOpenCode'
@@ -247,7 +250,7 @@ export class PlanLimitOwnerDiscoveryService {
      */
     @inject(LANE_SPEND_READER, { isOptional: true })
     private readonly laneSpend?: LaneSpendReader,
-    /** The default Codex home's sign-in kind; absent: always read as a plan. */
+    /** The default Codex home's sign-in kind; absent: no plan read. */
     @inject(AUTH_PROVIDERS_TOKENS.SDK_CODEX_AUTH, { isOptional: true })
     private readonly codexAuth?: Pick<ICodexAuthService, 'getBillingMode'>,
   ) {}
@@ -333,6 +336,15 @@ export class PlanLimitOwnerDiscoveryService {
           deadlineAt,
         ),
       ),
+      detected.then((results) =>
+        this.fromSource(
+          'codex-api',
+          async () => isInstalled(results ?? [], 'codex') ? [this.codexApiEntry('lane')] : [],
+          undefined,
+          LIMIT_LOOKUP_DEADLINE_MS,
+          deadlineAt,
+        ),
+      ),
       this.fromSource(
         'ptah-cli',
         () => this.ptahCliLanes(),
@@ -369,9 +381,10 @@ export class PlanLimitOwnerDiscoveryService {
     // one key. Read its spend once, without delaying unrelated owner sources.
     let spendIncomplete = false;
     const entries = await Promise.all([...listed.values()].map(async (entry) => {
-      if (!geminiLaunchOwner(ownerOf(entry))) return entry;
+      const owner = ownerOf(entry);
+      if (!needsSpend(entry)) return entry;
       const result = await this.fromSource(
-        'gemini-api', () => this.withSpend(entry), undefined, LIMIT_LOOKUP_DEADLINE_MS, deadlineAt,
+        owner.providerId, () => this.withSpend(entry), undefined, LIMIT_LOOKUP_DEADLINE_MS, deadlineAt,
       );
       if (!result) spendIncomplete = true;
       return result ?? entry;
@@ -427,7 +440,7 @@ export class PlanLimitOwnerDiscoveryService {
       const entry = await this.selectedProvider(providerId, []);
       return {
         kind: 'owner',
-        entry: entry && geminiLaunchOwner(ownerOf(entry)) ? await this.withSpend(entry) : entry,
+        entry: entry && needsSpend(entry) ? await this.withSpend(entry) : entry,
       };
     } catch (error: unknown) {
       // degradation-audit: reported - selected-provider failure is logged and
@@ -480,7 +493,7 @@ export class PlanLimitOwnerDiscoveryService {
       // The selected card describes today's key. Sessions retain their launch owner.
       const owner = await this.owners.ownerForProviderKey(driver);
       return geminiLaunchOwner(owner)
-        ? this.geminiEntry(owner, origin)
+        ? this.spendOnlyEntry(owner, origin)
         : this.known(owner, { status: 'unsupported-auth' }, origin);
     }
     if (driver === ANTHROPIC_DIRECT_PROVIDER_ID) {
@@ -491,6 +504,7 @@ export class PlanLimitOwnerDiscoveryService {
         origin,
       );
     }
+    if (driver === 'codex-api') return this.codexApiEntry(origin);
     if (driver === 'openai-codex') {
       return this.codexHomeEntry(origin, cachedCodexHomeOwner);
     }
@@ -583,18 +597,26 @@ export class PlanLimitOwnerDiscoveryService {
         const key = links[sessionId]?.ownerKey;
         if (key?.startsWith('gemini-api#')) {
           const owner = geminiLaunchOwner(parseOwnerKeys([key])[0]);
-          return owner ? this.geminiEntry(owner, 'session') : undefined;
+          return owner ? this.spendOnlyEntry(owner, 'session') : undefined;
+        }
+        if (key?.startsWith('codex-api#')) {
+          const entry = this.codexApiEntry('session');
+          return ownerOf(entry).key === key ? entry : undefined;
         }
         const record = this.sessionRecords?.find(sessionId);
         const binding = record?.accountBinding;
         if (record !== undefined && binding !== undefined) {
           return this.namedSession(sessionId, record, binding);
         }
-        return this.entryFor(
-          await this.owners.ownerForSession(sessionId),
-          'session',
-          { sessionId },
-        );
+        const owner = await this.owners.ownerForSession(sessionId);
+        if (owner.providerId === 'codex-api') {
+          const entry = this.codexApiEntry('session');
+          return ownerOf(entry).key === owner.key ? entry : undefined;
+        }
+        if (owner.providerId === 'openai-codex' && await this.codexBillingMode() !== 'subscription') {
+          return this.known(owner, { status: 'service-unavailable' }, 'session');
+        }
+        return this.entryFor(owner, 'session', { sessionId });
       }),
     );
   }
@@ -661,32 +683,25 @@ export class PlanLimitOwnerDiscoveryService {
       : [];
   }
 
-  /**
-   * The default Codex home's owner. A home signed in with an API key has no
-   * ChatGPT plan, so its `account/rateLimits/read` is never made: the owner
-   * is the home's own key, and its usage is the spend Ptah recorded under
-   * it. A ChatGPT sign-in, an undetermined sign-in or a failed check reads
-   * the plan exactly as before.
-   */
+  private codexApiEntry(origin: PlanOwnerOrigin): DiscoveredPlanOwner {
+    return this.spendOnlyEntry(
+      this.owners.ownerForCodexApiHome(), origin, this.owners.codexApiSpendOwnerKey(),
+    );
+  }
+
   private async codexHomeEntry(
     origin: PlanOwnerOrigin,
     cachedCodexHomeOwner?: QuotaOwnerRef,
   ): Promise<DiscoveredPlanOwner | undefined> {
-    if (this.laneSpend && (await this.codexBillingMode()) === 'api-key') {
-      // A copy: the resolver's "identity unavailable" details do not apply
-      // to a home that names its sign-in as an API key.
-      // Known limitation (accepted for this PR): always the DEFAULT Codex
-      // home, and different API keys used against that same home collapse
-      // into one owner key, since `account/read` returns no owner for an
-      // `apiKey` account. Follow-up only if users report shared-home,
-      // multi-key setups.
-      const owner = this.owners.ownerForCodexHome();
-      return this.apiKeyEntry({ ...owner, label: 'Codex API key' }, origin);
+    const mode = await this.codexBillingMode();
+    if (mode !== 'subscription') {
+      return this.known(
+        this.owners.ownerForCodexHome(),
+        { status: mode === 'api-key' ? 'unsupported-auth' : 'service-unavailable' },
+        origin,
+      );
     }
-    return this.entryFor(
-      await this.resolveCodexHomeOwner(cachedCodexHomeOwner),
-      origin,
-    );
+    return this.entryFor(await this.resolveCodexHomeOwner(cachedCodexHomeOwner), origin);
   }
 
   /** The default home's sign-in kind; `undefined` when unknown or failed. */
@@ -696,12 +711,9 @@ export class PlanLimitOwnerDiscoveryService {
     if (!this.codexAuth) return undefined;
     try {
       return await this.codexAuth.getBillingMode();
-    } catch (error: unknown) {
-      // degradation-audit: reported - logged at debug; the home is read as a
-      // plan owner, exactly as before API-key spend existed.
-      this.logger.debug('[PlanLimitOwnerDiscovery] Codex sign-in kind unread', {
-        errorName: error instanceof Error ? error.name : typeof error,
-      });
+    } catch {
+      // degradation-audit: reported - leave the plan unavailable until retry.
+      this.logger.debug('[PlanLimitOwnerDiscovery] Codex sign-in kind unread');
       return undefined;
     }
   }
@@ -720,9 +732,14 @@ export class PlanLimitOwnerDiscoveryService {
     return this.withSpend(this.known(owner, { status: 'unsupported-auth' }, origin));
   }
 
-  private geminiEntry(owner: QuotaOwnerRef, origin: PlanOwnerOrigin): DiscoveredPlanOwner {
+  private spendOnlyEntry(
+    owner: QuotaOwnerRef,
+    origin: PlanOwnerOrigin,
+    spendOwnerKey?: string,
+  ): DiscoveredPlanOwner {
     return {
       kind: 'known', origin,
+      ...(spendOwnerKey && { spendOwnerKey }),
       snapshot: {
         owner, status: 'unsupported-auth', windows: [], windowSetEstablished: false, ownerEvidence: [],
       },
@@ -733,7 +750,7 @@ export class PlanLimitOwnerDiscoveryService {
     if (!this.laneSpend || plain.kind !== 'known') return plain;
     let apiKeyUsage: ApiLaneSpend;
     try {
-      apiKeyUsage = await this.laneSpend.readSpend(plain.snapshot.owner.key);
+      apiKeyUsage = await this.laneSpend.readSpend(plain.spendOwnerKey ?? plain.snapshot.owner.key);
     } catch {
       // degradation-audit: reported - the owner stays visible without usage.
       this.logger.debug('[PlanLimitOwnerDiscovery] API-key spend read failed');
@@ -815,9 +832,14 @@ export class PlanLimitOwnerDiscoveryService {
   ): DiscoveredPlanOwner[] {
     const entries: DiscoveredPlanOwner[] = [];
     for (const owner of owners) {
+      if (owner.providerId === 'codex-api') {
+        const entry = this.codexApiEntry(origin);
+        if (ownerOf(entry).key === owner.key) entries.push(entry);
+        continue;
+      }
       if (owner.identityKind === 'unknown') continue;
       if (owner.providerId === 'gemini-api') {
-        if (geminiLaunchOwner(owner)) entries.push(this.geminiEntry(owner, origin));
+        if (geminiLaunchOwner(owner)) entries.push(this.spendOnlyEntry(owner, origin));
         continue;
       }
       const plan = planOwnerRead(owner);
@@ -981,6 +1003,11 @@ export class PlanLimitOwnerDiscoveryService {
       if (timer !== undefined) clearTimeout(timer);
     }
   }
+}
+
+function needsSpend(entry: DiscoveredPlanOwner): boolean {
+  return entry.kind === 'known' &&
+    (entry.spendOwnerKey !== undefined || geminiLaunchOwner(entry.snapshot.owner) !== undefined);
 }
 
 function isStoredDirRead(entry: DiscoveredPlanOwner): boolean {

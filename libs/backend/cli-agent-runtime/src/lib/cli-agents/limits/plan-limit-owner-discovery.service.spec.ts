@@ -50,6 +50,8 @@ const CLAUDE_A = ref('anthropic', 'account', 'aa');
 const CLAUDE_KEY = ref('anthropic', 'credential', 'ab');
 const CLAUDE_UNKNOWN = ref('anthropic', 'unknown', 'ac');
 const CODEX_A = ref('openai-codex', 'account', 'ca');
+const CODEX_API = ref('codex-api', 'unknown', 'ce');
+const CODEX_SPEND = ref('openai-codex', 'unknown', 'ce').key;
 const CODEX_B = ref('openai-codex', 'account', 'cb');
 const OPENCODE = ref('opencode', 'cli-store', 'dc');
 const OPENCODE_GO = ref('opencode-go', 'cli-store', 'dd');
@@ -99,6 +101,8 @@ function createHarness(
     ),
     ownerForPtahCli: jest.fn(async () => GLM_LANE),
     ownerForClaudeAccount: jest.fn(() => CLAUDE_UNKNOWN),
+    ownerForCodexApiHome: jest.fn(() => CODEX_API),
+    codexApiSpendOwnerKey: jest.fn(() => CODEX_SPEND),
     ownerForCodexHome: jest.fn(() => CODEX_A),
     resolveCodexHomeOwner: jest.fn(async () => CODEX_A),
     ownerForCliStore: jest.fn(() => OPENCODE),
@@ -132,7 +136,7 @@ function createHarness(
     sessions,
     usageProfiles,
     apiKey.laneSpend as LaneSpendReader | undefined,
-    apiKey.codexAuth,
+    apiKey.codexAuth ?? { getBillingMode: jest.fn(async () => 'subscription' as const) },
   );
   return {
     service,
@@ -447,12 +451,13 @@ describe('PlanLimitOwnerDiscoveryService', () => {
     expect(entries.map(providerOf).sort()).toEqual([
       'anthropic',
       'antigravity',
+      'codex-api',
       'ollama-cloud',
       'openai-codex',
       'opencode',
     ]);
     expect(new Set(entries.map(ownerKeyOf)).size).toBe(entries.length);
-    expect(entries.every((entry) => entry.kind === 'read')).toBe(true);
+    expect(entries.filter((entry) => entry.kind !== 'read').map(providerOf)).toEqual(['codex-api']);
     expect(entries[0]).toEqual(
       expect.objectContaining({ origin: 'selected-provider' }),
     );
@@ -475,7 +480,7 @@ describe('PlanLimitOwnerDiscoveryService', () => {
 
     expect(entries.map(providerOf)).toEqual([
       'anthropic', 'opencode-go', 'antigravity', 'grok',
-      'openai-codex', 'ollama-cloud',
+      'openai-codex', 'codex-api', 'ollama-cloud',
     ]);
     expect(entries[0]).toMatchObject({
       kind: 'known',
@@ -545,7 +550,7 @@ describe('PlanLimitOwnerDiscoveryService', () => {
       const pending = h.service.discoverTargets({ selectedProviderId: 'anthropic' }, Date.now() + 5_000);
       await jest.advanceTimersByTimeAsync(5_000);
       const entries = await pending;
-      expect(entries.map(providerOf)).toEqual(['anthropic']);
+      expect(entries.map(providerOf)).toEqual(['anthropic', 'codex-api']);
       expect(jest.getTimerCount()).toBe(0);
     } finally {
       jest.useRealTimers();
@@ -1042,7 +1047,7 @@ describe('PlanLimitOwnerDiscoveryService', () => {
       await jest.advanceTimersByTimeAsync(LIMIT_LOOKUP_DEADLINE_MS);
       expect(settled).toBe(false);
       await jest.advanceTimersByTimeAsync(2_000);
-      expect((await pending).map(ownerKeyOf)).toEqual([CODEX_A.key]);
+      expect((await pending).map(ownerKeyOf)).toEqual([CODEX_A.key, CODEX_API.key]);
       expect(h.owners.resolveCodexHomeOwner).toHaveBeenCalledTimes(1);
     } finally {
       jest.useRealTimers();
@@ -1353,17 +1358,21 @@ describe('PlanLimitOwnerDiscoveryService API-key spend (issue #1583)', () => {
     h.detection.detectAll.mockResolvedValue(detected('codex'));
 
     const entries = await h.service.discoverTargets({
-      selectedProviderId: 'openai-codex',
+      selectedProviderId: 'codex-api',
+      ownerKeys: [CODEX_API.key],
     });
 
+    expect(entries.map(providerOf)).toEqual(['codex-api', 'openai-codex']);
     expect(h.owners.resolveCodexHomeOwner).not.toHaveBeenCalled();
     expect(entries.filter((entry) => entry.kind === 'read')).toEqual([]);
-    expect(laneSpend.readSpend).toHaveBeenCalledWith(CODEX_A.key);
+    expect(laneSpend.readSpend).toHaveBeenCalledTimes(1);
+    expect(laneSpend.readSpend).toHaveBeenCalledWith(CODEX_SPEND);
     expect(entries[0]).toEqual({
       kind: 'known',
       origin: 'selected-provider',
+      spendOwnerKey: CODEX_SPEND,
       snapshot: {
-        owner: { ...CODEX_A, label: 'Codex API key' },
+        owner: CODEX_API,
         status: 'available',
         windowSetEstablished: false,
         windows: [],
@@ -1395,8 +1404,8 @@ describe('PlanLimitOwnerDiscoveryService API-key spend (issue #1583)', () => {
 
   it.each([
     ['an undetermined sign-in', undefined],
-    ['a failed sign-in check', new Error('probe')],
-  ] as const)('%s reads the Codex home as a plan, as before', async (_label, mode) => {
+    ['a failed sign-in check', new Error('sentinel-probe')],
+  ] as const)('%s keeps ChatGPT unavailable without reading quota or API spend', async (_label, mode) => {
     const laneSpend = ledger();
     const h = createHarness(CLAUDE_CLI, undefined, undefined, {
       laneSpend,
@@ -1407,7 +1416,64 @@ describe('PlanLimitOwnerDiscoveryService API-key spend (issue #1583)', () => {
       selectedProviderId: 'openai-codex',
     });
 
-    expect(first.kind).toBe('read');
+    expect(first).toMatchObject({ kind: 'known', snapshot: { status: 'service-unavailable' } });
+    expect(h.owners.resolveCodexHomeOwner).not.toHaveBeenCalled();
     expect(laneSpend.readSpend).not.toHaveBeenCalled();
+    expect(JSON.stringify([first, h.logger.debug.mock.calls])).not.toContain('sentinel-probe');
+  });
+
+  it('keeps the selected ChatGPT card separate from active API billing', async () => {
+    const laneSpend = ledger();
+    const h = createHarness(THIRD_PARTY('openai-codex'), undefined, undefined, {
+      laneSpend, codexAuth: codexAuth('api-key'),
+    });
+    expect(await h.service.discoverSelectedProvider('openai-codex')).toMatchObject({
+      entry: { kind: 'known', snapshot: { owner: CODEX_A, status: 'unsupported-auth' } },
+    });
+    expect(laneSpend.readSpend).not.toHaveBeenCalled();
+    expect(h.owners.resolveCodexHomeOwner).not.toHaveBeenCalled();
+  });
+
+  it('matches only the local API home across session, evidence and requested keys', async () => {
+    const laneSpend = ledger();
+    const h = createHarness(THIRD_PARTY('openai-codex'), undefined, undefined, { laneSpend });
+    const other = ref('codex-api', 'unknown', 'ef');
+    h.ledger.sessionOwners.mockReturnValue({
+      local: { ownerKey: CODEX_API.key, modelScope: null },
+      foreign: { ownerKey: other.key, modelScope: null },
+    });
+    h.ledger.knownOwners.mockReturnValue([CODEX_API, other]);
+    const entries = await h.service.discoverTargets({
+      sessionIds: ['local', 'foreign'], ownerKeys: [other.key, CODEX_API.key],
+    });
+    expect(entries.map(ownerKeyOf)).toEqual([CODEX_A.key, CODEX_API.key]);
+    expect(entries[1]).toMatchObject({ origin: 'session', snapshot: { apiKeyUsage: spend() } });
+    expect(laneSpend.readSpend.mock.calls).toEqual([[CODEX_SPEND]]);
+    expect(h.owners.ownerForSession).not.toHaveBeenCalled();
+  });
+
+  it('reads API history under the same home across account changes and ignores cached accounts', async () => {
+    const laneSpend = ledger();
+    const auth = codexAuth('subscription');
+    const h = createHarness(CLAUDE_CLI, undefined, undefined, { laneSpend, codexAuth: auth });
+    for (const account of [CODEX_A, CODEX_B]) {
+      h.owners.ownerForCodexHome.mockReturnValue(account);
+      expect(await h.service.discoverSelectedProvider('codex-api')).toMatchObject({
+        entry: { kind: 'known', spendOwnerKey: CODEX_SPEND, snapshot: { owner: CODEX_API, apiKeyUsage: spend() } },
+      });
+    }
+    expect(laneSpend.readSpend.mock.calls).toEqual([[CODEX_SPEND], [CODEX_SPEND]]);
+    expect(auth.getBillingMode).not.toHaveBeenCalled();
+    expect(h.owners.ownerForProviderKey).not.toHaveBeenCalled();
+    expect(h.owners.ownerForCodexHome).not.toHaveBeenCalled();
+  });
+
+  it('resolves the API lane by home and the ChatGPT lane by account', async () => {
+    const h = createHarness(CLAUDE_CLI);
+    const lanes = new LaneOwnerResolver(h.logger as unknown as Logger, h.owners);
+    expect(lanes.ownerForLane('codex', undefined, 'codex-api')).toEqual(CODEX_API);
+    expect(await lanes.resolveOwnerForLane('codex', undefined, 'codex-api')).toEqual(CODEX_API);
+    expect(h.owners.resolveCodexHomeOwner).not.toHaveBeenCalled();
+    expect(await lanes.resolveOwnerForLane('codex', undefined, 'openai-codex')).toEqual(CODEX_A);
   });
 });
