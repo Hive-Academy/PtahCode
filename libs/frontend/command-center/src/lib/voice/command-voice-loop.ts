@@ -100,6 +100,7 @@ export class CommandVoiceLoop {
   /** Voice session eligibility for output and turns, independent of the mic device. */
   private active = false;
   private capture: PcmCapture | null = null;
+  private pendingStream: MediaStream | null = null;
   private captureEpoch = 0;
   private starting: Promise<boolean> | null = null;
   private utteranceOpen = false;
@@ -461,9 +462,12 @@ export class CommandVoiceLoop {
       this.settleMic('idle');
       return false;
     }
-    this.starting ??= this.openCapture().finally(() => {
-      this.starting = null;
-    });
+    if (!this.starting) {
+      const starting = this.openCapture().finally(() => {
+        if (this.starting === starting) this.starting = null;
+      });
+      this.starting = starting;
+    }
     return this.starting;
   }
 
@@ -471,14 +475,28 @@ export class CommandVoiceLoop {
     const epoch = ++this.captureEpoch;
     if (!(await this.providersReady())) return false;
     if (epoch !== this.captureEpoch) return false;
+    const factories = this.options.captureFactories;
     const capture = new PcmCapture(
       (samples, timeMs) => this.onFrame(samples, timeMs),
       (clip) => this.onCaptureClip(clip, epoch),
-      this.options.captureFactories,
+      {
+        audioContext: () => factories ? factories.audioContext() : new AudioContext(),
+        getUserMedia: async (constraints) => {
+          const stream = await (factories ?? navigator.mediaDevices).getUserMedia(constraints);
+          if (epoch !== this.captureEpoch) {
+            stream.getTracks().forEach((track) => track.stop());
+            throw new CaptureError('unavailable');
+          }
+          // The browser owns a live mic while the worklet module loads.
+          this.pendingStream = stream;
+          return stream;
+        },
+      },
     );
     try {
       await capture.start();
     } catch (error: unknown) {
+      if (epoch !== this.captureEpoch) return false;
       // degradation-audit: reported — typed capture failure is shown to the user with a text fallback
       const reason =
         error instanceof CaptureError ? error.reason : 'unavailable';
@@ -501,6 +519,8 @@ export class CommandVoiceLoop {
       this.store.setMicState('error');
       this.store.setToast({ message: voiceError.message, tone: 'error' });
       return false;
+    } finally {
+      if (epoch === this.captureEpoch) this.pendingStream = null;
     }
     if (epoch !== this.captureEpoch) {
       // A stream obtained after release or exit is closed at once.
@@ -567,9 +587,18 @@ export class CommandVoiceLoop {
     return true;
   }
 
+  public cancelPendingStart(): void {
+    if (!this.starting) return;
+    this.captureEpoch++;
+    this.starting = null;
+    this.pendingStream?.getTracks().forEach((track) => track.stop());
+    this.pendingStream = null;
+  }
+
   /** Closes the mic device and releases the capture lock synchronously; resolves when stopped. */
   private releaseDevice(): Promise<void> {
-    this.captureEpoch++;
+    if (this.starting) this.cancelPendingStart();
+    else this.captureEpoch++;
     const capture = this.capture;
     this.capture = null;
     this.store.setCaptureOpen(false);
@@ -952,7 +981,7 @@ export class CommandVoiceLoop {
   public async releasePtt(): Promise<void> {
     if (this.store.micState() !== 'ptt-held') {
       // A release before the mic opens cancels that pending start.
-      if (this.pttPressedAt !== null && this.starting) this.captureEpoch++;
+      if (this.pttPressedAt !== null) this.cancelPendingStart();
       this.pttPressedAt = null;
       return;
     }

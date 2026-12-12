@@ -790,18 +790,19 @@ describe('CommandCenterPageController', () => {
     expect(page.voice['queuedTurns']).toHaveLength(0);
   });
 
-  it('provides timestamp ages in explicit status context', () => {
-    page.store.setSession('tab', 'session', '/workspace');
+  it('builds status context from the current projection, not the stale store', () => {
+    tabs.set([{ id: 'root-tab', status: 'streaming' }]);
+    page.store.setSession('root-tab', null, '/workspace');
     page.store.setProjection(
-      'root:session',
+      'root:old-tab',
       [
         {
-          id: 'root:session',
+          id: 'root:old-tab',
           kind: 'root',
           parentId: null,
           label: 'Ptah',
           providerId: null,
-          state: 'running',
+          state: 'idle',
           updatedAt: Date.now() - 5_000,
         },
       ],
@@ -809,7 +810,9 @@ describe('CommandCenterPageController', () => {
     );
     const provider =
       coordinator.setStatusContextProvider.mock.calls.at(-1)?.[0];
-    expect(provider?.()).toContain('root:session | running | 5s');
+    const context = provider?.() ?? '';
+    expect(context).toContain('root:root-tab | running');
+    expect(context).not.toContain('root:old-tab');
   });
 
   it('delivers a settled boundary from the snapshot after another reader consumes the queue', () => {

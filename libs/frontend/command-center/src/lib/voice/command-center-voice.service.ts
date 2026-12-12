@@ -162,6 +162,7 @@ export class CommandCenterVoiceService {
   });
 
   private heldTabId: string | null = null;
+  private voiceGeneration = 0;
   private ending: Promise<void> | null = null;
 
   public constructor() {
@@ -183,13 +184,21 @@ export class CommandCenterVoiceService {
       unregister();
     });
 
+    let previousWorkspace = this.tabs.activeWorkspacePath;
     let previousSessionId: string | null = null;
     effect(() => {
       const tabId = this.store.markedTabId();
       const sessionId = this.store.sessionId();
+      const workspace = this.tabs.activeWorkspacePath$();
+      // A pending session refresh can leave the previous tab marked.
+      const switchedWorkspace = workspace !== previousWorkspace;
+      previousWorkspace = workspace;
       // A fresh tab gains its first session id on send. Only a bound id can change.
       const rebound = previousSessionId && previousSessionId !== sessionId && this.active();
-      if (this.previousMarkedTabId && (tabId !== this.previousMarkedTabId || rebound)) {
+      if (
+        switchedWorkspace ||
+        (this.previousMarkedTabId && (tabId !== this.previousMarkedTabId || rebound))
+      ) {
         this.deliveredPulseSeq = 0;
         untracked(() => void this.endVoice());
       }
@@ -201,12 +210,10 @@ export class CommandCenterVoiceService {
       untracked(() => this.holdTab(tabId));
     });
     effect(() => this.publishPresence());
-    this.coordinator.setStatusContextProvider(() =>
-      buildStatusContext(
-        this.store.nodes(),
-        computeAgesMs(this.store.nodes(), Date.now()),
-      ),
-    );
+    this.coordinator.setStatusContextProvider(() => {
+      const { nodes } = this.projection();
+      return buildStatusContext(nodes, computeAgesMs(nodes, Date.now()));
+    });
     effect(() => {
       const projection = this.projection();
       const rootId = projection.nodes[0]?.id;
@@ -356,14 +363,12 @@ export class CommandCenterVoiceService {
         {},
         { timeout: 10_000 },
       );
-      this.store.setProvider(
-        summarizeVoiceProviders(
-          response.success && response.data?.ok ? response.data.config : null,
-        ),
-      );
+      if (response.success && response.data?.ok)
+        this.store.setProvider(summarizeVoiceProviders(response.data.config));
+      else if (!this.active()) this.store.setProvider(summarizeVoiceProviders(null));
     } catch {
-      // degradation-audit: reported — voice remains unavailable; text and graph stay usable
-      this.store.setProvider(summarizeVoiceProviders(null));
+      // degradation-audit: reported — retain confirmed readiness during an active session.
+      if (!this.active()) this.store.setProvider(summarizeVoiceProviders(null));
     }
     return tabId;
   }
@@ -474,11 +479,21 @@ export class CommandCenterVoiceService {
     if (!this.workspaceBinding.canSend()) return false;
     this.stoppedTabId = null;
     const tabId = this.store.markedTabId();
+    const generation = this.voiceGeneration;
+    const workspace = this.tabs.activeWorkspacePath;
+    const sessionId = this.store.sessionId();
     const minPulseSeq = tabId
       ? (this.tabs.lastTerminalPulseByTab().get(tabId)?.seq ?? 0)
       : 0;
     const sent = await this.coordinator.send(content);
-    if (sent) this.voice.armTypedTurn(minPulseSeq);
+    if (
+      sent &&
+      generation === this.voiceGeneration &&
+      tabId === this.store.markedTabId() &&
+      workspace === this.tabs.activeWorkspacePath &&
+      (!sessionId || sessionId === this.store.sessionId())
+    )
+      this.voice.armTypedTurn(minPulseSeq);
     return sent;
   }
   public getLatencyMarks(): ReturnType<CommandVoiceLoop['getLatencyMarks']> {
@@ -486,16 +501,21 @@ export class CommandCenterVoiceService {
   }
 
   public endVoice(): Promise<void> {
-    if (this.ending && !this.active()) return this.ending;
+    this.voiceGeneration++;
+    if (this.ending && !this.active()) {
+      this.voice.cancelPendingStart();
+      return this.ending;
+    }
     const tabId = this.previousMarkedTabId ?? this.store.markedTabId();
     if (tabId) this.voiceSessions.deactivate(tabId);
     this.clearArmedTurns();
-    this.ending = this.voice.exit().catch(() => {
+    const ending = this.voice.exit().catch(() => {
       // degradation-audit: reported — capture shutdown failure is surfaced in the dock.
       this.store.setToast({ message: 'Could not stop voice capture.', tone: 'error' });
     }).finally(() => {
-      this.ending = null;
+      if (this.ending === ending) this.ending = null;
     });
+    this.ending = ending;
     this.holdTab(null);
     this.voiceSessions.publishPresence(null);
     return this.ending;

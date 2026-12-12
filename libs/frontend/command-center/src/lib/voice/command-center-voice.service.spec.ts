@@ -295,6 +295,103 @@ describe('CommandCenterVoiceService', () => {
     expect(prompt).toHaveBeenCalledTimes(1);
   });
 
+  it('stops on workspace switch before an outstanding session list resolves', async () => {
+    const { h, page, service, port, tabId } = await prepare();
+    let finish!: () => void;
+    jest.spyOn(page.coordinator, 'refreshSessions').mockImplementationOnce(
+      () => new Promise<void>((resolve) => { finish = resolve; }),
+    );
+    const opening = service.open();
+    page.coordinator.chooseCurrentTab();
+    TestBed.tick();
+    expect(await service.startVoice()).toBe(true);
+    h.fixture.destroy();
+    h.tabService.activeWorkspacePath = '/next';
+    h.tabService.activeWorkspacePath$.set('/next');
+    TestBed.tick();
+    expect(page.store.markedTabId()).toBe(tabId);
+    expect(port.presence()).toBeNull();
+    expect(PcmCapture.prototype.stop).toHaveBeenCalledTimes(1);
+    finish();
+    await opening;
+  });
+
+  it('builds Status from the new projection before the store effect runs', async () => {
+    const { h, page, tabId } = await prepare();
+    expect(page.store.nodes()[0]?.id).toContain(tabId);
+    h.tabs.update(([tab]) => [{ ...tab, id: 'next', claudeSessionId: 'session-b' }]);
+    h.projectionInput.update((input) => ({
+      ...input, rootTabId: 'next', rootSessionId: 'session-b',
+    }));
+    page.store.setSession('next', null, '/repo');
+    await page.coordinator.sendStatusTurn('Status');
+    expect(h.sender.send).toHaveBeenCalledWith('Status', expect.objectContaining({
+      commandCenterStatusContext: expect.stringContaining('root:next'),
+    }));
+    expect(h.sender.send).not.toHaveBeenCalledWith('Status', expect.objectContaining({
+      commandCenterStatusContext: expect.stringContaining(tabId),
+    }));
+  });
+
+  it('keeps active readiness on failed refreshes but applies confirmed changes', async () => {
+    const { service, page, rpc } = await start();
+    const ready = page.store.provider();
+    expect(ready.transcription).toBe(true);
+    rpc.call.mockRejectedValueOnce(new Error('offline'));
+    await service.open();
+    expect(page.store.provider()).toBe(ready);
+    rpc.call.mockResolvedValueOnce({ success: false, data: null });
+    await service.open();
+    expect(page.store.provider()).toBe(ready);
+    rpc.call.mockResolvedValueOnce({
+      success: true,
+      data: { ok: true, config: {
+        sttProvider: 'local', ttsProvider: 'local',
+        local: { sttDownloaded: false, ttsDownloaded: true },
+        elevenlabs: { apiKeyConfigured: false },
+      } },
+    });
+    await service.open();
+    expect(page.store.provider().transcription).toBe(false);
+  });
+
+  it.each(['same', 'different'])('ignores an old acknowledgement after restarting on the %s tab', async (target) => {
+    const { service, page, sender, fixture, tabs } = await start();
+    let accept!: () => void;
+    sender.send.mockImplementationOnce(() => new Promise((resolve) => {
+      accept = () => resolve({ success: true });
+    }));
+    const arm = jest.spyOn(service.voice, 'armTypedTurn');
+    const sent = service.sendCommand('Check the build.');
+    fixture.destroy();
+    await service.endVoice();
+    if (target === 'different') {
+      tabs.update(([tab]) => [{ ...tab, id: 'next' }]);
+      page.store.setSession('next', null, '/repo');
+      TestBed.tick();
+    }
+    expect(await service.startVoice()).toBe(true);
+    accept();
+    expect(await sent).toBe(true);
+    expect(arm).not.toHaveBeenCalled();
+  });
+
+  it('invalidates a restart on reset while the old audio context closes', async () => {
+    const { service, closed, tabId, expectStopped } = await start();
+    let finish!: () => void;
+    jest.mocked(PcmCapture.prototype.stop).mockImplementationOnce(
+      () => new Promise<void>((resolve) => { finish = resolve; }),
+    );
+    const stopping = service.endVoice();
+    const restarting = service.startVoice();
+    for (const listener of closed) listener({ tabId, kind: 'reset', sessionId: null });
+    expect(await restarting).toBe(false);
+    expect(PcmCapture.prototype.start).toHaveBeenCalledTimes(1);
+    expectStopped();
+    finish();
+    await stopping;
+  });
+
   it('ends voice when the workspace changes while away', async () => {
     const { fixture, tabService, expectStopped } = await start();
     fixture.destroy();
