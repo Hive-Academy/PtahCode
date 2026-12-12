@@ -1726,6 +1726,30 @@ describe('MainAgentReassignPopoverComponent: Account (P6 MP)', () => {
       expect(field()).toBeNull();
     });
 
+    const note = () => query('main-agent-account-note');
+
+    it('says an API-key provider cannot use a named account', async () => {
+      await setup({ driver: 'first' });
+      expect(field()).toBeNull();
+      expect(note()?.textContent?.trim()).toBe(ACCOUNT_COPY.apiKeyRouteNote);
+      expect(note()?.getAttribute('role')).toBe('note');
+    });
+
+    it('has no account note on the Claude CLI route, where the field shows', async () => {
+      await setup();
+      expect(field()).not.toBeNull();
+      expect(note()).toBeNull();
+    });
+
+    it('has no account note when no account exists', async () => {
+      await setup({
+        driver: 'first',
+        view: readyView(snapshot({ kind: 'ambient' }, 1, [])),
+      });
+      expect(field()).toBeNull();
+      expect(note()).toBeNull();
+    });
+
     it('reads the list once and the cached ambient status on open; options, order and label follow the presentation rules', async () => {
       await setup();
       expect(accounts.open).toHaveBeenCalledTimes(1);
