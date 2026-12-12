@@ -228,7 +228,7 @@ export class ChatSlashCommandRouterService {
       pluginConfigAncestorRoots?: readonly string[];
       readHandoffBlocker?: () => string | undefined;
     },
-  ): Promise<ChatContinueResult | null> {
+  ): Promise<(ChatContinueResult & { startedQuery?: true }) | null> {
     const interceptResult = this.slashCommandInterceptor.intercept(prompt);
 
     if (interceptResult.action === 'passthrough') {
@@ -352,6 +352,7 @@ export class ChatSlashCommandRouterService {
           mcpServerRunning,
           enhancedPromptsContent,
           tabId,
+          ...(params.sessionRole ? { sessionRole: params.sessionRole } : {}),
           ...(params.mcpToolProfile
             ? { mcpToolProfile: params.mcpToolProfile }
             : {}),
@@ -487,6 +488,7 @@ export class ChatSlashCommandRouterService {
               ...(params.pluginConfigAncestorRoots !== undefined
                 ? { pluginConfigAncestorRoots: params.pluginConfigAncestorRoots }
                 : {}),
+              ...(params.sessionRole ? { sessionRole: params.sessionRole } : {}),
               ...(params.mcpToolProfile
                 ? { mcpToolProfile: params.mcpToolProfile }
                 : {}),
@@ -518,7 +520,12 @@ export class ChatSlashCommandRouterService {
         );
         this.streamBroadcaster.streamEventsToWebview(sessionId, stream, tabId);
 
-        return { success: true, sessionId };
+        return {
+          success: true,
+          sessionId,
+          startedQuery: true,
+          ...(params.sessionRole ? { sessionRoleEnforced: execution.runtime === 'claude-sdk' } : {}),
+        };
       } catch (slashError) {
         if (isCodexChatAdapterError(slashError)) {
           if (command === '/compact' && slashError.operation === 'compact' &&

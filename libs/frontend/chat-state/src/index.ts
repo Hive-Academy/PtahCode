@@ -97,6 +97,8 @@ export {
 } from './lib/session-identity';
 export {
   COMMAND_CENTER_PERSONA,
+  COMMAND_CENTER_ORCHESTRATOR_RULES,
+  commandCenterSessionRoleFor,
   commandCenterPersonaFor,
 } from './lib/command-center-persona';
 export {

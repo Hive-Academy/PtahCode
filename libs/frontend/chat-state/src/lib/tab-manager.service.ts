@@ -2302,6 +2302,14 @@ export class TabManagerService {
     this.updateTabInternal(tabId, { firstMessagePreamble: preamble });
   }
 
+  setCommandCenterHandsOn(tabId: string, enabled: boolean): void {
+    this.updateTabInternal(tabId, { commandCenterHandsOn: enabled });
+  }
+
+  setCommandCenterRoleUnenforced(tabId: string, unenforced: boolean): void {
+    this.updateTabInternal(tabId, { commandCenterRoleUnenforced: unenforced });
+  }
+
   /**
    * Read and clear a tab's first-message preamble. Returns null when none is
    * set. Idempotent — a second call after consume returns null.

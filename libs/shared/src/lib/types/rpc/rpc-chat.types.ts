@@ -10,6 +10,7 @@ import type {
   ThinkingConfig,
   EffortLevel,
   McpToolProfile,
+  ChatSessionRole,
 } from '../ai-provider.types';
 import type { FlatStreamEventUnion } from '../execution';
 import type { AskUserQuestionRequest } from '../permission.types';
@@ -101,6 +102,8 @@ export interface ChatStartParams {
   surfaceMode?: boolean;
   /** Ptah MCP tool profile for this session. Absent means `coding`. */
   mcpToolProfile?: McpToolProfile;
+  /** Session role. Absent means an ordinary chat session. */
+  sessionRole?: ChatSessionRole;
   /** Whether the Electron chat client can render `ptah-ui` blocks. */
   ptahUiFence?: boolean;
   /** Additional options */
@@ -166,6 +169,12 @@ export interface ChatStartResult {
   errorCode?: RpcUserErrorCode;
   /** Provider whose auth is required, when errorCode is 'AUTH_REQUIRED'. */
   providerId?: string;
+  /**
+   * Present only when the request carried `sessionRole`. `true`: the runtime
+   * applied the role's tool restrictions. `false`: the runtime cannot block
+   * tools, so the role is prompt-only and the UI must show a warning.
+   */
+  sessionRoleEnforced?: boolean;
 }
 
 export interface ChatContinueParams {
@@ -207,6 +216,11 @@ export interface ChatContinueParams {
    * Absent means `coding`.
    */
   mcpToolProfile?: McpToolProfile;
+  /**
+   * Session role, re-sent each turn. Absent means an ordinary session. A value
+   * that differs from the role of the live session restarts it (Hands-on).
+   */
+  sessionRole?: ChatSessionRole;
   /** Whether the Electron chat client can render `ptah-ui` blocks. */
   ptahUiFence?: boolean;
   /** Account route for this turn; same contract as `ChatStartParams.accountSelection`. */
@@ -252,6 +266,8 @@ export interface ChatContinueResult {
   readonly queueState?: 'queued' | 'admitted';
   /** The held item's `clientMessageId`; present when `queueState` is `queued`. */
   readonly queuedMessageId?: string;
+  /** Same contract as `ChatStartResult.sessionRoleEnforced`. */
+  readonly sessionRoleEnforced?: boolean;
 }
 
 /** Parameters for chat:queued-list RPC method (TASK_2026_884). */
@@ -476,6 +492,8 @@ export interface ChatResumeParams {
    * Required for the resume-and-retry rewind path.
    */
   activate?: boolean;
+  /** Session role for an activating resume; same contract as `ChatContinueParams.sessionRole`. Applies only with activate: true. */
+  sessionRole?: ChatSessionRole;
   /** Whether the Electron chat client can render `ptah-ui` blocks. */
   ptahUiFence?: boolean;
   /**
@@ -501,6 +519,8 @@ export interface ChatResumeResult {
   /** The user cancelled opening the runtime; no error should be displayed. */
   cancelled?: true;
   sessionId?: SessionId;
+  /** Same contract as `ChatStartResult.sessionRoleEnforced`; set only for an activating resume that carried `sessionRole`. */
+  sessionRoleEnforced?: boolean;
   /**
    * Full streaming events for session history replay — the ONE transcript
    * this reply carries (TASK_2026_437 C15, INV-9).

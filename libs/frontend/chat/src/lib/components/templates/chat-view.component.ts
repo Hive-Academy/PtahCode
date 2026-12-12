@@ -83,6 +83,7 @@ import {
   TabId,
   ConfirmationDialogService,
   commandCenterPersonaFor,
+  commandCenterSessionRoleFor,
 } from '@ptah-extension/chat-state';
 import { questionBelongsToTab } from '../../services/question-visibility';
 import { withoutNativeCodexAgents } from '../organisms/native-codex-control-reason';
@@ -2004,12 +2005,16 @@ export class ChatViewComponent implements OnDestroy {
     const systemPrompt = rewindTab
       ? commandCenterPersonaFor(rewindTab)
       : undefined;
+    const sessionRole = rewindTab
+      ? commandCenterSessionRoleFor(rewindTab)
+      : undefined;
     const dryRun = await this._claudeRpc.rewindFiles(
       sessionId,
       anchorId,
       true,
       anchorHint,
       systemPrompt,
+      sessionRole,
     );
 
     if (!dryRun.isSuccess()) {
@@ -2091,6 +2096,7 @@ export class ChatViewComponent implements OnDestroy {
         false,
         anchorHint,
         systemPrompt,
+      sessionRole,
       );
       if (!commit.isSuccess()) {
         const errMsg = commit.error ?? 'unknown error';
