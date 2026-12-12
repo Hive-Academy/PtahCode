@@ -86,6 +86,7 @@ const CHECK_FAILURE_COPY: Readonly<Record<ConnectionCheckFailureReason, string>>
   'authentication-deferred': 'The CLI checks sign-in when a session opens.',
   'signed-out': 'Not signed in. Sign in again from the Credentials tab.',
   'not-installed': 'The CLI was not found on this machine.',
+  'method-unsupported': 'agy did not offer API-key sign-in.',
 };
 
 /** The record is shown only while the line it describes is not a live state or a route warning. */

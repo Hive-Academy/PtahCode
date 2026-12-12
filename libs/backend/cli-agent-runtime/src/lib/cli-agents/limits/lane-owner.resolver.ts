@@ -38,8 +38,16 @@ import {
   type ProviderOwnerResolver,
 } from '@ptah-extension/auth-providers';
 import type { ClaudeAccountNamedRoute } from '@ptah-extension/auth-providers-tokens';
-import type { CliType, QuotaOwnerRef } from '@ptah-extension/shared';
+import type { CliType, GeminiConnectionId, QuotaOwnerRef } from '@ptah-extension/shared';
+import { parseQuotaOwnerRef } from '@ptah-extension/agent-sdk';
 import { namedSourceMaterial } from './plan-owner-read';
+
+/** Never substitute the current slot or a CLI store for a launch credential. */
+export function geminiLaunchOwner(owner?: QuotaOwnerRef): QuotaOwnerRef | undefined {
+  return owner?.providerId === 'gemini-api' && owner.identityKind === 'credential'
+    ? parseQuotaOwnerRef(owner)
+    : undefined;
+}
 
 /** The resolver surface lanes use. */
 export type LaneOwnerSource = Pick<
@@ -122,7 +130,12 @@ export class LaneOwnerResolver {
    * including ptah-cli, whose owner arrives through the two methods below.
    * Never throws: a failed read leaves the lane without an owner.
    */
-  ownerForLane(cli: CliType, model?: string): QuotaOwnerRef | undefined {
+  ownerForLane(
+    cli: CliType,
+    model?: string,
+    nativeConnectionId?: GeminiConnectionId,
+    launchOwner?: QuotaOwnerRef,
+  ): QuotaOwnerRef | undefined {
     try {
       switch (cli) {
         case 'codex':
@@ -130,7 +143,9 @@ export class LaneOwnerResolver {
         case 'opencode':
           return this.owners.ownerForOpenCode(model);
         case 'antigravity':
-          return this.owners.ownerForAntigravity();
+          return nativeConnectionId === 'gemini-api'
+            ? geminiLaunchOwner(launchOwner)
+            : this.owners.ownerForAntigravity();
         case 'copilot':
           return copilotLaneOwner();
         case 'grok':
@@ -158,8 +173,10 @@ export class LaneOwnerResolver {
   async resolveOwnerForLane(
     cli: CliType,
     model?: string,
+    nativeConnectionId?: GeminiConnectionId,
+    launchOwner?: QuotaOwnerRef,
   ): Promise<QuotaOwnerRef | undefined> {
-    if (cli !== 'codex') return this.ownerForLane(cli, model);
+    if (cli !== 'codex') return this.ownerForLane(cli, model, nativeConnectionId, launchOwner);
     try {
       return await this.owners.resolveCodexHomeOwner();
     } catch (error: unknown) {

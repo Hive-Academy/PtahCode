@@ -3769,6 +3769,26 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     const base = { cli: 'antigravity', task: 'continue', workingDirectory: '/workspace/root' } as const;
     const sentinel = 'override-sentinel';
 
+    it.each([true, false])('uses only the handle owner for Gemini API (bound: %s)', async bound => {
+      const launchOwner: QuotaOwnerRef | undefined = bound ? {
+        key: 'gemini-api#credential:0123456789abcdef', providerId: 'gemini-api',
+        identityKind: 'credential', label: 'Gemini API',
+      } : undefined;
+      sdkAdapter.runSdk.mockResolvedValue({ ...sdkControls.handle, nativeConnectionId: 'gemini-api', launchOwner });
+      laneOwners.ownerForLane.mockReturnValue(launchOwner);
+      const result = await manager.spawn({ ...base, nativeConnectionId: 'gemini-api' });
+      expect(manager.findAgentInfo(result.agentId)?.quotaOwner).toEqual(launchOwner);
+      expect(manager.recordQuotaOwner(result.agentId, {
+        key: 'antigravity#cli-store:0123456789abcdef', providerId: 'antigravity',
+        identityKind: 'cli-store', label: 'CLI',
+      })).toBe(false);
+      sdkControls.resolve(0);
+      await Promise.resolve();
+      expect(laneOwners.ownerForLane).toHaveBeenCalledWith('antigravity', undefined, 'gemini-api', launchOwner);
+      expect(laneOwners.ownerForLane).toHaveBeenCalledTimes(bound ? 1 : 2);
+      expect(laneOwners.rememberLaneOwner).not.toHaveBeenCalled();
+    });
+
     it.each([undefined, 'antigravity-cli', 'gemini-api'] as const)('binds %s before runSdk', async nativeConnectionId => {
       const resolved = nativeConnectionId ?? 'antigravity-cli';
       sdkAdapter.runSdk.mockResolvedValue({ ...sdkControls.handle, nativeConnectionId: resolved });

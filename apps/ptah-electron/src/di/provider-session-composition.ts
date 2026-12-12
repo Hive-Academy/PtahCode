@@ -34,6 +34,9 @@ import {
 import {
   SDK_TOKENS,
   isBackgroundRunError,
+  createProviderSessionUsagePersistence,
+  ProviderSessionUsageLedger,
+  type SessionUsageSink,
   type IBackgroundNativeRunner,
   type IBackgroundNativeRunnerRegistry,
   ProviderSessionChatAdapterError,
@@ -395,16 +398,27 @@ function geminiCredentials(container: DependencyContainer) {
       .ownerForCredential('gemini-api', key);
     return owner.identityKind === 'credential' ? owner.key : undefined;
   };
-  const rejected = (expected: number) => {
+  const failed = (
+    expected: number,
+    reason: 'credential-rejected' | 'method-unsupported' | 'timeout',
+  ) => {
     if (revision() !== expected) return;
     const checks = container.resolve(ConnectionCheckRecorder);
-    // Sequence at rejection so an in-flight probe cannot erase this evidence.
+    // Sequence at failure so an in-flight probe cannot erase this evidence.
     checks.complete(checks.begin('gemini-api'), {
-      status: 'failed', reason: 'credential-rejected', latencyMs: null,
+      status: 'failed', reason, latencyMs: null,
       checkedAt: new Date().toISOString(),
     });
   };
-  return { keys, revision, ownerKey, rejected };
+  const rejected = (expected: number) => failed(expected, 'credential-rejected');
+  const registerSession = (sessionId: string, key: string | undefined, model?: string) => {
+    if (!container.isRegistered(AUTH_PROVIDERS_TOKENS.PLAN_LIMIT_LEDGER, true)) return;
+    const owner = key ? quotaOwnerRefFromKey(key) : null;
+    container.resolve<PlanLimitLedgerService>(AUTH_PROVIDERS_TOKENS.PLAN_LIMIT_LEDGER)
+      .setSessionOwner(sessionId, owner?.providerId === 'gemini-api' && owner.identityKind === 'credential'
+        ? owner : null, model ?? null);
+  };
+  return { keys, revision, ownerKey, failed, rejected, registerSession };
 }
 
 type GeminiCredentials = ReturnType<typeof geminiCredentials>;
@@ -431,29 +445,45 @@ function geminiRuntime(
       const ownerKey = credentials.ownerKey(key);
       try {
         const session = await runtime.open(request, signal);
+        credentials.registerSession(request.runId, ownerKey, request.model);
         void observe(session).catch(() => undefined);
         // Keep ACP's live getters intact and bind spend to this process only.
         return Object.assign(session, { ownerKey });
       } catch (error) {
-        if (error instanceof AcpProviderSessionError && error.code === 'auth-required')
-          credentials.rejected(revision);
+        // D-31/D-45: only auth-required rejects the key; the other two are check failures.
+        if (error instanceof AcpProviderSessionError) {
+          if (error.code === 'auth-required') credentials.rejected(revision);
+          else if (error.code === 'protocol-unsupported') credentials.failed(revision, 'method-unsupported');
+          else if (error.code === 'handshake-timeout') credentials.failed(revision, 'timeout');
+        }
         throw error;
       }
     },
   };
 }
 
+type RoleUsage = Parameters<NonNullable<ProviderSessionBackgroundRunnerOptions['onTurnUsage']>>[0];
+interface RoleLaunch {
+  revision?: number;
+  ownerKey?: string;
+  turns: Array<{ usage: RoleUsage; endedAtMs: number }>;
+}
+
 function backgroundRunner(
   options: ProviderSessionBackgroundRunnerOptions,
   credentials: GeminiCredentials,
+  container: DependencyContainer,
+  logger: Logger,
 ): IBackgroundNativeRunner {
   const agy = options.providers['antigravity-cli'];
   if (!agy) return createProviderSessionBackgroundRunner(options);
   // The runner creates its own signal. Keep only non-secret metadata per async run.
-  interface Launch { revision?: number; ownerKey?: string }
-  const launches = new AsyncLocalStorage<Launch>();
+  const launches = new AsyncLocalStorage<RoleLaunch>();
   const runner = createProviderSessionBackgroundRunner({
     ...options,
+    onTurnUsage(usage) {
+      launches.getStore()?.turns.push({ usage, endedAtMs: Date.now() });
+    },
     providers: {
       ...options.providers,
       'gemini-api': {
@@ -478,16 +508,43 @@ function backgroundRunner(
     shutdown: budget => runner.shutdown(budget),
     forceKill: () => runner.forceKill(),
     async run(request, target, owner) {
-      if (target.providerId !== 'gemini-api') return runner.run(request, target, owner);
-      const launch: Launch = {};
+      const { providerId } = target;
+      const api = providerId === 'gemini-api';
+      if (!api && providerId !== 'antigravity-cli') return runner.run(request, target, owner);
+      const launch: RoleLaunch = { turns: [] };
+      let startedAtMs = Date.now();
+      let result: Awaited<ReturnType<typeof runner.run>> | undefined;
       try {
-        const result = await launches.run(launch, () => runner.run(request, target, owner));
-        return { ...result, ownerKey: launch.ownerKey };
+        const completed = await launches.run(launch, () => runner.run(request, target, owner));
+        result = api ? { ...completed, ownerKey: launch.ownerKey } : completed;
+        return result;
       } catch (error) {
         if (launch.revision !== undefined && isBackgroundRunError(error) &&
             error.cause === 'auth' && error.code === 'signed-out')
           credentials.rejected(launch.revision);
         throw error;
+      } finally {
+        // Validation can fail after billable prompts, leaving no final result.
+        try {
+          if (launch.turns.length && container.isRegistered(PLATFORM_TOKENS.SESSION_USAGE_SINK, true)) {
+            const sink = container.resolve<SessionUsageSink | null>(PLATFORM_TOKENS.SESSION_USAGE_SINK);
+            const capture = createProviderSessionUsagePersistence(sink, logger);
+            const ledger = new ProviderSessionUsageLedger(owner.jobId, api ? 'api-key' : 'subscription',
+              false, { profile: 'antigravity' });
+            for (const { usage, endedAtMs } of launch.turns) {
+              const model = usage.model || result?.model || target.model;
+              const recorded = ledger.record(model, usage, endedAtMs - startedAtMs, undefined);
+              capture.record({
+                sessionId: owner.jobId, providerId, ownerKey: result?.ownerKey ?? launch.ownerKey,
+                workspacePath: request.workspaceRoot, model, usage, startedAtMs, endedAtMs,
+                recorded: { ...recorded, runId: owner.jobId },
+              });
+              startedAtMs = endedAtMs;
+            }
+          }
+        } catch {
+          logger.warn('Failed to persist background provider usage.');
+        }
       }
     },
   };
@@ -905,7 +962,7 @@ export function bindElectronProviderSessionChat(
         mcpFactory: createElectronBackgroundMcpAttachmentFactory(container),
         logger,
         spawner,
-      }, gemini);
+      }, gemini, container, logger);
       container.register(SDK_TOKENS.PROVIDER_SESSION_CHAT_PORTS, {
         useValue: ports,
       });

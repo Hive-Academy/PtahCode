@@ -105,7 +105,7 @@ import {
   type QuotaOwnerRef,
 } from '@ptah-extension/shared';
 import { CLI_AGENT_RUNTIME_TOKENS } from '../../di/tokens';
-import { copilotLaneOwner } from './lane-owner.resolver';
+import { copilotLaneOwner, geminiLaunchOwner } from './lane-owner.resolver';
 import {
   NO_OPEN_SESSION,
   namedSourceMaterial,
@@ -365,7 +365,17 @@ export class PlanLimitOwnerDiscoveryService {
       ),
     ];
     for (const entries of await Promise.all(sources)) add(entries ?? []);
-    const entries = [...listed.values()];
+    // A session link, active evidence and the selected card can all name
+    // one key. Read its spend once, without delaying unrelated owner sources.
+    let spendIncomplete = false;
+    const entries = await Promise.all([...listed.values()].map(async (entry) => {
+      if (!geminiLaunchOwner(ownerOf(entry))) return entry;
+      const result = await this.fromSource(
+        'gemini-api', () => this.withSpend(entry), undefined, LIMIT_LOOKUP_DEADLINE_MS, deadlineAt,
+      );
+      if (!result) spendIncomplete = true;
+      return result ?? entry;
+    }));
     // Ambient native Claude routes in this SDK process use the same config
     // home. Suppress a missing-email route only when exactly one verified
     // ambient account is present. A named account runs in its own directory,
@@ -398,7 +408,7 @@ export class PlanLimitOwnerDiscoveryService {
     // caller this roster needs another pull once its shared promise settles.
     return Object.assign(visible, {
       discoveryIncomplete:
-        (await detected) === undefined ||
+        spendIncomplete || (await detected) === undefined ||
         (this.usageProfiles !== undefined && (await named) === undefined),
     });
   }
@@ -415,7 +425,10 @@ export class PlanLimitOwnerDiscoveryService {
   ): Promise<SelectedProviderDiscovery> {
     try {
       const entry = await this.selectedProvider(providerId, []);
-      return { kind: 'owner', entry };
+      return {
+        kind: 'owner',
+        entry: entry && geminiLaunchOwner(ownerOf(entry)) ? await this.withSpend(entry) : entry,
+      };
     } catch (error: unknown) {
       // degradation-audit: reported - selected-provider failure is logged and
       // surfaced to the RPC as retryable service-unavailable.
@@ -462,6 +475,13 @@ export class PlanLimitOwnerDiscoveryService {
         origin,
         { sessionId },
       );
+    }
+    if (driver === 'gemini-api') {
+      // The selected card describes today's key. Sessions retain their launch owner.
+      const owner = await this.owners.ownerForProviderKey(driver);
+      return geminiLaunchOwner(owner)
+        ? this.geminiEntry(owner, origin)
+        : this.known(owner, { status: 'unsupported-auth' }, origin);
     }
     if (driver === ANTHROPIC_DIRECT_PROVIDER_ID) {
       // A direct API key has no plan windows (Req 2.2): never read. Its
@@ -557,8 +577,14 @@ export class PlanLimitOwnerDiscoveryService {
   private async sessions(
     sessionIds: readonly string[],
   ): Promise<Array<DiscoveredPlanOwner | undefined>> {
+    const links = this.ledger.sessionOwners();
     return Promise.all(
       sessionIds.map(async (sessionId) => {
+        const key = links[sessionId]?.ownerKey;
+        if (key?.startsWith('gemini-api#')) {
+          const owner = geminiLaunchOwner(parseOwnerKeys([key])[0]);
+          return owner ? this.geminiEntry(owner, 'session') : undefined;
+        }
         const record = this.sessionRecords?.find(sessionId);
         const binding = record?.accountBinding;
         if (record !== undefined && binding !== undefined) {
@@ -691,17 +717,26 @@ export class PlanLimitOwnerDiscoveryService {
     owner: QuotaOwnerRef,
     origin: PlanOwnerOrigin,
   ): Promise<DiscoveredPlanOwner> {
-    const plain = this.known(owner, { status: 'unsupported-auth' }, origin);
+    return this.withSpend(this.known(owner, { status: 'unsupported-auth' }, origin));
+  }
+
+  private geminiEntry(owner: QuotaOwnerRef, origin: PlanOwnerOrigin): DiscoveredPlanOwner {
+    return {
+      kind: 'known', origin,
+      snapshot: {
+        owner, status: 'unsupported-auth', windows: [], windowSetEstablished: false, ownerEvidence: [],
+      },
+    };
+  }
+
+  private async withSpend(plain: DiscoveredPlanOwner): Promise<DiscoveredPlanOwner> {
     if (!this.laneSpend || plain.kind !== 'known') return plain;
     let apiKeyUsage: ApiLaneSpend;
     try {
-      apiKeyUsage = await this.laneSpend.readSpend(owner.key);
-    } catch (error: unknown) {
-      // degradation-audit: reported - logged at debug; the owner keeps its
-      // window-less status without usage.
-      this.logger.debug('[PlanLimitOwnerDiscovery] API-key spend read failed', {
-        errorName: error instanceof Error ? error.name : typeof error,
-      });
+      apiKeyUsage = await this.laneSpend.readSpend(plain.snapshot.owner.key);
+    } catch {
+      // degradation-audit: reported - the owner stays visible without usage.
+      this.logger.debug('[PlanLimitOwnerDiscovery] API-key spend read failed');
       return plain;
     }
     return {
@@ -781,6 +816,10 @@ export class PlanLimitOwnerDiscoveryService {
     const entries: DiscoveredPlanOwner[] = [];
     for (const owner of owners) {
       if (owner.identityKind === 'unknown') continue;
+      if (owner.providerId === 'gemini-api') {
+        if (geminiLaunchOwner(owner)) entries.push(this.geminiEntry(owner, origin));
+        continue;
+      }
       const plan = planOwnerRead(owner);
       if (!plan) continue;
       entries.push(

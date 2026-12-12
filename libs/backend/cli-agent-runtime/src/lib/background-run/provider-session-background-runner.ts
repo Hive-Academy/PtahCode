@@ -26,6 +26,7 @@ import {
 import type {
   ProviderSessionErrorCode,
   ProviderSessionEvent,
+  ProviderUsage,
   ProviderSessionLogger,
 } from '@ptah-extension/provider-session-contracts';
 import {
@@ -76,6 +77,8 @@ export interface ProviderSessionBackgroundRunnerOptions {
   readonly providers: Readonly<Partial<Record<BackgroundAcpProviderId, BackgroundAcpProviderBinding>>>;
   readonly mcpFactory: BackgroundMcpAttachmentFactory;
   readonly logger: ProviderSessionLogger;
+  /** Final observed usage of each completed prompt, including corrections. */
+  readonly onTurnUsage?: (usage: ProviderUsage) => void;
   readonly spawner?: AcpSessionConfig['spawner'];
   readonly prepareCommand?: AcpSessionConfig['prepareCommand'];
   readonly transportFactory?: AcpSessionConfig['transportFactory'];
@@ -344,6 +347,7 @@ export class ProviderSessionBackgroundRunner implements IBackgroundNativeRunner 
       const requestedModel = target.model.trim() ? target.model : undefined;
       const { logger, spawner, prepareCommand, transportFactory, baseEnv } = this.options;
       let prompting = false;
+      let turnUsage: ProviderUsage | undefined;
       const log = codeOnlyLogger(logger, providerId, () => prompting ? 'turn' : 'start');
       let sessionResolved = false;
       let setupError: ProviderSessionErrorCode | undefined;
@@ -395,6 +399,7 @@ export class ProviderSessionBackgroundRunner implements IBackgroundNativeRunner 
             else setupError ??= event.error.code;
             return;
           case 'terminal':
+            if (prompting && event.status === 'completed') turnUsage ??= event.usage;
             if (prompting && event.status === 'interrupted') {
               owner.recordTerminal({ cause: 'cancelled' });
             }
@@ -411,6 +416,7 @@ export class ProviderSessionBackgroundRunner implements IBackgroundNativeRunner 
             }
             return;
           case 'usage':
+            if (prompting && event.usage) turnUsage = event.usage;
             if (prompting && event.usage) observe(request, {
               type: 'usage',
               inputTokens: event.usage.inputTokens,
@@ -526,6 +532,7 @@ export class ProviderSessionBackgroundRunner implements IBackgroundNativeRunner 
           owner.recordTerminal(modeFailure());
           throw owner.classify();
         }
+        turnUsage = undefined;
         turnText = [];
         turnTools.clear();
         approvedNames.clear();
@@ -540,6 +547,16 @@ export class ProviderSessionBackgroundRunner implements IBackgroundNativeRunner 
           return session.prompt(prompt);
         });
         if (exit !== 0) throw owner.classify();
+        // ACP can send the same usage on both events. Publish only once, in
+        // the prompt's async context, before host validation can retry it.
+        const usage = turnUsage as ProviderUsage | undefined;
+        if (usage && !signal.aborted) {
+          try {
+            this.options.onTurnUsage?.({ ...usage, model: safeName(usage.model) ?? attribution.model });
+          } catch {
+            logger.warn('background-acp-usage-capture-failed', { providerId });
+          }
+        }
         const text = turnText.join('');
         if (secretIn(text)) {
           owner.recordTerminal({ cause: 'bad-output' });

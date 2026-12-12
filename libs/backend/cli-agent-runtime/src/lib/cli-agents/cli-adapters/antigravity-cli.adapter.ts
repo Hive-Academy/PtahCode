@@ -25,7 +25,7 @@
  *
  * See: https://antigravity.google/docs/cli/reference
  */
-import { prewarmAntigravityCliUsage, type NativeApiKeyAccess } from '@ptah-extension/auth-providers';
+import { prewarmAntigravityCliUsage, type NativeApiKeyAccess, type ProviderOwnerResolver } from '@ptah-extension/auth-providers';
 import type { CliDetectionResult, GeminiConnectionId } from '@ptah-extension/shared';
 import { closestLiveModel, isGeminiConnectionId } from '@ptah-extension/shared';
 import type {
@@ -245,12 +245,14 @@ export class AntigravityCliAdapter implements CliAdapter {
    *   spawner as the lane's one error.
    * @param acp - ACP seams for specs and live recordings; production passes none.
    * @param nativeKeys - Host access for explicit Gemini API launches only.
+   * @param owners - Host credential identity resolver.
    */
   constructor(
     private readonly spawner?: IProcessSpawner,
     private readonly logger?: Logger,
     private readonly acp: AntigravityAcpSeam = {},
     private readonly nativeKeys?: Pick<NativeApiKeyAccess, 'revision' | 'forLaunch'>,
+    private readonly owners?: Pick<ProviderOwnerResolver, 'ownerForCredential'>,
   ) {}
 
   // Version and model probes share the installation, never the launch credential.
@@ -428,6 +430,15 @@ export class AntigravityCliAdapter implements CliAdapter {
       if (api && !credential) {
         throw new Error('Gemini API requires a saved, current API key.');
       }
+      let launchOwner: SdkHandle['launchOwner'];
+      if (credential) {
+        try {
+          launchOwner = this.owners?.ownerForCredential('gemini-api', credential.apiKey);
+        } catch {
+          // A resolver failure may quote its input. Keep it out of spawn errors.
+          throw new Error('Gemini API credential identity unavailable.');
+        }
+      }
       const sessionOptions = {
         ...options,
         nativeConnectionId,
@@ -449,6 +460,9 @@ export class AntigravityCliAdapter implements CliAdapter {
             : undefined,
         logger: this.logger,
       });
+      if (launchOwner?.providerId === 'gemini-api' && launchOwner.identityKind === 'credential') {
+        Object.assign(handle, { launchOwner });
+      }
     } catch (error: unknown) {
       prewarm.abort();
       throw error;

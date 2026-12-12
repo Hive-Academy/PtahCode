@@ -165,6 +165,10 @@ export interface ProvidersConnection {
    * "Could not read the stored key." state with Retry, never "no key". Absent for every readable row.
    */
   readonly keyUnreadable?: true;
+  /** Native API connections only: whether the CLI runtime that serves the key is installed. */
+  readonly runtimeInstalled?: boolean;
+  /** Native API connections only: this host does not support the connection (no status, or `disabled`). */
+  readonly nativeUnavailable?: true;
 }
 /**
  * The drawer's last "Check connection" (`auth:checkConnection`). `checking` while it and the route re-read
@@ -241,7 +245,9 @@ export interface SaveOperation {
 export type SaveOutcome = 'saved' | 'unsaved' | 'unconfirmed' | 'conflict';
 
 /** List-compatible summaries with boundary validation failures for the lanes matrix. */
-export type ProvidersCliAgents = PtahCliSummary[] & { readonly missingFields?: readonly string[] };
+export type ProvidersCliAgents = PtahCliSummary[] & {
+  readonly missingFields?: readonly string[];
+};
 
 /**
  * The Setup row of Settings "Background models": the effective pair state read from

@@ -753,7 +753,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:115,119
 
-## Batch G7a: G-COST — PENDING
+## Batch G7a: G-COST — COMPLETE
 
 - Goal: Charge API turns only with the launch-bound owner; CLI keeps covered value.
 - Shape: logic
@@ -768,6 +768,9 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/utils/pricing.utils.ts`
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/provider-session-composition.ts` (added, D-41; after G4f)
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/provider-session-composition.spec.ts` (added, D-41; after G4f)
+  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/background-run/provider-session-background-runner.ts` (added in-wave, D-44)
+  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/background-run/provider-session-background-runner.spec.ts` (added in-wave, D-44)
+  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/index.ts` (added in-wave, D-44)
 - Read set: plan rows :129, :134 and their anchors
 - Contract excerpts: quoted in `brief-G7a.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/agent-sdk,@ptah-extension/shared` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/agent-sdk,@ptah-extension/shared`
@@ -781,7 +784,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Gemini | Phase review: code-logic
 - Brief: `brief-G7a.md` | Required Skills: none
 
-### Task G7a.1 — PENDING
+### Task G7a.1 — COMPLETE
 
 - Plan reference: implementation-plan.md:129,134
 
@@ -814,7 +817,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:130,132
 
-## Batch G7c: G-COST — PENDING
+## Batch G7c: G-COST — COMPLETE
 
 - Goal: Lane completion and plan-limit owner discovery emit a distinct spend-only Gemini entry.
 - Shape: logic
@@ -826,6 +829,14 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/lane-owner.resolver.ts`
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/plan-limit-owner-discovery.service.ts`
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/plan-limit-owner-discovery.service.spec.ts`
+  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/antigravity-cli.adapter.ts` (added in-wave, D-43)
+  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/antigravity-cli.adapter.acp.spec.ts` (added in-wave, D-43)
+  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/cli-adapter.interface.ts` (added in-wave, D-43)
+  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-detection.service.ts` (added in-wave, D-43)
+  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/agent-process-manager.service.ts` (added in-wave, D-43)
+  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/agent-process-manager.service.spec.ts` (added in-wave, D-43)
+  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/lane-limit-lookup.service.ts` (added in-wave, D-43)
+  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/lane-limit-lookup.service.spec.ts` (added in-wave, D-43)
 - Read set: plan rows :129, :131 and their anchors
 - Contract excerpts: quoted in `brief-G7c.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/cli-agent-runtime` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/cli-agent-runtime`
@@ -839,7 +850,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Gemini | Phase review: code-logic
 - Brief: `brief-G7c.md` | Required Skills: none
 
-### Task G7c.1 — PENDING
+### Task G7c.1 — COMPLETE
 
 - Plan reference: implementation-plan.md:129,131
 
@@ -929,7 +940,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:144,147
 
-## Batch G8b: G-VIEW — PENDING
+## Batch G8b: G-VIEW — COMPLETE
 
 - Goal: Native card state resolver (G1-G13, A1) and settings state join by id and mapped slot.
 - Shape: logic
@@ -954,7 +965,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Gemini | Phase review: code-logic
 - Brief: `brief-G8b.md` | Required Skills: angular-developer
 
-### Task G8b.1 — PENDING
+### Task G8b.1 — COMPLETE
 
 - Plan reference: implementation-plan.md:144,145,146,148
 

@@ -764,7 +764,19 @@ describe('PlanLimitOwnerDiscoveryService', () => {
     );
     expect(ownerKeyOf(first)).toBe(ANTIGRAVITY.key);
     expect(providerOf(first)).toBe('antigravity');
-    expect(h.owners.ownerForProviderKey).not.toHaveBeenCalledWith('antigravity-cli');
+    expect(h.owners.ownerForProviderKey).not.toHaveBeenCalled();
+  });
+
+  it('resolves Gemini lanes from the launch credential alone', async () => {
+    const h = createHarness(THIRD_PARTY('gemini-api'));
+    const lanes = new LaneOwnerResolver(h.logger as unknown as Logger, h.owners);
+    const launch = ref('gemini-api', 'credential', 'aa');
+    expect(lanes.ownerForLane('antigravity', undefined, 'gemini-api', launch)).toEqual(launch);
+    expect(lanes.ownerForLane('antigravity', undefined, 'gemini-api', ANTIGRAVITY)).toBeUndefined();
+    expect(await lanes.resolveOwnerForLane('antigravity', undefined, 'gemini-api')).toBeUndefined();
+    expect(h.owners.ownerForAntigravity).not.toHaveBeenCalled();
+    expect(h.owners.ownerForProviderKey).not.toHaveBeenCalled();
+    expect(lanes.ownerForLane('antigravity', undefined, 'antigravity-cli', launch)).toEqual(ANTIGRAVITY);
   });
 
   it('uses the same unknown owner for Copilot discovery and lanes without a credential lookup', async () => {
@@ -1226,6 +1238,47 @@ describe('PlanLimitOwnerDiscoveryService API-key spend (issue #1583)', () => {
       if (mode instanceof Error) throw mode;
       return mode;
     }),
+  });
+
+  it('separates Gemini session spend after rotation from the selected key and CLI plan', async () => {
+    const laneSpend = ledger();
+    const h = createHarness(THIRD_PARTY('gemini-api'), undefined, undefined, { laneSpend });
+    const launch = ref('gemini-api', 'credential', 'ab');
+    const current = ref('gemini-api', 'credential', 'cd');
+    h.owners.ownerForProviderKey.mockResolvedValue(current);
+    h.detection.detectAll.mockResolvedValue(detected('antigravity'));
+    h.ledger.sessionOwners.mockReturnValue({ chat: { ownerKey: launch.key, modelScope: null } });
+    h.ledger.knownOwners.mockReturnValue([launch]);
+    const entries = await h.service.discoverTargets({ sessionIds: ['chat'] });
+    expect(entries.map(ownerKeyOf)).toEqual([current.key, ANTIGRAVITY.key, launch.key]);
+    expect(laneSpend.readSpend).toHaveBeenCalledTimes(2);
+    expect(entries[1].kind).toBe('read');
+    for (const owner of [current, launch]) {
+      expect(entries.find(e => ownerKeyOf(e) === owner.key)).toMatchObject({
+        kind: 'known',
+        snapshot: {
+          owner: { key: owner.key, providerId: 'gemini-api', identityKind: 'credential' },
+          status: 'available', windows: [], windowSetEstablished: false, apiKeyUsage: spend(),
+        },
+      });
+      expect(laneSpend.readSpend).toHaveBeenCalledWith(owner.key);
+    }
+    expect(h.owners.ownerForSession).not.toHaveBeenCalled();
+    expect(h.owners.ownerForProviderKey).toHaveBeenCalledTimes(1);
+    expect(h.owners.ownerForProviderKey).toHaveBeenCalledWith('gemini-api');
+  });
+
+  it('keeps a Gemini run key spend-only on read failure without consulting the current slot', async () => {
+    const sentinel = 'spend-error-sentinel';
+    const laneSpend = ledger(new Error(sentinel));
+    const h = createHarness(THIRD_PARTY('antigravity-cli'), undefined, undefined, { laneSpend });
+    const launch = ref('gemini-api', 'credential', 'ef');
+    const entries = await h.service.discoverTargets({ ownerKeys: [launch.key] });
+    expect(entries[1]).toMatchObject({
+      kind: 'known', snapshot: { owner: { key: launch.key }, status: 'unsupported-auth', windows: [] },
+    });
+    expect(h.owners.ownerForProviderKey).not.toHaveBeenCalled();
+    expect(JSON.stringify([entries, h.logger.debug.mock.calls])).not.toContain(sentinel);
   });
 
   it('a direct Anthropic API key carries its recorded spend instead of unsupported-auth', async () => {

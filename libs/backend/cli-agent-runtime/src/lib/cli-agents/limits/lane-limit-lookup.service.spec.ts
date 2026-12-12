@@ -100,6 +100,21 @@ function createHarness(
 }
 
 describe('list-only CLI fallback and no-source CLIs', () => {
+  it('uses only the launch credential for Gemini API and never reads CLI limits', async () => {
+    const h = createHarness(async (target) => snapshot(target.ownerRef));
+    const credential = owner('gemini-api', 'credential', 'abcd');
+    h.rules.resolveOwnerForLane.mockResolvedValueOnce(undefined).mockResolvedValueOnce(credential);
+    const row = { cli: 'antigravity', nativeConnectionId: 'gemini-api' } as const;
+    const [missing, launched] = await h.service.lookup([row, { ...row, quotaOwner: credential }]);
+    expect(h.rules.resolveOwnerForLane).toHaveBeenCalledWith('antigravity', undefined, 'gemini-api', undefined);
+    expect(h.rules.resolveOwnerForLane).toHaveBeenCalledWith('antigravity', undefined, 'gemini-api', credential);
+    expect(missing.lookup).toBe('no-owner');
+    expect(launched.owner).toEqual(credential);
+    expect(launched.snapshot).toBeUndefined();
+    expect(h.rules.lastLaneOwner).not.toHaveBeenCalled();
+    expect(h.snapshots.getOwnerSnapshot).not.toHaveBeenCalled();
+  });
+
   it('forwards the flag only on explicit lookup opt-in', async () => {
     const h = createHarness(async (target) => snapshot(target.ownerRef));
     await h.service.lookup([{ cli: 'antigravity' }]);

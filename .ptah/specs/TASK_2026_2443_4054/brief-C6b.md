@@ -64,3 +64,4 @@ npx tsc --noEmit --project libs/frontend/core/tsconfig.lib.json
 npx tsc --noEmit --project libs/frontend/core/tsconfig.spec.json
 npx eslint libs/frontend/core/src/lib/services/providers-settings.types.ts libs/frontend/core/src/lib/services/providers-settings-state.service.ts libs/frontend/core/src/lib/services/providers-settings-state.service.spec.ts libs/frontend/chat/src/lib/settings/providers/provider-connection-card.state.ts libs/frontend/chat/src/lib/settings/providers/provider-connection-card.state.spec.ts
 ```
+- Coordinator (from G8b, D-45c): `siblingKeyHint` (provider-connection-card.state.ts) answers only for `antigravity-cli`. Add the Codex O1 case for `openai-codex` with a saved `codex-api` key, and its spec. Read report-G8b.md.

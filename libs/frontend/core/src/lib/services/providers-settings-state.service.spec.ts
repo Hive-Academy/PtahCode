@@ -35,7 +35,11 @@ const eligibility = {
           status: 'supported-unverified',
           evidence: [],
           observation: 'inferred',
-          disclosures: ['vendor-retains-history', 'not-verified', 'native-automatic-mode'],
+          disclosures: [
+            'vendor-retains-history',
+            'not-verified',
+            'native-automatic-mode',
+          ],
         },
         host: { runner: 'present', availability: 'available' },
       },
@@ -43,10 +47,20 @@ const eligibility = {
     'memory-curator': {},
     enhancement: {},
   },
-  facts: { 'copilot-cli': { connection: 'connected', auth: 'checked-on-open', stale: false } },
+  facts: {
+    'copilot-cli': {
+      connection: 'connected',
+      auth: 'checked-on-open',
+      stale: false,
+    },
+  },
   roleCells: BACKGROUND_ROLE_CELLS,
   inherited: {
-    setup: { providerId: 'copilot-cli', model: null, modelSource: 'runtime-default' },
+    setup: {
+      providerId: 'copilot-cli',
+      model: null,
+      modelSource: 'runtime-default',
+    },
     'memory-curator': null,
     enhancement: null,
   },
@@ -198,9 +212,13 @@ describe('ProvidersSettingsStateService', () => {
       ['config:model-get', async () => success({ model: 'pinned-model' })],
       [
         'wizard:get-setup-model',
-        async () => success({
-          state: { kind: 'unset', effective: { provider: 'first', model: 'pinned-model' } },
-        }),
+        async () =>
+          success({
+            state: {
+              kind: 'unset',
+              effective: { provider: 'first', model: 'pinned-model' },
+            },
+          }),
       ],
       ['config:effort-get', async () => success({ effort: undefined })],
       ['memory:getTriggers', async () => success({ triggers: memoryResponse })],
@@ -271,26 +289,51 @@ describe('ProvidersSettingsStateService', () => {
   it('loads workspace eligibility on open and refreshes it after a settings commit', async () => {
     expect(service.backgroundEligibility().status).toBe('unloaded');
     await service.open();
-    expect(call).toHaveBeenCalledWith('provider:getBackgroundEligibility', { workspaceRoot: '/workspace' }, undefined);
-    expect(call.mock.calls.filter(([method]) => method === 'provider:getBackgroundEligibility')).toHaveLength(1);
-    expect(service.backgroundEligibility()).toEqual({ status: 'ready', data: eligibility, error: null });
+    expect(call).toHaveBeenCalledWith(
+      'provider:getBackgroundEligibility',
+      { workspaceRoot: '/workspace' },
+      undefined,
+    );
+    expect(
+      call.mock.calls.filter(
+        ([method]) => method === 'provider:getBackgroundEligibility',
+      ),
+    ).toHaveLength(1);
+    expect(service.backgroundEligibility()).toEqual({
+      status: 'ready',
+      data: eligibility,
+      error: null,
+    });
     expect(service.backgroundEligibility().data).toBe(eligibility);
 
-    const refreshed = { ...eligibility, inherited: { ...eligibility.inherited, setup: null } };
-    handlers.set('provider:getBackgroundEligibility', async () => success(refreshed));
-    await service.saveSettings({ enhancement: { timeoutMs: 90000 } }, await context());
+    const refreshed = {
+      ...eligibility,
+      inherited: { ...eligibility.inherited, setup: null },
+    };
+    handlers.set('provider:getBackgroundEligibility', async () =>
+      success(refreshed),
+    );
+    await service.saveSettings(
+      { enhancement: { timeoutMs: 90000 } },
+      await context(),
+    );
     expect(service.backgroundEligibility().data).toBe(refreshed);
   });
 
   it('clears outdated eligibility on refresh failure while retaining the saved pin', async () => {
     const pair = { provider: 'copilot-cli', model: 'saved-model' };
-    handlers.set('wizard:get-setup-model', async () => success({ committed: pair, state: { kind: 'set', pair } }));
+    handlers.set('wizard:get-setup-model', async () =>
+      success({ committed: pair, state: { kind: 'set', pair } }),
+    );
     await service.open();
     const pending = deferred<RpcResult<unknown>>();
     handlers.set('provider:getBackgroundEligibility', () => pending.promise);
 
     const refresh = service.refreshBackgroundEligibility();
-    expect(service.backgroundEligibility()).toMatchObject({ status: 'loading', data: eligibility });
+    expect(service.backgroundEligibility()).toMatchObject({
+      status: 'loading',
+      data: eligibility,
+    });
     pending.resolve(new RpcResult(false, undefined, 'private provider detail'));
     await refresh;
 
@@ -308,15 +351,32 @@ describe('ProvidersSettingsStateService', () => {
     const oldRefresh = service.refreshBackgroundEligibility();
 
     workspace.switchTo('/other-workspace');
-    expect(service.backgroundEligibility()).toEqual({ status: 'unloaded', data: null, error: null });
-    const current = { ...eligibility, inherited: { ...eligibility.inherited, setup: null } };
-    handlers.set('provider:getBackgroundEligibility', async () => success(current));
+    expect(service.backgroundEligibility()).toEqual({
+      status: 'unloaded',
+      data: null,
+      error: null,
+    });
+    const current = {
+      ...eligibility,
+      inherited: { ...eligibility.inherited, setup: null },
+    };
+    handlers.set('provider:getBackgroundEligibility', async () =>
+      success(current),
+    );
     const currentRefresh = service.refreshBackgroundEligibility();
     expect(service.backgroundEligibility().data).toBeNull();
-    expect(call.mock.calls.filter(([method]) => method === 'provider:getBackgroundEligibility')).toHaveLength(1);
+    expect(
+      call.mock.calls.filter(
+        ([method]) => method === 'provider:getBackgroundEligibility',
+      ),
+    ).toHaveLength(1);
     pending.resolve(success(eligibility));
     await Promise.all([oldRefresh, currentRefresh]);
-    expect(call).toHaveBeenLastCalledWith('provider:getBackgroundEligibility', { workspaceRoot: '/other-workspace' }, undefined);
+    expect(call).toHaveBeenLastCalledWith(
+      'provider:getBackgroundEligibility',
+      { workspaceRoot: '/other-workspace' },
+      undefined,
+    );
 
     expect(service.backgroundEligibility().data).toBe(current);
   });
@@ -324,20 +384,26 @@ describe('ProvidersSettingsStateService', () => {
   it.each([
     ['refreshRoute', () => service.refreshRoute()],
     ['refreshConnections', () => service.refreshConnections()],
-    ['checkProviderConnection', () => service.checkProviderConnection('anthropic')],
-    ['external sign-in check', () => service.performExternalAuth('openai-codex', 'cli-check')],
-  ] as const)(
-    'refreshes eligibility after %s',
-    async (_name, refresh) => {
-      await refresh();
-      // The refresh is started, never awaited: a slow eligibility read must not hold the control busy.
-      for (let turn = 0; turn < 10; turn++) await Promise.resolve();
-      expect(service.backgroundEligibility().data).toBe(eligibility);
-    },
-  );
+    [
+      'checkProviderConnection',
+      () => service.checkProviderConnection('anthropic'),
+    ],
+    [
+      'external sign-in check',
+      () => service.performExternalAuth('openai-codex', 'cli-check'),
+    ],
+  ] as const)('refreshes eligibility after %s', async (_name, refresh) => {
+    await refresh();
+    // The refresh is started, never awaited: a slow eligibility read must not hold the control busy.
+    for (let turn = 0; turn < 10; turn++) await Promise.resolve();
+    expect(service.backgroundEligibility().data).toBe(eligibility);
+  });
 
   it('does not wait for an unanswered eligibility read', async () => {
-    handlers.set('provider:getBackgroundEligibility', () => new Promise<never>(() => undefined));
+    handlers.set(
+      'provider:getBackgroundEligibility',
+      () => new Promise<never>(() => undefined),
+    );
 
     await service.refreshRoute();
     await service.refreshConnections();
@@ -348,19 +414,36 @@ describe('ProvidersSettingsStateService', () => {
   it.each([
     ['an empty object', {}],
     ['a missing inherited map', { ...eligibility, inherited: undefined }],
-    ['a role cell list that is not a list', { ...eligibility, roleCells: { ...eligibility.roleCells, setup: null } }],
-    ['a cell map that is missing', { ...eligibility, cells: { ...eligibility.cells, enhancement: undefined } }],
+    [
+      'a role cell list that is not a list',
+      { ...eligibility, roleCells: { ...eligibility.roleCells, setup: null } },
+    ],
+    [
+      'a cell map that is missing',
+      {
+        ...eligibility,
+        cells: { ...eligibility.cells, enhancement: undefined },
+      },
+    ],
   ])('rejects an eligibility answer with %s', async (_name, answer) => {
-    handlers.set('provider:getBackgroundEligibility', async () => success(answer));
+    handlers.set('provider:getBackgroundEligibility', async () =>
+      success(answer),
+    );
 
     await service.refreshBackgroundEligibility();
 
-    expect(service.backgroundEligibility()).toMatchObject({ status: 'error', data: null });
+    expect(service.backgroundEligibility()).toMatchObject({
+      status: 'error',
+      data: null,
+    });
   });
 
   it('coalesces requests during an eligibility read into one follow-up read', async () => {
     const pending = deferred<RpcResult<unknown>>();
-    const read = jest.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(success(eligibility));
+    const read = jest
+      .fn()
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue(success(eligibility));
     handlers.set('provider:getBackgroundEligibility', read);
 
     const requests = [
@@ -382,7 +465,10 @@ describe('ProvidersSettingsStateService', () => {
     expect(service.setupModel()).toEqual({
       status: 'ready',
       data: {
-        state: { kind: 'unset', effective: { provider: 'first', model: 'pinned-model' } },
+        state: {
+          kind: 'unset',
+          effective: { provider: 'first', model: 'pinned-model' },
+        },
         committed: null,
         undoBaseline: null,
         commitSeq: 0,
@@ -509,8 +595,11 @@ describe('ProvidersSettingsStateService', () => {
         success({ state, committed: original, commitSeq: 2 }),
       );
       await expect(service.undoSetupPair()).resolves.toBe(true);
-    expect(call.mock.calls.filter(([method]) => method === 'wizard:set-setup-model').at(-1))
-      .toEqual(['wizard:set-setup-model', original]);
+      expect(
+        call.mock.calls
+          .filter(([method]) => method === 'wizard:set-setup-model')
+          .at(-1),
+      ).toEqual(['wizard:set-setup-model', original]);
       expect(service.setupModel().data).toMatchObject({
         committed: state.pair,
         undoBaseline: original,
@@ -540,7 +629,9 @@ describe('ProvidersSettingsStateService', () => {
     expect(service.setupCommit().status).toBe('saved');
     expect(service.setupUndoEntry()?.committedReceipt).toEqual(first);
 
-    handlers.set('wizard:get-setup-model', async () => success({ state: unset }));
+    handlers.set('wizard:get-setup-model', async () =>
+      success({ state: unset }),
+    );
     await service.refreshSetupModel();
     expect(service.setupModel()).toEqual({
       status: 'ready',
@@ -557,7 +648,11 @@ describe('ProvidersSettingsStateService', () => {
     expect(service.setupModel().data?.committed).toBeNull();
 
     handlers.set('wizard:set-setup-model', async () =>
-      success({ state: { kind: 'set', pair: second }, committed: second, commitSeq: 9 }),
+      success({
+        state: { kind: 'set', pair: second },
+        committed: second,
+        commitSeq: 9,
+      }),
     );
     await expect(service.commitSetupPair(second)).resolves.toBe(true);
     expect(service.setupUndoEntry()?.targetPair).toBeNull();
@@ -566,9 +661,16 @@ describe('ProvidersSettingsStateService', () => {
       success({ state: unset, committed: null, commitSeq: 10 }),
     );
     await expect(service.undoSetupPair()).resolves.toBe(true);
-    expect(call.mock.calls.filter(([method]) => method === 'wizard:set-setup-model').at(-1))
-      .toEqual(['wizard:set-setup-model', { provider: '', model: '' }]);
-    expect(call).toHaveBeenLastCalledWith('provider:getBackgroundEligibility', { workspaceRoot: '/workspace' }, undefined);
+    expect(
+      call.mock.calls
+        .filter(([method]) => method === 'wizard:set-setup-model')
+        .at(-1),
+    ).toEqual(['wizard:set-setup-model', { provider: '', model: '' }]);
+    expect(call).toHaveBeenLastCalledWith(
+      'provider:getBackgroundEligibility',
+      { workspaceRoot: '/workspace' },
+      undefined,
+    );
     expect(service.setupModel().data?.committed).toBeNull();
   });
 
@@ -581,15 +683,25 @@ describe('ProvidersSettingsStateService', () => {
       cause: 'model-stale',
     };
     handlers.set('wizard:get-setup-model', async () => success({ state }));
-    handlers.set('wizard:set-setup-model', async () =>
-      new RpcResult(false, undefined, 'private provider detail', 'SETUP_MODEL_INVALID'),
+    handlers.set(
+      'wizard:set-setup-model',
+      async () =>
+        new RpcResult(
+          false,
+          undefined,
+          'private provider detail',
+          'SETUP_MODEL_INVALID',
+        ),
     );
     await service.refreshSetupModel();
     const loaded = service.setupModel();
     expect(loaded).toMatchObject({ status: 'ready', data: { state } });
 
     await expect(
-      service.commitSetupPair({ provider: 'openrouter', model: 'another-stale-model' }),
+      service.commitSetupPair({
+        provider: 'openrouter',
+        model: 'another-stale-model',
+      }),
     ).resolves.toBe(false);
 
     expect(service.setupCommit()).toEqual({
@@ -3127,7 +3239,13 @@ describe('ProvidersSettingsStateService', () => {
         success({
           authMethod: 'apiKey',
           hasApiKey: false,
-          providerSessionStatus: { copilot: { installed: true, authenticated: true, signInHint: 'Run copilot then /login.' } },
+          providerSessionStatus: {
+            copilot: {
+              installed: true,
+              authenticated: true,
+              signInHint: 'Run copilot then /login.',
+            },
+          },
           codexAuthenticated: true,
           codexTokenStale: true,
         }),
@@ -3154,7 +3272,13 @@ describe('ProvidersSettingsStateService', () => {
         success({
           authMethod: 'apiKey',
           hasApiKey: false,
-          providerSessionStatus: { copilot: { installed: true, authenticated: false, signInHint: 'Run copilot then /login.' } },
+          providerSessionStatus: {
+            copilot: {
+              installed: true,
+              authenticated: false,
+              signInHint: 'Run copilot then /login.',
+            },
+          },
         }),
       );
       await service.refreshConnections();
@@ -3165,13 +3289,99 @@ describe('ProvidersSettingsStateService', () => {
       const byId = (id: string) =>
         service.connections().data?.find((entry) => entry.id === id);
 
-      it('hides the Antigravity entry when the host reports no status row', async () => {
+      it('emits each Gemini card once when the host reports no status row', async () => {
         handlers.set('auth:getAuthStatus', async () =>
           success({ authMethod: 'apiKey', hasApiKey: false }),
         );
         await service.refreshConnections();
-        expect(service.connections().data).not.toBeNull();
-        expect(byId('antigravity-cli')).toBeUndefined();
+        const ids = (service.connections().data ?? []).map((entry) => entry.id);
+        expect(ids.filter((id) => id === 'antigravity-cli')).toHaveLength(1);
+        expect(ids.filter((id) => id === 'gemini-api')).toHaveLength(1);
+        expect(byId('antigravity-cli')).toMatchObject({
+          configured: false,
+          hasKey: false,
+          authMode: 'cli',
+        });
+        expect(byId('gemini-api')).toMatchObject({
+          configured: false,
+          hasKey: false,
+          authMode: 'apiKey',
+          runtimeInstalled: false,
+          nativeUnavailable: true,
+        });
+        // Other provider-session profiles still need their status row.
+        expect(byId('copilot-cli')).toBeUndefined();
+      });
+
+      describe('Gemini API key join (D-12: one credential per connection)', () => {
+        const SENTINEL = 'sentinel-gemini-key-0000';
+        const signedIn = {
+          installed: true,
+          authenticated: true,
+          authenticationCheckedOnOpen: true,
+          signInHint: 'run `agy` once',
+        };
+        const read = async (
+          slot: Record<string, unknown> | null,
+          nativeStatus: string,
+        ) => {
+          handlers.set('auth:getApiKeyStatus', async () =>
+            success({
+              providers: slot ? [{ provider: 'antigravity', ...slot }] : [],
+            }),
+          );
+          handlers.set('auth:getAuthStatus', async () =>
+            success({
+              authMethod: 'apiKey',
+              hasApiKey: false,
+              providerSessionStatus: { antigravity: signedIn },
+              nativeApiKeyStatus: { 'gemini-api': { status: nativeStatus } },
+            }),
+          );
+          await service.refreshConnections();
+        };
+
+        it('reads the key facts from the antigravity slot for gemini-api only', async () => {
+          await read({ hasApiKey: true, keyHint: '•••• 8f21' }, 'saved');
+          expect(byId('gemini-api')).toMatchObject({
+            hasKey: true,
+            keyHint: '•••• 8f21',
+            configured: true,
+            authMode: 'apiKey',
+            runtimeInstalled: true,
+          });
+          expect(byId('gemini-api')).not.toHaveProperty('nativeUnavailable');
+          expect(byId('antigravity-cli')).toMatchObject({
+            hasKey: false,
+            authMode: 'cli',
+          });
+          expect(byId('antigravity-cli')).not.toHaveProperty('keyHint');
+        });
+
+        it('never counts the agy sign-in as a gemini-api setup', async () => {
+          await read(null, 'missing');
+          expect(byId('gemini-api')).toMatchObject({
+            hasKey: false,
+            configured: false,
+          });
+          expect(byId('antigravity-cli')?.configured).toBe(true);
+        });
+
+        it('marks an unreadable slot on gemini-api only', async () => {
+          await read({ hasApiKey: false, keyUnreadable: true }, 'unreadable');
+          expect(byId('gemini-api')).toMatchObject({
+            keyUnreadable: true,
+            hasKey: false,
+            configured: true,
+          });
+          expect(byId('antigravity-cli')).not.toHaveProperty('keyUnreadable');
+        });
+
+        it('drops an unmasked hint and never exposes the key', async () => {
+          await read({ hasApiKey: true, keyHint: SENTINEL }, 'saved');
+          expect(byId('gemini-api')).not.toHaveProperty('keyHint');
+          expect(JSON.stringify(service.connections())).not.toContain(SENTINEL);
+        });
       });
 
       it.each([
@@ -3263,18 +3473,25 @@ describe('ProvidersSettingsStateService', () => {
       [{ hasApiKey: false }, 'chatgpt'],
       [{ hasApiKey: false, keyUnreadable: true }, undefined],
       [null, 'chatgpt'],
-    ] as const)('derives only the Codex display mode from %j', async (row, mode) => {
-      handlers.set('auth:getApiKeyStatus', async () =>
-        success({ providers: row ? [{ provider: 'codex', ...row }] : [] }),
-      );
-      await service.refreshConnections();
-      const entries = service.connections().data ?? [];
-      const codex = entries.find((entry) => entry.id === 'openai-codex');
-      expect(codex).toMatchObject({ authMode: 'oauth', hasKey: false });
-      if (mode) expect(codex?.signInMode).toBe(mode);
-      else expect(codex).not.toHaveProperty('signInMode');
-      expect(entries.some((entry) => entry.id !== 'openai-codex' && 'signInMode' in entry)).toBe(false);
-    });
+    ] as const)(
+      'derives only the Codex display mode from %j',
+      async (row, mode) => {
+        handlers.set('auth:getApiKeyStatus', async () =>
+          success({ providers: row ? [{ provider: 'codex', ...row }] : [] }),
+        );
+        await service.refreshConnections();
+        const entries = service.connections().data ?? [];
+        const codex = entries.find((entry) => entry.id === 'openai-codex');
+        expect(codex).toMatchObject({ authMode: 'oauth', hasKey: false });
+        if (mode) expect(codex?.signInMode).toBe(mode);
+        else expect(codex).not.toHaveProperty('signInMode');
+        expect(
+          entries.some(
+            (entry) => entry.id !== 'openai-codex' && 'signInMode' in entry,
+          ),
+        ).toBe(false);
+      },
+    );
 
     it('maps a keyUnreadable row as configured with an unknown key: keyUnreadable set, hasKey false, no hint (final review M-6)', async () => {
       handlers.set('auth:getApiKeyStatus', async () =>

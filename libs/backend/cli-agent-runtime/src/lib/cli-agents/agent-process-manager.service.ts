@@ -2038,7 +2038,9 @@ export class AgentProcessManager {
     const quotaOwner =
       upgradeQuotaOwner(
         info.quotaOwner,
-        this.laneOwners.ownerForLane(info.cli, info.model),
+        info.nativeConnectionId
+          ? this.laneOwners.ownerForLane(info.cli, info.model, info.nativeConnectionId, sdkHandle.launchOwner)
+          : this.laneOwners.ownerForLane(info.cli, info.model),
       ) ?? info.quotaOwner;
     const modelScope = resolveModelScope(info.cli, info.model);
     const trackedInfo: AgentProcessInfo = {
@@ -2375,7 +2377,7 @@ export class AgentProcessManager {
    */
   recordQuotaOwner(agentId: string, owner: QuotaOwnerRef): boolean {
     const tracked = this.agents.get(agentId);
-    if (!tracked || tracked.restored) return false;
+    if (!tracked || tracked.restored || tracked.info.nativeConnectionId === 'gemini-api') return false;
     const upgraded = upgradeQuotaOwner(tracked.info.quotaOwner, owner);
     if (!upgraded) return false;
     tracked.info = { ...tracked.info, quotaOwner: upgraded };
@@ -4684,7 +4686,11 @@ export class AgentProcessManager {
     ) {
       const upgraded = upgradeQuotaOwner(
         current,
-        this.laneOwners.ownerForLane(tracked.info.cli, tracked.info.model),
+        tracked.info.nativeConnectionId
+          ? this.laneOwners.ownerForLane(
+              tracked.info.cli, tracked.info.model, tracked.info.nativeConnectionId, tracked.sdkHandle?.launchOwner,
+            )
+          : this.laneOwners.ownerForLane(tracked.info.cli, tracked.info.model),
       );
       if (upgraded) {
         tracked.info = { ...tracked.info, quotaOwner: upgraded };
@@ -4699,7 +4705,8 @@ export class AgentProcessManager {
       model,
       modelScope,
     } = tracked.info;
-    if (!runOwner) return;
+    // Gemini API is spend-only. CLI quota evidence belongs to the sign-in route.
+    if (!runOwner || tracked.info.nativeConnectionId === 'gemini-api') return;
     try {
       if (copilotLimit) {
         const owner = runOwner.identityKind === 'unknown'
@@ -4793,7 +4800,7 @@ export class AgentProcessManager {
    * whose binding is unreadable is not remembered at all (fail closed).
    */
   private rememberLaneOwner(info: AgentProcessInfo): void {
-    if (!info.quotaOwner) return;
+    if (!info.quotaOwner || info.nativeConnectionId === 'gemini-api') return;
     const fingerprint = laneRouteFingerprint(info);
     if (fingerprint === null) return;
     this.laneOwners.rememberLaneOwner(

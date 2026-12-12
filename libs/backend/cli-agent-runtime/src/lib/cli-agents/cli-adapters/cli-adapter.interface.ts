@@ -7,6 +7,7 @@
  */
 import type {
   AgentActionNotice,
+  QuotaOwnerRef,
   AgentMessagingCapability,
   AgentRoleChannel,
   AgentRoleDefinition,
@@ -269,6 +270,8 @@ export interface CliCommandOptions extends LaneAccountBindingFields {
  * AgentProcessManager uses this instead of ChildProcess when present.
  */
 export interface SdkHandle extends LaneAccountBindingFields {
+  /** Opaque credential identity captured from this launch only. */
+  readonly launchOwner?: QuotaOwnerRef;
   readonly nativeConnectionId?: GeminiConnectionId;
   /** Includes native turns that can run after the host's last submitted turn. */
   isRootBusy?(): boolean;

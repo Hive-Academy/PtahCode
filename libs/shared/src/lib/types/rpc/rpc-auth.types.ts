@@ -354,7 +354,8 @@ export type ConnectionCheckFailureReason =
   | ProbeFailureReason
   | 'authentication-deferred' // ACP checks sign-in when the session opens
   | 'signed-out' // Copilot / Codex: no valid sign-in
-  | 'not-installed'; // Claude CLI: not detected
+  | 'not-installed' // Claude CLI: not detected
+  | 'method-unsupported'; // ACP: the agent did not offer the API-key auth method
 
 /**
  * The result of one explicit connection check, held in memory per host

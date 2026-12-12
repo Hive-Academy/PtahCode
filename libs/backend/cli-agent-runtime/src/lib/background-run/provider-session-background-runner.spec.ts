@@ -5,6 +5,7 @@ import {
   ACP_AUTH_REQUIRED_CODE,
   ANTIGRAVITY_ACP_PTAH_MCP_NAME,
   antigravityAcpProfile,
+  createAcpSession,
   copilotAcpProfile,
   kimiAcpProfile,
 } from '@ptah-extension/acp-runtime';
@@ -26,6 +27,11 @@ import {
   createProviderSessionBackgroundRunner,
   type ProviderSessionBackgroundRunnerOptions,
 } from './provider-session-background-runner';
+
+jest.mock('@ptah-extension/acp-runtime', () => {
+  const actual = jest.requireActual<typeof import('@ptah-extension/acp-runtime')>('@ptah-extension/acp-runtime');
+  return { ...actual, createAcpSession: jest.fn(actual.createAcpSession) };
+});
 
 jest.mock('@ptah-extension/platform-core', () => ({
   ...jest.requireActual('@ptah-extension/platform-core'),
@@ -174,7 +180,9 @@ function harness(options: HarnessOptions = {}) {
   } else if (options.apiKeyEnv !== null) {
     Object.assign(binding, { apiKeyEnv });
   }
+  const onTurnUsage = jest.fn();
   const runner = createProviderSessionBackgroundRunner({
+    onTurnUsage,
     providers: { [providerId]: binding },
     transportFactory: spawn,
     ...(options.child && { spawner: { spawnProcess: () => options.child as SpawnedProcessHandle } }),
@@ -188,10 +196,51 @@ function harness(options: HarnessOptions = {}) {
   const next = (method: string) => agent.next(frame => frame.method === method);
   return {
     owner, agent, transport, stop, logger, release, acquire, url, detect, spawn, buildSpawn, apiKeyEnv, run, calls, next, abort, runner,
+    onTurnUsage,
   };
 }
 
 describe('ProviderSessionBackgroundRunner', () => {
+  it.each([false, true])('captures each completed correction once (terminal only: %s)', async terminalOnly => {
+    if (terminalOnly) {
+      const actual = jest.requireActual<typeof import('@ptah-extension/acp-runtime')>('@ptah-extension/acp-runtime');
+      jest.mocked(createAcpSession).mockImplementationOnce(config => actual.createAcpSession({
+        ...config, onEvent(event) {
+          if (event.type !== 'usage') config.onEvent(event);
+        },
+      }));
+    }
+    const onEvent = jest.fn();
+    const h = harness({ providerId: 'gemini-api', request: {
+      maxCorrections: 1, validateText: () => ({ ok: false }), onEvent,
+    } });
+    let prompt = 0;
+    h.agent.handle('session/prompt', async () => {
+      await sendText(h.agent, 'retry');
+      return { result: { stopReason: 'end_turn', _meta: {
+        usage: { inputTokens: ++prompt, outputTokens: 3, cacheReadTokens: 2 },
+      } } };
+    });
+    await expect(h.run()).rejects.toMatchObject({ cause: 'bad-output' });
+    expect(h.onTurnUsage.mock.calls.map(([usage]) => usage)).toEqual([1, 2].map(inputTokens =>
+      expect.objectContaining({ inputTokens, outputTokens: 3, cacheReadTokens: 2, model: MODEL })));
+    expect(onEvent.mock.calls.filter(([event]) => event.type === 'usage')).toHaveLength(terminalOnly ? 0 : 2);
+    expect(JSON.stringify(h.onTurnUsage.mock.calls)).not.toContain(KEY);
+  });
+
+  it('does not synthesize usage for a cancelled or unobserved prompt', async () => {
+    const h = harness();
+    h.agent.handle('session/prompt', () => ({ hold: true }));
+    const pending = h.run();
+    await h.next('session/prompt');
+    h.abort.abort();
+    await expect(pending).rejects.toMatchObject({ cause: 'cancelled' });
+    expect(h.onTurnUsage).not.toHaveBeenCalled();
+    const quiet = harness();
+    await quiet.run();
+    expect(quiet.onTurnUsage).not.toHaveBeenCalled();
+  });
+
   it.each(['antigravity-cli', 'gemini-api', 'kimi-cli', 'copilot-cli'] as const)(
     'confirms the live %s mode and model before the first prompt', async providerId => {
       const h = harness({ providerId });
