@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2453_5d2b
-status: backlog
+status: in_review
 type: FEATURE
 title: Command Center voice spoken layer
 depends_on: []
