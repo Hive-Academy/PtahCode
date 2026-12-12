@@ -61,6 +61,8 @@ describe('CommandSceneRenderer', () => {
     save: jest.fn(),
     restore: jest.fn(),
     beginPath: jest.fn(),
+    rect: jest.fn(),
+    clip: jest.fn(),
     moveTo: jest.fn(),
     lineTo: jest.fn(),
     bezierCurveTo: jest.fn(),
@@ -71,7 +73,9 @@ describe('CommandSceneRenderer', () => {
     closePath: jest.fn(),
     setLineDash: jest.fn(),
     drawImage: jest.fn(),
-    createRadialGradient: jest.fn(() => ({ addColorStop: jest.fn() })),
+    createRadialGradient: jest.fn((..._args: number[]) => ({
+      addColorStop: jest.fn(),
+    })),
     createLinearGradient: jest.fn(() => ({ addColorStop: jest.fn() })),
     fillText: jest.fn(),
   });
@@ -171,6 +175,185 @@ describe('CommandSceneRenderer', () => {
     theme: 'dark',
   });
 
+  it.each(['completed', 'running'] as const)(
+    'AC-P1/P2 bounds warm paints with 25 %s delegates',
+    (state) => {
+      const nodes = Array.from({ length: 25 }, (_, i) => ({
+        ...layout.nodes[1],
+        x: 200 + i * 110,
+        node: {
+          ...child,
+          id: 'd' + i,
+          state,
+          startedAt: performance.timeOrigin - 10000,
+        },
+      }));
+      const halo = document.createElement('canvas');
+      const shadow = jest.fn();
+      const filter = jest.fn();
+      Object.defineProperties(context, {
+        shadowBlur: { set: shadow, configurable: true },
+        filter: { set: filter, configurable: true },
+      });
+      renderer.setSnapshot({
+        ...snapshot(),
+        selectedId: null,
+        layout: {
+          ...layout,
+          nodes: [layout.nodes[0], ...nodes],
+          tethers: [80, 80, 90, undefined, 80].map((orbitRadius, i) => ({
+            fromId: nodes[i + 2].node.id,
+            toId: i === 4 ? 'd1' : 'd0',
+            fromX: nodes[i + 2].x,
+            fromY: 120,
+            toX: i === 4 ? 310 : 200,
+            toY: 120,
+            orbitRadius,
+          })),
+        },
+        sprites: [
+          { id: root.id, image: canvas },
+          ...nodes.map(({ node }) => ({ id: node.id, image: canvas, halo })),
+        ],
+      });
+      callback(1000);
+      jest.clearAllMocks();
+      callback(1100);
+      expect(context.createRadialGradient).toHaveBeenCalledTimes(1);
+      expect(context.createLinearGradient).not.toHaveBeenCalled();
+      expect(shadow.mock.calls.every(([v]) => v === 0)).toBe(true);
+      expect(filter).not.toHaveBeenCalled();
+      expect(context.drawImage).toHaveBeenCalledTimes(52);
+      expect(
+        context.drawImage.mock.calls
+          .slice(1, 26)
+          .every(([img]) => img === halo),
+      ).toBe(true);
+      const arcs = context.arc.mock.calls;
+      expect(
+        arcs
+          .filter(([, , r]) => r === 80 || r === 90)
+          .map(([x, , r]) => [x, r]),
+      ).toEqual([
+        [200, 80],
+        [200, 90],
+        [310, 80],
+      ]);
+      for (const { x, y } of nodes) {
+        expect(
+          arcs.filter(([cx, cy, r]) => cx === x && cy === y && r < 80),
+        ).toHaveLength(state === 'running' ? 2 : 0);
+      }
+      expect(context.clip).toHaveBeenCalledTimes(state === 'running' ? 25 : 0);
+      renderer.destroy();
+    },
+  );
+
+  it('AC-M1 freezes recent elapsed progress across reduced paints and hover changes', () => {
+    const data = snapshot('running');
+    renderer.setSnapshot({
+      ...data,
+      reducedMotion: true,
+      layout: {
+        ...layout,
+        nodes: data.layout.nodes.map((n) => ({
+          ...n,
+          node: { ...n.node, startedAt: performance.timeOrigin - 10000 },
+        })),
+      },
+    });
+    const paint = (time: number) => {
+      jest.clearAllMocks();
+      callback(time);
+      expect(frame).not.toHaveBeenCalled();
+      expect(context.arc.mock.calls.some(([, , r]) => r === 30)).toBe(true);
+      return Object.entries(context)
+        .flatMap(([name, fn]) =>
+          jest.isMockFunction(fn)
+            ? fn.mock.calls.map((args, i) => ({
+                name,
+                args,
+                order: fn.mock.invocationCallOrder[i],
+              }))
+            : [],
+        )
+        .sort((a, b) => a.order - b.order)
+        .map(({ name, args }) => [name, args]);
+    };
+    const first = paint(1000);
+    renderer.setHoveredId(child.id);
+    renderer.setHoveredId(null);
+    expect(paint(60000)).toEqual(first);
+    renderer.destroy();
+  });
+
+  it('AC-I1 distinguishes hover, selection, pin and keyboard focus', () => {
+    const data = { ...snapshot(), reducedMotion: true };
+    renderer.setSnapshot({ ...data, selectedId: null });
+    const paint = () => {
+      jest.clearAllMocks();
+      callback(1000);
+      return context.arc.mock.calls
+        .filter(([x]) => x === 210)
+        .map(([, , r]) => r);
+    };
+    renderer.setPlateHoverId(child.id);
+    expect(paint()).toEqual([36]);
+    renderer.setHoveredId(root.id);
+    expect(paint()).toEqual([]);
+    renderer.setHoveredId(null);
+    expect(paint()).toEqual([36]);
+    renderer.setPlateHoverId(null);
+    renderer.setSnapshot(data);
+    expect(paint()).toEqual([37]);
+    expect(context.setLineDash).toHaveBeenCalledWith([2, 6]);
+    renderer.setPinnedId(child.id);
+    expect(paint()).toEqual([37]);
+    expect(context.setLineDash).not.toHaveBeenCalledWith([2, 6]);
+    expect(context.lineTo).toHaveBeenCalledWith(250, 120);
+    renderer.setFocusedId(child.id);
+    expect(paint()).toEqual([37, 40.5, 40.5]);
+    renderer.destroy();
+  });
+
+  it.each([-1, 1])(
+    'AC-I3 masks adjacent peak artwork in direction %i',
+    (direction) => {
+      const neighbour = {
+        ...layout.nodes[1],
+        radius: 29,
+        x: 150,
+        node: {
+          ...child,
+          kind: 'child' as const,
+          state: 'awaiting input' as const,
+        },
+      };
+      const focused = {
+        ...neighbour,
+        x: 150 + 96 * direction,
+        node: { ...neighbour.node, id: 'focus' },
+      };
+      renderer.setSnapshot({
+        ...snapshot(),
+        selectedId: null,
+        hoveredId: child.id,
+        layout: { ...layout, nodes: [neighbour, focused] },
+      });
+      renderer.setFocusedId('focus');
+      for (let t = 100; t <= 600; t += 100) callback(t);
+      expect(context.arc).toHaveBeenCalledWith(
+        150,
+        120,
+        42.5 * 1.06 * 1.04 + 2,
+        0,
+        Math.PI * 2,
+      );
+      expect(context.clip).toHaveBeenCalledWith('evenodd');
+      renderer.destroy();
+    },
+  );
+
   it('limits ambient paints to one per 33ms while live work paints every frame', () => {
     renderer.setSnapshot(snapshot());
     for (const time of [1000, 1016, 1032, 1048, 1064, 1080]) callback(time);
@@ -202,7 +385,11 @@ describe('CommandSceneRenderer', () => {
   });
 
   it('draws a voice ripple when speaking above threshold', () => {
-    renderer.setSnapshot({ ...snapshot(), voiceState: 'speaking', outputLevel: 1 });
+    renderer.setSnapshot({
+      ...snapshot(),
+      voiceState: 'speaking',
+      outputLevel: 1,
+    });
     context.arc.mockClear();
     callback(1000);
     expect(context.arc).toHaveBeenCalledWith(100, 80, 48, 0, Math.PI * 2);
@@ -225,10 +412,18 @@ describe('CommandSceneRenderer', () => {
   it('clears ripples synchronously when voice state changes', () => {
     const clear = jest.spyOn(VoiceRippleEmitter.prototype, 'clear');
     try {
-      renderer.setSnapshot({ ...snapshot(), voiceState: 'speaking', outputLevel: 1 });
+      renderer.setSnapshot({
+        ...snapshot(),
+        voiceState: 'speaking',
+        outputLevel: 1,
+      });
       callback(1000);
       clear.mockClear();
-      renderer.setVoice({ voiceState: 'listening', inputLevel: 0, outputLevel: 0 });
+      renderer.setVoice({
+        voiceState: 'listening',
+        inputLevel: 0,
+        outputLevel: 0,
+      });
       expect(clear).toHaveBeenCalledTimes(1);
       context.arc.mockClear();
       callback(1000);
@@ -241,7 +436,11 @@ describe('CommandSceneRenderer', () => {
 
   it('clears ripples when a snapshot voice differs from the last setVoice', () => {
     renderer.setSnapshot(snapshot());
-    renderer.setVoice({ voiceState: 'speaking', inputLevel: 0, outputLevel: 1 });
+    renderer.setVoice({
+      voiceState: 'speaking',
+      inputLevel: 0,
+      outputLevel: 1,
+    });
     callback(1000);
     expect(context.arc).toHaveBeenCalledWith(100, 80, 48, 0, Math.PI * 2);
     renderer.setSnapshot({ ...snapshot(), voiceState: 'listening' });
@@ -254,7 +453,11 @@ describe('CommandSceneRenderer', () => {
   it('clears ripples synchronously when reduced motion becomes true', () => {
     const clear = jest.spyOn(VoiceRippleEmitter.prototype, 'clear');
     try {
-      renderer.setSnapshot({ ...snapshot(), voiceState: 'speaking', outputLevel: 1 });
+      renderer.setSnapshot({
+        ...snapshot(),
+        voiceState: 'speaking',
+        outputLevel: 1,
+      });
       callback(1000);
       clear.mockClear();
       renderer.setSnapshot({
@@ -274,7 +477,11 @@ describe('CommandSceneRenderer', () => {
   });
 
   it('clears ripples when the theme changes', () => {
-    renderer.setSnapshot({ ...snapshot(), voiceState: 'speaking', outputLevel: 1 });
+    renderer.setSnapshot({
+      ...snapshot(),
+      voiceState: 'speaking',
+      outputLevel: 1,
+    });
     callback(1000);
     renderer.setSnapshot({
       ...snapshot(),
@@ -289,11 +496,23 @@ describe('CommandSceneRenderer', () => {
   });
 
   it('clears ripples through a hidden speaking-listening-speaking transition', () => {
-    renderer.setSnapshot({ ...snapshot(), voiceState: 'speaking', outputLevel: 1 });
+    renderer.setSnapshot({
+      ...snapshot(),
+      voiceState: 'speaking',
+      outputLevel: 1,
+    });
     callback(1000);
     renderer.setHidden(true);
-    renderer.setVoice({ voiceState: 'listening', inputLevel: 0, outputLevel: 0 });
-    renderer.setVoice({ voiceState: 'speaking', inputLevel: 0, outputLevel: 0 });
+    renderer.setVoice({
+      voiceState: 'listening',
+      inputLevel: 0,
+      outputLevel: 0,
+    });
+    renderer.setVoice({
+      voiceState: 'speaking',
+      inputLevel: 0,
+      outputLevel: 0,
+    });
     renderer.setHidden(false);
     context.arc.mockClear();
     callback(1000);
@@ -471,11 +690,30 @@ describe('CommandSceneRenderer', () => {
     renderer.destroy();
   });
 
+  it('hits the last drawn badge where two badges overlap outside both circles', () => {
+    const lower = layout.nodes[1];
+    const upper = { ...lower, x: lower.x + 4, node: { ...child, id: 'upper' } };
+    renderer.setSnapshot({
+      ...snapshot(),
+      layout: { ...layout, nodes: [...layout.nodes, upper] },
+    });
+    expect(renderer.hitTest(210 + 27, 120 - 27)).toBe('upper');
+    renderer.destroy();
+  });
+
+  it('hits the outer badge without expanding the main circle', () => {
+    renderer.setSnapshot(snapshot());
+    expect(renderer.hitTest(210 + 27, 120 - 27)).toBe(child.id);
+    expect(renderer.hitTest(210 + 28, 120 - 28)).toBeNull();
+    expect(renderer.hitTest(210 + 29, 120)).toBeNull();
+    renderer.destroy();
+  });
+
   it('draws the padded sprite around the sphere without changing its hit radius', () => {
     renderer.setSnapshot(snapshot());
     callback(1000);
     expect(context.drawImage).toHaveBeenNthCalledWith(
-      2,
+      3,
       canvas,
       100 - 30 * 2.2,
       80 - 30 * 2.2,
@@ -483,7 +721,7 @@ describe('CommandSceneRenderer', () => {
       60 * 2.2,
     );
     expect(context.drawImage).toHaveBeenNthCalledWith(
-      3,
+      2,
       canvas,
       210 - 20 * 2.2,
       120 - 20 * 2.2,
@@ -566,7 +804,7 @@ describe('CommandSceneRenderer', () => {
     renderer.destroy();
   });
 
-  it('draws a live child silver ring and a tether ending at its sphere', () => {
+  it('draws a tether without repainting the baked ownership ring', () => {
     const data = snapshot();
     const childSession: CommandWorkNode = {
       id: 'child:one',
@@ -606,15 +844,16 @@ describe('CommandSceneRenderer', () => {
     callback(1000);
     expect(context.moveTo).toHaveBeenCalledWith(210, 120);
     expect(context.lineTo).toHaveBeenCalledWith(255, 145);
-    expect(context.arc).toHaveBeenCalledWith(210, 120, 42, 0, Math.PI * 2);
+    expect(context.arc).not.toHaveBeenCalledWith(210, 120, 42, 0, Math.PI * 2);
     expect(context.setLineDash).not.toHaveBeenCalledWith([3, 5]);
     expect(renderer.hitTest(210, 120)).toBe(childSession.id);
     renderer.destroy();
   });
 
-  it('dims a persisted unknown child and draws its dashed ring and CS monogram', () => {
+  it('blits a persisted child at full opacity without duplicating the ring or monogram', () => {
     const data = snapshot();
-    let childOpacity = 1;
+    context.globalAlpha = 1;
+    let childOpacity = 0;
     context.drawImage.mockImplementation(
       (_image: CanvasImageSource, x: number) => {
         if (x === 210 - 29 * 2.2) childOpacity = context.globalAlpha;
@@ -641,10 +880,10 @@ describe('CommandSceneRenderer', () => {
       },
     });
     callback(1000);
-    expect(context.arc).toHaveBeenCalledWith(210, 120, 42, 0, Math.PI * 2);
-    expect(context.setLineDash).toHaveBeenCalledWith([3, 5]);
-    expect(context.fillText).toHaveBeenCalledWith('CS', 210, 120);
-    expect(childOpacity).toBeLessThan(1);
+    expect(context.arc).not.toHaveBeenCalledWith(210, 120, 42, 0, Math.PI * 2);
+    expect(context.setLineDash).not.toHaveBeenCalledWith([3, 5]);
+    expect(context.fillText).not.toHaveBeenCalledWith('CS', 210, 120);
+    expect(childOpacity).toBe(1);
     expect(renderer.hitTest(210, 120)).toBe(child.id);
     renderer.destroy();
   });
@@ -656,8 +895,8 @@ describe('CommandSceneRenderer', () => {
     renderer.setHoveredId(child.id);
     expect(frame).toHaveBeenCalledTimes(2);
     callback(1016);
-    expect(context.arc).toHaveBeenCalledWith(210, 120, 41, 0, Math.PI * 2);
-    expect(context.strokeStyle).toBe('#9ca3af');
+    expect(context.arc).toHaveBeenCalledWith(210, 120, 36, 0, Math.PI * 2);
+
     expect(frame).toHaveBeenCalledTimes(3);
     renderer.setHoveredId(null);
     expect(frame).toHaveBeenCalledTimes(3);
@@ -749,7 +988,7 @@ describe('CommandSceneRenderer', () => {
     renderer.destroy();
   });
 
-  it('uses resolved inks for status arcs, glyphs, and the voice ring', () => {
+  it('uses resolved inks for dynamic status arcs and the voice ring', () => {
     const strokes: string[] = [];
     const fills: string[] = [];
     context.stroke.mockImplementation(() =>
@@ -759,7 +998,7 @@ describe('CommandSceneRenderer', () => {
       fills.push(String(context.fillStyle)),
     );
     renderer.setSnapshot({
-      ...snapshot('awaiting input'),
+      ...snapshot('running'),
       voiceState: 'error',
       inks: {
         run: '#2a56c6',
@@ -771,9 +1010,9 @@ describe('CommandSceneRenderer', () => {
       theme: 'light',
     });
     callback(1000);
-    expect(strokes).toContain('#8f5200');
+    expect(strokes).toContain('#2a56c6');
     expect(strokes).toContain('#b4232a');
-    expect(fills).toContain('#8f5200');
+    expect(fills).not.toContain('#8f5200');
     renderer.destroy();
   });
 

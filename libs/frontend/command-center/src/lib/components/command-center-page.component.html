@@ -101,13 +101,16 @@
                 #scene
                 [projection]="page.projection()"
                 [selectedId]="page.store.selectedId()"
+                [plateHoverId]="plateHoverId()"
+                [focusedId]="plateFocusId()"
+                [pinnedId]="overlay.pinnedNodeId()"
                 [theme]="page.store.theme()"
                 [voiceState]="page.store.voiceState()"
                 [inputLevel]="page.store.inputLevel()"
                 [outputLevel]="page.store.outputLevel()"
                 [reservedTop]="statsBandHeight()"
                 [reservedBottom]="16"
-                (selection)="page.store.select($event)"
+                (selection)="overlay.selectFromCanvas($event)"
                 (hoveredNodeId)="page.hoveredNodeId.set($event)"
                 (canvasUnavailable)="page.canvasUnavailable.set($event)"
               />
@@ -116,6 +119,7 @@
                 [reservedTop]="statsBandHeight()"
                 [now]="page.now()"
                 [projection]="page.projection()"
+                [compactLabelIds]="compactLabelIds()"
                 [visibleLabelIds]="visibleLabelIds()"
                 [hoveredNodeId]="page.hoveredNodeId()"
                 [selectedId]="page.store.selectedId()"
@@ -125,6 +129,8 @@
                 "
                 [rootContextTone]="contextWarning() ? 'warning' : 'normal'"
                 [childStats]="childStats()"
+                (plateHover)="plateHoverId.set($event)"
+                (plateFocus)="plateFocusId.set($event)"
                 (focusWorkListRow)="focusWorkRow($event)"
               />
                <div #statsBand class="stats-band" data-glass-surface="bar">

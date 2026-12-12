@@ -7,6 +7,8 @@ import {
   ElementRef,
   inject,
   NgZone,
+  type OnChanges,
+  type SimpleChanges,
   input,
   output,
   signal,
@@ -31,7 +33,8 @@ import {
   CommandNodeDetailComponent,
   type CommandChildStats,
 } from './command-node-detail.component';
-import { stateBorder, stateColor, stateIcon } from './command-state-icon';
+import { labelDisplays } from '../scene/scene-label';
+import { PLATE_STATE_ICONS, stateBorder, stateColor } from './command-state-icon';
 
 export const COMMAND_OVERLAY_OPEN_DELAY_MS = 150;
 export const COMMAND_OVERLAY_CLOSE_DELAY_MS = 200;
@@ -66,11 +69,13 @@ function isEditableTarget(target: EventTarget | null): boolean {
         [style.clip-path]="'inset(' + reservedTop() + 'px 0 0)'"
       >
         @for (node of projection().nodes; track node.id) {
+          @let display = displays().get(node.id)!;
           <button
             type="button"
             data-glass-surface="plate"
             class="command-plate pointer-events-auto absolute left-0 top-0 flex min-h-11 min-w-11 flex-col items-center justify-center rounded-lg border border-base-300 border-l-4 bg-base-100/95 px-2 text-xs text-base-content shadow-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content"
             [class]="stateBorder(node.state)"
+            [class.plate-compact]="compactLabelIds().includes(node.id)"
             [class.plate-root]="node.kind === 'root'"
             [class.plate-child]="node.kind === 'child'"
             [class.border-warning]="selectedId() === node.id"
@@ -96,14 +101,14 @@ function isEditableTarget(target: EventTarget | null): boolean {
             [attr.aria-expanded]="
               activeNodeId() === node.id && pinnedNodeId() === node.id
                 ? 'true'
-                : null
+                : 'false'
             "
             [attr.aria-controls]="
               pinnedNodeId() === node.id ? 'command-node-card' : null
             "
             (pointerenter)="onLabelEnter(node.id)"
             (pointerleave)="onLabelLeave(node.id)"
-            (focus)="onLabelFocus(node.id)"
+            (focus)="onLabelFocus($event, node.id)"
             (blur)="onLabelBlur()"
             (pointerdown)="onLabelPointerDown($event, node.id)"
             (click)="pin(node.id)"
@@ -111,7 +116,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
             (keydown.space)="onLabelEnterKey($event, node.id)"
           >
             <span
-              class="plate-title flex max-w-36 min-w-0 items-center gap-1 font-semibold"
+              class="plate-title flex max-w-36 min-w-0 items-center font-semibold"
             >
               <lucide-angular
                 [img]="kindIcon(node)"
@@ -135,7 +140,12 @@ function isEditableTarget(target: EventTarget | null): boolean {
                   size="sm"
                 />
               }
-              <span class="min-w-0 truncate">{{ node.label }}</span>
+              <span class="plate-label inline-flex min-w-0 items-center gap-1">
+                <span class="min-w-0 truncate">{{ display.text }}</span>
+                @if (display.tag) {
+                  <span class="plate-chip">{{ display.tag }}</span>
+                }
+              </span>
             </span>
             @if (node.kind === 'root') {
               <span class="plate-role">HEAD OF ENGINEERING</span>
@@ -144,13 +154,9 @@ function isEditableTarget(target: EventTarget | null): boolean {
               >
               <span class="plate-context">
                 <lucide-angular
-                  [img]="stateIcon(node.state)"
+                  [img]="plateIcons[node.state]"
                   class="h-3 w-3"
                   [class]="stateColor(node.state)"
-                  [class.animate-spin]="
-                    (node.state === 'running' || node.state === 'starting') &&
-                    !reducedMotion()
-                  "
                   aria-hidden="true"
                 />
                 @if (rootContextPercent() !== null) {
@@ -164,6 +170,9 @@ function isEditableTarget(target: EventTarget | null): boolean {
                 } @else {
                   <span>Context unknown</span>
                 }
+                @if (voiceWord(); as word) {
+                  <span class="plate-voice">{{ word }}</span>
+                }
               </span>
             } @else {
               <span class="plate-meta text-[11px] text-base-content-muted">
@@ -174,15 +183,11 @@ function isEditableTarget(target: EventTarget | null): boolean {
                   [class]="stateColor(node.state)"
                 >
                   <lucide-angular
-                    [img]="stateIcon(node.state)"
+                    [img]="plateIcons[node.state]"
                     class="h-3 w-3"
                     aria-hidden="true"
-                    [class.animate-spin]="
-                      (node.state === 'running' || node.state === 'starting') &&
-                      !reducedMotion()
-                    "
                   />
-                  {{ node.state }}
+                  <span>{{ node.state }}</span>
                 </span>
               </span>
             }
@@ -229,7 +234,8 @@ function isEditableTarget(target: EventTarget | null): boolean {
     </div>
   `,
 })
-export class CommandOverlayComponent {
+export class CommandOverlayComponent implements OnChanges {
+  public readonly compactLabelIds = input<readonly string[]>([]);
   public readonly visibleLabelIds = input<readonly string[] | null>(null);
   public readonly reservedTop = input(0);
   private readonly store = inject(CommandCenterStore);
@@ -243,6 +249,8 @@ export class CommandOverlayComponent {
     Readonly<Record<string, CommandChildStats>>
   >({});
   public readonly now = input.required<number>();
+  public readonly plateHover = output<string | null>();
+  public readonly plateFocus = output<string | null>();
   public readonly focusWorkListRow = output<string>();
   private readonly _activeNodeId = signal<string | null>(null);
   public readonly activeNodeId = this._activeNodeId.asReadonly();
@@ -253,7 +261,24 @@ export class CommandOverlayComponent {
       this.projection().nodes.find((node) => node.id === this.activeNodeId()) ??
       null,
   );
-  public readonly stateIcon = stateIcon;
+  public readonly plateIcons = PLATE_STATE_ICONS;
+  public readonly voiceWord = computed(() => {
+    const voice = this.store.voiceState();
+    return voice === 'idle' ? '' : voice;
+  });
+  public readonly displays = computed(() => {
+    const context = typeof CanvasRenderingContext2D === 'undefined'
+      ? null
+      : document.createElement('canvas').getContext('2d');
+    return labelDisplays(this.projection().nodes, (text, mono) => {
+      // Approximate the 10px mono chip and 12px semibold title without canvas.
+      if (!context) return text.length * (mono ? 6 : 6.4);
+      context.font = mono
+        ? '500 10px ui-monospace, monospace'
+        : '600 12px system-ui, sans-serif';
+      return context.measureText(text).width;
+    });
+  });
   public readonly stateColor = stateColor;
   public readonly stateBorder = stateBorder;
   public readonly kindIcons = {
@@ -281,7 +306,7 @@ export class CommandOverlayComponent {
   private readonly positioner = new CommandOverlayPositioner(
     this.floating,
     () => this.activeNodeId(),
-    () => this.getOverlayLabels(),
+    () => this.getOverlayLabels(false),
     () => this.getCardAnchor(),
     () => this.cardRef()?.nativeElement ?? null,
     () => !!this.pinnedNodeId(),
@@ -307,34 +332,6 @@ export class CommandOverlayComponent {
       if (pinned && selection !== this.selectedBeforePin) this.unpin(false);
     });
     effect(() => {
-      const pinned = this.pinnedNodeId();
-      const active = this.activeNodeId();
-      const ids = this.projection().nodes.map((node) => node.id);
-      if (pinned && !ids.includes(pinned)) this.unpin(false);
-      else if (active && !ids.includes(active)) this.close();
-    });
-    let shownPinnedId: string | null = null;
-    effect(() => {
-      const visible = this.visibleLabelIds();
-      const pinned = this.pinnedNodeId();
-      if (!pinned || visible === null) {
-        shownPinnedId = null;
-        return;
-      }
-      if (visible.includes(pinned)) {
-        shownPinnedId = pinned;
-      } else if (shownPinnedId === pinned) {
-        // Only a plate that a relayout hid hands focus to its work-list row —
-        // and only when focus is inside the pinned card, on its plate, or on
-        // the overlay host: a relayout must not steal focus from a control
-        // the user is typing in elsewhere. The plate is unpinned either way.
-        shownPinnedId = null;
-        const handoff = this.focusInsidePinnedOverlay(pinned);
-        this.unpin(false);
-        if (handoff) this.focusWorkListRow.emit(pinned);
-      }
-    });
-    effect(() => {
       const id = this.activeNodeId();
       if (!id) return;
       // Pinning can reveal a previously hidden preview without changing its node.
@@ -349,8 +346,41 @@ export class CommandOverlayComponent {
     });
   }
 
+  // Read actual focus before @for removes a plate or visibility changes.
+  public ngOnChanges(changes: SimpleChanges): void {
+    if (!changes['projection'] && !changes['visibleLabelIds']) return;
+    const ids = new Set(this.projection().nodes.map((node) => node.id));
+    const visible = this.visibleLabelIds();
+    const hidden = (id: string) =>
+      !ids.has(id) || (visible !== null && !visible.includes(id));
+    const active = document.activeElement;
+    const focused = active instanceof HTMLButtonElement && this.hostRef.nativeElement.contains(active)
+      ? active.dataset['nodeId']
+      : undefined;
+    const pinned = this.pinnedNodeId();
+    const previous: readonly string[] | null | undefined =
+      changes['visibleLabelIds']?.previousValue;
+    let handoff = focused && hidden(focused) ? focused : null;
+    if (this.labelHoverId && hidden(this.labelHoverId)) this.onLabelLeave(this.labelHoverId);
+    if (
+      pinned && hidden(pinned) &&
+      (!ids.has(pinned) || previous === null || previous?.includes(pinned) || focused === pinned)
+    ) {
+      if (active === this.hostRef.nativeElement || this.cardRef()?.nativeElement.contains(active)) {
+        handoff = pinned;
+      }
+      this.unpin(false);
+    }
+    const card = this.activeNodeId();
+    if (card && !ids.has(card)) this.close();
+    if (handoff) {
+      if (focused && active instanceof HTMLElement) active.blur();
+      this.focusWorkListRow.emit(handoff);
+    }
+  }
+
   /** Call after the overlay view renders and whenever projection changes. */
-  public getOverlayLabels(): readonly SceneLabel[] {
+  public getOverlayLabels(fullSize = true): readonly SceneLabel[] {
     const root = this.anchorRef().nativeElement.parentElement;
     if (!root) return [];
     const elements = new Map(
@@ -358,18 +388,38 @@ export class CommandOverlayComponent {
         (element) => [element.dataset['nodeId'], element],
       ),
     );
-    return this.projection().nodes.flatMap((node) => {
+    // Measure the full candidates in one layout pass, even when the last
+    // layout hid or compacted them. Card positioning uses the live sizes.
+    const compact: HTMLElement[] = [];
+    const hidden: HTMLElement[] = [];
+    if (fullSize) {
+      for (const element of elements.values()) {
+        if (element.classList.contains('plate-compact')) {
+          compact.push(element);
+          element.classList.remove('plate-compact');
+        }
+        if (element.style.display === 'none') {
+          hidden.push(element);
+          element.style.display = '';
+        }
+      }
+    }
+    const labels = this.projection().nodes.flatMap((node) => {
       const element = elements.get(node.id);
       if (!element) return [];
+      const rect = element.getBoundingClientRect();
       return [
         {
           id: node.id,
           element,
-          width: element.offsetWidth,
-          height: element.offsetHeight,
+          width: Math.ceil(rect.width),
+          height: Math.ceil(rect.height),
         },
       ];
     });
+    for (const element of compact) element.classList.add('plate-compact');
+    for (const element of hidden) element.style.display = 'none';
+    return labels;
   }
 
   public getCardAnchor(): HTMLElement {
@@ -394,31 +444,54 @@ export class CommandOverlayComponent {
 
   public plateAriaLabel(node: CommandWorkNode): string {
     const context = node.kind === 'root' ? this.rootContextPercent() : null;
-    return `${node.label}, ${this.providerLabel(node.providerId)}, ${node.state}${context === null ? '' : `, Context ${context}%`}`;
+    const display = this.displays().get(node.id);
+    const name = display?.tag ? `${display.full} (${display.tag})` : display?.full ?? node.label;
+    const voice = node.kind === 'root' ? this.voiceWord() : '';
+    return [
+      name,
+      this.providerLabel(node.providerId),
+      context === null ? '' : `Context ${context}%`,
+      node.state,
+      voice,
+    ].filter(Boolean).join(', ');
+  }
+
+  public selectFromCanvas(id: string | null): void {
+    if (this.pinnedNodeId() !== id) this.unpin(false);
+    this.store.select(id);
   }
 
   public onLabelEnter(id: string): void {
     if (this.dismissedHoverId && this.dismissedHoverId !== id)
       this.dismissedHoverId = null;
     this.labelHoverId = id;
+    this.plateHover.emit(id);
     this.cancelClose();
     if (!this.pinnedNodeId()) this.requestOpen(id);
   }
 
   public onLabelLeave(id: string): void {
-    if (this.labelHoverId === id) this.labelHoverId = null;
+    if (this.labelHoverId === id) {
+      this.labelHoverId = null;
+      this.plateHover.emit(null);
+    }
     if (this.dismissedHoverId === id && this.hoveredNodeId() !== id)
       this.dismissedHoverId = null;
     if (this.focusedId !== id) this.cancelOpen();
     this.scheduleClose();
   }
 
-  public onLabelFocus(id: string): void {
+  public onLabelFocus(event: FocusEvent, id: string): void {
+    const button = event.currentTarget;
+    this.plateFocus.emit(
+      button instanceof HTMLElement && button.matches(':focus-visible') ? id : null,
+    );
     this.focusedId = id;
     this.requestOpen(id);
   }
 
   public onLabelBlur(): void {
+    this.plateFocus.emit(null);
     this.focusedId = null;
     if (!this.labelHoverId && !this.hoveredNodeId()) this.cancelOpen();
     this.scheduleClose();
@@ -526,17 +599,6 @@ export class CommandOverlayComponent {
     this._pinnedNodeId.set(null);
   }
 
-  /** Focus is inside the pinned card, on its plate, or on the overlay host. */
-  private focusInsidePinnedOverlay(pinnedId: string): boolean {
-    const active = document.activeElement;
-    if (!(active instanceof HTMLElement)) return false;
-    if (active === this.hostRef.nativeElement) return true;
-    const card = this.cardRef()?.nativeElement;
-    if (card && card.contains(active)) return true;
-    const plate = this.findLabel(pinnedId);
-    return !!plate && plate.contains(active);
-  }
-
   private requestOpen(id: string): void {
     if (
       this.destroyed ||
@@ -600,7 +662,7 @@ export class CommandOverlayComponent {
 
   private findLabel(id: string): HTMLElement | null {
     return (
-      this.getOverlayLabels().find((label) => label.id === id)?.element ?? null
+      this.getOverlayLabels(false).find((label) => label.id === id)?.element ?? null
     );
   }
 
