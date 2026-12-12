@@ -26,6 +26,7 @@ export {
   consumeLegacySetupTabs,
   type LegacySetupTab,
   type LegacySetupWorkflow,
+  validCommandCenterOrigin,
 } from './lib/tab-persistence';
 export {
   TabWorkspacePartitionService,
@@ -43,6 +44,10 @@ export {
   MODEL_REFRESH_CONTROL,
   type ModelRefreshControl,
 } from './lib/model-refresh-control';
+export {
+  COMMAND_CENTER_ORIGIN_STAMP,
+  type CommandCenterOriginStamp,
+} from './lib/command-center-origin-stamp';
 export type { LiveModelStatsPayload } from './lib/tab-state.types';
 export { isValidSessionStatsSnapshot } from './lib/session-stats-snapshot';
 export { contextFillStats } from './lib/live-context-stats';

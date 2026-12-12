@@ -2,8 +2,7 @@
  * SessionOrganizationStore — contract spec on real SQLite.
  *
  * Every test opens an isolated `:memory:` database and applies the shipped
- * migrations 1..50 in order, so the store runs against the exact schema of
- * migration 0050 (partial unique primary index included). better-sqlite3 is
+ * migrations 1..50, 0063 and 0095 in order. better-sqlite3 is
  * tried first; when its native ABI cannot load under Jest, Node's built-in
  * `node:sqlite` (same engine) is used, with `transaction` supplied the way
  * better-sqlite3 provides it. When NEITHER loads, the suite FAILS — it never
@@ -15,7 +14,14 @@ import {
   type SqliteConnectionService,
 } from '@ptah-extension/persistence-sqlite';
 import type { IOutputChannel } from '@ptah-extension/platform-core';
-import { SessionOrganizationStore } from './session-organization.store';
+import {
+  SessionOrganizationStore,
+  SessionOriginRequiresRootError,
+} from './session-organization.store';
+import {
+  SessionOrganizationInputError,
+  SessionOrganizationService,
+} from './session-organization.service';
 import { SessionAutoLinkStore } from './session-auto-link.store';
 
 interface TestStatement {
@@ -108,14 +114,14 @@ function makeHarness(): Harness {
   const db = withTransaction(opener());
   openDbs.push(db);
   for (const migration of MIGRATIONS.filter(
-    (m) => m.version <= 50 || m.version === 63,
+    (m) => m.version <= 50 || m.version === 63 || m.version === 95,
   )) {
     if (migration.sql) db.exec(migration.sql);
   }
   const connection = {
     db,
     isOpen: true,
-    lastMigrationVersion: 50,
+    lastMigrationVersion: 95,
     onDidOpen: jest.fn(() => ({ dispose: jest.fn() })),
   };
   const output = { appendLine: jest.fn() };
@@ -148,7 +154,7 @@ afterEach(() => {
   while (openDbs.length > 0) openDbs.pop()?.close();
 });
 
-describe('SessionOrganizationStore (real SQLite, migrations 1..50)', () => {
+describe('SessionOrganizationStore (real SQLite)', () => {
   it('has a SQLite binding to run against (fails instead of skipping)', () => {
     expect(opener).not.toBeNull();
   });
@@ -198,6 +204,134 @@ describe('SessionOrganizationStore (real SQLite, migrations 1..50)', () => {
     expect(store.repairChildWorktreeClaims(3)).toEqual(new Map());
   });
 
+  describe('session origin', () => {
+    it('round trips a root stamp and skips repeat writes', () => {
+      const { store } = makeHarness();
+      const stamp = { origin: 'command-center' } as const;
+
+      expect(store.upsertOrganization(WS, OLD, stamp, 1)).toBe(true);
+      expect(store.upsertOrganization(WS, OLD, stamp, 2)).toBe(false);
+      expect(store.getOrganization(WS, OLD)).toMatchObject({
+        origin: 'command-center',
+        updatedAt: 1,
+      });
+      expect(store.listWorkspace(WS).get(OLD)?.origin).toBe('command-center');
+    });
+
+    it.each([
+      { parentSessionId: OLD },
+      { startedBy: 'agent' as const },
+    ])('rejects a stamp on an ineligible row (%o) without writing', (lineage) => {
+      const { store } = makeHarness();
+      store.upsertOrganization(WS, CHILD, lineage, 1);
+
+      expect(() =>
+        store.upsertOrganization(WS, CHILD, { origin: 'command-center', pinned: true }, 2),
+      ).toThrow(SessionOriginRequiresRootError);
+      expect(store.getOrganization(WS, CHILD)).toMatchObject({
+        origin: 'chat',
+        pinned: false,
+        updatedAt: 1,
+      });
+    });
+
+    it('keeps a stamp on a fork and clears it on agent-only capture', () => {
+      const { store } = makeHarness();
+      store.upsertOrganization(WS, CHILD, { origin: 'command-center' }, 1);
+      store.upsertOrganization(WS, CHILD, { forkOfSessionId: OLD }, 2);
+      expect(store.getOrganization(WS, CHILD)?.origin).toBe('command-center');
+
+      store.recordAgentStartedSession({
+        workspaceRoot: WS,
+        sessionId: CHILD,
+        worktreePath: '/wt/child',
+        branch: 'feature/child',
+      }, 3);
+      expect(store.getOrganization(WS, CHILD)).toMatchObject({
+        parentSessionId: null,
+        forkOfSessionId: OLD,
+        startedBy: 'agent',
+        origin: 'chat',
+        updatedAt: 3,
+      });
+    });
+
+    it('clears a stamp when a patch records only a parent', () => {
+      const { store } = makeHarness();
+      store.upsertOrganization(WS, CHILD, { origin: 'command-center' }, 1);
+      store.upsertOrganization(WS, CHILD, { parentSessionId: OLD }, 2);
+      expect(store.getOrganization(WS, CHILD)).toMatchObject({
+        parentSessionId: OLD,
+        startedBy: 'user',
+        origin: 'chat',
+        updatedAt: 2,
+      });
+    });
+
+    it('handles stamp then CLI recordLineage and returns the cleared summary', async () => {
+      const { store, output } = makeHarness();
+      const service = new SessionOrganizationService(
+        store,
+        { get: jest.fn().mockResolvedValue({ workspaceId: WS }) },
+        output as unknown as IOutputChannel,
+      );
+      const onChange = jest.fn();
+      const subscription = service.onDidChange(onChange);
+      try {
+        const stamp = { sessionId: CHILD, origin: 'command-center' } as const;
+        const result = await service.setOrganization(stamp);
+        expect(result).toMatchObject({ ok: true, organization: { origin: 'command-center' } });
+        await expect(service.setOrganization(stamp)).resolves.toEqual(result);
+        expect(onChange).toHaveBeenCalledTimes(1);
+
+        service.recordLineage({ sessionId: CHILD, parentSessionId: OLD, startedBy: 'agent' });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        await expect(service.setOrganization(stamp)).rejects.toThrow(SessionOrganizationInputError);
+        await expect(service.setOrganization({ sessionId: CHILD, origin: 'chat' })).resolves.toMatchObject({
+          ok: true,
+          organization: { origin: 'chat', parentSessionId: OLD, startedBy: 'agent' },
+        });
+        expect(onChange).toHaveBeenCalledTimes(2);
+      } finally {
+        subscription.dispose();
+        service.dispose();
+      }
+    });
+
+    it('preserves origin during a rekey without a conflict', () => {
+      const { store } = makeHarness();
+      store.upsertOrganization(WS, OLD, { origin: 'command-center' }, 1);
+      store.rekeySession(OLD, NEW);
+      expect(store.getOrganization(WS, NEW)?.origin).toBe('command-center');
+      expect(store.getOrganization(WS, OLD)).toBeNull();
+    });
+
+    it.each([
+      ['command-center', 'chat', {}, 'command-center'],
+      ['chat', 'command-center', {}, 'command-center'],
+      ['command-center', 'chat', { parentSessionId: CHILD }, 'chat'],
+      ['command-center', 'chat', { startedBy: 'agent' }, 'chat'],
+    ] as const)('merges origin %s into %s with destination lineage %o', (
+      oldOrigin,
+      newOrigin,
+      lineage,
+      expected,
+    ) => {
+      const { store } = makeHarness();
+      store.upsertOrganization(WS, OLD, { origin: oldOrigin, priority: 'high' }, 1);
+      store.upsertOrganization(WS, NEW, { origin: newOrigin, pinned: true, ...lineage }, 2);
+      store.rekeySession(OLD, NEW);
+      expect(store.getOrganization(WS, NEW)).toMatchObject({
+        ...lineage,
+        origin: expected,
+        pinned: true,
+        priority: 'normal',
+        updatedAt: 2,
+      });
+      expect(store.getOrganization(WS, OLD)).toBeNull();
+    });
+  });
+
   describe('isReady', () => {
     it('reads connection.isOpen live on every call', () => {
       const { store, connection } = makeHarness();
@@ -215,7 +349,7 @@ describe('SessionOrganizationStore (real SQLite, migrations 1..50)', () => {
       const { store, connection } = makeHarness();
       connection.lastMigrationVersion = 0;
       expect(store.isReady()).toBe(false);
-      connection.lastMigrationVersion = 50;
+      connection.lastMigrationVersion = 95;
       expect(store.isReady()).toBe(true);
     });
   });
@@ -250,6 +384,7 @@ describe('SessionOrganizationStore (real SQLite, migrations 1..50)', () => {
         parentSessionId: null,
         forkOfSessionId: null,
         startedBy: 'user',
+        origin: 'chat',
         updatedAt: 1_000,
         tasks: [],
         prLinks: [],
@@ -319,6 +454,7 @@ describe('SessionOrganizationStore (real SQLite, migrations 1..50)', () => {
         parentSessionId: null,
         forkOfSessionId: null,
         startedBy: 'user',
+        origin: 'chat',
         updatedAt: null,
         tasks: [
           {
@@ -751,6 +887,7 @@ describe('SessionOrganizationStore (real SQLite, migrations 1..50)', () => {
         parentSessionId: OLD,
         forkOfSessionId: null,
         startedBy: 'agent',
+        origin: 'chat',
         updatedAt: 100,
         tasks: [
           {
@@ -896,8 +1033,8 @@ describe('SessionOrganizationStore (real SQLite, migrations 1..50)', () => {
       const { db, store, output } = makeHarness();
       db.prepare(
         `INSERT INTO session_organization
-           (workspace_root, session_id, priority, status, pinned, started_by, updated_at)
-         VALUES (?, 's1', 'critical', 'paused', 1, 'robot', 7)`,
+           (workspace_root, session_id, priority, status, pinned, started_by, origin, updated_at)
+         VALUES (?, 's1', 'critical', 'paused', 1, 'robot', 'future', 7)`,
       ).run(WS);
       db.prepare(
         `INSERT INTO session_task_links
@@ -920,6 +1057,7 @@ describe('SessionOrganizationStore (real SQLite, migrations 1..50)', () => {
         parentSessionId: null,
         forkOfSessionId: null,
         startedBy: 'user',
+        origin: 'chat',
         updatedAt: 7,
         tasks: [
           {
@@ -943,7 +1081,7 @@ describe('SessionOrganizationStore (real SQLite, migrations 1..50)', () => {
       });
       expect(output.appendLine).toHaveBeenCalledTimes(1);
       expect(output.appendLine.mock.calls[0][0]).toMatch(
-        /^\[SessionOrganization\] listWorkspace: 7 unknown enum value\(s\)/,
+        /^\[SessionOrganization\] listWorkspace: 8 unknown enum value\(s\)/,
       );
 
       expect(store.listTaskLinks(WS)).toEqual([

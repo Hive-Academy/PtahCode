@@ -122,6 +122,28 @@ describe('SessionOrganizationChipsComponent', () => {
     expect(chip('session-chip-agent')).toBeNull();
   });
 
+  it('shows the Command Center chip for a Command Center root', () => {
+    render(row({ organization: organization({ origin: 'command-center' }) }));
+    expect(chip('session-chip-command-center')?.textContent?.trim()).toBe(
+      'Command Center',
+    );
+  });
+
+  it('omits the Command Center chip for chat origin', () => {
+    render(row({ organization: organization({ origin: 'chat' }) }));
+    expect(chip('session-chip-command-center')).toBeNull();
+  });
+
+  it.each<Partial<SessionOrganizationSummary>>([
+    { parentSessionId: 'a1b2c3d4-0000-4000-8000-000000000002' as SessionId },
+    { startedBy: 'agent' },
+  ])('omits a stale Command Center chip for a child row (%o)', (child) => {
+    render(
+      row({ organization: organization({ origin: 'command-center', ...child }) }),
+    );
+    expect(chip('session-chip-command-center')).toBeNull();
+  });
+
   it('labels priority, status, pin and PR count with text, not colour alone', () => {
     render(
       row({

@@ -379,6 +379,7 @@ describe(CompactSessionCardComponent.name, () => {
       parentSessionId: null,
       forkOfSessionId: null,
       startedBy: 'user',
+      origin: 'chat',
       tasks: [],
       prLinks: [],
       childCount: 0,

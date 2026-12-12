@@ -47,6 +47,7 @@ import {
 } from '@ptah-extension/agent-sdk';
 import {
   SESSION_ORGANIZATION_DEFAULTS,
+  SESSION_ORIGINS,
   SESSION_PRIORITIES,
   SESSION_PR_LINK_SOURCES,
   SESSION_PR_STATES,
@@ -70,11 +71,12 @@ import type {
   TaskLinkLookupResult,
 } from '@ptah-extension/shared';
 import { SESSION_ORGANIZATION_TOKENS } from './di/tokens';
-import type {
-  SessionOrganizationPatch,
-  SessionOrganizationStore,
-  StoredOrganization,
-  StoredSessionTaskLink,
+import {
+  SessionOriginRequiresRootError,
+  type SessionOrganizationPatch,
+  type SessionOrganizationStore,
+  type StoredOrganization,
+  type StoredSessionTaskLink,
 } from './session-organization.store';
 import { parsePrUrl } from './utils/pr-url';
 
@@ -194,6 +196,7 @@ export function toSessionOrganizationSummary(
     parentSessionId: stored?.parentSessionId ?? null,
     forkOfSessionId: stored?.forkOfSessionId ?? null,
     startedBy: stored?.startedBy ?? SESSION_ORGANIZATION_DEFAULTS.startedBy,
+    origin: stored?.origin ?? SESSION_ORGANIZATION_DEFAULTS.origin,
     // Explicit fields: the stored rule columns and any stale link metadata
     // never reach the wire.
     tasks: (stored?.tasks ?? []).map((task): SessionTaskLinkSummary =>
@@ -499,7 +502,7 @@ export class SessionOrganizationService
 
   // ── Mutations (RPC handlers) ──────────────────────────────────────────────
 
-  /** Set priority, workflow status and/or pin. At least one field. */
+  /** Set at least one organization field. */
   async setOrganization(
     params: SessionSetOrganizationParams,
   ): Promise<SessionOrganizationMutationResult> {
@@ -518,21 +521,23 @@ export class SessionOrganizationService
         (params.pinned !== undefined && typeof params.pinned !== 'boolean'
           ? 'pinned must be a boolean'
           : null) ??
+        invalidOptionalMember(SESSION_ORIGINS, params.origin, 'origin') ??
         (params.priority === undefined &&
         params.status === undefined &&
-        params.pinned === undefined
-          ? 'at least one of priority, status or pinned is required'
+        params.pinned === undefined &&
+        params.origin === undefined
+          ? 'at least one of priority, status, pinned or origin is required'
           : null),
     );
     const patch: SessionOrganizationPatch = {
       ...(params.priority !== undefined ? { priority: params.priority } : {}),
       ...(params.status !== undefined ? { status: params.status } : {}),
       ...(params.pinned !== undefined ? { pinned: params.pinned } : {}),
+      ...(params.origin !== undefined ? { origin: params.origin } : {}),
     };
-    return this.mutate('setOrganization', params.sessionId, (root, now) => {
-      this.store.upsertOrganization(root, params.sessionId, patch, now);
-      return true;
-    });
+    return this.mutate('setOrganization', params.sessionId, (root, now) =>
+      this.store.upsertOrganization(root, params.sessionId, patch, now),
+    );
   }
 
   /** Link a task. A `primary` link demotes the session's other primary (L2). */
@@ -931,6 +936,9 @@ export class SessionOrganizationService
         organization: toSessionOrganizationSummary(stored, childCount),
       };
     } catch (error: unknown) {
+      if (error instanceof SessionOriginRequiresRootError) {
+        throw new SessionOrganizationInputError(error.message);
+      }
       if (!this.isAvailable()) return this.unavailable(call, sessionId);
       this.log(`${call} failed for ${sessionId}: ${describe(error)}`);
       throw error;
