@@ -1,11 +1,13 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   computed,
   effect,
   inject,
   input,
   output,
+  untracked,
 } from '@angular/core';
 import {
   CompactSessionActivityComponent,
@@ -23,6 +25,7 @@ import {
   type CompactLaneSummary,
   type CompactLinkedTask,
   type CompactRailDensity,
+  type CompactRailRelation,
   type CompactRailState,
   type CompactSessionSummary,
   type CompactSummaryContext,
@@ -189,9 +192,11 @@ function sameLaneSummary(
         [state]="railStateValue()"
         [density]="density()"
         [focused]="focused()"
-        [childOf]="relation().childOf"
-        [childCount]="relation().childCount"
-        [childRunning]="relation().childRunning"
+        [relation]="railRelation()"
+        [nameId]="railNameId()"
+        [childOf]="railRelation() ? null : relation().childOf"
+        [childCount]="railRelation() ? 0 : relation().childCount"
+        [childRunning]="railRelation() ? 0 : relation().childRunning"
         [related]="relatedHighlight()"
         (pointerenter)="onRelationPointer(true)"
         (pointerleave)="onRelationPointer(false)"
@@ -343,6 +348,12 @@ export class CompactSessionCardComponent {
   readonly density = input<CompactRailDensity>('comfortable');
   readonly focused = input(false);
   readonly tabStop = input(false);
+  readonly railRelation = input<CompactRailRelation | null>(null);
+  readonly railNameId = input<string | null>(null);
+  /** Resolved parent SDK id for the related tint. Legacy rail hosts can omit it. */
+  readonly railTintParentId = input<string | null | undefined>(undefined);
+  /** Whether the treeitem row or one of its controls has focus. */
+  readonly railRowFocused = input<boolean | undefined>(undefined);
   /** Rail only: the host overlays its actions trigger on the card's top-right corner. */
   readonly reserveActionCorner = input(false);
   readonly expandToFull = output<void>();
@@ -723,6 +734,14 @@ export class CompactSessionCardComponent {
   private readonly ownParentId = computed(
     () => this.organization()?.parentSessionId ?? null,
   );
+  private readonly railTreeMode = computed(
+    () => this.variant() === 'rail' && this.railRelation() !== null,
+  );
+  private readonly tintParent = computed(() => {
+    const override = this.railTintParentId();
+    if (override !== undefined) return override;
+    return this.railTreeMode() ? null : this.ownParentId();
+  });
   /** Known sessions: the loaded list plus the open tabs. */
   private readonly relationRows = computed<SessionRelationRow[]>(() => {
     const byId = new Map<string, SessionRelationRow>();
@@ -771,7 +790,7 @@ export class CompactSessionCardComponent {
         focus.id,
         focus.parentId,
         this.tab().claudeSessionId ?? '',
-        this.ownParentId(),
+        this.tintParent(),
       )
     );
   });
@@ -779,14 +798,15 @@ export class CompactSessionCardComponent {
   onRelationPointer(entered: boolean): void {
     const id = this.tab().claudeSessionId;
     if (!id) return;
-    if (entered) this.relationFocus.setPointer(id, this.ownParentId());
+    if (entered) this.relationFocus.setPointer(id, this.tintParent());
     else this.relationFocus.clearPointer(id);
   }
 
   onRelationKeyboard(entered: boolean): void {
+    if (this.railTreeMode()) return;
     const id = this.tab().claudeSessionId;
     if (!id) return;
-    if (entered) this.relationFocus.setKeyboard(id, this.ownParentId());
+    if (entered) this.relationFocus.setKeyboard(id, this.tintParent());
     else this.relationFocus.clearKeyboard(id);
   }
 
@@ -797,6 +817,23 @@ export class CompactSessionCardComponent {
       if (root) onCleanup(this.gitStore.track(root, tabId));
     });
     effect(() => this.railState.emit(this.railStateValue()));
+    let keyboardId: string | null = null;
+    effect(() => {
+      const rowFocused = this.railTreeMode() ? this.railRowFocused() : undefined;
+      const id = rowFocused !== undefined ? this.tab().claudeSessionId : null;
+      const parent = id && rowFocused ? this.tintParent() : null;
+      untracked(() => {
+        if (keyboardId && keyboardId !== id) this.relationFocus.clearKeyboard(keyboardId);
+        if (id) {
+          if (rowFocused) this.relationFocus.setKeyboard(id, parent);
+          else this.relationFocus.clearKeyboard(id);
+        }
+        keyboardId = rowFocused ? id : null;
+      });
+    });
+    inject(DestroyRef).onDestroy(() => {
+      if (keyboardId) this.relationFocus.clearKeyboard(keyboardId);
+    });
   }
 
   respond(

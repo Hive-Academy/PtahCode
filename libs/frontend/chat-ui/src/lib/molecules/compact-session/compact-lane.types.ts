@@ -79,6 +79,33 @@ export type CompactCallout =
  */
 export type CompactRailState =
   'running' | 'background' | 'needs' | 'error' | 'done' | 'idle';
+
+export interface CompactRailRollupItem {
+  readonly state: CompactRailState;
+  readonly count: number;
+}
+
+/** Board summary of a root with at least one board child. */
+export interface CompactRailBoardSummary {
+  readonly boardCount: number;
+  readonly rollup: readonly CompactRailRollupItem[];
+  readonly offBoard: number;
+  readonly hiddenAttention: number;
+}
+
+/** The rail tree's view of one row. */
+export interface CompactRailRelation {
+  readonly level: 1 | 2;
+  /** Relationship counts remain available when the last board child closes. */
+  readonly total: number;
+  readonly totalRunning: number;
+  readonly board: CompactRailBoardSummary | null;
+  /** Shortened parent label for an orphan root, which can also have a board summary. */
+  readonly missingParentLabel: string | null;
+  /** In-tree parent title for the child row's accessible description. */
+  readonly parentTitle: string | null;
+}
+
 export type CompactRailDensity = 'comfortable' | 'dense';
 export const COMPACT_RAIL_CARD_HEIGHT: Readonly<
   Record<CompactRailDensity, number>

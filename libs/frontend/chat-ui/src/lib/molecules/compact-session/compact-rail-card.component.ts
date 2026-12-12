@@ -8,15 +8,21 @@ import {
   Injector,
   input,
   output,
-  signal,
 } from '@angular/core';
 import type { DoCheck } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import type {
   CompactGitState,
   CompactLinkedTask,
   CompactTodoState,
 } from './compact-session-metrics';
 import { CompactRailMetaComponent } from './compact-rail-meta.component';
+import {
+  railCompactRollupText,
+  railRollupEntries,
+  railRollupText,
+  railTreeItemName,
+} from './compact-rail-relation';
 import { compactRailStateLabel } from './compact-rail-state-label.util';
 import type { CompactSessionSummary } from './compact-session-summary';
 import {
@@ -25,6 +31,7 @@ import {
   type CompactLaneSummary,
   type CompactPermissionCallout,
   type CompactRailDensity,
+  type CompactRailRelation,
   type CompactRailState,
 } from './compact-lane.types';
 
@@ -40,7 +47,7 @@ const EMPTY_LANES: CompactLaneSummary = {
   selector: 'ptah-compact-rail-card',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CompactRailMetaComponent],
+  imports: [CompactRailMetaComponent, NgTemplateOutlet],
   host: {
     class:
       'rc-card block relative overflow-hidden rounded-lg border border-base-content/10 text-base-content',
@@ -48,6 +55,7 @@ const EMPTY_LANES: CompactLaneSummary = {
     '[class.rc-dense]': 'density() === "dense"',
     '[class.rc-corner-reserved]': 'reserveActionCorner()',
     '[class.rc-focused]': 'focused()',
+    '[class.rc-tree]': 'treeRelation() !== null',
     '[class.rc-related]': 'related()',
     '[attr.data-state]': 'state()',
   },
@@ -89,27 +97,27 @@ const EMPTY_LANES: CompactLaneSummary = {
         width: 4px;
         background: var(--rail-state-ink);
       }
-      :host([data-state='running']) {
+      :host([data-state='running']), .rc-rollup-dot[data-state='running'] {
         --rail-state-ink: var(--state-ink-run, oklch(var(--in)));
       }
       /* Between running and done: the turn ended, its background work runs on. */
-      :host([data-state='background']) {
+      :host([data-state='background']), .rc-rollup-dot[data-state='background'] {
         --rail-state-ink: color-mix(
           in oklch,
           var(--state-ink-run, oklch(var(--in))) 55%,
           var(--state-ink-done, oklch(var(--su)))
         );
       }
-      :host([data-state='needs']) {
+      :host([data-state='needs']), .rc-rollup-dot[data-state='needs'] {
         --rail-state-ink: var(--state-ink-need, oklch(var(--wa)));
       }
-      :host([data-state='error']) {
+      :host([data-state='error']), .rc-rollup-dot[data-state='error'] {
         --rail-state-ink: var(--state-ink-err, oklch(var(--er)));
       }
-      :host([data-state='done']) {
+      :host([data-state='done']), .rc-rollup-dot[data-state='done'] {
         --rail-state-ink: var(--state-ink-done, oklch(var(--su)));
       }
-      :host([data-state='idle']) {
+      :host([data-state='idle']), .rc-rollup-dot[data-state='idle'] {
         --rail-state-ink: var(--state-ink-idle, oklch(var(--bc)));
       }
       .rc-body {
@@ -247,18 +255,57 @@ const EMPTY_LANES: CompactLaneSummary = {
         display: block;
         height: 22px;
       }
+      .rc-relation {
+        display: flex;
+        flex: 0 1 auto;
+        align-items: center;
+        gap: 4px;
+        min-width: 0;
+        max-width: 60%;
+        pointer-events: auto;
+      }
+      .rc-relation-compact {
+        max-width: 88px;
+      }
+      /* The fixed-width actions keep their space as the relation and message truncate. */
+      :host(.rc-tree.rc-dense) .rc-callout-message {
+        flex: 1 1 0;
+        min-width: 0;
+      }
+      .rc-rollup-dot {
+        display: inline-block;
+        width: 6px;
+        height: 6px;
+        margin-inline-end: 2px;
+        vertical-align: 1px;
+        border-radius: 50%;
+        background: var(--rail-state-ink);
+      }
+      :host(.rc-tree) .rc-child-glyph,
+      :host(.rc-tree) .rc-child-count {
+        pointer-events: auto;
+      }
+      :host(.rc-tree.rc-focused) .rc-child-glyph,
+      :host(.rc-tree.rc-focused) .rc-meta-muted,
+      :host(.rc-tree.rc-focused) ptah-compact-rail-meta,
+      :host(.rc-tree.rc-focused) .rc-lane-buttons {
+        color: oklch(var(--bc));
+      }
     `,
   ],
   template: `
-    <button
-      #selectButton
-      type="button"
-      class="rc-select"
-      [attr.aria-label]="selectName()"
-      [attr.aria-current]="focused() ? 'true' : null"
-      [tabIndex]="tabStop() ? 0 : -1"
-      (click)="selectRequested.emit()"
-    ></button>
+    @if (treeRelation()) {
+      <span hidden [id]="nameId() ?? ''">{{ treeName() }}</span>
+    } @else {
+      <button
+        type="button"
+        class="rc-select"
+        [attr.aria-label]="selectName()"
+        [attr.aria-current]="focused() ? 'true' : null"
+        [tabIndex]="tabStop() ? 0 : -1"
+        (click)="selectRequested.emit()"
+      ></button>
+    }
     <div class="rc-body rc-content text-xs">
       <div class="rc-line rc-title">
         <span
@@ -266,23 +313,24 @@ const EMPTY_LANES: CompactLaneSummary = {
           class="h-2 w-2 shrink-0 rounded-full"
           [style.background]="'var(--rail-state-ink)'"
         ></span>
-        @if (childOf() !== null) {
+        @if (visibleParentLabel() !== null) {
           <span
             class="rc-child-glyph shrink-0 text-base-content-muted"
             data-testid="rail-child-glyph"
             aria-hidden="true"
+            [attr.title]="orphanTooltip()"
             >↳</span
           >
         }
         <span class="rc-ellipsis flex-1 font-semibold" [title]="title()">{{
           title()
         }}</span>
-        @if (childCount() > 0) {
+        @if (visibleChildCount() > 0) {
           <span
-            class="rc-pill shrink-0 rounded px-1 text-[10px]"
+            class="rc-child-count rc-pill shrink-0 rounded px-1 text-[10px]"
             data-testid="rail-child-count"
             [title]="childCountTooltip()"
-            >⑂ {{ childCount() }}</span
+            >⑂ {{ visibleChildCount() }}</span
           >
         }
         <span class="rc-pill shrink-0 rounded px-1 text-[10px]">{{
@@ -290,15 +338,20 @@ const EMPTY_LANES: CompactLaneSummary = {
         }}</span>
       </div>
       @if (density() === 'comfortable') {
-        <div class="rc-line rc-meta text-[11px] text-base-content-muted">
-          @if (childOf(); as parent) {
-            <span
-              class="rc-ellipsis max-w-[40%] shrink-0"
-              data-testid="rail-child-parent"
-              [title]="'Child of ' + parent"
-              >↳ {{ parent }}</span
-            >
+        <div class="rc-line rc-meta rc-meta-muted text-[11px] text-base-content-muted">
+          @if (hasRelationSlot()) {
+            <ng-container *ngTemplateOutlet="relationSlot" />
             <span aria-hidden="true">·</span>
+          } @else if (!treeRelation()) {
+            @if (childOf(); as parent) {
+              <span
+                class="rc-ellipsis max-w-[40%] shrink-0"
+                data-testid="rail-child-parent"
+                [title]="'Child of ' + parent"
+                >↳ {{ parent }}</span
+              >
+              <span aria-hidden="true">·</span>
+            }
           }
           <span class="rc-ellipsis"
             >{{ branch() || '—' }} · {{ model() || '—' }} ·
@@ -306,19 +359,18 @@ const EMPTY_LANES: CompactLaneSummary = {
           >
         </div>
       }
-      @if (density() === 'dense' && !callout() && hasMeta()) {
-        <ptah-compact-rail-meta
-          [title]="title()"
-          [density]="density()"
-          [lanes]="lanes()"
-          [todos]="todos()"
-          [linkedTask]="linkedTask()"
-          [agentCount]="summary().metrics.agentCount"
-          [contextPercent]="contextPercent()"
-          [gitStats]="gitStats()"
-          [innerTabbable]="innerTabbable()"
-          (moreLanes)="moreLanes.emit()"
-        />
+      @if (density() === 'dense' && !callout()) {
+        @if (hasRelationSlot()) {
+          <div class="rc-line rc-meta-muted text-[11px] text-base-content-muted">
+            <ng-container *ngTemplateOutlet="relationSlot" />
+            @if (hasMeta()) {
+              <span aria-hidden="true">·</span>
+              <ng-container *ngTemplateOutlet="railMeta" />
+            }
+          </div>
+        } @else if (hasMeta()) {
+          <ng-container *ngTemplateOutlet="railMeta" />
+        }
       }
       <div
         class="rc-lanes"
@@ -332,7 +384,10 @@ const EMPTY_LANES: CompactLaneSummary = {
               [attr.aria-label]="c.kind + ' request'"
               role="group"
             >
-              <span class="rc-ellipsis flex-1" [title]="c.text">{{
+              @if (density() === 'dense' && hasRelationSlot()) {
+                <ng-container *ngTemplateOutlet="relationSlot" />
+              }
+              <span class="rc-callout-message rc-ellipsis flex-1" [title]="c.text">{{
                 c.text
               }}</span>
               @if (c.kind === 'permission') {
@@ -412,24 +467,60 @@ const EMPTY_LANES: CompactLaneSummary = {
         }
       </div>
       @if (density() === 'comfortable' && hasMeta()) {
-        <ptah-compact-rail-meta
-          [title]="title()"
-          [density]="density()"
-          [lanes]="lanes()"
-          [todos]="todos()"
-          [linkedTask]="linkedTask()"
-          [agentCount]="summary().metrics.agentCount"
-          [contextPercent]="contextPercent()"
-          [gitStats]="gitStats()"
-          [innerTabbable]="innerTabbable()"
-          (moreLanes)="moreLanes.emit()"
-        />
+        <ng-container *ngTemplateOutlet="railMeta" />
       }
     </div>
+    <ng-template #railMeta>
+      <ptah-compact-rail-meta
+        [title]="title()"
+        [density]="density()"
+        [lanes]="lanes()"
+        [todos]="todos()"
+        [linkedTask]="linkedTask()"
+        [agentCount]="summary().metrics.agentCount"
+        [contextPercent]="contextPercent()"
+        [gitStats]="gitStats()"
+        [innerTabbable]="innerTabbable()"
+        (moreLanes)="moreLanes.emit()"
+      />
+    </ng-template>
+    <ng-template #relationSlot>
+      @if (treeRelation(); as relation) {
+        @let compact = density() === 'dense' && callout() !== null;
+        <span
+          class="rc-relation text-[11px]"
+          [class.rc-relation-compact]="compact"
+          data-testid="rail-relation"
+          [attr.title]="relationTooltip()"
+        >
+          @if (relation.board; as board) {
+            <b class="shrink-0 font-medium text-base-content">{{ board.boardCount }}</b>
+            <span class="rc-ellipsis font-medium text-base-content">
+              @if (compact) {
+                · {{ compactRollup() }}
+              } @else {
+                @for (entry of rollup(); track entry.state) {
+                  · <span class="rc-rollup-dot" [attr.data-state]="entry.state"></span>{{ entry.words }}
+                }
+                @if (board.offBoard > 0) {
+                  <span class="rc-meta-muted font-normal text-base-content-muted">
+                    · +{{ board.offBoard }} off board
+                  </span>
+                }
+              }
+            </span>
+          } @else {
+            <span class="rc-meta-muted rc-ellipsis text-base-content-muted">
+              {{ compact ? '↳ ' : '↳ parent: ' }}{{ relation.missingParentLabel }}
+            </span>
+          }
+        </span>
+      }
+    </ng-template>
   `,
 })
 export class CompactRailCardComponent implements DoCheck {
-  private readonly host = inject(ElementRef<HTMLElement>);
+  private readonly host: ElementRef<HTMLElement> = inject(ElementRef);
   private readonly injector = inject(Injector);
   readonly title = input('');
   readonly summary = input.required<CompactSessionSummary>();
@@ -456,14 +547,42 @@ export class CompactRailCardComponent implements DoCheck {
   readonly childCount = input(0);
   /** How many of those children run now. */
   readonly childRunning = input(0);
+  readonly relation = input<CompactRailRelation | null>(null);
+  /** Id referenced by the treeitem's aria-labelledby. */
+  readonly nameId = input<string | null>(null);
   /** Hover or focus on a related card: tint this card. */
   readonly related = input(false);
+  readonly treeRelation = computed(() => this.nameId() !== null ? this.relation() : null);
+  readonly visibleParentLabel = computed(() => {
+    const relation = this.treeRelation();
+    return relation ? relation.missingParentLabel : this.childOf();
+  });
+  readonly visibleChildCount = computed(() => this.treeRelation()?.total ?? this.childCount());
+  readonly hasRelationSlot = computed(() => {
+    const relation = this.treeRelation();
+    return relation !== null && (relation.board !== null || relation.missingParentLabel !== null);
+  });
+  readonly orphanTooltip = computed(() => {
+    const parent = this.treeRelation()?.missingParentLabel;
+    return parent == null ? null : `Child of ${parent}`;
+  });
+  readonly relationTooltip = computed(() => {
+    const board = this.treeRelation()?.board;
+    return board ? `${board.boardCount} · ${railRollupText(board)}` : this.orphanTooltip();
+  });
+  readonly rollup = computed(() => {
+    const board = this.treeRelation()?.board;
+    return board ? railRollupEntries(board) : [];
+  });
+  readonly compactRollup = computed(() => {
+    const board = this.treeRelation()?.board;
+    return board ? railCompactRollupText(board) : '';
+  });
   readonly childCountTooltip = computed(() => {
-    const n = this.childCount();
+    const n = this.visibleChildCount();
+    const running = this.treeRelation()?.totalRunning ?? this.childRunning();
     const base = `${n} child session${n === 1 ? '' : 's'}`;
-    return this.childRunning() > 0
-      ? `${base} (${this.childRunning()} running)`
-      : base;
+    return running > 0 ? `${base} (${running} running)` : base;
   });
   readonly selectRequested = output<void>();
   readonly laneSelected = output<string>();
@@ -492,6 +611,17 @@ export class CompactRailCardComponent implements DoCheck {
       `${this.title()}${this.childOf() !== null ? ', child session of ' + this.childOf() : ''}${this.childCount() > 0 ? ', ' + this.childCountTooltip() : ''}, ${this.stateLabel()}${this.branch() ? ', branch ' + this.branch() : ''}${this.linkedTask() ? ', task ' + this.linkedTask()?.taskId : ''}${this.callout()?.kind === 'permission' ? ', asks permission' : ''}${this.focused() ? ', in focus' : ''}`,
   );
   readonly stateLabel = computed(() => compactRailStateLabel(this.state()));
+  readonly treeName = computed(() => {
+    const relation = this.treeRelation();
+    return relation ? railTreeItemName({
+      title: this.title(),
+      stateLabel: this.stateLabel(),
+      relation,
+      branch: this.branch(),
+      task: this.linkedTask()?.taskId ?? null,
+      asksPermission: this.callout()?.kind === 'permission',
+    }) : '';
+  });
   /** Every CLI lane of the session, including rows capped into `+N more`. */
   readonly cliCount = computed(() => this.lanes().kinds.cli);
   readonly todoCount = computed(() => {
@@ -512,15 +642,15 @@ export class CompactRailCardComponent implements DoCheck {
     const id = this.callout()?.requestId ?? null;
     if (id !== this.seenRequestId) {
       const active = this.host.nativeElement.ownerDocument.activeElement;
-      const previous = (
-        this.host.nativeElement as HTMLElement
-      ).querySelector<HTMLElement>('.rc-callout');
+      const previous = this.host.nativeElement.querySelector<HTMLElement>('.rc-callout');
       if (previous && active && previous.contains(active)) {
         afterNextRender(
           () => {
-            (this.host.nativeElement as HTMLElement)
-              .querySelector<HTMLButtonElement>('.rc-select')
-              ?.focus();
+            const host = this.host.nativeElement;
+            const target = this.treeRelation()
+              ? host.closest<HTMLElement>('[role="treeitem"]')
+              : host.querySelector<HTMLButtonElement>('.rc-select');
+            target?.focus();
           },
           { injector: this.injector },
         );
