@@ -8,6 +8,7 @@ import {
   CLAUDE_CLI_PROVIDER_ID,
   getAnthropicProvider,
   getProviderSessionProfile,
+  nativeApiKeySlotFor,
   type ProviderSessionProfileId,
 } from '@ptah-extension/shared';
 import type { IAuthSecretsService } from '@ptah-extension/vscode-core';
@@ -68,6 +69,18 @@ export class BackgroundEligibilityFactsAdapter implements BackgroundEligibilityF
 
     const profile = getProviderSessionProfile(providerId);
     const session = profile && this.sources.readSession(profile);
+    // A native API connection shares a runtime profile with a CLI sign-in.
+    // Only the install state of that profile applies to it, and its own slot
+    // is the only key it reads.
+    const nativeSlot = nativeApiKeySlotFor(providerId);
+    if (nativeSlot) {
+      if (session && !session.installed) return DISCONNECTED;
+      if (!(await this.sources.secrets().hasProviderKey(nativeSlot))) return DISCONNECTED;
+      if (check?.reason === 'signed-out') return SIGNED_OUT;
+      if (check?.reason === 'not-installed') return DISCONNECTED;
+      // A saved key is storage evidence only.
+      return check?.status === 'verified' ? AUTHENTICATED : CHECKED_ON_OPEN;
+    }
     if (session) {
       if (!session.installed) return DISCONNECTED;
       return {

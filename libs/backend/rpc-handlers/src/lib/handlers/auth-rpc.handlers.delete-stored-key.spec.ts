@@ -42,7 +42,10 @@ import type {
   ICodexAuthService,
   ProviderModelsService,
 } from '@ptah-extension/auth-providers';
-import { ActiveProviderResolver } from '@ptah-extension/auth-providers';
+import {
+  ActiveProviderResolver,
+  NativeApiKeyAccess,
+} from '@ptah-extension/auth-providers';
 import {
   createMockLogger,
   type MockLogger,
@@ -190,6 +193,7 @@ function makeHarness(
     providerKeysSeed?: Record<string, string>;
     /** Leave the optional invalidator port unbound, as a host may (#1715). */
     withoutAmbientCredentials?: boolean;
+    nativeApiKeys?: NativeApiKeyAccess;
   } = {},
 ): Harness {
   const logger = createMockLogger();
@@ -230,6 +234,14 @@ function makeHarness(
     {} as unknown as import('@ptah-extension/auth-providers').DraftVerificationService,
     new ConnectionCheckRecorder(),
     opts.withoutAmbientCredentials ? undefined : ambientCredentials,
+    undefined, // webviewManager
+    undefined, // adapterEvents
+    undefined, // modelResolver
+    undefined, // codexLogin
+    undefined, // codexReadiness
+    undefined, // providerSessionAuth
+    undefined, // ambientLogin
+    opts.nativeApiKeys,
   );
 
   return {
@@ -252,6 +264,25 @@ describe('AuthRpcHandlers — auth:deleteStoredKey', () => {
     expect(h.rpcHandler.getRegisteredMethods()).toContain(
       'auth:deleteStoredKey',
     );
+  });
+
+  it('shares one native key access, so every reader sees one revision', () => {
+    const nativeApiKeys = new NativeApiKeyAccess(
+      createMockAuthSecretsService() as unknown as IAuthSecretsService,
+    );
+    const { handlers } = makeHarness({ nativeApiKeys });
+
+    // The collaborators are private: the wiring has no observable RPC seam.
+    const wired = handlers as unknown as {
+      apiKeyMethods: { nativeKeys: NativeApiKeyAccess };
+      connectionChecker: { deps: { nativeApiKeyAccess: NativeApiKeyAccess } };
+      statusCache: {
+        deps: { probes: { deps: { nativeApiKeys: NativeApiKeyAccess } } };
+      };
+    };
+    expect(wired.apiKeyMethods.nativeKeys).toBe(nativeApiKeys);
+    expect(wired.connectionChecker.deps.nativeApiKeyAccess).toBe(nativeApiKeys);
+    expect(wired.statusCache.deps.probes.deps.nativeApiKeys).toBe(nativeApiKeys);
   });
 
   it('deletes the Anthropic slot via setCredential("apiKey", "")', async () => {

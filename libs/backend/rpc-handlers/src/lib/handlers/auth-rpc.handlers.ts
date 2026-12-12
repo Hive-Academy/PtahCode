@@ -36,6 +36,7 @@ import {
   ProviderModelsService,
   ActiveProviderResolver,
   DraftVerificationService,
+  NativeApiKeyAccess,
   AUTH_PROVIDERS_TOKENS,
 } from '@ptah-extension/auth-providers';
 import type { AmbientCredentialInvalidatorPort } from '@ptah-extension/auth-providers-tokens';
@@ -49,6 +50,7 @@ import {
   SETTINGS_TOKENS,
   WorkspaceScopeResolver,
 } from '@ptah-extension/settings-core';
+import { isProviderSessionProviderId } from '@ptah-extension/shared';
 import type { RpcMethodName } from '@ptah-extension/shared';
 import { ConnectionCheckRecorder } from '../utils/connection-check-recorder';
 import { ConnectionChecker } from './connection-check';
@@ -172,14 +174,22 @@ export class AuthRpcHandlers {
     private readonly providerSessionAuth?: ProviderSessionAuthStatusProbe | null,
     @inject(ClaudeAmbientLoginStatusReader, { isOptional: true })
     ambientLogin?: Pick<ClaudeAmbientLoginStatusReader, 'read'>,
+    @inject(NativeApiKeyAccess, { isOptional: true })
+    nativeApiKeys?: NativeApiKeyAccess,
   ) {
     this.connectionChecker = new ConnectionChecker({
       recorder: connectionChecks,
       draftVerification,
       codexAuth,
       ambientLogin,
-      readProviderKey: (id) => authSecretsService.getProviderKey(id),
+      // A provider session owns no generic key slot.
+      readProviderKey: async (id) =>
+        isProviderSessionProviderId(id)
+          ? undefined
+          : authSecretsService.getProviderKey(id),
       ...(providerSessionAuth ? { providerSessionAuth } : {}),
+      // One shared instance: it owns the key revisions.
+      ...(nativeApiKeys ? { nativeApiKeyAccess: nativeApiKeys } : {}),
       logger,
     });
 
@@ -201,6 +211,7 @@ export class AuthRpcHandlers {
         ...(providerSessionAuth
           ? { providerSessions: providerSessionAuth }
           : {}),
+        ...(nativeApiKeys ? { nativeApiKeys } : {}),
       }),
     });
     this.statusMethods = new AuthStatusMethods({
@@ -246,6 +257,7 @@ export class AuthRpcHandlers {
       invalidateAuthStatusCache,
       ambientCredentials,
       codexLogin,
+      ...(nativeApiKeys ? { nativeApiKeyAccess: nativeApiKeys } : {}),
     });
     this.interactiveLoginMethods = new InteractiveLoginMethods({
       logger,

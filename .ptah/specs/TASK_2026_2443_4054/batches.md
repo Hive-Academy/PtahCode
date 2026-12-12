@@ -86,7 +86,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 `GEMINI` = the Gemini slice gate: all G batches COMPLETE, Gemini phase review accepted, Electron visual review, Gemini release test (plan :170).
 
-## Batch G1a: G-ID — IN_PROGRESS
+## Batch G1a: G-ID — COMPLETE
 
 - Goal: Register `gemini-api` as a native provider-session descriptor; create native id guards and the API id -> slot map; keep native ids out of generic Ptah CLI instances (registry:693-699).
 - Shape: contract
@@ -116,7 +116,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:48,52,54,102
 
-## Batch G1b: G-ID — PENDING
+## Batch G1b: G-ID — COMPLETE
 
 - Goal: Catalogue row `gemini-api -> antigravity-cli`; widen closed connection literals; Gemini role-matrix cells.
 - Shape: contract
@@ -146,7 +146,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:53,56,57
 
-## Batch G2a: G-ID — PENDING
+## Batch G2a: G-ID — COMPLETE
 
 - Goal: Explicit native early exit for `gemini-api` in env resolution; refuse generic key/proxy/SDK/draft paths for native ids before any secret read.
 - Shape: logic
@@ -176,7 +176,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:55
 
-## Batch G2b: G-ID — PENDING
+## Batch G2b: G-ID — COMPLETE
 
 - Goal: Catalogue-aware model lookup and role resolution for `gemini-api`; known-provider acceptance.
 - Shape: logic
@@ -206,7 +206,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:54,56,57
 
-## Batch G2c: G-ID — PENDING
+## Batch G2c: G-ID — COMPLETE
 
 - Goal: Agent SDK guards: native ids never reach SDK query building; key-owner invalidation compares native ids literally.
 - Shape: logic
@@ -234,7 +234,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:53,55
 
-## Batch G2d: G-ID, G-KEY — PENDING
+## Batch G2d: G-ID, G-KEY — COMPLETE
 
 - Goal: RPC validation and model RPCs for `gemini-api`; the `antigravity` slot rejects blank-as-delete (Gemini only); native ids rejected on generic key writes.
 - Shape: logic
@@ -264,7 +264,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:54,56,70
 
-## Batch G2e: G-ID — PENDING
+## Batch G2e: G-ID — COMPLETE
 
 - Goal: Scoped settings and custom-provider storage round-trip `gemini-api` and reject unknown values.
 - Shape: test (tests/guards only)
@@ -292,7 +292,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:53,54
 
-## Batch G3a: G-KEY, G-ACP — PENDING
+## Batch G3a: G-KEY, G-ACP — COMPLETE
 
 - Goal: Create host-only native key access (trimmed retrieval by API id, status projection, credential revision, launch function); register for native hosts; extend safe status/route DTOs.
 - Shape: contract
@@ -321,7 +321,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:65,72,80
 
-## Batch G3b: G-KEY — PENDING
+## Batch G3b: G-KEY — COMPLETE
 
 - Goal: Gemini key save/delete: trimmed nonblank, serialized per slot, invalidation on success; Codex save/login/delete unchanged until C-ACTION.
 - Shape: logic
@@ -348,7 +348,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:69,70
 
-## Batch G3c: G-KEY — PENDING
+## Batch G3c: G-KEY — COMPLETE
 
 - Goal: Effective route and connection check branch on exact connection before profile status; separate agy install, CLI login and Gemini key evidence; deferred check allowed.
 - Shape: logic
@@ -376,7 +376,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:71
 
-## Batch G3d: G-KEY — PENDING
+## Batch G3d: G-KEY — COMPLETE
 
 - Goal: Status readers split by connection: probes, cache, auth and LLM handlers, background eligibility facts.
 - Shape: logic
@@ -434,7 +434,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:84
 
-## Batch G4b: G-ACP, G-LANE — PENDING
+## Batch G4b: G-ACP, G-LANE — COMPLETE
 
 - Goal: ACP wire carries the credential kind from the id; Antigravity profile sanitizes env and adds `GEMINI_API_KEY` only for Gemini.
 - Shape: logic
@@ -632,7 +632,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:101
 
-## Batch G6a: G-RESUME — PENDING
+## Batch G6a: G-RESUME — COMPLETE
 
 - Goal: Pure directional `resolveNativeSessionProvider`; explicit non-secret credential kind on new sessions.
 - Shape: contract

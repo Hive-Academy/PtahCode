@@ -56,3 +56,4 @@ npx tsc --noEmit --project libs/backend/rpc-handlers/tsconfig.lib.json
 npx tsc --noEmit --project libs/backend/rpc-handlers/tsconfig.spec.json
 npx eslint libs/backend/rpc-handlers/src/lib/chat/provider-session-host/provider-session-open-request.ts libs/backend/rpc-handlers/src/lib/chat/provider-session-host/provider-session-open-request.spec.ts libs/backend/rpc-handlers/src/lib/chat/provider-session-host/provider-session-chat-host-ports.ts apps/ptah-electron/src/di/provider-session-composition.ts apps/ptah-electron/src/di/provider-session-composition.spec.ts
 ```
+- Coordinator (D-30): G3b advances the shared NativeApiKeyAccess revision on each Gemini key save/delete but retires no warm session. This batch owns that: a pool/attach/prewarm entry whose key revision differs from the current revision must not be reused for a new open; add a spec case.

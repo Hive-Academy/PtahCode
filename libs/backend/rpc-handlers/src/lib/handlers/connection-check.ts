@@ -34,12 +34,14 @@ import type {
   ClaudeAmbientLoginStatusReader,
   DraftVerificationService,
   ICodexAuthService,
+  NativeApiKeyAccess,
 } from '@ptah-extension/auth-providers';
 import {
   ANTHROPIC_DIRECT_PROVIDER_ID,
   getAnthropicProvider,
   getCustomProviderEntry,
   getProviderSessionProfile,
+  isGeminiConnectionId,
 } from '@ptah-extension/shared';
 import type {
   AuthVerifyDraftConnectionResult,
@@ -73,11 +75,12 @@ export function connectionCheckKind(
   providerId: string,
 ): ConnectionCheckKind | null | undefined {
   if (providerId === ANTHROPIC_DIRECT_PROVIDER_ID) return 'apiKey';
+  if (isGeminiConnectionId(providerId)) return 'provider-session';
+  if (providerId === CODEX_PROVIDER_ID) return 'codex';
   const provider = getAnthropicProvider(providerId);
   if (!provider) return undefined;
   if (provider.nativeAuth) return 'claude-cli';
   if (getProviderSessionProfile(provider.id)) return 'provider-session';
-  if (provider.id === CODEX_PROVIDER_ID) return 'codex';
   if (provider.isCustom) return 'custom';
   // Local servers and key-optional routes (e.g. Ollama Cloud) have no stored-key check.
   return (provider.authType ?? 'apiKey') === 'apiKey' && !provider.isLocal
@@ -87,6 +90,7 @@ export function connectionCheckKind(
 
 export interface ConnectionCheckerDeps {
   readonly recorder: ConnectionCheckRecorder;
+  readonly nativeApiKeyAccess?: Pick<NativeApiKeyAccess, 'status' | 'revision'>;
   readonly draftVerification: Pick<DraftVerificationService, 'verify'>;
   readonly codexAuth: Pick<ICodexAuthService, 'getTokenStatus' | 'clearCache'>;
   readonly ambientLogin?: Pick<ClaudeAmbientLoginStatusReader, 'read'>;
@@ -103,6 +107,7 @@ export class ConnectionChecker {
     string,
     {
       readonly ticket: ConnectionCheckTicket;
+      readonly revision: number | undefined;
       readonly result: Promise<ConnectionCheckRecord>;
     }
   >();
@@ -121,34 +126,55 @@ export class ConnectionChecker {
     providerId: string,
     kind: ConnectionCheckKind,
   ): Promise<ConnectionCheckRecord> {
+    const revision = providerId === 'gemini-api'
+      ? this.deps.nativeApiKeyAccess?.revision(providerId)
+      : undefined;
     const running = this.inFlight.get(providerId);
-    if (running && this.deps.recorder.isCurrent(running.ticket)) {
+    if (
+      running &&
+      running.revision === revision &&
+      this.deps.recorder.isCurrent(running.ticket)
+    ) {
       return running.result;
     }
     const ticket = this.deps.recorder.begin(providerId);
-    const result = this.run(ticket, kind).finally(() => {
+    const result = this.run(ticket, kind, revision).finally(() => {
       if (this.inFlight.get(providerId)?.result === result)
         this.inFlight.delete(providerId);
     });
-    this.inFlight.set(providerId, { ticket, result });
+    this.inFlight.set(providerId, { ticket, revision, result });
     return result;
   }
 
   private async run(
     ticket: ConnectionCheckTicket,
     kind: ConnectionCheckKind,
+    revision: number | undefined,
   ): Promise<ConnectionCheckRecord> {
     const { providerId } = ticket;
     let record: ConnectionCheckRecord;
     try {
-      record = await this.probe(providerId, kind, ticket.sequence);
+      record = providerId === 'gemini-api'
+        ? await this.checkGeminiKey()
+        : await this.probe(providerId, kind, ticket.sequence);
     } catch (error: unknown) {
       // Never the message: a provider or SDK error can echo request details.
       this.deps.logger.warn('Connection check failed unexpectedly', {
         providerId,
-        errorType: error instanceof Error ? error.name : 'unknown',
+        errorType: error instanceof Error ? 'Error' : 'unknown',
       });
       record = failedCheck('unclassified');
+    }
+    if (providerId === 'gemini-api') {
+      const current = this.deps.recorder.get(providerId);
+      if (!this.deps.recorder.isCurrent(ticket)) {
+        return current ?? failedCheck('cancelled');
+      }
+      if (revision !== this.deps.nativeApiKeyAccess?.revision(providerId)) {
+        return failedCheck('cancelled');
+      }
+      // Local installation and storage evidence cannot reverse a native rejection.
+      if (current?.reason === 'credential-rejected') return current;
     }
     this.deps.recorder.complete(ticket, record);
     this.deps.logger.info('Connection check recorded', {
@@ -158,6 +184,15 @@ export class ConnectionChecker {
       latencyMs: record.latencyMs,
     });
     return record;
+  }
+
+  private async checkGeminiKey(): Promise<ConnectionCheckRecord> {
+    const row = await this.deps.providerSessionAuth?.probe({ refreshProfile: 'antigravity' });
+    if (!row?.antigravity?.installed) return failedCheck('not-installed');
+    const key = await this.deps.nativeApiKeyAccess?.status('gemini-api');
+    if (key?.status === 'missing') return failedCheck('no-stored-credential');
+    if (key?.status !== 'saved') return failedCheck('unclassified');
+    return failedCheck('authentication-deferred');
   }
 
   private async probe(

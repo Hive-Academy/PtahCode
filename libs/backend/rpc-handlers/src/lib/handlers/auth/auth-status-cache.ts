@@ -227,6 +227,14 @@ export class AuthStatusCache {
       this.claudeCli.probe(generation),
       probes.probeProviderSessions(),
     ]);
+    const nativeApiKeyStatus =
+      await probes.probeNativeApiKeys(providerSessionStatus);
+    const geminiKeySaved = nativeApiKeyStatus['gemini-api']?.status === 'saved';
+    const hasOpenRouterKey =
+      checkProviderId === 'gemini-api'
+        ? geminiKeySaved
+        : secrets.hasOpenRouterKey;
+    const hasAnyProviderKey = secrets.hasAnyProviderKey || geminiKeySaved;
 
     // The read model behind BOTH the webview tile grid and the TUI tile
     // list. Sourcing it from the static array is what made user-defined
@@ -254,8 +262,8 @@ export class AuthStatusCache {
 
     this.deps.logger.debug('RPC: auth:getAuthStatus result', {
       hasApiKey: secrets.hasApiKey,
-      hasOpenRouterKey: secrets.hasOpenRouterKey,
-      hasAnyProviderKey: secrets.hasAnyProviderKey,
+      hasOpenRouterKey,
+      hasAnyProviderKey,
       authMethod,
       anthropicProviderId,
       codexAuthenticated: codex.codexAuthenticated,
@@ -267,11 +275,12 @@ export class AuthStatusCache {
     return {
       hasApiKey: secrets.hasApiKey,
       ...(secrets.apiKeyHint ? { apiKeyHint: secrets.apiKeyHint } : {}),
-      hasOpenRouterKey: secrets.hasOpenRouterKey,
-      hasAnyProviderKey: secrets.hasAnyProviderKey,
+      hasOpenRouterKey,
+      hasAnyProviderKey,
       authMethod,
       anthropicProviderId,
       availableProviders,
+      nativeApiKeyStatus,
       codexAuthenticated: codex.codexAuthenticated,
       codexTokenStale: codex.codexTokenStale,
       claudeCliInstalled,

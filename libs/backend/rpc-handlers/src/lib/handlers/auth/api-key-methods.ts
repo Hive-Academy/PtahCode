@@ -11,6 +11,7 @@ import {
 } from '@ptah-extension/agent-sdk';
 import type { SdkAgentAdapter } from '@ptah-extension/agent-sdk';
 import type { WorkspaceScopeResolver } from '@ptah-extension/settings-core';
+import { NativeApiKeyAccess } from '@ptah-extension/auth-providers';
 import type {
   ICodexLoginService,
   ProviderModelsService,
@@ -25,6 +26,8 @@ import type {
 } from '@ptah-extension/shared';
 import {
   ANTHROPIC_DIRECT_PROVIDER_ID,
+  isNativeApiKeySlot,
+  isNativeApiProviderId,
   isProviderSessionProviderId,
 } from '@ptah-extension/shared';
 import { resolveRemovedAmbientVar } from './ambient-credential-removal';
@@ -33,6 +36,7 @@ import type { ConnectionCheckRecorder } from '../../utils/connection-check-recor
 import {
   ANTIGRAVITY_API_KEY_PROVIDER_ID,
   AuthDeleteStoredKeySchema,
+  AuthSetApiKeySchema,
   AuthSetDirectAnthropicApiKeySchema,
   CODEX_API_KEY_PROVIDER_ID,
 } from '../auth-rpc.schema';
@@ -46,6 +50,7 @@ export interface ApiKeyMethodsDeps {
   readonly sentryService: SentryService;
   readonly configManager: ConfigManager;
   readonly authSecretsService: IAuthSecretsService;
+  readonly nativeApiKeyAccess?: NativeApiKeyAccess;
   readonly sdkAdapter: SdkAgentAdapter;
   readonly scopeResolver: WorkspaceScopeResolver;
   readonly providerModels: ProviderModelsService;
@@ -67,7 +72,13 @@ export interface ApiKeyMethodsDeps {
  * and `auth:getApiKeyStatus`.
  */
 export class ApiKeyMethods {
-  constructor(private readonly deps: ApiKeyMethodsDeps) {}
+  private readonly nativeKeys: NativeApiKeyAccess;
+
+  constructor(private readonly deps: ApiKeyMethodsDeps) {
+    // Legacy harness fallback only. Hosts pass the singleton shared with launch.
+    this.nativeKeys = deps.nativeApiKeyAccess ??
+      new NativeApiKeyAccess(deps.authSecretsService);
+  }
 
   /** Store or delete the direct Anthropic secret without changing the route. */
   registerSetDirectAnthropicApiKey(): void {
@@ -164,8 +175,7 @@ export class ApiKeyMethods {
    * Lifted from
    * `apps/ptah-electron/src/services/rpc/handlers/config-extended-rpc.handlers.ts`
    * so all three apps (VS Code, Electron, CLI) consume it via
-   * `registerAllRpcHandlers()`. Empty/whitespace `apiKey` deletes the slot
-   * — mirrors how `auth:saveSettings` treats empty strings.
+   * `registerAllRpcHandlers()`. Gemini requires an explicit delete.
    */
   registerSetApiKey(): void {
     const {
@@ -178,14 +188,16 @@ export class ApiKeyMethods {
     this.deps.rpcHandler.registerMethod<
       { provider: string; apiKey: string },
       { success: boolean; error?: string }
-    >('auth:setApiKey', async (params) => {
+    >('auth:setApiKey', async (input) => {
+      const parsed = AuthSetApiKeySchema.safeParse(input);
+      if (!parsed.success) {
+        return { success: false, error: 'Invalid API key parameters.' };
+      }
+      const params = parsed.data;
+      if (params.provider === ANTIGRAVITY_API_KEY_PROVIDER_ID) {
+        return this.changeGeminiKey(params.apiKey.trim());
+      }
       try {
-        if (!params?.provider) {
-          return {
-            success: false,
-            error: 'provider is required',
-          };
-        }
         try {
           if (params.apiKey?.trim()) {
             await authSecretsService.setProviderKey(
@@ -226,6 +238,44 @@ export class ApiKeyMethods {
         };
       }
     });
+  }
+
+  private async changeGeminiKey(
+    apiKey?: string,
+  ): Promise<AuthDeleteStoredKeyResult> {
+    const slot = ANTIGRAVITY_API_KEY_PROVIDER_ID;
+    const deleting = apiKey === undefined;
+    let success = false;
+    try {
+      success = deleting
+        ? await this.nativeKeys.delete(slot)
+        : await this.nativeKeys.save(slot, apiKey);
+    } catch {
+      // Discard store exceptions entirely, including their names and causes.
+      this.deps.logger.error('RPC: Gemini key change failed');
+    }
+    if (deleting && !success) {
+      // A failed delete may have reached the store. Never claim it succeeded.
+      await this.nativeKeys.status('gemini-api').catch(() => undefined);
+    }
+    if (success || deleting) {
+      try {
+        this.deps.connectionChecks.clear('gemini-api');
+        this.deps.invalidateAuthStatusCache();
+        this.deps.providerModels.clearCache('gemini-api');
+      } catch {
+        // A cache failure cannot undo the store mutation.
+        this.deps.logger.warn('RPC: Gemini key cache invalidation failed');
+      }
+    }
+    return success
+      ? { success: true }
+      : {
+          success: false,
+          error: deleting
+            ? 'Could not delete the stored key.'
+            : 'Could not save the API key.',
+        };
   }
 
   /**
@@ -276,6 +326,9 @@ export class ApiKeyMethods {
         }
 
         const { providerId } = parsed.data;
+        if (providerId === ANTIGRAVITY_API_KEY_PROVIDER_ID) {
+          return this.changeGeminiKey();
+        }
         try {
           if (providerId === ANTHROPIC_DIRECT_PROVIDER_ID) {
             await authSecretsService.setCredential('apiKey', '');
@@ -367,7 +420,11 @@ export class ApiKeyMethods {
       // Codex and Antigravity DO have one, under an id outside the
       // `AnthropicProvider` registry (#1582) — added below as extra rows.
       const all = getAllAnthropicProviders().filter(
-        (p) => !isProviderSessionProviderId(p.id),
+        (p) =>
+          !isProviderSessionProviderId(p.id) &&
+          !isNativeApiProviderId(p.id) &&
+          !isNativeApiKeySlot(p.id) &&
+          p.id !== CODEX_API_KEY_PROVIDER_ID,
       );
       const entries: readonly { readonly id: string; readonly name: string }[] =
         [

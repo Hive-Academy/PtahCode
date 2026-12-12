@@ -5,7 +5,12 @@ import type {
 } from '@ptah-extension/vscode-core';
 import type {
   ICodexAuthService,
+  NativeApiKeyAccess,
 } from '@ptah-extension/auth-providers';
+import {
+  isProviderSessionProviderId,
+  type AuthGetAuthStatusResponse,
+} from '@ptah-extension/shared';
 import type {
   ProviderSessionAuthStatusProbe,
   ProviderSessionAuthStatusRows,
@@ -39,6 +44,8 @@ export interface AuthStatusProbesDeps {
   readonly codexAuth: ICodexAuthService;
   /** Absent on a host that admits no provider-session profile. */
   readonly providerSessions?: ProviderSessionAuthStatusProbe;
+  /** Host-only key store of the native API connections; status reads only. */
+  readonly nativeApiKeys?: Pick<NativeApiKeyAccess, 'status'>;
 }
 
 /**
@@ -76,7 +83,11 @@ export class AuthStatusProbes {
       // value never leaves this scope.
       const [apiKey, hasOpenRouterKey] = await Promise.all([
         authSecretsService.getCredential('apiKey'),
-        authSecretsService.hasProviderKey(checkProviderId),
+        // A provider session owns no generic slot. A native API connection is
+        // answered by `probeNativeApiKeys`.
+        isProviderSessionProviderId(checkProviderId)
+          ? false
+          : authSecretsService.hasProviderKey(checkProviderId),
       ]);
 
       let hasAnyProviderKey = hasOpenRouterKey;
@@ -103,6 +114,21 @@ export class AuthStatusProbes {
         error,
       );
     }
+  }
+
+  /**
+   * Saved-key state of each native API connection. `disabled` when the host
+   * cannot run it: no key access, no provider-session probe, or no
+   * `antigravity` row. Rows that are still unknown do not disable it.
+   */
+  async probeNativeApiKeys(
+    rows: ProviderSessionAuthStatusRows | undefined,
+  ): Promise<NonNullable<AuthGetAuthStatusResponse['nativeApiKeyStatus']>> {
+    const { nativeApiKeys, providerSessions } = this.deps;
+    if (!nativeApiKeys || !providerSessions || (rows && !rows.antigravity)) {
+      return { 'gemini-api': { status: 'disabled' } };
+    }
+    return { 'gemini-api': await nativeApiKeys.status('gemini-api') };
   }
 
   /** Codex probe. Failed reads leave sign-in status unknown. */

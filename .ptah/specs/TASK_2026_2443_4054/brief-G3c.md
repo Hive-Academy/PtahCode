@@ -49,3 +49,4 @@ npx tsc --noEmit --project libs/backend/rpc-handlers/tsconfig.lib.json
 npx tsc --noEmit --project libs/backend/rpc-handlers/tsconfig.spec.json
 npx eslint libs/backend/rpc-handlers/src/lib/handlers/auth/effective-route-method.ts libs/backend/rpc-handlers/src/lib/handlers/auth/effective-route-method.spec.ts libs/backend/rpc-handlers/src/lib/handlers/connection-check.ts libs/backend/rpc-handlers/src/lib/handlers/connection-check.spec.ts
 ```
+- Coordinator (D-29): use the committed host-only `NativeApiKeyAccess` (exported from `@ptah-extension/auth-providers`): `status(providerId)`, `revision(providerId)`, `save(slot, value)`, `delete(slot)`, `forLaunch(providerId, expectedRevision)`. Key writes and deletes go through save/delete so the revision advances. Never send the secret to the renderer or a log.

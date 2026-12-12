@@ -104,3 +104,4 @@ continue with batch/implement.
   (Ptah Dev profile, never real keys), Gemini release test (plan :170).
 - Delivery (D-22): one PR, Gemini commits first. Final full-diff review (grok) before the first push; then
   degradation audit, `node scripts/check-home-paths.mjs`, push in background, PR, `in_review`, watch CI + reviews.
+- G-W5 committed (D-30). Next: G-W6 = G4a || G4c || G4d.
