@@ -1,13 +1,9 @@
 import { Injectable, inject } from '@angular/core';
 import { ClaudeRpcService, LoggingService } from '@ptah-extension/core';
 import { ChildTabCloseService } from '@ptah-extension/chat-state';
-import type {
-  ChildTabCloseResult,
-  ChildTabCloseSkipReason,
-} from '@ptah-extension/shared';
+import type { ChildTabCloseResult } from '@ptah-extension/shared';
 import { z } from 'zod';
-import { MessageDispatchService } from './chat-store/message-dispatch.service';
-import { ComposerDraftStore } from './composer-draft.store';
+import { ChildTabCloseBlocker } from './child-tab-close-blocker.service';
 
 const LOG_CONTEXT = '[ChildTabsClose]';
 const MAX_TABS = 50;
@@ -33,10 +29,9 @@ const tabIdSchema = z.object({ tabId: z.string().min(1) });
 @Injectable({ providedIn: 'root' })
 export class ChildTabsCloseRequestService {
   private readonly closer = inject(ChildTabCloseService);
-  private readonly messageDispatch = inject(MessageDispatchService);
+  private readonly blocker = inject(ChildTabCloseBlocker);
   private readonly logger = inject(LoggingService);
   private readonly rpc = inject(ClaudeRpcService);
-  private readonly drafts = inject(ComposerDraftStore);
   private readonly answeredRequests = new Set<string>();
   private readonly processingRequests = new Set<string>();
 
@@ -62,7 +57,7 @@ export class ChildTabsCloseRequestService {
         for (const target of parsed.data.tabs) {
           results.push(
             await this.closer.closeIfSafe(target.tabId, target.sessionId, {
-              extraBlocker: (tab) => this.blockerOf(tab.id),
+              extraBlocker: (tab) => this.blocker.blockerOf(tab.id),
             }),
           );
         }
@@ -73,17 +68,6 @@ export class ChildTabsCloseRequestService {
     } finally {
       this.processingRequests.delete(requestId);
     }
-  }
-
-  /** The blockers that only the chat library can see. */
-  private blockerOf(tabId: string): ChildTabCloseSkipReason | null {
-    if (this.messageDispatch.hasPendingPermissionForTab(tabId))
-      return 'permission-prompt';
-    // The unsent message lives in the composer draft, and a close deletes it.
-    const draft = this.drafts.get(tabId);
-    return draft && (draft.text || draft.files.length || draft.images.length)
-      ? 'unsent-input'
-      : null;
   }
 
   /** Every tab id that an invalid request still names, as `invalid-request`. */

@@ -1,0 +1,21 @@
+import { Injectable, inject } from '@angular/core';
+import type { ChildTabCloseSkipReason } from '@ptah-extension/shared';
+import { MessageDispatchService } from './chat-store/message-dispatch.service';
+import { ComposerDraftStore } from './composer-draft.store';
+
+@Injectable({ providedIn: 'root' })
+export class ChildTabCloseBlocker {
+  private readonly messageDispatch = inject(MessageDispatchService);
+  private readonly drafts = inject(ComposerDraftStore);
+
+  /** The blockers that only the chat library can see. */
+  blockerOf(tabId: string): ChildTabCloseSkipReason | null {
+    if (this.messageDispatch.hasPendingPermissionForTab(tabId))
+      return 'permission-prompt';
+    // The unsent message lives in the composer draft, and a close deletes it.
+    const draft = this.drafts.get(tabId);
+    return draft && (draft.text || draft.files.length || draft.images.length)
+      ? 'unsent-input'
+      : null;
+  }
+}
