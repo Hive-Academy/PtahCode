@@ -4,11 +4,42 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Readable } from 'node:stream';
-import { CodexSource } from './codex.source';
+import { CodexSource, normalizeCodexImportRoot } from './codex.source';
 
 jest.mock('node:fs', () => {
   const actual = jest.requireActual<typeof import('node:fs')>('node:fs');
   return { ...actual, createReadStream: jest.fn(actual.createReadStream) };
+});
+
+describe('normalizeCodexImportRoot', () => {
+  const root = path.resolve('synthetic-codex-home');
+  const record = { root, accountRef: 'a'.repeat(128), routeFingerprint: '012abc' };
+
+  it('defaults a string root to the legacy ambient account', () => {
+    expect(normalizeCodexImportRoot(root)).toEqual({ root, accountRef: 'ambient', routeFingerprint: '' });
+  });
+
+  it('resolves a relative legacy string against the working directory', () => {
+    expect(normalizeCodexImportRoot('synthetic-codex-home')).toEqual({
+      root, accountRef: 'ambient', routeFingerprint: '',
+    });
+  });
+
+  it('keeps the values of a valid record', () => {
+    expect(normalizeCodexImportRoot(record)).toEqual(record);
+  });
+
+  it.each([
+    { ...record, root: 'relative-path' },
+    { ...record, accountRef: '' },
+    { ...record, accountRef: 'a'.repeat(129) },
+    { ...record, routeFingerprint: '0A' },
+    { ...record, routeFingerprint: 'zz' },
+    { root, accountRef: 'ambient' },
+    null,
+  ])('rejects an invalid root entry %#', (value) => {
+    expect(normalizeCodexImportRoot(value)).toBeUndefined();
+  });
 });
 
 describe('CodexSource', () => {

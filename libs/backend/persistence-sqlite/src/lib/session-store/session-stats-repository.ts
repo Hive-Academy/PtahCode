@@ -8,7 +8,7 @@ import * as providerTurns from './provider-turn-queries';
 import * as repositoryUsage from './repository-usage-queries';
 import {
   billableAnalyticsUsageSql, canonicalProviderSql, costAuthoritySchema, NATIVE_ID_LIVE_PRODUCERS, NATIVE_ID_REPLAY_PROVIDERS,
-  overlappingLiveUsageSql, safeInteger, text, workspaceKeyInput, type AnalyticsUsageOverride, type UsageReadFilter, type UsageStore,
+  overlappingLiveUsageSql, safeInteger, text, turnAccountRefSql, workspaceKeyInput, type AnalyticsUsageOverride, type UsageReadFilter, type UsageStore,
 } from './usage-analytics-sql';
 import { importStatusRowSchema, type UsageImportStatus } from './usage-import-status';
 import * as workspaceUsage from './workspace-usage-queries';
@@ -35,6 +35,7 @@ export const sessionUsageContributionSchema = z.object({
   eventKey: text,
   modelId: text,
   providerId: text,
+  accountRef: z.string().min(1).max(128).optional(),
   occurredAtMs: safeInteger,
   inputTokens: safeInteger.nullable(),
   outputTokens: safeInteger.nullable(),
@@ -197,8 +198,13 @@ export class SessionStatsRepository {
     return providerTurns.getGrokReplayCostEvidence(this.store, workspaceKey, fromMs, untilMs);
   }
 
-  hasWorkspaceCodexRun(workspaceKey: string, nativeThreadId: string, fromMs: number, untilMs: number) {
-    return providerTurns.hasWorkspaceCodexRun(this.store, workspaceKey, nativeThreadId, fromMs, untilMs);
+  hasWorkspaceCodexRun(
+    workspaceKey: string,
+    nativeThreadId: string,
+    ...range: [accountRef: string, fromMs: number, untilMs: number] | [fromMs: number, untilMs: number]
+  ) {
+    const [accountRef, fromMs, untilMs] = range.length === 3 ? range : ['ambient', ...range] as const;
+    return providerTurns.hasWorkspaceCodexRun(this.store, workspaceKey, nativeThreadId, accountRef, fromMs, untilMs);
   }
 
   async recordUsage(value: SessionUsageContribution): Promise<void> {
@@ -268,6 +274,10 @@ export class SessionStatsRepository {
     }
     if (new Set(inputs.map((input) => input.modelId)).size !== inputs.length) {
       throw new Error('Usage event contains duplicate model rows');
+    }
+    const accountRef = inputs.find((input) => input.accountRef !== undefined)?.accountRef;
+    if (inputs.some((input) => input.accountRef !== undefined && input.accountRef !== accountRef)) {
+      throw new Error('Usage event rows must share one account reference');
     }
       const prior = preparedStatement(db, `SELECT MAX(revision) AS revision,
         MAX(cost_authority = 'provider-reported') AS reported
@@ -365,16 +375,28 @@ export class SessionStatsRepository {
           input.executorType ?? null,
         );
       }
+      // A turn has one account, fixed by its first write: a later revision never adds or moves it.
+      if (prior.revision === null && accountRef !== undefined && accountRef !== 'ambient') {
+        preparedStatement(db, `INSERT INTO session_usage_turn_accounts (session_id, producer, event_key, account_ref)
+          VALUES (?, ?, ?, ?) ON CONFLICT (session_id, producer, event_key) DO NOTHING`)
+          .run(first.sessionId, first.producer, first.eventKey, accountRef);
+      }
       const affectedReplaySessions: string[] = [];
       const liveCodexThread = first.source === 'live' && isCodex
         ? first.producer === 'codex-checkpoint' ? first.nativeThreadId ?? first.runId
           : first.producer === 'cli-lane' ? first.nativeThreadId ?? null : null
         : null;
+      const storedAccount = liveCodexThread !== null || priorCodexThreads.length > 0
+        ? (preparedStatement(db, `SELECT COALESCE((SELECT account_ref FROM session_usage_turn_accounts
+            WHERE session_id = ? AND producer = ? AND event_key = ?), 'ambient') AS account_ref`)
+            .get(first.sessionId, first.producer, first.eventKey) as { account_ref: string }).account_ref
+        : 'ambient';
       for (const thread of new Set([...priorCodexThreads.map((row) => row.thread), liveCodexThread].filter((value): value is string => value !== null))) {
         const affected = preparedStatement(db, `SELECT DISTINCT session_id FROM session_usage_turns
           WHERE ${canonicalProviderSql('session_usage_turns')} = 'openai-codex' AND source = 'live'
-            AND (native_thread_id = ? OR (producer = 'codex-checkpoint' AND run_id = ?))`)
-          .all(thread, thread) as { session_id: string }[];
+            AND (native_thread_id = ? OR (producer = 'codex-checkpoint' AND run_id = ?))
+            AND ${turnAccountRefSql('session_usage_turns')} = ?`)
+          .all(thread, thread, storedAccount) as { session_id: string }[];
         affectedReplaySessions.push(...affected.map((row) => row.session_id));
         preparedStatement(db, `UPDATE session_usage_turns AS lane SET billable = CASE
           WHEN lane.input_tokens IS NULL AND lane.output_tokens IS NULL
@@ -383,6 +405,7 @@ export class SessionStatsRepository {
             WHERE checkpoint.producer = 'codex-checkpoint' AND checkpoint.source = 'live'
               AND ${canonicalProviderSql('checkpoint')} = 'openai-codex' AND checkpoint.billable = 1
               AND COALESCE(checkpoint.native_thread_id, checkpoint.run_id) = lane.native_thread_id
+              AND ${turnAccountRefSql('checkpoint')} = ${turnAccountRefSql('lane')}
               AND (checkpoint.input_tokens IS NOT NULL OR checkpoint.output_tokens IS NOT NULL
                 OR checkpoint.cache_read_tokens IS NOT NULL OR checkpoint.cache_write_tokens IS NOT NULL)
               AND (checkpoint.coverage_start_ms IS NULL OR lane.coverage_end_ms IS NULL
@@ -391,11 +414,13 @@ export class SessionStatsRepository {
                 OR lane.coverage_start_ms <= checkpoint.coverage_end_ms)) THEN 0
           ELSE 1 END
           WHERE lane.source = 'live' AND lane.producer = 'cli-lane'
-            AND ${canonicalProviderSql('lane')} = 'openai-codex' AND lane.native_thread_id = ?`)
-          .run(thread);
+            AND ${canonicalProviderSql('lane')} = 'openai-codex' AND lane.native_thread_id = ?
+            AND ${turnAccountRefSql('lane')} = ?`)
+          .run(thread, storedAccount);
         const replaySessions = preparedStatement(db, `SELECT DISTINCT session_id FROM session_usage_turns
-          WHERE source = 'replay' AND ${canonicalProviderSql('session_usage_turns')} = 'openai-codex' AND native_thread_id = ?`)
-          .all(thread) as { session_id: string }[];
+          WHERE source = 'replay' AND ${canonicalProviderSql('session_usage_turns')} = 'openai-codex' AND native_thread_id = ?
+            AND ${turnAccountRefSql('session_usage_turns')} = ?`)
+          .all(thread, storedAccount) as { session_id: string }[];
         affectedReplaySessions.push(...replaySessions.map((row) => row.session_id));
         preparedStatement(db, `UPDATE session_usage_turns AS replay SET billable = CASE
           WHEN replay.missing_reason = 'unmatched-provider-event' THEN 0
@@ -404,13 +429,14 @@ export class SessionStatsRepository {
               AND ((live.producer = 'codex-checkpoint' AND
                 COALESCE(live.native_thread_id, live.run_id) = replay.native_thread_id)
                 OR (live.producer = 'cli-lane' AND live.native_thread_id = replay.native_thread_id))
+              AND ${turnAccountRefSql('live')} = ${turnAccountRefSql('replay')}
               AND (live.input_tokens IS NOT NULL OR live.output_tokens IS NOT NULL
                 OR live.cache_read_tokens IS NOT NULL OR live.cache_write_tokens IS NOT NULL)
               AND (live.coverage_start_ms IS NULL OR replay.occurred_at_ms >= live.coverage_start_ms)
               AND (live.coverage_end_ms IS NULL OR replay.occurred_at_ms <= live.coverage_end_ms)) THEN 0
           ELSE 1 END
           WHERE replay.source = 'replay' AND ${canonicalProviderSql('replay')} = 'openai-codex'
-            AND replay.native_thread_id = ?`).run(thread);
+            AND replay.native_thread_id = ? AND ${turnAccountRefSql('replay')} = ?`).run(thread, storedAccount);
       }
       if (first.source === 'live' && first.billable !== false &&
         !(first.producer === 'cli-lane' && isCodex && !first.nativeThreadId) &&
@@ -430,11 +456,13 @@ export class SessionStatsRepository {
           : nativeOwner !== null
             ? `((${sessionOwnership}) OR native_thread_id = ?)`
             : sessionOwnership;
+        const accountOwnership = codexThread !== null && isCodex
+          ? `AND ${turnAccountRefSql('session_usage_turns')} = ?` : '';
         const sessionArgs = [first.sessionId, first.nativeThreadId ?? null, first.nativeThreadId ?? null];
         const args = codexThread !== null
           ? [codexThread]
           : nativeOwner !== null ? [...sessionArgs, nativeOwner] : sessionArgs;
-        const overlap = `source = 'replay' AND billable = 1 AND ${ownership}
+        const overlap = `source = 'replay' AND billable = 1 AND ${ownership} ${accountOwnership}
           AND (? IS NULL OR occurred_at_ms >= ?)
           AND (? IS NULL OR occurred_at_ms <= ?)
           AND ${canonicalProviderSql('session_usage_turns')} IN (
@@ -443,7 +471,7 @@ export class SessionStatsRepository {
               AND (live.input_tokens IS NOT NULL OR live.output_tokens IS NOT NULL
                 OR live.cache_read_tokens IS NOT NULL OR live.cache_write_tokens IS NOT NULL)
           )`;
-        const overlapArgs = [...args, first.coverageStartMs ?? null, first.coverageStartMs ?? null,
+        const overlapArgs = [...args, ...(accountOwnership ? [storedAccount] : []), first.coverageStartMs ?? null, first.coverageStartMs ?? null,
           first.coverageEndMs ?? null, first.coverageEndMs ?? null, first.sessionId, first.eventKey];
         const affected = preparedStatement(db, `SELECT DISTINCT session_id FROM session_usage_turns WHERE ${overlap}`)
           .all(...overlapArgs) as { session_id: string }[];

@@ -1,11 +1,14 @@
 import { setImmediate as yieldImmediate } from 'node:timers/promises';
+import { isAbsolute, normalize, relative, sep } from 'node:path';
 import { inject, injectable } from 'tsyringe';
 import { z } from 'zod';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import type { UsageReconciliationTrigger } from '@ptah-extension/platform-core';
 import type { UsageImportStatusPatch } from '@ptah-extension/persistence-sqlite';
+import { normalizeCodexImportRoot } from './sources/codex.source';
 import {
   USAGE_RECONCILIATION_TOKENS,
+  type CodexImportRoot,
   type ImportCollector,
   type ReconciliationCollector,
   type ReconciliationCursor,
@@ -57,11 +60,14 @@ const LEDGER_BUSY_KEY = 'ledger';
 /** A completed import covers this far back from its first pass. */
 const IMPORT_HORIZON_MS = 90 * 24 * 60 * 60_000;
 const MAX_ERROR_LENGTH = 500;
+const CODEX_INDEX = 1;
 /** Claude and Codex come first; import collectors start at this index. */
 const FIRST_IMPORT_INDEX = 2;
 
 /** Where discovery resumes. Persisted together with the cycle's start time. */
 type DiscoveryKey = { source: number; root: string; file: string; pending?: boolean; pendingPasses?: number };
+type CodexScanRoot = CodexImportRoot & { canonicalRoot: string };
+type ScanRoot = { root: string; accountRef?: never; canonicalRoot?: never } | CodexScanRoot;
 
 /**
  * The persisted discovery key. `cycleStartedAtMs` is required, so a key written
@@ -164,6 +170,7 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
   private readonly collectors: readonly ReconciliationCollector[];
   private readonly imports: readonly ImportCollector[];
   private readonly keySchema: ReturnType<typeof discoveryKeySchema>;
+  private codexRootConflicts = new Set<string>();
   // Import status bookkeeping for the current discovery cycle (indexes into `collectors`).
   /** Start of the current cycle, persisted in the discovery key; null only before the first scan. */
   private cycleStartedAtMs: number | null = null;
@@ -325,33 +332,39 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
     let changed = false;
     if (this.discoveryKey?.pending) {
       const { source, root, file } = this.discoveryKey;
-      try {
-        const canonical = await this.sources.realpath(file);
-        await this.notePresent(source);
-        const result = await this.scanFile(this.collectors[source], canonical, PASS_BYTE_BUDGET);
-        changed = result.changed;
-        // Stopped mid-file: keep the saved key, so the next start re-reads from the cursor.
-        if (!this.started) return changed;
-        await this.noteLedgerWrites(source, result);
-        if (result.busy !== null) {
-          await this.noteFileResult(source, canonical, result, true);
-          await this.stopOnBusy();
-          return changed;
+      const entry = roots[source].find((candidate) => candidate.root === root);
+      // A saved Codex path can outlive the configured root that owned it.
+      if (source !== CODEX_INDEX || entry !== undefined) {
+        try {
+          const canonical = await this.resolveScanFile(file, entry?.canonicalRoot);
+          if (canonical !== undefined) {
+            await this.notePresent(source);
+            const result = await this.scanFile(this.collectors[source], canonical, PASS_BYTE_BUDGET, entry?.accountRef);
+            changed = result.changed;
+            // Stopped mid-file: keep the saved key, so the next start re-reads from the cursor.
+            if (!this.started) return changed;
+            await this.noteLedgerWrites(source, result);
+            if (result.busy !== null) {
+              await this.noteFileResult(source, canonical, result, true);
+              await this.stopOnBusy();
+              return changed;
+            }
+            if (!result.complete && result.bytes >= PASS_BYTE_BUDGET) {
+              const pendingPasses = (this.discoveryKey.pendingPasses ?? 0) + 1;
+              const stillPending = pendingPasses < MAX_PENDING_PASSES;
+              await this.noteFileResult(source, canonical, result, stillPending);
+              this.discoveryKey = stillPending
+                ? { source, root, file, pending: true, pendingPasses }
+                : { source, root, file };
+              await this.saveDiscoveryKey();
+              this.passIncomplete = true;
+              return changed;
+            }
+            await this.noteFileResult(source, canonical, result, false);
+          }
+        } catch (error: unknown) {
+          if (!isMissing(error)) throw error;
         }
-        if (!result.complete && result.bytes >= PASS_BYTE_BUDGET) {
-          const pendingPasses = (this.discoveryKey.pendingPasses ?? 0) + 1;
-          const stillPending = pendingPasses < MAX_PENDING_PASSES;
-          await this.noteFileResult(source, canonical, result, stillPending);
-          this.discoveryKey = stillPending
-            ? { source, root, file, pending: true, pendingPasses }
-            : { source, root, file };
-          await this.saveDiscoveryKey();
-          this.passIncomplete = true;
-          return changed;
-        }
-        await this.noteFileResult(source, canonical, result, false);
-      } catch (error: unknown) {
-        if (!isMissing(error)) throw error;
       }
       this.discoveryKey = { source, root, file };
       await this.saveDiscoveryKey();
@@ -363,14 +376,15 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
     let spentBytes = 0;
     let enumerated = 0;
     for (let index = 0; index < this.collectors.length; index++) {
-      for (const root of [...roots[index]].sort().reverse()) {
+      for (const entry of [...roots[index]].sort((a, b) => a.root > b.root ? -1 : a.root < b.root ? 1 : 0)) {
+        const { root } = entry;
         if (this.discoveryKey && (index < this.discoveryKey.source ||
           (index === this.discoveryKey.source && root > this.discoveryKey.root))) continue;
         this.cycleEnumerated.add(index);
         try {
           const startAfter = this.discoveryKey?.source === index && this.discoveryKey.root === root
             ? this.discoveryKey.file : undefined;
-          for await (const file of this.listFiles(index, root, startAfter)) {
+          for await (const { file, accountRef } of this.listFiles(index, entry, startAfter)) {
             this.cyclePresent.add(index);
             if (!this.started) return changed;
             await this.notePresent(index);
@@ -380,9 +394,9 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
               return changed;
             }
             enumerated++;
-            let canonical: string;
+            let canonical: string | undefined;
             try {
-              canonical = await this.sources.realpath(file);
+              canonical = await this.resolveScanFile(file, entry.canonicalRoot);
             } catch (error: unknown) {
               if (isMissing(error)) {
                 this.discoveryKey = { source: index, root, file };
@@ -391,10 +405,10 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
               throw error;
             }
             this.discoveryKey = { source: index, root, file };
-            if (seen.has(canonical)) continue;
+            if (canonical === undefined || seen.has(canonical)) continue;
             seen.add(canonical);
             visited++;
-            const result = await this.scanFile(this.collectors[index], canonical, PASS_BYTE_BUDGET - spentBytes);
+            const result = await this.scanFile(this.collectors[index], canonical, PASS_BYTE_BUDGET - spentBytes, accountRef);
             // Stopped mid-file: the unsaved position is dropped, so the next start revisits this file.
             if (!this.started) return changed;
             spentBytes += result.bytes;
@@ -483,19 +497,20 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
     return [...unresolved].sort((a, b) => a - b);
   }
 
-  private listFiles(index: number, root: string, startAfter: string | undefined): AsyncIterable<string> {
-    if (index === 0) return this.sources.listClaudeFiles(root, startAfter);
-    if (index === 1) return this.sources.listCodexFiles(root, startAfter);
-    return this.imports[index - FIRST_IMPORT_INDEX].listFiles(root, startAfter);
+  private async *listFiles(index: number, { root, accountRef }: ScanRoot, startAfter?: string) {
+    const files = index === CODEX_INDEX ? this.sources.listCodexFiles(root, startAfter)
+      : index === 0 ? this.sources.listClaudeFiles(root, startAfter)
+      : this.imports[index - FIRST_IMPORT_INDEX].listFiles(root, startAfter);
+    for await (const file of files) yield { file, accountRef };
   }
 
-  private async listRoots(index: number): Promise<readonly string[]> {
-    if (index === 0) return this.sources.listClaudeRoots();
-    if (index === 1) return this.sources.listCodexRoots();
+  private async listRoots(index: number): Promise<readonly ScanRoot[]> {
+    if (index === CODEX_INDEX) return this.listCodexRoots();
+    if (index === 0) return (await this.sources.listClaudeRoots()).map((root) => ({ root }));
     try {
       const roots = await this.imports[index - FIRST_IMPORT_INDEX].listRoots();
       this.cycleErrors.get(index)?.delete('roots');
-      return roots;
+      return roots.map((root) => ({ root }));
     } catch (error: unknown) {
       // degradation-audit: reported - a missing provider directory becomes the
       // `missing` import status when the cycle completes; any other failure is
@@ -507,6 +522,50 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
       }
       return [];
     }
+  }
+
+  private async listCodexRoots(): Promise<CodexScanRoot[]> {
+    const roots = new Map<string, CodexScanRoot>();
+    const conflicts = new Set<string>();
+    for (const value of await this.sources.listCodexRoots()) {
+      const entry = normalizeCodexImportRoot(value);
+      if (!entry) {
+        this.logger.warn('Usage reconciliation skipped an invalid Codex import root');
+        continue;
+      }
+      let canonical: string;
+      try {
+        canonical = await this.sources.realpath(entry.root);
+      } catch (error: unknown) {
+        if (!isMissing(error)) {
+          this.logger.warn('Usage reconciliation could not resolve a Codex import root');
+          continue;
+        }
+        canonical = normalize(entry.root);
+      }
+      const previous = roots.get(canonical);
+      if (!previous) {
+        roots.set(canonical, { ...entry, canonicalRoot: canonical });
+      } else if (previous.accountRef !== entry.accountRef) {
+        if (!conflicts.has(canonical) && !this.codexRootConflicts.has(canonical)) {
+          this.logger.warn('Usage reconciliation found a Codex import root assigned to multiple accounts; keeping the first');
+        }
+        conflicts.add(canonical);
+      }
+    }
+    this.codexRootConflicts = conflicts;
+    return [...roots.values()];
+  }
+
+  private async resolveScanFile(file: string, canonicalRoot?: string): Promise<string | undefined> {
+    const canonical = await this.sources.realpath(file);
+    if (canonicalRoot === undefined) return canonical;
+    const withinRoot = relative(canonicalRoot, canonical);
+    if (withinRoot && withinRoot !== '..' && !withinRoot.startsWith(`..${sep}`) && !isAbsolute(withinRoot)) {
+      return canonical;
+    }
+    this.logger.warn('Usage reconciliation skipped a Codex rollout outside its import root');
+    return undefined;
   }
 
   private tracksImports(): boolean {
@@ -647,7 +706,7 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
    *   started. Without a known cycle start, `lastPassAtMs` is left as it is.
    * - Every import collector's malformed and skipped counts become this cycle's.
    */
-  private async completeCycle(roots: readonly (readonly string[])[]): Promise<boolean> {
+  private async completeCycle(roots: readonly (readonly ScanRoot[])[]): Promise<boolean> {
     if (!this.tracksImports()) return false;
     let transitioned = false;
     const now = Date.now();
@@ -684,7 +743,7 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
     return transitioned;
   }
 
-  private async scanFile(collector: ReconciliationCollector, file: string, remainingBytes: number): Promise<FileScanResult> {
+  private async scanFile(collector: ReconciliationCollector, file: string, remainingBytes: number, accountRef?: string): Promise<FileScanResult> {
     let cursor = await this.cursors.load(collector.sourceId, file);
     let changed = false;
     let committed = false;
@@ -696,7 +755,10 @@ export class UsageReconciliationService implements UsageReconciliationTrigger, U
     let skipped = 0;
     while (this.started && bytes < remainingBytes) {
       try {
-        const chunk = await collector.collect(file, cursor, Math.min(BYTE_BUDGET, remainingBytes - bytes));
+        const budget = Math.min(BYTE_BUDGET, remainingBytes - bytes);
+        const chunk = accountRef === undefined
+          ? await collector.collect(file, cursor, budget)
+          : await collector.collect(file, cursor, budget, { accountRef });
         await this.cursors.commit(chunk.next, chunk.events);
         committed = true;
         changed = changed || chunk.events.length > 0;

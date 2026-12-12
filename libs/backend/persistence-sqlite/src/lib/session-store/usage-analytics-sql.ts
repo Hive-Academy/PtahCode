@@ -34,11 +34,16 @@ const ALIAS_WHEN_CLAUSES = (provider: string): string =>
   [...ALIAS_GROUPS]
     .map(([canonical, aliases]) => `WHEN ${provider} IN (${aliases.map(sqlLiteral).join(', ')}) THEN ${sqlLiteral(canonical)}`)
     .join('\n    ');
+const PROVIDER_WHITESPACE_SQL = 'char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)';
+const normalizedProviderSql = (alias: string): string =>
+  `lower(trim(${alias}.provider_id, ${PROVIDER_WHITESPACE_SQL}))`;
+const CODEX_PROVIDER_IDS_SQL = ['openai-codex', ...(ALIAS_GROUPS.get('openai-codex') ?? [])]
+  .map(sqlLiteral).join(', ');
 
 export function canonicalProviderSql(alias: string): string {
   // The caller supplies a fixed table alias from the query.
-  const whitespace = 'char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)';
-  const provider = `COALESCE(NULLIF(lower(trim(${alias}.provider_id, ${whitespace})), ''), '${UNKNOWN_USAGE_PROVIDER_ID}')`;
+  const whitespace = PROVIDER_WHITESPACE_SQL;
+  const provider = `COALESCE(NULLIF(${normalizedProviderSql(alias)}, ''), '${UNKNOWN_USAGE_PROVIDER_ID}')`;
   const model = `lower(trim(${alias}.model_id, ${whitespace}))`;
   return `CASE
     ${ALIAS_WHEN_CLAUSES(provider)}
@@ -82,6 +87,13 @@ export function insideLiveCoverageSql(live: string, replay: string): string {
       AND (${live}.coverage_end_ms IS NULL OR ${replay}.occurred_at_ms <= ${live}.coverage_end_ms)`;
 }
 
+/** The first write fixes the event's account. A missing account row represents legacy ambient usage. */
+export function turnAccountRefSql(turn: string): string {
+  return `COALESCE((SELECT account_ref FROM session_usage_turn_accounts AS account
+    WHERE account.session_id = ${turn}.session_id AND account.producer = ${turn}.producer
+      AND account.event_key = ${turn}.event_key), 'ambient')`;
+}
+
 /**
  * True when a billable live row with tokens owns the replay row. Each ownership
  * branch is its own `EXISTS` led by an indexed equality on `live` (the S0013
@@ -109,11 +121,15 @@ export function overlappingLiveUsageSql(replay: string): string {
         AND ${ownership}
         AND ${liveProvider} = ${replayProvider})`;
   const nativeIdReplay = `${replayProvider} IN (${NATIVE_ID_REPLAY_PROVIDERS_SQL})`;
+  const sameAccount = `${turnAccountRefSql('live')} = ${turnAccountRefSql(replay)}`;
+  const checkpointAccount = `CASE WHEN ${normalizedProviderSql(replay)} IN (${CODEX_PROVIDER_IDS_SQL})
+    THEN ${sameAccount} ELSE 1 END`;
   return `(${owns('idx_session_usage_live_thread', `live.native_thread_id = ${replay}.native_thread_id`,
-    `(live.producer = 'codex-checkpoint' OR (live.producer = 'cli-lane' AND ${liveProvider} = 'openai-codex')
+    `((live.producer = 'codex-checkpoint' AND ${checkpointAccount})
+          OR (live.producer = 'cli-lane' AND ${liveProvider} = 'openai-codex' AND ${sameAccount})
           OR (live.producer IN (${NATIVE_ID_LIVE_PRODUCERS_SQL}) AND ${nativeIdReplay}))`)}
     OR ${owns('idx_session_usage_live_codex_run', `live.run_id = ${replay}.native_thread_id
-        AND live.producer = 'codex-checkpoint' AND live.native_thread_id IS NULL`, '1')}
+        AND live.producer = 'codex-checkpoint' AND live.native_thread_id IS NULL`, checkpointAccount)}
     OR ${owns('idx_session_usage_live_session', `live.session_id = ${replay}.session_id
         AND (live.native_thread_id IS ${replay}.native_thread_id OR live.native_thread_id IS NULL)`,
     `(live.producer NOT IN ('codex-checkpoint', 'cli-lane')

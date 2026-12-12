@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import type {
   IUsageImportWorkerProcess,
   IUsageImportWorkerProcessFactory,
@@ -130,6 +131,51 @@ describe('UsageImportWorkerClient', () => {
     f.client.requestRefresh();
     await settle();
     expect(f.latest().posted.filter((msg) => (msg as { type: string }).type === 'roots')).toHaveLength(1);
+  });
+
+  it('keys a legacy root as ambient and re-sends it when the account changes', async () => {
+    const f = fixture();
+    const root = resolve('synthetic/codex');
+    const ambient = { root, accountRef: 'ambient', routeFingerprint: '' };
+    f.init.mockResolvedValue({ ...payload, codexRoots: [root] });
+    f.client.start(f.init);
+    await settle();
+    const child = f.latest();
+    child.emit({ type: 'ready' });
+
+    f.init.mockResolvedValue({ ...payload, codexRoots: [ambient] });
+    await jest.advanceTimersByTimeAsync(10 * 60_000);
+    f.client.requestRefresh();
+    await settle();
+    expect(f.init).toHaveBeenCalledTimes(2);
+    expect(child.posted).not.toContainEqual(expect.objectContaining({ type: 'roots' }));
+
+    const reassigned = { ...ambient, accountRef: 'work' };
+    f.init.mockResolvedValue({ ...payload, codexRoots: [reassigned] });
+    await jest.advanceTimersByTimeAsync(10 * 60_000);
+    f.client.requestRefresh();
+    await settle();
+    expect(child.posted).toContainEqual({ type: 'roots', claudeRoots: payload.claudeRoots, codexRoots: [reassigned] });
+    await f.client.dispose();
+  });
+
+  it('re-sends roots when only the route fingerprint changes', async () => {
+    const f = fixture();
+    const record = { root: resolve('synthetic/codex'), accountRef: 'work', routeFingerprint: 'abcd' };
+    f.init.mockResolvedValue({ ...payload, codexRoots: [record] });
+    f.client.start(f.init);
+    await settle();
+    const child = f.latest();
+    child.emit({ type: 'ready' });
+
+    const updated = { ...record, routeFingerprint: '1234' };
+    f.init.mockResolvedValue({ ...payload, codexRoots: [updated] });
+    await jest.advanceTimersByTimeAsync(10 * 60_000);
+    f.client.requestRefresh();
+    await settle();
+
+    expect(child.posted).toContainEqual({ type: 'roots', claudeRoots: payload.claudeRoots, codexRoots: [updated] });
+    await f.client.dispose();
   });
 
   it('respawns after a crash with a doubling backoff and ignores the dead worker', async () => {

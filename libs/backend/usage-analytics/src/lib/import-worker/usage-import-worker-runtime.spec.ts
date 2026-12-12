@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { resolve } from 'node:path';
 import type { SessionUsageContribution } from '@ptah-extension/platform-core';
 import { UsageReconciliationService } from '../usage-reconciliation.service';
 import type {
@@ -36,7 +37,7 @@ const event = { eventKey: 'synthetic-turn' } as unknown as SessionUsageContribut
 const init = { type: 'init', dbPath: '/synthetic/ptah.sqlite', claudeRoots: ['/synthetic/claude'], codexRoots: [] };
 
 /** A real `UsageReconciliationService` over in-memory fakes; `steps` records commit/checkpoint order. */
-function realServiceFixture(options: { commitMs?: number } = {}) {
+function realServiceFixture(options: { commitMs?: number; codexFile?: string } = {}) {
   const steps: string[] = [];
   let clock = 1_000;
   const collector: ReconciliationCollector = {
@@ -45,7 +46,13 @@ function realServiceFixture(options: { commitMs?: number } = {}) {
       .mockResolvedValueOnce({ events: [event], next: cursor, more: false })
       .mockResolvedValue({ events: [], next: cursor, more: false }),
   };
-  const codex: ReconciliationCollector = { sourceId: 'codex-rollout', collect: jest.fn() };
+  const codexCollect = jest.fn<ReturnType<ReconciliationCollector['collect']>, Parameters<ReconciliationCollector['collect']>>()
+    .mockImplementation(async (sourcePath) => ({
+      events: [],
+      next: { ...cursor, sourceId: 'codex-rollout', sourcePath },
+      more: false,
+    }));
+  const codex: ReconciliationCollector = { sourceId: 'codex-rollout', collect: codexCollect };
   const store: ReconciliationCursorStore = {
     load: jest.fn().mockResolvedValue(null),
     commit: jest.fn().mockImplementation(async () => {
@@ -64,7 +71,9 @@ function realServiceFixture(options: { commitMs?: number } = {}) {
       listClaudeRoots: async () => roots.current().claudeRoots,
       listCodexRoots: async () => roots.current().codexRoots,
       async *listClaudeFiles() { yield '/synthetic/claude/usage.jsonl'; },
-      async *listCodexFiles() { /* none */ },
+      async *listCodexFiles() {
+        if (options.codexFile) yield options.codexFile;
+      },
       realpath: async (path: string) => path,
     };
     const service = new UsageReconciliationService(collector, codex, sources, hooks.instrumentCursorStore(store), logger);
@@ -79,7 +88,7 @@ function realServiceFixture(options: { commitMs?: number } = {}) {
     compose,
     now: () => clock,
   });
-  return { runtime, posted, steps, compose, store, pragma };
+  return { runtime, posted, steps, compose, store, pragma, codexCollect };
 }
 
 /** A fake service, for message sequencing without a real scan. */
@@ -172,15 +181,55 @@ describe('UsageImportWorkerRuntime', () => {
 
   it('forwards refresh to the service and swaps the roots holder', async () => {
     const fixture = fakeServiceFixture();
+    const claudeRoots = [resolve('synthetic/claude')];
+    const record = { root: resolve('synthetic/work-codex'), accountRef: 'work', routeFingerprint: 'abcd' };
+    const legacyRoot = resolve('synthetic/codex');
+    const ambient = { root: legacyRoot, accountRef: 'ambient', routeFingerprint: '' };
     fixture.runtime.handle({ type: 'refresh' });
     expect(fixture.service.requestRefresh).not.toHaveBeenCalled();
-    fixture.runtime.handle(init);
+    fixture.runtime.handle({ ...init, claudeRoots, codexRoots: [legacyRoot, record] });
     await flush();
     fixture.runtime.handle({ type: 'refresh' });
     expect(fixture.service.requestRefresh).toHaveBeenCalledTimes(1);
-    expect(fixture.roots()?.current()).toEqual({ claudeRoots: ['/synthetic/claude'], codexRoots: [] });
-    fixture.runtime.handle({ type: 'roots', claudeRoots: [], codexRoots: ['/synthetic/codex'] });
-    expect(fixture.roots()?.current()).toEqual({ claudeRoots: [], codexRoots: ['/synthetic/codex'] });
+    expect(fixture.roots()?.current()).toEqual({ claudeRoots, codexRoots: [ambient, record] });
+    const reassigned = { ...record, accountRef: 'personal' };
+    fixture.runtime.handle({ type: 'roots', claudeRoots: [], codexRoots: [reassigned, legacyRoot] });
+    expect(fixture.roots()?.current()).toEqual({ claudeRoots: [], codexRoots: [reassigned, ambient] });
+  });
+
+  it('passes the account reference from an init message to the Codex collector', async () => {
+    const root = resolve('synthetic/work-codex');
+    const codexFile = resolve(root, 'rollout.jsonl');
+    const fixture = realServiceFixture({ codexFile });
+
+    fixture.runtime.handle({
+      ...init,
+      codexRoots: [{ root, accountRef: 'work', routeFingerprint: 'abcd' }],
+    });
+    await flush();
+
+    expect(fixture.codexCollect).toHaveBeenCalledWith(codexFile, null, expect.any(Number), { accountRef: 'work' });
+    fixture.runtime.handle({ type: 'shutdown' });
+  });
+
+  it('passes the account reference from a roots message to the Codex collector', async () => {
+    const root = resolve('synthetic/work-codex');
+    const codexFile = resolve(root, 'rollout.jsonl');
+    const fixture = realServiceFixture({ codexFile });
+    fixture.runtime.handle(init);
+    await flush();
+    expect(fixture.codexCollect).not.toHaveBeenCalled();
+
+    fixture.runtime.handle({
+      type: 'roots',
+      claudeRoots: [],
+      codexRoots: [{ root, accountRef: 'work', routeFingerprint: 'abcd' }],
+    });
+    await jest.advanceTimersByTimeAsync(15 * 60_000);
+    await flush();
+
+    expect(fixture.codexCollect).toHaveBeenCalledWith(codexFile, null, expect.any(Number), { accountRef: 'work' });
+    fixture.runtime.handle({ type: 'shutdown' });
   });
 
   it('answers a malformed message with a log and never throws', () => {

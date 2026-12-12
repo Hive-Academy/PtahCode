@@ -13,7 +13,9 @@ function fixture(): { raw: DatabaseSync; repository: SessionStatsRepository } {
       known_cost_micro_usd INTEGER, source TEXT, repository_backfill_attempted_at_ms INTEGER,
       provider_id TEXT, model_id TEXT, producer TEXT DEFAULT 'sdk', run_id TEXT,
       native_thread_id TEXT, coverage_start_ms INTEGER, coverage_end_ms INTEGER,
-       revision INTEGER DEFAULT 0, cost_authority TEXT DEFAULT 'unpriced');
+       revision INTEGER DEFAULT 0, cost_authority TEXT DEFAULT 'unpriced', event_key TEXT);
+    CREATE TABLE session_usage_turn_accounts (session_id TEXT NOT NULL, producer TEXT NOT NULL,
+      event_key TEXT NOT NULL, account_ref TEXT NOT NULL, PRIMARY KEY (session_id, producer, event_key));
     CREATE INDEX idx_session_usage_backfill_rowid ON session_usage_turns (repository_id);
     CREATE INDEX idx_session_usage_live_session ON session_usage_turns (session_id, native_thread_id);
     CREATE INDEX idx_session_usage_live_thread ON session_usage_turns (native_thread_id);

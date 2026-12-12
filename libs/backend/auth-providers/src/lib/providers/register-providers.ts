@@ -10,6 +10,8 @@
  * LocalNativeStrategy, LocalProxyStrategy) depend on these tokens.
  */
 
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import {
   DependencyContainer,
   Lifecycle,
@@ -21,7 +23,14 @@ import {
   type IAuthSecretsService,
 } from '@ptah-extension/vscode-core';
 import type { OpenCodeProviderId } from '@ptah-extension/shared';
-import { resolveCodexNativeBinaryPath, SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import {
+  resolveCodexNativeBinaryPath,
+  SDK_TOKENS,
+} from '@ptah-extension/agent-sdk';
+import {
+  defaultBetterSqlite3Factory,
+  PERSISTENCE_TOKENS,
+} from '@ptah-extension/persistence-sqlite';
 import {
   buildCodexAccountProbeProfile,
   CodexAccountProbe,
@@ -31,6 +40,13 @@ import {
   type CodexRuntimeRegistrationPorts,
 } from '@ptah-extension/codex-runtime';
 import { CodexHomeAuthService } from './codex/codex-home-auth.service';
+import { CodexHomeCoordinator } from './codex/codex-home-coordinator';
+import {
+  CodexHomeRegistry,
+  type CodexCredentialRevisionReader,
+} from './codex/codex-home-registry';
+import { CodexUsageRefResolver } from './codex/codex-usage-ref.resolver';
+import { ProviderAccountStore } from '../accounts/provider-account.store';
 import type { ApiKeyProxyBinding } from '../auth/auth-strategy.types';
 import {
   OpenCodeAuthService,
@@ -69,10 +85,14 @@ export function registerProviders(container: DependencyContainer): void {
     container.register(CodexAccountProbe, {
       useFactory: instanceCachingFactory((c) => {
         const selection = new CodexSelectionSnapshot(
-          createNodeCodexExecutableProbes(async () => resolveCodexNativeBinaryPath()),
+          createNodeCodexExecutableProbes(async () =>
+            resolveCodexNativeBinaryPath(),
+          ),
         );
         return CodexAccountProbe.forHost({
-          spawner: c.resolve<CodexRuntimeRegistrationPorts['spawner']>(SDK_TOKENS.SDK_PROCESS_SPAWNER),
+          spawner: c.resolve<CodexRuntimeRegistrationPorts['spawner']>(
+            SDK_TOKENS.SDK_PROCESS_SPAWNER,
+          ),
           executable: async () => (await selection.selectForOpen()).selected,
           profileForHome: buildCodexAccountProbeProfile,
         });
@@ -80,8 +100,8 @@ export function registerProviders(container: DependencyContainer): void {
     });
   }
   container.register(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_AUTH, {
-    useFactory: instanceCachingFactory((c) =>
-      new CodexHomeAuthService(() => c.resolve(CodexAccountProbe)),
+    useFactory: instanceCachingFactory(
+      (c) => new CodexHomeAuthService(() => c.resolve(CodexAccountProbe)),
     ),
   });
   if (
@@ -101,6 +121,46 @@ export function registerProviders(container: DependencyContainer): void {
   container.register(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_RESOLVER, {
     useFactory: instanceCachingFactory(() => new CodexHomeResolver()),
   });
+  if (
+    !container.isRegistered(
+      AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_COORDINATOR,
+      true,
+    )
+  ) {
+    container.register(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_COORDINATOR, {
+      useFactory: instanceCachingFactory(
+        () =>
+          new CodexHomeCoordinator(
+            join(homedir(), '.ptah', 'state', 'codex-home-coordination.sqlite'),
+            defaultBetterSqlite3Factory,
+          ),
+      ),
+    });
+  }
+  if (
+    !container.isRegistered(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_REGISTRY, true)
+  ) {
+    container.register(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_REGISTRY, {
+      useFactory: instanceCachingFactory(
+        (c) =>
+          new CodexHomeRegistry(
+            c.resolve<CodexHomeResolver>(
+              AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_RESOLVER,
+            ),
+            c.isRegistered(ProviderAccountStore, true) &&
+              c.isRegistered(PERSISTENCE_TOKENS.SQLITE_CONNECTION, true)
+              ? c.resolve(ProviderAccountStore)
+              : undefined,
+            c.resolve<CodexCredentialRevisionReader>(
+              AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_COORDINATOR,
+            ),
+          ),
+      ),
+    });
+  }
+  if (!container.isRegistered(CodexUsageRefResolver, true)) {
+    container.registerSingleton(CodexUsageRefResolver);
+  }
   container.register(
     AUTH_PROVIDERS_TOKENS.SDK_CODEX_AUTH,
     { useClass: CodexAuthService },

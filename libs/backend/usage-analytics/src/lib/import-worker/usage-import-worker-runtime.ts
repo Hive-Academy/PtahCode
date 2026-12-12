@@ -20,10 +20,11 @@
  *
  * `handle` never throws: every failure is posted as `log` or `init-failed`.
  */
-import type { ReconciliationCursorStore } from '../usage-reconciliation.types';
+import type { CodexImportRoot, ReconciliationCursorStore } from '../usage-reconciliation.types';
 import type { UsageReconciliationPassOutcome } from '../usage-reconciliation.service';
 import type { UsageImportWorkerLogger } from './usage-import-worker.port';
 import {
+  toCodexImportRoot,
   toTransferableLogContext,
   usageImportWorkerInboundSchema,
   type UsageImportInitPayload,
@@ -103,7 +104,7 @@ export class UsageImportWorkerRuntime {
   readonly logger: UsageImportWorkerLogger;
   private state: RuntimeState = 'idle';
   private composition: UsageImportComposition | null = null;
-  private roots: UsageImportRoots = { claudeRoots: [], codexRoots: [] };
+  private roots: { claudeRoots: string[]; codexRoots: CodexImportRoot[] } = { claudeRoots: [], codexRoots: [] };
   private readonly rootsHolder: UsageImportRootsHolder = { current: () => this.roots };
   private readonly now: () => number;
 
@@ -137,7 +138,7 @@ export class UsageImportWorkerRuntime {
         void this.init(message);
         return;
       case 'roots':
-        this.roots = { claudeRoots: message.claudeRoots, codexRoots: message.codexRoots };
+        this.setRoots(message);
         return;
       case 'refresh':
         this.refresh();
@@ -148,13 +149,17 @@ export class UsageImportWorkerRuntime {
     }
   }
 
+  private setRoots({ claudeRoots, codexRoots }: UsageImportRoots): void {
+    this.roots = { claudeRoots, codexRoots: codexRoots.map(toCodexImportRoot) };
+  }
+
   private async init(payload: UsageImportInitPayload): Promise<void> {
     if (this.state !== 'idle') {
       this.logger.warn(`${LOG_PREFIX} ignoring a second init`, { state: this.state });
       return;
     }
     this.state = 'composing';
-    this.roots = { claudeRoots: payload.claudeRoots, codexRoots: payload.codexRoots };
+    this.setRoots(payload);
     let composition: UsageImportComposition;
     try {
       composition = await this.options.compose(payload.dbPath, this.rootsHolder, this.logger, {
