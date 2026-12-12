@@ -7,7 +7,7 @@ import type { ContextCapacity } from '../../utils/pricing.utils';
  */
 
 import type { SessionId } from '../branded.types';
-import type { ChatSessionRole } from './rpc-chat.types';
+import type { ChatSessionRole } from '../ai-provider.types';
 import type {
   ChatSessionSummary,
   FlatStreamEventUnion,

@@ -10,6 +10,7 @@ import type {
   ThinkingConfig,
   EffortLevel,
   McpToolProfile,
+  ChatSessionRole,
 } from '../ai-provider.types';
 import type { FlatStreamEventUnion } from '../execution';
 import type { AskUserQuestionRequest } from '../permission.types';
@@ -77,14 +78,6 @@ export interface InlineImageAttachment {
   /** MIME type (e.g., 'image/png', 'image/jpeg') */
   mediaType: string;
 }
-
-/**
- * Role of a chat session. `command-center` marks the orchestrator-only main
- * agent of the Command Center: the backend denies engineering tools for it.
- * Absent means an ordinary chat session (and a Command Center tab in
- * "Hands-on" mode).
- */
-export type ChatSessionRole = 'command-center';
 
 export interface ChatStartParams {
   /** Initial prompt to send (optional) */

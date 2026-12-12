@@ -6,7 +6,14 @@
 import { CLAUDE_CLI_PROVIDER_ID } from '../providers/claude-connection-ids';
 import { SessionId, CorrelationId } from './branded.types';
 import type { FlatStreamEventUnion } from './execution';
-import type { ChatSessionRole } from './rpc/rpc-chat.types';
+
+/**
+ * Role of a chat session. `command-center` marks the orchestrator-only main
+ * agent of the Command Center: the backend denies engineering tools for it.
+ * Absent means an ordinary chat session (and a Command Center tab in
+ * "Hands-on" mode).
+ */
+export type ChatSessionRole = 'command-center';
 
 /** Causes passed through host-neutral adapter methods. */
 export type SessionEndCause =
