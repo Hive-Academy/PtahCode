@@ -3,7 +3,7 @@
 Goal: Command Center voice speaks an orchestrator-written spoken block, in full, sanitized, taken from the
 final assistant message (not the 280-char notification recap).
 
-Evidence: /home/abdo/projects/PtahCode/.ptah/tmp/voice-playback-truncation-audit.md
+Evidence: /home/dev/projects/PtahCode/.ptah/tmp/voice-playback-truncation-audit.md
 Relation: TASK_2026_678 does not exist in this repo; no relatesTo. Sibling branch
 `feat/command-center-orchestrator-only` edits `command-center-persona.ts` too.
 
