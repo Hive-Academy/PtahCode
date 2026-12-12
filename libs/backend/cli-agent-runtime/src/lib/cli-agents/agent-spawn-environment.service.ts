@@ -196,6 +196,7 @@ export class AgentSpawnEnvironment {
     return AgentSpawnEnvironment.resolveLanePolicy(
       adapter,
       request,
+      this.logger,
       saved,
       legacy,
     );
@@ -207,6 +208,7 @@ export class AgentSpawnEnvironment {
       SpawnAgentRequest,
       'permission' | 'network' | 'parentLevel' | 'resumePolicy'
     >,
+    logger: Pick<Logger, 'info'>,
     saved: unknown = {},
     legacyCodexMode?: string,
   ) {
@@ -218,6 +220,7 @@ export class AgentSpawnEnvironment {
       legacyCodexMode,
       parentLevel: request.parentLevel,
       resumePolicy: request.resumePolicy,
+      logInfo: (message) => logger.info(`[AgentSpawnEnvironment] ${message}`),
     });
     return translateLaneSpawnPolicy(
       adapter.name,

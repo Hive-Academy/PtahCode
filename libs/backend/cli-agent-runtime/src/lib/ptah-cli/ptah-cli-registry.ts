@@ -812,6 +812,7 @@ export class PtahCliRegistry {
         capabilities: () => this.capabilities(agentConfig.providerId),
       },
       { permission: options?.permission, network: options?.network, parentLevel: options?.parentLevel, resumePolicy: options?.resumePolicy },
+      this.logger,
       this.laneWorkspace?.getConfiguration<unknown>('ptah', 'agentOrchestration.cliLaneDefaults', {}) ?? {},
     );
 
