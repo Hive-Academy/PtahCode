@@ -22,11 +22,14 @@ export interface SceneNode {
   readonly scale: number;
   readonly kind: 'root' | 'delegate';
   readonly label: string;
+  readonly compact?: boolean;
   readonly labelRect: SceneRect | null;
 }
 
 export interface SceneLayout {
   readonly nodes: readonly SceneNode[];
+  /** Admitted IDs that could not fit below the supported scene size. */
+  readonly unplaced?: readonly string[];
   readonly orbitCount: number;
   /** Ownership links terminate at the owning child sphere. */
   readonly tethers?: readonly SceneTether[];
@@ -40,6 +43,8 @@ export interface SceneLayout {
 }
 
 export interface SceneTether {
+  /** Only the first tether on each distinct owner orbit carries its radius. */
+  readonly orbitRadius?: number;
   readonly fromId: string;
   readonly toId: string;
   readonly fromX: number;
@@ -55,8 +60,7 @@ export type MeasureSceneLabel = (
 
 const clamp = (value: number, low: number, high: number): number =>
   Math.max(low, Math.min(high, value));
-export const SCENE_LABEL_CANDIDATE_LIMIT = 4 + 7 * 16 * 4;
-export const CHILD_ORBIT_RADIUS = 70;
+export const SCENE_LABEL_CANDIDATE_LIMIT = 4 + 6 * 12 * 4;
 
 /** Root medallion radius: 96px across on wide stages, 80px below 600px. */
 export function rootRadiusFor(width: number): number {
@@ -73,14 +77,14 @@ export function orbitRadii(
       0,
       Math.min(
         rect.width * (many ? (inner ? 0.235 : 0.425) : 0.405),
-        rect.width / 2 - 44,
+        rect.width / 2 - 60,
       ),
     ),
     ry: Math.max(
       0,
       Math.min(
         rect.height * (many ? (inner ? 0.225 : 0.385) : 0.365),
-        rect.height / 2 - 44,
+        rect.height / 2 - 50,
       ),
     ),
   };
@@ -94,26 +98,41 @@ const providerName = (id: string | null): string => {
     .join(' ');
 };
 
-/** Stable geometry and measured labels. Call only when projection or viewport changes. */
-export function layoutScene(
-  projection: ProjectionResult,
-  viewport: SceneViewport,
-  measure: MeasureSceneLabel,
-  selectedId: string | null = null,
-): SceneLayout {
-  const root = projection.nodes.find((node) => node.parentId === null);
-  if (!root)
-    return {
-      nodes: [],
-      orbitCount: 0,
-      overflowCompleted: 0,
-      overflowOther: 0,
-      overflowChip: null,
-    };
-  const byId = new Map(projection.nodes.map((node) => [node.id, node]));
-  const rest = projection.nodes.filter(
-    (node) => node.id !== root.id,
+export const NODE_PAD = 14;
+export const ROOT_PAD = 28;
+export const GAP = 10;
+const factors = [1, 0.9, 0.8, 0.7, 0.6, 0.5];
+type Body = Pick<SceneNode, 'kind' | 'radius'>;
+interface Point extends Body {
+  node: CommandWorkNode;
+  x: number;
+  y: number;
+  owner?: Point;
+  orbitRadius?: number;
+}
+export const footprintOf = (p: Body) =>
+  p.radius + (p.kind === 'root' ? ROOT_PAD : NODE_PAD);
+export const interactionExtentOf = (p: Body) =>
+  p.radius + (p.kind === 'root' ? 36 : 22);
+export const haloRadiusOf = (p: Body) => 1.9 * p.radius;
+export const minDistance = (a: Body, b: Body) =>
+  Math.max(
+    footprintOf(a) + footprintOf(b) + GAP,
+    0.75 * (haloRadiusOf(a) + haloRadiusOf(b)),
   );
+const exclusion = (p: Body) =>
+  Math.max(footprintOf(p) + 4, interactionExtentOf(p) + 2);
+const { cos, sin, round, ceil, max, hypot, atan2, PI } = Math;
+
+export function admit(
+  list: readonly CommandWorkNode[],
+  selectedId: string | null = null,
+  cap = 24,
+) {
+  const root = list.find((n) => n.parentId === null);
+  if (!root) return { admitted: [], excluded: [] };
+  const byId = new Map(list.map((node) => [node.id, node]));
+  const rest = list.filter((node) => node.id !== root.id);
   const priority = (node: CommandWorkNode): number =>
     node.id === selectedId
       ? 0
@@ -146,383 +165,447 @@ export function layoutScene(
     }
     if (!valid) continue;
     const needed = [node.id, ...ancestors].filter((id) => !visibleIds.has(id));
-    if (visibleIds.size + needed.length > 23) continue;
+    if (visibleIds.size + needed.length > cap - 1) continue;
     for (const id of needed) visibleIds.add(id);
   }
   const visible = rest.filter((node) => visibleIds.has(node.id));
   const excluded = rest.filter((node) => !visibleIds.has(node.id));
-  const overflowCompleted = excluded.filter(
-    (node) => node.state === 'completed',
-  ).length;
-  const overflowOther = excluded.length - overflowCompleted;
-  const rect = viewport.sceneRect;
-  const cx = rect ? rect.x + rect.width / 2 : viewport.width * 0.5;
-  const cy = rect ? rect.y + rect.height / 2 : viewport.height * 0.485;
-  const left = rect ? rect.x + 8 : 14;
-  const right = rect ? rect.x + rect.width - 8 : viewport.width - 14;
-  const top = rect ? rect.y + 6 : 66;
-  const bottom = rect ? rect.y + rect.height - 6 : viewport.height - 42;
-  const rootRadius = rootRadiusFor(viewport.width);
-  const placed: {
-    node: CommandWorkNode;
-    x: number;
-    y: number;
-    radius: number;
-    scale: number;
-    kind: SceneNode['kind'];
-  }[] = [
-    { node: root, x: cx, y: cy, radius: rootRadius, scale: 1, kind: 'root' },
-  ];
-  const owningChild = (node: CommandWorkNode): string | null => {
-    let parentId = node.parentId;
-    while (parentId && parentId !== root.id) {
-      const parent = byId.get(parentId);
-      if (!parent) return null;
-      if (parent.kind === 'child') return parent.id;
-      parentId = parent.parentId;
-    }
-    return null;
+  return { admitted: [root, ...visible], excluded };
+}
+
+function center(rect: SceneRect) {
+  return {
+    x: round(rect.x + rect.width / 2),
+    y: round(rect.y + rect.height / 2),
   };
-  const orbitNodes = visible.filter(
-    (node) => !rect || !owningChild(node),
-  );
-  const many = orbitNodes.length > 8;
-  for (let i = 0; i < orbitNodes.length; i++) {
-    const node = orbitNodes[i];
-    const kind: SceneNode['kind'] = 'delegate';
-    const inner = many && i < 8;
-    const ringIndex = inner ? i : many ? i - 8 : i;
-    const ringCount = inner
-      ? Math.min(8, orbitNodes.length)
-      : many
-        ? orbitNodes.length - 8
-        : orbitNodes.length;
-    const angle =
-      -Math.PI / 2 + (ringIndex * Math.PI * 2) / Math.max(1, ringCount);
-    const { rx, ry } = rect
-      ? orbitRadii(rect, many, inner)
-      : {
-          rx: viewport.width * (many ? (inner ? 0.235 : 0.425) : 0.405),
-          ry: viewport.height * (many ? (inner ? 0.225 : 0.385) : 0.365),
-        };
-    const scale = many ? (inner ? 0.72 : 0.78) : 1;
-    const radius = (58 * scale) / 2;
-    placed.push({
-      node,
-      x: cx + rx * Math.cos(angle),
-      y: cy + ry * Math.sin(angle),
-      radius,
-      scale,
-      kind,
-    });
+}
+export function rootReserve(rect: SceneRect): SceneRect | null {
+  const { x, y } = center(rect);
+  const gap = rootRadiusFor(rect.width) + 38;
+  const below = y + gap;
+  const top = below + 64 <= rect.y + rect.height - 4 ? below : y - gap - 64;
+  return top >= rect.y + 4
+    ? { x: x - 98, y: top, width: 196, height: 64 }
+    : null;
+}
+function distanceSquared(x: number, y: number, r: SceneRect) {
+  const dx = max(r.x - x, 0, x - r.x - r.width),
+    dy = max(r.y - y, 0, y - r.y - r.height);
+  return dx * dx + dy * dy;
+}
+
+function rank(n: CommandWorkNode) {
+  switch (n.state) {
+    case 'awaiting input':
+    case 'failed':
+      return 0;
+    case 'starting':
+    case 'running':
+      return 1;
+    case 'completed':
+      return 3;
+    default:
+      return 2;
   }
-  // Keep the root voice ring clear and separate pairs with five deterministic passes.
-  for (let pass = 0; pass < 5; pass++) {
-    for (let i = 1; i < placed.length; i++) {
-      const point = placed[i];
-      for (let j = 0; j < i; j++) {
-        const other = placed[j];
-        const dx = point.x - other.x;
-        const dy = point.y - other.y;
-        const distance = Math.hypot(dx, dy);
-        const minimum =
-          j === 0
-            ? point.radius + rootRadius + 44
-            : point.radius + other.radius + 12;
-        if (distance >= minimum) continue;
-        const direction =
-          distance > 0
-            ? [dx / distance, dy / distance]
-            : [Math.cos(i), Math.sin(i)];
-        point.x += direction[0] * (minimum - distance);
-        point.y += direction[1] * (minimum - distance);
-      }
-      point.x = clamp(point.x, left + point.radius, right - point.radius);
-      point.y = clamp(point.y, top + point.radius, bottom - point.radius);
-    }
+}
+
+function ringPlan(owner: Body, owned: Body, count: number) {
+  const f = footprintOf(owned),
+    radii: number[] = [];
+  for (
+    let radius = minDistance(owner, owned);
+    count > 0 && radii.length < 4;
+    radius += 2 * f + GAP
+  ) {
+    radii.push(radius);
+    count -= Math.floor(PI / Math.asin((f + GAP / 2) / radius));
   }
-  const clear = placed.slice(1).every((point, index) => {
-    if (
-      Math.hypot(point.x - cx, point.y - cy) <
-      rootRadius + 32 + point.radius
-    )
-      return false;
-    return placed
-      .slice(index + 2)
-      .every(
-        (other) =>
-          Math.hypot(point.x - other.x, point.y - other.y) >=
-          point.radius + other.radius,
-      );
+  return radii;
+}
+
+// Search both sides of the outward ray in increasing angular distance.
+function angleAt(dir: number, i: number, count: number) {
+  return dir + ((i % 2 ? 1 : -1) * ceil(i / 2) * 2 * PI) / count;
+}
+
+function solve(list: CommandWorkNode[], rect: SceneRect) {
+  const root: Point = {
+    node: list[0],
+    ...center(rect),
+    radius: rootRadiusFor(rect.width),
+    kind: 'root',
+  };
+  const left = rect.x + 8,
+    right = rect.x + rect.width - 8,
+    top = rect.y + 6,
+    bottom = rect.y + rect.height - 6;
+  const reserve = rootReserve(rect);
+  const kids = new Map<string, CommandWorkNode[]>();
+  for (const n of list) {
+    if (n.parentId === null) continue;
+    const siblings = kids.get(n.parentId) ?? [];
+    siblings.push(n);
+    kids.set(n.parentId, siblings);
+  }
+  const children = (node: CommandWorkNode) => kids.get(node.id) ?? [];
+  const tops = children(root.node);
+  const anchors = tops.map((node, i) => {
+    const many = tops.length > 8,
+      inner = many && i < 8;
+    const count = inner ? 8 : many ? tops.length - 8 : tops.length;
+    const angle = -PI / 2 + ((many && !inner ? i - 8 : i) * 2 * PI) / count;
+    const { rx, ry } = orbitRadii(rect, many, inner);
+    return { node, x: root.x + rx * cos(angle), y: root.y + ry * sin(angle) };
   });
-  if (!clear) {
-    const targets = placed.slice(1).map((point) => ({
-      x: point.x,
-      y: point.y,
-      radius: point.radius,
-    }));
-    // Compact stages keep a 12px delegate radius floor and clear the pulsing voice ring.
-    for (const factor of [1, 0.9, 0.8, 0.7, 0.6]) {
-      const packed = [placed[0]];
-      let fits = true;
-      for (let index = 1; index < placed.length; index++) {
-        const point = placed[index];
-        const target = targets[index - 1];
-        const radius = Math.max(12, target.radius * factor);
-        let bestX = 0;
-        let bestY = 0;
-        let bestDistance = Infinity;
-        for (let y = top + radius; y <= bottom - radius; y += 10) {
-          for (let x = left + radius; x <= right - radius; x += 10) {
-            if (Math.hypot(x - cx, y - cy) < rootRadius + 32 + radius)
-              continue;
+  function inside(p: Point) {
+    const f = footprintOf(p);
+    return (
+      p.x >= left + f && p.x <= right - f && p.y >= top + f && p.y <= bottom - f
+    );
+  }
+  if (!inside(root)) return { placed: [], unplaced: list };
+  function rings(factor: number) {
+    const owned: Body = { kind: 'delegate', radius: 24 * factor };
+    const placed: Point[] = [
+      root,
+      ...anchors.map((a) => ({
+        ...a,
+        kind: 'delegate' as const,
+        radius: 29 * factor,
+      })),
+    ];
+    const ext = placed.map((p, i) => {
+      const count = children(p.node).length;
+      return i && count
+        ? (ringPlan(p, owned, count).at(-1) ?? 0) + footprintOf(owned)
+        : 0;
+    });
+    for (let pass = 0; pass < 40; pass++) {
+      let moved = false;
+      for (let i = 1; i < placed.length; i++) {
+        const p = placed[i];
+        for (let j = 0; j < placed.length; j++) {
+          if (i === j) continue;
+          const q = placed[j],
+            need =
+              minDistance(p, q) +
+              (j === 0 ? ext[i] * 0.55 : (ext[i] + ext[j]) * 0.5);
+          const dx = p.x - q.x,
+            dy = p.y - q.y,
+            d = hypot(dx, dy);
+          if (d >= need) continue;
+          const push = (need - d) * (j === 0 ? 1 : 0.5);
+          p.x += (d ? dx / d : cos(i)) * push;
+          p.y += (d ? dy / d : sin(i)) * push;
+          moved = true;
+        }
+        const pad = footprintOf(p) + ext[i] * 0.4;
+        p.x = clamp(p.x, left + pad, right - pad);
+        p.y = clamp(p.y, top + pad, bottom - pad);
+      }
+      if (!moved) break;
+    }
+    // The growing queue includes every level of ownership.
+    for (let i = 1; i < placed.length; i++) {
+      const owner = placed[i],
+        siblings = children(owner.node);
+      const radii = ringPlan(owner, owned, siblings.length);
+      const dir = atan2(owner.y - root.y, owner.x - root.x);
+      for (const node of siblings) {
+        const p: Point = { node, ...owned, owner, x: 0, y: 0 };
+        search: for (const r of radii) {
+          for (let step = 0; step < 72; step++) {
+            const angle = angleAt(dir, step, 72);
+            p.x = owner.x + r * cos(angle);
+            p.y = owner.y + r * sin(angle);
             if (
-              packed
-                .slice(1)
-                .some(
-                  (other) =>
-                    Math.hypot(x - other.x, y - other.y) <
-                    radius + other.radius + 4,
-                )
-            )
-              continue;
-            const distance = (x - target.x) ** 2 + (y - target.y) ** 2;
-            if (distance < bestDistance) {
-              bestDistance = distance;
-              bestX = x;
-              bestY = y;
+              inside(p) &&
+              placed.every(
+                (o) => hypot(p.x - o.x, p.y - o.y) >= minDistance(p, o),
+              )
+            ) {
+              p.orbitRadius = r;
+              break search;
             }
           }
         }
-        if (bestDistance === Infinity) {
-          fits = false;
-          break;
-        }
-        packed.push({
-          ...point,
-          x: bestX,
-          y: bestY,
-          radius,
-          scale: (point.scale * radius) / target.radius,
-        });
-      }
-      if (fits) {
-        placed.splice(1, placed.length - 1, ...packed.slice(1));
-        break;
+        if (!p.orbitRadius) return null;
+        placed.push(p);
       }
     }
-  }
-  // Pack child-owned cores only after their owner has its final position.
-  if (rect) {
-    const pending = placed.filter((point) => point.node.kind === 'child');
-    for (let childIndex = 0; childIndex < pending.length; childIndex++) {
-      const owner = pending[childIndex];
-      const owned = visible.filter((node) => {
-        if (owningChild(node) !== owner.node.id) return false;
-        return true;
-      });
-      owned.forEach((node, index) => {
-        const kind: SceneNode['kind'] = 'delegate';
-        const radius = 29;
-        const angle = -Math.PI / 2 + (index * Math.PI * 2) / owned.length;
-        let best: { x: number; y: number; score: number } | null = null;
-        for (let step = 0; step < 32; step++) {
-          const candidateAngle = angle + (step * Math.PI * 2) / 32;
-          const x = owner.x + CHILD_ORBIT_RADIUS * Math.cos(candidateAngle);
-          const y = owner.y + CHILD_ORBIT_RADIUS * Math.sin(candidateAngle);
-          const outside =
-            Math.max(0, left + radius - x, x + radius - right) +
-            Math.max(0, top + radius - y, y + radius - bottom);
-          const overlap = placed.reduce((total, other) => {
-            if (other === owner) return total;
-            return (
-              total +
-              Math.max(
-                0,
-                radius +
-                  other.radius +
-                  8 -
-                  Math.hypot(x - other.x, y - other.y),
-              )
-            );
-          }, 0);
-          const score = outside * 100 + overlap * 10 + step;
-          if (!best || score < best.score) best = { x, y, score };
-          if (outside === 0 && overlap === 0) break;
-        }
-        if (!best) return;
-        const point = {
-          node,
-          x: clamp(best.x, left + radius, right - radius),
-          y: clamp(best.y, top + radius, bottom - radius),
-          radius,
-          scale: 1,
-          kind,
-        };
-        placed.push(point);
-        if (node.kind === 'child') pending.push(point);
-      });
+    for (let i = 0; i < placed.length; i++) {
+      const p = placed[i];
+      p.x = round(p.x);
+      p.y = round(p.y);
+      if (
+        !inside(p) ||
+        (i && reserve && distanceSquared(p.x, p.y, reserve) < exclusion(p) ** 2)
+      )
+        return null;
+      for (let j = 0; j < i; j++) {
+        const q = placed[j];
+        if (hypot(p.x - q.x, p.y - q.y) < minDistance(p, q) - 0.5) return null;
+      }
     }
+    return placed;
   }
-  const dense = placed.length > 12;
-  let ordinaryLabels = 0;
-  const used: SceneRect[] = [];
-  const labeled = placed.map((point) => {
-    const parent = point.node.parentId
-      ? byId.get(point.node.parentId)
-      : undefined;
-    const label =
-      !rect && point.node.kind === 'child'
-        ? `${providerName(parent?.providerId ?? null)} · ${point.node.label}`
-        : point.node.label;
-    return { ...point, label };
+  for (const factor of factors) {
+    const placed = rings(factor);
+    if (placed) return { placed, unplaced: [] };
+  }
+
+  const clusters = anchors.map((a) => {
+    const subtree = [a.node];
+    for (const node of subtree) subtree.push(...children(node));
+    return { ...a, size: subtree.length, best: Math.min(...subtree.map(rank)) };
   });
-  const labelRects: (SceneRect | null)[] = placed.map(() => null);
-  const labelPriority = (point: (typeof placed)[number]): number =>
-    point.kind === 'root'
+  function pack(factor: number, skip: boolean) {
+    const placed = [root],
+      unplaced: CommandWorkNode[] = [];
+    function near(
+      p: Point,
+      ax: number,
+      ay: number,
+      dir: number,
+      start: number,
+    ) {
+      const f = footprintOf(p),
+        clearance = exclusion(p) ** 2;
+      const distances = placed.map((o) => minDistance(p, o) ** 2);
+      const reach = hypot(
+        max(ax - left, right - ax),
+        max(ay - top, bottom - ay),
+      );
+      for (let rho = start; rho <= reach; rho += 3) {
+        const count = max(1, ceil((2 * PI * rho) / 3));
+        shell: for (let s = 0; s < count; s++) {
+          const angle = angleAt(dir, s, count),
+            x = round(ax + rho * cos(angle)),
+            y = round(ay + rho * sin(angle));
+          if (x < left + f || x > right - f || y < top + f || y > bottom - f)
+            continue;
+          if (reserve && distanceSquared(x, y, reserve) < clearance) continue;
+          for (let i = 0; i < placed.length; i++) {
+            const dx = x - placed[i].x,
+              dy = y - placed[i].y;
+            if (dx * dx + dy * dy < distances[i]) continue shell;
+          }
+          p.x = x;
+          p.y = y;
+          placed.push(p);
+          return true;
+        }
+      }
+      return false;
+    }
+    function lose(node: CommandWorkNode) {
+      unplaced.push(node);
+      children(node).forEach(lose);
+    }
+    clusters.sort(
+      (a, b) =>
+        (skip
+          ? a.best - b.best || b.size - a.size
+          : b.size - a.size || a.best - b.best) ||
+        (a.node.id < b.node.id ? -1 : 1),
+    );
+    for (const { node, x, y } of clusters) {
+      const p: Point = { node, kind: 'delegate', radius: 29 * factor, x, y };
+      if (!near(p, x, y, atan2(y - root.y, x - root.x), 0)) {
+        if (!skip) return null;
+        lose(node);
+        continue;
+      }
+      const queue = [p];
+      for (const owner of queue) {
+        const parent = owner.owner ?? root;
+        const dir = atan2(owner.y - parent.y, owner.x - parent.x);
+        for (const child of children(owner.node)) {
+          const q: Point = {
+            node: child,
+            kind: 'delegate',
+            radius: 24 * factor,
+            owner,
+            x: 0,
+            y: 0,
+          };
+          if (near(q, owner.x, owner.y, dir, minDistance(q, owner)))
+            queue.push(q);
+          else if (skip) lose(child);
+          else return null;
+        }
+      }
+    }
+    return { placed, unplaced };
+  }
+  for (const factor of factors) {
+    const packed = pack(factor, false);
+    if (packed) return packed;
+  }
+  return pack(0.5, true) ?? { placed: [], unplaced: list };
+}
+
+function findPlate(
+  p: Point,
+  width: number,
+  height: number,
+  rect: SceneRect,
+  placed: Point[],
+  used: SceneRect[],
+) {
+  const gap = exclusion(p) + 2;
+  const bases = [
+    [p.x - width / 2, p.y + gap],
+    [p.x + gap, p.y - height / 2],
+    [p.x - gap - width, p.y - height / 2],
+    [p.x - width / 2, p.y - gap - height],
+  ];
+  const reserve = p.kind === 'root' ? rootReserve(rect) : null;
+  if (reserve && width <= reserve.width && height <= reserve.height) {
+    bases[0] = [
+      p.x - width / 2,
+      reserve.y > p.y ? reserve.y : reserve.y + reserve.height - height,
+    ];
+  }
+  for (const radius of [0, 18, 36, 54, 72, 96, 120]) {
+    for (const [bx, by] of bases) {
+      for (let step = 0; step < (radius ? 12 : 1); step++) {
+        const angle = (step * PI) / 6;
+        const x = round(bx + cos(angle) * radius),
+          y = round(by + sin(angle) * radius);
+        if (
+          x < rect.x + 4 ||
+          y < rect.y + 4 ||
+          x + width > rect.x + rect.width - 4 ||
+          y + height > rect.y + rect.height - 4
+        )
+          continue;
+        if (
+          used.some(
+            (r) =>
+              x < r.x + r.width + 12 &&
+              x + width + 12 > r.x &&
+              y < r.y + r.height + 12 &&
+              y + height + 12 > r.y,
+          )
+        )
+          continue;
+        const candidate = { x, y, width, height };
+        if (
+          placed.every(
+            (o) => distanceSquared(o.x, o.y, candidate) >= exclusion(o) ** 2,
+          )
+        )
+          return candidate;
+      }
+    }
+  }
+  return null;
+}
+
+/** Stable geometry and measured labels. Call only when projection or viewport changes. */
+export function layoutScene(
+  projection: ProjectionResult,
+  viewport: SceneViewport,
+  measure: MeasureSceneLabel,
+  selectedId: string | null = null,
+  pinnedId: string | null = null,
+): SceneLayout {
+  const { admitted, excluded } = admit(projection.nodes, selectedId);
+  const rect = viewport.sceneRect ?? { x: 0, y: 0, ...viewport };
+  const { placed, unplaced } = admitted.length
+    ? solve(admitted, rect)
+    : { placed: [], unplaced: [] };
+  const byId = new Map(admitted.map((n) => [n.id, n]));
+  const hidden = [...excluded, ...unplaced];
+  const overflowCompleted = hidden.filter(
+    (n) => n.state === 'completed',
+  ).length;
+  const overflowOther = hidden.length - overflowCompleted;
+  const priority = (p: Point) =>
+    p.kind === 'root'
       ? 0
-      : point.node.id === selectedId
+      : p.node.id === selectedId || p.node.id === pinnedId
         ? 1
-        : point.node.state === 'awaiting input'
+        : p.node.state === 'awaiting input'
           ? 2
-          : point.node.state === 'failed'
-            ? 3
-            : 4;
-  const placementOrder = placed
+          : 3 + rank(p.node);
+  const order = placed
     .map((point, index) => ({ point, index }))
     .sort(
-      (a, b) =>
-        labelPriority(a.point) - labelPriority(b.point) || a.index - b.index,
+      ({ point: a }, { point: b }) =>
+        priority(a) - priority(b) ||
+        (priority(a) >= 4
+          ? (b.node.updatedAt ?? b.node.startedAt ?? 0) -
+            (a.node.updatedAt ?? a.node.startedAt ?? 0)
+          : 0),
     );
-  for (const { point, index } of placementOrder) {
-    const label = labeled[index].label;
-    const must =
-      point.kind === 'root' ||
-      point.node.id === selectedId ||
-      point.node.state === 'failed' ||
-      point.node.state === 'awaiting input';
-    const allowed = !dense || must || ordinaryLabels++ < 5;
-    const size = measure(point.node.id, label);
-    if (allowed) {
-      const gap = point.kind === 'root' ? 36 : 24;
-      const ownGap = rect ? (point.kind === 'root' ? 32 : 8) : gap;
-      const below = [point.x - size.width / 2, point.y + point.radius + ownGap];
-      const above = [
-        point.x - size.width / 2,
-        point.y - point.radius - size.height - gap,
-      ];
-      const rightSide = [
-        point.x + point.radius + gap,
-        point.y - size.height / 2,
-      ];
-      const leftSide = [
-        point.x - point.radius - size.width - gap,
-        point.y - size.height / 2,
-      ];
-      const candidates = rect
-        ? [below, rightSide, leftSide, above]
-        : [below, above, rightSide, leftSide];
-      // Search near the sphere in fixed rings. The old viewport grid could
-      // attach the root plate to an unrelated, distant corner.
-      for (const radius of [18, 36, 54, 72, 96, 120, 144]) {
-        if (candidates.length >= SCENE_LABEL_CANDIDATE_LIMIT) break;
-        for (let step = 0; step < 16; step++) {
-          const angle = (step * Math.PI * 2) / 16;
-          const dx = Math.cos(angle) * radius;
-          const dy = Math.sin(angle) * radius;
-          for (const [baseX, baseY] of candidates.slice(0, 4)) {
-            candidates.push([baseX + dx, baseY + dy]);
-          }
-        }
-      }
-      if (!rect)
-        candidates.sort((a, b) => {
-          const da =
-            (a[0] + size.width / 2 - point.x) ** 2 +
-            (a[1] + size.height / 2 - point.y) ** 2;
-          const db =
-            (b[0] + size.width / 2 - point.x) ** 2 +
-            (b[1] + size.height / 2 - point.y) ** 2;
-          return da - db || a[0] - b[0] || a[1] - b[1];
-        });
-      for (const [x0, y0] of candidates) {
-        const x = clamp(x0, left, Math.max(left, right - size.width));
-        const y = clamp(y0, top, Math.max(top, bottom - size.height));
-        if (rect && (Math.abs(x - x0) > 1 || Math.abs(y - y0) > 1)) continue;
-        const candidateRect = { x, y, width: size.width, height: size.height };
-        const overlapsLabel = used.some(
-          (other) =>
-            x < other.x + other.width + (rect ? 12 : 6) &&
-            x + size.width + (rect ? 12 : 6) > other.x &&
-            y < other.y + other.height + (rect ? 12 : 6) &&
-            y + size.height + (rect ? 12 : 6) > other.y,
-        );
-        const overlapsOwnSphere =
-          y < point.y + point.radius + ownGap &&
-          y + size.height > point.y - point.radius - ownGap &&
-          x < point.x + point.radius + ownGap &&
-          x + size.width > point.x - point.radius - ownGap;
-        const overlapsSphere = placed.some((other) => {
-          if (rect && other === point) return false;
-          const exclusion = other.radius + (other.kind === 'root' ? 32 : 12);
-          const dx = Math.max(x - other.x, 0, other.x - x - size.width);
-          const dy = Math.max(y - other.y, 0, other.y - y - size.height);
-          return dx * dx + dy * dy < exclusion * exclusion;
-        });
-        if (
-          !overlapsLabel &&
-          !overlapsSphere &&
-          (!rect || !overlapsOwnSphere)
-        ) {
-          labelRects[index] = candidateRect;
-          used.push(candidateRect);
-          break;
-        }
-      }
-      if (point.kind === 'root' && !labelRects[index]) {
-        const x = clamp(
-          point.x - size.width / 2,
-          left,
-          Math.max(left, right - size.width),
-        );
-        const y = clamp(
-          point.y + point.radius + ownGap,
-          top,
-          Math.max(top, bottom - size.height),
-        );
-        const rect = { x, y, width: size.width, height: size.height };
-        labelRects[index] = rect;
-        used.push(rect);
-      }
+  const used: SceneRect[] = [];
+  const nodes: SceneNode[] = [];
+  let ordinary = 0;
+  for (const { point, index } of order) {
+    const { node, x, y, radius, kind } = point;
+    const parent = node.parentId ? byId.get(node.parentId) : undefined;
+    const label =
+      !viewport.sceneRect && node.kind === 'child'
+        ? `${providerName(parent?.providerId ?? null)} · ${node.label}`
+        : node.label;
+    const size = measure(node.id, label);
+    const must = priority(point) < 4;
+    let labelRect =
+      must || ordinary < 12
+        ? findPlate(
+            point,
+            ceil(size.width),
+            ceil(size.height),
+            rect,
+            placed,
+            used,
+          )
+        : null;
+    let compact = false;
+    if (!labelRect && must) {
+      labelRect = findPlate(point, 44, 44, rect, placed, used);
+      compact = !!labelRect;
     }
+    if (labelRect) {
+      used.push(labelRect);
+      if (!must) ordinary++;
+    }
+    nodes[index] = {
+      node,
+      x,
+      y,
+      radius,
+      kind,
+      scale: kind === 'root' ? 1 : radius / 29,
+      label,
+      labelRect,
+      compact,
+    };
   }
-  const nodes: SceneNode[] = labeled.map((point, index) => ({
-    ...point,
-    labelRect: labelRects[index],
-  }));
-  const placedById = new Map(nodes.map((point) => [point.node.id, point]));
-  const tethers: SceneTether[] = rect
-    ? nodes.flatMap((point) => {
-        const ownerId = owningChild(point.node);
-        const owner = ownerId ? placedById.get(ownerId) : undefined;
-        return owner && point.node.parentId === owner.node.id
-          ? [
-              {
-                fromId: point.node.id,
-                toId: owner.node.id,
-                fromX: point.x,
-                fromY: point.y,
-                toX: owner.x,
-                toY: owner.y,
-              },
-            ]
-          : [];
-      })
-    : [];
+
+  const tethers: SceneTether[] = [];
+  const orbits = new Set<string>();
+  for (const { node, x, y, owner, orbitRadius } of placed) {
+    if (!owner) continue;
+    const key = owner.node.id + ':' + orbitRadius;
+    tethers.push({
+      fromId: node.id,
+      toId: owner.node.id,
+      fromX: x,
+      fromY: y,
+      toX: owner.x,
+      toY: owner.y,
+      ...(orbitRadius && !orbits.has(key) ? { orbitRadius } : {}),
+    });
+    orbits.add(key);
+  }
   return {
     nodes,
-    orbitCount: orbitNodes.length,
-    ...(rect ? { tethers } : {}),
+    tethers,
+    orbitCount: placed.filter((p) => !p.owner && p.kind === 'delegate').length,
+    unplaced: unplaced.map((n) => n.id),
     overflowCompleted,
     overflowOther,
     overflowChip:

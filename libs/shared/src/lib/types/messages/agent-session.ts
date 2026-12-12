@@ -92,3 +92,52 @@ export const agentSessionStartupUpdateSchema = z.discriminatedUnion('kind', [
 ]);
 
 export type AgentSessionStartupUpdate = z.infer<typeof agentSessionStartupUpdateSchema>;
+
+/**
+ * Why the renderer kept a finished child's tab open when asked to close it
+ * (`agentSession:closeTabs`). The close never loses data: a tab with unsent
+ * input, a live turn, queued follow-ups or background work stays open.
+ */
+export const CHILD_TAB_CLOSE_SKIP_REASONS = [
+  'live-turn',
+  'unsent-input',
+  'queued-message',
+  'background-work',
+  'permission-prompt',
+  'command-center',
+  'session-mismatch',
+  'other-status',
+  'close-rejected',
+  'close-error',
+  'invalid-request',
+] as const;
+
+export type ChildTabCloseSkipReason =
+  (typeof CHILD_TAB_CLOSE_SKIP_REASONS)[number];
+
+/** One tab of an `agentSession:closeTabs` request. */
+export interface AgentSessionCloseTabTarget {
+  /** The child's tab id (its child session id). */
+  readonly tabId: string;
+  /** The child's SDK session id, when known; a tab bound to another id is kept. */
+  readonly sessionId: string | null;
+}
+
+/**
+ * Backend → Frontend: close the renderer tabs of finished child sessions that
+ * `ptah_session_clear_finished` cleared with `closeTabs: true`. The renderer
+ * answers with the `session:childTabsCloseResult` RPC, one result per tab.
+ */
+export interface AgentSessionCloseTabsPayload {
+  readonly requestId: string;
+  readonly tabs: readonly AgentSessionCloseTabTarget[];
+}
+
+/** Per-tab outcome of a close request. `not-open`: this renderer has no such tab. */
+export type ChildTabCloseResult =
+  | { readonly tabId: string; readonly outcome: 'closed' | 'not-open' }
+  | {
+      readonly tabId: string;
+      readonly outcome: 'skipped';
+      readonly reason: ChildTabCloseSkipReason;
+    };

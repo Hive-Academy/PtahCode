@@ -1,3 +1,8 @@
+import {
+  createExecutionChatMessage,
+  createExecutionNode,
+  type ExecutionChatMessage,
+} from '@ptah-extension/shared';
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import {
@@ -5,10 +10,15 @@ import {
   TabManagerService,
   type TerminalTurnPulse,
 } from '@ptah-extension/chat-state';
-import { ClaudeRpcService, ThemeService, WallClockService } from '@ptah-extension/core';
+import {
+  ClaudeRpcService,
+  ThemeService,
+  WallClockService,
+} from '@ptah-extension/core';
 import { ChatStore } from '@ptah-extension/chat';
 import { CommandCenterStore } from '../model/command-center.store';
 import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
+import { replyExcerpt } from '../voice/spoken-text';
 import {
   CommandCenterPageController,
   liveDurationAnchor,
@@ -32,6 +42,7 @@ describe('CommandCenterPageController', () => {
       id: string;
       status: string;
       claudeSessionId?: string;
+      messages?: Pick<ExecutionChatMessage, 'timestamp'>[];
       hasLiveSession?: boolean;
       lastTerminalReason?: 'completed' | 'api_error' | 'aborted_streaming';
     }[]
@@ -815,10 +826,83 @@ describe('CommandCenterPageController', () => {
     expect(page.store.caption()?.text).toBe('New reply');
   });
 
+  it.each([
+    ['reply', 'session', true],
+    [undefined, 'session', false],
+    ['unknown', 'session', false],
+    ['other-reply', 'session', false],
+    ['reply', 'rebound', false],
+  ] as const)(
+    'delivers one boundary and caption for id %s and tab session %s',
+    (finalAssistantMessageId, claudeSessionId, full) => {
+      const spoken = 'اكتمل التحديث.';
+      const written = 'English and Arabic '.repeat(18) + 'ومفيش حاجة منعتني';
+      const text = `<!-- spoken: ${spoken} -->\n\n${written}`;
+      const recap = written.slice(0, 280);
+      const caption = jest.spyOn(page.voice, 'showReplyCaption');
+      const message = (id: string, content: string) =>
+        createExecutionChatMessage({
+          id,
+          role: 'assistant',
+          streamingState: createExecutionNode({
+            id,
+            type: 'message',
+            children: [
+              createExecutionNode({ id: id + '-text', type: 'text', content }),
+            ],
+          }),
+        });
+      tabs.set([
+        {
+          id: 'root-tab',
+          status: 'loaded',
+          claudeSessionId,
+          messages: [message('reply', text), message('newer', 'Later turn')],
+        },
+        {
+          id: 'other',
+          status: 'loaded',
+          claudeSessionId: 'session',
+          messages: [message('other-reply', 'Other tab')],
+        },
+      ]);
+      const boundary = jest
+        .spyOn(page.voice, 'onTurnBoundary')
+        .mockImplementation();
+      page.store.setSession('root-tab', 'session', '/workspace');
+      page.voice['options'].onVoiceSend?.(1);
+      TestBed.tick();
+      const pulse: TerminalTurnPulse = {
+        seq: 1,
+        tabId: 'root-tab',
+        sessionId: 'session',
+        workspacePath: '/workspace',
+        revision: 1,
+        phase: 'idle',
+        terminalReason: 'completed',
+        lastAssistantMessage: recap,
+        finalAssistantMessageId,
+        classification: 'success',
+        title: 'Command Center',
+        occurredAt: Date.now(),
+      };
+      lastTerminalPulseByTab.set(new Map([['root-tab', pulse]]));
+      TestBed.tick();
+      lastTerminalPulseByTab.set(new Map([['root-tab', { ...pulse }]]));
+      TestBed.tick();
+      expect(boundary).toHaveBeenCalledTimes(1);
+      expect(boundary).toHaveBeenCalledWith(full ? text : recap, 1);
+      expect(caption).toHaveBeenCalledTimes(1);
+      expect(page.store.caption()?.text).toBe(
+        full ? spoken : replyExcerpt(recap),
+      );
+    },
+  );
+
   it('arms a typed send during voice and delivers its pulse boundary once', async () => {
     page.store.setSession('root-tab', 'session', '/workspace');
     page.voice['active'] = true;
-    page.voice['speak'] = jest.fn();
+    page.voice['enqueueSpoken'] = jest.fn();
     const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
     expect(await page.sendCommand('Summarize')).toBe(true);
     const pulse: TerminalTurnPulse = {
@@ -844,8 +928,10 @@ describe('CommandCenterPageController', () => {
 
   it('abandons a failed pulse so the next typed reply uses its own token', async () => {
     page.store.setSession('root-tab', 'session', '/workspace');
+    const abandon = jest.spyOn(page.voice, 'abandonTurn');
+    const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
     page.voice['active'] = true;
-    page.voice['speak'] = jest.fn();
+    page.voice['enqueueSpoken'] = jest.fn();
     page.voice['awaitingBoundary'] = true;
     page.voice['awaitingTurnToken'] = 1;
     page.voice['nextTurnToken'] = 1;
@@ -871,6 +957,8 @@ describe('CommandCenterPageController', () => {
       new Map([['root-tab', pulse(1, 'error', null)]]),
     );
     TestBed.tick();
+    expect(abandon).toHaveBeenCalledTimes(1);
+    expect(boundary).not.toHaveBeenCalled();
     expect(page['armedTurns']).toHaveLength(0);
     expect(await page.sendCommand('Next turn')).toBe(true);
     lastTerminalPulseByTab.set(
@@ -911,7 +999,7 @@ describe('CommandCenterPageController', () => {
   it('settles voice pulse 5 before typed pulse 6 with separate turn tokens', async () => {
     page.store.setSession('root-tab', 'session', '/workspace');
     page.voice['active'] = true;
-    page.voice['speak'] = jest.fn();
+    page.voice['enqueueSpoken'] = jest.fn();
     const boundary = jest.spyOn(page.voice, 'onTurnBoundary');
     const pulse = (seq: number, text: string): TerminalTurnPulse => ({
       seq,
@@ -1053,8 +1141,6 @@ describe('CommandCenterPageController', () => {
     });
   });
 
-
-
   it('keeps the pre-send sequence when a pulse arrives before send resolves', async () => {
     page.store.setSession('root-tab', 'session', '/workspace');
     page.voice['active'] = true;
@@ -1153,6 +1239,7 @@ describe('CommandCenterPageController', () => {
   ] as const)(
     'classifies %s pulse as %s for voice',
     (terminalReason, outcome) => {
+      const caption = jest.spyOn(page.voice, 'showReplyCaption');
       page.store.setSession('root-tab', 'session', '/workspace');
       const abandon = jest
         .spyOn(page.voice, 'abandonTurn')
@@ -1172,7 +1259,7 @@ describe('CommandCenterPageController', () => {
               phase: 'idle',
               terminalReason,
               classification: 'error',
-              lastAssistantMessage: null,
+              lastAssistantMessage: 'Partial reply.',
               title: 'Command Center',
               occurredAt: Date.now(),
             },
@@ -1181,6 +1268,7 @@ describe('CommandCenterPageController', () => {
       );
       TestBed.tick();
       expect(abandon).toHaveBeenCalledWith(1, outcome);
+      expect(caption).not.toHaveBeenCalled();
     },
   );
 
@@ -1218,7 +1306,10 @@ describe('CommandCenterPageController', () => {
     });
     afterEach(() => {
       expect(coordinator.stop).not.toHaveBeenCalled();
-      expect(rpc.call).not.toHaveBeenCalledWith('chat:abort', expect.anything());
+      expect(rpc.call).not.toHaveBeenCalledWith(
+        'chat:abort',
+        expect.anything(),
+      );
     });
 
     it('returns empty for a blank draft and sends nothing', async () => {
@@ -1261,15 +1352,13 @@ describe('CommandCenterPageController', () => {
       const answer = jest
         .spyOn(page, 'answerOrdinaryQuestion')
         .mockReturnValue(false);
-      jest
-        .spyOn(page, 'shownInput')
-        .mockReturnValue({
-          id: 'question-1',
-          kind: 'question',
-          title: 'Branch',
-          description: 'Which branch?',
-          prompt: 'Which branch?',
-        } as ReturnType<typeof page.shownInput>);
+      jest.spyOn(page, 'shownInput').mockReturnValue({
+        id: 'question-1',
+        kind: 'question',
+        title: 'Branch',
+        description: 'Which branch?',
+        prompt: 'Which branch?',
+      } as ReturnType<typeof page.shownInput>);
       expect(await page.submitDraft('main', 'text')).toBe('refused');
       expect(answer).toHaveBeenCalledTimes(1);
       expect(page.store.sendError()).toBe('question');
@@ -1372,11 +1461,19 @@ describe('CommandCenterPageController', () => {
         { kind: 'root' as const, state: 'running' as const },
         { kind: 'agent' as const, state: 'running' as const, startedAt: 7_000 },
         { kind: 'agent' as const, state: 'running' as const, startedAt: 5_000 },
-        { kind: 'agent' as const, state: 'completed' as const, startedAt: 1_000 },
+        {
+          kind: 'agent' as const,
+          state: 'completed' as const,
+          startedAt: 1_000,
+        },
       ];
       expect(liveDurationAnchor({}, nodes, 10_000)).toBe(5_000);
       expect(
-        liveDurationAnchor({ messages: [{ timestamp: 99_000 }] }, nodes, 10_000),
+        liveDurationAnchor(
+          { messages: [{ timestamp: 99_000 }] },
+          nodes,
+          10_000,
+        ),
       ).toBe(5_000);
     });
 
@@ -1404,7 +1501,9 @@ describe('CommandCenterPageController', () => {
       setTabs([{ ...tab, status: 'streaming' }]);
       page.store.setSession('root-tab', 'a', '/workspace');
       TestBed.tick();
-      setTabs([{ ...tab, status: 'loaded', sessionStats: { durationMs: 5_500 } }]);
+      setTabs([
+        { ...tab, status: 'loaded', sessionStats: { durationMs: 5_500 } },
+      ]);
       TestBed.tick();
       clockNow.set(60_000);
       expect(page.liveDurationMs()).toBe(5_500);
@@ -1431,13 +1530,27 @@ describe('CommandCenterPageController', () => {
 
     it('shows each selected session its own value across a switch and back', () => {
       clockNow.set(10_000);
-      const a = { id: 'tab-a', claudeSessionId: 'a', messages: [{ timestamp: 4_000 }] };
-      const b = { id: 'tab-b', claudeSessionId: 'b', messages: [{ timestamp: 9_000 }] };
-      setTabs([{ ...a, status: 'streaming' }, { ...b, status: 'streaming' }]);
+      const a = {
+        id: 'tab-a',
+        claudeSessionId: 'a',
+        messages: [{ timestamp: 4_000 }],
+      };
+      const b = {
+        id: 'tab-b',
+        claudeSessionId: 'b',
+        messages: [{ timestamp: 9_000 }],
+      };
+      setTabs([
+        { ...a, status: 'streaming' },
+        { ...b, status: 'streaming' },
+      ]);
       page.store.setSession('tab-a', 'a', '/workspace');
       TestBed.tick();
       clockNow.set(11_000);
-      setTabs([{ ...a, status: 'loaded' }, { ...b, status: 'streaming' }]);
+      setTabs([
+        { ...a, status: 'loaded' },
+        { ...b, status: 'streaming' },
+      ]);
       TestBed.tick();
       expect(page.liveDurationMs()).toBe(7_000);
       page.store.setSession('tab-b', 'b', '/workspace');

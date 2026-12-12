@@ -77,7 +77,7 @@ function createStore(signal: OpenSignal): FakeStore {
     clearRemovedWorktree: jest.fn(() => new Map<string, string[]>()),
     listWorkspace: jest.fn(() => new Map<string, StoredOrganization>()),
     listTaskLinks: jest.fn(() => []),
-    upsertOrganization: jest.fn(),
+    upsertOrganization: jest.fn(() => true),
     linkTask: jest.fn(),
     unlinkTask: jest.fn(() => true),
     addPrLink: jest.fn(),
@@ -151,6 +151,7 @@ function storedOrganization(
     parentSessionId: null,
     forkOfSessionId: null,
     startedBy: 'user',
+    origin: 'chat',
     updatedAt: 1000,
     tasks: [],
     prLinks: [],
@@ -529,6 +530,10 @@ describe('SessionOrganizationService', () => {
 
     it.each<[string, (s: SessionOrganizationService) => Promise<unknown>]>([
       ['no field', (s) => s.setOrganization({ sessionId: SESSION })],
+    [
+      'invalid origin',
+      (s) => s.setOrganization({ sessionId: SESSION, origin: 'other' as never }),
+    ],
       [
         'unknown priority',
         (s) =>
@@ -771,6 +776,7 @@ describe('SessionOrganizationService', () => {
           parentSessionId: null,
           forkOfSessionId: null,
           startedBy: 'user',
+          origin: 'chat',
           tasks: [
             {
               taskId: 'T',
@@ -802,6 +808,7 @@ describe('SessionOrganizationService', () => {
           status: 'active',
           pinned: false,
           startedBy: 'user',
+          origin: 'chat',
           childCount: 0,
           updatedAt: null,
         },
@@ -1151,6 +1158,7 @@ describe('toSessionOrganizationSummary task links', () => {
     parentSessionId: null,
     forkOfSessionId: null,
     startedBy: 'user',
+    origin: 'chat',
     updatedAt: 1,
     tasks: [
       { taskId: 'TASK_WT', role: 'primary', source: 'user', createdAt: 1, autoRule: null, autoEvidence: null },

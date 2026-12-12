@@ -18,6 +18,8 @@
 }
 
 .plate-title {
+  /* 144px fits the 12px icon, 24px fallback tile, two gaps and 104px label. */
+  gap: 2px;
   width: 100%;
   justify-content: center;
   line-height: 1.2;
@@ -58,7 +60,9 @@
 }
 
 .plate-root {
-  min-width: 140px;
+  width: 196px;
+  height: 64px;
+  padding-block: 0;
   border-top-color: var(--ptah-gold);
   border-right-color: var(--ptah-gold);
   border-bottom-color: var(--ptah-gold);
@@ -85,4 +89,45 @@
   border-top-color: #777a91;
   border-right-color: #777a91;
   border-bottom-color: #777a91;
+}
+
+.plate-label {
+  max-width: 104px;
+  font: 600 12px system-ui, sans-serif;
+  white-space: nowrap;
+}
+
+.plate-chip {
+  flex: none;
+  box-sizing: border-box;
+  max-width: 72px;
+  overflow: hidden;
+  padding: 0 3px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  font: 500 10px ui-monospace, monospace;
+}
+
+.plate-voice {
+  font-family: system-ui, sans-serif;
+}
+
+.plate-compact {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  padding: 0;
+}
+
+.plate-compact .plate-title,
+.plate-compact .plate-role,
+.plate-compact .plate-context > :not(lucide-angular),
+.plate-compact .plate-meta > :not(.plate-state),
+.plate-compact .plate-state > span {
+  display: none;
+}
+
+.plate-compact lucide-angular {
+  width: 16px;
+  height: 16px;
 }

@@ -133,6 +133,15 @@ describe('chat-rpc.schema', () => {
       );
     },
   );
+  it.each([ChatStartParamsSchema, ChatContinueParamsSchema, ChatResumeParamsSchema])(
+    'accepts only the command-center session role',
+    (schema) => {
+      const base = { tabId: VALID_TAB_UUID, sessionId: VALID_SESSION_UUID };
+      expect(schema.parse({ ...base, sessionRole: 'command-center' }).sessionRole).toBe('command-center');
+      expect(schema.safeParse({ ...base, sessionRole: 'admin' }).success).toBe(false);
+    },
+  );
+
   describe('ChatStartParamsSchema', () => {
     it('bounds options.systemPrompt and preserves other options', () => {
       const prompt = 'x'.repeat(SYSTEM_PROMPT_MAX_LENGTH);
@@ -483,6 +492,7 @@ describe.each([
       'options',
       'surfaceMode',
       'mcpToolProfile',
+      'sessionRole',
       'ptahUiFence',
       'accountSelection',
     ],
@@ -498,6 +508,7 @@ describe.each([
       'sessionId',
       'surfaceMode',
       'mcpToolProfile',
+      'sessionRole',
       'ptahUiFence',
       'accountSelection',
       // Backend-owned follow-up queue (TASK_2026_884).
@@ -524,7 +535,7 @@ describe.each([
       );
     });
 
-    it('declares only the base keys plus ptahUiFence and accountSelection', () => {
+    it('declares the expected session keys', () => {
       expect(Object.keys(schema.shape)).toEqual(expectedKeys);
     });
   },

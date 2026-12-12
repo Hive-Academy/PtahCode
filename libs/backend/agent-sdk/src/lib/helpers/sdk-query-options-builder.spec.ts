@@ -3198,6 +3198,7 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
   }
 
   interface BuiltinBuildInput {
+    sessionRole?: 'command-center';
     phase?: PhaseDispatchV1;
     issue?: jest.Mock;
     settings?: Record<string, unknown>;
@@ -3426,6 +3427,7 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
       sessionConfig: {
         model: 'claude-sonnet-4-5',
         projectPath: input.projectPath ?? PROJECT,
+        ...(input.sessionRole ? { sessionRole: input.sessionRole } : {}),
         tabId: 'tab-fixture',
         ...(styleResources ? { preset: 'enhanced', outputStyleName: 'Example' } : {}),
       } as AISessionConfig,
@@ -3454,6 +3456,34 @@ describe('SdkQueryOptionsBuilder.build — Claude built-in policy (TASK_2026_853
       >,
     };
   }
+
+  it('adds Command Center restrictions and hooks only for the role', async () => {
+    const normal = await buildWith();
+    const role = await buildWith({ sessionRole: 'command-center' });
+    expect(normal.options.disallowedTools).toEqual(DEFAULT_TOOLS);
+    expect(role.toolProfileApplied).toBe(true);
+    expect(role.options.disallowedTools).toEqual(expect.arrayContaining([
+      ...DEFAULT_TOOLS, 'Edit', 'Write', 'NotebookEdit', 'MultiEdit', 'Bash', 'Monitor',
+      'mcp__ptah__ptah_run_check', 'mcp__ptah__ptah_browser_evaluate', 'mcp__ptah__execute_code',
+    ]));
+    for (const tool of ['Read', 'Glob', 'Grep', 'Agent', 'Task', 'Skill', 'SendMessage',
+      'TodoWrite', 'AskUserQuestion', 'WebSearch', 'mcp__ptah__ptah_session_start',
+      'mcp__ptah__ptah_artifact_publish',
+      'mcp__ptah__ptah_agent_spawn', 'mcp__ptah__ptah_grep', 'mcp__ptah__ptah_task_create']) {
+      expect(role.options.disallowedTools).not.toContain(tool);
+    }
+    for (const event of ['PreToolUse', 'UserPromptSubmit'] as const) {
+      expect(role.options.hooks?.[event]).toHaveLength((normal.options.hooks?.[event]?.length ?? 0) + 1);
+    }
+    const merged = await buildWith({
+      sessionRole: 'command-center',
+      phase: phaseFixture(['mcp__firecrawl', 'Edit']),
+    });
+    expect(merged.options.disallowedTools).toEqual(expect.arrayContaining([
+      ...role.options.disallowedTools ?? [], 'mcp__firecrawl',
+    ]));
+    expect(merged.options.disallowedTools?.filter((name) => name === 'Edit')).toHaveLength(1);
+  });
 
   it('denies the six tools and hides the seven terminal skills by default', async () => {
     const built = await buildWith();

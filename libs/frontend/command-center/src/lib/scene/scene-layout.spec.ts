@@ -1,6 +1,12 @@
 import type { CommandWorkNode } from '../model/command-center.store';
 import {
   layoutScene,
+  admit,
+  rootReserve,
+  footprintOf,
+  minDistance,
+  interactionExtentOf,
+  type SceneLayout,
   rootRadiusFor,
   SCENE_LABEL_CANDIDATE_LIMIT,
   type SceneRect,
@@ -23,7 +29,7 @@ const node = (
   id,
   kind: id.startsWith('child:') ? 'child' : 'agent',
   parentId,
-  label: id.split(':')[1],
+  label: id.split(':')[1] ?? id,
   providerId,
   state,
 });
@@ -40,15 +46,18 @@ describe('layoutScene', () => {
     [600, 48],
     [599, 40],
     [360, 40],
-  ])('draws the root medallion at the compact size for %ipx', (width, radius) => {
-    expect(rootRadiusFor(width)).toBe(radius);
-    const result = layoutScene(
-      { nodes: [root, node('cli:a')], edges: [] },
-      { width, height: 600 },
-      measure,
-    );
-    expect(result.nodes[0]).toMatchObject({ kind: 'root', radius });
-  });
+  ])(
+    'draws the root medallion at the compact size for %ipx',
+    (width, radius) => {
+      expect(rootRadiusFor(width)).toBe(radius);
+      const result = layoutScene(
+        { nodes: [root, node('cli:a')], edges: [] },
+        { width, height: 600 },
+        measure,
+      );
+      expect(result.nodes[0]).toMatchObject({ kind: 'root', radius });
+    },
+  );
 
   it.each([
     [1440, 900, 82],
@@ -109,7 +118,6 @@ describe('layoutScene', () => {
     }
   });
 
-
   it('orbits a grandchild around its immediate child and tethers owned work to that child', () => {
     const child = node('child:parent', 'running', root.id, 'codex');
     const grandchild = node('child:grandchild', 'running', child.id, null);
@@ -136,7 +144,7 @@ describe('layoutScene', () => {
         (grandchildSphere?.x ?? 0) - (parentSphere?.x ?? 0),
         (grandchildSphere?.y ?? 0) - (parentSphere?.y ?? 0),
       ),
-    ).toBeCloseTo(70);
+    ).toBeCloseTo(91, 0);
     expect(result.tethers).toEqual(
       expect.arrayContaining([
         {
@@ -148,6 +156,7 @@ describe('layoutScene', () => {
           toY: parentSphere?.y,
         },
         {
+          orbitRadius: 91,
           fromId: grandchild.id,
           toId: child.id,
           fromX: grandchildSphere?.x,
@@ -163,9 +172,8 @@ describe('layoutScene', () => {
       Math.abs(
         (plate?.x ?? 0) + (plate?.width ?? 0) / 2 - (laneSphere?.x ?? 0),
       ),
-    ).toBeLessThan(100);
+    ).toBe((laneSphere?.radius ?? 0) + 26 + (plate?.width ?? 0) / 2);
   });
-
 
   it('always gives the root a plate in a crowded rect scene', () => {
     const result = layoutScene(
@@ -224,7 +232,7 @@ describe('layoutScene', () => {
   });
 
   it('caps each label search independently of viewport area', () => {
-    expect(SCENE_LABEL_CANDIDATE_LIMIT).toBe(452);
+    expect(SCENE_LABEL_CANDIDATE_LIMIT).toBe(292);
   });
 
   it.each([900, 1440, 1600])(
@@ -265,7 +273,6 @@ describe('layoutScene', () => {
       }
     },
   );
-
 
   it('caps visual nodes at 24 and counts hidden completed work', () => {
     const nodes = [
@@ -315,8 +322,6 @@ describe('layoutScene', () => {
     }
   });
 
-
-
   it('names a child from its parent provider and limits ordinary plates in a dense scene', () => {
     const nodes = [
       root,
@@ -342,7 +347,7 @@ describe('layoutScene', () => {
         entry.node.state !== 'awaiting input' &&
         entry.node.state !== 'failed',
     );
-    expect(ordinary.filter((entry) => entry.labelRect)).toHaveLength(5);
+    expect(ordinary.filter((entry) => entry.labelRect)).toHaveLength(12);
     expect(
       result.nodes.find((entry) => entry.node.id === 'cli:need')?.labelRect,
     ).not.toBeNull();
@@ -436,4 +441,385 @@ describe('layoutScene', () => {
       }
     },
   );
+});
+const states: CommandWorkNode['state'][] = [
+  'idle',
+  'unknown',
+  'queued',
+  'starting',
+  'running',
+  'awaiting input',
+  'completed',
+  'failed',
+  'cancelled',
+];
+function hash(s: string) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+function projected(total: number) {
+  const list = [root];
+  const tops = Math.round((total - 1) * 0.6),
+    owners = Math.min(3, Math.floor(tops / 3));
+  const seed: CommandWorkNode['state'][] = [
+    'completed',
+    'running',
+    'awaiting input',
+    'failed',
+    'running',
+    'queued',
+    'completed',
+    'running',
+    'unknown',
+    'idle',
+    'starting',
+    'cancelled',
+  ];
+  for (let i = 0; i < tops; i++) {
+    const child = i < owners;
+    list.push({
+      ...node(
+        'n' + (1000 + (hash('t' + i) % 9000)) + '-' + i,
+        child && i < 2 ? 'unknown' : seed[i % seed.length],
+      ),
+      kind: child ? 'child' : 'agent',
+    });
+  }
+  for (let i = 0; list.length < total; i++)
+    list.push(
+      node(
+        'n' + (2000 + (hash('o' + i) % 9000)) + '-' + (tops + i),
+        seed[(i + 3) % seed.length],
+        list[1 + (i % (owners || 1))].id,
+      ),
+    );
+  return list;
+}
+function tree(parent: (i: number) => number, count = 23) {
+  return [
+    root,
+    ...Array.from({ length: count }, (_, i) =>
+      node('x' + i, 'running', i ? 'x' + parent(i) : root.id),
+    ),
+  ];
+}
+function mulberry32(a: number) {
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function randomTree(rnd: () => number, n: number, t: number) {
+  const list = [root];
+  for (let i = 1; i < n; i++) {
+    const sh = t % 5;
+    const pi =
+      i === 1 || sh === 0
+        ? 0
+        : sh === 1
+          ? i - 1
+          : sh === 2
+            ? Math.floor((i - 1) / 2)
+            : sh === 3
+              ? Math.floor(rnd() * i)
+              : Math.max(0, i - 1 - Math.floor(rnd() * 3));
+    list.push(
+      node(
+        'r' + t + '-' + i,
+        states[Math.floor(rnd() * states.length)],
+        list[pi].id,
+      ),
+    );
+  }
+  return list;
+}
+function gap(x: number, y: number, r: SceneRect) {
+  return Math.hypot(
+    Math.max(r.x - x, 0, x - r.x - r.width),
+    Math.max(r.y - y, 0, y - r.y - r.height),
+  );
+}
+const separated = (a: SceneRect, b: SceneRect) =>
+  a.x + a.width + 12 <= b.x ||
+  b.x + b.width + 12 <= a.x ||
+  a.y + a.height + 12 <= b.y ||
+  b.y + b.height + 12 <= a.y;
+function checkGeometry(layout: SceneLayout, rect: SceneRect) {
+  const reserve = rootReserve(rect);
+  const plates: SceneRect[] = [];
+  const violations: string[] = [];
+  for (const [i, p] of layout.nodes.entries()) {
+    const f = footprintOf(p);
+    if (
+      !Number.isInteger(p.x) ||
+      !Number.isInteger(p.y) ||
+      p.x - f < rect.x ||
+      p.x + f > rect.x + rect.width ||
+      p.y - f < rect.y ||
+      p.y + f > rect.y + rect.height
+    )
+      violations.push('bounds ' + p.node.id);
+    if (reserve && gap(p.x, p.y, reserve) < interactionExtentOf(p) + 2)
+      violations.push('reserve ' + p.node.id);
+    for (const q of layout.nodes.slice(0, i))
+      if (Math.hypot(p.x - q.x, p.y - q.y) < minDistance(p, q) - 0.5)
+        violations.push(p.node.id + ' vs ' + q.node.id);
+    const r = p.labelRect;
+    if (!r) continue;
+    if (
+      !Object.values(r).every(Number.isInteger) ||
+      r.x < rect.x ||
+      r.y < rect.y ||
+      r.x + r.width > rect.x + rect.width ||
+      r.y + r.height > rect.y + rect.height ||
+      plates.some((b) => !separated(r, b)) ||
+      layout.nodes.some(
+        (q) =>
+          gap(q.x, q.y, r) <
+          Math.max(footprintOf(q) + 4, interactionExtentOf(q) + 2),
+      )
+    )
+      violations.push('plate ' + p.node.id);
+    plates.push(r);
+  }
+  expect(violations).toEqual([]);
+}
+const small = { x: 0, y: 0, width: 640, height: 400 };
+const sizes = [
+  small,
+  { ...small, width: 1280, height: 610 },
+  { ...small, width: 480, height: 300 },
+];
+const fullPlate = () => ({ width: 195.6, height: 59.8 });
+// Independent reference for valid trees. Add each full path as a set in rank order.
+function expectedIds(nodes: CommandWorkNode[], selected: string | null) {
+  const ids = new Set([root.id]);
+  const ranked = [
+    ...nodes.filter((n) => n.id === selected),
+    ...nodes.filter(
+      (n) => n.state === 'awaiting input' || n.state === 'failed',
+    ),
+    ...nodes.filter((n) => n.state !== 'completed'),
+    ...nodes.filter((n) => n.state === 'completed'),
+  ];
+  for (const n of ranked) {
+    if (ids.has(n.id)) continue;
+    const path = new Set(ids);
+    let current: CommandWorkNode | undefined = n;
+    while (current && !path.has(current.id)) {
+      path.add(current.id);
+      const parent: string | null = current.parentId;
+      current = nodes.find((item) => item.id === parent);
+    }
+    if (path.size <= 24) path.forEach((id) => ids.add(id));
+  }
+  return nodes.filter((n) => ids.has(n.id)).map((n) => n.id);
+}
+function accounting(
+  nodes: CommandWorkNode[],
+  sceneRect: SceneRect,
+  selected: string | null = null,
+) {
+  const { admitted, excluded } = admit(nodes, selected);
+  const result = layoutScene(
+    { nodes, edges: [] },
+    { ...sceneRect, sceneRect },
+    fullPlate,
+    selected,
+  );
+  const unplaced = result.unplaced ?? [];
+  if (sceneRect.width >= 640) {
+    expect(unplaced).toEqual([]);
+    expect(result.nodes[0].labelRect).toMatchObject({ width: 196, height: 60 });
+  }
+  expect(admitted).toHaveLength(Math.min(24, nodes.length));
+  expect(admitted.map((n) => n.id)).toEqual(expectedIds(nodes, selected));
+  expect([...result.nodes.map((p) => p.node.id), ...unplaced].sort()).toEqual(
+    admitted.map((n) => n.id).sort(),
+  );
+  expect(result.overflowCompleted + result.overflowOther).toBe(
+    excluded.length + unplaced.length,
+  );
+  checkGeometry(result, sceneRect);
+  return result;
+}
+describe('admission and footprint packing', () => {
+  it('requires ancestors, skips cycles and orphans, and ranks selected, urgent, ordinary and completed in stable order', () => {
+    const list = [
+      root,
+      node('done', 'completed'),
+      node('owner', 'completed'),
+      node('first'),
+      node('second'),
+      node('failed', 'failed'),
+      node('waiting', 'awaiting input'),
+      node('selected', 'completed', 'owner'),
+      node('orphan', 'failed', 'absent'),
+      node('cyclic', 'failed', 'cyclic'),
+    ];
+    expect(admit(list, 'selected', 6).admitted.map((n) => n.id)).toEqual([
+      root.id,
+      'owner',
+      'first',
+      'failed',
+      'waiting',
+      'selected',
+    ]);
+    expect(admit(list, 'selected', 2).admitted.map((n) => n.id)).toEqual([
+      root.id,
+      'failed',
+    ]);
+  });
+  const fixtures: [string, CommandWorkNode[]][] = [
+    ...[1, 8, 13, 17, 25].map((n): [string, CommandWorkNode[]] => [
+      n + ' projected',
+      projected(n),
+    ]),
+    [
+      '7 owned siblings + 6 peers',
+      [
+        root,
+        node('child:own'),
+        ...Array.from({ length: 7 }, (_, i) =>
+          node('o' + i, 'running', 'child:own'),
+        ),
+        ...Array.from({ length: 6 }, (_, i) => node('s' + i)),
+      ],
+    ],
+    [
+      'nested owner',
+      [
+        root,
+        node('child:a'),
+        node('child:b', 'running', 'child:a'),
+        node('c', 'running', 'child:b'),
+        node('d', 'running', 'child:b'),
+        node('e', 'running', 'child:a'),
+        node('f'),
+      ],
+    ],
+    ['23-node chain', tree((i) => i - 1, 22)],
+    ['23 delegates in a chain', tree((i) => i - 1)],
+    ['x0 owns x1..x22', tree(() => 0)],
+    ['binary tree', tree((i) => Math.floor((i - 1) / 2))],
+  ];
+  it.each(fixtures)('%s has no missing ids or collisions', (_, list) => {
+    for (const rect of sizes) accounting(list, rect);
+  });
+  it('reports the small-scene overflow and keeps packed tethers straight', () => {
+    const result = accounting(
+      tree(() => 0),
+      sizes[2],
+    );
+    expect(result.unplaced?.length).toBeGreaterThan(0);
+    expect(result.tethers?.every((t) => t.orbitRadius === undefined)).toBe(
+      true,
+    );
+  });
+  const rnd = mulberry32(20261212);
+  // Preserve the prototype's RNG sequence for both supported sizes before adding 480x300.
+  for (const group of [sizes.slice(0, 2), sizes.slice(2)])
+    for (const over of [false, true])
+      for (const rect of group) {
+        const trees = Array.from({ length: over ? 60 : 200 }, (_, i) => {
+          const nodes = randomTree(
+            rnd,
+            over ? 25 + Math.floor(rnd() * 16) : 3 + Math.floor(rnd() * 22),
+            i,
+          );
+          const selected = over
+            ? nodes[1 + Math.floor(rnd() * (nodes.length - 1))]
+            : null;
+          return { nodes, selected };
+        });
+        it(
+          trees.length + ' seeded trees at ' + rect.width + 'x' + rect.height,
+          () => {
+            for (const { nodes, selected } of trees) {
+              accounting(nodes, rect, selected?.id);
+              if (selected) {
+                let depth = 0,
+                  parent: CommandWorkNode | undefined = selected;
+                while (parent?.parentId) {
+                  depth++;
+                  const id: string = parent.parentId;
+                  parent = nodes.find((n) => n.id === id);
+                }
+                expect(
+                  admit(nodes, selected.id).admitted.includes(selected),
+                ).toBe(depth <= 23);
+              }
+            }
+          },
+          60000,
+        );
+      }
+});
+
+describe('rounded plate slots', () => {
+  it('640x400, 25 projected: every priority node without a plate slot has labelRect === null', () => {
+    const list = projected(25).map((n) =>
+      n === root ? n : { ...n, state: 'failed' as const },
+    );
+    const result = accounting(list, small);
+    const hidden = result.nodes.filter((p) => !p.labelRect);
+    expect(hidden.length).toBeGreaterThan(0);
+    for (const p of hidden) expect(p.labelRect).toBeNull();
+  });
+  it('12 failed delegates at 640x400: priority plates compact (44 px) or labelRect null; zero compact ordinary plates', () => {
+    const nodes = [
+      root,
+      ...Array.from({ length: 12 }, (_, i) => node('f' + i, 'failed')),
+    ];
+    const result = accounting(nodes, small);
+    expect(result.nodes.some((p) => p.compact)).toBe(true);
+    const mixed = accounting([...nodes, node('ordinary')], small);
+    expect(mixed.nodes.find((p) => p.node.id === 'ordinary')?.compact).toBe(
+      false,
+    );
+    for (const p of result.nodes) {
+      if (p.compact) {
+        expect(p.node.state).toBe('failed');
+        expect(p.labelRect).toMatchObject({ width: 44, height: 44 });
+      } else if (!p.labelRect) expect(p.labelRect).toBeNull();
+      else expect(p.labelRect.width).toBe(196);
+    }
+  });
+  it('17 nodes on 640x400: final rounded rectangles of n4758-9 vs n6377-8 do not overlap', () => {
+    const result = layoutScene(
+      { nodes: projected(17), edges: [] },
+      { ...small, sceneRect: small },
+      (id) => ({ width: id === root.id ? 196 : 90.4, height: 43.6 }),
+      'n4758-9',
+      'n6377-8',
+    );
+    checkGeometry(result, small);
+    const [a, b] = ['n4758-9', 'n6377-8'].map(
+      (id) => result.nodes.find((p) => p.node.id === id)?.labelRect,
+    );
+    expect(a && b && separated(a, b)).toBe(true);
+  });
+  it('exempts pinned and every failed plate from the ordinary cap', () => {
+    const nodes = [
+      root,
+      ...Array.from({ length: 13 }, (_, i) => node('f' + i, 'failed')),
+      node('pin', 'completed'),
+      ...Array.from({ length: 9 }, (_, i) => node('other' + i)),
+    ];
+    const result = layoutScene(
+      { nodes, edges: [] },
+      { width: 3000, height: 1800 },
+      fullPlate,
+      null,
+      'pin',
+    );
+    expect(result.nodes.filter((p) => p.labelRect)).toHaveLength(24);
+  });
 });

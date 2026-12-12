@@ -2682,7 +2682,8 @@ describe('MCP dispatcher contract sweep (TASK_2026_559 Batch 21, Task 21.1)', ()
       ptah_session_status: 643,
       ptah_session_read: 312,
       ptah_session_stop: 438,
-      ptah_session_clear_finished: 361,
+      // Guarded tab closure and retained transcripts (499 characters).
+      ptah_session_clear_finished: 559,
       // TASK_2026_655, measured 2026-10-14: 685 chars; ceil(685 * 1.1) + 10.
       ptah_session_handoff: 764,
       // TASK_2026_914, measured 2026-11-10: 211 chars; ceil(211 * 1.1) + 10.

@@ -92,6 +92,7 @@ export interface SessionNamespace {
   ): Promise<SessionStopOutcome>;
   clearFinished(
     childSessionIds?: readonly string[],
+    options?: { readonly closeTabs?: boolean },
   ): Promise<SessionClearFinishedOutcome>;
   /** Hand the caller off to a new top-level session (never throws past the lookup). */
   handoff(input: SessionHandoffInput): Promise<SessionHandoffResult>;
@@ -178,11 +179,13 @@ export function buildSessionNamespace(
           : {}),
       }),
 
-    clearFinished: async (childSessionIds) =>
-      requireSpawner().clearFinished({
-        callerSessionId: caller(),
-        childSessionIds,
-      }),
+    clearFinished: async (childSessionIds, options) => {
+      const spawner = requireSpawner();
+      const query = { callerSessionId: caller(), childSessionIds };
+      return options?.closeTabs
+        ? spawner.clearFinishedAndCloseTabs({ ...query, closeTabs: true })
+        : spawner.clearFinished(query);
+    },
 
     handoff: async (input) => {
       const handoff = deps.getHandoff();

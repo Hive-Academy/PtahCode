@@ -718,7 +718,7 @@ describe('chat native session preparation', () => {
         mcpServersOverride: undefined,
         surfaceMode: undefined,
       }),
-    ).resolves.toBeUndefined();
+    ).resolves.toMatchObject({ runtime: 'codex-app-server' });
     expect(
       h.service['streamBroadcaster'].streamEventsToWebview,
     ).toHaveBeenCalledWith(

@@ -47,6 +47,7 @@ import {
   TabSessionBinding,
   CommandCenterSendLockService,
   commandCenterPersonaFor,
+  commandCenterSessionRoleFor,
   type QueuedFollowUpRef,
   resolveTabModel,
   resolveTabEffort,
@@ -795,6 +796,7 @@ export class MessageSenderService {
       const ptahCliId = this.ptahCliState.selectedAgentId() ?? undefined;
       const effectiveModel = this.modelForTab(activeTab);
       const effectiveEffort = this.resolveEffort(effort, activeTab);
+      const sessionRole = activeTab && commandCenterSessionRoleFor(activeTab);
       const systemPrompt = activeTab
         ? commandCenterPersonaFor(activeTab)
         : undefined;
@@ -802,6 +804,7 @@ export class MessageSenderService {
       const result = await this.claudeRpcService.call(
         'chat:start',
         {
+          ...(sessionRole ? { sessionRole } : {}),
           prompt: this.withCommandCenterStatus(
             backendPrompt,
             activeTab,
@@ -824,6 +827,10 @@ export class MessageSenderService {
         },
         { signal: abortSignal },
       );
+      this.recordRoleEnforcement(activeTabId, result.data?.sessionRoleEnforced);
+      if (result.success && result.data?.success && activeTab?.commandCenterOrigin) {
+        this.tabManager.setCommandCenterRolePending(activeTabId, false);
+      }
 
       if (result.error === 'RPC timeout: chat:start') {
         if (this.tabManager.findTabByIdAcrossWorkspaces(activeTabId))
@@ -958,16 +965,24 @@ export class MessageSenderService {
     readonly sessionId: SessionId;
     readonly tabId: string;
     readonly clientMessageId: string;
-    readonly options?: SendMessageOptions;
+    readonly options?: SendMessageOptions & {
+      readonly commandCenterStatusContext?: string;
+    };
   }): Promise<RpcResult<ChatContinueResult>> {
     const { content, sessionId, tabId, clientMessageId, options } = input;
     const tab = this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab;
     const effectiveModel = this.modelForTab(tab);
     const effectiveEffort = this.resolveEffort(options?.effort, tab);
     const systemPrompt = tab && commandCenterPersonaFor(tab);
+    const sessionRole = tab && commandCenterSessionRoleFor(tab);
     const images = options?.images;
-    return this.claudeRpcService.call('chat:continue', {
-      prompt: content,
+    const result = await this.claudeRpcService.call('chat:continue', {
+      ...(sessionRole ? { sessionRole } : {}),
+      prompt: this.withCommandCenterStatus(
+        content,
+        tab,
+        options?.commandCenterStatusContext,
+      ),
       sessionId,
       tabId,
       clientMessageId,
@@ -980,6 +995,29 @@ export class MessageSenderService {
       ...(images && images.length > 0 ? { images } : {}),
       ...(effectiveEffort ? { effort: effectiveEffort } : {}),
     });
+    this.recordContinueRole(tabId, result, content);
+    return result;
+  }
+
+  private recordContinueRole(
+    tabId: string,
+    result: RpcResult<ChatContinueResult>,
+    prompt: string,
+  ): void {
+    this.recordRoleEnforcement(tabId, result.data?.sessionRoleEnforced);
+    if (!result.success || !result.data?.success) return;
+    const pending = result.data.sessionRolePending === true;
+    // A slash command can succeed without replacing the live query.
+    if (!pending && prompt.trimStart().startsWith('/')) return;
+    if (this.tabManager.findTabByIdAcrossWorkspaces(tabId)?.tab?.commandCenterOrigin) {
+      this.tabManager.setCommandCenterRolePending(tabId, pending);
+    }
+  }
+
+  private recordRoleEnforcement(tabId: string, enforced?: boolean): void {
+    if (typeof enforced === 'boolean') {
+      this.tabManager.setCommandCenterRoleUnenforced(tabId, !enforced);
+    }
   }
 
   /**
@@ -1168,12 +1206,14 @@ export class MessageSenderService {
       sentPromptId = userMessage.id;
       const effectiveModel = this.modelForTab(activeTab);
       const effectiveEffort = this.resolveEffort(effort, activeTab);
+      const sessionRole = activeTab && commandCenterSessionRoleFor(activeTab);
       const systemPrompt = activeTab
         ? commandCenterPersonaFor(activeTab)
         : undefined;
       const result = await this.claudeRpcService.call(
         'chat:continue',
         {
+          ...(sessionRole ? { sessionRole } : {}),
           prompt: this.withCommandCenterStatus(
             content,
             activeTab,
@@ -1201,6 +1241,7 @@ export class MessageSenderService {
         },
         { signal: abortSignal },
       );
+      this.recordContinueRole(activeTabId, result, content);
 
       // The tab was wiped to a fresh chat while this continue was in flight:
       // `/clear` resets it on its CHAT_COMPLETE before the RPC answers, which
