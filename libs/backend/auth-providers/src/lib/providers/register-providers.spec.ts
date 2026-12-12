@@ -1,13 +1,130 @@
 import 'reflect-metadata';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import { join } from 'node:path';
 import { container } from 'tsyringe';
+import {
+  CodexUsageScopeRepository,
+  PERSISTENCE_TOKENS,
+} from '@ptah-extension/persistence-sqlite';
 import { TOKENS } from '@ptah-extension/vscode-core';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import { createMockAuthSecretsService } from '@ptah-extension/vscode-core/testing';
 import { CodexHomeAuthService } from './codex/codex-home-auth.service';
+import { CodexHomeCoordinator } from './codex/codex-home-coordinator';
+import { CodexHomeRegistry } from './codex/codex-home-registry';
+import { CodexUsageRefResolver } from './codex/codex-usage-ref.resolver';
+import { ProviderAccountStore } from '../accounts/provider-account.store';
 import { AUTH_PROVIDERS_TOKENS as T } from '../di/tokens';
 import type { ApiKeyProxyBinding } from '../auth/auth-strategy.types';
 import { OpenCodeAuthService, OpenCodeTranslationProxy } from './opencode';
 import { registerProviders } from './register-providers';
+
+describe('registerProviders Codex home coordination', () => {
+  it('registers and resolves lazy coordination and usage singletons without an account store', async () => {
+    const home = mkdtempSync(join(os.tmpdir(), 'codex-provider-registration-'));
+    const homedir = jest.spyOn(os, 'homedir').mockReturnValue(home);
+    try {
+      const c = container.createChildContainer();
+      c.registerInstance<Pick<CodexUsageScopeRepository, 'claimLegacyScope'>>(
+        CodexUsageScopeRepository,
+        {
+          claimLegacyScope: jest.fn().mockResolvedValue({ legacyOwner: true }),
+        },
+      );
+
+      registerProviders(c);
+      expect(homedir).not.toHaveBeenCalled();
+      expect(c.isRegistered(ProviderAccountStore, true)).toBe(false);
+      expect(T.SDK_CODEX_HOME_COORDINATOR).toBe(
+        Symbol.for('SdkCodexHomeCoordinator'),
+      );
+      const coordinator = c.resolve(T.SDK_CODEX_HOME_COORDINATOR);
+      expect(coordinator).toBeInstanceOf(CodexHomeCoordinator);
+      expect(c.resolve(T.SDK_CODEX_HOME_COORDINATOR)).toBe(coordinator);
+      expect(existsSync(join(home, '.ptah'))).toBe(false);
+      const registry = c.resolve(T.SDK_CODEX_HOME_REGISTRY);
+      expect(registry).toBeInstanceOf(CodexHomeRegistry);
+      expect(c.resolve(T.SDK_CODEX_HOME_REGISTRY)).toBe(registry);
+      const resolver = c.resolve(CodexUsageRefResolver);
+      expect(c.resolve(CodexUsageRefResolver)).toBe(resolver);
+      await expect(
+        resolver.resolve({ routeFingerprint: 'fingerprint', profileId: null }),
+      ).resolves.toBe('ambient');
+    } finally {
+      homedir.mockRestore();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it.each([false, true])(
+    'preserves a host coordinator and gives it to the registry (inherited=%s)',
+    (inherited) => {
+      const parent = container.createChildContainer();
+      const c = inherited ? parent.createChildContainer() : parent;
+      const coordinator = { currentEpoch: jest.fn().mockReturnValue(7) };
+      parent.registerInstance(T.SDK_CODEX_HOME_COORDINATOR, coordinator);
+      registerProviders(c);
+      expect(c.resolve(T.SDK_CODEX_HOME_COORDINATOR)).toBe(coordinator);
+      const registry = c.resolve<CodexHomeRegistry>(T.SDK_CODEX_HOME_REGISTRY);
+      expect(registry.currentEpoch('fingerprint')).toBe(7);
+      expect(coordinator.currentEpoch).toHaveBeenCalledWith('fingerprint');
+    },
+  );
+
+  it('looks up the optional account store when the registry is first resolved', () => {
+    const c = container.createChildContainer();
+    registerProviders(c);
+    const store = { find: jest.fn() };
+    c.registerInstance(PERSISTENCE_TOKENS.SQLITE_CONNECTION, {});
+    c.registerInstance<Pick<ProviderAccountStore, 'find'>>(
+      ProviderAccountStore,
+      store,
+    );
+    const registry = c.resolve<CodexHomeRegistry>(T.SDK_CODEX_HOME_REGISTRY);
+    expect(() =>
+      registry.resolve({
+        kind: 'named',
+        provider: 'openai-codex',
+        profileId: 'profile',
+      }),
+    ).toThrow(expect.objectContaining({ code: 'missing-profile' }));
+    expect(store.find).toHaveBeenCalledWith('profile', 'openai-codex');
+  });
+
+  it('uses no-store mode when the account store class is registered without SQLite', () => {
+    const c = container.createChildContainer();
+    c.register(ProviderAccountStore, { useClass: ProviderAccountStore });
+    expect(c.isRegistered(PERSISTENCE_TOKENS.SQLITE_CONNECTION, true)).toBe(
+      false,
+    );
+    registerProviders(c);
+
+    const registry = c.resolve<CodexHomeRegistry>(T.SDK_CODEX_HOME_REGISTRY);
+    expect(() =>
+      registry.resolve({
+        kind: 'named',
+        provider: 'openai-codex',
+        profileId: 'profile',
+      }),
+    ).toThrow(expect.objectContaining({ code: 'named-unavailable' }));
+  });
+
+  it('preserves host registry and usage resolver bindings', () => {
+    const parent = container.createChildContainer();
+    const registry = { currentEpoch: jest.fn() };
+    const resolver = { resolve: jest.fn() };
+    parent.registerInstance(T.SDK_CODEX_HOME_REGISTRY, registry);
+    parent.registerInstance<Pick<CodexUsageRefResolver, 'resolve'>>(
+      CodexUsageRefResolver,
+      resolver,
+    );
+    const c = parent.createChildContainer();
+    registerProviders(c);
+    expect(c.resolve(T.SDK_CODEX_HOME_REGISTRY)).toBe(registry);
+    expect(c.resolve(CodexUsageRefResolver)).toBe(resolver);
+  });
+});
 
 describe('registerProviders OpenCode bindings', () => {
   it('registers the same per-container Codex auth owner and a nullable usage client', () => {

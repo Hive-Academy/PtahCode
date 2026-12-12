@@ -69,6 +69,7 @@ export const AUTH_PROVIDERS_TOKENS = {
   SDK_CODEX_USAGE_CLIENT: Symbol.for('SdkCodexUsageClient'),
   SDK_CODEX_HOME_RESOLVER: Symbol.for('SdkCodexHomeResolver'),
   SDK_CODEX_HOME_REGISTRY: Symbol.for('SdkCodexHomeRegistry'),
+  SDK_CODEX_HOME_COORDINATOR: Symbol.for('SdkCodexHomeCoordinator'),
   CODEX_ACCOUNT_ADMISSION,
   SDK_CODEX_ACCOUNT_USAGE: Symbol.for('SdkCodexAccountUsage'),
   SDK_OPENROUTER_AUTH: Symbol.for('SdkOpenRouterAuth'),
