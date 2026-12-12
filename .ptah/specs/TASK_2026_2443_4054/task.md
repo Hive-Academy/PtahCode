@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2443_4054
-status: in_progress
+status: in_review
 type: FEATURE
 title: Separate Gemini API and Codex API connection cards
 depends_on:

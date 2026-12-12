@@ -50,3 +50,12 @@ the gap C6e/C6b found: the host now publishes `codexHome` on auth:getAuthStatus 
 auth:checkConnection reply. Coordinator fix: restored the ChatGPT token freshness check in C3d's
 connection check. Checks: lint,typecheck 4 projects exit 0; --related 4 projects exit 0;
 typecheck-templates exit 0. Next: C-W10 (C6d || C6f).
+
+## 2026-12-13 C-W10, review fixes, PR (parent report path refuses this session: unattributed-caller)
+
+#1732: C-W10 + Codex phase review fixes committed as 05d5c4faf3 (D-78). Final full-diff review found
+one Critical (the Codex key slot was missing from auth:getAuthStatus) and one Moderate
+(hasAnyProviderKey); both fixed with the degradation-audit triage in f6d9bf493a (D-79). Degradation
+audit TOTAL 0; check-home-paths exit 0. Merged origin/main cleanly (7d3d6175df); typecheck 11
+projects and typecheck-templates exit 0. Pushed; PR https://github.com/Hive-Academy/PtahCode/pull/1791
+opened; task.md in_review. Next: CI watch and the Electron visual review.
