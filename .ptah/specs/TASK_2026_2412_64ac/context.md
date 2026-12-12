@@ -93,7 +93,11 @@ fields (phases 1–4).
   (`session-task-reader.ts:549`), runs 65 other lookups and asserts the same entry and a ready
   preview. The spec landed in 53f96252f4 (#1752). Not filed: 2436 r4 F3 and 2420 r3 F-4
   (reviewers asked for no action).
-- Still pending: Electron visual check of #1750 (sibling board staleness, multi-root refresh).
+- Done: Electron visual check of #1750 (sibling board staleness, multi-root refresh), PASS
+  WITH MINOR FINDINGS. Report:
+  [`TASK_2026_2447_d531/visual-review.md`](../TASK_2026_2447_d531/visual-review.md). One
+  Moderate design note (D1: "also in N worktrees" on almost every card) and Minor text items;
+  no issue filed.
 - Retirement pass: optional, not run.
 
 ## CLI Lanes
