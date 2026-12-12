@@ -2,6 +2,19 @@ import { buildStatusContext } from './status-context';
 import type { CommandWorkNode } from './command-center.store';
 
 describe('buildStatusContext', () => {
+  it('prints the root age in seconds when available', () => {
+    const root: CommandWorkNode = {
+      id: 'root:tab',
+      kind: 'root',
+      parentId: null,
+      label: 'Ptah',
+      providerId: null,
+      state: 'running',
+    };
+    const block = buildStatusContext([root], new Map([[root.id, 5000]]));
+    expect(block).toContain('root:tab | running | 5s');
+  });
+
   it('uses only IDs, states and ages, excluding label and provider secrets', () => {
     const nodes: CommandWorkNode[] = [
       {

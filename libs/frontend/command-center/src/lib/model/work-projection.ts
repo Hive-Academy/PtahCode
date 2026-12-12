@@ -1,3 +1,5 @@
+import type { SessionChildOutcomeKind } from '@ptah-extension/shared';
+import { workStateForChildOutcome } from './work-state';
 import type {
   CommandWorkEdge,
   CommandWorkNode,
@@ -9,6 +11,7 @@ export interface OwnedChild {
   readonly sessionId?: string;
   readonly parentSessionId: string;
   readonly state: CommandWorkState;
+  readonly outcome?: SessionChildOutcomeKind;
   readonly name?: string;
   readonly providerId?: string;
   readonly updatedAt?: number;
@@ -57,12 +60,15 @@ export interface ProjectionInput {
   readonly rootTabId: string;
   readonly rootSessionId: string;
   readonly rootTabStatus?: string;
+  readonly rootUpdatedAt?: number;
   readonly rootQuestionPending?: boolean;
   readonly rootProviderId?: string;
   readonly children: readonly OwnedChild[];
   readonly persistedChildren: readonly {
     readonly sessionId: string;
     readonly parentSessionId: string;
+    readonly state?: CommandWorkState;
+    readonly outcome?: SessionChildOutcomeKind;
     readonly updatedAt?: number;
   }[];
   readonly agents: readonly OwnedAgent[];
@@ -70,6 +76,21 @@ export interface ProjectionInput {
 export interface ProjectionResult {
   readonly nodes: readonly CommandWorkNode[];
   readonly edges: readonly CommandWorkEdge[];
+}
+
+function childWorkState(
+  state: CommandWorkState = 'unknown',
+  outcome?: SessionChildOutcomeKind,
+): CommandWorkState {
+  switch (state) {
+    case 'idle':
+    case 'unknown':
+    case 'completed':
+    case 'cancelled':
+      return workStateForChildOutcome(outcome) ?? state;
+    default:
+      return state;
+  }
 }
 
 export function rootWorkState(
@@ -108,6 +129,7 @@ export function projectOwnedWork(input: ProjectionInput): ProjectionResult {
       label: 'Ptah',
       providerId: input.rootProviderId ?? null,
       state: rootWorkState(input.rootTabStatus, input.rootQuestionPending),
+      updatedAt: input.rootUpdatedAt,
     },
   ];
   const owned = new Set([input.rootSessionId, input.rootTabId]);
@@ -127,7 +149,7 @@ export function projectOwnedWork(input: ProjectionInput): ProjectionResult {
       id: child.sessionId ?? child.tabId,
       tabId: child.tabId,
       parent: child.parentSessionId,
-      state: child.state,
+      state: childWorkState(child.state, child.outcome),
       name: child.name,
       providerId: child.providerId,
       updatedAt: child.updatedAt,
@@ -138,7 +160,7 @@ export function projectOwnedWork(input: ProjectionInput): ProjectionResult {
         id: child.sessionId,
         tabId: undefined,
         parent: child.parentSessionId,
-        state: 'unknown' as const,
+        state: childWorkState(child.state, child.outcome),
         name: undefined,
         providerId: undefined,
         updatedAt: child.updatedAt,
