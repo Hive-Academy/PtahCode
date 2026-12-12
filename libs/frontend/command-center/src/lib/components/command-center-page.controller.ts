@@ -316,10 +316,7 @@ export class CommandCenterPageController {
       this.armedTurns.shift();
       this.voiceTurnToken.set(this.armedTurns[0]?.token ?? null);
       if (pulse.classification === 'success') {
-        const tab = untracked(
-          () => this.tabs.findTabByIdAcrossWorkspaces(pulse.tabId)?.tab,
-        );
-        this.voice.onTurnBoundary(commandCenterSpokenSource(pulse, tab), token);
+        this.voice.onTurnBoundary(this.replySource(pulse), token);
       } else
         this.voice.abandonTurn(
           token,
@@ -550,6 +547,14 @@ export class CommandCenterPageController {
     this.armedTurns.length = 0;
     this.voiceTurnToken.set(null);
   }
+
+  private replySource(pulse: TerminalTurnPulse): string {
+    const tab = untracked(
+      () => this.tabs.findTabByIdAcrossWorkspaces(pulse.tabId)?.tab,
+    );
+    return commandCenterSpokenSource(pulse, tab);
+  }
+
   /**
    * A reply that will not be spoken (voice off, muted or no synthesis) still
    * reaches the stage caption and its live region as a short excerpt. Pulses
@@ -567,7 +572,7 @@ export class CommandCenterPageController {
     if (!pulse || seq <= this.replyCaptionMark.seq) return;
     this.replyCaptionMark = { tabId, seq };
     if (pulse.classification !== 'success' || this.voice.speaksReplies) return;
-    const excerpt = replyExcerpt(pulse.lastAssistantMessage ?? '');
+    const excerpt = replyExcerpt(this.replySource(pulse));
     if (excerpt) this.voice.showReplyCaption(excerpt);
   }
 

@@ -76,7 +76,8 @@ describe('toSpokenText', () => {
     ],
     ['<!-- spoken: Before -- after. --> Written.', 'Before -- after.'],
     ['<!-- spoken: -->\nWritten. <!-- spoken: Later. -->', 'Written.'],
-    ['<!-- spoken: unfinished\n\nWritten.', 'Written.'],
+    ['<!-- spoken: unfinished\n\nWritten.', ''],
+    ['<!-- spoken: unfinished\n\nWritten src/app.ts', ''],
     ['Written. <!-- spoken: unfinished', 'Written.'],
     ['<!-- spoken: unfinished', ''],
     ['<!-- other -->First. <!-- secret --> Next.\n\nDetails.', 'First. Next.'],
@@ -114,8 +115,25 @@ describe('toSpokenText', () => {
     expect(toSpokenText(long, 'status')).toBe(long);
   });
 
+  it('preserves slash-separated words in spoken blocks and fallback prose', () => {
+    const prose = 'Read/write and/or نعم/لا 24/7 yes/no.';
+    expect(toSpokenText(prose)).toBe(prose);
+    expect(toSpokenText('<!-- spoken: ' + prose + ' --> Written.')).toBe(prose);
+  });
+
+  it('preserves ordinary words and numbers that use only hex characters', () => {
+    const prose = 'defaced acceded effaced 1000000 20261212.';
+    expect(toSpokenText(prose)).toBe(prose);
+  });
+
   it.each([
     'https://example.com/x/y',
+    'x://host',
+    '~/work',
+    'C:/work',
+    'folder\\item',
+    'folder/item.xyz',
+    'libs/frontend',
     'www.example.org/foo',
     '"C:\\Program Files\\app\\report.txt"',
     'report.pdf',
@@ -128,6 +146,8 @@ describe('toSpokenText', () => {
     'C:\\work\\file.ts',
     'TASK_2026_2451_91e5',
     'd34db33',
+    '0123456789abcdef0123456789abcdef01234567',
+    'a'.repeat(32),
     '0123456789abcdef'.repeat(2),
     '12345678-1234-abcd-1234-0123456789ab',
     'z9'.repeat(19),

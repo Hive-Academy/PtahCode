@@ -18,6 +18,7 @@ import {
 import { ChatStore } from '@ptah-extension/chat';
 import { CommandCenterStore } from '../model/command-center.store';
 import { CommandCenterSessionCoordinator } from '../model/session-coordinator';
+import { replyExcerpt } from '../voice/spoken-text';
 import {
   CommandCenterPageController,
   liveDurationAnchor,
@@ -832,10 +833,13 @@ describe('CommandCenterPageController', () => {
     ['other-reply', 'session', false],
     ['reply', 'rebound', false],
   ] as const)(
-    'delivers one correlated boundary for id %s and tab session %s',
+    'delivers one boundary and caption for id %s and tab session %s',
     (finalAssistantMessageId, claudeSessionId, full) => {
-      const text = 'English and Arabic. '.repeat(18) + 'ومفيش حاجة منعتني';
-      const recap = text.slice(0, 280);
+      const spoken = 'اكتمل التحديث.';
+      const written = 'English and Arabic '.repeat(18) + 'ومفيش حاجة منعتني';
+      const text = `<!-- spoken: ${spoken} -->\n\n${written}`;
+      const recap = written.slice(0, 280);
+      const caption = jest.spyOn(page.voice, 'showReplyCaption');
       const message = (id: string, content: string) =>
         createExecutionChatMessage({
           id,
@@ -867,6 +871,7 @@ describe('CommandCenterPageController', () => {
         .mockImplementation();
       page.store.setSession('root-tab', 'session', '/workspace');
       page.voice['options'].onVoiceSend?.(1);
+      TestBed.tick();
       const pulse: TerminalTurnPulse = {
         seq: 1,
         tabId: 'root-tab',
@@ -887,6 +892,10 @@ describe('CommandCenterPageController', () => {
       TestBed.tick();
       expect(boundary).toHaveBeenCalledTimes(1);
       expect(boundary).toHaveBeenCalledWith(full ? text : recap, 1);
+      expect(caption).toHaveBeenCalledTimes(1);
+      expect(page.store.caption()?.text).toBe(
+        full ? spoken : replyExcerpt(recap),
+      );
     },
   );
 
@@ -1230,6 +1239,7 @@ describe('CommandCenterPageController', () => {
   ] as const)(
     'classifies %s pulse as %s for voice',
     (terminalReason, outcome) => {
+      const caption = jest.spyOn(page.voice, 'showReplyCaption');
       page.store.setSession('root-tab', 'session', '/workspace');
       const abandon = jest
         .spyOn(page.voice, 'abandonTurn')
@@ -1249,7 +1259,7 @@ describe('CommandCenterPageController', () => {
               phase: 'idle',
               terminalReason,
               classification: 'error',
-              lastAssistantMessage: null,
+              lastAssistantMessage: 'Partial reply.',
               title: 'Command Center',
               occurredAt: Date.now(),
             },
@@ -1258,6 +1268,7 @@ describe('CommandCenterPageController', () => {
       );
       TestBed.tick();
       expect(abandon).toHaveBeenCalledWith(1, outcome);
+      expect(caption).not.toHaveBeenCalled();
     },
   );
 

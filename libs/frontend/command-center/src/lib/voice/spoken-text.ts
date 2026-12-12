@@ -165,7 +165,7 @@ function stripUnifiedDiff(text: string): string {
 // Strip multiline content before looking for blank lines inside the reply.
 function removeNonProse(text: string): string {
   return stripUnifiedDiff(text.replace(/\r\n?/g, '\n'))
-    .replace(/<!--[\s\S]*?-->|<!--\s*spoken\b[^\n]*|<!--[\s\S]*$/gi, ' ')
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
     .replace(/(`{3,}|~{3,})[\s\S]*?(?:\1|$)/g, ' ')
     .replace(/<tool_(?:call|result)>[\s\S]*?<\/tool_(?:call|result)>/gi, ' ')
     .replace(
@@ -179,9 +179,20 @@ function removeNonProse(text: string): string {
 // Drop the whole location, keeping sentence punctuation for chunking.
 const QUOTED_PATH = /(["'])(?:[a-z]:[\\/]|[~/\\]|\.{1,2}[/\\])[^"'\n]+\1/gi;
 const LOCATION =
-  /(?:\b[a-z][\w+.-]*:\/\/|\bwww\.|[a-z]:[\\/]|(?<![\w.-])[~.\w-]*[\\/])\S+/giu;
+  /(?:\b[a-z][\w+.-]*:\/\/|\bwww\.|[a-z]:[\\/]|(?<![\p{L}\p{M}\p{N}_.-])[~.\p{L}\p{M}\p{N}_-]*[\\/])\S+/giu;
+const PATH_PREFIX = /^(?:[a-z][\w+.-]*:\/\/|www\.|[a-z]:\/|(?:~|\.{1,2})?\/)/i;
+const DIRECTORY =
+  /(?:^|\/)(?:\.ptah|apps|libs|src|specs|node_modules|dist|packages|scripts|tests)\//i;
 
 function dropLocation(token: string): string {
+  // Bare slash pairs can be ordinary prose in any language.
+  if (
+    !token.includes('\\') &&
+    !PATH_PREFIX.test(token) &&
+    !DIRECTORY.test(token) &&
+    !/\.[a-z0-9]+\b/i.test(token)
+  )
+    return token;
   return token.match(/[.!?؟۔…،,;:]+$/u)?.[0] ?? ' ';
 }
 
@@ -196,7 +207,7 @@ function sanitize(text: string): string {
       )
       .replace(/\bTASK_\d+_\d+_[\w-]+\b/gi, ' ')
       .replace(/\b[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b/gi, ' ')
-      .replace(/\b[\da-f]{7,40}\b/gi, ' ')
+      .replace(/\b(?=[\da-f]*\d)(?=[\da-f]*[a-f])[\da-f]{7,40}\b/gi, ' ')
       .replace(/\b(?:sk|pk|rk)[_-](?:live|test)[_-][A-Za-z0-9_-]{12,}\b/g, ' ')
       .replace(/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g, ' ')
       .replace(/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, ' ')
