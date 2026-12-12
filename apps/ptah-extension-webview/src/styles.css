@@ -272,7 +272,10 @@ ANUBIS MYSTICAL EFFECTS - Glass Morphism & Divine Gradients
   --elev-shadow: 0 1px 1px oklch(0% 0 0 / 0.28);
   --elev-shadow-raised: 0 12px 30px oklch(0% 0 0 / 0.42);
   --elev-block-ink: color-mix(in oklch, oklch(var(--bc)) 55%, oklch(var(--b1)));
-  /* Resolve shadows against local dark ink even when the theme markers are on different elements. */
+  /* The two lines below resolve against the dark --elev-block-ink above, even if the theme
+     markers sit on different elements. The two -strong lines are symmetry only:
+     --elev-block-ink-strong has no dark override, so they resolve to the same colour there.
+     Keep them, so a later dark override of -strong needs no second edit here. */
   --elev-block-shadow: 4px 4px 0 0 var(--elev-block-ink);
   --elev-block-shadow-sm: 3px 3px 0 0 var(--elev-block-ink);
   --elev-block-shadow-strong: 4px 4px 0 0 var(--elev-block-ink-strong);
