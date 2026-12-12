@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2449_e79d
-status: in_progress
+status: in_review
 type: FEATURE
 title: Redesign the session rail into a two-level parent/child tree
 depends_on: []
 created: '2026-12-12T16:47:24.737Z'
-updated: '2026-12-12T16:47:28.300Z'
+updated: '2026-12-12T20:43:02.000Z'
 description: >-
   Canvas rail Sessions panel: nest child sessions under their parent inside the
   status groups, ARIA tree, widen rail by ~80 px.
