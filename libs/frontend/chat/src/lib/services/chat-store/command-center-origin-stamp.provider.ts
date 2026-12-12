@@ -61,7 +61,7 @@ export class CommandCenterOriginStampAdapter implements CommandCenterOriginStamp
         result.error === 'command-center origin requires a root session'
       );
     } catch {
-      // degradation-audit: retry — the next explicit stamp trigger can try again
+      // degradation-audit: optional-capability — the origin stamp is optional; the next stamp trigger retries it
       return false;
     }
   }

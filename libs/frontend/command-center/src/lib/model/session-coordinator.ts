@@ -162,6 +162,7 @@ export class CommandCenterSessionCoordinator {
     workspace: string,
     listRequest: number,
   ): void {
+    // degradation-audit: reported — refreshSessions shows its own list error state
     void work
       .then(() => {
         if (
