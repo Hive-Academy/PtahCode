@@ -153,6 +153,7 @@ export interface TerminalTurnPulse {
   readonly phase: 'idle' | 'failed';
   readonly terminalReason: SdkTerminalReason | null;
   readonly lastAssistantMessage: string | null;
+  readonly finalAssistantMessageId?: string | null;
   readonly classification: TerminalTurnClassification;
   readonly title: string;
   readonly occurredAt: number;
@@ -1951,6 +1952,7 @@ export class TabManagerService {
     tabId: string,
     state: SessionTurnState,
     sessionId?: string,
+    options?: { finalAssistantMessageId?: string | null },
   ): void {
     const lookup = this.findTabByIdAcrossWorkspaces(tabId);
     const tab = lookup?.tab;
@@ -2037,6 +2039,7 @@ export class TabManagerService {
         phase: state.phase,
         terminalReason: state.terminalReason ?? null,
         lastAssistantMessage: state.lastAssistantMessage ?? null,
+        finalAssistantMessageId: options?.finalAssistantMessageId ?? null,
         classification,
         title: tab.title,
         occurredAt: Date.now(),

@@ -1,5 +1,6 @@
 import {
   COMMAND_CENTER_PERSONA,
+  COMMAND_CENTER_SPOKEN_FORMAT,
   commandCenterPersonaFor,
 } from './command-center-persona';
 
@@ -27,8 +28,16 @@ describe('commandCenterPersonaFor', () => {
   });
 
   it('keeps generic Command Center instructions', () => {
-    expect(COMMAND_CENTER_PERSONA).toContain('Start each reply with 1-2 plain spoken sentences that give the answer; put details after.');
+    expect(
+      COMMAND_CENTER_PERSONA.endsWith(`\n\n${COMMAND_CENTER_SPOKEN_FORMAT}`),
+    ).toBe(true);
+    expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain('<!-- spoken: ... -->');
+    expect(COMMAND_CENTER_SPOKEN_FORMAT).toContain(
+      '1-4 short, natural sentences',
+    );
     expect(COMMAND_CENTER_PERSONA).toContain('COMMAND_CENTER_STATUS_CONTEXT');
-    expect(COMMAND_CENTER_PERSONA.length).toBeLessThanOrEqual(16 * 1024);
+    expect(Buffer.byteLength(COMMAND_CENTER_PERSONA)).toBeLessThanOrEqual(
+      16 * 1024,
+    );
   });
 });

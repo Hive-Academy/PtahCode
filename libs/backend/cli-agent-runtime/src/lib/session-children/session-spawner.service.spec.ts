@@ -1980,7 +1980,9 @@ describe('SessionSpawnerService — settle and completion push', () => {
     });
     h.phases.set(CHILD_SDK, 'idle');
 
-    h.turnEnded(CHILD_SDK);
+    h.turnEnded(CHILD_SDK, {
+      lastAssistantMessage: '<!-- spoken: omitted -->\ndone',
+    });
     await flush();
 
     expect(h.notifier.signalSessionChild).toHaveBeenCalledTimes(1);

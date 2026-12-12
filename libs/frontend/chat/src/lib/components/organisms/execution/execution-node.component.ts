@@ -41,6 +41,7 @@ import { MonitorCardComponent } from './monitor-card.component';
 import { SendMessageChipComponent } from './send-message-chip.component';
 import { ScheduleWakeupChipComponent } from './schedule-wakeup-chip.component';
 import {
+  stripSpokenBlock,
   isWorkflowTool,
   isTaskManagementTool,
   isMonitorTool,
@@ -736,7 +737,7 @@ export class ExecutionNodeComponent {
         );
       }
       this._streamingBlocks.set(blocks);
-      this._streamingTail.set(tail);
+      this._streamingTail.set(stripSpokenBlock(tail));
     }
   }
 

@@ -48,6 +48,7 @@ import {
   trackMarkedTabVisibility,
   trackTurnStatus,
 } from './command-center-turn-status';
+import { commandCenterSpokenSource } from './command-center-spoken-source';
 import { trackWorkspaceBinding } from './command-center-workspace-binding';
 
 /** State and transport owned by one routed page lifetime. */
@@ -276,7 +277,9 @@ export class CommandCenterPageController {
       // Settle once per run, only for the run that just ended in this selection.
       if (!previous || previous.key !== run.sessionKey || run.running) return;
       untracked(() => {
-        if (this.settledDurations().get(previous.key)?.anchor === previous.anchor)
+        if (
+          this.settledDurations().get(previous.key)?.anchor === previous.anchor
+        )
           return;
         const elapsedMs = Math.max(0, this.now() - previous.anchor);
         this.settledDurations.update((map) =>
@@ -312,9 +315,9 @@ export class CommandCenterPageController {
       this.deliveredPulseSeq = pulse.seq;
       this.armedTurns.shift();
       this.voiceTurnToken.set(this.armedTurns[0]?.token ?? null);
-      if (pulse.classification === 'success')
-        this.voice.onTurnBoundary(pulse.lastAssistantMessage ?? '', token);
-      else
+      if (pulse.classification === 'success') {
+        this.voice.onTurnBoundary(this.replySource(pulse), token);
+      } else
         this.voice.abandonTurn(
           token,
           this.stoppedTabId === tabId ||
@@ -544,6 +547,14 @@ export class CommandCenterPageController {
     this.armedTurns.length = 0;
     this.voiceTurnToken.set(null);
   }
+
+  private replySource(pulse: TerminalTurnPulse): string {
+    const tab = untracked(
+      () => this.tabs.findTabByIdAcrossWorkspaces(pulse.tabId)?.tab,
+    );
+    return commandCenterSpokenSource(pulse, tab);
+  }
+
   /**
    * A reply that will not be spoken (voice off, muted or no synthesis) still
    * reaches the stage caption and its live region as a short excerpt. Pulses
@@ -560,9 +571,8 @@ export class CommandCenterPageController {
     }
     if (!pulse || seq <= this.replyCaptionMark.seq) return;
     this.replyCaptionMark = { tabId, seq };
-    if (pulse.classification !== 'success' || this.voice.speaksReplies)
-      return;
-    const excerpt = replyExcerpt(pulse.lastAssistantMessage ?? '');
+    if (pulse.classification !== 'success' || this.voice.speaksReplies) return;
+    const excerpt = replyExcerpt(this.replySource(pulse));
     if (excerpt) this.voice.showReplyCaption(excerpt);
   }
 
