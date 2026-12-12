@@ -31,6 +31,7 @@ import {
   type ProviderAccountActionResult,
   PROVIDER_ACCOUNT_RPC_METHOD_NAMES,
   type ProviderAccountResultCode,
+  type ProviderAccountProvider,
   type ProviderAccountScope,
   type ProviderAccountSummary,
   type ProviderAccountsChangedNotification,
@@ -63,6 +64,31 @@ class FakeStoreError extends Error {
 interface StoredSelection {
   readonly profileId: string | null;
   readonly revision: number;
+}
+
+type ClaudeSelectArgs = [
+  scope: ProviderAccountScope,
+  profileId: string | null,
+  expectedRevision: number,
+  expectedProfileRevision?: number,
+];
+type ClaudeDefaultArgs = [
+  profileId: string | null,
+  expected: Readonly<Record<ProviderAccountScope, number>>,
+  expectedProfileRevision?: number,
+];
+
+function isScope(value: unknown): value is ProviderAccountScope {
+  return value === 'main' || value === 'lane';
+}
+
+/** The fake keeps Claude accounts only: a provider-first call for another provider is refused. */
+function claudeOnly<T extends unknown[]>([provider, ...rest]: [
+  ProviderAccountProvider,
+  ...T,
+]): T {
+  if (provider !== 'claude') throw new FakeStoreError('conflict');
+  return rest;
 }
 
 /** In-memory service with the store's CAS rules. */
@@ -119,10 +145,17 @@ class FakeAccountService implements ProviderAccountRpcService {
   }
 
   rename(
-    profileId: string,
-    expectedRevision: number,
-    label: string,
+    ...args:
+      | [profileId: string, expectedRevision: number, label: string]
+      | [
+          provider: ProviderAccountProvider,
+          profileId: string,
+          expectedRevision: number,
+          label: string,
+        ]
   ): ProviderAccountSummary {
+    const [profileId, expectedRevision, label] =
+      args.length === 4 ? claudeOnly(args) : args;
     this.guard('rename');
     const profile = this.profileAt(profileId, expectedRevision);
     const next = { ...profile, label, revision: profile.revision + 1 };
@@ -130,7 +163,17 @@ class FakeAccountService implements ProviderAccountRpcService {
     return next;
   }
 
-  remove(profileId: string, expectedRevision: number): void {
+  remove(
+    ...args:
+      | [profileId: string, expectedRevision: number]
+      | [
+          provider: ProviderAccountProvider,
+          profileId: string,
+          expectedRevision: number,
+        ]
+  ): void {
+    const [profileId, expectedRevision] =
+      args.length === 3 ? claudeOnly(args) : args;
     this.guard('remove');
     this.profileAt(profileId, expectedRevision);
     this.profiles.delete(profileId);
@@ -138,8 +181,11 @@ class FakeAccountService implements ProviderAccountRpcService {
 
   selection(
     workspaceRoot: string,
-    scope: ProviderAccountScope,
+    ...args:
+      | [scope: ProviderAccountScope]
+      | [provider: ProviderAccountProvider, scope: ProviderAccountScope]
   ): StoredSelection {
+    const [scope] = args.length === 2 ? claudeOnly(args) : args;
     return (
       this.selections.get(`${workspaceRoot}|${scope}`) ?? {
         profileId: null,
@@ -150,11 +196,12 @@ class FakeAccountService implements ProviderAccountRpcService {
 
   select(
     workspaceRoot: string,
-    scope: ProviderAccountScope,
-    profileId: string | null,
-    expectedRevision: number,
-    expectedProfileRevision?: number,
+    ...args: ClaudeSelectArgs | [ProviderAccountProvider, ...ClaudeSelectArgs]
   ): StoredSelection {
+    const [scope, profileId, expectedRevision, expectedProfileRevision] =
+      isScope(args[0])
+        ? (args as ClaudeSelectArgs)
+        : claudeOnly(args as [ProviderAccountProvider, ...ClaudeSelectArgs]);
     this.guard('select');
     if (profileId !== null)
       this.profileAt(profileId, expectedProfileRevision ?? -1);
@@ -168,10 +215,12 @@ class FakeAccountService implements ProviderAccountRpcService {
 
   setDefault(
     workspaceRoot: string,
-    profileId: string | null,
-    expected: Readonly<Record<ProviderAccountScope, number>>,
-    expectedProfileRevision?: number,
+    ...args: ClaudeDefaultArgs | [ProviderAccountProvider, ...ClaudeDefaultArgs]
   ): Readonly<Record<ProviderAccountScope, StoredSelection>> {
+    const [profileId, expected, expectedProfileRevision] =
+      typeof args[1] === 'object' && args[1] !== null
+        ? (args as ClaudeDefaultArgs)
+        : claudeOnly(args as [ProviderAccountProvider, ...ClaudeDefaultArgs]);
     this.guard('setDefault');
     if (profileId !== null)
       this.profileAt(profileId, expectedProfileRevision ?? -1);
@@ -194,8 +243,11 @@ const OK: ProviderAccountActionResult = { code: 'ok', summary: 'Done.' };
 
 /** Actions port fake: records each command and answers with a queued result. */
 class FakeActions implements ProviderAccountRpcActions {
-  revealResult: Awaited<ReturnType<ProviderAccountRpcActions['revealEmail']>> = { ok: true, email: 'person@example.test' };
-  revealEmail(profileId: string): Promise<Awaited<ReturnType<ProviderAccountRpcActions['revealEmail']>>> {
+  revealResult: Awaited<ReturnType<ProviderAccountRpcActions['revealEmail']>> =
+    { ok: true, email: 'person@example.test' };
+  revealEmail(
+    profileId: string,
+  ): Promise<Awaited<ReturnType<ProviderAccountRpcActions['revealEmail']>>> {
     this.commands.push({ method: 'revealEmail', command: profileId });
     return Promise.resolve(this.revealResult);
   }
@@ -355,22 +407,33 @@ describe('ProviderAccountRpcHandlers', () => {
     it('returns the email only on an explicit call for a signed-in account', async () => {
       const { call, service, actions, sent } = setup();
       seedProfile(service);
-      await expect(call('provider:revealAccountEmail', { profileId: PROFILE_A }))
-        .resolves.toEqual({ ok: true, email: 'person@example.test' });
-      expect(actions.commands).toEqual([{ method: 'revealEmail', command: PROFILE_A }]);
+      await expect(
+        call('provider:revealAccountEmail', { profileId: PROFILE_A }),
+      ).resolves.toEqual({ ok: true, email: 'person@example.test' });
+      expect(actions.commands).toEqual([
+        { method: 'revealEmail', command: PROFILE_A },
+      ]);
       expect(sent).toEqual([]);
     });
 
     it('refuses unknown and unsigned profiles without probing', async () => {
       const { call, service, actions } = setup();
-      await expect(call('provider:revealAccountEmail', { profileId: PROFILE_A }))
-        .resolves.toMatchObject({ ok: false, result: { code: 'missing-profile' } });
+      await expect(
+        call('provider:revealAccountEmail', { profileId: PROFILE_A }),
+      ).resolves.toMatchObject({
+        ok: false,
+        result: { code: 'missing-profile' },
+      });
       seedProfile(service);
       const account = service.profiles.get(PROFILE_A);
       if (!account) throw new Error('fixture account missing');
       service.profiles.set(PROFILE_A, { ...account, state: 'signed-out' });
-      await expect(call('provider:revealAccountEmail', { profileId: PROFILE_A }))
-        .resolves.toMatchObject({ ok: false, result: { code: 'identity-unproved' } });
+      await expect(
+        call('provider:revealAccountEmail', { profileId: PROFILE_A }),
+      ).resolves.toMatchObject({
+        ok: false,
+        result: { code: 'identity-unproved' },
+      });
       expect(actions.commands).toEqual([]);
     });
 
@@ -378,8 +441,13 @@ describe('ProviderAccountRpcHandlers', () => {
       const { call, service, actions } = setup();
       seedProfile(service);
       actions.revealResult = { ok: false, code: 'identity-unproved' };
-      const result = await call('provider:revealAccountEmail', { profileId: PROFILE_A });
-      expect(result).toMatchObject({ ok: false, result: { code: 'identity-unproved' } });
+      const result = await call('provider:revealAccountEmail', {
+        profileId: PROFILE_A,
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        result: { code: 'identity-unproved' },
+      });
       expect(JSON.stringify(result)).not.toContain('person@example.test');
     });
   });
@@ -434,7 +502,10 @@ describe('ProviderAccountRpcHandlers', () => {
         { provider: 'gemini', profileId: PROFILE_A },
       ],
       ['provider:revealAccountEmail', { profileId: '../escape' }],
-      ['provider:revealAccountEmail', { profileId: PROFILE_A, email: 'injected@example.test' }],
+      [
+        'provider:revealAccountEmail',
+        { profileId: PROFILE_A, email: 'injected@example.test' },
+      ],
       [
         'provider:startAccountSignIn',
         {
@@ -543,7 +614,10 @@ describe('ProviderAccountRpcHandlers', () => {
     });
 
     it.each([
-      ['provider:listAccounts', { provider: 'openai-codex', workspaceRoot: ROOT }],
+      [
+        'provider:listAccounts',
+        { provider: 'openai-codex', workspaceRoot: ROOT },
+      ],
       ['provider:addAccount', { ...addParams(1), provider: 'openai-codex' }],
       [
         'provider:getAccountStatus',
@@ -576,7 +650,10 @@ describe('ProviderAccountRpcHandlers', () => {
     it('refuses the removed legacy provider literal at the schema', async () => {
       const { call, flush, service, sent } = setup();
       await expect(
-        call('provider:listAccounts', { provider: 'codex', workspaceRoot: ROOT }),
+        call('provider:listAccounts', {
+          provider: 'codex',
+          workspaceRoot: ROOT,
+        }),
       ).rejects.toThrow('invalid params');
       await flush();
       expect(service.calls).toEqual([]);
@@ -1093,7 +1170,7 @@ describe('ProviderAccountRpcHandlers', () => {
 
     it.each(['mount', 'follow-up', 'recheck'] as const)(
       'accepts trigger %s and logs only readiness fields',
-      async trigger => {
+      async (trigger) => {
         const ambient = new FakeAmbientReader();
         const { call, logger } = setup({ ambient });
         ambient.next = {
@@ -1111,7 +1188,9 @@ describe('ProviderAccountRpcHandlers', () => {
           trigger,
         });
         expect(JSON.stringify(logger.info.mock.calls)).not.toContain(ROOT);
-        expect(JSON.stringify(logger.info.mock.calls)).not.toContain('configDir');
+        expect(JSON.stringify(logger.info.mock.calls)).not.toContain(
+          'configDir',
+        );
       },
     );
 
@@ -1132,7 +1211,10 @@ describe('ProviderAccountRpcHandlers', () => {
       ['a non-boolean refresh', { provider: 'claude', refresh: 'yes' }],
       ['an unknown provider', { provider: 'gemini' }],
       ['an unknown trigger', { provider: 'claude', trigger: 'other' }],
-      ['an extra key with a trigger', { provider: 'claude', trigger: 'mount', path: ROOT }],
+      [
+        'an extra key with a trigger',
+        { provider: 'claude', trigger: 'mount', path: ROOT },
+      ],
       ['no params', undefined],
     ])('rejects %s before reading', async (_label, params) => {
       const ambient = new FakeAmbientReader();
@@ -1503,7 +1585,8 @@ describe('ProviderAccountRpcHandlers', () => {
         ok: false,
         result: {
           code: 'unsupported-source',
-          summary: 'The Claude CLI build, account plan or a Claude settings source could not be certified for named accounts (see the Ptah log for the step).',
+          summary:
+            'The Claude CLI build, account plan or a Claude settings source could not be certified for named accounts (see the Ptah log for the step).',
         },
       });
       expect(actions.commands).toEqual([
