@@ -17,6 +17,7 @@
  * - PERMISSION_SESSION_CLEANUP: Session abort cleanup
  * - AGENT_SESSION_OPENED: Agent-started child session tab (TASK_2026_584)
  * - SESSION_HANDOFF_OPENED: Session a handoff started to continue the work (TASK_2026_655)
+ * - AGENT_SESSION_CLOSE_TABS: Close the tabs of finished child sessions (TASK_2026_2450)
  * - SESSION_HANDOFF_LINKED: Durable handoff edge written; inspectors reload the chain (TASK_2026_876)
  * - CHAT_QUEUED_MESSAGE_STATE: A backend-held follow-up changed state, any tab (TASK_2026_884)
  */
@@ -59,6 +60,7 @@ import {
 } from './agent-session-adoption.service';
 import { HandoffChainClient } from './session-inspector/handoff-chain.client';
 import { AutoHandoffSourceCloserService } from './auto-handoff-source-closer.service';
+import { ChildTabsCloseRequestService } from './child-tabs-close-request.service';
 import {
   AgentMonitorStore,
   BackgroundTaskStore,
@@ -179,6 +181,7 @@ export class ChatMessageHandler implements MessageHandler {
     MESSAGE_TYPES.AGENT_SESSION_OPENED,
     MESSAGE_TYPES.SESSION_HANDOFF_OPENED,
     MESSAGE_TYPES.SESSION_HANDOFF_CLOSE_PREDECESSOR,
+    MESSAGE_TYPES.AGENT_SESSION_CLOSE_TABS,
     MESSAGE_TYPES.SESSION_HANDOFF_LINKED,
     MESSAGE_TYPES.CHAT_QUEUED_MESSAGE_STATE,
   ] as const;
@@ -285,6 +288,13 @@ export class ChatMessageHandler implements MessageHandler {
           void this.injector.get(AutoHandoffSourceCloserService).closePredecessor(message.payload);
         } catch (error: unknown) {
           this.logger.warn('[SessionAutoHandoff]', 'predecessor close dispatch failed', { error });
+        }
+        break;
+      case MESSAGE_TYPES.AGENT_SESSION_CLOSE_TABS:
+        try {
+          void this.injector.get(ChildTabsCloseRequestService).closeTabs(message.payload);
+        } catch (error: unknown) {
+          this.logger.warn('[ChildTabsClose]', 'close tabs dispatch failed', { error });
         }
         break;
       case MESSAGE_TYPES.SESSION_HANDOFF_LINKED:

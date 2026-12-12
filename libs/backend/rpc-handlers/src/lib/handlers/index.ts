@@ -26,6 +26,7 @@ export {
   ImagePickerRpcHandlers,
 } from './file-rpc.handlers';
 export { SessionRpcHandlers } from './session-rpc.handlers';
+export { ChildTabCloseCoordinator } from './child-tab-close-coordinator';
 export { SessionHandoffCloser } from './session-handoff-closer';
 export { ContextRpcHandlers } from './context-rpc.handlers';
 export { AutocompleteRpcHandlers } from './autocomplete-rpc.handlers';
