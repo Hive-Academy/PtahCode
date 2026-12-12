@@ -114,6 +114,7 @@ export function createHarness(
     readActiveTabId: jest.fn(() => root.id),
     readLastSession: jest.fn(),
     readRunManifests: jest.fn((): object[] => []),
+    readRunManifestRootIds: jest.fn((): string[] => []),
   };
   const agents = signal<MonitoredAgent[]>([]);
   const subagents = signal(new Map());

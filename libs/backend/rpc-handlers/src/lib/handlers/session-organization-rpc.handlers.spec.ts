@@ -98,6 +98,7 @@ function summary(
     parentSessionId: null,
     forkOfSessionId: null,
     startedBy: 'user',
+    origin: 'chat',
     tasks: [],
     prLinks: [],
     childCount: 0,
@@ -419,6 +420,17 @@ describe('SessionOrganizationRpcHandlers', () => {
       );
     });
 
+    it('passes an origin-only mutation through the registered RPC handler', async () => {
+      const fakes = createFakes();
+      fakes.organization.setOrganization.mockResolvedValue(okResult({ origin: 'command-center' }));
+      build(fakes);
+      const params = { sessionId: SESSION_A, origin: 'command-center' };
+      const result = await call(fakes, 'session:setOrganization', params);
+
+      expect(fakes.organization.setOrganization).toHaveBeenCalledWith(params);
+      expect(result).toMatchObject({ ok: true, organization: { origin: 'command-center' } });
+    });
+
     describe('validation (before any service call)', () => {
       it.each([
         ...VALID_MUTATIONS.map(([method]) => [method] as const),
@@ -447,6 +459,11 @@ describe('SessionOrganizationRpcHandlers', () => {
           'setOrganization with no field',
           'session:setOrganization',
           { sessionId: SESSION_A },
+        ],
+        [
+          'an unknown origin',
+          'session:setOrganization',
+          { sessionId: SESSION_A, origin: 'other' },
         ],
         [
           'an unknown priority',
@@ -1196,6 +1213,7 @@ describe('SessionOrganizationRpcHandlers', () => {
         parentSessionId: null,
         forkOfSessionId: null,
         startedBy: 'user',
+        origin: 'chat',
         updatedAt: 1_700_000_000_000,
         tasks: [],
         prLinks: [],
@@ -1222,6 +1240,7 @@ describe('SessionOrganizationRpcHandlers', () => {
             parentSessionId: null,
             forkOfSessionId: null,
             startedBy: 'user',
+            origin: 'chat',
             tasks: [],
             prLinks: [],
             childCount: 0,
@@ -1289,6 +1308,7 @@ describe('SessionOrganizationRpcHandlers', () => {
             parentSessionId: null,
             forkOfSessionId: null,
             startedBy: 'user',
+            origin: 'chat',
             tasks: [],
             prLinks: [
               {

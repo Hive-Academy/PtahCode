@@ -3,14 +3,14 @@
  * array is not mutated.
  *
  * A request is in QUERY MODE when it carries at least one query field
- * (`status`, `priority`, `taskId`, `pinned`, `hasPr`, `text`, `sort`,
+ * (`status`, `priority`, `origin`, `taskId`, `pinned`, `hasPr`, `text`, `sort`,
  * `groupBy`). Without query mode the rows, their order and the total are
  * returned exactly as given (archived and pinned rows included, L3/L4).
  *
  * In query mode:
  *  1. organization filters, only when the organization map is present:
  *     `status` (no stored row reads as `active`; `archived` is excluded unless
- *     `status` lists it), `priority`, `pinned`, `hasPr`, `taskId`;
+ *     `status` lists it), `priority`, `origin`, `pinned`, `hasPr`, `taskId`;
  *  2. `text`: case-insensitive substring of the session name;
  *  3. sort: pinned first and then the `groupBy` key (both only when the map is
  *     present, L4/L5), then the `sort` key, ties broken by `lastActiveAt`
@@ -48,6 +48,7 @@ export interface SessionListQueryResult<T> {
 const QUERY_KEYS = [
   'status',
   'priority',
+  'origin',
   'taskId',
   'pinned',
   'hasPr',
@@ -70,7 +71,10 @@ export function applySessionListQuery<T extends SessionListQueryRow>(
   orgMap: SessionOrganizationMap | undefined,
   query: SessionListQuery,
 ): SessionListQueryResult<T> {
-  if (!isSessionListQueryMode(query)) {
+  const effectiveQuery = orgMap || query.origin === undefined
+    ? query
+    : { ...query, origin: undefined };
+  if (!isSessionListQueryMode(effectiveQuery)) {
     return { rows: [...rows], total: rows.length };
   }
 
@@ -111,11 +115,17 @@ function buildPredicate(
 
   const statuses = nonEmptySet(query.status);
   const priorities = nonEmptySet(query.priority);
+  const origins = nonEmptySet(query.origin);
   const { pinned, hasPr, taskId } = query;
   return (row, org) => {
     const status = statusOf(org);
     if (statuses ? !statuses.has(status) : status === 'archived') return false;
     if (priorities && !priorities.has(priorityOf(org))) return false;
+    if (origins) {
+      const origin = org?.origin ?? SESSION_ORGANIZATION_DEFAULTS.origin;
+      if (!origins.has(origin)) return false;
+      if (origin === 'command-center' && !isRoot(org)) return false;
+    }
     if (pinned !== undefined && pinnedOf(org) !== pinned) return false;
     if (hasPr !== undefined) {
       const rowHasPr = (org?.prLinks.length ?? 0) > 0;
@@ -191,6 +201,10 @@ function taskKeyOf(org: StoredOrganization | undefined): string | null {
 
 function parentKeyOf(r: Ranked): string {
   return r.org?.parentSessionId ?? r.row.sessionId;
+}
+
+function isRoot(org: StoredOrganization | undefined): boolean {
+  return (org?.parentSessionId ?? null) === null && org?.startedBy !== 'agent';
 }
 
 function isChild(r: Ranked): boolean {
