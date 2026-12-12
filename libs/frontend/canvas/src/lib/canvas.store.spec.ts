@@ -146,6 +146,23 @@ describe('CanvasStore', () => {
     store.hydrateWorkspace(path, ids);
   };
 
+  it('records explicit workspace-scoped reveals even for repeated focus and leaves passive repair alone', () => {
+    hydrate('/ws/a', ['a', 'b']);
+    expect(store.revealRequest()).toBeNull();
+    store.focusTile('a');
+    const first = store.revealRequest()!;
+    expect(first).toEqual({ workspacePath: '/ws/a', tabId: 'a', revision: 1 });
+    store.focusTile('a');
+    const second = store.revealRequest()!;
+    expect(second).toEqual({ ...first, revision: 2 });
+    store.focusTile('b', { reveal: false });
+    expect(store.focusedTabId()).toBe('b');
+    expect(store.revealRequest()).toBe(second);
+    hydrate('/ws/b', ['c']);
+    store.focusTile('c');
+    expect(store.revealRequest()).toEqual({ workspacePath: '/ws/b', tabId: 'c', revision: 3 });
+  });
+
   it('counts only active tile sessions and reopens a slot when one finishes', () => {
     const ids = Array.from({ length: 10 }, (_, i) => `tab-${i}`);
     hydrate('/ws/a', ids);
