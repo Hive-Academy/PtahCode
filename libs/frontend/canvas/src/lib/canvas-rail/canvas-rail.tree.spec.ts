@@ -2,10 +2,11 @@ import { computed, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import {
-  ChatStore, SessionOrganizationCache, SessionOrganizerService, SessionRowActionsService, TabManagerService,
+  ChatStore, ChildTabCloseBlocker, SessionOrganizationCache, SessionOrganizerService, SessionRowActionsService, TabManagerService,
 } from '@ptah-extension/chat';
 import type { CompactRailState } from '@ptah-extension/chat-ui';
 import type { TabState } from '@ptah-extension/chat-types';
+import type { ChildTabCloseSkipReason } from '@ptah-extension/shared';
 import { ATTENTION_ACTION_DISPATCHER, NotificationService, type AttentionItem } from '@ptah-extension/core';
 import { CanvasDetailService } from '../canvas-detail/canvas-detail.service';
 import { DEFAULT_TILE_WIDTH } from '../canvas-layout-intent';
@@ -41,6 +42,7 @@ function request(key: string, owner: { tabId?: string; sessionId?: string }): At
 
 function mount(model: readonly TabState[], tiledIds: readonly string[] = model.map(({ id }) => id)) {
   const tabs = signal(model);
+  const blockers = signal<ReadonlyMap<string, ChildTabCloseSkipReason>>(new Map());
   const organizations = signal(new Map<string, string>());
   const lookupAcrossWorkspaces = jest.fn((id: string) => {
     const found = tabs().find(item => item.id === id);
@@ -50,6 +52,7 @@ function mount(model: readonly TabState[], tiledIds: readonly string[] = model.m
   TestBed.configureTestingModule({
     imports: [CanvasRailComponent],
     providers: [
+      { provide: ChildTabCloseBlocker, useValue: { blockerOf: (id: string) => blockers().get(id) ?? null } },
       { provide: TabManagerService, useValue: {
         backgroundTabsRevision: () => 0, getWorkspaceTabs: tabs,
         findTabByIdAcrossWorkspaces: lookupAcrossWorkspaces,
@@ -109,7 +112,7 @@ function mount(model: readonly TabState[], tiledIds: readonly string[] = model.m
   replaceTiles(tiledIds);
   render();
   return { fixture, rail, host, set, replaceTiles, setStates, render, row, card, toggle, key, twist, reveal,
-    tabs, organizations, factsReads, lookupAcrossWorkspaces, dispatch };
+    tabs, organizations, factsReads, lookupAcrossWorkspaces, dispatch, blockers };
 }
 
 describe('Canvas rail tree', () => {
@@ -286,7 +289,7 @@ describe('Canvas rail tree', () => {
   });
 
   it('keeps orphan and parent relations independent in both densities and checks live finished candidates', () => {
-    const { rail, row, card, set, tabs, setStates, render, replaceTiles } = mount([
+    const { rail, row, card, set, tabs, setStates, render, replaceTiles, blockers } = mount([
       tab('X', 'Missing'), tab('Y', 'X'), tab('Z', 'X'), tab('Leaf'), tab('Orphan', 'Missing'),
     ]);
     setStates({ Y: 'done' });
@@ -312,6 +315,12 @@ describe('Canvas rail tree', () => {
     expect(document.activeElement).toBe(row('X').querySelector('.rail-actions-trigger'));
     setStates({ Y: 'done', Z: 'done' }); render();
     expect(rail.clearFinishedView('X')?.candidates.map(candidate => candidate.tabId)).toEqual(['Y', 'Z']);
+    blockers.set(new Map([['Y', 'unsent-input']]));
+    render();
+    expect(card('X').clearFinishedCount()).toBe(1);
+    expect(rail.clearFinishedView('X')?.candidates.map(candidate => candidate.tabId)).toEqual(['Z']);
+    expect(rail.clearFinishedCheck('X', view.candidates[0])).toEqual({ blocked: 'unsent-input' });
+    blockers.set(new Map());
     tabs.update(list => list.map(item => item.id === 'Y' ? { ...item, claudeSessionId: 'rebound' as TabState['claudeSessionId'] } : item));
     expect(rail.clearFinishedCheck('X', view.candidates[0])).toBe('session changed');
     tabs.update(list => list.map(item => item.id === 'Y' ? { ...item, status: 'sleeping' } : item));

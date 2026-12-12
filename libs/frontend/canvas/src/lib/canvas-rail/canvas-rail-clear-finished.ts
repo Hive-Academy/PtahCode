@@ -1,5 +1,7 @@
-import type { ConfirmationDialogOptions } from '@ptah-extension/chat';
+import type { ChildTabCloseBlocker, ConfirmationDialogOptions } from '@ptah-extension/chat';
+import type { ChildTabCloseService } from '@ptah-extension/chat-state';
 import type { CompactRailState } from '@ptah-extension/chat-ui';
+import type { ChildTabCloseResult, ChildTabCloseSkipReason } from '@ptah-extension/shared';
 import type { RailTabFacts, RailTreeTile } from './canvas-rail-parent-resolver';
 import type { RailTreeRoot } from './canvas-rail-tree';
 import type { RailClearCandidate, RailClearCheck } from './canvas-rail-view';
@@ -19,11 +21,12 @@ export function railFinishedChildren<T extends RailTreeTile>(
   states: ReadonlyMap<string, CompactRailState>,
   factsFor: (tabId: string) => RailTabFacts | null,
   needsYouCount: (tabId: string) => number,
+  blockerOf: (tabId: string) => ChildTabCloseSkipReason | null,
 ): readonly RailClearCandidate[] {
   const candidates: RailClearCandidate[] = [];
   for (const { tabId } of root.children) {
     const facts = factsFor(tabId);
-    if (facts && isRailFinishedChild(states.get(tabId), facts, needsYouCount(tabId))) {
+    if (facts && isRailFinishedChild(states.get(tabId), facts, needsYouCount(tabId)) && !blockerOf(tabId)) {
       candidates.push({ tabId, sessionId: facts.sessionId });
     }
   }
@@ -37,22 +40,36 @@ export function railClearCheck(
   states: ReadonlyMap<string, CompactRailState>,
   factsFor: (tabId: string) => RailTabFacts | null,
   needsYouCount: (tabId: string) => number,
+  blockerOf: (tabId: string) => ChildTabCloseSkipReason | null,
 ): RailClearCheck {
   const facts = factsFor(tabId);
   if (!facts) return 'gone';
   if (tree.rootOf.get(tabId) !== parentId || !tree.isParentRow(parentId)) return 'moved';
   if (facts.sessionId !== sessionId) return 'session changed';
+  const blocked = blockerOf(tabId);
+  if (blocked) return { blocked };
   if (!isRailFinishedChild(states.get(tabId), facts, needsYouCount(tabId))) return 'no longer finished';
   return 'eligible';
 }
 
-/** Temporary message input, to become ChildTabCloseResult after #1775. */
-type FinishedCloseResult = {
-  readonly outcome: 'closed' | 'not-open' | 'skipped';
-  readonly reason?: string;
+export function closeFinishedChild(
+  closer: Pick<ChildTabCloseService, 'closeIfSafe'>,
+  blocker: Pick<ChildTabCloseBlocker, 'blockerOf'>,
+  tabId: string,
+  expectedSessionId: string | null,
+): Promise<ChildTabCloseResult> {
+  return closer.closeIfSafe(tabId, expectedSessionId, { extraBlocker: (tab) => blocker.blockerOf(tab.id) });
+}
+
+type RailClearSkipReason = Exclude<RailClearCheck, 'eligible' | 'gone' | object> | 'workspace changed';
+
+export type RailClearResult = ChildTabCloseResult | {
+  readonly tabId: string;
+  readonly outcome: 'skipped';
+  readonly reason: RailClearSkipReason;
 };
 
-export function railSkipReasonText(code: string): string {
+export function railSkipReasonText(code: ChildTabCloseSkipReason | RailClearSkipReason): string {
   switch (code) {
     case 'unsent-input': return 'draft';
     case 'permission-prompt': return 'permission request';
@@ -62,7 +79,7 @@ export function railSkipReasonText(code: string): string {
 }
 
 export function railClearFinishedMessage(
-  results: readonly FinishedCloseResult[],
+  results: readonly RailClearResult[],
   denominator: number,
 ): string {
   if (denominator === 0) return 'No finished sessions to close';
@@ -73,9 +90,8 @@ export function railClearFinishedMessage(
   const skipped = results.filter(result => result.outcome === 'skipped');
   if (skipped.length === 0) return message;
 
-  const reasons = skipped.flatMap(({ reason }) => reason ? [railSkipReasonText(reason)] : []);
-  const suffix = `${message}; ${skipped.length} skipped`;
-  return reasons.length ? `${suffix}: ${reasons.join(', ')}` : suffix;
+  const reasons = skipped.map(({ reason }) => railSkipReasonText(reason));
+  return `${message}; ${skipped.length} skipped: ${reasons.join(', ')}`;
 }
 
 export function railClearFinishedConfirm(count: number, parentTitle: string): ConfirmationDialogOptions {

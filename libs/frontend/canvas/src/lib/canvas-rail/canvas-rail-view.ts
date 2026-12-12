@@ -1,4 +1,5 @@
 import { InjectionToken, type Signal } from '@angular/core';
+import type { ChildTabCloseSkipReason } from '@ptah-extension/shared';
 import type { CanvasTile } from '../canvas.store';
 import type { RailMoveBounds, RailTree } from './canvas-rail-tree';
 
@@ -20,6 +21,7 @@ export type RailClearCheck =
   | 'gone'
   | 'moved'
   | 'session changed'
+  | { blocked: ChildTabCloseSkipReason }
   | 'no longer finished';
 
 export interface CanvasRailView {

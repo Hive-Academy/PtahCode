@@ -37,6 +37,7 @@ import {
   SessionRowActionsService,
   TabManagerService,
 } from '@ptah-extension/chat';
+import { ChildTabCloseService } from '@ptah-extension/chat-state';
 import { SessionInspectorComponent } from '@ptah-extension/chat/inspector';
 import {
   AuthStateService,
@@ -595,6 +596,7 @@ describe('CanvasRailBoardComponent rendering', () => {
       // The inspector blocks load as soon as they open; specs step them with `completeDeferBlocks`.
       deferBlockBehavior: DeferBlockBehavior.Manual,
       providers: [
+        { provide: ChildTabCloseService, useValue: { closeIfSafe: jest.fn() } },
         CanvasRenderMetricsService,
         { provide: CanvasStore, useValue: store },
         { provide: CanvasLayoutService, useValue: { containerWidth: width } },

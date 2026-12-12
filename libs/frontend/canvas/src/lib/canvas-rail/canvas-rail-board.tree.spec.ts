@@ -4,6 +4,8 @@ import { By } from '@angular/platform-browser';
 import {
   AgentPermissionResponder,
   ChatStore,
+  ChildTabCloseBlocker,
+  ConfirmationDialogService,
   PreviousSessionsDialogService,
   RecentSessionsStore,
   SessionGitDockOpener,
@@ -14,10 +16,14 @@ import {
   SessionWorktreeLookup,
   TabManagerService,
 } from '@ptah-extension/chat';
-import { ConversationRegistry, TabSessionBinding } from '@ptah-extension/chat-state';
+// Exercise the same private dialog used by the global app shell.
+// eslint-disable-next-line @nx/enforce-module-boundaries
+import { ConfirmationDialogComponent } from '../../../../chat/src/lib/components/molecules/confirmation-dialog.component';
+import { ChildTabCloseService, ConversationRegistry, TabSessionBinding } from '@ptah-extension/chat-state';
 import { AgentMonitorStore, BackgroundAgentStore, PermissionHandlerService } from '@ptah-extension/chat-streaming';
 import type { TabState } from '@ptah-extension/chat-types';
 import { AuthStateService, ClockService, PlanLimitsStore } from '@ptah-extension/core';
+import type { ChildTabCloseResult, ChildTabCloseSkipReason } from '@ptah-extension/shared';
 import { provideMarkdown } from 'ngx-markdown';
 import { DEFAULT_BOARD_STATE } from '../canvas-board-mode';
 import { CanvasDetailService } from '../canvas-detail/canvas-detail.service';
@@ -73,6 +79,8 @@ function mount(model: TabState[], selected: string | undefined = model[0]?.id) {
   const agents = signal<{ parentSessionId: string; status: string }[]>([]);
   const activeWorkspacePath = signal(workspacePath);
   const hiddenTabs = signal<TabState[]>([]);
+  const blockers = signal<ReadonlyMap<string, ChildTabCloseSkipReason>>(new Map());
+  const closeIfSafe = jest.fn<Promise<ChildTabCloseResult>, Parameters<ChildTabCloseService['closeIfSafe']>>();
   const closeTab = jest.fn(async (id: string) => {
     tabs.update(list => list.filter(item => item.id !== id));
   });
@@ -91,9 +99,11 @@ function mount(model: TabState[], selected: string | undefined = model[0]?.id) {
     remove: jest.fn(),
   };
   TestBed.configureTestingModule({
-    imports: [CanvasRailBoardComponent],
+    imports: [CanvasRailBoardComponent, ConfirmationDialogComponent],
     deferBlockBehavior: DeferBlockBehavior.Manual,
     providers: [
+      { provide: ChildTabCloseBlocker, useValue: { blockerOf: (id: string) => blockers().get(id) ?? null } },
+      { provide: ChildTabCloseService, useValue: { closeIfSafe } },
       provideMarkdown(),
       CanvasRenderMetricsService,
       CanvasStore,
@@ -147,6 +157,14 @@ function mount(model: TabState[], selected: string | undefined = model[0]?.id) {
     set: { schemas: [NO_ERRORS_SCHEMA] },
   });
   const store = TestBed.inject(CanvasStore);
+  const removeClosedTab = (id: string) => {
+    tabs.update(list => list.filter(item => item.id !== id));
+    store.removeTileFromAnyWorkspace(id);
+  };
+  closeIfSafe.mockImplementation(async tabId => {
+    removeClosedTab(tabId);
+    return { tabId, outcome: 'closed' };
+  });
   const hydrate = () => store.hydrateWorkspace(workspacePath, model.map(({ id }) => id));
   hydrate();
   store.setRailSort(workspacePath, 'manual');
@@ -156,7 +174,20 @@ function mount(model: TabState[], selected: string | undefined = model[0]?.id) {
   fixture.componentRef.setInput('visible', true);
   const board = fixture.componentInstance;
   const host: HTMLElement = fixture.nativeElement;
-  const render = () => fixture.detectChanges();
+  const confirmation = TestBed.inject(ConfirmationDialogService);
+  let dialogFixture: ReturnType<typeof TestBed.createComponent<ConfirmationDialogComponent>> | undefined;
+  const render = () => {
+    fixture.detectChanges();
+    dialogFixture?.detectChanges();
+  };
+  const mountConfirmation = () => {
+    dialogFixture = TestBed.createComponent(ConfirmationDialogComponent);
+    // TestBed replaces the previous fixture's root when creating a new one.
+    document.body.append(host);
+    const dialogHost: HTMLElement = dialogFixture.nativeElement;
+    dialogFixture.detectChanges();
+    return dialogHost;
+  };
   const settle = async () => {
     render();
     await fixture.whenStable();
@@ -190,10 +221,204 @@ function mount(model: TabState[], selected: string | undefined = model[0]?.id) {
   return {
     fixture, board, store, focus, tabs, width, writeFailed, persistence, agents, activeWorkspacePath,
     hiddenTabs, closeTab, hydrate, render, settle, query, row, rail, group, key, setStates, liveText,
+    blockers, closeIfSafe, removeClosedTab, confirmation, mountConfirmation,
   };
 }
 
 afterEach(() => jest.restoreAllMocks());
+
+describe('Canvas rail Clear finished', () => {
+  const openMenu = async (mounted: ReturnType<typeof mount>, parentId: string) => {
+    const trigger = mounted.row(parentId).querySelector<HTMLButtonElement>('.rail-actions-trigger')!;
+    trigger.focus();
+    trigger.click();
+    await mounted.settle();
+    return {
+      trigger,
+      item: document.querySelector<HTMLButtonElement>('[role="menu"] [data-action="clear-finished"]')!,
+    };
+  };
+
+  it('uses the opening title and count for copy and freezes the replacement child at confirm', async () => {
+    const mounted = mount([tab('P', undefined, { title: 'Parent title' }), tab('A', 'P'), tab('B', 'P'), tab('C', 'P')]);
+    const { board, confirmation, closeIfSafe, setStates, settle, row } = mounted;
+    const view = jest.spyOn(board.railView()!, 'clearFinishedView');
+    const check = jest.spyOn(board.railView()!, 'clearFinishedCheck');
+    const announce = jest.spyOn(board, 'announce');
+    const dialog = mounted.mountConfirmation();
+    setStates({ A: 'done', B: 'done' });
+    const { item } = await openMenu(mounted, 'P');
+    expect(item.textContent?.trim()).toBe('Clear finished (2)');
+    mounted.key(item, 'Enter');
+    // The native button click is the activation produced by Enter in Electron.
+    item.click();
+    await settle();
+    expect(view.mock.calls).toEqual([['P']]);
+    expect(dialog.querySelector('h3')?.textContent).toBe('Close 2 finished sessions?');
+    expect(dialog.querySelector('p')?.textContent).toContain('the 2 finished child sessions of “Parent title”');
+    setStates({ A: 'running', B: 'idle', C: 'done' });
+    confirmation.handleConfirm();
+    await settle();
+    expect(view.mock.calls).toEqual([['P'], ['P']]);
+    expect(check.mock.calls).toEqual([['P', { tabId: 'C', sessionId: 'sdk-C' }]]);
+    expect(check.mock.invocationCallOrder[0]).toBeLessThan(closeIfSafe.mock.invocationCallOrder[0]);
+    expect(closeIfSafe).toHaveBeenCalledTimes(1);
+    expect(closeIfSafe).toHaveBeenCalledWith('C', 'sdk-C', { extraBlocker: expect.any(Function) });
+    expect(announce.mock.calls).toEqual([['Closed 1 finished session']]);
+    expect(document.activeElement).toBe(row('P'));
+  });
+
+  it.each(['Cancel', 'Escape'])('%s restores the originating kebab without closing or announcing', async action => {
+    const mounted = mount([tab('P'), tab('A', 'P')]);
+    const { board, closeIfSafe, setStates, settle, key } = mounted;
+    const announce = jest.spyOn(board, 'announce');
+    const dialog = mounted.mountConfirmation();
+    setStates({ A: 'done' });
+    const { trigger, item } = await openMenu(mounted, 'P');
+    item.click();
+    await settle();
+    const cancel = dialog.querySelector<HTMLButtonElement>('.modal-action button')!;
+    expect(cancel.textContent?.trim()).toBe('Keep Open');
+    expect(document.activeElement).toBe(cancel);
+    if (action === 'Escape') expect(key(cancel, 'Escape').defaultPrevented).toBe(true);
+    else cancel.click();
+    await settle();
+    expect(document.activeElement).toBe(trigger);
+    expect(closeIfSafe).not.toHaveBeenCalled();
+    expect(announce).not.toHaveBeenCalled();
+  });
+
+  it('announces an empty confirm-time set without dispatching', async () => {
+    const { board, confirmation, closeIfSafe, setStates, settle, row } = mount([tab('P'), tab('A', 'P')]);
+    setStates({ A: 'done' });
+    const announce = jest.spyOn(board, 'announce');
+    const view = jest.spyOn(board.railView()!, 'clearFinishedView');
+    const pending = board.clearFinished('P');
+    setStates({ A: 'running' });
+    confirmation.handleConfirm();
+    await pending;
+    await settle();
+    expect(view.mock.calls).toEqual([['P'], ['P']]);
+    expect(closeIfSafe).not.toHaveBeenCalled();
+    expect(announce.mock.calls).toEqual([['No finished sessions to close']]);
+    expect(document.activeElement).toBe(row('P'));
+  });
+
+  it('closes sequentially through the shared seam and announces a draft skip without another dialog', async () => {
+    const { board, confirmation, closeIfSafe, closeTab, removeClosedTab, setStates, settle, store } =
+      mount([tab('P'), tab('A', 'P'), tab('B', 'P')], 'A');
+    const confirm = jest.spyOn(confirmation, 'confirm');
+    const removeTile = jest.spyOn(store, 'removeTile');
+    const check = jest.spyOn(board.railView()!, 'clearFinishedCheck');
+    const announce = jest.spyOn(board, 'announce');
+    closeIfSafe.mockImplementationOnce(async tabId => {
+      expect(board.closeRepairHold()).toBe(true);
+      removeClosedTab(tabId);
+      return { tabId, outcome: 'closed' };
+    }).mockImplementationOnce(async tabId => {
+      expect(board.closeRepairHold()).toBe(true);
+      expect(store.tiles().some(tile => tile.tabId === 'A')).toBe(false);
+      return { tabId, outcome: 'skipped', reason: 'unsent-input' };
+    });
+    setStates({ A: 'done', B: 'done' });
+    const pending = board.clearFinished('P');
+    confirmation.handleConfirm();
+    await pending;
+    await settle();
+    expect(closeIfSafe.mock.calls.map(([id]) => id)).toEqual(['A', 'B']);
+    expect(check.mock.calls.map(([, candidate]) => candidate.tabId)).toEqual(['A', 'B']);
+    expect(check.mock.invocationCallOrder[1]).toBeGreaterThan(closeIfSafe.mock.invocationCallOrder[0]);
+    expect(check.mock.invocationCallOrder[1]).toBeLessThan(closeIfSafe.mock.invocationCallOrder[1]);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(closeTab).not.toHaveBeenCalled();
+    expect(removeTile).not.toHaveBeenCalled();
+    expect(announce.mock.calls).toEqual([['Closed 1 of 2 finished sessions; 1 skipped: draft']]);
+    expect(board.closeRepairHold()).toBe(false);
+  });
+
+  it.each([
+    ['streams', 'no longer finished'],
+    ['rebinds', 'session changed'],
+    ['gets blocked', 'permission request'],
+    ['loses the workspace', 'workspace changed'],
+  ] as const)('rechecks the second child when it %s while the first close is pending', async (change, reason) => {
+    const {
+      board, confirmation, closeIfSafe, removeClosedTab, blockers, activeWorkspacePath, setStates, tabs, settle,
+    } = mount([tab('P'), tab('A', 'P'), tab('B', 'P'), tab('C', 'P')]);
+    setStates({ A: 'done', B: 'done' });
+    const announce = jest.spyOn(board, 'announce');
+    let finishFirst!: () => void;
+    const firstClose = new Promise<void>(resolve => { finishFirst = resolve; });
+    closeIfSafe.mockImplementationOnce(async tabId => {
+      await firstClose;
+      removeClosedTab(tabId);
+      return { tabId, outcome: 'closed' };
+    });
+    const pending = board.clearFinished('P');
+    confirmation.handleConfirm();
+    await Promise.resolve();
+    expect(closeIfSafe.mock.calls.map(([id]) => id)).toEqual(['A']);
+    expect(board.closeRepairHold()).toBe(true);
+    setStates({ C: 'done' });
+    if (change === 'streams') setStates({ B: 'running' });
+    if (change === 'rebinds') tabs.update(items => items.map(item => item.id === 'B'
+      ? tab('B', 'P', { ...item, claudeSessionId: 'new-sdk' as TabState['claudeSessionId'] }) : item));
+    if (change === 'gets blocked') blockers.set(new Map([['B', 'permission-prompt']]));
+    if (change === 'loses the workspace') activeWorkspacePath.set('/other');
+    finishFirst();
+    await pending;
+    await settle();
+    expect(closeIfSafe.mock.calls.map(([id]) => id)).toEqual(['A']);
+    expect(announce.mock.calls).toEqual([[`Closed 1 of 2 finished sessions; 1 skipped: ${reason}`]]);
+  });
+
+  it('counts a gone recheck and a not-open result without adding a skip suffix', async () => {
+    const { board, confirmation, closeIfSafe, removeClosedTab, setStates, settle, liveText } =
+      mount([tab('P'), tab('A', 'P'), tab('B', 'P'), tab('C', 'P')]);
+    setStates({ A: 'done', B: 'done', C: 'done' });
+    const check = jest.spyOn(board.railView()!, 'clearFinishedCheck')
+      .mockReturnValueOnce('eligible').mockReturnValueOnce('gone').mockReturnValueOnce('eligible');
+    closeIfSafe.mockImplementationOnce(async tabId => {
+      removeClosedTab(tabId);
+      return { tabId, outcome: 'closed' };
+    })
+      .mockResolvedValueOnce({ tabId: 'C', outcome: 'not-open' });
+    const pending = board.clearFinished('P');
+    confirmation.handleConfirm();
+    await pending;
+    await settle();
+    expect(check).toHaveBeenCalledTimes(3);
+    expect(closeIfSafe.mock.calls.map(([id]) => id)).toEqual(['A', 'C']);
+    expect(liveText()).toBe('Closed 1 of 3 finished sessions');
+  });
+
+  it('clears an orphan parent’s finished child and updates its roll-up, relationship total and chips', async () => {
+    const mounted = mount([tab('X', 'Missing'), tab('Y', 'X')]);
+    const { confirmation, closeIfSafe, setStates, settle, row, query, rail, liveText } = mounted;
+    setStates({ Y: 'done' });
+    const parent = row('X');
+    expect(rail().relations().get('X')).toMatchObject({
+      total: 1, board: { boardCount: 1, rollup: [{ state: 'done', count: 1 }] },
+    });
+    expect(parent.querySelector('[data-testid="rail-child-count"]')?.textContent?.trim()).toBe('⑂ 1');
+    expect(parent.querySelector('.rc-rollup-dot[data-state="done"]')).not.toBeNull();
+    const { item } = await openMenu(mounted, 'X');
+    expect(item.textContent?.trim()).toBe('Clear finished (1)');
+    item.click();
+    expect(confirmation.options()?.title).toBe('Close 1 finished session?');
+    confirmation.handleConfirm();
+    await settle();
+    expect(closeIfSafe.mock.calls.map(([id]) => id)).toEqual(['Y']);
+    expect(liveText()).toBe('Closed 1 finished session');
+    expect(query('[data-rail-row-id="Y"]')).toBeNull();
+    expect(row('X')).toBe(parent);
+    expect(document.activeElement).toBe(parent);
+    expect(parent.hasAttribute('aria-expanded')).toBe(false);
+    expect(parent.querySelector('[data-testid="rail-child-count"]')).toBeNull();
+    expect(parent.querySelector('.rc-rollup-dot')).toBeNull();
+    expect(rail().relations().get('X')).toMatchObject({ total: 0, board: null });
+  });
+});
 
 describe('CanvasRailBoardComponent with the real Rail tree', () => {
   it('closes child B to C in P/B/C, with one passive selection and no announcement', async () => {

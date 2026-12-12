@@ -18,6 +18,7 @@ import { History, LucideAngularModule } from 'lucide-angular';
 import { ATTENTION_ACTION_DISPATCHER, NotificationService, type AttentionItem } from '@ptah-extension/core';
 import { DOCUMENT, NgTemplateOutlet } from '@angular/common';
 import { PtahButtonDirective, RailIconActionDirective } from '@ptah-extension/ui';
+import { ChildTabCloseBlocker } from '@ptah-extension/chat';
 import type {
   CompactRailDensity,
   CompactRailRelation,
@@ -799,8 +800,10 @@ export class CanvasRailComponent implements CanvasRailView {
     return this.moveBoundsOf().get(id) ?? null;
   }
 
+  private readonly closeBlockerOf = (id: string) => this.injector.get(ChildTabCloseBlocker).blockerOf(id);
+
   private finishedOf(root: RailTreeRoot<CanvasTile>): readonly RailClearCandidate[] {
-    return railFinishedChildren(root, this.states(), this.factsOf, this.needsCountFor);
+    return railFinishedChildren(root, this.states(), this.factsOf, this.needsCountFor, this.closeBlockerOf);
   }
 
   readonly clearFinishedCounts = computed(() => new Map([...this.roots()]
@@ -818,7 +821,7 @@ export class CanvasRailComponent implements CanvasRailView {
     return railClearCheck(parentId, candidate, {
       rootOf: this.tree().rootOf,
       isParentRow: id => !!this.roots().get(id)?.children.length,
-    }, this.states(), this.factsOf, this.needsCountFor);
+    }, this.states(), this.factsOf, this.needsCountFor, this.closeBlockerOf);
   }
 
   focusClearFinishedTrigger(parentId: string): boolean {

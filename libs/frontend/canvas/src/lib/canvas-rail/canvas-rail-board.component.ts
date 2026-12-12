@@ -20,12 +20,15 @@ import {
 } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
 import {
+  ChildTabCloseBlocker,
+  ConfirmationDialogService,
   InspectorShellController,
   PreviousSessionsDialogService,
   RailTranscriptRetentionCoordinator,
   RecentSessionsStore,
   TabManagerService,
 } from '@ptah-extension/chat';
+import { ChildTabCloseService } from '@ptah-extension/chat-state';
 import { SURFACE_ACTIVE, VSCodeService } from '@ptah-extension/core';
 import {
   SidebarTabComponent,
@@ -53,6 +56,12 @@ import {
   railTreeMove,
 } from './canvas-rail-tree';
 import { CANVAS_RAIL_VIEW } from './canvas-rail-view';
+import {
+  closeFinishedChild,
+  railClearFinishedConfirm,
+  railClearFinishedMessage,
+  type RailClearResult,
+} from './canvas-rail-clear-finished';
 import { CanvasFocusAreaComponent } from './canvas-focus-area.component';
 import { focusNeighbourCard, restoreBoardFocus } from './canvas-board-focus';
 import { LucideAngularModule, RotateCw, TriangleAlert, X } from 'lucide-angular';
@@ -178,6 +187,7 @@ interface RailCloseRequest {
           (lanesRequested)="onLanesRequested($event)" (openBesideRequested)="openBeside($event)"
           (moveUpRequested)="move($event, -1)" (moveDownRequested)="move($event, 1)"
           (closeRequested)="close($event)"
+            (clearFinishedRequested)="clearFinished($event)"
         />
         @if (orderedTiles().length === 0) {
           <!-- The hero is lazy: everything it pulls in (vitals store, rings,
@@ -337,6 +347,8 @@ export class CanvasRailBoardComponent {
   private readonly background = inject(BackgroundAgentStore);
   readonly metrics = inject(CanvasRenderMetricsService);
   private readonly tabs = inject(TabManagerService);
+  private readonly confirmation = inject(ConfirmationDialogService);
+  private readonly childTabCloser = inject(ChildTabCloseService);
   sessionTab(id: string) {
     return this.tabs.findTabByIdAcrossWorkspaces(id)?.tab;
   }
@@ -1005,7 +1017,7 @@ export class CanvasRailBoardComponent {
     this.geometryBaseline = null;
     this.focus(id);
   }
-  async close(id: string): Promise<void> {
+  private armClose(id: string, bulk = false): RailCloseRequest {
     const active = this.activeId();
     const other = this.otherTabId();
     const board = this.host.nativeElement;
@@ -1015,12 +1027,17 @@ export class CanvasRailBoardComponent {
       removedId: id,
       previousVisible: this.railView()?.visibleIds() ?? [],
       wasSelected: active === id,
-      wasSplit: other !== null,
+      wasSplit: other !== null && (!bulk || active === id || other === id),
       survivor: active === id ? other : active,
       focusOwner: board.ownerDocument.activeElement,
       removalComplete: false,
     };
     this.pendingClose.set(request);
+    return request;
+  }
+
+  async close(id: string): Promise<void> {
+    const request = this.armClose(id);
     let waitForRender = false;
     try {
       await this.store.removeTile(id);
@@ -1034,7 +1051,7 @@ export class CanvasRailBoardComponent {
     }
   }
 
-  private applyClose(request: RailCloseRequest, visibleIds: readonly string[]): void {
+  private applyClose(request: RailCloseRequest, visibleIds: readonly string[], restoreFocus = true): void {
     const next = railNeighbourAfterRemoval(request.previousVisible, visibleIds, request.removedId);
     this.geometryBaseline = null;
     if (request.wasSplit) {
@@ -1046,7 +1063,7 @@ export class CanvasRailBoardComponent {
         if (this.surfaceActive() && this.store.focusedTabIdFor(request.workspacePath) !== survivor)
           this.store.focusTile(survivor, { reveal: false });
       }
-      this.announce('Split closed because a session was removed.');
+      if (restoreFocus) this.announce('Split closed because a session was removed.');
     } else if (request.wasSelected && next) {
       this.lastFocusedId = next;
       if (this.surfaceActive()) this.store.focusTile(next, { reveal: false });
@@ -1054,7 +1071,7 @@ export class CanvasRailBoardComponent {
     this.anchor();
     const board = this.host.nativeElement;
     const owner = request.focusOwner;
-    if (!owner?.isConnected || owner === board.ownerDocument.body || board.contains(owner)) {
+    if (restoreFocus && (!owner?.isConnected || owner === board.ownerDocument.body || board.contains(owner))) {
       const active = board.ownerDocument.activeElement;
       if (next && (!active?.isConnected || active === board.ownerDocument.body))
         this.railView()?.focusRow(next);
@@ -1062,6 +1079,83 @@ export class CanvasRailBoardComponent {
         focusNeighbourCard(board, next, this.injector);
     }
     this.pendingClose.set(null);
+  }
+
+  async clearFinished(parentId: string): Promise<void> {
+    const rail = this.railView();
+    const opening = rail?.clearFinishedView(parentId);
+    if (!rail || !opening?.candidates.length) {
+      this.announce(railClearFinishedMessage([], 0));
+      rail?.focusClearFinishedTrigger(parentId);
+      return;
+    }
+
+    const workspacePath = this.workspacePath();
+    const inOrigin = () => !this.destroyRef.destroyed && this.workspacePath() === workspacePath &&
+      this.tabs.activeWorkspacePath$() === workspacePath;
+    const confirmed = await this.confirmation.confirm(
+      railClearFinishedConfirm(opening.candidates.length, opening.parentTitle),
+    );
+    if (!confirmed) {
+      this.restoreClearFinishedFocus(parentId, inOrigin, true);
+      return;
+    }
+
+    const candidates = inOrigin()
+      ? rail.clearFinishedView(parentId)?.candidates.map(candidate => ({ ...candidate })) ?? []
+      : [];
+    const results: RailClearResult[] = [];
+    for (const candidate of candidates) {
+      const { tabId, sessionId } = candidate;
+      if (!inOrigin()) {
+        results.push({ tabId, outcome: 'skipped', reason: 'workspace changed' });
+        continue;
+      }
+      const check = rail.clearFinishedCheck(parentId, candidate);
+      if (check === 'eligible') {
+        results.push(await this.closeFinishedWithHold(tabId, sessionId));
+      } else if (check === 'gone') {
+        results.push({ tabId, outcome: 'not-open' });
+      } else {
+        results.push({ tabId, outcome: 'skipped', reason: typeof check === 'string' ? check : check.blocked });
+      }
+    }
+    this.announce(railClearFinishedMessage(results, candidates.length));
+    this.restoreClearFinishedFocus(parentId, inOrigin);
+  }
+
+  private restoreClearFinishedFocus(parentId: string, inOrigin: () => boolean, cancelled = false): void {
+    if (!inOrigin()) return;
+    afterNextRender(() => {
+      // The global dialog also restores its opener after rendering.
+      queueMicrotask(() => {
+        if (!inOrigin()) return;
+        const rail = this.railView();
+        if (cancelled && rail?.focusClearFinishedTrigger(parentId)) return;
+        if (rail?.visibleIds().includes(parentId)) rail.focusRow(parentId);
+        else rail?.focusEscapeTarget();
+      });
+    }, { injector: this.injector });
+  }
+
+  private async closeFinishedWithHold(tabId: string, sessionId: string | null): Promise<RailClearResult> {
+    const request = this.armClose(tabId, true);
+    try {
+      const result = await closeFinishedChild(
+        this.childTabCloser, this.injector.get(ChildTabCloseBlocker), tabId, sessionId,
+      );
+      if (result.outcome === 'closed' && this.currentClose() === request) {
+        const remaining = new Set(this.orderedTiles().map(tile => tile.tabId));
+        if (!remaining.has(tabId)) {
+          // Settle the pane selection before arming the next removal. The batch restores row focus once.
+          const visible = this.railView()?.visibleIds() ?? request.previousVisible;
+          this.applyClose(request, visible.filter(id => remaining.has(id)), false);
+        }
+      }
+      return result;
+    } finally {
+      if (this.pendingClose() === request) this.pendingClose.set(null);
+    }
   }
 
   jumpTo(state: CompactRailState): void {

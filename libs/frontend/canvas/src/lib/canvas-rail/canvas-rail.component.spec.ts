@@ -4,8 +4,10 @@ import { ATTENTION_ACTION_DISPATCHER, NotificationService, type AttentionItem } 
 import { CanvasRailFactsSource } from './canvas-rail-facts.source';
 import type { RailTabFacts } from './canvas-rail-parent-resolver';
 import { By } from '@angular/platform-browser';
+import { ChildTabCloseBlocker } from '@ptah-extension/chat';
 import type { CompactRailDensity, CompactRailRelation, CompactRailState } from '@ptah-extension/chat-ui';
 import type { CanvasTile } from '../canvas.store';
+import type { ChildTabCloseSkipReason } from '@ptah-extension/shared';
 import { railWidthPx } from '../canvas-board-mode';
 import { DEFAULT_TILE_WIDTH } from '../canvas-layout-intent';
 import { RUNNING_CAP_MESSAGE } from '../canvas-running-cap';
@@ -74,15 +76,18 @@ describe('CanvasRailComponent', () => {
     }
   });
   const dispatchOutcome = jest.fn().mockResolvedValue({ kind: 'completed' });
+  const closeBlocker = signal<ChildTabCloseSkipReason | null>(null);
   beforeEach(() => {
+    closeBlocker.set(null);
     dispatchOutcome.mockReset().mockResolvedValue({ kind: 'completed' });
     TestBed.configureTestingModule({ imports: [CanvasRailComponent], providers: [
+      { provide: ChildTabCloseBlocker, useValue: { blockerOf: () => closeBlocker() } },
       { provide: CanvasRailFactsSource, useValue: {
         boardIndex: (workspacePath: string) => signal({
           workspacePath,
           factsFor: (id: string): RailTabFacts => ({
             sessionId: id === 'a' ? 'session-a' : null,
-            lastActivityAt: undefined, parentTabId: null, parentSessionId: null,
+            lastActivityAt: undefined, parentTabId: id === 'finished-child' ? 'a' : null, parentSessionId: null,
             handoffFrom: [], status: 'loaded', hasQueuedInput: false, hasBackgroundWork: false,
           }),
           organizationParent: () => null, knownChildren: () => [],
@@ -97,6 +102,20 @@ describe('CanvasRailComponent', () => {
     const fixture = TestBed.createComponent(CanvasRailComponent);
     fixture.componentRef.setInput('tiles', tiles); fixture.detectChanges(); return fixture;
   }
+  it('updates a parent card count when its finished child is blocked without rebuilding the tree', () => {
+    const fixture = mount([tile('a', 0), tile('finished-child', 1)]);
+    fixture.componentRef.setInput('states', new Map([['finished-child', 'done']]));
+    fixture.detectChanges();
+    const rail = fixture.componentInstance;
+    const tree = rail.tree();
+    const parent = stubs(fixture).find(card => card.tabId() === 'a');
+    expect(parent?.clearFinishedCount()).toBe(1);
+    closeBlocker.set('permission-prompt');
+    fixture.detectChanges();
+    expect(parent?.clearFinishedCount()).toBe(0);
+    expect(rail.clearFinishedView('a')?.candidates).toEqual([]);
+    expect(rail.tree()).toBe(tree);
+  });
   const request = (key: string, overrides: Partial<AttentionItem> = {}): AttentionItem => ({
     key, generation: 1, kind: 'permission', source: 'chat', workspacePath: '/local',
     workspaceName: 'local', sessionId: 'session-a', severity: 'warning',

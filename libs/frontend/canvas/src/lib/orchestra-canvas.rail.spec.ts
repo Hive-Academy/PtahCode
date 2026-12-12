@@ -41,7 +41,7 @@ import {
   BackOfficeActivityService,
   SURFACE_ACTIVE,
 } from '@ptah-extension/core';
-import { ChatStore, SessionOrganizationCache, TabManagerService } from '@ptah-extension/chat';
+import { ChatStore, ChildTabCloseBlocker, SessionOrganizationCache, TabManagerService } from '@ptah-extension/chat';
 import { DEFAULT_SESSION_NAME_PATTERN } from '@ptah-extension/chat-state';
 import type { OrchestraCanvasComponent as OrchestraCanvasType } from './orchestra-canvas.component';
 import { CanvasStore } from './canvas.store';
@@ -236,6 +236,7 @@ describe('OrchestraCanvasComponent Rail integration', () => {
     TestBed.configureTestingModule({
       imports: [OrchestraCanvasComponent],
       providers: [
+        { provide: ChildTabCloseBlocker, useValue: { blockerOf: () => null } },
         { provide: SURFACE_ACTIVE, useValue: surfaceActive },
         {
           provide: TabManagerService,
