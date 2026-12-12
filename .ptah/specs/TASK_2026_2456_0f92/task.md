@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2456_0f92
-status: in_progress
+status: in_review
 type: FEATURE
 title: "Command Center canvas: atmospheric sub-agent nodes, layout and labels"
 depends_on: []
