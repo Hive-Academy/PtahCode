@@ -406,9 +406,10 @@ export class PlanLimitsStore implements MessageHandler {
    * accept that brief classification lag until its next tick.
    */
   private apply(next: PlanLimitsSnapshot): void {
-    this._loadError.set(false);
     const current = this._snapshot();
+    // An ignored older snapshot must not hide a failed refresh.
     if (current && next.generatedAt < current.generatedAt) return;
+    this._loadError.set(false);
     const unique = uniqueAccounts(next);
     const applied = current ? carryAccounts(current, unique) : unique;
     this._snapshot.set(applied);

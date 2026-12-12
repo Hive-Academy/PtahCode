@@ -505,6 +505,25 @@ describe('PlanLimitsStore', () => {
       expect(store.loadError()).toBe(false);
     });
 
+    it('keeps the failure when an older pushed snapshot is ignored', async () => {
+      const held = snapshot(T0 + 20, [owner('a', 10)]);
+      rpc.call.mockResolvedValue(rpcSuccess(held) as RpcResult<never>);
+      await store.load();
+      rpc.call.mockResolvedValue(rpcError('boom') as RpcResult<never>);
+      await store.load();
+      expect(store.loadError()).toBe(true);
+
+      const older = snapshot(T0 + 10, [owner('a', 99)]);
+      store.handleMessage({ type: MESSAGE_TYPES.PLAN_LIMITS_CHANGED, payload: older });
+      expect(store.snapshot()).toBe(held);
+      expect(store.loadError()).toBe(true);
+
+      const newer = snapshot(T0 + 30, [owner('a', 20)]);
+      store.handleMessage({ type: MESSAGE_TYPES.PLAN_LIMITS_CHANGED, payload: newer });
+      expect(store.snapshot()?.generatedAt).toBe(T0 + 30);
+      expect(store.loadError()).toBe(false);
+    });
+
     it('lets any host snapshot replace the failure placeholder', async () => {
       jest.setSystemTime(T0 + 60_000); // browser clock ahead of the host
       rpc.call.mockResolvedValue(rpcError('boom') as RpcResult<never>);

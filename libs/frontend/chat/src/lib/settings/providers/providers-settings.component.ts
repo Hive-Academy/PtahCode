@@ -1250,13 +1250,21 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   protected readonly apiUsage = computed(() =>
     apiUsageRows(this.state.planAccounts(), this.now(), this.timeOptions),
   );
-  /** A failed or pending first read has no rows, so an API connection keeps the section. */
+  /**
+   * A failed or pending first read has no rows, so a configured API connection keeps the
+   * section. A setup-only entry (no key saved) shows nothing until it records usage.
+   */
   protected readonly showApiUsage = computed(
     () =>
       this.apiUsage().length > 0 ||
       (this.state.planAccountsStatus() !== 'ready' &&
-        (this.hasConnection('gemini-api') || this.hasConnection('codex-api'))),
+        (this.hasConfiguredConnection('gemini-api') || this.hasConfiguredConnection('codex-api'))),
   );
+  private hasConfiguredConnection(id: string): boolean {
+    return !!this.state.connections().data?.some(
+      (entry) => entry.id === id && (entry.configured || entry.keyUnreadable === true),
+    );
+  }
   /** A usage row links to its connection only when the page can open it. */
   protected hasConnection(id: string): boolean {
     return !!this.state.connections().data?.some((entry) => entry.id === id);

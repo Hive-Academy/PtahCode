@@ -579,11 +579,10 @@ export class ProviderModelsService {
       };
     }
 
-    // A dedicated fetcher can supply the same catalogue without a CLI probe.
+    // One credential-free catalogue under the CLI cache key. A fetcher registered
+    // under `gemini-api` is not used: its rows would land in the CLI cache.
     const generation = this.generationOf(providerId);
-    const list = this.dynamicFetchers.has(connectionId)
-      ? await this.fetchCatalog(providerId, null, connectionId)
-      : await this.fetchSharedCatalog(providerId);
+    const list = await this.fetchSharedCatalog(providerId);
     if (list.failureReason !== 'not-signed-in') return list;
 
     // Sign-in belongs to the CLI. Only reuse credential-free catalogue rows.

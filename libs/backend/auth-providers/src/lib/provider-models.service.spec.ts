@@ -1342,17 +1342,16 @@ describe('ProviderModelsService.registerDynamicFetcher', () => {
     expect(service.getPersistedCatalog('gemini-api')).toBeNull();
   });
 
-  it('keeps a dedicated Gemini fetcher and shares its catalogue with the CLI', async () => {
+  it('never lets a fetcher registered under gemini-api fill the CLI catalogue', async () => {
     const { service } = makeService({});
-    const cli = jest.fn();
-    const api = jest.fn().mockResolvedValue([{ id: 'gemini-test', name: 'Gemini test' }]);
+    const cli = jest.fn().mockResolvedValue([{ id: 'cli-model', name: 'CLI model' }]);
+    const api = jest.fn().mockResolvedValue([{ id: 'api-only', name: 'API only' }]);
     service.registerDynamicFetcher('antigravity-cli', cli);
     service.registerDynamicFetcher('gemini-api', api);
     const list = await service.fetchModels('gemini-api', null);
-    expect(api).toHaveBeenCalledWith();
-    expect(list.source).toBe('live');
-    expect(await service.fetchModels('antigravity-cli', null)).toEqual(list);
-    expect(cli).not.toHaveBeenCalled();
+    expect(api).not.toHaveBeenCalled();
+    expect(list.models.map((m) => m.id)).toEqual(['cli-model']);
+    expect((await service.fetchModels('antigravity-cli', null)).models.map((m) => m.id)).toEqual(['cli-model']);
   });
 
   it('returns the saved shared catalogue only to the API caller when agy is signed out', async () => {
@@ -1410,7 +1409,7 @@ describe('ProviderModelsService.registerDynamicFetcher', () => {
     service.registerDynamicFetcher('antigravity-cli', discover);
     const result = await service.fetchModels('gemini-api', sentinel);
     expect(discover).toHaveBeenCalledWith();
-    expect(result).toMatchObject({ source: 'unavailable', models: [], failureReason: expect.any(String) });
+    expect(result).toMatchObject({ source: 'unavailable', models: [], failureReason: 'unexpected' });
     expect(service.resolveActiveProviderId()).toBe('gemini-api');
     expect(config.set).not.toHaveBeenCalled();
     expect(JSON.stringify([

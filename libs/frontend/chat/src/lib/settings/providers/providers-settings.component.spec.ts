@@ -1819,15 +1819,44 @@ describe('ProvidersSettingsComponent', () => {
     it('keeps the old rows and reports a later failed read once', async () => {
       geminiConnected();
       state.planAccounts.set([
-        row('gemini-api', 'SENTINEL-key-one', true, undefined),
+        row('gemini-api', 'SENTINEL-key-one', true, spend()),
+        row('gemini-api', 'SENTINEL-key-two', false, undefined),
       ]);
+      state.planAccountsStatus.set('ready');
+      await render();
+      const before = rows()[0].textContent;
+      expect(before).toContain('$1.50');
+      expect(section()?.textContent).not.toContain('Showing the last reading');
+
       state.planAccountsStatus.set('error');
       await render();
-      expect(rows()).toHaveLength(1);
+      expect(rows()).toHaveLength(2);
+      expect(rows()[0].textContent).toBe(before);
       expect(section()?.textContent).toContain('Showing the last reading');
       expect(
         section()?.querySelectorAll('[data-testid="api-usage-retry"]'),
       ).toHaveLength(1);
+
+      state.planAccounts.set([
+        row('gemini-api', 'SENTINEL-key-one', true, spend({
+          periods: { today: period({ knownCostMicroUsd: 2_500_000 }), '7d': period(), '30d': period() },
+        })),
+      ]);
+      state.planAccountsStatus.set('ready');
+      await render();
+      expect(rows()[0].textContent).toContain('$2.50');
+      expect(section()?.textContent).not.toContain('Showing the last reading');
+    });
+
+    it('shows no pending or failed read for a setup-only API entry', async () => {
+      state.connections.set(
+        ready([{ ...connection('gemini-api'), name: 'Gemini API', configured: false, hasKey: false }]),
+      );
+      for (const status of ['error', 'loading'] as const) {
+        state.planAccountsStatus.set(status);
+        await render();
+        expect(section()).toBeNull();
+      }
     });
 
     it('says that the first read is pending', async () => {
