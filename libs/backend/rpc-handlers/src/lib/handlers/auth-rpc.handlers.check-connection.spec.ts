@@ -41,7 +41,7 @@ import type {
   ICodexAuthService,
   ProviderModelsService,
 } from '@ptah-extension/auth-providers';
-import { ActiveProviderResolver } from '@ptah-extension/auth-providers';
+import { ActiveProviderResolver, NativeApiKeyAccess } from '@ptah-extension/auth-providers';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import type { WorkspaceScopeResolver } from '@ptah-extension/settings-core';
 import type {
@@ -94,13 +94,14 @@ function makeHarness(
     }),
   );
   const recorder = new ConnectionCheckRecorder();
+  const authSecrets = createMockAuthSecretsService({
+    providerKeys: { 'z-ai': KEY },
+  }) as unknown as IAuthSecretsService;
   const handlers = new AuthRpcHandlers(
     createMockLogger() as unknown as Logger,
     rpcHandler as unknown as RpcHandler,
     createMockConfigManager() as unknown as ConfigManager,
-    createMockAuthSecretsService({
-      providerKeys: { 'z-ai': KEY },
-    }) as unknown as IAuthSecretsService,
+    authSecrets,
     { getHealth: jest.fn(), reset: jest.fn() } as unknown as SdkAgentAdapter,
     {
       clearCache: jest.fn(),
@@ -128,6 +129,7 @@ function makeHarness(
     scopeResolver as unknown as WorkspaceScopeResolver,
     { verify, cancel: jest.fn() } as unknown as DraftVerificationService,
     recorder,
+    new NativeApiKeyAccess(authSecrets),
     { forgetAmbientCredential: jest.fn() },
     undefined,
     undefined,

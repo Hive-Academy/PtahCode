@@ -4,6 +4,7 @@ import {
   Component,
   ElementRef,
   Injector,
+  LOCALE_ID,
   OnDestroy,
   OnInit,
   afterNextRender,
@@ -17,11 +18,13 @@ import {
   untracked,
 } from '@angular/core';
 import {
+  API_SPEND_UNAVAILABLE,
   ClaudeAmbientStatusService,
   credentialLabels,
   injectWallClock,
   ProviderAccountsStateService,
   ProvidersSettingsStateService,
+  readApiSpend,
   VSCodeService,
   type ProvidersConnection,
   type ProvidersConnectionDraft,
@@ -34,7 +37,7 @@ import type {
   AuthVerifyDraftConnectionParams,
   AuthCancelDraftVerificationParams,
   ConnectionCheckRecord,
-  LaneSpendPeriod,
+  LocalTimeOptions,
 } from '@ptah-extension/shared';
 import {
   MainAgentScopeBadgesComponent,
@@ -112,51 +115,16 @@ export type ProvidersSettingsDrawerRequest =
 const CONTROL =
   'btn btn-outline btn-sm border-base-content-muted bg-base-100 text-base-content hover:bg-base-100 hover:text-base-content hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-base-content';
 
-const USAGE_PERIODS = [
-  ['today', 'Today'],
-  ['7d', '7 days'],
-  ['30d', '30 days'],
-] as const;
-
 type PlanAccountRow = ReturnType<
   ProvidersSettingsStateService['planAccounts']
 >[number];
 
-/**
- * One period of Ptah's spend record. "≥" marks a lower bound, with the same rule as the Plan limits
- * card (`apiKeyUsageOnly` in the dashboard, which this library cannot import).
- */
-function usagePeriod(
-  label: string,
-  period: LaneSpendPeriod,
-  partial: boolean,
-) {
-  const requests = period.pricedEvents + period.unpricedEvents;
-  const lowerBound =
-    period.unpricedEvents > 0 || (partial && period.cacheCreationTokens > 0);
-  const usd = period.knownCostMicroUsd / 1_000_000;
-  const amount = usd > 0 && usd < 0.005 ? '<$0.01' : `$${usd.toFixed(2)}`;
-  const cost =
-    requests === 0
-      ? '—'
-      : period.pricedEvents === 0
-        ? 'Not priced'
-        : `${lowerBound ? '≥ ' : ''}${amount}`;
-  const tokens =
-    period.inputTokens +
-    period.outputTokens +
-    period.cacheReadTokens +
-    period.cacheCreationTokens;
-  return {
-    label,
-    requests: `${requests} request${requests === 1 ? '' : 's'}`,
-    tokens: `${tokens.toLocaleString('en-US')} tokens`,
-    cost,
-  };
-}
-
 /** One usage row per API-key owner. The owner key and account fields are never shown. */
-function apiUsageRows(accounts: readonly PlanAccountRow[]) {
+function apiUsageRows(
+  accounts: readonly PlanAccountRow[],
+  now: number,
+  time: LocalTimeOptions,
+) {
   const api = accounts.flatMap(({ providerId, owner, selected }) =>
     providerId === 'gemini-api' || providerId === 'codex-api'
       ? [{ providerId, owner, selected }]
@@ -166,14 +134,7 @@ function apiUsageRows(accounts: readonly PlanAccountRow[]) {
     const name = credentialLabels(providerId)?.name ?? providerId;
     const siblings = api.filter((row) => row.providerId === providerId);
     const position = siblings.findIndex((row) => row.owner === owner) + 1;
-    const spend = owner.apiKeyUsage;
-    const periods =
-      spend && spend.availability !== 'unavailable' ? spend.periods : null;
-    const recorded =
-      !!periods &&
-      Object.values(periods).some(
-        (period) => period.pricedEvents + period.unpricedEvents > 0,
-      );
+    const usage = readApiSpend(owner.apiKeyUsage, now, time, true);
     return {
       id: `${providerId}:${owner.owner.key}`,
       providerId,
@@ -191,17 +152,26 @@ function apiUsageRows(accounts: readonly PlanAccountRow[]) {
         providerId === 'codex-api'
           ? 'Codex home total, all keys. Not split by key.'
           : null,
-      unavailable: !periods,
-      message: !periods
-        ? 'Usage data unavailable. Ptah could not read its spend record.'
-        : recorded
-          ? null
-          : 'No spend recorded yet.',
+      unavailable: usage.state === 'unavailable',
+      message:
+        usage.state === 'unavailable'
+          ? API_SPEND_UNAVAILABLE
+          : usage.state === 'no-spend'
+            ? `No spend recorded${usage.since}.`
+            : null,
       periods:
-        periods && recorded
-          ? USAGE_PERIODS.map(([key, label]) =>
-              usagePeriod(label, periods[key], spend?.coverage !== 'complete'),
-            )
+        usage.state === 'spend'
+          ? usage.rows.map(({ label, requests, cost, lowerBound, period }) => ({
+              label,
+              requests,
+              tokens: `${(
+                period.inputTokens +
+                period.outputTokens +
+                period.cacheReadTokens +
+                period.cacheCreationTokens
+              ).toLocaleString('en-US')} tokens`,
+              cost: `${lowerBound ? '≥ ' : ''}${cost}`,
+            }))
           : [],
     };
   });
@@ -616,7 +586,7 @@ function apiUsageRows(accounts: readonly PlanAccountRow[]) {
           </section>
 
           <!-- Usage of the API-key connections (plan :166): Ptah's own record, one row per account. -->
-          @if (apiUsage().length) {
+          @if (showApiUsage()) {
             <section
               aria-labelledby="providers-api-usage-heading"
               class="space-y-3 border-t border-base-content/10 pt-6"
@@ -633,6 +603,33 @@ function apiUsageRows(accounts: readonly PlanAccountRow[]) {
                 Ptah. USD, from model rates per million tokens when each turn
                 completed.
               </p>
+              @if (state.planAccountsStatus() === 'error') {
+                <div class="space-y-1" data-testid="api-usage-read-error">
+                  <p class="text-xs text-base-content-muted" role="alert">
+                    {{ usageUnavailable }}
+                    @if (apiUsage().length) {
+                      Showing the last reading.
+                    }
+                  </p>
+                  <button
+                    type="button"
+                    ptahButton
+                    variant="ghost"
+                    data-testid="api-usage-retry"
+                    (click)="state.refresh()"
+                  >
+                    Retry usage
+                  </button>
+                </div>
+              } @else if (state.planAccountsStatus() === 'loading') {
+                <p
+                  class="text-xs text-base-content-muted"
+                  role="status"
+                  data-testid="api-usage-loading"
+                >
+                  Loading usage…
+                </p>
+              }
               <ul class="space-y-2">
                 @for (row of apiUsage(); track row.id) {
                   <li
@@ -669,7 +666,9 @@ function apiUsageRows(accounts: readonly PlanAccountRow[]) {
                         {{ message }}
                       </p>
                     }
-                    @if (row.unavailable) {
+                    @if (
+                      row.unavailable && state.planAccountsStatus() !== 'error'
+                    ) {
                       <button
                         type="button"
                         ptahButton
@@ -1243,8 +1242,20 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
     );
   });
   protected readonly noLabels: readonly string[] = [];
+  private readonly timeOptions: LocalTimeOptions = {
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    zoneNameLocale: inject(LOCALE_ID),
+  };
+  protected readonly usageUnavailable = API_SPEND_UNAVAILABLE;
   protected readonly apiUsage = computed(() =>
-    apiUsageRows(this.state.planAccounts()),
+    apiUsageRows(this.state.planAccounts(), this.now(), this.timeOptions),
+  );
+  /** A failed or pending first read has no rows, so an API connection keeps the section. */
+  protected readonly showApiUsage = computed(
+    () =>
+      this.apiUsage().length > 0 ||
+      (this.state.planAccountsStatus() !== 'ready' &&
+        (this.hasConnection('gemini-api') || this.hasConnection('codex-api'))),
   );
   /** A usage row links to its connection only when the page can open it. */
   protected hasConnection(id: string): boolean {
@@ -1256,9 +1267,11 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
       ? credentialLabels(id)
       : null;
   }
-  /** Ages the Gemini API card's last-check text. */
+  /** Ages the Gemini API card's last-check text and dates the usage rows. */
   private readonly now = injectWallClock('coarse', () =>
-    this.connections().some((entry) => entry.id === 'gemini-api'),
+    this.connections().some(
+      (entry) => entry.id === 'gemini-api' || entry.id === 'codex-api',
+    ),
   );
   /** The same mapping the drawer Overview uses (`geminiApiCardInput`), so both agree. */
   protected readonly geminiApiState = computed<NativeCardState | null>(() => {

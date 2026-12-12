@@ -14,7 +14,6 @@ import {
   dominantWindowSource,
   formatElapsed,
   formatInstantTitle,
-  formatLocalAbsolute,
   formatRelative,
   formatResetAbsolute,
   formatResetRelative,
@@ -34,12 +33,17 @@ import {
   planLimitReasonLabel,
   sourceBadge,
   type ApiLaneSpend,
-  type LaneSpendPeriod,
   type LimitBadgeVm,
   type LocalTimeOptions,
   type PlanLimitOwnerSnapshot,
   type PlanLimitWindow,
 } from '@ptah-extension/shared';
+import {
+  API_SPEND_UNAVAILABLE,
+  formatSpendUsd,
+  readApiSpend,
+  type ApiSpendPeriodRow,
+} from '@ptah-extension/core';
 import type {
   PlanLimitCardVm,
   PlanLimitSpendRow,
@@ -317,61 +321,25 @@ const COMPACT = new Intl.NumberFormat('en-US', {
   maximumFractionDigits: 1,
 });
 
-function usd(value: number): string {
-  if (value > 0 && value < 0.005) return '<$0.01';
-  return `$${(Math.round(value * 100) / 100).toFixed(2)}`;
-}
-
 const API_KEY_TITLE = 'API key · pay-as-you-go';
-const SPEND_PERIODS = [
-  ['today', 'Today'],
-  ['7d', '7 days'],
-  ['30d', '30 days'],
-] as const;
 
-function requestCount(count: number): string {
-  return `${count} request${count === 1 ? '' : 's'}`;
-}
-
-/**
- * One spend period. A cost is a lower bound ("≥") when some request in the
- * period had no price, or when the owner's coverage is partial and the period
- * has cache writes (their exact rate may be unknown). A period with no
- * requests has no cost ("—"); one whose requests are all unpriced says so
- * instead of showing $0.00.
- */
-function spendRow(
-  key: string,
-  label: string,
-  period: LaneSpendPeriod,
-  partial: boolean,
-): PlanLimitSpendRow {
-  const tokens = {
+function spendRow(row: ApiSpendPeriodRow): PlanLimitSpendRow {
+  const { key, label, cost, lowerBound, costMuted, costTitle, period } = row;
+  return {
+    key,
+    label,
+    cost,
+    lowerBound,
+    costMuted,
+    costTitle,
     inputTokens: COMPACT.format(period.inputTokens),
     outputTokens: COMPACT.format(period.outputTokens),
     cacheReadTokens: COMPACT.format(period.cacheReadTokens),
     cacheWriteTokens: COMPACT.format(period.cacheCreationTokens),
   };
-  const total = period.pricedEvents + period.unpricedEvents;
-  if (total === 0)
-    return { key, label, cost: '—', lowerBound: false, costMuted: true, costTitle: 'No API-key usage recorded in this period.', ...tokens };
-  if (period.pricedEvents === 0)
-    return { key, label, cost: 'Not priced', lowerBound: false, costMuted: true, costTitle: `${requestCount(period.unpricedEvents)} had no known price.`, ...tokens };
-  const lowerBound = period.unpricedEvents > 0 || (partial && period.cacheCreationTokens > 0);
-  const costTitle =
-    period.unpricedEvents > 0
-      ? `At least this much: ${requestCount(period.unpricedEvents)} of ${total} had no known price.`
-      : lowerBound
-        ? 'At least this much: some cache writes could not be priced exactly.'
-        : `Priced from ${requestCount(period.pricedEvents)} at model rates.`;
-  return { key, label, cost: usd(period.knownCostMicroUsd / 1_000_000), lowerBound, costMuted: false, costTitle, ...tokens };
 }
 
-/**
- * Usage-only body of an API-key owner from Ptah's spend record. Never infers
- * an empty record from the snapshot status or windows: an unavailable record
- * says so, a record with no requests says nothing was recorded yet.
- */
+/** Usage-only body of an API-key owner from Ptah's spend record. */
 function apiKeyUsageOnly(
   spend: ApiLaneSpend | undefined,
   now: number,
@@ -381,39 +349,29 @@ function apiKeyUsageOnly(
   const title = connection
     ? 'No plan limits for API keys. Showing usage only.'
     : `${API_KEY_TITLE}.`;
-  if (!spend || spend.availability === 'unavailable' || (connection && !spend.periods))
+  const usage = readApiSpend(spend, now, time, connection !== null);
+  if (usage.state === 'unavailable')
     return {
-      reason: `${title} Usage data unavailable. Ptah could not read its spend record.`,
+      reason: `${title} ${API_SPEND_UNAVAILABLE}`,
       cells: [],
       summary: 'API key · usage unavailable',
     };
-  const cumulative = spend.cumulative;
-  const hasRequests = (period: LaneSpendPeriod) => period.pricedEvents + period.unpricedEvents > 0;
-  const recorded = (cumulative && hasRequests(cumulative)) ||
-    (spend.periods && Object.values(spend.periods).some(hasRequests));
-  if (spend.periods === null || !recorded) {
-    // The ledger has no "recording started" instant; a reset start is the
-    // only honest anchor, otherwise "yet" (the footer shows when it was read).
-    const since = cumulative !== null && cumulative.startAt > 0
-      ? ` since ${formatLocalAbsolute(cumulative.startAt, now, time)}`
-      : ' yet';
+  if (usage.state === 'no-spend') {
+    const reason = `${title} No spend recorded${usage.since}.`;
     return {
       reason: connection
-        ? `${title} No spend recorded${since}.`
-        : `${title} No spend recorded${since}. Ptah records the requests of chats that use this API key.`,
+        ? reason
+        : `${reason} Ptah records the requests of chats that use this API key.`,
       cells: [],
       summary: 'API key · no spend recorded',
     };
   }
-  const partial = spend.coverage !== 'complete';
-  const periods = spend.periods;
-  const rows = SPEND_PERIODS.map(([key, label]) => spendRow(key, label, periods[key], partial));
+  const rows = usage.rows.map(spendRow);
   const costText = (row: PlanLimitSpendRow) => `${row.lowerBound ? '≥ ' : ''}${row.cost}`;
   return {
     reason: connection ? title : `${title} Spend Ptah recorded for this key, not your provider balance.`,
-    cells: connection ? SPEND_PERIODS.map(([key, label]) => ({
-      key, label, value: requestCount(periods[key].pricedEvents + periods[key].unpricedEvents),
-      caption: null, muted: false,
+    cells: connection ? usage.rows.map(({ key, label, requests }) => ({
+      key, label, value: requests, caption: null, muted: false,
     })) : [],
     summary: `API key · Today ${costText(rows[0])} · 30 days ${costText(rows[2])}`,
     spendRows: rows,
@@ -438,7 +396,7 @@ function usageOnly(
   if (usage?.requests !== undefined) {
     cells.push({ key: 'requests', label: 'Requests', value: COMPACT.format(usage.requests), caption: usage.range ?? null, muted: false });
   } else if (usage) {
-    const cost = Number.isFinite(usage.estimatedCostUsd) ? usd(usage.estimatedCostUsd) : null;
+    const cost = Number.isFinite(usage.estimatedCostUsd) ? formatSpendUsd(usage.estimatedCostUsd) : null;
     cells.push({
       key: 'cost',
       label: 'Cost',

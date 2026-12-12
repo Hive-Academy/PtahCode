@@ -74,7 +74,7 @@ import type {
   ICodexAuthService,
   ProviderModelsService,
 } from '@ptah-extension/auth-providers';
-import { ActiveProviderResolver } from '@ptah-extension/auth-providers';
+import { ActiveProviderResolver, NativeApiKeyAccess } from '@ptah-extension/auth-providers';
 import { CodexLoginService } from '@ptah-extension/auth-providers';
 import type { ICodexLoginService, ICodexReadinessReader } from '@ptah-extension/auth-providers';
 import type { CodexLoginState } from '@ptah-extension/shared';
@@ -435,6 +435,7 @@ function makeHarness(
     // has its own coverage. Present only to keep the positional list aligned.
     {} as unknown as import('@ptah-extension/auth-providers').DraftVerificationService,
     new ConnectionCheckRecorder(),
+    new NativeApiKeyAccess(authSecrets as unknown as IAuthSecretsService),
     { forgetAmbientCredential: jest.fn() },
     webviewManager as unknown as import('@ptah-extension/vscode-core').WebviewManager,
     adapterEvents as unknown as import('@ptah-extension/agent-sdk').SdkAdapterEvents,

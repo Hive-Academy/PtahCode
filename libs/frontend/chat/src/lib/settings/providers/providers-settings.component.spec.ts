@@ -182,6 +182,7 @@ const draft: ProviderWizardCommit = {
 };
 
 class StateStub {
+  readonly planAccountsStatus = signal<'loading' | 'error' | 'ready'>('ready');
   readonly planAccounts = signal<
     ReturnType<ProvidersSettingsStateService['planAccounts']>
   >([]);
@@ -1773,6 +1774,74 @@ describe('ProvidersSettingsComponent', () => {
       await render();
       expect(rows()[0].textContent).toContain('No spend recorded yet.');
       expect(rows()[0].textContent).not.toContain('$');
+    });
+
+    it('shows period rows for cumulative events with empty periods', async () => {
+      const none = period({ pricedEvents: 0, knownCostMicroUsd: 0 });
+      state.planAccounts.set([
+        row(
+          'gemini-api',
+          'SENTINEL-key-one',
+          true,
+          spend({
+            periods: { today: none, '7d': none, '30d': none },
+            cumulative: period(),
+          }),
+        ),
+      ]);
+      await render();
+      expect(rows()[0].textContent).toContain('0 requests');
+      expect(rows()[0].textContent).not.toContain('No spend recorded');
+    });
+
+    const section = () =>
+      document.querySelector<HTMLElement>(
+        '[data-testid="providers-api-usage"]',
+      );
+    const geminiConnected = () =>
+      state.connections.set(
+        ready([{ ...connection('gemini-api'), name: 'Gemini API' }]),
+      );
+
+    it('shows a failed first read with a retry, not a missing section', async () => {
+      geminiConnected();
+      state.planAccountsStatus.set('error');
+      await render();
+      expect(section()?.textContent).toContain('Usage data unavailable');
+      expect(section()?.textContent).not.toContain('Showing the last reading');
+      expect(section()?.textContent).not.toContain('No spend recorded');
+      section()
+        ?.querySelector<HTMLButtonElement>('[data-testid="api-usage-retry"]')
+        ?.click();
+      expect(state.refresh).toHaveBeenCalled();
+    });
+
+    it('keeps the old rows and reports a later failed read once', async () => {
+      geminiConnected();
+      state.planAccounts.set([
+        row('gemini-api', 'SENTINEL-key-one', true, undefined),
+      ]);
+      state.planAccountsStatus.set('error');
+      await render();
+      expect(rows()).toHaveLength(1);
+      expect(section()?.textContent).toContain('Showing the last reading');
+      expect(
+        section()?.querySelectorAll('[data-testid="api-usage-retry"]'),
+      ).toHaveLength(1);
+    });
+
+    it('says that the first read is pending', async () => {
+      geminiConnected();
+      state.planAccountsStatus.set('loading');
+      await render();
+      expect(section()?.textContent).toContain('Loading usage');
+      expect(section()?.textContent).not.toContain('unavailable');
+    });
+
+    it('shows no failed read without an API connection', async () => {
+      state.planAccountsStatus.set('error');
+      await render();
+      expect(section()).toBeNull();
     });
   });
 

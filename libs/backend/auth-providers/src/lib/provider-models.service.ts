@@ -49,6 +49,7 @@ import {
   TIER_METADATA_ENV_VAR_MAP,
   ALL_TIER_ENV_KEYS,
 } from '@ptah-extension/agent-sdk';
+import { NativeApiKeyAccess } from './auth/native-api-key-access';
 import { AUTH_PROVIDERS_TOKENS } from './di/tokens';
 import { openCodeLiveRoutes } from './providers/opencode/opencode-live-routes';
 import { ActiveProviderResolver } from './auth/active-provider-resolver';
@@ -323,6 +324,8 @@ export class ProviderModelsService {
     @inject(TOKENS.CONFIG_MANAGER) private config: ConfigManager,
     @inject(AUTH_PROVIDERS_TOKENS.SDK_ACTIVE_PROVIDER_RESOLVER)
     private activeProviderResolver: ActiveProviderResolver,
+    @inject(NativeApiKeyAccess)
+    private readonly nativeKeys?: Pick<NativeApiKeyAccess, 'status'>,
   ) {}
 
   /** A frozen copy of the active provider's tier values. */
@@ -339,13 +342,10 @@ export class ProviderModelsService {
    * provider provenance.
    */
   registerDynamicFetcher(
-    connectionId: string,
+    providerId: string,
     fetcher: DynamicModelFetcher,
     options: DynamicFetcherOptions = {},
   ): void {
-    const providerId = discoveryProviderId(connectionId);
-    if (providerId !== connectionId && this.dynamicFetchers.has(providerId))
-      return;
     this.dynamicFetchers.set(providerId, fetcher);
     if (options.signedIn) {
       this.fetcherSignIn.set(providerId, options.signedIn);
@@ -555,7 +555,7 @@ export class ProviderModelsService {
   ): Promise<ProviderModelList> {
     const providerId = discoveryProviderId(connectionId);
     const list = isGeminiConnectionId(connectionId)
-      ? await this.fetchSharedCatalog(providerId)
+      ? await this.fetchGeminiCatalog(connectionId, providerId)
       : await this.fetchCatalog(providerId, apiKey);
     if (!toolUseOnly) return list;
     return {
@@ -563,6 +563,45 @@ export class ProviderModelsService {
       models: list.models.filter(
         (m) => m.supportsToolUse || m.toolUseUnknown === true,
       ),
+    };
+  }
+
+  private async fetchGeminiCatalog(
+    connectionId: string,
+    providerId: string,
+  ): Promise<ProviderModelList> {
+    if (connectionId !== 'gemini-api') return this.fetchSharedCatalog(providerId);
+    const key = await this.nativeKeys?.status(connectionId);
+    if (key?.status !== 'saved') {
+      return {
+        models: [], totalCount: 0, source: 'unavailable',
+        failureReason: key?.status === 'missing' ? 'no-key' : 'no-live-source',
+      };
+    }
+
+    // A dedicated fetcher can supply the same catalogue without a CLI probe.
+    const generation = this.generationOf(providerId);
+    const list = this.dynamicFetchers.has(connectionId)
+      ? await this.fetchCatalog(providerId, null, connectionId)
+      : await this.fetchSharedCatalog(providerId);
+    if (list.failureReason !== 'not-signed-in') return list;
+
+    // Sign-in belongs to the CLI. Only reuse credential-free catalogue rows.
+    const saved = generation === this.generationOf(providerId)
+      ? this.readPersistedCatalog(providerId)
+      : null;
+    if (saved?.credential === '') {
+      this.recordContextWindows(saved.models, providerId);
+      return {
+        models: saved.models,
+        totalCount: saved.models.length,
+        source: 'persisted',
+        savedAt: saved.savedAt,
+        failureReason: 'no-live-source',
+      };
+    }
+    return {
+      models: [], totalCount: 0, source: 'unavailable', failureReason: 'no-live-source',
     };
   }
 
@@ -587,9 +626,10 @@ export class ProviderModelsService {
   private async fetchCatalog(
     providerId: string,
     apiKey: string | null,
+    fetcherId = providerId,
   ): Promise<ProviderModelList> {
     const provider = getPtahCliLaneProvider(providerId);
-    const fetcher = this.dynamicFetchers.get(providerId);
+    const fetcher = this.dynamicFetchers.get(fetcherId);
     if (!provider && !fetcher && !getAnthropicProvider(providerId)) {
       throw new SdkError(`Unknown provider: ${providerId}`);
     }
@@ -611,7 +651,7 @@ export class ProviderModelsService {
     const isCurrent = (): boolean =>
       this.generationOf(providerId) === generation;
 
-    const signedIn = this.fetcherSignIn.get(providerId);
+    const signedIn = this.fetcherSignIn.get(fetcherId);
     const revisionAtStart = this.cacheRevision;
     if (
       signedIn &&

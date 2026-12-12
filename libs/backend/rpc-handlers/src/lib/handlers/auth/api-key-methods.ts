@@ -11,7 +11,7 @@ import {
 } from '@ptah-extension/agent-sdk';
 import type { SdkAgentAdapter } from '@ptah-extension/agent-sdk';
 import type { WorkspaceScopeResolver } from '@ptah-extension/settings-core';
-import { NativeApiKeyAccess } from '@ptah-extension/auth-providers';
+import type { NativeApiKeyAccess } from '@ptah-extension/auth-providers';
 import type {
   ICodexLoginService,
   ProviderModelsService,
@@ -50,7 +50,7 @@ export interface ApiKeyMethodsDeps {
   readonly sentryService: SentryService;
   readonly configManager: ConfigManager;
   readonly authSecretsService: IAuthSecretsService;
-  readonly nativeApiKeyAccess?: NativeApiKeyAccess;
+  readonly nativeApiKeyAccess: NativeApiKeyAccess;
   readonly sdkAdapter: SdkAgentAdapter;
   readonly scopeResolver: WorkspaceScopeResolver;
   readonly providerModels: ProviderModelsService;
@@ -75,9 +75,7 @@ export class ApiKeyMethods {
   private readonly nativeKeys: NativeApiKeyAccess;
 
   constructor(private readonly deps: ApiKeyMethodsDeps) {
-    // Legacy harness fallback only. Hosts pass the singleton shared with launch.
-    this.nativeKeys = deps.nativeApiKeyAccess ??
-      new NativeApiKeyAccess(deps.authSecretsService);
+    this.nativeKeys = deps.nativeApiKeyAccess;
   }
 
   /** Store or delete the direct Anthropic secret without changing the route. */

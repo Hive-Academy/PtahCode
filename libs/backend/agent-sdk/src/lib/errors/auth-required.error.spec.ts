@@ -1,4 +1,6 @@
+import { providerSessionNativeRuntimeRequiredMessage } from '@ptah-extension/shared';
 import {
+  assertSdkAuthProvider,
   AuthRequiredError,
   CODEX_NATIVE_RUNTIME_REQUIRED_MESSAGE,
   isCodexNativeRuntimeRefusal,
@@ -14,6 +16,14 @@ class ProviderAuthError extends Error {
     this.providerId = providerId;
   }
 }
+
+describe('assertSdkAuthProvider', () => {
+  it('refuses Gemini API with the provider-session message', () => {
+    expect(() => assertSdkAuthProvider('gemini-api')).toThrow(
+      providerSessionNativeRuntimeRequiredMessage('gemini-api'),
+    );
+  });
+});
 
 describe('isCodexNativeRuntimeRefusal', () => {
   it('holds the exact native-runtime refusal text', () => {

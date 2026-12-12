@@ -136,6 +136,8 @@ export class AuthRpcHandlers {
     /** Last explicit check per connection (registered in `registerSharedRpcHandlers`). */
     @inject(ConnectionCheckRecorder)
     private readonly connectionChecks: ConnectionCheckRecorder,
+    @inject(NativeApiKeyAccess)
+    nativeApiKeys: NativeApiKeyAccess,
     /**
      * The ambient-capture invalidation port. Deleting a stored key must also
      * drop the matching shell credential from AuthManager's capture, or the
@@ -174,8 +176,6 @@ export class AuthRpcHandlers {
     private readonly providerSessionAuth?: ProviderSessionAuthStatusProbe | null,
     @inject(ClaudeAmbientLoginStatusReader, { isOptional: true })
     ambientLogin?: Pick<ClaudeAmbientLoginStatusReader, 'read'>,
-    @inject(NativeApiKeyAccess, { isOptional: true })
-    nativeApiKeys?: NativeApiKeyAccess,
   ) {
     this.connectionChecker = new ConnectionChecker({
       recorder: connectionChecks,
@@ -189,7 +189,7 @@ export class AuthRpcHandlers {
           : authSecretsService.getProviderKey(id),
       ...(providerSessionAuth ? { providerSessionAuth } : {}),
       // One shared instance: it owns the key revisions.
-      ...(nativeApiKeys ? { nativeApiKeyAccess: nativeApiKeys } : {}),
+      nativeApiKeyAccess: nativeApiKeys,
       logger,
     });
 
@@ -211,7 +211,7 @@ export class AuthRpcHandlers {
         ...(providerSessionAuth
           ? { providerSessions: providerSessionAuth }
           : {}),
-        ...(nativeApiKeys ? { nativeApiKeys } : {}),
+        nativeApiKeys,
       }),
     });
     this.statusMethods = new AuthStatusMethods({
@@ -257,7 +257,7 @@ export class AuthRpcHandlers {
       invalidateAuthStatusCache,
       ambientCredentials,
       codexLogin,
-      ...(nativeApiKeys ? { nativeApiKeyAccess: nativeApiKeys } : {}),
+      nativeApiKeyAccess: nativeApiKeys,
     });
     this.interactiveLoginMethods = new InteractiveLoginMethods({
       logger,

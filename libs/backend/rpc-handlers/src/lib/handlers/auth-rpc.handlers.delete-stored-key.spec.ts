@@ -233,6 +233,7 @@ function makeHarness(
     scopeResolver as unknown as WorkspaceScopeResolver,
     {} as unknown as import('@ptah-extension/auth-providers').DraftVerificationService,
     new ConnectionCheckRecorder(),
+    opts.nativeApiKeys ?? new NativeApiKeyAccess(authSecrets as unknown as IAuthSecretsService),
     opts.withoutAmbientCredentials ? undefined : ambientCredentials,
     undefined, // webviewManager
     undefined, // adapterEvents
@@ -241,7 +242,6 @@ function makeHarness(
     undefined, // codexReadiness
     undefined, // providerSessionAuth
     undefined, // ambientLogin
-    opts.nativeApiKeys,
   );
 
   return {

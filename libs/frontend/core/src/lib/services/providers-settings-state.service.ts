@@ -339,6 +339,14 @@ export class ProvidersSettingsStateService {
   readonly planAccounts = computed(() =>
     this.planLimits.accountsFor(this.activeProviderId()),
   );
+  /**
+   * State of the newest `planAccounts` read. `error` keeps the rows of the last
+   * valid snapshot, if one was held.
+   */
+  readonly planAccountsStatus = computed<'loading' | 'error' | 'ready'>(() => {
+    if (this.planLimits.loadError()) return 'error';
+    return this.planLimits.snapshot() ? 'ready' : 'loading';
+  });
 
   constructor() {
     effect(() => {

@@ -26,6 +26,7 @@ export {
   type NoticeActionHandler,
 } from './lib/tokens/notice-action-handler.token';
 export * from './lib/services/providers-settings-state.service';
+export * from './lib/services/api-spend-usage';
 export { ProvidersConnectionSetupService } from './lib/services/providers-connection-setup.service';
 export { PeerSessionFacade } from './lib/services/peer-session.facade';
 export {

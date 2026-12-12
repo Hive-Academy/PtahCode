@@ -422,6 +422,8 @@ export class ProviderRpcHandlers {
   private registerProviderSessionDynamicFetchers(): void {
     const admitted = this.hostCapabilities?.providerSessions ?? [];
     for (const providerId of PROVIDER_SESSION_PROVIDER_IDS) {
+      // The shared agy catalogue needs only one CLI fetcher.
+      if (providerId === 'gemini-api') continue;
       const profile = getProviderSessionProfile(providerId);
       if (!profile || !admitted.includes(profile)) continue;
       this.providerModels.registerDynamicFetcher(providerId, async () => {
@@ -437,9 +439,7 @@ export class ProviderRpcHandlers {
           // degradation-audit: reported - rethrown below as a classified ModelListError unless sign-in decides first.
           failure = classifyModelListFailure(error);
           this.logger.debug(
-            `[ProviderRpc] ${providerId} model catalog unavailable: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
+            `[ProviderRpc] ${providerId} model catalog unavailable: ${failure}`,
           );
         }
         if (catalog.length > 0) {

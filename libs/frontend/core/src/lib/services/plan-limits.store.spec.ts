@@ -164,6 +164,18 @@ describe('PlanLimitsStore', () => {
     expect(store.ownerByKey('old', 'antigravity-cli')).toBeNull();
   });
 
+  it('tells Settings loading, failed and confirmed reads apart', async () => {
+    TestBed.inject(WorkspaceScopeService).switchTo('/workspace');
+    const settings = TestBed.inject(ProvidersSettingsStateService);
+    expect(settings.planAccountsStatus()).toBe('loading');
+    rpc.call.mockRejectedValueOnce(new Error('SENTINEL'));
+    await store.load();
+    expect(settings.planAccountsStatus()).toBe('error');
+    rpc.call.mockResolvedValueOnce(rpcSuccess(snapshot(T0, [])) as RpcResult<never>);
+    await store.load();
+    expect(settings.planAccountsStatus()).toBe('ready');
+  });
+
   it('keeps same-home ChatGPT windows separate from Codex API spend on push', () => {
     const chat = account('openai-codex', 'home');
     const spend = account('openai-codex', 'home', T0);

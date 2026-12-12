@@ -52,6 +52,7 @@ import {
   ProviderModelsService,
   credentialFingerprint,
 } from './provider-models.service';
+import { ModelListError } from './model-list-error';
 import { ActiveProviderResolver } from './auth/active-provider-resolver';
 import type { WorkspaceScopeResolver } from '@ptah-extension/settings-core';
 
@@ -197,6 +198,7 @@ describe('Anthropic API lane catalog and tiers', () => {
 });
 
 function makeService(opts: {
+  geminiKey?: 'saved' | 'missing' | 'unreadable';
   configValues?: Record<string, unknown>;
   authEnv?: Partial<AuthEnv>;
   /**
@@ -226,6 +228,7 @@ function makeService(opts: {
     logger as unknown as Logger,
     config as unknown as import('@ptah-extension/vscode-core').ConfigManager,
     makeActiveProviderResolver(resolverValues),
+    { status: async () => ({ status: opts.geminiKey ?? 'saved' }) },
   );
   // The service's own tier state (#1715, B14d): read live, and pre-seeded
   // through the private field the service never reassigns.
@@ -1316,8 +1319,6 @@ describe('ProviderModelsService.registerDynamicFetcher', () => {
       { ...row, id: 'text-only', supportsToolUse: false },
     ]);
     service.registerDynamicFetcher('antigravity-cli', discover);
-    const duplicate = jest.fn();
-    service.registerDynamicFetcher('gemini-api', duplicate);
     const [api, cli] = await Promise.all([
       service.fetchModels('gemini-api', null, true),
       service.fetchModels('antigravity-cli', null),
@@ -1326,7 +1327,7 @@ describe('ProviderModelsService.registerDynamicFetcher', () => {
     expect(cli.models).toHaveLength(2);
     expect(await service.fetchModels('gemini-api', null)).toEqual(cli);
     expect(discover).toHaveBeenCalledTimes(1);
-    expect(duplicate).not.toHaveBeenCalled();
+    expect(discover).toHaveBeenCalledWith();
     expect(config.set).toHaveBeenCalledTimes(1);
     expect(service.getPersistedCatalog('gemini-api')?.models).toEqual(cli.models);
     expect(service.getCachedModelIds('gemini-api')).toEqual([row.id, 'text-only']);
@@ -1339,6 +1340,63 @@ describe('ProviderModelsService.registerDynamicFetcher', () => {
     service.clearCache('gemini-api');
     expect(service.getCachedModelIds('antigravity-cli')).toBeNull();
     expect(service.getPersistedCatalog('gemini-api')).toBeNull();
+  });
+
+  it('keeps a dedicated Gemini fetcher and shares its catalogue with the CLI', async () => {
+    const { service } = makeService({});
+    const cli = jest.fn();
+    const api = jest.fn().mockResolvedValue([{ id: 'gemini-test', name: 'Gemini test' }]);
+    service.registerDynamicFetcher('antigravity-cli', cli);
+    service.registerDynamicFetcher('gemini-api', api);
+    const list = await service.fetchModels('gemini-api', null);
+    expect(api).toHaveBeenCalledWith();
+    expect(list.source).toBe('live');
+    expect(await service.fetchModels('antigravity-cli', null)).toEqual(list);
+    expect(cli).not.toHaveBeenCalled();
+  });
+
+  it('returns the saved shared catalogue only to the API caller when agy is signed out', async () => {
+    const { service } = makeService({
+      configValues: {
+        'provider.antigravity-cli.modelCatalog': liveCatalog([
+          { id: 'gemini-test', name: 'Gemini test' },
+        ]),
+      },
+    });
+    const discover = jest.fn().mockRejectedValue(new ModelListError('not-signed-in'));
+    service.registerDynamicFetcher('antigravity-cli', discover);
+    const [api, cli] = await Promise.all([
+      service.fetchModels('gemini-api', null),
+      service.fetchModels('antigravity-cli', null),
+    ]);
+    expect(discover).toHaveBeenCalledTimes(1);
+    expect(api).toMatchObject({
+      models: [{ id: 'gemini-test' }], totalCount: 1,
+      source: 'persisted', savedAt: expect.any(Number), failureReason: 'no-live-source',
+    });
+    expect(cli).toMatchObject({
+      models: [], source: 'unavailable', failureReason: 'not-signed-in',
+    });
+  });
+
+  it('reports no live source without a saved catalogue when agy is signed out', async () => {
+    const { service } = makeService({});
+    service.registerDynamicFetcher('antigravity-cli', jest.fn(), {
+      signedIn: async () => false,
+    });
+    await expect(service.fetchModels('gemini-api', null)).resolves.toEqual({
+      models: [], totalCount: 0, source: 'unavailable', failureReason: 'no-live-source',
+    });
+  });
+
+  it('requires a saved Gemini key before shared discovery', async () => {
+    const { service } = makeService({ geminiKey: 'missing' });
+    const discover = jest.fn();
+    service.registerDynamicFetcher('antigravity-cli', discover);
+    await expect(service.fetchModels('gemini-api', null)).resolves.toEqual({
+      models: [], totalCount: 0, source: 'unavailable', failureReason: 'no-key',
+    });
+    expect(discover).not.toHaveBeenCalled();
   });
 
   it('keeps failed native discovery credential-free and reports only a classified failure', async () => {

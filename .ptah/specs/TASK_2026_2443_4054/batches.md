@@ -1142,6 +1142,20 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 ### Task G4g.1 — COMPLETE
 
+## Batch G10a: G-GATE — COMPLETE
+
+- Goal: Backend fixes for the Gemini phase review findings 1-3 (D-60, D-62).
+- Brief: `brief-G10a.md` | Report: `report-G10a.md`
+
+### Task G10a.1 — COMPLETE
+
+## Batch G10b: G-GATE — COMPLETE
+
+- Goal: Frontend fixes for the Gemini phase review findings 4-5 (D-60, D-62).
+- Brief: `brief-G10b.md` | Report: `report-G10b.md`
+
+### Task G10b.1 — COMPLETE
+
 ## Batch G9b: G-USE — COMPLETE
 
 - Goal: Consumer rows and assignments: Gemini choices with credential label, eligibility and tools disclosure; natives kept out of generic CLI creation.
