@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2445_a719
-status: backlog
+status: in_review
 type: BUGFIX
 title: Stop Claude CLI lane permission prompts under yolo
 depends_on: []
