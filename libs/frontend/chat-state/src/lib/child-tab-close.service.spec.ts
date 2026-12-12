@@ -102,6 +102,38 @@ describe('ChildTabCloseService (TASK_2026_2450)', () => {
     expect(confirm).not.toHaveBeenCalled();
   });
 
+  const tree = (currentMessageId: string | null) =>
+    ({ currentMessageId }) as TabState['streamingState'];
+
+  it('keeps a loaded tab with an unsettled message tree', async () => {
+    const { tabId, sdkId } = loadedTab();
+    patch(tabId, { streamingState: tree('msg-1') });
+    const close = jest.spyOn(tabs, 'closeTab');
+    expect(await service.closeIfSafe(tabId, sdkId)).toMatchObject({
+      reason: 'live-turn',
+    });
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it('closes a loaded tab whose tree has no current message', async () => {
+    const { tabId, sdkId } = loadedTab();
+    patch(tabId, { streamingState: tree(null) });
+    expect(await service.closeIfSafe(tabId, sdkId)).toMatchObject({
+      outcome: 'closed',
+    });
+  });
+
+  it('reports background-work for awaiting-background with a tree', async () => {
+    const { tabId, sdkId } = loadedTab();
+    patch(tabId, {
+      status: 'awaiting-background',
+      streamingState: tree('msg-1'),
+    });
+    expect(await service.closeIfSafe(tabId, sdkId)).toMatchObject({
+      reason: 'background-work',
+    });
+  });
+
   it('keeps a tab with a queued follow-up', async () => {
     const { tabId, sdkId } = loadedTab();
     queued = true;

@@ -4254,7 +4254,27 @@ describe('SessionSpawnerService.clearFinished (Defect D)', () => {
     });
   });
 
-  it.each(['absent', 'throwing'])('reports not-open with an %s closer', async mode => {
+  it('fills missing tab replies in cleared order and preserves a confirmed not-open', async () => {
+    const h = makeHarness();
+    const { childSessionId: first } = await h.startChild({ branch: 'feat/first' });
+    const { childSessionId: second } = await h.startChild({ branch: 'feat/second' });
+    for (const childSessionId of [first, second]) {
+      await h.spawner.stop({ callerSessionId: PARENT, childSessionId });
+    }
+    const closeTabs = jest.fn().mockResolvedValue([{ tabId: second, outcome: 'not-open' }]);
+    h.scope.register(CLI_AGENT_RUNTIME_TOKENS.CHILD_TAB_CLOSER, { useValue: { closeTabs } });
+    await expect(h.spawner.clearFinishedAndCloseTabs({
+      callerSessionId: PARENT, closeTabs: true,
+    })).resolves.toEqual({
+      ok: true, cleared: [first, second], skipped: [],
+      tabs: [
+        { childSessionId: first, outcome: 'unavailable' },
+        { childSessionId: second, outcome: 'not-open' },
+      ],
+    });
+  });
+
+  it.each(['absent', 'throwing'])('reports unavailable when the closer is %s', async mode => {
     const h = makeHarness();
     if (mode === 'throwing') {
       h.scope.register(CLI_AGENT_RUNTIME_TOKENS.CHILD_TAB_CLOSER, {
@@ -4267,7 +4287,7 @@ describe('SessionSpawnerService.clearFinished (Defect D)', () => {
       callerSessionId: PARENT, closeTabs: true,
     })).resolves.toEqual({
       ok: true, cleared: [childSessionId], skipped: [],
-      tabs: [{ childSessionId, outcome: 'not-open' }],
+      tabs: [{ childSessionId, outcome: 'unavailable' }],
     });
   });
 

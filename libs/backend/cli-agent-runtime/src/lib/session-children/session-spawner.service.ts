@@ -86,7 +86,6 @@ import {
   normalizeWorkspaceRoot,
   type AgentSessionOpenedPayload,
   type AgentSessionCloseTabTarget,
-  type ChildTabCloseResult,
   type AIMessageOrigin,
   type IAgentAdapter,
   type PermissionLevel,
@@ -147,7 +146,7 @@ import { deliveryTarget } from './session-handoff-lineage';
 import type { SessionHandoffAckStore } from './session-handoff-ack.store';
 import { childOutcomeOf } from './session-child-outcome';
 import { transferHeldPeerMessages } from './session-held-message-transfer';
-import type { ChildTabCloser } from './child-tab-closer.port';
+import type { ChildTabCloseOutcome, ChildTabCloser } from './child-tab-closer.port';
 import type { HandoffPredecessorCloser } from './session-handoff.port';
 import { handoffLiveWorkDetail, readHandoffSdkWork } from './handoff-sdk-work';
 import { safeErrorKind } from './safe-error-kind';
@@ -2122,14 +2121,14 @@ export class SessionSpawnerService implements ISessionSpawner {
       const reply = byId.get(childSessionId);
       return reply?.outcome === 'skipped'
         ? { childSessionId, outcome: reply.outcome, reason: reply.reason }
-        : { childSessionId, outcome: reply?.outcome ?? 'not-open' as const };
+        : { childSessionId, outcome: reply?.outcome ?? 'unavailable' as const };
     });
     return { ...result, tabs };
   }
 
   private async closeClearedTabs(
     targets: readonly AgentSessionCloseTabTarget[],
-  ): Promise<readonly ChildTabCloseResult[]> {
+  ): Promise<readonly ChildTabCloseOutcome[]> {
     if (!targets.length) return [];
     const token = CLI_AGENT_RUNTIME_TOKENS.CHILD_TAB_CLOSER;
     try {
@@ -2141,7 +2140,7 @@ export class SessionSpawnerService implements ISessionSpawner {
       this.log(`Child tab close: ${replies.filter(r => r.outcome === 'not-open').length} not open`);
       return replies;
     } catch (error: unknown) {
-      // degradation-audit: reported - clearing succeeded, report unavailable tabs as not open.
+      // degradation-audit: reported - clearing succeeded, missing replies are reported as unavailable.
       this.log(`Child tab close failed: ${String(error)}`);
       return [];
     }

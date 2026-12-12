@@ -82,6 +82,10 @@ export class ChildTabCloseService {
       case 'sleeping':
         return 'background-work';
     }
+    // An unsettled message tree is a live turn: the tree condition of
+    // `isTabBusyGenerating` (chat lib, services/chat-store/tab-busy.ts). The
+    // switch above already returned for `awaiting-background` and `sleeping`.
+    if (tab.streamingState?.currentMessageId != null) return 'live-turn';
     if (tab.pendingBackgroundTasks?.length) return 'background-work';
     if (tab.status !== 'loaded') return 'other-status';
     if (tab.isDirty) return 'unsent-input';

@@ -440,7 +440,7 @@ export type SessionChildClearSkipReason =
   'live' | 'held-completion' | 'unknown-child' | 'not-a-child-of-caller';
 
 type ClearedChildTab =
-  | { readonly childSessionId: string; readonly outcome: 'closed' | 'not-open' }
+  | { readonly childSessionId: string; readonly outcome: 'closed' | 'not-open' | 'unavailable' }
   | {
       readonly childSessionId: string;
       readonly outcome: 'skipped';

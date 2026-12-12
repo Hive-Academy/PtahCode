@@ -620,11 +620,14 @@ export function sessionClearFinishedReply(
   const closed: string[] = [];
   const kept: string[] = [];
   const absent: string[] = [];
+  const unavailable: string[] = [];
   for (const tab of outcome.tabs ?? []) {
     if (tab.outcome === 'skipped') {
       kept.push(`${tab.childSessionId} (${tab.reason}: ${TAB_SKIP_WORDS[tab.reason]})`);
+    } else if (tab.outcome === 'not-open') {
+      absent.push(tab.childSessionId);
     } else {
-      (tab.outcome === 'closed' ? closed : absent).push(tab.childSessionId);
+      (tab.outcome === 'closed' ? closed : unavailable).push(tab.childSessionId);
     }
   }
   return {
@@ -635,6 +638,9 @@ export function sessionClearFinishedReply(
       closed.length ? `Closed ${closed.length} tab(s): ${closed.join(', ')}.` : '',
       kept.length ? `Kept ${kept.length} tab(s) open: ${kept.join(', ')}.` : '',
       absent.length ? `${absent.length} tab(s) were not open: ${absent.join(', ')}.` : '',
+      unavailable.length
+        ? `Could not confirm ${unavailable.length} tab(s) (they may still be open): ${unavailable.join(', ')}.`
+        : '',
     ),
   };
 }

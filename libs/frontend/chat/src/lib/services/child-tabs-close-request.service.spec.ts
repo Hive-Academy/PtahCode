@@ -48,6 +48,7 @@ describe('ChildTabsCloseRequestService', () => {
           provide: TabManagerService,
           useValue: {
             closeTab: close,
+            isTabStreaming: () => false,
             activeWorkspacePath: '/ws',
             findTabByIdAcrossWorkspaces: (id: string) => {
               const found = open.get(id);

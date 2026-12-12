@@ -9,6 +9,10 @@ import {
 } from '@ptah-extension/shared';
 import type { ChildTabCloser } from '@ptah-extension/cli-agent-runtime';
 
+type ChildTabCloseOutcome = Awaited<ReturnType<ChildTabCloser['closeTabs']>>[number];
+
+const priority = { unavailable: 0, 'not-open': 1, skipped: 2, closed: 3 };
+
 interface BroadcastHost {
   getActiveWebviews(): readonly string[];
   broadcastMessage(type: string, payload: unknown): Promise<void>;
@@ -26,7 +30,7 @@ export class ChildTabCloseCoordinator implements ChildTabCloser {
     @inject(TOKENS.WEBVIEW_MANAGER) private readonly broadcaster: BroadcastHost,
   ) {}
 
-  async closeTabs(tabs: readonly AgentSessionCloseTabTarget[]): Promise<readonly ChildTabCloseResult[]> {
+  async closeTabs(tabs: readonly AgentSessionCloseTabTarget[]): Promise<readonly ChildTabCloseOutcome[]> {
     const batches = [];
     // Clearing all children can exceed the RPC result limit.
     for (let i = 0; i < tabs.length; i += MAX_CHILD_TAB_RESULTS) {
@@ -42,10 +46,10 @@ export class ChildTabCloseCoordinator implements ChildTabCloser {
     return true;
   }
 
-  private closeBatch(tabs: readonly AgentSessionCloseTabTarget[]): Promise<ChildTabCloseResult[]> {
+  private closeBatch(tabs: readonly AgentSessionCloseTabTarget[]): Promise<ChildTabCloseOutcome[]> {
     const requestId = randomUUID();
-    const results = new Map<string, ChildTabCloseResult>(
-      tabs.map(({ tabId }) => [tabId, { tabId, outcome: 'not-open' }]),
+    const results = new Map<string, ChildTabCloseOutcome>(
+      tabs.map(({ tabId }) => [tabId, { tabId, outcome: 'unavailable' }]),
     );
     const expected = this.broadcaster.getActiveWebviews().length;
     if (!expected) return Promise.resolve([...results.values()]);
@@ -62,8 +66,7 @@ export class ChildTabCloseCoordinator implements ChildTabCloser {
       this.pending.set(requestId, reply => {
         for (const item of reply) {
           const previous = results.get(item.tabId);
-          if (!previous || previous.outcome === 'closed' || item.outcome === 'not-open') continue;
-          if (item.outcome === 'closed' || previous.outcome === 'not-open') {
+          if (previous && priority[item.outcome] > priority[previous.outcome]) {
             results.set(item.tabId, item);
           }
         }

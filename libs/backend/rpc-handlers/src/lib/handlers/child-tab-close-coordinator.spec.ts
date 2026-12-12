@@ -5,6 +5,7 @@ import { ChildTabCloseCoordinator } from './child-tab-close-coordinator';
 
 const tabs = [{ tabId: 'a', sessionId: 'sdk-a' }, { tabId: 'b', sessionId: null }];
 const missing = tabs.map(({ tabId }) => ({ tabId, outcome: 'not-open' as const }));
+const unavailable = tabs.map(({ tabId }) => ({ tabId, outcome: 'unavailable' as const }));
 
 function harness(views = 1) {
   const logger = { error: jest.fn() } as unknown as Logger;
@@ -61,6 +62,21 @@ describe('ChildTabCloseCoordinator', () => {
     await expect(pending).resolves.toEqual([closed, missing[1]]);
   });
 
+  it('reports unavailable when no renderer replies before timeout', async () => {
+    jest.useFakeTimers();
+    const h = harness();
+    const pending = h.coordinator.closeTabs(tabs);
+    jest.advanceTimersByTime(h.coordinator.timeoutMs);
+    await expect(pending).resolves.toEqual(unavailable);
+  });
+
+  it('reports not-open only for the tab the renderer confirmed', async () => {
+    const h = harness();
+    const pending = h.coordinator.closeTabs(tabs);
+    h.coordinator.complete(h.request().requestId, [missing[0]]);
+    await expect(pending).resolves.toEqual([missing[0], unavailable[1]]);
+  });
+
   it('preserves partial results on timeout and rejects late replies', async () => {
     jest.useFakeTimers();
     const h = harness(2);
@@ -71,22 +87,22 @@ describe('ChildTabCloseCoordinator', () => {
     h.coordinator.complete(requestId, [closed]);
     jest.advanceTimersByTime(25);
     expect(h.coordinator.complete(requestId, missing)).toBe(false);
-    await expect(pending).resolves.toEqual([missing[0], closed]);
+    await expect(pending).resolves.toEqual([unavailable[0], closed]);
   });
 
   it('returns immediately without active webviews', async () => {
     const h = harness(0);
-    await expect(h.coordinator.closeTabs(tabs)).resolves.toEqual(missing);
+    await expect(h.coordinator.closeTabs(tabs)).resolves.toEqual(unavailable);
     expect(h.broadcastMessage).not.toHaveBeenCalled();
   });
 
-  it.each(['throw', 'reject'])('reports every tab absent on broadcast %s', async mode => {
+  it.each(['throw', 'reject'])('reports every tab unavailable on broadcast %s', async mode => {
     const h = harness();
     h.broadcastMessage.mockImplementation(() => {
       if (mode === 'throw') throw new Error('offline');
       return Promise.reject(new Error('offline'));
     });
-    await expect(h.coordinator.closeTabs(tabs)).resolves.toEqual(missing);
+    await expect(h.coordinator.closeTabs(tabs)).resolves.toEqual(unavailable);
     expect(h.coordinator.complete(h.request().requestId, [])).toBe(false);
   });
 
@@ -98,7 +114,7 @@ describe('ChildTabCloseCoordinator', () => {
     const closed = { tabId: 'a', outcome: 'closed' } as const;
     h.coordinator.complete(requestId, [closed]);
     h.coordinator.complete(requestId, [{ tabId: 'a', outcome: 'skipped', reason: 'live-turn' }]);
-    await expect(pending).resolves.toEqual([closed, missing[1]]);
+    await expect(pending).resolves.toEqual([closed, unavailable[1]]);
   });
 
   it('batches clear-all requests within the RPC limit and preserves order', async () => {
@@ -109,6 +125,6 @@ describe('ChildTabCloseCoordinator', () => {
     expect(h.request(1).tabs).toEqual(targets.slice(50));
     h.coordinator.complete(h.request(1).requestId, []);
     h.coordinator.complete(h.request().requestId, []);
-    await expect(pending).resolves.toEqual(targets.map(({ tabId }) => ({ tabId, outcome: 'not-open' })));
+    await expect(pending).resolves.toEqual(targets.map(({ tabId }) => ({ tabId, outcome: 'unavailable' })));
   });
 });

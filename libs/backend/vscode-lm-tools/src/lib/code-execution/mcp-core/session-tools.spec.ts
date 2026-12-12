@@ -1124,11 +1124,12 @@ describe('handleSessionToolCall', () => {
   it('forwards closeTabs and reports each tab outcome', async () => {
     const session = fakeSession({
       clearFinished: jest.fn().mockResolvedValue({
-        ok: true, cleared: ['a', 'b', 'c'], skipped: [],
+        ok: true, cleared: ['a', 'b', 'c', 'd'], skipped: [],
         tabs: [
           { childSessionId: 'a', outcome: 'closed' },
           { childSessionId: 'b', outcome: 'skipped', reason: 'unsent-input' },
           { childSessionId: 'c', outcome: 'not-open' },
+          { childSessionId: 'd', outcome: 'unavailable' },
         ],
       }),
     });
@@ -1137,6 +1138,7 @@ describe('handleSessionToolCall', () => {
     expect(reply.text).toContain('Closed 1 tab(s): a.');
     expect(reply.text).toContain('Kept 1 tab(s) open: b (unsent-input: unsent input in the tab).');
     expect(reply.text).toContain('1 tab(s) were not open: c.');
+    expect(reply.text).toContain('Could not confirm 1 tab(s) (they may still be open): d.');
   });
 
   it('clear_finished reports cleared and skipped ids with reasons, and returns isError on unattributed-caller', async () => {
