@@ -50,6 +50,7 @@ export type {
 } from './lib/auth/workspace-provider-profile-resolver';
 export { WorkspaceProviderProfileResolver, resolveDirectApiKey } from './lib/auth/workspace-provider-profile-resolver';
 export { CodexHomeAuthService } from './lib/providers/codex/codex-home-auth.service';
+export { CodexUsageRefResolver } from './lib/providers/codex/codex-usage-ref.resolver';
 export { WorkspaceLlmResolver } from './lib/auth/workspace-llm-resolver';
 export { BackgroundTargetResolver } from './lib/auth/background-target-resolver';
 export {
