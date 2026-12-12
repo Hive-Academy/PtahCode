@@ -13,6 +13,7 @@ import {
   type AgentStatsService,
   type BuilderDeps,
 } from '@ptah-extension/chat-execution-tree';
+import { stripSpokenBlock } from '@ptah-extension/shared';
 import type {
   ExecutionNode,
   FlatStreamEventUnion,
@@ -91,7 +92,11 @@ function accumulate(state: StreamingState, event: FlatStreamEventUnion): void {
     case 'text_delta':
       state.textAccumulators.set(
         `${event.messageId}-block-${event.blockIndex}`,
-        remoteMarkdown(event.delta),
+        remoteMarkdown(
+          findMessageStartEvent(state, event.messageId)?.role === 'assistant'
+            ? stripSpokenBlock(event.delta)
+            : event.delta,
+        ),
       );
       break;
     case 'thinking_delta':

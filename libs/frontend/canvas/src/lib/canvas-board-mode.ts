@@ -36,7 +36,7 @@ export function railWidthPx(
   band: 'xl' | 'lg' | 'md' | 'sm',
 ): number {
   if (collapsed) return 56;
-  if (band === 'xl' || band === 'lg') return 304;
-  if (band === 'md') return 288;
-  return 272;
+  if (band === 'xl' || band === 'lg') return 384;
+  if (band === 'md') return 368;
+  return 352;
 }

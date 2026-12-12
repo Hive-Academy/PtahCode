@@ -87,6 +87,7 @@ import type {
   AgentSessionStartConfig,
   AgentSessionResumeConfig,
   SessionId,
+  ChatSessionRole,
   ChatStartParams,
   ChatStartResult,
   ChatContinueParams,
@@ -181,6 +182,7 @@ interface AutoResumePreflight extends MainSessionAccountSelection {
   thinking?: ChatContinueParams['thinking'];
   effort?: ChatContinueParams['effort'];
   surfaceMode?: ChatContinueParams['surfaceMode'];
+  sessionRole?: ChatSessionRole;
   mcpToolProfile?: ChatContinueParams['mcpToolProfile'];
   ptahUiFence?: ChatContinueParams['ptahUiFence'];
   /** Attachments for a Codex resume turn. Claude resume does not receive them. */
@@ -263,6 +265,7 @@ interface SdkSessionLaunch {
   readonly permissionLevel?: PermissionLevel;
   readonly surfaceMode: ChatStartParams['surfaceMode'];
   /** Only the Apps page sets `apps`; absent means the coding tool profile. */
+  readonly sessionRole?: ChatSessionRole;
   readonly mcpToolProfile?: ChatStartParams['mcpToolProfile'];
   readonly ptahUiFence?: ChatStartParams['ptahUiFence'];
   /** The gate's resolved named selection; absent on the ambient path. */
@@ -451,6 +454,64 @@ export class ChatSessionService {
     return (this.userIntentMap ??= new Map());
   }
 
+  // Starts are keyed by tab until the SDK resolves its session UUID.
+  private sessionRoles?: Map<string, ChatSessionRole | 'unsupported'>;
+
+  // Stream exit drops live enforcement evidence, but the open tab can still
+  // receive an automatic delivery or watchdog recovery for the same session.
+  private recoveryRoles?: Map<string, { tabId: string; role: ChatSessionRole }>;
+
+  private recordQueryRole(
+    sessionId: string,
+    tabId: string,
+    role: ChatSessionRole | 'unsupported' | undefined,
+  ): void {
+    this.appliedRoles.delete(tabId);
+    if (role) this.appliedRoles.set(sessionId, role);
+    else this.appliedRoles.delete(sessionId);
+    this.recordRecoveryRole(sessionId, tabId, role === 'unsupported' ? undefined : role);
+  }
+
+  private recordRecoveryRole(sessionId: string, tabId: string, role: ChatSessionRole | undefined): void {
+    if (role) {
+      (this.recoveryRoles ??= new Map()).set(sessionId, { tabId, role });
+    } else {
+      this.recoveryRoles?.delete(sessionId);
+    }
+  }
+
+  private get appliedRoles(): Map<string, ChatSessionRole | 'unsupported'> {
+    return (this.sessionRoles ??= new Map());
+  }
+
+  private roleEvidence(sessionId: SessionId, tabId: string, requested: ChatSessionRole) {
+    const role = this.appliedRole(sessionId, tabId);
+    if (role === requested) return { sessionRoleEnforced: true };
+    if (role === 'unsupported' || this.sessionRuntimeRouter?.acceptsFollowUpWithoutStream(sessionId)) {
+      return { sessionRoleEnforced: false };
+    }
+    return {};
+  }
+
+  private appliedRole(sessionId: string, tabId: string) {
+    return this.appliedRoles.get(sessionId) ?? this.appliedRoles.get(tabId);
+  }
+
+  private canRestartQuery(sessionId: SessionId): boolean {
+    const record = this.handoffLifecycle?.find(sessionId);
+    const hold = record?.activityHold;
+    if (!record?.query || record.ending || record.abortController.signal.aborted) return false;
+    // Match the SDK's root-quiet check even between turn and hook notifications.
+    const rootBusy = record.rootSessionState === undefined
+      ? record.nativeTurnActive
+      : record.rootSessionState !== 'idle';
+    if (hold && hold.readLiveWork?.({ includeWakeups: false })?.length !== 0) return false;
+    return !rootBusy && !record.turnInFlight && !record.messageQueue.length &&
+      !record.awaitingEcho && !record.promotingFollowUpId &&
+      !(hold && 'isTurnOpen' in hold && hold.isTurnOpen === true) &&
+      this.handoffTurns?.get(sessionId)?.phase !== 'generating';
+  }
+
   private readonly pendingLineage = new Map<
     string,
     {
@@ -592,8 +653,19 @@ export class ChatSessionService {
   ) {
     this.subscribeToMcpStatus();
     this.subscribeToSessionEnd();
-    this.sessionIdResolvedEvents?.register(({ tabId }) => {
-      if (tabId) this.pendingLineage.delete(tabId);
+    this.sessionIdResolvedEvents?.register(({ tabId, realSessionId, previousSessionId }) => {
+      if (!tabId) return;
+      for (const source of [tabId, previousSessionId]) {
+        if (!source || source === realSessionId) continue;
+        const role = this.appliedRoles.get(source);
+        if (role) {
+          this.appliedRoles.delete(source);
+          this.recoveryRoles?.delete(source);
+          this.recordQueryRole(realSessionId, tabId, role);
+          break;
+        }
+      }
+      this.pendingLineage.delete(tabId);
     });
   }
 
@@ -836,12 +908,23 @@ export class ChatSessionService {
   private subscribeToSessionEnd(): void {
     this.sessionEndEvents.register(({ sessionId, workspaceRoot, cause, pendingContinuation }) => {
       this.pendingLineage.delete(sessionId);
+      // Before ID resolution SessionControl emits the tab ID as sessionId.
+      const tabId = this.handoffLifecycle?.find(sessionId as SessionId)?.tabId ?? pendingContinuation?.tabId;
+      const role = this.appliedRole(sessionId, tabId ?? sessionId);
+      if (tabId) {
+        this.appliedRoles.delete(tabId);
+        if (role && role !== 'unsupported') {
+          this.recordRecoveryRole(sessionId, tabId, role);
+        }
+      }
+      this.appliedRoles.delete(sessionId);
       if (cause === 'stream-exit' && pendingContinuation) {
         this.scheduleContinuationRecovery(
           sessionId,
           pendingContinuation.tabId,
           pendingContinuation.text,
           pendingContinuation.yieldedAt,
+          role === 'unsupported' ? undefined : role,
         );
       }
       // `notifyAll` does not await subscribers, and shutdown flushes the
@@ -1303,7 +1386,7 @@ export class ChatSessionService {
         }
       }
 
-      await this.launchSdkSession({
+      const { runtime } = await this.launchSdkSession({
         logLabel: 'chat:start',
         ...(params.surfaceMode || params.mcpToolProfile === 'apps'
           ? {}
@@ -1317,6 +1400,7 @@ export class ChatSessionService {
         mcpServerRunning,
         mcpServersOverride: params.mcpServersOverride,
         surfaceMode: params.surfaceMode,
+        ...(params.sessionRole ? { sessionRole: params.sessionRole } : {}),
         mcpToolProfile: params.mcpToolProfile,
         ptahUiFence: params.ptahUiFence,
         accountSelection,
@@ -1339,7 +1423,10 @@ export class ChatSessionService {
         this.admitHostRoutingTurn({ tabId, sessionId: null, prompt });
       }
 
-      return { success: true };
+      return {
+        success: true,
+        ...(params.sessionRole ? { sessionRoleEnforced: runtime === 'claude-sdk' } : {}),
+      };
     } catch (error) {
       timingResult = 'error';
       if (launch) return this.carryOverStartFailure(error, params.tabId);
@@ -1622,7 +1709,7 @@ export class ChatSessionService {
         permissionLevel,
       });
 
-      const toolProfileApplied = await this.launchSdkSession({
+      const { toolProfileApplied } = await this.launchSdkSession({
         logLabel: 'agent child session',
         phase: params.phase,
         tabId,
@@ -1816,8 +1903,9 @@ export class ChatSessionService {
    * is resolved for; `projectPath` is where it runs. `chat:start` passes the
    * same path for both.
    */
-  private async launchSdkSession(input: SdkSessionLaunch): Promise<true | undefined> {
+  private async launchSdkSession(input: SdkSessionLaunch) {
     const { logLabel, tabId, workspaceId, projectPath, options } = input;
+    if (!input.sessionRole) this.appliedRoles.delete(tabId);
     if (input.pluginConfigAncestorRoots !== undefined) {
       await validateSessionPolicyRoot(
         workspaceId,
@@ -1890,6 +1978,7 @@ export class ChatSessionService {
             ? { permissionLevel: input.permissionLevel }
             : {}),
           ...outputStyle,
+          ...(input.sessionRole ? { sessionRole: input.sessionRole } : {}),
           ...(input.mcpToolProfile
             ? { mcpToolProfile: input.mcpToolProfile }
             : {}),
@@ -1983,6 +2072,9 @@ export class ChatSessionService {
             return this.sdkAdapter.startChatSession(startConfig);
         }
       };
+      if (input.sessionRole) {
+        this.appliedRoles.set(tabId, execution.runtime === 'claude-sdk' ? input.sessionRole : 'unsupported');
+      }
       const stream = input.admissionTiming
         ? await input.admissionTiming.measure('sdkStart', startAdapter)
         : await startAdapter();
@@ -2007,8 +2099,9 @@ export class ChatSessionService {
         tabId,
         input.surfaceMode,
       );
-      return stream.toolProfileApplied;
+      return { toolProfileApplied: stream.toolProfileApplied, runtime: execution.runtime };
     } catch (error) {
+      this.appliedRoles.delete(tabId);
       this.pendingLineage.delete(tabId);
       throw error;
     }
@@ -2025,7 +2118,17 @@ export class ChatSessionService {
     // its account, folder and MCP preflight (TASK_2026_2288 C).
     const intent = this.beginUserIntent([params.sessionId, params.tabId]);
     try {
-      return await this.continueSessionUnderIntent(params, intent);
+      const result = await this.continueSessionUnderIntent(params, intent);
+      // Only the router knows whether a slash command launched a replacement query.
+      if ('startedQuery' in result) {
+        const { startedQuery, sessionRoleEnforced, ...rpcResult } = result;
+        return startedQuery && sessionRoleEnforced !== undefined
+          ? { ...rpcResult, sessionRoleEnforced }
+          : rpcResult;
+      }
+      if (!params.sessionRole || !result.success || result.queueState === 'queued' ||
+          result.sessionRoleEnforced !== undefined) return result;
+      return { ...result, ...this.roleEvidence(params.sessionId as SessionId, params.tabId, params.sessionRole) };
     } finally {
       intent.end();
     }
@@ -2034,7 +2137,7 @@ export class ChatSessionService {
   private async continueSessionUnderIntent(
     params: ChatContinueParams & MainSessionAccountSelection,
     intent: UserIntent,
-  ): Promise<ChatContinueResult> {
+  ): Promise<ChatContinueResult & { startedQuery?: boolean }> {
     const admissionDeadline = namedAdmissionDeadline();
     const stopGeneration =
       params.queueIntent === 'next-turn'
@@ -2274,7 +2377,15 @@ export class ChatSessionService {
         if (slashResult.success && slashLineage?.legacy) {
           await this.upgradeLegacyLineage(sessionId, slashLineage.roots);
         }
-        return slashResult;
+        const startedQuery = slashResult.success && slashResult.startedQuery === true;
+        if (startedQuery) {
+          this.recordQueryRole(
+            sessionId,
+            tabId,
+            params.sessionRole ? (slashResult.sessionRoleEnforced ? params.sessionRole : 'unsupported') : undefined,
+          );
+        }
+        return { ...slashResult, startedQuery };
       }
       // After a restart the session's interrupted agents may live only in
       // metadata (no chat:resume yet); load them before deciding what to inject.
@@ -2781,6 +2892,7 @@ export class ChatSessionService {
               tabId: params.tabId,
               workspacePath: resolvedWorkspacePath,
               systemPrompt: params.systemPrompt,
+              ...(params.sessionRole ? { sessionRole: params.sessionRole } : {}),
               ptahUiFence: params.ptahUiFence,
               accountSelection: params.accountSelection,
               admissionDeadline,
@@ -2849,6 +2961,9 @@ export class ChatSessionService {
             }
           : {}),
         ...(staleSnapshot ? { staleSnapshot } : {}),
+        ...(activated && params.sessionRole
+          ? this.roleEvidence(sessionId, params.tabId, params.sessionRole)
+          : {}),
         ...(activationError ? { activationError } : {}),
         ...(activationErrorCode ? { activationErrorCode } : {}),
       };
@@ -2978,6 +3093,13 @@ export class ChatSessionService {
    */
   async noteTabClosed(params: ChatTabClosedParams): Promise<ChatTabClosedResult> {
     try {
+      this.appliedRoles.delete(params.tabId);
+      for (const [id, entry] of this.recoveryRoles ?? []) {
+        if (entry.tabId !== params.tabId && id !== params.tabId) continue;
+        if (id !== params.tabId && this.sdkAdapter.isSessionActive(id as SessionId)) continue;
+        this.recoveryRoles?.delete(id);
+        this.appliedRoles.delete(id);
+      }
       this.followUpQueue?.clearTabBinding(params.tabId, params.sessionId);
       for (const run of this.continuationRecoveryTabs.get(params.tabId) ?? []) {
         run.closed = true;
@@ -3079,9 +3201,10 @@ export class ChatSessionService {
     tabId: string,
     workspacePath: string,
     systemPrompt?: string,
+    sessionRole?: ChatSessionRole,
   ): Promise<SessionActivation> {
     return this.withActivationGate([sessionId, tabId], 'user', () =>
-      this.activateSession(sessionId, tabId, workspacePath, systemPrompt),
+      this.activateSession(sessionId, tabId, workspacePath, systemPrompt, undefined, false, sessionRole),
     );
   }
 
@@ -3098,6 +3221,7 @@ export class ChatSessionService {
     systemPrompt?: string,
     cancelled: () => boolean = () => false,
     claudeOnly = false,
+    sessionRole?: ChatSessionRole,
   ): Promise<SessionActivation> {
     try {
       await this.gateAccount({ sessionId });
@@ -3125,7 +3249,7 @@ export class ChatSessionService {
         sessionId,
         tabId,
         '',
-        { sessionId, tabId, workspacePath, systemPrompt },
+        { sessionId, tabId, workspacePath, systemPrompt, sessionRole },
         true,
         { deliversFollowUp: false, ...(claudeOnly ? { parentDeliveryCancelled: cancelled } : {}) },
       );
@@ -3212,6 +3336,7 @@ export class ChatSessionService {
           if (!folder) return { activated: false, reason: 'resume-failed', detail: 'Session folder is missing' };
           const activation = await this.activateSession(
             sessionId, end.tabId, folder, undefined, () => preflight() !== undefined, true,
+            this.recoveryRoles?.get(sessionId)?.role,
           );
           // Older sessions can have transcript history without metadata.
           const deleted = !stopped() && metadata != null && !(await this.sessionMetadataStore.get(sessionId));
@@ -3311,6 +3436,7 @@ export class ChatSessionService {
    * keeps exiting cannot loop.
    */
   async recoverCancelledContinuation(input: {
+    readonly sessionRole?: ChatSessionRole;
     readonly sessionId: string;
     readonly tabId: string;
     readonly prompt: string;
@@ -3332,6 +3458,7 @@ export class ChatSessionService {
 
   private async recoverCancelledContinuationRun(
     input: {
+      readonly sessionRole?: ChatSessionRole;
       readonly sessionId: string;
       readonly tabId: string;
       readonly prompt: string;
@@ -3401,12 +3528,13 @@ export class ChatSessionService {
     tabId: string,
     prompt: string,
     yieldedAt: number,
+    sessionRole?: ChatSessionRole,
   ): void {
     // A stop at or after the yield, even one that landed before the stream
     // exit was reported, owns the session: no redelivery.
     const endedAt = yieldedAt;
     setTimeout(() => {
-      this.recoverCancelledContinuation({ sessionId, tabId, prompt, endedAt }).then(
+      this.recoverCancelledContinuation({ sessionId, tabId, prompt, endedAt, ...(sessionRole ? { sessionRole } : {}) }).then(
         (result) => {
           this.logger.info('[RPC] Automatic continuation recovery after stream exit', {
             sessionId,
@@ -3450,6 +3578,7 @@ export class ChatSessionService {
   /** The recovery steps; the caller holds the session's activation gate. */
   private async runWatchdogRecovery(
     input: {
+      readonly sessionRole?: ChatSessionRole;
       readonly sessionId: string;
       readonly tabId: string;
       readonly prompt: string;
@@ -3475,6 +3604,8 @@ export class ChatSessionService {
         workspacePath,
         undefined,
         () => stoppedSinceEnd() || watch.userArrived,
+        false,
+        input.sessionRole ?? this.recoveryRoles?.get(sessionId)?.role,
       );
     } catch (error: unknown) {
       return {
@@ -3738,7 +3869,15 @@ export class ChatSessionService {
       if (!refusal) throw error;
       return { error: { ...refusal, sessionId } };
     }
-    if (this.hasLiveSessionStream(sessionId, tabId)) {
+    const live = this.hasLiveSessionStream(sessionId, tabId);
+    const role = this.appliedRole(sessionId, tabId);
+    if (
+      live &&
+      (!options.deliversFollowUp ||
+        role === 'unsupported' ||
+        role === params.sessionRole ||
+        !this.canRestartQuery(sessionId))
+    ) {
       return { justResumed: false };
     }
     // Registered but with no attached stream: the record is a corpse whose
@@ -3759,12 +3898,16 @@ export class ChatSessionService {
     // the real teardown closes that window (judge round 2).
     if (this.sdkAdapter.isSessionActive(sessionId)) {
       this.logger.warn(
-        '[RPC] Session is registered but has no attached stream — ending the dead record before resume',
+        live ? '[RPC] Restarting idle query after session role change'
+          : '[RPC] Session is registered but has no attached stream — ending the dead record before resume',
         { sessionId, tabId },
       );
       try {
         await this.sdkAdapter.interruptSession(sessionId, 'stream-exit');
+        // The old query has ended. Recovery must honor the switch even if resume fails.
+        if (live) this.recordRecoveryRole(sessionId, tabId, params.sessionRole);
       } catch (cleanupError) {
+        if (live) throw cleanupError;
         this.logger.warn(
           '[RPC] Failed to end dead session record before resume',
           cleanupError instanceof Error
@@ -3883,6 +4026,7 @@ export class ChatSessionService {
             ...(params.systemPrompt
               ? { systemPrompt: params.systemPrompt }
               : {}),
+            ...(params.sessionRole ? { sessionRole: params.sessionRole } : {}),
             ...(params.mcpToolProfile
               ? { mcpToolProfile: params.mcpToolProfile }
               : {}),
@@ -3966,6 +4110,9 @@ export class ChatSessionService {
           execution.runtime !== 'claude-sdk'
             ? { ...resumeConfig, pluginConfigAncestorRoots: undefined }
             : resumeConfig,
+        );
+        this.recordQueryRole(sessionId, tabId,
+          params.sessionRole && execution.runtime !== 'claude-sdk' ? 'unsupported' : params.sessionRole,
         );
         nativeSucceeded = true;
         const child = this.sessionChildren?.get(sessionId as string);

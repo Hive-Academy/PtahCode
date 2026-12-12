@@ -1425,6 +1425,13 @@ export interface RpcMethodRegistry
     };
     result: { accepted: boolean };
   };
+  'session:childTabsCloseResult': {
+    params: {
+      requestId: string;
+      results: readonly import('./messages/agent-session').ChildTabCloseResult[];
+    };
+    result: { accepted: boolean };
+  };
   'session:linkTask': {
     params: SessionLinkTaskParams;
     result: SessionLinkTaskResult;
@@ -3907,6 +3914,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'session:handoffStatus': true,
   'session:handoffWorkStatus': true,
   'session:handoffCloseResult': true,
+  'session:childTabsCloseResult': true,
   'session:linkTask': true,
   'session:unlinkTask': true,
   'session:addPrLink': true,

@@ -368,6 +368,9 @@ describe('session tool schemas', () => {
     expect(SessionStatusArgsSchema.safeParse({ extra: true }).success).toBe(
       false,
     );
+    expect(SessionClearFinishedArgsSchema.safeParse({ closeTabs: true }).success).toBe(true);
+    expect(SessionClearFinishedArgsSchema.safeParse({ closeTabs: false }).success).toBe(true);
+    expect(SessionClearFinishedArgsSchema.safeParse({ closeTabs: 'true' }).success).toBe(false);
     expect(SessionClearFinishedArgsSchema.safeParse({}).success).toBe(true);
     expect(
       SessionClearFinishedArgsSchema.safeParse({ sessionIds: ['c-1', 'c-2'] })
@@ -1118,6 +1121,26 @@ describe('handleSessionToolCall', () => {
       'Use includeFinished: true for full records',
     );
   });
+  it('forwards closeTabs and reports each tab outcome', async () => {
+    const session = fakeSession({
+      clearFinished: jest.fn().mockResolvedValue({
+        ok: true, cleared: ['a', 'b', 'c', 'd'], skipped: [],
+        tabs: [
+          { childSessionId: 'a', outcome: 'closed' },
+          { childSessionId: 'b', outcome: 'skipped', reason: 'unsent-input' },
+          { childSessionId: 'c', outcome: 'not-open' },
+          { childSessionId: 'd', outcome: 'unavailable' },
+        ],
+      }),
+    });
+    const reply = await call('ptah_session_clear_finished', { closeTabs: true }, session);
+    expect(session.clearFinished).toHaveBeenCalledWith(undefined, { closeTabs: true });
+    expect(reply.text).toContain('Closed 1 tab(s): a.');
+    expect(reply.text).toContain('Kept 1 tab(s) open: b (unsent-input: unsent input in the tab).');
+    expect(reply.text).toContain('1 tab(s) were not open: c.');
+    expect(reply.text).toContain('Could not confirm 1 tab(s) (they may still be open): d.');
+  });
+
   it('clear_finished reports cleared and skipped ids with reasons, and returns isError on unattributed-caller', async () => {
     const session = fakeSession({
       clearFinished: jest.fn().mockResolvedValue({

@@ -487,14 +487,22 @@ describe('StopHookHandler', () => {
 
 describe('StopHookHandler - SessionTurnStateRegistry snapshot (TASK_2026_360)', () => {
   it.each([
-    undefined,
-    '',
-    'Done.',
-    'x'.repeat(TURN_RECAP_MAX_CHARS),
-    'x'.repeat(TURN_RECAP_MAX_CHARS + 50),
+    [undefined, undefined],
+    ['', ''],
+    ['Done.', 'Done.'],
+    ['x'.repeat(TURN_RECAP_MAX_CHARS), 'x'.repeat(TURN_RECAP_MAX_CHARS)],
+    [
+      'x'.repeat(TURN_RECAP_MAX_CHARS + 50),
+      'x'.repeat(TURN_RECAP_MAX_CHARS + 50),
+    ],
+    [
+      `<!-- spoken: ${'z'.repeat(TURN_RECAP_MAX_CHARS)} -->\n` +
+        'Body'.repeat(TURN_RECAP_MAX_CHARS),
+      'Body'.repeat(TURN_RECAP_MAX_CHARS),
+    ],
   ])(
     'bounds the recap before recording the Stop snapshot (%#)',
-    async (message) => {
+    async (message, body) => {
       const logger = makeLogger();
       const turnState = new SessionTurnStateRegistry();
       const record = jest.spyOn(turnState, 'recordStop');
@@ -518,7 +526,7 @@ describe('StopHookHandler - SessionTurnStateRegistry snapshot (TASK_2026_360)', 
         { signal: new AbortController().signal },
       );
 
-      const expected = message?.slice(0, TURN_RECAP_MAX_CHARS) ?? null;
+      const expected = body?.slice(0, TURN_RECAP_MAX_CHARS) ?? null;
       expect(record).toHaveBeenCalledWith(
         'sess-1',
         expect.objectContaining({

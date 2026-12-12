@@ -33,6 +33,7 @@ import { SessionGitDockOpener } from '../../../services/session-git-scope/sessio
 import { SessionWorktreeLookup } from '../../../services/session-git-scope/session-worktree-lookup.service';
 import { ChatStore } from '../../../services/chat.store';
 import { SessionOrganizationCache } from '../../../services/session-organization/session-organization-cache.store';
+import { SessionRelationFocus } from '../../../services/session-organization/session-relation';
 import {
   RAIL_TRANSCRIPT_RETENTION,
   SESSION_CARD_ACTIONS,
@@ -260,6 +261,86 @@ describe(CompactSessionCardComponent.name, () => {
     fixture.detectChanges();
     expect(card.tabStop()).toBe(true);
     expect(card.innerTabbable()).toBe(true);
+  });
+
+  const childRelation: chatUi.CompactRailRelation = {
+    level: 2,
+    total: 0,
+    totalRunning: 0,
+    board: null,
+    missingParentLabel: null,
+    parentTitle: 'Successor',
+  };
+
+  it('forwards tree inputs without evaluating the legacy relation computed', () => {
+    const fixture = render();
+    const legacyRelation = jest.spyOn(fixture.componentInstance, 'relation');
+    fixture.componentRef.setInput('variant', 'rail');
+    fixture.componentRef.setInput('railRelation', childRelation);
+    fixture.componentRef.setInput('railNameId', 'tree-name');
+    fixture.detectChanges();
+
+    const view = fixture.debugElement.query(By.directive(chatUi.CompactRailCardComponent));
+    const card = view.componentInstance as chatUi.CompactRailCardComponent;
+    expect(card.relation()).toBe(childRelation);
+    expect(card.nameId()).toBe('tree-name');
+    expect(card.childOf()).toBeNull();
+    expect(card.childCount()).toBe(0);
+    expect(card.childRunning()).toBe(0);
+    expect(legacyRelation).not.toHaveBeenCalled();
+    expect((view.nativeElement as HTMLElement).querySelector('#tree-name[hidden]')).not.toBeNull();
+  });
+
+  it('uses the resolved tint for pointer and row focus, ignores descendant focus, and clears on destroy', () => {
+    const fixture = render();
+    const focus = TestBed.inject(SessionRelationFocus);
+    fixture.componentRef.setInput('variant', 'rail');
+    fixture.componentRef.setInput('railRelation', childRelation);
+    fixture.componentRef.setInput('railNameId', 'tree-name');
+    fixture.componentRef.setInput('railTintParentId', 'successor');
+    fixture.componentRef.setInput('railRowFocused', false);
+    fixture.detectChanges();
+    const card = fixture.debugElement.query(By.directive(chatUi.CompactRailCardComponent));
+    const target = card.nativeElement as HTMLElement;
+
+    target.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+    expect(focus.focused()).toBeNull();
+    target.dispatchEvent(new Event('pointerenter'));
+    expect(focus.focused()).toEqual({ id: 'session-1', parentId: 'successor' });
+    target.dispatchEvent(new Event('pointerleave'));
+    expect(focus.focused()).toBeNull();
+
+    fixture.componentRef.setInput('railRowFocused', true);
+    fixture.detectChanges();
+    expect(focus.focused()).toEqual({ id: 'session-1', parentId: 'successor' });
+    target.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    expect(focus.focused()).toEqual({ id: 'session-1', parentId: 'successor' });
+
+    fixture.componentRef.setInput('railTintParentId', null);
+    fixture.detectChanges();
+    expect(focus.focused()).toEqual({ id: 'session-1', parentId: null });
+    fixture.componentRef.setInput('railRowFocused', false);
+    fixture.detectChanges();
+    expect(focus.focused()).toBeNull();
+    fixture.componentRef.setInput('railRowFocused', true);
+    fixture.detectChanges();
+    fixture.destroy();
+    expect(focus.focused()).toBeNull();
+  });
+
+  it('matches a focused session against the tree tint parent override', () => {
+    const fixture = render();
+    const focus = TestBed.inject(SessionRelationFocus);
+    fixture.componentRef.setInput('variant', 'rail');
+    fixture.componentRef.setInput('railRelation', childRelation);
+    fixture.componentRef.setInput('railNameId', 'tree-name');
+    fixture.componentRef.setInput('railTintParentId', 'successor');
+    focus.setKeyboard('successor', null);
+    fixture.detectChanges();
+    expect(fixture.componentInstance.relatedHighlight()).toBe(true);
+    focus.setKeyboard('predecessor', null);
+    fixture.detectChanges();
+    expect(fixture.componentInstance.relatedHighlight()).toBe(false);
   });
 
   it('omits repeated title and Full view chrome but keeps status and needs-you count in Canvas', () => {

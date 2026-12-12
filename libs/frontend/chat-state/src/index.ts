@@ -93,6 +93,7 @@ export {
   type QueuedFollowUpPhase,
   type QueuedFollowUpRef,
 } from './lib/queued-follow-up.store';
+export { ChildTabCloseService } from './lib/child-tab-close.service';
 export {
   AUTO_SESSION_TITLE_MAX_LENGTH,
   DEFAULT_SESSION_NAME_PATTERN,
@@ -101,6 +102,8 @@ export {
 } from './lib/session-identity';
 export {
   COMMAND_CENTER_PERSONA,
+  COMMAND_CENTER_ORCHESTRATOR_RULES,
+  commandCenterSessionRoleFor,
   commandCenterPersonaFor,
 } from './lib/command-center-persona';
 export {

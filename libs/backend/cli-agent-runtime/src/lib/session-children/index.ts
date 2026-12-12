@@ -5,6 +5,7 @@
  * in its own git worktree and its own tab.
  */
 
+export type { ChildTabCloser } from './child-tab-closer.port';
 export type {
   ISessionSpawner,
   SessionChildCompletionDelivery,

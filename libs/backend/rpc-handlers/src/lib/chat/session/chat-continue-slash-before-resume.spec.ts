@@ -75,6 +75,8 @@ import type { ModelSettings } from '@ptah-extension/settings-core';
 import { CodexChatAdapterError, SlashCommandInterceptor, type StreamlessFollowUpAdmission } from '@ptah-extension/agent-sdk';
 
 import { createMockModelSettings } from '../../../test-utils/mock-settings';
+import { classifyCodexChatOptions } from '../codex-host/codex-chat-profile-options';
+import { classifyProviderSessionChatOptions } from '../provider-session-host/provider-session-chat-options';
 import { ChatSessionService } from './chat-session.service';
 import { ChatSlashCommandRouterService } from './chat-slash-command-router.service';
 import { SessionMcpStatusRegistry } from './session-mcp-status.registry';
@@ -93,6 +95,8 @@ interface Harness {
     get: jest.Mock;
     upgradeLegacyPluginConfigAncestorRoots: jest.Mock;
   };
+  registerResolved: jest.Mock;
+  registerEnd: jest.Mock;
   streamEventsToWebview: jest.Mock;
   startChatSession: jest.Mock;
   resumeSession: jest.Mock;
@@ -131,7 +135,11 @@ function makeHarness(
     metadata: Record<string, unknown>;
     folders?: string[];
     sessionRuntimeRouter?: StreamlessFollowUpAdmission;
+    recovery?: boolean;
     codexStart?: boolean;
+    nativeRuntime?: 'codex-app-server' | 'provider-session';
+    turnInFlight?: boolean;
+    rootSessionState?: 'running' | 'requires_action';
     readLiveWork?: () => readonly string[] | undefined;
     backgroundTasks?: { id: string; description: string }[];
   },
@@ -150,6 +158,9 @@ function makeHarness(
       .fn()
       .mockResolvedValue({ status: 'valid', roots: [] }),
   };
+  const streamEnd = { tabId: TAB_ID, clean: true, endedAt: 1 };
+  const registerResolved = jest.fn();
+  const registerEnd = jest.fn();
   const streamEventsToWebview = jest.fn();
 
   const resumeSession = jest.fn().mockResolvedValue(
@@ -169,7 +180,7 @@ function makeHarness(
 
   const sdkAdapter = {
     startChatSession,
-    isSessionActive: jest.fn().mockReturnValue(opts.registered),
+    isSessionActive: jest.fn(() => opts.registered),
     resumeSession,
     sendMessageToSession,
     endSession,
@@ -188,6 +199,8 @@ function makeHarness(
     );
   const handoffRecord = session?.readLiveWork && {
     tabId: TAB_ID, realSessionId: SESSION_ID, query: {},
+    turnInFlight: session?.turnInFlight,
+    rootSessionState: session?.rootSessionState,
     abortController: new AbortController(), messageQueue: [],
     activityHold: { readLiveWork: session.readLiveWork },
   };
@@ -253,6 +266,7 @@ function makeHarness(
     {
       streamEventsToWebview,
       isStreaming: jest.fn(() => opts.streaming),
+      getStreamEnd: () => streamEnd,
     } as never,
     {
       injectInterruptedAgentsContext: jest
@@ -285,22 +299,28 @@ function makeHarness(
     // real registry is cheap and keeps the stub honest.
     new SessionMcpStatusRegistry(),
     { register: jest.fn().mockReturnValue(() => undefined) } as never,
-    { register: jest.fn().mockReturnValue(() => undefined) } as never,
+    { register: registerEnd } as never,
     { listTrackedAgents: () => [] } as never,
     undefined,
     undefined,
     undefined,
     undefined,
-    session?.codexStart ? {
-      prepare: jest.fn().mockResolvedValue({ runtime: 'codex-app-server', seed: { model: 'luna' } }),
+    session?.codexStart || session?.nativeRuntime ? {
+      prepare: jest.fn().mockResolvedValue({ runtime: session.nativeRuntime ?? 'codex-app-server', seed: { model: 'luna' } }),
       publishRuntimeNotices: jest.fn().mockResolvedValue(undefined),
     } as never : undefined,
     session?.sessionRuntimeRouter,
     undefined,
-    undefined,
+    { register: registerResolved } as never,
     createFakeDriverLockCoordinator(),
     undefined,
-    undefined,
+    session?.recovery ? {
+      stoppedSince: () => false,
+      isTabBoundToSession: () => true,
+      clearTabBinding: jest.fn(),
+      stopGeneration: () => 0,
+      acceptedRetry: () => 'queued',
+    } as never : undefined,
     undefined,
     undefined,
     { find: () => handoffRecord } as never,
@@ -309,6 +329,8 @@ function makeHarness(
 
   return {
     service,
+    registerResolved,
+    registerEnd,
     metadataStore,
     streamEventsToWebview,
     startChatSession,
@@ -820,6 +842,282 @@ it('returns the typed Codex refusal for an unsupported first-message command', a
     });
 });
 
+describe('Command Center query policy', () => {
+  const sessionRole = 'command-center' as const;
+  const start = { tabId: TAB_ID, prompt: 'Delegate', workspacePath: OPEN_FOLDER };
+
+  it('strips the Claude role from native host options', () => {
+    for (const classify of [classifyCodexChatOptions, classifyProviderSessionChatOptions]) {
+      expect(classify({ sessionRole })).toMatchObject({ stripped: ['sessionRole'], rejected: [] });
+    }
+  });
+
+  it('keeps the same live role, then restarts without restrictions for Hands-on', async () => {
+    const h = makeHarness(LIVE, false, { metadata: {}, readLiveWork: () => [] });
+    expect(await h.service.startSession({ ...start, sessionRole })).toMatchObject({
+      success: true, sessionRoleEnforced: true,
+    });
+    expect(h.startChatSession.mock.calls[0][0].sessionRole).toBe(sessionRole);
+    expect(await h.service.continueSession({ ...params('status'), sessionRole }))
+      .toMatchObject({ success: true, sessionRoleEnforced: true });
+    expect(h.interruptSession).not.toHaveBeenCalled();
+    const result = await h.service.continueSession(params('Hands-on'));
+    expect(result.success).toBe(true);
+    expect(result).not.toHaveProperty('sessionRoleEnforced');
+    expect(h.interruptSession).toHaveBeenCalledWith(SESSION_ID, 'stream-exit');
+    expect(h.resumeSession.mock.calls[0][1]).not.toHaveProperty('sessionRole');
+    expect(h.interruptSession.mock.invocationCallOrder[0]).toBeLessThan(
+      h.resumeSession.mock.invocationCallOrder[0],
+    );
+    await h.service.continueSession(params('still Hands-on'));
+    expect(h.resumeSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('resumes with the role when inactive or switching from an idle ordinary query', async () => {
+    for (const state of [NO_RECORD, LIVE]) {
+      const h = makeHarness(state, false, { metadata: {}, readLiveWork: () => [] });
+      const result = await h.service.continueSession({ ...params('delegate'), sessionRole });
+      expect(result).toMatchObject({ success: true, sessionRoleEnforced: true });
+      expect(h.interruptSession).toHaveBeenCalledTimes(state === LIVE ? 1 : 0);
+      expect(h.resumeSession.mock.calls[0][1].sessionRole).toBe(sessionRole);
+    }
+  });
+
+  it('moves the role from tab to session and clears it when the query ends', async () => {
+    const h = makeHarness(LIVE, false, { metadata: {}, readLiveWork: () => [] });
+    await h.service.startSession({ ...start, sessionRole });
+    h.registerResolved.mock.calls[0][0]({ tabId: TAB_ID, realSessionId: SESSION_ID });
+    await h.service.continueSession({ ...params('status'), sessionRole });
+    expect(h.interruptSession).not.toHaveBeenCalled();
+    await h.registerEnd.mock.calls[0][0]({ sessionId: SESSION_ID, workspaceRoot: OPEN_FOLDER });
+    await h.service.continueSession({ ...params('new query'), sessionRole });
+    expect(h.interruptSession).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { turnInFlight: true },
+    { rootSessionState: 'running' as const },
+    { rootSessionState: 'requires_action' as const },
+  ])('leaves a busy query alone on role change (%j)', async (busy) => {
+    const h = makeHarness(LIVE, false, { metadata: {}, readLiveWork: () => [], ...busy });
+    const result = await h.service.startSession(start);
+    expect(result).not.toHaveProperty('sessionRoleEnforced');
+    expect(h.startChatSession.mock.calls[0][0]).not.toHaveProperty('sessionRole');
+    expect(await h.service.continueSession({ ...params('delegate'), sessionRole }))
+      .not.toHaveProperty('sessionRoleEnforced');
+    expect(h.interruptSession).not.toHaveBeenCalled();
+    expect(h.resumeSession).not.toHaveBeenCalled();
+    expect(h.sendMessageToSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the live query when background work is present or unknown', async () => {
+    for (const work of [['background-agent'], undefined]) {
+      const readLiveWork = jest.fn(() => work);
+      const h = makeHarness(LIVE, false, { metadata: {}, readLiveWork });
+      const result = await h.service.continueSession({ ...params('delegate'), sessionRole });
+      expect(result.success).toBe(true);
+      expect(result).not.toHaveProperty('sessionRoleEnforced');
+      expect(readLiveWork).toHaveBeenCalledWith({ includeWakeups: false });
+      expect(h.interruptSession).not.toHaveBeenCalled();
+      expect(h.resumeSession).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['parent', 'watchdog'])('restores only the ended session role for %s recovery', async (path) => {
+    for (const role of [sessionRole, undefined]) {
+      const h = makeHarness(NO_RECORD, false, { metadata: {}, recovery: true });
+      await h.service.startSession({ ...start, sessionRole: role });
+      h.registerResolved.mock.calls[0][0]({ tabId: TAB_ID, realSessionId: SESSION_ID });
+      await h.registerEnd.mock.calls[0][0]({ sessionId: SESSION_ID, workspaceRoot: OPEN_FOLDER });
+      if (path === 'parent') {
+        expect(await h.service.activateForParentDelivery(SESSION_ID, 'delivery')).toEqual({ activated: true });
+      } else {
+        expect(await h.service.recoverAfterWatchdogStop({
+          sessionId: SESSION_ID, tabId: TAB_ID, prompt: 'resume', senderName: 'watchdog', endedAt: 1,
+        })).toEqual({ recovered: true });
+      }
+      expect(h.resumeSession).toHaveBeenCalledTimes(1);
+      const config = h.resumeSession.mock.calls[0][1];
+      if (role) expect(config.sessionRole).toBe(role);
+      else expect(config).not.toHaveProperty('sessionRole');
+    }
+  });
+
+  it.each(['Hands-on', 'tab closure'])('forgets the recovery role after %s', async (change) => {
+    const h = makeHarness(NO_RECORD, false, { metadata: {}, recovery: true });
+    await h.service.startSession({ ...start, sessionRole });
+    h.registerResolved.mock.calls[0][0]({ tabId: TAB_ID, realSessionId: SESSION_ID });
+    const end = () => h.registerEnd.mock.calls[0][0]({ sessionId: SESSION_ID, workspaceRoot: OPEN_FOLDER });
+    await end();
+    if (change === 'Hands-on') {
+      expect((await h.service.continueSession(params('Hands-on'))).success).toBe(true);
+      await end();
+    } else {
+      await h.service.noteTabClosed({ tabId: TAB_ID, sessionId: SESSION_ID });
+    }
+    h.resumeSession.mockClear();
+    expect(await h.service.activateForParentDelivery(SESSION_ID, 'delivery')).toEqual({ activated: true });
+    expect(h.resumeSession.mock.calls[0][1]).not.toHaveProperty('sessionRole');
+  });
+
+  it.each([false, true])('updates recovery only when the slash starts a query (settled=%s)', async (settled) => {
+    const h = makeHarness(NO_RECORD, false, { metadata: {}, recovery: true });
+    await h.service.startSession({ ...start, sessionRole });
+    h.registerResolved.mock.calls[0][0]({ tabId: TAB_ID, realSessionId: SESSION_ID });
+    const end = () => h.registerEnd.mock.calls[0][0]({ sessionId: SESSION_ID, workspaceRoot: OPEN_FOLDER });
+    h.routeFollowUpSlashCommand.mockImplementationOnce(async () => {
+      if (!settled) await end();
+      return { success: true, sessionId: SESSION_ID, settled, ...(!settled && { startedQuery: true }) };
+    });
+    const result = await h.service.continueSession(params('/compact'));
+    expect(result.success).toBe(true);
+    expect(result).not.toHaveProperty('startedQuery');
+    expect(result).not.toHaveProperty('sessionRoleEnforced');
+    await end();
+    expect(await h.service.activateForParentDelivery(SESSION_ID, 'delivery')).toEqual({ activated: true });
+    expect(h.resumeSession).toHaveBeenCalledTimes(1);
+    const config = h.resumeSession.mock.calls[0][1];
+    if (settled) expect(config.sessionRole).toBe(sessionRole);
+    else expect(config).not.toHaveProperty('sessionRole');
+  });
+
+  it('keeps recovery restricted after /clear ends the query without replacing it', async () => {
+    const h = makeHarness(NO_RECORD, false, { metadata: {}, recovery: true });
+    await h.service.startSession({ ...start, sessionRole });
+    h.registerResolved.mock.calls[0][0]({ tabId: TAB_ID, realSessionId: SESSION_ID });
+    h.routeFollowUpSlashCommand.mockImplementationOnce(async () => {
+      await h.registerEnd.mock.calls[0][0]({ sessionId: SESSION_ID, workspaceRoot: OPEN_FOLDER });
+      return { success: true, sessionId: SESSION_ID };
+    });
+    expect(await h.service.continueSession({ ...params('/clear'), sessionRole }))
+      .toEqual({ success: true, sessionId: SESSION_ID });
+    expect(await h.service.activateForParentDelivery(SESSION_ID, 'delivery')).toEqual({ activated: true });
+    expect(h.resumeSession.mock.calls[0][1].sessionRole).toBe(sessionRole);
+  });
+
+  it('keeps the live role when a slash command starts no query', async () => {
+    const h = makeHarness(LIVE, false, { metadata: {}, readLiveWork: () => [] });
+    await h.service.startSession({ ...start, sessionRole });
+    h.registerResolved.mock.calls[0][0]({ tabId: TAB_ID, realSessionId: SESSION_ID });
+    expect(await h.service.continueSession({ ...params('/unknown'), sessionRole }))
+      .toEqual({ success: true, sessionId: SESSION_ID });
+    expect(await h.service.continueSession({ ...params('status'), sessionRole }))
+      .toMatchObject({ sessionRoleEnforced: true });
+    expect(h.interruptSession).not.toHaveBeenCalled();
+  });
+
+  it('retains a live session role when its original tab closes', async () => {
+    const h = makeHarness(LIVE, false, { metadata: {}, readLiveWork: () => [] });
+    await h.service.startSession({ ...start, sessionRole });
+    h.registerResolved.mock.calls[0][0]({ tabId: TAB_ID, realSessionId: SESSION_ID });
+    expect(await h.service.noteTabClosed({ tabId: TAB_ID, sessionId: SESSION_ID })).toEqual({ success: true });
+    await h.service.continueSession({ ...params('Hands-on'), tabId: 'other-tab' });
+    expect(h.interruptSession).toHaveBeenCalledWith(SESSION_ID, 'stream-exit');
+    expect(h.resumeSession.mock.calls[0][1]).not.toHaveProperty('sessionRole');
+  });
+
+  it('remembers unsupported enforcement after a native slash query', async () => {
+    const h = makeHarness(LIVE, false, { metadata: {}, readLiveWork: () => [] });
+    h.routeFollowUpSlashCommand.mockResolvedValueOnce({
+      success: true, sessionId: SESSION_ID, startedQuery: true, sessionRoleEnforced: false,
+    });
+    await h.service.continueSession({ ...params('/compact'), sessionRole });
+    expect(await h.service.continueSession({ ...params('continue'), sessionRole }))
+      .toMatchObject({ success: true, sessionRoleEnforced: false });
+    expect(h.interruptSession).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('recovers the requested role after a failed live restart (Hands-on=%s)', async (handsOn) => {
+    const state = { ...LIVE };
+    const h = makeHarness(state, false, { metadata: {}, recovery: true, readLiveWork: () => [] });
+    await h.service.startSession({ ...start, sessionRole: handsOn ? sessionRole : undefined });
+    h.registerResolved.mock.calls[0][0]({ tabId: TAB_ID, realSessionId: SESSION_ID });
+    h.interruptSession.mockImplementationOnce(async () => {
+      Object.assign(state, NO_RECORD);
+      await h.registerEnd.mock.calls[0][0]({ sessionId: SESSION_ID, workspaceRoot: OPEN_FOLDER });
+    });
+    h.resumeSession.mockRejectedValueOnce(new Error('resume failed'));
+    const result = await h.service.continueSession({
+      ...params('switch'), sessionRole: handsOn ? undefined : sessionRole,
+    });
+    expect(result.success).toBe(false);
+    expect(h.interruptSession).toHaveBeenCalledTimes(1);
+    expect(await h.service.activateForParentDelivery(SESSION_ID, 'delivery')).toEqual({ activated: true });
+    expect(h.resumeSession).toHaveBeenCalledTimes(2);
+    const config = h.resumeSession.mock.calls[1][1];
+    if (handsOn) expect(config).not.toHaveProperty('sessionRole');
+    else expect(config.sessionRole).toBe(sessionRole);
+  });
+
+  it('clears earlier sessions and unresolved starts when their tab closes', async () => {
+    const h = makeHarness(NO_RECORD, false, { metadata: {}, recovery: true, readLiveWork: () => [] });
+    await h.service.startSession({ ...start, sessionRole });
+    h.registerResolved.mock.calls[0][0]({ tabId: TAB_ID, realSessionId: SESSION_ID });
+    await h.registerEnd.mock.calls[0][0]({ sessionId: SESSION_ID, workspaceRoot: OPEN_FOLDER });
+    await h.service.startSession({ ...start, sessionRole });
+    await h.registerEnd.mock.calls[0][0]({ sessionId: TAB_ID, workspaceRoot: OPEN_FOLDER });
+    await h.service.noteTabClosed({ tabId: TAB_ID, sessionId: TAB_ID as SessionId });
+    for (const id of [SESSION_ID, TAB_ID]) {
+      h.resumeSession.mockClear();
+      expect(await h.service.activateForParentDelivery(id, 'delivery')).toEqual({ activated: true });
+      expect(h.resumeSession.mock.calls[0][1]).not.toHaveProperty('sessionRole');
+    }
+  });
+
+  it('ignores ID resolution without a tab owner', async () => {
+    const h = makeHarness(NO_RECORD, false, { metadata: {}, recovery: true });
+    await h.service.startSession({ ...start, sessionRole });
+    h.registerResolved.mock.calls[0][0]({ previousSessionId: TAB_ID, realSessionId: SESSION_ID });
+    expect(await h.service.activateForParentDelivery(SESSION_ID, 'delivery')).toEqual({ activated: true });
+    expect(h.resumeSession.mock.calls[0][1]).not.toHaveProperty('sessionRole');
+  });
+
+  it('clears the provisional role on tab reuse and on end before ID resolution', async () => {
+    for (const reuse of [true, false]) {
+      const h = makeHarness(LIVE, false, { metadata: {}, readLiveWork: () => [] });
+      await h.service.startSession({ ...start, sessionRole });
+      if (reuse) await h.service.startSession(start);
+      else await h.registerEnd.mock.calls[0][0]({ sessionId: SESSION_ID, workspaceRoot: OPEN_FOLDER });
+      await h.service.continueSession(params('ordinary'));
+      expect(h.interruptSession).not.toHaveBeenCalled();
+    }
+  });
+
+  it('omits enforcement evidence for queued or failed continuations', async () => {
+    const h = makeHarness(NO_RECORD, false, { metadata: {}, recovery: true });
+    await h.service.startSession({ ...start, sessionRole });
+    const queued = await h.service.continueSession({
+      ...params('later'), sessionRole, queueIntent: 'next-turn', clientMessageId: 'queued',
+    });
+    expect(queued.queueState).toBe('queued');
+    expect(queued).not.toHaveProperty('sessionRoleEnforced');
+    h.resumeSession.mockRejectedValueOnce(new Error('resume failed'));
+    const failed = await h.service.continueSession({ ...params('failed'), sessionRole });
+    expect(failed.success).toBe(false);
+    expect(failed).not.toHaveProperty('sessionRoleEnforced');
+  });
+
+  it('reports enforcement on activating resume only', async () => {
+    const h = makeHarness(NO_RECORD);
+    const request = { sessionId: SESSION_ID, tabId: TAB_ID, sessionRole };
+    expect(await h.service.resumeSession(request)).not.toHaveProperty('sessionRoleEnforced');
+    expect(await h.service.resumeSession({ ...request, activate: true }))
+      .toMatchObject({ activated: true, sessionRoleEnforced: true });
+    expect(h.resumeSession.mock.calls[0][1].sessionRole).toBe(sessionRole);
+  });
+
+  it.each(['codex-app-server', 'provider-session'] as const)(
+    'accepts the role and reports no enforcement on %s',
+    async (nativeRuntime) => {
+      const h = makeHarness(NO_RECORD, false, { metadata: {}, nativeRuntime });
+      expect(await h.service.startSession({ ...start, sessionRole }))
+        .toMatchObject({ success: true, sessionRoleEnforced: false });
+      expect(await h.service.continueSession({ ...params('continue'), sessionRole }))
+        .toMatchObject({ success: true, sessionRoleEnforced: false });
+    },
+  );
+});
+
 describe('Apps MCP tool profile threading', () => {
   it.each(['apps', undefined] as const)(
     'forwards %s to a new SDK session without adding absent keys',
@@ -896,12 +1194,16 @@ describe('Apps MCP tool profile threading', () => {
       );
       const result = await h.service.continueSession({
         ...params(SLASH_PROMPT),
+        sessionRole: 'command-center',
         ...(mcpToolProfile ? { mcpToolProfile } : {}),
       });
       expect(result.success).toBe(true);
       expect(h.resumeSession).not.toHaveBeenCalled();
       expect(executeSlashCommand).toHaveBeenCalledTimes(1);
       const [, , { sessionConfig }] = executeSlashCommand.mock.calls[0];
+      expect(result.sessionRoleEnforced).toBe(true);
+      expect(result).not.toHaveProperty('startedQuery');
+      expect(sessionConfig.sessionRole).toBe('command-center');
       expect(sessionConfig.pluginConfigAncestorRoots).toEqual([TEST_ROOT]);
       expect(
         h.metadataStore.upgradeLegacyPluginConfigAncestorRoots,

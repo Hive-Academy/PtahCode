@@ -148,11 +148,29 @@ export class CommandCenterPageComponent {
     this.page.tabs.backgroundTabsRevision();
     return id ? this.page.tabs.findTabByIdAcrossWorkspaces(id)?.tab ?? null : null;
   }
+  protected readonly commandTab = computed(() =>
+    this.tabById(this.page.store.markedTabId()),
+  );
+  protected readonly handsOnDisabled = computed(() => {
+    const tab = this.commandTab();
+    return !tab || this.page.shownSessionStatus() === 'starting' ||
+      this.page.shownSessionStatus() === 'running' ||
+      tab.status === 'resuming' || tab.status === 'switching' ||
+      this.page.tabs.isTabStreaming(tab.id);
+  });
+
+  protected setHandsOn(enabled: boolean): void {
+    const tab = this.commandTab();
+    if (tab && !this.handsOnDisabled()) {
+      this.page.tabs.setCommandCenterHandsOn(tab.id, enabled);
+    }
+  }
+
   public readonly currentStats = computed(
     () => this.tabById(this.page.coordinator.currentTabId())?.sessionStats ?? null,
   );
   public readonly rootStats = computed(
-    () => this.tabById(this.page.store.markedTabId())?.sessionStats ?? null,
+    () => this.commandTab()?.sessionStats ?? null,
   );
   public readonly childStats = computed<Record<string, CommandChildStats>>(
     () => {

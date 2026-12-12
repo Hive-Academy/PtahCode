@@ -83,7 +83,10 @@ function createHarness(mode: CommandMicMode = 'tap'): Harness {
     [string, DraftSource]
   >(async () => 'sent');
   const onVoiceSend = jest.fn();
-  const audio = { play: jest.fn(async () => undefined), ended: [] as (() => void)[] };
+  const audio = {
+    play: jest.fn(async () => undefined),
+    ended: [] as (() => void)[],
+  };
   let clock = 1000;
   const loop = new CommandVoiceLoop(
     store,
@@ -146,8 +149,12 @@ describe('CommandVoiceLoop', () => {
     endUtteranceClip = null;
     jest.spyOn(PcmCapture.prototype, 'start').mockResolvedValue(undefined);
     jest.spyOn(PcmCapture.prototype, 'stop').mockResolvedValue(undefined);
-    jest.spyOn(PcmCapture.prototype, 'beginUtterance').mockReturnValue(undefined);
-    jest.spyOn(PcmCapture.prototype, 'discardUtterance').mockReturnValue(undefined);
+    jest
+      .spyOn(PcmCapture.prototype, 'beginUtterance')
+      .mockReturnValue(undefined);
+    jest
+      .spyOn(PcmCapture.prototype, 'discardUtterance')
+      .mockReturnValue(undefined);
     jest
       .spyOn(PcmCapture.prototype, 'endUtterance')
       .mockImplementation(function (this: PcmCapture) {
@@ -169,7 +176,9 @@ describe('CommandVoiceLoop', () => {
     // No path in the voice loop may abort the agent's work.
     for (const harness of harnesses.splice(0)) {
       expect(
-        harness.rpc.call.mock.calls.filter(([method]) => method === 'chat:abort'),
+        harness.rpc.call.mock.calls.filter(
+          ([method]) => method === 'chat:abort',
+        ),
       ).toHaveLength(0);
       expect(harness.coordinator.stop).not.toHaveBeenCalled();
       await harness.loop.exit();
@@ -440,7 +449,9 @@ describe('CommandVoiceLoop', () => {
       await h.transcribe('b', null);
       const slot = h.store
         .draft()
-        .segments.find((segment) => segment.kind === 'clip' && segment.state === 'failed');
+        .segments.find(
+          (segment) => segment.kind === 'clip' && segment.state === 'failed',
+        );
       if (slot?.kind !== 'clip') throw new Error('missing failed slot');
       const send = deferred<SubmitDraftResult>();
       h.submitDraft.mockImplementationOnce(() => send.promise);
@@ -448,7 +459,9 @@ describe('CommandVoiceLoop', () => {
       await flush();
       expect(h.store.micState()).toBe('sending');
       const transcribeCalls = () =>
-        h.rpc.call.mock.calls.filter(([method]) => method === 'voice:transcribe').length;
+        h.rpc.call.mock.calls.filter(
+          ([method]) => method === 'voice:transcribe',
+        ).length;
       const before = transcribeCalls();
       const revision = h.store.draft().revision;
 
@@ -492,7 +505,10 @@ describe('CommandVoiceLoop', () => {
       expect(h.store.micState()).toBe('sending');
       const { generation, revision } = h.loop['draft'].snapshot();
       h.loop.undoCancel();
-      expect(h.loop['draft'].snapshot()).toMatchObject({ generation, revision });
+      expect(h.loop['draft'].snapshot()).toMatchObject({
+        generation,
+        revision,
+      });
       send.resolve('sent');
       expect(await finished).toBe('sent');
       expect(h.submitDraft).toHaveBeenCalledTimes(1);
@@ -640,14 +656,65 @@ describe('CommandVoiceLoop', () => {
     });
   });
 
+  async function speakReply(h: Harness, text: string): Promise<void> {
+    h.loop.armTypedTurn();
+    const token = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
+    h.loop.onTurnBoundary(text, token);
+    await flush();
+    await flush();
+  }
+
   describe('output control (R-P1b-4)', () => {
-    async function speakReply(h: Harness, text: string): Promise<void> {
-      h.loop.armTypedTurn();
-      const token = h.onVoiceSend.mock.calls.at(-1)?.[0] as number;
-      h.loop.onTurnBoundary(text, token);
-      await flush();
-      await flush();
-    }
+    it('plays every spoken sentence in order and retries the same reply', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      const sentences = Array.from(
+        { length: 12 },
+        (_, index) =>
+          `Review ${index} is complete and the results are ready for your team.`,
+      );
+      sentences.push('ومفيش حاجة منعتني.');
+      const body = sentences.join(' ');
+      await speakReply(
+        h,
+        `<!-- spoken: ${body} -->\n${'Written details. '.repeat(100)}`,
+      );
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        if (attempt === 2) {
+          h.loop.retrySpeech();
+          await flush();
+          await flush();
+        }
+        for (const sentence of sentences) {
+          expect(h.store.caption()?.text).toBe(sentence);
+          const ended = h.audio.ended.shift();
+          expect(ended).toBeDefined();
+          ended?.();
+          await flush();
+          await flush();
+        }
+        const requests = h.rpc.call.mock.calls
+          .filter(([method]) => method === 'voice:synthesize')
+          .map(([, params]) => (params as { text: string }).text);
+        expect(requests.join(' ')).toBe(
+          Array<string>(attempt).fill(body).join(' '),
+        );
+        expect(h.audio.play).toHaveBeenCalledTimes(sentences.length * attempt);
+      }
+    });
+
+    it('reports empty synthesis and advances to the next sentence', async () => {
+      const h = createHarness('hands-free');
+      await h.loop.start();
+      h.rpc.call.mockResolvedValueOnce({
+        success: true,
+        data: { ok: true, audioBase64: '', mimeType: 'audio/mpeg' },
+      });
+      await speakReply(h, 'First sentence fails. Second sentence plays.');
+      expect(h.store.voiceError()?.kind).toBe('tts');
+      expect(h.audio.play).toHaveBeenCalledTimes(1);
+      expect(h.store.caption()?.text).toBe('Second sentence plays.');
+    });
 
     it('holds a reply while the user narrates and resumes after the draft finishes', async () => {
       const h = createHarness('tap');
@@ -742,10 +809,17 @@ describe('CommandVoiceLoop', () => {
       ]);
       h.loop.onProjection('root');
       drain.mockReturnValueOnce([
-        { workId: 'cli:lane', state: 'completed', text: 'CLI agent completed.' },
+        {
+          workId: 'cli:lane',
+          state: 'completed',
+          text: 'CLI agent completed.',
+        },
       ]);
       h.loop.onProjection('root');
-      expect(invalidate).toHaveBeenCalledWith({ key: 'status:cli:lane', epoch: 1 });
+      expect(invalidate).toHaveBeenCalledWith({
+        key: 'status:cli:lane',
+        epoch: 1,
+      });
       expect(enqueue.mock.calls.map(([sentence]) => sentence.group)).toEqual([
         { key: 'status:cli:lane', epoch: 1 },
         { key: 'status:cli:lane', epoch: 2 },
@@ -770,7 +844,9 @@ describe('CommandVoiceLoop', () => {
     const waiting = <T>(work: Promise<T>) =>
       Promise.race([
         work,
-        new Promise<'waiting'>((resolve) => setTimeout(() => resolve('waiting'), 20)),
+        new Promise<'waiting'>((resolve) =>
+          setTimeout(() => resolve('waiting'), 20),
+        ),
       ]);
 
     it('cancels a pending push-to-talk start on an early release (4813752552)', async () => {
@@ -882,7 +958,9 @@ describe('CommandVoiceLoop', () => {
       expect(await finished).toBeNull();
       expect(h.submitDraft).not.toHaveBeenCalled();
       expect(
-        h.store.draft().segments.filter((s) => s.kind === 'clip' && s.state === 'failed'),
+        h.store
+          .draft()
+          .segments.filter((s) => s.kind === 'clip' && s.state === 'failed'),
       ).toHaveLength(2);
     });
 
@@ -965,9 +1043,9 @@ describe('CommandVoiceLoop', () => {
     it('stop work silences every queued group and cuts the agent line (4813966834)', async () => {
       const h = createHarness('hands-free');
       await h.loop.start();
-      h.loop['speak']('First reply.', 'reply', 'reply:1');
+      await speakReply(h, 'First reply.');
       h.loop.onPendingPrompt('Approve the plan?');
-      h.loop['speak']('Second reply.', 'reply', 'reply:2');
+      await speakReply(h, 'Second reply.');
       await flush();
       expect(h.loop['playback'].hasPending).toBe(true);
       h.loop.toggleOutputPause();
@@ -1021,7 +1099,10 @@ describe('CommandVoiceLoop', () => {
 
     it('Retry microphone in PTT clears the error without opening a held mic (4813966819)', async () => {
       const h = createHarness('ptt');
-      h.store.setVoiceError({ kind: 'mic-unavailable', message: 'Microphone is unavailable.' });
+      h.store.setVoiceError({
+        kind: 'mic-unavailable',
+        message: 'Microphone is unavailable.',
+      });
       h.store.setMicState('error');
       expect(await h.loop.start()).toBe(false);
       expect(PcmCapture.prototype.start).not.toHaveBeenCalled();
@@ -1060,7 +1141,9 @@ describe('CommandVoiceLoop', () => {
       h.loop.onTurnBoundary('All good.', h.onVoiceSend.mock.calls[0][0]);
       await flush();
       await flush();
-      expect(h.loop.getLatencyMarks()).toEqual([{ kind: 'cold-worker', ms: 400 }]);
+      expect(h.loop.getLatencyMarks()).toEqual([
+        { kind: 'cold-worker', ms: 400 },
+      ]);
     });
 
     it('exit clears the draft, output and turns but keeps output mute', async () => {

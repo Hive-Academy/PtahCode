@@ -32,6 +32,20 @@ describe('StreamCoalescer (structured routing)', () => {
     jest.useRealTimers();
   });
 
+  it('keeps the first send for visible text across a split spoken block', async () => {
+    const flush = jest.fn();
+    const coalescer = new StreamCoalescer(flush);
+    const route = baseRoute();
+    coalescer.append(route, '<!-- spoken: private');
+    await coalescer.drain(route.conversationKey);
+    expect(flush).not.toHaveBeenCalled();
+    coalescer.append(route, ' -->\nAnswer');
+    await coalescer.drain(route.conversationKey);
+    expect(flush).toHaveBeenCalledWith(
+      expect.objectContaining({ body: 'Answer', isFirstFlush: true }),
+    );
+  });
+
   it('flushes with full route fields after the idle window', () => {
     const flush = jest.fn().mockResolvedValue(undefined);
     const coalescer = new StreamCoalescer(flush);

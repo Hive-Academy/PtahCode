@@ -74,6 +74,7 @@ import {
 } from '@ptah-extension/platform-core';
 import {
   CARRIER_FILE,
+  stripSpokenBlock,
   formatChildPauseNotice,
   formatProviderHang,
   formatProviderInputClosed,
@@ -85,6 +86,7 @@ import {
   isPermissionLevel,
   normalizeWorkspaceRoot,
   type AgentSessionOpenedPayload,
+  type AgentSessionCloseTabTarget,
   type AIMessageOrigin,
   type IAgentAdapter,
   type PermissionLevel,
@@ -145,6 +147,7 @@ import { deliveryTarget } from './session-handoff-lineage';
 import type { SessionHandoffAckStore } from './session-handoff-ack.store';
 import { childOutcomeOf } from './session-child-outcome';
 import { transferHeldPeerMessages } from './session-held-message-transfer';
+import type { ChildTabCloseOutcome, ChildTabCloser } from './child-tab-closer.port';
 import type { HandoffPredecessorCloser } from './session-handoff.port';
 import { handoffLiveWorkDetail, readHandoffSdkWork } from './handoff-sdk-work';
 import { safeErrorKind } from './safe-error-kind';
@@ -2097,6 +2100,53 @@ export class SessionSpawnerService implements ISessionSpawner {
     return { ok: true, cleared, skipped };
   }
 
+  async clearFinishedAndCloseTabs(
+    query: SessionChildClearQuery,
+  ): Promise<SessionChildClearResult> {
+    if (!query.closeTabs) return this.clearFinished(query);
+
+    // Snapshot identity before removeEnded drops the registry record.
+    const caller = SessionId.safeParse(query.callerSessionId?.trim());
+    const children = caller ? this.registry.childrenOf(this.ownerIds(caller)) : [];
+    const sdkIds = new Map(children.map(child => [child.childSessionId, child.sdkSessionId]));
+    const result = this.clearFinished(query);
+    if (!result.ok) return result;
+
+    const targets = result.cleared.map(tabId => ({
+      tabId,
+      sessionId: sdkIds.get(tabId) ?? null,
+    }));
+    const replies = await this.closeClearedTabs(targets);
+    const byId = new Map(replies.map(reply => [reply.tabId, reply]));
+    const tabs = result.cleared.map(childSessionId => {
+      const reply = byId.get(childSessionId);
+      return reply?.outcome === 'skipped'
+        ? { childSessionId, outcome: reply.outcome, reason: reply.reason }
+        : { childSessionId, outcome: reply?.outcome ?? 'unavailable' as const };
+    });
+    return { ...result, tabs };
+  }
+
+  private async closeClearedTabs(
+    targets: readonly AgentSessionCloseTabTarget[],
+  ): Promise<readonly ChildTabCloseOutcome[]> {
+    if (!targets.length) return [];
+    const token = CLI_AGENT_RUNTIME_TOKENS.CHILD_TAB_CLOSER;
+    try {
+      if (!this.container?.isRegistered(token, true)) {
+        this.log('Child tab close unavailable: closer absent');
+        return [];
+      }
+      const replies = await this.container.resolve<ChildTabCloser>(token).closeTabs(targets);
+      this.log(`Child tab close: ${replies.filter(r => r.outcome === 'not-open').length} not open`);
+      return replies;
+    } catch (error: unknown) {
+      // degradation-audit: reported - clearing succeeded, missing replies are reported as unavailable.
+      this.log(`Child tab close failed: ${String(error)}`);
+      return [];
+    }
+  }
+
   listUiDescriptors(
     workspaceRoot?: string,
   ): readonly AgentSessionOpenedPayload[] {
@@ -2872,7 +2922,7 @@ export class SessionSpawnerService implements ISessionSpawner {
     source: SettleSource,
     correction: boolean,
   ): Promise<void> {
-    const lastRecap = recap?.trim();
+    const lastRecap = recap && stripSpokenBlock(recap).trim();
     const child = lastRecap
       ? this.registry.update(childSessionId, { lastRecap })
       : this.registry.get(childSessionId);

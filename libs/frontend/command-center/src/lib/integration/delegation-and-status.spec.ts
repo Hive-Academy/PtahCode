@@ -1,8 +1,53 @@
+import { VSCodeService } from '@ptah-extension/core';
 import { TestBed } from '@angular/core/testing';
 import { createHarness } from './integration-harness.testing';
 
 describe('Command Center delegation and status integration', () => {
   afterEach(() => TestBed.resetTestingModule());
+
+  it('uses identical Electron start params for voice and typed drafts', async () => {
+    const { fixture, tabs, rpc } = createHarness({ realSender: true });
+    jest.spyOn(TestBed.inject(VSCodeService), 'isElectron', 'get').mockReturnValue(true);
+    const page = fixture.componentInstance.page;
+    await page.open();
+    tabs.update(items => items.map(tab => ({ ...tab, claudeSessionId: '', messages: [] })));
+    page.coordinator.chooseCurrentTab();
+    for (const source of ['voice', 'text'] as const) {
+      expect(await page.submitDraft('Delegate the fix', source)).toBe('sent');
+    }
+    const starts = rpc.call.mock.calls.filter(([method]) => method === 'chat:start');
+    expect(starts).toHaveLength(2);
+    expect(starts[0][1]).toMatchObject({ sessionRole: 'command-center', ptahUiFence: true, prompt: 'Delegate the fix' });
+    expect(starts[1][1]).toEqual(starts[0][1]);
+
+    fixture.detectChanges();
+    const toggle = fixture.nativeElement.querySelector('[aria-label="Hands-on"]') as HTMLButtonElement;
+    for (const enabled of [true, false]) {
+      toggle.click();
+      fixture.detectChanges();
+      expect(await page.submitDraft('Delegate the fix', 'text')).toBe('sent');
+      const params = rpc.call.mock.calls.filter(([method]) => method === 'chat:start').at(-1)?.[1];
+      if (enabled) expect(params).not.toHaveProperty('sessionRole');
+      else expect(params).toEqual(starts[0][1]);
+    }
+    fixture.destroy();
+  });
+
+  it('changes Hands-on on the marked tab only while idle', async () => {
+    const { fixture, tabs } = createHarness();
+    const page = fixture.componentInstance.page;
+    await page.open();
+    page.coordinator.chooseCurrentTab();
+    fixture.detectChanges();
+    const toggle = fixture.nativeElement.querySelector('[aria-label="Hands-on"]') as HTMLButtonElement;
+    toggle.click();
+    fixture.detectChanges();
+    expect(tabs()[0]).toHaveProperty('commandCenterHandsOn', true);
+    tabs.update(items => items.map(tab => ({ ...tab, status: 'streaming' })));
+    fixture.detectChanges();
+    expect(toggle.disabled).toBe(true);
+    fixture.destroy();
+  });
 
   it('sends a delegated command to the owned chat root', async () => {
     const { fixture, sender } = createHarness();

@@ -1,7 +1,12 @@
 import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
 import { ChatStore } from '@ptah-extension/chat';
-import { TabManagerService } from '@ptah-extension/chat-state';
+import {
+  type LivenessStatus,
+  SessionLivenessRegistry,
+  TabManagerService,
+} from '@ptah-extension/chat-state';
+import type { SessionTurnPhase } from '@ptah-extension/shared';
 import {
   AgentMonitorStore,
   type MonitoredAgent,
@@ -11,14 +16,28 @@ import { CommandCenterProjectionSource } from './command-center-projection.sourc
 import { projectOwnedWork } from '../model/work-projection';
 
 describe('CommandCenterProjectionSource', () => {
-  function inputForTab(tab: TabState, agents: MonitoredAgent[] = []) {
+  function inputForTab(
+    tab: TabState,
+    agents: MonitoredAgent[] = [],
+    livePhase?: SessionTurnPhase,
+  ) {
     const tabs = Object.assign(Object.create(null) as TabManagerService, {
       tabs: signal([tab]),
       activeWorkspacePath: '/workspace',
     });
     const chat = Object.assign(Object.create(null) as ChatStore, {
       questionRequests: signal([]),
-      sessions: signal([]),
+      sessions: signal(
+        livePhase
+          ? [
+              {
+                id: 'saved',
+                organization: { parentSessionId: 'root' },
+                livePhase,
+              },
+            ]
+          : [],
+      ),
     });
     const monitor = Object.assign(Object.create(null) as AgentMonitorStore, {
       agents: signal(agents),
@@ -37,6 +56,27 @@ describe('CommandCenterProjectionSource', () => {
       2,
     );
   }
+
+  it.each([
+    ['idle', 'generating', 'idle'],
+    ['streaming', 'idle', 'running'],
+    [undefined, 'generating', 'running'],
+  ] as const)('prefers registry %s to row %s', (tracked, phase, expected) => {
+    const statuses = new Map<string, LivenessStatus>();
+    if (tracked !== undefined) statuses.set('saved', tracked);
+    TestBed.configureTestingModule({
+      providers: [
+        {
+          provide: SessionLivenessRegistry,
+          useValue: { statuses: signal(statuses) },
+        },
+      ],
+    });
+    const input = inputForTab(restoredTab([]), [], phase);
+    const { nodes } = projectOwnedWork(input);
+    expect(nodes[1]).toMatchObject({ id: 'child:saved', state: expected });
+    expect(nodes[0].state).toBe(expected);
+  });
 
   function restoredTab(
     modelUsageList: NonNullable<
@@ -221,7 +261,12 @@ describe('CommandCenterProjectionSource', () => {
     const tabs = Object.assign(Object.create(null) as TabManagerService, {
       tabs: signal(
         [
-          { id: 'root-tab', claudeSessionId: 'root', status: 'running' },
+          {
+            id: 'root-tab',
+            claudeSessionId: 'root',
+            status: 'running',
+            lastActivityAt: 1234,
+          },
           {
             id: 'child-tab',
             claudeSessionId: 'child',
@@ -249,6 +294,28 @@ describe('CommandCenterProjectionSource', () => {
       sessions: signal([
         { id: 'child', organization: { parentSessionId: 'root' } },
         { id: 'grandchild', organization: { parentSessionId: 'child' } },
+        {
+          id: 'failed',
+          organization: { parentSessionId: 'root' },
+          livePhase: 'failed',
+          isActive: false,
+        },
+        {
+          id: 'active',
+          organization: { parentSessionId: 'root' },
+          isActive: true,
+        },
+        {
+          id: 'inactive',
+          organization: { parentSessionId: 'root' },
+          isActive: false,
+        },
+        {
+          id: 'settled',
+          organization: { parentSessionId: 'root' },
+          livePhase: 'idle',
+          isActive: true,
+        },
         { id: 'other', organization: { parentSessionId: 'absent' } },
         { id: 'other-child', organization: { parentSessionId: 'other' } },
         { id: 'cycle-a', organization: { parentSessionId: 'cycle-b' } },
@@ -299,6 +366,20 @@ describe('CommandCenterProjectionSource', () => {
       input.persistedChildren.map((child) => child.sessionId),
     ).not.toContain('cycle-a');
     const nodes = projectOwnedWork(input).nodes;
+    expect(input.rootUpdatedAt).toBe(1234);
+    expect(nodes[0].updatedAt).toBe(1234);
+    expect(nodes.find((node) => node.id === 'child:failed')?.state).toBe(
+      'failed',
+    );
+    expect(nodes.find((node) => node.id === 'child:active')?.state).toBe(
+      'idle',
+    );
+    expect(nodes.find((node) => node.id === 'child:inactive')?.state).toBe(
+      'idle',
+    );
+    expect(nodes.find((node) => node.id === 'child:settled')?.state).toBe(
+      'idle',
+    );
     expect(nodes.find((node) => node.id === 'child:grandchild')?.parentId).toBe(
       'child:child',
     );
@@ -401,5 +482,4 @@ describe('CommandCenterProjectionSource', () => {
       },
     ]);
   });
-
 });

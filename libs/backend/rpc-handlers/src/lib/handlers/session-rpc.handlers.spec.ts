@@ -160,6 +160,7 @@ import type {
   ParentSessionPurgeOutcome,
 } from '@ptah-extension/cli-agent-runtime';
 
+import { ChildTabCloseCoordinator } from './child-tab-close-coordinator';
 import { SessionRpcHandlers } from './session-rpc.handlers';
 import type { ChatSessionService } from '../chat/session/chat-session.service';
 import type { SessionMcpStatusRecord } from '../chat/session/session-mcp-status.registry';
@@ -424,6 +425,7 @@ function makeHarness(
     webviewManager?: { broadcastMessage: jest.Mock };
     providerSessionRelease?: { release: jest.Mock };
     taskLinkResolver?: TaskLinkResolver;
+    childTabCloser?: ChildTabCloseCoordinator;
   } = {},
 ): Harness {
   const logger = createMockLogger();
@@ -477,6 +479,7 @@ function makeHarness(
     null,
     (opts.providerSessionRelease ?? null) as never,
     opts.taskLinkResolver ?? null,
+    opts.childTabCloser ?? null,
   );
 
   return {
@@ -537,6 +540,43 @@ async function callRaw(
 // ---------------------------------------------------------------------------
 
 describe('SessionRpcHandlers', () => {
+  it('routes validated child tab results to the pending coordinator request', async () => {
+    const broadcastMessage = jest.fn().mockResolvedValue(undefined);
+    const childTabCloser = new ChildTabCloseCoordinator({ error: jest.fn() } as unknown as Logger, {
+      broadcastMessage, getActiveWebviews: () => ['main'],
+    });
+    const h = makeHarness({ childTabCloser });
+    h.handlers.register();
+    const pending = childTabCloser.closeTabs([{ tabId: 'a', sessionId: null }]);
+    const { requestId } = broadcastMessage.mock.calls[0][1];
+    const results = [{ tabId: 'a', outcome: 'closed' }];
+    await expect(call<{ accepted: boolean }>(h, 'session:childTabsCloseResult', { requestId, results }))
+      .resolves.toEqual({ accepted: true });
+    await expect(pending).resolves.toEqual(results);
+  });
+
+  it('validates child tab results before checking for a pending request', async () => {
+    const h = makeHarness();
+    h.handlers.register();
+    const method = 'session:childTabsCloseResult';
+    const requestId = 'f6154596-2e31-4a32-96e3-287635c042e7';
+    const closed = { tabId: 'a', outcome: 'closed' };
+    const results = [closed, { tabId: 'b', outcome: 'not-open' },
+      { tabId: 'c', outcome: 'skipped', reason: 'unsent-input' }];
+    await expect(call<{ accepted: boolean }>(h, method, { requestId, results }))
+      .resolves.toEqual({ accepted: false });
+    for (const params of [
+      { requestId: 'bad', results },
+      { requestId, results, extra: true },
+      { requestId, results: Array(51).fill(closed) },
+      { requestId, results: [{ ...closed, outcome: 'unknown' }] },
+      { requestId, results: [{ ...closed, reason: 'live-turn' }] },
+      { requestId, results: [{ tabId: 'a', outcome: 'skipped', reason: 'unknown' }] },
+    ]) {
+      expect((await callRaw(h, method, params)).errorCode).toBe('INVALID_PARAMS');
+    }
+  });
+
   it('validates handoff close results and rejects an unknown request', async () => {
     const h = makeHarness();
     h.handlers.register();
@@ -604,6 +644,7 @@ describe('SessionRpcHandlers', () => {
           'session:cli-sessions',
           'session:delete',
           'session:forkSession',
+          'session:childTabsCloseResult',
           'session:handoffCloseResult',
           'session:list',
           'session:load',

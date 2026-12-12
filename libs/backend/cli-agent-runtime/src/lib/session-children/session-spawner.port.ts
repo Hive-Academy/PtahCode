@@ -16,6 +16,7 @@ import type {
   AgentActionNotice,
   AgentSessionOpenedPayload,
   ChildSettingSource,
+  ChildTabCloseSkipReason,
   EffortLevel,
   ExecutorCompletionResultV1,
   LaneCompletionRefusalReason,
@@ -429,6 +430,7 @@ export interface SessionChildStopStillActiveRefusal {
 }
 
 export interface SessionChildClearQuery {
+  readonly closeTabs?: boolean;
   readonly callerSessionId: string | undefined;
   /** Only these ids; absent means every terminal child of the caller. */
   readonly childSessionIds?: readonly string[];
@@ -437,11 +439,20 @@ export interface SessionChildClearQuery {
 export type SessionChildClearSkipReason =
   'live' | 'held-completion' | 'unknown-child' | 'not-a-child-of-caller';
 
+type ClearedChildTab =
+  | { readonly childSessionId: string; readonly outcome: 'closed' | 'not-open' | 'unavailable' }
+  | {
+      readonly childSessionId: string;
+      readonly outcome: 'skipped';
+      readonly reason: ChildTabCloseSkipReason;
+    };
+
 export type SessionChildClearResult =
   | {
       readonly ok: true;
       /** Ids removed from the registry, in start order. */
       readonly cleared: readonly string[];
+      readonly tabs?: readonly ClearedChildTab[];
       readonly skipped: readonly {
         readonly childSessionId: string;
         readonly reason: SessionChildClearSkipReason;
@@ -620,6 +631,8 @@ export interface ISessionSpawner {
    * the caller is removed.
    */
   clearFinished(query: SessionChildClearQuery): SessionChildClearResult;
+  /** Also request guarded tab closure for cleared ids when closeTabs is true. */
+  clearFinishedAndCloseTabs(query: SessionChildClearQuery): Promise<SessionChildClearResult>;
   /** Live children as UI descriptors — serves `chat:agent-sessions` for late tab adoption. */
   listUiDescriptors(
     workspaceRoot?: string,
