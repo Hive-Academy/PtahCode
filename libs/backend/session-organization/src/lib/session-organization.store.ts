@@ -506,19 +506,51 @@ const MAX_RELATED_SESSIONS = 256;
 
 // ── Store ────────────────────────────────────────────────────────────────────
 
+function normalizedWorktreePath(value: string): string {
+  const resolved = path.resolve(value).replace(/[\\/]+$/, '');
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
 @injectable()
 export class SessionOrganizationStore {
+  repairChildWorktreeClaims(now: number): Map<string, string[]> {
+    const repaired = new Map<string, string[]>();
+    this.db.transaction(() => {
+      const rows = this.db.prepare(`
+        SELECT p.workspace_root, p.session_id, p.worktree_path, c.worktree_path AS child_path
+        FROM session_organization c
+        JOIN session_organization p ON p.workspace_root = c.workspace_root
+          AND p.session_id = c.parent_session_id AND p.session_id <> c.session_id
+        WHERE p.worktree_path IS NOT NULL AND c.worktree_path IS NOT NULL
+      `).all() as Array<{
+        workspace_root: string;
+        session_id: string;
+        worktree_path: string;
+        child_path: string;
+      }>;
+      const update = this.db.prepare(`
+        UPDATE session_organization SET worktree_path = NULL, branch = NULL, updated_at = ?
+        WHERE workspace_root = ? AND session_id = ? AND worktree_path = ?
+      `);
+      for (const row of rows) {
+        if (normalizedWorktreePath(row.worktree_path) !== normalizedWorktreePath(row.child_path)) continue;
+        if (update.run(now, row.workspace_root, row.session_id, row.worktree_path).changes > 0) {
+          const ids = repaired.get(row.workspace_root) ?? [];
+          ids.push(row.session_id);
+          repaired.set(row.workspace_root, ids);
+        }
+      }
+    })();
+    return repaired;
+  }
+
   clearRemovedWorktree(worktreePath: string, now: number): Map<string, string[]> {
     const matches = new Map<string, string[]>();
-    const normalized = (value: string): string => {
-      const resolved = path.resolve(value).replace(/[\\/]+$/, '');
-      return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-    };
-    const target = normalized(worktreePath);
+    const target = normalizedWorktreePath(worktreePath);
     const rows = this.db.prepare(
       'SELECT workspace_root, session_id, worktree_path FROM session_organization WHERE worktree_path IS NOT NULL',
     ).all() as Array<{ workspace_root: string; session_id: string; worktree_path: string }>;
-    const matching = rows.filter((row) => normalized(row.worktree_path) === target);
+    const matching = rows.filter((row) => normalizedWorktreePath(row.worktree_path) === target);
     this.db.transaction(() => {
       const update = this.db.prepare(
         'UPDATE session_organization SET worktree_path = NULL, updated_at = ? WHERE workspace_root = ? AND session_id = ? AND worktree_path = ?',
@@ -660,6 +692,28 @@ export class SessionOrganizationStore {
           MAX_RELATED_SESSIONS,
         ) as RawSessionIdRow[]
     ).map((row) => row.session_id);
+  }
+
+  hasOtherWorktreeOwner(
+    workspaceRoot: string,
+    worktreePath: string,
+    excludeSessionId: string,
+    onMatch?: (sessionId: string) => void,
+  ): boolean {
+    const target = normalizedWorktreePath(worktreePath);
+    const rows = this.db.prepare(`
+      SELECT session_id, worktree_path FROM session_organization
+      WHERE workspace_root = ? AND session_id <> ? AND worktree_path IS NOT NULL
+    `).all(workspaceRoot, excludeSessionId) as Array<{
+      session_id: string;
+      worktree_path: string;
+    }>;
+    for (const row of rows) {
+      if (normalizedWorktreePath(row.worktree_path) !== target) continue;
+      onMatch?.(row.session_id);
+      return true;
+    }
+    return false;
   }
 
   /** Other sessions recorded in the same worktree, with their primary link. */

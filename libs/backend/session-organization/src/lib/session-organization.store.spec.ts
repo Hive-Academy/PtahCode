@@ -164,6 +164,40 @@ describe('SessionOrganizationStore (real SQLite, migrations 1..50)', () => {
     ).toEqual([{ name: 'ux_session_task_links_primary' }]);
   });
 
+  it('checks normalized ownership within one workspace and excludes self', () => {
+    const { store } = makeHarness();
+    store.upsertOrganization(WS, 'owner', { worktreePath: '/wt/x/' }, 1);
+    expect(store.hasOtherWorktreeOwner(WS, '/wt/x', 'peer')).toBe(true);
+    expect(store.hasOtherWorktreeOwner(WS, '/wt/X', 'peer')).toBe(process.platform === 'win32');
+    expect(store.hasOtherWorktreeOwner(WS_B, '/wt/x', 'peer')).toBe(false);
+    expect(store.hasOtherWorktreeOwner(WS, '/wt/x', 'owner')).toBe(false);
+  });
+
+  it('repairs only parents sharing a normalized worktree with a direct child', () => {
+    const { store } = makeHarness();
+    const shared = { worktreePath: '/wt/x', branch: 'feature/x' };
+    store.upsertOrganization(WS, 'parent', shared, 1);
+    store.upsertOrganization(WS, 'peer', shared, 1);
+    store.upsertOrganization(WS_B, 'parent', shared, 1);
+    store.upsertOrganization(WS_B, 'other', {
+      worktreePath: '/wt/y', parentSessionId: 'parent',
+    }, 1);
+    store.upsertOrganization(WS, 'child', {
+      ...shared, worktreePath: '/wt/./x/', parentSessionId: 'parent',
+    }, 1);
+
+    expect(store.repairChildWorktreeClaims(2)).toEqual(new Map([[WS, ['parent']]]));
+    expect(store.getOrganization(WS, 'parent')).toMatchObject({
+      worktreePath: null, branch: null, updatedAt: 2,
+    });
+    expect(store.getOrganization(WS, 'child')).toMatchObject({
+      ...shared, worktreePath: '/wt/./x/', updatedAt: 1,
+    });
+    expect(store.getOrganization(WS, 'peer')).toMatchObject(shared);
+    expect(store.getOrganization(WS_B, 'parent')).toMatchObject(shared);
+    expect(store.repairChildWorktreeClaims(3)).toEqual(new Map());
+  });
+
   describe('isReady', () => {
     it('reads connection.isOpen live on every call', () => {
       const { store, connection } = makeHarness();
