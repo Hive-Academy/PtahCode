@@ -72,7 +72,11 @@ describe('CommandCenterVoiceIndicatorComponent', () => {
     render({ ...listening, state });
     const status = host.querySelector('[role="status"]');
     expect(status?.getAttribute('aria-live')).toBe('polite');
-    expect(status?.textContent?.trim()).toBe(label);
+    expect(status?.classList.contains('sr-only')).toBe(true);
+    expect(status?.textContent?.trim()).toBe(`${label}, microphone open`);
+    const opener = button('button[aria-label$="open Command Center"]');
+    expect(opener.title).toContain(label);
+    expect(opener.querySelector('.state-label')?.textContent).toBe(label);
   });
 
   it('shows mic state independently of output mute and opens Command Center', () => {
@@ -80,7 +84,7 @@ describe('CommandCenterVoiceIndicatorComponent', () => {
     expect(host.querySelector('.mic-open')).not.toBeNull();
     render({ ...listening, micOpen: false });
     expect(host.querySelector('.mic-open')).toBeNull();
-    const label = button('[role="status"] button');
+    const label = button('button[aria-label$="open Command Center"]');
     expect(label.getAttribute('aria-label')).toContain('microphone closed');
     label.click();
     expect(setCurrentView).toHaveBeenCalledWith('command-center');
@@ -91,13 +95,22 @@ describe('CommandCenterVoiceIndicatorComponent', () => {
     const unregister = sessions.registerControls(controls);
     render(listening);
     const mute = button('button[aria-pressed]');
+    expect(mute.getAttribute('aria-label')).toBe("Mute Ptah's voice");
+    expect(mute.title).toBe("Mute Ptah's voice");
+    expect(mute.querySelector('lucide-angular')).not.toBeNull();
+    expect(mute.textContent?.trim()).toBe('');
     expect(mute.getAttribute('aria-pressed')).toBe('false');
     mute.click();
     expect(controls.toggleMute).toHaveBeenCalledTimes(1);
     expect(controls.stop).not.toHaveBeenCalled();
     render({ ...listening, muted: true });
     expect(mute.getAttribute('aria-pressed')).toBe('true');
-    button('button[aria-label^="Stop"]').click();
+    expect(mute.title).toBe("Unmute Ptah's voice");
+    const stop = button('button[aria-label="Stop voice and release microphone"]');
+    expect(stop.title).toBe('Stop voice and release microphone');
+    expect(stop.querySelector('lucide-angular')).not.toBeNull();
+    expect(stop.textContent?.trim()).toBe('');
+    stop.click();
     expect(controls.stop).toHaveBeenCalledTimes(1);
     unregister();
   });
