@@ -76,6 +76,7 @@ import {
   ChatAgentFeedbackSender,
   provideHarnessChatProposalStore,
   provideModelRefreshControl,
+  provideCommandCenterOriginStamp,
   UsageVitalsCache,
 } from '@ptah-extension/chat';
 import { WorkspaceIndexingService } from '@ptah-extension/workspace-indexing';
@@ -365,6 +366,7 @@ export const appConfig: ApplicationConfig = {
     // the tasks feed; only Electron main ever sends them (TASK_2026_858).
     { provide: MESSAGE_HANDLERS, useExisting: MachinesFeed, multi: true },
     ...provideModelRefreshControl(),
+    ...provideCommandCenterOriginStamp(),
     ...provideWizardInternalState(),
     ...provideOnboardingFocusRouter(),
     ...provideAppsFocusRouter(),
