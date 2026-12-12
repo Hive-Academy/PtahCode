@@ -1,3 +1,4 @@
+import { codexSignInLabels } from './codex-sign-in-mode';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -454,15 +455,16 @@ const CONTROL =
                  name, status and badges of a card on one line; below 27 rem the one column shrinks to the container (onboarding's 400 px). -->
             <div ptahCardGrid variant="wide" data-testid="connections-grid">
               @for (connection of shownConnections(); track connection.id) {
+                @let signIn = codexSignInLabels(connection.id, connection.signInMode);
                 <ptah-provider-connection-card
                   [attr.data-connection-id]="connection.id"
                   [providerId]="connection.id"
                   [providerName]="connection.name"
                   [authModality]="connection.authMode"
                   [sourceLabel]="
-                    connection.hasKey ? 'Key stored locally' : null
+                    signIn?.label ?? (connection.hasKey ? 'Key stored locally' : null)
                   "
-                  [authModalityText]="connection.custom ? 'Custom' : null"
+                  [authModalityText]="signIn?.badge ?? (connection.custom ? 'Custom' : null)"
                   [status]="connectionStatus(connection)"
                   [isActive]="activeId() === connection.id"
                   [positiveProbeEvidence]="hasProbeEvidence(connection.id)"
@@ -766,6 +768,7 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   /** The page toast: this page's own outcomes (setup, clear override) go there, never inline. */
   private readonly feedback = inject(SettingsSaveFeedbackService);
   private focusedTarget: ProvidersSettingsFocusTarget | null = null;
+  protected readonly codexSignInLabels = codexSignInLabels;
   private lastInputFocus: ProvidersSettingsFocusTarget | null = null;
   private clearContext: ProvidersEditContext | null = null;
   private readonly wizardContext = signal<ProvidersEditContext | null>(null);

@@ -15,11 +15,13 @@ import {
 import type {
   BackgroundSaveRejection,
   ProvidersBackgroundEligibilitySection,
+  ProvidersConnection,
   ProvidersSettingsPatch,
   ProvidersSettingsSection,
   ProvidersSetupRowState,
 } from '@ptah-extension/core';
 import type { SettingScopeDisplay } from './setting-scope-row.component';
+import { codexSignInLabels } from './codex-sign-in-mode';
 
 /**
  * Background-role rows (Batch 35, plan :765-774): the row derivation moved out of
@@ -265,11 +267,14 @@ const AUTH_MODALITY_LABELS: Readonly<Record<string, string>> = {
   local: 'Local',
 };
 
-export function inheritedConsumerProvider(route: ConsumerRouteInfo | null) {
+type ConsumerConnections = readonly Pick<ProvidersConnection, 'id' | 'signInMode'>[];
+
+export function inheritedConsumerProvider(route: ConsumerRouteInfo | null, connections?: ConsumerConnections) {
   const id = route?.driverProviderId;
   if (!id) return null;
   const provider = formatProviderDisplayName(id);
-  const modality = AUTH_MODALITY_LABELS[route.resolvedAuthModality ?? ''];
+  const mode = connections?.find((entry) => entry.id === id)?.signInMode;
+  const modality = codexSignInLabels(id, mode)?.label ?? AUTH_MODALITY_LABELS[route.resolvedAuthModality ?? ''];
   return {
     id,
     name: modality && id !== 'claude-cli' ? `${provider} · ${modality}` : provider,
@@ -285,6 +290,7 @@ export function inheritedConsumerProvider(route: ConsumerRouteInfo | null) {
 export function setupInheritedProvider(
   state: SetupPairState | undefined,
   route: ConsumerRouteInfo | null,
+  connections?: ConsumerConnections,
 ): { readonly id: string; readonly name: string } | null {
   const id =
     state?.kind === 'unset'
@@ -293,7 +299,7 @@ export function setupInheritedProvider(
         ? state.provider
         : null;
   if (id) return { id, name: formatProviderDisplayName(id) };
-  return inheritedConsumerProvider(route);
+  return inheritedConsumerProvider(route, connections);
 }
 
 /** A setting key's source as `ProvidersSettingsStateService.scopeEntry` reports it. */
@@ -325,10 +331,11 @@ export function formatResolvedSummary(
   provider: string,
   model: string,
   defaultTier: ProviderModelTier,
+  connections?: ConsumerConnections,
 ): string {
   const modelStr = model || `Default (${defaultTier} tier)`;
   if (!provider)
-    return `Follows main agent → ${inheritedConsumerProvider(route)?.name ?? 'Active provider'} → ${modelStr}`;
+    return `Follows main agent → ${inheritedConsumerProvider(route, connections)?.name ?? 'Active provider'} → ${modelStr}`;
   return `${formatProviderDisplayName(provider)} · ${modelStr}`;
 }
 
@@ -338,7 +345,7 @@ function makeRow(
   scopeOf: ScopeLookup,
   eligibility: BackgroundEligibilityResult | null,
   providerIds: readonly string[],
-  workspaceProvider = inheritedConsumerProvider(route),
+  workspaceProvider: ReturnType<typeof inheritedConsumerProvider>,
 ): BackgroundConsumerRow {
   const { id, name, provider, model, tier } = spec;
   // Provenance not known renders as Mixed sources (Decision 6); never a guessed 'global' source badge.
@@ -453,7 +460,9 @@ export function buildConsumerRows(
   scopeOf: ScopeLookup,
   availability: ProvidersBackgroundEligibilitySection,
   providerIds: readonly string[] = Object.keys(availability.data?.facts ?? {}),
+  connections?: ConsumerConnections,
 ): readonly BackgroundConsumerRow[] {
+  const mainProvider = inheritedConsumerProvider(route, connections);
   const { setup, memory, enhancement } = sources;
   const eligibility = availability.data;
   const committed = setup.data?.committed;
@@ -495,7 +504,7 @@ export function buildConsumerRows(
       () => ({ scope: 'global', hasOverride: false }),
       eligibility,
       providerIds,
-      setupInheritedProvider(state, route),
+      setupInheritedProvider(state, route, connections),
     ),
     resolvedSummary: summary,
     cellLabel: state?.kind === 'invalid' && state.cause === 'model-stale'
@@ -522,6 +531,7 @@ export function buildConsumerRows(
     scopeOf,
     eligibility,
     providerIds,
+    mainProvider,
   );
   const enhancementRow = makeRow(
     {
@@ -541,6 +551,7 @@ export function buildConsumerRows(
     scopeOf,
     eligibility,
     providerIds,
+    mainProvider,
   );
   return [setupRow, memoryRow, enhancementRow];
 }

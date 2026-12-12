@@ -5,6 +5,7 @@ import type {
 } from '@ptah-extension/core';
 import type { AccountSelectorValue } from './accounts/account-presentation';
 import type { EffortLevel, ProviderModelInfo } from '@ptah-extension/shared';
+import { codexSignInLabels } from './codex-sign-in-mode';
 
 export const ACTIVATABLE: ReadonlySet<string> = new Set([
   'connected',
@@ -78,7 +79,8 @@ export function mainAgentProviderOptions(
     )
     .map((entry) => {
       const status = statuses.get(entry.id);
-      const modality = MODALITY[entry.authMode] ?? entry.authMode;
+      const modality = codexSignInLabels(entry.id, entry.signInMode)?.label ??
+        MODALITY[entry.authMode] ?? entry.authMode;
       const installation =
         entry.authMode === 'cli' && status === 'not-installed'
           ? ' \u00b7 Not installed'

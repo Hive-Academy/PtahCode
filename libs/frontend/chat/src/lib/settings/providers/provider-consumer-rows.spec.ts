@@ -66,6 +66,19 @@ const available: ProvidersBackgroundEligibilitySection = {
 };
 
 describe('provider consumer rows', () => {
+  it.each([
+    ['openai-codex', 'api-key', 'API key'],
+    ['openai-codex', 'chatgpt', 'ChatGPT sign-in'],
+    ['openai-codex', undefined, 'OAuth'],
+    ['other', 'api-key', 'OAuth'],
+  ] as const)('labels inherited %s with mode %s', (id, signInMode, label) => {
+    const driver = { driverProviderId: id, resolvedAuthModality: 'oauth' };
+    const connections = [{ id, signInMode }];
+    const [, memory] = buildConsumerRows(sources(), driver, () => null, available, undefined, connections);
+    expect(memory.resolvedSummary).toContain(` · ${label} →`);
+    expect(formatResolvedSummary(driver, '', '', 'haiku', connections)).toBe(memory.resolvedSummary);
+  });
+
   it('shows Setup first, followed by Memory curator, Enhancement and the separate Decision model', () => {
     expect(PROVIDER_CONSUMER_IDS).toEqual(['setup', 'memory-curator', 'enhancement']);
     expect(BACKGROUND_ROLE_IDS).toEqual(['setup', 'memory-curator', 'enhancement', 'decision']);

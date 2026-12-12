@@ -4,12 +4,29 @@ import {
   ProvidersSettingsStateService, type ProvidersEffectiveRoute, type ProvidersSettingsSection,
 } from '@ptah-extension/core';
 import { MainAgentSectionComponent, routeStatus } from './main-agent-section.component';
+import { mainAgentProviderOptions } from './main-agent-options';
+
+describe('mainAgentProviderOptions', () => {
+  it.each([
+    ['openai-codex', 'api-key', 'API key'],
+    ['openai-codex', 'chatgpt', 'ChatGPT sign-in'],
+    ['openai-codex', undefined, 'OAuth'],
+    ['other', 'api-key', 'OAuth'],
+  ] as const)('labels %s with mode %s', (id, signInMode, label) => {
+    const [option] = mainAgentProviderOptions([{
+      id, name: 'Provider', authMode: 'oauth', signInMode, hasKey: false,
+      configured: true, custom: false, defaultsResolvable: false, accountLabel: null, tokenStale: false,
+    }], [], id);
+    expect(option.label).toBe(`Provider · ${label}`);
+  });
+});
 
 function ready<T>(data: T): ProvidersSettingsSection<T> { return { status: 'ready', data, error: null }; }
 function loading<T>(): ProvidersSettingsSection<T> { return { status: 'loading', data: null, error: null }; }
 function failed<T>(): ProvidersSettingsSection<T> { return { status: 'error', data: null, error: 'Could not load this section. Retry.' }; }
 
 const ROUTE: ProvidersEffectiveRoute = {
+  authMethodIsUnset: false,
   route: 'cli', ready: true, blockers: [], driverProviderId: 'claude-cli', resolvedAuthModality: 'cli',
   resolvedModel: { kind: 'unresolved' }, storedAuthMethodScope: 'global',
   providers: [{ id: 'claude-cli', type: 'cli', status: 'connected' }],

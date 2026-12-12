@@ -1,6 +1,6 @@
 import { ChangeDetectionStrategy, Component, OnInit, computed, inject, signal } from '@angular/core';
 import { Eye, EyeOff, LucideAngularModule } from 'lucide-angular';
-import { ClaudeRpcService } from '@ptah-extension/core';
+import { ClaudeRpcService, ProvidersSettingsStateService } from '@ptah-extension/core';
 import { PtahButtonDirective, PtahFieldComponent, PtahIconButtonDirective, PtahInputDirective } from '@ptah-extension/ui';
 import { SettingsSaveFeedbackService, type SettingsGenericWriteResult } from '../../feedback/settings-save-feedback.service';
 import { KEY_UNREADABLE_TEXT } from '../provider-connection-card.state';
@@ -112,6 +112,7 @@ const DELETE_FAILED = 'Could not remove the Codex API key.';
 })
 export class CodexApiKeyBlockComponent implements OnInit {
   private readonly rpc = inject(ClaudeRpcService);
+  private readonly settings = inject(ProvidersSettingsStateService);
   private readonly feedback = inject(SettingsSaveFeedbackService);
 
   protected readonly STATUS_FAILED = STATUS_FAILED;
@@ -179,6 +180,7 @@ export class CodexApiKeyBlockComponent implements OnInit {
       if (!result.isSuccess() || !result.data.success) return { ok: false, message: SAVE_FAILED };
       // The key is stored either way; a reported `error` means only the switch inside Codex failed.
       this.status.set({ kind: 'stored', hint: null });
+      void this.settings.refreshConnections();
       this.replacing.set(false);
       this.clearDraft();
       return result.data.error ? { ok: false, message: SWITCH_FAILED } : { ok: true };
@@ -193,6 +195,7 @@ export class CodexApiKeyBlockComponent implements OnInit {
       if (!result.isSuccess() || !result.data.success) return { ok: false, message: DELETE_FAILED };
       this.confirmingDelete.set(false);
       this.status.set({ kind: 'none' });
+      void this.settings.refreshConnections();
       return { ok: true };
     } catch {
       return { ok: false, message: DELETE_FAILED };

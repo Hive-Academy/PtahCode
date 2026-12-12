@@ -886,6 +886,7 @@ export class ProviderConsumerAssignmentsComponent {
       (key) => this.state.scopeEntry(key),
       this.state.backgroundEligibility(),
       this.backgroundProviders().map(({ id }) => id),
+      this.state.connections().data ?? [],
     ),
   );
   protected readonly rowOptions = computed(() => new Map(this.rows().map((row) => {
