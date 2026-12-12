@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>U2 Pairing code panel - states</title>
+<link rel="stylesheet" href="proto.css">
+<script src="proto.js" defer></script>
+</head>
+<body>
+<div class="proto-bar">
+  <h1>U2 Pairing code panel (inline under "Devices" in U1, not a modal). Sample code 7K3M-Q9XD. The code comes once, in the reply of the create request. No "Copy code". Status pushes carry metadata only.</h1>
+  <button id="theme-toggle" type="button">Toggle dark / light</button>
+</div>
+<div class="proto-wrap desk">
+
+<!-- Interactive flow: local transitions only -->
+<div class="proto-cell" id="U2-flow">
+<h2><b>Flow</b> - Pair a device, P0, P1, New code, Cancel, expiry, pause and resume (local transitions)</h2>
+<div class="flow">
+  <div data-step="closed">
+    <div class="row"><div><div class="t">Devices</div><p class="h">2 paired, 1 connected now.</p></div>
+      <div class="inline"><button class="btn primary" type="button" data-goto="p0" data-focus>Pair a device</button><button class="btn secondary" type="button">Sign out all devices</button></div></div>
+  </div>
+  <section class="card stack" data-step="p0" hidden aria-labelledby="fl-p0-h">
+    <h4 class="sec-title" id="fl-p0-h" tabindex="-1">Pair a device</h4>
+    <div class="inline"><span class="spin" aria-hidden="true"></span><span role="status">Making a code...</span></div>
+    <div class="inline"><button class="btn ghost" type="button" data-goto="p1">(Review: reply arrives)</button><button class="btn ghost" type="button" data-goto="p7">(Review: create fails)</button></div>
+  </section>
+  <section class="card stack" data-step="p1" hidden aria-labelledby="fl-p1-h">
+    <h4 class="sec-title" id="fl-p1-h" tabindex="-1">Pair a device</h4>
+    <p class="muted m0 small">On the other device, open this address and enter the code.</p>
+    <div class="url"><code id="fl-p1-url">https://my-laptop.tail1234.ts.net:8443/</code><button class="btn secondary" type="button" data-copy data-focus aria-label="Copy tailnet address">Copy</button></div>
+    <div class="code-box" aria-label="Pairing code 7 K 3 M, Q 9 X D">7K3M-Q9XD</div>
+    <div class="inline"><span class="muted">Time left</span> <span class="cd" role="timer" aria-label="Time left">04:41</span></div>
+    <div class="meter" aria-hidden="true"><i class="w94"></i></div>
+    <span class="sr-only" role="status">Pairing code ready. It expires in 5 minutes.</span>
+    <div class="inline"><button class="btn secondary" type="button" data-goto="p0">New code</button><button class="btn ghost" type="button" data-goto="closed">Cancel</button></div>
+    <div class="inline"><button class="btn ghost small" type="button" data-goto="p4">(Review: expire)</button><button class="btn ghost small" type="button" data-goto="p6">(Review: pause)</button><button class="btn ghost small" type="button" data-goto="p5">(Review: paired)</button></div>
+  </section>
+  <section class="card stack" data-step="p4" hidden aria-labelledby="fl-p4-h">
+    <h4 class="sec-title" id="fl-p4-h" tabindex="-1">Pair a device</h4>
+    <div class="alert info"><span class="ic" aria-hidden="true">i</span><div><b>The code expired</b><p>Codes last 5 minutes. Make a new one when the other device is ready.</p></div></div>
+    <div class="inline"><button class="btn primary" type="button" data-goto="p0" data-focus>New code</button><button class="btn ghost" type="button" data-goto="closed">Close</button></div>
+  </section>
+  <section class="card stack" data-step="p5" hidden aria-labelledby="fl-p5-h">
+    <h4 class="sec-title" id="fl-p5-h" tabindex="-1">Pair a device</h4>
+    <div class="alert success" role="status"><span class="ic" aria-hidden="true">&#10003;</span><div><b>New device paired: Pixel 8</b><p>3 paired, 1 connected now.</p></div></div>
+    <div class="inline"><button class="btn primary" type="button" data-goto="p0">Pair another device</button><button class="btn ghost" type="button" data-goto="closed" data-focus>Done</button></div>
+  </section>
+  <section class="card stack" data-step="p6" hidden aria-labelledby="fl-p6-h">
+    <h4 class="sec-title" id="fl-p6-h" tabindex="-1">Pair a device</h4>
+    <div class="alert warning"><span class="ic" aria-hidden="true">!</span><div><b>Pairing is paused</b><p>Too many wrong codes were entered. Pairing resumes at 14:32. If the wrong codes were yours, you can resume it now.</p></div></div>
+    <div class="inline"><button class="btn primary" type="button" data-goto="closed" data-focus>Resume pairing</button><button class="btn ghost" type="button" data-goto="paused-row">Close</button></div>
+  </section>
+  <div data-step="paused-row" hidden>
+    <div class="row"><div><div class="t">Devices</div><p class="h">2 paired, 1 connected now. Pairing is paused until 14:32.</p></div>
+      <div class="inline"><button class="btn primary" type="button" data-goto="p0">Pair a device</button><button class="btn secondary" type="button" data-goto="closed" data-focus>Resume pairing</button><button class="btn secondary" type="button">Sign out all devices</button></div></div>
+  </div>
+  <section class="card stack" data-step="p7" hidden aria-labelledby="fl-p7-h">
+    <h4 class="sec-title" id="fl-p7-h" tabindex="-1">Pair a device</h4>
+    <div class="alert error"><span class="ic" aria-hidden="true">!</span><div><b>No code was made</b><p>Ptah could not confirm that port 8443 serves only Ptah. Check it with <code>tailscale serve status</code>, then try again.</p></div></div>
+    <div class="inline"><button class="btn secondary" type="button" data-goto="p0" data-focus>Try again</button><button class="btn ghost" type="button" data-goto="closed">Close</button></div>
+  </section>
+</div>
+</div>
+
+<div class="proto-cell" id="P0">
+<h2><b>P0 Making a code</b> - UI-local; focus on the heading</h2>
+<section class="card stack" aria-labelledby="p0-h">
+  <h4 class="sec-title" id="p0-h" tabindex="-1">Pair a device</h4>
+  <div class="inline"><span class="spin" aria-hidden="true"></span><span role="status">Making a code...</span></div>
+</section>
+</div>
+
+<div class="proto-cell" id="P1">
+<h2><b>P1 Active (tailnet)</b> - R-P1-15, SEC-05 (code from the create reply, held by the panel only)</h2>
+<section class="card stack" aria-labelledby="p1-h">
+  <h4 class="sec-title" id="p1-h" tabindex="-1">Pair a device</h4>
+  <p class="muted m0 small">On the other device, open this address and enter the code.</p>
+  <div class="url"><code>https://my-laptop.tail1234.ts.net:8443/</code><button class="btn secondary" type="button" data-copy aria-label="Copy tailnet address">Copy</button></div>
+  <div class="code-box" aria-label="Pairing code 7 K 3 M, Q 9 X D">7K3M-Q9XD</div>
+  <div class="inline"><span class="muted">Time left</span> <span class="cd" role="timer" aria-label="Time left">04:41</span></div>
+  <div class="meter" aria-hidden="true"><i class="w94"></i></div>
+  <span class="sr-only" role="status">Pairing code ready. It expires in 5 minutes.</span>
+  <div class="inline"><button class="btn secondary" type="button">New code</button><button class="btn ghost" type="button">Cancel</button></div>
+</section>
+</div>
+
+<div class="proto-cell" id="P1L">
+<h2><b>P1L Active (this computer only)</b> - R-P1-15 loopback path, R-P1-29 (no tailnet code without confirmation)</h2>
+<section class="card stack" aria-labelledby="p1l-h">
+  <h4 class="sec-title" id="p1l-h" tabindex="-1">Pair a device</h4>
+  <span class="label" id="p1l-u">This computer only</span>
+  <div class="url"><code aria-labelledby="p1l-u">http://127.0.0.1:51901/</code><button class="btn ghost" type="button" data-copy aria-label="Copy this-computer address">Copy</button></div>
+  <div class="code-box" aria-label="Pairing code 7 K 3 M, Q 9 X D">7K3M-Q9XD</div>
+  <div class="inline"><span class="muted">Time left</span> <span class="cd" role="timer" aria-label="Time left">04:41</span></div>
+  <p class="muted m0 small">This code works only in a browser on this computer. To pair another device, set up the tailnet address first. A browser paired here must pair again after Ptah quits or remote access stops. <a class="btn link" href="#P1L">Show the setup steps</a></p>
+  <div class="inline"><button class="btn secondary" type="button">New code</button><button class="btn ghost" type="button">Cancel</button></div>
+</section>
+</div>
+
+<div class="proto-cell" id="P1H">
+<h2><b>P1H Code not shown</b> - SEC-05 (push says active, the panel has no plaintext, for example after a window reload)</h2>
+<section class="card stack" aria-labelledby="p1h-h">
+  <h4 class="sec-title" id="p1h-h" tabindex="-1">Pair a device</h4>
+  <div class="alert info"><span class="ic" aria-hidden="true">i</span><div><b>A code is active, but Ptah shows each code only once</b><p>Make a new code, or cancel this one.</p></div></div>
+  <div class="inline"><span class="muted">Time left</span> <span class="cd" role="timer" aria-label="Time left">03:12</span></div>
+  <div class="inline"><button class="btn primary" type="button">New code</button><button class="btn ghost" type="button">Cancel code</button></div>
+</section>
+</div>
+
+<div class="proto-cell" id="P2">
+<h2><b>P2 Under a minute</b> - ptah-countdown urgent; "Less than 1 min left" announced once</h2>
+<section class="card stack" aria-labelledby="p2-h">
+  <h4 class="sec-title" id="p2-h" tabindex="-1">Pair a device</h4>
+  <div class="code-box" aria-label="Pairing code 7 K 3 M, Q 9 X D">7K3M-Q9XD</div>
+  <div class="inline"><span class="muted">Time left</span> <span class="cd urgent" role="timer" aria-label="Time left">00:42</span></div>
+  <div class="meter" aria-hidden="true"><i class="w14"></i></div>
+  <span class="sr-only" role="status">Less than 1 min left</span>
+  <div class="inline"><button class="btn secondary" type="button">New code</button><button class="btn ghost" type="button">Cancel</button></div>
+</section>
+</div>
+
+<div class="proto-cell" id="P3">
+<h2><b>P3 Locked</b> - SEC-06 (code cleared)</h2>
+<section class="card stack" aria-labelledby="p3-h">
+  <h4 class="sec-title" id="p3-h" tabindex="-1">Pair a device</h4>
+  <div class="alert warning" role="status"><span class="ic" aria-hidden="true">!</span><div><b>This code is locked</b><p>Someone entered a wrong code 5 times. Make a new code.</p></div></div>
+  <div class="inline"><button class="btn primary" type="button">New code</button><button class="btn ghost" type="button">Close</button></div>
+</section>
+</div>
+
+<div class="proto-cell" id="P4">
+<h2><b>P4 Expired</b> - R-P1-15 (code cleared)</h2>
+<section class="card stack" aria-labelledby="p4-h">
+  <h4 class="sec-title" id="p4-h" tabindex="-1">Pair a device</h4>
+  <div class="alert info" role="status"><span class="ic" aria-hidden="true">i</span><div><b>The code expired</b><p>Codes last 5 minutes. Make a new one when the other device is ready.</p></div></div>
+  <div class="inline"><button class="btn primary" type="button">New code</button><button class="btn ghost" type="button">Close</button></div>
+</section>
+</div>
+
+<div class="proto-cell" id="P5">
+<h2><b>P5 Paired</b> - R-P1-20 (label from the saved device record, same as the U5 toast)</h2>
+<section class="card stack" aria-labelledby="p5-h">
+  <h4 class="sec-title" id="p5-h" tabindex="-1">Pair a device</h4>
+  <div class="alert success" role="status"><span class="ic" aria-hidden="true">&#10003;</span><div><b>New device paired: Pixel 8</b><p>3 paired, 1 connected now.</p></div></div>
+  <div class="inline"><button class="btn primary" type="button">Pair another device</button><button class="btn ghost" type="button">Done</button></div>
+</section>
+</div>
+
+<div class="proto-cell" id="P6">
+<h2><b>P6 Paused</b> - SEC-06, R-P1-30 (global pause; deadline from the host push; Resume also stays in the Devices row)</h2>
+<section class="card stack" aria-labelledby="p6-h">
+  <h4 class="sec-title" id="p6-h" tabindex="-1">Pair a device</h4>
+  <div class="alert warning" role="alert"><span class="ic" aria-hidden="true">!</span><div><b>Pairing is paused</b><p>Too many wrong codes were entered. Pairing resumes at 14:32. If the wrong codes were yours, you can resume it now.</p></div></div>
+  <div class="inline"><button class="btn primary" type="button">Resume pairing</button><button class="btn ghost" type="button">Close</button></div>
+</section>
+</div>
+
+<div class="proto-cell" id="P7">
+<h2><b>P7 No code</b> - R-P1-15, R-P1-29, R-P1-34 (body from the create error code)</h2>
+<section class="card stack" aria-labelledby="p7-h">
+  <h4 class="sec-title" id="p7-h" tabindex="-1">Pair a device</h4>
+  <div class="alert error" role="alert"><span class="ic" aria-hidden="true">!</span><div><b>No code was made</b><p>Ptah could not confirm that port 8443 serves only Ptah. Check it with <code>tailscale serve status</code>, then try again.</p></div></div>
+  <table class="reasons"><thead><tr><th>Error code</th><th>Body</th></tr></thead><tbody>
+    <tr><td class="mono">not-exclusive</td><td>(shown above)</td></tr>
+    <tr><td class="mono">check-unknown</td><td>Ptah could not read Tailscale's status, so it made no code for the tailnet address. Try again in a minute.</td></tr>
+    <tr><td class="mono">manual-unconfirmed</td><td>Confirm the tailnet address and that it serves only Ptah, then try again.</td></tr>
+    <tr><td class="mono">store-unreadable</td><td>Paired device data cannot be read. See the notice above.</td></tr>
+    <tr><td class="mono">paused</td><td>Shows P6.</td></tr>
+  </tbody></table>
+  <div class="inline"><button class="btn secondary" type="button">Try again</button><button class="btn ghost" type="button">Close</button></div>
+</section>
+</div>
+
+<div class="proto-cell" id="P8">
+<h2><b>P8 Save failed</b> - R-P1-30 (code consumed and cleared before the failure shows)</h2>
+<section class="card stack" aria-labelledby="p8-h">
+  <h4 class="sec-title" id="p8-h" tabindex="-1">Pair a device</h4>
+  <div class="alert error" role="alert"><span class="ic" aria-hidden="true">!</span><div><b>Pairing failed: the device store cannot be written</b><p class="mono">/home/user/.ptah/remote-devices.json</p><p>The other device got no sign-in. Fix the file or its permissions, then make a new code.</p></div></div>
+  <div class="inline"><button class="btn primary" type="button">New code</button><button class="btn ghost" type="button">Close</button></div>
+</section>
+</div>
+
+<div class="proto-cell" id="P10">
+<h2><b>P10 Code canceled by Ptah</b> - R-P1-15, R-P1-34 (disable, trust lost, restart)</h2>
+<section class="card stack" aria-labelledby="p10-h">
+  <h4 class="sec-title" id="p10-h" tabindex="-1">Pair a device</h4>
+  <div class="alert info" role="status"><span class="ic" aria-hidden="true">i</span><div><b>The code was canceled</b><p>Tailnet access stopped, so Ptah canceled the code.</p></div></div>
+</section>
+</div>
+
+<div class="proto-cell" id="P1-320">
+<h2><b>P1 @320</b> - responsive example of P1 (same IDs and copy in the real UI)</h2>
+<section class="card stack narrow" aria-labelledby="p1n-h">
+  <h4 class="sec-title" id="p1n-h" tabindex="-1">Pair a device</h4>
+  <div class="url"><code>https://my-laptop.tail1234.ts.net:8443/</code><button class="btn secondary" type="button" data-copy aria-label="Copy tailnet address">Copy</button></div>
+  <div class="code-box" aria-label="Pairing code 7 K 3 M, Q 9 X D">7K3M-Q9XD</div>
+  <div class="inline"><span class="muted">Time left</span> <span class="cd" role="timer" aria-label="Time left">04:41</span></div>
+  <div class="inline"><button class="btn secondary" type="button">New code</button><button class="btn ghost" type="button">Cancel</button></div>
+</section>
+</div>
+
+</div>
+</body>
+</html>
