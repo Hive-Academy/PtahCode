@@ -1,6 +1,6 @@
 # Implementation Plan - TASK_2026_2455_7c1d (Command Center voice survives navigation)
 
-All paths are relative to the worktree `/home/abdo/projects/PtahCode/.claude-worktrees/voice-persistent`.
+All paths are relative to the worktree `<worktree>`.
 `CC` = `libs/frontend/command-center/src/lib`.
 
 ## Inputs and constraints

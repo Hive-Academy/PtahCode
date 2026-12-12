@@ -4,9 +4,9 @@ The Electron voice indicator now groups microphone status, output mute and Stop 
 
 ## Files written
 
-/home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/chat/src/lib/components/templates/command-center-voice-indicator.component.ts
-/home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/chat/src/lib/components/templates/command-center-voice-indicator.component.spec.ts
-/home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/.ptah/specs/TASK_2026_2455_7c1d/lane2-visual-fix-report.md
+<worktree>/libs/frontend/chat/src/lib/components/templates/command-center-voice-indicator.component.ts
+<worktree>/libs/frontend/chat/src/lib/components/templates/command-center-voice-indicator.component.spec.ts
+<worktree>/.ptah/specs/TASK_2026_2455_7c1d/lane2-visual-fix-report.md
 
 ## Decisions
 

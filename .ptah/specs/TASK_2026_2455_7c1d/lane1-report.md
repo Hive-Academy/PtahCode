@@ -22,28 +22,28 @@ The root voice service owns capture, playback, workspace binding, turn tracking,
 
 ## Files changed
 
-- /home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/chat-state/src/lib/command-center-voice-session.service.ts
-- /home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/chat-state/src/lib/command-center-voice-session.service.spec.ts
-- /home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/chat-state/src/index.ts
-- /home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/command-center/src/lib/components/command-center-page.controller.ts
-- /home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/command-center/src/lib/components/command-center-page.component.ts
-- /home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/command-center/src/lib/voice/command-voice-loop.ts
-- /home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/command-center/src/lib/model/command-center.store.ts
-- /home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/command-center/src/lib/model/session-coordinator.ts
-- /home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/command-center/src/lib/integration/integration-harness.testing.ts
-- /home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/command-center/src/lib/components/command-center-page.controller.spec.ts
-- /home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/command-center/src/lib/components/command-center-page.component.spec.ts
-- /home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/command-center/src/lib/voice/command-voice-loop.spec.ts
-- /home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/command-center/src/lib/model/command-center.store.spec.ts
-- /home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/command-center/src/lib/integration/voice-turn-loop.spec.ts
-- /home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/command-center/src/lib/integration/session-identity-and-lock.spec.ts
-- /home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/command-center/src/lib/integration/failure-and-fallback.spec.ts
-- /home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/command-center/src/lib/integration/delegation-and-status.spec.ts
-- /home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/command-center/src/lib/voice/command-center-voice.service.ts
-- /home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/command-center/src/lib/voice/command-center-voice.service.spec.ts
+- <worktree>/libs/frontend/chat-state/src/lib/command-center-voice-session.service.ts
+- <worktree>/libs/frontend/chat-state/src/lib/command-center-voice-session.service.spec.ts
+- <worktree>/libs/frontend/chat-state/src/index.ts
+- <worktree>/libs/frontend/command-center/src/lib/components/command-center-page.controller.ts
+- <worktree>/libs/frontend/command-center/src/lib/components/command-center-page.component.ts
+- <worktree>/libs/frontend/command-center/src/lib/voice/command-voice-loop.ts
+- <worktree>/libs/frontend/command-center/src/lib/model/command-center.store.ts
+- <worktree>/libs/frontend/command-center/src/lib/model/session-coordinator.ts
+- <worktree>/libs/frontend/command-center/src/lib/integration/integration-harness.testing.ts
+- <worktree>/libs/frontend/command-center/src/lib/components/command-center-page.controller.spec.ts
+- <worktree>/libs/frontend/command-center/src/lib/components/command-center-page.component.spec.ts
+- <worktree>/libs/frontend/command-center/src/lib/voice/command-voice-loop.spec.ts
+- <worktree>/libs/frontend/command-center/src/lib/model/command-center.store.spec.ts
+- <worktree>/libs/frontend/command-center/src/lib/integration/voice-turn-loop.spec.ts
+- <worktree>/libs/frontend/command-center/src/lib/integration/session-identity-and-lock.spec.ts
+- <worktree>/libs/frontend/command-center/src/lib/integration/failure-and-fallback.spec.ts
+- <worktree>/libs/frontend/command-center/src/lib/integration/delegation-and-status.spec.ts
+- <worktree>/libs/frontend/command-center/src/lib/voice/command-center-voice.service.ts
+- <worktree>/libs/frontend/command-center/src/lib/voice/command-center-voice.service.spec.ts
 
-- /home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/command-center/src/lib/components/command-center-projection.source.ts
-- /home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/command-center/src/lib/components/command-center-projection.source.spec.ts
+- <worktree>/libs/frontend/command-center/src/lib/components/command-center-projection.source.ts
+- <worktree>/libs/frontend/command-center/src/lib/components/command-center-projection.source.spec.ts
 
 ## Verification
 

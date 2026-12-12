@@ -11,12 +11,12 @@ Defect 3 remains excluded. No chat, chat-state or projection files changed in th
 
 ## Changed files
 
-- /home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/command-center/src/lib/model/command-center.store.ts
-- /home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/command-center/src/lib/voice/command-voice-loop.ts
-- /home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/command-center/src/lib/voice/command-center-voice.service.ts
-- /home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/command-center/src/lib/components/command-center-page.component.ts
-- /home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/command-center/src/lib/voice/command-center-voice.service.spec.ts
-- /home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/command-center/src/lib/voice/command-voice-loop.spec.ts
+- <worktree>/libs/frontend/command-center/src/lib/model/command-center.store.ts
+- <worktree>/libs/frontend/command-center/src/lib/voice/command-voice-loop.ts
+- <worktree>/libs/frontend/command-center/src/lib/voice/command-center-voice.service.ts
+- <worktree>/libs/frontend/command-center/src/lib/components/command-center-page.component.ts
+- <worktree>/libs/frontend/command-center/src/lib/voice/command-center-voice.service.spec.ts
+- <worktree>/libs/frontend/command-center/src/lib/voice/command-voice-loop.spec.ts
 
 ## Verification
 

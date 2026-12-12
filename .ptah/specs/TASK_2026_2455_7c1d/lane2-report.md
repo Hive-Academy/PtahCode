@@ -6,11 +6,11 @@ The standalone OnPush indicator follows the settled surface and session presence
 
 ## Files written
 
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/chat/src/lib/components/templates/electron-shell.component.ts`
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/chat/src/lib/components/templates/electron-shell.command-center-tab.spec.ts`
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/chat/src/lib/components/templates/command-center-voice-indicator.component.ts`
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/libs/frontend/chat/src/lib/components/templates/command-center-voice-indicator.component.spec.ts`
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-command-center-voice-background-3ffd2b75f2a7/.ptah/specs/TASK_2026_2455_7c1d/lane2-report.md`
+- `<worktree>/libs/frontend/chat/src/lib/components/templates/electron-shell.component.ts`
+- `<worktree>/libs/frontend/chat/src/lib/components/templates/electron-shell.command-center-tab.spec.ts`
+- `<worktree>/libs/frontend/chat/src/lib/components/templates/command-center-voice-indicator.component.ts`
+- `<worktree>/libs/frontend/chat/src/lib/components/templates/command-center-voice-indicator.component.spec.ts`
+- `<worktree>/.ptah/specs/TASK_2026_2455_7c1d/lane2-report.md`
 
 ## Decisions
 
