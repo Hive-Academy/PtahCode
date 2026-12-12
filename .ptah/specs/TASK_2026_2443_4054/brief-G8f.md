@@ -1,0 +1,56 @@
+# Brief G8f — G-VIEW · TASK_2026_2443_4054
+
+Required Skills: angular-developer
+
+## Lane rules
+
+Follow CLAUDE.md. You are a lane; the coordinator owns the worktree. Never commit, push, run `npm run verify` or `nx`. Run only focused checks: `npx jest --config <project>/jest.config.ts --runInBand --coverage=false --runTestsByPath <specs>`, `npx tsc --noEmit --project <tsconfig>`, `npx eslint <files>`. Edit only the files in your write set. Electron first (renderer apps/ptah-extension-webview). Protocol rule: official surfaces only (Codex App Server JSON-RPC, ACP methods the agent advertises, documented CLI flags and env vars); never private endpoints; never read or copy another tool's token files or keyring. Never put a real or raw key in code, logs, fixtures or errors; use sentinel values in tests. Escalate removals and contract changes to the coordinator; do not decide them. End with a report: files changed, checks run with their results, open issues.
+
+## Working directory
+
+`/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109`
+
+Report: return it as your final message; the coordinator stores it as `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/report-G8f.md`.
+
+## Goal
+
+Settings grid: pairs, visibility bypass, counts, filter, hint wiring; scoped consumer projection for the hint.
+
+## Write set (only these)
+
+- modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/providers-settings.component.ts`
+- modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/providers-settings.component.spec.ts`
+- modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-usage.ts`
+- modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-usage.spec.ts`
+
+## Read set
+
+- Every file:line anchor inside the plan rows quoted below. `[1758]` anchors are valid on this branch; prefixes expand per `implementation-plan.md:20-30`. Read only those ranges, not whole files.
+- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/design-spec.md:46-79,180-203`
+- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/decisions.md` rows D-12, D-13, D-14 (four separate providers, one credential each, no fallback, no data migration)
+- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/implementation-plan.md:9-16` (contract table)
+
+## Contract excerpts (quoted from implementation-plan.md, binding)
+
+- implementation-plan.md:144: | F1 grid | `C/providers-settings-state.service.ts:661-736`, `[1758] C/providers-settings-state.service.ts:691-740`, `[1758] P/provider-connection-options.ts:4-15`, `P/providers-settings.component.ts:276-278,324-333,381-456,482-493,870-884,1135-1167`. Bypass the profile-status visibility filter for the pair. Join by `entry.id` for native status, by mapped physical slot for API `hasKey`, hint and unreadable. Emit each descriptor once even absent. `CONNECTION_PAIRS` defaults to `[anthropic, claude-cli]`, `[gemini-api, antigravity-cli]`, then in C-VIEW `[codex-api, openai-codex]`, remaining registry order. `orderConnectionsByPair(list, activeId)` promotes usable active pair and member. Filter per name/id without ghost partners. Exclude setup-only from configured count. | Global active sorting separates partners. Keep loading, list failure/Retry, no matches, legend, wizard, scoped deep links and unrelated providers functional. |
+- implementation-plan.md:147: | Labels and layout | Implement `credentialLabels(providerId)` with §7 names, badges, subtitles, picker, Used By, route, drawer heading/subtitle, auth mode, credential, billing and dashboard title plus safe state/account details. Gemini shows GA, API key, API key · pay-as-you-go. Antigravity shows CLI, CLI sign-in · Antigravity CLI. Use `ptahCardGrid` 27rem with 1/2/3 at 54/81rem, action cluster below provenance under 26rem. Blocked “Main agent · Needs attention · {state label}” full width. | Billing-derived labels drift. Status stays text, one inline action. Keep visible names, accessible status and non-color cues at narrow widths. |
+- implementation-plan.md:148: | D-14 hint | `P/connection-usage.ts:89-122`, `C/providers-settings-state.service.ts:914-944`, `design-spec.md:184-199,398-405`. A1 requires readable stored sibling plus a confirmed effective driver, effective setup/curator/enhancement pin or named assignment on this CLI in displayed scope. Exclude system-only, loading/error/incomplete, removed/unreadable key and no remaining use. `ptah-sibling-key-hint` takes variant card/alert/pointer, providerLabel, targetId, emits `openRequested`. Add `siblingKeyHint` and `siblingHintRequested` to card. | Existence-only hints mislead. Use exact §8.2 third line and compact info alert in CLI Overview and Credentials. Replace old editor with pointer when no alert. “Open Gemini API” only opens its Credentials. No mutation. |
+- implementation-plan.md:150: | Commands and focus | `P/providers-settings.component.ts:1244-1298`, `H/connection-settings-methods.ts:45-77`, `design-spec.md:249,274-289,309-349`. Enter and Save share one trim/nonblank busy guard. Replace starts empty, cancel clears and hides. G removal states Gemini stops and CLI continues. Refresh only affected checks plus dependent views. | Keep failed draft, focus field, show safe alert. Unreadable allows Retry/Replace/Remove. Delete failure retains prior status or reloads. Cancel confirm does nothing. Success clears draft. Announce progress/status, restore check trigger, replacement control or empty field as appropriate. |
+
+## Acceptance criteria
+
+- Parity 93,94: four unique cards incl. zero/one/both/unreadable keys; setup-only excluded from count; filter without ghost partners; deep links kept; grid 27rem, 1/2/3 at 54/81rem. Leave `codexSignInLabels` (C6a).
+- No hidden credential fallback: `antigravity-cli` and `openai-codex` never read or bill a saved API key (D-12).
+- Tests use sentinel keys only; assert the sentinel never appears in errors, logs or non-native outputs.
+- A spec whose expected result inverts for `antigravity-cli` is rewritten (kept positive for the API id), never removed.
+- Template changes keep visible names, text status and focus behavior per design-spec.md §13; the coordinator runs typecheck-templates and the Electron visual review.
+
+## Focused checks (lane)
+
+```bash
+cd /home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109
+npx jest --config libs/frontend/chat/jest.config.ts --runInBand --coverage=false --runTestsByPath libs/frontend/chat/src/lib/settings/providers/providers-settings.component.spec.ts libs/frontend/chat/src/lib/settings/providers/connection-usage.spec.ts
+npx tsc --noEmit --project libs/frontend/chat/tsconfig.lib.json
+npx tsc --noEmit --project libs/frontend/chat/tsconfig.spec.json
+npx eslint libs/frontend/chat/src/lib/settings/providers/providers-settings.component.ts libs/frontend/chat/src/lib/settings/providers/providers-settings.component.spec.ts libs/frontend/chat/src/lib/settings/providers/connection-usage.ts libs/frontend/chat/src/lib/settings/providers/connection-usage.spec.ts
+```

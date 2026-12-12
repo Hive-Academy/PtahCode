@@ -214,7 +214,7 @@ describe('resolveStrategy — live ANTHROPIC_PROVIDERS registry', () => {
       REGISTRY.filter((p) => isProviderSessionProviderId(p.id)).map(
         (p) => p.id,
       ),
-    ).toEqual(['antigravity-cli', 'copilot-cli', 'kimi-cli']);
+    ).toEqual(['antigravity-cli', 'gemini-api', 'copilot-cli', 'kimi-cli']);
   });
 
   it('covers every Claude-SDK provider in the registry (no unrouted entries)', () => {

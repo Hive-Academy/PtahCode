@@ -28,8 +28,13 @@ import {
   getAnthropicProvider,
   getCustomProviderEntries,
   getCustomProviderEntry,
+  getProviderSessionProfile,
+  getPtahCliLaneProvider,
+  isBuiltInProviderId,
   isCustomProviderId,
+  isProviderSessionProviderId,
   isSubscriptionCoveredProvider,
+  providerRuntimeFor,
   setCustomProviderEntries,
   type CustomProviderEntry,
 } from './provider-registry';
@@ -203,6 +208,29 @@ describe('custom provider entries', () => {
   });
 
   describe('id collision with a built-in', () => {
+    it('keeps rejected Gemini API data out of errors, logs and CLI results', () => {
+      const sentinel = 'SENTINEL_GEMINI_KEY';
+      const logs = (['log', 'info', 'warn', 'error', 'debug'] as const).map(
+        (level) => jest.spyOn(console, level).mockImplementation(() => undefined),
+      );
+      try {
+        const result = setCustomProviderEntries([
+          makeEntry({ id: 'gemini-api', name: sentinel }),
+        ]);
+        expect(result.rejected[0].reason).toMatch(/built-in/i);
+        expect(getCustomProviderEntry('gemini-api')).toBeUndefined();
+        const outputs = [
+          result,
+          getPtahCliLaneProvider('gemini-api'),
+          getPtahCliLaneProvider('anthropic-api'),
+          ...logs.map((log) => log.mock.calls),
+        ];
+        expect(JSON.stringify(outputs)).not.toContain(sentinel);
+      } finally {
+        logs.forEach((log) => log.mockRestore());
+      }
+    });
+
     it.each(ANTHROPIC_PROVIDERS.map((p) => p.id))(
       'refuses to let a custom entry shadow the built-in "%s"',
       (builtInId) => {
@@ -384,8 +412,54 @@ describe('custom provider entries', () => {
   });
 });
 
+describe('native connections', () => {
+  it('registers Gemini API once with the existing Antigravity profile', () => {
+    expect(isBuiltInProviderId('gemini-api')).toBe(true);
+    expect(
+      ANTHROPIC_PROVIDERS.filter((p) => p.id === 'gemini-api'),
+    ).toHaveLength(1);
+    expect(getAnthropicProvider('gemini-api')).toMatchObject({
+      name: 'Gemini API',
+      authType: 'apiKey',
+      pricingModel: 'usage',
+      baseUrl: '',
+      requiresProxy: false,
+      providerSession: 'antigravity',
+    });
+    expect(getAnthropicProvider('antigravity-cli')?.authType).toBe('oauth');
+    for (const id of ['antigravity-cli', 'gemini-api']) {
+      expect(isProviderSessionProviderId(id)).toBe(true);
+      expect(getProviderSessionProfile(id)).toBe('antigravity');
+      expect(providerRuntimeFor(id)).toBe('provider-session');
+    }
+  });
+
+  it.each([
+    'gemini-api',
+    'antigravity-cli',
+    'openai-codex',
+    'copilot-cli',
+    'kimi-cli',
+  ])('excludes %s from generic Ptah CLI instances', (id) => {
+    expect(getPtahCliLaneProvider(id)).toBeUndefined();
+  });
+
+  it('preserves direct Claude and the separate Ptah CLI lane', () => {
+    expect(isBuiltInProviderId('anthropic')).toBe(true);
+    expect(isBuiltInProviderId('anthropic-api')).toBe(true);
+    expect(isBuiltInProviderId('claude-api')).toBe(false);
+    expect(getAnthropicProvider('anthropic-api')).toBeUndefined();
+    expect(getPtahCliLaneProvider('anthropic-api')?.id).toBe('anthropic-api');
+    expect(getPtahCliLaneProvider('openrouter')).toBe(
+      getAnthropicProvider('openrouter'),
+    );
+  });
+});
+
 describe('subscription-billed providers', () => {
-  it('flags the two flat-fee providers and nothing else', () => {
+  it('distinguishes flat-fee connections from usage billing', () => {
+    expect(isSubscriptionCoveredProvider('antigravity-cli')).toBe(true);
+    expect(isSubscriptionCoveredProvider('gemini-api')).toBe(false);
     expect(isSubscriptionCoveredProvider('openai-codex')).toBe(true);
     expect(isSubscriptionCoveredProvider('copilot-cli')).toBe(true);
     expect(isSubscriptionCoveredProvider('github-copilot')).toBe(false);

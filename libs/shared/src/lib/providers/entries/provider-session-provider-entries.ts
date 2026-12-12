@@ -31,6 +31,23 @@ export const ANTIGRAVITY_CLI_PROVIDER_ENTRY: AnthropicProvider = {
   providerSession: 'antigravity',
 };
 
+export const GEMINI_API_PROVIDER_ENTRY: AnthropicProvider = {
+  id: 'gemini-api',
+  name: 'Gemini API',
+  baseUrl: '',
+  // Legacy descriptor metadata only. The native runtime owns key injection.
+  authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
+  authType: 'apiKey',
+  requiresProxy: false,
+  keyPrefix: '',
+  helpUrl: 'https://aistudio.google.com/apikey',
+  description: 'Gemini models via Antigravity with a Gemini API key',
+  keyPlaceholder: 'Enter your Gemini API key',
+  maskedKeyDisplay: 'Gemini API (key saved)',
+  pricingModel: 'usage',
+  providerSession: 'antigravity',
+};
+
 /** GitHub Copilot CLI as a native ACP main-chat provider. */
 export const COPILOT_CLI_PROVIDER_ENTRY: AnthropicProvider = {
   id: 'copilot-cli',

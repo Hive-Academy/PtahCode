@@ -44,6 +44,7 @@ import {
 import {
   ANTIGRAVITY_CLI_PROVIDER_ENTRY,
   COPILOT_CLI_PROVIDER_ENTRY,
+  GEMINI_API_PROVIDER_ENTRY,
   KIMI_CLI_PROVIDER_ENTRY,
 } from './entries/provider-session-provider-entries';
 
@@ -252,6 +253,7 @@ export const ANTHROPIC_PROVIDERS = [
   OPENCODE_ZEN_PROVIDER_ENTRY,
   OPENCODE_GO_PROVIDER_ENTRY,
   ANTIGRAVITY_CLI_PROVIDER_ENTRY,
+  GEMINI_API_PROVIDER_ENTRY,
   COPILOT_CLI_PROVIDER_ENTRY,
   KIMI_CLI_PROVIDER_ENTRY,
 ] as const satisfies readonly AnthropicProvider[];
@@ -273,16 +275,18 @@ export type AnthropicProviderId =
   | 'opencode-zen'
   | 'opencode-go'
   | 'antigravity-cli'
+  | 'gemini-api'
   | 'copilot-cli'
   | 'kimi-cli';
 
 /**
- * Provider ids reserved for provider-session entries (one per profile). An id
+ * Provider-session ids can share a profile across credentials. An id
  * is live only once its registry entry exists; until then every lookup below
  * answers "not a provider session".
  */
 export const PROVIDER_SESSION_PROVIDER_IDS = [
   'antigravity-cli',
+  'gemini-api',
   'copilot-cli',
   'grok-cli',
   'kimi-cli',
@@ -693,6 +697,7 @@ export function providerRuntimeFor(providerId: string): SessionRuntimeKind {
 export function getPtahCliLaneProvider(
   id: string,
 ): AnthropicProvider | undefined {
+  if (providerRuntimeFor(id) !== 'claude-sdk') return undefined;
   return id === ANTHROPIC_API_LANE_ENTRY.id
     ? ANTHROPIC_API_LANE_ENTRY
     : getAnthropicProvider(id);

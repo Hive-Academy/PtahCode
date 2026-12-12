@@ -1,0 +1,55 @@
+# Brief G7a — G-COST · TASK_2026_2443_4054
+
+Required Skills: none
+
+## Lane rules
+
+Follow CLAUDE.md. You are a lane; the coordinator owns the worktree. Never commit, push, run `npm run verify` or `nx`. Run only focused checks: `npx jest --config <project>/jest.config.ts --runInBand --coverage=false --runTestsByPath <specs>`, `npx tsc --noEmit --project <tsconfig>`, `npx eslint <files>`. Edit only the files in your write set. Electron first (renderer apps/ptah-extension-webview). Protocol rule: official surfaces only (Codex App Server JSON-RPC, ACP methods the agent advertises, documented CLI flags and env vars); never private endpoints; never read or copy another tool's token files or keyring. Never put a real or raw key in code, logs, fixtures or errors; use sentinel values in tests. Escalate removals and contract changes to the coordinator; do not decide them. End with a report: files changed, checks run with their results, open issues.
+
+## Working directory
+
+`/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109`
+
+Report: return it as your final message; the coordinator stores it as `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/report-G7a.md`.
+
+## Goal
+
+Charge API turns only with the launch-bound owner; CLI keeps covered value.
+
+## Write set (only these)
+
+- modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/provider-session/provider-session-turn-stream.ts`
+- modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/provider-session/provider-session-usage-ledger.ts`
+- modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/provider-session/provider-session-usage-ledger.spec.ts`
+- modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/provider-session/provider-session-usage-capture.ts`
+- modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/provider-session/provider-session-usage-capture.spec.ts`
+- modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/utils/pricing.utils.ts`
+
+## Read set
+
+- Every file:line anchor inside the plan rows quoted below. `[1758]` anchors are valid on this branch; prefixes expand per `implementation-plan.md:20-30`. Read only those ranges, not whole files.
+- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/decisions.md` rows D-12, D-13, D-14 (four separate providers, one credential each, no fallback, no data migration)
+- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/implementation-plan.md:9-16` (contract table)
+
+## Contract excerpts (quoted from implementation-plan.md, binding)
+
+- implementation-plan.md:129: | F8.1 turn pricing | `[1758] G/provider-session/provider-session-turn-stream.ts:257-268,426-432`, `[1758] G/provider-session/provider-session-usage-ledger.ts:52-78,383-405`, `S/utils/pricing.utils.ts:416-443`. Keep model/version, input, output, cache read/write, context and reported-cost provenance. Charge API turns only, retain CLI covered value. Pass resolved `billingMode` and API-only opaque `ownerKey` into `[1758] G/provider-session/provider-session-usage-capture.ts:53-100,117-131` and `[1758] L/lane-completion-outcome.ts:224-248`. Include native role runs through the same contribution path once. | Price-only contributions miss the spend ledger. Missing price yields unpriced usage or a partial lower bound. Missing billing evidence stays unknown. No spend from plan or estimates of unobserved usage. |
+- implementation-plan.md:134: **Tests** — `provider-session-usage-ledger.spec.ts`, `provider-session-usage-capture.spec.ts`, `provider-owner.resolver.spec.ts`, `lane-completion-outcome.spec.ts`, `plan-limit-owner-discovery.service.spec.ts`, `plan-limits-snapshot.service.spec.ts`, `lane-spend-ledger.service.spec.ts`, `antigravity-transcript.collector.spec.ts` and `session-stats-repository.spec.ts`. Compare priced chat, role and lane with reopens, revisions, replacement mid-turn, cache tokens, unknown and missing prices. One charge per actual API turn, zero for covered value.
+
+## Acceptance criteria
+
+- Parity 112,113: one charge per actual API turn, zero for covered value; missing price = unpriced.
+- No hidden credential fallback: `antigravity-cli` and `openai-codex` never read or bill a saved API key (D-12).
+- Tests use sentinel keys only; assert the sentinel never appears in errors, logs or non-native outputs.
+- A spec whose expected result inverts for `antigravity-cli` is rewritten (kept positive for the API id), never removed.
+
+## Focused checks (lane)
+
+```bash
+cd /home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109
+npx jest --config libs/backend/agent-sdk/jest.config.ts --runInBand --coverage=false --runTestsByPath libs/backend/agent-sdk/src/lib/provider-session/provider-session-usage-ledger.spec.ts libs/backend/agent-sdk/src/lib/provider-session/provider-session-usage-capture.spec.ts
+npx tsc --noEmit --project libs/backend/agent-sdk/tsconfig.lib.json
+npx tsc --noEmit --project libs/backend/agent-sdk/tsconfig.spec.json
+npx tsc --noEmit --project libs/shared/tsconfig.lib.json
+npx eslint libs/backend/agent-sdk/src/lib/provider-session/provider-session-turn-stream.ts libs/backend/agent-sdk/src/lib/provider-session/provider-session-usage-ledger.ts libs/backend/agent-sdk/src/lib/provider-session/provider-session-usage-ledger.spec.ts libs/backend/agent-sdk/src/lib/provider-session/provider-session-usage-capture.ts libs/backend/agent-sdk/src/lib/provider-session/provider-session-usage-capture.spec.ts libs/shared/src/lib/utils/pricing.utils.ts
+```
