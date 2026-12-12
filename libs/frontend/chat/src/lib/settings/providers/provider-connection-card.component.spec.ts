@@ -695,6 +695,49 @@ describe('ProviderConnectionCardComponent', () => {
     });
   });
 
+  describe('narrow and blocked layout (plan :147, design §4.2)', () => {
+    it('gives a blocked partner the full-width line in place of the inline status', () => {
+      const fixture = createComponent({
+        ...Z_AI,
+        status: 'unreachable',
+        isActive: true,
+      });
+      const status = query(fixture, 'status-copy') as HTMLElement;
+      const line = status.closest('.connection-blocked') as HTMLElement;
+      expect(line.textContent).toContain('Main agent · Needs attention ·');
+      expect(status.textContent?.trim()).toBe('Unreachable');
+      expect(status.closest('.connection-cluster')).toBeNull();
+      expect(
+        fixture.nativeElement.querySelectorAll('[data-testid="status-badge"]'),
+      ).toHaveLength(1);
+    });
+
+    it('keeps the unreadable-key text and Retry on a blocked partner', () => {
+      const fixture = createComponent({
+        ...Z_AI,
+        isActive: true,
+        keyUnreadable: true,
+      });
+      expect(
+        query(fixture, 'card-key-unreadable')?.closest('.connection-blocked'),
+      ).not.toBeNull();
+      expect(query(fixture, 'card-key-unreadable-retry')).not.toBeNull();
+    });
+
+    it('moves the action cluster below the provenance line under 26rem (container query)', () => {
+      const source = readFileSync(
+        join(__dirname, 'provider-connection-card.component.ts'),
+        'utf8',
+      );
+      const styles = source.split('styles: `')[1].split('`,')[0];
+      expect(styles).toContain('container-type: inline-size');
+      const narrow = styles.split('@container (max-width: 25.999rem)')[1];
+      expect(narrow).toMatch(
+        /\.connection-face > \.connection-cluster \{[^}]*grid-row: 3;/,
+      );
+    });
+  });
+
   describe('scope badge (D16)', () => {
     it('shows an overridden scope as a badge and forwards its popover actions', () => {
       const fixture = createComponent({

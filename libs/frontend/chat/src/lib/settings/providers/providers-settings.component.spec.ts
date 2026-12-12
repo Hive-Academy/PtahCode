@@ -194,6 +194,12 @@ class StateStub {
     }>
   >(unloaded());
   readonly cliTest = signal(unloaded());
+  /** The stored Setup pin, read by the D-14 hint. */
+  readonly setupModel = signal<
+    ProvidersSettingsSection<{
+      committed: { provider: string; model: string } | null;
+    }>
+  >(ready({ committed: null }));
   readonly refreshConnectionSetup = jest.fn(async () => undefined);
   readonly testCliConnection = jest.fn(async () => undefined);
   readonly saveCursorCredential = jest.fn(async () => undefined);
@@ -1647,6 +1653,252 @@ describe('ProvidersSettingsComponent', () => {
     expect(consumed).toHaveBeenCalledTimes(2);
   });
 
+  describe('connection pairs and the saved-key hint (G8f)', () => {
+    const KEY_HINT = 'SENTINEL-hint';
+    const geminiApi = (
+      patch: Partial<ProvidersConnection> = {},
+    ): ProvidersConnection => ({
+      ...connection('gemini-api'),
+      name: 'Gemini API',
+      runtimeInstalled: true,
+      keyHint: KEY_HINT,
+      ...patch,
+    });
+    const antigravity = (
+      patch: Partial<ProvidersConnection> = {},
+    ): ProvidersConnection => ({
+      ...connection('antigravity-cli'),
+      name: 'Antigravity',
+      authMode: 'cli',
+      hasKey: false,
+      ...patch,
+    });
+    const pair = (
+      apiPatch: Partial<ProvidersConnection> = {},
+    ): ProvidersConnection[] => [
+      connection('first'),
+      antigravity(),
+      geminiApi(apiPatch),
+    ];
+    const setupOnly = { configured: false, hasKey: false };
+    const claude = (id: string, patch: Partial<ProvidersConnection> = {}) => ({
+      ...connection(id),
+      ...patch,
+    });
+    const card = (id: string) =>
+      document.querySelector<HTMLElement>(
+        `ptah-provider-connection-card[data-connection-id="${id}"]`,
+      );
+    const cardIds = () =>
+      Array.from(
+        document.querySelectorAll('ptah-provider-connection-card'),
+      ).map((node) => node.getAttribute('data-connection-id'));
+    const count = () =>
+      element
+        .querySelector('[data-testid="connections-count"]')
+        ?.textContent?.trim();
+    const hintLink = () =>
+      card('antigravity-cli')?.querySelector<HTMLButtonElement>(
+        'ptah-sibling-key-hint button',
+      ) ?? null;
+    const useAntigravity = () => {
+      state.activeProviderId.set('antigravity-cli');
+      state.route.set(
+        ready({
+          ...route,
+          driverProviderId: 'antigravity-cli',
+          providers: [
+            { id: 'antigravity-cli', type: 'cli', status: 'connected' },
+          ],
+        }),
+      );
+    };
+
+    it.each<
+      [string, Partial<ProvidersConnection>, Partial<ProvidersConnection>, string]
+    >([
+      ['no key', setupOnly, setupOnly, '1 configured'],
+      ['one key', {}, setupOnly, '2 configured'],
+      ['both keys', {}, {}, '3 configured'],
+      [
+        'an unreadable key',
+        { hasKey: false, keyUnreadable: true },
+        setupOnly,
+        '2 configured',
+      ],
+    ])(
+      'renders four unique pair cards with %s and counts no setup-only card',
+      async (
+        _label,
+        geminiPatch: Partial<ProvidersConnection>,
+        anthropicPatch: Partial<ProvidersConnection>,
+        expected,
+      ) => {
+        state.connections.set(
+          ready([
+            antigravity(),
+            claude('claude-cli', setupOnly),
+            claude('anthropic', anthropicPatch),
+            geminiApi(geminiPatch),
+            claude('anthropic', anthropicPatch),
+          ]),
+        );
+        state.activeProviderId.set(null);
+        await render();
+        expect(cardIds()).toEqual([
+          'anthropic',
+          'claude-cli',
+          'gemini-api',
+          'antigravity-cli',
+        ]);
+        expect(count()).toBe(expected);
+      },
+    );
+
+    it('the active card leads its pair to the top', async () => {
+      useAntigravity();
+      state.connections.set(ready(pair()));
+      await render();
+      expect(cardIds()).toEqual(['antigravity-cli', 'gemini-api', 'first']);
+    });
+
+    it('the filter shows one card of a pair without a ghost partner', async () => {
+      state.connections.set(ready(pair()));
+      await render();
+      const input = document.querySelector<HTMLInputElement>(
+        '[data-testid="connections-filter"]',
+      ) as HTMLInputElement;
+      input.value = 'antigravity';
+      input.dispatchEvent(new Event('input'));
+      await render();
+      expect(cardIds()).toEqual(['antigravity-cli']);
+    });
+
+    it('words both Gemini cards from the connection id, with the masked key hint on the API card only', async () => {
+      state.connections.set(ready(pair()));
+      await render();
+      expect(card('gemini-api')?.textContent).toContain(
+        `API key ${KEY_HINT}`,
+      );
+      expect(card('gemini-api')?.textContent).toContain('API key');
+      expect(card('antigravity-cli')?.textContent).toContain(
+        'CLI sign-in · Antigravity CLI',
+      );
+      expect(card('antigravity-cli')?.textContent).not.toContain(KEY_HINT);
+    });
+
+    it('"Check again" on the Gemini API card re-reads the connections and starts no external sign-in', async () => {
+      state.connections.set(ready(pair({ runtimeInstalled: false })));
+      await render();
+      card('gemini-api')
+        ?.querySelector<HTMLButtonElement>('[data-testid="btn-check-again"]')
+        ?.click();
+      expect(state.refreshConnections).toHaveBeenCalledTimes(1);
+      expect(state.performExternalAuth).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['the main agent', () => useAntigravity()],
+      [
+        'the Setup pin',
+        () =>
+          state.setupModel.set(
+            ready({
+              committed: { provider: 'antigravity-cli', model: 'm' },
+            }),
+          ),
+      ],
+      [
+        'a memory curator pin',
+        () =>
+          state.memory.set(ready({ curatorProvider: 'antigravity-cli' })),
+      ],
+    ])('shows the saved-key hint when %s uses Antigravity', async (_l, use) => {
+      state.route.set(ready(route));
+      use();
+      state.connections.set(ready(pair()));
+      await render();
+      expect(hintLink()?.textContent).toContain('Open Gemini API');
+    });
+
+    it.each<[string, () => void, Partial<ProvidersConnection>]>([
+      ['nothing uses Antigravity', () => undefined, {}],
+      ['no key is saved', () => useAntigravity(), setupOnly],
+      [
+        'the key is unreadable',
+        () => useAntigravity(),
+        { keyUnreadable: true },
+      ],
+      [
+        'Used By is loading',
+        () => {
+          useAntigravity();
+          state.memory.set(unloaded());
+        },
+        {},
+      ],
+      [
+        'the Setup pin is loading',
+        () => {
+          useAntigravity();
+          state.setupModel.set(unloaded());
+        },
+        {},
+      ],
+    ])('shows no hint when %s', async (_label, use, apiPatch: Partial<ProvidersConnection>) => {
+      state.route.set(ready(route));
+      use();
+      state.connections.set(ready(pair(apiPatch)));
+      await render();
+      expect(card('antigravity-cli')).not.toBeNull();
+      expect(hintLink()).toBeNull();
+    });
+
+    it('the hint opens the Gemini API drawer on Credentials without any write', async () => {
+      useAntigravity();
+      state.connections.set(ready(pair()));
+      await render();
+      hintLink()?.click();
+      await render();
+      const page = fixture.componentInstance as unknown as {
+        drawerConnection(): ProvidersConnection | null;
+        drawerTab(): string;
+      };
+      expect(page.drawerConnection()?.id).toBe('gemini-api');
+      expect(page.drawerTab()).toBe('credentials');
+      expect(state.connectProvider).not.toHaveBeenCalled();
+      expect(state.activateConnection).not.toHaveBeenCalled();
+    });
+
+    it("binds the hint to the drawer, and its link switches connection but keeps the opener's focus target", async () => {
+      useAntigravity();
+      state.connections.set(ready(pair()));
+      await render();
+      const opener = card('antigravity-cli')?.querySelector<HTMLButtonElement>(
+        '[data-testid="provider-card-details-trigger"]',
+      ) as HTMLButtonElement;
+      opener.focus();
+      opener.click();
+      await render();
+      const open = () =>
+        fixture.debugElement.query(
+          By.directive(ConnectionDetailDrawerComponent),
+        ).componentInstance as ConnectionDetailDrawerComponent;
+      expect(open().siblingKeyHint()).toEqual({
+        providerLabel: 'Gemini API',
+        targetId: 'gemini-api',
+      });
+      open().openSiblingRequested.emit('gemini-api');
+      await render();
+      expect(open().connection()?.id).toBe('gemini-api');
+      expect(open().siblingKeyHint()).toBeNull();
+      // The Gemini API connection is removed: focus returns to the card that opened the drawer.
+      state.connections.set(ready([connection('first'), antigravity()]));
+      await render();
+      expect(document.activeElement).toBe(opener);
+    });
+  });
+
   it('keeps only configured, usable connections in the Settings list', () => {
     const usable = connection('z-ai');
     expect(settingsProviderConnections([usable])).toEqual([usable]);
@@ -2685,10 +2937,10 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
       expect(drawerAccountsAvailable()).toBe(true);
     });
 
-    it('leaves the Claude card off the page when accounts are unavailable', async () => {
+    it('keeps the Claude card on the page when accounts are unavailable, as the pair partner (design §4.1)', async () => {
       await setup(false, claudeMissing);
       expect(card('first')).not.toBeNull();
-      expect(card('claude-cli')).toBeNull();
+      expect(card('claude-cli')).not.toBeNull();
     });
   });
 });

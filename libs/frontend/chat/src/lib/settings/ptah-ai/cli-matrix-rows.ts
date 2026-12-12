@@ -1,3 +1,4 @@
+import { credentialLabels } from '@ptah-extension/core';
 import type {
   ProvidersCliModels,
   ProvidersCliTest,
@@ -5,6 +6,7 @@ import type {
 } from '@ptah-extension/core';
 import {
   SYSTEM_CLI_TYPES,
+  type GeminiConnectionId,
   cliVersionLabel,
   isCliProcessDump,
   type PtahCliReasoningEffort,
@@ -220,6 +222,19 @@ interface SystemCliSpec {
  */
 type SystemCliSpecKey = SystemCliType | 'claude';
 
+/** One detected executable. Only an explicit spawn can opt into key billing. */
+function agyChoice(nativeConnectionId: GeminiConnectionId) {
+  return {
+    label: credentialLabels(nativeConnectionId)?.pickerOption ?? 'Payer unavailable',
+    args: { cli: 'antigravity', nativeConnectionId },
+  } as const;
+}
+
+export const AGY_SPAWN_CHOICES = [
+  agyChoice('antigravity-cli'),
+  agyChoice('gemini-api'),
+] as const;
+
 const SYSTEM_CLIS: Readonly<Record<SystemCliSpecKey, SystemCliSpec>> = {
   claude: {
     name: 'Claude',
@@ -248,7 +263,7 @@ const SYSTEM_CLIS: Readonly<Record<SystemCliSpecKey, SystemCliSpec>> = {
   },
   antigravity: {
     name: 'Antigravity',
-    provider: 'Google Antigravity',
+    provider: AGY_SPAWN_CHOICES[0].label,
     modelKey: 'antigravityModel',
     effortKey: 'antigravityReasoningEffort',
   },

@@ -138,3 +138,21 @@ export function connectionUsage(
       sources.systemClis !== null,
   };
 }
+
+/**
+ * The consumers the D-14 hint reads for one connection: its Used By entries plus the effective Setup pin,
+ * which is not a "Used by" consumer of the card or the drawer. `null` while either source is incomplete.
+ *
+ * @param setupProvider the stored Setup pin (`''` = none); `null` while it loads or after it failed.
+ */
+export function siblingHintConsumers(
+  usage: ConnectionUsage,
+  connectionId: string,
+  setupProvider: string | null,
+): readonly Pick<UsedBy, 'kind'>[] | null {
+  if (!usage.complete || setupProvider === null) return null;
+  const users = usage.byProvider[connectionId] ?? [];
+  return setupProvider.trim() === connectionId
+    ? [...users, { kind: 'background-role' }]
+    : users;
+}

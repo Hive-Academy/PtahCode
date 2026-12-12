@@ -27,6 +27,7 @@ import type {
   AgentActionNotice,
   AgentMonitorActionNoticePayload,
   AgentProcessInfo,
+  GeminiConnectionId,
   AgentOutputDelta,
   AgentStatus,
   CliType,
@@ -56,6 +57,7 @@ import type {
 } from '@ptah-extension/shared';
 import {
   isLiveAgentStatus,
+  isGeminiConnectionId,
   calculateMessageCost,
   computeSubagentCacheState,
   findModelPricing,
@@ -170,6 +172,17 @@ function mergedLaneAccount(
   return carriesBinding || known === undefined
     ? laneAccountProfileId(src)
     : known;
+}
+
+/** Only sparse updates to the same run can retain a prior binding. */
+function laneConnection(
+  source: Pick<AgentProcessInfo, 'cli' | 'nativeConnectionId'>,
+  known?: GeminiConnectionId,
+): GeminiConnectionId | undefined {
+  if (source.cli !== 'antigravity') return undefined;
+  const id = source.nativeConnectionId;
+  if (id === undefined) return known;
+  return isGeminiConnectionId(id) ? id : undefined;
 }
 
 /** Maximum finished agents retained in the store.
@@ -550,6 +563,8 @@ export function reopenedTurnStart(
 
 export interface MonitoredAgent {
   readonly agentId: string;
+  /** Host-reported run binding. Older hosts and history may omit it. */
+  readonly nativeConnectionId?: GeminiConnectionId;
   /** Latest lifecycle turn for a same-id CLI continuation. */
   turnSeq?: number;
   readonly cli: CliType;
@@ -1900,6 +1915,7 @@ export class AgentMonitorStore implements OnDestroy {
               ? info.modelScope
               : existing.modelScope,
           accountProfileId: mergedLaneAccount(info, existing.accountProfileId),
+          nativeConnectionId: laneConnection(info, existing.nativeConnectionId),
         };
         const next = [...list];
         next[existingIndex] = reopened;
@@ -1957,6 +1973,7 @@ export class AgentMonitorStore implements OnDestroy {
           quotaOwner: info.quotaOwner,
           modelScope: info.modelScope ?? null,
           accountProfileId: laneAccountProfileId(info),
+          nativeConnectionId: laneConnection(info),
           ...CLI_LANE_CACHE_FIELDS,
         };
         return insertAgentSorted(
@@ -2004,6 +2021,7 @@ export class AgentMonitorStore implements OnDestroy {
         quotaOwner: info.quotaOwner,
         modelScope: info.modelScope ?? null,
         accountProfileId: laneAccountProfileId(info),
+        nativeConnectionId: laneConnection(info),
         ...CLI_LANE_CACHE_FIELDS,
       };
       return insertAgentSorted(list, fresh);
@@ -2260,6 +2278,7 @@ export class AgentMonitorStore implements OnDestroy {
         modelScope:
           info.modelScope !== undefined ? info.modelScope : agent.modelScope,
         accountProfileId: mergedLaneAccount(info, agent.accountProfileId),
+        nativeConnectionId: laneConnection(info, agent.nativeConnectionId),
       };
       return this.evictOldCompletedAgents(next);
     });
@@ -2608,6 +2627,7 @@ export class AgentMonitorStore implements OnDestroy {
           quotaOwner: ref.quotaOwner,
           modelScope: ref.modelScope ?? null,
           accountProfileId: laneAccountProfileId(ref),
+          nativeConnectionId: laneConnection(ref),
           restored: true,
           ...CLI_LANE_CACHE_FIELDS,
           ...live,

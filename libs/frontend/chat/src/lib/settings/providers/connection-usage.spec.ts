@@ -1,5 +1,6 @@
 import {
   connectionUsage,
+  siblingHintConsumers,
   type ConnectionUsageSources,
 } from './connection-usage';
 
@@ -75,5 +76,28 @@ describe('connection usage', () => {
     const result = connectionUsage(malformed);
     expect(result.complete).toBe(false);
     expect(result.byProvider['openai-codex'].map(entry => entry.id)).toEqual(['codex-cli']);
+  });
+});
+
+describe('sibling hint consumers', () => {
+  const usage = connectionUsage(loaded);
+
+  it('adds the Setup pin for its own connection only, without changing Used By', () => {
+    expect(
+      siblingHintConsumers(usage, 'antigravity-cli', ' antigravity-cli '),
+    ).toEqual([{ kind: 'background-role' }]);
+    expect(siblingHintConsumers(usage, 'antigravity-cli', 'z-ai')).toEqual([]);
+    expect(usage.byProvider['antigravity-cli']).toBeUndefined();
+  });
+
+  it('is unknown while Used By or the Setup pin is not loaded', () => {
+    expect(siblingHintConsumers(usage, 'antigravity-cli', null)).toBeNull();
+    expect(
+      siblingHintConsumers(
+        connectionUsage({ ...loaded, cliAgents: null }),
+        'antigravity-cli',
+        'antigravity-cli',
+      ),
+    ).toBeNull();
   });
 });

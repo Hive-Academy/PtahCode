@@ -160,6 +160,21 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
       text-overflow: clip;
       -webkit-line-clamp: unset;
     }
+    :host {
+      container-type: inline-size;
+    }
+    /* Narrow card (the row-split width): status, action and badge move under the provenance line. */
+    @container (max-width: 25.999rem) {
+      .connection-face [data-testid='provider-name'] {
+        grid-column: 2 / -1;
+      }
+      .connection-face > .connection-cluster {
+        grid-column: 2 / -1;
+        grid-row: 3;
+        flex-wrap: wrap;
+        justify-content: flex-start;
+      }
+    }
   `,
   template: `
     <ptah-surface-card
@@ -242,21 +257,12 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
         <div
           class="connection-cluster flex min-w-0 flex-nowrap items-center justify-end gap-ptah-inline text-xs"
         >
-          @if (!nativeState()?.blockedMain) {
+          @if (!isBlockedMain()) {
             <span
               class="flex min-w-0 items-center gap-ptah-inline font-medium text-base-content"
               data-testid="status-badge"
             >
-              @if (isBlockedMain()) {
-                <lucide-angular
-                  [img]="AlertTriangleIcon"
-                  class="h-3.5 w-3.5"
-                  aria-hidden="true"
-                />
-                <span data-testid="blocked-main-badge"
-                  >Main agent · Needs attention ·</span
-                >
-              } @else if (showWarningIcon()) {
+              @if (showWarningIcon()) {
                 <lucide-angular
                   [img]="AlertTriangleIcon"
                   class="h-3.5 w-3.5 shrink-0"
@@ -327,10 +333,10 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
             >
           }
         </div>
-        <!-- A blocked native main route has its own full-width line (design §4.2). -->
-        @if (nativeState()?.blockedMain) {
+        <!-- A blocked main route, or blocked partner, has its own full-width line (design §4.2). -->
+        @if (isBlockedMain()) {
           <p
-            class="connection-blocked flex items-start gap-ptah-inline text-xs font-medium text-base-content"
+            class="connection-blocked flex flex-wrap items-center gap-ptah-inline text-xs font-medium text-base-content"
             data-testid="status-badge"
           >
             <lucide-angular
@@ -338,7 +344,21 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
               class="h-3.5 w-3.5 shrink-0 text-state-need"
               aria-hidden="true"
             />
-            <span data-testid="status-copy">{{ shownStatusText() }}</span>
+            @if (nativeState()) {
+              <!-- The native status text already carries the "Main agent" prefix. -->
+              <span data-testid="status-copy">{{ shownStatusText() }}</span>
+            } @else {
+              <span data-testid="blocked-main-badge"
+                >Main agent · Needs attention ·</span
+              >
+              @if (unreadable()) {
+                <span data-testid="card-key-unreadable">{{
+                  keyUnreadableText
+                }}</span>
+              } @else {
+                <span data-testid="status-copy">{{ shownStatusText() }}</span>
+              }
+            }
           </p>
         }
         <!-- DOM order is the keyboard order: action, hint link, then the scope row (design §13). -->

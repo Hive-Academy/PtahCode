@@ -1056,7 +1056,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:145,149
 
-## Batch G8f: G-VIEW — PENDING
+## Batch G8f: G-VIEW — COMPLETE
 
 - Goal: Settings grid: pairs, visibility bypass, counts, filter, hint wiring; scoped consumer projection for the hint.
 - Shape: logic
@@ -1082,7 +1082,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Gemini | Phase review: code-logic + visual
 - Brief: `brief-G8f.md` | Required Skills: angular-developer
 
-### Task G8f.1 — PENDING
+### Task G8f.1 — COMPLETE
 
 - Plan reference: implementation-plan.md:144,147,148,150
 
@@ -1161,7 +1161,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:163,164
 
-## Batch G9c: G-USE — PENDING
+## Batch G9c: G-USE — COMPLETE
 
 - Goal: Lane matrix offers an explicit Gemini lane; run headers show the bound payer.
 - Shape: logic
@@ -1173,6 +1173,8 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/ptah-ai/cli-lane-default-cell.component.ts`
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/components/molecules/execution-header/execution-header.component.ts`
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/components/molecules/agent-card/agent-card-header.component.ts`
+  - modify (D-54): `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat-streaming/src/lib/agent-monitor.store.ts`
+  - modify (D-54): `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat-streaming/src/lib/agent-monitor.store.spec.ts`
 - Read set: plan rows :165 and their anchors
 - Contract excerpts: quoted in `brief-G9c.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/chat` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/chat` ; `npm run verify -- -t typecheck-templates -p ptah-extension-webview`
@@ -1186,7 +1188,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Gemini | Phase review: code-logic + visual
 - Brief: `brief-G9c.md` | Required Skills: angular-developer
 
-### Task G9c.1 — PENDING
+### Task G9c.1 — COMPLETE
 
 - Plan reference: implementation-plan.md:165
 
@@ -1249,7 +1251,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:166
 
-## Batch G9f: G-USE — PENDING
+## Batch G9f: G-USE — COMPLETE
 
 - Goal: Plan-limits store and settings state select once per connection and owner.
 - Shape: logic
@@ -1272,7 +1274,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Gemini | Phase review: code-logic
 - Brief: `brief-G9f.md` | Required Skills: angular-developer
 
-### Task G9f.1 — PENDING
+### Task G9f.1 — COMPLETE
 
 - Plan reference: implementation-plan.md:166,168
 

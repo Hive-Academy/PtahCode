@@ -18,6 +18,8 @@ import {
 } from '@angular/core';
 import {
   ClaudeAmbientStatusService,
+  credentialLabels,
+  injectWallClock,
   ProviderAccountsStateService,
   ProvidersSettingsStateService,
   VSCodeService,
@@ -38,11 +40,16 @@ import {
   type MainAgentScopeField,
 } from './main-agent-scope-badges.component';
 import { settingsProviderConnections } from './provider-connection-options';
+import { orderConnectionsByPair } from './connection-pairs';
 import { ProviderConnectionCardComponent } from './provider-connection-card.component';
 import {
   applyRecordedCheck,
   resolveConnectionState,
+  resolveGeminiApiCardState,
+  siblingKeyHint,
+  type NativeCardState,
   type ProviderConnectionCardStatus,
+  type SiblingKeyHint,
 } from './provider-connection-card.state';
 import {
   ProviderSetupWizardComponent,
@@ -58,6 +65,7 @@ import {
 import { connectedAccountCount } from './accounts/account-presentation';
 import {
   connectionKind,
+  geminiApiCardInput,
   type ConnectionDrawerTabId,
 } from './connection-drawer/connection-kind';
 import type { OverviewConnectionStatus } from './connection-drawer/overview-tab.component';
@@ -67,7 +75,7 @@ import type {
   CredentialsExternalAuth,
 } from './connection-drawer/credentials-tab.component';
 import { runDrawerWrite } from './connection-drawer/drawer-write';
-import { connectionUsage } from './connection-usage';
+import { connectionUsage, siblingHintConsumers } from './connection-usage';
 import { SettingsBusyDisabledDirective } from '../feedback/busy-disabled.directive';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
 import { commitToast } from '../feedback/settings-commit-toast';
@@ -276,7 +284,7 @@ const CONTROL =
                 </h2>
                 @if (state.connections().status === 'ready') {
                   <span ptahBadge data-testid="connections-count"
-                    >{{ connections().length }} configured</span
+                    >{{ configuredCount() }} configured</span
                   >
                   <ptah-native-popover
                     [isOpen]="catalogHintOpen()"
@@ -456,15 +464,31 @@ const CONTROL =
             <div ptahCardGrid variant="wide" data-testid="connections-grid">
               @for (connection of shownConnections(); track connection.id) {
                 @let signIn = codexSignInLabels(connection.id, connection.signInMode);
+                @let labels = pairLabels(connection.id);
                 <ptah-provider-connection-card
                   [attr.data-connection-id]="connection.id"
                   [providerId]="connection.id"
-                  [providerName]="connection.name"
+                  [providerName]="labels?.name ?? connection.name"
                   [authModality]="connection.authMode"
                   [sourceLabel]="
-                    signIn?.label ?? (connection.hasKey ? 'Key stored locally' : null)
+                    labels?.cardSubtitle ??
+                    signIn?.label ??
+                    (connection.hasKey ? 'Key stored locally' : null)
                   "
-                  [authModalityText]="signIn?.badge ?? (connection.custom ? 'Custom' : null)"
+                  [authModalityText]="
+                    labels?.badge ??
+                    signIn?.badge ??
+                    (connection.custom ? 'Custom' : null)
+                  "
+                  [nativeState]="
+                    connection.id === 'gemini-api' ? geminiApiState() : null
+                  "
+                  [siblingKeyHint]="
+                    connection.id === 'antigravity-cli'
+                      ? antigravityKeyHint()
+                      : null
+                  "
+                  (siblingHintRequested)="openDrawer($event, 'credentials')"
                   [status]="connectionStatus(connection)"
                   [isActive]="activeId() === connection.id"
                   [positiveProbeEvidence]="hasProbeEvidence(connection.id)"
@@ -488,9 +512,7 @@ const CONTROL =
                   (replaceKeyRequested)="openWizard(connection.id)"
                   (signInRequested)="externalAction(connection.id, 'sign-in')"
                   (retryRequested)="checkFromCard(connection.id)"
-                  (checkAgainRequested)="
-                    externalAction(connection.id, 'cli-check')
-                  "
+                  (checkAgainRequested)="checkAgain(connection.id)"
                   (checkConnectionRequested)="checkFromCard(connection.id)"
                 />
               }
@@ -558,6 +580,10 @@ const CONTROL =
               drawerExternalAction(connection.id, $event)
             "
             (keyRetryRequested)="state.refreshConnections()"
+            [siblingKeyHint]="
+              connection.id === 'antigravity-cli' ? antigravityKeyHint() : null
+            "
+            (openSiblingRequested)="openSibling($event)"
           />
         </div>
       }
@@ -872,19 +898,25 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
   });
   protected readonly connections = computed(() => {
     const selected = this.state.route().data?.driverProviderId;
-    return settingsProviderConnections(
-      this.state.connections().data ?? [],
-      (entry) =>
-        entry.id === selected ||
-        entry.id === 'copilot-cli' ||
-        (this.accountsAvailable && this.isClaudeCli(entry)),
-    )
-      .sort(
-        (left, right) =>
-          Number(right.id === this.activeId()) -
-          Number(left.id === this.activeId()),
-      );
+    return orderConnectionsByPair(
+      settingsProviderConnections(
+        this.state.connections().data ?? [],
+        (entry) =>
+          entry.id === selected ||
+          entry.id === 'copilot-cli' ||
+          (this.accountsAvailable && this.isClaudeCli(entry)),
+        { includePairs: true },
+      ),
+      this.activeId(),
+    );
   });
+  /** A card that only offers setup is shown, but it is not a configured connection (design §4.1). */
+  protected readonly configuredCount = computed(
+    () =>
+      this.connections().filter(
+        (entry) => entry.configured || entry.keyUnreadable,
+      ).length,
+  );
   protected readonly connectedProviderIds = computed(() => {
     if (this.state.connections().status !== 'ready') return new Set<string>();
     return new Set(
@@ -1026,6 +1058,57 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
     );
   });
   protected readonly noLabels: readonly string[] = [];
+  /** Design §7 wording of the Gemini pair's cards; `null` keeps the card's own wording. */
+  protected pairLabels(id: string) {
+    return id === 'gemini-api' || id === 'antigravity-cli'
+      ? credentialLabels(id)
+      : null;
+  }
+  /** Ages the Gemini API card's last-check text. */
+  private readonly now = injectWallClock('coarse', () =>
+    this.connections().some((entry) => entry.id === 'gemini-api'),
+  );
+  /** The same mapping the drawer Overview uses (`geminiApiCardInput`), so both agree. */
+  protected readonly geminiApiState = computed<NativeCardState | null>(() => {
+    const current = this.connections().find(
+      (entry) => entry.id === 'gemini-api',
+    );
+    if (!current) return null;
+    const usage = this.usage();
+    return resolveGeminiApiCardState(
+      geminiApiCardInput(current, {
+        statusReadFailed: this.state.connections().status === 'error',
+        lastCheck: this.lastCheckOf(current.id),
+        checking:
+          this.state.route().status === 'loading' ||
+          this.drawerCheckRunning(current.id),
+        isDriver: this.knownDriverId() === current.id,
+        usedByCount:
+          usage.complete && !this.usageError()
+            ? (usage.byProvider[current.id]?.length ?? 0)
+            : null,
+        now: this.now(),
+      }),
+    );
+  });
+  /** D-14: the card and the drawer alert of Antigravity bind this one value. */
+  protected readonly antigravityKeyHint = computed<SiblingKeyHint | null>(() => {
+    const connections = this.state.connections();
+    const setup = this.state.setupModel();
+    if (connections.status !== 'ready' || this.usageError()) return null;
+    return siblingKeyHint({
+      connectionId: 'antigravity-cli',
+      sibling:
+        connections.data?.find((entry) => entry.id === 'gemini-api') ?? null,
+      usedBy: siblingHintConsumers(
+        this.usage(),
+        'antigravity-cli',
+        setup.status === 'ready'
+          ? (setup.data?.committed?.provider ?? '')
+          : null,
+      ),
+    });
+  });
   protected readonly usageError = computed(() =>
     [
       this.state.route(),
@@ -1347,6 +1430,17 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
     this.drawerId.set(providerId);
     this.resetDrawerSession();
     void this.state.refreshConnectionSetup(providerId);
+  }
+  /** A sibling link inside the drawer switches connection; focus still returns to the original opener. */
+  protected openSibling(providerId: string): void {
+    const opener = this.drawerOpener;
+    this.openDrawer(providerId, 'credentials');
+    this.drawerOpener = opener;
+  }
+  /** The native API connection has no external sign-in check: re-read it (runtime and key status). */
+  protected checkAgain(providerId: string): void {
+    if (providerId === 'gemini-api') void this.state.refreshConnections();
+    else this.externalAction(providerId, 'cli-check');
   }
   /**
    * P6-A10 Sign-in route: the main popover's "Sign in" (signed-out stored account) closes the popover and opens the

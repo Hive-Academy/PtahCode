@@ -38,6 +38,7 @@ import {
   type SystemCliType,
   type WizardSetSetupModelResult,
 } from '@ptah-extension/shared';
+import { PlanLimitsStore } from './plan-limits.store';
 import { ProviderAccountsStateService } from './provider-accounts-state.service';
 import { VSCodeService } from './vscode.service';
 import { ClaudeRpcService } from './claude-rpc.service';
@@ -226,6 +227,7 @@ export class ProvidersSettingsStateService {
   private readonly accounts = inject(VSCodeService).isElectron
     ? inject(ProviderAccountsStateService)
     : null;
+  private readonly planLimits = inject(PlanLimitsStore);
   private readonly authState = inject(AuthStateService);
   private readonly commits = inject(ProvidersCommitService);
   private readonly setup = inject(ProvidersConnectionSetupService);
@@ -334,6 +336,10 @@ export class ProvidersSettingsStateService {
     return driver && ACTIVATABLE_STATUSES.has(driver.status) ? driver.id : null;
   });
 
+  readonly planAccounts = computed(() =>
+    this.planLimits.accountsFor(this.activeProviderId()),
+  );
+
   constructor() {
     effect(() => {
       const revision = this.effortChanges.revision();
@@ -355,6 +361,8 @@ export class ProvidersSettingsStateService {
 
   async refresh(): Promise<void> {
     await Promise.all([
+      // Keep the chat connection remembered by the shared store.
+      this.planLimits.load(),
       Promise.all([this.readRoute(true), this.readConnectionSections()]).then(
         () => this.startBackgroundEligibilityRefresh(),
       ),
