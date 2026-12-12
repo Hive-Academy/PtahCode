@@ -198,12 +198,12 @@ export function usedByBadge(entry: UsedBy): string {
             <dt class="shrink-0 text-base-content-muted">Credential</dt>
             <dd class="select-none text-right text-base-content" data-testid="connection-credential">{{ native.credential }}</dd>
           </div>
-          <div class="flex items-center justify-between gap-3">
+          <div class="flex items-center justify-between gap-[var(--ptah-gap-heading)]">
             <dt class="shrink-0 text-base-content-muted">Last check</dt>
             <dd class="text-right text-base-content" data-testid="connection-native-last-check">{{ native.lastCheck }}</dd>
           </div>
         } @else {
-          <div class="flex items-center justify-between gap-3">
+          <div class="flex items-center justify-between gap-[var(--ptah-gap-heading)]">
             <dt class="shrink-0 text-base-content-muted">Credential storage</dt>
             <dd class="text-right text-base-content" data-testid="connection-credential-storage">
               <!-- The masked hint is display only: not selectable, never offered to a copy action. -->
@@ -218,7 +218,7 @@ export function usedByBadge(entry: UsedBy): string {
       </dl>
 
       @if (billingLine() || siblingLink()) {
-        <div class="space-y-1 text-xs">
+        <div class="space-y-[var(--ptah-gap-label)] text-xs">
           @if (billingLine(); as billing) {
             <p class="text-base-content" data-testid="connection-billing">{{ billing }}</p>
           }
@@ -234,7 +234,7 @@ export function usedByBadge(entry: UsedBy): string {
 
       <section class="space-y-2" aria-labelledby="connection-used-by-heading">
         <div class="flex items-center justify-between gap-3">
-          <h3 id="connection-used-by-heading" class="text-sm font-semibold text-base-content">Used by in workspace</h3>
+          <h3 id="connection-used-by-heading" class="text-sm font-semibold text-base-content">Used by</h3>
           @if (usageComplete() && !usageError()) {
             <span class="text-xs text-base-content-muted" data-testid="connection-used-by-count">{{ countLabel() }}</span>
           }

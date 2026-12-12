@@ -13,9 +13,9 @@ Follow CLAUDE.md. You are a lane; the coordinator owns the worktree. Never commi
 
 ## Working directory
 
-`/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109`
+`/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109`
 
-Report: write it to `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/report-G4f.md`.
+Report: write it to `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/report-G4f.md`.
 
 ## Goal
 
@@ -25,12 +25,12 @@ send resumes the same native session with the new key (existing `acquire` path).
 
 ## Write set (only these)
 
-- modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/native-api-key-access.ts`
-- modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/native-api-key-access.spec.ts`
-- modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/provider-session-host/provider-session-pool.ts`
-- modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/provider-session-host/provider-session-pool.spec.ts`
-- modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/provider-session-composition.ts`
-- modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/provider-session-composition.spec.ts`
+- modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/native-api-key-access.ts`
+- modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/native-api-key-access.spec.ts`
+- modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/provider-session-host/provider-session-pool.ts`
+- modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/provider-session-host/provider-session-pool.spec.ts`
+- modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/provider-session-composition.ts`
+- modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/provider-session-composition.spec.ts`
 
 ## Read set
 

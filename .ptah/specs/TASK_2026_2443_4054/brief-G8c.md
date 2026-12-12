@@ -8,9 +8,9 @@ Follow CLAUDE.md. You are a lane; the coordinator owns the worktree. Never commi
 
 ## Working directory
 
-`/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109`
+`/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109`
 
-Report: return it as your final message; the coordinator stores it as `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/report-G8c.md`.
+Report: return it as your final message; the coordinator stores it as `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/report-G8c.md`.
 
 ## Goal
 
@@ -18,17 +18,17 @@ Sibling key hint component and card binding.
 
 ## Write set (only these)
 
-- create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/sibling-key-hint.component.ts`
-- create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/sibling-key-hint.component.spec.ts`
-- modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-connection-card.component.ts`
-- modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-connection-card.component.spec.ts`
+- create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/sibling-key-hint.component.ts`
+- create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/sibling-key-hint.component.spec.ts`
+- modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-connection-card.component.ts`
+- modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-connection-card.component.spec.ts`
 
 ## Read set
 
 - Every file:line anchor inside the plan rows quoted below. `[1758]` anchors are valid on this branch; prefixes expand per `implementation-plan.md:20-30`. Read only those ranges, not whole files.
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/design-spec.md:80-94,180-203`
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/decisions.md` rows D-12, D-13, D-14 (four separate providers, one credential each, no fallback, no data migration)
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/implementation-plan.md:9-16` (contract table)
+- `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/design-spec.md:80-94,180-203`
+- `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/decisions.md` rows D-12, D-13, D-14 (four separate providers, one credential each, no fallback, no data migration)
+- `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/implementation-plan.md:9-16` (contract table)
 
 ## Contract excerpts (quoted from implementation-plan.md, binding)
 
@@ -46,7 +46,7 @@ Sibling key hint component and card binding.
 ## Focused checks (lane)
 
 ```bash
-cd /home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109
+cd /home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109
 npx jest --config libs/frontend/chat/jest.config.ts --runInBand --coverage=false --runTestsByPath libs/frontend/chat/src/lib/settings/providers/sibling-key-hint.component.spec.ts libs/frontend/chat/src/lib/settings/providers/provider-connection-card.component.spec.ts
 npx tsc --noEmit --project libs/frontend/chat/tsconfig.lib.json
 npx tsc --noEmit --project libs/frontend/chat/tsconfig.spec.json

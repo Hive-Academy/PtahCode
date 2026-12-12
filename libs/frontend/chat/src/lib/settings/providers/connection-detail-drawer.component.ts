@@ -101,7 +101,7 @@ const CREDENTIALS_COMPLETE: ReadonlySet<ConnectionKind> = new Set(['api-key', 'o
               @case ('overview') {
                 <div class="ptah-motion-panel px-2 pt-4" animate.enter="ptah-motion-enter" animate.leave="ptah-motion-leave">
                 @if (siblingKeyHint(); as hint) {
-                  <ptah-sibling-key-hint class="mb-4" variant="alert" [providerLabel]="hint.providerLabel"
+                  <ptah-sibling-key-hint class="mb-[var(--ptah-gap-field)]" variant="alert" [providerLabel]="hint.providerLabel"
                     [targetId]="hint.targetId" (openRequested)="openSiblingRequested.emit($event)" />
                 }
                 <ptah-connection-overview-tab [nativeState]="nativeState()" [billingLine]="billingLine()"
@@ -116,7 +116,7 @@ const CREDENTIALS_COMPLETE: ReadonlySet<ConnectionKind> = new Set(['api-key', 'o
               @case ('credentials') {
                 <div class="ptah-motion-panel px-2 pt-4" animate.enter="ptah-motion-enter" animate.leave="ptah-motion-leave">
                 @if (siblingKeyHint(); as hint) {
-                  <ptah-sibling-key-hint class="mb-4" variant="alert" [providerLabel]="hint.providerLabel"
+                  <ptah-sibling-key-hint class="mb-[var(--ptah-gap-field)]" variant="alert" [providerLabel]="hint.providerLabel"
                     [targetId]="hint.targetId" (openRequested)="openSiblingRequested.emit($event)" />
                 }
                 <ptah-connection-credentials-tab [connection]="current" [kind]="kind()" [isActiveDriver]="isDriver()"

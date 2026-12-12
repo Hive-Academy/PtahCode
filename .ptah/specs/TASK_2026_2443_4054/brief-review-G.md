@@ -33,7 +33,7 @@ Context files (all under `.ptah/specs/TASK_2026_2443_4054/`): `context.md`, `imp
 
 ## Rules
 
-MANDATORY LANE RULES (repeat of CLAUDE.md): Worktree: /home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109 (stay inside). Never commit, push, run `npm run verify` or `nx`. You may run focused checks only: `npx jest --config <project>/jest.config.ts --runInBand --coverage=false --runTestsByPath <specs>`, `npx tsc --noEmit --project <tsconfig>`, `npx eslint <files>`. Do not edit source files. Never enter, print or log real keys.
+MANDATORY LANE RULES (repeat of CLAUDE.md): Worktree: /home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109 (stay inside). Never commit, push, run `npm run verify` or `nx`. You may run focused checks only: `npx jest --config <project>/jest.config.ts --runInBand --coverage=false --runTestsByPath <specs>`, `npx tsc --noEmit --project <tsconfig>`, `npx eslint <files>`. Do not edit source files. Never enter, print or log real keys.
 
 ## Report
 

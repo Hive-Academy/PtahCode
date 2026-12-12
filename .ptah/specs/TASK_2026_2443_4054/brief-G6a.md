@@ -8,9 +8,9 @@ Follow CLAUDE.md. You are a lane; the coordinator owns the worktree. Never commi
 
 ## Working directory
 
-`/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109`
+`/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109`
 
-Report: return it as your final message; the coordinator stores it as `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/report-G6a.md`.
+Report: return it as your final message; the coordinator stores it as `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/report-G6a.md`.
 
 ## Goal
 
@@ -18,17 +18,17 @@ Pure directional `resolveNativeSessionProvider`; explicit non-secret credential 
 
 ## Write set (only these)
 
-- create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/native-session-restore.ts`
-- create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/native-session-restore.spec.ts`
-- modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/types/session-runtime.types.ts`
-- modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/types/session-runtime.schemas.ts`
-- modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/index.ts`
+- create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/native-session-restore.ts`
+- create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/native-session-restore.spec.ts`
+- modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/types/session-runtime.types.ts`
+- modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/types/session-runtime.schemas.ts`
+- modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/index.ts`
 
 ## Read set
 
 - Every file:line anchor inside the plan rows quoted below. `[1758]` anchors are valid on this branch; prefixes expand per `implementation-plan.md:20-30`. Read only those ranges, not whole files.
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/decisions.md` rows D-12, D-13, D-14 (four separate providers, one credential each, no fallback, no data migration)
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/implementation-plan.md:9-16` (contract table)
+- `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/decisions.md` rows D-12, D-13, D-14 (four separate providers, one credential each, no fallback, no data migration)
+- `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/implementation-plan.md:9-16` (contract table)
 
 ## Contract excerpts (quoted from implementation-plan.md, binding)
 
@@ -46,7 +46,7 @@ Pure directional `resolveNativeSessionProvider`; explicit non-secret credential 
 ## Focused checks (lane)
 
 ```bash
-cd /home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109
+cd /home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109
 npx jest --config libs/shared/jest.config.ts --runInBand --coverage=false --runTestsByPath libs/shared/src/lib/providers/native-session-restore.spec.ts
 npx tsc --noEmit --project libs/shared/tsconfig.lib.json
 npx tsc --noEmit --project libs/shared/tsconfig.spec.json

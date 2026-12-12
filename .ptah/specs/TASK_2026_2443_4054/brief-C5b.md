@@ -8,9 +8,9 @@ Follow CLAUDE.md. You are a lane; the coordinator owns the worktree. Never commi
 
 ## Working directory
 
-`/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109`
+`/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109`
 
-Report: return it as your final message; the coordinator stores it as `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/report-C5b.md`.
+Report: return it as your final message; the coordinator stores it as `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/report-C5b.md`.
 
 ## Goal
 
@@ -18,18 +18,18 @@ Home API spend address separate from the snapshot owner; ChatGPT-only quota.
 
 ## Write set (only these)
 
-- modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/quota/provider-owner.resolver.ts`
-- modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/quota/provider-owner.resolver.spec.ts`
-- modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/providers/codex/codex-account-usage.service.ts`
-- modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/providers/codex/codex-account-usage.service.spec.ts`
-- modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/quota/plan-usage.service.ts`
-- modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/codex-runtime/src/lib/codex-account-probe.ts`
+- modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/quota/provider-owner.resolver.ts`
+- modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/quota/provider-owner.resolver.spec.ts`
+- modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/providers/codex/codex-account-usage.service.ts`
+- modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/providers/codex/codex-account-usage.service.spec.ts`
+- modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/quota/plan-usage.service.ts`
+- modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/codex-runtime/src/lib/codex-account-probe.ts`
 
 ## Read set
 
 - Every file:line anchor inside the plan rows quoted below. `[1758]` anchors are valid on this branch; prefixes expand per `implementation-plan.md:20-30`. Read only those ranges, not whole files.
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/decisions.md` rows D-12, D-13, D-14 (four separate providers, one credential each, no fallback, no data migration)
-- `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/implementation-plan.md:9-16` (contract table)
+- `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/decisions.md` rows D-12, D-13, D-14 (four separate providers, one credential each, no fallback, no data migration)
+- `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/.ptah/specs/TASK_2026_2443_4054/implementation-plan.md:9-16` (contract table)
 
 ## Contract excerpts (quoted from implementation-plan.md, binding)
 
@@ -46,7 +46,7 @@ Home API spend address separate from the snapshot owner; ChatGPT-only quota.
 ## Focused checks (lane)
 
 ```bash
-cd /home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109
+cd /home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109
 npx jest --config libs/backend/auth-providers/jest.config.ts --runInBand --coverage=false --runTestsByPath libs/backend/auth-providers/src/lib/quota/provider-owner.resolver.spec.ts libs/backend/auth-providers/src/lib/providers/codex/codex-account-usage.service.spec.ts
 npx tsc --noEmit --project libs/backend/auth-providers/tsconfig.lib.json
 npx tsc --noEmit --project libs/backend/auth-providers/tsconfig.spec.json

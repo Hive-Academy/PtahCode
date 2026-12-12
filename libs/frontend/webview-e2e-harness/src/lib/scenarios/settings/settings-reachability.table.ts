@@ -1,4 +1,13 @@
-import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
+// Mirrors the rows this table uses from `CONNECTION_DISPLAY_NAMES` in
+// `libs/shared/src/lib/providers/connection-display-names.ts`. A value import
+// of `@ptah-extension/shared` breaks this harness's `e2e` target: Playwright
+// resolves it to a CJS build that has no ESM named exports (see the note in
+// `marketplace/capability-toggles.e2e.spec.ts`). Keep the strings in sync.
+const CONNECTION_DISPLAY_NAMES = {
+  'claude-cli': 'Claude (subscription)',
+  anthropic: 'Claude (API)',
+  'openai-codex': 'Codex (subscription)',
+} as const;
 import { choosePtahSelect, ptahSelectListbox } from '../../choose-ptah-select';
 /**
  * The Gate G reachability table (TASK_2026_555 Batch 16, Task 16.1 — D14,

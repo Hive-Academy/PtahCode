@@ -25,13 +25,13 @@ type KeyAction = Exclude<CodexConnectionAction, 'login'>;
     <section class="space-y-[var(--ptah-gap-controls)] rounded border border-base-300 bg-base-200 p-[var(--ptah-card-padding-sm)] text-sm"
       aria-labelledby="codex-api-key-heading" data-testid="codex-api-key-block">
       <p id="codex-api-key-heading" class="font-semibold text-base-content">Codex API key</p>
-      @if (checking()) {
+      @if (checking() && !available()) {
         <p role="status">Checking for a stored key...</p>
       } @else if (!available()) {
         <p role="alert">{{ readFailed() || !slot() ? 'Could not read the stored Codex API key.' : checkAgain }}</p>
         <button type="button" ptahButton (click)="check()" data-testid="codex-api-key-retry">{{ readFailed() ? 'Retry' : 'Check again' }}</button>
       } @else {
-        <div #status tabindex="-1" class="text-xs space-y-1" data-testid="codex-api-key-status">
+        <div #status tabindex="-1" class="text-xs space-y-[var(--ptah-gap-label)]" data-testid="codex-api-key-status">
           @if (home()?.activeAccountConfirmed) {
             <p><span aria-hidden="true" class="inline-block h-2 w-2 rounded-full bg-success"></span>
               {{ name }} uses the API account already active in Codex.</p>
@@ -54,7 +54,7 @@ type KeyAction = Exclude<CodexConnectionAction, 'login'>;
         </div>
         @if (pending()?.prompt; as prompt) {
           <div #group role="group" tabindex="-1" [attr.aria-label]="prompt.title"
-            class="space-y-2 rounded border border-warning p-[var(--ptah-card-padding-sm)]">
+            class="space-y-[var(--ptah-gap-controls)] rounded border border-warning p-[var(--ptah-card-padding-sm)]">
             <p class="font-semibold">{{ prompt.title }}</p>
             <p>{{ prompt.body }}</p>
             <div class="flex flex-wrap gap-[var(--ptah-gap-controls)]">
@@ -82,17 +82,19 @@ type KeyAction = Exclude<CodexConnectionAction, 'login'>;
               <ptah-field label="OpenAI API key" hint="Stored encrypted on this device.">
                 <input #field ptahInput id="codex-api-key-input" [type]="keyVisible() ? 'text' : 'password'" tone="mono"
                   class="w-full pr-[calc(var(--ptah-control-h-xs)+var(--ptah-gap-heading))]" autocomplete="off" spellcheck="false"
-                  placeholder="sk-..." [value]="keyDraft()" [disabled]="busy()" (input)="keyDraft.set(field.value)"
+                  placeholder="sk-..." [value]="keyDraft()" [readOnly]="saving()" (input)="keyDraft.set(field.value)"
                   (keydown.enter)="select('save')" data-testid="codex-api-key-input" />
               </ptah-field>
-              <button type="button" ptahIconButton class="absolute right-1 top-1" size="xs" [disabled]="busy()"
-                [label]="keyVisible() ? 'Hide API key' : 'Show API key'" [attr.aria-pressed]="keyVisible()"
-                (click)="keyVisible.set(!keyVisible())" data-testid="codex-api-key-visibility">
-                <lucide-angular [img]="keyVisible() ? EyeOffIcon : EyeIcon" class="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
+              <span class="absolute right-1 top-1">
+                <button type="button" ptahIconButton size="xs" [disabled]="saving()"
+                  [label]="keyVisible() ? 'Hide API key' : 'Show API key'" [attr.aria-pressed]="keyVisible()"
+                  (click)="keyVisible.set(!keyVisible())" data-testid="codex-api-key-visibility">
+                  <lucide-angular [img]="keyVisible() ? EyeOffIcon : EyeIcon" class="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </span>
             </div>
             <div class="flex flex-wrap gap-[var(--ptah-gap-controls)]">
-              <button type="button" ptahButton variant="primary" [disabled]="!keyDraft().trim()" [busy]="busy()"
+              <button type="button" ptahButton variant="primary" [disabled]="checking() || !keyDraft().trim()" [busy]="saving()"
                 (click)="select('save')" data-testid="codex-api-key-save">Save key</button>
               @if (home()?.homeAccount === 'chatgpt') {
                 <button type="button" ptahButton variant="ghost" [disabled]="busy() || !keyDraft().trim()"
@@ -110,7 +112,7 @@ type KeyAction = Exclude<CodexConnectionAction, 'login'>;
             <div class="flex flex-wrap gap-[var(--ptah-gap-controls)]">
               <button #replace type="button" ptahButton [disabled]="busy()" (click)="edit()" data-testid="codex-api-key-replace">Replace key</button>
               @if (canActivate()) {
-                <button #activate type="button" ptahButton variant="primary" [busy]="busy()" (click)="activateKey()">
+                <button #activate type="button" ptahButton variant="primary" [disabled]="checking()" [busy]="saving()" (click)="activateKey()">
                   {{ activationFailed() ? 'Retry' : 'Activate key' }}
                 </button>
               }
@@ -148,7 +150,8 @@ export class CodexApiKeyBlockComponent implements OnInit {
   protected readonly readFailed = signal(false);
   protected readonly checkAgain = CHECK_AGAIN;
   protected readonly progress = signal('');
-  protected readonly busy = computed(() => this.checking() || !!this.progress() || this.feedback.saving());
+  protected readonly saving = computed(() => !!this.progress() || this.feedback.saving());
+  protected readonly busy = computed(() => this.checking() || this.saving());
   protected readonly pending = signal<Selection | null>(null);
   protected readonly notice = signal<SettingsGenericWriteResult | null>(null);
   protected readonly keyDraft = signal('');
@@ -203,6 +206,7 @@ export class CodexApiKeyBlockComponent implements OnInit {
     this.pending.set(null);
     this.notice.set(null);
     await this.refresh();
+    if (!this.available() || !this.editing()) this.clearDraft();
     this.checking.set(false);
   }
 

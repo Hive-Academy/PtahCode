@@ -1,10 +1,28 @@
 import { ChangeDetectionStrategy, Component, computed, effect, inject, input, untracked } from '@angular/core';
 import { credentialLabels, ProvidersSettingsStateService, type ProvidersConnection } from '@ptah-extension/core';
-import { ProviderModelPickerComponent, type ProviderModelSelection, PtahButtonDirective } from '@ptah-extension/ui';
-import { isNativeApiProviderId, toCatalogueProviderId, type ProviderModelTier } from '@ptah-extension/shared';
+import { PROVIDER_MODELS_LOADER, type ProviderModelsLoader, ProviderModelPickerComponent, type ProviderModelSelection, PtahButtonDirective } from '@ptah-extension/ui';
+import { CONNECTION_DISPLAY_NAMES, modelListErrorText, modelListNoticeText, isNativeApiProviderId, toCatalogueProviderId, type ProviderModelTier } from '@ptah-extension/shared';
 import { SettingsSaveFeedbackService } from '../../feedback/settings-save-feedback.service';
 import { SettingsToastComponent } from '../../feedback/settings-toast.component';
 import { nativeModelsNote } from './connection-kind';
+
+/** Keep the shared picker and catalogue request intact, but point to this drawer's own tab. */
+function drawerModelsLoader(): ProviderModelsLoader {
+  const loader = inject(PROVIDER_MODELS_LOADER, { skipSelf: true });
+  return {
+    async listModels(id) {
+      const result = await loader.listModels(id);
+      const reason = result.failureReason;
+      if (!isNativeApiProviderId(id) || !reason) return result;
+
+      const name = CONNECTION_DISPLAY_NAMES[id];
+      const inDrawer = (text: string) => text.replace('in Settings', 'on the Credentials tab');
+      if (result.error) return { ...result, error: inDrawer(modelListErrorText(reason, name)) };
+      if (result.notice) return { ...result, notice: inDrawer(modelListNoticeText(reason, name, result.savedAt ?? NaN)) };
+      return result;
+    },
+  };
+}
 
 interface TierRow {
   readonly tier: ProviderModelTier;
@@ -42,6 +60,7 @@ export function tiersApply(connection: Pick<ProvidersConnection, 'id' | 'authMod
   selector: 'ptah-connection-models-tab',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
+  providers: [{ provide: PROVIDER_MODELS_LOADER, useFactory: drawerModelsLoader }],
   imports: [ProviderModelPickerComponent, SettingsToastComponent, PtahButtonDirective],
   template: `
     <div class="space-y-4 text-sm" data-testid="connection-models">

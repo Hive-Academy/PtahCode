@@ -94,12 +94,12 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~9k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/native-connection-ids.ts`
-  - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/native-connection-ids.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/entries/provider-session-provider-entries.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/provider-registry.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/provider-registry.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/index.ts`
+  - create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/native-connection-ids.ts`
+  - create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/native-connection-ids.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/entries/provider-session-provider-entries.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/provider-registry.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/provider-registry.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/index.ts`
 - Read set: plan rows :48, :52, :54, :102 and their anchors; S/providers/provider-registry.ts:240-340,630-700
 - Contract excerpts: quoted in `brief-G1a.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/shared` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/shared`
@@ -124,12 +124,12 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~8k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/claude-connection-ids.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/claude-connection-ids.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/types/ai-provider.types.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/types/rpc/rpc-providers.types.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/background-role-matrix.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/background-role-matrix.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/claude-connection-ids.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/claude-connection-ids.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/types/ai-provider.types.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/types/rpc/rpc-providers.types.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/background-role-matrix.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/background-role-matrix.spec.ts`
 - Read set: plan rows :53, :56, :57 and their anchors; S/providers/claude-connection-ids.ts:1-44
 - Contract excerpts: quoted in `brief-G1b.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/shared` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/shared`
@@ -154,12 +154,12 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~10k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/provider-env-resolver.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/provider-env-resolver.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/provider-auth-resolver.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/provider-proxy-pool.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/strategies/api-key.strategy.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/draft-verification.service.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/provider-env-resolver.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/provider-env-resolver.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/provider-auth-resolver.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/provider-proxy-pool.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/strategies/api-key.strategy.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/draft-verification.service.ts`
 - Read set: plan rows :55 and their anchors
 - Contract excerpts: quoted in `brief-G2a.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/auth-providers` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/auth-providers`
@@ -184,12 +184,12 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~11k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/provider-models.service.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/provider-models.service.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/workspace-llm-resolver.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/workspace-llm-resolver.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/background-target-resolver.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/active-provider-resolver.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/provider-models.service.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/provider-models.service.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/workspace-llm-resolver.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/workspace-llm-resolver.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/background-target-resolver.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/active-provider-resolver.ts`
 - Read set: plan rows :54, :56, :57 and their anchors; A/auth/background-target-resolver.ts:40-110
 - Contract excerpts: quoted in `brief-G2b.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/auth-providers` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/auth-providers`
@@ -214,10 +214,10 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~9k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/errors/auth-required.error.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/helpers/sdk-query-options-builder.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/helpers/sdk-query-runner.service.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/sdk-agent-adapter.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/errors/auth-required.error.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/helpers/sdk-query-options-builder.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/helpers/sdk-query-runner.service.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/sdk-agent-adapter.ts`
 - Read set: plan rows :53, :55 and their anchors
 - Contract excerpts: quoted in `brief-G2c.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/agent-sdk` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/agent-sdk`
@@ -242,12 +242,12 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~10k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth-rpc.schema.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth-rpc.schema.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/provider-rpc.handlers.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/config-rpc.handlers.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/bots/bot-catalog-adapter.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/services/lane-model-listing.adapter.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth-rpc.schema.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth-rpc.schema.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/provider-rpc.handlers.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/config-rpc.handlers.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/bots/bot-catalog-adapter.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/services/lane-model-listing.adapter.ts`
 - Read set: plan rows :54, :56, :70 and their anchors
 - Contract excerpts: quoted in `brief-G2d.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/rpc-handlers` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/rpc-handlers`
@@ -272,10 +272,10 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~6k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/settings-core/src/schema/provider-schema.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/settings-core/src/repositories/custom-provider-store.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/settings-core/src/repositories/custom-provider-store.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/platform-core/src/file-settings-keys.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/settings-core/src/schema/provider-schema.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/settings-core/src/repositories/custom-provider-store.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/settings-core/src/repositories/custom-provider-store.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/platform-core/src/file-settings-keys.ts`
 - Read set: plan rows :53, :54 and their anchors
 - Contract excerpts: quoted in `brief-G2e.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/platform-core,@ptah-extension/settings-core` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/platform-core,@ptah-extension/settings-core`
@@ -300,11 +300,11 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~9k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/native-api-key-access.ts`
-  - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/native-api-key-access.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/di/register.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/types/rpc/rpc-auth.types.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/types/rpc.types.ts`
+  - create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/native-api-key-access.ts`
+  - create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/native-api-key-access.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/di/register.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/types/rpc/rpc-auth.types.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/types/rpc.types.ts`
 - Read set: plan rows :65, :72, :80 and their anchors; A/di/register.ts:60-90
 - Contract excerpts: quoted in `brief-G3a.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/auth-providers,@ptah-extension/shared` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/auth-providers,@ptah-extension/shared`
@@ -329,9 +329,9 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~8k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth/api-key-methods.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth/api-key-methods.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth/connection-settings-methods.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth/api-key-methods.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth/api-key-methods.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth/connection-settings-methods.ts`
 - Read set: plan rows :69, :70 and their anchors
 - Contract excerpts: quoted in `brief-G3b.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/rpc-handlers` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/rpc-handlers`
@@ -356,10 +356,10 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~9k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth/effective-route-method.ts`
-  - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth/effective-route-method.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/connection-check.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/connection-check.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth/effective-route-method.ts`
+  - create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth/effective-route-method.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/connection-check.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/connection-check.spec.ts`
 - Read set: plan rows :71 and their anchors
 - Contract excerpts: quoted in `brief-G3c.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/rpc-handlers` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/rpc-handlers`
@@ -384,12 +384,12 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~9k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth/auth-status-probes.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth/auth-status-cache.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth-rpc.handlers.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/llm-rpc-app.handlers.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/background-eligibility-facts.adapter.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/background-eligibility-facts.adapter.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth/auth-status-probes.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth/auth-status-cache.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth-rpc.handlers.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/llm-rpc-app.handlers.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/background-eligibility-facts.adapter.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/background-eligibility-facts.adapter.spec.ts`
 - Read set: plan rows :72 and their anchors
 - Contract excerpts: quoted in `brief-G3d.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/rpc-handlers` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/rpc-handlers`
@@ -414,10 +414,10 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~8k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/workspace-provider-profile-resolver.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/workspace-provider-profile-resolver.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/provider-session-execution.ts`
-  - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/provider-session-execution.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/workspace-provider-profile-resolver.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/workspace-provider-profile-resolver.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/provider-session-execution.ts`
+  - create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/provider-session-execution.spec.ts`
 - Read set: plan rows :84 and their anchors
 - Contract excerpts: quoted in `brief-G4a.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/auth-providers` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/auth-providers`
@@ -442,10 +442,10 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~9k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/acp-runtime/src/lib/acp-provider-session-runtime.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/acp-runtime/src/lib/acp-vendor-profile.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/acp-runtime/src/lib/profiles/antigravity-acp-profile.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/acp-runtime/src/lib/profiles/antigravity-acp-profile.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/acp-runtime/src/lib/acp-provider-session-runtime.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/acp-runtime/src/lib/acp-vendor-profile.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/acp-runtime/src/lib/profiles/antigravity-acp-profile.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/acp-runtime/src/lib/profiles/antigravity-acp-profile.spec.ts`
 - Read set: plan rows :87, :104 and their anchors
 - Contract excerpts: quoted in `brief-G4b.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/acp-runtime` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/acp-runtime`
@@ -470,9 +470,9 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~8k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/provider-session-contracts/src/lib/provider-session.types.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/acp-runtime/src/lib/acp-session-runtime.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/acp-runtime/src/lib/acp-session-runtime.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/provider-session-contracts/src/lib/provider-session.types.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/acp-runtime/src/lib/acp-session-runtime.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/acp-runtime/src/lib/acp-session-runtime.spec.ts`
 - Read set: plan rows :87 and their anchors; Q/acp-session-runtime.ts:1100-1160
 - Contract excerpts: quoted in `brief-G4c.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/acp-runtime,@ptah-extension/provider-session-contracts` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/acp-runtime,@ptah-extension/provider-session-contracts`
@@ -497,10 +497,10 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~8k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/background-run/background-approval-sink.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/background-run/provider-session-background-runner.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/background-run/provider-session-background-runner.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/background-run/background-eligibility.service.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/background-run/background-approval-sink.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/background-run/provider-session-background-runner.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/background-run/provider-session-background-runner.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/background-run/background-eligibility.service.ts`
 - Read set: plan rows :88 and their anchors
 - Contract excerpts: quoted in `brief-G4d.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/agent-sdk,@ptah-extension/cli-agent-runtime` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/agent-sdk,@ptah-extension/cli-agent-runtime`
@@ -525,11 +525,11 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~10k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/provider-session-host/provider-session-open-request.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/provider-session-host/provider-session-open-request.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/provider-session-host/provider-session-chat-host-ports.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/provider-session-composition.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/provider-session-composition.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/provider-session-host/provider-session-open-request.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/provider-session-host/provider-session-open-request.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/provider-session-host/provider-session-chat-host-ports.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/provider-session-composition.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/provider-session-composition.spec.ts`
 - Read set: plan rows :85, :86, :88, :90 and their anchors
 - Contract excerpts: quoted in `brief-G4e.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p ptah-electron,@ptah-extension/rpc-handlers` ; `npm run verify -- -t lint,typecheck -p ptah-electron,@ptah-extension/rpc-handlers`
@@ -554,12 +554,12 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~10k (estimated)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/native-api-key-access.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/native-api-key-access.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/provider-session-host/provider-session-pool.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/provider-session-host/provider-session-pool.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/provider-session-composition.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/provider-session-composition.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/native-api-key-access.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/native-api-key-access.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/provider-session-host/provider-session-pool.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/provider-session-host/provider-session-pool.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/provider-session-composition.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/provider-session-composition.spec.ts`
 - Read set: plan rows :70, :85, :86 and the ranges named in `brief-G4f.md`
 - Contract excerpts: quoted in `brief-G4f.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/auth-providers,@ptah-extension/rpc-handlers,ptah-electron` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/auth-providers,@ptah-extension/rpc-handlers,ptah-electron`
@@ -584,11 +584,11 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~9k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/types/agent-process.types.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/cli-adapter.interface.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/antigravity-cli.adapter.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/antigravity-cli.adapter.acp.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-detection.service.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/types/agent-process.types.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/cli-adapter.interface.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/antigravity-cli.adapter.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/antigravity-cli.adapter.acp.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-detection.service.ts`
 - Read set: plan rows :100, :101, :104 and their anchors
 - Contract excerpts: quoted in `brief-G5a.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/cli-agent-runtime,@ptah-extension/shared` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/cli-agent-runtime,@ptah-extension/shared`
@@ -613,14 +613,14 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~12k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/agent-process-manager.service.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/agent-process-manager.service.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/messaging/agent-lane-resume.service.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/messaging/agent-lane-resume.service.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/ptah-cli/ptah-cli-registry.ts`
-  - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/ptah-cli/ptah-cli-registry.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/wiring/agent-events.ts` (added in-wave, D-38)
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/wiring/agent-events.spec.ts` (added in-wave, D-38)
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/agent-process-manager.service.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/agent-process-manager.service.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/messaging/agent-lane-resume.service.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/messaging/agent-lane-resume.service.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/ptah-cli/ptah-cli-registry.ts`
+  - create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/ptah-cli/ptah-cli-registry.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/wiring/agent-events.ts` (added in-wave, D-38)
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/wiring/agent-events.spec.ts` (added in-wave, D-38)
 - Read set: plan rows :101, :102, :104 and their anchors
 - Contract excerpts: quoted in `brief-G5b.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/cli-agent-runtime` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/cli-agent-runtime`
@@ -645,9 +645,9 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~8k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/agent-spawn-args.schema.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-stdio/agent-tool.dispatcher.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/vscode-lm-tools/src/lib/code-execution/namespace-builders/agent-namespace.builder.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-core/agent-spawn-args.schema.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/vscode-lm-tools/src/lib/code-execution/mcp-stdio/agent-tool.dispatcher.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/vscode-lm-tools/src/lib/code-execution/namespace-builders/agent-namespace.builder.ts`
 - Read set: plan rows :101 and their anchors
 - Contract excerpts: quoted in `brief-G5c.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/vscode-lm-tools` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/vscode-lm-tools`
@@ -672,11 +672,11 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~7k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/native-session-restore.ts`
-  - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/native-session-restore.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/types/session-runtime.types.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/types/session-runtime.schemas.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/index.ts`
+  - create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/native-session-restore.ts`
+  - create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/native-session-restore.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/types/session-runtime.types.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/types/session-runtime.schemas.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/index.ts`
 - Read set: plan rows :110, :114, :117 and their anchors
 - Contract excerpts: quoted in `brief-G6a.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/shared` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/shared`
@@ -701,14 +701,14 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~12k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/session-metadata-store.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/session-metadata-store.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/session/chat-runtime-profile.service.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/session/chat-runtime-profile.service.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/session/chat-carry-over.service.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/session/chat-carry-over.service.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/wiring/session-runtime-identity-cache.ts` (added in-wave, D-40)
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/wiring/session-runtime-identity-cache.spec.ts` (added in-wave, D-40)
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/session-metadata-store.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/session-metadata-store.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/session/chat-runtime-profile.service.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/session/chat-runtime-profile.service.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/session/chat-carry-over.service.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/session/chat-carry-over.service.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/wiring/session-runtime-identity-cache.ts` (added in-wave, D-40)
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/wiring/session-runtime-identity-cache.spec.ts` (added in-wave, D-40)
 - Read set: plan rows :114, :115, :117, :119 and their anchors
 - Contract excerpts: quoted in `brief-G6b.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/agent-sdk,@ptah-extension/rpc-handlers` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/agent-sdk,@ptah-extension/rpc-handlers`
@@ -733,10 +733,10 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~6k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/gateway-chat-bridge/src/lib/gateway-native-resume-policy.ts`
-  - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/gateway-chat-bridge/src/lib/gateway-native-resume-policy.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/provider-session-execution.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/provider-session-execution.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/gateway-chat-bridge/src/lib/gateway-native-resume-policy.ts`
+  - create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/gateway-chat-bridge/src/lib/gateway-native-resume-policy.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/provider-session-execution.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/provider-session-execution.spec.ts`
 - Read set: plan rows :115, :119 and their anchors
 - Contract excerpts: quoted in `brief-G6c.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/auth-providers,@ptah-extension/gateway-chat-bridge` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/auth-providers,@ptah-extension/gateway-chat-bridge`
@@ -761,17 +761,17 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~11k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/provider-session/provider-session-turn-stream.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/provider-session/provider-session-usage-ledger.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/provider-session/provider-session-usage-ledger.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/provider-session/provider-session-usage-capture.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/provider-session/provider-session-usage-capture.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/utils/pricing.utils.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/provider-session-composition.ts` (added, D-41; after G4f)
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/provider-session-composition.spec.ts` (added, D-41; after G4f)
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/background-run/provider-session-background-runner.ts` (added in-wave, D-44)
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/background-run/provider-session-background-runner.spec.ts` (added in-wave, D-44)
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/index.ts` (added in-wave, D-44)
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/provider-session/provider-session-turn-stream.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/provider-session/provider-session-usage-ledger.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/provider-session/provider-session-usage-ledger.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/provider-session/provider-session-usage-capture.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/provider-session/provider-session-usage-capture.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/utils/pricing.utils.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/provider-session-composition.ts` (added, D-41; after G4f)
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/provider-session-composition.spec.ts` (added, D-41; after G4f)
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/background-run/provider-session-background-runner.ts` (added in-wave, D-44)
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/background-run/provider-session-background-runner.spec.ts` (added in-wave, D-44)
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/index.ts` (added in-wave, D-44)
 - Read set: plan rows :129, :134 and their anchors
 - Contract excerpts: quoted in `brief-G7a.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/agent-sdk,@ptah-extension/shared` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/agent-sdk,@ptah-extension/shared`
@@ -796,11 +796,11 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~9k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/quota/provider-owner.resolver.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/quota/provider-owner.resolver.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/quota/plan-credential.source.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/usage-attribution.ts`
-  - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/usage-attribution.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/quota/provider-owner.resolver.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/quota/provider-owner.resolver.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/quota/plan-credential.source.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/usage-attribution.ts`
+  - create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/usage-attribution.spec.ts`
 - Read set: plan rows :130, :132 and their anchors
 - Contract excerpts: quoted in `brief-G7b.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/auth-providers,@ptah-extension/shared` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/auth-providers,@ptah-extension/shared`
@@ -825,19 +825,19 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~11k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/lane-completion-outcome.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/lane-completion-outcome.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/lane-owner.resolver.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/plan-limit-owner-discovery.service.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/plan-limit-owner-discovery.service.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/antigravity-cli.adapter.ts` (added in-wave, D-43)
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/antigravity-cli.adapter.acp.spec.ts` (added in-wave, D-43)
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/cli-adapter.interface.ts` (added in-wave, D-43)
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-detection.service.ts` (added in-wave, D-43)
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/agent-process-manager.service.ts` (added in-wave, D-43)
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/agent-process-manager.service.spec.ts` (added in-wave, D-43)
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/lane-limit-lookup.service.ts` (added in-wave, D-43)
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/lane-limit-lookup.service.spec.ts` (added in-wave, D-43)
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/lane-completion-outcome.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/lane-completion-outcome.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/lane-owner.resolver.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/plan-limit-owner-discovery.service.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/plan-limit-owner-discovery.service.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/antigravity-cli.adapter.ts` (added in-wave, D-43)
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/antigravity-cli.adapter.acp.spec.ts` (added in-wave, D-43)
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/cli-adapter.interface.ts` (added in-wave, D-43)
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-detection.service.ts` (added in-wave, D-43)
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/agent-process-manager.service.ts` (added in-wave, D-43)
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/agent-process-manager.service.spec.ts` (added in-wave, D-43)
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/lane-limit-lookup.service.ts` (added in-wave, D-43)
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/lane-limit-lookup.service.spec.ts` (added in-wave, D-43)
 - Read set: plan rows :129, :131 and their anchors
 - Contract excerpts: quoted in `brief-G7c.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/cli-agent-runtime` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/cli-agent-runtime`
@@ -862,10 +862,10 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~8k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/vscode-core/src/services/lane-spend-ledger.service.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/vscode-core/src/services/lane-spend-ledger.service.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/services/plan-limits-snapshot.service.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/services/plan-limits-snapshot.service.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/vscode-core/src/services/lane-spend-ledger.service.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/vscode-core/src/services/lane-spend-ledger.service.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/services/plan-limits-snapshot.service.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/services/plan-limits-snapshot.service.spec.ts`
 - Read set: plan rows :131 and their anchors; E/phase-1-infra.ts:165-185
 - Contract excerpts: quoted in `brief-G7d.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/rpc-handlers,@ptah-extension/vscode-core` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/rpc-handlers,@ptah-extension/vscode-core`
@@ -890,10 +890,10 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~7k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/usage-analytics/src/lib/collectors/antigravity-transcript.collector.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/persistence-sqlite/src/lib/session-store/usage-analytics-sql.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/persistence-sqlite/src/lib/session-store/session-stats-repository.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/persistence-sqlite/src/lib/session-store/session-stats-repository.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/usage-analytics/src/lib/collectors/antigravity-transcript.collector.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/persistence-sqlite/src/lib/session-store/usage-analytics-sql.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/persistence-sqlite/src/lib/session-store/session-stats-repository.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/persistence-sqlite/src/lib/session-store/session-stats-repository.spec.ts`
 - Read set: plan rows :132, :134 and their anchors; B/usage-analytics/src/lib/collectors/antigravity-transcript.collector.ts:150-180
 - Contract excerpts: quoted in `brief-G7e.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/persistence-sqlite,@ptah-extension/usage-analytics` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/persistence-sqlite,@ptah-extension/usage-analytics`
@@ -918,12 +918,12 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~7k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/connection-credential-labels.ts`
-  - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/connection-credential-labels.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/index.ts`
-  - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-pairs.ts`
-  - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-pairs.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-connection-options.ts`
+  - create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/connection-credential-labels.ts`
+  - create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/connection-credential-labels.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/index.ts`
+  - create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-pairs.ts`
+  - create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-pairs.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-connection-options.ts`
 - Read set: plan rows :144, :147 and their anchors; design-spec.md:46-79,161-179
 - Contract excerpts: quoted in `brief-G8a.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/chat,@ptah-extension/core` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/chat,@ptah-extension/core`
@@ -948,11 +948,11 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~11k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-connection-card.state.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-connection-card.state.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/providers-settings-state.service.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/providers-settings-state.service.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/providers-settings.types.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-connection-card.state.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-connection-card.state.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/providers-settings-state.service.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/providers-settings-state.service.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/providers-settings.types.ts`
 - Read set: plan rows :144, :145, :146, :148 and their anchors; design-spec.md:95-118,180-203
 - Contract excerpts: quoted in `brief-G8b.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/chat,@ptah-extension/core` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/chat,@ptah-extension/core`
@@ -977,10 +977,10 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~9k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/sibling-key-hint.component.ts`
-  - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/sibling-key-hint.component.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-connection-card.component.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-connection-card.component.spec.ts`
+  - create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/sibling-key-hint.component.ts`
+  - create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/sibling-key-hint.component.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-connection-card.component.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-connection-card.component.spec.ts`
 - Read set: plan rows :145, :148 and their anchors; design-spec.md:80-94,180-203
 - Contract excerpts: quoted in `brief-G8c.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/chat` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/chat` ; `npm run verify -- -t typecheck-templates -p ptah-extension-webview`
@@ -1005,12 +1005,12 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~9k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/gemini-api-key-block.component.ts`
-  - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/gemini-api-key-block.component.spec.ts`
-  - delete (move): `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/antigravity-api-key-block.component.ts`
-  - delete (move): `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/antigravity-api-key-block.component.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/credentials-tab.component.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/credentials-tab.component.spec.ts`
+  - create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/gemini-api-key-block.component.ts`
+  - create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/gemini-api-key-block.component.spec.ts`
+  - delete (move): `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/antigravity-api-key-block.component.ts`
+  - delete (move): `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/antigravity-api-key-block.component.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/credentials-tab.component.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/credentials-tab.component.spec.ts`
 - Read set: plan rows :149, :150 and their anchors; design-spec.md:268-299
 - Contract excerpts: quoted in `brief-G8d.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/chat` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/chat` ; `npm run verify -- -t typecheck-templates -p ptah-extension-webview`
@@ -1035,11 +1035,11 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~9k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/overview-tab.component.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/overview-tab.component.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/models-tiers-tab.component.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/connection-kind.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-detail-drawer.component.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/overview-tab.component.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/overview-tab.component.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/models-tiers-tab.component.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/connection-kind.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-detail-drawer.component.ts`
 - Read set: plan rows :145, :149 and their anchors; design-spec.md:268-299
 - Contract excerpts: quoted in `brief-G8e.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/chat` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/chat` ; `npm run verify -- -t typecheck-templates -p ptah-extension-webview`
@@ -1064,12 +1064,12 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~12k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/providers-settings.component.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/providers-settings.component.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-usage.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-usage.spec.ts`
-  - modify (D-48): `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-connection-card.component.ts`
-  - modify (D-48): `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-connection-card.component.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/providers-settings.component.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/providers-settings.component.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-usage.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-usage.spec.ts`
+  - modify (D-48): `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-connection-card.component.ts`
+  - modify (D-48): `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-connection-card.component.spec.ts`
 - Read set: plan rows :144, :147, :148, :150 and their anchors; design-spec.md:46-79,180-203
 - Contract excerpts: quoted in `brief-G8f.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/chat` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/chat` ; `npm run verify -- -t typecheck-templates -p ptah-extension-webview`
@@ -1092,9 +1092,9 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Goal: Permanent spec cases for the G8e drawer behavior (D-51). Tests only.
 - Shape: tests
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-detail-drawer.component.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/models-tiers-tab.component.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/connection-kind.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-detail-drawer.component.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/models-tiers-tab.component.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/connection-kind.spec.ts`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/chat`
 - Tasks: 1 | Depends on: G8e
 - Brief: `brief-G8g.md`
@@ -1108,13 +1108,13 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~11k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/main-agent-options.ts`
-  - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/main-agent-options.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/main-agent-reassign-popover.component.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/main-agent-reassign-popover.component.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/main-agent-section.component.ts`
-  - modify (D-50): `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/main-agent-section.component.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/providers-connection-setup.service.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/main-agent-options.ts`
+  - create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/main-agent-options.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/main-agent-reassign-popover.component.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/main-agent-reassign-popover.component.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/main-agent-section.component.ts`
+  - modify (D-50): `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/main-agent-section.component.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/providers-connection-setup.service.ts`
 - Read set: plan rows :162 and their anchors; design-spec.md:161-179
 - Contract excerpts: quoted in `brief-G9a.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/chat,@ptah-extension/core` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/chat,@ptah-extension/core` ; `npm run verify -- -t typecheck-templates -p ptah-extension-webview`
@@ -1136,8 +1136,8 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Goal: The memory-curator auth fallback never moves a native pin to its sibling credential (D-12, D-57). Coordinator batch.
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/curator-llm-adapter/sdk-internal-query.curator-llm.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/curator-llm-adapter/sdk-internal-query.curator-llm.provider-session.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/curator-llm-adapter/sdk-internal-query.curator-llm.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/curator-llm-adapter/sdk-internal-query.curator-llm.provider-session.spec.ts`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/agent-sdk` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/agent-sdk`
 - Tasks: 1 | Depends on: none
 
@@ -1164,12 +1164,12 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~12k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-consumer-rows.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-consumer-rows.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-consumer-assignments.component.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-consumer-assignments.component.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/add-cli-instance-modal.component.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/providers-commit.service.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-consumer-rows.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-consumer-rows.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-consumer-assignments.component.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-consumer-assignments.component.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/add-cli-instance-modal.component.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/providers-commit.service.ts`
 - Read set: plan rows :163, :164 and their anchors
 - Contract excerpts: quoted in `brief-G9b.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/chat,@ptah-extension/core` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/chat,@ptah-extension/core` ; `npm run verify -- -t typecheck-templates -p ptah-extension-webview`
@@ -1194,13 +1194,13 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~9k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/ptah-ai/cli-matrix-rows.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/ptah-ai/cli-matrix-rows.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/ptah-ai/cli-lane-default-cell.component.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/components/molecules/execution-header/execution-header.component.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/components/molecules/agent-card/agent-card-header.component.ts`
-  - modify (D-54): `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat-streaming/src/lib/agent-monitor.store.ts`
-  - modify (D-54): `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat-streaming/src/lib/agent-monitor.store.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/ptah-ai/cli-matrix-rows.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/ptah-ai/cli-matrix-rows.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/ptah-ai/cli-lane-default-cell.component.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/components/molecules/execution-header/execution-header.component.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/components/molecules/agent-card/agent-card-header.component.ts`
+  - modify (D-54): `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat-streaming/src/lib/agent-monitor.store.ts`
+  - modify (D-54): `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat-streaming/src/lib/agent-monitor.store.spec.ts`
 - Read set: plan rows :165 and their anchors
 - Contract excerpts: quoted in `brief-G9c.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/chat` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/chat` ; `npm run verify -- -t typecheck-templates -p ptah-extension-webview`
@@ -1225,12 +1225,12 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~11k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/components/templates/chat-view.component.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/services/message-sender.service.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/providers-settings.component.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/providers-settings.component.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/overview-tab.component.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/overview-tab.component.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/components/templates/chat-view.component.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/services/message-sender.service.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/providers-settings.component.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/providers-settings.component.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/overview-tab.component.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/overview-tab.component.spec.ts`
 - Read set: plan rows :162, :163 and their anchors
 - Contract excerpts: quoted in `brief-G9d.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/chat` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/chat` ; `npm run verify -- -t typecheck-templates -p ptah-extension-webview`
@@ -1255,11 +1255,11 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~10k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/dashboard/src/lib/components/provider-account-card/provider-account-grouping.model.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/dashboard/src/lib/components/provider-account-card/provider-account-grouping.model.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/dashboard/src/lib/components/plan-limits/plan-limits-panel.component.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/dashboard/src/lib/components/plan-limits/provider-limit-card.view-model.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/dashboard/src/lib/components/plan-limits/provider-limit-card.view-model.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/dashboard/src/lib/components/provider-account-card/provider-account-grouping.model.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/dashboard/src/lib/components/provider-account-card/provider-account-grouping.model.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/dashboard/src/lib/components/plan-limits/plan-limits-panel.component.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/dashboard/src/lib/components/plan-limits/provider-limit-card.view-model.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/dashboard/src/lib/components/plan-limits/provider-limit-card.view-model.spec.ts`
 - Read set: plan rows :166 and their anchors; design-spec.md:300-308
 - Contract excerpts: quoted in `brief-G9e.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/dashboard` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/dashboard` ; `npm run verify -- -t typecheck-templates -p ptah-extension-webview`
@@ -1284,9 +1284,9 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~6k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/plan-limits.store.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/plan-limits.store.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/providers-settings-state.service.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/plan-limits.store.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/plan-limits.store.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/providers-settings-state.service.ts`
 - Read set: plan rows :166, :168 and their anchors
 - Contract excerpts: quoted in `brief-G9f.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/core` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/core`
@@ -1323,12 +1323,12 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~8k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/native-connection-ids.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/native-connection-ids.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/entries/codex-provider-entry.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/entries/codex-provider-entry.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/provider-registry.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/provider-registry.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/native-connection-ids.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/native-connection-ids.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/entries/codex-provider-entry.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/entries/codex-provider-entry.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/provider-registry.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/provider-registry.spec.ts`
 - Read set: plan rows :178, :182, :183 and their anchors
 - Contract excerpts: quoted in `brief-C1a.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/shared` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/shared`
@@ -1353,11 +1353,11 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~7k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/claude-connection-ids.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/claude-connection-ids.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/background-role-matrix.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/background-role-matrix.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/types/session-runtime.types.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/claude-connection-ids.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/claude-connection-ids.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/background-role-matrix.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/background-role-matrix.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/types/session-runtime.types.ts`
 - Read set: plan rows :183, :184 and their anchors
 - Contract excerpts: quoted in `brief-C1b.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/shared` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/shared`
@@ -1384,13 +1384,13 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~8k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/provider-env-resolver.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/provider-env-resolver.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/codex-native-runtime-refusal.ts`
-  - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/codex-native-runtime-refusal.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/strategies/oauth-proxy.strategy.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/curator-proxy-manager.ts`
-  - modify (D-67): `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/provider-auth-resolver.ts` + spec
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/provider-env-resolver.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/provider-env-resolver.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/codex-native-runtime-refusal.ts`
+  - create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/codex-native-runtime-refusal.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/strategies/oauth-proxy.strategy.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/curator-proxy-manager.ts`
+  - modify (D-67): `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/provider-auth-resolver.ts` + spec
 - Read set: plan rows :183, :186 and their anchors
 - Contract excerpts: quoted in `brief-C1c.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/auth-providers` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/auth-providers`
@@ -1417,11 +1417,11 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~7k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth-rpc.schema.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth-rpc.schema.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/workspace-llm-resolver.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/background-target-resolver.spec.ts`
-  - modify (D-67): `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/llm-rpc-app.handlers.ts` + spec
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth-rpc.schema.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth-rpc.schema.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/workspace-llm-resolver.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/background-target-resolver.spec.ts`
+  - modify (D-67): `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/llm-rpc-app.handlers.ts` + spec
 - Read set: plan rows :184, :186 and their anchors
 - Contract excerpts: quoted in `brief-C1d.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/auth-providers,@ptah-extension/rpc-handlers` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/auth-providers,@ptah-extension/rpc-handlers`
@@ -1448,12 +1448,12 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~12k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/codex-runtime/src/lib/codex-account-probe.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/codex-runtime/src/lib/codex-account-probe.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/providers/codex/codex-home-auth.service.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/providers/codex/codex-home-auth.service.spec.ts`
-  - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/providers/codex/codex-activation-state.ts`
-  - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/providers/codex/codex-activation-state.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/codex-runtime/src/lib/codex-account-probe.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/codex-runtime/src/lib/codex-account-probe.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/providers/codex/codex-home-auth.service.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/providers/codex/codex-home-auth.service.spec.ts`
+  - create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/providers/codex/codex-activation-state.ts`
+  - create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/providers/codex/codex-activation-state.spec.ts`
 - Read set: plan rows :192, :196, :197, :198, :201, :203 and their anchors; B/platform-core/src/interfaces/state-storage.interface.ts:12-23, B/platform-electron/src/implementations/electron-state-storage.ts:46-88
 - Contract excerpts: quoted in `brief-C2a.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/auth-providers,@ptah-extension/codex-runtime` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/auth-providers,@ptah-extension/codex-runtime`
@@ -1480,8 +1480,8 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~8k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth/auth-status-cache.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/codex-runtime-composition.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth/auth-status-cache.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/codex-runtime-composition.ts`
 - Read set: plan rows :199 and their anchors
 - Contract excerpts: quoted in `brief-C2b.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p ptah-electron,@ptah-extension/rpc-handlers` ; `npm run verify -- -t lint,typecheck -p ptah-electron,@ptah-extension/rpc-handlers`
@@ -1508,12 +1508,12 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~9k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/types/rpc/rpc-auth.types.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/types/rpc.types.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/types/rpc/host-source-registry.baseline.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth-rpc.schema.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth-rpc.schema.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/provider-account-rpc.schema.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/types/rpc/rpc-auth.types.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/types/rpc.types.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/types/rpc/host-source-registry.baseline.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth-rpc.schema.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth-rpc.schema.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/provider-account-rpc.schema.ts`
 - Read set: plan rows :213, :216, :218 and their anchors
 - Contract excerpts: quoted in `brief-C3a.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/rpc-handlers,@ptah-extension/shared` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/rpc-handlers,@ptah-extension/shared`
@@ -1540,10 +1540,10 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~7k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/providers/codex/codex-login.service.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/providers/codex/codex-login.service.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/codex-runtime/src/lib/codex-account-login-client.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/codex-runtime/src/lib/codex-account-login-client.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/providers/codex/codex-login.service.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/providers/codex/codex-login.service.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/codex-runtime/src/lib/codex-account-login-client.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/codex-runtime/src/lib/codex-account-login-client.spec.ts`
 - Read set: plan rows :214, :223 and their anchors
 - Contract excerpts: quoted in `brief-C3b.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/auth-providers,@ptah-extension/codex-runtime` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/auth-providers,@ptah-extension/codex-runtime`
@@ -1570,11 +1570,11 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~12k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth/api-key-methods.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth/api-key-methods.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth/interactive-login-methods.ts`
-  - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth/interactive-login-methods.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth-rpc.handlers.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth/api-key-methods.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth/api-key-methods.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth/interactive-login-methods.ts`
+  - create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth/interactive-login-methods.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/handlers/auth-rpc.handlers.ts`
 - Read set: plan rows :222, :223, :224, :225, :226, :228, :230, :234 and their anchors; design-spec.md:204-267
 - Contract excerpts: quoted in `brief-C3c.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/rpc-handlers` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/rpc-handlers`
@@ -1601,12 +1601,12 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~12k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/workspace-provider-profile-resolver.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/workspace-provider-profile-resolver.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/codex-app-server/routing-agent-adapter.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/codex-app-server/routing-agent-adapter.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/codex-app-server/codex-chat-adapter.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/codex-app-server/codex-chat-adapter.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/workspace-provider-profile-resolver.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/workspace-provider-profile-resolver.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/codex-app-server/routing-agent-adapter.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/codex-app-server/routing-agent-adapter.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/codex-app-server/codex-chat-adapter.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/codex-app-server/codex-chat-adapter.spec.ts`
 - Read set: plan rows :244, :245 and their anchors
 - Contract excerpts: quoted in `brief-C4a.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/agent-sdk,@ptah-extension/auth-providers` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/agent-sdk,@ptah-extension/auth-providers`
@@ -1633,9 +1633,9 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~9k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/codex-host/codex-chat-host-ports.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/codex-host/codex-chat-host-ports.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/codex-runtime/src/lib/codex-context.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/codex-host/codex-chat-host-ports.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/codex-host/codex-chat-host-ports.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/codex-runtime/src/lib/codex-context.ts`
 - Read set: plan rows :245 and their anchors
 - Contract excerpts: quoted in `brief-C4b.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/codex-runtime,@ptah-extension/rpc-handlers` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/codex-runtime,@ptah-extension/rpc-handlers`
@@ -1662,11 +1662,11 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~9k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/codex-lane-composition.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/codex-lane-composition.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/codex-runtime-composition.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-engine/src/lib/codex-lane-runtime-composition.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-engine/src/lib/codex-lane-runtime-composition.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/codex-lane-composition.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/codex-lane-composition.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/codex-runtime-composition.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-engine/src/lib/codex-lane-runtime-composition.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-engine/src/lib/codex-lane-runtime-composition.spec.ts`
 - Read set: plan rows :246 and their anchors
 - Contract excerpts: quoted in `brief-C4c.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p ptah-electron,@ptah-extension/cli-engine` ; `npm run verify -- -t lint,typecheck -p ptah-electron,@ptah-extension/cli-engine`
@@ -1693,10 +1693,10 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~10k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/codex/codex-app-server-lane.adapter.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/codex/codex-app-server-lane.adapter.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/background-run/codex-background-runner.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/background-run/codex-background-runner.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/codex/codex-app-server-lane.adapter.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/codex/codex-app-server-lane.adapter.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/background-run/codex-background-runner.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/background-run/codex-background-runner.spec.ts`
 - Read set: plan rows :245, :246 and their anchors
 - Contract excerpts: quoted in `brief-C4d.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/cli-agent-runtime` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/cli-agent-runtime`
@@ -1723,11 +1723,11 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~9k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/native-session-restore.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/native-session-restore.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/codex-app-server/session-runtime-identity.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/session-metadata-store.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/session-metadata-store.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/native-session-restore.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/native-session-restore.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/codex-app-server/session-runtime-identity.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/session-metadata-store.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/session-metadata-store.spec.ts`
 - Read set: plan rows :247, :249 and their anchors; G/codex-app-server/codex-session-usage-owner.ts:70-90,200-240
 - Contract excerpts: quoted in `brief-C4e.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/agent-sdk,@ptah-extension/shared` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/agent-sdk,@ptah-extension/shared`
@@ -1754,12 +1754,12 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~11k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/codex-app-server/codex-chat-turn-stream.ts`
-  - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/codex-app-server/codex-chat-turn-stream.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/codex-app-server/codex-session-usage-owner.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/codex-app-server/codex-session-usage-owner.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/session-metadata-store.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/codex-host/codex-chat-host-ports.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/codex-app-server/codex-chat-turn-stream.ts`
+  - create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/codex-app-server/codex-chat-turn-stream.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/codex-app-server/codex-session-usage-owner.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/codex-app-server/codex-session-usage-owner.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/agent-sdk/src/lib/session-metadata-store.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/codex-host/codex-chat-host-ports.ts`
 - Read set: plan rows :261 and their anchors
 - Contract excerpts: quoted in `brief-C5a.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/agent-sdk,@ptah-extension/rpc-handlers` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/agent-sdk,@ptah-extension/rpc-handlers`
@@ -1786,12 +1786,12 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~11k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/quota/provider-owner.resolver.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/quota/provider-owner.resolver.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/providers/codex/codex-account-usage.service.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/providers/codex/codex-account-usage.service.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/quota/plan-usage.service.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/codex-runtime/src/lib/codex-account-probe.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/quota/provider-owner.resolver.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/quota/provider-owner.resolver.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/providers/codex/codex-account-usage.service.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/providers/codex/codex-account-usage.service.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/quota/plan-usage.service.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/codex-runtime/src/lib/codex-account-probe.ts`
 - Read set: plan rows :262, :263 and their anchors
 - Contract excerpts: quoted in `brief-C5b.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/auth-providers,@ptah-extension/codex-runtime` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/auth-providers,@ptah-extension/codex-runtime`
@@ -1818,11 +1818,11 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~10k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/lane-owner.resolver.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/plan-limit-owner-discovery.service.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/plan-limit-owner-discovery.service.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/codex/codex-rollout-usage.reader.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/codex/codex-rollout-usage.reader.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/lane-owner.resolver.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/plan-limit-owner-discovery.service.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/limits/plan-limit-owner-discovery.service.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/codex/codex-rollout-usage.reader.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/cli-adapters/codex/codex-rollout-usage.reader.spec.ts`
 - Read set: plan rows :262, :263, :264 and their anchors
 - Contract excerpts: quoted in `brief-C5c.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/cli-agent-runtime` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/cli-agent-runtime`
@@ -1849,10 +1849,10 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~6k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/services/plan-limits-snapshot.service.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/services/plan-limits-snapshot.service.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/usage-attribution.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/usage-attribution.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/services/plan-limits-snapshot.service.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/services/plan-limits-snapshot.service.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/usage-attribution.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/shared/src/lib/providers/usage-attribution.spec.ts`
 - Read set: plan rows :263, :264, :266 and their anchors
 - Contract excerpts: quoted in `brief-C5d.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/rpc-handlers,@ptah-extension/shared` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/rpc-handlers,@ptah-extension/shared`
@@ -1879,12 +1879,12 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~10k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - delete (move): `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/codex-sign-in-mode.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/main-agent-options.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/main-agent-options.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-consumer-rows.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/providers-settings.component.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-detail-drawer.component.ts`
+  - delete (move): `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/codex-sign-in-mode.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/main-agent-options.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/main-agent-options.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-consumer-rows.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/providers-settings.component.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-detail-drawer.component.ts`
 - Read set: plan rows :276, :277 and their anchors; design-spec.md:161-179
 - Contract excerpts: quoted in `brief-C6a.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/chat` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/chat` ; `npm run verify -- -t typecheck-templates -p ptah-extension-webview`
@@ -1911,11 +1911,11 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~11k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/providers-settings.types.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/providers-settings-state.service.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/providers-settings-state.service.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-connection-card.state.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-connection-card.state.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/providers-settings.types.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/providers-settings-state.service.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/providers-settings-state.service.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-connection-card.state.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/provider-connection-card.state.spec.ts`
 - Read set: plan rows :276, :278, :284, :285, :286, :287, :288, :289, :290, :291, :292 and their anchors; design-spec.md:119-160
 - Contract excerpts: quoted in `brief-C6b.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/chat,@ptah-extension/core` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/chat,@ptah-extension/core`
@@ -1940,10 +1940,10 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~8k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/codex-connection-confirmation.ts`
-  - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/codex-connection-confirmation.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-pairs.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-pairs.spec.ts`
+  - create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/codex-connection-confirmation.ts`
+  - create: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/codex-connection-confirmation.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-pairs.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-pairs.spec.ts`
 - Read set: plan rows :272, :279 and their anchors; design-spec.md:204-267
 - Contract excerpts: quoted in `brief-C6c.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/chat` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/chat`
@@ -1968,10 +1968,10 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~11k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/codex-api-key-block.component.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/codex-api-key-block.component.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/credentials-tab.component.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/credentials-tab.component.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/codex-api-key-block.component.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/codex-api-key-block.component.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/credentials-tab.component.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/credentials-tab.component.spec.ts`
 - Read set: plan rows :279 and their anchors; design-spec.md:204-299
 - Contract excerpts: quoted in `brief-C6d.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/chat` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/chat` ; `npm run verify -- -t typecheck-templates -p ptah-extension-webview`
@@ -1996,12 +1996,12 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~10k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/codex-sign-in-block.component.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/codex-sign-in-block.component.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/codex-agent-behavior.component.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/codex-sign-in.service.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/codex-sign-in.service.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/auth-state.service.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/codex-sign-in-block.component.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/codex-sign-in-block.component.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/codex-agent-behavior.component.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/codex-sign-in.service.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/codex-sign-in.service.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/auth-state.service.ts`
 - Read set: plan rows :280, :293 and their anchors; design-spec.md:204-267
 - Contract excerpts: quoted in `brief-C6e.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/chat,@ptah-extension/core` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/chat,@ptah-extension/core` ; `npm run verify -- -t typecheck-templates -p ptah-extension-webview`
@@ -2026,12 +2026,12 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Estimated weight (tokens): ~11k (estimated: cited line ranges + write files + 10% framing)
 - Actual weight (lane tokens): pending
 - Write set:
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-usage.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-usage.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/providers-settings.component.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/providers-settings.component.spec.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/dashboard/src/lib/components/plan-limits/provider-limit-card.view-model.ts`
-  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/dashboard/src/lib/components/plan-limits/provider-limit-card.view-model.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-usage.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-usage.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/providers-settings.component.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/providers-settings.component.spec.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/dashboard/src/lib/components/plan-limits/provider-limit-card.view-model.ts`
+  - modify: `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/dashboard/src/lib/components/plan-limits/provider-limit-card.view-model.spec.ts`
 - Read set: plan rows :280, :281, :293 and their anchors; design-spec.md:300-308
 - Contract excerpts: quoted in `brief-C6f.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/chat,@ptah-extension/dashboard` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/chat,@ptah-extension/dashboard` ; `npm run verify -- -t typecheck-templates -p ptah-extension-webview`

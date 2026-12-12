@@ -56,7 +56,7 @@ const COPY: Readonly<Record<string, SiblingKeyHintCopy>> = {
             <p class="text-base-content">
               <lucide-angular
                 [img]="InfoIcon"
-                class="mr-1 inline-block h-3.5 w-3.5 align-text-bottom text-info"
+                class="mr-[var(--ptah-gap-label)] inline-block h-3.5 w-3.5 align-text-bottom text-info"
                 aria-hidden="true"
               />
               <strong>{{ text.key }} saved.</strong>
@@ -86,17 +86,16 @@ const COPY: Readonly<Record<string, SiblingKeyHintCopy>> = {
             @if (variant() === 'card') {
               <lucide-angular
                 [img]="InfoIcon"
-                class="mr-1 inline-block h-3.5 w-3.5 align-text-bottom text-info"
+                class="mr-[var(--ptah-gap-label)] inline-block h-3.5 w-3.5 align-text-bottom text-info"
                 aria-hidden="true"
               />
-              <span>A {{ text.key }} is saved. {{ text.card }}</span>
+              <span>A {{ text.key }} is saved. {{ text.card }}&ngsp;</span>
             } @else {
-              <span
+              <span class="mr-[var(--ptah-gap-label)]"
                 >{{ text.key }}: moved to the
-                {{ providerLabel() }} connection.</span
+                {{ providerLabel() }} connection.&ngsp;</span
               >
             }
-            &ngsp;
             <button
               type="button"
               ptahButton

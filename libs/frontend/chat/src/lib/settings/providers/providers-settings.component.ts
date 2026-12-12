@@ -588,7 +588,7 @@ function apiUsageRows(
           @if (showApiUsage()) {
             <section
               aria-labelledby="providers-api-usage-heading"
-              class="space-y-3 border-t border-base-content/10 pt-6"
+              class="space-y-[var(--ptah-gap-heading)] border-t border-base-content/10 pt-[var(--ptah-gap-group)]"
               data-testid="providers-api-usage"
             >
               <h2
@@ -603,7 +603,7 @@ function apiUsageRows(
                 completed.
               </p>
               @if (state.planAccountsStatus() === 'error') {
-                <div class="space-y-1" data-testid="api-usage-read-error">
+                <div class="space-y-[var(--ptah-gap-label)]" data-testid="api-usage-read-error">
                   <p class="text-xs text-base-content-muted" role="alert">
                     {{ usageUnavailable }}
                     @if (apiUsage().length) {
@@ -629,17 +629,17 @@ function apiUsageRows(
                   Loading usage…
                 </p>
               }
-              <ul class="space-y-2">
+              <ul class="space-y-[var(--ptah-gap-controls)]">
                 @for (row of apiUsage(); track row.id) {
                   <li
-                    class="space-y-1 rounded-md border border-base-content/10 px-3 py-2"
+                    class="space-y-[var(--ptah-gap-label)] rounded-md border border-base-content/10 px-[var(--ptah-gap-heading)] py-[var(--ptah-gap-controls)]"
                     data-testid="api-usage-row"
                     [attr.data-provider-id]="row.providerId"
                   >
                     <div
-                      class="flex flex-wrap items-center justify-between gap-2"
+                      class="flex flex-wrap items-center justify-between gap-[var(--ptah-gap-controls)]"
                     >
-                      <div class="flex min-w-0 items-center gap-2">
+                      <div class="flex min-w-0 items-center gap-[var(--ptah-gap-controls)]">
                         <h3 class="text-sm font-semibold">{{ row.title }}</h3>
                         @if (row.status; as status) {
                           <span ptahBadge data-testid="api-usage-status">{{
@@ -679,9 +679,9 @@ function apiUsageRows(
                       </button>
                     }
                     @if (row.periods.length) {
-                      <dl class="space-y-0.5 text-xs">
+                      <dl class="space-y-[calc(var(--ptah-gap-label)/2)] text-xs">
                         @for (period of row.periods; track period.label) {
-                          <div class="flex flex-wrap justify-between gap-x-3">
+                          <div class="flex flex-wrap justify-between gap-x-[var(--ptah-gap-heading)]">
                             <dt class="text-base-content-muted">
                               {{ period.label }}
                             </dt>

@@ -545,6 +545,7 @@ describe('OverviewTabComponent', () => {
 
     it('complete and empty: Not used yet', () => {
       render({ usageComplete: true, usedBy: [] });
+      expect(element.querySelector('#connection-used-by-heading')?.textContent).toBe('Used by');
       const empty = query('connection-used-by-empty');
       expect(empty?.textContent).toContain('Not used yet');
       expect(empty?.textContent).toContain(

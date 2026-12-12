@@ -3,7 +3,7 @@
 - Issue: #1732 (closes). Siblings: #1758 (TASK_2026_2437_229f, `refactor/flatten-provider-id`),
   #1730 (TASK_2026_2439_c68f, `fix/codex-signin-mode-card`), #1733 (multi-account Codex homes).
 - Branch: `feat/gemini-codex-api-cards`. Worktree:
-  `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109`
+  `/home/dev/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109`
   (node_modules is a symlink to the primary checkout, verified).
 - Parent session: 58074372-7f41-47bc-b89a-05cb754b7367. This session
   (d51a22ad-a20e-4374-a472-5cf7e770a234) is linked to this task as `primary`

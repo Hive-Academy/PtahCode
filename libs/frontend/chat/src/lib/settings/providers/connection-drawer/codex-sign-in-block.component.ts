@@ -24,17 +24,17 @@ const isRunning = (state: CodexLoginState | null): boolean =>
   template: `
     @if (selection(); as selected) {
       <div #prompt role="group" tabindex="-1" [attr.aria-label]="selected.prompt.title"
-        class="space-y-2 rounded-xl border border-warning p-3 text-sm">
+        class="space-y-[var(--ptah-gap-controls)] rounded-xl border border-warning p-[var(--ptah-gap-heading)] text-sm">
         <p class="font-semibold">{{ selected.prompt.title }}</p>
         <p>{{ selected.prompt.body }}</p>
-        <div class="flex flex-wrap gap-2">
+        <div class="flex flex-wrap gap-[var(--ptah-gap-controls)]">
           <button type="button" ptahButton variant="primary" (click)="confirm(selected)">{{ selected.prompt.confirm }}</button>
           <button type="button" ptahButton (click)="dismiss()">{{ selected.prompt.cancel }}</button>
         </div>
       </div>
     } @else {
     @if (issue(); as reason) {
-      <div #status tabindex="-1" role="alert" class="space-y-2 text-sm">
+      <div #status tabindex="-1" role="alert" class="space-y-[var(--ptah-gap-controls)] text-sm">
         @switch (reason) {
           @case ('busy') { <p>Codex is busy. Wait for the current operation to finish, then check again.</p> }
           @case ('confirmation-required') { <p>The Codex account changed. Check again before signing in.</p> }

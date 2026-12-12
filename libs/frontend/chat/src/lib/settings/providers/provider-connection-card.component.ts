@@ -374,7 +374,7 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
         <!-- DOM order is the keyboard order: action, hint link, then the scope row (design §13). -->
         @if (siblingKeyHint(); as hint) {
           <div
-            class="connection-hint mt-1 flex flex-wrap items-center gap-ptah-inline"
+            class="connection-hint mt-[var(--ptah-gap-label)] flex flex-wrap items-center gap-ptah-inline"
           >
             <ptah-sibling-key-hint
               variant="card"

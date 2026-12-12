@@ -134,19 +134,21 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
         @case ('codex-api') {
           <ptah-codex-api-key-block />
           <p class="text-xs text-base-content-muted">
-            Agent behavior and sandbox: edited on {{ names['openai-codex'] }}.
-            <button type="button" ptahButton variant="ghost" size="xs" (click)="openSiblingRequested.emit('openai-codex')"
+            Agent behavior and sandbox: edited on {{ names['openai-codex'] }}.&ngsp;
+            <button type="button" ptahButton variant="link" size="xs" noPadding (click)="openSiblingRequested.emit('openai-codex')"
               data-testid="credentials-open-subscription">Open {{ names['openai-codex'] }}</button>
           </p>
         }
         @case ('gemini-api') {
           <ptah-gemini-api-key-block />
-          @if (helpUrl(); as url) {
-            <a class="link text-xs text-info" [href]="url" target="_blank" rel="noopener noreferrer"
-              data-testid="credentials-get-key">Get a Gemini API key</a>
-          }
-          <button type="button" ptahButton variant="ghost" size="xs" (click)="openSiblingRequested.emit('antigravity-cli')"
-            aria-label="Open {{ names['antigravity-cli'] }} connection">Open {{ names['antigravity-cli'] }}</button>
+          <div class="flex flex-wrap items-center gap-[var(--ptah-gap-controls)]">
+            @if (helpUrl(); as url) {
+              <a class="link text-xs text-info" [href]="url" target="_blank" rel="noopener noreferrer"
+                data-testid="credentials-get-key">Get a Gemini API key</a>
+            }
+            <button type="button" ptahButton variant="link" size="xs" noPadding (click)="openSiblingRequested.emit('antigravity-cli')"
+              aria-label="Open {{ names['antigravity-cli'] }} connection">Open {{ names['antigravity-cli'] }}</button>
+          </div>
         }
         @case ('provider-session') {
           <!-- A provider session signs in through its own CLI; Ptah stores no credential. -->

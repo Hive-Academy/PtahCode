@@ -414,6 +414,9 @@ describe('CredentialsTabComponent', () => {
     // The block is mounted; in its idle compact state it renders no bordered body.
     expect(element.querySelector('ptah-codex-sign-in-block')).not.toBeNull();
     expect(query('codex-api-key-stub')).toBeNull();
+    const pointer = query('sibling-hint-pointer');
+    expect(pointer?.textContent).toMatch(/connection\.\s+Open Codex/);
+    expect(pointer?.querySelector('span')?.classList.contains('mr-[var(--ptah-gap-label)]')).toBe(true);
     const open = jest.fn();
     fixture.componentInstance.openSiblingRequested.subscribe(open);
     element.querySelector<HTMLButtonElement>('ptah-sibling-key-hint button')?.click();
@@ -432,7 +435,11 @@ describe('CredentialsTabComponent', () => {
     expect(query('credentials-codex')).toBeNull();
     expect(query('codex-agent-behavior-placeholder')).toBeNull();
     expect(element.querySelector('input, ptah-codex-sign-in-block')).toBeNull();
-    query('credentials-open-subscription')?.click();
+    const link = query('credentials-open-subscription');
+    expect(link?.getAttribute('variant')).toBe('link');
+    expect(link?.hasAttribute('noPadding')).toBe(true);
+    expect(link?.parentElement?.textContent).toMatch(/subscription\)\.\s+Open Codex/);
+    link?.click();
     expect(open).toHaveBeenCalledWith('openai-codex');
   });
 
@@ -484,7 +491,10 @@ describe('CredentialsTabComponent', () => {
     expect(query('credentials-provider-session')).toBeNull();
     expect(query('credentials-key')).toBeNull();
     expect(query('credentials-get-key')?.getAttribute('href')).toBe('https://aistudio.google.com/apikey');
-    element.querySelector<HTMLButtonElement>('[aria-label="Open Antigravity (subscription) connection"]')?.click();
+    const link = element.querySelector<HTMLButtonElement>('[aria-label="Open Antigravity (subscription) connection"]');
+    expect(link?.getAttribute('variant')).toBe('link');
+    expect(link?.hasAttribute('noPadding')).toBe(true);
+    link?.click();
     expect(open).toHaveBeenCalledWith('antigravity-cli');
     render({ connection: connection({ id: 'requesty', name: 'Antigravity (API)' }), kind: 'api-key' });
     expect(query('gemini-api-key-stub')).toBeNull();

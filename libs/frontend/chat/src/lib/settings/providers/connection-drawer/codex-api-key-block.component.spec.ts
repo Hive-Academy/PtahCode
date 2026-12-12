@@ -102,6 +102,58 @@ describe('CodexApiKeyBlockComponent', () => {
     fixture.detectChanges();
   }
 
+  it('renders the known slot while refreshing and keeps the editor mounted', async () => {
+    let finish!: (ok: boolean) => void;
+    refreshAuthStatus.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = resolve; }));
+    await render();
+    expect(refreshAuthStatus).toHaveBeenCalledTimes(1);
+    expect(element.textContent).toContain('No API key saved. Codex (API) needs a key to run.');
+    expect(element.textContent).not.toContain('Checking for a stored key');
+    const input = field();
+    typeKey();
+    click('Save key');
+    expect(call).not.toHaveBeenCalled();
+    finish(true);
+    await settle();
+    expect(field()).toBe(input);
+    expect(field().value.trim()).toBe(sentinel);
+  });
+
+  it('shows a saved hint immediately and follows refreshed slot changes', async () => {
+    codexKey.set(saved);
+    refreshAuthStatus.mockReturnValueOnce(new Promise(() => undefined));
+    await render();
+    expect(element.textContent).toContain(saved.keyHint);
+    codexKey.set({ status: 'missing' });
+    fixture.detectChanges();
+    expect(element.textContent).toContain('No API key saved');
+  });
+
+  it('keeps the editor closed during an initial check without a slot', async () => {
+    codexKey.set(undefined);
+    refreshAuthStatus.mockReturnValueOnce(new Promise(() => undefined));
+    await render();
+    expect(element.textContent).toContain('Checking for a stored key');
+    expect(field()).toBeNull();
+    expect(button('Save key')).toBeUndefined();
+  });
+
+  it('positions the eye inside the field wrapper and toggles masking', async () => {
+    await render();
+    const toggle = element.querySelector<HTMLButtonElement>('[data-testid="codex-api-key-visibility"]');
+    if (!toggle) throw new Error('Missing visibility button');
+    expect(toggle.parentElement?.matches('span.absolute.right-1.top-1')).toBe(true);
+    expect(toggle.parentElement?.parentElement).toBe(field().closest('ptah-field')?.parentElement);
+    expect(field().type).toBe('password');
+    toggle.click();
+    fixture.detectChanges();
+    expect(field().type).toBe('text');
+    expect(toggle.getAttribute('aria-label')).toBe('Hide API key');
+    toggle.click();
+    fixture.detectChanges();
+    expect(field().type).toBe('password');
+  });
+
   it('fails closed on missing snapshots and retries a failed read', async () => {
     refreshAuthStatus.mockResolvedValueOnce(false);
     await render();

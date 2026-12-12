@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES, modelListErrorText } from '@ptah-extension/shared';
 import { signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
@@ -109,6 +110,26 @@ describe('ModelsTiersTabComponent', () => {
       expect(picker(tier).defaultTier()).toBe(tier);
     }
     expect(picker('sonnet').model()).toBe('k3');
+  });
+
+  it.each(['gemini-api', 'codex-api'] as const)('directs %s model errors to Credentials in every tier', async id => {
+    const loader = TestBed.inject(PROVIDER_MODELS_LOADER);
+    jest.mocked(loader.listModels).mockResolvedValue({
+      models: [], totalCount: 0, failureReason: 'no-key', error: modelListErrorText('no-key', id),
+    });
+    const name = CONNECTION_DISPLAY_NAMES[id];
+    render(connection({ id, name, hasKey: false }));
+    state.tiers.set(ready({ sonnet: null, opus: null, haiku: null }));
+    fixture.detectChanges();
+    await flush();
+    const errors = element.querySelectorAll('[data-testid="provider-model-picker-error"]');
+    expect(errors).toHaveLength(3);
+    errors.forEach(error => {
+      expect(error.textContent).toContain('add an API key for ' + name + ' on the Credentials tab');
+      expect(error.textContent).not.toContain(id);
+      expect(error.textContent).not.toContain('in Settings');
+    });
+    expect(jest.mocked(loader.listModels).mock.calls).toEqual([[id], [id], [id]]);
   });
 
   it('reads, saves and undoes Gemini API tiers in the Antigravity catalogue while keeping API labels', async () => {
