@@ -517,7 +517,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:88
 
-## Batch G4e: G-ACP — PENDING
+## Batch G4e: G-ACP — COMPLETE
 
 - Goal: Open request threads seed id and an id-gated launch callback; Electron composition reads the `antigravity` slot only for `gemini-api`; pool/attach/prewarm keys include id and revision.
 - Shape: logic
@@ -546,7 +546,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:85,86,88,90
 
-## Batch G5a: G-LANE — PENDING
+## Batch G5a: G-LANE — COMPLETE
 
 - Goal: Standalone agy lane: bare system lane = `antigravity-cli` with zero key reads; only explicit `gemini-api` receives the host key.
 - Shape: logic
@@ -749,7 +749,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:129,134
 
-## Batch G7b: G-COST — PENDING
+## Batch G7b: G-COST — COMPLETE
 
 - Goal: Gemini spend owner from the launch-bound key; family mapping at the reporting boundary.
 - Shape: logic

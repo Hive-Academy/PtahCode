@@ -143,6 +143,36 @@ afterEach(() => {
 });
 
 describe('ProviderSessionPool acquire', () => {
+  it('isolates warm opens by connection and launch revision without a native id', async () => {
+    const h = harness();
+    const cli = { ...h.request(), providerId: 'antigravity-cli' };
+    const api = { ...cli, providerId: 'gemini-api', keyRevision: 0 };
+    const first = await h.pool.acquire('s1', cli);
+    const second = await h.pool.acquire('s1', api);
+    expect(first.close).toHaveBeenCalled();
+    expect(await h.pool.acquire('s1', api)).toBe(second);
+    h.sessions[1].running = true;
+    await expect(h.pool.acquire('s1', cli)).rejects.toMatchObject({ code: 'unavailable' });
+    h.sessions[1].running = false;
+    expect(await h.pool.acquire('s1', { ...api, keyRevision: 1 })).not.toBe(second);
+    expect(second.close).toHaveBeenCalled();
+    await h.pool.dispose();
+  });
+
+  it('invalidates loaded history and resumed sessions after a revision change', async () => {
+    const h = harness();
+    const api = { ...h.request('native-old'), providerId: 'gemini-api', keyRevision: 0 };
+    await h.pool.acquireForHistory('s1', api);
+    const replaced = { ...api, keyRevision: 1 };
+    await h.pool.acquireForHistory('s1', replaced);
+    expect(h.sessions[0].close).toHaveBeenCalled();
+    expect(await h.pool.acquire('s1', replaced)).toBe(h.sessions[1]);
+    await h.pool.acquire('s1', { ...api, keyRevision: 2 });
+    expect(h.sessions[1].close).toHaveBeenCalled();
+    expect(h.contexts.map(c => c.attach?.method)).toEqual(['load', 'load', 'resume']);
+    await h.pool.dispose();
+  });
+
   it('opens once, reuses the live entry, mints the Codex-shaped credential and records the pid', async () => {
     const h = harness();
     const first = await h.pool.acquire('s1', h.request());

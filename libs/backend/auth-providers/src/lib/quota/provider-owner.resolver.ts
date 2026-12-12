@@ -24,6 +24,9 @@ import { join, resolve } from 'node:path';
 import { inject, injectable } from 'tsyringe';
 import {
   isClaudeConnectionProviderId,
+  isNativeApiKeySlot,
+  isNativeApiProviderId,
+  nativeApiKeySlotFor,
   OLLAMA_CLOUD_DIRECT_BASE_URL,
   toCatalogueProviderId,
 } from '@ptah-extension/shared';
@@ -102,6 +105,7 @@ const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   antigravity: 'Antigravity',
   grok: 'Grok',
   kimi: 'Kimi Code',
+  'gemini-api': 'Gemini',
 };
 
 const KIND_LABEL_SUFFIX: Readonly<Record<QuotaOwnerIdentityKind, string>> = {
@@ -227,7 +231,8 @@ export function unknownOwnerKey(
 /**
  * Lowercase slug accepted by `parseQuotaOwnerRef`
  * (`/^[a-z0-9][a-z0-9._-]{0,63}$/`). Anything outside it becomes `-`; an id
- * with nothing usable left becomes `unknown`.
+ * with nothing usable left becomes `unknown`. A native API connection keeps
+ * its own id: it shares a catalogue, never an owner, with its CLI sibling.
  */
 export function normaliseOwnerProviderId(providerId: string): string {
   const slug = providerId
@@ -236,7 +241,8 @@ export function normaliseOwnerProviderId(providerId: string): string {
     .replace(/[^a-z0-9._-]/g, '-')
     .replace(/^[^a-z0-9]+/, '')
     .slice(0, MAX_PROVIDER_ID_LENGTH);
-  return slug.length > 0 ? toCatalogueProviderId(slug) : UNROUTED_PROVIDER_ID;
+  if (slug.length === 0) return UNROUTED_PROVIDER_ID;
+  return isNativeApiProviderId(slug) ? slug : toCatalogueProviderId(slug);
 }
 
 /**
@@ -312,6 +318,19 @@ export function ptahCliKeySlot(ptahCliId: string): string {
   return `${PTAH_CLI_KEY_PREFIX}.${ptahCliId}`;
 }
 
+/**
+ * The secret slot that holds a provider's own key, or `null` when the provider
+ * owns none. A native API connection reads its mapped slot. That slot's name
+ * and the Antigravity CLI connection never read a saved API key (D-12).
+ */
+function providerKeySlot(providerId: string): string | null {
+  const nativeSlot = nativeApiKeySlotFor(providerId);
+  if (nativeSlot) return nativeSlot;
+  return isNativeApiKeySlot(providerId) || providerId === 'antigravity-cli'
+    ? null
+    : providerId;
+}
+
 /** A stored key that identifies someone, or `null` for absent / placeholder. */
 function realCredential(raw: string | undefined): string | null {
   const trimmed = typeof raw === 'string' ? raw.trim() : '';
@@ -358,9 +377,15 @@ export class ProviderOwnerResolver {
    * The owner of the key stored for a provider. A main session routed through
    * a proxy carries only a placeholder, so its owner is this stored key — the
    * same one the proxy sends upstream.
+   *
+   * This is the key stored now. Spend of a `gemini-api` run uses
+   * {@link ownerForCredential} with the key bound at launch instead.
    */
   async ownerForProviderKey(providerId: string): Promise<QuotaOwnerRef> {
-    const credential = await this.readSecret(providerId, providerId);
+    const slot = providerKeySlot(providerId);
+    const credential = slot
+      ? await this.readSecret(slot, providerId)
+      : null;
     const owner = quotaOwnerRefFromKey(
       credential
         ? credentialOwnerKey(providerId, credential)
@@ -604,6 +629,17 @@ export class ProviderOwnerResolver {
             route?.routeKind === 'unknown' &&
             isClaudeConnectionProviderId(route.providerId ?? ''),
         },
+      );
+    }
+    // The route records no launch key. Reading the current slot would move
+    // spend when the key is replaced, so the run stays unattributed.
+    if (isNativeApiProviderId(route.providerId)) {
+      const owner = quotaOwnerRefFromKey(
+        unknownOwnerKey(route.providerId, sessionMaterial),
+      );
+      return this.mark(
+        { ...owner, label: `${owner.label} (launch key not bound)` },
+        { unknownReason: 'unresolved-route' },
       );
     }
     switch (route.routeKind) {

@@ -25,9 +25,9 @@
  *
  * See: https://antigravity.google/docs/cli/reference
  */
-import { prewarmAntigravityCliUsage } from '@ptah-extension/auth-providers';
-import type { CliDetectionResult } from '@ptah-extension/shared';
-import { closestLiveModel } from '@ptah-extension/shared';
+import { prewarmAntigravityCliUsage, type NativeApiKeyAccess } from '@ptah-extension/auth-providers';
+import type { CliDetectionResult, GeminiConnectionId } from '@ptah-extension/shared';
+import { closestLiveModel, isGeminiConnectionId } from '@ptah-extension/shared';
 import type {
   CliAdapterManifest,
   CliAdapter,
@@ -49,7 +49,6 @@ import {
 } from '@ptah-extension/platform-core';
 import {
   antigravityAcpProfile,
-  antigravityApiKeyEnv,
   antigravitySkipsPermissions,
 } from '@ptah-extension/acp-runtime';
 import {
@@ -63,10 +62,7 @@ import {
   acpProfileEfforts,
   createProviderSessionLaneHandle,
 } from './provider-session/provider-session-lane-handle';
-import type { IAuthSecretsService, Logger } from '@ptah-extension/vscode-core';
-
-/** The provider id the Gemini API key is stored under (`auth:setApiKey`). */
-const ANTIGRAVITY_PROVIDER_ID = 'antigravity';
+import type { Logger } from '@ptah-extension/vscode-core';
 
 /** Values agy accepts as an effort (ACP `thought_level`, model-id suffix). Anything else is dropped. */
 const AGY_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -248,17 +244,30 @@ export class AntigravityCliAdapter implements CliAdapter {
    *   rival-CLI launch (TASK_2026_367). The ACP lane handle reports a missing
    *   spawner as the lane's one error.
    * @param acp - ACP seams for specs and live recordings; production passes none.
-   * @param authSecrets - Reads the Gemini API key the user stored for
-   *   `antigravity` (`auth:setApiKey`). Each lane reads it at spawn, so a key
-   *   set or removed later applies to the next lane. Absent or no stored key:
-   *   agy uses its own sign-in.
+   * @param nativeKeys - Host access for explicit Gemini API launches only.
    */
   constructor(
     private readonly spawner?: IProcessSpawner,
     private readonly logger?: Logger,
     private readonly acp: AntigravityAcpSeam = {},
-    private readonly authSecrets?: Pick<IAuthSecretsService, 'getProviderKey'>,
+    private readonly nativeKeys?: Pick<NativeApiKeyAccess, 'revision' | 'forLaunch'>,
   ) {}
+
+  // Version and model probes share the installation, never the launch credential.
+  // The lane base environment can restore a user-exported key.
+  private readonly probeSpawner: IProcessSpawner = {
+    spawnProcess: (request) => {
+      const env = { ...request.env };
+      for (const name of Object.keys(env)) {
+        if (name.toUpperCase() === 'GEMINI_API_KEY') delete env[name];
+      }
+      if (this.spawner) return this.spawner.spawnProcess({ ...request, env });
+      return spawnCli(request.command, [...request.args], {
+        ...request,
+        env: { ...env, GEMINI_API_KEY: undefined },
+      });
+    },
+  };
 
   async detect(): Promise<CliDetectionResult> {
     try {
@@ -274,7 +283,7 @@ export class AntigravityCliAdapter implements CliAdapter {
         binaryPath,
         undefined,
         undefined,
-        this.spawner,
+        this.probeSpawner,
       );
       // Detection read the version already, even when it came back unreadable.
       await this.probeAcp(binaryPath, { version });
@@ -348,7 +357,7 @@ export class AntigravityCliAdapter implements CliAdapter {
     if (this.acp.probe) return this.acp.probe(binary);
     const version = fresh
       ? fresh.version
-      : await probeCliVersion(binary, undefined, undefined, this.spawner);
+      : await probeCliVersion(binary, undefined, undefined, this.probeSpawner);
     if (version === undefined || !/\d+\.\d+\.\d+/.test(version)) {
       // Detection polls, so only the first unreadable read per binary warns.
       const message =
@@ -383,7 +392,11 @@ export class AntigravityCliAdapter implements CliAdapter {
    * unattended (`antigravitySkipsPermissions`, S1): `plan` and `auto-edit`
    * lanes are refused.
    */
-  private async runAcp(options: CliCommandOptions, binary: string): Promise<SdkHandle> {
+  private async runAcp(
+    options: CliCommandOptions,
+    binary: string,
+    nativeConnectionId: GeminiConnectionId,
+  ): Promise<SdkHandle> {
     validateLaneSpawnPolicy(
       this.name,
       antigravityAcpManifest(this.roleChannel),
@@ -393,7 +406,9 @@ export class AntigravityCliAdapter implements CliAdapter {
     // (CLI Engine teardown kills through it) or failing to create it stops
     // the `agy /usage` run too.
     const prewarm = new AbortController();
-    prewarmAntigravityCliUsage(this.logger, prewarm.signal);
+    const api = nativeConnectionId === 'gemini-api';
+    const revision = api ? this.nativeKeys?.revision(nativeConnectionId) : undefined;
+    if (!api) prewarmAntigravityCliUsage(this.logger, prewarm.signal);
     this.logger?.info('[AntigravityCliAdapter] lane runs on agy acp', {
       agentId: options.agentId,
     });
@@ -407,19 +422,23 @@ export class AntigravityCliAdapter implements CliAdapter {
             isAgyEffort(options.reasoningEffort) ? options.reasoningEffort : undefined,
           )
         : undefined;
-      // The generic per-provider slot `auth:setApiKey` writes, not the
-      // Claude-only `getCredential('apiKey')`.
-      const apiKeyEnv = antigravityApiKeyEnv(
-        await this.authSecrets?.getProviderKey(ANTIGRAVITY_PROVIDER_ID),
-      );
+      const credential = revision === undefined
+        ? undefined
+        : await this.nativeKeys?.forLaunch(nativeConnectionId, revision);
+      if (api && !credential) {
+        throw new Error('Gemini API requires a saved, current API key.');
+      }
+      const sessionOptions = {
+        ...options,
+        nativeConnectionId,
+        model,
+        autoApprove: antigravitySkipsPermissions(options),
+        credentialKind: api ? 'api-key' : 'cli-sign-in',
+        apiKeyEnv: credential?.env,
+      } as const;
       handle = createProviderSessionLaneHandle({
         profile: antigravityAcpProfile,
-        options: {
-          ...options,
-          model,
-          autoApprove: antigravitySkipsPermissions(options),
-          ...(apiKeyEnv ? { apiKeyEnv } : {}),
-        },
+        options: sessionOptions,
         command: binary,
         spawner: this.spawner,
         // Without a spawner or a seam factory the lane handle reports the
@@ -435,7 +454,7 @@ export class AntigravityCliAdapter implements CliAdapter {
       throw error;
     }
     linkPrewarmToLane(handle.abort.signal, prewarm);
-    return handle;
+    return Object.assign(handle, { nativeConnectionId });
   }
 
   parseOutput(raw: string): string {
@@ -550,7 +569,7 @@ export class AntigravityCliAdapter implements CliAdapter {
     return new Promise((resolve) => {
       let stdout = '';
       let childClosed = false;
-      const child = spawnCli(binary, ['models'], { spawner: this.spawner, detached: true });
+      const child = spawnCli(binary, ['models'], { spawner: this.probeSpawner, detached: true });
       const timer = setTimeout(() => {
         void child.whenSpawned.then((pid) => {
           if (pid && !childClosed && !child.killed) {
@@ -586,6 +605,15 @@ export class AntigravityCliAdapter implements CliAdapter {
    * ACP, and the handshake reports a real failure.
    */
   async runSdk(options: CliCommandOptions): Promise<SdkHandle> {
+    const { nativeConnectionId = 'antigravity-cli' } = options;
+    if (
+      !isGeminiConnectionId(nativeConnectionId) ||
+      (nativeConnectionId === 'gemini-api' && !Object.hasOwn(options, 'nativeConnectionId')) ||
+      'credentialKind' in options || 'apiKeyEnv' in options ||
+      'env' in options || 'apiKey' in options || 'GEMINI_API_KEY' in options
+    ) {
+      throw new Error('Unsupported agy connection or credential override.');
+    }
     const binary = options.binaryPath ?? 'agy';
     if ((await this.probeAcp(binary)) === false) {
       const installed = this.versionByBinary.get(binary) ?? 'unknown';
@@ -593,6 +621,6 @@ export class AntigravityCliAdapter implements CliAdapter {
         `Antigravity lanes need agy ${AGY_ACP_MIN_VERSION} or later (installed: ${installed}). Update agy and try again.`,
       );
     }
-    return this.runAcp(options, binary);
+    return this.runAcp(options, binary, nativeConnectionId);
   }
 }

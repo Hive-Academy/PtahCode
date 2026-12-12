@@ -183,6 +183,11 @@ export interface ProviderSession {
   readonly restoredContext: boolean;
   /** Filled only by `attach.method: 'load'`. */
   readonly replay: readonly ProviderSessionEvent[];
+  /**
+   * Opaque spend owner of the credential bound at launch. Set by the host
+   * for API-key sessions only; never a key or a key prefix.
+   */
+  readonly ownerKey?: string;
   capabilities(): ProviderSessionCapabilities;
   listModels(): Promise<readonly ProviderModelInfo[]>;
   events(signal: AbortSignal): AsyncIterable<ProviderSessionEvent>;

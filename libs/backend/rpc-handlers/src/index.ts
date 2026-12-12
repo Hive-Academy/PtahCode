@@ -234,6 +234,7 @@ export type {
   ProviderSessionPidEntry,
   ProviderSessionPidLedger,
 } from './lib/chat/provider-session-host/provider-session-pid-ledger';
+export { ConnectionCheckRecorder } from './lib/utils/connection-check-recorder';
 export {
   createProviderSessionOpenRequests,
   type ProviderSessionOpenInput,

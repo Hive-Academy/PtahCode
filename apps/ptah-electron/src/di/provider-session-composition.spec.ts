@@ -7,19 +7,28 @@ import { TOKENS, type AuthSecretsService, type Logger, type SentryService } from
 import { PLATFORM_TOKENS, ProcessTerminationError, type IProcessSpawner } from '@ptah-extension/platform-core';
 import {
   AUTH_PROVIDERS_TOKENS,
+  NativeApiKeyAccess,
   prewarmAntigravityCliUsage,
 } from '@ptah-extension/auth-providers';
-import { BackgroundNativeRunnerRegistry, SDK_TOKENS } from '@ptah-extension/agent-sdk';
+import {
+  BackgroundNativeRunnerRegistry, BackgroundRunOwner, SDK_TOKENS,
+  type BackgroundRunRequest, type BackgroundRunTarget,
+} from '@ptah-extension/agent-sdk';
 import {
   CHAT_TOKENS,
+  ConnectionCheckRecorder,
   ProviderSessionPool,
+  type ProviderSessionChatHostPorts,
   SESSION_DELETE_TOKENS,
   type ProviderSessionAuthStatusProbe,
   type ProviderSessionDeleteRelease,
 } from '@ptah-extension/rpc-handlers';
 import { AcpProviderSessionError, createAcpProviderSessionRuntime } from '@ptah-extension/acp-runtime';
 import { createFakeAcpAgent, createFakeAcpTransport } from '@ptah-extension/acp-runtime/testing';
-import { CliDetectionService, laneAcpCommandPreparer } from '@ptah-extension/cli-agent-runtime';
+import {
+  CliDetectionService, createProviderSessionBackgroundRunner, laneAcpCommandPreparer,
+  type ProviderSessionBackgroundRunnerOptions,
+} from '@ptah-extension/cli-agent-runtime';
 import { SessionId, type ProviderSessionProfileId } from '@ptah-extension/shared';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import {
@@ -38,6 +47,13 @@ jest.mock('@ptah-extension/acp-runtime', () => ({
   ),
   createAcpProviderSessionRuntime: jest.fn(() => ({ open: jest.fn() })),
 }));
+
+jest.mock('@ptah-extension/cli-agent-runtime', () => {
+  const actual = jest.requireActual<typeof import('@ptah-extension/cli-agent-runtime')>(
+    '@ptah-extension/cli-agent-runtime',
+  );
+  return { ...actual, createProviderSessionBackgroundRunner: jest.fn(actual.createProviderSessionBackgroundRunner) };
+});
 
 jest.mock('which', () => Object.assign(jest.fn(), { sync: jest.fn() }));
 
@@ -136,7 +152,7 @@ describe('Electron provider-session composition', () => {
     const runner = h.backgroundRegistry.get('provider-session');
     expect(runner).toBeDefined();
     const findOnPath: (binary: string, options: { nothrow: true }) => string | null = which.sync;
-    for (const id of ['antigravity-cli', 'copilot-cli', 'kimi-cli']) {
+    for (const id of ['antigravity-cli', 'gemini-api', 'copilot-cli', 'kimi-cli']) {
       jest.mocked(findOnPath).mockReturnValueOnce('/bin/provider');
       expect(runner?.availability(id)).toBe('available');
     }
@@ -599,6 +615,203 @@ describe('Electron provider-session composition', () => {
     expect(dispose).toHaveBeenCalledTimes(1);
     expect(hasElectronProviderSessionBindings()).toBe(false);
     await h.scope.dispose();
+  });
+});
+
+describe('Gemini launch credentials', () => {
+  const sentinel = 'sentinel-launch-key';
+  const ownerKey = 'gemini-api#credential:opaque';
+  const rejected = { error: { code: -32000, message: sentinel } };
+  const cleanup: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    for (const dispose of cleanup.splice(0)) await dispose();
+    jest.restoreAllMocks();
+  });
+
+  function setup(providerId: 'gemini-api' | 'antigravity-cli' = 'gemini-api') {
+    const h = harness();
+    let stored: string | undefined = '  ' + sentinel + '  ';
+    const read = jest.fn(async () => {
+      if (providerId !== 'gemini-api') throw new Error('CLI read the API slot');
+      return stored;
+    });
+    const keys = new NativeApiKeyAccess({
+      getProviderKey: read,
+      setProviderKey: async (_slot, key) => { stored = key; },
+      deleteProviderKey: async () => { stored = undefined; },
+    });
+    const ownerForCredential = jest.fn(() => ({ key: ownerKey, identityKind: 'credential' }));
+    const checks = new ConnectionCheckRecorder();
+    h.scope.registerInstance(ConnectionCheckRecorder, checks);
+    h.scope.registerInstance(NativeApiKeyAccess, keys);
+    h.scope.registerInstance(AUTH_PROVIDERS_TOKENS.PROVIDER_OWNER_RESOLVER, { ownerForCredential });
+    const agent = createFakeAcpAgent({
+      sessionId: 'native', modes: { currentModeId: 'auto', availableModes: ['auto', 'plan'].map(id => ({ id, name: id })) },
+    });
+    agent.handle('initialize', () => ({ result: {
+      protocolVersion: 1, agentCapabilities: {},
+      authMethods: [{ id: 'gemini-api-key', name: 'API' }],
+    } }));
+    agent.handle('authenticate', () => ({ result: {} }));
+    agent.handle('session/set_mode', () => ({ result: {} }));
+    agent.handle('session/prompt', async () => {
+      await agent.sessionUpdate('native', {
+        sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'answer' },
+      });
+      return { result: { stopReason: 'end_turn' } };
+    });
+    const transportFactory = jest.fn<ReturnType<NonNullable<ProviderSessionBackgroundRunnerOptions['transportFactory']>>,
+      Parameters<NonNullable<ProviderSessionBackgroundRunnerOptions['transportFactory']>>>(
+        () => createFakeAcpTransport(agent),
+      );
+    const acp = jest.requireActual<typeof import('@ptah-extension/acp-runtime')>('@ptah-extension/acp-runtime');
+    jest.mocked(createAcpProviderSessionRuntime).mockImplementationOnce(
+      deps => acp.createAcpProviderSessionRuntime({ ...deps, transportFactory }),
+    );
+    const cli = jest.requireActual<typeof import('@ptah-extension/cli-agent-runtime')>('@ptah-extension/cli-agent-runtime');
+    jest.mocked(createProviderSessionBackgroundRunner).mockImplementationOnce(
+      opts => cli.createProviderSessionBackgroundRunner({
+        ...opts, transportFactory, baseEnv: () => ({ GEMINI_API_KEY: 'inherited-sentinel' }),
+      }),
+    );
+    const find: (binary: string, options: { nothrow: true }) => string | null = which.sync;
+    jest.mocked(find).mockReturnValue('/bin/agy');
+    jest.mocked(prewarmAntigravityCliUsage).mockClear();
+    const binding = bindElectronProviderSessionChat(h.scope, { lookup } as never, {
+      ...input(), baseEnv: () => ({ GEMINI_API_KEY: 'inherited-sentinel' }),
+    });
+    binding.register();
+    cleanup.push(async () => {
+      await binding.dispose();
+      await h.scope.dispose();
+      await agent.close();
+    });
+    const ports = h.scope.resolve<ProviderSessionChatHostPorts>(SDK_TOKENS.PROVIDER_SESSION_CHAT_PORTS);
+    const open = () => ports.acquire({
+      sessionId: SESSION, permission: 'ask', approvals: { request: async () => 'decline' },
+      seed: { providerId, profile: 'antigravity', consumer: 'chat', workspacePath: __dirname, workspaceId: __dirname },
+    }, new AbortController().signal);
+    const run = () => {
+      const request: BackgroundRunRequest = {
+        role: 'enhancement', providerId, model: '', scope: 'lane',
+        workspaceRoot: __dirname, cwd: __dirname, prompt: 'Respond',
+        maxCorrections: 0, maxToolEvents: 20, maxTurns: 1, timeoutMs: 4000,
+        signal: new AbortController().signal, toolPolicy: 'default', ptahMcp: 'off',
+      };
+      const target: BackgroundRunTarget = {
+        providerId, model: '', scope: request.scope, runtime: 'provider-session',
+        modelSource: 'runtime-default', authSource: 'pinned',
+      };
+      const owner = new BackgroundRunOwner(request);
+      owner.setTarget(target);
+      const runner = h.backgroundRegistry.get('provider-session');
+      if (!runner) throw new Error('Missing runner');
+      return runner.run(request, target, owner).finally(() => owner.settle());
+    };
+    const env = () => transportFactory.mock.calls[0]?.[0].env;
+    const logs = () => JSON.stringify(Object.values(h.scope.resolve<Logger>(TOKENS.LOGGER))
+      .filter(jest.isMockFunction).map(fn => fn.mock.calls));
+    return { agent, keys, checks, read, ownerForCredential, open, run, env, logs, transportFactory };
+  }
+
+  it.each(['open', 'run'] as const)('keeps CLI %s independent of stored and inherited keys', async operation => {
+    const h = setup('antigravity-cli');
+    const result = await h[operation]();
+    expect(h.read).not.toHaveBeenCalled();
+    expect(h.ownerForCredential).not.toHaveBeenCalled();
+    expect(result).not.toHaveProperty('ownerKey');
+    expect(h.env()).not.toHaveProperty('GEMINI_API_KEY');
+    expect(h.agent.received.map(frame => frame.method)).not.toContain('authenticate');
+  });
+
+  it.each(['open', 'run'] as const)('binds %s to the child key and its opaque owner', async operation => {
+    const h = setup();
+    expect(h.read).not.toHaveBeenCalled();
+    const result = await h[operation]();
+    expect(h.read).toHaveBeenCalledWith('antigravity');
+    expect(h.ownerForCredential).toHaveBeenCalledTimes(1);
+    expect(h.ownerForCredential).toHaveBeenCalledWith('gemini-api', sentinel);
+    expect(result).toHaveProperty('ownerKey', ownerKey);
+    expect(h.env()?.['GEMINI_API_KEY']).toBe(sentinel);
+    expect(h.agent.received.slice(0, 3).map(frame => frame.method))
+      .toEqual(['initialize', 'authenticate', 'session/new']);
+    expect(h.agent.received[1]?.params).toEqual({ methodId: 'gemini-api-key' });
+    expect(prewarmAntigravityCliUsage).not.toHaveBeenCalled();
+    expect(JSON.stringify([result, h.agent.received, h.logs()])).not.toContain(sentinel);
+    if (operation === 'open') {
+      expect(await h.open()).toBe(result);
+      await h.keys.delete('antigravity');
+      await expect(h.open()).rejects.toMatchObject({ code: 'unavailable' });
+      expect(h.transportFactory).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it.each(['open', 'run'] as const)('records a rejected %s ahead of a pending success', async operation => {
+    const h = setup();
+    const pending = h.checks.begin('gemini-api');
+    h.agent.handle('authenticate', () => rejected);
+    const outcome = h[operation]();
+    await expect(outcome).rejects.toMatchObject(
+      operation === 'open' ? { code: 'auth-required' } : { cause: 'auth', code: 'signed-out' },
+    );
+    await expect(outcome).rejects.not.toThrow(sentinel);
+    expect(h.checks.isCurrent(pending)).toBe(false);
+    expect(h.checks.get('gemini-api')?.reason).toBe('credential-rejected');
+    expect(h.logs()).not.toContain(sentinel);
+  });
+
+  it.each(['open', 'run'] as const)('ignores a late %s rejection after replacement', async operation => {
+    const h = setup();
+    h.agent.handle('authenticate', async () => {
+      await h.keys.save('antigravity', 'new-sentinel');
+      return rejected;
+    });
+    await expect(h[operation]()).rejects.toThrow();
+    expect(h.checks.get('gemini-api')).toBeUndefined();
+  });
+
+  it('records a post-open ACP rejection without consuming the chat event', async () => {
+    const h = setup();
+    h.agent.handle('session/prompt', () => rejected);
+    const live = await h.open();
+    const events = live.events(new AbortController().signal)[Symbol.asyncIterator]();
+    await live.prompt({ text: 'hello' });
+    for (;;) {
+      const event = await events.next();
+      if (event.done) throw new Error('missing error');
+      if (event.value.type === 'error') break;
+    }
+    expect(h.checks.get('gemini-api')?.reason).toBe('credential-rejected');
+  });
+
+  it('leaves rejection state unchanged on handshake timeout', async () => {
+    jest.useFakeTimers();
+    try {
+      const h = setup();
+      h.agent.handle('initialize', () => ({ hold: true }));
+      const failed = expect(h.open()).rejects.toMatchObject({ code: 'handshake-timeout' });
+      await jest.advanceTimersByTimeAsync(45_001);
+      await failed;
+      expect(h.checks.get('gemini-api')).toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('does not record a missing method as a rejection', async () => {
+    const h = setup();
+    h.agent.handle('initialize', () => ({ result: { protocolVersion: 1, agentCapabilities: {} } }));
+    await expect(h.open()).rejects.toMatchObject({ code: 'protocol-unsupported' });
+    expect(h.checks.get('gemini-api')).toBeUndefined();
+  });
+
+  it('does not record a missing background key as a rejection', async () => {
+    const h = setup();
+    await h.keys.delete('antigravity');
+    await expect(h.run()).rejects.toMatchObject({ cause: 'auth' });
+    expect(h.transportFactory).not.toHaveBeenCalled();
+    expect(h.checks.get('gemini-api')).toBeUndefined();
   });
 });
 

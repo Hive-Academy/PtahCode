@@ -54,3 +54,4 @@ npx tsc --noEmit --project libs/backend/usage-analytics/tsconfig.lib.json
 npx tsc --noEmit --project libs/backend/usage-analytics/tsconfig.spec.json
 npx eslint libs/backend/usage-analytics/src/lib/collectors/antigravity-transcript.collector.spec.ts libs/backend/persistence-sqlite/src/lib/session-store/usage-analytics-sql.ts libs/backend/persistence-sqlite/src/lib/session-store/session-stats-repository.ts libs/backend/persistence-sqlite/src/lib/session-store/session-stats-repository.spec.ts
 ```
+- Coordinator (D-34, from G7b): add a test that a `gemini-api` usage row (stored as `antigravity` by `canonicalUsageProviderId`) with an API `costBasis` is not reported as covered-by-subscription (session-stats-repository.ts:349-351).

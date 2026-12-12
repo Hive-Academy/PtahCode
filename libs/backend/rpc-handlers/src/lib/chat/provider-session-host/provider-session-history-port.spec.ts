@@ -57,11 +57,22 @@ describe('provider-session history port', () => {
     // The caller's spelling of the workspace, not the normalized key.
     expect(h.deps.openRequests.request).toHaveBeenCalledWith({
       sessionId: id,
+      providerId: 'antigravity-cli',
       profile: 'antigravity',
       workspacePath: '/Work/Repo',
       nativeSessionId: 'native-1',
     });
     expect(h.deps.pool.acquireForHistory).toHaveBeenCalledWith(id, h.request, signal);
+  });
+
+  it('preserves the API connection on a stored agy thread', async () => {
+    const metadata = stored();
+    metadata.providerSessionExecution.providerId = 'gemini-api';
+    const h = harness(metadata);
+    await h.port.read(id);
+    expect(h.deps.openRequests.request).toHaveBeenCalledWith(
+      expect.objectContaining({ providerId: 'gemini-api', profile: 'antigravity' }),
+    );
   });
 
   it.each([

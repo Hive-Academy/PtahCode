@@ -33,6 +33,7 @@ import {
   unknownOwnerKey,
   type ClaudeAccountInfo,
 } from './provider-owner.resolver';
+import { PlanCredentialSource } from './plan-credential.source';
 import { resetOpenCodeGoCredentialCacheForTests } from './opencode-go-credential';
 
 jest.mock('node:fs', () => ({ readFileSync: jest.fn(), statSync: jest.fn() }));
@@ -919,4 +920,93 @@ describe('Codex explicit-home owner resolution', () => {
     );
     expect(h.codexAccountUsage.getAccountUsage).toHaveBeenCalledWith({ home });
   });
+});
+
+describe('native Gemini API key ownership (D-12)', () => {
+  const FIRST = 'sentinel-gemini-key-first';
+  const SECOND = 'sentinel-gemini-key-second';
+  const geminiRoute: SessionQuotaRoute = {
+    routeKind: 'direct-key',
+    providerId: 'gemini-api',
+  } as SessionQuotaRoute;
+
+  function expectNoSentinel(value: unknown): void {
+    expect(JSON.stringify(value)).not.toContain('sentinel');
+    expect(JSON.stringify(value)).not.toContain(FIRST.slice(0, 8));
+  }
+
+  it('keeps gemini-api apart from the Antigravity catalogue id', () => {
+    expect(normaliseOwnerProviderId('gemini-api')).toBe('gemini-api');
+    const { resolver } = harness();
+    const owner = resolver.ownerForCredential('gemini-api', FIRST);
+    expect(owner).toEqual(
+      quotaOwnerRefFromKey(credentialOwnerKey('gemini-api', FIRST)),
+    );
+    expect(owner.providerId).toBe('gemini-api');
+    expect(owner.label).toBe('Gemini API key');
+    expectRestorable(owner);
+    expectNoSentinel(owner);
+  });
+
+  it('keeps the launch-bound owner when the stored key is replaced', async () => {
+    const keys = { antigravity: FIRST };
+    const { resolver, getProviderKey } = harness({ keys });
+    const launched = resolver.ownerForCredential('gemini-api', FIRST);
+    keys.antigravity = SECOND;
+    expect(launched.key).toBe(credentialOwnerKey('gemini-api', FIRST));
+    expect(getProviderKey).not.toHaveBeenCalled();
+    const current = await resolver.ownerForProviderKey('gemini-api');
+    expect(getProviderKey).toHaveBeenCalledWith('antigravity');
+    expect(getProviderKey).not.toHaveBeenCalledWith('gemini-api');
+    expect(current.key).toBe(credentialOwnerKey('gemini-api', SECOND));
+    expectNoSentinel([launched, current]);
+  });
+
+  it('leaves a gemini-api session unattributed without reading the slot', async () => {
+    const { resolver, getProviderKey } = harness({
+      keys: { antigravity: FIRST },
+      route: geminiRoute,
+    });
+    const owner = await resolver.ownerForSession('session-1');
+    expect(owner.key).toBe(unknownOwnerKey('gemini-api', 'session:session-1'));
+    expect(resolver.detailsFor(owner).unknownReason).toBe('unresolved-route');
+    expect(getProviderKey).not.toHaveBeenCalled();
+    expectNoSentinel(owner);
+  });
+
+  it.each(['antigravity-cli', 'antigravity'])(
+    'never reads a saved Gemini key for %s',
+    async (providerId) => {
+      const { resolver, getProviderKey } = harness({
+        keys: { antigravity: FIRST, 'antigravity-cli': FIRST },
+      });
+      const owner = await resolver.ownerForProviderKey(providerId);
+      expect(owner.identityKind).toBe('unknown');
+      expect(getProviderKey).not.toHaveBeenCalled();
+      expectNoSentinel(owner);
+    },
+  );
+
+  it('keeps a failed key read out of logs and the owner', async () => {
+    const { resolver, logger } = harness({ keyReadFails: true });
+    const owner = await resolver.ownerForProviderKey('gemini-api');
+    expect(owner.identityKind).toBe('unknown');
+    expectNoSentinel([owner, logger.warn.mock.calls]);
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(SECRET);
+  });
+
+  it.each(['gemini-api', 'antigravity'])(
+    'refuses %s as a generic plan key without reading it',
+    async (providerId) => {
+      const getProviderKey = jest.fn(async () => FIRST);
+      const source = new PlanCredentialSource(
+        createMockLogger() as unknown as Logger,
+        { getProviderKey } as unknown as IAuthSecretsService,
+      );
+      await expect(
+        source.resolve({ kind: 'provider-key', providerId }),
+      ).resolves.toEqual({ kind: 'unavailable', status: 'unsupported-auth' });
+      expect(getProviderKey).not.toHaveBeenCalled();
+    },
+  );
 });
