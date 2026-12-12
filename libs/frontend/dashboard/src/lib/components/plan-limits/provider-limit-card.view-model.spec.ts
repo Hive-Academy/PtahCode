@@ -118,10 +118,10 @@ describe('provider-limit-card.view-model', () => {
 
   it('splits a short title from the account line', () => {
     const { vm, label } = card(owner([win()], { account: { planType: 'Max 20x' } as unknown as PlanLimitOwnerSnapshot['account'] }));
-    expect(vm.title).toBe('Claude account');
+    expect(vm.title).toBe('Claude (subscription)');
     expect(vm.accountLine).toContain('Max 20x');
     expect(vm.accountChip).toMatch(/^#/);
-    expect(label).toContain('Claude account');
+    expect(label).toContain('Claude (subscription)');
   });
 
   it('ranks at-limit, near-limit and available cards', () => {
@@ -415,8 +415,8 @@ describe('provider-limit-card.view-model', () => {
       owner([], { owner: apiOwner, apiKeyUsage, source: undefined, readAt: undefined });
 
     it.each([
-      ['gemini-api', 'Gemini API'],
-      ['codex-api', 'Codex API'],
+      ['gemini-api', 'Antigravity (API)'],
+      ['codex-api', 'Codex (API)'],
     ])('shows only Ptah spend for %s and links to its settings', (providerId, title) => {
       const sentinel = 'SENTINEL_PRIVATE_LABEL';
       const snapshot = owner([win()], {

@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 import {
   LANE_PERMISSION_LABELS,
   LANE_NETWORK_LABELS,
@@ -366,7 +367,7 @@ let nextTitleId = 0;
         }
         @if (showCaption() && cli() === 'codex') {
           <span
-            >Same setting as Codex sandbox in Providers › OpenAI Codex ›
+            >Same setting as Codex sandbox in Providers › {{ names['openai-codex'] }} ›
             Credentials.</span
           >
         }
@@ -551,12 +552,12 @@ let nextTitleId = 0;
           trigger type="button" ptahButton variant="outline" size="xs"
           [disabled]="disabled()"
           [attr.aria-expanded]="payerOpen()"
-          aria-label="Run payer for Antigravity or Gemini API"
+          aria-label="Run payer for {{ names['antigravity-cli'] }} or {{ names['gemini-api'] }}"
           (click)="copyStatus.set(''); payerOpen.set(!payerOpen())"
         >Run payer</button>
         @if (payerOpen()) {
           <div content class="defaults-menu text-xs whitespace-normal">
-            <p>Copy the payer arguments for one run. Antigravity uses CLI sign-in by default.</p>
+            <p>Copy the payer arguments for one run. {{ names['antigravity-cli'] }} is the default.</p>
             @for (choice of payerChoices; track choice.args.nativeConnectionId) {
               <button
                 type="button" ptahButton variant="outline" size="xs"
@@ -614,6 +615,7 @@ let nextTitleId = 0;
   `,
 })
 export class CliLaneDefaultCellComponent {
+  protected readonly names = CONNECTION_DISPLAY_NAMES;
   protected readonly EllipsisIcon = Ellipsis;
   protected readonly ResetIcon = RotateCcw;
   readonly cli = input.required<CliType>();

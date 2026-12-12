@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 import { choosePtahSelect, ptahSelectListbox } from '../../choose-ptah-select';
 /**
  * The Gate G reachability table (TASK_2026_555 Batch 16, Task 16.1 — D14,
@@ -319,7 +320,7 @@ const providersAuth: readonly ReachabilityEntry[] = [
     reach: async (page) => {
       await providersTab(page);
       await visibleEnabled(
-        card(page, 'Claude (Subscription)').locator(
+        card(page, CONNECTION_DISPLAY_NAMES['claude-cli']).locator(
           '[data-testid="status-badge"]',
         ),
       );
@@ -352,7 +353,7 @@ const providersAuth: readonly ReachabilityEntry[] = [
     status: 'present',
     reach: async (page) => {
       await providersTab(page);
-      await visibleEnabled(card(page, 'Claude (Subscription)'));
+      await visibleEnabled(card(page, CONNECTION_DISPLAY_NAMES['claude-cli']));
     },
   },
   {
@@ -409,7 +410,7 @@ const providersAuth: readonly ReachabilityEntry[] = [
     reach: (page) =>
       inDrawerTab(
         page,
-        'Claude (Subscription)',
+        CONNECTION_DISPLAY_NAMES['claude-cli'],
         'Credentials',
         'connection-credentials',
         async (panel) => {
@@ -441,7 +442,7 @@ const providersAuth: readonly ReachabilityEntry[] = [
     reach: (page) =>
       inDrawerTab(
         page,
-        'OpenAI Codex',
+        CONNECTION_DISPLAY_NAMES['openai-codex'],
         'Credentials',
         'connection-credentials',
         async (panel) => {
@@ -1083,7 +1084,7 @@ const other: readonly ReachabilityEntry[] = [
     // entries.
     reach: async (page) => {
       await providersTab(page);
-      await openCardDrawer(page, 'Claude (Subscription)');
+      await openCardDrawer(page, CONNECTION_DISPLAY_NAMES['claude-cli']);
       await page
         .getByRole('tab', { name: 'Overview & Used By', exact: true })
         .click();
@@ -1137,7 +1138,7 @@ const restoredPending: readonly ReachabilityEntry[] = [
     // Batch 21: drawer Credentials -> Delete key -> inline confirm -> auth:deleteStoredKey (D4).
     reach: (page) =>
       withAuthStatus(page, { hasApiKey: true }, async () => {
-        await credentialsOf(page, 'Claude API');
+        await credentialsOf(page, CONNECTION_DISPLAY_NAMES.anthropic);
         await confirmWrite(
           page,
           'credentials-delete',
@@ -1523,7 +1524,7 @@ const regressedUx: readonly ReachabilityEntry[] = [
     status: 'restored',
     reach: (page) =>
       withAuthStatus(page, { hasApiKey: true }, async () => {
-        const tab = await credentialsOf(page, 'Claude API');
+        const tab = await credentialsOf(page, CONNECTION_DISPLAY_NAMES.anthropic);
         await expect(
           tab.locator('[data-testid="credentials-key-mask"]'),
         ).toBeVisible();
@@ -1537,7 +1538,7 @@ const regressedUx: readonly ReachabilityEntry[] = [
     status: 'restored',
     reach: async (page) => {
       try {
-        const cli = await credentialsOf(page, 'Claude (Subscription)');
+        const cli = await credentialsOf(page, CONNECTION_DISPLAY_NAMES['claude-cli']);
         await expect(
           cli.locator('[data-testid="credentials-cli"]'),
         ).toContainText('npm install -g @anthropic-ai/claude-code');
@@ -1545,7 +1546,7 @@ const regressedUx: readonly ReachabilityEntry[] = [
           cli.locator('[data-testid="credentials-copy-login"]'),
         );
         await closeConnectionDrawer(page);
-        const codex = await credentialsOf(page, 'OpenAI Codex');
+        const codex = await credentialsOf(page, CONNECTION_DISPLAY_NAMES['openai-codex']);
         await expect(
           codex.locator('[data-testid="credentials-codex-copy"]'),
         ).toContainText('Codex CLI sign-in');
@@ -1635,12 +1636,12 @@ const regressedUx: readonly ReachabilityEntry[] = [
     reach: (page) =>
       inDrawerTab(
         page,
-        'OpenAI Codex',
+        CONNECTION_DISPLAY_NAMES['openai-codex'],
         'Overview & Used By',
         'connection-overview',
         async (panel) => {
           await expect(
-            card(page, 'OpenAI Codex').locator('[data-testid="used-by-count"]'),
+            card(page, CONNECTION_DISPLAY_NAMES['openai-codex']).locator('[data-testid="used-by-count"]'),
           ).toHaveText('Used by 2');
           await expect(
             panel.locator('[data-used-by="codex-cli"]'),

@@ -78,8 +78,8 @@ describe('replaceKeyDraft', () => {
   });
 
   it('the Claude API key replacement keeps the current route', () => {
-    expect(replaceKeyDraft(connection({ id: 'anthropic', name: 'Claude API' }), request, null).activation).toBe('connect-only');
-    expect(replaceKeyDraft(connection({ id: 'anthropic', name: 'Claude API' }), { ...request, activeMainAgent: true }, null).activation).toBe('use-main-agent');
+    expect(replaceKeyDraft(connection({ id: 'anthropic', name: 'Claude (API)' }), request, null).activation).toBe('connect-only');
+    expect(replaceKeyDraft(connection({ id: 'anthropic', name: 'Claude (API)' }), { ...request, activeMainAgent: true }, null).activation).toBe('use-main-agent');
   });
 });
 
@@ -322,7 +322,7 @@ describe('CredentialsTabComponent', () => {
   });
 
   describe('Claude API (plan :649-652, RUX-4)', () => {
-    const claude = connection({ id: 'anthropic', name: 'Claude API' });
+    const claude = connection({ id: 'anthropic', name: 'Claude (API)' });
 
     it('offers Replace even while another route drives the main agent', () => {
       render({ connection: claude, isActiveDriver: false });
@@ -409,19 +409,19 @@ describe('CredentialsTabComponent', () => {
   it('OpenAI Codex shows token-expired copy and in-app sign-in (#13)', () => {
     const action = jest.fn();
     fixture.componentInstance.externalActionRequested.subscribe(action);
-    render({ connection: connection({ id: 'openai-codex', name: 'OpenAI Codex', authMode: 'oauth', hasKey: false, tokenStale: true }), kind: 'oauth' });
+    render({ connection: connection({ id: 'openai-codex', name: 'Codex (subscription)', authMode: 'oauth', hasKey: false, tokenStale: true }), kind: 'oauth' });
     expect(query('credentials-codex-copy')?.textContent).toContain('Codex CLI sign-in has expired');
     // The block is mounted; in its idle compact state it renders no bordered body.
     expect(element.querySelector('ptah-codex-sign-in-block')).not.toBeNull();
     expect(query('codex-api-key-stub')).not.toBeNull();
     query('credentials-open-login')?.click();
     expect(action).toHaveBeenCalledWith('sign-in');
-    render({ connection: connection({ id: 'openai-codex', name: 'OpenAI Codex', authMode: 'oauth', hasKey: false, tokenStale: false }) });
+    render({ connection: connection({ id: 'openai-codex', name: 'Codex (subscription)', authMode: 'oauth', hasKey: false, tokenStale: false }) });
     expect(query('credentials-codex-copy')?.textContent).toContain('reads the Codex CLI sign-in');
   });
 
   it('offers deferred Agent behavior after sign-in even while Codex is signed out', async () => {
-    render({ connection: connection({ id: 'openai-codex', name: 'OpenAI Codex', authMode: 'oauth', hasKey: false, tokenStale: true }), kind: 'oauth' });
+    render({ connection: connection({ id: 'openai-codex', name: 'Codex (subscription)', authMode: 'oauth', hasKey: false, tokenStale: true }), kind: 'oauth' });
     const [block] = await fixture.getDeferBlocks();
     await block.render(DeferBlockState.Complete);
     fixture.detectChanges();
@@ -436,7 +436,7 @@ describe('CredentialsTabComponent', () => {
     Object.assign(navigator, { clipboard: { writeText } });
     const action = jest.fn();
     fixture.componentInstance.externalActionRequested.subscribe(action);
-    render({ connection: connection({ id: 'claude-cli', name: 'Claude (Subscription)', authMode: 'cli', hasKey: false }), kind: 'claude-cli' });
+    render({ connection: connection({ id: 'claude-cli', name: 'Claude (subscription)', authMode: 'cli', hasKey: false }), kind: 'claude-cli' });
     expect(CLAUDE_CODE_SIGN_IN_COMMAND).toBe('claude');
     expect(query('credentials-cli')?.textContent).toContain(`Run ${CLAUDE_CODE_SIGN_IN_COMMAND} in your terminal and follow the browser prompts`);
     expect(query('credentials-cli')?.textContent).not.toContain('claude login');
@@ -455,14 +455,14 @@ describe('CredentialsTabComponent', () => {
   it('selects the native Gemini editor by exact id before session or generic setup', () => {
     const open = jest.fn();
     fixture.componentInstance.openSiblingRequested.subscribe(open);
-    render({ connection: connection({ id: 'gemini-api', name: 'Gemini API' }), kind: 'claude-cli' });
+    render({ connection: connection({ id: 'gemini-api', name: 'Antigravity (API)' }), kind: 'claude-cli' });
     expect(query('gemini-api-key-stub')).not.toBeNull();
     expect(query('credentials-provider-session')).toBeNull();
     expect(query('credentials-key')).toBeNull();
     expect(query('credentials-get-key')?.getAttribute('href')).toBe('https://aistudio.google.com/apikey');
-    element.querySelector<HTMLButtonElement>('[aria-label="Open Antigravity connection"]')?.click();
+    element.querySelector<HTMLButtonElement>('[aria-label="Open Antigravity (subscription) connection"]')?.click();
     expect(open).toHaveBeenCalledWith('antigravity-cli');
-    render({ connection: connection({ id: 'requesty', name: 'Gemini API' }), kind: 'api-key' });
+    render({ connection: connection({ id: 'requesty', name: 'Antigravity (API)' }), kind: 'api-key' });
     expect(query('gemini-api-key-stub')).toBeNull();
     expect(query('credentials-key')).not.toBeNull();
   });
@@ -471,18 +471,18 @@ describe('CredentialsTabComponent', () => {
     const action = jest.fn();
     fixture.componentInstance.externalActionRequested.subscribe(action);
     render({
-      connection: connection({ id: 'antigravity-cli', name: 'Antigravity', authMode: 'cli', hasKey: false, configured: false }),
+      connection: connection({ id: 'antigravity-cli', name: 'Antigravity (subscription)', authMode: 'cli', hasKey: false, configured: false }),
       kind: 'claude-cli',
     });
     expect(query('credentials-cli')).toBeNull();
     const block = query('credentials-provider-session');
-    expect(block?.textContent).toContain('Antigravity is not ready');
+    expect(block?.textContent).toContain('Antigravity (subscription) is not ready');
     expect(block?.textContent).not.toContain('Claude');
     expect(block?.textContent).not.toContain('No API key is stored');
     expect(query('gemini-api-key-stub')).toBeNull();
     const open = jest.fn();
     fixture.componentInstance.openSiblingRequested.subscribe(open);
-    expect(element.textContent).toContain('Gemini API key: moved to the Gemini API connection.');
+    expect(element.textContent).toContain('Gemini API key: moved to the Antigravity (API) connection.');
     query('sibling-hint-open')?.click();
     expect(open).toHaveBeenCalledWith('gemini-api');
     render({ showingSiblingHint: true });
@@ -499,7 +499,7 @@ describe('CredentialsTabComponent', () => {
   });
 
   describe('external sign-in feedback (Batch 21 review M1)', () => {
-    const codex = connection({ id: 'openai-codex', name: 'OpenAI Codex', authMode: 'oauth', hasKey: false });
+    const codex = connection({ id: 'openai-codex', name: 'Codex (subscription)', authMode: 'oauth', hasKey: false });
 
     it('while the sign-in starts, the button is disabled', () => {
       render({ connection: codex, kind: 'oauth', externalAuth: { status: 'loading', message: null } });
@@ -527,7 +527,7 @@ describe('CredentialsTabComponent', () => {
     });
 
     it('Check again (Claude CLI) waits too, and the settled message shows', () => {
-      const cli = connection({ id: 'claude-cli', name: 'Claude (Subscription)', authMode: 'cli', hasKey: false });
+      const cli = connection({ id: 'claude-cli', name: 'Claude (subscription)', authMode: 'cli', hasKey: false });
       render({ connection: cli, kind: 'claude-cli', externalAuth: { status: 'loading', message: null } });
       expect(isDisabledControl(query<HTMLButtonElement>('credentials-cli-check'))).toBe(true);
       render({ externalAuth: { status: 'idle', message: 'Login has not been confirmed. Complete external login, then check again.' } });
@@ -558,7 +558,7 @@ describe('CredentialsTabComponent', () => {
     });
 
     it('the Claude API key writes no tiers, so it does not wait for them', async () => {
-      render({ connection: connection({ id: 'anthropic', name: 'Claude API' }), isActiveDriver: true, setup: null });
+      render({ connection: connection({ id: 'anthropic', name: 'Claude (API)' }), isActiveDriver: true, setup: null });
       await verifiedKey();
       expect(query('credentials-setup-missing')).toBeNull();
       expect(isDisabledControl(query<HTMLButtonElement>('credentials-save'))).toBe(false);

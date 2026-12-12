@@ -163,7 +163,7 @@ describe('WorkspaceProviderProfileResolver provider-session branch', () => {
     await expect(attempt).rejects.toMatchObject({
       name: 'AuthRequiredError',
       providerId: 'gemini-api',
-      message: 'Gemini API requires a saved API key.',
+      message: 'Antigravity (API) requires a saved API key.',
     });
     expect(JSON.stringify(await attempt.catch(error => error))).not.toContain(sentinel);
     expect(JSON.stringify(Object.values(logger).map(fn => fn.mock.calls))).not.toContain(sentinel);
@@ -215,7 +215,7 @@ describe('WorkspaceProviderProfileResolver provider-session branch', () => {
       await expect(attempt).rejects.toBeInstanceOf(AuthRequiredError);
       await expect(attempt).rejects.toMatchObject({
         providerId: 'antigravity-cli',
-        message: 'This session requires a host with Antigravity support.',
+        message: 'This session requires a host with Antigravity (subscription) support.',
       });
     },
   );
@@ -275,7 +275,7 @@ describe('WorkspaceProviderProfileResolver provider-session branch', () => {
     });
     await expect(attempt).rejects.toThrow(
       new AuthRequiredError(
-        'Cannot resume Antigravity session: profile changed.',
+        'Cannot resume Antigravity (subscription) session: profile changed.',
       ),
     );
     // Not a sign-in problem: no providerId for the UI to route to a banner.
@@ -294,7 +294,7 @@ describe('WorkspaceProviderProfileResolver provider-session branch', () => {
       hostCapabilities: ADMITTED,
     });
     await expect(attempt).rejects.toThrow(
-      'Cannot resume Antigravity session: workspaceId changed.',
+      'Cannot resume Antigravity (subscription) session: workspaceId changed.',
     );
   });
 
@@ -326,7 +326,7 @@ describe('WorkspaceProviderProfileResolver provider-session branch', () => {
         hostCapabilities: ADMITTED,
       });
       await expect(attempt).rejects.toThrow(
-        'Cannot use Antigravity session: workspaceId is invalid.',
+        'Cannot use Antigravity (subscription) session: workspaceId is invalid.',
       );
       await expect(attempt).rejects.toMatchObject({
         name: 'AuthRequiredError',
@@ -428,7 +428,7 @@ describe('WorkspaceProviderProfileResolver provider-session branch', () => {
       name: 'AuthRequiredError',
       providerId: 'antigravity-cli',
       message:
-        "Antigravity runs only as a chat or agent runtime; it cannot serve Ptah's internal model calls.",
+        "Antigravity (subscription) runs only as a chat or agent runtime; it cannot serve Ptah's internal model calls.",
     });
     expect(acquire).not.toHaveBeenCalled();
   });

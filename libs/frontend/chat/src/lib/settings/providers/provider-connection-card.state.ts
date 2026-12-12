@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 import type {
   ConnectionCheckRecord,
   EffectiveRouteProvider,
@@ -714,5 +715,5 @@ export function siblingKeyHint(
   if (input.connectionId !== 'antigravity-cli') return null;
   if (!input.sibling?.hasKey || input.sibling.keyUnreadable) return null;
   if (!input.usedBy?.some((user) => user.kind !== 'system-cli')) return null;
-  return { providerLabel: 'Gemini API', targetId: 'gemini-api' };
+  return { providerLabel: CONNECTION_DISPLAY_NAMES['gemini-api'], targetId: 'gemini-api' };
 }

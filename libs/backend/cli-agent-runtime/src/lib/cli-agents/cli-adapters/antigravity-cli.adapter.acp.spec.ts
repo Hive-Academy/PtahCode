@@ -507,7 +507,7 @@ describe('AntigravityCliAdapter — ACP lane', () => {
         nativeKeys, owners: { ownerForCredential: () => { throw new Error(sentinel); } },
       });
       await expect(runLane(rig, { nativeConnectionId: 'gemini-api' })).rejects.toThrow(
-        /^Gemini API credential identity unavailable\.$/,
+        /^Antigravity \(API\) credential identity unavailable\.$/,
       );
       expect(rig.spawns).toHaveLength(0);
     });
@@ -517,7 +517,7 @@ describe('AntigravityCliAdapter — ACP lane', () => {
       getProviderKey.mockRejectedValueOnce(new Error(sentinel));
       const rig = laneRig(TOOL_USE, () => 'result', { nativeKeys });
       await expect(runLane(rig, { nativeConnectionId: 'gemini-api' })).rejects.toThrow(
-        /^Gemini API requires a saved, current API key\.$/,
+        /^Antigravity \(API\) requires a saved, current API key\.$/,
       );
       expect(rig.spawns).toHaveLength(0);
     });
@@ -529,7 +529,7 @@ describe('AntigravityCliAdapter — ACP lane', () => {
     ] as const)('refuses gemini-api with %s', async (_label, nativeKeys) => {
       const rig = laneRig(TOOL_USE, () => 'result', { nativeKeys });
       await expect(runLane(rig, { nativeConnectionId: 'gemini-api' })).rejects.toThrow(
-        'Gemini API requires a saved, current API key.',
+        'Antigravity (API) requires a saved, current API key.',
       );
       expect(rig.spawns).toHaveLength(0);
       expect(prewarmAntigravityCliUsage).not.toHaveBeenCalled();

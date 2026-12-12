@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 import {
   ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, output, signal, untracked,
 } from '@angular/core';
@@ -23,7 +24,7 @@ import { CodexApiKeyBlockComponent } from './codex-api-key-block.component';
 import { SiblingKeyHintComponent } from '../sibling-key-hint.component';
 import { GeminiApiKeyBlockComponent } from './gemini-api-key-block.component';
 import { CodexAgentBehaviorComponent } from './codex-agent-behavior.component';
-import type { ConnectionKind } from './connection-kind';
+import { cliLoginName, type ConnectionKind } from './connection-kind';
 import type { DrawerWriteOutcome } from './drawer-write';
 import { KEY_UNREADABLE_TEXT } from '../provider-connection-card.state';
 import { SettingsBusyDisabledDirective } from '../../feedback/busy-disabled.directive';
@@ -137,7 +138,7 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
               data-testid="credentials-get-key">Get a Gemini API key</a>
           }
           <button type="button" ptahButton variant="ghost" size="xs" (click)="openSiblingRequested.emit('antigravity-cli')"
-            aria-label="Open Antigravity connection">Open Antigravity</button>
+            aria-label="Open {{ names['antigravity-cli'] }} connection">Open {{ names['antigravity-cli'] }}</button>
         }
         @case ('provider-session') {
           <!-- A provider session signs in through its own CLI; Ptah stores no credential. -->
@@ -148,7 +149,7 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
                 [class.bg-warning]="!connection().configured" aria-hidden="true"></span>
               {{ connection().configured ? connection().name + ' is signed in on this machine.' : connection().name + ' is not ready. Install it or sign in, then choose Check again.' }}
             </p>
-            <p class="text-xs text-base-content-muted">Sign-in is managed by the {{ connection().name }} CLI.{{ connection().id === 'antigravity-cli' ? '' : ' No API key is stored on this machine.' }} It runs as a chat and agent runtime only.</p>
+            <p class="text-xs text-base-content-muted">Sign-in is managed by the {{ loginName() }}.{{ connection().id === 'antigravity-cli' ? '' : ' No API key is stored on this machine.' }} It runs as a chat and agent runtime only.</p>
             @if (!connection().configured && connection().id === 'copilot-cli') {
               <p class="text-xs text-base-content-muted">Install the Copilot CLI, launch <code>copilot</code> in a terminal, and run <code>/login</code>.</p>
             }
@@ -156,7 +157,7 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
               data-testid="credentials-provider-session-check">{{ externalBusy() ? 'Checking…' : 'Check again' }}</button>
           </div>
           @if (connection().id === 'antigravity-cli' && !showingSiblingHint()) {
-            <ptah-sibling-key-hint variant="pointer" providerLabel="Gemini API" targetId="gemini-api"
+            <ptah-sibling-key-hint variant="pointer" [providerLabel]="names['gemini-api']" targetId="gemini-api"
               class="rounded border border-base-300 bg-base-200 p-[var(--ptah-card-padding-sm)]"
               (openRequested)="openSiblingRequested.emit('gemini-api')" />
           }
@@ -294,7 +295,7 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
               <button type="button" class="btn btn-outline btn-sm border-error text-base-content" [disabled]="busy() || (connection().id === 'anthropic' && isActiveDriver())"
                 (click)="confirming.set('delete')" data-testid="credentials-delete">Delete key</button>
               @if (connection().id === 'anthropic' && isActiveDriver()) {
-                <p class="text-xs text-base-content-muted" data-testid="credentials-delete-blocked">Claude API is the main-agent route. Select another main-agent route before you delete this key.</p>
+                <p class="text-xs text-base-content-muted" data-testid="credentials-delete-blocked">{{ names.anthropic }} is the main-agent route. Select another main-agent route before you delete this key.</p>
               }
             }
           </div>
@@ -323,7 +324,7 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
               </button></span>
             </div>
             @if (connection().id === 'anthropic') {
-              <p class="text-xs text-base-content-muted">{{ isActiveDriver() ? "Saving updates the main agent's Claude API key and restarts running chat sessions." : 'Saving updates the Claude API connection key. The main-agent route stays the same.' }}</p>
+              <p class="text-xs text-base-content-muted">{{ isActiveDriver() ? "Saving updates the main agent's Claude API key and restarts running chat sessions." : 'Saving updates the ' + names.anthropic + ' connection key. The main-agent route stays the same.' }}</p>
             }
             @if (setupMissing(); as missing) {
               <p class="text-xs text-base-content-muted" data-testid="credentials-setup-missing">{{ missing }}</p>
@@ -369,6 +370,8 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
   `,
 })
 export class CredentialsTabComponent {
+  protected readonly loginName = computed(() => cliLoginName(this.connection()));
+  protected readonly names = CONNECTION_DISPLAY_NAMES;
   readonly connection = input.required<ProvidersConnection>();
   readonly kind = input.required<ConnectionKind>();
   /** This connection drives the main agent now. */

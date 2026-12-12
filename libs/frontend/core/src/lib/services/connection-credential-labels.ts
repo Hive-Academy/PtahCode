@@ -1,3 +1,5 @@
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
+
 /**
  * Credential wording for the four native connections (TASK_2026_2443, design §7).
  * The provider id is the only source of the wording, never billing metadata.
@@ -60,65 +62,50 @@ function withAccount(text: string, account: string | undefined): string {
   return label ? `${text} · ${label}` : text;
 }
 
+function connectionNames(id: keyof typeof CONNECTION_DISPLAY_NAMES) {
+  const name = CONNECTION_DISPLAY_NAMES[id];
+  return { name, pickerOption: name, usedBy: name, route: name, drawerHeading: name, dashboardTitle: name };
+}
+
 const LABELS: Readonly<Record<string, StaticLabels>> = {
   'antigravity-cli': {
-    name: 'Antigravity',
+    ...connectionNames('antigravity-cli'),
     badge: 'CLI',
     cardSubtitle: 'CLI sign-in · Antigravity CLI',
-    pickerOption: 'Antigravity · CLI sign-in',
-    usedBy: 'Antigravity (CLI sign-in)',
-    route: 'Antigravity · CLI sign-in',
-    drawerHeading: 'Antigravity',
     drawerSubtitle: () => 'CLI sign-in · Antigravity CLI',
     authMode: 'CLI sign-in',
     overviewCredential: () => 'Managed by the Antigravity CLI',
     billing: 'Billed to your Antigravity plan',
-    dashboardTitle: 'Antigravity',
   },
   'gemini-api': {
-    name: 'Gemini API',
+    ...connectionNames('gemini-api'),
     badge: 'API key',
     cardSubtitle: 'API key · pay-as-you-go',
-    pickerOption: 'Gemini API · API key',
-    usedBy: 'Gemini API (API key)',
-    route: 'Gemini API · API key',
-    drawerHeading: 'Gemini API',
     drawerSubtitle: ({ keyState }) =>
       (keyState && API_KEY_SUBTITLES[keyState]) ?? null,
     authMode: 'Gemini API key',
     overviewCredential: () => null,
     billing: "Billing: API key · pay-as-you-go. Google bills this key's usage.",
-    dashboardTitle: 'Gemini API · API key · pay-as-you-go',
   },
   'openai-codex': {
-    name: 'OpenAI Codex',
+    ...connectionNames('openai-codex'),
     badge: 'ChatGPT',
     cardSubtitle: 'ChatGPT sign-in · plan',
-    pickerOption: 'OpenAI Codex · ChatGPT sign-in',
-    usedBy: 'OpenAI Codex (ChatGPT)',
-    route: 'OpenAI Codex · ChatGPT',
-    drawerHeading: 'OpenAI Codex',
     drawerSubtitle: ({ account }) => withAccount('ChatGPT sign-in', account),
     authMode: 'ChatGPT sign-in',
     overviewCredential: ({ account }) =>
       withAccount('Signed in with ChatGPT', account),
     billing: 'Billed to your ChatGPT plan',
-    dashboardTitle: 'OpenAI Codex',
   },
   'codex-api': {
-    name: 'Codex API',
+    ...connectionNames('codex-api'),
     badge: 'API key',
     cardSubtitle: 'API key · pay-as-you-go',
-    pickerOption: 'Codex API · API key',
-    usedBy: 'Codex API (API key)',
-    route: 'Codex API · API key',
-    drawerHeading: 'Codex API',
     drawerSubtitle: ({ keyState }) =>
       (keyState && CODEX_API_KEY_SUBTITLES[keyState]) ?? null,
     authMode: 'OpenAI API key',
     overviewCredential: () => null,
     billing: "Billing: API key · pay-as-you-go. OpenAI bills this key's usage.",
-    dashboardTitle: 'Codex API · API key · pay-as-you-go',
   },
 };
 

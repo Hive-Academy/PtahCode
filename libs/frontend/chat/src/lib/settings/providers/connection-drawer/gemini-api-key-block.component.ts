@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 import { ChangeDetectionStrategy, Component, DestroyRef, ElementRef, Injector, OnInit, afterNextRender, computed, inject, signal, viewChild } from '@angular/core';
 import { Eye, EyeOff, LucideAngularModule } from 'lucide-angular';
 import { ClaudeRpcService, ProvidersSettingsStateService } from '@ptah-extension/core';
@@ -46,7 +47,7 @@ const DELETE_FAILED = 'Could not remove the Gemini API key.';
         @case ('none') {
           <p role="status" class="flex items-center gap-[var(--ptah-gap-label)] text-xs text-base-content" data-testid="gemini-api-key-status">
             <span class="h-2 w-2 shrink-0 rounded-full bg-base-300" aria-hidden="true"></span>
-            No API key saved. Gemini API needs a key to run.
+            No API key saved. {{ names['gemini-api'] }} needs a key to run.
           </p>
         }
         @case ('stored') {
@@ -87,7 +88,7 @@ const DELETE_FAILED = 'Could not remove the Gemini API key.';
         <div role="group" aria-label="Confirm remove Gemini API key" class="space-y-[var(--ptah-gap-controls)] rounded border border-base-300 p-[var(--ptah-card-padding-sm)]"
           data-testid="gemini-api-key-delete-confirm">
           <p class="text-xs text-base-content">Remove the Gemini API key?</p>
-          <p class="text-xs text-base-content">Gemini API stops working. Antigravity keeps using your CLI sign-in.</p>
+          <p class="text-xs text-base-content">{{ names['gemini-api'] }} stops working. {{ names['antigravity-cli'] }} keeps using your CLI sign-in.</p>
           <div class="flex gap-[var(--ptah-gap-controls)]">
             <button type="button" ptahButton variant="ghost" tone="danger" size="sm" [busy]="saving()"
               #confirmButton (click)="remove()" data-testid="gemini-api-key-delete-confirm-button">Remove key</button>
@@ -105,6 +106,7 @@ const DELETE_FAILED = 'Could not remove the Gemini API key.';
   `,
 })
 export class GeminiApiKeyBlockComponent implements OnInit {
+  protected readonly names = CONNECTION_DISPLAY_NAMES;
   private readonly rpc = inject(ClaudeRpcService);
   private readonly feedback = inject(SettingsSaveFeedbackService);
 
@@ -238,7 +240,7 @@ export class GeminiApiKeyBlockComponent implements OnInit {
     try {
       const result = await this.rpc.call('auth:deleteStoredKey', { providerId: GEMINI_KEY_SLOT });
       if (!result.isSuccess() || !result.data.success) return { ok: false, message: DELETE_FAILED };
-      return { ok: true, message: 'Gemini API key removed. Antigravity still uses your CLI sign-in.' };
+      return { ok: true, message: `Gemini API key removed. ${CONNECTION_DISPLAY_NAMES['antigravity-cli']} still uses your CLI sign-in.` };
     } catch {
       return { ok: false, message: DELETE_FAILED };
     }

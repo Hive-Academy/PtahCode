@@ -924,7 +924,7 @@ describe('ProvidersSettingsComponent', () => {
       it('a sign-in the drawer started shows its progress and failure in the drawer', async () => {
         const codex: ProvidersConnection = {
           ...connection('openai-codex'),
-          name: 'OpenAI Codex',
+          name: 'Codex (subscription)',
           authMode: 'oauth',
           hasKey: false,
         };
@@ -1310,7 +1310,7 @@ describe('ProvidersSettingsComponent', () => {
         connection('first'),
         {
           ...connection('openai-codex'),
-          name: 'OpenAI Codex',
+          name: 'Codex (subscription)',
           authMode: 'oauth',
           hasKey: false,
         },
@@ -1320,8 +1320,8 @@ describe('ProvidersSettingsComponent', () => {
     const labels = Array.from(document.querySelectorAll('button')).map((node) =>
       node.textContent?.trim(),
     );
-    expect(labels).not.toContain('Sign in to OpenAI Codex');
-    expect(labels).not.toContain('Check OpenAI Codex sign-in');
+    expect(labels).not.toContain('Sign in to Codex (subscription)');
+    expect(labels).not.toContain('Check Codex (subscription) sign-in');
     // The card's own action remains.
     expect(
       document.querySelectorAll('[data-testid="btn-sign-in"]'),
@@ -1719,7 +1719,7 @@ describe('ProvidersSettingsComponent', () => {
 
     it('lists one row per account, keeps the stale sibling, and never shows an owner key', async () => {
       state.connections.set(
-        ready([{ ...connection('gemini-api'), name: 'Gemini API' }]),
+        ready([{ ...connection('gemini-api'), name: 'Antigravity (API)' }]),
       );
       state.planAccounts.set([
         row('gemini-api', 'SENTINEL-key-one', true, spend()),
@@ -1734,7 +1734,7 @@ describe('ProvidersSettingsComponent', () => {
         'gemini-api',
         'codex-api',
       ]);
-      expect(rows()[0].textContent).toContain('Gemini API · 1 of 2');
+      expect(rows()[0].textContent).toContain('Antigravity (API) · 1 of 2');
       expect(rows()[0].textContent).toContain('In use');
       expect(rows()[0].textContent).toContain('≥ $1.50');
       expect(rows()[0].textContent).toContain('1,200 tokens');
@@ -1800,7 +1800,7 @@ describe('ProvidersSettingsComponent', () => {
       );
     const geminiConnected = () =>
       state.connections.set(
-        ready([{ ...connection('gemini-api'), name: 'Gemini API' }]),
+        ready([{ ...connection('gemini-api'), name: 'Antigravity (API)' }]),
       );
 
     it('shows a failed first read with a retry, not a missing section', async () => {
@@ -1850,7 +1850,7 @@ describe('ProvidersSettingsComponent', () => {
 
     it('shows no pending or failed read for a setup-only API entry', async () => {
       state.connections.set(
-        ready([{ ...connection('gemini-api'), name: 'Gemini API', configured: false, hasKey: false }]),
+        ready([{ ...connection('gemini-api'), name: 'Antigravity (API)', configured: false, hasKey: false }]),
       );
       for (const status of ['error', 'loading'] as const) {
         state.planAccountsStatus.set(status);
@@ -1880,7 +1880,7 @@ describe('ProvidersSettingsComponent', () => {
       patch: Partial<ProvidersConnection> = {},
     ): ProvidersConnection => ({
       ...connection('gemini-api'),
-      name: 'Gemini API',
+      name: 'Antigravity (API)',
       runtimeInstalled: true,
       keyHint: KEY_HINT,
       ...patch,
@@ -1889,7 +1889,7 @@ describe('ProvidersSettingsComponent', () => {
       patch: Partial<ProvidersConnection> = {},
     ): ProvidersConnection => ({
       ...connection('antigravity-cli'),
-      name: 'Antigravity',
+      name: 'Antigravity (subscription)',
       authMode: 'cli',
       hasKey: false,
       ...patch,
@@ -1989,7 +1989,7 @@ describe('ProvidersSettingsComponent', () => {
       const input = document.querySelector<HTMLInputElement>(
         '[data-testid="connections-filter"]',
       ) as HTMLInputElement;
-      input.value = 'antigravity';
+      input.value = 'antigravity (subscription)';
       input.dispatchEvent(new Event('input'));
       await render();
       expect(cardIds()).toEqual(['antigravity-cli']);
@@ -2034,16 +2034,16 @@ describe('ProvidersSettingsComponent', () => {
         () =>
           state.memory.set(ready({ curatorProvider: 'antigravity-cli' })),
       ],
-    ])('shows the saved-key hint when %s uses Antigravity', async (_l, use) => {
+    ])('shows the saved-key hint when %s uses Antigravity (subscription)', async (_l, use) => {
       state.route.set(ready(route));
       use();
       state.connections.set(ready(pair()));
       await render();
-      expect(hintLink()?.textContent).toContain('Open Gemini API');
+      expect(hintLink()?.textContent).toContain('Open Antigravity (API)');
     });
 
     it.each<[string, () => void, Partial<ProvidersConnection>]>([
-      ['nothing uses Antigravity', () => undefined, {}],
+      ['nothing uses Antigravity (subscription)', () => undefined, {}],
       ['no key is saved', () => useAntigravity(), setupOnly],
       [
         'the key is unreadable',
@@ -2136,7 +2136,7 @@ describe('ProvidersSettingsComponent', () => {
           By.directive(ConnectionDetailDrawerComponent),
         ).componentInstance as ConnectionDetailDrawerComponent;
       expect(open().siblingKeyHint()).toEqual({
-        providerLabel: 'Gemini API',
+        providerLabel: 'Antigravity (API)',
         targetId: 'gemini-api',
       });
       open().openSiblingRequested.emit('gemini-api');
@@ -2792,7 +2792,7 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
 
   const claudeCli: ProvidersConnection = {
     id: 'claude-cli',
-    name: 'Claude (Subscription)',
+    name: 'Claude (subscription)',
     authMode: 'cli',
     configured: true,
     hasKey: false,
@@ -2917,7 +2917,7 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
       await setup(true);
       const codex: ProvidersConnection = {
         ...connection('openai-codex'),
-        name: 'OpenAI Codex',
+        name: 'Codex (subscription)',
         authMode: 'oauth',
         hasKey: false,
       };

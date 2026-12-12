@@ -8,6 +8,7 @@ import {
 import { LucideAngularModule, KeyRound, X } from 'lucide-angular';
 
 import {
+  connectionDisplayName,
   isNativeApiProviderId,
   isProviderSessionProviderId,
 } from '@ptah-extension/shared';
@@ -49,7 +50,7 @@ let nextId = 0;
             aria-hidden="true"
           />
           <span class="font-semibold text-base-content-muted">
-            Authentication required
+            Authentication required @if (connectionName(); as name) { for {{ name }} }
           </span>
           <span class="flex-1"></span>
           @if (carryOverProvider(); as provider) {
@@ -100,6 +101,8 @@ let nextId = 0;
   `,
 })
 export class AuthRequiredBannerComponent {
+  protected readonly connectionName = computed(() => connectionDisplayName(this.providerId() ?? ''));
+
   /** Recovery message to display (empty/undefined hides the banner). */
   readonly message = input<string | undefined>(undefined);
   /** Provider id, used to tailor the action label. */

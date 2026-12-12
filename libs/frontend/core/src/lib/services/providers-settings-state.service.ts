@@ -16,6 +16,7 @@ import {
 import {
   SCOPED_SETTING_KEYS,
   claudeConnectionProviderId,
+  CONNECTION_DISPLAY_NAMES,
   getAllAnthropicProviders,
   isGeminiConnectionId,
   isNativeApiProviderId,
@@ -810,7 +811,7 @@ export class ProvidersSettingsStateService {
         );
         connections.unshift({
           id: 'anthropic',
-          name: 'Claude API',
+          name: CONNECTION_DISPLAY_NAMES.anthropic,
           authMode: 'apiKey',
           hasKey: auth.hasApiKey,
           configured: auth.hasApiKey,

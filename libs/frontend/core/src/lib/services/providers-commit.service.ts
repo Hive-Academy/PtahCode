@@ -12,7 +12,7 @@ import type {
   WizardSetSetupModelResult,
 } from '@ptah-extension/shared';
 import { ClaudeRpcService, type RpcResult } from './claude-rpc.service';
-import { credentialLabels } from './connection-credential-labels';
+import { connectionDisplayName } from '@ptah-extension/shared';
 import { EffortStateService } from './effort-state.service';
 import { ModelStateService } from './model-state.service';
 import { requireRpcData } from './providers-settings-sections';
@@ -257,7 +257,7 @@ export class ProvidersCommitService {
     this.setupCommitState.set({
       status: 'saved',
       message: effectivePair
-        ? `Saved ${effectivePair.model} from ${credentialLabels(effectivePair.provider)?.pickerOption ?? effectivePair.provider} for Setup.`
+        ? `Saved ${effectivePair.model} from ${connectionDisplayName(effectivePair.provider) ?? effectivePair.provider} for Setup.`
         : committed
           ? 'Saved the Setup model selection.'
           : 'Setup now uses the workspace model.',

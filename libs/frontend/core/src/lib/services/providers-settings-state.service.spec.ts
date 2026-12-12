@@ -605,7 +605,7 @@ describe('ProvidersSettingsStateService', () => {
         undoBaseline: original,
       });
       expect(service.setupCommit().message).toBe(
-        'Saved claude-sonnet-4-5 from anthropic for Setup.',
+        'Saved claude-sonnet-4-5 from Claude (API) for Setup.',
       );
     },
   );
@@ -3402,7 +3402,7 @@ describe('ProvidersSettingsStateService', () => {
           );
           await service.refreshConnections();
           expect(byId('antigravity-cli')).toMatchObject({
-            name: 'Antigravity',
+            name: 'Antigravity (subscription)',
             authMode: 'cli',
             configured,
             tokenStale: false,

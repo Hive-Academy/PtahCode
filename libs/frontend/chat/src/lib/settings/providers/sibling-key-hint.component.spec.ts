@@ -9,7 +9,7 @@ function render(variant: SiblingKeyHintVariant, targetId = 'gemini-api') {
   fixture.componentRef.setInput('variant', variant);
   fixture.componentRef.setInput(
     'providerLabel',
-    targetId === 'codex-api' ? 'Codex API' : 'Gemini API',
+    targetId === 'codex-api' ? 'Codex (API)' : 'Antigravity (API)',
   );
   fixture.componentRef.setInput('targetId', targetId);
   const opened = jest.fn();
@@ -25,32 +25,32 @@ describe('SiblingKeyHintComponent', () => {
     [
       'card',
       'gemini-api',
-      'A Gemini API key is saved. Antigravity still uses your CLI sign-in. Open Gemini API',
+      'A Gemini API key is saved. Antigravity (subscription) still uses your CLI sign-in. Open Antigravity (API)',
     ],
     [
       'card',
       'codex-api',
-      'A Codex API key is saved. OpenAI Codex still uses your ChatGPT sign-in. Open Codex API',
+      'A Codex API key is saved. Codex (subscription) still uses your ChatGPT sign-in. Open Codex (API)',
     ],
     [
       'alert',
       'gemini-api',
-      'Gemini API key saved. Antigravity uses your CLI sign-in and never bills the key. To bill the key, choose Gemini API for the main agent or a role. Open Gemini API',
+      'Gemini API key saved. Antigravity (subscription) uses your CLI sign-in and never bills the key. To bill the key, choose Antigravity (API) for the main agent or a role. Open Antigravity (API)',
     ],
     [
       'alert',
       'codex-api',
-      'Codex API key saved. OpenAI Codex uses your ChatGPT sign-in and never bills the key. To bill the key, choose Codex API and activate the key. Open Codex API',
+      'Codex API key saved. Codex (subscription) uses your ChatGPT sign-in and never bills the key. To bill the key, choose Codex (API) and activate the key. Open Codex (API)',
     ],
     [
       'pointer',
       'gemini-api',
-      'Gemini API key: moved to the Gemini API connection. Open Gemini API',
+      'Gemini API key: moved to the Antigravity (API) connection. Open Antigravity (API)',
     ],
     [
       'pointer',
       'codex-api',
-      'Codex API key: moved to the Codex API connection. Open Codex API',
+      'Codex API key: moved to the Codex (API) connection. Open Codex (API)',
     ],
   ])('%s copy for %s is exact', (variant, targetId, copy) => {
     expect(render(variant, targetId).text()).toBe(copy);
@@ -64,7 +64,7 @@ describe('SiblingKeyHintComponent', () => {
       expect(buttons).toHaveLength(1);
       expect(buttons[0].getAttribute('type')).toBe('button');
       expect(buttons[0].getAttribute('aria-label')).toBe(
-        'Open Gemini API connection',
+        'Open Antigravity (API) connection',
       );
       expect(opened).not.toHaveBeenCalled();
       buttons[0].click();

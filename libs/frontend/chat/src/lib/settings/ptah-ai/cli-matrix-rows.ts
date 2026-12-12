@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES, connectionDisplayName } from '@ptah-extension/shared';
 import { credentialLabels } from '@ptah-extension/core';
 import type {
   ProvidersCliModels,
@@ -239,13 +240,13 @@ const SYSTEM_CLIS: Readonly<Record<SystemCliSpecKey, SystemCliSpec>> = {
   claude: {
     name: 'Claude',
     // The sign-in family. The account each lane uses is a separate selection, never the model.
-    provider: 'Anthropic',
+    provider: CONNECTION_DISPLAY_NAMES['claude-cli'],
     modelKey: 'claudeModel',
     effortKey: 'claudeReasoningEffort',
   },
   codex: {
     name: 'Codex',
-    provider: 'OpenAI Codex',
+    provider: CONNECTION_DISPLAY_NAMES['openai-codex'],
     modelKey: 'codexModel',
     effortKey: 'codexReasoningEffort',
   },
@@ -453,7 +454,7 @@ function instanceRow(
     enabled: agent.enabled,
     interactive: agent.enabled,
     providerId: agent.providerId,
-    provider: agent.providerName,
+    provider: connectionDisplayName(agent.providerId) ?? agent.providerName,
     keyStatus: keyStatus(agent),
     tiers: saved
       ? TIERS.flatMap(({ tier, label }) => {

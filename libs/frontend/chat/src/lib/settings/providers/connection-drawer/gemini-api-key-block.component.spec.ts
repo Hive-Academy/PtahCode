@@ -188,14 +188,14 @@ describe('GeminiApiKeyBlockComponent', () => {
 
   it('reflects only the antigravity row of auth:getApiKeyStatus', async () => {
     responses['auth:getApiKeyStatus'] = statusWith([
-      { provider: 'antigravity-cli', displayName: 'Antigravity', hasApiKey: true, isDefault: false },
+      { provider: 'antigravity-cli', displayName: 'Antigravity (subscription)', hasApiKey: true, isDefault: false },
     ]);
     await render();
     expect(query('gemini-api-key-status')?.textContent).toContain('No API key saved');
     fixture.destroy();
     TestBed.resetTestingModule();
     responses['auth:getApiKeyStatus'] = statusWith([
-      { provider: 'antigravity', displayName: 'Antigravity', hasApiKey: true, isDefault: false, keyHint: '•••• 9a1c' },
+      { provider: 'antigravity', displayName: 'Antigravity (subscription)', hasApiKey: true, isDefault: false, keyHint: '•••• 9a1c' },
     ]);
     await render();
     expect(query('gemini-api-key-status')?.textContent).toContain('•••• 9a1c');
@@ -203,7 +203,7 @@ describe('GeminiApiKeyBlockComponent', () => {
 
   it('shows an unreadable key as unknown, never as "No API key saved"', async () => {
     responses['auth:getApiKeyStatus'] = statusWith([
-      { provider: 'antigravity', displayName: 'Antigravity', hasApiKey: false, isDefault: false, keyUnreadable: true },
+      { provider: 'antigravity', displayName: 'Antigravity (subscription)', hasApiKey: false, isDefault: false, keyUnreadable: true },
     ]);
     await render();
     expect(query('gemini-api-key-status')?.textContent).toContain('Could not read the stored key.');
@@ -211,7 +211,7 @@ describe('GeminiApiKeyBlockComponent', () => {
   });
 
   it('removes the key through auth:deleteStoredKey after a confirm', async () => {
-    responses['auth:getApiKeyStatus'] = statusWith([{ provider: 'antigravity', displayName: 'Antigravity', hasApiKey: true, isDefault: false }]);
+    responses['auth:getApiKeyStatus'] = statusWith([{ provider: 'antigravity', displayName: 'Antigravity (subscription)', hasApiKey: true, isDefault: false }]);
     await render();
     query('gemini-api-key-delete')?.click();
     fixture.detectChanges();
@@ -229,7 +229,7 @@ describe('GeminiApiKeyBlockComponent', () => {
     query('gemini-api-key-delete')?.click();
     fixture.detectChanges();
     const group = element.querySelector('[role="group"]');
-    expect(group?.textContent).toContain('Gemini API stops working. Antigravity keeps using your CLI sign-in.');
+    expect(group?.textContent).toContain('Antigravity (API) stops working. Antigravity (subscription) keeps using your CLI sign-in.');
     group?.querySelector<HTMLButtonElement>('button:last-child')?.click();
     fixture.detectChanges();
     expect(calls('auth:deleteStoredKey')).toEqual([]);
@@ -238,7 +238,7 @@ describe('GeminiApiKeyBlockComponent', () => {
   });
 
   it('keeps the stored state and reports a failed removal', async () => {
-    responses['auth:getApiKeyStatus'] = statusWith([{ provider: 'antigravity', displayName: 'Antigravity', hasApiKey: true, isDefault: false }]);
+    responses['auth:getApiKeyStatus'] = statusWith([{ provider: 'antigravity', displayName: 'Antigravity (subscription)', hasApiKey: true, isDefault: false }]);
     responses['auth:deleteStoredKey'] = () => fail('Unknown provider id');
     await render();
     query('gemini-api-key-delete')?.click();

@@ -259,6 +259,7 @@ describe('AuthRequiredBannerComponent', () => {
 
   it('offers "Open Settings", not the CLI check, for the Gemini API key (D-12)', () => {
     const host = render({ providerId: 'gemini-api', message: 'The saved Gemini API key was rejected.' });
+    expect(host.textContent).toContain('Antigravity (API)');
     const reauth = jest.fn();
     fixture.componentInstance.reauth.subscribe(reauth);
 

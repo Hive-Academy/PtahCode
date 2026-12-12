@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 /**
  * createAcpSession — one long-lived ACP agent process and its session. This
  * is the only stateful unit of the ACP runtime; everything vendor-specific
@@ -1108,7 +1109,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       const rejected = apiSession && method !== 'initialize' && raw.code === ACP_AUTH_REQUIRED_CODE;
       if (apiSession && method === 'authenticate' && !rejected) {
         throw new AcpTurnFailure(
-          'Gemini API authentication unavailable. Retry.',
+          `${CONNECTION_DISPLAY_NAMES['gemini-api']} authentication unavailable. Retry.`,
           'request-failed',
           raw.code,
         );

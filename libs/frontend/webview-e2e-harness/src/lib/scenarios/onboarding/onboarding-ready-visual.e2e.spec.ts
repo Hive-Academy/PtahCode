@@ -358,7 +358,7 @@ for (const theme of ONBOARDING_CAPTURE_THEMES) {
       await expect(
         page
           .getByRole('dialog', {
-            name: 'Claude (Subscription) connection details',
+            name: 'Claude (subscription) connection details',
           })
           .getByRole('tab', { name: 'Accounts', exact: true }),
       ).toHaveAttribute('aria-selected', 'true');
@@ -478,7 +478,7 @@ for (const theme of ONBOARDING_CAPTURE_THEMES) {
       await gotoSettingsTab(page, 'Providers');
       await page
         .locator('[data-testid="provider-connection-card"]')
-        .filter({ hasText: 'Claude (Subscription)' })
+        .filter({ hasText: 'Claude (subscription)' })
         .locator('[data-testid="provider-card-details-trigger"]')
         .click({ position: { x: 12, y: 12 } });
       await waitForDrawerOpened(page);

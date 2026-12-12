@@ -759,9 +759,9 @@ describe('native API connection on Overview (design §6, §7, §10.1)', () => {
   it('shows the billing line and a link that only asks to open the sibling', () => {
     const open = jest.fn();
     fixture.componentInstance.openSiblingRequested.subscribe(open);
-    render({ billingLine: 'Billing line', siblingLink: { id: 'antigravity-cli', label: 'Antigravity' } });
+    render({ billingLine: 'Billing line', siblingLink: { id: 'antigravity-cli', label: 'Antigravity (subscription)' } });
     expect(text('connection-billing')).toBe('Billing line');
-    expect(text('connection-open-sibling')).toBe('Open Antigravity');
+    expect(text('connection-open-sibling')).toBe('Open Antigravity (subscription)');
     query('connection-open-sibling')?.click();
     expect(open).toHaveBeenCalledWith('antigravity-cli');
   });

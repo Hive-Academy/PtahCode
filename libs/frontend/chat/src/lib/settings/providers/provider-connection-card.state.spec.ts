@@ -228,8 +228,8 @@ describe('avatar', () => {
   it.each([
     ['Kimi Code', 'KC'],
     ['sovereigneg', 'SO'],
-    ['Claude (Subscription)', 'CS'],
-    ['OpenAI Codex', 'OC'],
+    ['Claude (subscription)', 'CS'],
+    ['Codex (subscription)', 'CS'],
     ['', '?'],
   ])('initials of "%s" are %s', (name, initials) => {
     expect(connectionInitials(name)).toBe(initials);
@@ -624,7 +624,7 @@ describe('siblingKeyHint (D-14, design §8.1 row A1)', () => {
           sibling: stored,
           usedBy: [{ kind }],
         }),
-      ).toEqual({ providerLabel: 'Gemini API', targetId: 'gemini-api' });
+      ).toEqual({ providerLabel: 'Antigravity (API)', targetId: 'gemini-api' });
     },
   );
 

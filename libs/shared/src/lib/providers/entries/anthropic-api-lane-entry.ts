@@ -1,10 +1,11 @@
+import { CONNECTION_DISPLAY_NAMES } from '../connection-display-names';
 import type { AnthropicProvider } from '../provider-registry';
 import { CLAUDE_CLI_PROVIDER_ENTRY } from './claude-cli-provider-entry';
 
 /** Direct Claude API lane. Deliberately excluded from main-agent provider lists. */
 export const ANTHROPIC_API_LANE_ENTRY: AnthropicProvider = {
   id: 'anthropic-api',
-  name: 'Claude API',
+  name: CONNECTION_DISPLAY_NAMES.anthropic,
   baseUrl: 'https://api.anthropic.com',
   authType: 'apiKey',
   authEnvVar: 'ANTHROPIC_API_KEY',

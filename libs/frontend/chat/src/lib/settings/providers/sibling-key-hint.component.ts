@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -13,20 +14,23 @@ export type SiblingKeyHintVariant = 'card' | 'alert' | 'pointer';
 
 /** Fixed copy of design §8.2, per API connection. */
 interface SiblingKeyHintCopy {
+  readonly key: string;
   readonly card: string;
   readonly alert: string;
 }
 
 const COPY: Readonly<Record<string, SiblingKeyHintCopy>> = {
   'gemini-api': {
-    card: 'Antigravity still uses your CLI sign-in.',
+    key: 'Gemini API key',
+    card: `${CONNECTION_DISPLAY_NAMES['antigravity-cli']} still uses your CLI sign-in.`,
     alert:
-      'Antigravity uses your CLI sign-in and never bills the key. To bill the key, choose Gemini API for the main agent or a role.',
+      `${CONNECTION_DISPLAY_NAMES['antigravity-cli']} uses your CLI sign-in and never bills the key. To bill the key, choose ${CONNECTION_DISPLAY_NAMES['gemini-api']} for the main agent or a role.`,
   },
   'codex-api': {
-    card: 'OpenAI Codex still uses your ChatGPT sign-in.',
+    key: 'Codex API key',
+    card: `${CONNECTION_DISPLAY_NAMES['openai-codex']} still uses your ChatGPT sign-in.`,
     alert:
-      'OpenAI Codex uses your ChatGPT sign-in and never bills the key. To bill the key, choose Codex API and activate the key.',
+      `${CONNECTION_DISPLAY_NAMES['openai-codex']} uses your ChatGPT sign-in and never bills the key. To bill the key, choose ${CONNECTION_DISPLAY_NAMES['codex-api']} and activate the key.`,
   },
 };
 
@@ -55,7 +59,7 @@ const COPY: Readonly<Record<string, SiblingKeyHintCopy>> = {
                 class="mr-1 inline-block h-3.5 w-3.5 align-text-bottom text-info"
                 aria-hidden="true"
               />
-              <strong>{{ providerLabel() }} key saved.</strong>
+              <strong>{{ text.key }} saved.</strong>
               {{ text.alert }}
             </p>
             <button
@@ -85,10 +89,10 @@ const COPY: Readonly<Record<string, SiblingKeyHintCopy>> = {
                 class="mr-1 inline-block h-3.5 w-3.5 align-text-bottom text-info"
                 aria-hidden="true"
               />
-              <span>A {{ providerLabel() }} key is saved. {{ text.card }}</span>
+              <span>A {{ text.key }} is saved. {{ text.card }}</span>
             } @else {
               <span
-                >{{ providerLabel() }} key: moved to the
+                >{{ text.key }}: moved to the
                 {{ providerLabel() }} connection.</span
               >
             }
@@ -114,7 +118,7 @@ const COPY: Readonly<Record<string, SiblingKeyHintCopy>> = {
 })
 export class SiblingKeyHintComponent {
   readonly variant = input.required<SiblingKeyHintVariant>();
-  /** Name of the API connection, e.g. "Gemini API". */
+  /** Name of the API connection, from the shared catalogue. */
   readonly providerLabel = input.required<string>();
   /** Id of the API connection; an unknown id renders nothing. */
   readonly targetId = input.required<string>();

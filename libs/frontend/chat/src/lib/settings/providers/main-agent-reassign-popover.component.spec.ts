@@ -639,7 +639,7 @@ describe('MainAgentReassignPopoverComponent', () => {
       fixture.detectChanges();
     }
 
-    it.each(['global', 'app', 'workspace'] as const)('saves the exact Gemini API id, model and effort to %s', async (applyTo) => {
+    it.each(['global', 'app', 'workspace'] as const)('saves the exact Antigravity (API) id, model and effort to %s', async (applyTo) => {
       state.writeScopes.mockReturnValue(['global', 'app', 'workspace']);
       state.mainSources.update((sources) => ({ ...sources }));
       geminiRoute('authentication-deferred');
@@ -647,7 +647,7 @@ describe('MainAgentReassignPopoverComponent', () => {
       choose('main-agent-provider', 'gemini-api');
       await flush();
       expect(loader.listModels).toHaveBeenLastCalledWith('gemini-api');
-      expect(modelField().defaultLabel()).toBe('Default (chosen by Gemini API)');
+      expect(modelField().defaultLabel()).toBe('Default (chosen by Antigravity (API))');
       expect(query('main-agent-provider-copy')?.textContent).toContain('Gemini checks the key when a session opens.');
       choose('main-agent-model', 'model-b');
       effortButton('high')?.click();
@@ -1739,7 +1739,7 @@ describe('MainAgentReassignPopoverComponent: Account (P6 MP)', () => {
     state.connections.set(
       ready([
         connection('first', 'First'),
-        connection('claude', 'Claude (Subscription)', 'cli'),
+        connection('claude', 'Claude (subscription)', 'cli'),
         connection('second', 'Second'),
       ]),
     );

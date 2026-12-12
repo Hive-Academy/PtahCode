@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 /**
  * Antigravity CLI Adapter (`agy`), ACP-only (TASK_2026_2291 P3, TASK_2026_2322).
  *
@@ -428,7 +429,7 @@ export class AntigravityCliAdapter implements CliAdapter {
         ? undefined
         : await this.nativeKeys?.forLaunch(nativeConnectionId, revision);
       if (api && !credential) {
-        throw new Error('Gemini API requires a saved, current API key.');
+        throw new Error(`${CONNECTION_DISPLAY_NAMES['gemini-api']} requires a saved, current API key.`);
       }
       let launchOwner: SdkHandle['launchOwner'];
       if (credential) {
@@ -436,7 +437,7 @@ export class AntigravityCliAdapter implements CliAdapter {
           launchOwner = this.owners?.ownerForCredential('gemini-api', credential.apiKey);
         } catch {
           // A resolver failure may quote its input. Keep it out of spawn errors.
-          throw new Error('Gemini API credential identity unavailable.');
+          throw new Error(`${CONNECTION_DISPLAY_NAMES['gemini-api']} credential identity unavailable.`);
         }
       }
       const sessionOptions = {

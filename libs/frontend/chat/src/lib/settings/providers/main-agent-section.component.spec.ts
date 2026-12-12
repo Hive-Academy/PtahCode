@@ -8,9 +8,9 @@ import { mainAgentProviderOptions } from './main-agent-options';
 
 describe('mainAgentProviderOptions', () => {
   it.each([
-    ['openai-codex', 'api-key', 'OpenAI Codex · ChatGPT sign-in'],
-    ['openai-codex', 'chatgpt', 'OpenAI Codex · ChatGPT sign-in'],
-    ['openai-codex', undefined, 'OpenAI Codex · ChatGPT sign-in'],
+    ['openai-codex', 'api-key', 'Codex (subscription)'],
+    ['openai-codex', 'chatgpt', 'Codex (subscription)'],
+    ['openai-codex', undefined, 'Codex (subscription)'],
     ['other', 'api-key', 'Provider · OAuth'],
   ] as const)('labels %s with mode %s', (id, signInMode, label) => {
     const [option] = mainAgentProviderOptions([{
@@ -36,7 +36,7 @@ const ROUTE: ProvidersEffectiveRoute = {
 class StateStub {
   readonly route = signal<ProvidersSettingsSection<ProvidersEffectiveRoute>>(ready(ROUTE));
   readonly effort = signal<ProvidersSettingsSection<{ effort?: string }>>(ready({ effort: 'medium' }));
-  readonly connections = signal(ready([{ id: 'claude-cli', name: 'Claude (Subscription)' }]));
+  readonly connections = signal(ready([{ id: 'claude-cli', name: 'Claude (subscription)' }]));
   readonly refreshRoute = jest.fn(async () => undefined);
 }
 
@@ -94,7 +94,7 @@ describe('MainAgentSectionComponent', () => {
   });
 
   it('shows the next request\'s provider, model and effort, and the projected D16 badges in its header', () => {
-    expect(query('routing-main-provider')?.textContent?.trim()).toBe('Claude (Subscription)');
+    expect(query('routing-main-provider')?.textContent?.trim()).toBe('Claude (subscription)');
     expect(query('routing-main-model')?.textContent?.trim()).toBe('Default (chosen by Claude)');
     expect(query('routing-main-model')?.classList.contains('font-mono')).toBe(false);
     expect(query('routing-node-footer')?.textContent?.trim()).toBe('medium');
@@ -136,20 +136,20 @@ describe('MainAgentSectionComponent', () => {
 
   it('names the provider, not Claude, as the default-model chooser of a provider-session main agent', () => {
     // Live test: Antigravity's Model row read "Default (chosen by Claude)".
-    state.connections.set(ready([{ id: 'antigravity-cli', name: 'Antigravity' }]));
+    state.connections.set(ready([{ id: 'antigravity-cli', name: 'Antigravity (subscription)' }]));
     state.route.set(ready({
       ...ROUTE, driverProviderId: 'antigravity-cli',
       providers: [{ id: 'antigravity-cli', type: 'cli', status: 'connected' }],
     }));
     fixture.detectChanges();
-    expect(query('routing-main-model')?.textContent?.trim()).toBe('Default (chosen by Antigravity)');
+    expect(query('routing-main-model')?.textContent?.trim()).toBe('Default (chosen by Antigravity (subscription))');
   });
 
   it.each([
-    ['antigravity-cli', 'Antigravity · CLI sign-in', 'Antigravity'],
-    ['gemini-api', 'Gemini API · API key', 'Gemini API'],
-    ['openai-codex', 'OpenAI Codex · ChatGPT', 'OpenAI Codex'],
-    ['codex-api', 'Codex API · API key', 'Codex API'],
+    ['antigravity-cli', 'Antigravity (subscription)', 'Antigravity (subscription)'],
+    ['gemini-api', 'Antigravity (API)', 'Antigravity (API)'],
+    ['openai-codex', 'Codex (subscription)', 'Codex (subscription)'],
+    ['codex-api', 'Codex (API)', 'Codex (API)'],
   ])('keeps the restored %s route visible for recovery without a connection row', (id, label, name) => {
     state.route.set(ready({ ...ROUTE, route: 'unresolved', ready: false, driverProviderId: id }));
     fixture.detectChanges();

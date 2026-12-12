@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES, connectionDisplayName } from '@ptah-extension/shared';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -107,6 +108,7 @@ type KeyMode = 'required' | 'optional' | 'none';
   templateUrl: './add-cli-instance-modal.component.html',
 })
 export class AddCliInstanceModalComponent {
+  protected readonly names = CONNECTION_DISPLAY_NAMES;
   protected readonly TitleIcon = Boxes;
   protected readonly CloseIcon = X;
   protected readonly EyeIcon = Eye;
@@ -148,10 +150,8 @@ export class AddCliInstanceModalComponent {
       .filter((connection) => !EXCLUDED_PROVIDERS.has(connection.id))
       .map((connection) => ({
         id: connection.id,
-        label:
-          connection.id === 'anthropic'
-            ? 'Claude API · API key'
-            : `${connection.name} · ${MODALITY[connection.authMode] ?? connection.authMode}`,
+        label: connectionDisplayName(connection.id) ??
+          `${connection.name} · ${MODALITY[connection.authMode] ?? connection.authMode}`,
       })),
   );
   private readonly unsupportedProvider = computed(() =>

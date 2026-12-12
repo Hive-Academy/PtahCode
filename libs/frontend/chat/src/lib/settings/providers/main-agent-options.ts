@@ -1,3 +1,4 @@
+import { connectionDisplayName } from '@ptah-extension/shared';
 import { credentialLabels, ProvidersConnectionSetupService } from '@ptah-extension/core';
 import type {
   ProvidersEffectiveRoute,
@@ -88,14 +89,15 @@ export function mainAgentProviderOptions(
     const labels = credentialLabels(entry.id);
     const modality = codexSignInLabels(entry.id, entry.signInMode)?.label ??
       MODALITY[entry.authMode] ?? entry.authMode;
-    const label = labels?.pickerOption ?? `${entry.name} · ${modality}`;
+    const name = connectionDisplayName(entry.id);
+    const label = name ?? `${entry.name} · ${modality}`;
     const caveat = status === 'not-installed' && (labels || entry.authMode === 'cli')
       ? ' · Not installed'
       : labels && !eligible ? ' · Needs attention' : '';
     return [{
       id: entry.id,
       label: label + caveat,
-      name: labels?.name ?? entry.name,
+      name: name ?? entry.name,
       eligible,
       deferred: entry.id === 'gemini-api' && status === 'authentication-deferred',
       uncheckable: status === 'unknown' || status === 'skipped',

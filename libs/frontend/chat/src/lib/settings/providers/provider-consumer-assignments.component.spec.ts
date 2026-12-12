@@ -100,10 +100,10 @@ class MockProvidersSettingsStateService {
   readonly connections = signal<ProvidersSettingsSection<readonly ProvidersConnection[]>>({
     status: 'ready',
     data: ([
-      { id: 'anthropic', name: 'Claude API', authMode: 'apiKey', hasKey: true },
+      { id: 'anthropic', name: 'Claude (API)', authMode: 'apiKey', hasKey: true },
       { id: 'ollama', name: 'Ollama', authMode: 'local-native', hasKey: false },
-      { id: 'claude-cli', name: 'Claude (Subscription)', authMode: 'cli', hasKey: false },
-      { id: 'openai-codex', name: 'OpenAI Codex', authMode: 'oauth', hasKey: false },
+      { id: 'claude-cli', name: 'Claude (subscription)', authMode: 'cli', hasKey: false },
+      { id: 'openai-codex', name: 'Codex (subscription)', authMode: 'oauth', hasKey: false },
       { id: 'z-ai', name: 'Kimi Code', authMode: 'oauth', hasKey: false },
     ] satisfies Pick<ProvidersConnection, 'id' | 'name' | 'authMode' | 'hasKey'>[]).map((connection) => ({
       ...connection,
@@ -525,9 +525,9 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     await openRow('setup');
     const choices = options(providerSelect('setup'));
     expect(choices).toEqual(expect.arrayContaining([
-      expect.objectContaining({ value: 'antigravity-cli', label: 'Antigravity · CLI sign-in' }),
+      expect.objectContaining({ value: 'antigravity-cli', label: 'Antigravity (subscription)' }),
       expect.objectContaining({
-        value: 'gemini-api', label: 'Gemini API · API key', disabled: false,
+        value: 'gemini-api', label: 'Antigravity (API)', disabled: false,
         description: expect.stringContaining('built-in tools'),
       }),
     ]));
@@ -587,7 +587,7 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     const select = providerSelect('memory-curator');
     expect(selectValue(select)).toBe('openrouter');
     expect(options(select)).toEqual(expect.arrayContaining([
-      expect.objectContaining({ value: 'anthropic', label: 'Claude API' }),
+      expect.objectContaining({ value: 'anthropic', label: 'Claude (API)' }),
       expect.objectContaining({ value: 'openrouter', label: 'OpenRouter' }),
     ]));
     expect(query(fixture, 'saved-readiness-memory-curator')?.textContent).toContain('disconnected');
@@ -730,13 +730,13 @@ describe('ProviderConsumerAssignmentsComponent', () => {
       provider: 'anthropic',
       model: 'claude-3-5-haiku',
     });
-    expect(query(fixture, 'consumer-summary-setup')?.textContent).toContain('anthropic / claude-3-5-haiku');
+    expect(query(fixture, 'consumer-summary-setup')?.textContent).toContain('Claude (API) / claude-3-5-haiku');
     expect(query(fixture, 'setup-commit-feedback')?.getAttribute('role')).toBe('status');
     button(fixture, 'setup-undo')?.click();
     await settle();
     expect(mockState.undoSetupPair).toHaveBeenCalledTimes(1);
     expect(mockState.commitSetupPair).toHaveBeenCalledTimes(1);
-    expect(query(fixture, 'consumer-summary-setup')?.textContent).toContain('Workspace model: anthropic / claude-3-5-sonnet');
+    expect(query(fixture, 'consumer-summary-setup')?.textContent).toContain('Workspace model: Claude (API) / claude-3-5-sonnet');
     await openRow('setup');
     expect(selectValue(providerSelect('setup'))).toBe('');
   });
@@ -798,7 +798,7 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     const stale = { provider: 'anthropic', model: 'retired' };
     mockState.publishSetup(stale, { ...stale, kind: 'invalid', source: 'setup', cause: 'model-stale' });
     await settle();
-    expect(query(fixture, 'consumer-summary-setup')?.textContent).toContain('anthropic / retired');
+    expect(query(fixture, 'consumer-summary-setup')?.textContent).toContain('Claude (API) / retired');
     expect(query(fixture, 'setup-model-issue')?.textContent).toContain('Setup uses retired');
     button(fixture, 'setup-use-workspace')?.click();
     await settle();
@@ -829,7 +829,7 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     });
     await settle();
 
-    const summary = 'Workspace model: anthropic / workspace-sonnet';
+    const summary = 'Workspace model: Claude (API) / workspace-sonnet';
     expect(query(fixture, 'consumer-summary-setup')?.textContent?.trim()).toBe(summary);
     expect(button(fixture, 'consumer-edit-setup')?.getAttribute('aria-label')).toBe(`Setup: ${summary}. Reassign`);
   });
@@ -916,7 +916,7 @@ describe('ProviderConsumerAssignmentsComponent', () => {
       error: null,
     });
     await settle();
-    expect(query(fixture, 'consumer-summary-enhancement')?.textContent).toContain('anthropic');
+    expect(query(fixture, 'consumer-summary-enhancement')?.textContent).toContain('Claude (API)');
     expect(query(fixture, 'consumer-summary-enhancement')?.textContent).toContain('claude-3-5-sonnet');
     expect(query(fixture, 'timeout-effective-display')?.textContent).toContain('60 seconds');
   });
@@ -1076,7 +1076,7 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     expect(selectValue(providerSelect('enhancement'))).toBe('anthropic');
     expect(selectValue(modelSelect('enhancement'))).toBe('claude-3-5-sonnet');
     const label = query(fixture, 'consumer-summary-enhancement')?.textContent;
-    expect(label).toContain('anthropic');
+    expect(label).toContain('Claude (API)');
     expect(label).toContain('claude-3-5-sonnet');
   });
 
@@ -1223,7 +1223,7 @@ describe('ProviderConsumerAssignmentsComponent', () => {
     expect(query(fixture, 'provider-model-picker-error')).toBeNull();
     expect(query(fixture, 'readiness-alert-memory-curator')).toBeNull();
     expect(query(fixture, 'saved-provider-fallback')?.textContent).toContain('saved OpenRouter override is unavailable');
-    expect(query(fixture, 'consumer-summary-memory-curator')?.textContent).toContain('Claude (Subscription)');
+    expect(query(fixture, 'consumer-summary-memory-curator')?.textContent).toContain('Claude (subscription)');
     expect(mockState.saveSettings).not.toHaveBeenCalled();
 
     await choose(providerSelect('memory-curator'), 'anthropic');
@@ -1260,7 +1260,7 @@ describe('ProviderConsumerAssignmentsComponent', () => {
 
     mockState.routeStore.set({ status: 'ready', data: subscription, error: null });
     await settle();
-    expect(trigger(providerSelect('memory-curator')).textContent).toContain('Claude (Subscription) (inherited)');
+    expect(trigger(providerSelect('memory-curator')).textContent).toContain('Claude (subscription) (inherited)');
     expect(trigger(modelSelect('memory-curator')).textContent).toContain('haiku tier');
     expect(query(fixture, 'consumer-summary-memory-curator')?.textContent).toContain('Default (haiku tier)');
     expect(mockModelsLoader.listModels.mock.calls).toEqual([['claude-cli']]);

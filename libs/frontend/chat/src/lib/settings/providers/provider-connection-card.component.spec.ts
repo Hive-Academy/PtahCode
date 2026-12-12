@@ -238,7 +238,7 @@ describe('ProviderConnectionCardComponent', () => {
       ).toBe('Last check failed 5 minutes ago');
       const cli = createComponent({
         providerId: 'claude-cli',
-        providerName: 'Claude (Subscription)',
+        providerName: 'Claude (subscription)',
         authModality: 'cli',
       });
       expect(query(cli, 'card-subtitle')?.textContent?.trim()).toBe(
@@ -438,11 +438,11 @@ describe('ProviderConnectionCardComponent', () => {
     it('gives a long provider name room without wrapping the status controls', () => {
       const fixture = createComponent({
         ...Z_AI,
-        providerName: 'Claude (Subscription)',
+        providerName: 'Claude (subscription)',
       });
       const name = query(fixture, 'provider-name');
       const status = query(fixture, 'status-badge');
-      expect(name?.textContent?.trim()).toBe('Claude (Subscription)');
+      expect(name?.textContent?.trim()).toBe('Claude (subscription)');
       expect(name?.parentElement?.className).toContain('min-w-[7rem]');
       expect(name?.parentElement?.className).toContain('flex-1');
       expect(name?.parentElement?.className).toContain('basis-0');
@@ -841,7 +841,7 @@ describe('ProviderConnectionCardComponent', () => {
   describe('connected-accounts badge (D41)', () => {
     const CLAUDE = {
       providerId: 'claude-cli',
-      providerName: 'Claude (Subscription)',
+      providerName: 'Claude (subscription)',
       authModality: 'cli',
     };
 
@@ -893,7 +893,7 @@ describe('ProviderConnectionCardComponent', () => {
     const SENTINEL = 'sentinel-gemini-key-do-not-render';
     const GEMINI = {
       providerId: 'gemini-api',
-      providerName: 'Gemini API',
+      providerName: 'Antigravity (API)',
       authModality: 'apiKey',
     };
 
@@ -930,7 +930,7 @@ describe('ProviderConnectionCardComponent', () => {
         'Used by 2',
       );
       expect(surface(fixture).getAttribute('aria-label')).toBe(
-        'Gemini API: Not checked. Connection has not been verified. Open connection details.',
+        'Antigravity (API): Not checked. Connection has not been verified. Open connection details.',
       );
       const check = jest.fn();
       fixture.componentInstance.checkConnectionRequested.subscribe(check);
@@ -979,7 +979,7 @@ describe('ProviderConnectionCardComponent', () => {
       ).click();
       expect(retry).toHaveBeenCalledTimes(1);
       expect(surface(fixture).getAttribute('aria-label')).toBe(
-        'Gemini API: Could not read the stored key. Open connection details.',
+        'Antigravity (API): Could not read the stored key. Open connection details.',
       );
     });
 
@@ -1003,7 +1003,7 @@ describe('ProviderConnectionCardComponent', () => {
   describe('sibling key hint (D-14)', () => {
     const AGY = {
       providerId: 'antigravity-cli',
-      providerName: 'Antigravity',
+      providerName: 'Antigravity (subscription)',
       authModality: 'cli',
       status: 'connected',
       positiveProbeEvidence: true,
@@ -1026,11 +1026,11 @@ describe('ProviderConnectionCardComponent', () => {
       fixture.componentInstance.siblingHintRequested.subscribe(opened);
       fixture.componentInstance.detailsRequested.subscribe(details);
       expect(query(fixture, 'sibling-hint-card')?.textContent).toContain(
-        'A Gemini API key is saved. Antigravity still uses your CLI sign-in.',
+        'A Gemini API key is saved. Antigravity (subscription) still uses your CLI sign-in.',
       );
       const link = query(fixture, 'sibling-hint-open') as HTMLButtonElement;
       expect(link.getAttribute('aria-label')).toBe(
-        'Open Gemini API connection',
+        'Open Antigravity (API) connection',
       );
       expect(link.className).toContain('pointer-events-auto');
       expect(surface(fixture).contains(link)).toBe(false);

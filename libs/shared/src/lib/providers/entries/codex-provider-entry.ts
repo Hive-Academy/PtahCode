@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES } from '../connection-display-names';
 /**
  * Codex Provider Entry
  *
@@ -32,7 +33,7 @@ export function resolveCodexModel(model: string): string {
  */
 export const CODEX_PROVIDER_ENTRY: AnthropicProvider = {
   id: 'openai-codex',
-  name: 'OpenAI Codex',
+  name: CONNECTION_DISPLAY_NAMES['openai-codex'],
   baseUrl: '',
   authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
   authType: 'oauth',
@@ -40,9 +41,9 @@ export const CODEX_PROVIDER_ENTRY: AnthropicProvider = {
   requiresProxy: true,
   keyPrefix: '',
   helpUrl: 'https://chatgpt.com/codex',
-  description: 'GPT models via OpenAI Codex subscription',
+  description: 'GPT models via a ChatGPT subscription',
   keyPlaceholder: 'Authenticated via Codex CLI',
-  maskedKeyDisplay: 'Codex (connected)',
+  maskedKeyDisplay: `${CONNECTION_DISPLAY_NAMES['openai-codex']} (connected)`,
   defaultTiers: CODEX_DEFAULT_TIERS,
   pricingModel: 'subscription',
 };
@@ -50,7 +51,7 @@ export const CODEX_PROVIDER_ENTRY: AnthropicProvider = {
 /** App Server API-key connection. The registry's authEnvVar is unused. */
 export const CODEX_API_PROVIDER_ENTRY: AnthropicProvider = {
   id: 'codex-api',
-  name: 'Codex (API)',
+  name: CONNECTION_DISPLAY_NAMES['codex-api'],
   baseUrl: '',
   authEnvVar: 'ANTHROPIC_AUTH_TOKEN',
   authType: 'apiKey',
@@ -59,7 +60,7 @@ export const CODEX_API_PROVIDER_ENTRY: AnthropicProvider = {
   helpUrl: 'https://platform.openai.com/api-keys',
   description: 'GPT models via Codex App Server with an API key',
   keyPlaceholder: 'Enter your OpenAI API key',
-  maskedKeyDisplay: 'Codex (API) key saved',
+  maskedKeyDisplay: `${CONNECTION_DISPLAY_NAMES['codex-api']} key saved`,
   defaultTiers: CODEX_DEFAULT_TIERS,
   pricingModel: 'usage',
 };

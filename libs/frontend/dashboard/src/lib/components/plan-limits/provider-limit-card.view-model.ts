@@ -1,3 +1,4 @@
+import { planConnectionDisplayName } from '@ptah-extension/shared';
 /**
  * Analytics adapter for the plan-limit card (TASK_2026_2402, design-spec §9).
  *
@@ -131,7 +132,7 @@ function titleParts(owner: PlanLimitOwnerSnapshot): {
     owner.account?.planType ?? null,
   ].filter((part): part is string => !!part);
   return {
-    titleText: name,
+    titleText: planConnectionDisplayName(owner.owner) ?? name,
     accountLine: parts.length ? parts.join(' · ') : null,
   };
 }

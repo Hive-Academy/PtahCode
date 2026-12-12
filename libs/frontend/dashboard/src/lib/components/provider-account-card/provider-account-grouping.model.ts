@@ -1,4 +1,5 @@
 import {
+  CONNECTION_DISPLAY_NAMES,
   activeWindowExhaustion,
   activeEstimatedExhaustion,
   isActiveLimitEvidence,
@@ -32,7 +33,7 @@ export function apiAccountTile(
   owner: PlanLimitOwnerSnapshot,
   providerId: 'gemini-api' | 'codex-api',
 ): PlanTileView {
-  const label = providerId === 'gemini-api' ? 'Gemini API' : 'Codex API';
+  const label = CONNECTION_DISPLAY_NAMES[providerId];
   return {
     key: accountId(owner), providerId, label, titleName: label,
     titleQualifier: null, identity: 'API key', planBadge: null,

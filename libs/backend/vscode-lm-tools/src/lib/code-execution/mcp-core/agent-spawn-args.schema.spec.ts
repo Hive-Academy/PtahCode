@@ -657,5 +657,7 @@ describe('AgentSpawnArgsSchema — nativeConnectionId', () => {
     expect(property?.type).toBe('string');
     expect(property?.description).toContain('antigravity-cli');
     expect(property?.description).toContain('gemini-api');
+    expect(property?.description).toContain('Antigravity (subscription)');
+    expect(property?.description).toContain('Antigravity (API)');
   });
 });

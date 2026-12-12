@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 import { Injectable, computed, effect, inject, signal, type EffectRef, DestroyRef, Injector } from '@angular/core';
 import {
   CustomProviderEntryChangesSchema,
@@ -59,7 +60,7 @@ const NATIVE_ANTHROPIC_IDS: ReadonlySet<string> = new Set([
 const CHECK_TIMEOUT_MS = 35000;
 /** Removing the main agent's own connection is refused, by the route snapshot or by the host (`CONNECTION_IN_USE`). */
 const SWITCH_MAIN_AGENT_FIRST = 'Switch the main agent first.';
-const CLAUDE_API_DELETE_BLOCKED = 'Claude API is the main-agent route. Select another main-agent route before you delete this key.';
+const CLAUDE_API_DELETE_BLOCKED = `${CONNECTION_DISPLAY_NAMES.anthropic} is the main-agent route. Select another main-agent route before you delete this key.`;
 const SIGN_IN_DETECTED = 'Sign-in detected. Verify the connection before using it.';
 const COPILOT_CLI_INSTALL_SIGN_IN =
   'Install the Copilot CLI. Launch `copilot` in a terminal and run `/login`, then choose Check again.';

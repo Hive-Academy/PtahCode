@@ -1304,7 +1304,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:166,168
 
-## Batch N1: C-NAMES — PENDING
+## Batch N1: C-NAMES — COMPLETE
 
 - Goal: Consistent connection display names from one shared source (D-65).
 - Write set: see `brief-N1.md` (shared, frontend libs and specs; runs alone).
@@ -1312,7 +1312,9 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Tasks: 1 | Depends on: C1a
 - Brief: `brief-N1.md`
 
-### Task N1.1 — PENDING
+### Task N1.1 — COMPLETE
+
+- Lane: codex 892f3a05; report: `report-N1.md`. Coordinator fixes: D-69.
 
 ## Batch C1a: C-ID — COMPLETE
 

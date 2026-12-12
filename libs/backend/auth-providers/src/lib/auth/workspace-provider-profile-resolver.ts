@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 /**
  * Workspace Provider Profile Resolver
  *
@@ -400,7 +401,7 @@ export class WorkspaceProviderProfileResolver {
         providerId === 'gemini-api' &&
         (await this.nativeKeys.status(providerId)).status !== 'saved'
       ) {
-        throw new AuthRequiredError('Gemini API requires a saved API key.', {
+        throw new AuthRequiredError(`${CONNECTION_DISPLAY_NAMES['gemini-api']} requires a saved API key.`, {
           providerId,
           recoveryHint: 'Save a Gemini API key in Settings and retry.',
         });

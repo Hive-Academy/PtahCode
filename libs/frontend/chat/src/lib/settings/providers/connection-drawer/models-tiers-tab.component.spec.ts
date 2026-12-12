@@ -112,18 +112,18 @@ describe('ModelsTiersTabComponent', () => {
   });
 
   it('reads, saves and undoes Gemini API tiers in the Antigravity catalogue while keeping API labels', async () => {
-    render(connection({ id: 'gemini-api', name: 'Gemini API' }));
+    render(connection({ id: 'gemini-api', name: 'Antigravity (API)' }));
     expect(state.refreshTiers.mock.calls).toEqual([[{ providerId: 'antigravity-cli', scope: 'mainAgent' }]]);
     state.tiers.set(ready({ sonnet: null, opus: 'previous', haiku: null }));
     fixture.detectChanges();
     expect(query('models-shared-note')?.textContent?.trim()).toBe(
-      'Same models as Antigravity. Usage and limits are tracked separately.',
+      'Same models as Antigravity (subscription). Usage and limits are tracked separately.',
     );
     expect(picker('opus').fixedProvider()).toBe('gemini-api');
     expect(picker('opus').model()).toBe('previous');
     picker('opus').selectionChange.emit({ provider: 'gemini-api', model: 'replacement' });
     await flush();
-    expect(await announced('status')).toBe('Saved Gemini API opus tier model to All Ptah apps.');
+    expect(await announced('status')).toBe('Saved Antigravity (API) opus tier model to All Ptah apps.');
     query('settings-toast-inline-undo')?.click();
     await flush();
     expect(state.setMainAgentTier.mock.calls).toEqual([
@@ -132,7 +132,7 @@ describe('ModelsTiersTabComponent', () => {
     ]);
   });
 
-  it.each([connection(), connection({ id: 'antigravity-cli', authMode: 'cli', name: 'Antigravity', hasKey: false })])(
+  it.each([connection(), connection({ id: 'antigravity-cli', authMode: 'cli', name: 'Antigravity (subscription)', hasKey: false })])(
     'omits the shared-models note for $id', (value) => {
       render(value);
       expect(query('models-shared-note')).toBeNull();
@@ -140,7 +140,7 @@ describe('ModelsTiersTabComponent', () => {
   );
 
   it('native Claude auth shows a note and reads no tiers', () => {
-    render(connection({ id: 'claude-cli', name: 'Claude (Subscription)', authMode: 'cli', hasKey: false }));
+    render(connection({ id: 'claude-cli', name: 'Claude (subscription)', authMode: 'cli', hasKey: false }));
     expect(query('models-native-note')?.textContent).toContain("uses Claude's own model defaults");
     expect(element.querySelector('ptah-provider-model-picker')).toBeNull();
     expect(state.refreshTiers).not.toHaveBeenCalled();

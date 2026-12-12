@@ -138,7 +138,7 @@ describe('PlanLimitsPanelComponent', () => {
       const selected = el.querySelector('[data-badge="selected"]');
       if (otherProvider === 'anthropic') {
         expect(textOf(selected?.closest('[data-testid="provider-limit-card"]'))).toContain(
-          'Account with usage',
+          'Claude (subscription)',
         );
       } else {
         expect(selected).toBeNull();

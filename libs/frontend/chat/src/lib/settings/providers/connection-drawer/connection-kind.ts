@@ -8,6 +8,7 @@ import type { GeminiApiCardInput, GeminiApiKeyStatus } from '../provider-connect
  * GitHub Copilot, Antigravity) signs in through its own CLI, not the Claude CLI (#1587).
  */
 export function cliLoginName(connection: Pick<ProvidersConnection, 'id' | 'name'>): string {
+  if (connection.id === 'antigravity-cli') return 'Antigravity CLI';
   return isProviderSessionProviderId(connection.id) ? `${connection.name} CLI` : 'Claude CLI';
 }
 
@@ -17,7 +18,7 @@ export function cliLoginName(connection: Pick<ProvidersConnection, 'id' | 'name'
  */
 export function nativeModelsNote(connection: Pick<ProvidersConnection, 'id' | 'name'>): string {
   if (isProviderSessionProviderId(connection.id)) {
-    return `${connection.name} uses the model selected in the ${connection.name} CLI. Ptah cannot map model ` +
+    return `${connection.name} uses the model selected in the ${cliLoginName(connection)}. Ptah cannot map model ` +
       `tiers for this connection yet.`;
   }
   return `${connection.name} uses Claude's own model defaults, so there are no tiers to map here. Choose the ` +

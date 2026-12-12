@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 /**
  * MCP Tool Description Builder
  *
@@ -836,7 +837,7 @@ export function buildAgentSpawnTool({
         // No enum: it would push the Antigravity declaration over its byte budget; the host schema validates.
         nativeConnectionId: {
           type: 'string',
-          description: 'cli antigravity only: antigravity-cli (default, agy sign-in) or gemini-api (saved Gemini API key).',
+          description: `cli antigravity only: antigravity-cli (default, ${CONNECTION_DISPLAY_NAMES['antigravity-cli']}) or gemini-api (${CONNECTION_DISPLAY_NAMES['gemini-api']} key).`,
         },
         workingDirectory: {
           type: 'string',

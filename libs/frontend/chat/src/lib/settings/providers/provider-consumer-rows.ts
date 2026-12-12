@@ -1,3 +1,4 @@
+import { connectionDisplayName } from '@ptah-extension/shared';
 import {
   ANTHROPIC_DIRECT_PROVIDER_ID,
   CLAUDE_CLI_PROVIDER_ID,
@@ -78,7 +79,7 @@ export function toBackendEnhancementModel(model: string | undefined | null): str
 
 /** Human-readable provider name, falling back gracefully for custom/unregistered IDs. */
 export function formatProviderDisplayName(id: string, connectionName?: string): string {
-  const label = credentialLabels(id)?.pickerOption ?? connectionName;
+  const label = connectionDisplayName(id) ?? connectionName;
   if (label) return label;
   const meta = getAnthropicProvider(id);
   if (meta?.name) return meta.name;
@@ -304,8 +305,8 @@ type ConsumerConnections = readonly Pick<ProvidersConnection, 'id' | 'signInMode
 export function inheritedConsumerProvider(route: ConsumerRouteInfo | null, connections?: ConsumerConnections) {
   const id = route?.driverProviderId;
   if (!id) return null;
-  const native = credentialLabels(id);
-  if (native) return { id, name: native.pickerOption };
+  const native = connectionDisplayName(id);
+  if (native) return { id, name: native };
   const provider = formatProviderDisplayName(id);
   const mode = connections?.find((entry) => entry.id === id)?.signInMode;
   const modality = codexSignInLabels(id, mode)?.label ?? AUTH_MODALITY_LABELS[route.resolvedAuthModality ?? ''];

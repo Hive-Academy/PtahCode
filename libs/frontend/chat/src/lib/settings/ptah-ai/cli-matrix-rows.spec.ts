@@ -233,14 +233,14 @@ describe('cliMatrixRows', () => {
       );
 
     it('offers two explicit spawn bindings on one agy row with CLI sign-in by default', () => {
-      expect(row('antigravity').provider).toBe('Antigravity · CLI sign-in');
+      expect(row('antigravity').provider).toBe('Antigravity (subscription)');
       expect(AGY_SPAWN_CHOICES).toEqual([
         {
-          label: 'Antigravity · CLI sign-in',
+          label: 'Antigravity (subscription)',
           args: { cli: 'antigravity', nativeConnectionId: 'antigravity-cli' },
         },
         {
-          label: 'Gemini API · API key',
+          label: 'Antigravity (API)',
           args: { cli: 'antigravity', nativeConnectionId: 'gemini-api' },
         },
       ]);
@@ -252,7 +252,7 @@ describe('cliMatrixRows', () => {
     it('copies only explicit agy spawn fields and keeps clipboard errors private', async () => {
       const fixture = TestBed.createComponent(CliLaneDefaultCellComponent);
       fixture.componentRef.setInput('cli', 'antigravity');
-      fixture.componentRef.setInput('name', 'Antigravity');
+      fixture.componentRef.setInput('name', 'Antigravity (subscription)');
       fixture.componentRef.setInput('field', 'permission');
       fixture.componentRef.setInput('showCaption', false);
       const selected = jest.fn();
@@ -305,7 +305,7 @@ describe('cliMatrixRows', () => {
         version: '1.4',
         versionLabel: 'v1.4',
         codexStatusLine: null,
-        provider: 'OpenAI Codex',
+        provider: 'Codex (subscription)',
         model: { key: 'codexModel', value: 'gpt-5.5-codex' },
         effort: { key: 'codexReasoningEffort', value: 'medium' },
         credentialAction: false,

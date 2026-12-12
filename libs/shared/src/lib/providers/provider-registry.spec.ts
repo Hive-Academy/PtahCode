@@ -440,7 +440,7 @@ describe('native connections', () => {
       ANTHROPIC_PROVIDERS.filter((p) => p.id === 'gemini-api'),
     ).toHaveLength(1);
     expect(getAnthropicProvider('gemini-api')).toMatchObject({
-      name: 'Gemini API',
+      name: 'Antigravity (API)',
       authType: 'apiKey',
       pricingModel: 'usage',
       baseUrl: '',
