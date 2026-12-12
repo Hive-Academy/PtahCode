@@ -1844,7 +1844,7 @@ describe('InspectorTaskSectionComponent', () => {
     });
   });
 
-  describe('visual review fixes (V1, V4, V5, V6, V7)', () => {
+  describe('visual review fixes (V1, V4, V5, V6, V7, revision-2 specificity)', () => {
     // jest-preset-angular strips inline component styles from the rendered DOM;
     // read the component source's styles block directly per repo convention.
     function componentStyleText(): string {
@@ -1873,6 +1873,29 @@ describe('InspectorTaskSectionComponent', () => {
       expect(toggle?.getAttribute('aria-expanded')).toBe('true');
       expect(menu?.hidden).toBe(false);
       expect(menu?.classList).not.toContain('hidden');
+    });
+
+    it('keeps the task card opaque on hover for either preference (revision-2 specificity)', () => {
+      expect(componentStyleText()).toMatch(
+        /@media\s*\(prefers-reduced-transparency:\s*reduce\),\s*\(prefers-contrast:\s*more\)\s*\{\s*\.task-block-card,\s*\.task-block-card:hover\s*\{\s*background:\s*var\(--surface-2\)/,
+      );
+    });
+
+    it('overrides the base shadows through 380px, including keyboard focus (revision-2 specificity)', () => {
+      const css = componentStyleText();
+      const container = css.search(/@container\s*\(max-width:\s*380px\)/);
+      expect(container).toBeGreaterThan(0);
+      const base = css.slice(0, container);
+      expect(base).toMatch(/\.task-block-card\s*\{[^}]*box-shadow:\s*var\(--elev-block-shadow\)/);
+      expect(base).toMatch(
+        /\.task-block-card:has\(:focus-visible\)\s*\{[^}]*box-shadow:\s*var\(--elev-block-shadow-strong\)/,
+      );
+      expect(css).toMatch(
+        /@container\s*\(max-width:\s*380px\)\s*\{\s*\.task-block-card\s*\{[^}]*box-shadow:\s*var\(--elev-block-shadow-sm\)/,
+      );
+      expect(css).toMatch(
+        /@container\s*\(max-width:\s*380px\)\s*\{[^{}]*\{[^}]*\}[^{}]*\.task-block-card:has\(:focus-visible\)\s*\{[^}]*box-shadow:\s*var\(--elev-block-shadow-strong-sm\)/,
+      );
     });
 
     it('uses a higher-specificity odd-cell reset in the 2x2 narrow stats container query (V4)', () => {
