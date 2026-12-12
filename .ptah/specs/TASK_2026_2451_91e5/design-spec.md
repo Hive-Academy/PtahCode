@@ -33,7 +33,27 @@ fill.
 
 ## Tokens
 
-All six tokens go in **`apps/ptah-extension-webview/src/styles.css`**, in the "SEMANTIC SURFACES +
+> **Correction after implementation (Electron visual review, finding V2).** The shipped CSS carries
+> **eight** custom properties, not the six this section first listed. The code-style review of the
+> implementation asked for a token pair for the focus shadows, so that the offset magnitude stops
+> living in four literal positions across two libraries. These two were added in the fix round:
+>
+> | token | value | why |
+> | --- | --- | --- |
+> | `--elev-block-shadow-strong` | `4px 4px 0 0 var(--elev-block-ink-strong)` | The focus-visible offset of the TASK card. |
+> | `--elev-block-shadow-strong-sm` | `3px 3px 0 0 var(--elev-block-ink-strong)` | The focus-visible offset of a plan-limit item, and of the TASK card at or below a 380 px container. |
+>
+> Read "six" as "eight" throughout this section. Everything else in it is unchanged and shipped
+> as written.
+>
+> **Second correction (finding V3).** The CSS text in this document writes the opaque fallback as
+> `@media (prefers-contrast: more)`. The shipped rule is
+> `@media (prefers-reduced-transparency: reduce), (prefers-contrast: more)`. The style review showed
+> that every rule in `styles.css` that turns a translucent fill opaque pairs the two queries, and
+> that the bare query is reserved for raising edge contrast. Without the pair, these cards would be
+> the only translucent surface in the renderer that a reduced-transparency user does not get opaque.
+
+All eight tokens go in **`apps/ptah-extension-webview/src/styles.css`**, in the "SEMANTIC SURFACES +
 ELEVATION" block — the default values appended to `:root, [data-theme] { … }` (`STY:245-256`, after
 `--elev-shadow-raised`), the dark values appended to `[data-theme-mode='dark'] { … }`
 (`STY:258-262`, after `--elev-shadow-raised`). They are **not** added to `TOK`. The precise reason,
