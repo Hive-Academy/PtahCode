@@ -1456,6 +1456,26 @@ describe('SdkAgentAdapter', () => {
       expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(2);
     });
 
+    it('re-initializes when the direct Anthropic key changes while the CLI login is active', async () => {
+      // A saved key can flip the unconfigured default between the CLI login
+      // and the key, as it did when both connections shared the id `anthropic`.
+      const h = makeAdapter();
+      h.authManager.resolveActiveAuth.mockReturnValue({
+        authMethod: 'claudeCli',
+        providerId: 'claude-cli',
+      });
+      await h.adapter.initialize();
+
+      h.events.emitConfigChanged({
+        key: 'ptah.auth.provider.anthropic',
+        timestamp: Date.now(),
+      });
+      await flush();
+
+      expect(h.sessionLifecycle.disposeAllSessions).not.toHaveBeenCalled();
+      expect(h.authManager.configureAuthentication).toHaveBeenCalledTimes(2);
+    });
+
     it('ends only the sessions of a workspace that uses the changed provider', async () => {
       const h = makeAdapter();
       await h.adapter.initialize(); // active: apiKey / anthropic

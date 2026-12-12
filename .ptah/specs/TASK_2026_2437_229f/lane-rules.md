@@ -1,6 +1,6 @@
 # Lane rules (repeat in every lane brief)
 
-You are an implementation lane. Worktree: /home/abdo/projects/PtahCode/.claude-worktrees/refactor-flatten-provider-id-d2cb8f7a27a3 (stay inside it; `node_modules` is linked).
+You are an implementation lane. Worktree: <worktree> (stay inside it; `node_modules` is linked).
 
 MANDATORY RULES (CLAUDE.md):
 - Never `git commit`, `git push`, `git stash`, `npm run verify`, `nx`, `build`, `serve`, `e2e`. The coordinator does those.
