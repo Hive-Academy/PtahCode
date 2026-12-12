@@ -372,6 +372,101 @@ describe('Canvas rail Clear finished', () => {
     expect(announce.mock.calls).toEqual([[`Closed 1 of 2 finished sessions; 1 skipped: ${reason}`]]);
   });
 
+  it('skips remaining candidates when the confirming Rail is replaced mid-loop', async () => {
+    const { board, fixture, confirmation, closeIfSafe, removeClosedTab, rail, render, setStates } =
+      mount([tab('P'), tab('A', 'P'), tab('B', 'P'), tab('C', 'P')]);
+    setStates({ A: 'done', B: 'done', C: 'done' });
+    const original = rail();
+    const check = jest.spyOn(original, 'clearFinishedCheck');
+    const announce = jest.spyOn(board, 'announce');
+    closeIfSafe.mockImplementationOnce(async tabId => {
+      removeClosedTab(tabId);
+      fixture.componentRef.setInput('visible', false);
+      render();
+      fixture.componentRef.setInput('visible', true);
+      render();
+      expect(board.railView()).toBeDefined();
+      expect(board.railView()).not.toBe(original);
+      return { tabId, outcome: 'closed' };
+    });
+    const bulk = board.clearFinished('P');
+    confirmation.handleConfirm();
+    await bulk;
+    expect(closeIfSafe.mock.calls.map(([id]) => id)).toEqual(['A']);
+    expect(check.mock.calls.map(([, candidate]) => candidate.tabId)).toEqual(['A']);
+    expect(announce.mock.calls).toEqual([['Closed 1 of 3 finished sessions; 2 skipped: workspace changed, workspace changed']]);
+  });
+
+  it('queues a user close through the bulk apply and settles both pane selections', async () => {
+    const { board, confirmation, closeIfSafe, removeClosedTab, closeTab, focus, rail, row, setStates, settle, store } =
+      mount([tab('X'), tab('P'), tab('A', 'P'), tab('B', 'P'), tab('Y')]);
+    board.openBeside('A');
+    setStates({ A: 'done', B: 'done' });
+    await settle();
+    row('A').focus();
+    focus.mockClear();
+    const announce = jest.spyOn(board, 'announce');
+    const focusRows = jest.spyOn(rail(), 'focusRow');
+    let finishFirst!: () => void;
+    const firstClose = new Promise<void>(resolve => { finishFirst = resolve; });
+    closeIfSafe.mockImplementationOnce(async tabId => {
+      await firstClose;
+      removeClosedTab(tabId);
+      return { tabId, outcome: 'closed' };
+    });
+    const bulk = board.clearFinished('P');
+    confirmation.handleConfirm();
+    await Promise.resolve();
+    expect(closeIfSafe.mock.calls.map(([id]) => id)).toEqual(['A']);
+    const single = board.close('X');
+    const dispatchedDuringBulk = closeTab.mock.calls.length;
+    finishFirst();
+    await bulk;
+    await settle();
+    await single;
+    await settle();
+    expect(dispatchedDuringBulk).toBe(0);
+    expect(closeIfSafe.mock.calls.map(([id]) => id)).toEqual(['A', 'B']);
+    expect(closeTab.mock.calls.map(([id]) => id)).toEqual(['X']);
+    expect(focus.mock.calls).toEqual([['X', { reveal: false }], ['P', { reveal: false }]]);
+    expect(store.focusedTabId()).toBe('P');
+    expect(board.paneTab('left')).toBe('P');
+    expect(board.splitDisplayed()).toBe(false);
+    expect(focusRows.mock.calls).toEqual([['P']]);
+    expect(document.activeElement).toBe(row('P'));
+    expect(announce.mock.calls).toEqual([['Closed 2 finished sessions']]);
+  });
+
+  it('holds focus repair between finished children and focuses the parent once after the bulk close', async () => {
+    const { board, confirmation, closeIfSafe, focus, rail, row, render, setStates, settle, store } =
+      mount([tab('P'), tab('A', 'P'), tab('B', 'P')], 'A');
+    setStates({ A: 'done', B: 'done' });
+    row('A').focus();
+    const focusRows = jest.spyOn(rail(), 'focusRow');
+    const announce = jest.spyOn(board, 'announce');
+    const between: { held: boolean; focusLost: boolean }[] = [];
+    const focusIn = jest.fn();
+    row('P').parentElement?.addEventListener('focusin', focusIn);
+    focus.mockImplementation((id, options) => {
+      CanvasStore.prototype.focusTile.call(store, id, options);
+      if (id === 'B') queueMicrotask(() => {
+        render();
+        between.push({ held: board.closeRepairHold(), focusLost: document.activeElement === document.body });
+      });
+    });
+    const bulk = board.clearFinished('P');
+    confirmation.handleConfirm();
+    await bulk;
+    await settle();
+    expect(closeIfSafe.mock.calls.map(([id]) => id)).toEqual(['A', 'B']);
+    expect(between).toEqual([{ held: true, focusLost: true }]);
+    expect(focusRows.mock.calls).toEqual([['P']]);
+    expect(focusIn.mock.calls.map(([event]) => event.target)).toEqual([row('P')]);
+    expect(document.activeElement).toBe(row('P'));
+    expect(board.closeRepairHold()).toBe(false);
+    expect(announce.mock.calls).toEqual([['Closed 2 finished sessions']]);
+  });
+
   it('counts a gone recheck and a not-open result without adding a skip suffix', async () => {
     const { board, confirmation, closeIfSafe, removeClosedTab, setStates, settle, liveText } =
       mount([tab('P'), tab('A', 'P'), tab('B', 'P'), tab('C', 'P')]);
@@ -421,6 +516,35 @@ describe('Canvas rail Clear finished', () => {
 });
 
 describe('CanvasRailBoardComponent with the real Rail tree', () => {
+  it('ignores an already consumed reveal on Rail remount and handles the next request', async () => {
+    const { board, fixture, group, rail, row, setStates, settle, store } =
+      mount([tab('Selected'), tab('A'), tab('B'), tab('C'), tab('D')]);
+    setStates({ A: 'done', B: 'done', C: 'done', D: 'done' });
+    expect(group('finished').getAttribute('aria-expanded')).toBe('false');
+    store.focusTile('D');
+    await settle();
+    expect(document.activeElement).toBe(row('D'));
+    expect(group('finished').getAttribute('aria-expanded')).toBe('true');
+    store.focusTile('Selected', { reveal: false });
+    const original = board.railView();
+    fixture.componentRef.setInput('visible', false);
+    await settle();
+    expect(document.activeElement).toBe(document.body);
+    fixture.componentRef.setInput('visible', true);
+    await settle();
+    expect(board.railView()).not.toBe(original);
+    expect(group('finished').getAttribute('aria-expanded')).toBe('false');
+    expect(rail().keyboardRow()).toBe('Selected');
+    expect(row('Selected').tabIndex).toBe(0);
+    expect(document.activeElement).toBe(document.body);
+
+    store.focusTile('D');
+    await settle();
+    expect(group('finished').getAttribute('aria-expanded')).toBe('true');
+    expect(rail().keyboardRow()).toBe('D');
+    expect(document.activeElement).toBe(row('D'));
+  });
+
   it('closes child B to C in P/B/C, with one passive selection and no announcement', async () => {
     const { store, focus, row, settle, liveText } = mount([tab('P'), tab('B', 'P'), tab('C', 'P')], 'B');
     const trigger = row('B').querySelector<HTMLButtonElement>('.rail-actions-trigger')!;
@@ -469,9 +593,9 @@ describe('CanvasRailBoardComponent with the real Rail tree', () => {
     expect(board.closeRepairHold()).toBe(false);
   });
 
-  it('waits for compositionend before finalizing a close from the rendered AD14 projection', async () => {
-    const { board, focus, fixture, row, rail, settle, query } =
-      mount([tab('P'), tab('B', 'P'), tab('C', 'P')], 'B');
+  it('removes a closed row and permits a move while Rename composition keeps the surviving order', async () => {
+    const { board, focus, fixture, key, row, rail, settle, query, store, tabs } =
+      mount([tab('P'), tab('B', 'P'), tab('C', 'P'), tab('D', 'P')], 'B');
     const card = fixture.debugElement.queryAll(By.directive(CanvasRailCardComponent))
       .map(node => node.injector.get(CanvasRailCardComponent)).find(card => card.tabId() === 'P')!;
     row('P').focus();
@@ -483,14 +607,27 @@ describe('CanvasRailBoardComponent with the real Rail tree', () => {
     editor.dispatchEvent(new Event('compositionstart', { bubbles: true }));
     await board.close('B');
     await settle();
-    expect(rail().consumedTileIds().has('B')).toBe(true);
-    expect(board.closeRepairHold()).toBe(true);
-    expect(focus).not.toHaveBeenCalled();
-    editor.dispatchEvent(new Event('compositionend', { bubbles: true }));
-    await settle();
+    expect(row('B')).toBeNull();
     expect(rail().consumedTileIds().has('B')).toBe(false);
     expect(board.closeRepairHold()).toBe(false);
     expect(focus.mock.calls).toEqual([['C', { reveal: false }]]);
+    expect(document.activeElement).toBe(editor);
+    expect(rail().visibleIds()).toEqual(['P', 'C', 'D']);
+    key(row('P'), 'ArrowDown');
+    expect(document.activeElement).toBe(row('C'));
+    board.move('D', -1);
+    await settle();
+    expect(store.tilesFor(workspacePath)().map(tile => tile.tabId)).toEqual(['P', 'D', 'C']);
+    expect(rail().visibleIds()).toEqual(['P', 'C', 'D']);
+    tabs.update(list => [...list, tab('E', 'P')]);
+    store.adoptTab('E');
+    await settle();
+    expect(rail().visibleIds()).toEqual(['P', 'C', 'D', 'E']);
+    expect(row('E').getAttribute('aria-level')).toBe('2');
+    expect(document.querySelector('input[aria-label="Session name"]')).toBe(editor);
+    editor.dispatchEvent(new Event('compositionend', { bubbles: true }));
+    await settle();
+    expect(rail().visibleIds()).toEqual(['P', 'D', 'C', 'E']);
   });
 
   it('repairs to a folded group toggle without unfolding its parent or issuing a reveal', async () => {

@@ -10,6 +10,7 @@ import {
   effect,
   inject,
   input,
+  linkedSignal,
   output,
   signal,
   untracked,
@@ -71,6 +72,68 @@ let railSequence = 0;
 
 const TILE_BOUND_MESSAGE = `The board holds ${MAX_CANVAS_TILES} sessions. Close one to add another.`;
 const AUTO_COLLAPSE_REASON = 'Widen the canvas to expand the Rail';
+
+function keepComposingPlacement(
+  previous: RailTree<CanvasTile>, natural: RailTree<CanvasTile>, tiles: readonly CanvasTile[],
+): RailTree<CanvasTile> {
+  const live = new Map(tiles.map(tile => [tile.tabId, tile]));
+  const roots = new Map<string, { tile: CanvasTile; children: CanvasTile[] }>();
+  const buckets = new Map<RailGroupKey, RailTreeRoot<CanvasTile>[]>();
+  const rootOf = new Map<string, string>();
+  const addRoot = (tile: CanvasTile, key: RailGroupKey) => {
+    const root = { tile, children: [] as CanvasTile[] };
+    roots.set(tile.tabId, root);
+    const bucket = buckets.get(key);
+    if (bucket) bucket.push(root);
+    else buckets.set(key, [root]);
+    return root;
+  };
+  const addChild = (root: { tile: CanvasTile; children: CanvasTile[] }, child: CanvasTile) => {
+    root.children.push(child);
+    rootOf.set(child.tabId, root.tile.tabId);
+  };
+  for (const group of previous.groups) {
+    for (const entry of group.roots) {
+      const tile = live.get(entry.tile.tabId);
+      if (!tile) continue;
+      const root = addRoot(tile, group.key);
+      for (const child of entry.children) {
+        const current = live.get(child.tabId);
+        if (current) addChild(root, current);
+      }
+    }
+  }
+  for (const group of natural.groups) {
+    for (const { tile, children } of group.roots) {
+      // A natural root that sits under a frozen root still has room for its
+      // new children there, at the same depth as their parent for now.
+      const root = roots.get(rootOf.get(tile.tabId) ?? tile.tabId) ?? addRoot(tile, group.key);
+      for (const child of children) {
+        if (!roots.has(child.tabId) && !rootOf.has(child.tabId)) addChild(root, child);
+      }
+    }
+  }
+  const groupOf = new Map<string, RailGroupKey>();
+  const completeOrder: string[] = [];
+  const groups: RailTreeGroup<CanvasTile>[] = [];
+  for (const { key, label } of RAIL_GROUPS) {
+    const groupRoots = buckets.get(key);
+    if (!groupRoots) continue;
+    const start = completeOrder.length;
+    for (const { tile, children } of groupRoots) {
+      for (const member of [tile, ...children]) {
+        completeOrder.push(member.tabId);
+        groupOf.set(member.tabId, key);
+      }
+    }
+    groups.push({ key, label, roots: groupRoots, size: completeOrder.length - start });
+  }
+  const shapeKey = JSON.stringify(groups.map(group => [
+    group.key, group.roots.map(({ tile, children }) => [tile.tabId, children.map(child => child.tabId)]),
+  ]));
+  return { groups, completeOrder, rootOf, groupOf, shapeKey };
+}
+
 const CHIP_STATES = [
   { state: 'needs', label: 'Needs input' },
   { state: 'error', label: 'Error' },
@@ -701,25 +764,25 @@ export class CanvasRailComponent implements CanvasRailView {
     facts: this.facts(),
     organizationParent: id => this.index().organizationParent(id),
   }));
-  private previousTree: { workspacePath: string; tree: RailTree<CanvasTile> } | undefined;
-  readonly tree = computed(() => {
-    const workspacePath = this.workspacePath();
-    const tiles = this.tiles();
-    const composing = this.renameSessions.composing();
-    if (this.previousTree?.workspacePath === workspacePath &&
-        tiles.some(({ tabId }) => composing.has(tabId))) {
-      return this.previousTree.tree;
-    }
-    const tree = buildRailTree({
-      tiles,
-      parents: this.parents(),
-      states: this.states(),
-      sort: this.sort(),
-      activity: id => this.factsOf(id)?.lastActivityAt,
-    });
-    this.previousTree = { workspacePath, tree };
-    return tree;
-  }, { equal: sameRailTree });
+  private readonly treePlacement = linkedSignal({
+    source: this.workspacePath,
+    computation: (workspacePath, previous): RailTree<CanvasTile> => {
+      const tiles = this.tiles();
+      const natural = buildRailTree({
+        tiles,
+        parents: this.parents(),
+        states: this.states(),
+        sort: this.sort(),
+        activity: id => this.factsOf(id)?.lastActivityAt,
+      });
+      const composing = this.renameSessions.composing();
+      return previous?.source === workspacePath && tiles.some(({ tabId }) => composing.has(tabId))
+        ? keepComposingPlacement(previous.value, natural, tiles)
+        : natural;
+    },
+    equal: sameRailTree,
+  });
+  readonly tree = this.treePlacement.asReadonly();
 
   readonly orderedTiles = computed(
     () => sortRailTiles(this.tiles(), this.sort(), this.states(), id => this.factsOf(id)?.lastActivityAt),
@@ -867,7 +930,15 @@ export class CanvasRailComponent implements CanvasRailView {
     }, { injector: this.injector });
   });
   readonly groupChoice = signal<Partial<Record<RailGroupKey, boolean>>>({});
-  readonly foldedRoots = signal<ReadonlySet<string>>(new Set());
+  readonly foldedRoots = linkedSignal({
+    source: this.tiles,
+    computation: (tiles, previous): ReadonlySet<string> => {
+      if (!previous?.value.size) return previous?.value ?? new Set();
+      const live = new Set(tiles.map(tile => tile.tabId));
+      const folds = [...previous.value].filter(id => live.has(id));
+      return folds.length === previous.value.size ? previous.value : new Set(folds);
+    },
+  });
   readonly keyboardFocusTabId = signal<string | null>(null);
   readonly focusedRowId = signal<string | null>(null);
   isGroupExpanded(key: string): boolean {
@@ -940,11 +1011,16 @@ export class CanvasRailComponent implements CanvasRailView {
     },
   });
 
-  private lastRevealRevision = -1;
+  private lastRevealRevision: number | undefined;
   private pendingReveal: RailRevealRequest | null = null;
   private readonly receiveReveal = effect(() => {
     const request = this.revealRequest();
     untracked(() => {
+      if (this.lastRevealRevision === undefined) {
+        // The store retains the last request when this Rail is remounted.
+        this.lastRevealRevision = request?.revision ?? -1;
+        return;
+      }
       if (!request || request.workspacePath !== this.workspacePath() ||
           request.revision <= this.lastRevealRevision) return;
       this.lastRevealRevision = request.revision;

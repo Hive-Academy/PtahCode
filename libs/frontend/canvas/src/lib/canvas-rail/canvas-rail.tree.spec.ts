@@ -258,6 +258,20 @@ describe('Canvas rail tree', () => {
     }
   });
 
+  it('prunes removed fold ids from the layout while keeping live manual folds', () => {
+    const { rail, replaceTiles, render, twist } = mount([
+      tab('Removed'), tab('A', 'Removed'), tab('Retained'), tab('B', 'Retained'),
+    ]);
+    twist('Removed');
+    twist('Retained');
+    render();
+    replaceTiles(['Retained', 'B']);
+    render();
+    expect([...rail.foldedRoots()]).toEqual(['Retained']);
+    expect(rail.layoutKey()).not.toContain('Removed');
+    expect(rail.visibleIds()).toEqual(['Retained']);
+  });
+
   it('retains folded child identity and fresh chips and deduplicates attention indicators', () => {
     const { rail, host, row, card, set, setStates, render, twist, toggle } = mount([tab('Parent'), tab('Child', 'Parent')]);
     const notifications = TestBed.inject(NotificationService);
