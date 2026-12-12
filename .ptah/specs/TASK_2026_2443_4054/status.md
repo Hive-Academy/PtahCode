@@ -37,3 +37,8 @@ background open wrapper dropped `exited`, so background Codex runs failed as unr
 
 #1732 C-W7 committed as e84c2e0b8f (C4c, C5b, C5c, D-75). Checks: --related 5 projects pass except the
 known no_proxy case; lint,typecheck exit 0. Next: C-W8 (C5a || C5d || C6a).
+
+## 2026-12-13 C-W8 (parent report path refuses this session: unattributed-caller)
+
+#1732 C-W8 committed as eb80040f32 (C5a, C5d, C6a incl. #1771 D4, D-76). Checks: lint,typecheck 6
+projects exit 0; --related 6 projects exit 0; typecheck-templates exit 0. Next: C-W9 (C6b || C6c || C6e).

@@ -18,6 +18,8 @@ import {
   claudeConnectionProviderId,
   CONNECTION_DISPLAY_NAMES,
   getAllAnthropicProviders,
+  connectionDisplayName,
+  isCodexConnectionId,
   isGeminiConnectionId,
   isNativeApiProviderId,
   nativeApiKeySlotFor,
@@ -713,9 +715,8 @@ export class ProvidersSettingsStateService {
           this.require('auth:getAuthStatus', {}),
         ]);
         const customIds = new Set(accepted.map((entry) => entry.id));
-        const codexKey = status.providers.find(
-          (row) => row.provider === 'codex',
-        );
+        const home = auth.codexHome;
+        const stableHome = home?.installed && !home.busy && home.reason !== 'stale' ? home : undefined;
         const entries = getAllAnthropicProviders();
         const savedSetupIds = new Set(
           await Promise.all(
@@ -744,40 +745,52 @@ export class ProvidersSettingsStateService {
               : undefined;
             // An API connection's key lives under its mapped slot; every other id is its own slot.
             const slot = nativeApiKeySlotFor(entry.id) ?? entry.id;
-            const host = status.providers.find(
-              (provider) => provider.provider === slot,
-            );
+            const host =
+              entry.id === 'openai-codex' || entry.id === 'antigravity-cli'
+                ? undefined
+                : status.providers.find((provider) => provider.provider === slot);
             const nativeKey = isNativeApiProviderId(entry.id)
               ? auth.nativeApiKeyStatus?.[entry.id]
               : undefined;
             const keyUnreadable =
+              (entry.id === 'codex-api' && home?.reason === 'slot') ||
               host?.keyUnreadable === true ||
               nativeKey?.status === 'unreadable';
+            // During a transition the host withholds the API status row. This is
+            // temporary missing evidence, not a capability change.
+            const withheld =
+              entry.id === 'codex-api' && (home?.busy || home?.reason === 'stale');
+            const nativeUnavailable = nativeKey ? nativeKey.status === 'disabled' : !withheld;
             // Native CLI auth has no stored setup of its own; an installed CLI is the connection.
             // An API connection never counts the CLI's sign-in as its own (no fallback).
             const authenticated = isNativeApiProviderId(entry.id)
-              ? false
+              ? entry.id === 'codex-api' &&
+                stableHome?.homeAccount === 'apiKey' &&
+                stableHome.activeAccountConfirmed &&
+                nativeKey?.status === 'missing' &&
+                !stableHome.reason
               : sessionRow
                 ? sessionRow.installed && sessionRow.authenticated
                 : entry.id === 'openai-codex'
-                  ? auth.codexAuthenticated === true && !auth.codexTokenStale
+                  ? stableHome?.homeAccount === 'chatgpt' && !auth.codexTokenStale
                   : entry.nativeAuth
                     ? auth.claudeCliInstalled === true
                     : false;
+
             return {
               id: entry.id,
-              name: entry.name,
-              hasKey: host?.hasApiKey === true,
-              ...(entry.id === 'openai-codex' && !codexKey?.keyUnreadable
-                ? { signInMode: codexKey?.hasApiKey ? 'api-key' : 'chatgpt' }
-                : {}),
-              ...hostKeyHint(host?.hasApiKey ? host.keyHint : undefined),
+              name: connectionDisplayName(entry.id) ?? entry.name,
+              hasKey: !keyUnreadable && host?.hasApiKey === true,
+              ...(isCodexConnectionId(entry.id) && home ? { codexHome: home } : {}),
+              ...hostKeyHint(!keyUnreadable && host?.hasApiKey ? host.keyHint : undefined),
               // An unreadable key (M-6) is unknown, not absent: configured, with no hint and `hasKey` false.
               ...(keyUnreadable ? { keyUnreadable: true } : {}),
               ...(isNativeApiProviderId(entry.id)
                 ? {
-                    runtimeInstalled: sessionRow?.installed === true,
-                    ...(!nativeKey || nativeKey.status === 'disabled'
+                    runtimeInstalled: entry.id === 'codex-api'
+                      ? home?.installed === true
+                      : sessionRow?.installed === true,
+                    ...(nativeUnavailable
                       ? { nativeUnavailable: true as const }
                       : {}),
                   }

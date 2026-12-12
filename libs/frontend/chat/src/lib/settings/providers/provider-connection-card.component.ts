@@ -58,6 +58,16 @@ interface InlineAction {
 /** The one-line copy of a native state; empty when its status text already says everything. */
 function nativeStateCopy(native: NativeCardState, provider: string): string {
   switch (native.state) {
+    case 'key-inactive':
+    case 'activation-failed':
+    case 'home-signed-out':
+    case 'home-unknown':
+    case 'home-other-account':
+      return native.lastCheck + '.';
+    case 'activating':
+    case 'api-active-unsaved':
+    case 'api-active-confirmed':
+    case 'host-unsupported':
     case 'disabled':
     case 'key-unreadable':
       return '';
@@ -502,6 +512,8 @@ export class ProviderConnectionCardComponent {
   readonly manageRequested = output<void>();
   readonly addKeyRequested = output<void>();
   readonly signInRequested = output<void>();
+  readonly activateKeyRequested = output<void>();
+  readonly saveKeyRequested = output<void>();
   readonly replaceKeyRequested = output<void>();
   readonly retryRequested = output<void>();
   readonly editConnectionRequested = output<void>();
@@ -675,6 +687,20 @@ export class ProviderConnectionCardComponent {
   private describe(action: ConnectionCardAction): InlineAction {
     const name = this.displayName();
     switch (action) {
+      case 'activate-key':
+        return {
+          label: 'Activate key',
+          testId: 'btn-activate-key',
+          ariaLabel: `Activate key for ${name}`,
+          emit: this.activateKeyRequested,
+        };
+      case 'save-key':
+        return {
+          label: 'Save key',
+          testId: 'btn-save-key',
+          ariaLabel: `Save key for ${name}`,
+          emit: this.saveKeyRequested,
+        };
       case 'add-key':
         return {
           label: 'Add API key',

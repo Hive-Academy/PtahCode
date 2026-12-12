@@ -1,4 +1,8 @@
+import { credentialLabels } from '@ptah-extension/core';
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 import {
+  resolveCodexApiCardState,
+  type CodexApiCardInput,
   applyRecordedCheck,
   authModalityBadge,
   authModalityLabel,
@@ -209,8 +213,8 @@ describe('avatar', () => {
   it.each([
     ['Kimi Code', 'KC'],
     ['sovereigneg', 'SO'],
-    ['Claude (subscription)', 'CS'],
-    ['Codex (subscription)', 'CS'],
+    [CONNECTION_DISPLAY_NAMES['claude-cli'], 'CS'],
+    [CONNECTION_DISPLAY_NAMES['openai-codex'], 'CS'],
     ['', '?'],
   ])('initials of "%s" are %s', (name, initials) => {
     expect(connectionInitials(name)).toBe(initials);
@@ -605,7 +609,7 @@ describe('siblingKeyHint (D-14, design §8.1 row A1)', () => {
           sibling: stored,
           usedBy: [{ kind }],
         }),
-      ).toEqual({ providerLabel: 'Antigravity (API)', targetId: 'gemini-api' });
+      ).toEqual({ providerLabel: CONNECTION_DISPLAY_NAMES['gemini-api'], targetId: 'gemini-api' });
     },
   );
 
@@ -629,5 +633,373 @@ describe('siblingKeyHint (D-14, design §8.1 row A1)', () => {
     ['the API card itself', 'gemini-api', stored, main],
   ])('is absent: %s', (_name, connectionId, sibling, usedBy) => {
     expect(siblingKeyHint({ connectionId, sibling, usedBy })).toBeNull();
+  });
+});
+
+describe('Codex labels by connection id', () => {
+  it.each([
+    ['openai-codex', 'ChatGPT', 'ChatGPT sign-in · plan'],
+    ['codex-api', 'API key', 'API key · pay-as-you-go'],
+  ] as const)('keeps the %s name separate from its credential', (id, badge, cardSubtitle) => {
+    for (const keyState of ['stored', 'none', 'not-active', 'active-unsaved'] as const) {
+      expect(credentialLabels(id, { keyState })).toMatchObject({
+        name: CONNECTION_DISPLAY_NAMES[id],
+        badge,
+        cardSubtitle,
+      });
+    }
+  });
+});
+
+describe('resolveCodexApiCardState (§6.2)', () => {
+  const now = Date.parse('2026-12-12T10:02:00Z');
+  const home = {
+    installed: true,
+    revision: 4,
+    busy: false,
+    homeAccount: 'chatgpt',
+    ptahActivated: false,
+    activeAccountConfirmed: false,
+  } as const;
+  const api = { ...home, homeAccount: 'apiKey' } as const;
+  const activated = { ...api, ptahActivated: true };
+  const signedOut = { ...home, homeAccount: 'signedOut' } as const;
+  const verified = {
+    status: 'verified',
+    reason: null,
+    checkedAt: new Date(now - 120000).toISOString(),
+    latencyMs: 12,
+  } as const;
+  const check = { revision: 4, checking: false, lastCheck: verified };
+  const confirmed = {
+    codexHome: { ...api, activeAccountConfirmed: true },
+    keyStatus: 'missing',
+    confirmedAt: new Date(now).toISOString(),
+  } as const;
+  type Input = Partial<CodexApiCardInput>;
+  const resolve = (over: Input) =>
+    resolveCodexApiCardState({
+      hostSupported: true,
+      keyStatus: 'saved',
+      keyHint: '•••• demo',
+      codexHome: home,
+      isDriver: false,
+      usedByCount: 2,
+      now,
+      ...over,
+    });
+  const key = 'API key •••• demo';
+  const missing = 'API key · No key saved';
+  const external = 'API key · Active in Codex, not saved in Ptah';
+  const muted = 'bg-base-content-muted';
+  const picker = (reason: string | null) => ({ available: !reason, reason, note: null });
+  const ready: NativeCardState = {
+    state: 'connected',
+    statusText: 'Connected',
+    tone: 'neutral',
+    dot: 'bg-success',
+    warningIcon: false,
+    spine: false,
+    credential: key + ' · pay-as-you-go',
+    lastCheck: 'Checked 2 min ago',
+    action: null,
+    usedBy: { kind: 'count', count: 2 },
+    picker: picker(null),
+    active: false,
+    current: false,
+    blockedMain: false,
+  };
+  const add: NativeCardState = {
+    ...ready,
+    state: 'needs-key',
+    statusText: 'Needs API key',
+    dot: 'bg-warning',
+    tone: 'warning',
+    spine: true,
+    credential: missing,
+    lastCheck: '—',
+    action: { id: 'add-key', label: 'Add API key' },
+    usedBy: { kind: 'count', count: 0 },
+    picker: picker('Needs an API key'),
+  };
+  const inactive: NativeCardState = {
+    ...ready,
+    state: 'key-inactive',
+    statusText: 'Key not active',
+    dot: muted,
+    credential: key + ' · not active',
+    lastCheck: 'Home signed in with ChatGPT',
+    action: { id: 'activate-key', label: 'Activate key' },
+    picker: picker('Activate the key first'),
+  };
+  const checking: NativeCardState = {
+    ...ready,
+    state: 'checking',
+    statusText: 'Checking…',
+    dot: 'bg-info animate-pulse',
+  };
+  const retry = { id: 'retry', label: 'Retry' } as const;
+  const active: NativeCardState = {
+    ...ready,
+    state: 'active',
+    statusText: 'Active for main agent',
+    tone: 'primary',
+    spine: true,
+    active: true,
+    current: true,
+  };
+  const failedCommand = { activation: 'failed', codexHome: home } as const;
+  const blocked: [string, Input, NativeCardState][] = [
+    ['C1', { keyStatus: 'missing' }, add],
+    ['C2', {}, inactive],
+    [
+      'C3',
+      { codexHome: { ...home, busy: true } },
+      {
+        ...checking,
+        state: 'activating',
+        statusText: 'Switching home…',
+        credential: key,
+        lastCheck: '—',
+        picker: picker('Switching home…'),
+      },
+    ],
+    [
+      'C7',
+      { command: failedCommand },
+      {
+        ...ready,
+        state: 'activation-failed',
+        statusText: 'Activation failed',
+        tone: 'error',
+        dot: 'bg-error',
+        spine: true,
+        action: retry,
+        credential: key + ' · saved, not active',
+        lastCheck: 'Failed: Codex could not switch to this key',
+        picker: picker('Activation failed'),
+      },
+    ],
+    [
+      'C8',
+      {
+        codexHome: activated,
+        check: {
+          ...check,
+          lastCheck: {
+            ...verified,
+            status: 'failed',
+            reason: 'credential-rejected',
+          },
+        },
+      },
+      {
+        ...ready,
+        state: 'credential-rejected',
+        statusText: 'Credential rejected',
+        tone: 'error',
+        dot: 'bg-error',
+        credential: key + ' · rejected',
+        lastCheck: 'Failed: OpenAI rejected the key',
+        action: { id: 'replace-key', label: 'Replace key' },
+        picker: picker('Key rejected'),
+      },
+    ],
+    [
+      'C9',
+      { codexHome: { ...home, installed: false, homeAccount: 'unknown' } },
+      {
+        ...ready,
+        state: 'not-installed',
+        statusText: 'Not installed',
+        dot: muted,
+        credential: key + ' · saved',
+        lastCheck: 'Codex not found',
+        action: { id: 'check-again', label: 'Check again' },
+        picker: picker('Install Codex'),
+      },
+    ],
+    [
+      'C10',
+      { codexHome: { ...home, homeAccount: 'unknown' }, command: failedCommand },
+      {
+        ...ready,
+        state: 'home-unknown',
+        statusText: 'Check failed',
+        tone: 'error',
+        dot: 'bg-error',
+        spine: true,
+        credential: key + ' · saved',
+        lastCheck: 'Could not read the Codex home',
+        action: retry,
+        picker: picker('Check failed'),
+      },
+    ],
+    [
+      'C11',
+      { keyStatus: 'unreadable', check },
+      {
+        ...ready,
+        state: 'key-unreadable',
+        statusText: 'Could not read the stored key.',
+        dot: null,
+        warningIcon: true,
+        credential: 'API key · Stored key unreadable',
+        action: retry,
+        picker: picker('Could not read the stored key.'),
+      },
+    ],
+    [
+      'C12',
+      { codexHome: api, keyStatus: 'missing' },
+      {
+        ...ready,
+        state: 'api-active-unsaved',
+        statusText: 'API key active, not saved in Ptah',
+        dot: 'bg-warning',
+        tone: 'warning',
+        spine: true,
+        credential: external,
+        lastCheck: 'Home uses an API key',
+        action: { id: 'save-key', label: 'Save key' },
+        picker: picker('Save a key or confirm the active account'),
+      },
+    ],
+    [
+      'C15',
+      { codexHome: signedOut, keyStatus: 'missing' },
+      {
+        ...add,
+        state: 'home-signed-out',
+        lastCheck: 'Codex home is signed out',
+      },
+    ],
+    [
+      'C16',
+      { codexHome: signedOut },
+      {
+        ...inactive,
+        state: 'home-signed-out',
+        lastCheck: 'Codex home is signed out',
+      },
+    ],
+    [
+      'C18',
+      { codexHome: api, check },
+      {
+        ...inactive,
+        state: 'home-other-account',
+        lastCheck: 'Home uses another API account',
+      },
+    ],
+  ];
+  it.each(blocked)('%s and C13 preserve the repair and credential', (_id, over, expected) => {
+    expect(resolve(over)).toEqual(expected);
+    expect(resolve({ ...over, isDriver: true })).toEqual({
+      ...expected,
+      statusText: 'Main agent · Needs attention · ' + expected.statusText,
+      current: true,
+      blockedMain: true,
+      tone: 'warning',
+      dot: 'bg-warning',
+      warningIcon: false,
+      spine: true,
+    });
+  });
+  it.each<[string, Input, NativeCardState]>([
+    ['C4', { codexHome: activated, check: { ...check, checking: true } }, checking],
+    ['C5', { codexHome: activated, check }, ready],
+    ['C6 saved', { codexHome: activated, check, isDriver: true }, active],
+    [
+      'C6 external',
+      { ...confirmed, isDriver: true },
+      {
+        ...active,
+        credential: external,
+        lastCheck: 'Confirmed just now',
+      },
+    ],
+    [
+      'C14',
+      { hostSupported: false },
+      {
+        ...ready,
+        state: 'host-unsupported',
+        statusText: 'Not available on this host',
+        dot: muted,
+        credential: '—',
+        lastCheck: '—',
+        usedBy: { kind: 'hidden' },
+        picker: picker('Not available on this host'),
+      },
+    ],
+    [
+      'C17',
+      confirmed,
+      {
+        ...ready,
+        state: 'api-active-confirmed',
+        statusText: 'Using active account',
+        credential: external,
+        lastCheck: 'Confirmed just now',
+      },
+    ],
+  ])('%s', (_id, over, expected) => expect(resolve(over)).toEqual(expected));
+
+  it('requires current host evidence and ignores stale check and command results', () => {
+    expect(resolve({ codexHome: undefined, check }).state).toBe('home-unknown');
+    expect(
+      resolve({ codexHome: { ...activated, revision: 5 }, check, command: failedCommand }),
+    ).toMatchObject({ state: 'not-checked', picker: { available: false } });
+    expect(
+      resolve({
+        codexHome: activated,
+        check: {
+          ...check,
+          lastCheck: { ...verified, codexHome: { ...activated, revision: 3 } },
+        },
+      }).state,
+    ).toBe('not-checked');
+    expect(
+      resolve({ codexHome: api, check: { ...check, checking: true } }).picker.available,
+    ).toBe(false);
+    expect(resolve({ ...confirmed, codexHome: api }).state).toBe('api-active-unsaved');
+    expect(resolve({ ...confirmed, keyStatus: 'saved' }).state).toBe('home-other-account');
+    expect(resolve({ command: { ...failedCommand, activation: 'unconfirmed' } }).state).toBe(
+      'activation-failed',
+    );
+    expect(resolve({ codexHome: { ...activated, reason: 'storage' }, check }).state).toBe(
+      'check-failed',
+    );
+    expect(resolve({ codexHome: { ...activated, reason: 'slot' }, check }).state).toBe(
+      'key-unreadable',
+    );
+  });
+
+  it('never emits an unmasked hint in a failure', () => {
+    const sentinel = 'SENTINEL_UNSAFE_VALUE';
+    expect(
+      JSON.stringify(resolve({ keyHint: sentinel, command: failedCommand })),
+    ).not.toContain(sentinel);
+  });
+
+  it('O1 requires a readable sibling, ChatGPT home and confirmed selection', () => {
+    const input = {
+      connectionId: 'openai-codex',
+      sibling: { hasKey: true, codexHome: home },
+      usedBy: [{ kind: 'main-agent' as const }],
+    };
+    expect(siblingKeyHint(input)).toEqual({
+      providerLabel: CONNECTION_DISPLAY_NAMES['codex-api'],
+      targetId: 'codex-api',
+    });
+    for (const codexHome of [api, signedOut, undefined, { ...home, busy: true }]) {
+      expect(siblingKeyHint({ ...input, sibling: { hasKey: true, codexHome } })).toBeNull();
+    }
+    expect(
+      siblingKeyHint({ ...input, sibling: { ...input.sibling, keyUnreadable: true } }),
+    ).toBeNull();
+    expect(siblingKeyHint({ ...input, usedBy: [{ kind: 'system-cli' }] })).toBeNull();
+    expect(siblingKeyHint({ ...input, usedBy: null })).toBeNull();
   });
 });

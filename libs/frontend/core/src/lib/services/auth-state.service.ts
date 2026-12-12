@@ -180,6 +180,11 @@ export class AuthStateService {
   /** Success message from last operation */
   private readonly _successMessage = signal('');
 
+  private readonly _codexHome = signal<AuthGetAuthStatusResponse['codexHome']>(undefined);
+  readonly codexHome = this._codexHome.asReadonly();
+  private readonly _codexKey = signal<NonNullable<AuthGetAuthStatusResponse['nativeApiKeyStatus']>['codex-api']>(undefined);
+  readonly codexKey = this._codexKey.asReadonly();
+
   /** Whether Codex CLI auth is authenticated */
   private readonly _codexAuthenticated = signal(false);
 
@@ -1294,6 +1299,8 @@ export class AuthStateService {
     this._providerKeyMap.set(
       new Map([[response.anthropicProviderId, response.hasOpenRouterKey]]),
     );
+    this._codexHome.set(response.codexHome);
+    this._codexKey.set(response.nativeApiKeyStatus?.['codex-api']);
     this._codexAuthenticated.set(response.codexAuthenticated ?? false);
     this._codexTokenStale.set(response.codexTokenStale ?? false);
     this._claudeCliInstalled.set(response.claudeCliInstalled ?? false);

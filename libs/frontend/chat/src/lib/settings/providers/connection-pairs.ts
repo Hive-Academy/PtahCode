@@ -10,6 +10,7 @@ import {
 export const CONNECTION_PAIRS: readonly (readonly [string, string])[] = [
   [ANTHROPIC_DIRECT_PROVIDER_ID, CLAUDE_CLI_PROVIDER_ID],
   ['gemini-api', 'antigravity-cli'],
+  ['codex-api', 'openai-codex'],
 ];
 
 export function isPairedConnection(id: string): boolean {

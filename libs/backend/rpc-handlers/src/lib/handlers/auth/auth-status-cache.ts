@@ -1,12 +1,20 @@
 import type { Logger } from '@ptah-extension/vscode-core';
 import { getAllAnthropicProviders } from '@ptah-extension/agent-sdk';
-import { isCodexConnectionId, isProviderSessionProviderId } from '@ptah-extension/shared';
+import {
+  isCodexConnectionId,
+  isProviderSessionProviderId,
+} from '@ptah-extension/shared';
 import type { ClaudeCliDetector } from '@ptah-extension/agent-sdk';
-import type { ActiveProviderResolver } from '@ptah-extension/auth-providers';
+import type {
+  ActiveProviderResolver,
+  CodexHomeAuthService,
+} from '@ptah-extension/auth-providers';
+import { resolveCodexHome } from '@ptah-extension/codex-runtime';
 import type { WorkspaceScopeResolver } from '@ptah-extension/settings-core';
 import type {
   AuthGetAuthStatusParams,
   AuthGetAuthStatusResponse,
+  CodexHomeSnapshot,
 } from '@ptah-extension/shared';
 import type { AuthStatusProbes } from './auth-status-probes';
 import { ClaudeCliHealthProbe } from './claude-cli-health-probe';
@@ -33,6 +41,7 @@ export interface AuthStatusCacheDeps {
   readonly activeProviderResolver: ActiveProviderResolver;
   readonly cliDetector: ClaudeCliDetector;
   readonly probes: AuthStatusProbes;
+  readonly codexHomeAuth?: Pick<CodexHomeAuthService, 'snapshot'>;
 }
 
 /**
@@ -154,11 +163,18 @@ export class AuthStatusCache {
       .then((value) => {
         // A late reply can repaint the original caller's card even if we
         // never cache it. Withhold both routes' evidence from that caller.
-        if (generation !== this.cacheGeneration || this.pendingCodexTransitions) {
+        if (
+          generation !== this.cacheGeneration ||
+          this.pendingCodexTransitions ||
+          value.codexHome?.busy ||
+          value.codexHome?.reason === 'stale'
+        ) {
           const nativeApiKeyStatus = { ...value.nativeApiKeyStatus };
           delete nativeApiKeyStatus['codex-api'];
+          const { codexHome } = value;
           return {
             ...value,
+            ...(codexHome && { codexHome: this.staleHome(codexHome) }),
             nativeApiKeyStatus,
             codexAuthenticated: false,
             codexTokenStale: undefined,
@@ -213,6 +229,56 @@ export class AuthStatusCache {
     this.deps.probes.forgetSharedProviderSessionProbe?.();
   }
 
+  private staleHome(home: CodexHomeSnapshot): CodexHomeSnapshot {
+    return {
+      installed: home.installed,
+      revision: home.revision,
+      homeAccount: 'unknown',
+      ptahActivated: false,
+      activeAccountConfirmed: false,
+      busy: home.busy || this.pendingCodexTransitions > 0,
+      reason: 'stale',
+    };
+  }
+
+  /** Uncached for explicit connection checks. Project only the public RPC fields. */
+  async readCodexHome(): Promise<CodexHomeSnapshot | undefined> {
+    const { codexHomeAuth } = this.deps;
+    if (!codexHomeAuth) return undefined;
+    const generation = this.cacheGeneration;
+    try {
+      const home = await codexHomeAuth.snapshot(resolveCodexHome());
+      if (
+        generation !== this.cacheGeneration ||
+        this.pendingCodexTransitions ||
+        home.busy ||
+        home.reason === 'stale'
+      )
+        return this.staleHome(home);
+      const {
+        homeAccount,
+        installed,
+        ptahActivated,
+        activeAccountConfirmed,
+        revision,
+        busy,
+        reason,
+      } = home;
+      return {
+        homeAccount,
+        installed,
+        ptahActivated,
+        activeAccountConfirmed,
+        revision,
+        busy,
+        ...(reason ? { reason } : {}),
+      };
+    } catch {
+      // A host error can contain credential or path details.
+      return undefined;
+    }
+  }
+
   /**
    * Build one `auth:getAuthStatus` payload. The independent probes
    * (Copilot, Codex, Claude CLI, provider sessions) run in
@@ -233,25 +299,23 @@ export class AuthStatusCache {
     // holding the only configured key must still flip `hasAnyProviderKey`.
     const allProviders = getAllAnthropicProviders();
 
-    const [
-      secrets,
-      codex,
-      claudeCliInstalled,
-      providerSessionStatus,
-    ] = await Promise.all([
-      // A provider session (Antigravity) never holds a stored key.
-      probes.probeSecrets(
-        checkProviderId,
-        allProviders.filter((p) => !isProviderSessionProviderId(p.id)),
-      ),
-      this.pendingCodexTransitions
-        ? { codexAuthenticated: false, codexTokenStale: undefined }
-        : probes.probeCodex(),
-      this.claudeCli.probe(generation),
-      probes.probeProviderSessions(),
+    const [secrets, codex, claudeCliInstalled, providerSessionStatus] =
+      await Promise.all([
+        // A provider session (Antigravity) never holds a stored key.
+        probes.probeSecrets(
+          checkProviderId,
+          allProviders.filter((p) => !isProviderSessionProviderId(p.id)),
+        ),
+        this.pendingCodexTransitions
+          ? { codexAuthenticated: false, codexTokenStale: undefined }
+          : probes.probeCodex(),
+        this.claudeCli.probe(generation),
+        probes.probeProviderSessions(),
+      ]);
+    const [nativeApiKeyStatus, codexHome] = await Promise.all([
+      probes.probeNativeApiKeys(providerSessionStatus),
+      this.readCodexHome(),
     ]);
-    const nativeApiKeyStatus =
-      await probes.probeNativeApiKeys(providerSessionStatus);
     const geminiKeySaved = nativeApiKeyStatus['gemini-api']?.status === 'saved';
     const hasOpenRouterKey =
       checkProviderId === 'gemini-api'
@@ -304,6 +368,7 @@ export class AuthStatusCache {
       anthropicProviderId,
       availableProviders,
       nativeApiKeyStatus,
+      ...(codexHome ? { codexHome } : {}),
       codexAuthenticated: codex.codexAuthenticated,
       codexTokenStale: codex.codexTokenStale,
       claudeCliInstalled,

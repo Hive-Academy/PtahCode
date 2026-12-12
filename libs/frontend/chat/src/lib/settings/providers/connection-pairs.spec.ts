@@ -13,15 +13,17 @@ const REGISTRY = [
   'openai-codex',
   'gemini-api',
   'claude-cli',
+  'codex-api',
 ].map((id) => ({ id }));
 
 const ids = (list: readonly { id: string }[]) => list.map((entry) => entry.id);
 
 describe('connection pairs', () => {
-  it('pairs the Claude and Gemini connections, API key first', () => {
+  it('pairs the Claude, Gemini and Codex connections, API key first', () => {
     expect(CONNECTION_PAIRS).toEqual([
       ['anthropic', 'claude-cli'],
       ['gemini-api', 'antigravity-cli'],
+      ['codex-api', 'openai-codex'],
     ]);
   });
 
@@ -31,8 +33,9 @@ describe('connection pairs', () => {
       'claude-cli',
       'gemini-api',
       'antigravity-cli',
-      'openrouter',
+      'codex-api',
       'openai-codex',
+      'openrouter',
     ]);
   });
 
@@ -42,19 +45,36 @@ describe('connection pairs', () => {
       'gemini-api',
       'anthropic',
       'claude-cli',
-      'openrouter',
+      'codex-api',
       'openai-codex',
+      'openrouter',
     ]);
   });
 
-  it('moves an active unpaired connection to the top', () => {
-    expect(ids(orderConnectionsByPair(REGISTRY, 'openai-codex'))).toEqual([
-      'openai-codex',
+  it.each([
+    ['openai-codex', 'codex-api'],
+    ['codex-api', 'openai-codex'],
+  ])('leads with %s and its partner', (active, partner) => {
+    expect(ids(orderConnectionsByPair(REGISTRY, active))).toEqual([
+      active,
+      partner,
       'anthropic',
       'claude-cli',
       'gemini-api',
       'antigravity-cli',
       'openrouter',
+    ]);
+  });
+
+  it('moves an active unpaired connection to the top', () => {
+    expect(ids(orderConnectionsByPair(REGISTRY, 'openrouter'))).toEqual([
+      'openrouter',
+      'anthropic',
+      'claude-cli',
+      'gemini-api',
+      'antigravity-cli',
+      'codex-api',
+      'openai-codex',
     ]);
   });
 
@@ -97,7 +117,9 @@ describe('settingsProviderConnections with connection pairs', () => {
       'anthropic',
       'antigravity-cli',
       'claude-cli',
+      'codex-api',
       'gemini-api',
+      'openai-codex',
     ]);
   });
 

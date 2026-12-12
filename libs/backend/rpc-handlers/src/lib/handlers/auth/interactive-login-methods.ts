@@ -6,9 +6,7 @@ import type {
 } from '@ptah-extension/vscode-core';
 import { resolveCodexHome } from '@ptah-extension/codex-runtime';
 import type { AuthStatusCache } from './auth-status-cache';
-import type {
-  IPlatformCommands,
-} from '@ptah-extension/platform-core';
+import type { IPlatformCommands } from '@ptah-extension/platform-core';
 import type { SdkAgentAdapter } from '@ptah-extension/agent-sdk';
 import type {
   CodexHomeAuthService,
@@ -17,7 +15,13 @@ import type {
   ProviderModelsService,
 } from '@ptah-extension/auth-providers';
 import { MESSAGE_TYPES } from '@ptah-extension/shared';
-import type { AuthCodexLoginParams, AuthCodexLoginResponse, AuthCodexLoginCancelParams, AuthCodexLoginCancelResponse, CodexLoginState } from '@ptah-extension/shared';
+import type {
+  AuthCodexLoginParams,
+  AuthCodexLoginResponse,
+  AuthCodexLoginCancelParams,
+  AuthCodexLoginCancelResponse,
+  CodexLoginState,
+} from '@ptah-extension/shared';
 import { asAuthCommandRunner } from '../auth-command-runner';
 import { CodexLoginParamsSchema } from '../provider-account-rpc.schema';
 import { CODEX_PROVIDER_ID } from './auth-provider-ids';
@@ -30,7 +34,10 @@ export interface InteractiveLoginMethodsDeps {
   readonly providerModels: ProviderModelsService;
   readonly codexAuth: ICodexAuthService;
   readonly platformCommands: IPlatformCommands;
-  readonly codexHomeAuth?: Pick<CodexHomeAuthService, 'snapshot' | 'transition'>;
+  readonly codexHomeAuth?: Pick<
+    CodexHomeAuthService,
+    'snapshot' | 'transition'
+  >;
   readonly statusCache: Pick<AuthStatusCache, 'duringCodexTransition'>;
   readonly webviewManager?: WebviewManager;
   readonly codexLogin?: ICodexLoginService;
@@ -48,71 +55,123 @@ export class InteractiveLoginMethods {
    * The runner branch remains the existing CLI/TUI behaviour.
    */
   registerCodexLogin(): void {
-    this.deps.rpcHandler.registerMethod<AuthCodexLoginParams, AuthCodexLoginResponse>(
-      'auth:codexLogin', async raw => {
-        const parsed = CodexLoginParamsSchema.safeParse(raw);
-        const auth = this.deps.codexHomeAuth;
-        const home = resolveCodexHome();
-        const before = await auth?.snapshot(home).catch(() => undefined);
-        if (!parsed.success || !auth || !before || before.reason === 'stale' ||
-            parsed.data.expectedRevision !== before.revision ||
-            (before.homeAccount === 'apiKey' || before.homeAccount === 'unknown') !==
-              (parsed.data.confirmation === 'B'))
-          return { success: false, reason: 'confirmation-required', codexHome: before };
-        if (before.busy) return { success: false, reason: 'busy', codexHome: before };
-
-        // Return live device/browser instructions immediately, but hold both
-        // admission and status fences until the terminal callback (also cancel).
-        let publish!: (response: AuthCodexLoginResponse) => void;
-        const live = new Promise<AuthCodexLoginResponse>(resolve => { publish = resolve; });
-        let terminal: CodexLoginState | undefined;
-        let started = false;
-        const perform = async () => {
-          started = true;
-          try {
-            const login = this.deps.codexLogin;
-            if (!login) return await this.runCommand();
-            let finish!: (state: CodexLoginState) => void;
-            const done = new Promise<CodexLoginState>(resolve => { finish = resolve; });
-            const observe = (state: CodexLoginState) => {
-              if (state.status === 'succeeded' || state.status === 'cancelled' || state.status === 'failed') {
-                terminal = this.safeState(state);
-                finish(terminal);
-              } else this.broadcast(this.safeState(state));
-            };
-            const state = await login.start({
-              mode: parsed.data.mode ?? 'browser', restart: parsed.data.restart ?? false,
-            }, observe);
-            if (!terminal) {
-              if (state.status === 'starting' || state.status === 'running' || state.status === 'awaiting-user')
-                publish({ success: true, state: this.safeState(state) });
-              else observe(state);
-            }
-            return (await done).status === 'succeeded';
-          } catch {
-            this.deps.sentryService.captureException(new Error('Codex sign-in failed'), {
-              errorSource: 'AuthRpcHandlers.registerCodexLogin',
-            });
-            return false;
-          }
+    this.deps.rpcHandler.registerMethod<
+      AuthCodexLoginParams,
+      AuthCodexLoginResponse
+    >('auth:codexLogin', async (raw) => {
+      const parsed = CodexLoginParamsSchema.safeParse(raw);
+      const auth = this.deps.codexHomeAuth;
+      const home = resolveCodexHome();
+      const before = await auth?.snapshot(home).catch(() => undefined);
+      // Busy snapshots are also stale. Never enqueue a restart behind the
+      // interactive attempt that is still waiting for its terminal callback.
+      if (parsed.success && before?.busy)
+        return { success: false, reason: 'busy', codexHome: before };
+      if (
+        !parsed.success ||
+        !auth ||
+        !before ||
+        before.reason === 'stale' ||
+        parsed.data.expectedRevision !== before.revision ||
+        (before.homeAccount === 'apiKey' ||
+          before.homeAccount === 'unknown') !==
+          (parsed.data.confirmation === 'B')
+      )
+        return {
+          success: false,
+          reason: 'confirmation-required',
+          codexHome: before,
         };
-        const settled = this.deps.statusCache.duringCodexTransition(() =>
+
+      // Return live device/browser instructions immediately, but hold both
+      // admission and status fences until the terminal callback (also cancel).
+      let publish!: (response: AuthCodexLoginResponse) => void;
+      const live = new Promise<AuthCodexLoginResponse>((resolve) => {
+        publish = resolve;
+      });
+      let terminal: CodexLoginState | undefined;
+      let started = false;
+      const perform = async () => {
+        started = true;
+        try {
+          const login = this.deps.codexLogin;
+          if (!login) return await this.runCommand();
+          let finish!: (state: CodexLoginState) => void;
+          const done = new Promise<CodexLoginState>((resolve) => {
+            finish = resolve;
+          });
+          const observe = (state: CodexLoginState) => {
+            if (
+              state.status === 'succeeded' ||
+              state.status === 'cancelled' ||
+              state.status === 'failed'
+            ) {
+              terminal = this.safeState(state);
+              finish(terminal);
+            } else this.broadcast(this.safeState(state));
+          };
+          const state = await login.start(
+            {
+              mode: parsed.data.mode ?? 'browser',
+              restart: parsed.data.restart ?? false,
+            },
+            observe,
+          );
+          if (!terminal) {
+            if (
+              state.status === 'starting' ||
+              state.status === 'running' ||
+              state.status === 'awaiting-user'
+            )
+              publish({ success: true, state: this.safeState(state) });
+            else observe(state);
+          }
+          return (await done).status === 'succeeded';
+        } catch {
+          this.deps.sentryService.captureException(
+            new Error('Codex sign-in failed'),
+            {
+              errorSource: 'AuthRpcHandlers.registerCodexLogin',
+            },
+          );
+          return false;
+        }
+      };
+      const settled = this.deps.statusCache
+        .duringCodexTransition(() =>
           auth.transition(home, before.revision, 'chatgpt', perform),
-        ).catch(() => false).then(async (success): Promise<AuthCodexLoginResponse> => {
+        )
+        .catch(() => false)
+        .then(async (success): Promise<AuthCodexLoginResponse> => {
           const codexHome = await auth.snapshot(home).catch(() => undefined);
-          if (!started) return { success: false, reason: 'confirmation-required', codexHome };
+          if (!started)
+            return {
+              success: false,
+              reason: 'confirmation-required',
+              codexHome,
+            };
           if (success) this.refresh();
           if (terminal) {
             this.broadcast(terminal);
-            return { success, codexHome, state: terminal,
-              ...(terminal.status === 'failed' ? { error: this.codexErrorCopy(terminal) } : {}) };
+            return {
+              success,
+              codexHome,
+              state: terminal,
+              ...(terminal.status === 'failed'
+                ? { error: this.codexErrorCopy(terminal) }
+                : {}),
+            };
           }
-          return success ? { success, codexHome }
-            : { success, codexHome, error: 'Codex sign-in did not complete. Try again.' };
+          return success
+            ? { success, codexHome }
+            : {
+                success,
+                codexHome,
+                error: 'Codex sign-in did not complete. Try again.',
+              };
         });
-        return Promise.race([live, settled]);
-      },
-    );
+      return Promise.race([live, settled]);
+    });
   }
 
   private async runCommand(): Promise<boolean> {
@@ -127,14 +186,19 @@ export class InteractiveLoginMethods {
   }
 
   registerCodexLoginCancel(): void {
-    this.deps.rpcHandler.registerMethod<AuthCodexLoginCancelParams, AuthCodexLoginCancelResponse>(
-      'auth:codexLoginCancel', async () => ({ cancelled: this.deps.codexLogin?.cancel() ?? false }),
-    );
+    this.deps.rpcHandler.registerMethod<
+      AuthCodexLoginCancelParams,
+      AuthCodexLoginCancelResponse
+    >('auth:codexLoginCancel', async () => ({
+      cancelled: this.deps.codexLogin?.cancel() ?? false,
+    }));
   }
 
   private safeState(state: CodexLoginState): CodexLoginState {
     const { error: _error, ...safe } = state;
-    return state.status === 'failed' ? { ...safe, error: this.codexErrorCopy(state) } : safe;
+    return state.status === 'failed'
+      ? { ...safe, error: this.codexErrorCopy(state) }
+      : safe;
   }
 
   private refresh(): void {
@@ -151,18 +215,27 @@ export class InteractiveLoginMethods {
   }
 
   private broadcast(state: CodexLoginState): void {
-    void this.deps.webviewManager?.broadcastMessage(MESSAGE_TYPES.AUTH_CODEX_LOGIN_STATUS, state)
-      .catch(() => this.deps.logger.warn('RPC: auth:codexLogin status broadcast failed'));
+    void this.deps.webviewManager
+      ?.broadcastMessage(MESSAGE_TYPES.AUTH_CODEX_LOGIN_STATUS, state)
+      .catch(() =>
+        this.deps.logger.warn('RPC: auth:codexLogin status broadcast failed'),
+      );
   }
 
   private codexErrorCopy(state: CodexLoginState): string {
     switch (state.errorCode) {
-      case 'unavailable': return 'The Codex CLI is unavailable. Try again.';
-      case 'spawn-failed': return 'Codex sign-in could not be started. Try again.';
-      case 'exited': return 'Codex sign-in did not complete. Try again.';
-      case 'timeout': return 'Codex sign-in timed out. Try again.';
-      case 'no-credentials': return 'Codex sign-in finished, but no login was found. Try again.';
-      default: return 'Failed to start Codex login.';
+      case 'unavailable':
+        return 'The Codex CLI is unavailable. Try again.';
+      case 'spawn-failed':
+        return 'Codex sign-in could not be started. Try again.';
+      case 'exited':
+        return 'Codex sign-in did not complete. Try again.';
+      case 'timeout':
+        return 'Codex sign-in timed out. Try again.';
+      case 'no-credentials':
+        return 'Codex sign-in finished, but no login was found. Try again.';
+      default:
+        return 'Failed to start Codex login.';
     }
   }
 }

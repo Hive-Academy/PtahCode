@@ -2,6 +2,7 @@ import type {
   AuthGetEffectiveRouteResult,
   AuthSaveSettingsParams,
   AuthVerifyDraftConnectionParams,
+  CodexHomeSnapshot,
   ModelPair,
   PtahCliConfig,
   PtahCliSummary,
@@ -144,8 +145,8 @@ export interface ProvidersConnection {
   readonly custom: boolean;
   readonly defaultsResolvable: boolean;
   readonly authMode: AuthVerifyDraftConnectionParams['authMode'];
-  /** TODO(#1732, #1758): Display only, derived at read time from key status until each connection has its own id. */
-  readonly signInMode?: 'chatgpt' | 'api-key';
+  /** Both Codex connections share this host observation. Storage alone proves no activation. */
+  readonly codexHome?: CodexHomeSnapshot;
   /** Signed-in account shown for GitHub Copilot; null for every other connection or when signed out. */
   readonly accountLabel: string | null;
   /**

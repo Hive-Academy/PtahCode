@@ -22,9 +22,7 @@ import type {
   SentryService,
   WebviewManager,
 } from '@ptah-extension/vscode-core';
-import type {
-  IPlatformCommands,
-} from '@ptah-extension/platform-core';
+import type { IPlatformCommands } from '@ptah-extension/platform-core';
 import {
   SdkAgentAdapter,
   SDK_TOKENS,
@@ -184,6 +182,9 @@ export class AuthRpcHandlers {
   ) {
     this.connectionChecker = new ConnectionChecker({
       recorder: connectionChecks,
+      readCodexHome: codexHomeAuth
+        ? () => this.statusCache.readCodexHome()
+        : undefined,
       draftVerification,
       codexAuth,
       ambientLogin,
@@ -205,6 +206,7 @@ export class AuthRpcHandlers {
 
     this.statusCache = new AuthStatusCache({
       logger,
+      codexHomeAuth,
       scopeResolver,
       activeProviderResolver,
       cliDetector,
@@ -279,7 +281,10 @@ export class AuthRpcHandlers {
       webviewManager,
       codexLogin,
     });
-    this.codexReadinessMethod = new CodexReadinessMethod(rpcHandler, codexReadiness);
+    this.codexReadinessMethod = new CodexReadinessMethod(
+      rpcHandler,
+      codexReadiness,
+    );
     this.workspaceScopeMethods = new WorkspaceScopeMethods({
       connectionChecks,
       logger,

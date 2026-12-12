@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import {
   BACKGROUND_ROLE_CELLS,
   CLI_LANE_DEFAULTS_PATCH_SCHEMA,
+  CONNECTION_DISPLAY_NAMES,
   setCustomProviderEntries,
 } from '@ptah-extension/shared';
 import type {
@@ -605,7 +606,7 @@ describe('ProvidersSettingsStateService', () => {
         undoBaseline: original,
       });
       expect(service.setupCommit().message).toBe(
-        'Saved claude-sonnet-4-5 from Claude (API) for Setup.',
+        `Saved claude-sonnet-4-5 from ${CONNECTION_DISPLAY_NAMES.anthropic} for Setup.`,
       );
     },
   );
@@ -3402,7 +3403,7 @@ describe('ProvidersSettingsStateService', () => {
           );
           await service.refreshConnections();
           expect(byId('antigravity-cli')).toMatchObject({
-            name: 'Antigravity (subscription)',
+            name: CONNECTION_DISPLAY_NAMES['antigravity-cli'],
             authMode: 'cli',
             configured,
             tokenStale: false,
@@ -3469,27 +3470,133 @@ describe('ProvidersSettingsStateService', () => {
     });
 
     it.each([
-      [{ hasApiKey: true }, 'api-key'],
-      [{ hasApiKey: false }, 'chatgpt'],
-      [{ hasApiKey: false, keyUnreadable: true }, undefined],
-      [null, 'chatgpt'],
+      ['missing', 'missing', true],
+      ['saved', 'missing', false],
+      ['missing', 'saved', true],
+      ['saved', 'saved', true],
+      ['unreadable', 'unreadable', true],
     ] as const)(
-      'derives only the Codex display mode from %j',
-      async (row, mode) => {
+      'joins Codex %s and Gemini %s once with App Server installed=%s',
+      async (codex, gemini, installed) => {
+        const codexHome = {
+          installed,
+          homeAccount: installed ? 'chatgpt' : 'unknown',
+          revision: 7,
+          busy: false,
+          ptahActivated: false,
+          activeAccountConfirmed: false,
+        };
+        const sentinel = 'SENTINEL_UNSAFE_VALUE';
+        const slot = (provider: string, status: string) => ({
+          provider,
+          hasApiKey: status === 'saved',
+          keyUnreadable: status === 'unreadable',
+          keyHint: '•••• demo',
+          key: sentinel,
+        });
         handlers.set('auth:getApiKeyStatus', async () =>
-          success({ providers: row ? [{ provider: 'codex', ...row }] : [] }),
+          success({ providers: [slot('codex', codex), slot('antigravity', gemini)] }),
+        );
+        handlers.set('auth:getAuthStatus', async () =>
+          success({
+            codexHome,
+            codexAuthenticated: true,
+            nativeApiKeyStatus: {
+              'codex-api': { status: codex },
+              'gemini-api': { status: gemini },
+            },
+          }),
+        );
+        const logs = (['debug', 'info', 'log', 'warn', 'error'] as const).map((level) =>
+          jest.spyOn(console, level).mockImplementation(() => undefined),
+        );
+        try {
+          await service.refreshConnections();
+          expect(JSON.stringify(logs.map((log) => log.mock.calls))).not.toContain(sentinel);
+        } finally {
+          logs.forEach((log) => log.mockRestore());
+        }
+        const entries = service.connections().data ?? [];
+        for (const [id, status] of [
+          ['openai-codex', 'missing'],
+          ['codex-api', codex],
+          ['antigravity-cli', 'missing'],
+          ['gemini-api', gemini],
+        ] as const) {
+          const rows = entries.filter((entry) => entry.id === id);
+          expect(rows).toHaveLength(1);
+          expect(rows[0]).toMatchObject({
+            name: CONNECTION_DISPLAY_NAMES[id],
+            hasKey: status === 'saved',
+          });
+          expect(rows[0].keyUnreadable).toBe(status === 'unreadable' ? true : undefined);
+          expect(rows[0].keyHint).toBe(status === 'saved' ? '•••• demo' : undefined);
+        }
+        expect(entries.find((e) => e.id === 'openai-codex')).toMatchObject({
+          authMode: 'oauth',
+          configured: installed,
+          codexHome,
+        });
+        expect(entries.find((e) => e.id === 'codex-api')).toMatchObject({
+          authMode: 'apiKey',
+          runtimeInstalled: installed,
+          codexHome,
+          configured: codex !== 'missing',
+        });
+        expect(entries.some((e) => 'signInMode' in e)).toBe(false);
+        expect(JSON.stringify(service.connections())).not.toContain(sentinel);
+      },
+    );
+
+    it.each([true, false])(
+      'keeps transiently withheld status distinct from unsupported (busy=%s)',
+      async (busy) => {
+        handlers.set('auth:getApiKeyStatus', async () => success({ providers: [] }));
+        const codexHome = {
+          homeAccount: 'unknown',
+          installed: true,
+          busy,
+          revision: 8,
+          reason: 'stale',
+          ptahActivated: false,
+          activeAccountConfirmed: false,
+        };
+        handlers.set('auth:getAuthStatus', async () =>
+          success({ codexHome, nativeApiKeyStatus: {} }),
+        );
+        await service.refreshConnections();
+        const api = service.connections().data?.find((e) => e.id === 'codex-api');
+        expect(api).toMatchObject({ codexHome, configured: false, runtimeInstalled: true });
+        expect(api?.nativeUnavailable).toBeUndefined();
+      },
+    );
+
+    it.each([true, false])(
+      'uses host consent for an unsaved API account (confirmed=%s)',
+      async (activeAccountConfirmed) => {
+        handlers.set('auth:getApiKeyStatus', async () => success({ providers: [] }));
+        handlers.set('auth:getAuthStatus', async () =>
+          success({
+            codexAuthenticated: true,
+            codexHome: {
+              homeAccount: 'apiKey',
+              installed: true,
+              busy: false,
+              revision: 9,
+              ptahActivated: false,
+              activeAccountConfirmed,
+            },
+            nativeApiKeyStatus: { 'codex-api': { status: 'missing' } },
+          }),
         );
         await service.refreshConnections();
         const entries = service.connections().data ?? [];
-        const codex = entries.find((entry) => entry.id === 'openai-codex');
-        expect(codex).toMatchObject({ authMode: 'oauth', hasKey: false });
-        if (mode) expect(codex?.signInMode).toBe(mode);
-        else expect(codex).not.toHaveProperty('signInMode');
-        expect(
-          entries.some(
-            (entry) => entry.id !== 'openai-codex' && 'signInMode' in entry,
-          ),
-        ).toBe(false);
+        expect(entries.find((e) => e.id === 'openai-codex')?.configured).toBe(false);
+        expect(entries.find((e) => e.id === 'codex-api')).toMatchObject({
+          configured: activeAccountConfirmed,
+          hasKey: false,
+          runtimeInstalled: true,
+        });
       },
     );
 

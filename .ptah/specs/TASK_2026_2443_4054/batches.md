@@ -82,7 +82,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 | C-W6 | C4a || C4b || C4d |
 | C-W7 | C4c || C5b || C5c |
 | C-W8 | C5a || C5d || C6a |
-| C-W9 | C6b || C6c || C6e |
+| C-W9 | C6b || C6c || C6e (+ C3d follow-up, D-77) |
 | C-W10 | C6d || C6f |
 
 `GEMINI` = the Gemini slice gate: all G batches COMPLETE, Gemini phase review accepted, Electron visual review, Gemini release test (plan :170).
@@ -1904,7 +1904,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:276,277
 
-## Batch C6b: C-VIEW — PENDING
+## Batch C6b: C-VIEW — COMPLETE (codex 0eb0a46f, C-W9)
 
 - Goal: Remove the derived `signInMode`; Codex state resolver (§6.2 C1-C18 states and actions).
 - Shape: logic
@@ -1929,11 +1929,11 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Codex | Phase review: code-logic
 - Brief: `brief-C6b.md` | Required Skills: angular-developer
 
-### Task C6b.1 — PENDING
+### Task C6b.1 — COMPLETE
 
 - Plan reference: implementation-plan.md:276,278,284,285,286,287,288,289,290,291,292
 
-## Batch C6c: C-VIEW — PENDING
+## Batch C6c: C-VIEW — COMPLETE (codex d0bd922f, C-W9)
 
 - Goal: Pure §9 confirmation model; add the `[codex-api, openai-codex]` pair.
 - Shape: logic
@@ -1957,7 +1957,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Codex | Phase review: code-logic
 - Brief: `brief-C6c.md` | Required Skills: angular-developer
 
-### Task C6c.1 — PENDING
+### Task C6c.1 — COMPLETE
 
 - Plan reference: implementation-plan.md:272,279
 
@@ -1989,7 +1989,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:279
 
-## Batch C6e: C-VIEW — PENDING
+## Batch C6e: C-VIEW — COMPLETE (codex 9576c35a, C-W9)
 
 - Goal: ChatGPT sign-in gated by confirm B on API and unknown homes, wizard included.
 - Shape: logic
@@ -2015,7 +2015,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Codex | Phase review: code-logic + visual
 - Brief: `brief-C6e.md` | Required Skills: angular-developer
 
-### Task C6e.1 — PENDING
+### Task C6e.1 — COMPLETE
 
 - Plan reference: implementation-plan.md:280,293
 

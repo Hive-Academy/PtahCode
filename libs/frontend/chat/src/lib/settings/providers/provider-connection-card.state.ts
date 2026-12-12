@@ -1,5 +1,7 @@
 import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 import type {
+  CodexCommandResult,
+  CodexHomeSnapshot,
   ConnectionCheckRecord,
   EffectiveRouteProvider,
 } from '@ptah-extension/shared';
@@ -237,6 +239,8 @@ export function connectionStateDot(state: ResolvedConnectionState): string {
 
 /** The one inline action a card keeps (plan :631); every other per-state action lives in the drawer. */
 export type ConnectionCardAction =
+  | 'activate-key'
+  | 'save-key'
   | 'add-key'
   | 'replace-key'
   | 'sign-in'
@@ -359,28 +363,28 @@ export function connectionAvatarTone(id: string): string {
 export type GeminiApiKeyStatus =
   'saved' | 'missing' | 'unreadable' | 'unavailable';
 
-/** Non-secret evidence for the Gemini API card and its Overview. */
-export interface GeminiApiCardInput {
+interface NativeApiCardInput {
   /** `false` when the host has no native support (`ProvidersConnection.nativeUnavailable`). */
   readonly hostSupported: boolean;
   /** `unavailable`: the key status read failed. */
   readonly keyStatus: GeminiApiKeyStatus;
   /** Masked host hint (`ProvidersConnection.keyHint`); never a key. */
   readonly keyHint: string | null;
-  readonly runtimeInstalled: boolean;
-  /** The CLI answered that it has no API-key sign-in method. */
-  readonly protocolUnsupported?: boolean;
-  readonly lastCheck: ConnectionCheckRecord | null;
-  /** This connection's own check is running. */
-  readonly checking: boolean;
-  /** The effective main-agent driver is `gemini-api`. */
   readonly isDriver: boolean;
   /** `null` while Used By loads or after it failed. */
   readonly usedByCount: number | null;
   readonly now: number;
 }
 
-export type NativeCardStateKind =
+export interface GeminiApiCardInput extends NativeApiCardInput {
+  readonly runtimeInstalled: boolean;
+  /** The CLI answered that it has no API-key sign-in method. */
+  readonly protocolUnsupported?: boolean;
+  readonly lastCheck: ConnectionCheckRecord | null;
+  readonly checking: boolean;
+}
+
+type GeminiStateKind =
   | 'needs-key'
   | 'not-checked'
   | 'checking'
@@ -395,6 +399,18 @@ export type NativeCardStateKind =
   | 'disabled';
 
 /** One resolved view model. The card and the drawer Overview bind the same object. */
+export type NativeCardStateKind =
+  | GeminiStateKind
+  | 'key-inactive'
+  | 'activating'
+  | 'activation-failed'
+  | 'api-active-unsaved'
+  | 'api-active-confirmed'
+  | 'home-signed-out'
+  | 'home-unknown'
+  | 'home-other-account'
+  | 'host-unsupported';
+
 export interface NativeCardState {
   readonly state: NativeCardStateKind;
   readonly statusText: string;
@@ -447,8 +463,8 @@ interface NativeStateLook {
   readonly pickerNote?: string;
 }
 
-const GEMINI_STATE_LOOKS: Readonly<
-  Record<NativeCardStateKind, NativeStateLook>
+const NATIVE_STATE_LOOKS: Readonly<
+  Record<GeminiStateKind, NativeStateLook>
 > = {
   'needs-key': {
     statusText: 'Needs API key',
@@ -552,6 +568,8 @@ const GEMINI_STATE_LOOKS: Readonly<
 const NATIVE_ACTION_LABELS: Readonly<
   Partial<Record<ConnectionCardAction, string>>
 > = {
+  'activate-key': 'Activate key',
+  'save-key': 'Save key',
   'add-key': 'Add API key',
   'replace-key': 'Replace key',
   'check-connection': 'Check connection',
@@ -563,7 +581,7 @@ const NATIVE_ACTION_LABELS: Readonly<
  * Latest evidence first. A native rejection outranks local installation evidence, and a stored key
  * alone never proves authentication.
  */
-function geminiStateKind(input: GeminiApiCardInput): NativeCardStateKind {
+function geminiStateKind(input: GeminiApiCardInput): GeminiStateKind {
   if (!input.hostSupported) return 'disabled';
   if (input.keyStatus === 'unreadable') return 'key-unreadable';
   if (input.keyStatus === 'unavailable') return 'check-unavailable';
@@ -651,8 +669,20 @@ export function resolveGeminiApiCardState(
   input: GeminiApiCardInput,
 ): NativeCardState {
   const state = geminiStateKind(input);
-  const look = GEMINI_STATE_LOOKS[state];
+  const look = NATIVE_STATE_LOOKS[state];
   const blockedMain = input.isDriver && BLOCKING_STATES.has(state);
+  return nativeCard(input, state, look, geminiCredential(state, input.keyHint),
+    geminiLastCheck(state, input), blockedMain);
+}
+
+function nativeCard(
+  input: Pick<NativeApiCardInput, 'isDriver' | 'usedByCount'>,
+  state: NativeCardStateKind,
+  look: NativeStateLook,
+  credential: string,
+  lastCheck: string,
+  blockedMain: boolean,
+): NativeCardState {
   const label = look.action ? NATIVE_ACTION_LABELS[look.action] : undefined;
   return {
     state,
@@ -663,11 +693,11 @@ export function resolveGeminiApiCardState(
     dot: blockedMain ? 'bg-warning' : look.dot,
     warningIcon: !blockedMain && look.dot === null,
     spine: blockedMain || look.spine,
-    credential: geminiCredential(state, input.keyHint),
-    lastCheck: geminiLastCheck(state, input),
+    credential,
+    lastCheck,
     action: look.action && label ? { id: look.action, label } : null,
     usedBy:
-      state === 'disabled'
+      state === 'disabled' || state === 'host-unsupported'
         ? { kind: 'hidden' }
         : state === 'check-unavailable' || input.usedByCount === null
           ? { kind: 'loading' }
@@ -684,6 +714,217 @@ export function resolveGeminiApiCardState(
 }
 
 /** What `ptah-sibling-key-hint` needs; the component supplies its variant. */
+export interface CodexApiCardInput extends NativeApiCardInput {
+  readonly codexHome?: CodexHomeSnapshot;
+  /** Keep check evidence tied to the account and slot it actually probed. */
+  readonly check?: {
+    readonly revision: number;
+    readonly checking: boolean;
+    readonly lastCheck: ConnectionCheckRecord | null;
+  };
+  readonly command?: Pick<CodexCommandResult, 'codexHome' | 'activation'>;
+  /** Time of consent E, when observed by this renderer. */
+  readonly confirmedAt?: string;
+}
+
+const INACTIVE_KEY: NativeStateLook = {
+  statusText: 'Key not active',
+  dot: MUTED_DOT,
+  tone: 'neutral',
+  spine: false,
+  action: 'activate-key',
+  pickerReason: 'Activate the key first',
+};
+
+/** §6.2. Only the current host observation can establish either API binding. */
+export function resolveCodexApiCardState(input: CodexApiCardInput): NativeCardState {
+  const home = input.codexHome;
+  const saved = input.keyStatus === 'saved';
+  const hint = saved && /^•••• \S{4}$/u.test(input.keyHint ?? '') ? input.keyHint : null;
+  const key = hint ? `API key ${hint}` : 'API key';
+  const stored = saved
+    ? `${key} · saved`
+    : input.keyStatus === 'unreadable'
+      ? 'API key · Stored key unreadable'
+      : input.keyStatus === 'unavailable'
+        ? 'API key · Status unavailable'
+        : 'API key · No key saved';
+  const check = home && input.check?.revision === home.revision ? input.check : undefined;
+  const record = check?.lastCheck;
+  const last =
+    record?.codexHome && record.codexHome.revision !== home?.revision ? null : record;
+  const previous =
+    last?.status === 'verified'
+      ? `Checked${elapsed(last.checkedAt, input.now)}`
+      : last?.reason === 'credential-rejected'
+        ? 'Failed: OpenAI rejected the key'
+        : last?.reason === 'timeout'
+          ? 'Timed out'
+          : last
+            ? 'The check did not complete'
+            : 'Never';
+  const looks = NATIVE_STATE_LOOKS;
+  const row = (
+    state: NativeCardStateKind,
+    look: NativeStateLook,
+    credential: string,
+    time: string,
+  ) =>
+    nativeCard(
+      input,
+      state,
+      look,
+      credential,
+      time,
+      input.isDriver && look.pickerReason !== null && state !== 'host-unsupported',
+    );
+  const ready = (
+    state: 'connected' | 'api-active-confirmed',
+    credential: string,
+    time: string,
+  ) =>
+    input.isDriver
+      ? row('active', looks.active, credential, time)
+      : row(
+          state,
+          state === 'connected'
+            ? looks.connected
+            : { ...looks.connected, statusText: 'Using active account' },
+          credential,
+          time,
+        );
+
+  if (!input.hostSupported) return row('host-unsupported', looks.disabled, '—', '—');
+  if (home?.busy)
+    return row(
+      'activating',
+      {
+        ...looks.checking,
+        statusText: 'Switching home…',
+        pickerReason: 'Switching home…',
+      },
+      saved ? key : stored,
+      '—',
+    );
+  if (input.keyStatus === 'unreadable' || home?.reason === 'slot')
+    return row(
+      'key-unreadable',
+      looks['key-unreadable'],
+      'API key · Stored key unreadable',
+      previous,
+    );
+  if (input.keyStatus === 'unavailable')
+    return row(
+      'check-unavailable',
+      looks['check-unavailable'],
+      'API key · Status unavailable',
+      '—',
+    );
+  if (home && !home.installed)
+    return row(
+      'not-installed',
+      { ...looks['not-installed'], pickerReason: 'Install Codex' },
+      stored,
+      'Codex not found',
+    );
+  if (
+    !home ||
+    home.homeAccount === 'unknown' ||
+    home.reason === 'stale' ||
+    home.reason === 'unknown' ||
+    !Number.isSafeInteger(home.revision) ||
+    home.revision < 0
+  )
+    return row('home-unknown', looks['check-failed'], stored, 'Could not read the Codex home');
+
+  const api = home.homeAccount === 'apiKey';
+  const confirmed = api && !saved && home.activeAccountConfirmed;
+  const activated = api && saved && home.ptahActivated;
+  const external = 'API key · Active in Codex, not saved in Ptah';
+  const paid = `${key} · pay-as-you-go`;
+  const command = input.command;
+  if (home.reason === 'storage')
+    return row(
+      'check-failed',
+      looks['check-failed'],
+      stored,
+      'Could not read the Codex activation state',
+    );
+  if (saved && last?.reason === 'credential-rejected')
+    return row(
+      'credential-rejected',
+      looks['credential-rejected'],
+      `${key} · rejected`,
+      previous,
+    );
+  if (
+    saved &&
+    command?.codexHome.revision === home.revision &&
+    (command.activation === 'failed' || command.activation === 'unconfirmed')
+  )
+    return row(
+      'activation-failed',
+      {
+        ...looks['check-failed'],
+        statusText: 'Activation failed',
+        pickerReason: 'Activation failed',
+      },
+      `${key} · saved, not active`,
+      'Failed: Codex could not switch to this key',
+    );
+  if (activated || confirmed) {
+    const credential = confirmed ? external : paid;
+    const time = input.confirmedAt
+      ? `Confirmed${elapsed(input.confirmedAt, input.now)}`
+      : 'Confirmed';
+    if (last?.status === 'failed')
+      return row('check-failed', looks['check-failed'], credential, previous);
+    if (check?.checking)
+      return row('checking', looks.checking, credential, confirmed ? time : previous);
+    if (confirmed) return ready('api-active-confirmed', external, time);
+    if (last?.status === 'verified') return ready('connected', paid, previous);
+    return row(
+      'not-checked',
+      { ...looks['not-checked'], pickerReason: 'Check connection' },
+      paid,
+      previous,
+    );
+  }
+  if (api && !saved)
+    return row(
+      'api-active-unsaved',
+      {
+        ...looks['needs-key'],
+        statusText: 'API key active, not saved in Ptah',
+        action: 'save-key',
+        pickerReason: 'Save a key or confirm the active account',
+      },
+      external,
+      'Home uses an API key',
+    );
+  const signedOut = home.homeAccount === 'signedOut';
+  const signedOutText = 'Codex home is signed out';
+  if (!saved)
+    return nativeCard(
+      { ...input, usedByCount: 0 },
+      signedOut ? 'home-signed-out' : 'needs-key',
+      looks['needs-key'],
+      stored,
+      signedOut ? signedOutText : '—',
+      input.isDriver,
+    );
+  return row(
+    signedOut ? 'home-signed-out' : api ? 'home-other-account' : 'key-inactive',
+    INACTIVE_KEY,
+    `${key} · not active`,
+    signedOut
+      ? signedOutText
+      : api
+        ? 'Home uses another API account'
+        : 'Home signed in with ChatGPT',
+  );
+}
+
 export interface SiblingKeyHint {
   readonly providerLabel: string;
   readonly targetId: string;
@@ -693,6 +934,7 @@ export interface SiblingKeyHintInput {
   readonly connectionId: string;
   /** The API connection of the pair; `null` while the connections are not loaded. */
   readonly sibling: {
+    readonly codexHome?: CodexHomeSnapshot;
     readonly hasKey: boolean;
     readonly keyUnreadable?: boolean;
   } | null;
@@ -706,14 +948,21 @@ export interface SiblingKeyHintInput {
 }
 
 /**
- * D-14 hint (design §8.1, A1): a readable stored sibling key, and a confirmed use of this CLI by the
+ * D-14 hint (design §8.1, A1/O1): a readable stored sibling key, and a confirmed use of this CLI by the
  * main agent, a role pin or a named agent. A system CLI lane alone never qualifies.
  */
 export function siblingKeyHint(
   input: SiblingKeyHintInput,
 ): SiblingKeyHint | null {
-  if (input.connectionId !== 'antigravity-cli') return null;
+  const home = input.sibling?.codexHome;
+  const targetId = input.connectionId === 'antigravity-cli'
+    ? 'gemini-api'
+    : input.connectionId === 'openai-codex' && home?.homeAccount === 'chatgpt' &&
+        home.installed && !home.busy
+      ? 'codex-api'
+      : null;
+  if (!targetId) return null;
   if (!input.sibling?.hasKey || input.sibling.keyUnreadable) return null;
   if (!input.usedBy?.some((user) => user.kind !== 'system-cli')) return null;
-  return { providerLabel: CONNECTION_DISPLAY_NAMES['gemini-api'], targetId: 'gemini-api' };
+  return { providerLabel: CONNECTION_DISPLAY_NAMES[targetId], targetId };
 }

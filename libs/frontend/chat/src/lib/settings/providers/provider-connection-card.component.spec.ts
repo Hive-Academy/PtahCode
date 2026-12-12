@@ -20,10 +20,13 @@ import { OverlayContainer } from '@angular/cdk/overlay';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 import { ProviderConnectionCardComponent } from './provider-connection-card.component';
 import type { SettingScopeDisplay } from './setting-scope-row.component';
 import {
+  resolveCodexApiCardState,
   resolveGeminiApiCardState,
+  type CodexApiCardInput,
   siblingKeyHint,
   type GeminiApiCardInput,
 } from './provider-connection-card.state';
@@ -238,7 +241,7 @@ describe('ProviderConnectionCardComponent', () => {
       ).toBe('Last check failed 5 minutes ago');
       const cli = createComponent({
         providerId: 'claude-cli',
-        providerName: 'Claude (subscription)',
+        providerName: CONNECTION_DISPLAY_NAMES['claude-cli'],
         authModality: 'cli',
       });
       expect(query(cli, 'card-subtitle')?.textContent?.trim()).toBe(
@@ -438,11 +441,11 @@ describe('ProviderConnectionCardComponent', () => {
     it('gives a long provider name room without wrapping the status controls', () => {
       const fixture = createComponent({
         ...Z_AI,
-        providerName: 'Claude (subscription)',
+        providerName: CONNECTION_DISPLAY_NAMES['claude-cli'],
       });
       const name = query(fixture, 'provider-name');
       const status = query(fixture, 'status-badge');
-      expect(name?.textContent?.trim()).toBe('Claude (subscription)');
+      expect(name?.textContent?.trim()).toBe(CONNECTION_DISPLAY_NAMES['claude-cli']);
       expect(name?.parentElement?.className).toContain('min-w-[7rem]');
       expect(name?.parentElement?.className).toContain('flex-1');
       expect(name?.parentElement?.className).toContain('basis-0');
@@ -841,7 +844,7 @@ describe('ProviderConnectionCardComponent', () => {
   describe('connected-accounts badge (D41)', () => {
     const CLAUDE = {
       providerId: 'claude-cli',
-      providerName: 'Claude (subscription)',
+      providerName: CONNECTION_DISPLAY_NAMES['claude-cli'],
       authModality: 'cli',
     };
 
@@ -889,11 +892,87 @@ describe('ProviderConnectionCardComponent', () => {
     });
   });
 
+  describe('Codex API card', () => {
+    const name = CONNECTION_DISPLAY_NAMES['codex-api'];
+    const home = {
+      homeAccount: 'chatgpt',
+      installed: true,
+      revision: 3,
+      busy: false,
+      ptahActivated: false,
+      activeAccountConfirmed: false,
+    } as const;
+    const api = { ...home, homeAccount: 'apiKey' } as const;
+    function render(over: Partial<CodexApiCardInput>) {
+      const nativeState = resolveCodexApiCardState({
+        hostSupported: true,
+        keyStatus: 'saved',
+        keyHint: null,
+        codexHome: home,
+        isDriver: false,
+        usedByCount: 1,
+        now: 0,
+        ...over,
+      });
+      return createComponent({ providerId: 'codex-api', providerName: name, nativeState });
+    }
+
+    it.each<[string, Partial<CodexApiCardInput>, string]>([
+      ['Key not active', {}, 'Home signed in with ChatGPT'],
+      ['Key not active', { codexHome: api }, 'Home uses another API account'],
+      ['Switching home…', { codexHome: { ...home, busy: true } }, ''],
+      [
+        'Activation failed',
+        { command: { activation: 'failed', codexHome: home } },
+        'Failed: Codex could not switch to this key',
+      ],
+      [
+        'Needs API key',
+        { keyStatus: 'missing', codexHome: { ...home, homeAccount: 'signedOut' } },
+        'Codex home is signed out',
+      ],
+      ['Check failed', { codexHome: undefined }, 'Could not read the Codex home'],
+      ['API key active, not saved in Ptah', { keyStatus: 'missing', codexHome: api }, ''],
+      [
+        'Using active account',
+        { keyStatus: 'missing', codexHome: { ...api, activeAccountConfirmed: true } },
+        '',
+      ],
+      ['Not available on this host', { hostSupported: false }, ''],
+    ])('renders %s with accessible home copy "%s"', (status, over, copy) => {
+      const fixture = render(over);
+      expect(query(fixture, 'status-copy')?.textContent?.trim()).toBe(status);
+      expect(surface(fixture).getAttribute('aria-label')).toBe(
+        `${name}: ${status}. ${copy ? copy + '. ' : ''}Open connection details.`,
+      );
+    });
+
+    it.each([
+      ['activate-key', 'Activate key', 'activateKeyRequested', 'saveKeyRequested'],
+      ['save-key', 'Save key', 'saveKeyRequested', 'activateKeyRequested'],
+    ] as const)('emits only the %s intent', (id, label, output, other) => {
+      const fixture = render(
+        id === 'activate-key' ? {} : { keyStatus: 'missing', codexHome: api },
+      );
+      const requested = jest.fn();
+      const unrelated = jest.fn();
+      fixture.componentInstance[output].subscribe(requested);
+      fixture.componentInstance[other].subscribe(unrelated);
+      fixture.componentInstance.detailsRequested.subscribe(unrelated);
+      const button = query(fixture, `btn-${id}`) as HTMLButtonElement;
+      expect(button.textContent?.trim()).toBe(label);
+      expect(button.getAttribute('aria-label')).toBe(`${label} for ${name}`);
+      button.click();
+      expect(requested).toHaveBeenCalledTimes(1);
+      expect(unrelated).not.toHaveBeenCalled();
+    });
+  });
+
   describe('native connection state (design §6.1)', () => {
     const SENTINEL = 'sentinel-gemini-key-do-not-render';
     const GEMINI = {
       providerId: 'gemini-api',
-      providerName: 'Antigravity (API)',
+      providerName: CONNECTION_DISPLAY_NAMES['gemini-api'],
       authModality: 'apiKey',
     };
 
@@ -930,7 +1009,7 @@ describe('ProviderConnectionCardComponent', () => {
         'Used by 2',
       );
       expect(surface(fixture).getAttribute('aria-label')).toBe(
-        'Antigravity (API): Not checked. Connection has not been verified. Open connection details.',
+        `${CONNECTION_DISPLAY_NAMES['gemini-api']}: Not checked. Connection has not been verified. Open connection details.`,
       );
       const check = jest.fn();
       fixture.componentInstance.checkConnectionRequested.subscribe(check);
@@ -979,7 +1058,7 @@ describe('ProviderConnectionCardComponent', () => {
       ).click();
       expect(retry).toHaveBeenCalledTimes(1);
       expect(surface(fixture).getAttribute('aria-label')).toBe(
-        'Antigravity (API): Could not read the stored key. Open connection details.',
+        `${CONNECTION_DISPLAY_NAMES['gemini-api']}: Could not read the stored key. Open connection details.`,
       );
     });
 
@@ -1003,7 +1082,7 @@ describe('ProviderConnectionCardComponent', () => {
   describe('sibling key hint (D-14)', () => {
     const AGY = {
       providerId: 'antigravity-cli',
-      providerName: 'Antigravity (subscription)',
+      providerName: CONNECTION_DISPLAY_NAMES['antigravity-cli'],
       authModality: 'cli',
       status: 'connected',
       positiveProbeEvidence: true,
@@ -1026,11 +1105,11 @@ describe('ProviderConnectionCardComponent', () => {
       fixture.componentInstance.siblingHintRequested.subscribe(opened);
       fixture.componentInstance.detailsRequested.subscribe(details);
       expect(query(fixture, 'sibling-hint-card')?.textContent).toContain(
-        'A Gemini API key is saved. Antigravity (subscription) still uses your CLI sign-in.',
+        `A Gemini API key is saved. ${CONNECTION_DISPLAY_NAMES['antigravity-cli']} still uses your CLI sign-in.`,
       );
       const link = query(fixture, 'sibling-hint-open') as HTMLButtonElement;
       expect(link.getAttribute('aria-label')).toBe(
-        'Open Antigravity (API) connection',
+        `Open ${CONNECTION_DISPLAY_NAMES['gemini-api']} connection`,
       );
       expect(link.className).toContain('pointer-events-auto');
       expect(surface(fixture).contains(link)).toBe(false);
