@@ -905,7 +905,7 @@ describe('CodexAppServerLaneAdapter', () => {
   });
   const binding: ProviderAccountBinding = {
     version: 1,
-    provider: 'codex',
+    provider: 'openai-codex',
     profileId: 'profile-1',
     routeRevision: 1,
     routeFingerprint: 'fingerprint',

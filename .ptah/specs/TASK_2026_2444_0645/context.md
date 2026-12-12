@@ -47,6 +47,8 @@ Vendor-terms risk and any shipping decision → report to the parent with `ptah_
 | R1 Codex homes (code survey) | codex (`gpt-6.3-astra`, medium) | 597913fd-6d4e-45c7-b7a0-2866b92f38b6 | `research/r1-codex-homes.md` | |
 | R2 Antigravity probe | claude (lane default) | 27905dc3-4977-458e-9171-208fed264e71 | `research/r2-antigravity-probe.md` | delivered, spot-checked (verdict: shared credential store) |
 | R3 Vendor terms | subagent `researcher-expert` (fallback) | subagent run a22eaf4b55f25b982 | `research/r3-vendor-terms.md` | delivered; risk reported to parent |
+| B1 shared contracts | codex (`gpt-6.2-sol`, max; route 5aa97eff) | 17f35db2-f8ec-4c5b-a198-c0d11a2f260f | `impl/B1-report.md` | delivered; spot-checked; ripple fixed by coordinator (E-2) |
+| B2 migration 0095 | codex (`gpt-6.2-sol`, max; route 5aa97eff) | 1d8baeec-7f25-4b03-bb1c-511b7122b64c | `impl/B2-report.md` | running |
 
 Note: the first R2 (claude) and R3 (grok) spawns were refused with "Maximum concurrent agent
 limit reached (5)": four lanes of other sessions were running. **Subagent reason (R3):** host

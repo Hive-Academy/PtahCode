@@ -543,16 +543,16 @@ describe('ProviderAccountRpcHandlers', () => {
     });
 
     it.each([
-      ['provider:listAccounts', { provider: 'codex', workspaceRoot: ROOT }],
-      ['provider:addAccount', { ...addParams(1), provider: 'codex' }],
+      ['provider:listAccounts', { provider: 'openai-codex', workspaceRoot: ROOT }],
+      ['provider:addAccount', { ...addParams(1), provider: 'openai-codex' }],
       [
         'provider:getAccountStatus',
-        { provider: 'codex', profileId: PROFILE_A },
+        { provider: 'openai-codex', profileId: PROFILE_A },
       ],
       [
         'provider:startAccountSignIn',
         {
-          provider: 'codex',
+          provider: 'openai-codex',
           workspaceRoot: ROOT,
           requestId: REQ(1),
           profileId: PROFILE_A,
@@ -568,6 +568,16 @@ describe('ProviderAccountRpcHandlers', () => {
           summary: 'This action requires a Claude account.',
         },
       });
+      await flush();
+      expect(service.calls).toEqual([]);
+      expect(sent).toEqual([]);
+    });
+
+    it('refuses the removed legacy provider literal at the schema', async () => {
+      const { call, flush, service, sent } = setup();
+      await expect(
+        call('provider:listAccounts', { provider: 'codex', workspaceRoot: ROOT }),
+      ).rejects.toThrow('invalid params');
       await flush();
       expect(service.calls).toEqual([]);
       expect(sent).toEqual([]);
@@ -1140,7 +1150,7 @@ describe('ProviderAccountRpcHandlers', () => {
       const ambient = new FakeAmbientReader();
       const { call } = setup({ ambient });
       await expect(
-        call('provider:getAmbientClaudeStatus', { provider: 'codex' }),
+        call('provider:getAmbientClaudeStatus', { provider: 'openai-codex' }),
       ).resolves.toEqual({
         ok: false,
         result: {
@@ -1233,6 +1243,25 @@ describe('ProviderAccountRpcHandlers', () => {
         },
       });
     });
+
+    it.each(['claude', 'openai-codex'] as const)(
+      'refuses an apiKey sign-in input for %s before API-key sign-in is wired',
+      async (provider) => {
+        const { call, flush, service, sent, actions } = setup();
+        seedProfile(service);
+        await expect(
+          call('provider:startAccountSignIn', {
+            ...base,
+            provider,
+            expectedRevision: 0,
+            apiKey: 'sk-test-not-accepted',
+          }),
+        ).rejects.toThrow('invalid params');
+        await flush();
+        expect(actions.commands).toEqual([]);
+        expect(sent).toEqual([]);
+      },
+    );
 
     it('starts a sign-in through the port and returns its operation and fallback', async () => {
       const { call, flush, service, sent, actions, logger } = setup();

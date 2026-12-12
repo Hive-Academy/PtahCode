@@ -1,13 +1,20 @@
 import {
+  PROVIDER_ACCOUNT_ABSENT_SELECTION_REVISION,
+  type ProviderAccountsSnapshot,
+} from './rpc/rpc-provider-accounts.types';
+import {
+  CODEX_AMBIENT_DEFAULT_LABEL,
   PROVIDER_ACCOUNT_DUPLICATE_ROUTE_SUMMARY,
   type ProviderAccountActionResult,
   type ProviderAccountBinding,
   type ProviderAccountSelectionRequest,
   type ProviderAccountSummary,
+  type ProviderAmbientAccountSummary,
 } from './provider-account.types';
 import {
   ProviderAccountActionResultSchema,
   ProviderAccountBindingSchema,
+  ProviderAccountsSnapshotSchema,
   ProviderAccountSelectionRequestSchema,
   ProviderAccountSelectionSchema,
   ProviderAccountSummarySchema,
@@ -53,7 +60,7 @@ const knownBinding: ProviderAccountBinding = {
 
 const unknownBinding: ProviderAccountBinding = {
   ...knownBinding,
-  provider: 'codex',
+  provider: 'openai-codex',
   identity: { kind: 'unknown' },
 };
 
@@ -61,6 +68,82 @@ const actionResult: ProviderAccountActionResult = {
   code: 'conflict',
   summary: PROVIDER_ACCOUNT_DUPLICATE_ROUTE_SUMMARY,
 };
+
+describe('provider accounts snapshot', () => {
+  const snapshot: ProviderAccountsSnapshot = {
+    provider: 'openai-codex',
+    workspaceRoot: '/work/project',
+    revision: 0,
+    accounts: [],
+    selections: {
+      main: {
+        scope: 'main',
+        selection: { kind: 'omitted' },
+        revision: PROVIDER_ACCOUNT_ABSENT_SELECTION_REVISION,
+      },
+      lane: {
+        scope: 'lane',
+        selection: { kind: 'ambient' },
+        revision: 0,
+      },
+    },
+  };
+  const ambient: ProviderAmbientAccountSummary = {
+    label: CODEX_AMBIENT_DEFAULT_LABEL,
+    labelRevision: 0,
+    state: 'signed-in',
+    kind: 'chatgpt',
+    readiness: 'ready',
+  };
+
+  it('parses without an ambient summary', () => {
+    expect(ProviderAccountsSnapshotSchema.parse(snapshot)).toEqual(snapshot);
+  });
+
+  it.each([
+    ambient,
+    { ...ambient, kind: null, state: 'signed-out', readiness: 'not-ready' },
+  ])('parses an ambient summary with credential kind $kind', (value) => {
+    const withAmbient = { ...snapshot, ambient: value };
+    expect(ProviderAccountsSnapshotSchema.parse(withAmbient)).toEqual(withAmbient);
+  });
+
+  it.each([
+    ['missing label revision', { ...ambient, labelRevision: undefined }],
+    ['negative label revision', { ...ambient, labelRevision: -1 }],
+    ['empty label', { ...ambient, label: '' }],
+    ['unknown state', { ...ambient, state: 'connected' }],
+    ['unknown kind', { ...ambient, kind: 'oauth' }],
+    ['unknown readiness', { ...ambient, readiness: 'pending' }],
+    ['extra field', { ...ambient, directory: '/work/account' }],
+  ])('rejects an ambient summary with %s', (_description, value) => {
+    expect(ProviderAccountsSnapshotSchema.safeParse({ ...snapshot, ambient: value }).success).toBe(false);
+  });
+
+  it('rejects an empty workspace root', () => {
+    expect(ProviderAccountsSnapshotSchema.safeParse({ ...snapshot, workspaceRoot: '' }).success).toBe(false);
+  });
+
+  it('rejects an ambient summary on a Claude snapshot', () => {
+    expect(
+      ProviderAccountsSnapshotSchema.safeParse({ ...snapshot, provider: 'claude', ambient }).success,
+    ).toBe(false);
+    expect(ProviderAccountsSnapshotSchema.safeParse({ ...snapshot, provider: 'claude' }).success).toBe(true);
+  });
+});
+
+describe('Codex provider account result codes', () => {
+  it.each([
+    'selection-required',
+    'home-mismatch',
+    'named-unavailable',
+    'preview-stale',
+    'stale-revision',
+  ])('parses %s', (code) => {
+    const result = { ...actionResult, code };
+    expect(ProviderAccountActionResultSchema.parse(result)).toEqual(result);
+  });
+});
 
 const SUMMARY_KEYS = [
   'activeRunCount',

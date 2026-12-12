@@ -29,7 +29,10 @@ import type {
   ProviderAccountSelectionField,
   ProviderAccountSelectionRequest,
   ProviderAccountSummary,
+  ProviderAmbientAccountSummary,
 } from './provider-account.types';
+import { PROVIDER_ACCOUNT_ABSENT_SELECTION_REVISION } from './rpc/rpc-provider-accounts.types';
+import type { ProviderAccountsSnapshot } from './rpc/rpc-provider-accounts.types';
 
 const providerSchema = z.enum(PROVIDER_ACCOUNT_PROVIDERS);
 const scopeSchema = z.enum(PROVIDER_ACCOUNT_SCOPES);
@@ -93,6 +96,44 @@ export const ProviderAccountSummarySchema: z.ZodType<ProviderAccountSummary> = z
     activeRunCount: activeRunCountSchema,
   })
   .strict();
+
+const ambientAccountSummarySchema: z.ZodType<ProviderAmbientAccountSummary> = z
+  .object({
+    label: labelSchema,
+    labelRevision: accountRevisionSchema,
+    state: stateSchema,
+    kind: z.enum(['chatgpt', 'apiKey']).nullable(),
+    readiness: z.enum(['ready', 'not-ready']),
+  })
+  .strict();
+
+const selectionSnapshotFields = {
+  selection: ProviderAccountSelectionSchema,
+  revision: z.union([
+    z.literal(PROVIDER_ACCOUNT_ABSENT_SELECTION_REVISION),
+    accountRevisionSchema,
+  ]),
+};
+
+export const ProviderAccountsSnapshotSchema: z.ZodType<ProviderAccountsSnapshot> = z
+  .object({
+    provider: providerSchema,
+    workspaceRoot: z.string().min(1),
+    revision: accountRevisionSchema,
+    accounts: z.array(ProviderAccountSummarySchema),
+    selections: z
+      .object({
+        main: z.object({ scope: z.literal('main'), ...selectionSnapshotFields }).strict(),
+        lane: z.object({ scope: z.literal('lane'), ...selectionSnapshotFields }).strict(),
+      })
+      .strict(),
+    ambient: ambientAccountSummarySchema.optional(),
+  })
+  .strict()
+  .refine((snapshot) => snapshot.ambient === undefined || snapshot.provider !== 'claude', {
+    message: 'Only a Codex provider snapshot carries an ambient summary.',
+    path: ['ambient'],
+  });
 
 export const ProviderAccountActionResultSchema: z.ZodType<ProviderAccountActionResult> =
   z
