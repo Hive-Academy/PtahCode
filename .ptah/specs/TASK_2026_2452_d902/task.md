@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2452_d902
-status: in_progress
+status: in_review
 type: FEATURE
 title: Enforce orchestrator-only role for Command Center main agent (P3)
 depends_on: []
 created: '2026-12-12T18:37:04.805Z'
-updated: '2026-12-12T18:38:23.071Z'
+updated: '2026-12-12T19:19:54.953Z'
 description: >-
   Add sessionRole command-center: backend tool deny list, PreToolUse hook (read
   cap, background-only Agent), Hands-on toggle, persona prohibition. Phase P3 of

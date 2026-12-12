@@ -82,7 +82,7 @@ Mic/Text ─► Intake gate ─► Understand ─► Speaker reply (≤2s) ─�
 | P1 + P1b | TASK_2026_2403_92eb | #1682 | merged 2026-12-06 |
 | P1c (rail) | TASK_2026_2403_92eb | #1699 (branch `feat/command-center-rail`) | in review |
 | P2 | — | — | specified only |
-| P3 (orchestrator-only role: tool deny list, read cap, background-only subagents, Hands-on toggle) | TASK_2026_2452_d902 | PR pending (branch `feat/command-center-orchestrator-only`) | in review; speaker/worker split, work ledger and event narration still specified only |
+| P3 (orchestrator-only role: tool deny list, read cap, background-only subagents, Hands-on toggle) | TASK_2026_2452_d902 | #1778 (branch `feat/command-center-orchestrator-only`) | in review; speaker/worker split, work ledger and event narration still specified only |
 | P4 | — | — | specified only |
 
 ## Lane limits observed this run
