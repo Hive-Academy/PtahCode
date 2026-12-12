@@ -66,7 +66,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 | G-W6 | G4a || G4c || G4d |
 | G-W7 | G4e || G5a || G7b |
 | G-W8 | G5b || G5c || G6c |
-| G-W9 | G6b || G7d || G8a |
+| G-W9 | G6b || G7d || G8a || G4f |
 | G-W10 | G7a || G7c || G8b |
 | G-W11 | G7e || G8c || G8d |
 | G-W12 | G8e || G9a || G9e |
@@ -546,6 +546,36 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:85,86,88,90
 
+## Batch G4f: G-ACP — PENDING
+
+- Goal: Retire warm `gemini-api` pool entries after a Gemini key save or delete (added by the coordinator, D-37).
+- Shape: logic
+- Estimated weight (tokens): ~10k (estimated)
+- Actual weight (lane tokens): pending
+- Write set:
+  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/native-api-key-access.ts`
+  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/auth-providers/src/lib/auth/native-api-key-access.spec.ts`
+  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/provider-session-host/provider-session-pool.ts`
+  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/rpc-handlers/src/lib/chat/provider-session-host/provider-session-pool.spec.ts`
+  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/provider-session-composition.ts`
+  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/apps/ptah-electron/src/di/provider-session-composition.spec.ts`
+- Read set: plan rows :70, :85, :86 and the ranges named in `brief-G4f.md`
+- Contract excerpts: quoted in `brief-G4f.md`
+- Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/auth-providers,@ptah-extension/rpc-handlers,ptah-electron` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/auth-providers,@ptah-extension/rpc-handlers,ptah-electron`
+- Acceptance: Plan :70 "retires warm API sessions": idle stale `gemini-api` entry closes on key change; busy entry closes after its turn; CLI and other entries untouched; next send resumes with the new key.
+- Angular templates: no
+- Recommended executor: CLI lane, TypeScript backend implementation
+- Parallel-safe: yes (within its wave) | Execution mode: sequential (one lane)
+- Fallback order: other family same capability -> same family other provider/model -> subagent
+- Subagent reason: N/A | Review family: different from implementer
+- Tasks: 1 | Depends on: G3a, G4e
+- Phase: Gemini | Phase review: code-logic
+- Brief: `brief-G4f.md` | Required Skills: none
+
+### Task G4f.1 — PENDING
+
+- Plan reference: implementation-plan.md:70,85,86
+
 ## Batch G5a: G-LANE — COMPLETE
 
 - Goal: Standalone agy lane: bare system lane = `antigravity-cli` with zero key reads; only explicit `gemini-api` receives the host key.
@@ -575,7 +605,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:100,101,104
 
-## Batch G5b: G-LANE — PENDING
+## Batch G5b: G-LANE — COMPLETE
 
 - Goal: Thread the native connection field through spawn and resume; keep native ids out of the Ptah CLI registry.
 - Shape: logic
@@ -588,6 +618,8 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/cli-agents/messaging/agent-lane-resume.service.spec.ts`
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/ptah-cli/ptah-cli-registry.ts`
   - create: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/ptah-cli/ptah-cli-registry.spec.ts`
+  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/wiring/agent-events.ts` (added in-wave, D-38)
+  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/backend/cli-agent-runtime/src/lib/wiring/agent-events.spec.ts` (added in-wave, D-38)
 - Read set: plan rows :101, :102, :104 and their anchors
 - Contract excerpts: quoted in `brief-G5b.md`
 - Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/cli-agent-runtime` ; `npm run verify -- -t lint,typecheck -p @ptah-extension/cli-agent-runtime`
@@ -601,11 +633,11 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Gemini | Phase review: code-logic
 - Brief: `brief-G5b.md` | Required Skills: none
 
-### Task G5b.1 — PENDING
+### Task G5b.1 — COMPLETE
 
 - Plan reference: implementation-plan.md:101,102,104
 
-## Batch G5c: G-LANE — PENDING
+## Batch G5c: G-LANE — COMPLETE
 
 - Goal: MCP agent tool surface accepts the narrowed native connection field; rejects cross-family ids and env/key overrides.
 - Shape: logic
@@ -628,7 +660,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Gemini | Phase review: code-logic
 - Brief: `brief-G5c.md` | Required Skills: none
 
-### Task G5c.1 — PENDING
+### Task G5c.1 — COMPLETE
 
 - Plan reference: implementation-plan.md:101
 
@@ -691,7 +723,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:114,115,117,119
 
-## Batch G6c: G-RESUME — PENDING
+## Batch G6c: G-RESUME — COMPLETE
 
 - Goal: Gateway resume policy and provider-session execution use the projected clone.
 - Shape: logic
@@ -715,7 +747,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Gemini | Phase review: code-logic
 - Brief: `brief-G6c.md` | Required Skills: none
 
-### Task G6c.1 — PENDING
+### Task G6c.1 — COMPLETE
 
 - Plan reference: implementation-plan.md:115,119
 

@@ -8,6 +8,7 @@ import { normalizeCodexWorkspaceKey } from '@ptah-extension/codex-runtime';
 import {
   getAnthropicProvider,
   getProviderSessionProfile,
+  nativeSessionCredentialKind,
   sessionRuntimeIdentityMismatch,
   type ProviderSessionProfileId,
 } from '@ptah-extension/shared';
@@ -28,7 +29,9 @@ export interface ProviderSessionTarget {
 }
 
 /**
- * A stored provider-session binding, or a new session whose workspace's
+ * The caller projects the stored binding with its original evidence before
+ * target selection. Never reconstruct that evidence from current settings.
+ * Use the projected binding, or a new session whose workspace's
  * active provider is a provider-session entry. Any other stored identity
  * keeps its own runtime. `activeProviderId` is read only for a new session.
  */
@@ -47,11 +50,6 @@ export function providerSessionTargetOf(
   const providerId = activeProviderId();
   const profile = getProviderSessionProfile(providerId);
   return profile ? { providerId, profile } : undefined;
-}
-
-// The shared Antigravity profile cannot identify who pays for a session.
-function providerSessionBillingBasis(providerId: string): 'api-key' | undefined {
-  return providerId === 'gemini-api' ? 'api-key' : undefined;
 }
 
 /**
@@ -91,10 +89,12 @@ export function resolveProviderSessionExecution(
       },
     );
   }
-  const resume =
-    existingIdentity?.runtime === 'provider-session'
-      ? existingIdentity
-      : undefined;
+  if (existingIdentity && existingIdentity.runtime !== 'provider-session') {
+    throw new AuthRequiredError(
+      `Cannot resume ${name} session: runtime changed.`,
+    );
+  }
+  const resume = existingIdentity;
   let workspaceId: string;
   let storedWorkspaceId: string | undefined;
   try {
@@ -125,7 +125,7 @@ export function resolveProviderSessionExecution(
       );
     }
   }
-  const billingBasis = providerSessionBillingBasis(providerId);
+  const credentialKind = nativeSessionCredentialKind(providerId);
   const model = providerSessionModel(
     providerId,
     cachedModelIds,
@@ -142,8 +142,9 @@ export function resolveProviderSessionExecution(
       workspacePath,
       workspaceId,
       ...(model !== undefined ? { model } : {}),
-      ...(existingIdentity ? { existingIdentity } : {}),
-      ...(billingBasis ? { billingBasis } : {}),
+      ...(resume ? { existingIdentity: resume } : {}),
+      ...(!resume && credentialKind ? { credentialKind } : {}),
+      ...(credentialKind === 'api-key' ? { billingBasis: 'api-key' } : {}),
     },
   };
 }

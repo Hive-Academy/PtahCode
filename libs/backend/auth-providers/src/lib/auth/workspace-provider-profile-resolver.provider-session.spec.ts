@@ -125,6 +125,7 @@ describe('WorkspaceProviderProfileResolver provider-session branch', () => {
         workspacePath: WORKSPACE,
         workspaceId: key(WORKSPACE),
         model: 'gemini-3-pro',
+        credentialKind: 'cli-sign-in',
       },
     });
     expect(acquire).not.toHaveBeenCalled();

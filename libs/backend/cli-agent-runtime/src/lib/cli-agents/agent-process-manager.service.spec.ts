@@ -3765,6 +3765,90 @@ describe('AgentProcessManager - SDK Execution Path', () => {
     });
   });
 
+  describe('standalone agy connection', () => {
+    const base = { cli: 'antigravity', task: 'continue', workingDirectory: '/workspace/root' } as const;
+    const sentinel = 'override-sentinel';
+
+    it.each([undefined, 'antigravity-cli', 'gemini-api'] as const)('binds %s before runSdk', async nativeConnectionId => {
+      const resolved = nativeConnectionId ?? 'antigravity-cli';
+      sdkAdapter.runSdk.mockResolvedValue({ ...sdkControls.handle, nativeConnectionId: resolved });
+      const result = await manager.spawn({ ...base, nativeConnectionId });
+      const options = sdkAdapter.runSdk.mock.calls[0][0];
+      expect(options.nativeConnectionId).toBe(resolved);
+      expect(options).not.toHaveProperty('apiKeyEnv');
+      expect(options).not.toHaveProperty('env');
+      expect(manager.findAgentInfo(result.agentId)?.nativeConnectionId)
+        .toBe(resolved === 'gemini-api' ? resolved : undefined);
+    });
+
+    it.each([
+      { cli: 'codex', nativeConnectionId: 'gemini-api' },
+      { nativeConnectionId: 'codex-api' },
+      { nativeConnectionId: null },
+      { apiKey: sentinel },
+      { env: { GEMINI_API_KEY: sentinel } },
+      { apiKeyEnv: { GEMINI_API_KEY: sentinel } },
+      { credentialKind: 'api-key' },
+      { GEMINI_API_KEY: sentinel },
+    ])('rejects unsupported or injected input %# without echoing it', async fields => {
+      await expect(manager.spawn({ ...base, ...fields } as never)).rejects.toThrow(
+        /^Unsupported native connection or credential override\.$/,
+      );
+      expect(sdkAdapter.runSdk).not.toHaveBeenCalled();
+      expect(JSON.stringify([logger.info.mock.calls, logger.warn.mock.calls, logger.error.mock.calls]))
+        .not.toContain(sentinel);
+    });
+
+    it('rejects an inherited API selection and aborts a handle that ignores an explicit one', async () => {
+      const inherited = Object.assign(Object.create({ nativeConnectionId: 'gemini-api' }), base);
+      await expect(manager.spawn(inherited)).rejects.toThrow('Unsupported native connection');
+      expect(sdkAdapter.runSdk).not.toHaveBeenCalled();
+      await expect(manager.spawn({ ...base, nativeConnectionId: 'gemini-api' }))
+        .rejects.toThrow('did not confirm');
+      expect(sdkControls.handle.abort.signal.aborted).toBe(true);
+    });
+
+    it.each(['antigravity-cli', 'gemini-api', 'openai-codex', 'codex-api'])(
+      'aborts an injected %s Ptah CLI handle', async providerId => {
+        await expect(manager.spawnFromSdkHandle({ ...sdkControls.handle, providerId }, {
+          ...base, cli: 'ptah-cli', expectsMcp: false,
+        })).rejects.toThrow('Native providers');
+        expect(sdkControls.handle.abort.signal.aborted).toBe(true);
+      },
+    );
+
+    it.each(['gemini-api', undefined] as const)('restores %s and refuses a changed connection', async nativeConnectionId => {
+      const resumeSessionId = 'agy-session';
+      const storage = createMockStateStorage();
+      const store = new SessionMetadataStore(storage, logger);
+      const parentSessionId = 'agy-parent';
+      await store.create(parentSessionId, base.workingDirectory, 'Parent');
+      const child = Object.assign(Object.create(null) as DependencyContainer, {
+        isRegistered: (token: symbol) => token === SDK_TOKENS.SDK_SESSION_METADATA_STORE,
+        resolve: () => store,
+      });
+      await persistCliSessionReference(child, logger, '[test]', {
+        ...base, nativeConnectionId, cliSessionId: resumeSessionId, status: 'completed',
+        agentId: AgentId.create(), parentSessionId, startedAt: new Date().toISOString(),
+      }, undefined);
+      await flushSessionMetadataStores();
+      const restarted = new SessionMetadataStore(storage, logger);
+      const refs = await restarted.getCliSessionsForRestore(parentSessionId);
+      expect(refs).toHaveLength(1);
+      expect(refs[0].nativeConnectionId).toBe(nativeConnectionId);
+      manager.restoreAgents(refs, base.workingDirectory, parentSessionId);
+      await expect(manager.spawn({ ...base, cli: 'codex', resumeSessionId })).rejects.toThrow('Cannot verify');
+      await expect(manager.spawn({ ...base, resumeSessionId,
+        nativeConnectionId: nativeConnectionId ? 'antigravity-cli' : 'gemini-api',
+      })).rejects.toThrow('Cannot change');
+      expect(sdkAdapter.runSdk).not.toHaveBeenCalled();
+      sdkAdapter.runSdk.mockResolvedValue({ ...sdkControls.handle, nativeConnectionId });
+      const result = await manager.spawn({ ...base, resumeSessionId });
+      expect(sdkAdapter.runSdk.mock.calls[0][0].nativeConnectionId).toBe(nativeConnectionId ?? 'antigravity-cli');
+      expect(manager.findAgentInfo(result.agentId)?.nativeConnectionId).toBe(nativeConnectionId);
+    });
+  });
+
   describe('model resolution', () => {
     const spawnWith = async (
       cli: 'pi' | 'opencode' | 'antigravity' | 'grok',

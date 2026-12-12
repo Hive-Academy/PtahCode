@@ -833,6 +833,11 @@ export function buildAgentSpawnTool({
           type: 'string',
           description: 'Listed Ptah CLI agent ID; takes precedence over cli.',
         },
+        // No enum: it would push the Antigravity declaration over its byte budget; the host schema validates.
+        nativeConnectionId: {
+          type: 'string',
+          description: 'cli antigravity only: antigravity-cli (default, agy sign-in) or gemini-api (saved Gemini API key).',
+        },
         workingDirectory: {
           type: 'string',
           description: 'Workspace directory for the lane; defaults to workspace root.',

@@ -78,7 +78,7 @@ import {
 import { ConversationQueue } from './conversation-queue';
 import { GatewayTurnText } from './gateway-turn-text';
 import {
-  isNativeCodexBinding,
+  blocksGatewayResumeFallback,
   isNativeResumeProfileRefusal,
 } from './gateway-native-resume-policy';
 import {
@@ -825,7 +825,7 @@ export class GatewayChatBridge {
           resumeConfig,
         );
       } catch (error: unknown) {
-        if (isNativeCodexBinding(boundIdentity)) {
+        if (blocksGatewayResumeFallback(boundIdentity)) {
           throw error;
         }
         this.logger.warn(
@@ -975,7 +975,7 @@ export class GatewayChatBridge {
     // touch the next turn's conversation state.
     if (cancellation.cancelled) return { ok: false, sessionId: null };
     if (!conversation.ptahSessionId) return { ok: false, sessionId: null };
-    if (isNativeCodexBinding(boundIdentity)) {
+    if (blocksGatewayResumeFallback(boundIdentity)) {
       return { ok: false, sessionId: null };
     }
     this.logger.warn(

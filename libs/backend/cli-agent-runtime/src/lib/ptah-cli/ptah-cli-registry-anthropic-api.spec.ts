@@ -167,7 +167,7 @@ describe('Ptah CLI and provider-session entries', () => {
     const h = harness();
     expect(h.registry.getAvailableProviders().map((p) => p.id)).not.toContain('antigravity-cli');
     await expect(h.registry.createAgent('Agy', 'antigravity-cli')).rejects.toThrow(
-      'Unknown provider: antigravity-cli',
+      'cannot run as a Ptah CLI agent',
     );
     expect(h.configs).toEqual([]);
   });

@@ -1,3 +1,4 @@
+import { isGeminiConnectionId } from '@ptah-extension/shared';
 import type {
   AgentProcessInfo,
   InlineImageAttachment,
@@ -21,6 +22,32 @@ import type {
 import { SystemCliLaneResumer } from './lane-resumers/system-cli-lane-resumer';
 import type { ParentLaneLevel } from './parent-lane-level';
 import { LANE_IMAGES_NEED_RUNNING_TEXT } from './agent-effective-capabilities';
+
+/** Validate before spreading a request, which would erase inherited overrides. */
+export function laneNativeConnection(
+  input: Pick<SpawnAgentRequest, 'cli' | 'nativeConnectionId' | 'ptahCliId'>,
+  previous?: AgentProcessInfo,
+): SpawnAgentRequest['nativeConnectionId'] {
+  const id = input.nativeConnectionId;
+  if (
+    (id !== undefined && (!Object.hasOwn(input, 'nativeConnectionId') ||
+      !isGeminiConnectionId(id) || input.cli !== 'antigravity' || input.ptahCliId !== undefined)) ||
+    'env' in input || 'apiKeyEnv' in input || 'credentialKind' in input ||
+    'apiKey' in input || 'GEMINI_API_KEY' in input || 'OPENAI_API_KEY' in input
+  ) {
+    throw new LaneResumeError('spawn-failed', 'Unsupported native connection or credential override.');
+  }
+  if (previous && (previous.cli === 'antigravity' || input.cli === 'antigravity' ||
+      previous.nativeConnectionId !== undefined)) {
+    const original = previous.nativeConnectionId === undefined ? 'antigravity-cli' : previous.nativeConnectionId;
+    if (previous.cli !== 'antigravity' || input.cli !== previous.cli ||
+        !isGeminiConnectionId(original) || (id !== undefined && id !== original)) {
+      throw new LaneResumeError('spawn-failed', 'Cannot change the native connection on resume.');
+    }
+    return original;
+  }
+  return input.cli === 'antigravity' ? id ?? 'antigravity-cli' : undefined;
+}
 
 /**
  * The model a lane last ran, for a resume whose record stores none (F1). It
@@ -67,11 +94,20 @@ export class AgentLaneResumeService {
     const hasImages = (images?.length ?? 0) > 0;
     if (hasImages && info.cli === 'ptah-cli')
       throw new LaneResumeError('turn-input-refused', LANE_IMAGES_NEED_RUNNING_TEXT);
+    const nativeConnectionId = laneNativeConnection(info, this.manager.findAgentInfo(info.agentId));
     if (info.cli === 'ptah-cli') {
       return files && files.length > 0 ? this.ptahCli.resume(info, task, files) : this.ptahCli.resume(info, task);
     }
     // Only a lookup awaits: the release of the old handle keeps starting at once.
     const resumed = this.needsResumeModel(info) ? await this.withResumeModel(info) : info;
+    if (nativeConnectionId) {
+      // The system resumer rebuilds the request from a fixed set of fields.
+      const bound = new SystemCliLaneResumer({
+        releaseIdleForResume: (id) => this.manager.releaseIdleForResume(id),
+        spawn: (request) => this.manager.spawn({ ...request, nativeConnectionId }),
+      }, this.parentLevel);
+      return bound.resume(resumed, task, files, images);
+    }
     if (hasImages) return this.system.resume(resumed, task, files, images);
     return files && files.length > 0 ? this.system.resume(resumed, task, files) : this.system.resume(resumed, task);
   }
@@ -85,11 +121,13 @@ export class AgentLaneResumeService {
     }
     // The ledger key override is host-internal; a resume never re-keys usage rows.
     const { usageWorkspaceRoot: _usageWorkspaceRoot, ...forwarded } = request;
-    const previous = request.model === undefined && request.resumedFromAgentId
+    const previous = request.resumedFromAgentId
       ? this.manager.findAgentInfo(request.resumedFromAgentId) : undefined;
-    const model = previous && previous.cli === request.cli
+    const nativeConnectionId = laneNativeConnection(request, previous);
+    const model = request.model === undefined && previous && previous.cli === request.cli
       ? (await this.withResumeModel(previous)).model : undefined;
     return this.manager.spawn({ ...forwarded,
+      ...(nativeConnectionId && previous ? { nativeConnectionId } : {}),
       ...(model ? { model } : {}),
       ...(this.parentLevel && request.parentSessionId
         ? { parentLevel: this.parentLevel(request.parentSessionId) } : {}),
