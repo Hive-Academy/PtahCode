@@ -396,6 +396,21 @@ describe('CommandOverlayComponent', () => {
     expect(idle.defaultPrevented).toBe(false);
   });
 
+  it('leaves Escape in a text field to the field while only a preview is open', () => {
+    const { component } = setup();
+    component.onLabelEnter('a');
+    const field = document.createElement('textarea');
+    document.body.appendChild(field);
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      cancelable: true,
+      bubbles: true,
+    });
+    field.dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(false);
+    field.remove();
+  });
+
   it('describes a focused plate and supports Enter and Escape from the plate', () => {
     const { fixture, labels, component } = setup();
     labels[0].focus();

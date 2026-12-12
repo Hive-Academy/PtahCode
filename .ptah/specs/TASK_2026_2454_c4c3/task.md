@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2454_c4c3
-status: backlog
+status: in_review
 type: BUGFIX
 title: "Command Center canvas: fix unknown status and blocking node card"
 depends_on: []

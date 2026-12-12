@@ -36,6 +36,16 @@ import { stateBorder, stateColor, stateIcon } from './command-state-icon';
 export const COMMAND_OVERLAY_OPEN_DELAY_MS = 150;
 export const COMMAND_OVERLAY_CLOSE_DELAY_MS = 200;
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement &&
+    (target.isContentEditable ||
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      target instanceof HTMLSelectElement)
+  );
+}
+
 @Component({
   selector: 'ptah-command-overlay',
   standalone: true,
@@ -467,6 +477,9 @@ export class CommandOverlayComponent {
       (!this.activeNodeId() && !this.pinnedNodeId() && this.openTimer === null)
     )
       return;
+    // A hover preview yields to a text field: its own Escape handling runs
+    // and the preview closes when the pointer leaves.
+    if (!this.pinnedNodeId() && isEditableTarget(event.target)) return;
     this.zone.run(() => this.dismiss());
     event.preventDefault();
   };

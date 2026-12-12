@@ -125,6 +125,11 @@ export class CommandOverlayPositioner {
         ) {
           this.avoidNeighborPlates(anchor, card, neighbors);
         }
+      })
+      .catch(() => {
+        // A failed placement must not leave a pinned card invisible.
+        if (this.activeId() === id && this.pinned())
+          card.style.visibility = 'visible';
       });
   }
 
