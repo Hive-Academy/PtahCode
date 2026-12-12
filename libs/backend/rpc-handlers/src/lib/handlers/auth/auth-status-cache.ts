@@ -282,6 +282,7 @@ export class AuthStatusCache {
         ...(reason ? { reason } : {}),
       };
     } catch {
+      // degradation-audit: optional-capability - Auth status omits an unavailable home snapshot so clients cannot act on unverified home details.
       // A host error can contain credential or path details.
       return undefined;
     }
@@ -324,12 +325,18 @@ export class AuthStatusCache {
       probes.probeNativeApiKeys(providerSessionStatus),
       this.readCodexHome(),
     ]);
+    // A native API key lives in its physical slot, not in the generic
+    // provider-key store, so add it to both answers here.
     const geminiKeySaved = nativeApiKeyStatus['gemini-api']?.status === 'saved';
+    const codexKeySaved = nativeApiKeyStatus['codex-api']?.status === 'saved';
     const hasOpenRouterKey =
       checkProviderId === 'gemini-api'
         ? geminiKeySaved
-        : secrets.hasOpenRouterKey;
-    const hasAnyProviderKey = secrets.hasAnyProviderKey || geminiKeySaved;
+        : checkProviderId === 'codex-api'
+          ? codexKeySaved
+          : secrets.hasOpenRouterKey;
+    const hasAnyProviderKey =
+      secrets.hasAnyProviderKey || geminiKeySaved || codexKeySaved;
 
     // The read model behind BOTH the webview tile grid and the TUI tile
     // list. Sourcing it from the static array is what made user-defined

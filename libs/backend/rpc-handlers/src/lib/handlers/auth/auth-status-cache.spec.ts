@@ -284,6 +284,19 @@ describe('AuthStatusCache provider-session rows', () => {
     expect(result.hasAnyProviderKey).toBe(true);
   });
 
+  it('counts a saved Codex API key as a provider key', async () => {
+    const { subject } = cache([undefined], true, {
+      'gemini-api': { status: 'missing' },
+      'codex-api': { status: 'saved' },
+    });
+    const generic = await subject.compute(subject.cacheKey({}), {});
+    expect(generic.hasAnyProviderKey).toBe(true);
+    expect(generic.hasOpenRouterKey).toBe(false);
+    const params = { providerId: 'codex-api' };
+    const checked = await subject.compute(subject.cacheKey(params), params);
+    expect(checked.hasOpenRouterKey).toBe(true);
+  });
+
   it('does not count a Gemini key for another checked provider', async () => {
     const { subject } = cache([undefined], true, {
       'gemini-api': { status: 'saved' },

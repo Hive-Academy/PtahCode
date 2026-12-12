@@ -117,6 +117,7 @@ export class NativeApiKeyAccess {
     try {
       return (await this.secrets.getProviderKey(slot))?.trim() || undefined;
     } catch {
+      // degradation-audit: reported - A null read yields unreadable status and withholds launch and activation credentials.
       return null;
     }
   }
@@ -131,6 +132,7 @@ export class NativeApiKeyAccess {
         this.revisions.set(slot, (this.revisions.get(slot) ?? 0) + 1);
         return true;
       } catch {
+        // degradation-audit: reported - A failed key write returns false without advancing the revision or exposing store errors.
         return false;
       }
     });
@@ -140,6 +142,7 @@ export class NativeApiKeyAccess {
     if (success) {
       // Keep observers outside the write queue and discard any sensitive errors.
       for (const listener of this.listeners) {
+        // degradation-audit: optional-capability - Revision listeners are advisory. The write has committed and listener errors may contain secrets.
         void Promise.resolve().then(() => listener(slot)).catch(() => undefined);
       }
     }

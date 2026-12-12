@@ -484,6 +484,7 @@ export function createAcpSession(config: AcpSessionConfig): AcpSession {
       const json = JSON.stringify(data);
       return json === undefined ? undefined : JSON.parse(redact(json));
     } catch {
+      // degradation-audit: reported - The RPC error retains its code and redacted message. Unsafe nested data may contain the key.
       return undefined;
     }
   };

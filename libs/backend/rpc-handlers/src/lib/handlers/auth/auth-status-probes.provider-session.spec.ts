@@ -132,8 +132,10 @@ describe('AuthStatusProbes native API keys', () => {
     }));
     await expect(native(status).probeNativeApiKeys(agy)).resolves.toEqual({
       'gemini-api': { status: 'saved', keyHint: '•••• 0000' },
+      'codex-api': { status: 'saved', keyHint: '•••• 0000' },
     });
     expect(status).toHaveBeenCalledWith('gemini-api');
+    expect(status).toHaveBeenCalledWith('codex-api');
   });
 
   it('keeps the key store answer while the rows are still unknown', async () => {
@@ -141,21 +143,25 @@ describe('AuthStatusProbes native API keys', () => {
     await expect(native(status).probeNativeApiKeys(undefined)).resolves.toEqual(
       {
         'gemini-api': { status: 'missing' },
+        'codex-api': { status: 'missing' },
       },
     );
   });
 
-  it('is disabled without a provider-session probe or without an antigravity row', async () => {
+  it('disables Gemini (API) without a provider-session probe or without an antigravity row', async () => {
     const status = jest.fn(async () => ({ status: 'saved' }));
     await expect(
       native(status, false).probeNativeApiKeys(agy),
     ).resolves.toEqual({
       'gemini-api': { status: 'disabled' },
+      'codex-api': { status: 'saved' },
     });
     await expect(native(status).probeNativeApiKeys(grok)).resolves.toEqual({
       'gemini-api': { status: 'disabled' },
+      'codex-api': { status: 'saved' },
     });
-    expect(status).not.toHaveBeenCalled();
+    expect(status).not.toHaveBeenCalledWith('gemini-api');
+    expect(status).toHaveBeenCalledWith('codex-api');
   });
 
   it('is disabled without key access', async () => {
@@ -165,6 +171,7 @@ describe('AuthStatusProbes native API keys', () => {
     } as unknown as AuthStatusProbesDeps);
     await expect(subject.probeNativeApiKeys(agy)).resolves.toEqual({
       'gemini-api': { status: 'disabled' },
+      'codex-api': { status: 'disabled' },
     });
   });
 });

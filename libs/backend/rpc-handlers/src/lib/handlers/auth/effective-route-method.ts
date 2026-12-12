@@ -73,6 +73,7 @@ export class EffectiveRouteMethod {
         'gemini-api': z.union([
           z.object({
             status: z.literal('saved'),
+            // degradation-audit: optional-capability - Zod drops an invalid masked hint while preserving the saved key status.
             keyHint: z.string().regex(/^•••• .{4}$/u).optional().catch(undefined),
           }),
           z.object({ status: z.enum(['missing', 'unreadable', 'disabled']) }),

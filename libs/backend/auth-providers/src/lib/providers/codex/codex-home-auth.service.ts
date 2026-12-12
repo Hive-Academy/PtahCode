@@ -164,6 +164,7 @@ export class CodexHomeAuthService implements CodexHomeAuthReader {
           if (!await this.state.set(path, undefined, true)) return false;
         } else if (action !== 'chatgpt') return false;
         if (action === 'chatgpt') this.queue.chatgptHome = codexHomeDigest(path);
+        // degradation-audit: reported - A failed command returns false after home reconciliation without exposing credentials.
         const success = await Promise.resolve().then(perform).catch(() => false);
         this.queue.chatgptHome = undefined;
         if (success && action === 'chatgpt') await this.state.set(path, undefined);
@@ -188,6 +189,7 @@ export class CodexHomeAuthService implements CodexHomeAuthReader {
               after.slot !== (saving ? 'saved' : 'missing') ||
               nativeRevision === undefined || after.nativeRevision !== nativeRevision + 1)
             return false;
+          // degradation-audit: reported - Failed activation or logout returns false after reconciliation and cannot confirm ownership.
           const finished = await afterStorage(after.nativeRevision).catch(() => false);
           const final = await this.reconcile(home, true);
           if (!finished || path !== accountHome(home) ||

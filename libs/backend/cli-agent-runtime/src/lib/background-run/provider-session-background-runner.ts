@@ -363,6 +363,7 @@ export class ProviderSessionBackgroundRunner implements IBackgroundNativeRunner 
           try {
             return antigravityApiKeyEnv((await binding.apiKeyEnv?.(signal))?.['GEMINI_API_KEY']);
           } catch {
+            // degradation-audit: reported - An unreadable Gemini key stops launch with signed-out status without leaking the key.
             return undefined;
           }
         })

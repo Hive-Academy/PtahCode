@@ -118,17 +118,26 @@ export class AuthStatusProbes {
 
   /**
    * Saved-key state of each native API connection. `disabled` when the host
-   * cannot run it: no key access, no provider-session probe, or no
-   * `antigravity` row. Rows that are still unknown do not disable it.
+   * has no key access. Gemini (API) is also `disabled` without a
+   * provider-session probe or without an `antigravity` row; rows that are
+   * still unknown do not disable it. Codex (API) does not depend on those
+   * rows: its card is shown only when the host runs native Codex.
    */
   async probeNativeApiKeys(
     rows: ProviderSessionAuthStatusRows | undefined,
   ): Promise<NonNullable<AuthGetAuthStatusResponse['nativeApiKeyStatus']>> {
     const { nativeApiKeys, providerSessions } = this.deps;
-    if (!nativeApiKeys || !providerSessions || (rows && !rows.antigravity)) {
-      return { 'gemini-api': { status: 'disabled' } };
+    const disabled = { status: 'disabled' } as const;
+    if (!nativeApiKeys) {
+      return { 'gemini-api': disabled, 'codex-api': disabled };
     }
-    return { 'gemini-api': await nativeApiKeys.status('gemini-api') };
+    const [gemini, codex] = await Promise.all([
+      !providerSessions || (rows && !rows.antigravity)
+        ? disabled
+        : nativeApiKeys.status('gemini-api'),
+      nativeApiKeys.status('codex-api'),
+    ]);
+    return { 'gemini-api': gemini, 'codex-api': codex };
   }
 
   /** Codex probe. Failed reads leave sign-in status unknown. */
@@ -207,7 +216,8 @@ export class AuthStatusProbes {
         const first = {
           startedAt: Date.now(),
           rows: rows.finally(() => {
-            if (this.firstProviderSessions === first) this.firstProviderSessions = null;
+            if (this.firstProviderSessions === first)
+              this.firstProviderSessions = null;
           }),
         };
         this.firstProviderSessions = first;

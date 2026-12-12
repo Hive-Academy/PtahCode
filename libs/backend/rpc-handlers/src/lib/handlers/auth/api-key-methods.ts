@@ -263,6 +263,7 @@ export class ApiKeyMethods {
     }
     if (deleting && !success) {
       // A failed delete may have reached the store. Never claim it succeeded.
+      // degradation-audit: reported - The failed Gemini delete remains a failure even if the follow-up status probe fails.
       await this.nativeKeys.status('gemini-api').catch(() => undefined);
     }
     if (success || deleting) {
@@ -307,6 +308,7 @@ export class ApiKeyMethods {
     const { codexHomeAuth: auth, statusCache, codexLogin } = this.deps;
     const home = resolveCodexHome();
     const snapshot = async (): Promise<CodexHomeSnapshot> =>
+      // degradation-audit: reported - A failed home probe yields a stale snapshot with unknown account and no confirmed owner.
       await auth?.snapshot(home).catch(() => undefined) ?? {
         homeAccount: 'unknown', installed: false, revision: 0, busy: false,
         ptahActivated: false, activeAccountConfirmed: false, reason: 'stale',
@@ -379,6 +381,7 @@ export class ApiKeyMethods {
     const follow = command.action === 'save' && command.intent === 'store-and-activate'
       ? activate : action === 'delete' && deletion === 'C' ? logout : undefined;
     const consent = action === 'confirm' || action === 'stop';
+    // degradation-audit: reported - The command reports storage and follow-up outcomes separately without exposing transition errors.
     const completed = await statusCache.duringCodexTransition(() =>
       auth.transition(home, before.revision, action, consent ? undefined : perform, follow),
     ).catch(() => false);

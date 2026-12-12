@@ -207,6 +207,7 @@ export class CodexApiKeyBlockComponent implements OnInit {
   }
 
   private async refresh(): Promise<void> {
+    // degradation-audit: reported - A failed refresh shows the key read alert and retry action.
     this.readFailed.set(!await this.auth.refreshAuthStatus().catch(() => false));
   }
 
@@ -280,6 +281,7 @@ export class CodexApiKeyBlockComponent implements OnInit {
     await this.feedback.saveGeneric({
       label: 'Codex API key', undo: null,
       write: async () => {
+        // degradation-audit: reported - A missing reply produces a fixed failure notice for the requested key action.
         const reply = await this.send(command).catch(() => null);
         if (reply) this.auth.recordCodexCommandOutcome(reply);
         if (reply?.storage === 'saved' || reply?.storage === 'deleted' || (action === 'consent' && reply?.success)) {

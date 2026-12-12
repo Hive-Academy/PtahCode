@@ -863,6 +863,19 @@ describe('Gemini launch credentials', () => {
     expect(h.checks.get('gemini-api')?.reason).toBe('credential-rejected');
   });
 
+  it('warns without exposing a failed Gemini rejection recorder error', async () => {
+    const h = setup();
+    h.agent.handle('session/prompt', () => rejected);
+    const live = await h.open();
+    jest.spyOn(h.checks, 'complete').mockImplementationOnce(() => {
+      throw new Error(sentinel);
+    });
+    await live.prompt({ text: 'hello' });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(h.logs()).toContain('Failed to observe Gemini API session authentication.');
+    expect(h.logs()).not.toContain(sentinel);
+  });
+
   // D-31 + D-45: a timeout is a failed check, never a key rejection.
   it('records a handshake timeout as a timed-out check, not a rejection', async () => {
     jest.useFakeTimers();

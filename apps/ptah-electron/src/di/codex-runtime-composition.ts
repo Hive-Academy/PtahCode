@@ -850,6 +850,7 @@ export function createElectronCodexHomeAuth(container: DependencyContainer) {
     guardChatRuntime(runtime: CodexRuntime): CodexRuntime {
       const open: CodexRuntime['open'] = async (profile, ...args) => {
         const { normalizedHome, providerId } = profile;
+        // degradation-audit: reported - Chat open refuses the selected connection without exposing the home probe error.
         if (!await admit(normalizedHome, providerId).catch(() => false))
           throw new Error('Codex account unavailable for the selected connection.');
         return runtime.open(profile, ...args);

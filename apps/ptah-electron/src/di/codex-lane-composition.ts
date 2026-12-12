@@ -320,6 +320,7 @@ export function registerElectronCodexLaneFactory(
     const admitChatDispatch = async (accountHome: string, connection: string) =>
       accountHome === normalizedHome && connection === providerId &&
       isCodexConnectionId(connection) && billingAuth.admit(accountHome, connection);
+    // degradation-audit: reported - Lane admission rejects with a fixed account error to keep home paths private.
     if (!await admitChatDispatch(normalizedHome, providerId).catch(() => false))
       throw new Error('Codex lane account unavailable.');
     const guardedProfile = Object.freeze({ ...profile, admitChatDispatch });

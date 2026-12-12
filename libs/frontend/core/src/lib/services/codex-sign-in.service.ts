@@ -77,6 +77,7 @@ export class CodexSignInService implements MessageHandler {
     if (!command || command.expectedRevision !== request.home.revision ||
         request.home.homeAccount !== this.home()?.homeAccount) {
       this.refusal.set('confirmation-required');
+      // degradation-audit: reported - Invalid switch consent still shows confirmation-required if the refresh fails.
       await this.authState.refreshAuthStatus().catch(() => false);
       return;
     }
@@ -89,6 +90,7 @@ export class CodexSignInService implements MessageHandler {
 
   async recheckHome(): Promise<void> {
     const generation = ++this.generation;
+    // degradation-audit: reported - A failed home recheck sets the unavailable refusal for the current attempt.
     const ok = await this.authState.refreshAuthStatus().catch(() => false);
     if (this.disposed || generation !== this.generation) return;
     const home = ok && this.home();
@@ -100,6 +102,7 @@ export class CodexSignInService implements MessageHandler {
     const generation = ++this.generation;
     let home = this.home();
     if (!home || this.refusal()) {
+      // degradation-audit: reported - A failed preflight refresh blocks sign-in with the unavailable refusal.
       const ok = await this.authState.refreshAuthStatus().catch(() => false);
       if (generation !== this.generation || this.disposed) return;
       home = ok ? this.home() : undefined;
@@ -112,6 +115,7 @@ export class CodexSignInService implements MessageHandler {
     const switching = home.homeAccount === 'apiKey' || home.homeAccount === 'unknown';
     if (confirmed && (confirmed.expectedRevision !== home.revision || !switching)) {
       this.refusal.set('confirmation-required');
+      // degradation-audit: reported - A changed account or revision still requires confirmation if the refresh fails.
       await this.authState.refreshAuthStatus().catch(() => false);
       return;
     }
@@ -135,6 +139,7 @@ export class CodexSignInService implements MessageHandler {
       if (reason === 'busy' || reason === 'confirmation-required') {
         this.replacing = null;
         this.refusal.set(reason);
+        // degradation-audit: reported - The host refusal stays visible even if refreshing the home fails.
         await this.authState.refreshAuthStatus().catch(() => false);
         return;
       }

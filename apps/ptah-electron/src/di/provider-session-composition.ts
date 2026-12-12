@@ -427,6 +427,7 @@ function geminiRuntime(
   runtime: SessionRuntime,
   credentials: GeminiCredentials,
   revision: number,
+  logger: Logger,
 ): SessionRuntime {
   // ACP fans out events to every subscriber and ends subscriptions on close.
   async function observe(session: LiveSession): Promise<void> {
@@ -446,7 +447,9 @@ function geminiRuntime(
       try {
         const session = await runtime.open(request, signal);
         credentials.registerSession(request.runId, ownerKey, request.model);
-        void observe(session).catch(() => undefined);
+        void observe(session).catch(() => {
+          logger.warn('Failed to observe Gemini API session authentication.');
+        });
         // Keep ACP's live getters intact and bind spend to this process only.
         return Object.assign(session, { ownerKey });
       } catch (error) {
@@ -666,7 +669,7 @@ export function bindElectronProviderSessionChat(
   const pool = new ProviderSessionPool({
     runtimeFor: (profile, keyRevision) =>
       profile === 'antigravity' && keyRevision !== undefined
-        ? { runtime: geminiRuntime(acpRuntime, gemini, keyRevision), load: PROFILE_TABLE.antigravity.load }
+      ? { runtime: geminiRuntime(acpRuntime, gemini, keyRevision, logger), load: PROFILE_TABLE.antigravity.load }
         : runtimes.get(profile),
     ...(credentials ? { credentials } : {}),
     pidLedger: input.pidLedger,

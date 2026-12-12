@@ -65,6 +65,7 @@ export class InteractiveLoginMethods {
       const parsed = CodexLoginParamsSchema.safeParse(raw);
       const auth = this.deps.codexHomeAuth;
       const home = resolveCodexHome();
+      // degradation-audit: reported - Missing home evidence refuses login with confirmation-required.
       const before = await auth?.snapshot(home).catch(() => undefined);
       // Busy snapshots are also stale. Never enqueue a restart behind the
       // interactive attempt that is still waiting for its terminal callback.
@@ -155,6 +156,7 @@ export class InteractiveLoginMethods {
           const result = await Promise.race([done, deadline]);
           return result?.status === 'succeeded';
         } catch {
+          // degradation-audit: reported - Sentry gets a fixed sign-in error and the transition receives false.
           this.deps.sentryService.captureException(
             new Error('Codex sign-in failed'),
             {
@@ -167,12 +169,14 @@ export class InteractiveLoginMethods {
           clearTimeout(timer);
         }
       };
+      // degradation-audit: reported - The settled login result reports failure without forwarding the home transition error.
       const settled = this.deps.statusCache
         .duringCodexTransition(() =>
           auth.transition(home, before.revision, 'chatgpt', perform),
         )
         .catch(() => false)
         .then(async (success): Promise<AuthCodexLoginResponse> => {
+          // degradation-audit: optional-capability - The login outcome stands without a post-login home snapshot. No home details are inferred.
           const codexHome = await auth.snapshot(home).catch(() => undefined);
           if (!started)
             return {
