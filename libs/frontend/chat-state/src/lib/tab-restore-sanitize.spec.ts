@@ -20,7 +20,11 @@
  */
 
 import { TestBed } from '@angular/core/testing';
-import type { SessionStatus, TabState } from '@ptah-extension/chat-types';
+import {
+  TAB_HANDOFF_LINEAGE_MAX,
+  type SessionStatus,
+  type TabState,
+} from '@ptah-extension/chat-types';
 import { ConfirmationDialogService } from './confirmation-dialog.service';
 import { ConversationRegistry } from './conversation-registry.service';
 import {
@@ -178,6 +182,38 @@ describe('restored tabs — one sanitize, both readers', () => {
   });
 
   describe.each(readers)('$name', ({ restore }) => {
+    const sourceLink = { tabId: 'source', aliasId: 'source-alias', sessionId: 'source-sdk' };
+
+    it('keeps valid handoff lineage on confirmed and pending successors', () => {
+      const handoffFrom = [sourceLink];
+      const [confirmed, pending] = restore([
+        storedTab('confirmed', 'loaded', { handoffFrom }),
+        storedTab('pending', 'streaming', { handoffFrom, claudeSessionId: null }),
+      ]);
+
+      expect(confirmed.handoffFrom).toEqual(handoffFrom);
+      expect(pending.handoffFrom).toEqual(handoffFrom);
+      expect(pending.claudeSessionId).toBeNull();
+    });
+
+    it.each([
+      { name: 'malformed', raw: [sourceLink, { ...sourceLink, tabId: '' }] },
+      { name: 'empty', raw: [] },
+    ])('drops $name handoff lineage', ({ raw }) => {
+      const [tab] = restore([storedTab('tab-1', 'loaded', { handoffFrom: raw })]);
+      expect(tab.handoffFrom).toBeUndefined();
+    });
+
+    it('keeps the newest eight links of a longer stored lineage', () => {
+      const handoffFrom = Array.from(
+        { length: TAB_HANDOFF_LINEAGE_MAX + 2 },
+        (_, index) => ({ ...sourceLink, tabId: `source-${index}` }),
+      );
+      const [tab] = restore([storedTab('tab-1', 'loaded', { handoffFrom })]);
+
+      expect(tab.handoffFrom).toEqual(handoffFrom.slice(0, TAB_HANDOFF_LINEAGE_MAX));
+    });
+
     it.each(IN_FLIGHT_STATUSES)(
       'coerces "%s" to loaded — the process that owned it is gone',
       (status) => {

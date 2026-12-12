@@ -119,7 +119,7 @@ describe('CanvasInspectorDockComponent', () => {
 
   it.each([900, 400])('uses an overlay at %ipx and occupies only the compact rail', width => {
     const { fixture } = mount();
-    fixture.componentRef.setInput('availableWidth', width - 304);
+    fixture.componentRef.setInput('availableWidth', width - 384);
     fixture.detectChanges();
     expect(fixture.componentInstance.overlay()).toBe(true);
     expect(fixture.componentInstance.occupiedWidth()).toBe(56);
@@ -129,6 +129,13 @@ describe('CanvasInspectorDockComponent', () => {
     expect(aside.classList.contains('fixed')).toBe(false);
     expect(aside.classList.contains('max-w-full')).toBe(true);
     expect(dockParts(fixture.nativeElement).separator).toBeNull();
+  });
+
+  it.each([[1200, true], [1264, false]])('uses the correct dock mode at %ipx with the md rail', (width, overlay) => {
+    const { fixture } = mount();
+    fixture.componentRef.setInput('availableWidth', width - 368);
+    fixture.detectChanges();
+    expect(fixture.componentInstance.overlay()).toBe(overlay);
   });
 
   it('expands and selects the clicked rail agent', () => {

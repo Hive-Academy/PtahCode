@@ -131,6 +131,10 @@ export {
   SESSION_ORGANIZATION_CACHE_MAX,
 } from './session-organization/session-organization-cache.store';
 export {
+  shortenParentLabel,
+  UNKNOWN_PARENT_LABEL,
+} from './session-organization/session-relation';
+export {
   SessionRowActionsService,
   SESSION_NAME_MAX_LENGTH,
 } from './session-list/session-row-actions.service';
