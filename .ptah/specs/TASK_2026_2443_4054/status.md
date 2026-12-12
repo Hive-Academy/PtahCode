@@ -19,3 +19,10 @@ lint,typecheck exit 0. Next: C-W4 (C3a).
 #1732 C-W4 committed as dc218fcf60 (C3a, D-72). Interim fix in core codex-sign-in.service.ts
 (expectedRevision ?? 0, fails safe) until C6e. 8 rpc-handlers tests stay red until C3c registers
 the two new methods and updates fixtures (expected; listed in brief-C3c). Next: C-W5 (C3c || C4e).
+
+## 2026-12-13 C-W5 (parent report path refuses this session: unattributed-caller)
+
+#1732 C-W5 committed as d5e0dd098b (C3c, C4e, D-73). Coordinator decision D-73: a stored openai-codex
+session with no billing evidence restores as openai-codex (live admit enforces ChatGPT); without it
+61+10 tests failed and most existing ChatGPT sessions would not resume. Cite in PR. Checks: --related
+5 projects pass except the known no_proxy case; lint,typecheck exit 0. Running: C-W6 (C4a, C4b, C4d).

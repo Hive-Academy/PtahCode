@@ -35,6 +35,7 @@ import type {
 import {
   type McpHttpServerOverride,
   codexSandboxModeSchema,
+  isCodexConnectionId,
   DEFAULT_CODEX_SANDBOX_MODE,
   type PermissionResponse,
   type PermissionLevel,
@@ -66,8 +67,8 @@ export interface CodexChatHostPortsDeps
     sessionId: SessionId,
   ): Promise<CodexThreadIdentity | undefined>;
   readSavedPermissionLevel(workspacePath: string): PermissionLevel;
-  /** Compatibility for contexts without a connection-scoped account read. */
-  readonly billingAuth?: Pick<CodexHomeAuthService, 'forHome'>;
+  /** A billing read alone cannot authorize a native dispatch. */
+  readonly billingAuth?: Pick<CodexHomeAuthService, 'forHome' | 'admit'>;
   /**
    * Names the owner an API-key home bills, so its usage reaches the spend
    * ledger (issue #1583). Absent: API-key usage is recorded without an owner,
@@ -221,7 +222,7 @@ function userMcpServers(
 
 export async function resolveBillingMode(
   home: string,
-  auth: CodexChatHostPortsDeps['billingAuth'],
+  auth: Pick<CodexHomeAuthService, 'forHome'> | undefined,
   logger: Pick<CodexChatHostPortsDeps['logger'], 'error'>,
   context?: CodexContext,
   signal?: AbortSignal,
@@ -583,7 +584,7 @@ export function createCodexChatHostPorts(
             .filter((part) => part !== undefined)
             .join('\n\n');
         }
-        const profile = buildCodexExecutionProfile({
+        const validated = buildCodexExecutionProfile({
           ...profileInput,
           session: {
             ...profileInput.session,
@@ -596,6 +597,18 @@ export function createCodexChatHostPorts(
               ),
             ),
           },
+        });
+        // Bind the selected connection after validation. Only the in-memory
+        // runtime gets this gate, never the fingerprint, identity or wire data.
+        const { normalizedHome, providerId } = validated;
+        const auth = deps.billingAuth;
+        const profile = Object.freeze({
+          ...validated,
+          admitChatDispatch: (home: string, connection: string) =>
+            auth && home === normalizedHome && connection === providerId &&
+            isCodexConnectionId(providerId)
+              ? auth.admit(normalizedHome, providerId)
+              : Promise.resolve(false),
         });
         if (
           resume &&

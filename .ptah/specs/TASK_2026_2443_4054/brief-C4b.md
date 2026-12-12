@@ -56,3 +56,13 @@ npx eslint libs/backend/rpc-handlers/src/lib/chat/codex-host/codex-chat-host-por
   Electron (C2b) supplies `billingAuth.admit(home, providerId)` next to `forHome` on that port. Call
   `admit` immediately before dispatch, for the selected connection id only. A refused admission
   fails the turn; it never falls back to the other Codex connection (D-12).
+
+## Coordinator note (C-W6 file fence, D-73)
+
+- Do NOT edit `apps/ptah-electron/src/di/codex-runtime-composition.ts`: C4d edits its `readAccount` in
+  this same wave. C2b already passes host admission from `SDK_CODEX_HOME_AUTH` (report-C2b.md). If the
+  Electron object needs a change so that `admit` reaches your port type, report the exact change and
+  the coordinator applies it after the wave.
+- C3c/C4e are on HEAD (report-C3c.md, report-C4e.md, D-73): a restored `openai-codex` session with no
+  billing evidence stays `openai-codex`, so `admit(home, 'openai-codex')` before each dispatch is what
+  keeps the payer correct. Never skip it on resume.

@@ -638,24 +638,26 @@ describe('WorkspaceProviderProfileResolver — cross-workspace isolation', () =>
 
 describe('WorkspaceProviderProfileResolver — no snapshot', () => {
   it.each([
-    'resolveProviderProfileForWorkspace',
-    'buildProfileForPath',
+    ['resolveProviderProfileForWorkspace', 'openai-codex'],
+    ['buildProfileForPath', 'openai-codex'],
+    ['resolveProviderProfileForWorkspace', 'codex-api'],
+    ['buildProfileForPath', 'codex-api'],
   ] as const)(
-    '%s rejects Codex before a legacy SDK profile or shared env can be used',
-    async (method) => {
+    '%s rejects %s before a legacy SDK profile or shared env can be used',
+    async (method, providerId) => {
       const h = createHarness({
         workspaceSettings: {
           authMethod: 'thirdParty',
-          anthropicProviderId: 'openai-codex',
+          anthropicProviderId: providerId,
         },
-        sharedAuth: { authMethod: 'thirdParty', providerId: 'openai-codex' },
+        sharedAuth: { authMethod: 'thirdParty', providerId },
       });
 
       await expect(
         h.resolver[method](WORKSPACE, 'default'),
       ).rejects.toMatchObject({
         name: 'AuthRequiredError',
-        providerId: 'openai-codex',
+        providerId,
         message: 'Codex chat requires a host with the native Codex runtime.',
         recoveryHint:
           'Use the Ptah desktop app (Electron) with native Codex enabled.',
@@ -892,19 +894,19 @@ describe('resolveExecutionProfile', () => {
     });
   }
 
-  it('keeps ChatGPT sign-in independent of a saved Codex API key', async () => {
+  it.each(['openai-codex', 'codex-api'])('seeds %s without materializing a saved key', async (providerId) => {
     const sentinel = 'sentinel-codex-secret';
     const { resolver, getProviderKey } = createHarness({
       workspaceSettings: {
         authMethod: 'thirdParty',
-        anthropicProviderId: 'openai-codex',
+        anthropicProviderId: providerId,
       },
       providerKeys: { codex: sentinel },
     });
     const execution = await resolver.resolveExecutionProfile(input);
     expect(execution).toMatchObject({
       runtime: 'codex-app-server',
-      seed: { providerId: 'openai-codex' },
+      seed: { providerId },
     });
     expect(getProviderKey).not.toHaveBeenCalled();
     expect(JSON.stringify(execution)).not.toContain(sentinel);
@@ -1199,6 +1201,26 @@ describe('resolveExecutionProfile', () => {
       expect(active).toHaveBeenCalledWith(WORKSPACE);
     },
   );
+
+  it('keeps the API connection pinned on resume under ChatGPT', async () => {
+    const h = nativeHarness();
+    await expect(h.resolver.resolveExecutionProfile({
+      ...input,
+      existingIdentity: { ...identity, providerId: 'codex-api' },
+    })).resolves.toMatchObject({ seed: { providerId: 'codex-api' } });
+    expect(h.getProviderKey).not.toHaveBeenCalled();
+    expect(h.configureAuthentication).not.toHaveBeenCalled();
+  });
+
+  it('rejects unsupported API execution without a legacy credential lookup', async () => {
+    const h = nativeHarness('codex-api');
+    await expect(h.resolver.resolveExecutionProfile({
+      ...input,
+      hostCapabilities: { nativeCodex: false },
+    })).rejects.toMatchObject({ providerId: 'codex-api' });
+    expect(h.getProviderKey).not.toHaveBeenCalled();
+    expect(h.acquire).not.toHaveBeenCalled();
+  });
 
   it('resumes after a workspace provider switch without reading the active provider', async () => {
     const h = nativeHarness('z-ai');

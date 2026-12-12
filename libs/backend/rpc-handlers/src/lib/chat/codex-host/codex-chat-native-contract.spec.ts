@@ -352,12 +352,12 @@ class ScriptedAppServer {
     wake?.();
   }
 
-  context(): CodexContext {
+  context(liveIdentity = identity): CodexContext {
     const events = this.events.bind(this);
     // Idle threads report the stored next-turn level. A running turn is not modeled here.
     let turnPermissionLevel = profile.permissionLevel;
     return {
-      identity,
+      identity: liveIdentity,
       get turnPermissionLevel() {
         return turnPermissionLevel;
       },
@@ -464,8 +464,12 @@ function broadcasterFor(
   return { broadcaster, logger, sentry };
 }
 
-function codexHarness() {
+function codexHarness(providerId: 'openai-codex' | 'codex-api' = 'openai-codex') {
+  const liveIdentity = { ...identity, providerId };
   const server = new ScriptedAppServer();
+  server.readBillingMode = jest.fn().mockResolvedValue(
+    providerId === 'codex-api' ? 'api-key' : 'subscription',
+  );
   const turnState = new SessionTurnStateRegistry();
   const view = webview();
   const logger = mockLogger();
@@ -479,7 +483,7 @@ function codexHarness() {
   };
   const scope = container.createChildContainer();
   // Every runtime open (fresh or resumed) is one App Server context.
-  const open = jest.fn(async () => server.context());
+  const open = jest.fn(async () => server.context(liveIdentity));
   scope.register(CODEX_RUNTIME_TOKENS.Logger, {
     useValue: { warn: jest.fn() },
   });
@@ -523,9 +527,9 @@ function codexHarness() {
   const ports: CodexChatHostPorts = {
     ...host,
     profile: async (_config, sessionId) => ({
-      profile,
+      profile: { ...profile, providerId },
       // A resume carries the stored native identity of the thread it reopens.
-      ...(sessionId ? { resume: identity } : {}),
+      ...(sessionId ? { resume: liveIdentity } : {}),
     }),
   };
   const adapter = new CodexChatAdapter(
@@ -568,7 +572,7 @@ function codexHarness() {
     bridge() {
       if (!sink) throw new Error('Expected an approval sink after opening');
       bridge ??= new CodexApprovalBridge({
-        identity,
+        identity: liveIdentity,
         sink,
         rules: new CodexPermissionRuleStore(),
         clock,
@@ -631,16 +635,28 @@ function codexHarness() {
   };
 }
 
-it('prices Luna tokens in main chat using the billing mode from its App Server', async () => {
+it.each(['missing', 'api-key', 'unknown'])('refuses ChatGPT with %s App Server billing', async (mode) => {
   const h = codexHarness();
+  h.server.readBillingMode = mode === 'missing' ? undefined : jest.fn().mockResolvedValue(mode);
+  h.server.onTurnStart = jest.fn();
+  try {
+    await expect(h.start()).rejects.toMatchObject({ code: 'unavailable' });
+    expect(h.server.onTurnStart).not.toHaveBeenCalled();
+    expect(h.server.close).toHaveBeenCalled();
+  } finally {
+    h.dispose();
+  }
+});
+
+it('prices Luna tokens in main chat using the billing mode from its App Server', async () => {
+  const h = codexHarness('codex-api');
   const stats = jest.fn();
   h.adapter.setResultStatsCallback(stats);
-  h.server.readBillingMode = jest.fn().mockResolvedValue('api-key');
   h.server.setModel('gpt-6-luna');
   h.scriptTurn(TURN, 'hello');
   try {
     await h.start();
-    expect(h.server.readBillingMode).toHaveBeenCalledTimes(1);
+    expect(h.server.readBillingMode).toHaveBeenCalledTimes(2);
     // 12 input tokens and 3 output tokens at Luna's rates, rounded to microdollars.
     const expected = 0.000003;
     expect(stats).toHaveBeenCalledWith(expect.objectContaining({

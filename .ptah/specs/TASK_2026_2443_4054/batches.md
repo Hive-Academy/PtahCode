@@ -1594,7 +1594,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:222,223,224,225,226,228,230,234
 
-## Batch C4a: C-RUN — PENDING
+## Batch C4a: C-RUN — COMPLETE
 
 - Goal: Admission by exact id: ChatGPT for `openai-codex`; API activation or E for `codex-api`.
 - Shape: logic
@@ -1620,11 +1620,13 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Codex | Phase review: code-logic
 - Brief: `brief-C4a.md` | Required Skills: none
 
-### Task C4a.1 — PENDING
+### Task C4a.1 — COMPLETE
+
+- Lane: codex 6a0c9fdf; report: `report-C4a.md`. Coordinator fixes: D-74.
 
 - Plan reference: implementation-plan.md:244,245
 
-## Batch C4b: C-RUN — PENDING
+## Batch C4b: C-RUN — COMPLETE
 
 - Goal: Chat host guards the context before open, resume and each turn.
 - Shape: logic
@@ -1647,7 +1649,9 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Codex | Phase review: code-logic
 - Brief: `brief-C4b.md` | Required Skills: none
 
-### Task C4b.1 — PENDING
+### Task C4b.1 — COMPLETE
+
+- Lane: codex 85766e40; report: `report-C4b.md`. Coordinator fixes: D-74.
 
 - Plan reference: implementation-plan.md:245
 
@@ -1680,7 +1684,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:246
 
-## Batch C4d: C-RUN — PENDING
+## Batch C4d: C-RUN — COMPLETE
 
 - Goal: Lane adapter and background runner carry the confirmed id.
 - Shape: logic
@@ -1704,7 +1708,9 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Codex | Phase review: code-logic
 - Brief: `brief-C4d.md` | Required Skills: none
 
-### Task C4d.1 — PENDING
+### Task C4d.1 — COMPLETE
+
+- Lane: codex 506df50b + follow-up 1be23016; report: `report-C4d.md`. Coordinator fixes: D-74.
 
 - Plan reference: implementation-plan.md:245,246
 

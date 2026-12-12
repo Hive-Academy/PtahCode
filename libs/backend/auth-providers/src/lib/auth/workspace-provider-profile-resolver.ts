@@ -46,6 +46,8 @@ import {
   type RuntimeHostCapabilities,
   type RuntimeConsumer,
   type CodexProfileSeed,
+  type CodexConnectionId,
+  isCodexConnectionId,
   type ProviderSessionSeed,
   sessionRuntimeIdentityMismatch,
   type AnthropicProvider,
@@ -309,8 +311,20 @@ export class WorkspaceProviderProfileResolver {
         'This session requires a host with native Codex support.',
       );
     }
-    const startNative = !existingIdentity && this.shouldStartNativeCodex(input);
-    if (resumeNative || startNative) {
+    // Resume uses the persisted connection even if the workspace has changed.
+    const servingProviderId = existingIdentity
+      ? existingIdentity.providerId
+      : this.activeProviderResolver.resolveActiveAuthForPath(workspacePath)
+          .providerId;
+    if (resumeNative && !isCodexConnectionId(servingProviderId)) {
+      throw new AuthRequiredError(
+        'Cannot resume native Codex session: providerId changed.',
+      );
+    }
+    if (isCodexConnectionId(servingProviderId)) {
+      if (!resumeNative && (existingIdentity || !this.hasNativeCodexCapability(input))) {
+        this.rejectLegacyCodexProfile(servingProviderId);
+      }
       const home = this.codexHome.path;
       let normalizedHome: string;
       let storedHome: string | undefined;
@@ -354,7 +368,7 @@ export class WorkspaceProviderProfileResolver {
           },
           {
             ...existingIdentity,
-            providerId: 'openai-codex',
+            providerId: servingProviderId,
             workspaceId,
             codex: { normalizedHome },
           },
@@ -371,7 +385,7 @@ export class WorkspaceProviderProfileResolver {
         runtime: 'codex-app-server',
         ...(modelSubstitution ? { modelSubstitution } : {}),
         seed: {
-          providerId: 'openai-codex',
+          providerId: servingProviderId,
           consumer: input.consumer,
           workspacePath,
           home,
@@ -381,12 +395,7 @@ export class WorkspaceProviderProfileResolver {
         },
       };
     }
-    const providerSession = providerSessionTargetOf(
-      input,
-      () =>
-        this.activeProviderResolver.resolveActiveAuthForPath(workspacePath)
-          .providerId,
-    );
+    const providerSession = providerSessionTargetOf(input, () => servingProviderId);
     if (providerSession) {
       const execution = resolveProviderSessionExecution(
         input,
@@ -410,13 +419,6 @@ export class WorkspaceProviderProfileResolver {
     }
     // A stored Claude SDK session can resume with either direct Claude
     // connection. Other stored providers must still match exactly.
-    const servingProviderId = existingIdentity
-      ? existingIdentity.providerId
-      : this.activeProviderResolver.resolveActiveAuthForPath(workspacePath)
-          .providerId;
-    if (servingProviderId === 'openai-codex') {
-      this.rejectLegacyCodexProfile();
-    }
     if (existingIdentity) {
       const active = await this.resolveAuthForPath(workspacePath);
       if (!sameStoredProvider(existingIdentity.providerId, active.providerId)) {
@@ -441,14 +443,6 @@ export class WorkspaceProviderProfileResolver {
       model,
       providerProfile,
     };
-  }
-
-  private shouldStartNativeCodex(input: ExecutionProfileRequest): boolean {
-    return (
-      this.hasNativeCodexCapability(input) &&
-      this.activeProviderResolver.resolveActiveAuthForPath(input.workspacePath)
-        .providerId === 'openai-codex'
-    );
   }
 
   private hasNativeCodexCapability(input: ExecutionProfileRequest): boolean {
@@ -639,7 +633,7 @@ export class WorkspaceProviderProfileResolver {
     concreteModel: string,
   ): Promise<SetupProfileBuildResult> {
     if (
-      providerId === 'openai-codex' ||
+      isCodexConnectionId(providerId) ||
       isProviderSessionProviderId(providerId)
     ) {
       return { ok: false, kind: 'invalid', cause: 'provider-unsupported' };
@@ -906,7 +900,7 @@ export class WorkspaceProviderProfileResolver {
   ): Promise<ProviderProfile | undefined> {
     // This also protects callers that bypass resolveExecutionProfile, including
     // hosts whose AGENT_ADAPTER alias points directly at SdkAgentAdapter.
-    if (providerId === 'openai-codex') this.rejectLegacyCodexProfile();
+    if (isCodexConnectionId(providerId)) this.rejectLegacyCodexProfile(providerId);
     if (isProviderSessionProviderId(providerId)) {
       throw providerSessionNativeRuntimeRequired(providerId);
     }
@@ -960,9 +954,10 @@ export class WorkspaceProviderProfileResolver {
     }
   }
 
-  private rejectLegacyCodexProfile(): never {
+  private rejectLegacyCodexProfile(providerId: CodexConnectionId): never {
     throw codexNativeRuntimeRequired(
       'Use the Ptah desktop app (Electron) with native Codex enabled.',
+      providerId,
     );
   }
 

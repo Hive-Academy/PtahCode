@@ -1,15 +1,23 @@
 import 'reflect-metadata';
 import { container } from 'tsyringe';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { BackgroundRunOwner, type BackgroundRunRequest, type BackgroundRunTarget } from '@ptah-extension/agent-sdk';
+import { CodexBackgroundRunner } from '@ptah-extension/cli-agent-runtime';
 import { AUTH_PROVIDERS_TOKENS, CodexHomeAuthService } from '@ptah-extension/auth-providers';
 import {
   CODEX_RUNTIME_TOKENS,
   CodexActiveSkillCatalog,
+  CodexRuntime,
+  type CodexContext,
   CodexSelectionSnapshot,
 } from '@ptah-extension/codex-runtime';
 import { CHAT_TOKENS } from '@ptah-extension/rpc-handlers';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import { SessionId } from '@ptah-extension/shared';
 import {
+  createElectronCodexBackgroundPorts,
   createElectronCodexDriverGate,
   createElectronCodexHomeAuth,
   createElectronCodexRouting,
@@ -35,6 +43,123 @@ function snapshot(installedVersion: string) {
         : 'codex-cli 0.165.0',
   });
 }
+
+describe('Electron Codex background admission', () => {
+  const selection = {
+    selected: { path: '/fake/codex', version: 'test', source: 'bundled', reason: 'test' },
+  } as const;
+
+  function fixture(type: string, allowed = true) {
+    const probe = jest.fn().mockResolvedValue({
+      status: 'signed-in', account: { type }, source: 'provider-cli', checkedAt: 1,
+    });
+    const admit = jest.fn().mockResolvedValue(allowed);
+    const requirePayer = jest.fn().mockResolvedValue(undefined);
+    const ports = createElectronCodexBackgroundPorts(
+      { probe }, { admit, requirePayer },
+      { spawnProcess: jest.fn(() => { throw new Error('Unexpected spawn'); }) },
+      { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+    );
+    return { ports, probe, admit, requirePayer };
+  }
+
+  it.each([
+    ['openai-codex', 'chatgpt', true, 'signed-in'],
+    ['codex-api', 'apiKey', true, 'signed-in'],
+    ['openai-codex', 'apiKey', true, 'signed-out'],
+    ['codex-api', 'chatgpt', true, 'signed-out'],
+    ['codex-api', 'unknown', true, 'signed-out'],
+    ['openai-codex', 'chatgpt', false, 'signed-out'],
+    ['codex-api', 'apiKey', false, 'signed-out'],
+  ] as const)('checks %s against %s with admission %s', async (providerId, type, allowed, status) => {
+    const { ports, probe, admit } = fixture(type, allowed);
+    const codexHome = 'test-home';
+    const signal = new AbortController().signal;
+    await expect(ports.readAccount({ codexHome, providerId, selection, signal })).resolves.toEqual({ status });
+    expect(probe).toHaveBeenCalledWith(codexHome, { executable: selection.selected, refresh: true });
+    if (status === 'signed-in' || !allowed) expect(admit).toHaveBeenCalledWith(codexHome, providerId);
+    else expect(admit).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('forwards the exit promise and checks for displacement during admission (%s)', async (displaced) => {
+    const cwd = await mkdtemp(join(tmpdir(), 'codex-scope-'));
+    const { ports, requirePayer } = fixture('apiKey');
+    const target: BackgroundRunTarget = {
+      providerId: 'codex-api', model: 'test', runtime: 'codex-app-server',
+      scope: 'mainAgent', modelSource: 'pinned', authSource: 'pinned',
+    };
+    const signal = new AbortController().signal;
+    const request = {
+      providerId: target.providerId, model: target.model, scope: target.scope, role: 'enhancement',
+      cwd, workspaceRoot: cwd, prompt: 'test', toolPolicy: 'none', ptahMcp: 'off', signal,
+      maxTurns: 1, maxCorrections: 0, maxToolEvents: 10, timeoutMs: 5000,
+    } as BackgroundRunRequest;
+    const owner = new BackgroundRunOwner(request, signal);
+    owner.setTarget(target);
+    const identity = {
+      contextId: owner.jobId, normalizedHome: cwd, processGeneration: 1,
+      providerId: target.providerId, threadId: 'root', workspaceId: cwd, profileFingerprint: 'fixture',
+    };
+    if (displaced) requirePayer.mockImplementationOnce(async () => { identity.processGeneration++; });
+    const exited = Promise.resolve();
+    const live = {
+      identity, exited, readBillingMode: async () => 'api-key',
+      reportedSettings: () => ({ model: 'test', effort: null }),
+      listModels: async () => [{ model: 'test' }],
+      startTurn: jest.fn(async () => ({ threadId: 'root', turnId: 'turn', revision: 0 })),
+      async *events() {
+        yield { ...identity, turnId: 'turn', type: 'textFinal', itemId: 'answer', text: 'Done' };
+        yield { ...identity, turnId: 'turn', type: 'terminal', status: 'completed' };
+      },
+      close: jest.fn(async () => undefined),
+    };
+    const open = jest.spyOn(CodexRuntime.prototype, 'open').mockResolvedValue(live as unknown as CodexContext);
+    let receipt: unknown;
+    const runner = new CodexBackgroundRunner({
+      ...ports,
+      resolveExecutable: async () => selection,
+      capturePaths: async () => ({
+        codexHome: cwd,
+        paths: {
+          platform: process.platform === 'win32' ? 'win32' : 'posix',
+          baseDirectory: cwd, entries: { [cwd]: { kind: 'directory', realpath: cwd } },
+        },
+      }),
+      attachmentFactory: { acquire: jest.fn() },
+      createScope: async (input) => {
+        const scope = await ports.createScope(input);
+        return {
+          ...scope,
+          runtime: {
+            async open(...args) {
+              const session = await scope.runtime.open(...args);
+              receipt = 'exited' in session && session.exited;
+              return session;
+            },
+          },
+        };
+      },
+    });
+    try {
+      const run = runner.run(request, target, owner);
+      if (displaced) {
+        await expect(run).rejects.toThrow();
+        expect(live.startTurn).not.toHaveBeenCalled();
+      } else {
+        await expect(run).resolves.toMatchObject({ text: 'Done' });
+        expect(live.startTurn).toHaveBeenCalledTimes(1);
+      }
+      expect(receipt).toBeInstanceOf(Promise);
+      expect(receipt).toBe(exited);
+      expect(requirePayer).toHaveBeenCalledWith({ providerId: target.providerId, normalizedHome: cwd }, 'api-key');
+    } finally {
+      open.mockRestore();
+      await owner.settle();
+      await rm(cwd, { recursive: true, force: true });
+    }
+    expect(live.close).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('Electron Codex runtime composition', () => {
   it('rejects late billing evidence and fences both routes during a home transition', async () => {

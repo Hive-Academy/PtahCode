@@ -58,3 +58,16 @@ npx eslint apps/ptah-electron/src/di/codex-lane-composition.ts apps/ptah-electro
 
 - C4d (C-W6) changes `readAccount` in `apps/ptah-electron/src/di/codex-runtime-composition.ts` to take
   `providerId` and call `billingAuth.admit(codexHome, providerId)`. Build on that state; do not revert it.
+
+## Coordinator note (C4d, D-74)
+
+- C4d forwards `live.exited` in the Electron background `createScope().runtime.open` wrapper (C2b had
+  dropped it, so every background run failed as unreachable). Keep that forwarding.
+- Host integration owned here: supply the confirmed lane identity (selected connection id, never the
+  family label), a fresh account probe, and `billingAuth.admit(codexHome, providerId)` immediately before
+  each lane dispatch. A refused admission fails the lane; no fallback between the two Codex ids (D-12).
+- From C4a (D-74): (a) before `runtime.open`, the Electron chat host must admit the selected home and
+  connection id (`billingAuth.admit(codexHome, providerId)`); C4a makes `resolveBilling` fail closed on
+  open and submit, but the pre-open check is host work. (b) The Electron history read in
+  `codex-runtime-composition.ts` (about :654) accepts only `execution.providerId === 'openai-codex'`;
+  accept both Codex ids with `isCodexConnectionId`, keep the identity, session id and home checks.

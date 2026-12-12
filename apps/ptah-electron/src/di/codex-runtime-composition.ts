@@ -78,7 +78,7 @@ import {
   type CodexThreadIdentity,
   type CodexRuntimeRegistrationPorts,
 } from '@ptah-extension/codex-runtime';
-import { CodexBackgroundRunner } from '@ptah-extension/cli-agent-runtime';
+import { CodexBackgroundRunner, type CodexBackgroundRunnerPorts } from '@ptah-extension/cli-agent-runtime';
 import { electronCodexAccountHome } from './codex-account-probe-composition';
 import { createElectronBackgroundMcpAttachmentFactory } from './background-mcp-attachment-factory';
 
@@ -1102,16 +1102,30 @@ function createElectronCodexBackgroundRunner(context: BindingContext) {
         },
       };
     },
-    readAccount: async ({ codexHome, selection, signal }) => {
+    ...createElectronCodexBackgroundPorts(accountProbe, billingAuth, spawner, runtimeLogger),
+  });
+  return { runner, closeProbe: () => accountProbe.close() };
+}
+
+export function createElectronCodexBackgroundPorts(
+  accountProbe: Pick<CodexAccountProbe, 'probe'>,
+  billingAuth: Pick<ReturnType<typeof createElectronCodexHomeAuth>, 'admit' | 'requirePayer'>,
+  spawner: IProcessSpawner,
+  runtimeLogger: ConstructorParameters<typeof CodexRuntime>[0]['logger'],
+): Pick<CodexBackgroundRunnerPorts, 'readAccount' | 'createScope'> {
+  return {
+    readAccount: async ({ codexHome, providerId, selection, signal }) => {
       signal.throwIfAborted();
       const result = await accountProbe.probe(codexHome, {
         executable: selection.selected, refresh: true,
       });
       signal.throwIfAborted();
-      // The background runner currently admits only openai-codex.
-      if (result.status === 'signed-in' && (result.account?.type !== 'chatgpt' ||
-          !await billingAuth.admit(codexHome, 'openai-codex')))
-        return { status: 'signed-out' };
+      if (result.status === 'signed-in') {
+        const expected = providerId === 'codex-api' ? 'apiKey' : 'chatgpt';
+        if (result.account?.type !== expected || !await billingAuth.admit(codexHome, providerId))
+          return { status: 'signed-out' };
+        signal.throwIfAborted();
+      }
       return { status: result.status };
     },
     createScope: ({ approvalSink, signal }) => {
@@ -1155,8 +1169,10 @@ function createElectronCodexBackgroundRunner(context: BindingContext) {
         runtime: {
           async open(...args) {
             const live = await runtime.open(...args);
+            const { providerId, normalizedHome, processGeneration } = live.identity;
             return {
-              identity: live.identity,
+              get identity() { return live.identity; },
+              ...('exited' in live && { exited: live.exited }),
               reportedSettings: live.reportedSettings?.bind(live),
               listModels: () => live.listModels(),
               events: (abort) => live.events(abort),
@@ -1164,8 +1180,12 @@ function createElectronCodexBackgroundRunner(context: BindingContext) {
               async startTurn(turn) {
                 signal.throwIfAborted();
                 const mode = await live.readBillingMode?.() ?? 'unknown';
-                await billingAuth.requirePayer(live.identity, mode);
+                await billingAuth.requirePayer({ providerId, normalizedHome }, mode);
                 signal.throwIfAborted();
+                const current = live.identity;
+                if (current.providerId !== providerId || current.normalizedHome !== normalizedHome ||
+                    current.processGeneration !== processGeneration)
+                  throw new Error('Codex account unavailable for the selected connection.');
                 return live.startTurn(turn);
               },
             };
@@ -1176,8 +1196,7 @@ function createElectronCodexBackgroundRunner(context: BindingContext) {
         dispose: () => (closing ??= runtime.close().finally(seal)),
       };
     },
-  });
-  return { runner, closeProbe: () => accountProbe.close() };
+  };
 }
 
 /**
