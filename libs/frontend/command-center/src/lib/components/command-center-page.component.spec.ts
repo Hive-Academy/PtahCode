@@ -49,6 +49,9 @@ class SceneStubComponent {
     overflowChip: null,
   });
   public readonly projection = input.required<ProjectionResult>();
+  public readonly plateHoverId = input<string | null>(null);
+  public readonly focusedId = input<string | null>(null);
+  public readonly pinnedId = input<string | null>(null);
   public readonly selectedId = input<string | null>(null);
   public readonly theme = input('dark');
   public readonly voiceState = input('idle');
@@ -1261,6 +1264,28 @@ describe('CommandCenterPageComponent', () => {
     }
   });
 
+  it('wires plate hover, focus and pin to the scene and clears the pin on neighbour selection', () => {
+    const fixture = TestBed.createComponent(CommandCenterPageComponent);
+    fixture.detectChanges();
+    const scene = fixture.debugElement.query(By.directive(SceneStubComponent))
+      .componentInstance as SceneStubComponent;
+    const overlay = fixture.debugElement.query(By.directive(CommandOverlayComponent))
+      .componentInstance as CommandOverlayComponent;
+    overlay.plateHover.emit('child:one');
+    overlay.plateFocus.emit('root:session');
+    overlay.pin('root:session');
+    fixture.detectChanges();
+    expect(scene.plateHoverId()).toBe('child:one');
+    expect(scene.focusedId()).toBe('root:session');
+    expect(scene.pinnedId()).toBe('root:session');
+    scene.selection.emit('child:one');
+    expect(overlay.pinnedNodeId()).toBeNull();
+    fixture.detectChanges();
+    expect(scene.pinnedId()).toBeNull();
+    expect(scene.selectedId()).toBe('child:one');
+    fixture.destroy();
+  });
+
   it('selects a pinned node and unpins when a work list row is selected', () => {
     const fixture = TestBed.createComponent(CommandCenterPageComponent);
     fixture.detectChanges();
@@ -2193,6 +2218,15 @@ describe('CommandCenterPageComponent new Electron session', () => {
       addEventListener: jest.fn(),
       removeEventListener: jest.fn(),
     });
+    // jsdom has no layout. Give the scene enough space for the reserved root.
+    const stageWidth = jest.spyOn(Element.prototype, 'clientWidth', 'get')
+      .mockImplementation(function (this: Element) {
+        return this.matches('[aria-label="Command Center scene"]') ? 900 : 0;
+      });
+    const stageHeight = jest.spyOn(Element.prototype, 'clientHeight', 'get')
+      .mockImplementation(function (this: Element) {
+        return this.matches('[aria-label="Command Center scene"]') ? 560 : 0;
+      });
     const context = Object.assign({} as CanvasRenderingContext2D, {
       setTransform: jest.fn(),
       clearRect: jest.fn(),
@@ -2243,6 +2277,8 @@ describe('CommandCenterPageComponent new Electron session', () => {
     } finally {
       electron.mockRestore();
       window.matchMedia = originalMatchMedia;
+      stageWidth.mockRestore();
+      stageHeight.mockRestore();
       getContext.mockRestore();
       snapshot.mockRestore();
       createSprite.mockRestore();

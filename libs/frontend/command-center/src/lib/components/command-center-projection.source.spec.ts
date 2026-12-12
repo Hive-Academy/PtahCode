@@ -482,4 +482,85 @@ describe('CommandCenterProjectionSource', () => {
       },
     ]);
   });
+
+  describe('stored session provider fallback', () => {
+    function nodesFor(
+      childTab: Partial<TabState> | null,
+      storedProviderId: string | undefined,
+    ) {
+      const rootTab = Object.assign({} as TabState, {
+        id: 'root-tab',
+        claudeSessionId: 'root',
+        status: 'running',
+      });
+      const tabs = Object.assign(Object.create(null) as TabManagerService, {
+        tabs: signal(
+          childTab
+            ? [
+                rootTab,
+                Object.assign({} as TabState, {
+                  id: 'child-tab',
+                  claudeSessionId: 'child',
+                  agentOrigin: { parentTabId: 'root-tab' },
+                  status: 'running',
+                  ...childTab,
+                }),
+              ]
+            : [rootTab],
+        ),
+        activeWorkspacePath: '/workspace',
+      });
+      const chat = Object.assign(Object.create(null) as ChatStore, {
+        questionRequests: signal([]),
+        sessions: signal([
+          {
+            id: 'child',
+            providerId: storedProviderId,
+            organization: { parentSessionId: 'root' },
+          },
+        ]),
+      });
+      const monitor = Object.assign(Object.create(null) as AgentMonitorStore, {
+        agents: signal([]),
+        subagents: signal(new Map()),
+      });
+      TestBed.configureTestingModule({
+        providers: [
+          CommandCenterProjectionSource,
+          { provide: TabManagerService, useValue: tabs },
+          { provide: ChatStore, useValue: chat },
+          { provide: AgentMonitorStore, useValue: monitor },
+        ],
+      });
+      const input = TestBed.inject(CommandCenterProjectionSource).input(
+        { tabId: 'root-tab', sessionId: 'root' },
+        2,
+      );
+      return projectOwnedWork(input).nodes.find(
+        (node) => node.id === 'child:child',
+      );
+    }
+
+    it('uses the stored provider for a child that has no tab', () => {
+      expect(nodesFor(null, 'codex-cli')?.providerId).toBe('codex-cli');
+    });
+
+    it('uses the stored provider when the child tab has no provider', () => {
+      expect(nodesFor({}, 'codex-cli')?.providerId).toBe('codex-cli');
+    });
+
+    it('keeps a known tab provider ahead of the stored provider', () => {
+      expect(
+        nodesFor({ providerId: 'openrouter' }, 'codex-cli')?.providerId,
+      ).toBe('openrouter');
+    });
+
+    it('stays unknown when no tab and no stored session has a provider', () => {
+      expect(nodesFor(null, undefined)?.providerId).toBeNull();
+    });
+
+    it('ignores a stored provider that has no brand mark', () => {
+      expect(nodesFor({}, 'not-a-provider')?.providerId).toBeNull();
+    });
+  });
 });

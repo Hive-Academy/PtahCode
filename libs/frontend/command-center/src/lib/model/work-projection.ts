@@ -67,6 +67,7 @@ export interface ProjectionInput {
   readonly persistedChildren: readonly {
     readonly sessionId: string;
     readonly parentSessionId: string;
+    readonly providerId?: string;
     readonly state?: CommandWorkState;
     readonly outcome?: SessionChildOutcomeKind;
     readonly updatedAt?: number;
@@ -162,7 +163,7 @@ export function projectOwnedWork(input: ProjectionInput): ProjectionResult {
         parent: child.parentSessionId,
         state: childWorkState(child.state, child.outcome),
         name: undefined,
-        providerId: undefined,
+        providerId: child.providerId,
         updatedAt: child.updatedAt,
       })),
   ];
