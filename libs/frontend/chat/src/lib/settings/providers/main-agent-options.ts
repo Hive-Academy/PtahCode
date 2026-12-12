@@ -1,4 +1,6 @@
+import { credentialLabels, ProvidersConnectionSetupService } from '@ptah-extension/core';
 import type {
+  ProvidersEffectiveRoute,
   ProvidersConnection,
   ProvidersSettingsStateService,
   ProviderAccountChoice,
@@ -62,7 +64,12 @@ export interface AccountIntent {
   readonly profileRevision: number | null;
 }
 
-/** Only the active provider and configured, usable connections can become the main agent. */
+/** A blocked native driver can outlive its connection row. Keep it visible for recovery. */
+export function mainAgentDriverId(route: ProvidersEffectiveRoute | null): string {
+  const id = route?.driverProviderId;
+  return id && (route.route !== 'unresolved' || credentialLabels(id)) ? id : '';
+}
+
 export function mainAgentProviderOptions(
   connections: readonly ProvidersConnection[],
   providers: readonly { readonly id: string; readonly status: string }[],
@@ -71,25 +78,39 @@ export function mainAgentProviderOptions(
   const statuses = new Map(
     providers.map((provider) => [provider.id, provider.status]),
   );
-  return connections
-    .filter(
-      (entry) =>
-        entry.id === driverId ||
-        (entry.configured && ACTIVATABLE.has(statuses.get(entry.id) ?? '')),
-    )
-    .map((entry) => {
-      const status = statuses.get(entry.id);
-      const modality = codexSignInLabels(entry.id, entry.signInMode)?.label ??
-        MODALITY[entry.authMode] ?? entry.authMode;
-      const installation =
-        entry.authMode === 'cli' && status === 'not-installed'
-          ? ' \u00b7 Not installed'
-          : '';
-      return {
-        id: entry.id,
-        label: `${entry.name} \u00b7 ${modality}${installation}`,
-        name: entry.name,
-        uncheckable: status === 'unknown' || status === 'skipped',
-      };
+  const options = connections.flatMap((entry) => {
+    const status = statuses.get(entry.id);
+    const eligible = entry.id === 'gemini-api'
+      ? ProvidersConnectionSetupService.canActivateGeminiApi(entry, status)
+      : entry.configured && !entry.tokenStale && ACTIVATABLE.has(status ?? '');
+    if (!eligible && entry.id !== driverId) return [];
+
+    const labels = credentialLabels(entry.id);
+    const modality = codexSignInLabels(entry.id, entry.signInMode)?.label ??
+      MODALITY[entry.authMode] ?? entry.authMode;
+    const label = labels?.pickerOption ?? `${entry.name} · ${modality}`;
+    const caveat = status === 'not-installed' && (labels || entry.authMode === 'cli')
+      ? ' · Not installed'
+      : labels && !eligible ? ' · Needs attention' : '';
+    return [{
+      id: entry.id,
+      label: label + caveat,
+      name: labels?.name ?? entry.name,
+      eligible,
+      deferred: entry.id === 'gemini-api' && status === 'authentication-deferred',
+      uncheckable: status === 'unknown' || status === 'skipped',
+    }];
+  });
+  const current = credentialLabels(driverId);
+  if (current && !options.some(({ id }) => id === driverId)) {
+    options.unshift({
+      id: driverId,
+      name: current.name,
+      label: `${current.pickerOption} · Needs attention`,
+      eligible: false,
+      deferred: false,
+      uncheckable: false,
     });
+  }
+  return options;
 }

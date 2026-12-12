@@ -1,10 +1,10 @@
 import {
   ChangeDetectionStrategy, Component, computed, inject, input, output,
 } from '@angular/core';
-import { CheckCircle, LucideAngularModule } from 'lucide-angular';
+import { AlertTriangle, CheckCircle, LucideAngularModule } from 'lucide-angular';
 import { AppStateManager, injectWallClock } from '@ptah-extension/core';
 import type { ConnectionCheckFailureReason, ConnectionCheckRecord } from '@ptah-extension/shared';
-import type { ProviderConnectionCardStatus } from '../provider-connection-card.state';
+import type { NativeCardState, ProviderConnectionCardStatus } from '../provider-connection-card.state';
 import type { UsedBy } from '../connection-usage';
 import type { ConnectionKind } from './connection-kind';
 import { PtahBadgeDirective, PtahButtonDirective } from '@ptah-extension/ui';
@@ -146,7 +146,9 @@ export function usedByBadge(entry: UsedBy): string {
 /**
  * Drawer tab "Overview & Used By" (design-spec §2.3, prototype drawer Tab 1): status with Check
  * connection, authentication details, and where this connection is used. Status colour is carried by
- * the dot and badge surfaces only; the text stays `text-base-content` (deviation 6).
+ * the dot and badge surfaces only; the text stays `text-base-content` (deviation 6). A native API connection
+ * binds `nativeState` (design §6), the object its card binds: status, credential and last check come from it,
+ * never from the generic rules or the stored key's hint row.
  */
 @Component({
   selector: 'ptah-connection-overview-tab',
@@ -164,8 +166,12 @@ export function usedByBadge(entry: UsedBy): string {
               <span class="skeleton mt-1 block h-4 w-40" data-testid="connection-status-skeleton"></span>
             } @else {
               <span class="mt-0.5 flex items-center gap-1.5 font-medium text-base-content" data-testid="connection-status">
-                <span [class]="dotClass()" aria-hidden="true"></span>
-                {{ statusView().label }}
+                @if (showWarningIcon()) {
+                  <lucide-angular [img]="WarningIcon" class="h-3.5 w-3.5 shrink-0 text-state-need" aria-hidden="true" />
+                } @else {
+                  <span [class]="dotClass()" aria-hidden="true"></span>
+                }
+                {{ statusLabel() }}
               </span>
               @if (checkDetail(); as detail) {
                 <span class="mt-0.5 block text-xs text-base-content-muted" [attr.title]="checkedAtTitle()"
@@ -174,9 +180,10 @@ export function usedByBadge(entry: UsedBy): string {
             }
           </div>
           <button type="button" ptahButton class="shrink-0" (click)="checkConnectionRequested.emit()"
-            [busy]="loading() || checking() || saving()" data-testid="connection-check">
+            [busy]="loading() || checking() || saving()" [disabled]="nativeState()?.state === 'disabled'"
+            data-testid="connection-check">
             <lucide-angular [img]="CheckIcon" class="h-3.5 w-3.5" aria-hidden="true" />
-            {{ checking() ? 'Checking…' : status() === 'check-failed' ? 'Retry check' : 'Check connection' }}
+            {{ checkLabel() }}
           </button>
         </div>
       </div>
@@ -186,18 +193,44 @@ export function usedByBadge(entry: UsedBy): string {
           <dt class="shrink-0 text-base-content-muted">Authentication mode</dt>
           <dd class="text-right font-medium text-base-content" data-testid="connection-auth-mode">{{ authModeLabel() }}</dd>
         </div>
-        <div class="flex items-center justify-between gap-3">
-          <dt class="shrink-0 text-base-content-muted">Credential storage</dt>
-          <dd class="text-right text-base-content" data-testid="connection-credential-storage">
-            <!-- The masked hint is display only: not selectable, never offered to a copy action. -->
-            @if (keyHint(); as hint) {
-              <span class="select-none font-mono" data-testid="connection-key-hint">{{ hint }}</span> (stored on this machine)
-            } @else {
-              {{ credentialLabel() }}
-            }
-          </dd>
-        </div>
+        @if (nativeState(); as native) {
+          <div class="flex items-center justify-between gap-3">
+            <dt class="shrink-0 text-base-content-muted">Credential</dt>
+            <dd class="select-none text-right text-base-content" data-testid="connection-credential">{{ native.credential }}</dd>
+          </div>
+          <div class="flex items-center justify-between gap-3">
+            <dt class="shrink-0 text-base-content-muted">Last check</dt>
+            <dd class="text-right text-base-content" data-testid="connection-native-last-check">{{ native.lastCheck }}</dd>
+          </div>
+        } @else {
+          <div class="flex items-center justify-between gap-3">
+            <dt class="shrink-0 text-base-content-muted">Credential storage</dt>
+            <dd class="text-right text-base-content" data-testid="connection-credential-storage">
+              <!-- The masked hint is display only: not selectable, never offered to a copy action. -->
+              @if (keyHint(); as hint) {
+                <span class="select-none font-mono" data-testid="connection-key-hint">{{ hint }}</span> (stored on this machine)
+              } @else {
+                {{ credentialLabel() }}
+              }
+            </dd>
+          </div>
+        }
       </dl>
+
+      @if (billingLine() || siblingLink()) {
+        <div class="space-y-1 text-xs">
+          @if (billingLine(); as billing) {
+            <p class="text-base-content" data-testid="connection-billing">{{ billing }}</p>
+          }
+          @if (siblingLink(); as sibling) {
+            <button type="button" ptahButton variant="link" size="xs" noPadding
+              [attr.aria-label]="'Open ' + sibling.label + ' connection'"
+              (click)="openSiblingRequested.emit(sibling.id)" data-testid="connection-open-sibling">
+              Open {{ sibling.label }}
+            </button>
+          }
+        </div>
+      }
 
       <section class="space-y-2" aria-labelledby="connection-used-by-heading">
         <div class="flex items-center justify-between gap-3">
@@ -250,6 +283,15 @@ export function usedByBadge(entry: UsedBy): string {
 export class OverviewTabComponent {
   private readonly appState = inject(AppStateManager);
   protected readonly CheckIcon = CheckCircle;
+  protected readonly WarningIcon = AlertTriangle;
+  /** The resolved view of a native API connection; `null` for every other connection. */
+  readonly nativeState = input<NativeCardState | null>(null);
+  /** Who bills a native API connection (design §7); fixed copy. */
+  readonly billingLine = input<string | null>(null);
+  /** The CLI connection of the same pair. */
+  readonly siblingLink = input<{ readonly id: string; readonly label: string } | null>(null);
+  /** Open the sibling connection. No assignment or account change. */
+  readonly openSiblingRequested = output<string>();
   readonly status = input<OverviewConnectionStatus>('not-checked');
   readonly positiveProbeEvidence = input<boolean | null>(null);
   readonly isActive = input(false);
@@ -276,6 +318,8 @@ export class OverviewTabComponent {
   /** A "Follows main agent →" link raised its deep link; the drawer closes. */
   readonly roleLinkOpened = output<void>();
 
+  /** A failed check request or route read ("check-failed") outranks the resolved native state. */
+  private readonly nativeLine = computed(() => (this.status() === 'check-failed' ? null : this.nativeState()));
   /** The record, when it describes the status line shown (`overviewCheckApplies`). */
   private readonly shownCheck = computed(() => {
     const check = this.lastCheck();
@@ -285,8 +329,17 @@ export class OverviewTabComponent {
   private readonly now = injectWallClock('coarse', () => this.shownCheck() !== null);
   protected readonly statusView = computed(() => overviewCheckedStatus(
     overviewStatus(this.status(), this.positiveProbeEvidence(), this.isActive(), this.kind()), this.status(), this.shownCheck()));
-  /** Under the status: a failed check's fixed reason, then when the check ran. */
+  protected readonly statusLabel = computed(() => this.nativeLine()?.statusText ?? this.statusView().label);
+  protected readonly showWarningIcon = computed(() => this.nativeLine()?.warningIcon ?? false);
+  protected readonly checkLabel = computed(() => {
+    if (this.checking()) return 'Checking…';
+    const action = this.nativeState()?.action?.id;
+    if (action === 'check-again') return 'Check again';
+    return action === 'retry' || this.status() === 'check-failed' ? 'Retry check' : 'Check connection';
+  });
+  /** Under the status: a failed check's fixed reason, then when the check ran. A native state has its own row. */
   protected readonly checkDetail = computed(() => {
+    if (this.nativeState()) return null;
     const check = this.shownCheck();
     if (!check) return null;
     const reason = check.status === 'verified' ? null
@@ -297,7 +350,8 @@ export class OverviewTabComponent {
     const at = Date.parse(this.shownCheck()?.checkedAt ?? '');
     return Number.isNaN(at) ? null : `Last checked ${new Date(at).toLocaleString()}`;
   });
-  protected readonly dotClass = computed(() => `h-2 w-2 shrink-0 rounded-full ${DOT[this.statusView().tone]}`);
+  protected readonly dotClass = computed(() =>
+    `h-2 w-2 shrink-0 rounded-full ${this.nativeLine()?.dot ?? DOT[this.statusView().tone]}`);
   protected readonly countLabel = computed(() => {
     const count = this.usedBy().length;
     return `${count} active ${count === 1 ? 'route' : 'routes'}`;

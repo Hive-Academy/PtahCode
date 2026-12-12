@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, effect, inject, input, untracked } from '@angular/core';
-import { ProvidersSettingsStateService, type ProvidersConnection } from '@ptah-extension/core';
+import { credentialLabels, ProvidersSettingsStateService, type ProvidersConnection } from '@ptah-extension/core';
 import { ProviderModelPickerComponent, type ProviderModelSelection, PtahButtonDirective } from '@ptah-extension/ui';
-import type { ProviderModelTier } from '@ptah-extension/shared';
+import { isNativeApiProviderId, toCatalogueProviderId, type ProviderModelTier } from '@ptah-extension/shared';
 import { SettingsSaveFeedbackService } from '../../feedback/settings-save-feedback.service';
 import { SettingsToastComponent } from '../../feedback/settings-toast.component';
 import { nativeModelsNote } from './connection-kind';
@@ -31,7 +31,9 @@ export function tiersApply(connection: Pick<ProvidersConnection, 'id' | 'authMod
  * (#34, with the tool-use summary #38 and the "Not listed? Enter a model ID" entry #35), saved on
  * selection through `SettingsSaveFeedbackService` with Undo (D2). Every `write`/`undo` is a
  * `ProvidersSettingsStateService.setMainAgentTier` call (Batch 17 review constraint): an empty model
- * clears the tier back to the provider default.
+ * clears the tier back to the provider default. An API connection that shares a model catalogue with its CLI
+ * sibling reads and writes the catalogue's tiers (`toCatalogueProviderId`); labels and the picker keep the
+ * connection's own identity.
  *
  * The page toast sits outside the drawer's focus trap, so the same toast (with Undo) also renders
  * inline here (`<ptah-settings-toast [inline]>`), where a keyboard user can reach it.
@@ -52,6 +54,9 @@ export function tiersApply(connection: Pick<ProvidersConnection, 'id' | 'authMod
           <span class="font-semibold text-base-content">Tier model mapping</span>
           <span class="text-xs text-base-content-muted">Saved on selection</span>
         </div>
+        @if (sharedModelsNote(); as note) {
+          <p class="text-xs text-base-content-muted" data-testid="models-shared-note">{{ note }}</p>
+        }
         @switch (tiers().status) {
           @case ('error') {
             <div role="alert" class="space-y-2 rounded border border-base-300 p-3 text-xs" data-testid="models-error">
@@ -110,6 +115,14 @@ export class ModelsTiersTabComponent {
   protected readonly busy = computed(() => this.feedback.saving() || this.state.reviewContext() === null);
   protected readonly contextUnavailable = computed(() => this.state.reviewContext() === null);
   private readonly connectionId = computed(() => this.connection().id);
+  /** F5.3: set for an API connection that takes its models from a CLI sibling's catalogue. */
+  protected readonly sharedModelsNote = computed(() => {
+    const id = this.connectionId();
+    if (!isNativeApiProviderId(id)) return null;
+    const catalogueId = toCatalogueProviderId(id);
+    const sibling = catalogueId === id ? null : credentialLabels(catalogueId)?.name;
+    return sibling ? `Same models as ${sibling}. Usage and limits are tracked separately.` : null;
+  });
 
   constructor() {
     // The main-agent tiers of THIS connection; `refreshTiers` blanks another provider's mapping first.
@@ -120,7 +133,7 @@ export class ModelsTiersTabComponent {
   }
 
   protected load(): void {
-    void this.state.refreshTiers({ providerId: this.connection().id, scope: 'mainAgent' });
+    void this.state.refreshTiers({ providerId: toCatalogueProviderId(this.connection().id), scope: 'mainAgent' });
   }
 
   protected current(tier: ProviderModelTier): string {
@@ -134,7 +147,7 @@ export class ModelsTiersTabComponent {
 
   /** Saves on selection; Undo writes the value the tier had before, through the same state method. */
   protected async save(row: TierRow, model: string): Promise<void> {
-    const providerId = this.connection().id;
+    const providerId = toCatalogueProviderId(this.connection().id);
     const previous = this.current(row.tier);
     const context = this.state.reviewContext();
     if (!context) return;

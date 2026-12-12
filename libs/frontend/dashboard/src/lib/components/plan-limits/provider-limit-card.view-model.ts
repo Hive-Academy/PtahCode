@@ -48,6 +48,11 @@ import type {
   PtahDescriptionItem,
 } from '@ptah-extension/ui';
 import { buildPlanTile } from '../provider-account-card/plan-tile-view.model';
+import {
+  accountId,
+  apiAccountTile,
+  apiConnection,
+} from '../provider-account-card/provider-account-grouping.model';
 import type {
   PlanTileActionView,
   PlanTileView,
@@ -368,18 +373,24 @@ function spendRow(
  * says so, a record with no requests says nothing was recorded yet.
  */
 function apiKeyUsageOnly(
-  spend: ApiLaneSpend,
+  spend: ApiLaneSpend | undefined,
   now: number,
   time: LocalTimeOptions,
+  connection: ReturnType<typeof apiConnection>,
 ): PlanLimitUsageOnlyVm {
-  if (spend.availability === 'unavailable')
+  const title = connection
+    ? 'No plan limits for API keys. Showing usage only.'
+    : `${API_KEY_TITLE}.`;
+  if (!spend || spend.availability === 'unavailable' || (connection && !spend.periods))
     return {
-      reason: `${API_KEY_TITLE}. Usage data unavailable: Ptah could not read its spend record.`,
+      reason: `${title} Usage data unavailable. Ptah could not read its spend record.`,
       cells: [],
       summary: 'API key · usage unavailable',
     };
   const cumulative = spend.cumulative;
-  const recorded = cumulative !== null && cumulative.pricedEvents + cumulative.unpricedEvents > 0;
+  const hasRequests = (period: LaneSpendPeriod) => period.pricedEvents + period.unpricedEvents > 0;
+  const recorded = (cumulative && hasRequests(cumulative)) ||
+    (spend.periods && Object.values(spend.periods).some(hasRequests));
   if (spend.periods === null || !recorded) {
     // The ledger has no "recording started" instant; a reset start is the
     // only honest anchor, otherwise "yet" (the footer shows when it was read).
@@ -387,7 +398,9 @@ function apiKeyUsageOnly(
       ? ` since ${formatLocalAbsolute(cumulative.startAt, now, time)}`
       : ' yet';
     return {
-      reason: `${API_KEY_TITLE}. No spend recorded${since}. Ptah records the requests of chats that use this API key.`,
+      reason: connection
+        ? `${title} No spend recorded${since}.`
+        : `${title} No spend recorded${since}. Ptah records the requests of chats that use this API key.`,
       cells: [],
       summary: 'API key · no spend recorded',
     };
@@ -397,8 +410,11 @@ function apiKeyUsageOnly(
   const rows = SPEND_PERIODS.map(([key, label]) => spendRow(key, label, periods[key], partial));
   const costText = (row: PlanLimitSpendRow) => `${row.lowerBound ? '≥ ' : ''}${row.cost}`;
   return {
-    reason: `${API_KEY_TITLE}. Spend Ptah recorded for this key, not your provider balance.`,
-    cells: [],
+    reason: connection ? title : `${title} Spend Ptah recorded for this key, not your provider balance.`,
+    cells: connection ? SPEND_PERIODS.map(([key, label]) => ({
+      key, label, value: requestCount(periods[key].pricedEvents + periods[key].unpricedEvents),
+      caption: null, muted: false,
+    })) : [],
     summary: `API key · Today ${costText(rows[0])} · 30 days ${costText(rows[2])}`,
     spendRows: rows,
     spendNote: rows.some((row) => row.lowerBound)
@@ -443,7 +459,7 @@ function ownerSourceBadge(
 ): LimitBadgeVm | null {
   const source = dominantWindowSource(windows);
   if (source !== null) return sourceBadge(source);
-  if (owner.apiKeyUsage) {
+  if (hasLegacyApiSpend(owner)) {
     return { id: 'estimated', text: 'Recorded by Ptah', tone: 'neutral', icon: 'info', title: "Spend Ptah recorded from this API key's chats on this machine, not the provider's balance." };
   }
   if (owner.localUsage) {
@@ -454,9 +470,15 @@ function ownerSourceBadge(
   return null;
 }
 
+// Native API owners take their own path. A CLI snapshot cannot borrow spend.
+function hasLegacyApiSpend(owner: PlanLimitOwnerSnapshot): boolean {
+  const id = owner.owner.providerId;
+  return id !== 'antigravity' && id !== 'antigravity-cli' && owner.apiKeyUsage !== undefined;
+}
+
 /** True when the owner has at least one plan window to show as bars. */
 export function hasLimitReading(owner: PlanLimitOwnerSnapshot): boolean {
-  return owner.windows.length > 0;
+  return !apiConnection(owner) && owner.windows.length > 0;
 }
 
 /**
@@ -465,12 +487,54 @@ export function hasLimitReading(owner: PlanLimitOwnerSnapshot): boolean {
  * none, is the card body.
  */
 export function isUsageOnlyOwner(owner: PlanLimitOwnerSnapshot): boolean {
+  if (apiConnection(owner)) return true;
   return (
     owner.windows.length === 0 &&
     (owner.status === 'no-usage-source' ||
       owner.localUsage !== undefined ||
-      owner.apiKeyUsage !== undefined)
+      hasLegacyApiSpend(owner))
   );
+}
+
+function apiSpendCard(
+  owner: PlanLimitOwnerSnapshot,
+  providerId: 'gemini-api' | 'codex-api',
+  { selected, now, time }: ProviderLimitCardContext,
+): ProviderLimitCard {
+  const tile = apiAccountTile(owner, providerId);
+  const spend = owner.apiKeyUsage;
+  const unavailable = !spend?.periods || spend.availability === 'unavailable';
+  const inactive = !selected && (owner.status === 'stale' || owner.staleSince !== undefined);
+  const notice = [
+    inactive ? 'Not active' : null,
+    providerId === 'codex-api' ? 'Codex home total, all keys. Not split by key.' : null,
+  ].filter(Boolean).join(' · ');
+  const vm: PlanLimitCardVm = {
+    id: tile.key,
+    providerId,
+    title: tile.titleName,
+    accountLine: null,
+    accountChip: null,
+    selected,
+    status: null,
+    sourceBadge: {
+      id: 'estimated', text: 'Recorded by Ptah', tone: 'neutral', icon: 'info',
+      title: 'API usage recorded by Ptah on this machine.',
+    },
+    pools: [],
+    usageOnly: apiKeyUsageOnly(spend, now, time, providerId),
+    notice: notice || null,
+    updatedText: formatUpdatedAgo(spend?.asOf ?? null, now),
+    updatedTitle: formatInstantTitle(spend?.asOf, time) ?? null,
+    details: [
+      { key: 'source', term: 'Source', value: 'Recorded by Ptah' },
+      // D-52: the ledger stores the cost at turn time, not the per-model rate.
+      { key: 'rates', term: 'Pricing', value: 'USD, from model rates per million tokens when each turn completed.' },
+    ],
+    action: unavailable ? { kind: 'retry', label: 'Retry', providerId } : tile.action,
+    wide: false,
+  };
+  return { vm, rank: 5, label: tile.label };
 }
 
 export function buildProviderLimitCard(
@@ -478,6 +542,8 @@ export function buildProviderLimitCard(
   ctx: ProviderLimitCardContext,
 ): ProviderLimitCard {
   const { now, time, selected } = ctx;
+  const api = apiConnection(owner);
+  if (api) return apiSpendCard(owner, api, ctx);
   const tile = buildPlanTile(owner, now, time);
   const { titleText, accountLine } = titleParts(owner);
   const providerId = owner.owner.providerId;
@@ -498,8 +564,8 @@ export function buildProviderLimitCard(
   // An API-key spend record is more specific than generic local usage.
   const usage = !isUsageOnlyOwner(owner)
     ? null
-    : owner.apiKeyUsage
-      ? apiKeyUsageOnly(owner.apiKeyUsage, now, time)
+    : hasLegacyApiSpend(owner)
+      ? apiKeyUsageOnly(owner.apiKeyUsage, now, time, null)
       : usageOnly(owner, titleText);
   // No current reading (not available, no source, no read time): the windows
   // are recorded evidence, so the headline says "Last known" and is neutral.
@@ -529,7 +595,7 @@ export function buildProviderLimitCard(
     newestObservedAt(windows) ??
     owner.readAt ??
     owner.localUsage?.observedAt ??
-    owner.apiKeyUsage?.asOf ??
+    (hasLegacyApiSpend(owner) ? owner.apiKeyUsage?.asOf : undefined) ??
     null;
   const unreadClaude = isUnreadClaudeOwner(owner);
   const rank: ProviderLimitCardRank =
@@ -543,10 +609,13 @@ export function buildProviderLimitCard(
             ? 2
             : 4;
   const vm: PlanLimitCardVm = {
-    id: tile.key,
+    id: accountId(owner),
     providerId,
     title: titleText,
-    accountLine,
+    accountLine: !selected && owner.status === 'stale' &&
+      (providerId === 'antigravity' || providerId === 'openai-codex')
+      ? [accountLine, 'Not active'].filter(Boolean).join(' · ')
+      : accountLine,
     accountChip: ownerKeySuffix(owner.owner.key) ? `#${ownerKeySuffix(owner.owner.key)}` : null,
     selected,
     status,
@@ -577,7 +646,7 @@ export function buildProviderLimitCompact(
 ): ProviderLimitCompactVm {
   const tile = buildPlanTile(owner, now, time);
   return {
-    key: tile.key,
+    key: accountId(owner),
     providerId: tile.providerId,
     label: tile.label,
     reason: tile.statusPill?.text ?? tile.statusNotice ?? 'No usage reading',

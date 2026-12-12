@@ -1,10 +1,16 @@
-import { ChangeDetectionStrategy, Component, computed, effect, input, output, signal, untracked } from '@angular/core';
-import type { ProvidersConnection, ProvidersConnectionDraft } from '@ptah-extension/core';
-import { isProviderSessionProviderId, type ConnectionCheckRecord } from '@ptah-extension/shared';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
+import {
+  credentialLabels, injectWallClock, ProvidersSettingsStateService,
+  type ProvidersConnection, type ProvidersConnectionDraft,
+} from '@ptah-extension/core';
+import {
+  isNativeApiProviderId, isProviderSessionProviderId, toCatalogueProviderId, type ConnectionCheckRecord,
+} from '@ptah-extension/shared';
 import { NativeDrawerComponent, NativeTabGroupComponent, PtahButtonDirective } from '@ptah-extension/ui';
 import type { UsedBy } from './connection-usage';
 import {
-  cliLoginName, connectionDrawerTabs, connectionKind, type ConnectionDrawerTabId, type ConnectionKind,
+  cliLoginName, connectionDrawerTabs, connectionKind, geminiApiCardInput, type ConnectionDrawerTabId,
+  type ConnectionKind,
 } from './connection-drawer/connection-kind';
 import { OverviewTabComponent, type OverviewConnectionStatus } from './connection-drawer/overview-tab.component';
 import {
@@ -15,7 +21,11 @@ import { ModelsTiersTabComponent } from './connection-drawer/models-tiers-tab.co
 import { AdvancedTabComponent } from './connection-drawer/advanced-tab.component';
 import { AccountsTabComponent } from './accounts/accounts-tab.component';
 // The card uses the same avatar, so a connection looks the same on the card and in its drawer.
-import { connectionAvatarTone, connectionInitials, KEY_UNREADABLE_TEXT } from './provider-connection-card.state';
+import {
+  connectionAvatarTone, connectionInitials, KEY_UNREADABLE_TEXT, resolveGeminiApiCardState,
+  type NativeCardState, type SiblingKeyHint,
+} from './provider-connection-card.state';
+import { SiblingKeyHintComponent } from './sibling-key-hint.component';
 
 const AUTH_MODE_LABELS: Readonly<Record<ConnectionKind, string>> = {
   'claude-cli': 'CLI subscription',
@@ -62,7 +72,7 @@ const CREDENTIALS_COMPLETE: ReadonlySet<ConnectionKind> = new Set(['api-key', 'o
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [NativeDrawerComponent, NativeTabGroupComponent, OverviewTabComponent, CredentialsTabComponent,
     ModelsTiersTabComponent, AdvancedTabComponent, AccountsTabComponent,
-    PtahButtonDirective],
+    PtahButtonDirective, SiblingKeyHintComponent],
   template: `
     <ptah-native-drawer [isOpen]="connection() !== null" widthClass="w-full max-w-lg"
       [ariaLabel]="(connection()?.name ?? 'Connection') + ' connection details'" (closed)="closed.emit()">
@@ -90,17 +100,27 @@ const CREDENTIALS_COMPLETE: ReadonlySet<ConnectionKind> = new Set(['api-key', 'o
               }
               @case ('overview') {
                 <div class="ptah-motion-panel px-2 pt-4" animate.enter="ptah-motion-enter" animate.leave="ptah-motion-leave">
-                <ptah-connection-overview-tab [status]="status()" [positiveProbeEvidence]="positiveProbeEvidence()"
+                @if (siblingKeyHint(); as hint) {
+                  <ptah-sibling-key-hint class="mb-4" variant="alert" [providerLabel]="hint.providerLabel"
+                    [targetId]="hint.targetId" (openRequested)="openSiblingRequested.emit($event)" />
+                }
+                <ptah-connection-overview-tab [nativeState]="nativeState()" [billingLine]="billingLine()"
+                  [siblingLink]="siblingLink()" (openSiblingRequested)="openSiblingRequested.emit($event)" [status]="status()" [positiveProbeEvidence]="positiveProbeEvidence()"
                   [isActive]="isActive()" [kind]="kind()" [authModeLabel]="authModeRowLabel()" [credentialLabel]="credentialLabel()"
                   [keyHint]="overviewKeyHint()" [lastCheck]="lastCheck()"
                   [loading]="loading()" [checking]="checking()" [saving]="saving()" [usedBy]="usedBy()" [usageComplete]="usageComplete()"
-                  [usageError]="usageError()" (checkConnectionRequested)="checkConnectionRequested.emit()"
+                  [usageError]="usageError()" (checkConnectionRequested)="checkFromOverview()"
                   (retryUsageRequested)="retryUsageRequested.emit()" (roleLinkOpened)="closed.emit()" />
                 </div>
               }
               @case ('credentials') {
                 <div class="ptah-motion-panel px-2 pt-4" animate.enter="ptah-motion-enter" animate.leave="ptah-motion-leave">
+                @if (siblingKeyHint(); as hint) {
+                  <ptah-sibling-key-hint class="mb-4" variant="alert" [providerLabel]="hint.providerLabel"
+                    [targetId]="hint.targetId" (openRequested)="openSiblingRequested.emit($event)" />
+                }
                 <ptah-connection-credentials-tab [connection]="current" [kind]="kind()" [isActiveDriver]="isDriver()"
+                  [showingSiblingHint]="siblingKeyHint() !== null" (openSiblingRequested)="openSiblingRequested.emit($event)"
                   [saving]="saving()" [setup]="credentialsSetup()" [setupError]="credentialsSetupError()" [commit]="credentialsCommit()"
                   [externalAuth]="externalAuth()" [verifyDraftConnection]="verifyDraftConnection()"
                   [cancelDraftVerification]="cancelDraftVerification()" (replaceKeyRequested)="emitReplace(current, $event)"
@@ -195,6 +215,12 @@ export class ConnectionDetailDrawerComponent {
   readonly keyRetryRequested = output<void>();
   /** Open the setup wizard for this provider (the parent closes the drawer first). */
   readonly setupRequested = output<string>();
+  /** D-14 hint of this CLI connection, the value its card binds (`siblingKeyHint()`); `null` hides the alert. */
+  readonly siblingKeyHint = input<SiblingKeyHint | null>(null);
+  /** Open the named sibling connection on Credentials (the parent switches the drawer). No mutation. */
+  readonly openSiblingRequested = output<string>();
+
+  private readonly state = inject(ProvidersSettingsStateService);
 
   protected readonly activeTab = signal<string | null>('overview');
   protected readonly kind = computed<ConnectionKind>(() => {
@@ -212,7 +238,35 @@ export class ConnectionDetailDrawerComponent {
   /** The bound id when it is one of this connection's tabs, otherwise Overview. */
   protected readonly activeTabId = computed<ConnectionDrawerTabId>(() =>
     this.tabs().find((tab) => tab.id === this.activeTab())?.id ?? 'overview');
-  protected readonly authModeLabel = computed(() => AUTH_MODE_LABELS[this.kind()]);
+  /** Wording of a native API connection; `null` for every other connection (C6a owns the CLI wording). */
+  private readonly apiLabels = computed(() => {
+    const id = this.connection()?.id;
+    return isNativeApiProviderId(id) ? credentialLabels(id) : null;
+  });
+  protected readonly authModeLabel = computed(() => this.apiLabels()?.authMode ?? AUTH_MODE_LABELS[this.kind()]);
+  protected readonly billingLine = computed(() => this.apiLabels()?.billing ?? null);
+  /** The CLI connection whose model catalogue this API connection shares. */
+  protected readonly siblingLink = computed(() => {
+    const id = this.connection()?.id;
+    if (!isNativeApiProviderId(id)) return null;
+    const siblingId = toCatalogueProviderId(id);
+    const label = siblingId === id ? undefined : credentialLabels(siblingId)?.name;
+    return label ? { id: siblingId, label } : null;
+  });
+  /** Ages the last-check text of a native state while the drawer shows one. */
+  private readonly now = injectWallClock('coarse', () => this.connection()?.id === 'gemini-api');
+  protected readonly nativeState = computed<NativeCardState | null>(() => {
+    const current = this.connection();
+    if (current?.id !== 'gemini-api') return null;
+    return resolveGeminiApiCardState(geminiApiCardInput(current, {
+      statusReadFailed: this.state.connections().status === 'error',
+      lastCheck: this.lastCheck(),
+      checking: this.checking(),
+      isDriver: this.isDriver(),
+      usedByCount: this.usageComplete() && !this.usageError() ? this.usedBy().length : null,
+      now: this.now(),
+    }));
+  });
   /** Overview "Authentication mode" value: a custom endpoint names its key when it stores one. */
   protected readonly authModeRowLabel = computed(() =>
     this.kind() === 'custom' && this.connection()?.hasKey ? 'API key (custom endpoint)' : this.authModeLabel());
@@ -273,6 +327,13 @@ export class ConnectionDetailDrawerComponent {
   });
 
   private readonly connectionId = computed(() => this.connection()?.id ?? null);
+
+  /** An unreadable or failed key status is repaired by a re-read, not by a provider check. */
+  protected checkFromOverview(): void {
+    const native = this.nativeState()?.state;
+    if (native === 'key-unreadable' || native === 'check-unavailable') this.keyRetryRequested.emit();
+    else this.checkConnectionRequested.emit();
+  }
 
   protected emitReplace(connection: ProvidersConnection, request: ReplaceKeyRequest): void {
     this.replaceKeyRequested.emit(replaceKeyDraft(connection, request, this.credentialsSetup()));

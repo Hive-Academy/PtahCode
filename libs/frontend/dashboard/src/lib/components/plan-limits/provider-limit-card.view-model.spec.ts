@@ -414,6 +414,79 @@ describe('provider-limit-card.view-model', () => {
     const apiKey = (apiKeyUsage: ApiLaneSpend) =>
       owner([], { owner: apiOwner, apiKeyUsage, source: undefined, readAt: undefined });
 
+    it.each([
+      ['gemini-api', 'Gemini API'],
+      ['codex-api', 'Codex API'],
+    ])('shows only Ptah spend for %s and links to its settings', (providerId, title) => {
+      const sentinel = 'SENTINEL_PRIVATE_LABEL';
+      const snapshot = owner([win()], {
+        owner: { ...apiOwner, providerId, label: sentinel },
+        apiKeyUsage: spend(),
+        status: 'stale',
+      });
+      const { vm } = card(snapshot);
+      expect(hasLimitReading(snapshot)).toBe(false);
+      expect(isUsageOnlyOwner(snapshot)).toBe(true);
+      expect(vm).toMatchObject({
+        title, providerId, selected: false, pools: [], status: null,
+        action: { providerId, label: 'Settings' },
+        sourceBadge: { text: 'Recorded by Ptah' },
+        usageOnly: {
+          reason: 'No plan limits for API keys. Showing usage only.',
+          summary: 'API key · Today $1.23 · 30 days $1.23',
+        },
+      });
+      expect(vm.usageOnly?.cells.map(cell => cell.value)).toEqual(Array(3).fill('4 requests'));
+      expect(vm.notice).toContain('Not active');
+      expect(vm.notice?.includes('Codex home total, all keys. Not split by key.')).toBe(providerId === 'codex-api');
+      expect(JSON.stringify(vm)).not.toContain(sentinel);
+    });
+
+    it('never turns an Antigravity CLI reading into Gemini spend', () => {
+      const cli = owner([], {
+        owner: { ...apiOwner, providerId: 'antigravity', identityKind: 'cli-store', label: 'Antigravity' },
+        apiKeyUsage: spend(),
+      });
+      expect(isUsageOnlyOwner(cli)).toBe(false);
+      expect(card(cli).vm.usageOnly).toBeNull();
+      expect(card(cli).vm.sourceBadge?.text).not.toBe('Recorded by Ptah');
+    });
+
+    it('keeps same-home Codex API discovery separate from the ChatGPT plan', () => {
+      const home = { ...apiOwner, providerId: 'openai-codex', label: 'OpenAI Codex' };
+      const cli = card(owner([win()], { owner: home }), true).vm;
+      const api = card(owner([], { owner: home, apiKeyUsage: spend() })).vm;
+      expect(cli.id).not.toBe(api.id);
+      expect(cli.pools.length).toBeGreaterThan(0);
+      expect(cli.usageOnly).toBeNull();
+      expect(api.providerId).toBe('codex-api');
+      expect(api.action?.providerId).toBe('codex-api');
+    });
+
+    it('distinguishes empty, unpriced, partial and unreadable Gemini records', () => {
+      const gemini = (apiKeyUsage?: ApiLaneSpend) => card(owner([], {
+        owner: { ...apiOwner, providerId: 'gemini-api' }, apiKeyUsage,
+      })).vm;
+      const empty = period();
+      const unknown = period({ unpricedEvents: 1 });
+      const mixed = period({ pricedEvents: 2, unpricedEvents: 1, knownCostMicroUsd: 500_000 });
+      const usage = gemini(spend({
+        coverage: 'partial', cumulative: mixed,
+        periods: { today: empty, '7d': unknown, '30d': mixed },
+      })).usageOnly;
+      expect(usage?.spendRows?.map(row => [row.label, row.cost, row.lowerBound])).toEqual([
+        ['Today', '—', false], ['7 days', 'Not priced', false], ['30 days', '$0.50', true],
+      ]);
+      expect(gemini(spend({
+        cumulative: empty, periods: { today: empty, '7d': empty, '30d': empty },
+      })).usageOnly?.summary).toBe('API key · no spend recorded');
+      for (const vm of [gemini(), gemini(spend({ availability: 'unavailable' }))]) {
+        expect(vm.action).toMatchObject({ label: 'Retry', kind: 'retry' });
+        expect(vm.usageOnly?.summary).toBe('API key · usage unavailable');
+        expect(vm.usageOnly?.spendRows).toBeUndefined();
+      }
+    });
+
     it('renders an API-key owner as a usage-only card, never a compact line', () => {
       const o = apiKey(spend());
       expect(hasLimitReading(o)).toBe(false);

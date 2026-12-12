@@ -51,3 +51,4 @@ npx tsc --noEmit --project libs/frontend/chat/tsconfig.lib.json
 npx tsc --noEmit --project libs/frontend/chat/tsconfig.spec.json
 npx eslint libs/frontend/chat/src/lib/settings/providers/connection-drawer/codex-api-key-block.component.ts libs/frontend/chat/src/lib/settings/providers/connection-drawer/codex-api-key-block.component.spec.ts libs/frontend/chat/src/lib/settings/providers/connection-drawer/credentials-tab.component.ts libs/frontend/chat/src/lib/settings/providers/connection-drawer/credentials-tab.component.spec.ts
 ```
+- Coordinator (from G8e, D-51): the drawer chooses API tabs, auth mode, billing line and the shared catalogue with `isNativeApiProviderId`; `codex-api` gets them once C-ID adds the id and its catalogue row. The drawer native state (`nativeState`) is `gemini-api` only; add the Codex equivalent here if the design needs it. `toCatalogueProviderId` in models-tiers-tab must map `codex-api` to `openai-codex`.

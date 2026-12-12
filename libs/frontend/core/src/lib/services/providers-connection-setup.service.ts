@@ -14,6 +14,7 @@ import {
   type RpcMethodParams,
   type RpcMethodResult,
   type SettingScope,
+  isNativeApiProviderId,
   isProviderSessionProviderId,
 } from '@ptah-extension/shared';
 import { ClaudeRpcService } from './claude-rpc.service';
@@ -225,7 +226,7 @@ export class ProvidersConnectionSetupService {
       });
       return;
     }
-    const sessionProfile = providerId
+    const sessionProfile = providerId && !isNativeApiProviderId(providerId)
       ? getProviderSessionProfile(providerId)
       : undefined;
     if (providerId && sessionProfile && action !== 'sign-in-cancel') {
@@ -585,6 +586,13 @@ export class ProvidersConnectionSetupService {
     return committed;
   }
 
+  /** The picker and the write boundary must agree even if a check finishes during confirmation. */
+  static canActivateGeminiApi(connection: ProvidersConnection, status?: string): boolean {
+    return connection.configured && connection.hasKey && !connection.keyUnreadable &&
+      !connection.nativeUnavailable && connection.runtimeInstalled !== false &&
+      (status === 'connected' || status === 'authentication-deferred');
+  }
+
   /**
    * Select an existing connection for the main agent. Tier mapping is left to `auth:saveSettings`,
    * whose autoMapProviderTiers fills only UNSET main-agent tiers; the user's existing tiers stay.
@@ -599,7 +607,12 @@ export class ProvidersConnectionSetupService {
     const connection = hooks
       .connections()
       .data?.find((entry) => entry.id === providerId);
-    if (!connection || hooks.connections().status !== 'ready') {
+    const route = providerId === 'gemini-api' ? hooks.route() : null;
+    const status = route?.status === 'ready'
+      ? route.data?.providers.find((row) => row.id === providerId)?.status
+      : undefined;
+    if (!connection || hooks.connections().status !== 'ready' ||
+        (route && !ProvidersConnectionSetupService.canActivateGeminiApi(connection, status))) {
       this.commits.block(
         ['Main agent connection'],
         'Refresh this connection before activating it.',
@@ -637,15 +650,10 @@ export class ProvidersConnectionSetupService {
         ...(anthropicApiKey !== undefined ? { anthropicApiKey } : {}),
         applyTo,
       };
-    // A provider-session entry (Antigravity) is a 'cli' connection but runs
-    // its own native runtime, like Codex: route it by provider id.
-    if (isProviderSessionProviderId(providerId))
-      return {
-        authMethod: 'thirdParty',
-        anthropicProviderId: providerId,
-        applyTo,
-      };
-    if (authMode === 'cli' || NATIVE_ANTHROPIC_IDS.has(providerId))
+    // Native runtimes keep the selected connection id even when the catalogue reports CLI auth.
+    const nativeRuntime = isProviderSessionProviderId(providerId) ||
+      providerId === 'openai-codex' || providerId === 'codex-api';
+    if (!nativeRuntime && (authMode === 'cli' || NATIVE_ANTHROPIC_IDS.has(providerId)))
       return { authMethod: 'claudeCli', applyTo };
     return {
       authMethod: 'thirdParty',

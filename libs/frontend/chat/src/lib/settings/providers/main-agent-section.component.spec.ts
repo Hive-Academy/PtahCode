@@ -8,16 +8,16 @@ import { mainAgentProviderOptions } from './main-agent-options';
 
 describe('mainAgentProviderOptions', () => {
   it.each([
-    ['openai-codex', 'api-key', 'API key'],
-    ['openai-codex', 'chatgpt', 'ChatGPT sign-in'],
-    ['openai-codex', undefined, 'OAuth'],
-    ['other', 'api-key', 'OAuth'],
+    ['openai-codex', 'api-key', 'OpenAI Codex · ChatGPT sign-in'],
+    ['openai-codex', 'chatgpt', 'OpenAI Codex · ChatGPT sign-in'],
+    ['openai-codex', undefined, 'OpenAI Codex · ChatGPT sign-in'],
+    ['other', 'api-key', 'Provider · OAuth'],
   ] as const)('labels %s with mode %s', (id, signInMode, label) => {
     const [option] = mainAgentProviderOptions([{
       id, name: 'Provider', authMode: 'oauth', signInMode, hasKey: false,
       configured: true, custom: false, defaultsResolvable: false, accountLabel: null, tokenStale: false,
-    }], [], id);
-    expect(option.label).toBe(`Provider · ${label}`);
+    }], [{ id, status: 'connected' }], id);
+    expect(option.label).toBe(label);
   });
 });
 
@@ -143,6 +143,20 @@ describe('MainAgentSectionComponent', () => {
     }));
     fixture.detectChanges();
     expect(query('routing-main-model')?.textContent?.trim()).toBe('Default (chosen by Antigravity)');
+  });
+
+  it.each([
+    ['antigravity-cli', 'Antigravity · CLI sign-in', 'Antigravity'],
+    ['gemini-api', 'Gemini API · API key', 'Gemini API'],
+    ['openai-codex', 'OpenAI Codex · ChatGPT', 'OpenAI Codex'],
+    ['codex-api', 'Codex API · API key', 'Codex API'],
+  ])('keeps the restored %s route visible for recovery without a connection row', (id, label, name) => {
+    state.route.set(ready({ ...ROUTE, route: 'unresolved', ready: false, driverProviderId: id }));
+    fixture.detectChanges();
+    expect(query('routing-main-provider')?.textContent?.trim()).toBe(label);
+    expect(query('routing-main-model')?.textContent?.trim()).toBe(`Default (chosen by ${name})`);
+    expect(query('routing-node-status')?.textContent?.trim()).toBe('Needs attention');
+    expect(query('routing-node-action')?.textContent?.trim()).toBe('Change');
   });
 
   it('a driver that is not ready "Needs attention"; no driver says to choose one', () => {

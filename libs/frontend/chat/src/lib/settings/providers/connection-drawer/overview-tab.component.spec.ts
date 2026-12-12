@@ -3,6 +3,8 @@ import { provideZonelessChangeDetection } from '@angular/core';
 import { AppStateManager, WallClockService } from '@ptah-extension/core';
 import type { ConnectionCheckRecord } from '@ptah-extension/shared';
 import type { UsedBy } from '../connection-usage';
+import { resolveGeminiApiCardState } from '../provider-connection-card.state';
+import { connectionDrawerTabs, connectionKind, geminiApiCardInput, type GeminiApiCardContext } from './connection-kind';
 import {
   OverviewTabComponent,
   checkedAgo,
@@ -667,5 +669,100 @@ describe('OverviewTabComponent', () => {
       section: 'enhancement',
     });
     expect(linkOpened).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('native API connection on Overview (design §6, §7, §10.1)', () => {
+  const SENTINEL = 'sentinel-raw-key-do-not-show';
+  type Connection = Parameters<typeof geminiApiCardInput>[0];
+  const CONNECTION: Connection = {
+    hasKey: true, keyHint: '•••• 8f21', runtimeInstalled: true,
+  };
+  const CONTEXT: GeminiApiCardContext = {
+    statusReadFailed: false, lastCheck: null, checking: false, isDriver: false, usedByCount: 0, now: NOW,
+  };
+  const native = (connection: Partial<Connection> = {}, context: Partial<GeminiApiCardContext> = {}) =>
+    resolveGeminiApiCardState(geminiApiCardInput({ ...CONNECTION, ...connection }, { ...CONTEXT, ...context }));
+
+  let fixture: ComponentFixture<OverviewTabComponent>;
+  let element: HTMLElement;
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      imports: [OverviewTabComponent],
+      providers: [provideZonelessChangeDetection(), { provide: AppStateManager, useValue: { requestSettingsTab: jest.fn() } }],
+    });
+    fixture = TestBed.createComponent(OverviewTabComponent);
+    element = fixture.nativeElement as HTMLElement;
+    fixture.componentRef.setInput('kind', 'api-key');
+    fixture.componentRef.setInput('authModeLabel', 'Gemini API key');
+    fixture.componentRef.setInput('credentialLabel', 'Stored on this machine');
+  });
+  afterEach(() => TestBed.resetTestingModule());
+
+  const query = (id: string) => element.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+  const text = (id: string) => query(id)?.textContent?.trim();
+  function render(inputs: Record<string, unknown>) {
+    for (const [name, value] of Object.entries(inputs)) fixture.componentRef.setInput(name, value);
+    fixture.detectChanges();
+  }
+
+  it('an API id is always api-key: no Accounts and no Advanced tab', () => {
+    const kind = connectionKind({ id: 'gemini-api', authMode: 'cli', custom: false });
+    expect(connectionDrawerTabs(kind).map((tab) => tab.id)).toEqual(['overview', 'credentials', 'models']);
+    expect(connectionKind({ id: 'antigravity-cli', authMode: 'cli', custom: false })).toBe('claude-cli');
+  });
+
+  it.each<[string, Partial<Connection>, Partial<GeminiApiCardContext>, string]>([
+    ['a failed status read outranks a stored key', {}, { statusReadFailed: true }, 'check-unavailable'],
+    ['an unreadable key outranks presence', { keyUnreadable: true as const }, {}, 'key-unreadable'],
+    ['no key', { hasKey: false }, {}, 'needs-key'],
+    ['unknown runtime is not installed', { runtimeInstalled: undefined }, {}, 'not-installed'],
+    ['host without native support', { nativeUnavailable: true as const }, {}, 'disabled'],
+  ])('maps the connection: %s', (_name, connection, context, state) => {
+    expect(native(connection, context).state).toBe(state);
+  });
+
+  it('binds status, credential and last check from the resolved state, not the generic rows', () => {
+    const state = native({}, { lastCheck: failed('credential-rejected') });
+    render({
+      nativeState: state, status: 'connected', positiveProbeEvidence: true, keyHint: SENTINEL,
+      lastCheck: failed('credential-rejected'),
+    });
+    expect(text('connection-status')).toBe('Credential rejected');
+    expect(query('connection-status')?.querySelector('[aria-hidden="true"]')?.className).toContain('bg-error');
+    expect(text('connection-credential')).toBe('API key •••• 8f21 · rejected');
+    expect(text('connection-native-last-check')).toBe(state.lastCheck);
+    expect(query('connection-credential-storage')).toBeNull();
+    expect(query('connection-last-checked')).toBeNull();
+    expect(element.innerHTML).not.toContain(SENTINEL);
+  });
+
+  it('an unreadable key shows the warning icon and offers Retry check', () => {
+    render({ nativeState: native({ keyUnreadable: true as const }) });
+    expect(text('connection-status')).toBe('Could not read the stored key.');
+    expect(query('connection-status')?.querySelector('lucide-angular')).not.toBeNull();
+    expect(text('connection-check')).toBe('Retry check');
+  });
+
+  it('a failed check request still reads "Check failed"', () => {
+    render({ nativeState: native(), status: 'check-failed' });
+    expect(text('connection-status')).toBe('Check failed');
+    expect(text('connection-check')).toBe('Retry check');
+  });
+
+  it('a host without native support disables the check', () => {
+    render({ nativeState: native({ nativeUnavailable: true as const }) });
+    expect(isDisabledControl(query('connection-check') as HTMLButtonElement)).toBe(true);
+  });
+
+  it('shows the billing line and a link that only asks to open the sibling', () => {
+    const open = jest.fn();
+    fixture.componentInstance.openSiblingRequested.subscribe(open);
+    render({ billingLine: 'Billing line', siblingLink: { id: 'antigravity-cli', label: 'Antigravity' } });
+    expect(text('connection-billing')).toBe('Billing line');
+    expect(text('connection-open-sibling')).toBe('Open Antigravity');
+    query('connection-open-sibling')?.click();
+    expect(open).toHaveBeenCalledWith('antigravity-cli');
   });
 });

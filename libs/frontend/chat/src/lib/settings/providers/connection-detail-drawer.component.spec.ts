@@ -3,12 +3,13 @@ import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import {
   AppStateManager, ClaudeAmbientStatusService, ProviderAccountsStateService, ProvidersSettingsStateService,
-  type ProvidersConnection,
+  credentialLabels, type ProvidersConnection,
 } from '@ptah-extension/core';
 import { NativeDrawerComponent, PROVIDER_MODELS_LOADER } from '@ptah-extension/ui';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
 import { ConnectionDetailDrawerComponent } from './connection-detail-drawer.component';
-import { connectionInitials } from './provider-connection-card.state';
+import { CredentialsTabComponent } from './connection-drawer/credentials-tab.component';
+import { connectionInitials, resolveGeminiApiCardState } from './provider-connection-card.state';
 
 const connection = (overrides: Partial<ProvidersConnection>): ProvidersConnection => ({
   id: 'z-ai', name: 'Z.AI', authMode: 'apiKey', hasKey: true, configured: true, custom: false,
@@ -23,14 +24,17 @@ const verify = jest.fn(async (params: { probeId: string }) => ({ probeId: params
 
 describe('ConnectionDetailDrawerComponent', () => {
   let fixture: ComponentFixture<ConnectionDetailDrawerComponent>;
+  const connections = signal({ status: 'ready' });
 
   beforeEach(() => {
+    connections.set({ status: 'ready' });
     TestBed.configureTestingModule({
       imports: [ConnectionDetailDrawerComponent],
       providers: [
         { provide: AppStateManager, useValue: { requestSettingsTab: jest.fn() } },
         // Read by the Models & Tiers and Advanced tabs.
         { provide: ProvidersSettingsStateService, useValue: {
+          connections,
           tiers: signal({ status: 'unloaded', data: null, error: null }),
           commit: signal({ status: 'idle', saved: [], unsaved: [], unconfirmed: [], refreshFailed: false, message: null }),
           reviewContext: () => ({ scopeKey: 'workspace', activePath: '/workspace' }),
@@ -78,6 +82,83 @@ describe('ConnectionDetailDrawerComponent', () => {
       .find((tab) => tab.textContent?.trim() === label)?.click();
     fixture.detectChanges();
   }
+
+  describe('Gemini API and Antigravity', () => {
+    const gemini = connection({ id: 'gemini-api', name: 'Gemini API', runtimeInstalled: true, keyHint: 'sentinel-hint' });
+    const antigravity = connection({ id: 'antigravity-cli', name: 'Antigravity', authMode: 'cli', hasKey: false });
+    const text = (id: string) => byTestId(id)?.textContent?.trim();
+
+    it('shows only API tabs, native check details, billing and a link to Antigravity', () => {
+      const open = jest.fn();
+      fixture.componentInstance.openSiblingRequested.subscribe(open);
+      const now = Date.now();
+      const lastCheck = {
+        status: 'failed', reason: 'credential-rejected', latencyMs: null, checkedAt: new Date(now).toISOString(),
+      } as const;
+      const native = resolveGeminiApiCardState({
+        hostSupported: true, runtimeInstalled: true, keyStatus: 'saved', keyHint: 'sentinel-hint',
+        lastCheck, checking: false, isDriver: false, usedByCount: null, now,
+      });
+      render({ connection: gemini, lastCheck });
+      expect(tabLabels()).toEqual(['Overview & Used By', 'Credentials', 'Models & Tiers']);
+      expect(text('connection-status')).toBe(native.statusText);
+      expect(text('connection-credential')).toBe(native.credential);
+      expect(text('connection-native-last-check')).toBe(native.lastCheck);
+      const labels = credentialLabels('gemini-api');
+      expect(text('connection-auth-mode')).toBe(labels?.authMode);
+      expect(text('connection-billing')).toBe(labels?.billing);
+      expect(text('connection-open-sibling')).toBe('Open Antigravity');
+      byTestId('connection-open-sibling')?.click();
+      expect(open).toHaveBeenCalledWith('antigravity-cli');
+      selectTab('Models & Tiers');
+      expect(byTestId('models-shared-note')).not.toBeNull();
+      expect(byTestId('models-native-note')).toBeNull();
+    });
+
+    it.each(['unreadable', 'unavailable'])('retries the %s key read without probing Gemini', (state) => {
+      const retry = jest.fn();
+      const check = jest.fn();
+      fixture.componentInstance.keyRetryRequested.subscribe(retry);
+      fixture.componentInstance.checkConnectionRequested.subscribe(check);
+      if (state === 'unavailable') connections.set({ status: 'error' });
+      render({ connection: state === 'unreadable' ? { ...gemini, keyUnreadable: true } : gemini });
+      expect(text('connection-check')).toBe('Retry check');
+      byTestId('connection-check')?.click();
+      expect(retry).toHaveBeenCalledTimes(1);
+      expect(check).not.toHaveBeenCalled();
+    });
+
+    it.each(['Overview & Used By', 'Credentials'])('opens Gemini API from one Antigravity alert on %s', (initial) => {
+      const open = jest.fn();
+      fixture.componentInstance.openSiblingRequested.subscribe(open);
+      render({
+        connection: antigravity, initialTab: initial === 'Credentials' ? 'credentials' : 'overview',
+        siblingKeyHint: { providerLabel: 'Gemini API', targetId: 'gemini-api' },
+      });
+      expect(query('[role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe(initial);
+      expect(text('sibling-hint-alert')?.replace(/\s+/g, ' ')).toContain(
+        'Gemini API key saved. Antigravity uses your CLI sign-in and never bills the key. ' +
+        'To bill the key, choose Gemini API for the main agent or a role.',
+      );
+      if (initial === 'Credentials') {
+        const tab: CredentialsTabComponent = fixture.debugElement.query(By.directive(CredentialsTabComponent)).componentInstance;
+        expect(tab.showingSiblingHint()).toBe(true);
+        expect(byTestId('sibling-hint-pointer')).toBeNull();
+      }
+      expect(root().querySelectorAll('[data-testid="sibling-hint-open"]')).toHaveLength(1);
+      expect(text('sibling-hint-open')).toBe('Open Gemini API');
+      byTestId('sibling-hint-open')?.click();
+      expect(open).toHaveBeenCalledWith('gemini-api');
+    });
+
+    it('keeps only the Credentials pointer when Antigravity has no sibling hint', () => {
+      render({ connection: antigravity });
+      expect(byTestId('sibling-hint-alert')).toBeNull();
+      selectTab('Credentials');
+      expect(byTestId('sibling-hint-alert')).toBeNull();
+      expect(byTestId('sibling-hint-pointer')).not.toBeNull();
+    });
+  });
 
   it('renders nothing without a connection', () => {
     render({ connection: null });

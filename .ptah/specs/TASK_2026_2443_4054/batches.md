@@ -69,7 +69,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 | G-W9 | G6b || G7d || G8a || G4f |
 | G-W10 | G7a || G7c || G8b |
 | G-W11 | G7e || G8c || G8d |
-| G-W12 | G8e || G9a || G9e |
+| G-W12 | G8e || G9a || G9e || G8g |
 | G-W13 | G8f || G9c || G9f |
 | G-W14 | G9b |
 | G-W15 | G9d |
@@ -1027,7 +1027,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:149,150
 
-## Batch G8e: G-VIEW — PENDING
+## Batch G8e: G-VIEW — COMPLETE
 
 - Goal: Overview tab binds the shared card state; tiers route through the catalogue helper; drawer tabs for API ids.
 - Shape: logic
@@ -1052,7 +1052,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Gemini | Phase review: code-logic + visual
 - Brief: `brief-G8e.md` | Required Skills: angular-developer
 
-### Task G8e.1 — PENDING
+### Task G8e.1 — COMPLETE
 
 - Plan reference: implementation-plan.md:145,149
 
@@ -1086,7 +1086,21 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:144,147,148,150
 
-## Batch G9a: G-USE — PENDING
+## Batch G8g: G-VIEW — COMPLETE
+
+- Goal: Permanent spec cases for the G8e drawer behavior (D-51). Tests only.
+- Shape: tests
+- Write set:
+  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-detail-drawer.component.spec.ts`
+  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/models-tiers-tab.component.spec.ts`
+  - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/connection-drawer/connection-kind.spec.ts`
+- Verify (coordinator inner loop): `npm run verify -- --related -p @ptah-extension/chat`
+- Tasks: 1 | Depends on: G8e
+- Brief: `brief-G8g.md`
+
+### Task G8g.1 — COMPLETE
+
+## Batch G9a: G-USE — COMPLETE
 
 - Goal: Main agent choices and labels from the exact id; scoped native save.
 - Shape: logic
@@ -1098,6 +1112,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/main-agent-reassign-popover.component.ts`
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/main-agent-reassign-popover.component.spec.ts`
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/main-agent-section.component.ts`
+  - modify (D-50): `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/chat/src/lib/settings/providers/main-agent-section.component.spec.ts`
   - modify: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-gemini-codex-api-cards-fe375de21109/libs/frontend/core/src/lib/services/providers-connection-setup.service.ts`
 - Read set: plan rows :162 and their anchors; design-spec.md:161-179
 - Contract excerpts: quoted in `brief-G9a.md`
@@ -1112,7 +1127,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Gemini | Phase review: code-logic + visual
 - Brief: `brief-G9a.md` | Required Skills: angular-developer
 
-### Task G9a.1 — PENDING
+### Task G9a.1 — COMPLETE
 
 - Plan reference: implementation-plan.md:162
 
@@ -1205,7 +1220,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 
 - Plan reference: implementation-plan.md:162,163
 
-## Batch G9e: G-USE — PENDING
+## Batch G9e: G-USE — COMPLETE
 
 - Goal: Dashboard: API usage-only account view, grouped and deduped by connection and owner.
 - Shape: logic
@@ -1230,7 +1245,7 @@ Each wave is file-disjoint. At most 3 lanes at once. A batch starts only when it
 - Phase: Gemini | Phase review: code-logic + visual
 - Brief: `brief-G9e.md` | Required Skills: angular-developer
 
-### Task G9e.1 — PENDING
+### Task G9e.1 — COMPLETE
 
 - Plan reference: implementation-plan.md:166
 
