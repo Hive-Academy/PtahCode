@@ -164,3 +164,31 @@ promoted one.
 A one-line row has no slot for a chart. The history still renders, inside the disclosure, with the
 same three-point minimum. Hiding it behind one click is better than dropping it or letting it set
 the row height.
+
+### C11.7 — The percent cell is the one disclosure trigger
+
+The first draft put the trigger on the status cell. A row at its limit fills that cell with the
+"At limit" badge, so the row lost every way to reach its detail. The trigger moves to the percent
+cell, which every row has, so each row carries exactly one control and the badge stays a label.
+
+### C11.8 — The folded line keeps the reset it knows
+
+`unreadableReason` returns the row's own `detail`, and `detail` lists the notes first, so a window
+whose reading is missing still names its reset instant in the tooltip of the folded line. The
+windows join with " | ", because each window's own text already joins with " · ".
+
+The folded line is also a button. A tap prints the window names below it, so a touch user without
+a hover tooltip reads the same text.
+
+### C11.9 — The metric reads the pool in use
+
+`pickPrimaryRow` first searches the pools marked active, and falls back to every pool when the
+active pools read nothing. Before, a card whose active pool reads 12% could show 94% from a pool
+it does not use. The fallback keeps the Antigravity card's figure, whose only active pool is not
+confirmed; `limitsHeadline` prints no badge in that case, so the figure stays unlabelled.
+
+### C11.10 — The dense caption keeps the pool name
+
+`densePrimary` no longer strips the pool name from the caption. The rail has the room for
+"used · Weekly · Opus" at 440 px and truncates it at 280 px, which is better than naming no window
+at all.

@@ -114,3 +114,12 @@ line and the accessible name keep it.
 - The `success` fill against the dark meter track stays at 2.85:1, below SC 1.4.11. It is
   unchanged from `main` and global to every meter in the product; the follow-up recorded in the
   contrast measurements still stands.
+
+## Third capture round, after the review fixes
+
+The renderer was rebuilt and the `plan-limits` scenario captured again (511 passed, 22 skipped).
+All 60 captures are pixel-identical to the previous round: the review fixes change behaviour that
+the fixtures do not render differently (the trigger moves between two cells of the same row, the
+folded tooltip text, the metric scope on a card whose pools are all active, and a caption that the
+rail fixture already fills). The rail bar stays about 50 px wide, which confirms the
+`:not(.plan-limit-row--dense)` guard on the compact container rule.
