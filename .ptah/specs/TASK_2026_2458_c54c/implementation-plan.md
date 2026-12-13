@@ -7,7 +7,7 @@ Remote browser access over Tailscale, phase P1: transport, WebSocket host, pairi
 | Revision | 3 (Gate 2 revise round 2 of 2, final). Revision 2 got REVISE in `implementation-plan-review.md` round 2 (7 resolved, 7 partial, 8 required revisions). All 8 required revisions are accepted; none is rejected. Revision 1 got REVISE in round 1 (4 blocking, 8 serious, 2 moderate; all 14 accepted) |
 | Scope | P1 only: R-P1-01 to R-P1-34, the SEC items that apply to P1 (SEC-01 to SEC-24, except the P2/P3 parts named in section 10), NFR-01 to NFR-10 for P1, R-PG-01 to R-PG-04 |
 | Inputs | `task-description.md` revision 3 (Gate 1 APPROVED), `task-description-review.md` round 3 (architecture notes are binding), `design-spec.md` revision 3 (Gate 1.7 APPROVED, section 7 host data needs), `implementation-plan-review.md` (Gate 2 rounds 1 and 2), `research-report.md`, `context.md`, `decisions.md` D1-D21 |
-| Worktree | `/home/abdo/projects/PtahCode/.claude-worktrees/remote-access-p1`, branch `feat/remote-access-p1-transport`, PR base `feat/remote-browser-access` |
+| Worktree | `.claude-worktrees/remote-access-p1`, branch `feat/remote-access-p1-transport`, PR base `feat/remote-browser-access` |
 | UI | U1-U5 visuals come from `design-spec.md` revision 3. This plan fixes the data and behavior contracts for those surfaces (4.12) |
 | Author | software-architect (CLI lanes; revisions 2 and 3 by fresh lanes). No source code was changed. No build, test or Tailscale command ran. Tailscale is not installed on this machine (`command -v tailscale` returned nothing, `decisions.md` D19) |
 
