@@ -74,3 +74,13 @@ Finding 2 also restored decision 7, which allows real totals only when a run
 binding supplies a `cliSessionId`. The implementation had drifted from that
 decision, and the earlier test had pinned the drifted behaviour; both are
 corrected.
+
+## Third review round on 95425a8eef
+
+Four findings, all consequences of this task's own changes.
+
+| # | Severity | Finding | Action |
+| - | -------- | ------- | ------ |
+| 1, 2 | Major | A Grok card can show another chat's session totals when two chats share one owner | Fixed. The card now uses only this chat's run subtotal. The previous round fixed the unbound row alone and left the bound path open, so the cached-reading preference is removed outright rather than narrowed again. |
+| 3 | Minor | A typed refresh failure removed the stale warning from dense cards | Fixed. The stale tile no longer sets `unavailableReason`, which had moved it into the card notice and dropped the `Stale` value and the refresh-failure time. The typed cause stays on the tile as a `Cause:` detail line, so neither message is lost. |
+| 4 | Minor | Snapshot timeouts opted network-only providers into CLI backoff reloads | Fixed. `cli-timeout` is in the store's `BACKOFF_REASONS`, which reloads without a named retry instant. It is now set only for a CLI-backed read (`sessionHandle` or `claudeUsageDir`), so the stored Claude account of regression 3 keeps it and a network read does not. |

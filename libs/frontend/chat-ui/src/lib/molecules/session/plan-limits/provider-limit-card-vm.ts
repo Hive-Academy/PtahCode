@@ -117,12 +117,10 @@ function usageSummary(usage: ProviderLimitCardUsage | null | undefined): string 
 }
 
 function usageOnlyVm(input: ProviderLimitCardVmInput, reason: string | null): PlanLimitUsageOnlyVm | null {
-  const { snapshot } = input;
-  // Local totals already include matching runs. Never add a lane subtotal.
-  const local = snapshot?.owner.providerId === 'grok' ? snapshot.localUsage : undefined;
-  const usage = local && local.requests === undefined
-    ? { tokensValue: local.tokens.toLocaleString(), costValue: `$${local.estimatedCostUsd.toFixed(2)}` }
-    : input.usage;
+  // Only this chat's own runs. A snapshot's local usage is keyed by quota
+  // owner, while the Grok reader measures one CLI session, so two chats on
+  // one account would read each other's tokens and cost from it.
+  const { snapshot, usage } = input;
   const hasUsage = !!usage && (usage.costValue !== '' || usage.tokensValue !== '');
   const noSource = snapshot?.status === 'no-usage-source';
   if (!noSource && !(hasUsage && (snapshot?.windows.length ?? 0) === 0)) return null;

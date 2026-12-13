@@ -391,7 +391,14 @@ export class PlanLimitsSnapshotService {
         },
       );
       onFallback?.();
-      return this.unreadSnapshot(target.ownerRef, controller?.signal.aborted ? 'cli-timeout' : undefined);
+      // `cli-timeout` puts the renderer into CLI backoff, which reloads the
+      // whole snapshot without a named retry instant. Only a CLI-backed read
+      // retries that way; a network read keeps a plain unavailable state.
+      const cliBacked = target.sessionHandle !== undefined || target.claudeUsageDir !== undefined;
+      return this.unreadSnapshot(
+        target.ownerRef,
+        controller?.signal.aborted && cliBacked ? 'cli-timeout' : undefined,
+      );
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }

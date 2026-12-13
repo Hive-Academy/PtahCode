@@ -42,8 +42,17 @@ describe('historical Claude readings', () => {
   it.each(['cli-timeout', 'account-unverified', 'usage-budget-exhausted'] as const)(
     'shows %s with the previous observation after reset', statusReason => {
       const status = statusReason === 'usage-budget-exhausted' ? 'service-unavailable' : 'stale';
-      const card = model({ status, statusReason }).providerLimits[0].card;
-      expect(card?.notice).toBe(PLAN_LIMIT_REASON_LABELS[statusReason]);
+      const row = model({ status, statusReason }).providerLimits[0];
+      const card = row.card;
+      const label = PLAN_LIMIT_REASON_LABELS[statusReason];
+      if (status === 'stale') {
+        // Cached data keeps its own stale notice, which carries the status and
+        // the refresh-failure time. The cause stays on the tile beside it.
+        expect(card?.notice).toBe('Stale: cached data · refresh failed');
+        expect(row.windows.flatMap(tile => tile.detailLines)).toContain(`Cause: ${label}.`);
+      } else {
+        expect(card?.notice).toBe(label);
+      }
       expect(card?.updatedText).toBe('Previous reading 49m ago');
       expect(card?.pools[0].rows[0]).toMatchObject({ valueText: 'No reading', percent: null });
     },

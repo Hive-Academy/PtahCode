@@ -1398,7 +1398,10 @@ describe('inspector owner supplement', () => {
     expect(session.planTiles[0].detailLines[0]).toContain('does not report plan usage');
   });
 
-  it('uses Grok local totals once, and only for a run of this chat', () => {
+  it('never shows a Grok owner reading as this chat usage', () => {
+    // The owner key identifies an account or CLI store, while the Grok reader
+    // measures one CLI session. Two chats on one account would otherwise read
+    // each other's tokens and cost, so the card uses only this chat's runs.
     const entry = snapshot(grok, {
       ...noSource,
       localUsage: {
@@ -1406,15 +1409,14 @@ describe('inspector owner supplement', () => {
         tokens: 720, estimatedCostUsd: 0.42,
       },
     });
-    // A run of this chat binds the reading, so the card shows the totals, and
-    // shows them once: the lane subtotal never adds to the local figures.
-    const bound = model(entry, [run({ quotaOwner: grok, cliLabel: 'Grok' })]).providerLimits;
-    expect(bound).toHaveLength(1);
-    expect(bound[0].card?.usageOnly?.summary).toBe('Usage only · $0.42 · 720 tok');
-    expect(bound[0].windows.filter(tile => tile.kind === 'local-usage')).toEqual([]);
-    // No run of this chat binds it, so the totals stay out of this chat.
-    const unbound = model(entry).providerLimits;
-    expect(unbound[0].card?.usageOnly?.summary).toBe('Usage only');
+    for (const runs of [[], [run({ quotaOwner: grok, cliLabel: 'Grok' })]]) {
+      const rows = model(entry, runs).providerLimits;
+      expect(rows).toHaveLength(1);
+      expect(JSON.stringify(rows)).not.toContain('720');
+      expect(JSON.stringify(rows)).not.toContain('0.42');
+      // One reading is never presented twice beside the card summary.
+      expect(rows[0].windows.filter(tile => tile.kind === 'local-usage')).toEqual([]);
+    }
   });
 
   it('deduplicates repeated keys while keeping distinct Cloud credentials', () => {

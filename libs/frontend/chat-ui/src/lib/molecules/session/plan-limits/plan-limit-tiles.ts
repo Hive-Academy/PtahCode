@@ -297,8 +297,9 @@ function statusTiles(
         kind: 'status',
         label: 'Usage',
         ...caption,
+        // No unavailableReason: it would move this tile into the card notice
+        // and drop the "Stale" value and the refresh-failure time with it.
         value: 'Stale',
-        ...(reason && { unavailableReason: reason }),
         resetLine: since
           ? `cached data · refresh failed ${since}`
           : 'cached data · refresh failed',
@@ -307,6 +308,7 @@ function statusTiles(
         sourceChips: [],
         detailLines: [
           `Showing cached account data; refresh failed${since ? ` at ${since}` : ''}.`,
+          ...(reason ? [`Cause: ${reason}.`] : []),
           'Each window keeps its own Aged state; an active live limit is still shown.',
         ],
       },
