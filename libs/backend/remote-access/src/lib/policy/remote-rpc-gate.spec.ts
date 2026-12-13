@@ -288,7 +288,7 @@ describe('remote agent:setConfig field allowlist', () => {
     { codexModel: 'gpt-5' },
     { claudeReasoningEffort: 'high' },
     { cliLaneDefaults: { codex: { permission: 'ask' } } },
-    { codexSandboxMode: 'workspace-write' },
+    { codexSandboxMode: 'workspace-write-network' },
     { preferredAgentOrder: ['codex'], maxConcurrentAgents: 3 },
     { disabledClis: [], workflowsDisabled: false },
     { subagentPromptCacheTtl: 'auto', codexWebSearch: true },
@@ -297,6 +297,21 @@ describe('remote agent:setConfig field allowlist', () => {
       allow: true,
       method: 'agent:setConfig',
     }),
+  );
+  it.each([
+    { disabledClis: {} },
+    { disabledClis: ['codex', 1] },
+    { preferredAgentOrder: 'codex' },
+    { maxConcurrentAgents: 0 },
+    { maxConcurrentAgents: '3' },
+    { workflowsDisabled: 'yes' },
+    { codexModel: { id: 'gpt-5' } },
+    { codexSandboxMode: 'danger' },
+    { subagentPromptCacheTtl: '2h' },
+    { cliLaneDefaults: ['codex'] },
+    { cliLaneDefaults: null },
+  ])('refuses a malformed allowed field %j before any write', (params) =>
+    expect(checkRemoteRpc('agent:setConfig', params)).toMatchObject(refused),
   );
 });
 it('regression: remote file:read of an absolute path is host-only', () =>

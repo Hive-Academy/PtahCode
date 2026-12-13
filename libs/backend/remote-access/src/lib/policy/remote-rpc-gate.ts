@@ -1,6 +1,8 @@
 import {
   RPC_METHOD_NAMES,
   REMOTE_ACCESS_RPC_PREFIX,
+  CODEX_SANDBOX_MODES,
+  SUBAGENT_PROMPT_CACHE_TTL_SETTINGS,
   type AgentSetConfigParams,
   type RpcMethodName,
 } from '@ptah-extension/shared';
@@ -633,30 +635,55 @@ export const REMOTE_ALLOWED_METHODS: ReadonlySet<RpcMethodName> =
  * Lane permission fields stay allowed: the permission transition guard in
  * `agent:setConfig` refuses a remote move to yolo.
  */
-const REMOTE_AGENT_CONFIG_FIELDS: ReadonlySet<string> = new Set([
-  'cliLaneDefaults',
-  'codexSandboxMode',
-  'preferredAgentOrder',
-  'maxConcurrentAgents',
-  'disabledClis',
-  'workflowsDisabled',
-  'subagentPromptCacheTtl',
-  'codexWebSearch',
-  'codexModel',
-  'copilotModel',
-  'cursorModel',
-  'antigravityModel',
-  'grokModel',
-  'opencodeModel',
-  'piModel',
-  'claudeModel',
-  'codexReasoningEffort',
-  'copilotReasoningEffort',
-  'grokReasoningEffort',
-  'antigravityReasoningEffort',
-  'piReasoningEffort',
-  'claudeReasoningEffort',
-] as const satisfies readonly (keyof AgentSetConfigParams)[]);
+type FieldCheck = (value: unknown) => boolean;
+const isString: FieldCheck = (v) => typeof v === 'string';
+const isBoolean: FieldCheck = (v) => typeof v === 'boolean';
+const isStringList: FieldCheck = (v) =>
+  Array.isArray(v) && v.every((item) => typeof item === 'string');
+const isPlainObject: FieldCheck = (v) =>
+  v !== null && typeof v === 'object' && !Array.isArray(v);
+const isOneOf =
+  (values: readonly string[]): FieldCheck =>
+  (v) =>
+    typeof v === 'string' && values.includes(v);
+
+/** Each allowed field with the value check it must pass before any write. */
+const REMOTE_AGENT_CONFIG_FIELDS: Readonly<
+  Partial<Record<keyof AgentSetConfigParams, FieldCheck>>
+> = {
+  // The handler parses lane rows with a strict schema.
+  cliLaneDefaults: isPlainObject,
+  codexSandboxMode: isOneOf(CODEX_SANDBOX_MODES),
+  preferredAgentOrder: isStringList,
+  maxConcurrentAgents: (v) => Number.isInteger(v) && (v as number) > 0,
+  disabledClis: isStringList,
+  workflowsDisabled: isBoolean,
+  subagentPromptCacheTtl: isOneOf(SUBAGENT_PROMPT_CACHE_TTL_SETTINGS),
+  codexWebSearch: isBoolean,
+  codexModel: isString,
+  copilotModel: isString,
+  cursorModel: isString,
+  antigravityModel: isString,
+  grokModel: isString,
+  opencodeModel: isString,
+  piModel: isString,
+  claudeModel: isString,
+  codexReasoningEffort: isString,
+  copilotReasoningEffort: isString,
+  grokReasoningEffort: isString,
+  antigravityReasoningEffort: isString,
+  piReasoningEffort: isString,
+  claudeReasoningEffort: isString,
+};
+
+function isRemoteAgentConfig(obj: object): boolean {
+  return Object.entries(obj).every(([field, value]) => {
+    const check = Object.hasOwn(REMOTE_AGENT_CONFIG_FIELDS, field)
+      ? REMOTE_AGENT_CONFIG_FIELDS[field as keyof AgentSetConfigParams]
+      : undefined;
+    return check !== undefined && check(value);
+  });
+}
 export type GateVerdict =
   | { allow: true; method: RpcMethodName }
   | { allow: false; reason: 'unknown-method' }
@@ -710,11 +737,7 @@ export function classifyRemoteRpc(
     params !== null && typeof params === 'object' && !Array.isArray(params)
       ? params
       : null;
-  if (
-    method === 'agent:setConfig' &&
-    (!obj ||
-      !Object.keys(obj).every((field) => REMOTE_AGENT_CONFIG_FIELDS.has(field)))
-  )
+  if (method === 'agent:setConfig' && (!obj || !isRemoteAgentConfig(obj)))
     return forbidden;
   if (
     method === 'agent:permissionResponse' &&

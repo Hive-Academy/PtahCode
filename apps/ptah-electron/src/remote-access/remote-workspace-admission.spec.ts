@@ -102,6 +102,27 @@ describe('admitRemoteWorkspaceParams', () => {
     ).resolves.toEqual({ allow: false, reason: 'unregistered-switch' });
   });
 
+  it.each([false, true])(
+    'keeps the exact spelling when two registrations share a folder (reversed: %s)',
+    async (reversed) => {
+      const alias = join(base, 'alias');
+      symlinkSync(ws, alias, 'dir');
+      roots.mockReturnValue(reversed ? [alias, ws] : [ws, alias]);
+      await expect(admit('workspace:switch', { path: ws })).resolves.toEqual({
+        allow: true,
+        switchPath: ws,
+      });
+      await expect(admit('workspace:switch', { path: alias })).resolves.toEqual(
+        { allow: true, switchPath: alias },
+      );
+      // An unregistered alias that matches both registrations is ambiguous.
+      symlinkSync(ws, join(base, 'other'), 'dir');
+      await expect(
+        admit('workspace:switch', { path: join(base, 'other') }),
+      ).resolves.toEqual({ allow: false, reason: 'unregistered-switch' });
+    },
+  );
+
   it('refuses a remote workspace:switch without a usable path', async () => {
     for (const params of [{}, null, { path: '' }, { path: null }, { path: 7 }])
       await expect(admit('workspace:switch', params)).resolves.toEqual({

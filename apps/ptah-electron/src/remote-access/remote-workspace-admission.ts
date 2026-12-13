@@ -195,10 +195,15 @@ export async function admitRemoteWorkspaceParams(
     if (target === null) return refusal;
     roots ??= await canonicalRoots(request.registeredRoots(), deps);
     if (exact) {
-      const match =
+      const matches =
         target.tail.length === 0
-          ? roots.find((root) => root.canonical === target.existing)
-          : undefined;
+          ? roots.filter((root) => root.canonical === target.existing)
+          : [];
+      // Two registrations can share one canonical folder. Prefer the exact
+      // spelling the caller sent; an alias that matches several is refused.
+      const match =
+        matches.find((root) => root.registered === value) ??
+        (matches.length === 1 ? matches[0] : undefined);
       if (!match) return refusal;
       switchPath = match.registered;
     } else if (
