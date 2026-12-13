@@ -86,12 +86,13 @@ import {
   type HarnessPluginConfigReader,
 } from '@ptah-extension/harness-sync';
 import {
+  CodexUsageRefResolver,
   registerAuthProvidersServices,
   registerCuratorAuthServices,
 } from '@ptah-extension/auth-providers';
 import { registerUsageAnalytics, RepositoryIdentityBackfillService, USAGE_ANALYTICS_TOKENS, USAGE_RECONCILIATION_TOKENS, REPOSITORY_IDENTITY_BACKFILL_TOKENS, type ReconciliationSources, type UsageLedgerChangedSink, type UsageRepositoryIdentityResolver } from '@ptah-extension/usage-analytics';
 import { ClaudeUsageSourceRegistry } from '@ptah-extension/agent-sdk';
-import { selectedCodexUsageRoots, listCodexFiles } from '@ptah-extension/cli-agent-runtime';
+import { listCodexFiles } from '@ptah-extension/cli-agent-runtime';
 import { AUTH_PROVIDERS_TOKENS, type ClaudeUsageProfileRoots } from '@ptah-extension/auth-providers-tokens';
 import { RepositoryIdentityResolver, ReadOnlyGit, TASK_END_TOKENS, type GitReadRunner } from '@ptah-extension/task-end-hook';
 import { createLiveChatSessionResolver, toClaudeLiveChatSession } from './live-chat-session-resolver';
@@ -324,7 +325,26 @@ export function registerPhase2Libraries(
   container.register<ReconciliationSources>(USAGE_RECONCILIATION_TOKENS.SOURCES, {
     useFactory: (c) => ({
       listClaudeRoots: () => new ClaudeUsageSourceRegistry(c.resolve<ClaudeUsageProfileRoots>(AUTH_PROVIDERS_TOKENS.SDK_CLAUDE_USAGE_PROFILE_ROOTS)).listRoots(),
-      listCodexRoots: async () => selectedCodexUsageRoots(),
+      listCodexRoots: async () => {
+        const registry = c.resolve<{
+          distinctRoots(): readonly {
+            canonicalPath: string;
+            routeFingerprint: string;
+            profileId: string | null;
+          }[];
+        }>(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_REGISTRY);
+        const resolver = c.resolve(CodexUsageRefResolver);
+        const roots = [];
+        for (const { canonicalPath, routeFingerprint, profileId } of registry.distinctRoots()) {
+          try {
+            const accountRef = await resolver.resolve({ routeFingerprint, profileId });
+            roots.push({ root: path.join(canonicalPath, 'sessions'), routeFingerprint, accountRef });
+          } catch {
+            logger.warn('[Usage import] Skipping Codex home because its usage reference is unavailable');
+          }
+        }
+        return roots;
+      },
       listClaudeFiles: listClaudeProjectFiles,
       listCodexFiles,
       realpath: (file) => c.resolve<IFileSystemProvider>(PLATFORM_TOKENS.FILE_SYSTEM_PROVIDER).realpath(file),
