@@ -84,3 +84,42 @@ Four findings, all consequences of this task's own changes.
 | 1, 2 | Major | A Grok card can show another chat's session totals when two chats share one owner | Fixed. The card now uses only this chat's run subtotal. The previous round fixed the unbound row alone and left the bound path open, so the cached-reading preference is removed outright rather than narrowed again. |
 | 3 | Minor | A typed refresh failure removed the stale warning from dense cards | Fixed. The stale tile no longer sets `unavailableReason`, which had moved it into the card notice and dropped the `Stale` value and the refresh-failure time. The typed cause stays on the tile as a `Cause:` detail line, so neither message is lost. |
 | 4 | Minor | Snapshot timeouts opted network-only providers into CLI backoff reloads | Fixed. `cli-timeout` is in the store's `BACKOFF_REASONS`, which reloads without a named retry instant. It is now set only for a CLI-backed read (`sessionHandle` or `claudeUsageDir`), so the stored Claude account of regression 3 keeps it and a network read does not. |
+
+## Fourth review round on 229519185c
+
+CI was fully green on this head. The review posted five findings, all
+traceable to this task. Four are fixed; one is recorded below.
+
+| # | Severity | Finding | Action |
+| - | -------- | ------- | ------ |
+| 1 | Major | A session-bound Claude probe was aborted at three seconds | Fixed. The twelve-second allowance now covers a Claude probe driven by an open session, not only by a stored usage directory. Three seconds aborted the nine-second idle probe before it could answer or memoize, and every automatic reload repeated it. |
+| 2 | Major | Another chat's Grok totals still reached account snapshots | Fixed at the source, in `PlanUsageService`. A read without a `cliSessionId` never calls the local reader, so the stale totals came from the owner-keyed cache answering a later read. A cached reading now drops `localUsage` when the target has no session. This closes the defect for every consumer. |
+| 3 | Minor | The machine-usage sentence appeared without any totals | Fixed. The previous round removed the totals from that card and left the sentence promising them. The sentence now stops at the missing limits unless the card has usage to show. |
+| 4 | Minor | The Ollama Cloud placeholder status was lost | Fixed. The hardcoded `unsupported-config` is gone. Only `PlanUsageService` tells an empty slot from a recognized sign-in placeholder, and it decides before any network call. |
+| 5 | Minor | Ledger-only retired accounts appear as configured provider cards | **Recorded, not fixed.** See below. |
+
+### Finding 5, recorded with its reason
+
+The inspector promotes every unbound Ollama Cloud or Grok owner into a card
+from its provider id alone, so an owner that discovery knows only from the
+ledger — a retired credential — can appear beside the configured account.
+
+The renderer cannot fix this correctly. It receives owner snapshots with no
+signal for "currently configured", so any renderer-side rule would be a guess
+about which owners are live. The correct fix marks the configured owners in
+discovery and passes that through the snapshot contract, which is new contract
+surface. This task is already four review rounds deep, and a guess here is
+more likely to produce a further finding than to settle the matter.
+
+The visible effect is bounded: an extra card for an account the user once
+configured, with its retained windows. It is not a wrong number against a live
+account, and it does not affect the three reported regressions.
+
+### A note on convergence
+
+Findings by round: 4, then 1, 2, 4 and 5. The rounds are not converging, and
+three rounds in a row produced a finding of one class, the Grok reading that
+is keyed by owner but measured per CLI session. Each earlier fix closed one
+surface and left another open. Round four stops patching surfaces and removes
+the reading at the cache instead, which is the only place that knows whether
+the current target can claim it.

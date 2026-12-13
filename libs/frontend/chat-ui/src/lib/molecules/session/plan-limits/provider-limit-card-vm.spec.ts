@@ -145,7 +145,19 @@ describe('usage-only reason priority', () => {
     });
     expect(vm.notice).toContain('Limit hit');
     expect(vm.notice).not.toContain(NO_OPEN_SESSION_LABEL);
-    expect(vm.usageOnly?.reason).toBe('Grok does not report plan limits. Showing usage from this machine.');
+    // This card carries no totals, so the sentence promises none.
+    expect(vm.usageOnly?.reason).toBe('Grok does not report plan limits.');
+  });
+
+  it('offers the machine usage sentence only with totals to show', () => {
+    const vm = card(null, grok, {
+      title: 'Grok',
+      usage: { tokensValue: '720', costValue: '$0.42' },
+    });
+    expect(vm.usageOnly?.reason).toBe(
+      'Grok does not report plan limits. Showing usage from this machine.',
+    );
+    expect(vm.usageOnly?.summary).toBe('Usage only · $0.42 · 720 tok');
   });
 
   it('explains an unavailable account even without local usage', () => {

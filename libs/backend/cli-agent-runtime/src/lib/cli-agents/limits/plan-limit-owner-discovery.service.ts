@@ -834,11 +834,14 @@ export class PlanLimitOwnerDiscoveryService {
     owner: QuotaOwnerRef,
     origin: 'configured-provider' | 'selected-provider',
   ): DiscoveredPlanOwner | undefined {
-    if (owner.identityKind === 'credential') return this.entryFor(owner, origin);
-    if (this.decisionModel?.getSelection().kind === 'ollama-cloud') {
-      return this.known(owner, { status: 'unsupported-config' }, origin);
-    }
-    return origin === 'selected-provider' ? this.entryFor(owner, origin) : undefined;
+    // Never fix the status here. `PlanUsageService` classifies the slot
+    // before any network call, and only it tells an empty slot
+    // (`unsupported-config`) from a recognized sign-in placeholder
+    // (`unsupported-auth`).
+    const configured = owner.identityKind === 'credential'
+      || origin === 'selected-provider'
+      || this.decisionModel?.getSelection().kind === 'ollama-cloud';
+    return configured ? this.entryFor(owner, origin) : undefined;
   }
 
   /**

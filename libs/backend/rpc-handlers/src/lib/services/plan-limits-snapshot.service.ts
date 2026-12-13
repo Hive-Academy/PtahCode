@@ -355,8 +355,13 @@ export class PlanLimitsSnapshotService {
     onFallback?: () => void,
   ): Promise<PlanLimitOwnerSnapshot> {
     const controller = withDeadline ? new AbortController() : undefined;
-    // A stored Claude account can start a nine-second idle usage probe.
-    const allowanceMs = target.providerId === 'anthropic' && target.claudeUsageDir
+    // A Claude account can start a nine-second idle usage probe, whether a
+    // stored usage directory or an open session drives it. Three seconds
+    // aborts that probe before it can answer or memoize, and every automatic
+    // reload would repeat the same too-short deadline.
+    const claudeProbe = target.providerId === 'anthropic'
+      && (target.claudeUsageDir !== undefined || target.sessionHandle !== undefined);
+    const allowanceMs = claudeProbe
       ? SLOW_LIMIT_LOOKUP_DEADLINE_MS
       : limitLookupDeadlineMs(target.providerId);
     const remainingMs = controller

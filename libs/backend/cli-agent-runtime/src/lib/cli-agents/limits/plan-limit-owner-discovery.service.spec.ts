@@ -219,32 +219,35 @@ describe('PlanLimitOwnerDiscoveryService', () => {
       await expect(cloud(true, kind).entries()).resolves.toMatchObject([providerRead]);
     });
 
-    it('lists a keyless cloud decision without a read', async () => {
+    // The slot status is never fixed here. Only `PlanUsageService` tells an
+    // empty slot (`unsupported-config`) from a recognized sign-in placeholder
+    // (`unsupported-auth`), and it decides before any network call.
+    it('lists a keyless cloud decision as a read', async () => {
       await expect(cloud(false, 'ollama-cloud').entries()).resolves.toMatchObject([{
-        kind: 'known',
-        snapshot: { owner: GLM_NO_KEY, status: 'unsupported-config', unknownReason: 'missing-api-key' },
+        kind: 'read',
+        target: { ownerRef: GLM_NO_KEY },
       }]);
     });
 
-    it('returns a known keyless cloud decision from discoverSelectedProvider', async () => {
+    it('returns a keyless cloud decision read from discoverSelectedProvider', async () => {
       const h = cloud(false, 'ollama-cloud');
       await expect(h.service.discoverSelectedProvider('ollama-cloud')).resolves.toMatchObject({
         kind: 'owner',
         entry: {
-          origin: 'selected-provider', kind: 'known',
-          snapshot: { owner: GLM_NO_KEY, status: 'unsupported-config', unknownReason: 'missing-api-key' },
+          origin: 'selected-provider', kind: 'read',
+          target: { ownerRef: GLM_NO_KEY },
         },
       });
       expect(h.owners.ownerForProviderKey.mock.calls).toEqual([['ollama-cloud']]);
     });
 
-    it('keeps a selected keyless cloud decision known with one owner lookup', async () => {
+    it('keeps a selected keyless cloud decision to one owner lookup', async () => {
       const h = cloud(false, 'ollama-cloud');
       const entries = await h.service.discoverTargets({ selectedProviderId: 'ollama-cloud' });
       expect(entries).toHaveLength(1);
       expect(entries[0]).toMatchObject({
-        origin: 'selected-provider', kind: 'known',
-        snapshot: { owner: GLM_NO_KEY, status: 'unsupported-config', unknownReason: 'missing-api-key' },
+        origin: 'selected-provider', kind: 'read',
+        target: { ownerRef: GLM_NO_KEY },
       });
       expect(h.owners.ownerForProviderKey.mock.calls).toEqual([['ollama-cloud']]);
     });

@@ -124,11 +124,12 @@ function usageOnlyVm(input: ProviderLimitCardVmInput, reason: string | null): Pl
   const hasUsage = !!usage && (usage.costValue !== '' || usage.tokensValue !== '');
   const noSource = snapshot?.status === 'no-usage-source';
   if (!noSource && !(hasUsage && (snapshot?.windows.length ?? 0) === 0)) return null;
-  return {
-    reason: reason ?? `${input.title} does not report plan limits. Showing usage from this machine.`,
-    cells: [],
-    summary: usageSummary(usage),
-  };
+  // Only promise usage that this card actually shows. Without a run of this
+  // chat there are no totals, so the sentence stops at the missing limits.
+  const fallback = hasUsage
+    ? `${input.title} does not report plan limits. Showing usage from this machine.`
+    : `${input.title} does not report plan limits.`;
+  return { reason: reason ?? fallback, cells: [], summary: usageSummary(usage) };
 }
 
 export function providerLimitCardVm(input: ProviderLimitCardVmInput): PlanLimitCardVm {

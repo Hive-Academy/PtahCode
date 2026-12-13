@@ -92,6 +92,24 @@ export const PLAN_USAGE_MAX_OWNERS = 64;
 /** Providers that have an owner but no source reporting its limits. */
 const NO_USAGE_SOURCE_PROVIDERS: ReadonlySet<string> = new Set(['grok']);
 
+/**
+ * Providers whose local reading describes one CLI session, not the account.
+ * The cache is keyed by quota owner, so a reading taken for one session would
+ * otherwise answer a later read of another session, or of none at all.
+ */
+const SESSION_SCOPED_LOCAL_USAGE: ReadonlySet<string> = new Set(['grok']);
+
+/** Drops a cached local reading that the current target cannot claim. */
+function sessionScopedReading<T extends { localUsage?: unknown }>(
+  target: PlanOwnerTarget,
+  reading: T,
+): T {
+  if (!SESSION_SCOPED_LOCAL_USAGE.has(target.providerId)) return reading;
+  if (reading.localUsage === undefined || target.cliSessionId !== undefined) return reading;
+  const { localUsage: _unclaimed, ...rest } = reading;
+  return rest as T;
+}
+
 /** Legacy reader origins; multi-source readers will report their own winner. */
 const READER_SOURCE_LABELS: Readonly<Record<string, UsageSourceLabel>> = {
   anthropic: 'session-sdk',
@@ -328,7 +346,7 @@ export class PlanUsageService {
         refresh: false,
         hits: this.cacheHits, joins: this.flightJoins, starts: this.flightStarts,
       });
-      return Promise.resolve(this.assemble(target.ownerRef, cached.reading));
+      return Promise.resolve(this.assemble(target.ownerRef, sessionScopedReading(target, cached.reading)));
     }
     const bypass = target.claudeRoute?.kind === 'named' ? 'named-route'
       : target.claudeUsageDir ? 'usage-dir'
