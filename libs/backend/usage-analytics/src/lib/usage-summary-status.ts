@@ -1,3 +1,4 @@
+import { codexModelKey } from './sources/codex.source';
 import { isUsageSentinelModelId, UNATTRIBUTED_MODEL_ID, UsageTopSessionSchema } from '@ptah-extension/shared';
 import type { UsageSourceStatus, UsageSummary } from '@ptah-extension/shared';
 import { ANALYTICS_VALUATION_LIMIT, type AnalyticsUsageOverride, type SessionStatsRepository, type UsageImportStatus, type WorkspaceGrokTurnMatch } from '@ptah-extension/persistence-sqlite';
@@ -198,7 +199,7 @@ export async function valueLedgerRows(
     }
     if (signal.aborted) { timedOut = true; break; }
     const observedModel = row.providerId === 'openai-codex' && row.modelId === UNATTRIBUTED_MODEL_ID && row.nativeSessionId
-      ? models.get(row.nativeSessionId) : undefined;
+      ? models.get(codexModelKey(row.accountRef, row.nativeSessionId)) : undefined;
     const resolvedModel = observedModel && usableModel(observedModel) ? observedModel : undefined;
     const modelId = resolvedModel ?? row.modelId;
     const { rowId, revision, timestampMs, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens } = row;

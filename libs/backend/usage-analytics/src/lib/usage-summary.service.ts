@@ -12,7 +12,7 @@ import { KimiSource } from './sources/kimi.source';
 import { UsagePricingService } from './usage-pricing.service';
 import { ABORTED, untilAborted } from './usage-deadline';
 import { USAGE_RECONCILIATION_TOKENS, type UsageImportHealth, type UsageReconciliationRefresh } from './usage-reconciliation.service';
-import type { UsageLedgerChangedSink } from './usage-reconciliation.types';
+import type { ReconciliationSources, UsageLedgerChangedSink } from './usage-reconciliation.types';
 import { USAGE_ANALYTICS_TOKENS } from './di/tokens';
 import { CodexWarmRetry } from './codex-warm-retry';
 import type { UsageContribution, UsageSource, UsageSourceResult } from './usage-source.types';
@@ -51,7 +51,7 @@ interface PlannedSource {
 
 @injectable()
 export class UsageAnalyticsService {
-  private readonly codex = new CodexSource();
+  private readonly codex: CodexSource;
   private readonly ollama = new CliSessionSource('ollama-cloud');
   private readonly gatedReaders: Readonly<Record<GatedProviderId, UsageSource>> = {
     opencode: new OpenCodeSource(), grok: new GrokSource(), 'kimi-cli': new KimiSource(),
@@ -69,7 +69,9 @@ export class UsageAnalyticsService {
     @inject(USAGE_RECONCILIATION_TOKENS.REFRESH, { isOptional: true }) private readonly refresh?: UsageReconciliationRefresh,
     @inject(USAGE_RECONCILIATION_TOKENS.IMPORT_HEALTH, { isOptional: true }) private readonly importHealth?: UsageImportHealth,
     @inject(USAGE_ANALYTICS_TOKENS.LEDGER_CHANGED_SINK, { isOptional: true }) ledgerChanged?: UsageLedgerChangedSink,
+    @inject(USAGE_RECONCILIATION_TOKENS.SOURCES, { isOptional: true }) sources?: Pick<ReconciliationSources, 'listCodexRoots'>,
   ) {
+    this.codex = new CodexSource(sources);
     this.fallbackSources = [claude, this.codex, this.gatedReaders.opencode, this.gatedReaders.grok, this.gatedReaders['kimi-cli'],
       new CliSessionSource('antigravity'), this.ollama];
     // Only a host that can tell its views warms Codex in the background.
@@ -206,12 +208,15 @@ export class UsageAnalyticsService {
             if (candidates.length > ANALYTICS_VALUATION_LIMIT) valuationReasons.add('row limit');
             const known: ValuationRows = [];
             const legacy: ValuationRows = [];
-            const threadIds = new Set<string>();
+            const threadIds = new Map<string, Set<string>>();
             for (const row of candidates.slice(0, ANALYTICS_VALUATION_LIMIT)) {
               if (row.providerId === 'openai-codex' && row.modelId === UNATTRIBUTED_MODEL_ID) {
                 if (row.nativeSessionId) {
                   legacy.push(row);
-                  threadIds.add(row.nativeSessionId);
+                  const account = row.accountRef ?? 'ambient';
+                  const ids = threadIds.get(account) ?? new Set<string>();
+                  ids.add(row.nativeSessionId);
+                  threadIds.set(account, ids);
                 }
               } else {
                 known.push(row);
@@ -229,7 +234,7 @@ export class UsageAnalyticsService {
             if (threadIds.size && !signal?.aborted) {
               valuationStep = 'Codex model lookup';
               const modelSignal = takeBudget(CODEX_MODEL_BUDGET_MS);
-              const models = await untilAborted(this.codex.readLedgerModels(threadIds, modelSignal), modelSignal);
+              const models = await untilAborted(this.codex.readAccountModels(threadIds, modelSignal), modelSignal);
               if (models === ABORTED || modelSignal.aborted) {
                 valuationReasons.add('Codex model lookup time budget');
               } else {
@@ -411,7 +416,7 @@ export class UsageAnalyticsService {
             this.logger.warn('[UsageAnalytics] Invalid session id omitted', { sourceId: contribution.sourceId });
           }
           if (validSessionId && contribution.sessionId) {
-            const sessionKey = `${contribution.sourceId}:${contribution.sessionId}`;
+            const sessionKey = JSON.stringify([contribution.sourceId, contribution.accountRef ?? 'ambient', contribution.sessionId]);
             const previousSession = sessions.get(sessionKey);
             const tokens = contribution.inputUncachedTokens + contribution.cacheReadTokens + contribution.cacheWriteTokens + contribution.outputTokens;
             let models = sessionModels.get(sessionKey);

@@ -68,6 +68,22 @@ describe('CodexSource', () => {
     ].join('\n');
   }
 
+  it('applies the current resolved account even to cached facts and respects an empty root list', async () => {
+    const folder = await rolloutFolder();
+    const timestamp = '2026-10-20T00:00:00Z';
+    await fs.writeFile(path.join(folder, rolloutName('shared')), modelHead('shared') + JSON.stringify({
+      timestamp, type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 5 } } },
+    }));
+    const owner = { root: home, accountRef: 'ambient', routeFingerprint: 'ab' };
+    const listCodexRoots = jest.fn().mockResolvedValueOnce([owner, owner])
+      .mockResolvedValueOnce([{ ...owner, accountRef: 'ambient:ab' }]).mockResolvedValue([]);
+    const source = new CodexSource({ listCodexRoots });
+    const read = async () => (await source.read('', Date.parse(timestamp), Date.parse(timestamp) + 1)).contributions;
+    expect(await read()).toEqual([expect.objectContaining({ accountRef: 'ambient' })]);
+    expect(await read()).toEqual([expect.objectContaining({ accountRef: 'ambient:ab' })]);
+    expect(await read()).toEqual([]);
+  });
+
   it('reads only a matching rollout head on a cold lookup and caches the confirmed model', async () => {
     const folder = await rolloutFolder();
     for (let i = 0; i < 512; i += 32) {

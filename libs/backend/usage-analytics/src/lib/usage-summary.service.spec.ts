@@ -1203,6 +1203,61 @@ describe('UsageAnalyticsService ledger valuation', () => {
     expect(stored).toContainEqual(expect.objectContaining({ cost_authority: 'unpriced', known_cost_micro_usd: null }));
   });
 
+  function sharedThreadService() {
+    jest.mocked(CodexSource.prototype.read).mockRestore();
+    const timestamp = new Date(timestampMs).toISOString();
+    const date = timestamp.slice(0, 10);
+    const roots = [
+      { root: join(dir, 'owner'), accountRef: 'ambient', routeFingerprint: 'a1' },
+      { root: join(dir, 'second'), accountRef: 'ambient:b2', routeFingerprint: 'b2' },
+    ];
+    for (const { root, accountRef } of roots) {
+      const folder = join(root, 'sessions', ...date.split('-'));
+      mkdirSync(folder, { recursive: true });
+      const model = accountRef === 'ambient' ? 'gpt-5' : 'gpt-5.5';
+      const records = [
+        { timestamp, type: 'session_meta', payload: { id: 'shared', cwd: workspace } },
+        { timestamp, type: 'turn_context', payload: { model } },
+        { timestamp, type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 100 } } } },
+      ];
+      writeFileSync(join(folder, `rollout-${date}T00-00-00-shared.jsonl`), records.map((row) => JSON.stringify(row)).join('\n'));
+    }
+    return new UsageAnalyticsService({ read: async () => empty }, {
+      price: async ({ modelId }) => ({
+        costUsd: modelId === 'gpt-5' ? 1 : 2, cacheSavingsUsd: null, costSource: 'model-priced', priceSource: 'bundled',
+      }),
+    }, { warn: jest.fn() }, repository, undefined, undefined, undefined, { listCodexRoots: async () => roots });
+  }
+
+  it('keeps fallback sessions and their model prices separate for equal native IDs', async () => {
+    const summary = await sharedThreadService().summarize({ range: 7 }, workspace);
+    expect(summary.sessionCount).toBe(2);
+    expect(summary.topSessions).toEqual([
+      expect.objectContaining({ sessionId: 'shared', modelId: 'gpt-5.5', costUsd: 2 }),
+      expect.objectContaining({ sessionId: 'shared', modelId: 'gpt-5', costUsd: 1 }),
+    ]);
+  });
+
+  it('counts a non-owner live turn once and prices each ledger row from its own home', async () => {
+    const service = sharedThreadService();
+    const turn = { ...usage, nativeThreadId: 'shared', providerId: 'codex', modelId: '__unattributed__', inputTokens: 18 };
+    await repository.recordUsage({ ...turn, accountRef: 'ambient:b2', sessionId: 'second-live' });
+    const mixed = await service.summarize({ range: 7 }, workspace);
+    expect(mixed.facts).toHaveLength(2);
+    expect(mixed.facts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sourceId: 'codex', modelId: 'gpt-5', inputUncachedTokens: 100 }),
+      expect.objectContaining({ sourceId: 'claude-ledger', modelId: 'gpt-5.5', inputUncachedTokens: 7 }),
+    ]));
+
+    await repository.recordUsage({ ...turn, sessionId: 'owner-live' });
+    const ledger = await service.summarize({ range: 7 }, workspace);
+    expect(ledger.sessionCount).toBe(2);
+    expect(ledger.topSessions).toEqual([
+      expect.objectContaining({ sessionId: 'second-live', modelId: 'gpt-5.5', costUsd: 2 }),
+      expect.objectContaining({ sessionId: 'owner-live', modelId: 'gpt-5', costUsd: 1 }),
+    ]);
+  });
+
   it('attributes old Codex rows by exact native ID across rollout CWDs without adding disk spend', async () => {
     jest.replaceProperty(process, 'env', { ...process.env, CODEX_HOME: dir });
     jest.mocked(CodexSource.prototype.read).mockRestore();

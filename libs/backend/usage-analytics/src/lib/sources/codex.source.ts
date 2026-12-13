@@ -7,7 +7,7 @@ import { setImmediate as yieldImmediate } from 'node:timers/promises';
 import { z } from 'zod';
 import { isUsageSentinelModelId } from '@ptah-extension/shared';
 import type { UsageSource, UsageSourceResult, UsageContribution } from '../usage-source.types';
-import type { CodexImportRoot } from '../usage-reconciliation.types';
+import type { CodexImportRoot, ReconciliationSources } from '../usage-reconciliation.types';
 import { FileFactsCache, inRange, workspaceMatches, type ParsedFile } from './file-facts';
 
 const usage = z.object({ input_tokens: z.number().int().nonnegative().default(0), cached_input_tokens: z.number().int().nonnegative().default(0), cache_write_input_tokens: z.number().int().nonnegative().default(0), output_tokens: z.number().int().nonnegative().default(0) }).passthrough();
@@ -34,25 +34,59 @@ export function normalizeCodexImportRoot(value: unknown): CodexImportRoot | unde
   return parsed.success ? parsed.data : undefined;
 }
 
+export function codexModelKey(accountRef: string | undefined, threadId: string): string {
+  return JSON.stringify([accountRef ?? 'ambient', threadId]);
+}
+
 export class CodexSource implements UsageSource {
   private readonly cache = new FileFactsCache();
   // The host's singleton analytics service owns this cache across requests.
   private readonly ledgerModels = new Map<string, string>();
-  constructor(private readonly home = process.env['CODEX_HOME'] || path.join(os.homedir(), '.codex')) {}
+  constructor(
+    private readonly homes: string | Pick<ReconciliationSources, 'listCodexRoots'> =
+      process.env['CODEX_HOME'] || path.join(os.homedir(), '.codex'),
+  ) {}
+
+  private async roots(): Promise<CodexImportRoot[]> {
+    const entries = typeof this.homes === 'string' ? [this.homes] : await this.homes.listCodexRoots();
+    const roots = new Map<string, CodexImportRoot>();
+    for (const entry of entries) {
+      const normalized = normalizeCodexImportRoot(entry);
+      if (normalized) roots.set(normalized.root, normalized);
+    }
+    return [...roots.values()];
+  }
+
+  async readAccountModels(threads: ReadonlyMap<string, ReadonlySet<string>>, signal: AbortSignal) {
+    const models = new Map<string, string | null>();
+    for (const home of await this.roots()) {
+      if (signal.aborted) break;
+      const ids = threads.get(home.accountRef);
+      if (!ids) continue;
+      for (const [id, model] of await this.readLedgerModels(ids, signal, home)) {
+        const key = codexModelKey(home.accountRef, id);
+        models.set(key, models.has(key) && models.get(key) !== model ? null : model);
+      }
+    }
+    return models;
+  }
 
   /** The ledger already scoped these native IDs. This lookup only supplies model evidence. */
-  async readLedgerModels(threadIds: ReadonlySet<string>, signal: AbortSignal): Promise<ReadonlyMap<string, string | null>> {
+  async readLedgerModels(threadIds: ReadonlySet<string>, signal: AbortSignal, home?: CodexImportRoot): Promise<ReadonlyMap<string, string | null>> {
     const models = new Map<string, string | null>();
+    const resolved = home ?? (await this.roots()).find((root) => root.accountRef === 'ambient');
+    if (!resolved) return models;
+    const cacheKey = (id: string) => JSON.stringify([resolved.root, resolved.accountRef, id]);
     const missing = new Set<string>();
     for (const id of threadIds) {
-      const cached = this.ledgerModels.get(id);
+      const cached = this.ledgerModels.get(cacheKey(id));
       if (cached) models.set(id, cached);
       else missing.add(id);
     }
     if (signal.aborted || !missing.size) return models;
 
     const unreadableIds = new Set<string>();
-    const root = path.join(this.home, 'sessions');
+    const root = path.join(resolved.root, 'sessions');
     for await (const folder of rolloutFolders(root, signal)) {
       const names = await readRolloutDirectory(folder);
       for (const name of names) {
@@ -78,37 +112,59 @@ export class CodexSource implements UsageSource {
           const oldest = this.ledgerModels.keys().next().value;
           if (oldest !== undefined) this.ledgerModels.delete(oldest);
         }
-        this.ledgerModels.set(id, model);
+        this.ledgerModels.set(cacheKey(id), model);
       }
     }
     return models;
   }
 
   async read(workspacePath: string, since: number, until: number, signal?: AbortSignal): Promise<UsageSourceResult> {
-    const root = path.join(this.home, 'sessions');
-    try { await fs.access(root); } catch { return { contributions: [], status: { sourceId: 'codex', status: 'unavailable', reason: 'Codex session store missing' } }; }
+    const facts: UsageContribution[] = [];
+    let malformed = 0; let partial = false; let scannedFiles = 0;
+    let available = false;
+    for (const home of await this.roots()) {
+      if (signal?.aborted || scannedFiles >= 10_000) { partial = true; break; }
+      const root = path.join(home.root, 'sessions');
+      try { await fs.access(root); } catch { partial = true; continue; }
+      available = true;
+      const result = await this.scan(root, home.accountRef, workspacePath, since, until, 10_000 - scannedFiles, signal);
+      for (const fact of result.facts) facts.push(fact);
+      malformed += result.malformed;
+      scannedFiles += result.scannedFiles;
+      partial ||= result.partial;
+    }
+    if (!available && !signal?.aborted) {
+      return { contributions: [], status: { sourceId: 'codex', status: 'unavailable', reason: 'Codex session store missing' } };
+    }
+    return { contributions: facts, status: { sourceId: 'codex', status: partial || malformed ? 'partial' : 'complete', scannedFiles, malformedRecords: malformed, ...(partial ? { reason: signal?.aborted ? 'time-budget' : 'Some files or workspace metadata were unavailable' } : {}) } };
+  }
+
+  private async scan(root: string, accountRef: string, workspacePath: string, since: number, until: number,
+    limit: number, signal?: AbortSignal) {
     const facts: UsageContribution[] = [];
     let malformed = 0; let partial = false; let scannedFiles = 0;
     for (let day = Math.floor(since / 86_400_000) * 86_400_000; day < until; day += 86_400_000) {
-      if (signal?.aborted || scannedFiles >= 10_000) { partial = true; break; }
+      if (signal?.aborted || scannedFiles >= limit) { partial = true; break; }
       const date = new Date(day);
       const folder = path.join(root, String(date.getUTCFullYear()), String(date.getUTCMonth() + 1).padStart(2, '0'), String(date.getUTCDate()).padStart(2, '0'));
       let names: string[];
       try { names = (await fs.readdir(folder)).filter((n) => /^rollout-.*\.jsonl$/.test(n)); } catch { continue; }
       for (const name of names) {
         if (signal?.aborted) { partial = true; break; }
-        if (scannedFiles >= 10_000) { partial = true; break; }
+        if (scannedFiles >= limit) { partial = true; break; }
         try {
           const file = path.join(folder, name);
           const parsed = await this.cache.read(file, (lines) => this.parse(lines, file, signal), signal);
           scannedFiles++; malformed += parsed.malformed; partial ||= parsed.partial;
           const dated = inRange(parsed.facts, since, until);
           if (workspacePath && dated.some((f) => !f.workspaceRoot)) partial = true;
-          facts.push(...dated.filter((f) => workspaceMatches(f.workspaceRoot, workspacePath)));
+          for (const fact of dated) {
+            if (workspaceMatches(fact.workspaceRoot, workspacePath)) facts.push({ ...fact, accountRef });
+          }
         } catch { partial = true; malformed++; }
       }
     }
-    return { contributions: facts, status: { sourceId: 'codex', status: partial || malformed ? 'partial' : 'complete', scannedFiles, malformedRecords: malformed, ...(partial ? { reason: signal?.aborted ? 'time-budget' : 'Some files or workspace metadata were unavailable' } : {}) } };
+    return { facts, malformed, partial, scannedFiles };
   }
 
   private async parse(lines: AsyncIterable<string>, file: string, signal?: AbortSignal): Promise<ParsedFile> {
