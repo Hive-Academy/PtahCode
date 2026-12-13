@@ -106,17 +106,15 @@ export class CodexHomeRegistry {
       this.warnedUsageDegradation = true;
       onDegraded();
     };
-    const ambient = this.ambientRoute();
-    if (ambient) {
-      // An unreadable registration is not "unregistered": guessing would flip the usage
-      // reference once the store recovers, so the ambient root is left out until it is known.
-      try {
-        const { registered } = this.ambientMetadata(ambient.fingerprint);
+    // The ambient home is listed without its registration: usage ownership does not depend on it.
+    try {
+      const ambient = this.ambientRoute();
+      if (ambient) {
         seen.add(ambient.fingerprint);
-        roots.push({ canonicalPath: ambient.canonicalPath, routeFingerprint: ambient.fingerprint, profileId: null, registered });
-      } catch {
-        warnOnce();
+        roots.push({ canonicalPath: ambient.canonicalPath, routeFingerprint: ambient.fingerprint, profileId: null, registered: false });
       }
+    } catch {
+      warnOnce();
     }
 
     let profiles: readonly StoredProviderAccount[];

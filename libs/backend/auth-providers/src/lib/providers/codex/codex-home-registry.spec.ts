@@ -83,15 +83,23 @@ describe('CodexHomeRegistry', () => {
     expect(registry(namedPath).distinctUsageRoots()).toMatchObject([{ profileId: null }]);
   });
 
-  it('warns once and leaves out the ambient root when its registration cannot be read', () => {
-    const warn = jest.fn();
+  it('lists the ambient root even when its registration cannot be read', () => {
     const homes = new CodexHomeRegistry(new CodexHomeResolver(ambientPath), {
       ...store, getAmbientRoute: () => { throw new Error('offline'); },
     }, revisionReader);
+    expect(homes.distinctUsageRoots()).toMatchObject([
+      { profileId: null }, { profileId: profile.profile_id, registered: true },
+    ]);
+  });
+
+  it('warns once and keeps the named roots when the ambient path cannot be inspected', () => {
+    const warn = jest.fn();
+    const homes = registry();
+    jest.spyOn(homes as unknown as { ambientRoute(): unknown }, 'ambientRoute').mockImplementation(() => {
+      throw new Error('unreadable');
+    });
     for (let i = 0; i < 2; i++) {
-      expect(homes.distinctUsageRoots(warn)).toMatchObject([
-        { profileId: profile.profile_id, registered: true },
-      ]);
+      expect(homes.distinctUsageRoots(warn)).toMatchObject([{ profileId: profile.profile_id }]);
     }
     expect(warn).toHaveBeenCalledTimes(1);
   });
