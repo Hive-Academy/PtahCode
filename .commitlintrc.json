@@ -103,6 +103,7 @@
         "worker-host",
         "worker-runtime",
         "remote-machines",
+        "remote-access",
         "machines-ui",
         "process-sampler",
         "web-core",

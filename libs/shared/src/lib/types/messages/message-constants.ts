@@ -2,6 +2,13 @@
  * MESSAGE_TYPES runtime constants + derived MessageType.
  */
 
+export const REMOTE_ACCESS_PUSH_PREFIX = 'remoteAccess:';
+
+/** Exclude the entire desktop admin namespace from remote pushes and replay. */
+export function isRemoteAccessMessageType(type: unknown): boolean {
+  return typeof type === 'string' && type.startsWith(REMOTE_ACCESS_PUSH_PREFIX);
+}
+
 /**
  * MESSAGE_TYPES - Runtime constants for type-safe message handling
  *
@@ -431,6 +438,9 @@ export const MESSAGE_TYPES = {
    * changed. Carries `MachinesStatePayload`.
    */
   MACHINES_STATE: 'machines:state',
+  REMOTE_ACCESS_STATUS_CHANGED: 'remoteAccess:statusChanged',
+  REMOTE_ACCESS_DEVICE_PAIRED: 'remoteAccess:devicePaired',
+  REMOTE_ACCESS_PAIRING_CODE_ENDED: 'remoteAccess:pairingCodeEnded',
 } as const;
 
 /**

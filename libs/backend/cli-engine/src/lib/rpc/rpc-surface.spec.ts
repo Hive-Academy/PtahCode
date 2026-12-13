@@ -51,6 +51,18 @@ const EXPECTED_ABSENT_METHOD_NAMES: readonly string[] = [
   'agent:getCliInstallState',
   'agent:installCli',
   'agent:openCliSignIn',
+  // Remote browser access (TASK_2026_2458) — `remoteAccess` capability is
+  // Electron-only, see expected-absent.ts.
+  'remoteAccess:cancelPairingCode',
+  'remoteAccess:confirmManualMappingTarget',
+  'remoteAccess:createPairingCode',
+  'remoteAccess:disable',
+  'remoteAccess:enable',
+  'remoteAccess:getStatus',
+  'remoteAccess:recheckManualMapping',
+  'remoteAccess:resumePairing',
+  'remoteAccess:setManualOrigin',
+  'remoteAccess:signOutAllDevices',
   'command:execute',
   'file:exists',
   'file:open',
