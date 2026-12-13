@@ -90,7 +90,7 @@ describe('credentialLabels', () => {
   });
 
   it.each<[string, CredentialKeyState, string | null]>([
-    ['gemini-api', 'none', 'API key · No key stored'],
+    ['gemini-api', 'none', 'API key · No key saved'],
     ['gemini-api', 'unreadable', 'API key · Stored key unreadable'],
     ['gemini-api', 'not-active', null],
     ['codex-api', 'not-active', 'API key · Not active'],

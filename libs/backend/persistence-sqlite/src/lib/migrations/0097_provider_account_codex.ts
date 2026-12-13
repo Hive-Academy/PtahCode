@@ -1,4 +1,4 @@
-// Migration 0096 — Codex ambient routes, remembered picks and run evidence.
+// Migration 0097 — Codex ambient routes, remembered picks and run evidence.
 // Canonical paths identify home directories. Identity hashes are digests.
 // The credential revision in run evidence is a snapshot from run start.
 // The coordination database owns live revisions, reservations and leases.

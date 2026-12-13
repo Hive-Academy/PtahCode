@@ -327,8 +327,12 @@ export interface ProviderLaneLimitModel {
   readonly windows: readonly PlanLimitTileModel[];
   readonly message: string;
   readonly ownerDetails: readonly string[];
-  /** Dense plan-limit card of a single-owner provider (design-spec §5.5). */
-  readonly card?: PlanLimitCardVm;
+  /**
+   * Dense plan-limit card of the provider (design-spec §5.5). Every provider
+   * has one, with or without an owner snapshot: one rail renders one card
+   * anatomy, never a second hand-written block beside it (C2).
+   */
+  readonly card: PlanLimitCardVm;
 }
 
 export const LANES_SUBTOTAL_TILE_ID = 'lanes-subtotal';

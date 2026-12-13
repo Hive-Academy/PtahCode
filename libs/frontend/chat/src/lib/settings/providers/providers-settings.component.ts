@@ -1277,11 +1277,15 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
       (entry) => entry.id === 'gemini-api' || entry.id === 'codex-api',
     ),
   );
+  /**
+   * `undefined` while connections are still loading; `null` once loaded, when no connection carries a
+   * Codex home (nobody has ever linked one) — a confirmed, final answer that must not block
+   * `connectionUsage()`'s completeness forever (see `connection-usage.ts`, S2).
+   */
   private readonly codexHome = computed(() => {
     const connections = this.state.connections();
-    return connections.status === 'ready'
-      ? connections.data?.find(entry => entry.codexHome)?.codexHome
-      : undefined;
+    if (connections.status !== 'ready') return undefined;
+    return connections.data?.find(entry => entry.codexHome)?.codexHome ?? null;
   });
   protected readonly geminiApiState = computed(() => this.apiState('gemini-api'));
   protected readonly codexApiState = computed(() => this.apiState('codex-api'));

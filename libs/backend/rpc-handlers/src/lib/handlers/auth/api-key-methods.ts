@@ -332,8 +332,11 @@ export class ApiKeyMethods {
       : kind === 'signedOut' ? 'H' : undefined;
     const deletion = before.ptahActivated ? 'C'
       : kind === 'unknown' || kind === 'apiKey' ? 'I' : 'D';
+    // review follow-up: a missing home ('homeMissing', TASK_2026_2459_fd52's S1)
+    // takes the same safe store-only path as an unreadable ('unknown') home —
+    // `activation` stays undefined for it, so store-and-activate is still refused.
     if (command.action === 'save' && (command.intent === 'store-only'
-      ? kind !== 'unknown' && kind !== 'chatgpt'
+      ? kind !== 'unknown' && kind !== 'homeMissing' && kind !== 'chatgpt'
       : !activation || command.confirmation !== activation))
       return refuse('confirmation-required');
     if (command.action === 'delete' && command.confirmation !== deletion)

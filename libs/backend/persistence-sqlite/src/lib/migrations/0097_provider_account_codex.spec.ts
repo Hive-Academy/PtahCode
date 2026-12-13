@@ -4,7 +4,7 @@ import { SqliteMigrationRunner } from '../migration-runner';
 import * as skillPipelineArchive from '../skill-pipeline-archive';
 import type { SqliteDatabase } from '../sqlite-connection.service';
 import { createMockLogger } from '../testing/mock-logger';
-import { sql } from './0096_provider_account_codex';
+import { sql } from './0097_provider_account_codex';
 import { MIGRATIONS } from './index';
 
 const columnsByTable = {
@@ -37,11 +37,11 @@ const columnsByTable = {
 };
 
 const profileIndex = 'idx_provider_account_codex_run_evidence_profile';
-const through0095 = MIGRATIONS.filter((entry) => entry.version < 96);
-const through0096 = MIGRATIONS.filter((entry) => entry.version <= 96);
+const through0096 = MIGRATIONS.filter((entry) => entry.version < 97);
+const through0097 = MIGRATIONS.filter((entry) => entry.version <= 97);
 const migrationOptions = { vecExtensionLoaded: false };
 
-// Match 0095's node:sqlite adapter for the runner and older migrations.
+// Match 0096's node:sqlite adapter for the runner and older migrations.
 function asSqlite(db: DatabaseSync): SqliteDatabase {
   return {
     exec: db.exec.bind(db),
@@ -89,7 +89,7 @@ function readClaudeRows(db: DatabaseSync) {
   ];
 }
 
-describe('migration 0096_provider_account_codex', () => {
+describe('migration 0097_provider_account_codex', () => {
   let db: DatabaseSync;
   let runner: SqliteMigrationRunner;
 
@@ -108,21 +108,21 @@ describe('migration 0096_provider_account_codex', () => {
     db.close();
   });
 
-  it('registers 0096 once, immediately after 0095', () => {
+  it('registers 0097 once, immediately after 0096', () => {
     const previousIndex = MIGRATIONS.findIndex((entry) => entry.version === 95);
-    const migration = { version: 96, name: '0096_provider_account_codex', sql };
-    expect(MIGRATIONS.filter((entry) => entry.version === 96)).toEqual([migration]);
+    const migration = { version: 97, name: '0097_provider_account_codex', sql };
+    expect(MIGRATIONS.filter((entry) => entry.version === 97)).toEqual([migration]);
     expect(MIGRATIONS[previousIndex + 1]).toEqual(migration);
   });
 
   it('adds exactly the three expected tables and indexes run evidence by profile', async () => {
-    await runner.applyAll(through0095, migrationOptions);
+    await runner.applyAll(through0096, migrationOptions);
     const listTables = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'");
     const previousNames = new Set(listTables.all().map((row) => row['name']));
 
-    const result = await runner.applyAll(through0096, migrationOptions);
-    expect(result.appliedVersions).toEqual([96]);
-    expect(result.finalVersion).toBe(96);
+    const result = await runner.applyAll(through0097, migrationOptions);
+    expect(result.appliedVersions).toEqual([97]);
+    expect(result.finalVersion).toBe(97);
     expect(listTables.all().map((row) => row['name'])
       .filter((name) => !previousNames.has(name)).sort())
       .toEqual(Object.keys(columnsByTable).sort());
@@ -138,21 +138,21 @@ describe('migration 0096_provider_account_codex', () => {
   });
 
   it('preserves every existing Claude account row and skips a second runner invocation', async () => {
-    await runner.applyAll(through0095, migrationOptions);
+    await runner.applyAll(through0096, migrationOptions);
     insertClaudeRows(db);
     const before = readClaudeRows(db);
 
-    await runner.applyAll(through0096, migrationOptions);
+    await runner.applyAll(through0097, migrationOptions);
     expect(readClaudeRows(db)).toStrictEqual(before);
 
-    const repeated = await runner.applyAll(through0096, migrationOptions);
+    const repeated = await runner.applyAll(through0097, migrationOptions);
     expect(repeated.appliedVersions).toEqual([]);
     expect(repeated.skippedVersions).toContain(96);
     expect(readClaudeRows(db)).toStrictEqual(before);
   });
 
   it('replays the static SQL without changing schema or rows', async () => {
-    await runner.applyAll(through0096, migrationOptions);
+    await runner.applyAll(through0097, migrationOptions);
     db.prepare(`INSERT INTO provider_account_codex_run_evidence
       (run_id, canonical_path, route_fingerprint, provider, credential_kind,
        credential_revision, label_at_start)

@@ -78,7 +78,7 @@ import type { PlanLimitTileModel } from './stats-limit-view-model.types';
                 <ptah-plan-window-detail [window]="window" [showSummary]="false" />
               }
               @for (line of t.detailLines; track $index) {
-                <p class="text-[11px] text-base-content-muted mt-0.5 break-words">
+                <p class="text-xs text-base-content-muted mt-0.5 break-words">
                   {{ line }}
                 </p>
               }
@@ -123,7 +123,7 @@ import type { PlanLimitTileModel } from './stats-limit-view-model.types';
         </span>
         @if (t.kind === 'status') {
           <span
-            class="mt-2 block text-[11px] leading-snug text-base-content-muted break-words"
+            class="mt-2 block text-xs leading-snug text-base-content-muted break-words"
             [attr.title]="statusTitle()"
             data-testid="plan-limit-status"
             >{{ t.value }}@if (t.resetLine) { · {{ t.resetLine }} }</span
@@ -140,7 +140,7 @@ import type { PlanLimitTileModel } from './stats-limit-view-model.types';
               [label]="t.label + ' plan usage'"
               [valueText]="t.value"
               [tone]="meterTone()"
-              size="md"
+              size="sm"
               barRole="progressbar"
               [showValue]="false"
               [hideLabel]="true"
@@ -155,14 +155,14 @@ import type { PlanLimitTileModel } from './stats-limit-view-model.types';
           </span>
           @if (t.resetLine) {
             <span
-              class="mt-1 block text-[11px] leading-tight text-base-content-muted break-words"
+              class="mt-1 block text-xs leading-tight text-base-content-muted break-words"
               data-testid="plan-limit-reset"
               >{{ t.resetLine }}</span
             >
           }
         } @else {
           <span
-            class="mt-2 block text-[11px] leading-snug text-base-content-muted break-words"
+            class="mt-2 block text-xs leading-snug text-base-content-muted break-words"
             data-testid="plan-limit-card-centre"
           >
             <span class="font-semibold tabular-nums" data-testid="plan-limit-tile-value">{{
@@ -174,11 +174,11 @@ import type { PlanLimitTileModel } from './stats-limit-view-model.types';
           </span>
         }
         @if (t.resetsAt !== undefined) {
-          <span class="mt-1 block text-[11px] text-base-content-muted"><span aria-hidden="true">Resets in </span><ptah-countdown [deadline]="t.resetsAt" format="compact" label="Resets in" /></span>
+          <span class="mt-1 block text-xs text-base-content-muted"><span aria-hidden="true">Resets in </span><ptah-countdown [deadline]="t.resetsAt" format="compact" label="Resets in" /></span>
         }
         @if (!captionShared() || ownSources().length > 0) {
           <span
-            class="mt-1.5 flex min-w-0 flex-wrap items-center gap-1 text-[10px] text-base-content-muted"
+            class="mt-1.5 flex min-w-0 flex-wrap items-center gap-1 text-xs text-base-content-muted"
             data-testid="plan-limit-card-footer"
           >
             @if (!captionShared()) {
@@ -225,7 +225,7 @@ import type { PlanLimitTileModel } from './stats-limit-view-model.types';
           >
           @if (t.kind === 'status') {
             <span
-              class="min-w-0 flex-1 text-[11px] text-base-content-muted"
+              class="min-w-0 flex-1 text-xs text-base-content-muted"
               [attr.title]="statusTitle()"
               data-testid="plan-limit-status"
               >{{ t.value }}@if (t.resetLine) { · {{ t.resetLine }} }</span
@@ -258,7 +258,7 @@ import type { PlanLimitTileModel } from './stats-limit-view-model.types';
                 >{{ t.value }}</span
               >
               @if (t.resetLine) {
-                <span class="text-[11px] text-base-content-muted">
+                <span class="text-xs text-base-content-muted">
                   · {{ t.resetLine }}</span
                 >
               }
@@ -278,12 +278,12 @@ import type { PlanLimitTileModel } from './stats-limit-view-model.types';
         </span>
         @if (meter() && t.resetLine) {
           <span
-            class="block pl-[4.5rem] text-[11px] leading-tight text-base-content-muted"
+            class="block pl-[4.5rem] text-xs leading-tight text-base-content-muted"
             >{{ t.resetLine }}</span
           >
         }
         @if (t.resetsAt !== undefined) {
-          <span class="block pl-[4.5rem] text-[11px] text-base-content-muted"><span aria-hidden="true">Resets in </span><ptah-countdown [deadline]="t.resetsAt" format="compact" label="Resets in" /></span>
+          <span class="block pl-[4.5rem] text-xs text-base-content-muted"><span aria-hidden="true">Resets in </span><ptah-countdown [deadline]="t.resetsAt" format="compact" label="Resets in" /></span>
         }
         @if (!captionShared() || ownSources().length > 0) {
           <span
@@ -291,7 +291,7 @@ import type { PlanLimitTileModel } from './stats-limit-view-model.types';
           >
             @if (!captionShared()) {
               <span
-                class="flex min-w-0 gap-1 text-[10px] text-base-content-muted leading-tight"
+                class="flex min-w-0 gap-1 text-xs text-base-content-muted leading-tight"
                 [attr.title]="t.caption"
                 data-testid="plan-limit-caption"
               >
@@ -325,7 +325,7 @@ import type { PlanLimitTileModel } from './stats-limit-view-model.types';
             <ptah-plan-window-detail [window]="window" [showSummary]="false" />
           }
           @for (line of t.detailLines; track $index) {
-            <p class="text-[11px] text-base-content-muted mt-0.5">{{ line }}</p>
+            <p class="text-xs text-base-content-muted mt-0.5">{{ line }}</p>
           }
         }
       </div>

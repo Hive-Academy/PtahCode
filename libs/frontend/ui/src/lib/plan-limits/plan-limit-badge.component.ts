@@ -36,6 +36,17 @@ const ICONS: Readonly<Record<Exclude<LimitBadgeIcon, null>, LucideIconData>> = {
   imports: [LucideAngularModule, PtahBadgeDirective, PtahTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'inline-flex shrink-0' },
+  styles: `
+    /* The badge joins the family type scale (design-spec §4, D4/C3): 12 px at
+       weight 600, the same as every other strong label on a card. Re-pointing
+       the two caption custom properties on this host reaches
+       \`ptah-badge.css\`, which reads them, and changes nothing outside this
+       component: no new token, no global edit. */
+    :host {
+      --ptah-text-caption-size: 0.75rem;
+      --ptah-text-caption-weight: 600;
+    }
+  `,
   template: `
     <span
       ptahBadge
@@ -52,12 +63,19 @@ const ICONS: Readonly<Record<Exclude<LimitBadgeIcon, null>, LucideIconData>> = {
       @if (icon(); as img) {
         <lucide-angular [img]="img" class="size-2.5" aria-hidden="true" />
       }
-      {{ badge().text }}
+      <span [class.sr-only]="compact() && icon() !== null">{{ badge().text }}</span>
     </span>
   `,
 })
 export class PlanLimitBadgeComponent {
   readonly badge = input.required<LimitBadgeVm>();
+  /**
+   * Icon only, with the word kept for a screen reader. For the rail's row
+   * status column, which is 2.75rem wide: the word would take the width the
+   * bar needs, and the card's metric zone states it in full anyway. A badge
+   * with no icon keeps its word, because an empty mark says nothing.
+   */
+  readonly compact = input(false);
   protected readonly icon = computed(() => {
     const icon = this.badge().icon;
     return icon === null ? null : ICONS[icon];

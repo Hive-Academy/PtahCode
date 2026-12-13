@@ -16,7 +16,7 @@ import type {
   AuthGetAuthStatusResponse,
   CodexHomeSnapshot,
 } from '@ptah-extension/shared';
-import type { AuthStatusProbes } from './auth-status-probes';
+import type { AuthStatusProbes, CodexProbeResult } from './auth-status-probes';
 import { ClaudeCliHealthProbe } from './claude-cli-health-probe';
 import type { ClaudeCliHealth } from './claude-cli-health-probe';
 
@@ -180,6 +180,7 @@ export class AuthStatusCache {
             nativeApiKeyStatus,
             codexAuthenticated: false,
             codexTokenStale: undefined,
+            codexHomeMissing: false,
           };
         }
         if (generation !== this.cacheGeneration) return value;
@@ -316,7 +317,10 @@ export class AuthStatusCache {
           allProviders.filter((p) => !isProviderSessionProviderId(p.id)),
         ),
         this.pendingCodexTransitions
-          ? { codexAuthenticated: false, codexTokenStale: undefined }
+          ? ({
+              codexAuthenticated: false,
+              codexTokenStale: undefined,
+            } as CodexProbeResult)
           : probes.probeCodex(),
         this.claudeCli.probe(generation),
         probes.probeProviderSessions(),
@@ -386,6 +390,7 @@ export class AuthStatusCache {
       ...(codexHome ? { codexHome } : {}),
       codexAuthenticated: codex.codexAuthenticated,
       codexTokenStale: codex.codexTokenStale,
+      codexHomeMissing: codex.codexHomeMissing,
       claudeCliInstalled,
       // Absent unless the host admits a profile: no row, no card.
       ...(providerSessionStatus ? { providerSessionStatus } : {}),
