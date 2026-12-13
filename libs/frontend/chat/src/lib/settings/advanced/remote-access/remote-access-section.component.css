@@ -49,6 +49,27 @@ ptah-remote-access-setting .ra-glyph[data-ink='err'] {
 ptah-remote-access-setting .ra-glyph[data-ink='info'] {
   color: var(--ptah-state-info);
 }
+ptah-remote-access-setting .ra-glyph-info {
+  position: relative;
+  box-sizing: border-box;
+  width: 0.75rem;
+  height: 0.75rem;
+  border: 1.5px solid currentColor;
+  border-radius: 9999px;
+  vertical-align: -0.125rem;
+}
+ptah-remote-access-setting .ra-glyph-info::before,
+ptah-remote-access-setting .ra-glyph-info::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  width: 1.5px;
+  transform: translateX(-50%);
+  border-radius: 1px;
+  background: currentColor;
+}
+ptah-remote-access-setting .ra-glyph-info::before { top: 1.5px; height: 1.5px; } /* dot */
+ptah-remote-access-setting .ra-glyph-info::after { top: 4px; height: 3.5px; }   /* stem */
 
 /* URL and command cards scroll horizontally with Copy beside them (design 3.8). */
 ptah-remote-access-setting .ra-copy-row {
