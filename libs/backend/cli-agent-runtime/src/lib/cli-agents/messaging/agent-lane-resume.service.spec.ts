@@ -7,6 +7,29 @@ describe('AgentLaneResumeService', () => {
   const info = { agentId: AgentId.create(), cli: 'codex', status: 'completed', task: 'original',
     workingDirectory: '.', cliSessionId: 'session', parentSessionId: 'parent' } as AgentProcessInfo;
 
+  it.each(['gemini-api', undefined] as const)('preserves %s on cold and explicit resume', async nativeConnectionId => {
+    const original = { ...info, cli: 'antigravity', nativeConnectionId } as const;
+    const spawn = jest.fn().mockResolvedValue({ agentId: AgentId.create() });
+    const releaseIdleForResume = jest.fn();
+    const service = new AgentLaneResumeService({
+      spawn, releaseIdleForResume, findAgentInfo: jest.fn(() => original), prepareSdkHandleSpawn: jest.fn(),
+    }, ptahCli());
+    const request = { cli: original.cli, task: 'continue', model: 'gemini-model',
+      resumeSessionId: info.cliSessionId, resumedFromAgentId: info.agentId };
+    const changed = nativeConnectionId ? 'antigravity-cli' : 'gemini-api';
+    await expect(service.resumeRequest({ ...request, nativeConnectionId: changed })).rejects.toThrow('Cannot change');
+    await expect(service.resume({ ...original, nativeConnectionId: changed }, 'continue')).rejects.toThrow('Cannot change');
+    await expect(service.resumeRequest(Object.assign(Object.create({ env: { GEMINI_API_KEY: 'override-sentinel' } }), request)))
+      .rejects.toThrow('credential override');
+    expect(releaseIdleForResume).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+    await service.resume(original, 'continue');
+    await service.resumeRequest(request);
+    expect(spawn.mock.calls.map(([input]) => input.nativeConnectionId))
+      .toEqual(Array(2).fill(nativeConnectionId ?? 'antigravity-cli'));
+    expect(JSON.stringify(spawn.mock.calls)).not.toContain('override-sentinel');
+  });
+
   it('caps an explicit resume using the live parent level', async () => {
     const spawn = jest.fn().mockResolvedValue({ agentId: AgentId.create() });
     const resume = new AgentLaneResumeService({ spawn, prepareSdkHandleSpawn: jest.fn(), findAgentInfo: jest.fn(), releaseIdleForResume: jest.fn() }, ptahCli(),

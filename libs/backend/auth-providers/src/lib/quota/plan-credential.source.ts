@@ -15,6 +15,9 @@
  *   holds a real key, else (empty or the ollama.com sign-in placeholder) the
  *   shared `ollama-cloud` provider key.
  *
+ * A native API connection and its key slot are not plan keys: a `provider-key`
+ * reference to either one is refused before the store is read (D-12).
+ *
  * Nothing is cached: every call reads the store again, so a changed key is
  * seen on the next read (Req 4.3). The secret comes back wrapped in a
  * {@link PlanSecret}, whose JSON, string and inspect forms are redacted, so an
@@ -27,6 +30,10 @@ import {
   type IAuthSecretsService,
   type Logger,
 } from '@ptah-extension/vscode-core';
+import {
+  isNativeApiKeySlot,
+  isNativeApiProviderId,
+} from '@ptah-extension/shared';
 import {
   isPlaceholderCredential,
   normaliseOwnerProviderId,
@@ -93,6 +100,13 @@ export class PlanCredentialSource {
 
   /** Read the referenced secret now. Never throws, never caches. */
   async resolve(ref: PlanCredentialRef): Promise<PlanCredentialResolution> {
+    if (
+      ref.kind === 'provider-key' &&
+      (isNativeApiProviderId(ref.providerId) ||
+        isNativeApiKeySlot(ref.providerId))
+    ) {
+      return { kind: 'unavailable', status: 'unsupported-auth' };
+    }
     const slot =
       ref.kind === 'provider-key'
         ? ref.providerId

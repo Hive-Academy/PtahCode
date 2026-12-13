@@ -122,7 +122,7 @@ describe('McpStatusChipComponent', () => {
         authMethod: 'apiKey',
         anthropicProviderId: 'openai-codex',
         availableProviders: [
-          { id: 'openai-codex', name: 'OpenAI Codex' },
+          { id: 'openai-codex', name: 'Codex (subscription)' },
           { id: 'openrouter', name: 'OpenRouter' },
         ],
       }),
@@ -462,10 +462,10 @@ describe('McpStatusChipComponent', () => {
       await createComponent({ sessionId: 's1' });
       await openPopover();
 
-      expect(component.providerLabel()).toBe('OpenAI Codex');
+      expect(component.providerLabel()).toBe('Codex (subscription)');
       expect(
         TestBed.inject(OverlayContainer).getContainerElement().textContent,
-      ).toContain('OpenAI Codex');
+      ).toContain('Codex (subscription)');
     });
 
     it('says "another provider" rather than guessing when the read fails', async () => {

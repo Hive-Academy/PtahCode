@@ -55,7 +55,7 @@ const DRAWERS: readonly {
     tab: 'Credentials',
   },
   {
-    card: 'Claude (Subscription)',
+    card: 'Claude (subscription)',
     name: 'drawer-claude-cli-credentials',
     tab: 'Credentials',
   },

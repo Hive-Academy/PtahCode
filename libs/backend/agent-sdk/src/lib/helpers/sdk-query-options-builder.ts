@@ -95,6 +95,7 @@ import {
   type ClaudeRunPolicyKey,
 } from './claude-certified-launch';
 import { SdkError, ModelNotAvailableError } from '../errors';
+import { assertSdkAuthProvider } from '../errors/auth-required.error';
 import { SdkPermissionHandler } from '../sdk-permission-handler';
 import { SubagentHookHandler } from './subagent-hook-handler';
 import { CompactionConfigProvider } from './compaction-config-provider';
@@ -1488,7 +1489,9 @@ export class SdkQueryOptionsBuilder {
           ? this.authEnvProvider.resolveActiveAuthForPath(sessionConfig.projectPath).providerId
           : authEnvProviderId(authEnvOverride ?? {}),
       };
+      assertSdkAuthProvider(chatScope.providerId);
       resolvedProviderEnv = await this.providerEnvResolver.resolve(chatScope);
+      assertSdkAuthProvider(resolvedProviderEnv.providerId);
     }
     // Every launch decision (model, base-URL validation, settingSources,
     // betas, identity prompt) reads the session's OWN env: the certified

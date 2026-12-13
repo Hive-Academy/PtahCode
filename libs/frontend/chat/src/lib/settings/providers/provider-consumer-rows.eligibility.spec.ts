@@ -136,7 +136,7 @@ describe.each(roles)('%s when eligibility has no data', (role) => {
   });
 });
 
-it.each(['ready', 'loading'] as const)('keeps the native eligibility decision and Claude API route name when %s', (status) => {
+it.each(['ready', 'loading'] as const)('keeps the native eligibility decision and Claude (API) route name when %s', (status) => {
   const data = eligibility('openai-codex', authenticated, availableHost);
   const route = { driverProviderId: 'anthropic', resolvedAuthModality: 'api-key' };
   const [, curator] = buildConsumerRows(sources(), route, () => null, {
@@ -159,7 +159,7 @@ it.each(['ready', 'loading'] as const)('keeps the native eligibility decision an
   });
   expect(pickerEnabled(curator, 'openai-codex')).toBe(true);
   expect(curator.inheritedProvider?.id).toBe('anthropic');
-  expect(curator.inheritedProvider?.name).toContain('API key');
+  expect(curator.inheritedProvider?.name).toContain('Claude (API)');
 });
 
 describe.each(roles)('%s admission agreement', role => {

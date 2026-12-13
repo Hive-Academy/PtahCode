@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { TestBed } from '@angular/core/testing';
 import { ProviderLaneLimitTileComponent } from './provider-lane-limit-tile.component';
 import type { PlanLimitCardVm } from '@ptah-extension/ui';
@@ -14,6 +16,12 @@ function windowTile(label: string, used: number): PlanLimitTileModel {
 
 describe('ProviderLaneLimitTileComponent', () => {
   afterEach(() => TestBed.resetTestingModule());
+  it('keeps both card variants opaque on hover for reduced transparency or increased contrast', () => {
+    const css = readFileSync(join(__dirname, 'provider-lane-limit-tile.component.ts'), 'utf8');
+    expect(css).toMatch(
+      /@media\s*\(prefers-reduced-transparency:\s*reduce\),\s*\(prefers-contrast:\s*more\)\s*\{\s*\.plan-limit-block,\s*\.plan-limit-block:hover,\s*\.provider-card,\s*\.provider-card:hover\s*\{\s*background:\s*var\(--surface-2\)/,
+    );
+  });
   it('shows the most constrained window first and compact extra windows without controls', () => {
     TestBed.configureTestingModule({ imports: [ProviderLaneLimitTileComponent] });
     const fixture = TestBed.createComponent(ProviderLaneLimitTileComponent);
@@ -24,6 +32,7 @@ describe('ProviderLaneLimitTileComponent', () => {
     } satisfies ProviderLaneLimitModel);
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
+    expect(root.firstElementChild?.className).toContain('provider-card');
     const rows = [...root.querySelectorAll('[data-testid="plan-window-row"]')];
     expect(rows).toHaveLength(3);
     expect(rows.map(row => row.getAttribute('data-tile-id'))).toEqual(['Monthly code', '5-hour', 'Monthly total']);
@@ -117,6 +126,7 @@ describe('ProviderLaneLimitTileComponent', () => {
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
     expect(root.querySelector('ptah-plan-limit-card')).not.toBeNull();
+    expect(root.querySelector('.plan-limit-block')).not.toBeNull();
     const tiles = [...root.querySelectorAll('[data-testid="plan-extra-tile"]')];
     expect(tiles.map(tile => tile.getAttribute('data-tile-id'))).toEqual([
       'plan-allowance:codex#a:default:credits', 'plan-local:codex#a',

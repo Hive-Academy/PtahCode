@@ -101,7 +101,7 @@ it.each([
   'machines:tunnel.cleanup',
   'machines:profile.apply',
 ])('keeps %s on desktop', (method) => {
-  expect(REMOTE_HOST_ONLY_METHODS.size).toBe(155);
+  expect(REMOTE_HOST_ONLY_METHODS.size).toBe(157);
   expect(checkRemoteRpc(method, {})).toEqual({
     allow: false,
     errorCode: 'HOST_ONLY',
@@ -111,6 +111,7 @@ it.each([
 });
 it.each([
   'agent:setClaudeBuiltin',
+  'auth:activateSavedCodexKey',
   'auth:clearWorkspaceOverride',
   'auth:codexLoginCancel',
   'auth:deleteStoredKey',
@@ -118,6 +119,7 @@ it.each([
   'auth:getAuthStatus',
   'auth:saveSettings',
   'auth:setApiKey',
+  'auth:setCodexActiveAccountConsent',
   'auth:setDirectAnthropicApiKey',
   'bots:create',
   'bots:update',

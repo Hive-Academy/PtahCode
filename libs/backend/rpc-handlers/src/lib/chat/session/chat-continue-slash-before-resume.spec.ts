@@ -864,6 +864,7 @@ describe('Command Center query policy', () => {
     const result = await h.service.continueSession(params('Hands-on'));
     expect(result.success).toBe(true);
     expect(result).not.toHaveProperty('sessionRoleEnforced');
+    expect(result).not.toHaveProperty('sessionRolePending');
     expect(h.interruptSession).toHaveBeenCalledWith(SESSION_ID, 'stream-exit');
     expect(h.resumeSession.mock.calls[0][1]).not.toHaveProperty('sessionRole');
     expect(h.interruptSession.mock.invocationCallOrder[0]).toBeLessThan(
@@ -878,6 +879,7 @@ describe('Command Center query policy', () => {
       const h = makeHarness(state, false, { metadata: {}, readLiveWork: () => [] });
       const result = await h.service.continueSession({ ...params('delegate'), sessionRole });
       expect(result).toMatchObject({ success: true, sessionRoleEnforced: true });
+      expect(result).not.toHaveProperty('sessionRolePending');
       expect(h.interruptSession).toHaveBeenCalledTimes(state === LIVE ? 1 : 0);
       expect(h.resumeSession.mock.calls[0][1].sessionRole).toBe(sessionRole);
     }
@@ -910,6 +912,41 @@ describe('Command Center query policy', () => {
     expect(h.sendMessageToSession).toHaveBeenCalledTimes(1);
   });
 
+  it('reports pending Hands-on for direct and queued messages during background work', async () => {
+    const h = makeHarness(LIVE, false, { metadata: {}, recovery: true, readLiveWork: () => ['agent'] });
+    await h.service.startSession({ ...start, sessionRole });
+    const direct = await h.service.continueSession(params('Hands-on'));
+    expect(direct).toMatchObject({ success: true, sessionRolePending: true });
+    const queued = await h.service.continueSession({
+      ...params('later'), queueIntent: 'next-turn', clientMessageId: 'queued',
+    });
+    expect(queued).toMatchObject({ queueState: 'queued', sessionRolePending: true });
+    expect(queued).not.toHaveProperty('sessionRoleEnforced');
+    expect(h.interruptSession).not.toHaveBeenCalled();
+  });
+
+  it.each(['codex-app-server', 'provider-session'] as const)(
+    'omits pending limits for a busy %s stream started without a role',
+    async (nativeRuntime) => {
+      const h = makeHarness(LIVE, false, {
+        metadata: {},
+        nativeRuntime,
+        sessionRuntimeRouter: { acceptsFollowUpWithoutStream: () => false },
+      });
+      expect(await h.service.startSession(start)).toMatchObject({ success: true });
+      const result = await h.service.continueSession({ ...params('delegate'), sessionRole });
+      expect(result.success).toBe(true);
+      expect(result).not.toHaveProperty('sessionRolePending');
+    },
+  );
+
+  it('omits the pending hint for an ordinary live session', async () => {
+    const h = makeHarness(LIVE, false, { metadata: {}, readLiveWork: () => ['agent'] });
+    const result = await h.service.continueSession(params('ordinary'));
+    expect(result.success).toBe(true);
+    expect(result).not.toHaveProperty('sessionRolePending');
+  });
+
   it('keeps the live query when background work is present or unknown', async () => {
     for (const work of [['background-agent'], undefined]) {
       const readLiveWork = jest.fn(() => work);
@@ -917,6 +954,7 @@ describe('Command Center query policy', () => {
       const result = await h.service.continueSession({ ...params('delegate'), sessionRole });
       expect(result.success).toBe(true);
       expect(result).not.toHaveProperty('sessionRoleEnforced');
+      expect(result.sessionRolePending).toBe(true);
       expect(readLiveWork).toHaveBeenCalledWith({ includeWakeups: false });
       expect(h.interruptSession).not.toHaveBeenCalled();
       expect(h.resumeSession).not.toHaveBeenCalled();

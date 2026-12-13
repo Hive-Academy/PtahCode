@@ -21,6 +21,8 @@ const WS_A = '/ws/a';
 const WS_B = '/ws/b';
 const NEW_TAB = '11111111-1111-4111-8111-111111111111';
 const SOURCE_SESSION = '44444444-4444-4444-8444-444444444444';
+const NEXT_TAB = '22222222-2222-4222-8222-222222222222';
+const NEXT_SESSION = '66666666-6666-4666-8666-666666666666';
 
 function payload(
   fromTabId: string,
@@ -169,6 +171,100 @@ describe('TabManagerService — handoff tab adoption (TASK_2026_655)', () => {
       ),
     ).toBe('adopted');
     expect(service.tabs().map((t) => t.id)).toEqual([source, NEW_TAB, last]);
+    expect(service.findTabByIdAcrossWorkspaces(NEW_TAB)?.tab.handoffFrom).toEqual([
+      {
+        tabId: source,
+        aliasId: '55555555-5555-4555-8555-555555555555',
+        sessionId: SOURCE_SESSION,
+      },
+    ]);
+  });
+
+  it('records the pending source and carries both predecessors through A → B → C', () => {
+    service.switchWorkspace(WS_A);
+    const source = service.createTab('source');
+    const sourceLink = { tabId: source, aliasId: null, sessionId: null };
+
+    expect(service.adoptHandoffTab(payload(source))).toBe('adopted');
+    expect(service.findTabByIdAcrossWorkspaces(NEW_TAB)?.tab).toMatchObject({
+      claudeSessionId: null,
+      handoffFrom: [sourceLink],
+    });
+
+    service.attachSession(NEW_TAB, SOURCE_SESSION);
+    expect(
+      service.adoptHandoffTab(
+        payload(NEW_TAB, { tabId: NEXT_TAB, fromSessionId: SOURCE_SESSION }),
+      ),
+    ).toBe('adopted');
+    expect(service.findTabByIdAcrossWorkspaces(NEXT_TAB)?.tab.handoffFrom).toEqual([
+      { tabId: NEW_TAB, aliasId: null, sessionId: SOURCE_SESSION },
+      sourceLink,
+    ]);
+  });
+
+  it('keeps first-bind and same-id lineage, then clears it on lost-session detach and unrelated rebind', () => {
+    service.switchWorkspace(WS_A);
+    const source = service.createTab('source');
+    const getSuccessor = () => service.findTabByIdAcrossWorkspaces(NEW_TAB)?.tab;
+    const handoffFrom = [{ tabId: source, aliasId: null, sessionId: null }];
+    expect(service.adoptHandoffTab(payload(source))).toBe('adopted');
+    expect(getSuccessor()?.handoffFrom).toEqual(handoffFrom);
+
+    service.attachSession(NEW_TAB, SOURCE_SESSION);
+    expect(getSuccessor()).toMatchObject({ claudeSessionId: SOURCE_SESSION, handoffFrom });
+    service.attachSession(NEW_TAB, SOURCE_SESSION);
+    expect(getSuccessor()).toMatchObject({ claudeSessionId: SOURCE_SESSION, handoffFrom });
+
+    service.detachSessionAndMarkLoaded(NEW_TAB);
+    expect(getSuccessor()).toMatchObject({ claudeSessionId: null, status: 'loaded' });
+    expect(getSuccessor()?.handoffFrom).toBeUndefined();
+
+    service.attachSession(NEW_TAB, NEXT_SESSION);
+    expect(getSuccessor()?.claudeSessionId).toBe(NEXT_SESSION);
+    expect(getSuccessor()?.handoffFrom).toBeUndefined();
+  });
+
+  it('preserves a pending successor’s lineage when detaching with no bound session', () => {
+    service.switchWorkspace(WS_A);
+    const source = service.createTab('source');
+    expect(service.adoptHandoffTab(payload(source))).toBe('adopted');
+
+    service.detachSessionAndMarkLoaded(NEW_TAB);
+
+    expect(service.findTabByIdAcrossWorkspaces(NEW_TAB)?.tab).toMatchObject({
+      claudeSessionId: null,
+      status: 'loaded',
+      handoffFrom: [{ tabId: source, aliasId: null, sessionId: null }],
+    });
+  });
+
+  it('clears lineage when attaching a different id over a bound successor', () => {
+    service.switchWorkspace(WS_A);
+    const source = service.createTab('source');
+    expect(service.adoptHandoffTab(payload(source))).toBe('adopted');
+    service.attachSession(NEW_TAB, SOURCE_SESSION);
+    expect(service.findTabByIdAcrossWorkspaces(NEW_TAB)?.tab.handoffFrom).toBeDefined();
+
+    service.attachSession(NEW_TAB, NEXT_SESSION);
+
+    const successor = service.findTabByIdAcrossWorkspaces(NEW_TAB)?.tab;
+    expect(successor?.claudeSessionId).toBe(NEXT_SESSION);
+    expect(successor?.handoffFrom).toBeUndefined();
+  });
+
+  it('clears a bound successor’s lineage when resetting the tab to fresh', () => {
+    service.switchWorkspace(WS_A);
+    const source = service.createTab('source');
+    expect(service.adoptHandoffTab(payload(source))).toBe('adopted');
+    service.attachSession(NEW_TAB, SOURCE_SESSION);
+    expect(service.findTabByIdAcrossWorkspaces(NEW_TAB)?.tab.handoffFrom).toBeDefined();
+
+    service.resetTabToFresh(NEW_TAB);
+
+    const successor = service.findTabByIdAcrossWorkspaces(NEW_TAB)?.tab;
+    expect(successor).toMatchObject({ claudeSessionId: null, status: 'fresh' });
+    expect(successor?.handoffFrom).toBeUndefined();
   });
 
   it('rejects a new tab id that is not a tab id', () => {
@@ -232,10 +328,35 @@ describe('TabManagerService — handoff tab adoption (TASK_2026_655)', () => {
 
     expect(restored.tabs().map((t) => t.id)).toEqual([source, NEW_TAB]);
     expect(restored.activeTabId()).toBe(NEW_TAB);
+    expect(restored.findTabByIdAcrossWorkspaces(NEW_TAB)?.tab).toMatchObject({
+      claudeSessionId: null,
+      handoffFrom: [{ tabId: source, aliasId: null, sessionId: null }],
+    });
   });
 
   describe('announce, then a failed start (markSessionStartFailed)', () => {
     const REASON = 'Handoff session could not start: the SDK is not ready.';
+
+    it('clears failed lineage through a late unrelated bind and records a bound retry from the source', () => {
+      service.switchWorkspace(WS_A);
+      const source = service.createTab('source');
+      expect(service.adoptHandoffTab(payload(source))).toBe('adopted');
+      expect(service.findTabByIdAcrossWorkspaces(NEW_TAB)?.tab.handoffFrom).toBeDefined();
+
+      expect(service.markSessionStartFailed(NEW_TAB, REASON)).toBe(true);
+      expect(service.findTabByIdAcrossWorkspaces(NEW_TAB)?.tab.handoffFrom).toBeUndefined();
+      service.attachSession(NEW_TAB, SOURCE_SESSION);
+      const failed = service.findTabByIdAcrossWorkspaces(NEW_TAB)?.tab;
+      expect(failed?.claudeSessionId).toBe(SOURCE_SESSION);
+      expect(failed?.handoffFrom).toBeUndefined();
+
+      expect(service.adoptHandoffTab(payload(source, { tabId: NEXT_TAB }))).toBe('adopted');
+      service.attachSession(NEXT_TAB, NEXT_SESSION);
+      expect(service.findTabByIdAcrossWorkspaces(NEXT_TAB)?.tab).toMatchObject({
+        claudeSessionId: NEXT_SESSION,
+        handoffFrom: [{ tabId: source, aliasId: null, sessionId: null }],
+      });
+    });
 
     it('turns the adopted tab idle and not live, with the reason in the transcript', () => {
       service.switchWorkspace(WS_A);

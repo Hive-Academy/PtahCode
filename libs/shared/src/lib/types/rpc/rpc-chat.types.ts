@@ -268,6 +268,13 @@ export interface ChatContinueResult {
   readonly queuedMessageId?: string;
   /** Same contract as `ChatStartResult.sessionRoleEnforced`. */
   readonly sessionRoleEnforced?: boolean;
+  /**
+   * `true` when the request asked for a role change (Hands-on on or off) that
+   * the backend could not apply yet because the live query is busy or has
+   * background work. The query keeps its old tool restrictions until the next
+   * idle send. Absent otherwise.
+   */
+  readonly sessionRolePending?: boolean;
 }
 
 /** Parameters for chat:queued-list RPC method (TASK_2026_884). */

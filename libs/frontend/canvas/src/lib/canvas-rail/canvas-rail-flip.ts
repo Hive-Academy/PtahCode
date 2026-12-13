@@ -13,15 +13,23 @@ export interface RailFlipSnapshot {
   readonly opacity: number;
   /** Visual scale at capture time, before an interrupted animation is cancelled. */
   readonly scale: number;
+  readonly group?: string;
+  /** Mounted under a fold at capture time. */
+  readonly hidden?: true;
 }
 
 export interface RailFlipMove {
   readonly element: HTMLElement;
+  readonly key: string;
   readonly delta: number;
-  readonly fresh: boolean;
+  readonly kind: 'moved' | 'inserted' | 'revealed';
   readonly opacity: number;
   readonly scale?: number;
+  readonly group?: string;
+  readonly groupChanged?: true;
 }
+
+const TREE_BLOCK = '[data-rail-tree-block][data-root-id]';
 
 export class CanvasRailFlip {
   private readonly running = new Map<HTMLElement, Animation>();
@@ -30,14 +38,19 @@ export class CanvasRailFlip {
 
   constructor(private readonly container: HTMLElement) {}
 
-  /** First: the visual position (and fade) of every rendered card and header. */
+  /** First: visual positions and the identities of mounted folded tiles. */
   capture(): Map<string, RailFlipSnapshot> {
     const snapshots = new Map<string, RailFlipSnapshot>();
     // All reads first, then the cancels, so one layout serves every read.
     for (const [key, element] of this.elements()) {
+      const group = key.startsWith('tree:') ? blockGroup(element) : undefined;
+      if (!isRendered(element)) {
+        snapshots.set(key, { top: 0, opacity: 0, scale: 1, hidden: true, ...(group !== undefined && { group }) });
+        continue;
+      }
       const opacity = this.running.has(element) ? visualOpacity(element) : 1;
       const scale = this.running.has(element) ? visualScale(element) : 1;
-      snapshots.set(key, { top: element.getBoundingClientRect().top, opacity, scale });
+      snapshots.set(key, { top: element.getBoundingClientRect().top, opacity, scale, ...(group !== undefined && { group }) });
     }
     this.cancel();
     return snapshots;
@@ -47,16 +60,27 @@ export class CanvasRailFlip {
   measure(first: ReadonlyMap<string, RailFlipSnapshot>): RailFlipMove[] {
     const moves: RailFlipMove[] = [];
     for (const [key, element] of this.elements()) {
-      const previous = first.get(key);
+      if (!isRendered(element)) continue;
+      const isBlock = key.startsWith('tree:');
+      const id = key.slice(5); // Both tile prefixes, tree: and card:, have length five.
+      const previous = first.get(key) ?? (isBlock ? first.get(`card:${id}`) : undefined);
+      const group = isBlock ? blockGroup(element) : undefined;
+      const groupChanged = previous?.group !== undefined && previous.group !== group;
+      // A new header appears with its group and has no tile insertion.
+      const inserted = !previous && !key.startsWith('group:');
+      const kind = inserted ? 'inserted' : previous && !previous.hidden ? 'moved' : 'revealed';
       const lastRect = element.getBoundingClientRect();
       const scale = previous?.scale ?? 1;
       moves.push({
         element,
+        key,
         // A centered scale shifts the visual top by half the change in height.
-        delta: previous ? previous.top - lastRect.top - lastRect.height * (1 - scale) / 2 : 0,
-        fresh: !previous,
-        opacity: previous ? previous.opacity : 0,
+        delta: previous && !previous.hidden ? previous.top - lastRect.top - lastRect.height * (1 - scale) / 2 : 0,
+        kind,
+        opacity: previous?.opacity ?? 0,
         scale,
+        ...(group !== undefined && { group }),
+        ...(groupChanged && { groupChanged: true }),
       });
     }
     return moves;
@@ -65,12 +89,22 @@ export class CanvasRailFlip {
   play(moves: readonly RailFlipMove[]): void {
     if (typeof Element.prototype.animate !== 'function') return;
     const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const carried = reduced ? undefined : moves.filter((move) => !move.fresh && Math.abs(move.delta) >= 1 && move.element.matches('[data-rail-card]'))
-      .reduce<RailFlipMove | undefined>((largest, move) => !largest || Math.abs(move.delta) > Math.abs(largest.delta) ? move : largest, undefined);
-    for (const { element, delta, fresh, opacity, scale = 1 } of moves) {
-      const moved = Math.abs(delta) >= 1;
-      if (reduced && !fresh) continue;
-      if (!fresh && !moved && opacity >= 1) continue;
+    const animated = moves.filter((move) => animates(move, reduced));
+    const blocks = animated.filter((move) => move.key.startsWith('tree:'));
+    const animatedBlocks = new Set<Element>(blocks.map((move) => move.element));
+    const isInAnimatedBlock = (element: HTMLElement) => {
+      const block = element.parentElement?.closest(TREE_BLOCK);
+      return block !== undefined && block !== null && animatedBlocks.has(block);
+    };
+    const movingBlocks = blocks.filter(isDisplaced);
+    const carried = reduced ? undefined :
+      largestMove(movingBlocks.filter((move) => move.groupChanged)) ??
+      largestMove(movingBlocks) ??
+      largestMove(animated.filter((move) => move.key.startsWith('card:') && isDisplaced(move) &&
+        !isInAnimatedBlock(move.element)));
+    for (const { element, key, delta, kind, opacity, scale = 1 } of animated) {
+      if (key.startsWith('card:') && isInAnimatedBlock(element)) continue;
+      const fresh = kind !== 'moved';
       this.running.get(element)?.cancel();
       this.clearLift(element);
       const isCarried = element === carried?.element;
@@ -127,27 +161,47 @@ export class CanvasRailFlip {
 
   private elements(): Array<[string, HTMLElement]> {
     const result: Array<[string, HTMLElement]> = [];
+    for (const block of this.container.querySelectorAll<HTMLElement>(TREE_BLOCK)) {
+      const id = block.dataset['rootId'];
+      if (id) result.push([`tree:${id}`, block]);
+    }
     for (const card of this.container.querySelectorAll<HTMLElement>('[data-rail-card][data-tab-id]')) {
       const id = card.getAttribute('data-tab-id');
-      if (id && isRendered(card)) result.push([`card:${id}`, card]);
+      if (id) result.push([`card:${id}`, card]);
     }
     for (const group of this.container.querySelectorAll<HTMLElement>('[data-rail-group]')) {
       const key = group.getAttribute('data-rail-group');
       // Only the section's own header; a collapsed rail has none, and a
       // nested card button must never get a second transform.
       const header = group.querySelector<HTMLElement>(':scope > h2, :scope > button');
-      if (key && header && isRendered(header)) result.push([`group:${key}`, header]);
+      if (key && header) result.push([`group:${key}`, header]);
     }
     return result;
   }
 }
 
-/**
- * A card in the folded "finished" list (display: none) has a zero rect.
- * Skip it, so it fades in when the list opens instead of sliding from the top.
- */
 function isRendered(element: HTMLElement): boolean {
-  return element.getClientRects().length > 0;
+  return !element.closest('[hidden]') && element.getClientRects().length > 0;
+}
+
+function blockGroup(element: HTMLElement): string | undefined {
+  return element.closest<HTMLElement>('[data-rail-group]')?.dataset['railGroup'];
+}
+
+function isDisplaced(move: RailFlipMove): boolean {
+  return move.kind === 'moved' && Math.abs(move.delta) >= 1;
+}
+
+function animates(move: RailFlipMove, reduced: boolean): boolean {
+  if (reduced) return move.kind === 'inserted';
+  return move.kind !== 'moved' || isDisplaced(move) || move.opacity < 1;
+}
+
+function largestMove(moves: readonly RailFlipMove[]): RailFlipMove | undefined {
+  return moves.reduce<RailFlipMove | undefined>(
+    (largest, move) => !largest || Math.abs(move.delta) > Math.abs(largest.delta) ? move : largest,
+    undefined,
+  );
 }
 
 /** The in-flight opacity; 0 (a fade that just started) is a real value. */

@@ -1,4 +1,4 @@
-import { CommandVoiceLoop, type SubmitDraftResult } from './command-voice-loop';
+import { CommandVoiceLoop, type SubmitDraftResult, type VoiceLoopOptions } from './command-voice-loop';
 import { PcmCapture, type PcmClip } from './pcm-capture';
 import { SubmitWindow } from './submit-window';
 import type { PlaybackHandle } from './tts-playback-queue';
@@ -54,7 +54,10 @@ interface Harness {
 
 const harnesses: Harness[] = [];
 
-function createHarness(mode: CommandMicMode = 'tap'): Harness {
+function createHarness(
+  mode: CommandMicMode = 'tap',
+  options: Pick<VoiceLoopOptions, 'captureFactories' | 'onCaptureOpened'> = {},
+): Harness {
   const store = new CommandCenterStore();
   store.setMicMode(mode);
   const pending = new Map<string, Deferred<unknown>>();
@@ -93,6 +96,7 @@ function createHarness(mode: CommandMicMode = 'tap'): Harness {
     coordinator as unknown as CommandCenterSessionCoordinator,
     rpc as unknown as ClaudeRpcService,
     {
+      ...options,
       submitDraft,
       onVoiceSend,
       now: () => clock,
@@ -192,6 +196,46 @@ describe('CommandVoiceLoop', () => {
       configurable: true,
       value: originalRevoke,
     });
+  });
+
+  it.each(['permission', 'worklet'])('stops tracks when cancelled during %s', async (phase) => {
+    jest.mocked(PcmCapture.prototype.start).mockRestore();
+    jest.mocked(PcmCapture.prototype.stop).mockRestore();
+    const permission = deferred<MediaStream>();
+    const worklet = deferred<void>();
+    const stop = jest.fn();
+    const stream = { getTracks: () => [{ stop }] } as unknown as MediaStream;
+    const getUserMedia = jest.fn(() => permission.promise);
+    const addModule = jest.fn(() => worklet.promise);
+    const onCaptureOpened = jest.fn();
+    const h = createHarness('hands-free', {
+      onCaptureOpened,
+      captureFactories: {
+        getUserMedia,
+        audioContext: () => ({
+          audioWorklet: { addModule },
+          close: jest.fn(),
+        }) as unknown as AudioContext,
+      },
+    });
+    const starting = h.loop.start();
+    if (phase === 'worklet') permission.resolve(stream);
+    await flush();
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    expect(addModule).toHaveBeenCalledTimes(phase === 'worklet' ? 1 : 0);
+    const stopping = h.loop.exit();
+    if (phase === 'permission') {
+      permission.resolve(stream);
+      await flush();
+      expect(addModule).not.toHaveBeenCalled();
+    }
+    expect(stop).toHaveBeenCalledTimes(1);
+    await stopping;
+    worklet.resolve();
+    expect(await starting).toBe(false);
+    expect(onCaptureOpened).not.toHaveBeenCalled();
+    expect(h.store.voiceError()).toBeNull();
+    expect(h.store.captureOpen()).toBe(false);
   });
 
   describe('transcript noise (R-P1-1)', () => {
@@ -797,6 +841,23 @@ describe('CommandVoiceLoop', () => {
     });
   });
 
+  it('keeps voice active across device release until exit', async () => {
+    const h = createHarness('hands-free');
+    await h.loop.start();
+    expect(h.store.voiceActive()).toBe(true);
+    await h.loop.pauseListening();
+    expect(h.store.voiceActive()).toBe(true);
+    await h.loop.exit();
+    expect(h.store.voiceActive()).toBe(false);
+  });
+
+  it('clears the narration baseline on reset', () => {
+    const h = createHarness();
+    const clear = jest.spyOn(h.loop['narrator'], 'clear');
+    h.loop.resetNarration();
+    expect(clear).toHaveBeenCalledTimes(1);
+  });
+
   describe('status narration (R-P1-3)', () => {
     it('drops superseded status speech for the same work item', async () => {
       const h = createHarness('hands-free');
@@ -1146,7 +1207,7 @@ describe('CommandVoiceLoop', () => {
       ]);
     });
 
-    it('exit clears the draft, output and turns but keeps output mute', async () => {
+    it('exit clears the draft, output, turns and output mute', async () => {
       const h = createHarness('tap');
       await h.loop.start();
       h.loop.editDraft('Bye');
@@ -1154,7 +1215,8 @@ describe('CommandVoiceLoop', () => {
       await h.loop.exit();
       expect(h.store.draft().text).toBe('');
       expect(h.store.micState()).toBe('idle');
-      expect(h.store.voiceOutputState()).toBe('muted');
+      expect(h.store.voiceOutputState()).toBe('silent');
+      expect(h.store.muted()).toBe(false);
       expect(h.coordinator.stopVoiceLocally).toHaveBeenCalledTimes(1);
       expect(await h.loop.start()).toBe(true);
     });

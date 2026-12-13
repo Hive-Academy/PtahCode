@@ -24,16 +24,90 @@
 
 import { z } from 'zod';
 import { getAnthropicProvider } from '@ptah-extension/agent-sdk';
+import { isNativeApiProviderId } from '@ptah-extension/shared';
 
 /**
- * Secret-storage ids `auth:setApiKey` writes to that have no `AnthropicProvider`
- * registry entry: the Codex App Server key and the Antigravity (agy) Gemini
- * key (#1582). Distinct from the registry's `'openai-codex'` (an unrelated
- * Anthropic-compatible proxy route) and `'antigravity-cli'` (the registry id
- * of agy's OAuth connection card).
+ * Physical slots for the Codex App Server and agy API keys. Only
+ * `codex-api` and `gemini-api` use these keys. The sign-in connections
+ * `openai-codex` and `antigravity-cli` share their runtimes only.
  */
 export const CODEX_API_KEY_PROVIDER_ID = 'codex';
 export const ANTIGRAVITY_API_KEY_PROVIDER_ID = 'antigravity';
+
+/**
+ * Native API writes and deletes must name the physical slot.
+ */
+function isWritableKeyProviderId(id: string): boolean {
+  if (isNativeApiProviderId(id)) return false;
+  return (
+    id === 'anthropic' ||
+    id === CODEX_API_KEY_PROVIDER_ID ||
+    id === ANTIGRAVITY_API_KEY_PROVIDER_ID ||
+    getAnthropicProvider(id) !== undefined
+  );
+}
+
+const expectedRevision = z.number().int().nonnegative();
+const activationConfirmation = z.enum(['A', 'F', 'H']);
+
+export const AuthActivateSavedCodexKeySchema = z.strictObject({
+  expectedRevision,
+  confirmation: activationConfirmation,
+});
+
+export const AuthSetCodexActiveAccountConsentSchema = z.discriminatedUnion('use', [
+  z.strictObject({ use: z.literal(true), expectedRevision, confirmation: z.literal('E') }),
+  z.strictObject({ use: z.literal(false), expectedRevision }),
+]);
+
+const codexKey = {
+  provider: z.literal(CODEX_API_KEY_PROVIDER_ID),
+  apiKey: z.string().trim().min(1),
+  expectedRevision,
+};
+const CodexSaveSchema = z.discriminatedUnion('intent', [
+  z.strictObject({ ...codexKey, intent: z.literal('store-only') }),
+  z.strictObject({
+    ...codexKey,
+    intent: z.literal('store-and-activate'),
+    confirmation: activationConfirmation,
+  }),
+]);
+
+// Dispatch before parsing consent. Other providers keep their existing stripping
+// and validation behavior. Invalid Codex commands cannot fall through to it.
+function keyCommand<Native extends z.ZodType, Other extends z.ZodType>(
+  field: 'provider' | 'providerId',
+  codex: Native,
+  other: Other,
+) {
+  return z.unknown().transform((input, ctx): z.output<Native> | z.output<Other> => {
+    const isCodex = typeof input === 'object' && input !== null &&
+      Reflect.get(input, field) === CODEX_API_KEY_PROVIDER_ID;
+    const result = (isCodex ? codex : other).safeParse(input);
+    if (result.success) return result.data;
+    for (const issue of result.error.issues) {
+      ctx.addIssue({ code: 'custom', path: issue.path, message: issue.message });
+    }
+    return z.NEVER;
+  });
+}
+
+const OtherSaveSchema = z
+  .object({
+    provider: z
+      .string()
+      .min(1)
+      .refine(isWritableKeyProviderId, { message: 'Unknown provider id' }),
+    apiKey: z.string(),
+  })
+  .refine(
+    ({ provider, apiKey }) =>
+      provider !== ANTIGRAVITY_API_KEY_PROVIDER_ID || apiKey.trim().length > 0,
+    { message: 'API key is required', path: ['apiKey'] },
+  );
+
+export const AuthSetApiKeySchema = keyCommand('provider', CodexSaveSchema, OtherSaveSchema);
 
 /** Secret-only direct Anthropic credential write. Never include input in errors. */
 export const AuthSetDirectAnthropicApiKeySchema = z
@@ -57,42 +131,54 @@ export const AuthSetDirectAnthropicApiKeySchema = z
  *                        user-defined entries (which only exist at runtime) are
  *                        accepted.
  */
-export const AuthSettingsSchema = z.object({
-  authMethod: z.enum(['apiKey', 'claudeCli', 'thirdParty']),
-  anthropicApiKey: z.string().optional(),
-  providerApiKey: z.string().optional(),
-  anthropicProviderId: z
-    .string()
-    .min(1)
-    .refine((id) => getAnthropicProvider(id) !== undefined, {
-      message: 'Unknown provider id',
-    })
-    .optional(),
-  applyTo: z.enum(['global', 'app', 'workspace']).optional(),
-});
+export const AuthSettingsSchema = z
+  .object({
+    authMethod: z.enum(['apiKey', 'claudeCli', 'thirdParty']),
+    anthropicApiKey: z.string().optional(),
+    providerApiKey: z.string().optional(),
+    anthropicProviderId: z
+      .string()
+      .min(1)
+      .refine((id) => getAnthropicProvider(id) !== undefined, {
+        message: 'Unknown provider id',
+      })
+      .optional(),
+    applyTo: z.enum(['global', 'app', 'workspace']).optional(),
+  })
+  .refine(
+    ({ anthropicProviderId, providerApiKey }) =>
+      providerApiKey === undefined ||
+      !isNativeApiProviderId(anthropicProviderId),
+    {
+      message: 'This connection does not take a key here',
+      path: ['providerApiKey'],
+    },
+  );
 
 export type AuthSettingsInput = z.infer<typeof AuthSettingsSchema>;
 
 /**
  * Validated shape for the `auth:deleteStoredKey` RPC method.
  *
- * `providerId` must be `'anthropic'` or an id in the merged provider registry.
+ * `providerId` must be `'anthropic'`, a secret-only slot id or an id in the
+ * merged provider registry. Native API connection ids are rejected.
  */
-export const AuthDeleteStoredKeySchema = z.object({
+const OtherDeleteSchema = z.object({
   providerId: z
     .string()
     .min(1)
-    .refine(
-      (id) =>
-        id === 'anthropic' ||
-        id === CODEX_API_KEY_PROVIDER_ID ||
-        id === ANTIGRAVITY_API_KEY_PROVIDER_ID ||
-        getAnthropicProvider(id) !== undefined,
-      {
-        message: 'Unknown provider id',
-      },
-    ),
+    .refine(isWritableKeyProviderId, { message: 'Unknown provider id' }),
 });
+
+export const AuthDeleteStoredKeySchema = keyCommand(
+  'providerId',
+  z.strictObject({
+    providerId: z.literal(CODEX_API_KEY_PROVIDER_ID),
+    expectedRevision,
+    confirmation: z.enum(['C', 'D', 'I']),
+  }),
+  OtherDeleteSchema,
+);
 
 export type AuthDeleteStoredKeyInput = z.infer<
   typeof AuthDeleteStoredKeySchema

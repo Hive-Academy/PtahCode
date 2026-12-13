@@ -223,6 +223,27 @@ describe('BackgroundEligibilityFactsAdapter', () => {
     expect(run).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { saved: false, connection: 'disconnected', checkedOnOpen: undefined },
+    { saved: true, connection: 'connected', checkedOnOpen: true },
+  ])('reads only the Gemini key slot for gemini-api, saved=$saved', async ({ saved, connection, checkedOnOpen }) => {
+    const { adapter, secrets } = makeHarness();
+    secrets.hasProviderKey.mockResolvedValue(saved);
+    const facts = await adapter.readProviderFacts(['gemini-api']);
+    expect(facts.get('gemini-api')).toMatchObject({ connection, authenticated: false });
+    expect(facts.get('gemini-api')?.authenticationCheckedOnOpen).toBe(checkedOnOpen);
+    expect(secrets.hasProviderKey.mock.calls).toEqual([['antigravity']]);
+    expect(secrets.getCredential).not.toHaveBeenCalled();
+  });
+
+  it.each(['antigravity-cli', 'openai-codex'])('never reads a saved key for %s', async (providerId) => {
+    const { adapter, secrets } = makeHarness();
+    secrets.hasProviderKey.mockResolvedValue(true);
+    await adapter.readProviderFacts([providerId]);
+    expect(secrets.hasProviderKey).not.toHaveBeenCalled();
+    expect(secrets.getCredential).not.toHaveBeenCalled();
+  });
+
   it('isolates unreadable facts and reads keys for requested providers only', async () => {
     const { adapter, secrets, warn } = makeHarness();
     secrets.hasProviderKey.mockRejectedValueOnce(new Error('private provider failure'));

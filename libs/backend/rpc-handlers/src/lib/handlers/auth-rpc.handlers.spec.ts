@@ -59,9 +59,7 @@ import {
   type MockRpcHandler,
   type MockSentryService,
 } from '@ptah-extension/vscode-core/testing';
-import type {
-  IPlatformCommands,
-} from '@ptah-extension/platform-core';
+import type { IPlatformCommands } from '@ptah-extension/platform-core';
 import {
   createMockPlatformCommands,
   type MockPlatformCommands,
@@ -74,11 +72,20 @@ import type {
   ICodexAuthService,
   ProviderModelsService,
 } from '@ptah-extension/auth-providers';
-import { ActiveProviderResolver } from '@ptah-extension/auth-providers';
+import {
+  ActiveProviderResolver,
+  NativeApiKeyAccess,
+} from '@ptah-extension/auth-providers';
 import { CodexLoginService } from '@ptah-extension/auth-providers';
-import type { ICodexLoginService, ICodexReadinessReader } from '@ptah-extension/auth-providers';
+import type {
+  ICodexLoginService,
+  ICodexReadinessReader,
+} from '@ptah-extension/auth-providers';
 import type { CodexLoginState } from '@ptah-extension/shared';
-import type { IProcessSpawner, SpawnedProcessHandle } from '@ptah-extension/platform-core';
+import type {
+  IProcessSpawner,
+  SpawnedProcessHandle,
+} from '@ptah-extension/platform-core';
 import {
   createMockLogger,
   type MockLogger,
@@ -87,7 +94,10 @@ import type { ClaudeCliHealth } from '@ptah-extension/shared';
 import type { WorkspaceScopeResolver } from '@ptah-extension/settings-core';
 
 import { ConnectionCheckRecorder } from '../utils/connection-check-recorder';
-import { createFakeCodexLogin, createFakeCodexReadiness } from '../../test-utils/codex-fakes';
+import {
+  createFakeCodexLogin,
+  createFakeCodexReadiness,
+} from '../../test-utils/codex-fakes';
 import { AuthRpcHandlers } from './auth-rpc.handlers';
 
 // ---------------------------------------------------------------------------
@@ -435,6 +445,7 @@ function makeHarness(
     // has its own coverage. Present only to keep the positional list aligned.
     {} as unknown as import('@ptah-extension/auth-providers').DraftVerificationService,
     new ConnectionCheckRecorder(),
+    new NativeApiKeyAccess(authSecrets as unknown as IAuthSecretsService),
     { forgetAmbientCredential: jest.fn() },
     webviewManager as unknown as import('@ptah-extension/vscode-core').WebviewManager,
     adapterEvents as unknown as import('@ptah-extension/agent-sdk').SdkAdapterEvents,
@@ -442,6 +453,19 @@ function makeHarness(
     opts.codexLogin,
     opts.codexReadiness,
     opts.providerSessionAuth,
+    undefined,
+    {
+      snapshot: async () => ({
+        homeAccount: 'signedOut',
+        installed: true,
+        ptahActivated: false,
+        activeAccountConfirmed: false,
+        revision: 1,
+        busy: false,
+      }),
+      transition: async (_home, revision, _action, perform) =>
+        revision === 1 && !!perform && perform(),
+    },
   );
 
   return {
@@ -536,7 +560,9 @@ async function call<TResult>(
 ): Promise<TResult> {
   const response = await h.rpcHandler.handleMessage({
     method,
-    params: params as Record<string, unknown>,
+    params: (method === 'auth:codexLogin'
+      ? { expectedRevision: 1, ...(params as object) }
+      : params) as Record<string, unknown>,
     correlationId: `corr-${method}`,
   });
   if (!response.success) {
@@ -551,21 +577,11 @@ async function call<TResult>(
 
 describe('AuthRpcHandlers', () => {
   describe('register()', () => {
-    // Pre-existing: handler now also registers `auth:getStatus` and
-    // `auth:setApiKey`; spec list lags behind.
-    it.skip('registers all nine auth RPC methods', () => {
+    it('registers every declared auth RPC method', () => {
       const h = makeHarness();
       h.handlers.register();
-
       expect(h.rpcHandler.getRegisteredMethods().sort()).toEqual(
-        [
-          'auth:codexLogin',
-          'auth:getApiKeyStatus',
-          'auth:getAuthStatus',
-          'auth:getHealth',
-          'auth:saveSettings',
-          'auth:testConnection',
-        ].sort(),
+        [...AuthRpcHandlers.METHODS].sort(),
       );
     });
   });
@@ -594,6 +610,22 @@ describe('AuthRpcHandlers', () => {
   // -------------------------------------------------------------------------
 
   describe('auth:getAuthStatus', () => {
+    it.each([undefined, 'openai-codex', 'codex-api'])(
+      'projects the host revision for %s',
+      async (providerId) => {
+        const h = makeHarness();
+        h.handlers.register();
+        const result = await call(
+          h,
+          'auth:getAuthStatus',
+          providerId ? { providerId } : {},
+        );
+        expect(result).toMatchObject({
+          codexHome: { homeAccount: 'signedOut', revision: 1, busy: false },
+        });
+      },
+    );
+
     it('aggregates credential flags, provider list, and auth-source booleans', async () => {
       const h = makeHarness({
         configSeed: { authMethod: 'apiKey' },
@@ -627,7 +659,10 @@ describe('AuthRpcHandlers', () => {
     it('carries no provider-session rows when the host binds no probe', async () => {
       const h = makeHarness();
       h.handlers.register();
-      const result = await call<Record<string, unknown>>(h, 'auth:getAuthStatus');
+      const result = await call<Record<string, unknown>>(
+        h,
+        'auth:getAuthStatus',
+      );
       expect(result).not.toHaveProperty('providerSessionStatus');
     });
 
@@ -669,7 +704,6 @@ describe('AuthRpcHandlers', () => {
       );
       expect(result.authMethod).toBe('thirdParty');
     });
-
 
     it('tolerates Codex auth check failure without failing the whole response', async () => {
       const h = makeHarness();
@@ -986,7 +1020,10 @@ describe('AuthRpcHandlers', () => {
 
     it('does not repopulate the cache with a payload computed before a mutating RPC call', async () => {
       const h = makeHarness();
-      const codexProbe = createDeferred<{ authenticated: boolean; stale: boolean }>();
+      const codexProbe = createDeferred<{
+        authenticated: boolean;
+        stale: boolean;
+      }>();
       h.codex.getTokenStatus.mockReturnValueOnce(codexProbe.promise);
       h.handlers.register();
 
@@ -1279,7 +1316,10 @@ describe('AuthRpcHandlers', () => {
       expect(h.sdkAdapter.reset).not.toHaveBeenCalled();
       expect(process.env['ANTHROPIC_API_KEY']).toBe(beforeEnv);
       expect(diagnosticText(h)).not.toContain(key);
-      const status = await call<{ hasApiKey: boolean }>(h, 'auth:getAuthStatus');
+      const status = await call<{ hasApiKey: boolean }>(
+        h,
+        'auth:getAuthStatus',
+      );
       expect(status.hasApiKey).toBe(true);
     });
 
@@ -1289,7 +1329,11 @@ describe('AuthRpcHandlers', () => {
         workspaceOverrides: { authMethod: 'apiKey' },
       });
       h.handlers.register();
-      expect(await call(h, 'auth:setDirectAnthropicApiKey', { apiKey: 'new-secret' })).toEqual({ success: true });
+      expect(
+        await call(h, 'auth:setDirectAnthropicApiKey', {
+          apiKey: 'new-secret',
+        }),
+      ).toEqual({ success: true });
       expect(h.sdkAdapter.reset).toHaveBeenCalledTimes(1);
       expect(h.scopeResolver.write).not.toHaveBeenCalled();
       expect(h.scopeResolver.clearMoreSpecific).not.toHaveBeenCalled();
@@ -1298,14 +1342,26 @@ describe('AuthRpcHandlers', () => {
 
     it('reports a saved key when active adapter refresh fails', async () => {
       const h = makeHarness({ workspaceOverrides: { authMethod: 'apiKey' } });
-      h.sdkAdapter.reset.mockRejectedValueOnce(new Error('sensitive refresh failure'));
+      h.sdkAdapter.reset.mockRejectedValueOnce(
+        new Error('sensitive refresh failure'),
+      );
       h.handlers.register();
-      expect(await call(h, 'auth:setDirectAnthropicApiKey', { apiKey: 'new-secret' })).toEqual({
+      expect(
+        await call(h, 'auth:setDirectAnthropicApiKey', {
+          apiKey: 'new-secret',
+        }),
+      ).toEqual({
         success: true,
         error: 'API key saved, but the active agent could not refresh.',
       });
-      expect(h.authSecrets.setCredential).toHaveBeenCalledWith('apiKey', 'new-secret');
-      expect(h.logger.error).toHaveBeenCalledWith('RPC: auth:setDirectAnthropicApiKey adapter refresh failed', expect.any(Error));
+      expect(h.authSecrets.setCredential).toHaveBeenCalledWith(
+        'apiKey',
+        'new-secret',
+      );
+      expect(h.logger.error).toHaveBeenCalledWith(
+        'RPC: auth:setDirectAnthropicApiKey adapter refresh failed',
+        expect.any(Error),
+      );
       expect(diagnosticText(h)).not.toContain('new-secret');
       expect(diagnosticText(h)).not.toContain('sensitive refresh failure');
     });
@@ -1313,14 +1369,20 @@ describe('AuthRpcHandlers', () => {
     it('deletes only the direct secret for null', async () => {
       const h = makeHarness({ credentialsSeed: { apiKey: 'old-secret' } });
       h.handlers.register();
-      expect((await call<{ hasApiKey: boolean }>(h, 'auth:getAuthStatus')).hasApiKey).toBe(true);
+      expect(
+        (await call<{ hasApiKey: boolean }>(h, 'auth:getAuthStatus')).hasApiKey,
+      ).toBe(true);
 
-      expect(await call(h, 'auth:setDirectAnthropicApiKey', { apiKey: null })).toEqual({ success: true });
+      expect(
+        await call(h, 'auth:setDirectAnthropicApiKey', { apiKey: null }),
+      ).toEqual({ success: true });
       expect(h.authSecrets.deleteCredential).toHaveBeenCalledWith('apiKey');
       expect(h.authSecrets.setCredential).not.toHaveBeenCalled();
       expect(h.scopeResolver.write).not.toHaveBeenCalled();
       expect(h.sdkAdapter.reset).not.toHaveBeenCalled();
-      expect((await call<{ hasApiKey: boolean }>(h, 'auth:getAuthStatus')).hasApiKey).toBe(false);
+      expect(
+        (await call<{ hasApiKey: boolean }>(h, 'auth:getAuthStatus')).hasApiKey,
+      ).toBe(false);
     });
 
     it.each([
@@ -1339,7 +1401,10 @@ describe('AuthRpcHandlers', () => {
         'auth:setDirectAnthropicApiKey',
         params,
       );
-      expect(result).toEqual({ success: false, error: 'Invalid API key request.' });
+      expect(result).toEqual({
+        success: false,
+        error: 'Invalid API key request.',
+      });
       expect(result.error).not.toContain('sk-ant-secret-invalid');
       expect(h.authSecrets.setCredential).not.toHaveBeenCalled();
       expect(h.authSecrets.deleteCredential).not.toHaveBeenCalled();
@@ -1879,14 +1944,20 @@ describe('AuthRpcHandlers', () => {
 
   describe('auth:codexLogin', () => {
     it.each([null, 'bad', [], { mode: 'unknown' }, { restart: 'yes' }])(
-      'rejects invalid params before starting login', async params => {
+      'rejects invalid params before starting login',
+      async (params) => {
         const login = createFakeCodexLogin();
         const h = makeHarness({ codexLogin: login });
         h.handlers.register();
         const response = await h.rpcHandler.handleMessage({
-          method: 'auth:codexLogin', params: params as Record<string, unknown>, correlationId: 'invalid-codex-login',
+          method: 'auth:codexLogin',
+          params: params as Record<string, unknown>,
+          correlationId: 'invalid-codex-login',
         });
-        expect(response).toMatchObject({ success: false, errorCode: 'INVALID_PARAMS' });
+        expect(response.data).toMatchObject({
+          success: false,
+          reason: 'confirmation-required',
+        });
         expect(login.start).not.toHaveBeenCalled();
       },
     );
@@ -1901,21 +1972,52 @@ describe('AuthRpcHandlers', () => {
       expect(h.platformCommands.openTerminal).not.toHaveBeenCalled();
     });
 
-    it.each(['running', 'awaiting-user', 'succeeded', 'failed', 'cancelled'] as const)(
-      'maps %s to the RPC response and broadcasts state', async (status) => {
-        const state: CodexLoginState = { attemptId: 'fake-1', mode: 'device', status,
-          ...(status === 'failed' ? { errorCode: 'timeout' as const, error: 'Codex sign-in timed out. Try again.' } : {}) };
+    it.each([
+      'running',
+      'awaiting-user',
+      'succeeded',
+      'failed',
+      'cancelled',
+    ] as const)(
+      'maps %s to the RPC response and broadcasts state',
+      async (status) => {
+        const state: CodexLoginState = {
+          attemptId: 'fake-1',
+          mode: 'device',
+          status,
+          ...(status === 'failed'
+            ? {
+                errorCode: 'timeout' as const,
+                error: 'Codex sign-in timed out. Try again.',
+              }
+            : {}),
+        };
         const login = createFakeCodexLogin(state);
-        const h = makeHarness({ codexLogin: login, codexReadiness: createFakeCodexReadiness() });
+        const h = makeHarness({
+          codexLogin: login,
+          codexReadiness: createFakeCodexReadiness(),
+        });
         h.handlers.register();
-        const result = await call<{ success: boolean; error?: string; state?: CodexLoginState }>(
-          h, 'auth:codexLogin', { mode: 'device', restart: true },
+        const result = await call<{
+          success: boolean;
+          error?: string;
+          state?: CodexLoginState;
+        }>(h, 'auth:codexLogin', { mode: 'device', restart: true });
+        expect(login.start).toHaveBeenCalledWith(
+          { mode: 'device', restart: true },
+          expect.any(Function),
         );
-        expect(login.start).toHaveBeenCalledWith({ mode: 'device', restart: true }, expect.any(Function));
         expect(result.state).toEqual(state);
-        expect(result.success).toBe(status !== 'failed' && status !== 'cancelled');
-        expect(result.error).toBe(status === 'failed' ? state.error : undefined);
-        expect(h.webviewManager.broadcastMessage).toHaveBeenCalledWith('auth:codexLoginStatus', state);
+        expect(result.success).toBe(
+          status !== 'failed' && status !== 'cancelled',
+        );
+        expect(result.error).toBe(
+          status === 'failed' ? state.error : undefined,
+        );
+        expect(h.webviewManager.broadcastMessage).toHaveBeenCalledWith(
+          'auth:codexLoginStatus',
+          state,
+        );
         if (status === 'succeeded') {
           expect(h.codex.clearCache).toHaveBeenCalled();
           expect(h.sdkAdapter.reset).toHaveBeenCalled();
@@ -1926,58 +2028,119 @@ describe('AuthRpcHandlers', () => {
     it('cancels during start and returns cancelled', async () => {
       const login = createFakeCodexLogin();
       let resolveStart!: (state: CodexLoginState) => void;
-      login.start.mockImplementation(jest.fn<Promise<CodexLoginState>, [
-        { mode?: 'browser' | 'device'; restart?: boolean }, (state: CodexLoginState) => void,
-      ]>(async (_options, onState) => {
-        onState({ attemptId: 'fake-1', mode: 'browser', status: 'starting' });
-        return new Promise<CodexLoginState>(resolve => { resolveStart = resolve; });
-      }));
+      login.start.mockImplementation(
+        jest.fn<
+          Promise<CodexLoginState>,
+          [
+            { mode?: 'browser' | 'device'; restart?: boolean },
+            (state: CodexLoginState) => void,
+          ]
+        >(async (_options, onState) => {
+          onState({ attemptId: 'fake-1', mode: 'browser', status: 'starting' });
+          return new Promise<CodexLoginState>((resolve) => {
+            resolveStart = resolve;
+          });
+        }),
+      );
       login.cancel.mockReturnValue(true);
-      const h = makeHarness({ codexLogin: login }); h.handlers.register();
-      const pending = call<{ success: boolean; state?: CodexLoginState }>(h, 'auth:codexLogin');
-      expect(await call<{ cancelled: boolean }>(h, 'auth:codexLoginCancel')).toEqual({ cancelled: true });
-      resolveStart({ attemptId: 'fake-1', mode: 'browser', status: 'cancelled' });
-      expect(await pending).toMatchObject({ success: false, state: { status: 'cancelled' } });
+      const h = makeHarness({ codexLogin: login });
+      h.handlers.register();
+      const pending = call<{ success: boolean; state?: CodexLoginState }>(
+        h,
+        'auth:codexLogin',
+      );
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(
+        await call<{ cancelled: boolean }>(h, 'auth:codexLoginCancel'),
+      ).toEqual({ cancelled: true });
+      resolveStart({
+        attemptId: 'fake-1',
+        mode: 'browser',
+        status: 'cancelled',
+      });
+      expect(await pending).toMatchObject({
+        success: false,
+        state: { status: 'cancelled' },
+      });
     });
 
     it('returns cancelled when the real service is cancelled in the spawn tick', async () => {
       let resolvePid!: (pid: number | null) => void;
-      const whenSpawned = new Promise<number | null>(resolve => { resolvePid = resolve; });
+      const whenSpawned = new Promise<number | null>((resolve) => {
+        resolvePid = resolve;
+      });
       const child: SpawnedProcessHandle = {
-        stdin: null, stdout: null, stderr: null, whenSpawned, pid: undefined,
-        killed: false, exitCode: null, kill: jest.fn<boolean, [NodeJS.Signals?]>(() => true),
-        on: jest.fn(), once: jest.fn(), off: jest.fn(),
+        stdin: null,
+        stdout: null,
+        stderr: null,
+        whenSpawned,
+        pid: undefined,
+        killed: false,
+        exitCode: null,
+        kill: jest.fn<boolean, [NodeJS.Signals?]>(() => true),
+        on: jest.fn(),
+        once: jest.fn(),
+        off: jest.fn(),
       };
       const spawner: IProcessSpawner = { spawnProcess: jest.fn(() => child) };
       const login = new CodexLoginService({
-        selection: async () => ({ selected: { path: '/fake/codex', version: '1.0.0', source: 'installed', reason: 'test' } }),
-        codexAuth: { clearCache: jest.fn(), getSignInOutcome: jest.fn(async () => 'signed-in' as const) },
+        selection: async () => ({
+          selected: {
+            path: '/fake/codex',
+            version: '1.0.0',
+            source: 'installed',
+            reason: 'test',
+          },
+        }),
+        codexAuth: {
+          clearCache: jest.fn(),
+          getSignInOutcome: jest.fn(async () => 'signed-in' as const),
+        },
         spawner,
         userInteraction: { openExternal: jest.fn(async () => true) },
         logger: { info: jest.fn(), warn: jest.fn() },
         fileExists: async () => false,
         killTree: async () => undefined,
       });
-      const h = makeHarness({ codexLogin: login }); h.handlers.register();
-      const pending = call<{ success: boolean; state?: CodexLoginState }>(h, 'auth:codexLogin');
-      for (let tick = 0; tick < 20 && (spawner.spawnProcess as jest.Mock).mock.calls.length === 0; tick++) {
+      const h = makeHarness({ codexLogin: login });
+      h.handlers.register();
+      const pending = call<{ success: boolean; state?: CodexLoginState }>(
+        h,
+        'auth:codexLogin',
+      );
+      for (
+        let tick = 0;
+        tick < 20 &&
+        (spawner.spawnProcess as jest.Mock).mock.calls.length === 0;
+        tick++
+      ) {
         await Promise.resolve();
       }
       expect(spawner.spawnProcess).toHaveBeenCalledTimes(1);
       resolvePid(42);
-      expect(await call<{ cancelled: boolean }>(h, 'auth:codexLoginCancel')).toEqual({ cancelled: true });
-      expect(await pending).toMatchObject({ success: false, state: { status: 'cancelled' } });
+      expect(
+        await call<{ cancelled: boolean }>(h, 'auth:codexLoginCancel'),
+      ).toEqual({ cancelled: true });
+      expect(await pending).toMatchObject({
+        success: false,
+        state: { status: 'cancelled' },
+      });
       const statuses = h.webviewManager.broadcastMessage.mock.calls
         .filter(([type]) => type === 'auth:codexLoginStatus')
         .map(([, state]) => (state as CodexLoginState).status);
-      expect(statuses.filter(status => status === 'cancelled')).toHaveLength(1);
+      expect(statuses.filter((status) => status === 'cancelled')).toHaveLength(
+        1,
+      );
       expect(statuses.at(-1)).toBe('cancelled');
       await login.dispose();
     });
 
     it('returns false when no login can be cancelled', async () => {
-      const h = makeHarness(); h.handlers.register();
-      expect(await call<{ cancelled: boolean }>(h, 'auth:codexLoginCancel')).toEqual({ cancelled: false });
+      const h = makeHarness();
+      h.handlers.register();
+      expect(
+        await call<{ cancelled: boolean }>(h, 'auth:codexLoginCancel'),
+      ).toEqual({ cancelled: false });
     });
 
     /**
@@ -2031,7 +2194,7 @@ describe('AuthRpcHandlers', () => {
       );
 
       expect(result.success).toBe(false);
-      expect(result.error).toContain('exited with code 1');
+      expect(result.error).toBe('Codex sign-in did not complete. Try again.');
       expect(h.codex.clearCache).not.toHaveBeenCalled();
     });
 

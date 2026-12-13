@@ -28,6 +28,8 @@ import { SessionId } from '@ptah-extension/shared';
 describe('Command Center sender', () => {
   const delegated = COMMAND_CENTER_PERSONA + '\n\n' + COMMAND_CENTER_ORCHESTRATOR_RULES;
   const setHint = jest.fn();
+  const setPending = jest.fn();
+  let pending: boolean | undefined;
   let enforced: boolean | undefined;
   const marked = {
     id: 'root',
@@ -52,7 +54,7 @@ describe('Command Center sender', () => {
     Promise.resolve(
       method === 'session:validate'
         ? { success: true, data: { exists: true } }
-        : { success: true, data: { success: true, sessionRoleEnforced: enforced } },
+        : { success: true, data: { success: true, sessionRoleEnforced: enforced, sessionRolePending: pending } },
     ),
   );
   let sender: MessageSenderService;
@@ -61,6 +63,8 @@ describe('Command Center sender', () => {
   beforeEach(() => {
     call.mockClear();
     setHint.mockClear();
+    setPending.mockClear();
+    pending = undefined;
     enforced = undefined;
     TestBed.configureTestingModule({
       providers: [
@@ -75,6 +79,7 @@ describe('Command Center sender', () => {
           provide: TabManagerService,
           useValue: {
             setCommandCenterRoleUnenforced: setHint,
+            setCommandCenterRolePending: setPending,
             activeTabId: () => 'root',
             activeTab: () => marked,
             activeWorkspacePath: '/repo',
@@ -223,6 +228,43 @@ describe('Command Center sender', () => {
       }
     },
   );
+
+  it('sets and clears pending role feedback on direct and queued continuations', async () => {
+    pending = true;
+    await sender.send('Edit', { tabId: 'hands' });
+    await queue('root');
+    pending = undefined;
+    await sender.send('Retry', { tabId: 'hands' });
+    await queue('root');
+    expect(setPending.mock.calls).toEqual([
+      ['hands', true], ['root', true], ['hands', false], ['root', false],
+    ]);
+    expect(setHint).not.toHaveBeenCalled();
+  });
+
+  it('preserves pending feedback on a slash command unless pending is explicit', async () => {
+    pending = true;
+    await sender.send('/review', { tabId: 'root' });
+    pending = undefined;
+    await sender.send('/review', { tabId: 'root' });
+    expect(continueParams()).toHaveLength(2);
+    expect(setPending.mock.calls).toEqual([['root', true]]);
+  });
+
+  it('never sets or clears pending feedback on ordinary tabs', async () => {
+    pending = true;
+    await sender.send('Continue', { tabId: 'plain' });
+    pending = undefined;
+    await queue('plain');
+    expect(continueParams()).toHaveLength(2);
+    expect(setPending).not.toHaveBeenCalled();
+  });
+
+  it('clears pending feedback only on a Command Center start', async () => {
+    await sender.send('Start', { tabId: 'new-plain' });
+    await sender.send('Start', { tabId: 'new-root' });
+    expect(setPending.mock.calls).toEqual([['new-root', false]]);
+  });
 
   it('updates the provider warning only for explicit results', async () => {
     enforced = false;

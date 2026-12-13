@@ -8,6 +8,7 @@ import type { SessionId, SessionRuntimeIdentity } from '@ptah-extension/shared';
 import { createMockWorkspaceProvider } from '@ptah-extension/platform-core/testing';
 import {
   ChatRuntimeProfileService,
+  storedChatRuntimeIdentity,
   type ChatRuntimeConfig,
 } from './chat-runtime-profile.service';
 
@@ -83,6 +84,56 @@ function harness(
 }
 
 describe('ChatRuntimeProfileService', () => {
+  const saved = Object.freeze({
+    version: 1,
+    sessionId,
+    workspaceId: workspace,
+    providerId: 'antigravity-cli',
+    runtime: 'provider-session',
+    providerSession: Object.freeze({ profile: 'antigravity' }),
+  } as const);
+  const seed = Object.freeze({
+    providerId: saved.providerId, profile: 'antigravity', billingBasis: 'api-key',
+  } as const);
+
+  it('passes the projected identity twice and propagates a missing key without retry', async () => {
+    const h = harness();
+    const sentinel = 'SENTINEL_ONLY';
+    const metadata = Object.freeze({
+      providerSessionExecution: saved,
+      providerSessionSeed: Object.freeze({ ...seed, unrelated: sentinel }),
+    });
+    h.resolveExecutionProfile.mockRejectedValue(new Error('Missing Gemini API credential'));
+    for (const folder of [workspace, focused]) {
+      h.workspaceProvider.__state.setFolders([folder, workspace]);
+      const restored = storedChatRuntimeIdentity(sessionId, metadata, folder);
+      await expect(h.service.prepare({}, restored)).rejects.toThrow('Missing Gemini API credential');
+    }
+    expect(h.resolveExecutionProfile).toHaveBeenCalledTimes(2);
+    for (const [request] of h.resolveExecutionProfile.mock.calls) {
+      expect(request.existingIdentity).toEqual({ ...saved, providerId: 'gemini-api' });
+      expect(JSON.stringify(request)).not.toContain(sentinel);
+    }
+    expect(saved.providerId).toBe('antigravity-cli');
+    expect(seed.providerId).toBe('antigravity-cli');
+  });
+
+  it('rejects conflicting billing before target resolution', () => {
+    expect(() => storedChatRuntimeIdentity(sessionId, {
+      providerSessionExecution: saved,
+      providerSessionSeed: seed,
+      recordedBillingModes: ['subscription'],
+    }, workspace)).toThrow('Repair');
+  });
+
+  it('preserves explicit API ids and keeps totals-only CLI sessions on sign-in', () => {
+    for (const providerId of ['antigravity-cli', 'gemini-api']) {
+      expect(storedChatRuntimeIdentity(sessionId, {
+        providerSessionExecution: { ...saved, providerId },
+      }, workspace).providerId).toBe(providerId);
+    }
+  });
+
   it('preserves the legacy result and exact resolver inputs', async () => {
     const legacy: ResolvedExecutionProfile = {
       runtime: 'claude-sdk',

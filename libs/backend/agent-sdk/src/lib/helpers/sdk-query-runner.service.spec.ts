@@ -13,6 +13,7 @@ import {
   claudeConnectionProviderId,
   CODEX_PROXY_TOKEN_PLACEHOLDER,
   OPENROUTER_PROXY_TOKEN_PLACEHOLDER,
+  providerSessionNativeRuntimeRequiredMessage,
   type AuthEnv,
   type EffectiveCapabilitySet,
   type ICapabilityResolver,
@@ -1087,6 +1088,26 @@ describe('SdkQueryRunner', () => {
         failure.message,
       );
       expect(h.queryFn).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses Gemini API before resolving a one-shot environment', async () => {
+      const resolver = fakeProviderEnvResolver(() => {
+        throw new Error('Unexpected SDK environment resolution');
+      });
+      const h = makeRunner({ providerEnvResolver: resolver });
+
+      await expect(
+        h.runner.runOneShot({
+          ...input,
+          auth: { providerId: 'gemini-api', env: {} },
+        }),
+      ).rejects.toMatchObject({
+        name: 'AuthRequiredError',
+        providerId: 'gemini-api',
+        message: providerSessionNativeRuntimeRequiredMessage('gemini-api'),
+      });
+      expect(resolver.scopes).toEqual([]);
+      expect(h.queryFn).not.toHaveBeenCalled();
     });
 
     it('refuses explicit stale Codex auth before provider submission', async () => {

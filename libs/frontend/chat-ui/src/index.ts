@@ -101,9 +101,17 @@ export type {
   CompactPermissionCallout,
   CompactPermissionDecision,
   CompactQuestionCallout,
+  CompactRailBoardSummary,
   CompactRailDensity,
+  CompactRailRelation,
+  CompactRailRollupItem,
   CompactRailState,
 } from './lib/molecules/compact-session/compact-lane.types';
+export {
+  railCompactRelationText,
+  railRollupText,
+  railTreeItemName,
+} from './lib/molecules/compact-session/compact-rail-relation';
 export {
   summarizeFinalized,
   summarizeLive,

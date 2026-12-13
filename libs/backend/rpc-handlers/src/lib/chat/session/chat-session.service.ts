@@ -2126,9 +2126,20 @@ export class ChatSessionService {
           ? { ...rpcResult, sessionRoleEnforced }
           : rpcResult;
       }
-      if (!params.sessionRole || !result.success || result.queueState === 'queued' ||
+      if (!result.success) return result;
+      const sessionId = params.sessionId as SessionId;
+      const role = this.appliedRole(sessionId, params.tabId);
+      if (
+        (params.sessionRole === undefined && role === 'command-center') ||
+        (params.sessionRole === 'command-center' && role === undefined &&
+          this.hasLiveSessionStream(sessionId, params.tabId) &&
+          this.handoffLifecycle?.find(sessionId)?.query)
+      ) {
+        return { ...result, sessionRolePending: true };
+      }
+      if (!params.sessionRole || result.queueState === 'queued' ||
           result.sessionRoleEnforced !== undefined) return result;
-      return { ...result, ...this.roleEvidence(params.sessionId as SessionId, params.tabId, params.sessionRole) };
+      return { ...result, ...this.roleEvidence(sessionId, params.tabId, params.sessionRole) };
     } finally {
       intent.end();
     }

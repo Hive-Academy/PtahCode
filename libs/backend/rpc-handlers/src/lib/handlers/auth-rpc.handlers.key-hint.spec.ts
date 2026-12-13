@@ -44,7 +44,7 @@ import type {
   ICodexAuthService,
   ProviderModelsService,
 } from '@ptah-extension/auth-providers';
-import { ActiveProviderResolver } from '@ptah-extension/auth-providers';
+import { ActiveProviderResolver, NativeApiKeyAccess } from '@ptah-extension/auth-providers';
 import {
   createMockLogger,
   type MockLogger,
@@ -193,6 +193,7 @@ function makeHarness(
     scopeResolver as unknown as WorkspaceScopeResolver,
     {} as unknown as DraftVerificationService,
     new ConnectionCheckRecorder(),
+    new NativeApiKeyAccess(authSecrets as unknown as IAuthSecretsService),
     { forgetAmbientCredential: jest.fn() },
   );
   handlers.register();

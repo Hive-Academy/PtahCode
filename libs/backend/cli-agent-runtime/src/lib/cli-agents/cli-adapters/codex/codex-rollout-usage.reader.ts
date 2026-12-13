@@ -168,6 +168,7 @@ export class CodexRolloutUsageCollector implements UsageCollector {
               totals = current;
               if (input !== 0 || output !== 0 || cache !== 0) {
                 const occurredAt = record.timestamp ? Date.parse(record.timestamp) : NaN;
+                // Both connections replay the same native thread. Keep one raw family and revision.
                 const eventKey = `codex:${threadId}:0:${lineOffset}`;
                 events.push({
                   sessionId: threadId, producer: 'transcript-replay', runId: threadId,

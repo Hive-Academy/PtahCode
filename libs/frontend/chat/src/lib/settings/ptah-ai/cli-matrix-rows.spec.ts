@@ -1,8 +1,12 @@
+import { TestBed } from '@angular/core/testing';
+import { CliLaneDefaultCellComponent } from './cli-lane-default-cell.component';
 import type {
   CliDetectionResult,
   PtahCliSummary,
 } from '@ptah-extension/shared';
+import { lanePayerText } from '../../components/molecules/execution-header/execution-header.component';
 import {
+  AGY_SPAWN_CHOICES,
   cliMatrixRows,
   systemCliDisplayName,
   cliModelDisplay,
@@ -228,6 +232,70 @@ describe('cliMatrixRows', () => {
         ),
       );
 
+    it('offers two explicit spawn bindings on one agy row with CLI sign-in by default', () => {
+      expect(row('antigravity').provider).toBe('Antigravity (subscription)');
+      expect(AGY_SPAWN_CHOICES).toEqual([
+        {
+          label: 'Antigravity (subscription)',
+          args: { cli: 'antigravity', nativeConnectionId: 'antigravity-cli' },
+        },
+        {
+          label: 'Antigravity (API)',
+          args: { cli: 'antigravity', nativeConnectionId: 'gemini-api' },
+        },
+      ]);
+      for (const choice of AGY_SPAWN_CHOICES) {
+        expect(lanePayerText(choice.args)).toBe(choice.label);
+      }
+    });
+
+    it('copies only explicit agy spawn fields and keeps clipboard errors private', async () => {
+      const fixture = TestBed.createComponent(CliLaneDefaultCellComponent);
+      fixture.componentRef.setInput('cli', 'antigravity');
+      fixture.componentRef.setInput('name', 'Antigravity (subscription)');
+      fixture.componentRef.setInput('field', 'permission');
+      fixture.componentRef.setInput('showCaption', false);
+      const selected = jest.fn();
+      fixture.componentInstance.selected.subscribe(selected);
+      const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+      const writeText = jest.fn().mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error('sentinel-clipboard-error'));
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+      try {
+        fixture.detectChanges();
+        fixture.nativeElement.querySelector('[aria-label^="Run payer"]').click();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        for (const choice of AGY_SPAWN_CHOICES) {
+          const button = document.querySelector<HTMLButtonElement>(
+            `[aria-label="Copy spawn arguments for ${choice.label}"]`,
+          );
+          expect(button).toBeTruthy();
+          button?.click();
+          await fixture.whenStable();
+          fixture.detectChanges();
+          expect(writeText).toHaveBeenLastCalledWith(JSON.stringify(choice.args));
+        }
+        expect(document.body.textContent).toContain('Clipboard unavailable');
+        expect(document.body.textContent).not.toContain('sentinel-clipboard-error');
+        expect(selected).not.toHaveBeenCalled();
+      } finally {
+        fixture.destroy();
+        if (previous) Object.defineProperty(navigator, 'clipboard', previous);
+        else Reflect.deleteProperty(navigator, 'clipboard');
+      }
+    });
+
+    it('never guesses or echoes an unknown payer in a run header', () => {
+      const sentinel = 'sentinel-invalid-key';
+      for (const nativeConnectionId of [undefined, sentinel, 'codex-api', 'antigravity']) {
+        const text = lanePayerText({ cli: 'antigravity', nativeConnectionId });
+        expect(text).toBe('Payer unavailable · No verified connection');
+        expect(text).not.toContain(sentinel);
+      }
+      expect(lanePayerText({ cli: 'codex', nativeConnectionId: 'gemini-api' })).toBeNull();
+    });
+
     it('shows Installed for an installed, enabled CLI with its model, effort and version', () => {
       expect(row('codex')).toMatchObject({
         name: 'Codex',
@@ -237,7 +305,7 @@ describe('cliMatrixRows', () => {
         version: '1.4',
         versionLabel: 'v1.4',
         codexStatusLine: null,
-        provider: 'OpenAI Codex',
+        provider: 'Codex (subscription)',
         model: { key: 'codexModel', value: 'gpt-5.5-codex' },
         effort: { key: 'codexReasoningEffort', value: 'medium' },
         credentialAction: false,

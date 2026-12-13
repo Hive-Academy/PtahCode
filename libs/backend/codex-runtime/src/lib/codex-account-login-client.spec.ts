@@ -70,6 +70,27 @@ function harness(options: FakeOptions = {}, timeoutMs = 1_000) {
 
 describe('CodexAccountLoginClient', () => {
   describe('loginWithApiKey', () => {
+    it('refuses a blank saved key before creating a process', async () => {
+      const h = harness();
+      await expect(h.client.loginWithApiKey(home, '  ')).resolves.toEqual({
+        ok: false,
+        stage: 'request',
+      });
+      expect(h.homes).toEqual([]);
+    });
+
+    it.each(['', 'relative', home + '\0'])(
+      'refuses an unresolved requested home before creating a process (case %#)',
+      async (invalid) => {
+        const h = harness();
+        await expect(h.client.loginWithApiKey(invalid, apiKey)).resolves.toEqual({
+          ok: false,
+          stage: 'home',
+        });
+        expect(h.homes).toEqual([]);
+      },
+    );
+
     it('sends account/login/start with the apiKey variant on the requested home, then closes', async () => {
       const h = harness({}, 2_500);
 
@@ -160,14 +181,17 @@ describe('CodexAccountLoginClient', () => {
       expect(h.created[0].close).toHaveBeenCalledTimes(1);
     });
 
-    it('refuses to send when the process reports no verified home', async () => {
-      const h = harness({ verifiedHome: null });
+    it.each([null, 'relative', home + '\0'])(
+      'refuses missing or invalid verified homes (case %#)',
+      async (verifiedHome) => {
+        const h = harness({ verifiedHome });
 
-      await expect(call(h.client)).resolves.toEqual({ ok: false, stage: 'home' });
+        await expect(call(h.client)).resolves.toEqual({ ok: false, stage: 'home' });
 
-      expect(h.created[0].requests).toEqual([]);
-      expect(h.created[0].close).toHaveBeenCalledTimes(1);
-    });
+        expect(h.created[0].requests).toEqual([]);
+        expect(h.created[0].close).toHaveBeenCalledTimes(1);
+      },
+    );
 
     it('maps a rejected JSON-RPC request to the request stage and still closes', async () => {
       const h = harness({

@@ -26,8 +26,12 @@ import {
   CLAUDE_CLI_PROVIDER_ID,
   toCatalogueProviderId,
 } from './claude-connection-ids';
+import { isCodexConnectionId, isNativeApiProviderId } from './native-connection-ids';
 import { isValidProviderBaseUrl } from './provider-base-url';
-import { CODEX_PROVIDER_ENTRY } from './entries/codex-provider-entry';
+import {
+  CODEX_API_PROVIDER_ENTRY,
+  CODEX_PROVIDER_ENTRY,
+} from './entries/codex-provider-entry';
 import {
   OLLAMA_PROVIDER_ENTRY,
   OLLAMA_CLOUD_PROVIDER_ENTRY,
@@ -44,6 +48,7 @@ import {
 import {
   ANTIGRAVITY_CLI_PROVIDER_ENTRY,
   COPILOT_CLI_PROVIDER_ENTRY,
+  GEMINI_API_PROVIDER_ENTRY,
   KIMI_CLI_PROVIDER_ENTRY,
 } from './entries/provider-session-provider-entries';
 
@@ -243,6 +248,7 @@ export const ANTHROPIC_PROVIDERS = [
     },
   },
   CODEX_PROVIDER_ENTRY,
+  CODEX_API_PROVIDER_ENTRY,
   OLLAMA_PROVIDER_ENTRY,
   OLLAMA_CLOUD_PROVIDER_ENTRY,
   LM_STUDIO_PROVIDER_ENTRY,
@@ -252,6 +258,7 @@ export const ANTHROPIC_PROVIDERS = [
   OPENCODE_ZEN_PROVIDER_ENTRY,
   OPENCODE_GO_PROVIDER_ENTRY,
   ANTIGRAVITY_CLI_PROVIDER_ENTRY,
+  GEMINI_API_PROVIDER_ENTRY,
   COPILOT_CLI_PROVIDER_ENTRY,
   KIMI_CLI_PROVIDER_ENTRY,
 ] as const satisfies readonly AnthropicProvider[];
@@ -264,6 +271,7 @@ export type AnthropicProviderId =
   | 'openrouter'
   | 'z-ai'
   | 'openai-codex'
+  | 'codex-api'
   | 'ollama'
   | 'ollama-cloud'
   | 'lm-studio'
@@ -273,16 +281,18 @@ export type AnthropicProviderId =
   | 'opencode-zen'
   | 'opencode-go'
   | 'antigravity-cli'
+  | 'gemini-api'
   | 'copilot-cli'
   | 'kimi-cli';
 
 /**
- * Provider ids reserved for provider-session entries (one per profile). An id
+ * Provider-session ids can share a profile across credentials. An id
  * is live only once its registry entry exists; until then every lookup below
  * answers "not a provider session".
  */
 export const PROVIDER_SESSION_PROVIDER_IDS = [
   'antigravity-cli',
+  'gemini-api',
   'copilot-cli',
   'grok-cli',
   'kimi-cli',
@@ -655,9 +665,12 @@ export function getProviderSessionProfile(
  * The provider id a plan-limit owner of `providerId` carries. A
  * provider-session entry bills its CLI's own account, whose owners are keyed
  * by the profile (`antigravity-cli` -> `antigravity`). Both direct Claude
- * connections use the `anthropic` owner prefix.
+ * connections use the `anthropic` owner prefix. A native API-key connection
+ * (`gemini-api` or `codex-api`) bills its own key, never the sign-in plan, so it
+ * keeps its own id.
  */
 export function planOwnerProviderId(providerId: string): string {
+  if (isNativeApiProviderId(providerId)) return providerId;
   return getProviderSessionProfile(providerId) ?? toCatalogueProviderId(providerId);
 }
 
@@ -683,7 +696,7 @@ export function providerSessionNativeRuntimeRequiredMessage(
 
 /** The runtime that serves a new main-chat session on `providerId`. */
 export function providerRuntimeFor(providerId: string): SessionRuntimeKind {
-  if (providerId === CODEX_PROVIDER_ENTRY.id) return 'codex-app-server';
+  if (isCodexConnectionId(providerId)) return 'codex-app-server';
   return getProviderSessionProfile(providerId) === undefined
     ? 'claude-sdk'
     : 'provider-session';
@@ -693,6 +706,7 @@ export function providerRuntimeFor(providerId: string): SessionRuntimeKind {
 export function getPtahCliLaneProvider(
   id: string,
 ): AnthropicProvider | undefined {
+  if (providerRuntimeFor(id) !== 'claude-sdk') return undefined;
   return id === ANTHROPIC_API_LANE_ENTRY.id
     ? ANTHROPIC_API_LANE_ENTRY
     : getAnthropicProvider(id);

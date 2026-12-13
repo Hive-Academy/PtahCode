@@ -58,6 +58,10 @@ export interface ProviderSessionPoolOpenContext {
 }
 
 export interface ProviderSessionPoolRequest {
+  readonly providerId?: string;
+  readonly keyRevision?: number;
+  /** Recheck after waiting on the lock or a process slot. */
+  assertCurrent?(): void;
   readonly profile: ProviderSessionProfileId;
   /** Workspace the credential is bound to. */
   readonly workspaceRoot: string;
@@ -105,6 +109,7 @@ type CloseReason =
   | 'evicted'
   | 'history-reopen'
   | 'options-changed'
+  | 'key-changed'
   | 'shutdown';
 
 export type ProviderSessionHistoryErrorReason =
@@ -130,6 +135,7 @@ export interface ProviderSessionPoolDeps {
   /** The runtime injected for a profile; `undefined` when not bound in this host. */
   readonly runtimeFor: (
     profile: ProviderSessionProfileId,
+    keyRevision?: number,
   ) => ProviderSessionPoolRuntime | undefined;
   readonly credentials?: Pick<IMcpCallerCredentials, 'issue' | 'revokeSubject'>;
   readonly pidLedger: ProviderSessionPidLedger;
@@ -137,6 +143,8 @@ export interface ProviderSessionPoolDeps {
 }
 
 interface PoolEntry {
+  readonly providerId: string | undefined;
+  readonly keyRevision: number | undefined;
   readonly sessionId: string;
   readonly profile: ProviderSessionProfileId;
   readonly session: ProviderSession;
@@ -150,6 +158,7 @@ interface PoolEntry {
   readonly openOptionsKey: string | undefined;
   readonly row: LedgerRow;
   lastActiveAt: number;
+  retireAfterTurn?: boolean;
 }
 
 /**
@@ -197,13 +206,17 @@ export class ProviderSessionPool {
   ): Promise<ProviderSession> {
     return this.withLock(sessionId, async () => {
       const live = this.entries.get(sessionId);
+      request.assertCurrent?.();
+      const changed = live && !sameConnection(live, request);
+      if (changed && live.session.isTurnRunning())
+        throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
       if (live && request.requirePtahMcp && !live.ptahAttached && live.session.isTurnRunning())
         throw new ProviderSessionChatAdapterError('unavailable', 'mcp-attachment');
-      if (live && (!request.requirePtahMcp || live.ptahAttached) && !mustReopen(live, request))
+      if (live && !changed && (!request.requirePtahMcp || live.ptahAttached) && !mustReopen(live, request))
         return this.touch(live).session;
       // The runtime is checked before the close: an unbound profile keeps
       // the live entry rather than leaving the tab with nothing.
-      const runtime = this.runtimeOf(request.profile, 'acquire');
+      const runtime = this.runtimeOf(request, 'acquire');
       if (live) await this.closeEntry(live, 'options-changed');
       const attach: ProviderSessionAttach | undefined = request.nativeSessionId
         ? {
@@ -230,10 +243,12 @@ export class ProviderSessionPool {
     return this.withLock(sessionId, async () => {
       const live = this.entries.get(sessionId);
       // The renderer already holds the live scrollback of a load-opened entry.
-      if (live?.method === 'load') return project(sessionId, this.touch(live).session);
+      request.assertCurrent?.();
+      if (live?.method === 'load' && sameConnection(live, request))
+        return project(sessionId, this.touch(live).session);
       if (live?.session.isTurnRunning())
         throw new ProviderSessionHistoryError('busy');
-      const runtime = this.deps.runtimeFor(request.profile);
+      const runtime = this.deps.runtimeFor(request.profile, request.keyRevision);
       if (this.disposed || !runtime?.load || !request.nativeSessionId)
         throw new ProviderSessionHistoryError('history-unavailable');
       if (live) await this.closeEntry(live, 'history-reopen');
@@ -281,6 +296,20 @@ export class ProviderSessionPool {
     });
   }
 
+  /** Retire only the processes observed at notification time, never their replacements. */
+  async retireStaleKeys(providerId: string, currentRevision: number | undefined): Promise<void> {
+    if (this.disposed) return;
+    const stale = [...this.entries.values()].filter(entry =>
+      entry.providerId === providerId && entry.keyRevision !== undefined &&
+      entry.keyRevision !== currentRevision,
+    );
+    await Promise.all(stale.map(entry => this.withLock(entry.sessionId, async () => {
+      if (this.disposed || this.entries.get(entry.sessionId) !== entry) return;
+      if (entry.session.isTurnRunning()) entry.retireAfterTurn = true;
+      else await this.closeEntry(entry, 'key-changed');
+    })));
+  }
+
   /** Close every live entry; the pool stays usable. */
   async releaseAll(): Promise<void> {
     await this.closeAll('reset');
@@ -312,10 +341,10 @@ export class ProviderSessionPool {
   }
 
   private runtimeOf(
-    profile: ProviderSessionProfileId,
+    request: ProviderSessionPoolRequest,
     operation: string,
   ): ProviderSessionPoolRuntime {
-    const runtime = this.disposed ? undefined : this.deps.runtimeFor(profile);
+    const runtime = this.disposed ? undefined : this.deps.runtimeFor(request.profile, request.keyRevision);
     if (!runtime) throw new ProviderSessionChatAdapterError('unavailable', operation);
     return runtime;
   }
@@ -382,15 +411,19 @@ export class ProviderSessionPool {
       }
       await this.reserveSlot();
       reserved = true;
-      opening = Promise.resolve().then(() =>
-        runtime.open({ ...openRequest, onSpawn }, signal),
-      );
+      opening = Promise.resolve().then(() => {
+        request.assertCurrent?.();
+        return runtime.open({ ...openRequest, onSpawn }, signal);
+      });
       session = await raceAbort(opening, signal);
+      request.assertCurrent?.();
       if (this.disposed)
         throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
       const entry: PoolEntry = {
         sessionId,
         profile: request.profile,
+        providerId: request.providerId,
+        keyRevision: request.keyRevision,
         session,
         method: attach?.method ?? 'new',
         initialPermission: openRequest.policy.permission,
@@ -625,7 +658,7 @@ export class ProviderSessionPool {
     this.sweepTimer = undefined;
   }
 
-  /** Closes entries with no turn for the idle window; a running turn counts as active. */
+  /** A retired entry skips the idle window once its admitted turn finishes. */
   private sweep(): void {
     const now = Date.now();
     for (const entry of [...this.entries.values()]) {
@@ -634,7 +667,8 @@ export class ProviderSessionPool {
         entry.lastActiveAt = now;
         continue;
       }
-      if (now - entry.lastActiveAt >= PROVIDER_SESSION_IDLE_CLOSE_MS)
+      if (entry.retireAfterTurn) void this.closeEntry(entry, 'key-changed');
+      else if (now - entry.lastActiveAt >= PROVIDER_SESSION_IDLE_CLOSE_MS)
         void this.closeEntry(entry, 'idle');
     }
   }
@@ -654,6 +688,11 @@ export class ProviderSessionPool {
       if (this.locks.get(sessionId) === tail) this.locks.delete(sessionId);
     }
   }
+}
+
+/** Credential changes invalidate even a warm process with no native id. */
+function sameConnection(entry: PoolEntry, request: ProviderSessionPoolRequest): boolean {
+  return entry.providerId === request.providerId && entry.keyRevision === request.keyRevision;
 }
 
 /**

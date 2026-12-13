@@ -24,7 +24,7 @@ const SOURCES = {
   template: `
     @let p = provider();
     @if (p.card; as card) {
-      <div class="grid min-w-0 gap-1">
+      <div class="plan-limit-block grid min-w-0 gap-1">
         <ptah-plan-limit-card class="block min-w-0" [vm]="card" density="dense" [attr.data-provider-id]="p.id" />
         <!-- Credits, individual allowance and local usage are not windows; keep them below the card. -->
         <ng-container [ngTemplateOutlet]="extraTiles" [ngTemplateOutletContext]="{ $implicit: cardExtraTiles() }" />
@@ -126,11 +126,39 @@ const SOURCES = {
     </ng-template>
   `,
   styles: `
+    .plan-limit-block,
     .provider-card {
-      border-radius: 0.5rem;
-      padding: 0.45rem 0.6rem 0.5rem;
-      background: color-mix(in srgb, currentColor 3.5%, transparent);
-      box-shadow: 0 1px 2px rgb(0 0 0 / 0.2), inset 0 0 0 1px color-mix(in srgb, currentColor 6%, transparent);
+      border-radius: var(--ptah-card-radius-inset);
+      padding: var(--ptah-space-2);
+      background: var(--surface-block-fill);
+      border: var(--ptah-border-width) solid var(--elev-block-ink);
+      box-shadow: var(--elev-block-shadow-sm);
+      transition: background-color var(--ptah-duration-fast) var(--ptah-ease-standard),
+                  border-color var(--ptah-duration-fast) var(--ptah-ease-standard),
+                  box-shadow var(--ptah-duration-fast) var(--ptah-ease-standard);
+    }
+    .plan-limit-block:hover,
+    .provider-card:hover {
+      background: var(--surface-block-fill-hover);
+    }
+    .plan-limit-block:has(:focus-visible),
+    .provider-card:has(:focus-visible) {
+      border-color: var(--elev-block-ink-strong);
+      box-shadow: var(--elev-block-shadow-strong-sm);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .plan-limit-block,
+      .provider-card { transition: none; }
+    }
+    /* Last in the block, and it names :hover explicitly: a plain \`.plan-limit-block\` selector here
+       has lower specificity than \`.plan-limit-block:hover\` above, so hover would otherwise restore
+       the wash for exactly the user who asked for an opaque surface. Equal specificity + later
+       source order wins instead. */
+    @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+      .plan-limit-block,
+      .plan-limit-block:hover,
+      .provider-card,
+      .provider-card:hover { background: var(--surface-2); }
     }
     .account-chip {
       border-radius: 9999px;

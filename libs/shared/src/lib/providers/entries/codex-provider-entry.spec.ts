@@ -1,4 +1,5 @@
 import {
+  CODEX_API_PROVIDER_ENTRY,
   CODEX_DEFAULT_TIERS,
   CODEX_PROVIDER_ENTRY,
 } from './codex-provider-entry';
@@ -17,7 +18,24 @@ describe('CODEX_PROVIDER_ENTRY', () => {
     expect(new Set(models).size).toBe(models.length);
   });
 
-  it('is subscription-covered', () => {
+  it('keeps ChatGPT sign-in and API billing separate on App Server', () => {
+    expect(CODEX_PROVIDER_ENTRY).toMatchObject({
+      id: 'openai-codex',
+      authType: 'oauth',
+      baseUrl: '',
+      requiresProxy: false,
+      pricingModel: 'subscription',
+    });
+    expect(CODEX_API_PROVIDER_ENTRY).toMatchObject({
+      id: 'codex-api',
+      name: 'Codex (API)',
+      authType: 'apiKey',
+      baseUrl: '',
+      requiresProxy: false,
+      pricingModel: 'usage',
+    });
+    expect(CODEX_API_PROVIDER_ENTRY.defaultTiers).toBe(CODEX_DEFAULT_TIERS);
+    expect(isSubscriptionCoveredProvider('codex-api')).toBe(false);
     expect(isSubscriptionCoveredProvider('openai-codex')).toBe(true);
   });
 });

@@ -14,9 +14,10 @@ function board(html: string): HTMLElement {
 }
 
 const CARD = (id: string) => `
-  <li data-rail-card data-tab-id="${id}">
-    <button type="button" class="rc-select">${id}</button>
-    <div data-rail-actions><button type="button" class="rail-actions-trigger" aria-label="Session actions">⋮</button></div>
+  <li role="treeitem" data-rail-row-id="${id}" tabindex="-1">
+    <div data-rail-card data-tab-id="${id}">
+      <button type="button" class="rail-actions-trigger" aria-label="Session actions">⋮</button>
+    </div>
   </li>`;
 const SIDEBAR = `
   <aside data-inspector-rail><button type="button" data-inspector-expand>‹</button></aside>`;
@@ -50,6 +51,12 @@ describe('canvas board focus', () => {
     );
   });
 
+  it('falls back from a missing actions trigger to the surviving treeitem', () => {
+    const root = board(`${CARD('a')}${CARD('b')}${SIDEBAR}`);
+    root.querySelector('[data-tab-id="b"] .rail-actions-trigger')?.remove();
+    expect(survivingSessionControl(root, 'left', 'b')).toBe(root.querySelector('[data-rail-row-id="b"]'));
+  });
+
   it('restores lost focus after the next render and leaves live focus alone', () => {
     const root = board(`${CARD('a')}${SIDEBAR}`);
     const injector = TestBed.inject(Injector);
@@ -63,14 +70,27 @@ describe('canvas board focus', () => {
     expect(document.activeElement).toBe(expand);
   });
 
-  it("moves focus lost with a closed card to the neighbour card's select button", () => {
+  it('moves focus lost with a closed card to the neighbouring treeitem', () => {
     const root = board(`${CARD('a')}${CARD('c')}`);
     const closed = root.querySelector<HTMLElement>('[data-tab-id="a"] .rail-actions-trigger')!;
     closed.focus();
-    root.querySelector('[data-tab-id="a"]')!.remove();
+    root.querySelector('[data-rail-row-id="a"]')?.remove();
     focusNeighbourCard(root, 'c', TestBed.inject(Injector));
     TestBed.tick();
-    expect(document.activeElement).toBe(root.querySelector('[data-tab-id="c"] .rc-select'));
+    expect(document.activeElement).toBe(root.querySelector('[data-rail-row-id="c"]'));
+  });
+
+  it('focuses the first folded group toggle before New session when no neighbour is visible', () => {
+    const root = board(`
+      <button data-rail-group-toggle="running" aria-expanded="true">Running</button>
+      <button data-rail-group-toggle="waiting" aria-expanded="false">Waiting</button>
+      <ul hidden>${CARD('c')}</ul>
+      <button data-rail-group-toggle="finished" aria-expanded="false">Finished</button>
+      <button data-testid="canvas-hero-new-session">New session</button>
+      <button data-testid="canvas-footer-new-session">New session</button>`);
+    focusNeighbourCard(root, 'c', TestBed.inject(Injector));
+    TestBed.tick();
+    expect(document.activeElement).toBe(root.querySelector('[data-rail-group-toggle="waiting"]'));
   });
 
   it('moves focus lost with the last card to the empty board New session, then the footer one', () => {

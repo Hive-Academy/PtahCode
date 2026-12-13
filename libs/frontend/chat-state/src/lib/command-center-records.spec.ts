@@ -90,6 +90,24 @@ describe('CommandCenterRecordsService', () => {
     expect(records.readRunManifests('/one', 'root')).toEqual([sibling, old]);
   });
 
+  it('reads roots across valid current and legacy manifests within the workspace', () => {
+    const key = 'ptah.tabs.ws._2Fone.command-center';
+    localStorage.setItem(
+      key,
+      JSON.stringify({
+        runs: {
+          root: manifest,
+          [otherRoot.runId]: { ...otherRoot, rootSdkId: 'other-sdk' },
+          [sibling.runId]: { ...sibling, rootSdkId: '' },
+          mismatched: { ...sibling, rootSdkId: 'ignored' },
+        },
+      }),
+    );
+    records.writeRunManifest('/two', { ...manifest, rootSdkId: 'two-sdk' });
+    expect(records.readRunManifestRootIds('/one')).toEqual(['sdk', 'other-sdk']);
+    expect(records.readRunManifestRootIds('/two')).toEqual(['two-sdk']);
+  });
+
   it.each(['run-first', 'root-first'])(
     'keeps the run-keyed body when stored %s',
     (order) => {

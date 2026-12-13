@@ -20,6 +20,7 @@ import {
 import type {
   SettingScope,
   AuthGetAuthStatusResponse,
+  CodexCommandResult,
   AuthSaveSettingsParams,
   AuthMethod,
   AnthropicProviderInfo,
@@ -179,6 +180,29 @@ export class AuthStateService {
 
   /** Success message from last operation */
   private readonly _successMessage = signal('');
+
+  private readonly _codexHome = signal<AuthGetAuthStatusResponse['codexHome']>(undefined);
+  readonly codexHome = this._codexHome.asReadonly();
+  private readonly _codexKey = signal<NonNullable<AuthGetAuthStatusResponse['nativeApiKeyStatus']>['codex-api']>(undefined);
+  readonly codexKey = this._codexKey.asReadonly();
+  private readonly _codexCommandOutcome = signal<{ readonly result: CodexCommandResult; readonly at: string } | null>(null);
+  readonly codexCommandOutcome = this._codexCommandOutcome.asReadonly();
+
+  /** Key RPC replies can include extra fields. Only retain the display-safe command facts. */
+  recordCodexCommandOutcome(result: CodexCommandResult): void {
+    const { success, storage, activation, logout, reason } = result;
+    const { homeAccount, installed, ptahActivated, activeAccountConfirmed, revision, busy } = result.codexHome;
+    this._codexCommandOutcome.set({
+      at: new Date().toISOString(),
+      result: {
+        success, storage, activation, logout, ...(reason && { reason }),
+        codexHome: {
+          homeAccount, installed, ptahActivated, activeAccountConfirmed, revision, busy,
+          ...(result.codexHome.reason && { reason: result.codexHome.reason }),
+        },
+      },
+    });
+  }
 
   /** Whether Codex CLI auth is authenticated */
   private readonly _codexAuthenticated = signal(false);
@@ -1294,8 +1318,18 @@ export class AuthStateService {
     this._providerKeyMap.set(
       new Map([[response.anthropicProviderId, response.hasOpenRouterKey]]),
     );
-    this._codexAuthenticated.set(response.codexAuthenticated ?? false);
-    this._codexTokenStale.set(response.codexTokenStale ?? false);
+    this._codexHome.set(response.codexHome);
+    const outcome = this._codexCommandOutcome()?.result;
+    if (outcome?.success && response.codexHome && response.codexHome.revision > outcome.codexHome.revision) {
+      this._codexCommandOutcome.set(null);
+    }
+    // The host withholds evidence during transitions. Keep the previous display
+    // values while publishing the blocking home snapshot above.
+    if (!response.codexHome?.busy && response.codexHome?.reason !== 'stale') {
+      this._codexKey.set(response.nativeApiKeyStatus?.['codex-api']);
+      this._codexAuthenticated.set(response.codexAuthenticated ?? false);
+      this._codexTokenStale.set(response.codexTokenStale ?? false);
+    }
     this._claudeCliInstalled.set(response.claudeCliInstalled ?? false);
     this._hasAnyProviderKey.set(response.hasAnyProviderKey ?? false);
     this._providerSessionStatus.set(response.providerSessionStatus ?? {});

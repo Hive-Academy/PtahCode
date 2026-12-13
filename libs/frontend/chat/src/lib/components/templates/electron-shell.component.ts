@@ -82,6 +82,7 @@ import { ChatFailedTurnAttentionService } from '../../services/chat-failed-turn-
 import { RemoteAccessToastComponent } from '../../settings/advanced/remote-access/remote-access-toast.component';
 import { NotificationFocusCoordinator } from '../../services/notification-focus-coordinator.service';
 import { ClosedTabSessionEnderService } from '../../services/closed-tab-session-ender.service';
+import { CommandCenterVoiceIndicatorComponent } from './command-center-voice-indicator.component';
 import { GitWindowSync } from '../../services/git-window/git-window-sync.service';
 
 import {
@@ -94,6 +95,7 @@ import {
   standalone: true,
   imports: [
     AppShellComponent,
+    CommandCenterVoiceIndicatorComponent,
     ElectronWelcomeComponent,
     WorkspaceLoadingStateComponent,
     WorkspaceSidebarComponent,
@@ -249,6 +251,8 @@ import {
 
         <!-- Spacer (left) -->
         <div class="flex-1"></div>
+
+        <ptah-command-center-voice-indicator />
 
         <!-- Navbar tabs (DaisyUI tabs-lifted, fixed navigation).
              Without a local folder the strip shrinks to Bots and Machines

@@ -279,6 +279,19 @@ export class PlanUsageService {
   ): Promise<PlanLimitOwnerSnapshot> {
     const { signal } = options;
     if (signal?.aborted || this.disposed) return Promise.reject(abortError());
+    // Check both identities before joining a flight or returning cached plan data.
+    const providerId = normaliseOwnerProviderId(target.providerId);
+    const owner = target.ownerRef;
+    if (
+      providerId === 'codex-api' || owner.providerId === 'codex-api' ||
+      (providerId === 'openai-codex' &&
+        (owner.providerId !== providerId || owner.identityKind !== 'account'))
+    ) {
+      return Promise.resolve({
+        owner, status: 'unsupported-auth', windows: [], ownerEvidence: [],
+        windowSetEstablished: false,
+      });
+    }
     // Snapshot the internal carrier before awaiting provider work.
     target = {
       ...target,

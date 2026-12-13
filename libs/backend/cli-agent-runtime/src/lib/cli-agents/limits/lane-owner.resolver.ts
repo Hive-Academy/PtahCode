@@ -38,13 +38,23 @@ import {
   type ProviderOwnerResolver,
 } from '@ptah-extension/auth-providers';
 import type { ClaudeAccountNamedRoute } from '@ptah-extension/auth-providers-tokens';
-import type { CliType, QuotaOwnerRef } from '@ptah-extension/shared';
+import type { CliType, CodexConnectionId, GeminiConnectionId, QuotaOwnerRef } from '@ptah-extension/shared';
+import { parseQuotaOwnerRef } from '@ptah-extension/agent-sdk';
 import { namedSourceMaterial } from './plan-owner-read';
+
+/** Never substitute the current slot or a CLI store for a launch credential. */
+export function geminiLaunchOwner(owner?: QuotaOwnerRef): QuotaOwnerRef | undefined {
+  return owner?.providerId === 'gemini-api' && owner.identityKind === 'credential'
+    ? parseQuotaOwnerRef(owner)
+    : undefined;
+}
 
 /** The resolver surface lanes use. */
 export type LaneOwnerSource = Pick<
   ProviderOwnerResolver,
   | 'ownerForCodexHome'
+  | 'ownerForCodexApiHome'
+  | 'codexApiSpendOwnerKey'
   | 'resolveCodexHomeOwner'
   | 'ownerForCliStore'
   | 'ownerForOpenCode'
@@ -78,6 +88,8 @@ export function upgradeQuotaOwner(
 ): QuotaOwnerRef | undefined {
   if (!candidate) return undefined;
   if (!current) return candidate;
+  // A Codex API home's unknown identity is permanent, even after a sign-in change.
+  if (current.providerId === 'codex-api') return undefined;
   if (current.identityKind === 'unknown') {
     return candidate.identityKind !== 'unknown' ? candidate : undefined;
   }
@@ -122,15 +134,24 @@ export class LaneOwnerResolver {
    * including ptah-cli, whose owner arrives through the two methods below.
    * Never throws: a failed read leaves the lane without an owner.
    */
-  ownerForLane(cli: CliType, model?: string): QuotaOwnerRef | undefined {
+  ownerForLane(
+    cli: CliType,
+    model?: string,
+    nativeConnectionId?: GeminiConnectionId | CodexConnectionId,
+    launchOwner?: QuotaOwnerRef,
+  ): QuotaOwnerRef | undefined {
     try {
       switch (cli) {
         case 'codex':
-          return this.owners.ownerForCodexHome();
+          return nativeConnectionId === 'codex-api'
+            ? this.owners.ownerForCodexApiHome()
+            : this.owners.ownerForCodexHome();
         case 'opencode':
           return this.owners.ownerForOpenCode(model);
         case 'antigravity':
-          return this.owners.ownerForAntigravity();
+          return nativeConnectionId === 'gemini-api'
+            ? geminiLaunchOwner(launchOwner)
+            : this.owners.ownerForAntigravity();
         case 'copilot':
           return copilotLaneOwner();
         case 'grok':
@@ -158,8 +179,12 @@ export class LaneOwnerResolver {
   async resolveOwnerForLane(
     cli: CliType,
     model?: string,
+    nativeConnectionId?: GeminiConnectionId | CodexConnectionId,
+    launchOwner?: QuotaOwnerRef,
   ): Promise<QuotaOwnerRef | undefined> {
-    if (cli !== 'codex') return this.ownerForLane(cli, model);
+    if (cli !== 'codex' || nativeConnectionId === 'codex-api') {
+      return this.ownerForLane(cli, model, nativeConnectionId, launchOwner);
+    }
     try {
       return await this.owners.resolveCodexHomeOwner();
     } catch (error: unknown) {
