@@ -190,7 +190,9 @@ async function enterStageTwo(
 
 async function expectSettingsBanner(page: Page, state: string): Promise<void> {
   await expect(page.locator(BANNER)).toHaveAttribute('data-state', state);
-  await expect(page.locator(BANNER_ACTION)).toHaveText('Fix Claude Code');
+  // The connection name comes from CONNECTION_DISPLAY_NAMES['claude-cli'] (D-65); a literal here, since
+  // the harness does not value-import @ptah-extension/shared.
+  await expect(page.locator(BANNER_ACTION)).toHaveText('Fix Claude (subscription)');
 }
 
 /** Waits for the drawer's own entry keyframes, as `settings-visual.e2e.spec.ts` does. */
@@ -257,7 +259,9 @@ for (const theme of ONBOARDING_CAPTURE_THEMES) {
       await boot(page, fixtureServer.url, theme, 'ready', { chosen: 'openai-codex', codex: 'signed-out' });
       const panel = page.getByTestId('ready-codex-panel');
       await expect(panel).toHaveAttribute('data-state', 'signed-out');
-      await expect(panel).toContainText('Sign in with Codex');
+      // The ChatGPT sign-in of the Codex (subscription) connection (credentialLabels('openai-codex')).
+      await expect(panel).toContainText('Sign in to Codex');
+      await expect(panel).toContainText('Sign in with ChatGPT');
       await shoot(page, { view: 'stage1-codex-signed-out', theme });
     });
 

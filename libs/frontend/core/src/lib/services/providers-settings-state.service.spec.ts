@@ -412,6 +412,29 @@ describe('ProvidersSettingsStateService', () => {
     expect(service.backgroundEligibility().status).toBe('loading');
   });
 
+  it('confirms a save without waiting for an unanswered plan-limits read', async () => {
+    handlers.set(
+      'provider:getPlanLimits',
+      () => new Promise<never>(() => undefined),
+    );
+    handlers.set('ptahCli:create', async () => success({ success: true }));
+
+    await service.saveSettings(
+      {
+        cli: [
+          {
+            action: 'create',
+            params: { name: 'Llama-Local', providerId: 'ollama', apiKey: '' },
+          },
+        ],
+      },
+      await context(),
+    );
+
+    expect(service.commit().status).toBe('saved');
+    expect(service.planAccountsStatus()).toBe('loading');
+  });
+
   it.each([
     ['an empty object', {}],
     ['a missing inherited map', { ...eligibility, inherited: undefined }],

@@ -371,9 +371,12 @@ export class ProvidersSettingsStateService {
   }
 
   async refresh(): Promise<void> {
+    // Keep the chat connection remembered by the shared store. The usage read is not
+    // awaited: it can wait on CLI probes (or a host that never answers it), and a
+    // settings save confirms on the reads below only. Its own status drives the
+    // usage section, and `load()` records its failure instead of rejecting.
+    void this.planLimits.load();
     await Promise.all([
-      // Keep the chat connection remembered by the shared store.
-      this.planLimits.load(),
       Promise.all([this.readRoute(true), this.readConnectionSections()]).then(
         () => this.startBackgroundEligibilityRefresh(),
       ),
