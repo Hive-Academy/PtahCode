@@ -70,7 +70,10 @@ function choose(
     case 'save':
     case 'activate': {
       if (action === 'activate' && (!saved || ptahActivated)) return null;
-      if (kind === 'unknown')
+      // review follow-up: a missing home cannot be activated either — there is
+      // no account to activate yet — so it takes the same safe store-only path
+      // as an unreadable ('unknown') home, never the signed-out ('H') path.
+      if (kind === 'unknown' || kind === 'homeMissing')
         return action === 'save' ? { action, intent: 'store-only' } : null;
       const confirmation =
         kind === 'chatgpt' ? 'A' : kind === 'apiKey' ? 'F' : 'H';

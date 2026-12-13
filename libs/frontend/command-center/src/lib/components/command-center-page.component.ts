@@ -542,6 +542,15 @@ export class CommandCenterPageComponent {
       this.page.store.setToast({ message: 'Work stopped.', tone: 'info' });
   }
 
+  /**
+   * Confirmed Close session: stops the voice loop, detaches this session and
+   * returns to the start page. `openStart` already does exactly that; it
+   * deletes nothing and never touches a running child session.
+   */
+  public closeSession(): void {
+    void this.page.coordinator.openStart();
+  }
+
   /** "Go to the request": scroll to the pending card and focus its first control. */
   public goToRequest(): void {
     const card = this.pendingCard()?.nativeElement;
@@ -641,6 +650,13 @@ export class CommandCenterPageComponent {
   }
 
   public constructor() {
+    const releaseAttachmentsProvider = this.page.coordinator.setAttachmentsProvider(
+      () =>
+        this.dock()?.attachmentsSnapshot() ?? {
+          options: {},
+          removeSent: () => undefined,
+        },
+    );
     const savedMode = this.appState?.commandCenterMicMode();
     if (
       !inject(CommandCenterVoiceService).active() &&
@@ -664,6 +680,7 @@ export class CommandCenterPageComponent {
       });
     });
     this.destroyRef.onDestroy(() => {
+      releaseAttachmentsProvider?.();
       this.bandObserver?.disconnect();
       this.overlay()?.closeCard();
       this.abandonKeyHold();

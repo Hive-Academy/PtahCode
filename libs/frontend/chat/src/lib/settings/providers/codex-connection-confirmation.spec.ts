@@ -72,6 +72,14 @@ describe('Codex shared home', () => {
       ['H', '-', 'H', 'direct', 'D', '-', '-'],
     ],
     ['unknown', context('unknown'), ['direct', '-', '-', 'B', 'I', '-', '-']],
+    [
+      // S1 review follow-up: a missing home cannot be activated — there is no
+      // account yet — so it stores only, same as 'unknown', never the
+      // signed-out ('H') activation path.
+      'homeMissing',
+      context('homeMissing'),
+      ['direct', '-', '-', 'direct', 'D', '-', '-'],
+    ],
     ['owned', owned, ['F', '-', '-', 'B', 'C', '-', '-']],
     ['C12', external, ['F', '-', '-', 'B', '-', 'E', '-']],
     ['C17', confirmed, ['F', '-', '-', 'B', '-', '-', 'direct']],
@@ -121,6 +129,11 @@ describe('Codex shared home', () => {
 
   it('stores only on unknown or by explicit secondary choice on ChatGPT', () => {
     expect(select('save', context('unknown', 'missing'))?.command).toEqual({
+      action: 'save',
+      intent: 'store-only',
+      expectedRevision: 7,
+    });
+    expect(select('save', context('homeMissing', 'missing'))?.command).toEqual({
       action: 'save',
       intent: 'store-only',
       expectedRevision: 7,

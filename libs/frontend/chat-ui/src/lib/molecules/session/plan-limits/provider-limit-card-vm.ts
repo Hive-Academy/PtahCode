@@ -13,6 +13,7 @@
  */
 import {
   buildLimitPools,
+  buildLimitPrimary,
   dominantWindowSource,
   formatElapsed,
   formatInstantTitle,
@@ -27,12 +28,17 @@ import {
   ownerLimitHitBadge,
   planLimitReasonLabel,
   sourceBadge,
+  type LimitPoolVm,
   type LocalTimeOptions,
   type OwnerLimitEvidence,
   type PlanLimitOwnerSnapshot,
   type PlanLimitWindow,
 } from '@ptah-extension/shared';
-import type { PlanLimitCardVm, PlanLimitUsageOnlyVm } from '@ptah-extension/ui';
+import type {
+  PlanLimitCardVm,
+  PlanLimitPrimaryVm,
+  PlanLimitUsageOnlyVm,
+} from '@ptah-extension/ui';
 
 /** Known lane usage as already formatted for the lane tiles; `''` when unknown. */
 export interface ProviderLimitCardUsage {
@@ -116,7 +122,56 @@ function usageSummary(usage: ProviderLimitCardUsage | null | undefined): string 
   ].filter(part => part !== '').join(' · ');
 }
 
-function usageOnlyVm(input: ProviderLimitCardVmInput, reason: string | null): PlanLimitUsageOnlyVm | null {
+/** No figure for the metric slot (§2.2); U+2014. */
+const PRIMARY_NO_VALUE = '—';
+
+/**
+ * Zone 2 from its caption parts, with the separators of `buildLimitPrimary`:
+ * "·" for the eye, "," for the screen reader. The placeholder glyph is
+ * decorative, so only the caption is spoken for it.
+ */
+function primaryOf(
+  value: string,
+  parts: readonly string[],
+  muted: boolean,
+): PlanLimitPrimaryVm {
+  const caption = parts.join(' · ');
+  const spoken = parts.join(', ');
+  return {
+    value,
+    caption,
+    muted,
+    title: caption,
+    ariaText: value === PRIMARY_NO_VALUE ? spoken : `${value} ${spoken}`,
+  };
+}
+
+/**
+ * The limit metric for the dense card. `buildLimitPrimary` names the pool in
+ * its caption when the card shows more than one, and that name stays: the
+ * card lists pools in their configured order and never moves the pool in
+ * use, so the heading printed under the metric can belong to another pool.
+ * Dropping the name there put a percentage beside the wrong heading.
+ */
+function densePrimary(pools: readonly LimitPoolVm[]): PlanLimitPrimaryVm | null {
+  return buildLimitPrimary(pools);
+}
+
+/**
+ * Zone 2 of a usage-only dense card (§2.2 case table): the lane cost the
+ * caller already formatted, the token count when no cost is known, and the
+ * placeholder when neither is. An unknown cost is never shown as `$0`.
+ */
+function usagePrimary(usage: ProviderLimitCardUsage | null | undefined): PlanLimitPrimaryVm {
+  if (usage?.costValue) return primaryOf(usage.costValue, ['Cost'], false);
+  if (usage?.tokensValue) return primaryOf(usage.tokensValue, ['Tokens'], false);
+  return primaryOf(PRIMARY_NO_VALUE, ['No usage recorded'], true);
+}
+
+function usageOnlyVm(
+  input: ProviderLimitCardVmInput,
+  reason: string | null,
+): PlanLimitUsageOnlyVm | null {
   // Only this chat's own runs. A snapshot's local usage is keyed by quota
   // owner, while the Grok reader measures one CLI session, so two chats on
   // one account would read each other's tokens and cost from it.
@@ -170,6 +225,7 @@ export function providerLimitCardVm(input: ProviderLimitCardVmInput): PlanLimitC
     selected: false,
     // An owner-level hit outranks any window state: it blocks the session.
     status: hit && headline?.id !== 'at-limit' ? hit : headline,
+    primary: usageOnly ? usagePrimary(input.usage) : densePrimary(pools),
     sourceBadge: source ? sourceBadge(source) : null,
     pools,
     usageOnly,
@@ -180,6 +236,5 @@ export function providerLimitCardVm(input: ProviderLimitCardVmInput): PlanLimitC
     updatedTitle: formatInstantTitle(observedAt ?? undefined, time),
     details: [],
     action: null,
-    wide: false,
   };
 }

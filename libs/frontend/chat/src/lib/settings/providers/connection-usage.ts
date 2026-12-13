@@ -34,8 +34,16 @@ export interface ConnectionUsageSources {
   /** Ptah CLI agents; each uses its own provider connection. */
   readonly cliAgents:
     readonly Pick<PtahCliSummary, 'id' | 'name' | 'providerId'>[] | null;
-  /** Account kind determines attribution even when the connection needs repair. */
-  readonly codexHome?: CodexHomeSnapshot;
+  /**
+   * Account kind determines attribution even when the connection needs repair.
+   * `undefined` = the connections read that carries it has not loaded yet; `null` = loaded, and no
+   * connection carries a Codex home at all (nobody has ever linked one) — a confirmed empty answer,
+   * not a pending one, so it does not keep usage incomplete. A defined snapshot can itself be a
+   * settled "no owner" answer (`homeAccount: 'homeMissing'`, the home does not exist; `'signedOut'`,
+   * an existing home with nobody authenticated; or any other definitively-read state) rather than a
+   * pending or failed read; see `codexHomeSettled`.
+   */
+  readonly codexHome?: CodexHomeSnapshot | null;
   /** The system CLIs' detection and on/off policy (`agent:getConfig`); `null` while it loads or after it failed. */
   readonly systemClis: {
     readonly detectedClis: readonly Pick<
@@ -46,11 +54,27 @@ export interface ConnectionUsageSources {
   } | null;
 }
 
-function codexOwner(home?: CodexHomeSnapshot) {
+function codexOwner(home?: CodexHomeSnapshot | null) {
   if (!home?.installed || home.busy || home.reason === 'stale' || home.reason === 'unknown')
     return null;
   if (home.homeAccount === 'chatgpt') return 'openai-codex';
   return home.homeAccount === 'apiKey' ? 'codex-api' : null;
+}
+
+/**
+ * A Codex home read that settled — not busy, not stale, not unknown — mirroring the exact
+ * guard `codexOwner` uses before it decides there is no owner. A settled read is a final
+ * answer even when it resolves to no owner (`'homeMissing'` (S1), `'signedOut'`, or any other
+ * definitively-read state), so it must not keep usage incomplete.
+ */
+function codexHomeSettled(home?: CodexHomeSnapshot | null): boolean {
+  return (
+    !!home?.installed &&
+    !home.busy &&
+    home.homeAccount !== 'unknown' &&
+    home.reason !== 'stale' &&
+    home.reason !== 'unknown'
+  );
 }
 
 /** The Codex CLI is installed and not switched off. */
@@ -142,7 +166,9 @@ export function connectionUsage(
       sources.curatorProvider !== null &&
       sources.enhancementProvider !== null &&
       Array.isArray(sources.cliAgents) &&
-      sources.systemClis !== null && (!enabled || owner !== null),
+      sources.systemClis !== null &&
+      (!enabled || owner !== null || sources.codexHome === null ||
+        codexHomeSettled(sources.codexHome)),
   };
 }
 

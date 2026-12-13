@@ -37,7 +37,7 @@ import type { LaneSubtotalTileModel } from './stats-limit-view-model.types';
     @let t = tile();
     @if (variant() === 'inspector') {
       <div
-        class="border-t border-surface-border pt-2 pl-1.5 pr-6 text-[10.5px] text-base-content"
+        class="border-t border-surface-border pt-2 pl-1.5 pr-6 text-xs text-base-content"
         data-testid="lane-subtotal-tile"
       >
         <div class="flex items-center gap-2">
@@ -86,14 +86,14 @@ import type { LaneSubtotalTileModel } from './stats-limit-view-model.types';
           >
         </div>
         <div
-          class="text-[11px] leading-tight text-base-content-muted"
+          class="text-xs leading-tight text-base-content-muted"
           data-testid="lane-subtotal-summary"
         >
           {{ t.summary }}
         </div>
         @if (!captionShared()) {
           <div
-            class="truncate text-[10px] leading-tight text-base-content-muted"
+            class="truncate text-xs leading-tight text-base-content-muted"
             [attr.title]="t.caption"
             data-testid="lane-subtotal-caption"
           >

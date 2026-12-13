@@ -117,13 +117,28 @@ export function buildStatsLimitViewModel(
         : [`${planConnectionDisplayName(owner.owner) ?? owner.owner.label} · Limits not tracked`];
     });
     const hasUnownedRun = runs.some(run => !run.quotaOwner);
-    if (ownerKeys.length !== 1 || hasUnownedRun) return {
-      id: `provider:${providerKey}`, label: laneGroupLabel(runs),
-      ownerState: ownerKeys.length > 1 || ownerKeys.length > 0 && hasUnownedRun ? 'multiple' as const : 'untracked' as const,
-      windows: [],
-      message: ownerKeys.length > 1 || ownerKeys.length > 0 && hasUnownedRun ? 'Multiple accounts' : 'Limits not tracked',
-      ownerDetails: hasUnownedRun ? [...ownerDetails, 'Unknown owner · Limits not tracked'] : ownerDetails,
-    };
+    if (ownerKeys.length !== 1 || hasUnownedRun) {
+      const multiple = ownerKeys.length > 1 || ownerKeys.length > 0 && hasUnownedRun;
+      const id = `provider:${providerKey}`;
+      const label = laneGroupLabel(runs);
+      // No single owner, so no snapshot and no windows: the card is the
+      // header, its notice and its footer. The notice carries the line the
+      // retired `.provider-card` branch printed in its place (C2); an
+      // untracked provider said "Usage not tracked", not "Limits not tracked".
+      const message = multiple ? 'Multiple accounts' : 'Limits not tracked';
+      return {
+        id, label,
+        ownerState: multiple ? 'multiple' as const : 'untracked' as const,
+        windows: [],
+        message,
+        ownerDetails: hasUnownedRun ? [...ownerDetails, 'Unknown owner · Limits not tracked'] : ownerDetails,
+        card: providerLimitCardVm({
+          id, title: label, snapshot: null, activePoolKey: null,
+          now: input.now, time: input.time,
+          notice: multiple ? message : 'Usage not tracked',
+        }),
+      };
+    }
     const ownerKey = ownerKeys[0];
     const ownerSnapshot = input.owners.find(snapshot => snapshot.owner.key === ownerKey);
     const scopes = [...new Set(runs.filter(run => run.quotaOwner?.key === ownerKey).map(run => run.modelScope ?? null))];
@@ -194,25 +209,32 @@ export function buildStatsLimitViewModel(
   const sessionProviderAccountId = ownerAccountId(session.owner);
   const sessionSnapshot = input.owners.find(snapshot => snapshot.owner.key === input.sessionOwnerKey);
   const sessionPlanTiles = inspectorPlanTiles(session, input.now);
-  const sessionProviderCard = sessionSnapshot && session.owner ? providerLimitCardVm({
+  // Built for every session, with or without a snapshot (C2): the rail has one
+  // card anatomy, so an unresolved account renders the same card with its
+  // reason as the notice instead of a second, hand-written block.
+  const sessionProviderCard = providerLimitCardVm({
     id: 'session-provider',
-    title: sessionProviderLabel(session.owner),
-    snapshot: sessionSnapshot,
+    title: session.owner ? sessionProviderLabel(session.owner) : 'Session',
+    snapshot: sessionSnapshot ?? null,
     // The backend resolves no scope for a main-chat session, so the session's
     // own model picks the pool (TASK_2026_2402 V1); a resolved scope still wins.
-    activePoolKey: activePoolKeyFor(sessionSnapshot.owner.providerId, null, input.sessionModelScope)
-      ?? activePoolKeyFor(sessionSnapshot.owner.providerId, input.sessionModel, null),
+    activePoolKey: sessionSnapshot
+      ? activePoolKeyFor(sessionSnapshot.owner.providerId, null, input.sessionModelScope)
+        ?? activePoolKeyFor(sessionSnapshot.owner.providerId, input.sessionModel, null)
+      : null,
     now: input.now, time: input.time, accountId: sessionProviderAccountId ?? undefined,
-    notice: cardNotice(sessionPlanTiles),
+    notice: sessionSnapshot
+      ? cardNotice(sessionPlanTiles)
+      : unreadableStatusNotice(sessionPlanTiles) ?? cardNotice(sessionPlanTiles),
     ...planApplicable(session),
-  }) : undefined;
+  });
   return {
     ...(session.indicator && { indicator: session.indicator }),
     ...(refreshNotice !== undefined && { refreshNotice }),
     planTiles: sessionPlanTiles,
     ...(sessionProviderAccountId && { sessionProviderAccountId }),
     ...(session.source && { sessionProviderSource: session.source }),
-    ...(sessionProviderCard && { sessionProviderCard }),
+    sessionProviderCard,
     ...(session.owner && {
       sessionProviderLabel: sessionProviderLabel(session.owner),
     }),
@@ -254,6 +276,22 @@ function cardNotice(tiles: readonly PlanLimitTileModel[]): string | null {
     }
   }
   return lines.length > 0 ? lines.join('. ') : null;
+}
+
+/**
+ * The session has no owner snapshot: its plan tiles are one status tile whose
+ * detail lines said why ("account not resolved", "no usage data"). The retired
+ * `.provider-card` branch showed those lines in a tooltip; the card prints its
+ * notice as plain text, so they join the notice here instead of being lost
+ * (C2: no message disappears).
+ */
+function unreadableStatusNotice(
+  tiles: readonly PlanLimitTileModel[],
+): string | null {
+  const tile = tiles.find(entry => entry.unavailableReason);
+  const reason = tile?.unavailableReason;
+  if (!tile || reason === undefined) return null;
+  return [reason, ...tile.detailLines.filter(line => line !== reason)].join(' ');
 }
 
 /**

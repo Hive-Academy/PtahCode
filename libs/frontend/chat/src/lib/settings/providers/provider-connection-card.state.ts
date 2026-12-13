@@ -736,6 +736,14 @@ const INACTIVE_KEY: NativeStateLook = {
   pickerReason: 'Activate the key first',
 };
 
+/**
+ * `homeAccount: 'homeMissing'` / `reason: 'home-missing'` (`CodexHomeAuthService.kind`/`reconcile`):
+ * the Codex home directory does not exist yet.
+ */
+function isCodexHomeMissing(home: CodexHomeSnapshot): boolean {
+  return home.homeAccount === 'homeMissing' || home.reason === 'home-missing';
+}
+
 /** §6.2. Only the current host observation can establish either API binding. */
 export function resolveCodexApiCardState(input: CodexApiCardInput): NativeCardState {
   const home = input.codexHome;
@@ -826,6 +834,31 @@ export function resolveCodexApiCardState(input: CodexApiCardInput): NativeCardSt
       { ...looks['not-installed'], pickerReason: 'Install Codex' },
       stored,
       'Codex not found',
+    );
+  // Batch 3 (S1): a fresh profile with no Codex home directory at all is a neutral first-run
+  // state, not an error — nothing is broken, Codex has simply never been set up. The backend
+  // (`CodexHomeAuthService.kind`/`reconcile`) only sets this specific value when the home
+  // directory itself does not exist; every other unresolved case still falls through to the
+  // genuine "Could not read the Codex home" error below. Reuses the same `needs-key` state and
+  // look as the ordinary "no key saved" case a few branches down (G1/§6.1 parity): there is no
+  // home to read an account from yet, so this is indistinguishable from "never configured".
+  // Fix (review follow-up, Defect 4): when a key IS already saved, `needs-key` ("Needs API
+  // key" + "Add key") directly contradicts `stored` ("API key · saved"). Reuse `not-checked`
+  // instead — the same state the saved-and-activated-but-never-verified branch below uses —
+  // because a missing home means Codex's activation cannot currently be verified either way.
+  // "Used by" (`usedByCount`) stays `input`'s own computed count: only the system-CLI
+  // assignment depends on `codexHome`, so curator/enhancement-provider usage is still real
+  // and must not be zeroed out just because the home is missing.
+  if (home && isCodexHomeMissing(home))
+    return nativeCard(
+      input,
+      saved ? 'not-checked' : 'needs-key',
+      saved
+        ? { ...looks['not-checked'], pickerReason: 'Check connection' }
+        : looks['needs-key'],
+      stored,
+      '—',
+      input.isDriver,
     );
   if (
     !home ||

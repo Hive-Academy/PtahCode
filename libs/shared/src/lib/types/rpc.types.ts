@@ -1515,6 +1515,8 @@ export interface RpcMethodRegistry
         mediaType: string;
         name: string;
       }>;
+      /** Set, with an empty `images`, when the selection itself was rejected (e.g. too many files). */
+      error?: string;
     };
   };
   'config:model-switch': {

@@ -47,7 +47,7 @@ type StaticLabels = Omit<
 
 const API_KEY_SUBTITLES: Partial<Record<CredentialKeyState, string>> = {
   stored: 'API key · Stored locally',
-  none: 'API key · No key stored',
+  none: 'API key · No key saved',
   unreadable: 'API key · Stored key unreadable',
 };
 

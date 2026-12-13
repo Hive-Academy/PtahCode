@@ -138,7 +138,7 @@ describe('CredentialsTabComponent', () => {
     render();
     expect(query('credentials-key-mask')?.textContent?.trim()).toBe('••••••••••••••••');
     render({ connection: connection({ hasKey: false }) });
-    expect(query('credentials-key-mask')?.textContent?.trim()).toBe('No key stored');
+    expect(query('credentials-key-mask')?.textContent?.trim()).toBe('No key saved');
     expect(query('credentials-delete')).toBeNull();
   });
 
@@ -158,7 +158,9 @@ describe('CredentialsTabComponent', () => {
       // The user may overwrite an unreadable key.
       expect(query('credentials-replace')?.textContent?.trim()).toBe('Replace');
       const all = element.textContent ?? '';
-      for (const wording of ['No key stored', 'Not set', 'Add API key', 'Add key']) expect(all).not.toContain(wording);
+      // m6 follow-up: the unreadable-key message must stay distinct from both the old
+      // "No key stored" wording and the current "No key saved" (empty, nothing saved) wording.
+      for (const wording of ['No key stored', 'No key saved', 'Not set', 'Add API key', 'Add key']) expect(all).not.toContain(wording);
     });
 
     it('Retry emits keyRetryRequested', () => {
@@ -197,7 +199,7 @@ describe('CredentialsTabComponent', () => {
     expect(mask?.parentElement?.querySelector('[aria-label^="Copy"], [data-testid^="credentials-copy"]')).toBeNull();
     // A hint left over without a stored key is never shown.
     render({ connection: connection({ hasKey: false, keyHint: '•••• 8f21' }) });
-    expect(query('credentials-key-mask')?.textContent?.trim()).toBe('No key stored');
+    expect(query('credentials-key-mask')?.textContent?.trim()).toBe('No key saved');
   });
 
   it('show/hide toggles the new key field between password and text (#49)', () => {

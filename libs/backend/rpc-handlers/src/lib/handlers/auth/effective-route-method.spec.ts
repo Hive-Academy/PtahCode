@@ -7,7 +7,13 @@ import { EffectiveRouteMethod, type EffectiveRouteMethodDeps } from './effective
 
 const sentinel = 'SENTINEL_TEST_CREDENTIAL_ONLY';
 
-function setup(status?: string, authenticated = true, installed = true, driver = 'gemini-api') {
+function setup(
+  status?: string,
+  authenticated = true,
+  installed = true,
+  driver = 'gemini-api',
+  codexHomeMissing = false,
+) {
   let read!: () => Promise<AuthGetEffectiveRouteResult>;
   const logger = createMockLogger();
   const connectionChecks = new ConnectionCheckRecorder();
@@ -17,6 +23,7 @@ function setup(status?: string, authenticated = true, installed = true, driver =
       'gemini-api': { status, keyHint: sentinel, secret: sentinel },
     } : undefined,
     codexAuthenticated: false,
+    codexHomeMissing,
   };
   const catalogue = {
     providers: ['antigravity-cli', 'gemini-api', 'openai-codex', 'codex-api'].map(name => ({
@@ -74,6 +81,14 @@ describe('auth:getEffectiveRoute native connections', () => {
     expect(result.providers).toContainEqual({ id: 'antigravity-cli', type: 'cli', status: 'connected' });
     expect(result.providers).toContainEqual({ id: 'openai-codex', type: 'oauth', status: 'unauthenticated' });
     expect(JSON.stringify(result)).not.toContain(sentinel);
+  });
+
+  it.each([
+    [true, 'missing'],
+    [false, 'unauthenticated'],
+  ] as const)('resolves openai-codex to %s when the Codex home is missing is %s', async (codexHomeMissing, status) => {
+    const result = await setup('saved', true, true, 'gemini-api', codexHomeMissing).read();
+    expect(result.providers).toContainEqual({ id: 'openai-codex', type: 'oauth', status });
   });
 
   it('requires installation but does not require CLI sign-in for a saved key', async () => {

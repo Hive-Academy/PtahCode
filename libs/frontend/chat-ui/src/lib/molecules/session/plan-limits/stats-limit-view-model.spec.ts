@@ -1198,6 +1198,29 @@ describe('inspector provider grouping', () => {
     ] }));
     expect(vm.providerLimits[0]).toMatchObject({ ownerState: 'multiple', windows: [], message: 'Multiple accounts' });
     expect(vm.providerLimits[0].ownerDetails).toContain('Unknown owner · Limits not tracked');
+    // C2: one rail, one card anatomy. A provider with no single owner has no
+    // snapshot and no window, and still renders a card whose notice says so.
+    expect(vm.providerLimits[0].card).toMatchObject({
+      pools: [], usageOnly: null, primary: null, notice: 'Multiple accounts',
+    });
+  });
+
+  it('gives a provider with no owner at all the card and the line the fallback printed', () => {
+    const vm = buildStatsLimitViewModel(input({ laneRuns: [run({ quotaOwner: null })] }));
+    expect(vm.providerLimits[0].ownerState).toBe('untracked');
+    expect(vm.providerLimits[0].message).toBe('Limits not tracked');
+    expect(vm.providerLimits[0].card.notice).toBe('Usage not tracked');
+    expect(vm.providerLimits[0].card.pools).toEqual([]);
+  });
+
+  it('builds the session card even when the account is not resolved, keeping its detail', () => {
+    const vm = buildStatsLimitViewModel(input({ sessionOwnerKey: null, owners: [] }));
+    expect(vm.sessionProviderCard).toBeDefined();
+    expect(vm.sessionProviderCard?.title).toBe('Session');
+    // The retired branch showed the reason and its tooltip detail; both stay.
+    expect(vm.sessionProviderCard?.notice).toContain('Account not resolved');
+    expect(vm.sessionProviderCard?.notice).toContain("This session's account is not resolved yet");
+    expect(vm.sessionProviderCard?.pools).toEqual([]);
   });
 
   it('gives each Ptah CLI agent its own tile under its configured name (TASK_2026_905)', () => {
