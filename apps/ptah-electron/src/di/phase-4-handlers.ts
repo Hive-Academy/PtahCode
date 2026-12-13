@@ -82,7 +82,9 @@ import {
   ParentActivationHostAdapter,
   registerHostRouting,
   registerSharedRpcHandlers,
+  clientIdReference,
 } from '@ptah-extension/rpc-handlers';
+import { PERMISSION_ID_REFERENCE } from '@ptah-extension/shared';
 import { UpdateManager } from '../services/update/update-manager';
 import { CLI_AGENT_RUNTIME_TOKENS } from '@ptah-extension/cli-agent-runtime';
 import { UPDATE_MANAGER_TOKEN } from '../services/update/update-tokens';
@@ -97,6 +99,7 @@ import {
   SshTunnelKeyProvisioner,
   type MachinesBroadcaster,
 } from '@ptah-extension/remote-machines';
+import { registerRemoteAccess } from '../remote-access/register-remote-access';
 
 /**
  * Phase 4: Register all RPC handler classes with the container.
@@ -114,6 +117,7 @@ export function registerPhase4Handlers(
   container: DependencyContainer,
   logger: Logger,
 ): void {
+  container.registerInstance(PERMISSION_ID_REFERENCE, clientIdReference);
   container.registerSingleton(CODEX_RUNTIME_TOKENS.ActiveSkillCatalog, CodexActiveSkillCatalog);
   // The lane-routing library registers the caller token during phase 2.
   container.register(SkillRankingCallerService, {
@@ -299,6 +303,7 @@ export function registerPhase4Handlers(
     ),
   });
   container.registerSingleton(MachinesRpcHandlers);
+  registerRemoteAccess(container);
 
   logger.info('[Electron DI] Capability-gated RPC handler classes registered', {
     // These live in @ptah-extension/rpc-handlers and are registered here
@@ -312,6 +317,7 @@ export function registerPhase4Handlers(
       'UpdateRpcHandlers',
       'GitWatchRpcHandlers',
       'MachinesRpcHandlers',
+      'RemoteAccessRpcHandlers',
     ],
   });
 }

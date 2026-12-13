@@ -18,6 +18,7 @@ import { TOKENS } from '@ptah-extension/vscode-core';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import type { IStateStorage } from '@ptah-extension/platform-core';
 import {
+  PERMISSION_ID_REFERENCE,
   isBashToolInput,
   isEditToolInput,
   isGlobToolInput,
@@ -62,6 +63,8 @@ export class PermissionPromptService {
     @inject(TOKENS.LOGGER) private readonly logger: Logger,
     @inject(PLATFORM_TOKENS.WORKSPACE_STATE_STORAGE)
     private readonly workspaceState: IStateStorage,
+    @inject(PERMISSION_ID_REFERENCE, { isOptional: true })
+    private readonly referenceId?: (id: string) => string,
   ) {}
 
   /**
@@ -181,11 +184,12 @@ export class PermissionPromptService {
    * @returns true if request was found and resolved, false if not found
    */
   resolveRequest(response: PermissionResponse): boolean {
+    const logId = this.referenceId?.(response.id) ?? response.id;
     const pending = this.pendingRequests.get(response.id);
 
     if (!pending) {
       this.logger.warn('No pending request found for response', {
-        id: response.id,
+        id: logId,
       });
       return false;
     }
@@ -193,16 +197,15 @@ export class PermissionPromptService {
     clearTimeout(pending.timer);
     if (response.decision === 'always_allow') {
       this.createRuleFromRequest(pending.request);
-      this.logger.info('Created "Always Allow" rule from request', {
-        id: response.id,
+      this.logger.info('Permission rule saved', {
+        id: logId,
         toolName: pending.request.toolName,
       });
     }
     pending.resolve(response);
 
     this.logger.info('Permission request resolved', {
-      id: response.id,
-      decision: response.decision,
+      id: logId,
     });
 
     return true;
@@ -228,7 +231,6 @@ export class PermissionPromptService {
       id: completeRule.id,
       pattern: completeRule.pattern,
       toolName: completeRule.toolName,
-      action: completeRule.action,
     });
 
     return completeRule;

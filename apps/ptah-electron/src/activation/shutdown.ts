@@ -756,6 +756,7 @@ async function withBudget(
  */
 export function requiresDeferredDisposal(refs: BootRefs): boolean {
   return (
+    refs.remoteAccess?.hasShutdownWork() === true ||
     ElectronDIContainer.isRegistered(AUTH_PROVIDERS_TOKENS.PLAN_USAGE_SERVICE) ||
     ElectronDIContainer.isRegistered(SDK_TOKENS.SDK_BACKGROUND_NATIVE_RUNNER_REGISTRY) ||
     hasElectronCodexBindings() ||
@@ -784,6 +785,15 @@ export function requiresDeferredDisposal(refs: BootRefs): boolean {
  * listener.
  */
 export async function disposeBootRefs(deps: DisposalDeps): Promise<void> {
+  const remote = deps.refs.remoteAccess;
+  const remoteStopped = remote
+    ? withBudget(
+        'Remote access shutdown',
+        () => remote.shutdown({ budgetMs: 5000 }),
+        5000,
+        'continuing shutdown.',
+      )
+    : null;
   const {
     checksKilled: killStarted,
     codexSignInStopped: stopStarted,
@@ -847,6 +857,7 @@ export async function disposeBootRefs(deps: DisposalDeps): Promise<void> {
   if (searchWorkerExited !== null) await searchWorkerExited;
   if (usageImportWorkerExited !== null) await usageImportWorkerExited;
   await disposeAfterPersistence(deps);
+  if (remoteStopped) await remoteStopped;
   await checksKilled;
   await codexSignInStopped;
 
@@ -966,6 +977,7 @@ export function handleWillQuit(deps: QuitSequenceDeps): boolean {
     //
     // The run-check kill is discarded for the same reason: false also means no
     // check was running, so it has no tree to kill.
+    nonFatal('Remote access close', () => deps.refs.remoteAccess?.closeNow());
     void disposeBeforePersistence(deps);
     void disposeAfterPersistence(deps);
     return true;

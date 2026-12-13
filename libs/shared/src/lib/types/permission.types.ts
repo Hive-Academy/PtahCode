@@ -9,6 +9,9 @@ import type { PermissionLevel } from './model-autopilot.types';
 import type { QuestionItem } from '../type-guards/guards';
 import type { AgentPermissionRequest } from './agent-permission.types';
 
+/** Optional host formatter for untrusted permission response IDs in logs. */
+export const PERMISSION_ID_REFERENCE = Symbol('PermissionIdReference');
+
 /**
  * Sentinel value for when the parent agent's toolCallId cannot be resolved.
  *
@@ -162,7 +165,7 @@ export interface ISdkPermissionHandler {
   handleQuestionResponse(response: {
     id: string;
     answers: Record<string, string>;
-  }): void;
+  }): boolean;
 
   /**
    * Get the current permission level

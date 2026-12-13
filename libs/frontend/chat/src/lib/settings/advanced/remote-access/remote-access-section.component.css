@@ -1,0 +1,84 @@
+/*
+ * U1 remote access section (design-spec.md section 3). ViewEncapsulation.None: every rule is
+ * scoped by the `ptah-remote-access-setting` host, so nothing outside the section is styled.
+ */
+
+/* DS-9: scoped danger pair (dark). Global tokens stay unchanged. */
+ptah-remote-access-setting {
+  display: block;
+  --ptah-btn-danger-bg: oklch(50.54% 0.1905 27.52); /* #b91c1c */
+  --ptah-btn-danger-bg-hover: oklch(46.82% 0.1713 27); /* #a51d1d */
+  --ptah-btn-danger-bg-active: oklch(44.37% 0.1613 26.9); /* #991b1b */
+  --ptah-btn-danger-fg: oklch(97.61% 0.0041 91.45); /* #f8f7f4 */
+}
+
+/* DS-9: scoped danger pair (light). */
+[data-theme-mode='light'] ptah-remote-access-setting {
+  --ptah-btn-danger-bg: oklch(50.21% 0.18 24.61); /* #b4232a */
+  --ptah-btn-danger-bg-hover: oklch(45.95% 0.1747 20.73); /* #a3122a */
+  --ptah-btn-danger-bg-active: oklch(41.81% 0.158 21.68); /* #8f1022 */
+  --ptah-btn-danger-fg: oklch(97.79% 0.0042 56.38); /* #faf7f5 */
+}
+
+/*
+ * DS-9 edge: a 1 px `--ptah-state-err` border gives the 3:1 edge on base-200. The shared button
+ * CSS sets the border to the fill on hover and active (an id-weight selector), so the edge here
+ * must win over every button state.
+ */
+ptah-remote-access-setting .btn[data-ptah-button].btn-error {
+  border-color: var(--ptah-state-err) !important;
+}
+
+/* Status glyphs: the word carries the state; the glyph uses the state ink (DS-11). */
+ptah-remote-access-setting .ra-glyph {
+  display: inline-block;
+  min-width: 0.75rem;
+  font-weight: 700;
+  text-align: center;
+  color: currentColor;
+}
+ptah-remote-access-setting .ra-glyph[data-ink='ok'] {
+  color: var(--ptah-state-ok);
+}
+ptah-remote-access-setting .ra-glyph[data-ink='warn'] {
+  color: var(--ptah-state-warn);
+}
+ptah-remote-access-setting .ra-glyph[data-ink='err'] {
+  color: var(--ptah-state-err);
+}
+ptah-remote-access-setting .ra-glyph[data-ink='info'] {
+  color: var(--ptah-state-info);
+}
+
+/* URL and command cards scroll horizontally with Copy beside them (design 3.8). */
+ptah-remote-access-setting .ra-copy-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--ptah-gap-controls);
+}
+ptah-remote-access-setting .ra-scroll {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-x: auto;
+  white-space: nowrap;
+  border-radius: var(--ptah-radius-control);
+  border: 1px solid var(--surface-border);
+  background: var(--surface-2);
+  padding: 0.25rem 0.5rem;
+  font-family: var(--ptah-font-mono);
+  font-size: 0.75rem;
+  line-height: 1.25rem;
+}
+
+ptah-remote-access-setting .ra-steps:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+/* Reduced motion: the Starting spinner becomes text only (design 3.7). */
+@media (prefers-reduced-motion: reduce) {
+  ptah-remote-access-setting .ra-spinner {
+    display: none;
+  }
+}

@@ -5,6 +5,7 @@
  * owned by the skills.sh RPC surface.
  */
 
+import { PermissionTransitionGuard } from '../remote-access/permission-transition-guard';
 import { DependencyContainer, Lifecycle } from 'tsyringe';
 import {
   SKILL_RECOMMENDATION_SERVICE,
@@ -29,6 +30,7 @@ import {
  * @param container - TSyringe DI container
  */
 export function registerSkillServices(container: DependencyContainer): void {
+  container.registerSingleton(PermissionTransitionGuard);
   container.register(
     SKILL_JUDGE_SERVICE,
     { useClass: SkillJudgeService },

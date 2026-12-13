@@ -1,0 +1,8 @@
+Verdict: APPROVED
+
+| Finding | Status | Evidence |
+| --- | --- | --- |
+| 1. Funnel stop across sign-out | Resolved | R4-1 (plan lines 28–43) checks listener identity and both ports before discarding stale results. A positive stops the current listener and the latch prevents restoration until a clean bind. Tests cover pending and completed bumps and a replaced listener (task lines 382–386, 1424–1428). |
+| 2. Proven conflicts and unrelated unknowns | Resolved | R4-2 (45–67) preserves proven conflicts despite missing DNS or unknown targets. A foreign forwarder on 47812 forces revocation and local-only operation even if 443 passes. A proven manual conflict also clears stored trust. Tests cover startup, live checks and restart without the CLI (task lines 365–386, 512–534). |
+| 3. ID validation and log redaction | Resolved | R4-3 (69–90) preserves IDs for dispatch and prompt matching. Every logging boundary, including `agent-rpc.handlers.ts:1307–1316`, must use a per-process salted `cid#` reference for client IDs. The regression case requires `abcdefab-1234-4567-8abc-abcdefabcdef` to reach the handler while both the UUID and `1234-4567` stay out of logs (SEC-16, task lines 1434–1444). |
+| 4. Request side effects and confirmed withdrawal | Resolved | R4-4 (92–110) checks Host first, limits forwarded-header observation to diagnostics and keeps S0/E1 as the sole Host-rewrite decision. Tests require unchanged settings, code and allowlist on GET/HEAD. Independently confirmed withdrawal bumps the epoch, closes sockets, persists suppression and rejects old tokens over HTTP and WSS (task lines 583–594, 515–534). |

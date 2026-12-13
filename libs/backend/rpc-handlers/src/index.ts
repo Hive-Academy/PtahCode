@@ -272,3 +272,5 @@ export {
   BotsRpcHandlers,
   type BotApplicationResolver,
 } from './lib/handlers/bots-rpc.handlers';
+
+export * from './lib/remote-access';

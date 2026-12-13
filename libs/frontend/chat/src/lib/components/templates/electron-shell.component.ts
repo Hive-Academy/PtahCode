@@ -79,6 +79,7 @@ import {
   NotificationSoundService,
 } from '@ptah-extension/notification-center';
 import { ChatFailedTurnAttentionService } from '../../services/chat-failed-turn-attention.service';
+import { RemoteAccessToastComponent } from '../../settings/advanced/remote-access/remote-access-toast.component';
 import { NotificationFocusCoordinator } from '../../services/notification-focus-coordinator.service';
 import { ClosedTabSessionEnderService } from '../../services/closed-tab-session-ender.service';
 import { GitWindowSync } from '../../services/git-window/git-window-sync.service';
@@ -106,6 +107,7 @@ import {
     NotificationCenterComponent,
     NotificationSnackbarComponent,
     NotificationAnnouncerComponent,
+    RemoteAccessToastComponent,
     PtahButtonDirective,
     PtahIconButtonDirective,
     PtahBadgeDirective,
@@ -435,6 +437,10 @@ import {
           [panelOpen]="notificationPanelOpen()"
           (openNotifications)="openNotifications()"
         />
+        <!-- U5 (TASK_2026_2458 P1): desktop-only "New device paired" toast; never in a remote client. -->
+        @if (showRemoteAccessToast) {
+          <ptah-remote-access-toast />
+        }
       </div>
 
       <!-- Content: L1 loading until the first workspace sync settles, then
@@ -655,6 +661,8 @@ export class ElectronShellComponent {
   protected readonly layout = inject(ElectronLayoutService);
   protected readonly gitWindowSync = inject(GitWindowSync);
   private readonly vscodeService = inject(VSCodeService);
+  /** U5 shows only in the desktop window: a remote client never renders admin data (R-P1-31). */
+  protected readonly showRemoteAccessToast = !this.vscodeService.isRemoteClient;
   protected readonly appState = inject(AppStateManager);
   private readonly surfaceRouter = inject(SurfaceRouterService);
   private readonly router = inject(Router);

@@ -1,0 +1,641 @@
+import { RemoteAccessSettingsStore } from '../store/remote-access-settings-store';
+import { DeviceStore } from '../store/device-store';
+import { HttpHost } from '../http/http-host';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import {
+  createRemoteAccessService,
+  type RemoteAccessOptions,
+  type RemoteAccessService,
+} from './remote-access.service';
+import type {
+  TailscaleCli,
+  TailscaleCommand,
+} from '../tailscale/tailscale-cli';
+jest.mock('@ptah-extension/rpc-handlers', () => ({
+  clientIdReference: () => 'cid#12345678',
+}));
+const domain = 'node.ts.net';
+const origin = 'https://' + domain;
+const tailnet = 47822;
+const managed = domain + ':' + tailnet;
+let dir: string,
+  service: RemoteAccessService,
+  options: RemoteAccessOptions,
+  now: number;
+let cli: TailscaleCli | null;
+let config: unknown;
+let dns: string | null;
+const log = jest.fn();
+const detectCli = jest.fn(async () => cli);
+const calls: string[] = [];
+function web(port: number, local: number, path = '/') {
+  return {
+    TCP: { [port]: { HTTPS: true } },
+    Web: {
+      [domain + ':' + port]: {
+        Handlers: { [path]: { Proxy: 'http://127.0.0.1:' + local } },
+      },
+    },
+  };
+}
+const funnel = { ...web(tailnet, 9999), AllowFunnel: { [managed]: true } };
+async function run(command: TailscaleCommand) {
+  calls.push(command.kind);
+  if (command.kind === 'serve-add')
+    config = web(command.tailnetPort, command.localPort);
+  if (command.kind === 'serve-off') config = {};
+  const stdout =
+    command.kind === 'version'
+      ? '1.60.0'
+      : JSON.stringify(
+          command.kind === 'status'
+            ? {
+                BackendState: 'Running',
+                Self: { DNSName: dns },
+                CertDomains: [domain],
+              }
+            : config,
+        );
+  return { exitCode: 0, stdout, stderr: '' };
+}
+function setup() {
+  service = createRemoteAccessService(options);
+}
+function local() {
+  return service.getStatus().ports.local;
+}
+beforeEach(async () => {
+  jest.clearAllMocks();
+  calls.length = 0;
+  now = Date.now();
+  config = {};
+  dns = domain;
+  cli = null;
+  dir = await mkdtemp(join(tmpdir(), 'ptah-b6-'));
+  await writeFile(
+    join(dir, 'index.html'),
+    `<meta http-equiv="Content-Security-Policy" content="connect-src 'self'"><script type="module" src="main.js"></script>`,
+  );
+  options = {
+    testPort: 0,
+    detectCli,
+    writeLog: log,
+    notifier: { notify: jest.fn() },
+    platform: {
+      userDataDir: dir,
+      rendererDir: dir,
+      // Resolve from this file, not process.cwd(): Nx runs Jest from the project root.
+      assetsDir: resolve(
+        __dirname,
+        '../../../../../../apps/ptah-electron/src/assets/remote-access',
+      ),
+      osPlatform: 'linux',
+      isDevInstance: true,
+      isRoot: () => false,
+      onSystemResume: () => ({ dispose: jest.fn() }),
+      clock: {
+        now: () => now,
+        setInterval: (fn, ms) => setInterval(fn, ms),
+        clearInterval,
+        setTimeout: (fn, ms) => setTimeout(fn, ms),
+        clearTimeout,
+      },
+    },
+    gateway: {
+      dispatchRpc: async (call) => ({
+        type: 'rpc:response',
+        correlationId: call.correlationId,
+        success: true,
+        data: 42,
+      }),
+      dispatchFireAndForget: jest.fn(),
+      readStartupConfig: () => ({
+        workspaceRoot: '/secret-workspace',
+        workspaceName: 'work',
+        platform: 'linux',
+        isDevInstance: true,
+        initialView: null,
+        zoneChangeDetectionFallback: false,
+      }),
+    },
+  };
+  setup();
+});
+afterEach(async () => {
+  jest.restoreAllMocks();
+  await service.shutdown({ budgetMs: 1000 });
+  await rm(dir, { recursive: true, force: true });
+});
+
+function deferred() {
+  let release = () => {
+    return;
+  };
+  const ready = new Promise<void>((done) => {
+    release = done;
+  });
+  return { release, ready };
+}
+it('does no work while off and refuses root before detection or bind', async () => {
+  const interval = jest.spyOn(options.platform.clock, 'setInterval');
+  const timer = jest.spyOn(options.platform.clock, 'setTimeout');
+  await service.start();
+  expect(detectCli).not.toHaveBeenCalled();
+  expect(interval).not.toHaveBeenCalled();
+  expect(timer).not.toHaveBeenCalled();
+  options.platform.isRoot = () => true;
+  expect(await service.enable()).toEqual({
+    ok: false,
+    cause: { kind: 'root' },
+  });
+  expect(detectCli).not.toHaveBeenCalled();
+  options.platform.isRoot = () => false;
+  await service.enable();
+  expect(interval.mock.calls.map((c) => c[1])).toEqual([60000]);
+  expect(service.getStatus().urls.loopback).toBeTruthy();
+  await service.disable();
+  expect(service.getStatus().urls.loopback).toBeNull();
+});
+it('preserves both enabled store files across root startup and admin requests', async () => {
+  const settings = new RemoteAccessSettingsStore(dir);
+  const devices = new DeviceStore(dir, options.platform.clock, () => true);
+  await settings.load();
+  await settings.update({ enabled: true });
+  await devices.load();
+  await devices.bumpEpoch('manual');
+  const snapshot = () =>
+    Promise.all(
+      [settings.path, devices.path].map(async (path) => ({
+        inode: (await stat(path)).ino,
+        content: await readFile(path, 'utf8'),
+      })),
+    );
+  const before = await snapshot();
+  options.platform.isRoot = () => true;
+  expect(await service.start()).toEqual({ ok: false, cause: { kind: 'root' } });
+  expect(await snapshot()).toEqual(before);
+  expect(await service.disable()).toMatchObject({ ok: false });
+  expect(
+    await service.signOutAllDevices({ resetUnreadableStore: true }),
+  ).toMatchObject({ ok: false });
+  expect(service.getStatus().blockedReason).toBe('root');
+  expect(await snapshot()).toEqual(before);
+  expect(detectCli).not.toHaveBeenCalled();
+});
+it('stops before detection on failed marker clear and repeats the saved bump before retry', async () => {
+  const store = new RemoteAccessSettingsStore(dir);
+  await store.load();
+  await store.update({
+    enabled: true,
+    pendingSignOut: { reason: 'manual', since: now },
+  });
+  const bump = jest.spyOn(DeviceStore.prototype, 'bumpEpoch');
+  jest
+    .spyOn(RemoteAccessSettingsStore.prototype, 'update')
+    .mockRejectedValueOnce(Error());
+  expect(await service.start()).toMatchObject({
+    ok: false,
+    cause: { kind: 'settings-unreadable' },
+  });
+  expect(detectCli).not.toHaveBeenCalled();
+  expect(service.getStatus().urls).toEqual({ loopback: null, tailnet: null });
+  await store.load();
+  expect(store.current.pendingSignOut).toBeTruthy();
+  expect(await service.enable()).toEqual({ ok: true });
+  expect(bump).toHaveBeenCalledTimes(2);
+  await store.load();
+  expect(store.current.pendingSignOut).toBeNull();
+});
+it.each([false, true])(
+  'keeps deny-all after a failed bump, settings failure=%s',
+  async (double) => {
+    await service.enable();
+    jest
+      .spyOn(DeviceStore.prototype, 'bumpEpoch')
+      .mockRejectedValueOnce(Error());
+    if (double)
+      jest
+        .spyOn(RemoteAccessSettingsStore.prototype, 'update')
+        .mockRejectedValueOnce(Error());
+    expect(await service.signOutAllDevices()).toEqual({
+      ok: false,
+      cause: double ? 'signout-and-settings-not-saved' : 'signout-not-saved',
+    });
+    expect(service.getStatus().enabled).toBe(false);
+    expect(await service.enable()).toMatchObject({ ok: false });
+    if (!double) {
+      const store = new RemoteAccessSettingsStore(dir);
+      await store.load();
+      expect(store.current.pendingSignOut?.reason).toBe('manual');
+    }
+  },
+);
+it('requires explicit reset of corrupt device data', async () => {
+  await service.enable();
+  await service.disable();
+  await writeFile(join(dir, 'remote-access', 'devices.json'), '{');
+  setup();
+  expect(await service.enable()).toMatchObject({
+    ok: false,
+    cause: { kind: 'store-unreadable' },
+  });
+  expect(await service.signOutAllDevices()).toEqual({
+    ok: false,
+    cause: 'signout-not-saved',
+  });
+  expect(
+    await service.signOutAllDevices({ resetUnreadableStore: true }),
+  ).toEqual({ ok: true });
+  expect(await service.enable()).toEqual({ ok: true });
+});
+it('distinguishes a failed manual bind from an automatic transition to off', async () => {
+  const bump = jest.spyOn(DeviceStore.prototype, 'bumpEpoch');
+  jest
+    .spyOn(HttpHost.prototype, 'listen')
+    .mockRejectedValueOnce(Error('EADDRINUSE'));
+  expect(await service.enable()).toMatchObject({
+    ok: false,
+    cause: { kind: 'port-in-use' },
+  });
+  expect(bump).not.toHaveBeenCalled();
+  await service.enable();
+  await service.shutdown({ budgetMs: 100 });
+  setup();
+  jest
+    .spyOn(HttpHost.prototype, 'listen')
+    .mockRejectedValueOnce(Error('EADDRINUSE'));
+  await service.start();
+  expect(bump).toHaveBeenCalledWith('port-held');
+  expect(service.getStatus().enabled).toBe(false);
+});
+it.each([false, true])(
+  'latches delayed Funnel across manual sign-out, still pending=%s',
+  async (pending) => {
+    await service.enable();
+    await service.setManualOrigin({ origin, exclusiveUse: true });
+    const entered = deferred(),
+      read = deferred(),
+      save = deferred();
+    cli = {
+      path: '/fake',
+      async run(command) {
+        if (command.kind === 'serve-status') {
+          entered.release();
+          await read.ready;
+        }
+        return run(command);
+      },
+    };
+    config = funnel;
+    dns = null;
+    const tick = service.checkExposure();
+    await entered.ready;
+    if (pending)
+      jest
+        .spyOn(DeviceStore.prototype, 'bumpEpoch')
+        .mockImplementationOnce(() => save.ready);
+    const signout = service.signOutAllDevices();
+    if (!pending) await signout;
+    read.release();
+    await tick;
+    save.release();
+    await signout;
+    expect(service.getStatus()).toMatchObject({
+      state: 'blocked',
+      blockedReason: 'funnel-ptah-port',
+      enabled: false,
+      urls: { tailnet: null, loopback: null },
+    });
+    expect(service['funnelStopLatched']).toBe(true);
+  },
+);
+it('ignores a result for a different listener and stale non-Funnel evidence', async () => {
+  await service.enable();
+  const entered = deferred(),
+    read = deferred();
+  cli = {
+    path: '/fake',
+    async run(command) {
+      if (command.kind === 'serve-status') {
+        entered.release();
+        await read.ready;
+      }
+      return run(command);
+    },
+  };
+  config = web(tailnet, 9999);
+  const tick = service.checkExposure();
+  await entered.ready;
+  await service.signOutAllDevices();
+  read.release();
+  await tick;
+  expect(service.getStatus().conflict).toBeNull();
+  expect(service.getStatus().notice?.reason).toBe('manual');
+});
+it.each([
+  { startup: true, name: domain },
+  { startup: true, name: null },
+  { startup: false, name: domain },
+  { startup: false, name: null },
+])(
+  'prioritizes port conflict over a passing manual origin with DNS $name at startup=$startup',
+  async ({ startup, name }) => {
+    await service.enable();
+    await service.setManualOrigin({ origin, exclusiveUse: true });
+    if (startup) {
+      await service.shutdown({ budgetMs: 100 });
+      setup();
+    }
+    cli = { path: '/fake', run };
+    dns = name;
+    const manual = web(443, startup ? 47821 : local());
+    config = {
+      ...manual,
+      TCP: { ...manual.TCP, [tailnet]: { TCPForward: '127.0.0.1:9999' } },
+    };
+    if (startup) await service.start();
+    else await service.checkExposure();
+    expect(service.getStatus()).toMatchObject({
+      conflict: { port: tailnet },
+      notice: { reason: 'foreign-handler' },
+      urls: { tailnet: null },
+    });
+  },
+);
+it.each([true, false])(
+  'persists manual withdrawal despite an unknown Funnel target at startup=%s and does not re-admit without CLI',
+  async (startup) => {
+    await service.enable();
+    await service.setManualOrigin({ origin, exclusiveUse: true });
+    if (startup) {
+      await service.shutdown({ budgetMs: 1000 });
+      setup();
+    }
+    cli = { path: '/fake', run };
+    const manual = web(443, startup ? 47821 : local(), '/x');
+    config = {
+      ...manual,
+      Web: {
+        ...manual.Web,
+        'other.ts.net:9999': { Handlers: { '/': { Proxy: 'unrecognized' } } },
+      },
+      AllowFunnel: { 'other.ts.net:9999': true },
+    };
+    if (startup) await service.start();
+    else await service.checkExposure();
+    expect(service.getStatus()).toMatchObject({
+      manual: { exclusiveConfirmed: false },
+      notice: { reason: 'manual-origin-changed' },
+    });
+    await service.shutdown({ budgetMs: 100 });
+    setup();
+    cli = null;
+    await service.start();
+    expect(service.getStatus().urls.tailnet).toBeNull();
+    expect(
+      await service.setManualOrigin({ origin, exclusiveUse: true }),
+    ).toEqual({ ok: true });
+  },
+);
+it('holds a manual origin through unreadable status until a fresh pass without signing out', async () => {
+  await service.enable();
+  await service.setManualOrigin({ origin, exclusiveUse: true });
+  const epoch = service['devices'].epoch;
+  cli = { path: '/fake', run };
+  const manual = web(443, local());
+  config = {
+    ...manual,
+    Web: {
+      ...manual.Web,
+      'other.ts.net:9999': { Handlers: { '/': { Proxy: 'unrecognized' } } },
+    },
+    AllowFunnel: { 'other.ts.net:9999': true },
+  };
+  await service.checkExposure();
+  expect(service.getStatus().urls.tailnet).toBeNull();
+  config = null;
+  await service.checkExposure();
+  expect(service.getStatus().urls.tailnet).toBeNull();
+  config = manual;
+  await service.checkExposure();
+  expect(service.getStatus().urls.tailnet).toBe(origin);
+  expect(service['devices'].epoch).toBe(epoch);
+});
+it('refuses a readable foreign manual path without saving confirmation', async () => {
+  await service.enable();
+  cli = { path: '/fake', run };
+  config = web(443, local(), '/foreign');
+  expect(await service.setManualOrigin({ origin, exclusiveUse: true })).toEqual(
+    { ok: false, reason: 'not-exclusive' },
+  );
+  expect(service.getStatus().manual.origin).toBeNull();
+});
+it('suppresses rewritten Host without applying a mapping', async () => {
+  cli = { path: '/fake', run };
+  options.serveHostHeader = 'rewritten';
+  setup();
+  await service.enable();
+  expect(service.getStatus()).toMatchObject({
+    hostRewritten: true,
+    urls: { tailnet: null },
+  });
+  expect(calls).not.toContain('serve-add');
+  expect(await service.createPairingCode()).toMatchObject({ kind: 'loopback' });
+});
+it('offers the managed tailnet path on a release instance with the measured Host header', async () => {
+  cli = { path: '/fake', run };
+  options = {
+    ...options,
+    platform: { ...options.platform, isDevInstance: false },
+  };
+  setup();
+  await service.enable();
+  expect(service.getStatus()).toMatchObject({
+    hostRewritten: false,
+    // A release instance serves on the packaged tailnet port.
+    urls: { tailnet: 'https://node.ts.net:47812' },
+  });
+  expect(calls).toContain('serve-add');
+});
+it.each(['managed', 'manual'])(
+  'refreshes %s trust without rewriting unchanged settings',
+  async (mode) => {
+    if (mode === 'managed') cli = { path: '/fake', run };
+    await service.enable();
+    if (mode === 'manual') {
+      await service.setManualOrigin({ origin, exclusiveUse: true });
+      cli = { path: '/fake', run };
+      config = web(443, local());
+    }
+    const url = mode === 'managed' ? 'https://' + managed : origin;
+    expect(service.getStatus().urls.tailnet).toBe(url);
+    const update = jest.spyOn(RemoteAccessSettingsStore.prototype, 'update');
+    for (let i = 0; i < 4; i++) {
+      now += 60_000;
+      await service.checkExposure();
+      expect(service.getStatus().urls.tailnet).toBe(url);
+    }
+    expect(update).not.toHaveBeenCalled();
+  },
+);
+it.each([
+  { reason: 'check-unknown', next: null },
+  { reason: 'not-exclusive', next: {} },
+])(
+  'retires the active code before a $reason replacement check',
+  async ({ reason, next }) => {
+    cli = { path: '/fake', run };
+    await service.enable();
+    expect(await service.createPairingCode()).toMatchObject({ ok: true });
+    expect(service['manager'].active).not.toBeNull();
+    config = next;
+    const replacement = service.createPairingCode();
+    expect(service['manager'].active).toBeNull();
+    expect(await replacement).toEqual({ ok: false, reason });
+    expect(service.getStatus().pairing).toMatchObject({
+      state: 'canceled',
+      canceledBy: 'replaced',
+    });
+  },
+);
+it('rechecks before issuance and revokes when a managed mapping disappears', async () => {
+  cli = { path: '/fake', run };
+  await service.enable();
+  expect(service.getStatus().urls.tailnet).toBe('https://' + managed);
+  config = null;
+  expect(await service.createPairingCode()).toEqual({
+    ok: false,
+    reason: 'check-unknown',
+  });
+  config = {};
+  expect(await service.createPairingCode()).toEqual({
+    ok: false,
+    reason: 'not-exclusive',
+  });
+  expect(service.getStatus().notice?.reason).toBe('origin-changed');
+});
+it('checks DNS history even when serve status is unavailable', async () => {
+  cli = { path: '/fake', run };
+  await service.enable();
+  dns = 'new.ts.net';
+  config = null;
+  await service.checkExposure();
+  expect(service.getStatus()).toMatchObject({
+    notice: { reason: 'origin-changed' },
+    urls: { tailnet: null },
+  });
+});
+it('cleans only an owned mapping while off and retains an unresolved record on mismatch', async () => {
+  cli = { path: '/fake', run };
+  await service.enable();
+  service.closeNow();
+  await service['settings'].update({ enabled: false });
+  const mapping = config;
+  config = web(tailnet, 9999);
+  calls.length = 0;
+  setup();
+  await service.start();
+  expect(calls).toEqual(['version', 'serve-status']);
+  expect(service.getStatus()).toMatchObject({
+    state: 'exposure-unresolved',
+    exposure: { whileOff: true },
+    removal: { kind: 'removal-skipped', reason: 'mapping-changed' },
+  });
+  config = mapping;
+  calls.length = 0;
+  setup();
+  await service.start();
+  expect(calls).toEqual([
+    'version',
+    'serve-status',
+    'serve-off',
+    'serve-status',
+  ]);
+  expect(service['settings'].current.ownership).toBeNull();
+});
+it('never reuses a confirmed manual origin if its withdrawal cannot be saved', async () => {
+  await service.enable();
+  await service.setManualOrigin({ origin, exclusiveUse: true });
+  cli = { path: '/fake', run };
+  config = web(443, local(), '/x');
+  jest.spyOn(service['settings'], 'update').mockRejectedValueOnce(Error());
+  await service.checkExposure();
+  expect(service['admission'].denyAll).toBe(true);
+  expect(service.getStatus().enabled).toBe(false);
+  expect(service['settings'].current.manualOrigin).toBeNull();
+});
+it('retains Host suppression for matching versions and clears it on upgrade', async () => {
+  const settings = new RemoteAccessSettingsStore(dir);
+  await settings.load();
+  await settings.update({
+    hostObservation: {
+      result: 'rewritten',
+      appVersion: '1',
+      tailscaleVersion: '1.60.0',
+      at: now,
+    },
+  });
+  options.appVersion = '1';
+  cli = { path: '/fake', run };
+  setup();
+  await service.enable();
+  expect(service.getStatus().hostRewritten).toBe(true);
+  await service.shutdown({ budgetMs: 1000 });
+  cli = {
+    path: '/fake',
+    async run(command) {
+      const result = await run(command);
+      return command.kind === 'version'
+        ? { ...result, stdout: '1.62.0' }
+        : result;
+    },
+  };
+  setup();
+  await service.start();
+  expect(service.getStatus().hostRewritten).toBe(false);
+  await settings.load();
+  expect(settings.current.hostObservation).toBeNull();
+});
+it.each([true, false])(
+  'manual to managed compares authority before admission, equal=%s',
+  async (equal) => {
+    cli = { path: '/fake', run };
+    await service.enable();
+    const manual = equal ? 'https://' + managed : origin;
+    const owned = web(tailnet, local());
+    const alternate = web(443, local());
+    config = equal
+      ? owned
+      : {
+          TCP: { ...owned.TCP, ...alternate.TCP },
+          Web: { ...owned.Web, ...alternate.Web },
+        };
+    expect(
+      await service.setManualOrigin({ origin: manual, exclusiveUse: true }),
+    ).toEqual({ ok: true });
+    const epoch = service['devices'].epoch;
+    await service.checkExposure();
+    expect(service.getStatus().mode).toBe('managed');
+    expect(service['devices'].epoch).toBe(epoch + (equal ? 0 : 1));
+  },
+);
+it('keeps the previous listener Funnel result from stopping a new bind', async () => {
+  await service.enable();
+  const previous = service['host']?.listenerInstanceId ?? null;
+  await service.disable();
+  await service.enable();
+  service['observeFunnel']({
+    ...service['listener'],
+    listenerInstanceId: previous,
+    funnel: { kind: 'funnel', target: 'ptah-port', funnelPort: tailnet },
+    decision: 'blocked',
+    configured: { kind: 'unknown' },
+    manual: null,
+    discovered: null,
+    unverifiable: [],
+    provenConflicts: [],
+  });
+  expect(service.getStatus().enabled).toBe(true);
+});
