@@ -85,6 +85,14 @@ export interface LimitRowVm {
   readonly state: LimitRowState;
   /** Clamped 0..100 for the bar; `null` draws no fill. */
   readonly percent: number | null;
+  /**
+   * The window's own reading, clamped 0..100; `null` when nothing was read.
+   * It is not {@link percent}: a window the provider reports as exhausted
+   * carries a full bar whatever it last measured, so the two differ whenever
+   * an exhaustion signal contradicts the percentage. Read this one to judge
+   * what the window measured, never the bar.
+   */
+  readonly measuredPercent: number | null;
   /** Percent text ("62%", "<1%") or "No reading"/"Disabled" (§6.2). */
   readonly valueText: string;
   /**
@@ -424,6 +432,10 @@ function buildRow(
   const spokenValue = amountText ?? valueText;
 
   const limitReached = state === 'limit-reached';
+  // The reading itself, kept apart from the bar: `barPercent` fills a reached
+  // window completely, which says nothing about what it measured.
+  const measuredPercent =
+    percent !== undefined && state !== 'reset-usage-unknown' ? clamp(percent) : null;
   const barPercent = unknownUsage
     ? limitReached
       ? 100
@@ -551,6 +563,7 @@ function buildRow(
     label,
     state,
     percent: barPercent,
+    measuredPercent,
     valueText,
     amountText,
     remainingText,
@@ -583,6 +596,7 @@ function emptyRow(
     label,
     state,
     percent: null,
+    measuredPercent: null,
     valueText,
     amountText: null,
     remainingText: null,

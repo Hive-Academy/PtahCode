@@ -831,8 +831,38 @@ describe('pickPrimaryRow / buildLimitPrimary', () => {
     const picked = pickPrimaryRow(tied);
     expect(picked?.label).toBe('Weekly');
     expect(picked?.state).toBe('limit-reached');
-    // The number repeats that row's own value column, it is not recomputed.
-    expect(buildLimitPrimary(tied)?.value).toBe('60%');
+    // The reading of that row stops at 60%, below the limit its provider
+    // reports, so the state is the figure. Printing "60%" would head a card
+    // that also holds a 100% reading with the lower of the two.
+    expect(buildLimitPrimary(tied)?.value).toBe('—');
+    expect(buildLimitPrimary(tied)?.caption).toBe('At limit · Weekly');
+    // The row itself keeps its own percent, in its value column.
+    expect(picked?.valueText).toBe('60%');
+    expect(picked?.measuredPercent).toBe(60);
+  });
+
+  // The bar of a reached window is full whatever it measured, so the reading
+  // lives in `measuredPercent`. Only the reading judges what a window read.
+  it('keeps the reading of a reached window apart from its bar', () => {
+    const reached = pools([
+      pct('weekly', 60, {
+        exhaustion: { observedAt: NOW - MIN, source: 'stream-event', resetsAt: NOW + HOUR },
+      }),
+    ])[0].rows[0];
+    expect(reached.state).toBe('limit-reached');
+    expect(reached.percent).toBe(100);
+    expect(reached.measuredPercent).toBe(60);
+  });
+
+  it('prints the figure of a reached window that read the limit itself', () => {
+    const reached = pools([
+      pct('weekly', 100, {
+        exhaustion: { observedAt: NOW - MIN, source: 'stream-event', resetsAt: NOW + HOUR },
+      }),
+    ]);
+    expect(pickPrimaryRow(reached)?.state).toBe('limit-reached');
+    expect(buildLimitPrimary(reached)?.value).toBe('100%');
+    expect(buildLimitPrimary(reached)?.caption).toBe('used · Weekly');
   });
 
   it('breaks an equal percent by state: near limit before the rest', () => {

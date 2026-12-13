@@ -97,6 +97,11 @@ function pickFromPools(pools: readonly LimitPoolVm[]): PrimaryCandidates {
   let exhausted: LimitRowVm | null = null;
   for (const pool of pools) {
     for (const row of pool.rows) {
+      // The bar fill, not `measuredPercent`: a window the provider reports as
+      // exhausted is the worst state a card can report, so it heads the card
+      // ahead of every measured percentage (§2.2). `buildLimitPrimary` then
+      // prints "At limit" instead of a reading that stops short of the limit,
+      // so the rank never turns into a figure lower than the card's worst.
       const percent = row.percent;
       if (percent === null || PRIMARY_EXCLUDED_STATES.has(row.state)) continue;
       // An exhausted window with no usage reading carries a synthetic 100%
@@ -167,6 +172,16 @@ export function buildLimitPrimary(
         : [NO_READING_TEXT],
       true,
     );
+  }
+
+  // A reached limit whose own reading stops short of it: the provider's
+  // exhaustion signal contradicts the percentage, and the row outranks every
+  // measured window by state (§2.2), so printing its figure would head the
+  // card with a number lower than a reading it holds elsewhere. The state is
+  // the figure here, the same answer §2.2 gives a reached window with no
+  // reading at all. The row keeps its own percent in its value column.
+  if (row.state === 'limit-reached' && (row.measuredPercent ?? 0) < 100) {
+    return primaryOf(PRIMARY_NO_VALUE, withPoolName(pools, row, ['At limit', row.label]), true);
   }
 
   return primaryOf(
