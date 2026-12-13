@@ -61,6 +61,19 @@
     S1/S2-visible case, which IS fixed — plus the graceful-degradation analysis
     above for the narrower remaining edge case).
 
+8. **Visual review round 2 (NEEDS_REVISION, 7/10): S2 signedOut gap.** Found and
+   fixed directly: `connectionUsage()`'s settled check
+   (`connection-usage.ts`, `codexHomeSettled`, was `codexHomeConfirmedMissing`)
+   only recognized `homeMissing`, not a signed-out-but-existing Codex home (an
+   ordinary state for a new Codex-API user before they authenticate the CLI).
+   Widened to mirror `codexOwner`'s own guard; added a test for both settled-
+   no-owner cases and kept the genuinely-unresolved cases (`homeAccount:
+   'unknown'`, `reason: 'stale'`/`'unknown'`, busy, not installed) incomplete.
+   Verified: scoped tsc, eslint, jest all pass. Pushed as commit `ee6e5d4c75`.
+   Round 2's other item (M4 busy look, Moderate) was a verification gap, not a
+   regression — not fixed because nothing is wrong; source-level CSS is correct
+   and theme-agnostic (see `visual-review-round2.md` for the chain of evidence).
+
 7. **m7 real root cause.** The frontend batch found the stray first Tab stop is not
    in the Gemini key block itself but in the shared
    `libs/frontend/ui/src/lib/native/tab-group/native-tab-group.component.ts` (~L119-130):
@@ -76,3 +89,14 @@
 8. **GitHub issue filed.** https://github.com/Hive-Academy/PtahCode/issues/1795 —
    "Antigravity CLI may read credentials from outside HOME, leaking real quota into
    isolated profiles." No account names or private paths included.
+
+9. **Round 3 visual review: PASS.** Ran the deferred third Electron visual-review
+   round against pushed commit `ee6e5d4c75` (PR #1798). Confirmed live, in both
+   themes, that a signed-out-but-existing Codex home no longer breaks the Overview
+   tab's "Used by" section, in both the Codex (API) and Antigravity (API) drawers.
+   Also caught a live busy-frame screenshot of M4's "Check again" button (bonus;
+   not required, M4 was already fixed at the source). 0 Serious or Blocking
+   findings remain. See `visual-review-round3.md`. Note: the reviewer found the
+   worktree's prior Electron dist build was stale (pre-dated the fix commit) and
+   had to rebuild it under the verify lock before the fix was visible live; this
+   was a build artifact issue in the review environment, not a code defect.
