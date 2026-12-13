@@ -447,7 +447,6 @@
   --ptah-card-focus-color: oklch(var(--bc));
   --ptah-card-disabled-opacity: 0.6;
   --ptah-card-spine-width: 0.25rem;
-  --ptah-card-spine-pad: 1.25rem;
   /* Tone: the spine color and the selected ring (the DaisyUI colors that
      ptah-native-card uses today). */
   --ptah-card-tone-neutral: color-mix(in oklch, oklch(var(--bc)) 40%, transparent);

@@ -124,7 +124,14 @@ export function resolveEffectiveAuthRoute(
     } else if (driver.status === 'not-installed') {
       blockers.push(`provider '${driver.id}' is not installed`);
     } else if (driver.status === 'missing') {
-      blockers.push(`Claude CLI is not installed or not on PATH`);
+      // review follow-up: `'missing'` is shared with the Codex (subscription)
+      // driver's "home not set up yet" state (effective-route-method.ts), so
+      // the message must not claim a missing Claude CLI for a non-CLI driver.
+      blockers.push(
+        driver.type === 'cli'
+          ? `Claude CLI is not installed or not on PATH`
+          : `provider '${driver.id}' is not signed in`,
+      );
     }
   }
 

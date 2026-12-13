@@ -100,13 +100,24 @@ export interface CodexLoginState {
 
 /** Safe projection of the host snapshot. Only the host resolves the home. */
 export interface CodexHomeSnapshot {
-  readonly homeAccount: 'chatgpt' | 'apiKey' | 'signedOut' | 'unknown';
+  readonly homeAccount:
+    | 'chatgpt'
+    | 'apiKey'
+    | 'signedOut'
+    | 'unknown'
+    | 'homeMissing';
   readonly installed: boolean;
   readonly ptahActivated: boolean;
   readonly activeAccountConfirmed: boolean;
   readonly revision: number;
   readonly busy: boolean;
-  readonly reason?: 'missing-executable' | 'unknown' | 'storage' | 'slot' | 'stale';
+  readonly reason?:
+    | 'missing-executable'
+    | 'unknown'
+    | 'home-missing'
+    | 'storage'
+    | 'slot'
+    | 'stale';
 }
 
 export type CodexActivationConfirmation = 'A' | 'F' | 'H';
@@ -319,6 +330,8 @@ export interface AuthGetAuthStatusResponse {
   codexAuthenticated?: boolean;
   /** Whether the Codex OAuth token is expired/stale */
   codexTokenStale?: boolean;
+  /** The Codex home does not exist yet (first run) — distinct from a real read error. */
+  codexHomeMissing?: boolean;
   /** Whether Claude CLI is installed and detected on the system */
   claudeCliInstalled?: boolean;
   /**

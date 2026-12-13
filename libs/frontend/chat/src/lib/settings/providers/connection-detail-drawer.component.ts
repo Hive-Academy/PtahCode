@@ -309,7 +309,7 @@ export class ConnectionDetailDrawerComponent {
         return label ? `Custom gateway · ${label}` : 'Custom gateway';
       }
       case 'api-key': return current?.hasKey ? 'API key · Stored locally'
-        : current?.keyUnreadable ? 'API key · Stored key unreadable' : 'API key · No key stored';
+        : current?.keyUnreadable ? 'API key · Stored key unreadable' : 'API key · No key saved';
       case 'oauth':
         return current?.accountLabel ? `OAuth · ${current.accountLabel}` : 'OAuth';
       case 'local': return current?.hasKey ? 'Local server · Key stored locally'
@@ -327,7 +327,7 @@ export class ConnectionDetailDrawerComponent {
         return current?.accountLabel ? `Signed in as ${current.accountLabel}` : 'OAuth session';
       case 'local': return current?.hasKey ? 'Optional key stored on this machine'
         : current?.keyUnreadable ? KEY_UNREADABLE_TEXT : 'No key needed';
-      default: return current?.hasKey ? 'Stored on this machine' : current?.keyUnreadable ? KEY_UNREADABLE_TEXT : 'No key stored';
+      default: return current?.hasKey ? 'Stored on this machine' : current?.keyUnreadable ? KEY_UNREADABLE_TEXT : 'No key saved';
     }
   });
   /** Overview "Credential storage" shows a stored key's masked hint (prototype "•••• 8f21 (stored on this machine)"). */
