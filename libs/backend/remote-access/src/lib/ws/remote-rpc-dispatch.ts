@@ -10,6 +10,7 @@ import type {
   RemoteFireAndForgetType,
 } from '../ports';
 import { REMOTE_CLOSE } from '../remote-access.constants';
+import { normalizeRemotePromptAnswer } from '../policy/remote-param-rules';
 import {
   checkRemoteRpc,
   isSafeRemoteId,
@@ -34,14 +35,7 @@ const promptSchemas = {
 } satisfies Record<RemoteFireAndForgetType, z.ZodType>;
 const knownTypes = new Set<string>(Object.values(MESSAGE_TYPES));
 
-function promptId(
-  type: RemoteFireAndForgetType,
-  frame: Record<string, unknown>,
-) {
-  const raw =
-    type === MESSAGE_TYPES.SDK_PERMISSION_RESPONSE
-      ? (frame['response'] ?? frame['payload'])
-      : frame['payload'];
+function promptId(type: RemoteFireAndForgetType, raw: unknown) {
   const parsed = promptSchemas[type].safeParse(raw);
   if (!parsed.success) return;
   return 'id' in parsed.data ? parsed.data.id : parsed.data.requestId;
@@ -66,12 +60,28 @@ export async function dispatchRemoteRpc(
   if (type !== 'rpc:call') {
     if (!isRemoteFireAndForget(type))
       return client.logDrop(knownTypes.has(type) ? type : 'unknown');
-    const id = promptId(type, frame);
+    const message: Record<string, unknown> = frame;
+    const field =
+      type === MESSAGE_TYPES.SDK_PERMISSION_RESPONSE && message['response'] != null
+        ? 'response'
+        : 'payload';
+    const id = promptId(type, message[field]);
     if (!isSafeRemoteId(id)) return client.logDrop(type);
     if (!hub.activity(client)) return;
     client.log.event('prompt-answer', { type, promptId: id });
     try {
-      await gateway.dispatchFireAndForget(type, frame, client.source);
+      const normalized = normalizeRemotePromptAnswer(type, message);
+      // The SDK helper returns the selected answer, copying only on downgrade.
+      const downgraded =
+        type === MESSAGE_TYPES.SDK_PERMISSION_RESPONSE &&
+        normalized !== message[field];
+      if (downgraded)
+        client.log.event('prompt-answer-downgraded', { type, promptId: id });
+      await gateway.dispatchFireAndForget(
+        type,
+        downgraded ? { ...message, [field]: normalized } : message,
+        client.source,
+      );
     } catch {
       client.log.event('prompt-failed', { type });
     }
@@ -108,7 +118,7 @@ export async function dispatchRemoteRpc(
   let response: RpcResponseEnvelope;
   try {
     response = await gateway.dispatchRpc(
-      { method, params, correlationId: hostId },
+      { method: gate.method, params: gate.params, correlationId: hostId },
       client.source,
     );
   } catch {
@@ -119,6 +129,23 @@ export async function dispatchRemoteRpc(
       error: 'Request failed',
       correlationId: hostId,
     };
+  }
+  if (gate.redact) {
+    try {
+      // Failed envelopes can carry data too. Never forward it unfiltered.
+      response = {
+        ...response,
+        data: response.success ? gate.redact(response.data) : undefined,
+      };
+    } catch {
+      client.log.event('rpc-redaction-failed', { method });
+      response = {
+        type: 'rpc:response',
+        success: false,
+        error: 'Request failed',
+        correlationId: hostId,
+      };
+    }
   }
   const original = client.finishCall(hostId);
   if (original && client.canDeliver())
