@@ -4,7 +4,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Readable } from 'node:stream';
-import { CodexSource, normalizeCodexImportRoot } from './codex.source';
+import { CodexSource, codexModelKey, normalizeCodexImportRoot } from './codex.source';
 
 jest.mock('node:fs', () => {
   const actual = jest.requireActual<typeof import('node:fs')>('node:fs');
@@ -67,6 +67,52 @@ describe('CodexSource', () => {
       '',
     ].join('\n');
   }
+
+  async function namedRollout() {
+    const folder = await rolloutFolder();
+    const timestamp = '2026-10-20T00:00:00Z';
+    await fs.writeFile(path.join(folder, rolloutName('thread')), modelHead('thread') + JSON.stringify({
+      timestamp, type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 5 } } },
+    }));
+    const owner = { root: path.join(home, 'sessions'), accountRef: 'named-a', routeFingerprint: 'ab' };
+    return { owner, folder, since: Date.parse(timestamp) };
+  }
+
+  it('reports partial coverage when discovery skips ambient but resolves a named home', async () => {
+    const { owner, since } = await namedRollout();
+    const source = new CodexSource({ listCodexRoots: async (onSkipped) => {
+      onSkipped?.();
+      return [owner];
+    } });
+    const result = await source.read('', since, since + 1);
+    expect(result.status.status).toBe('partial');
+    expect(result.contributions).toEqual([expect.objectContaining({ accountRef: owner.accountRef })]);
+  });
+
+  it('reports an unreadable account without marking its thread conflicted or losing healthy models', async () => {
+    const { owner } = await namedRollout();
+    const broken = { root: path.join(home, 'broken'), accountRef: 'named-b', routeFingerprint: 'cd' };
+    await fs.writeFile(broken.root, '');
+    const source = new CodexSource({ listCodexRoots: async () => [broken, owner] });
+    const unavailable = jest.fn();
+    const ids = new Set(['thread']);
+    const models = await source.readAccountModels(new Map([[owner.accountRef, ids], [broken.accountRef, ids]]),
+      new AbortController().signal, unavailable);
+    expect(unavailable).toHaveBeenCalledWith(broken.accountRef);
+    expect(models).toEqual(new Map([[codexModelKey(owner.accountRef, 'thread'), 'gpt-5']]));
+  });
+
+  it('refuses to attribute a dated directory linked to another account', async () => {
+    const { owner, folder, since } = await namedRollout();
+    const other = { root: path.join(home, 'other'), accountRef: 'named-b', routeFingerprint: 'cd' };
+    const month = path.join(other.root, '2026', '10');
+    await fs.mkdir(month, { recursive: true });
+    await fs.symlink(folder, path.join(month, '20'), 'junction');
+    const source = new CodexSource({ listCodexRoots: async () => [other, owner] });
+    const result = await source.read('', since, since + 1);
+    expect(result.status.status).toBe('partial');
+    expect(result.contributions).toEqual([expect.objectContaining({ accountRef: owner.accountRef })]);
+  });
 
   it('keeps the first account for aliased roots and refreshes ownership for cached facts', async () => {
     const folder = await rolloutFolder();

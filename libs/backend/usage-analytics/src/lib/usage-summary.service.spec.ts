@@ -320,6 +320,7 @@ describe('UsageAnalyticsService', () => {
     jest.spyOn(KimiSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(CliSessionSource.prototype, 'read').mockResolvedValue(empty);
     jest.spyOn(CodexSource.prototype, 'read').mockResolvedValue({ contributions: [base, { ...base, key: 'b' }], status: { sourceId: 'codex', status: 'complete' } });
+    jest.spyOn(repository, 'codexReplayCounts').mockResolvedValue(new Map());
     const matches = jest.spyOn(repository, 'hasWorkspaceCodexRun').mockResolvedValue(true);
     const service = new UsageAnalyticsService({ read: async () => empty }, { price: async () => ({ costUsd: null, cacheSavingsUsd: null, costSource: 'unpriced', priceSource: 'unavailable' }) }, { warn: jest.fn() }, repository);
     const summary = await service.summarize({ range: 7 }, 'C:/workspace');
@@ -510,6 +511,7 @@ function mockStatsRepository(repositoryTotals: (id: string) => Awaited<ReturnTyp
   jest.spyOn(repository, 'hasWorkspaceKimiTurn').mockResolvedValue(false);
   jest.spyOn(repository, 'hasWorkspaceOpenCodeTurn').mockResolvedValue(false);
   jest.spyOn(repository, 'hasWorkspaceCodexRun').mockResolvedValue(false);
+  jest.spyOn(repository, 'codexReplayCounts').mockResolvedValue(new Map());
   return repository;
 }
 
@@ -591,6 +593,24 @@ describe('UsageAnalyticsService with the session store', () => {
     expect(matches).toHaveBeenCalledTimes(2);
     expect(matches).toHaveBeenCalledWith(expect.any(String), sessionId, heldRef, expect.any(Number), expect.any(Number));
     expect(matches).toHaveBeenCalledWith(expect.any(String), sessionId, fallbackRef ?? 'ambient', expect.any(Number), expect.any(Number));
+  });
+
+  it('counts a named replay once and keeps the unimported tail of the same rollout', async () => {
+    const first = turn('codex', 'imported', today, { accountRef: 'profile-a' });
+    const tail = { ...first, key: 'tail', timestampMs: today + 1, inputUncachedTokens: 20 };
+    jest.mocked(repository.codexReplayCounts).mockResolvedValue(new Map([[today, 1]]));
+    jest.mocked(repository.getWorkspaceUsageGroups).mockResolvedValue([
+      ledgerRow({ provider_id: 'openai-codex', model_id: 'gpt', input_tokens: 10, output_tokens: 1 }),
+    ]);
+    jest.mocked(repository.getWorkspaceMessageCount).mockResolvedValue(1);
+    jest.mocked(CodexSource.prototype.read).mockResolvedValue(liveResult('codex', [first, first, tail]));
+
+    const summary = await summarize();
+
+    expect(liveTokens(summary, 'claude-ledger')).toBe(11);
+    expect(liveTokens(summary, 'codex')).toBe(21);
+    expect(summary.messageCount).toBe(2);
+    expect(repository.codexReplayCounts).toHaveBeenCalledTimes(1);
   });
 
   it('counts equal Codex contribution keys once per account', async () => {

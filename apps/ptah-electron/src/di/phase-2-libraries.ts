@@ -325,7 +325,7 @@ export function registerPhase2Libraries(
   container.register<ReconciliationSources>(USAGE_RECONCILIATION_TOKENS.SOURCES, {
     useFactory: (c) => ({
       listClaudeRoots: () => new ClaudeUsageSourceRegistry(c.resolve<ClaudeUsageProfileRoots>(AUTH_PROVIDERS_TOKENS.SDK_CLAUDE_USAGE_PROFILE_ROOTS)).listRoots(),
-      listCodexRoots: async () => {
+      listCodexRoots: async (onSkipped) => {
         const roots = [];
         try {
           for (const { canonicalPath, routeFingerprint, resolveRef } of codexUsageRoots(c, logger)) {
@@ -333,6 +333,7 @@ export function registerPhase2Libraries(
               const accountRef = await resolveRef();
               roots.push({ root: path.join(canonicalPath, 'sessions'), routeFingerprint, accountRef });
             } catch (error) {
+              onSkipped?.();
               logger.warn('[Usage import] Skipping Codex home because its usage reference is unavailable', {
                 error: error instanceof Error ? error.name : 'unknown',
               });
@@ -343,6 +344,7 @@ export function registerPhase2Libraries(
           logger.warn('[Usage import] Codex homes are unavailable; no Codex roots are listed', {
             error: error instanceof Error ? error.name : 'unknown',
           });
+          onSkipped?.();
           roots.length = 0;
         }
         return roots;

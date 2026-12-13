@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { readdirSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MIGRATIONS, type SqliteDatabase } from '@ptah-extension/persistence-sqlite';
@@ -14,7 +14,7 @@ import { ProviderAccountService } from './provider-account.service';
 import { ProviderAccountStore } from './provider-account.store';
 
 const Database = require('better-sqlite3') as new (path: string) => SqliteDatabase;
-const schema = [58, 59, 60, 61, 62, 96].map(version => {
+const schema = [58, 59, 60, 61, 62, 97].map(version => {
   const migration = MIGRATIONS.find(entry => entry.version === version);
   if (!migration?.sql) throw new Error('Provider account migration is missing');
   return migration.sql;
@@ -116,6 +116,30 @@ describe('ProviderAccountService', () => {
       const stat = statSync(directory);
       expect(stat.isDirectory()).toBe(true);
       if (process.platform !== 'win32') expect(stat.mode & 0o777).toBe(0o700);
+    }
+  });
+
+  it('anchors creation when the provider parent is swapped immediately before mkdir', () => {
+    if (process.platform !== 'linux') return;
+    const parent = join(root, 'provider-accounts', 'openai-codex');
+    const outside = join(root, 'outside');
+    mkdirSync(outside);
+    const fs = jest.requireActual<typeof import('node:fs')>('node:fs');
+    const create = fs.mkdirSync;
+    const spy = jest.spyOn(fs, 'mkdirSync').mockImplementation((directory, options) => {
+      if (existsSync(parent)) {
+        renameSync(parent, join(root, 'moved'));
+        symlinkSync(outside, parent, 'dir');
+      }
+      return create(directory, options);
+    });
+    try {
+      expect(() => service.addCodexAccount('openai-codex', 'Work')).toThrow();
+      expect(readdirSync(outside)).toEqual([]);
+      expect(readdirSync(join(root, 'moved'))).toEqual([]);
+      expect(service.list('openai-codex')).toEqual([]);
+    } finally {
+      spy.mockRestore();
     }
   });
 

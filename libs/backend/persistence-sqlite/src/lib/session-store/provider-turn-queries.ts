@@ -192,6 +192,32 @@ export async function getGrokReplayCostEvidence(
   return [...evidence.values()];
 }
 
+// The fallback reader sees individual token events. A replay can cover only
+// a prefix of the thread, including several events in the same millisecond.
+export async function codexReplayCounts(
+  store: UsageStore, workspaceKey: string, nativeThreadId: string, accountRef: string, fromMs: number, untilMs: number,
+): Promise<Map<number, number>> {
+  const db = await store.ready();
+  const rows = db.prepare(`SELECT t.occurred_at_ms AS time, COUNT(*) AS count FROM session_usage_turns t
+    LEFT JOIN sessions s ON s.session_id = t.session_id
+    LEFT JOIN session_usage_turn_accounts a
+      ON a.session_id = t.session_id AND a.producer = t.producer AND a.event_key = t.event_key
+    WHERE t.producer = 'transcript-replay' AND t.native_thread_id = ?
+      AND COALESCE(a.account_ref, 'ambient') = ?
+      AND ${canonicalProviderSql('t')} = 'openai-codex'
+      AND ${billableAnalyticsUsageSql('t')}
+      AND COALESCE(s.ledger_workspace_key, t.workspace_key) = ?
+      AND t.occurred_at_ms >= ? AND t.occurred_at_ms < ?
+    GROUP BY t.occurred_at_ms`)
+    .all(text.parse(nativeThreadId), accountRefInput.parse(accountRef), workspaceKeyInput.parse(workspaceKey),
+      safeInteger.parse(fromMs), safeInteger.parse(untilMs));
+  const rowSchema = z.object({ time: safeInteger, count: safeInteger });
+  return new Map(rows.map(row => {
+    const { time, count } = rowSchema.parse(row);
+    return [time, count];
+  }));
+}
+
 /** Match Codex's native thread identity within its account. */
 export async function hasWorkspaceCodexRun(
   store: UsageStore, workspaceKey: string, nativeThreadId: string, accountRef: string, fromMs: number, untilMs: number,

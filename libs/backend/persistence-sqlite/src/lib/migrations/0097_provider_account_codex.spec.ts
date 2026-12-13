@@ -109,7 +109,7 @@ describe('migration 0097_provider_account_codex', () => {
   });
 
   it('registers 0097 once, immediately after 0096', () => {
-    const previousIndex = MIGRATIONS.findIndex((entry) => entry.version === 95);
+    const previousIndex = MIGRATIONS.findIndex((entry) => entry.version === 96);
     const migration = { version: 97, name: '0097_provider_account_codex', sql };
     expect(MIGRATIONS.filter((entry) => entry.version === 97)).toEqual([migration]);
     expect(MIGRATIONS[previousIndex + 1]).toEqual(migration);

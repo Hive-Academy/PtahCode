@@ -46,9 +46,6 @@ const labelSchema = z.string().refine(isSafeProviderAccountLabel);
 const summarySchema = z.string().refine(isSafeProviderAccountSummary);
 const ownerKeySchema = z.string().refine(isProviderAccountOwnerKey);
 
-/** Positive safe integer. Floats and coerced numeric strings are rejected. */
-const revisionSchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
-
 /** Registry auth epochs and route revisions start at zero (migration 0058). */
 const accountRevisionSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 
@@ -92,7 +89,7 @@ export const ProviderAccountSummarySchema: z.ZodType<ProviderAccountSummary> = z
     provider: providerSchema,
     state: stateSchema,
     owner: ownerMarkerSchema,
-    revision: revisionSchema,
+    revision: accountRevisionSchema,
     activeRunCount: activeRunCountSchema,
   })
   .strict();

@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, lstatSync } from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { inject, injectable } from 'tsyringe';
 import { PERSISTENCE_TOKENS } from '@ptah-extension/persistence-sqlite';
@@ -257,18 +256,7 @@ export class ProviderAccountService implements ProviderAccountAdmissionPort, Cla
         if (this.connection.db.prepare('SELECT 1 FROM provider_account_profiles WHERE profile_id = ? AND provider <> ?')
           .get(profileId, provider)) throw new ProviderAccountStoreError('conflict');
       }
-      // Check each owned parent; do not follow a substituted symlink or junction.
-      let parent = dirname(dbPath);
-      for (const segment of ['provider-accounts', provider]) {
-        parent = join(parent, segment);
-        try { mkdirSync(parent, { mode: 0o700 }); }
-        catch (error: unknown) {
-          if (providerAccountErrorCode(error) !== 'EEXIST') throw error;
-        }
-        const stat = lstatSync(parent);
-        if (stat.isSymbolicLink() || !stat.isDirectory()) throw new ProviderAccountStoreError('unsupported-store');
-      }
-      return this.summary(this.store.add(provider, profileId, label, join(parent, profileId)));
+      return this.summary(this.store.addManaged(provider, profileId, label, dirname(dbPath)));
     } catch (error: unknown) {
       if (error instanceof ProviderAccountStoreError) throw error;
       throw new ProviderAccountStoreError('unavailable-storage');

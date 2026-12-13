@@ -198,6 +198,10 @@ export class SessionStatsRepository {
     return providerTurns.getGrokReplayCostEvidence(this.store, workspaceKey, fromMs, untilMs);
   }
 
+  codexReplayCounts(workspaceKey: string, threadId: string, accountRef: string, fromMs: number, untilMs: number) {
+    return providerTurns.codexReplayCounts(this.store, workspaceKey, threadId, accountRef, fromMs, untilMs);
+  }
+
   hasWorkspaceCodexRun(
     workspaceKey: string,
     nativeThreadId: string,

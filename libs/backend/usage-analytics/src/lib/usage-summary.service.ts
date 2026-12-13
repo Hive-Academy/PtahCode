@@ -127,6 +127,7 @@ export class UsageAnalyticsService {
       else statuses.push(status);
     };
     const turnChecks = new Map<string, boolean>();
+    const replays = new Map<string, Map<number, number>>();
     // Start independent disk/SQLite readers together. Consume in source order so
     // deduplication, partial statuses, and fact-limit behavior remain stable.
     const sourceBudgets: AbortController[] = [];
@@ -234,7 +235,10 @@ export class UsageAnalyticsService {
             if (threadIds.size && !signal?.aborted) {
               valuationStep = 'Codex model lookup';
               const modelSignal = takeBudget(CODEX_MODEL_BUDGET_MS);
-              const models = await untilAborted(this.codex.readAccountModels(threadIds, modelSignal), modelSignal);
+              const models = await untilAborted(this.codex.readAccountModels(threadIds, modelSignal, (accountRef) => {
+                valuationReasons.add('Codex model lookup error');
+                this.logger.warn('[UsageAnalytics] Codex model evidence unavailable', { accountRef });
+              }), modelSignal);
               if (models === ABORTED || modelSignal.aborted) {
                 valuationReasons.add('Codex model lookup time budget');
               } else {
@@ -396,7 +400,6 @@ export class UsageAnalyticsService {
           // A tail row timed by file mtime cannot be matched to its imported row; the next import counts it
           // (while the import is not running it is missing, which the not-running note states).
           if (plannedSource.mode === 'tail' && contribution.timestampFromFile) continue;
-          if (await this.ledgerHoldsTurn(plannedSource, contribution, workspaceKey, since, until, turnChecks)) continue;
           const dedupKey = JSON.stringify([
             contribution.sourceId,
             contribution.accountRef ?? 'ambient',
@@ -404,6 +407,7 @@ export class UsageAnalyticsService {
           ]);
           if (seen.has(dedupKey)) continue;
           seen.add(dedupKey);
+          if (await this.ledgerHoldsTurn(plannedSource, contribution, workspaceKey, since, until, turnChecks, replays)) continue;
           const priced = await untilAborted(this.pricing.price(contribution, catalogBudget), signal);
           if (priced === ABORTED) { interrupted = true; break; }
           const day = new Date(contribution.timestampMs).toISOString().slice(0, 10);
@@ -530,7 +534,7 @@ export class UsageAnalyticsService {
    * turn already in the ledger is not counted twice.
    */
   private async ledgerHoldsTurn(planned: PlannedSource, contribution: UsageContribution, workspaceKey: string | undefined,
-    since: number, until: number, cache: Map<string, boolean>): Promise<boolean> {
+    since: number, until: number, cache: Map<string, boolean>, replays: Map<string, Map<number, number>>): Promise<boolean> {
     const repository = this.statsRepository;
     const sessionId = contribution.sessionId;
     if (!repository || workspaceKey === undefined || !sessionId) return false;
@@ -545,12 +549,20 @@ export class UsageAnalyticsService {
       perSession ? null : contribution.timestampMs,
     ]);
     const cached = cache.get(key);
+    if (perSession) {
+      const live = cached ?? await repository.hasWorkspaceCodexRun(workspaceKey, sessionId, accountRef, since, until);
+      cache.set(key, live);
+      if (live) return true;
+      const counts = replays.get(key) ?? await repository.codexReplayCounts(workspaceKey, sessionId, accountRef, since, until);
+      replays.set(key, counts);
+      const remaining = counts.get(contribution.timestampMs) ?? 0;
+      if (remaining) counts.set(contribution.timestampMs, remaining - 1);
+      return remaining > 0;
+    }
     if (cached !== undefined) return cached;
     const match = planned.mode === 'tail' ? 'any' as const : 'live' as const;
     let held = false;
-    if (perSession) {
-      held = await repository.hasWorkspaceCodexRun(workspaceKey, sessionId, accountRef, since, until);
-    } else if (planned.id === 'grok') {
+    if (planned.id === 'grok') {
       // Base behaviour: a live-mode prompt timed by file mtime has no turn to match.
       held = !contribution.timestampFromFile &&
         await repository.findWorkspaceGrokTurn(workspaceKey, sessionId, contribution.timestampMs, since, until, match) !== undefined;

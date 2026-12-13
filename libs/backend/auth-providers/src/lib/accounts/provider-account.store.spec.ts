@@ -36,7 +36,7 @@ describe('ProviderAccountStore transactions', () => {
     first = new Database(join(root, 'isolated.sqlite'));
     first.pragma('journal_mode = WAL');
     first.exec(schema);
-    first.exec(migrationSql(96));
+    first.exec(migrationSql(97));
     second = new Database(join(root, 'isolated.sqlite'));
     for (const db of [first, second]) {
       db.pragma('foreign_keys = ON');
@@ -132,9 +132,22 @@ describe('ProviderAccountStore transactions', () => {
     expect(() => b.rename(personal.profile_id, personal.revision, 'work', 'openai-codex')).toThrow(duplicate);
     expect(b.get(personal.profile_id, 'openai-codex')).toEqual(personal);
     expect(b.add('codex-api', 'codex-api-0001', 'Work', join(root, 'api')).label).toBe('Work');
-    expect(a.updateAmbientRegisteredProvider(routeFingerprint, 'codex-api')).toMatchObject({
-      registered_provider: 'codex-api', label: 'Work', label_revision: 1,
+    expect(() => a.updateAmbientRegisteredProvider(routeFingerprint, 'codex-api')).toThrow(duplicate);
+    expect(b.getAmbientRoute(routeFingerprint)).toMatchObject({
+      registered_provider: 'openai-codex', label: 'Work', label_revision: 1,
     });
+  });
+
+  it('checks named labels before creating or moving an ambient route into a provider', () => {
+    const fingerprint = 'b'.repeat(64);
+    const home = join(root, 'ambient');
+    const duplicate = expect.objectContaining({ code: 'conflict', message: PROVIDER_ACCOUNT_DUPLICATE_LABEL_SUMMARY });
+    a.add('openai-codex', 'codex-0001', CODEX_AMBIENT_DEFAULT_LABEL, join(root, 'named'));
+    expect(() => b.createAmbientRoute(fingerprint, home, 'openai-codex')).toThrow(duplicate);
+    expect(a.getAmbientRoute(fingerprint)).toBeUndefined();
+    const original = b.createAmbientRoute(fingerprint, home, 'codex-api');
+    expect(() => a.updateAmbientRegisteredProvider(fingerprint, 'openai-codex')).toThrow(duplicate);
+    expect(b.getAmbientRoute(fingerprint)).toEqual(original);
   });
 
   it('refuses an ambient rename that matches a live named label of its registered provider', () => {
@@ -249,7 +262,7 @@ describe('ProviderAccountStore transactions', () => {
     refuses(() => a.setLastPick(root, 'openai-codex', 'main', codex.profile_id), 'missing-profile');
   });
 
-  it('preserves Claude reads and leaves a raw legacy codex profile untouched across migration 0096', () => {
+  it('preserves Claude reads and leaves a raw legacy codex profile untouched across migration 0097', () => {
     const existing = new Database(':memory:');
     try {
       existing.exec(schema);
@@ -266,7 +279,7 @@ describe('ProviderAccountStore transactions', () => {
       const claudeBefore = before.list();
       const selectionBefore = before.selection(root, 'main');
 
-      existing.exec(migrationSql(96));
+      existing.exec(migrationSql(97));
       const after = new ProviderAccountStore({ db: existing });
       expect(after.list('claude')).toEqual(claudeBefore);
       expect(after.selection(root, 'claude', 'main')).toEqual(selectionBefore);

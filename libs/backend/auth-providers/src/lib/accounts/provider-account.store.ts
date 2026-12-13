@@ -12,7 +12,7 @@ import {
 import type { ClaudeAccountRunReservation, ClaudeAccountAuthOperationReservation,
   ClaudeAccountReservationRelease, ClaudeAccountReservationRetain, ClaudeAccountRunChild } from '@ptah-extension/auth-providers-tokens';
 import { ProviderAccountStoreError, revalidateProviderAccountRoute,
-  withNewProviderAccountDirectory, providerAccountErrorCode, type CanonicalProviderAccountRoute } from './provider-account-route';
+  withManagedAccountDirectory, withNewProviderAccountDirectory, providerAccountErrorCode, type CanonicalProviderAccountRoute } from './provider-account-route';
 import { CURRENT_LEASE_HOST, leaseOwnerGone } from './provider-account-host';
 
 const revision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -341,6 +341,13 @@ export class ProviderAccountStore {
       runId: parsed.run_id, identity: Object.freeze(identity) });
   }
 
+  addManaged(provider: ProviderAccountProvider, profileId: string, label: string, storageRoot: string): StoredProviderAccount {
+    this.validateProvider(provider);
+    this.validateProfile(profileId, label);
+    return withManagedAccountDirectory(storageRoot, provider, profileId,
+      (route, validateOwned) => this.insert(provider, profileId, label, route, validateOwned));
+  }
+
   /** Public Add never imports/adopts an existing credential directory. */
   add(profileId: string, label: string, directory: string): StoredProviderAccount;
   add(provider: ProviderAccountProvider, profileId: string, label: string, directory: string): StoredProviderAccount;
@@ -481,6 +488,12 @@ export class ProviderAccountStore {
     return this.atomic(db => this.readAmbientRoute(db, routeFingerprint));
   }
 
+  private assertAmbientLabelFree(db: SqliteDatabase, provider: CodexAccountProvider, label: string): void {
+    if (this.hasLabel(this.liveNamedLabels(db, provider), label)) {
+      throw new ProviderAccountStoreError('conflict', PROVIDER_ACCOUNT_DUPLICATE_LABEL_SUMMARY);
+    }
+  }
+
   /** Call after a successful Codex account/read on this home. */
   createAmbientRoute(routeFingerprint: string, canonicalPath: string,
     registeredProvider: CodexAccountProvider): StoredProviderAmbientRoute {
@@ -490,6 +503,9 @@ export class ProviderAccountStore {
     }
     return this.atomic(db => {
       this.assertNamedRouteFree(db, canonicalPath, routeFingerprint);
+      const existing = this.readAmbientRoute(db, routeFingerprint);
+      if (existing) return existing;
+      this.assertAmbientLabelFree(db, registeredProvider, CODEX_AMBIENT_DEFAULT_LABEL);
       db.prepare(`INSERT INTO provider_account_ambient_routes
         (route_fingerprint, canonical_path, registered_provider, label, updated_at)
         VALUES (?, ?, ?, ?, ?) ON CONFLICT(route_fingerprint) DO NOTHING`)
@@ -504,6 +520,9 @@ export class ProviderAccountStore {
     this.validateFingerprint(routeFingerprint);
     if (!codexProviderSchema.safeParse(registeredProvider).success) throw new ProviderAccountStoreError('conflict');
     return this.atomic(db => {
+      const current = this.readAmbientRoute(db, routeFingerprint);
+      if (!current) throw new ProviderAccountStoreError('missing-profile');
+      this.assertAmbientLabelFree(db, registeredProvider, current.label);
       const row = db.prepare(`UPDATE provider_account_ambient_routes SET registered_provider = ?, updated_at = ?
         WHERE route_fingerprint = ? RETURNING *`).get(registeredProvider, Date.now(), routeFingerprint);
       if (!row) throw new ProviderAccountStoreError('missing-profile');
@@ -518,9 +537,7 @@ export class ProviderAccountStore {
     return this.atomic(db => {
       const route = this.readAmbientRoute(db, routeFingerprint);
       if (!route || route.label_revision !== expectedLabelRevision) throw new ProviderAccountStoreError('stale-revision');
-      if (this.hasLabel(this.liveNamedLabels(db, route.registered_provider), label)) {
-        throw new ProviderAccountStoreError('conflict', PROVIDER_ACCOUNT_DUPLICATE_LABEL_SUMMARY);
-      }
+      this.assertAmbientLabelFree(db, route.registered_provider, label);
       const row = db.prepare(`UPDATE provider_account_ambient_routes
         SET label = ?, label_revision = label_revision + 1, updated_at = ?
         WHERE route_fingerprint = ? AND label_revision = ? RETURNING *`)

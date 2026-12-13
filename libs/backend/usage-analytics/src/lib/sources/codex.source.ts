@@ -47,26 +47,35 @@ export class CodexSource implements UsageSource {
       process.env['CODEX_HOME'] || path.join(os.homedir(), '.codex'),
   ) {}
 
-  private async roots(): Promise<CodexImportRoot[]> {
+  private async roots(onSkipped?: () => void): Promise<CodexImportRoot[]> {
     // Host roots are sessions directories; a string constructor argument is a Codex home.
-    const entries = typeof this.homes === 'string' ? [path.join(this.homes, 'sessions')] : await this.homes.listCodexRoots();
+    const entries = typeof this.homes === 'string' ? [path.join(this.homes, 'sessions')] : await this.homes.listCodexRoots(onSkipped);
     const roots = new Map<string, CodexImportRoot>();
     for (const entry of entries) {
       const normalized = normalizeCodexImportRoot(entry);
-      if (!normalized) continue;
+      if (!normalized) { onSkipped?.(); continue; }
       const canonical = await fs.realpath(normalized.root).catch(() => path.normalize(normalized.root));
-      if (!roots.has(canonical)) roots.set(canonical, normalized);
+      if (!roots.has(canonical)) roots.set(canonical, { ...normalized, root: canonical });
     }
     return [...roots.values()];
   }
 
-  async readAccountModels(threads: ReadonlyMap<string, ReadonlySet<string>>, signal: AbortSignal) {
+  async readAccountModels(threads: ReadonlyMap<string, ReadonlySet<string>>, signal: AbortSignal,
+    onUnavailable?: (accountRef: string) => void) {
     const models = new Map<string, string | null>();
     for (const home of await this.roots()) {
       if (signal.aborted) break;
       const ids = threads.get(home.accountRef);
       if (!ids) continue;
-      for (const [id, model] of await this.readLedgerModels(ids, signal, home)) {
+      let evidence: ReadonlyMap<string, string | null>;
+      try {
+        evidence = await this.readLedgerModels(ids, signal, home);
+      } catch {
+        if (signal.aborted) break;
+        onUnavailable?.(home.accountRef);
+        continue;
+      }
+      for (const [id, model] of evidence) {
         const key = codexModelKey(home.accountRef, id);
         models.set(key, models.has(key) && models.get(key) !== model ? null : model);
       }
@@ -125,7 +134,7 @@ export class CodexSource implements UsageSource {
     const facts: UsageContribution[] = [];
     let malformed = 0; let partial = false; let scannedFiles = 0;
     let available = false;
-    for (const home of await this.roots()) {
+    for (const home of await this.roots(() => { partial = true; })) {
       if (signal?.aborted || scannedFiles >= 10_000) { partial = true; break; }
       const root = home.root;
       try { await fs.access(root); } catch (error) {
@@ -155,12 +164,21 @@ export class CodexSource implements UsageSource {
       const date = new Date(day);
       const folder = path.join(root, String(date.getUTCFullYear()), String(date.getUTCMonth() + 1).padStart(2, '0'), String(date.getUTCDate()).padStart(2, '0'));
       let names: string[];
-      try { names = (await fs.readdir(folder)).filter((n) => /^rollout-.*\.jsonl$/.test(n)); } catch { continue; }
+      try { names = (await fs.readdir(folder)).filter((n) => /^rollout-.*\.jsonl$/.test(n)); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') partial = true;
+        continue;
+      }
       for (const name of names) {
         if (signal?.aborted) { partial = true; break; }
         if (scannedFiles >= limit) { partial = true; break; }
         try {
-          const file = path.join(folder, name);
+          const file = await fs.realpath(path.join(folder, name));
+          const relative = path.relative(root, file);
+          if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+            partial = true;
+            continue;
+          }
           const parsed = await this.cache.read(file, (lines) => this.parse(lines, file, signal), signal);
           scannedFiles++; malformed += parsed.malformed; partial ||= parsed.partial;
           const dated = inRange(parsed.facts, since, until);

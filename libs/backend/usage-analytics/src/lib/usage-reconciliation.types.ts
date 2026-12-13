@@ -76,7 +76,7 @@ export interface CodexImportRoot {
 
 export interface ReconciliationSources {
   listClaudeRoots(): Promise<readonly string[]>;
-  listCodexRoots(): Promise<readonly (string | CodexImportRoot)[]>;
+  listCodexRoots(onSkipped?: () => void): Promise<readonly (string | CodexImportRoot)[]>;
   listClaudeFiles(root: string, startAfter?: string): AsyncIterable<string>;
   listCodexFiles(root: string, startAfter?: string): AsyncIterable<string>;
   realpath(path: string): Promise<string>;

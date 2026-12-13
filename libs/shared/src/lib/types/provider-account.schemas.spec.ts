@@ -96,6 +96,12 @@ describe('provider accounts snapshot', () => {
     readiness: 'ready',
   };
 
+  it('accepts a newly added account at revision zero', () => {
+    const account = { ...summary, provider: snapshot.provider, revision: 0 };
+    const added = { ...snapshot, accounts: [account] };
+    expect(ProviderAccountsSnapshotSchema.parse(added)).toEqual(added);
+  });
+
   it('parses without an ambient summary', () => {
     expect(ProviderAccountsSnapshotSchema.parse(snapshot)).toEqual(snapshot);
   });
@@ -384,8 +390,8 @@ describe('provider account binding', () => {
     }
   });
 
-  it('keeps summary revisions positive', () => {
-    expect(ProviderAccountSummarySchema.safeParse({ ...summary, revision: 0 }).success).toBe(false);
+  it('rejects negative summary revisions', () => {
+    expect(ProviderAccountSummarySchema.safeParse({ ...summary, revision: -1 }).success).toBe(false);
   });
 
   it('round-trips known and unknown version-1 bindings', () => {
