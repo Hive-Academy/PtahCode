@@ -30,6 +30,11 @@ export interface WebviewConfig {
   zoneChangeDetectionFallback?: boolean;
   /** Electron dev instance only (unpackaged, NODE_ENV=development). */
   isDevInstance?: boolean;
+  /**
+   * Set only by the remote-access browser bridge (a paired phone or browser). Such a client
+   * also reports `isElectron: true`, so desktop-only admin surfaces must check this flag first.
+   */
+  isRemoteClient?: boolean;
 }
 
 /**
@@ -185,6 +190,14 @@ export class VSCodeService implements MessageHandler {
    */
   get isElectron(): boolean {
     return this._config().isElectron === true;
+  }
+
+  /**
+   * Whether this renderer runs in a remote browser paired through remote access.
+   * Desktop-only admin surfaces (remote access settings, its pushes and RPCs) stay off here.
+   */
+  get isRemoteClient(): boolean {
+    return this._config().isRemoteClient === true;
   }
 
   /**

@@ -26,6 +26,8 @@
 | D23 | Gate 2 PASSED: codex confirmation APPROVED R4-1..R4-4 (R4-3 after one coordinator fix: salted `cid#` log references for client IDs). Planning set committed (0bb1302738). Implementation W1 = B1 on a codex lane | `implementation-plan-review-r4.md` |
 | D24 | Repo git config has `user.name` = an email and no `user.email`. Commits pass the identity of the user's own `origin/main` commits per command (`git -c user.name=... -c user.email=...`); the user's git config stays unchanged | `git config --list --show-origin` |
 | D25 | P1 merge prerequisite: S0/E1 (does `tailscale serve` keep `Host`?) must be measured on a Tailscale host; this machine has none. `unmeasured` blocks the merge (plan §6 B10 step 2). The user runs it before the P1 merge | plan §5.4, D19 |
+| D26 | One `cid#` salt per process (R4-3): `rpc-handlers` owns `clientIdReference` (B4). `remote-access/log.ts` (B2) takes it by injection; B6 wires the real function. `remote-access` -> `rpc-handlers` is allowed, the reverse is not | `eslint.config.mjs:324-329`, plan §3.1 |
+| D27 | B4 also guards `config:model-set`, because it writes `autopilot.enabled` | B4 lane report |
 | D10 | Stopped a resume lane that routed to sonnet/low and respawned it on opus: the plan route is opus/xhigh, and the revision is security-critical | Gate 0.1 routing table below |
 
 ## Gate 0.1 routing (routeId 00c45106-1252-4140-b1e6-133656de84c4)

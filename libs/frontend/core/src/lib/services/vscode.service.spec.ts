@@ -230,6 +230,35 @@ describe('VSCodeService', () => {
     });
   });
 
+  // ── isRemoteClient getter ─────────────────────────────────────────────────
+
+  describe('isRemoteClient getter', () => {
+    it('returns true only when the bridge config sets isRemoteClient=true', () => {
+      installVsCodeApi({ isElectron: true, isRemoteClient: true });
+      TestBed.configureTestingModule({ providers: [VSCodeService] });
+      service = TestBed.inject(VSCodeService);
+
+      expect(service.isRemoteClient).toBe(true);
+      // A remote client also reports Electron, so callers check this flag first.
+      expect(service.isElectron).toBe(true);
+    });
+
+    it('returns false for the Electron desktop window (flag absent)', () => {
+      installVsCodeApi({ isElectron: true });
+      TestBed.configureTestingModule({ providers: [VSCodeService] });
+      service = TestBed.inject(VSCodeService);
+
+      expect(service.isRemoteClient).toBe(false);
+    });
+
+    it('returns false when no globals are installed', () => {
+      TestBed.configureTestingModule({ providers: [VSCodeService] });
+      service = TestBed.inject(VSCodeService);
+
+      expect(service.isRemoteClient).toBe(false);
+    });
+  });
+
   // ── getPtahIconUri / getPtahUserIconUri ───────────────────────────────────
 
   describe('getPtahIconUri()', () => {
