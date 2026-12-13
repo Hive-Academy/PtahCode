@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2462_5686
-status: in_progress
+status: in_review
 type: BUGFIX
 title: "Restore Ollama, Grok and second-account plan limits"
 depends_on: []
