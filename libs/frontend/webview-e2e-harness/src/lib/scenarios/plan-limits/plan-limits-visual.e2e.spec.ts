@@ -160,7 +160,8 @@ test.describe('plan limits > session inspector', () => {
         await expect(cloud).toContainText('40%');
         const grok = providerRows.locator('[data-provider-id^="provider:owner:grok#"]');
         const usage = grok.getByTestId('plan-limit-usage-only');
-        await expect(usage).toHaveText('Usage only · $0.42 · 720 tok');
+        // No run of this chat binds the owner, so its local totals stay hidden.
+        await expect(usage).toHaveText('Usage only');
         await expect(usage).toHaveAttribute(
           'title', 'Grok does not report plan limits. Showing usage from this machine.',
         );

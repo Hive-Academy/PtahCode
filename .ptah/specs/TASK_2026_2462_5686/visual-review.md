@@ -14,7 +14,7 @@ Screenshots: `screenshots/session-inspector-restored-<theme>-<width>.png`.
 | Regression | Visible in the capture | Evidence |
 | ---------- | ---------------------- | -------- |
 | 1 Ollama hidden without a CLI | **Yes** | The rail header reads `7 providers`. A card `Ollama Cloud #dddd` shows `Official`, `5 hours 40%` and `Weekly 40%`. The owner has no lane run and no detected CLI; it is present only as a stored cloud credential. |
-| 2 Grok missing | **Yes** | A card `Grok #eeee` shows the badge `Usage only` and the line `Usage only · $0.42 · 720 tok`, with no invented plan meter. |
+| 2 Grok missing | **Yes** | A card `Grok #eeee` shows the badge `Usage only` and its reason, with no invented plan meter. The local totals stay hidden here, because no run of this chat binds that reading (see the second review round below). |
 | 3 Second Claude account | **No — see the gap below** | Covered by unit tests only. |
 
 ## Gap: regression 3 is not shown in this capture
@@ -60,3 +60,17 @@ the fault precisely.
 
 Both are reverted. The remaining change adds the three owner snapshots and
 their assertions, and one extra capture.
+
+## Second review round on the merge head (228dab8f8f)
+
+Two Minor findings against the new inspector supplement row.
+
+| # | Finding | Verdict | Action |
+| - | ------- | ------- | ------ |
+| 1 | Grok session usage is displayed twice | **Not reproducible in this surface** | `providerRow` keeps only `window`, `cooldown`, `evidence` and `status` tiles, so a `local-usage` tile never reaches `cardExtraTiles` in the inspector rail. Pinned by a test that asserts the filtered list is empty with and without a run. |
+| 2 | Another chat's Grok token and cost totals | **Valid, fixed** | The Grok reader measures one CLI session, while the plan-usage cache keys the reading by owner. The supplement row showed those totals for an owner that no run of this chat binds. The row now drops `localUsage` and shows the account with its reason only. |
+
+Finding 2 also restored decision 7, which allows real totals only when a run
+binding supplies a `cliSessionId`. The implementation had drifted from that
+decision, and the earlier test had pinned the drifted behaviour; both are
+corrected.

@@ -141,9 +141,16 @@ export function buildStatsLimitViewModel(
     if (providerId !== 'ollama-cloud' && providerId !== 'grok') continue;
     if (represented.has(key)) continue;
     represented.add(key);
-    const plan = sessionPlan({ ...input, sessionOwnerKey: key, sessionModelScope: null }, ctx);
+    // A local reading measures one CLI session, while the plan-usage cache
+    // keys it by owner. No run of this chat binds this owner, so its totals
+    // can belong to another chat. Show the account and its reason, never
+    // another chat's tokens and cost.
+    const { localUsage, ...unbound } = snapshot;
+    const shown = localUsage === undefined ? snapshot : unbound;
+    const owners = input.owners.map(entry => entry.owner.key === key ? shown : entry);
+    const plan = sessionPlan({ ...input, owners, sessionOwnerKey: key, sessionModelScope: null }, ctx);
     providerLimits.push(providerRow(
-      `provider:owner:${key}`, sessionProviderLabel(snapshot.owner), plan, snapshot, [], [],
+      `provider:owner:${key}`, sessionProviderLabel(shown.owner), plan, shown, [], [],
     ));
   }
 
