@@ -2,6 +2,7 @@ import { PassThrough } from 'node:stream';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { PairingCodeManager } from '../pairing/pairing-code-manager';
 import { AdmissionControl } from '../service/admission-control';
+import { AdmissionClosedError } from '../store/device-store';
 import { AllowedAuthorities } from './origin-policy';
 import { pairingEndpoint } from './pairing-endpoint';
 function deferred() {
@@ -21,16 +22,14 @@ function setup() {
   const store = {
     path: 'device-file',
     epoch: 0,
-    createDevice: jest
-      .fn()
-      .mockResolvedValue({
-        token: 'secret',
-        record: {
-          deviceId: 'device',
-          absoluteExpiresAt: 123,
-          label: 'my phone',
-        },
-      }),
+    createDevice: jest.fn().mockResolvedValue({
+      token: 'secret',
+      record: {
+        deviceId: 'device',
+        absoluteExpiresAt: 123,
+        label: 'my phone',
+      },
+    }),
     revokeDevice: jest.fn().mockResolvedValue(undefined),
   };
   const bumpEpoch = jest.fn().mockImplementation(async () => {
@@ -54,6 +53,7 @@ function setup() {
     isAccepting: jest.fn(() => true),
     onPaired: jest.fn(),
     onSaveFailed: jest.fn(),
+    onExchangeRejected: jest.fn(),
   };
   function request(headers: Record<string, string> = {}) {
     const input = Object.assign(new PassThrough(), {
@@ -108,6 +108,24 @@ it('counts malformed bodies and wrong codes uniformly and pauses', async () => {
     );
   }
   expect(attempt).toHaveBeenCalledTimes(10);
+});
+it('rejects a sign-out after compare without reporting a save failure', async () => {
+  const deps = setup();
+  deps.store.createDevice.mockImplementationOnce(async () => {
+    await deps.admission.revoke('manual');
+    throw new AdmissionClosedError();
+  });
+  const req = deps.request();
+  req.input.end(deps.body);
+  await req.done;
+  expect(req.status()).toBe(400);
+  expect(req.res.end).toHaveBeenCalledWith(
+    JSON.stringify({ reason: 'rejected' }),
+  );
+  expect(deps.manager.active).toBeNull();
+  expect(deps.onExchangeRejected).toHaveBeenCalledTimes(1);
+  expect(deps.onSaveFailed).not.toHaveBeenCalled();
+  expect(deps.onPaired).not.toHaveBeenCalled();
 });
 it('reports a failed save without returning a token or reviving the code', async () => {
   const deps = setup();

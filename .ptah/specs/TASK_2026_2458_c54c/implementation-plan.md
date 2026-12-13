@@ -2250,6 +2250,7 @@ them as mapped in section 10.
 
 ## 8. Forward constraints (P2-P4)
 
+- **P2** remote `always_allow`: map to `allow` or add rule creation to the remote ceiling; decide in P2.
 - **P2** replaces `REMOTE_HOST_ONLY_METHODS`, the admin prefix rule and the `codexAutoApprove`
   rule in `remote-rpc-gate.ts` with the fail-closed registry, keeps `checkRemoteRpc` (the one
   gate name, N-1) as the dispatch seam with its unknown-method-first order, moves `PermissionTransitionGuard.check` behind per-method permission evaluators

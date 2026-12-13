@@ -10,7 +10,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { atomicWrite, type AtomicWriter } from '../atomic-file';
-import { DeviceStore } from './device-store';
+import { AdmissionClosedError, DeviceStore } from './device-store';
 import { TOKENS } from '../remote-access.constants';
 let dir: string, now: number, admit: boolean, store: DeviceStore;
 const clock = { now: () => now };
@@ -181,7 +181,7 @@ it('refuses verification and issuance while a manual bump is in flight', async (
   const pending = control.revoke('manual');
   expect(store.verify(token, ctx)).toMatchObject({ reason: 'revoked' });
   expect(control.isCurrent(before)).toBe(false);
-  await expect(store.createDevice(input)).rejects.toThrow();
+  await expect(store.createDevice(input)).rejects.toThrow(AdmissionClosedError);
   expect(await pending).toBe('saved');
   expect(control.isCurrent(before)).toBe(false);
   expect(store.verify(token, ctx)).toMatchObject({ reason: 'revoked' });

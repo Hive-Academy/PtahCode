@@ -158,7 +158,6 @@ export class PairingStatus {
   ): RemoteAccessCreatePairingCodeResult {
     const authority = parseOrigin(url);
     if (!authority) return { ok: false, reason: 'not-running' };
-    if (this.manager.active) this.cancel('replaced');
     const kind = tailnet ? 'tailnet' : 'loopback';
     const code = this.manager.create(
       ttlSec,
@@ -176,9 +175,10 @@ export class PairingStatus {
   }
   callbacks(): Pick<
     HttpHostOptions,
-    'onPairingChanged' | 'onSaveFailed' | 'onPaired'
+    'onPairingChanged' | 'onExchangeRejected' | 'onSaveFailed' | 'onPaired'
   > {
     return {
+      onExchangeRejected: () => this.end('consumed'),
       onPairingChanged: () => {
         if (this.manager.paused)
           this.view.pause = { resumesAt: this.clock.now() + PAIRING.pauseMs };

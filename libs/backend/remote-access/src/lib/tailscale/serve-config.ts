@@ -332,11 +332,17 @@ function matches(
   host: string,
   port: number,
   localPort: number,
+  target: CanonicalTarget | null,
 ) {
   if (!record || record.dnsName !== host || record.tailnetPort !== port)
     return false;
   try {
-    return ownershipLocalPort(record) === localPort;
+    // verdict already requires HTTP on the listener port and a root path.
+    return (
+      ownershipLocalPort(record) === localPort &&
+      target !== null &&
+      target.host === parseTarget(record.target)?.host
+    );
   } catch {
     return false;
   }
@@ -362,7 +368,10 @@ function verdict(
   if (!onPort.length) return { kind: 'free' };
   if (!https.length || !proxies.length || https[0].source !== proxies[0].source)
     return { kind: 'unknown' };
-  if (proxies[0].source === 'config' && matches(record, host, port, localPort))
+  if (
+    proxies[0].source === 'config' &&
+    matches(record, host, port, localPort, proxies[0].target)
+  )
     return { kind: 'owned' };
   return { kind: 'manual', port };
 }

@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
 import {
+  CLI_LANE_BUILT_IN_PERMISSION_ORDER,
   CLI_LANE_DEFAULTS_SCHEMA,
+  DEFAULT_CODEX_SANDBOX_MODE,
   codexSandboxModeSchema,
   type CliType,
   type PermissionLevel,
@@ -37,13 +39,27 @@ export type PermissionFields = ReadonlyMap<
   PermissionLevel | undefined
 >;
 
+function effectiveLevel(fields: PermissionFields, key: PermissionFieldKey) {
+  // Removing a lane or just its permission restores the built-in choice.
+  return (
+    fields.get(key) ??
+    (key.startsWith('lane:')
+      ? CLI_LANE_BUILT_IN_PERMISSION_ORDER[0]
+      : undefined)
+  );
+}
+
 export function introducesYolo(
   before: PermissionFields,
   after: PermissionFields,
 ): PermissionFieldKey[] {
   const changes: PermissionFieldKey[] = [];
-  for (const [key, level] of after) {
-    if (level === 'yolo' && before.get(key) !== level) changes.push(key);
+  for (const key of new Set([...before.keys(), ...after.keys()])) {
+    if (
+      effectiveLevel(after, key) === 'yolo' &&
+      effectiveLevel(before, key) !== 'yolo'
+    )
+      changes.push(key);
   }
   return changes;
 }
@@ -116,7 +132,10 @@ export function toggleTransition(
 function laneFields(defaults: unknown, legacy: unknown): PermissionFields {
   // Persisted null is invalid even though desktop reads tolerate it as absent.
   if (defaults === null) throw new Error('Invalid lane defaults');
-  const rows = normalizeCliLaneDefaults(defaults, legacy);
+  const rows = normalizeCliLaneDefaults(
+    defaults,
+    legacy ?? DEFAULT_CODEX_SANDBOX_MODE,
+  );
   const fields = new Map<PermissionFieldKey, PermissionLevel | undefined>();
   for (const [cli, row] of Object.entries(rows))
     fields.set(`lane:${cli as CliType}`, row.permission);

@@ -1,7 +1,7 @@
 import { RemoteAccessSettingsStore } from '../store/remote-access-settings-store';
 import { DeviceStore } from '../store/device-store';
 import { HttpHost } from '../http/http-host';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
@@ -157,6 +157,32 @@ it('does no work while off and refuses root before detection or bind', async () 
   expect(service.getStatus().urls.loopback).toBeTruthy();
   await service.disable();
   expect(service.getStatus().urls.loopback).toBeNull();
+});
+it('preserves both enabled store files across root startup and admin requests', async () => {
+  const settings = new RemoteAccessSettingsStore(dir);
+  const devices = new DeviceStore(dir, options.platform.clock, () => true);
+  await settings.load();
+  await settings.update({ enabled: true });
+  await devices.load();
+  await devices.bumpEpoch('manual');
+  const snapshot = () =>
+    Promise.all(
+      [settings.path, devices.path].map(async (path) => ({
+        inode: (await stat(path)).ino,
+        content: await readFile(path, 'utf8'),
+      })),
+    );
+  const before = await snapshot();
+  options.platform.isRoot = () => true;
+  expect(await service.start()).toEqual({ ok: false, cause: { kind: 'root' } });
+  expect(await snapshot()).toEqual(before);
+  expect(await service.disable()).toMatchObject({ ok: false });
+  expect(
+    await service.signOutAllDevices({ resetUnreadableStore: true }),
+  ).toMatchObject({ ok: false });
+  expect(service.getStatus().blockedReason).toBe('root');
+  expect(await snapshot()).toEqual(before);
+  expect(detectCli).not.toHaveBeenCalled();
 });
 it('stops before detection on failed marker clear and repeats the saved bump before retry', async () => {
   const store = new RemoteAccessSettingsStore(dir);
@@ -418,6 +444,47 @@ it('suppresses rewritten Host without applying a mapping', async () => {
   expect(calls).not.toContain('serve-add');
   expect(await service.createPairingCode()).toMatchObject({ kind: 'loopback' });
 });
+it.each(['managed', 'manual'])(
+  'refreshes %s trust without rewriting unchanged settings',
+  async (mode) => {
+    if (mode === 'managed') cli = { path: '/fake', run };
+    await service.enable();
+    if (mode === 'manual') {
+      await service.setManualOrigin({ origin, exclusiveUse: true });
+      cli = { path: '/fake', run };
+      config = web(443, local());
+    }
+    const url = mode === 'managed' ? 'https://' + managed : origin;
+    expect(service.getStatus().urls.tailnet).toBe(url);
+    const update = jest.spyOn(RemoteAccessSettingsStore.prototype, 'update');
+    for (let i = 0; i < 4; i++) {
+      now += 60_000;
+      await service.checkExposure();
+      expect(service.getStatus().urls.tailnet).toBe(url);
+    }
+    expect(update).not.toHaveBeenCalled();
+  },
+);
+it.each([
+  { reason: 'check-unknown', next: null },
+  { reason: 'not-exclusive', next: {} },
+])(
+  'retires the active code before a $reason replacement check',
+  async ({ reason, next }) => {
+    cli = { path: '/fake', run };
+    await service.enable();
+    expect(await service.createPairingCode()).toMatchObject({ ok: true });
+    expect(service['manager'].active).not.toBeNull();
+    config = next;
+    const replacement = service.createPairingCode();
+    expect(service['manager'].active).toBeNull();
+    expect(await replacement).toEqual({ ok: false, reason });
+    expect(service.getStatus().pairing).toMatchObject({
+      state: 'canceled',
+      canceledBy: 'replaced',
+    });
+  },
+);
 it('rechecks before issuance and revokes when a managed mapping disappears', async () => {
   cli = { path: '/fake', run };
   await service.enable();

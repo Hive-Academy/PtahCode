@@ -1,3 +1,5 @@
+import { DEVICE_ID_PATTERN } from './store/device-tokens';
+
 export type ClientIdReference = (id: string) => string;
 const fields = new Set([
   'state',
@@ -41,6 +43,13 @@ export function createRemoteLog(
         if (key === 'clientId' || key === 'promptId') {
           if (typeof value === 'string')
             parts.push(key + '=' + clientIdReference(value));
+        } else if (
+          key === 'deviceId' &&
+          typeof value === 'string' &&
+          DEVICE_ID_PATTERN.test(value)
+        ) {
+          // A host-generated ID contains a code-shaped substring, but no secret.
+          parts.push(key + '=' + value);
         } else if (
           typeof value === 'string' ||
           typeof value === 'number' ||

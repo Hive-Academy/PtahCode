@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
 import { PAIRING } from '../remote-access.constants';
 import type { PairingCodeManager } from '../pairing/pairing-code-manager';
-import type { DeviceStore } from '../store/device-store';
+import { AdmissionClosedError, type DeviceStore } from '../store/device-store';
 import type { AdmissionControl } from '../service/admission-control';
 import type { Clock } from '../ports';
 import {
@@ -22,6 +22,7 @@ export interface PairingDeps {
   listenerInstanceId: string;
   isAccepting: (id: string) => boolean;
   onPairingChanged?: () => void;
+  onExchangeRejected?: () => void;
   onPaired: (label: string) => void;
   onSaveFailed: (path: string) => void;
 }
@@ -106,6 +107,10 @@ export async function pairingEndpoint(
   }
   const generation = admission.generation;
   const epochAtCompare = store.epoch;
+  const rejectExchange = () => {
+    if (manager.generation === attempt.generation) deps.onExchangeRejected?.();
+    return reply(400, 'rejected');
+  };
   let created;
   try {
     created = await store.createDevice({
@@ -114,7 +119,8 @@ export async function pairingEndpoint(
       listenerInstanceId: kind === 'loopback' ? listenerInstanceId : null,
       epochAtCompare,
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof AdmissionClosedError) return rejectExchange();
     reply(503, 'store-failed');
     deps.onSaveFailed(store.path);
     return;
@@ -130,7 +136,7 @@ export async function pairingEndpoint(
     void store
       .revokeDevice(record.deviceId)
       .catch(() => deps.onSaveFailed(store.path));
-    return reply(400, 'rejected');
+    return rejectExchange();
   }
   res.writeHead(200, securityHeaders('api'));
   res.end(

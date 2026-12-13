@@ -71,6 +71,12 @@ function deadline(r: DeviceRecordV1) {
   return Math.min(r.absoluteExpiresAt, r.lastSeenAt + TOKENS.idleLifetimeMs);
 }
 
+export class AdmissionClosedError extends Error {
+  constructor() {
+    super('Admission closed');
+  }
+}
+
 export class DeviceStore {
   readonly path: string;
   private readonly queue = new StoreQueue();
@@ -189,7 +195,7 @@ export class DeviceStore {
     return this.queue.run(async () => {
       this.assertReadable();
       if (input.epochAtCompare !== this.epoch || !this.canAdmit())
-        throw Error('Admission closed');
+        throw new AdmissionClosedError();
       const { token, deviceId, tokenHash } = mintDeviceToken();
       if (this.state.devices.some((d) => d.deviceId === deviceId))
         throw Error('Duplicate device');

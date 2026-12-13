@@ -51,7 +51,11 @@ function check(json: unknown, patch: Partial<ExposureInput> = {}) {
 
 it('requires an exact exclusive root and matching ownership record', () => {
   expect(check({}).configured.kind).toBe('free');
-  for (const Proxy of [target, target + '/', 'http://localhost:47811/']) {
+  expect(
+    check(web(tailnetPort, { Proxy: 'http://localhost:47811/' })).configured
+      .kind,
+  ).toBe('manual');
+  for (const Proxy of [target, target + '/']) {
     expect(check(web(tailnetPort, { Proxy }))).toMatchObject({
       decision: 'verified',
       configured: { kind: 'owned' },

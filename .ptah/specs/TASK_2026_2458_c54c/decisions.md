@@ -30,6 +30,8 @@
 | D27 | B4 also guards `config:model-set`, because it writes `autopilot.enabled` | B4 lane report |
 | D28 | Known interim failure: `apps/ptah-electron/src/di/rpc-surface.spec.ts` ("excludes nothing", "serves every method owned by the live manifest") fails until the Electron host profile registers `host.remoteAccess` (B6/B7). The B6/B7 briefs must make it pass. No push before then | `.ptah/tmp/p1-b8-jest.log`, B1 manifest entry |
 | D29 | `remote-access` was missing from the Nx `lint`/`test` plugin includes (`nx.json`); fixed in the B2 commit so CI runs them. Coordinator ran `nx reset` once, which cleared the shared Nx cache (no data loss, slower next runs) | `nx show project` before/after |
+| D30 | B10 reviews: UI review (codex) 12 findings, all fixed in ea09ea718a. Logic/security review (claude) 1 blocking (clearing a lane default resolves to yolo), 1 moderate, 5 minor: sent to a codex fix lane with the UI backend follow-up | `code-review-ui.md`, `code-review-logic-security.md` |
+| D31 | Remote `always_allow` answers keep desktop behavior in P1 (user decision "same as desktop"); P2 decides whether to map it to allow-once or add rule creation to the remote ceiling | logic review finding 7, R-P2-03 |
 | D10 | Stopped a resume lane that routed to sonnet/low and respawned it on opus: the plan route is opus/xhigh, and the revision is security-critical | Gate 0.1 routing table below |
 
 ## Gate 0.1 routing (routeId 00c45106-1252-4140-b1e6-133656de84c4)

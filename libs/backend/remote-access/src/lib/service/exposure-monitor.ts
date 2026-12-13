@@ -310,10 +310,13 @@ export class ExposureController {
       generation = this.ctx.admission.generation;
     }
     const verifiedAt = this.ctx.clock.now();
-    await this.ctx.settings.update({
-      lastVerifiedAuthority: { mode, authority: url, verifiedAt },
-      ...(mode === 'managed' && this.manual ? { manualOrigin: null } : {}),
-    });
+    const clearManual = mode === 'managed' && this.manual;
+    if (history?.mode !== mode || history.authority !== url || clearManual) {
+      await this.ctx.settings.update({
+        lastVerifiedAuthority: { mode, authority: url, verifiedAt },
+        ...(clearManual ? { manualOrigin: null } : {}),
+      });
+    }
     if (
       !this.bound ||
       this.ctx.funnelStop() ||

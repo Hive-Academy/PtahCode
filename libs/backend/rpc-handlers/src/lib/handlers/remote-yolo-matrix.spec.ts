@@ -229,18 +229,18 @@ const selections: Selection[] = [
     { model: 'new', autopilot: true },
     off,
   ],
-  ['4 legacy', agent, { codexSandboxMode: danger }, {}],
+  ['4 legacy', agent, { codexSandboxMode: danger }, { [legacy]: lower }],
   [
     '5 codex',
     agent,
     { cliLaneDefaults: { codex: { permission: 'yolo' } } },
-    {},
+    { [defaults]: { codex: { permission: 'auto-edit' } } },
   ],
   [
     '5 other CLI',
     agent,
     { cliLaneDefaults: { claude: { permission: 'yolo' } } },
-    {},
+    { [defaults]: { claude: { permission: 'ask' } } },
   ],
   [
     '6 mixed',
@@ -250,14 +250,14 @@ const selections: Selection[] = [
       cliLaneDefaults: { claude: { permission: 'yolo' } },
       codexReasoningEffort: 'high',
     },
-    { [legacy]: danger },
+    { [legacy]: danger, [defaults]: { claude: { permission: 'ask' } } },
   ],
-  ['7 legacy', setting, { key: legacy, value: danger }, {}],
+  ['7 legacy', setting, { key: legacy, value: danger }, { [legacy]: lower }],
   [
     '7 row',
     setting,
     { key: defaults, value: { codex: { permission: 'yolo' } } },
-    {},
+    { [legacy]: lower },
   ],
   [
     '7 deletion reveals legacy',
@@ -310,6 +310,49 @@ describe.each([desktop, remote])('$kind permission changes', (source) => {
     }
     if (method === toggle && !('sessionId' in params))
       expect(h.adapter.getActiveSessionIds).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    {
+      name: 'clearing a desktop-lowered Codex sandbox',
+      initial: { [legacy]: lower },
+      method: agent,
+      params: { cliLaneDefaults: { codex: null } },
+      rows: {},
+    },
+    {
+      name: 'clearing the Claude permission',
+      initial: { [defaults]: { claude: { permission: 'ask' } } },
+      method: agent,
+      params: { cliLaneDefaults: { claude: { permission: null } } },
+      rows: { claude: {} },
+    },
+    {
+      name: 'replacing the Claude defaults with an empty map',
+      initial: { [defaults]: { claude: { permission: 'ask' } } },
+      method: setting,
+      params: { key: defaults, value: {} },
+      rows: {},
+    },
+  ])('$name', async ({ initial, method, params, rows }) => {
+    const h = harness(initial);
+    const result = h.call(source, method, params);
+    if (source.kind === 'remote') {
+      await expect(result).rejects.toMatchObject({
+        errorCode: 'REMOTE_YOLO_FORBIDDEN',
+      });
+      h.unchanged();
+    } else {
+      await expect(result).resolves.toMatchObject({ success: true });
+      expect(h.data.get(defaults)).toEqual(rows);
+      expect(h.data.get(legacy)).toBeUndefined();
+    }
+  });
+  it('allows clearing an already effective yolo selection', async () => {
+    const h = harness({ [legacy]: danger });
+    await expect(
+      h.call(source, agent, { cliLaneDefaults: { codex: null } }),
+    ).resolves.toMatchObject({ success: true });
+    expect(h.data.get(legacy)).toBeUndefined();
   });
   it('4 accepts a lower legacy mode', async () => {
     const h = harness({ [legacy]: danger });

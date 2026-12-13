@@ -273,7 +273,7 @@ export class RemoteAccessService implements RemoteAccessShutdown {
     this.exposure.syncManual();
     this.changed();
     if (this.options.platform.isRoot())
-      return this.fail({ kind: 'root' }, saved.enabled);
+      return this.fail({ kind: 'root' }, false, false);
     if (classification === 'blocked')
       return this.fail(
         { kind: 'store-unreadable', path: this.devices.path },
@@ -517,11 +517,17 @@ export class RemoteAccessService implements RemoteAccessShutdown {
               : 'signout-not-saved',
         };
   }
+  private async refuseRootSignOut(): Promise<RemoteAccessSignOutResult> {
+    // The sign-out RPC reports persistence only. Publish the cause in status.
+    await this.fail({ kind: 'root' }, false, false);
+    return this.signOutResult(false);
+  }
   async signOutAllDevices({
     resetUnreadableStore = false,
   }: {
     resetUnreadableStore?: boolean;
   } = {}): Promise<RemoteAccessSignOutResult> {
+    if (this.options.platform.isRoot()) return this.refuseRootSignOut();
     if (!this.bound) await this.load();
     const reset = this.devices.health === 'unreadable';
     if (reset && !resetUnreadableStore) return this.signOutResult(false);
@@ -537,6 +543,7 @@ export class RemoteAccessService implements RemoteAccessShutdown {
     return this.signOutResult(saved);
   }
   disable(): Promise<RemoteAccessSignOutResult> {
+    if (this.options.platform.isRoot()) return this.refuseRootSignOut();
     this.lifecycle++;
     if (this.host && !this.bound && !this.view.enabled) this.stop();
     const bump =
@@ -626,6 +633,8 @@ export class RemoteAccessService implements RemoteAccessShutdown {
   createPairingCode({
     ttlSec,
   }: { ttlSec?: number } = {}): Promise<RemoteAccessCreatePairingCodeResult> {
+    // Retire the previous code synchronously, before queuing the exposure check.
+    if (this.manager.active) this.pairing.cancel('replaced');
     const generation = this.admission.generation;
     const codeGeneration = this.manager.generation;
     const pending = { ok: false, reason: 'revocation-pending' } as const;
