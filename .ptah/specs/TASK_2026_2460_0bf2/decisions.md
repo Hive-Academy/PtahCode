@@ -192,3 +192,31 @@ confirmed; `limitsHeadline` prints no badge in that case, so the figure stays un
 `densePrimary` no longer strips the pool name from the caption. The rail has the room for
 "used · Weekly · Opus" at 440 px and truncates it at 280 px, which is better than naming no window
 at all.
+
+### C11.11 — The disclosure names itself with the figure it prints
+
+The control's accessible name was the row label and the whole detail. A
+voice-control user could not name the control by the percentage printed on it, and
+a focused button never announced its own value. The name is now "94%, 5 hours".
+The detail is the control's description instead: `ptahTooltip` attaches it while
+the button has focus, and the disclosure prints it on activation.
+
+### C11.12 — The exhaustion fallback belongs to the card, not to a pool
+
+`pickFromPools` now returns the measured candidate and the exhausted candidate
+apart. `pickPrimaryRow` takes the measured row of the pool in use, then the
+measured row of any pool, and only then an exhausted row. Before, an exhausted
+window of the pool in use ended the search and turned the metric into a dash
+while another pool held a measured percentage.
+
+The caption of an exhausted fallback now names its pool whenever the card shows
+more pools, the same rule the measured caption follows. Two pools can both hold a
+Weekly window, so "At limit · Weekly" alone does not say which one.
+
+### C11.13 — The promoted spend keeps its pricing sentence
+
+`costTitle` explains why a figure is a lower bound: how many requests had no
+known price, or that cache writes are not priced. The body renders it in the
+`title` of each spend row it keeps, so promoting Today into the metric dropped
+Today's sentence. It is now a `today-cost` entry of the card details, beside the
+`today-tokens` entry.

@@ -123,3 +123,11 @@ the fixtures do not render differently (the trigger moves between two cells of t
 folded tooltip text, the metric scope on a card whose pools are all active, and a caption that the
 rail fixture already fills). The rail bar stays about 50 px wide, which confirms the
 `:not(.plan-limit-row--dense)` guard on the compact container rule.
+
+## Fourth capture round, after the third review round
+
+The renderer was rebuilt and the scenario captured again (511 passed, 22 skipped). All 60
+captures are again pixel-identical to the previous round. The three fixes of that round change an
+accessible name, the text of a details entry, and the choice of the metric row on a card whose
+pool in use is exhausted with no reading. No harness fixture renders that last case, so the
+captures cannot differ.
