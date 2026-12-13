@@ -148,14 +148,22 @@ rather than describing this as a fix for an observed bug:
 | D8 | Traced the rekey-race pairing mechanism to `tabId`-scoped lifecycle lookup and per-child fresh ids before calling it reachable or not; found no live path — reported as latent hardening, not a root cause, per the parent's explicit review | `sdk-agent-adapter.ts:2110-2123`, `session-spawner.service.ts:727` |
 | D9 | Visual review (parent) found two defects in the first screenshot pass: the attach-menu trigger read as "new session" (generic "+") and the close-session control floated unlabeled mid-dock. Fixed by adding optional `triggerIcon`/`triggerLabel`/`triggerTitle` inputs to `ComposerAttachMenuComponent` (default unchanged for the main chat composer) and overriding them in the Command Center dock only (`Paperclip`, "Add attachments"); moved the close-session control into `.dock-corner-end` as the last item after a divider, and rewrote it to anchor its confirmation in a `NativePopoverComponent` (`placement="bottom-end"`) instead of swapping in-flow, with its accessible name/tooltip changed to "Close session" | `composer-attach-menu.component.ts`, `command-dock.component.ts`, `command-close-session-control.component.ts` |
 
-## Visual-defect fix round (this round)
+## Visual-defect fix round (this round) — complete
 
 Both defects fixed; all affected unit specs, scoped lint/typecheck for `command-center`/`chat`,
-and `typecheck-templates` for `ptah-extension-webview` pass. Screenshots are being re-captured
-(build + e2e harness, same 6 files in `.ptah/specs/TASK_2026_2461_5bca/screenshots/`, overwritten
-in place) via a background fork; not yet reviewed at the time of this note. Did not touch, and
-will not touch, the `Abdallah-khalil/pr-assets-pr1799-cc-visual` repository or the PR comment
-referencing it — left for the user/parent to resolve.
+and `typecheck-templates` for `ptah-extension-webview` pass. A re-capture surfaced a third,
+self-introduced defect: the close-session popover, anchored at the dock's top-right corner, laid
+out its message, detail text and two buttons on one unwrapped line wider than the 1280 px
+viewport, clipping both edges ("lose this..." / "...sessio[n]"). Fixed by capping the popover
+panel at `w-72` so `PtahInlineConfirmComponent`'s own `flex-wrap` lays it out as a compact
+card, and by capturing that screenshot from the whole page rather than the dock locator (the
+panel is a CDK overlay portaled outside the dock's own DOM subtree). Re-built and re-captured all
+6 screenshots (both themes); personally reviewed all 6 — paperclip icon, toolbar order and
+accessible names, and the wrapped confirmation card all look correct, no overlap with the orb or
+composer. Committed in two steps (`da29a2b9f4` the two UI fixes, `951d9537f2` the popover wrap +
+capture fix) and pushed. Did not touch, and will not touch, the
+`Abdallah-khalil/pr-assets-pr1799-cc-visual` repository or the PR comment referencing it — left
+for the user/parent to resolve.
 
 ## Plan
 
