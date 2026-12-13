@@ -259,9 +259,9 @@ export class PlanLimitOwnerDiscoveryService {
     /** The default Codex home's sign-in kind; absent: no plan read. */
     @inject(AUTH_PROVIDERS_TOKENS.SDK_CODEX_AUTH, { isOptional: true })
     private readonly codexAuth?: Pick<ICodexAuthService, 'getBillingMode'>,
-    // Electron registers LANE_ROUTING_TOKENS.DECISION_MODEL_CONFIG under
-    // this symbol. Importing lane-routing here would close a runtime cycle.
-    @inject(Symbol.for('LaneRoutingDecisionModelConfig'), { isOptional: true })
+    @inject(CLI_AGENT_RUNTIME_TOKENS.LANE_ROUTING_DECISION_MODEL_CONFIG, {
+      isOptional: true,
+    })
     private readonly decisionModel?: DiscoveryDecisionModel,
   ) {}
 
