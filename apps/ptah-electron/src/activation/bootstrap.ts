@@ -80,7 +80,7 @@ import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
 import type { IHostAttentionIngress } from '@ptah-extension/platform-core';
 import { MESSAGE_TYPES } from '@ptah-extension/shared';
 import { ElectronBootReadinessProvider } from '../services/platform/electron-boot-readiness';
-import { wireRemoteAccess } from '../remote-access/remote-access-composition';
+import { wireRemoteAccess } from '../remote-access/register-remote-access';
 import type { BootCoordinator } from './boot-coordinator';
 import { bootStep } from './boot-trace';
 import {

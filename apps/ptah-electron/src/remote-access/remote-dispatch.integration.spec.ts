@@ -20,7 +20,7 @@ import { ElectronRemoteGateway } from './electron-remote-gateway';
 import {
   registerRemoteAccess,
   wireRemoteAccess,
-} from './remote-access-composition';
+} from './register-remote-access';
 
 const listeners = new Map<string, (...args: unknown[]) => unknown>();
 jest.mock('electron', () => ({

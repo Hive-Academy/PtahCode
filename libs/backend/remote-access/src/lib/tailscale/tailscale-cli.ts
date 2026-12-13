@@ -95,21 +95,31 @@ type Execute = (
 ) => Promise<CliResult>;
 const execute: Execute = (file, args, options) =>
   new Promise((resolve) => {
-    execFile(file, args, options, (error, stdout, stderr) => {
-      if (!error) return resolve({ exitCode: 0, stdout, stderr });
-      if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
-        return resolve({
-          exitCode: null,
-          stdout: '',
-          stderr: '',
-          failure: 'overflow',
-        });
-      if (error.killed)
-        return resolve({ exitCode: null, stdout, stderr, failure: 'timeout' });
-      if (typeof error.code === 'number')
-        return resolve({ exitCode: error.code, stdout, stderr });
-      resolve({ exitCode: null, stdout: '', stderr: '', failure: 'exec' });
-    });
+    execFile(
+      file,
+      args,
+      { ...options, windowsHide: true },
+      (error, stdout, stderr) => {
+        if (!error) return resolve({ exitCode: 0, stdout, stderr });
+        if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
+          return resolve({
+            exitCode: null,
+            stdout: '',
+            stderr: '',
+            failure: 'overflow',
+          });
+        if (error.killed)
+          return resolve({
+            exitCode: null,
+            stdout,
+            stderr,
+            failure: 'timeout',
+          });
+        if (typeof error.code === 'number')
+          return resolve({ exitCode: error.code, stdout, stderr });
+        resolve({ exitCode: null, stdout: '', stderr: '', failure: 'exec' });
+      },
+    );
   });
 
 function locations(platform: NodeJS.Platform, programFiles: string): string[] {

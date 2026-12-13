@@ -99,7 +99,7 @@ import {
   SshTunnelKeyProvisioner,
   type MachinesBroadcaster,
 } from '@ptah-extension/remote-machines';
-import { registerRemoteAccess } from '../remote-access/remote-access-composition';
+import { registerRemoteAccess } from '../remote-access/register-remote-access';
 
 /**
  * Phase 4: Register all RPC handler classes with the container.
