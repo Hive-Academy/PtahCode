@@ -152,7 +152,11 @@ export function findHomePathHits(text) {
       pattern.lastIndex = 0;
       for (const match of lines[i].matchAll(pattern)) {
         if (isAllowedSegment(match[1]) || seen.has(match[1])) continue;
-        if (ROUTE_PARAMS.has(pattern) && ROUTE_PARAM.test(match[1])) continue;
+        if (
+          ROUTE_PARAMS.has(pattern) &&
+          ROUTE_PARAM.test(match[1].replace(/[?#].*$/, ''))
+        )
+          continue;
         seen.add(match[1]);
         hits.push({ line: i + 1, segment: match[1] });
       }
