@@ -1,6 +1,6 @@
 ---
 id: TASK_2026_2461_5bca
-status: in_progress
+status: in_review
 type: FEATURE
 title: Fix Command Center session list filter; add close and attachments
 depends_on: []
