@@ -748,6 +748,46 @@ describe('pickPrimaryRow / buildLimitPrimary', () => {
     expect(result.find((pool) => pool.active)?.heading).toBe('Claude and GPT models');
     expect(pickPrimaryRow(result)?.percent).toBe(36);
     expect(buildLimitPrimary(result)?.value).toBe('36%');
+    // The figure comes from Gemini and the badge from the pool in use, so the
+    // badge has to name its pool: "36% used · Weekly · Gemini" beside a bare
+    // "At limit" leaves the reader with no way to tell which pool is out.
+    expect(buildLimitPrimary(result)?.caption).toBe('used · Weekly · Gemini');
+    expect(limitsHeadline(result)).toEqual({
+      id: 'at-limit',
+      text: 'Claude and GPT at limit',
+      tone: 'err',
+      icon: 'octagon-alert',
+      title: 'The Claude and GPT pool reached its limit; other pools are still available.',
+    });
+  });
+
+  it('leaves the pool out when every pool holds the same state', () => {
+    const atLimit = (group: string): PlanLimitWindow => ({
+      ...agyPrimaryWindow(group, 'weekly', 100),
+      exhaustion: { observedAt: NOW - MIN, source: 'stream-event', resetsAt: NOW + HOUR },
+    });
+    const result = pools(
+      [atLimit('Claude and GPT models'), atLimit('Gemini Models')],
+      { providerId: 'antigravity', activePoolKey: 'antigravity/claude-gpt' },
+    );
+    expect(limitsHeadline(result)?.text).toBe('At limit');
+  });
+
+  it('names the pool in use when another pool has no reading', () => {
+    const result = pools(
+      [
+        {
+          ...agyPrimaryWindow('Claude and GPT models', 'weekly', 100),
+          exhaustion: { observedAt: NOW - MIN, source: 'stream-event', resetsAt: NOW + HOUR },
+        },
+      ],
+      { providerId: 'antigravity', activePoolKey: 'antigravity/claude-gpt' },
+    );
+    expect(result.find((pool) => pool.heading === 'Gemini Models')?.missing).toBe(true);
+    expect(limitsHeadline(result)?.text).toBe('Claude and GPT at limit');
+    expect(limitsHeadline(result)?.title).toBe(
+      'The Claude and GPT pool reached its limit; other pools have no reading.',
+    );
   });
 
   it('names the pool of an exhausted window when nothing is measured', () => {

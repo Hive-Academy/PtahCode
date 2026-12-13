@@ -862,7 +862,23 @@ export function buildLimitPools(input: BuildLimitPoolsInput): readonly LimitPool
 export function limitsHeadline(pools: readonly LimitPoolVm[]): LimitBadgeVm | null {
   const active = pools.filter((pool) => pool.active);
   if (active.length > 0) {
-    return stateBadge(poolWorst(active.flatMap((pool) => pool.rows)));
+    const worst = poolWorst(active.flatMap((pool) => pool.rows));
+    // The badge reports the pool in use, and the metric beside it can come
+    // from another pool: a card can read "36% used · Weekly · Gemini" while
+    // the pool in use is out of quota. A bare "At limit" then names no pool
+    // at all, so the badge takes the name of the pool it describes. The name
+    // is dropped when every other pool holds the same state, because the
+    // provider as a whole is in it then; that is the rule the pooled branch
+    // below follows.
+    const others = pools.filter((pool) => !pool.active && pool.heading !== null);
+    const name = active.length === 1 ? (active[0].shortLabel ?? undefined) : undefined;
+    if (others.length === 0 || name === undefined || worst === 'aged') {
+      return stateBadge(worst);
+    }
+    const othersUnread = others.some((pool) => pool.missing);
+    const allSame =
+      !othersUnread && others.every((pool) => poolWorst(pool.rows) === worst);
+    return allSame ? stateBadge(worst) : stateBadge(worst, name, othersUnread);
   }
   // Every configured pool counts, read or not: an unread pool is never
   // assumed to share (or escape) another pool's limit.
