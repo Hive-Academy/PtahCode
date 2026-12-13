@@ -84,11 +84,18 @@ export class CommandCenterSessionCoordinator {
     this.statusContextProvider = provider;
   }
 
-  /** The page's attachment tray, consulted by `send` on every real turn. */
+  /**
+   * The page's attachment tray, consulted by `send` on every real turn.
+   * Returns a release callback the page must call on destroy; the release
+   * only clears the registration if a newer page has not since replaced it.
+   */
   public setAttachmentsProvider(
     provider: (() => CommandCenterAttachmentsSnapshot) | null,
-  ): void {
+  ): () => void {
     this.attachmentsProvider = provider;
+    return () => {
+      if (this.attachmentsProvider === provider) this.attachmentsProvider = null;
+    };
   }
 
   /** Enter the page without selecting a session. */

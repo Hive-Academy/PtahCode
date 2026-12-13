@@ -650,7 +650,7 @@ export class CommandCenterPageComponent {
   }
 
   public constructor() {
-    this.page.coordinator.setAttachmentsProvider(
+    const releaseAttachmentsProvider = this.page.coordinator.setAttachmentsProvider(
       () =>
         this.dock()?.attachmentsSnapshot() ?? {
           options: {},
@@ -680,6 +680,7 @@ export class CommandCenterPageComponent {
       });
     });
     this.destroyRef.onDestroy(() => {
+      releaseAttachmentsProvider?.();
       this.bandObserver?.disconnect();
       this.overlay()?.closeCard();
       this.abandonKeyHold();
