@@ -160,11 +160,15 @@ test.describe('plan limits > session inspector', () => {
         await expect(cloud).toContainText('40%');
         const grok = providerRows.locator('[data-provider-id^="provider:owner:grok#"]');
         const usage = grok.getByTestId('plan-limit-usage-only');
-        // No run of this chat binds the owner, so its local totals stay hidden.
-        await expect(usage).toHaveText('Usage only');
-        await expect(usage).toHaveAttribute(
-          'title', 'Grok does not report plan limits. Showing usage from this machine.',
+        // No run of this chat binds the owner, so its local totals stay hidden:
+        // the reason promises no machine usage and the body carries no figure.
+        // The redesigned body (§1.2) leads with the reason; a leak of the
+        // owner-keyed local reading would add "Showing usage from this
+        // machine." and a usage value row here.
+        await expect(usage.getByTestId('plan-limit-usage-reason')).toHaveText(
+          'Grok does not report plan limits.',
         );
+        await expect(usage.getByTestId('plan-limit-usage-value')).toHaveCount(0);
         await expect(grok.getByTestId('plan-limit-row')).toHaveCount(0);
         // The restored cards, including the two that this task brings back.
         await fitViewportHeight(page, limits, width);
