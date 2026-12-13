@@ -70,6 +70,20 @@ describe('Electron Codex usage references', () => {
       await rm(home, { recursive: true, force: true });
     }
   });
+
+  it('fails closed when the home is not a known usage root', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codex-usage-'));
+    try {
+      const child = container.createChildContainer();
+      const resolve = jest.fn();
+      child.registerInstance(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_REGISTRY, { distinctUsageRoots: () => [] });
+      child.registerInstance<Pick<CodexUsageRefResolver, 'resolve'>>(CodexUsageRefResolver, { resolve });
+      await expect(resolveElectronCodexUsageRef(child, { warn: jest.fn() }, home)).rejects.toThrow('not a known usage root');
+      expect(resolve).not.toHaveBeenCalled();
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('Electron Codex background admission', () => {

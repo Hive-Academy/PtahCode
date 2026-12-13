@@ -845,7 +845,10 @@ export async function resolveElectronCodexUsageRef(
   home: string,
 ): Promise<string | undefined> {
   const canonicalHome = realpathSync.native(home);
-  return codexUsageRoots(container, logger).find(root => root.canonicalPath === canonicalHome)?.resolveRef();
+  const root = codexUsageRoots(container, logger).find(entry => entry.canonicalPath === canonicalHome);
+  // Fail closed: a turn written without its account would stay in the legacy scope.
+  if (!root) throw new Error('Codex home is not a known usage root');
+  return root.resolveRef();
 }
 
 /** Resolve lazily so every consumer uses the host's shared transition queue. */
