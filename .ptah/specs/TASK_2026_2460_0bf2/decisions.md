@@ -102,3 +102,65 @@ Batch 1 runs two file-disjoint lanes in parallel.
 | 1B | chat-ui type-scale sweep: `stats-tile.styles.ts`, `lane-usage-tile`, `lane-subtotal-tile`, `lane-detail.ts`, `plan-limit-tile.component.ts` | none |
 | 2 | `plan-limit-card/pool/row/badge`, dashboard panel and view model, chat-ui adapters, fallback retirement (C2) | 1A |
 | 3 | harness fixtures and scenario, contrast spec, forbidden-class guard, capture, visual review | 2 |
+
+## C11 — Second design pass: one line per window row
+
+The user reviewed the first Analytics capture and asked for a second pass in the same pull
+request. The card was consistent but still too dense. These decisions carry out the five points
+of that review; everything in the approved spec that they do not contradict stays.
+
+### C11.1 — The row is one line of four fixed columns
+
+`label | bar | percent | status`. Column 1, 3 and 4 are fixed widths, so the bars and the numbers
+of sibling cards keep one scan column. The status column carries a short reset, "resets in 3h" on
+a card and "3h" at the rail, from the new `resetSpan` field. One unit only, never "3h 0m".
+
+Everything the line drops goes into the new `LimitRowVm.detail`: the amount, the share left, the
+pace, the projected limit, the exact reset instant, the observation age and the words of the
+badges the row no longer prints. The status control shows that string as a tooltip, reveals it in
+the Details line under the row, and names it as its `aria-label`. The meter keeps the whole
+sentence in its accessible name, as before. No fact is lost.
+
+### C11.2 — One row badge, "At limit"
+
+Near limit reads from the bar tone and the percent beside it. The "No reading", "Reset passed",
+"Stale" and deviating-source badges leave the row and keep their words in `detail`. The user named
+three badges to remove; "Stale" and the source badge go with them, because the point of the change
+is that a row carries one mark at most, not three.
+
+### C11.3 — Windows with no bar fold into one line
+
+`buildLimitPools` now returns `readableRows` and an `unreadable` summary beside the full `rows`
+list. A row with no percent draws no bar, no dash and no sentence of its own; the pool states "2
+windows with no reading" and names each window in the tooltip of that line. A disabled window
+counts in a second clause, "1 not applied right now", because folding it under "no reading" would
+be false.
+
+`rows` keeps every window, so `pickPrimaryRow`, `poolWorst` and `limitsHeadline` still see the
+whole set.
+
+### C11.4 — The bar grows to 8 px, the rhythm stays on one token
+
+The comfortable meter moves from `size="sm"` (6 px) to `size="md"` (8 px); the rail keeps 6 px, so
+the dense card stays the more compact of the two.
+
+The gaps stay at `--ptah-space-3` on a card and `--ptah-space-2` at the rail. One token still
+covers card, body, pool and row-to-row spacing, which is what keeps every row of every card on one
+pitch. The rhythm improves because the rows are one line: the pitch was a 48 px row with a 12 px
+gap, and it is now a 24 px row with the same gap, so the share of white space per row doubles. A
+larger row gap alone would have broken the single-token rule for a smaller gain.
+
+### C11.5 — The API-key card states today's spend once
+
+`apiKeyUsageOnly` promotes the "Today" period into the metric and lists only the longer periods as
+spend rows, the same promotion rule the local-usage cards already use. The `≥` lower-bound marker
+is no longer baked into the metric string: `PlanLimitPrimaryVm.lowerBound` carries it, and the
+metric renders the glyph `aria-hidden` beside an `sr-only` "at least", as the spend rows do. The
+sentence that explains the marker stays on the card whenever any period carries one, including the
+promoted one.
+
+### C11.6 — The sparkline moves into the Details disclosure
+
+A one-line row has no slot for a chart. The history still renders, inside the disclosure, with the
+same three-point minimum. Hiding it behind one click is better than dropping it or letting it set
+the row height.

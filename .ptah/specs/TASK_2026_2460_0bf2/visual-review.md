@@ -58,3 +58,59 @@ The block-shadow containers of PR #1789 are untouched and now wrap the single ca
 
 Both themes were reviewed. The light capture keeps the warn and error bars distinct, and every
 measured bar pair in light clears 3:1.
+
+---
+
+# Second pass — review of the rebuilt captures
+
+Captures: `screenshots/after/` (60 PNGs, 3 widths × 2 themes × 10 scenarios), taken from the
+rebuilt renderer by the `plan-limits` harness scenario. The harness run passed, 511 passed and
+22 skipped, the same counts as before the change.
+
+## The five points of the user's review
+
+| # | Point | Verdict | Evidence |
+|---|---|---|---|
+| 1 | One line per row: label, bar, percent, short reset | met | `dashboard-card-owners-anubis-440`: every row is one line; the status column reads "resets in 3h". The pace, the share left and the exact instant are in the row tooltip, the Details line and the meter's accessible name. |
+| 2 | Only "At limit" as a row badge; fold the unread windows | met | The same card shows one "At limit" badge per at-limit row and one muted line, "2 windows with no reading", whose tooltip names both windows. |
+| 3 | More vertical rhythm, thicker bars, aligned columns | met | The bar is 8 px on a card (6 px at the rail). The percent and status columns are fixed, so they line up across sibling cards. |
+| 4 | The API-key card must not state today's spend twice | met | "Today" is promoted into the metric; the body lists "7 days" and "30 days" only. |
+| 5 | The rail follows the same rules, more compact | met | `session-limits-all-tiles-anubis-280`: the same four columns, a 3.5rem label, a short "3h" status and an icon-only "At limit" badge. |
+
+## Measured
+
+Analytics panel, `dashboard-card-owners-anubis-440`, identical data before and after:
+
+| Measure | Before | After | Change |
+|---|---|---|---|
+| Panel height | 1358 px | 1186 px | −172 px (−12.7%) |
+| Three-window Claude card | 499 px | 307 px | −192 px (−38.5%) |
+| Two-window Codex card | 249 px | 213 px | −36 px (−14.5%) |
+| Row bar height | 6 px | 8 px | +2 px |
+
+The one-window card grows by 12 px: it has fewer rows to save on, and it carries the metric zone
+and the footer rule the first pass introduced.
+
+## Width behaviour
+
+Four fixed columns need a card wide enough for them. The card is the inline-size container, so
+the row reads the card's own content width:
+
+| Card content width | Column set | Status text | Bar track |
+|---|---|---|---|
+| over 20rem (Analytics at 440 px) | 6rem / 1fr / 3rem / 5.25rem | "resets in 3h" | about 90 px |
+| 20rem or less (Analytics at 360 px) | 4.5rem / 1fr / 2.75rem / 4rem | "3h" | about 56 px |
+| dense (rail at 280 px) | 3.5rem / 1fr / 2.5rem / 2.75rem | "3h" | about 50 px |
+
+Without the compact set the wide columns leave a 10 px bar at 360 px, which the first rebuild
+showed. The word "resets" is the only text the compact set drops, and the tooltip, the Details
+line and the accessible name keep it.
+
+## Not changed, and why
+
+- The gap tokens stay at `--ptah-space-3` on a card and `--ptah-space-2` at the rail. One token
+  still covers every gap of the card, which is what keeps the rows of sibling cards on one pitch.
+  The white space per row doubles because the row is half as tall, not because the gap grew.
+- The `success` fill against the dark meter track stays at 2.85:1, below SC 1.4.11. It is
+  unchanged from `main` and global to every meter in the product; the follow-up recorded in the
+  contrast measurements still stands.

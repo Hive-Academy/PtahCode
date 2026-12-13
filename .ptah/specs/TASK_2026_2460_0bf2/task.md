@@ -1,12 +1,14 @@
 ---
 id: TASK_2026_2460_0bf2
-status: backlog
+status: in_review
 type: REFACTORING
 title: Redesign provider plan-limit cards for visual elegance
 depends_on: []
-created: "2026-12-13T14:22:54.549Z"
-updated: "2026-12-13T14:22:54.549Z"
-description: "Unify the plan-limit card anatomy, type scale, spacing and progress bars across the Analytics page and the chat inspector rail."
+created: '2026-12-13T14:22:54.549Z'
+updated: '2026-12-13T15:20:07.882Z'
+description: >-
+  Unify the plan-limit card anatomy, type scale, spacing and progress bars
+  across the Analytics page and the chat inspector rail.
 estimate: L
 labels:
   - ui
