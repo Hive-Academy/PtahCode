@@ -1,3 +1,10 @@
+import 'reflect-metadata';
+
+// The RPC barrel loads VS Code and an import.meta-based AST loader outside this test.
+jest.mock('vscode', () => jest.requireActual('../../../../../../__mocks__/vscode'));
+jest.mock('../../../../workspace-intelligence/src/ast/wasm-bundle-dir', () => ({}));
+
+import { PERMISSION_BEARING_METHODS } from '@ptah-extension/rpc-handlers';
 import {
   REMOTE_ACCESS_RPC_METHOD_NAMES,
   REMOTE_ACCESS_RPC_PREFIX,
@@ -10,6 +17,12 @@ import {
   remotePolicyOf,
 } from './remote-capability-registry';
 import { agentSetConfigRule, permissionResponseRule } from './remote-param-rules';
+import {
+  redactApiKeyStatus,
+  redactAuthStatus,
+  redactGitRemotes,
+  redactQueuedList,
+} from './remote-redactions';
 
 describe('remote capability registry', () => {
   it('contains exactly the shared RPC catalog and is frozen', () => {
@@ -52,11 +65,34 @@ describe('remote capability registry', () => {
     }
   });
 
-  it('keeps the existing policies until response redactions are installed', () => {
-    expect(remotePolicyOf('auth:getAuthStatus')).toEqual({ policy: 'host-only' });
-    expect(remotePolicyOf('auth:getApiKeyStatus')).toEqual({ policy: 'host-only' });
-    expect(remotePolicyOf('git:remotes')).toEqual({ policy: 'shared' });
-    expect(remotePolicyOf('chat:queued-list')).toEqual({ policy: 'shared' });
+  it.each([
+    ['auth:getAuthStatus', redactAuthStatus],
+    ['auth:getApiKeyStatus', redactApiKeyStatus],
+    ['chat:queued-list', redactQueuedList],
+    ['git:remotes', redactGitRemotes],
+  ] as const)('redacts remote responses for %s', (method, redact) => {
+    expect(remotePolicyOf(method)).toEqual({
+      policy: 'remote-fallback',
+      via: 'redacted',
+      redact,
+    });
+  });
+
+  it('keeps all but three permission-bearing methods host-only', () => {
+    const reachable = RPC_METHOD_NAMES.filter((method) => {
+      const row = remotePolicyOf(method);
+      return row.policy === 'shared' ||
+        (row.policy === 'remote-fallback' && row.via === 'redacted');
+    });
+    const permitted = PERMISSION_BEARING_METHODS.filter((method) => reachable.includes(method));
+    expect(permitted.sort()).toEqual(
+      ['agent:setConfig', 'config:autopilot-toggle', 'config:model-set'].sort(),
+    );
+    for (const method of PERMISSION_BEARING_METHODS) {
+      if (!reachable.includes(method)) {
+        expect(remotePolicyOf(method)).toEqual({ policy: 'host-only' });
+      }
+    }
   });
 
   it('attaches the parameter rules to their shared methods', () => {

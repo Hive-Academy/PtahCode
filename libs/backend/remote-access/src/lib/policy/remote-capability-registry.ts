@@ -4,6 +4,12 @@ import {
   permissionResponseRule,
   type RemoteParamRule,
 } from './remote-param-rules';
+import {
+  redactApiKeyStatus,
+  redactAuthStatus,
+  redactGitRemotes,
+  redactQueuedList,
+} from './remote-redactions';
 
 export const REMOTE_PERMISSION_CEILING = 'auto-edit' as const satisfies PermissionLevel;
 
@@ -34,6 +40,10 @@ const DESKTOP_ADMIN = Object.freeze({ policy: 'desktop-admin' } as const);
 
 function browser(fallback: BrowserFallback) {
   return Object.freeze({ policy: 'remote-fallback', via: 'browser', fallback } as const);
+}
+
+function redacted(redact: RemoteRedaction) {
+  return Object.freeze({ policy: 'remote-fallback', via: 'redacted', redact } as const);
 }
 
 export const REMOTE_METHOD_POLICIES = Object.freeze({
@@ -73,13 +83,12 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'llm:setProviderBaseUrl': HOST_ONLY,
 
   /**
-   * Credentials and accounts: key writes and deletes, key hints (the last four
-   * characters of a stored key, returned by `auth:getAuthStatus` and
-   * `auth:getApiKeyStatus`), account sign-in state, bot tokens and OAuth links,
-   * auth routing overrides, and MCP server configs that can carry secrets.
+   * Remote clients can read auth and API key status with key hints removed.
+   * Key changes, account management, bot tokens, OAuth links, auth routing
+   * overrides and MCP server configs that can carry secrets stay host-only.
    */
-  'auth:getAuthStatus': HOST_ONLY,
-  'auth:getApiKeyStatus': HOST_ONLY,
+  'auth:getAuthStatus': redacted(redactAuthStatus),
+  'auth:getApiKeyStatus': redacted(redactApiKeyStatus),
   'auth:saveSettings': HOST_ONLY,
   'auth:setApiKey': HOST_ONLY,
   'auth:setDirectAnthropicApiKey': HOST_ONLY,
@@ -295,7 +304,7 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'chat:dismiss-resumable-subagents': SHARED,
   'chat:history-page': SHARED,
   'chat:pending-questions': SHARED,
-  'chat:queued-list': SHARED,
+  'chat:queued-list': redacted(redactQueuedList),
   'chat:queued-steer': SHARED,
   'chat:queued-withdraw': SHARED,
   'chat:resume': SHARED,
@@ -363,7 +372,7 @@ export const REMOTE_METHOD_POLICIES = Object.freeze({
   'git:lastCommit': SHARED,
   'git:log': SHARED,
   'git:prStatus': SHARED,
-  'git:remotes': SHARED,
+  'git:remotes': redacted(redactGitRemotes),
   'git:reviewChanges': SHARED,
   'git:reviewFile': SHARED,
   'git:showFile': SHARED,

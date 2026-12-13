@@ -4,6 +4,12 @@ import {
   type RpcMethodName,
 } from '@ptah-extension/shared';
 import * as registry from './remote-capability-registry';
+import {
+  redactApiKeyStatus,
+  redactAuthStatus,
+  redactGitRemotes,
+  redactQueuedList,
+} from './remote-redactions';
 import { checkRemoteRpc, isSafeRemoteId } from './remote-rpc-gate';
 
 afterEach(() => {
@@ -126,8 +132,6 @@ it.each([
   'auth:clearWorkspaceOverride',
   'auth:codexLoginCancel',
   'auth:deleteStoredKey',
-  'auth:getApiKeyStatus',
-  'auth:getAuthStatus',
   'auth:saveSettings',
   'auth:setApiKey',
   'auth:setCodexActiveAccountConsent',
@@ -204,7 +208,7 @@ it.each([
   expect(checkRemoteRpc(method, {})).toEqual(hostOnly(method));
 });
 
-it('classifies every catalog method once and preserves the P1 split', () => {
+it('classifies every catalog method once and preserves the expected totals', () => {
   const counts = { allowed: 0, HOST_ONLY: 0, REMOTE_FORBIDDEN: 0 };
   for (const method of RPC_METHOD_NAMES) {
     const params = method === 'agent:permissionResponse' ? { requestId: 'a' } : {};
@@ -214,8 +218,8 @@ it('classifies every catalog method once and preserves the P1 split', () => {
     counts[verdict.allow ? 'allowed' : verdict.errorCode]++;
   }
   expect(counts).toEqual({
-    allowed: 379,
-    HOST_ONLY: 157,
+    allowed: 381,
+    HOST_ONLY: 155,
     REMOTE_FORBIDDEN: REMOTE_ACCESS_RPC_METHOD_NAMES.length,
   });
 });
@@ -270,13 +274,16 @@ it.each(['config:model-set', 'config:autopilot-toggle', 'session:rename'])(
   'keeps %s remote-callable',
   (method) => expect(checkRemoteRpc(method, {})).toMatchObject({ allow: true }),
 );
-it('regression: auth status reads carry key hints and are host-only', () => {
-  for (const method of ['auth:getAuthStatus', 'auth:getApiKeyStatus'])
-    expect(checkRemoteRpc(method, {})).toMatchObject({
-      allow: false,
-      errorCode: 'HOST_ONLY',
-    });
+
+it.each([
+  ['auth:getAuthStatus', {}, redactAuthStatus],
+  ['auth:getApiKeyStatus', {}, redactApiKeyStatus],
+  ['chat:queued-list', { sessionId: 'session-1', tabId: 'tab-1' }, redactQueuedList],
+  ['git:remotes', { workspaceRoot: '/workspace' }, redactGitRemotes],
+] as const)('returns the registered redaction for %s', (method, params, redact) => {
+  expect(checkRemoteRpc(method, params)).toEqual({ allow: true, method, params, redact });
 });
+
 it('refuses settings:set for any key, including the auto-approval key', () => {
   for (const params of [
     { key: 'agentOrchestration.codexAutoApprove', value: false },
