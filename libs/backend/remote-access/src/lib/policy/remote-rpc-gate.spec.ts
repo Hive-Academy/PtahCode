@@ -245,21 +245,59 @@ it('refuses settings:set for any key, including the auto-approval key', () => {
       errorCode: 'HOST_ONLY',
     });
 });
-it.each([
-  'codexAutoApprove',
-  'mcpExternalCallerAccess',
-  'browserAllowLocalhost',
-])('refuses agent:setConfig carrying %s, including false', (field) => {
-  expect(checkRemoteRpc('agent:setConfig', { [field]: false })).toMatchObject({
-    allow: false,
-    errorCode: 'REMOTE_FORBIDDEN',
+describe('remote agent:setConfig field allowlist', () => {
+  const refused = { allow: false, errorCode: 'REMOTE_FORBIDDEN' } as const;
+  it.each([
+    ['codexAutoApprove', false],
+    ['mcpExternalCallerAccess', 'read-only'],
+    ['browserAllowLocalhost', false],
+    ['mcpPort', 51821],
+    ['disabledMcpNamespaces', []],
+    ['cursorApiKey', 'cur-dummy-key'],
+    ['cursorApiKey', ''],
+    ['decisionModelJevApiKey', 'jev-dummy-key'],
+    ['decisionModelJevApiKey', ''],
+    ['decisionModelCustomApiKey', 'custom-dummy-key'],
+    [
+      'decisionModel',
+      { kind: 'custom', baseUrl: 'https://x.test', model: 'm' },
+    ],
+    ['enabledClaudeBuiltinTools', []],
+    ['enabledClaudeBuiltinTools', ['WebFetch']],
+    ['enabledClaudeBuiltinSkills', []],
+    ['enabledClaudeBuiltinSkills', ['pdf']],
+    ['aFieldAddedLater', true],
+    ['__proto__', {}],
+  ])('refuses %s = %j', (field, value) => {
+    const params = JSON.parse(JSON.stringify({ [field]: value })) as unknown;
+    expect(checkRemoteRpc('agent:setConfig', params)).toMatchObject(refused);
   });
-  expect(checkRemoteRpc('agent:setConfig', null)).toMatchObject({
-    allow: true,
-  });
-  expect(
-    checkRemoteRpc('agent:setConfig', { codexModel: 'gpt-5' }),
-  ).toMatchObject({ allow: true });
+  it('refuses an allowed field sent together with a refused one', () =>
+    expect(
+      checkRemoteRpc('agent:setConfig', {
+        codexModel: 'gpt-5',
+        cursorApiKey: 'cur-dummy-key',
+      }),
+    ).toMatchObject(refused));
+  it.each([null, undefined, 'x', ['codexModel']])(
+    'refuses non-object params %j',
+    (params) =>
+      expect(checkRemoteRpc('agent:setConfig', params)).toMatchObject(refused),
+  );
+  it.each([
+    { codexModel: 'gpt-5' },
+    { claudeReasoningEffort: 'high' },
+    { cliLaneDefaults: { codex: { permission: 'ask' } } },
+    { codexSandboxMode: 'workspace-write' },
+    { preferredAgentOrder: ['codex'], maxConcurrentAgents: 3 },
+    { disabledClis: [], workflowsDisabled: false },
+    { subagentPromptCacheTtl: 'auto', codexWebSearch: true },
+  ])('accepts lane and model fields %j', (params) =>
+    expect(checkRemoteRpc('agent:setConfig', params)).toEqual({
+      allow: true,
+      method: 'agent:setConfig',
+    }),
+  );
 });
 it('regression: remote file:read of an absolute path is host-only', () =>
   expect(checkRemoteRpc('file:read', { path: '/etc/passwd' })).toEqual({

@@ -1,5 +1,7 @@
 import 'reflect-metadata';
-import { resolve } from 'node:path';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { container } from 'tsyringe';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
@@ -278,6 +280,39 @@ describe('Electron remote dispatch', () => {
     expect(h.one.messages.at(-1)).toMatchObject({ success: true });
     await h.desktop(call('chat:start', { workspacePath: '/' }));
     expect(handler).toHaveBeenCalledTimes(2);
+  });
+
+  it('dispatches a remote switch through a symlink alias with the registered spelling only', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'ptah-switch-'));
+    try {
+      const registered = join(base, 'repo');
+      mkdirSync(registered);
+      mkdirSync(join(base, 'other'));
+      symlinkSync(registered, join(base, 'alias'), 'dir');
+      h.scope.registerInstance(PLATFORM_TOKENS.WORKSPACE_PROVIDER, {
+        getWorkspaceFolders: () => [registered],
+      });
+      const handler = jest.fn(async (params: unknown) => params);
+      h.rpc.registerMethod('workspace:switch', handler);
+      await h.one.run(
+        call('workspace:switch', { path: join(base, 'alias'), extra: 1 }),
+      );
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect(handler.mock.calls[0][0]).toEqual({ path: registered, extra: 1 });
+      expect(h.one.messages.at(-1)).toMatchObject({ success: true });
+      for (const path of [join(base, 'other'), join(base, 'alias', 'x')]) {
+        await h.one.run(call('workspace:switch', { path }));
+        expect(h.one.messages.at(-1)).toMatchObject({
+          success: false,
+          errorCode: 'REMOTE_FORBIDDEN',
+        });
+      }
+      expect(handler).toHaveBeenCalledTimes(1);
+      await h.desktop(call('workspace:switch', { path: join(base, 'alias') }));
+      expect(handler.mock.calls[1][0]).toEqual({ path: join(base, 'alias') });
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 
   it('serves admin methods only on desktop and drops wizard messages before the gateway', async () => {

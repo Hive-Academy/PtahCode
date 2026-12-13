@@ -43,8 +43,20 @@ export class ElectronRemoteGateway implements RemoteRendererGateway {
         error: 'This workspace is unavailable remotely.',
         errorCode: 'REMOTE_FORBIDDEN',
       };
+    // A remote switch runs on the registered spelling, never the caller's
+    // alias, so the handler cannot record or create storage for a second name.
+    const admitted =
+      admission.switchPath === undefined
+        ? call
+        : {
+            ...call,
+            params: {
+              ...(typeof call.params === 'object' ? call.params : null),
+              path: admission.switchPath,
+            },
+          };
     return runWithRpcSource(source, async () => {
-      const result = await this.bridge.dispatcher.dispatchRpc(call, {
+      const result = await this.bridge.dispatcher.dispatchRpc(admitted, {
         source,
         diagnostics: 'redacted',
       });

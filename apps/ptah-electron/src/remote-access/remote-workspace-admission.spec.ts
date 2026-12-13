@@ -78,9 +78,33 @@ describe('admitRemoteWorkspaceParams', () => {
   it('allows workspace:switch only to a registered workspace, exactly', async () => {
     await expect(admit('workspace:switch', { path: ws })).resolves.toEqual({
       allow: true,
+      switchPath: ws,
     });
-    for (const path of [join(ws, 'sub'), join(base, 'outside'), '/'])
+    for (const path of [
+      join(ws, 'sub'),
+      join(base, 'outside'),
+      join(ws, 'not-yet'),
+      '/',
+    ])
       await expect(admit('workspace:switch', { path })).resolves.toEqual({
+        allow: false,
+        reason: 'unregistered-switch',
+      });
+  });
+
+  it('maps a symlink alias of a registered workspace to the registered spelling', async () => {
+    symlinkSync(ws, join(base, 'alias'), 'dir');
+    await expect(
+      admit('workspace:switch', { path: join(base, 'alias') }),
+    ).resolves.toEqual({ allow: true, switchPath: ws });
+    await expect(
+      admit('workspace:switch', { path: join(base, 'ws2') }),
+    ).resolves.toEqual({ allow: false, reason: 'unregistered-switch' });
+  });
+
+  it('refuses a remote workspace:switch without a usable path', async () => {
+    for (const params of [{}, null, { path: '' }, { path: null }, { path: 7 }])
+      await expect(admit('workspace:switch', params)).resolves.toEqual({
         allow: false,
         reason: 'unregistered-switch',
       });
@@ -134,10 +158,24 @@ describe('admitRemoteWorkspaceParams', () => {
     ).resolves.toEqual({ allow: true });
   });
 
-  it('compares segment-aware and case-insensitively on win32', async () => {
+  it('compares the canonical on-disk spelling exactly on win32', async () => {
+    // A fake native realpath over a case-sensitive directory: `ws` and `WS`
+    // are distinct siblings. Like the native call, it reports the drive
+    // letter in upper case and never folds the case of a name.
+    const disk = [
+      'C:\\',
+      'C:\\Work',
+      'C:\\Work\\ws',
+      'C:\\Work\\ws\\sub',
+      'C:\\Work\\WS',
+    ];
     const win: AdmissionDeps = {
       platform: 'win32',
-      realpath: async (p) => p,
+      realpath: async (p) => {
+        const onDisk = disk.find((d) => d === p[0].toUpperCase() + p.slice(1));
+        if (onDisk) return onDisk;
+        throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      },
     };
     roots.mockReturnValue(['C:\\Work\\ws']);
     const run = (method: string, params: unknown) =>
@@ -146,10 +184,19 @@ describe('admitRemoteWorkspaceParams', () => {
         win,
       );
     await expect(
-      run('chat:start', { workspacePath: 'c:\\work\\WS\\sub' }),
-    ).resolves.toEqual({ allow: true });
+      run('chat:start', { workspacePath: 'C:\\Work\\WS' }),
+    ).resolves.toEqual({ allow: false, reason: 'outside-workspace' });
     await expect(
-      run('workspace:switch', { path: 'c:\\WORK\\ws' }),
+      run('chat:start', { workspacePath: 'C:\\Work\\WS\\new' }),
+    ).resolves.toEqual({ allow: false, reason: 'outside-workspace' });
+    await expect(
+      run('workspace:switch', { path: 'C:\\Work\\WS' }),
+    ).resolves.toEqual({ allow: false, reason: 'unregistered-switch' });
+    await expect(
+      run('workspace:switch', { path: 'c:\\Work\\ws' }),
+    ).resolves.toEqual({ allow: true, switchPath: 'C:\\Work\\ws' });
+    await expect(
+      run('chat:start', { workspacePath: 'c:/Work/ws/sub/new' }),
     ).resolves.toEqual({ allow: true });
     await expect(
       run('chat:start', { workspacePath: 'C:\\Work\\ws2' }),

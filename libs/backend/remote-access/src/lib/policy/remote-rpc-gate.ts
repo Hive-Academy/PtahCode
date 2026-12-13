@@ -1,6 +1,7 @@
 import {
   RPC_METHOD_NAMES,
   REMOTE_ACCESS_RPC_PREFIX,
+  type AgentSetConfigParams,
   type RpcMethodName,
 } from '@ptah-extension/shared';
 import {
@@ -618,12 +619,44 @@ const REMOTE_ALLOWED_METHOD_LIST = [
 export const REMOTE_ALLOWED_METHODS: ReadonlySet<RpcMethodName> =
   new Set<RpcMethodName>(REMOTE_ALLOWED_METHOD_LIST);
 
-/** `agent:setConfig` fields a remote caller may not send, even as `false`. */
-const REMOTE_FORBIDDEN_AGENT_CONFIG_FIELDS = [
-  'codexAutoApprove',
-  'mcpExternalCallerAccess',
-  'browserAllowLocalhost',
-] as const;
+/**
+ * The only `agent:setConfig` fields a remote caller may send (D34). Every
+ * other field, including one added to `AgentSetConfigParams` later, is
+ * refused. Left out on purpose:
+ * - credentials: `cursorApiKey`, `decisionModelJevApiKey`,
+ *   `decisionModelCustomApiKey`, and `decisionModel` (a custom selection
+ *   carries the base URL that the stored key and prompts are sent to);
+ * - tool and skill opt-ins: `enabledClaudeBuiltinTools`,
+ *   `enabledClaudeBuiltinSkills`, `disabledMcpNamespaces`;
+ * - desktop security state: `codexAutoApprove`, `mcpExternalCallerAccess`,
+ *   `browserAllowLocalhost`, `mcpPort`.
+ * Lane permission fields stay allowed: the permission transition guard in
+ * `agent:setConfig` refuses a remote move to yolo.
+ */
+const REMOTE_AGENT_CONFIG_FIELDS: ReadonlySet<string> = new Set([
+  'cliLaneDefaults',
+  'codexSandboxMode',
+  'preferredAgentOrder',
+  'maxConcurrentAgents',
+  'disabledClis',
+  'workflowsDisabled',
+  'subagentPromptCacheTtl',
+  'codexWebSearch',
+  'codexModel',
+  'copilotModel',
+  'cursorModel',
+  'antigravityModel',
+  'grokModel',
+  'opencodeModel',
+  'piModel',
+  'claudeModel',
+  'codexReasoningEffort',
+  'copilotReasoningEffort',
+  'grokReasoningEffort',
+  'antigravityReasoningEffort',
+  'piReasoningEffort',
+  'claudeReasoningEffort',
+] as const satisfies readonly (keyof AgentSetConfigParams)[]);
 export type GateVerdict =
   | { allow: true; method: RpcMethodName }
   | { allow: false; reason: 'unknown-method' }
@@ -679,10 +712,8 @@ export function classifyRemoteRpc(
       : null;
   if (
     method === 'agent:setConfig' &&
-    obj &&
-    REMOTE_FORBIDDEN_AGENT_CONFIG_FIELDS.some((field) =>
-      Object.prototype.hasOwnProperty.call(obj, field),
-    )
+    (!obj ||
+      !Object.keys(obj).every((field) => REMOTE_AGENT_CONFIG_FIELDS.has(field)))
   )
     return forbidden;
   if (
