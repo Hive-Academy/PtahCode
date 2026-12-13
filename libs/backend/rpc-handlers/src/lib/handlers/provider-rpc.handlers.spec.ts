@@ -835,6 +835,9 @@ describe('ProviderRpcHandlers', () => {
       await jest.advanceTimersByTimeAsync(1);
       await pending;
 
+      // Codex has a CLI that backs off by itself, so its timeout names
+      // `cli-timeout`. Ollama Cloud is a network read with no CLI behind it,
+      // so it must not claim a reason the store retries as CLI backoff.
       expect(settled?.owners).toEqual([
         {
           owner: CODEX_OWNER,
@@ -847,7 +850,6 @@ describe('ProviderRpcHandlers', () => {
         {
           owner: OLLAMA_OWNER,
           status: 'service-unavailable',
-          statusReason: 'cli-timeout',
           windowSetEstablished: false,
           windows: [],
           ownerEvidence: [],

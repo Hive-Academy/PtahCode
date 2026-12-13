@@ -105,6 +105,13 @@ type CodexHomeOwnerResolver = Pick<ProviderOwnerResolver,
  * unbounded past this deadline; it is now capped by it below instead.
  */
 export const SNAPSHOT_BUDGET_MS = 24_000;
+
+/**
+ * Providers whose plan read is a network call with no local CLI behind it.
+ * A timeout of theirs must not claim `cli-timeout`, which `PlanLimitsStore`
+ * treats as CLI backoff and retries by reloading the whole snapshot.
+ */
+const NETWORK_ONLY_PROVIDERS: ReadonlySet<string> = new Set(['ollama-cloud']);
 const PLAN_LIMITS_SNAPSHOT_TTL_MS = 30_000;
 const MAX_SNAPSHOT_KEYS = 32;
 const RESERVED_READ_MS = SLOW_LIMIT_LOOKUP_DEADLINE_MS;
@@ -394,10 +401,11 @@ export class PlanLimitsSnapshotService {
       // `cli-timeout` puts the renderer into CLI backoff, which reloads the
       // whole snapshot without a named retry instant. Only a CLI-backed read
       // retries that way; a network read keeps a plain unavailable state.
-      const cliBacked = target.sessionHandle !== undefined || target.claudeUsageDir !== undefined;
       return this.unreadSnapshot(
         target.ownerRef,
-        controller?.signal.aborted && cliBacked ? 'cli-timeout' : undefined,
+        controller?.signal.aborted && !NETWORK_ONLY_PROVIDERS.has(target.providerId)
+          ? 'cli-timeout'
+          : undefined,
       );
     } finally {
       if (timer !== undefined) clearTimeout(timer);
