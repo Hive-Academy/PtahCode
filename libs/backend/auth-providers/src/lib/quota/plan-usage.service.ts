@@ -187,15 +187,16 @@ export class PlanUsageService {
     seq: number,
   ): PlanUsageReading {
     const current = this.claudeProbeCache.get(key);
-    if (current && current.seq > seq) return reading;
+    const { retryAfter: _retryAfter, ...probe } = reading;
+    if (current && current.seq > seq) return probe;
     const ttl = consecutiveFailures === 0
       ? PLAN_USAGE_CACHE_TTL_MS
       : Math.min(300_000, PLAN_USAGE_CACHE_TTL_MS * 2 ** (consecutiveFailures - 1));
     const until = this.now() + ttl;
-    const result = consecutiveFailures > 0 && isTransientFailure(reading) &&
-      reading.statusReason !== 'account-unverified' && !reading.sourceInvalid
-      ? { ...reading, retryAfter: until }
-      : reading;
+    const result = consecutiveFailures > 0 && isTransientFailure(probe) &&
+      !probe.sourceInvalid && CLAUDE_RETRY_REASONS.has(probe.statusReason ?? '')
+      ? { ...probe, retryAfter: until }
+      : probe;
     this.claudeProbeCache.delete(key);
     this.claudeProbeCache.set(key, { reading: result, until, consecutiveFailures, seq });
     if (this.claudeProbeCache.size > PLAN_USAGE_MAX_OWNERS) {
@@ -712,9 +713,16 @@ export class PlanUsageService {
   }
 }
 
-/** Keep the live no-session result while exposing the idle probe's cooldown. */
+// Only advertise retryAfter together with a reason PlanLimitsStore.inBackoff
+// schedules. Other Claude failures keep their cooldown local to the probe cache.
+const CLAUDE_RETRY_REASONS: ReadonlySet<string> = new Set([
+  'cli-backoff', 'cli-timeout', 'cli-unavailable', 'cli-exit-error', 'cli-not-signed-in',
+]);
+
 function withProbeRetry(live: PlanUsageReading, probe: PlanUsageReading): PlanUsageReading {
-  return probe.retryAfter === undefined ? live : { ...live, retryAfter: probe.retryAfter };
+  return probe.retryAfter === undefined
+    ? live
+    : { ...live, statusReason: probe.statusReason, retryAfter: probe.retryAfter };
 }
 
 /**

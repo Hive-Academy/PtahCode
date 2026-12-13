@@ -311,6 +311,13 @@ export class PlanLimitOwnerDiscoveryService {
       cloudOwner ??= this.owners.ownerForProviderKey('ollama-cloud');
       return cloudOwner;
     };
+    const configuredProvider = this.fromSource(
+      'configured-provider',
+      async () => [this.ollamaCloudEntry(await getCloudOwner(), 'configured-provider')],
+      undefined,
+      LIMIT_LOOKUP_DEADLINE_MS,
+      deadlineAt,
+    );
     const sources: Array<
       Promise<ReadonlyArray<DiscoveredPlanOwner | undefined> | undefined>
     > = [
@@ -363,13 +370,7 @@ export class PlanLimitOwnerDiscoveryService {
           deadlineAt,
         ),
       ),
-      this.fromSource(
-        'configured-provider',
-        async () => [this.ollamaCloudEntry(await getCloudOwner(), 'configured-provider')],
-        undefined,
-        LIMIT_LOOKUP_DEADLINE_MS,
-        deadlineAt,
-      ),
+      configuredProvider,
       this.fromSource(
         'ptah-cli',
         () => this.ptahCliLanes(),
@@ -447,6 +448,7 @@ export class PlanLimitOwnerDiscoveryService {
     return Object.assign(visible, {
       discoveryIncomplete:
         spendIncomplete || (await detected) === undefined ||
+        (await configuredProvider) === undefined ||
         (this.usageProfiles !== undefined && (await named) === undefined),
     });
   }

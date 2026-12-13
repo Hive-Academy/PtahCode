@@ -265,8 +265,22 @@ describe('PlanUsageService', () => {
     h.cliReader.mockRejectedValueOnce(new Error('offline'));
     for (const refresh of [false, true]) {
       await expect(h.service.getOwnerSnapshot(claudeTarget(), { refresh })).resolves.toMatchObject({
-        unavailableReason: 'no-open-session', retryAfter: T0 + 30_000,
+        unavailableReason: 'no-open-session', statusReason: 'cli-unavailable', retryAfter: T0 + 30_000,
       });
+    }
+    expect(h.cliReader).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps stored Claude parse failures on a local cooldown without advertising a retry', async () => {
+    const h = harness();
+    h.cliReader.mockResolvedValue({
+      status: 'service-unavailable', statusReason: 'cli-parse-failed',
+      windowSetEstablished: false, windows: [], retryAfter: T0 + 30_000,
+    });
+    for (const refresh of [false, true]) {
+      const result = await h.service.getOwnerSnapshot(storedB, { refresh });
+      expect(result.statusReason).toBe('cli-parse-failed');
+      expect(result.retryAfter).toBeUndefined();
     }
     expect(h.cliReader).toHaveBeenCalledTimes(1);
   });

@@ -104,7 +104,7 @@ type CodexHomeOwnerResolver = Pick<ProviderOwnerResolver,
  * would starve discovery first. `sessionOwners()` is what used to run
  * unbounded past this deadline; it is now capped by it below instead.
  */
-const SNAPSHOT_BUDGET_MS = 24_000;
+export const SNAPSHOT_BUDGET_MS = 24_000;
 const PLAN_LIMITS_SNAPSHOT_TTL_MS = 30_000;
 const MAX_SNAPSHOT_KEYS = 32;
 const RESERVED_READ_MS = SLOW_LIMIT_LOOKUP_DEADLINE_MS;

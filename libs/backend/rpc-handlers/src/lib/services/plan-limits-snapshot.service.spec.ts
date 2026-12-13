@@ -28,12 +28,13 @@ import type {
   QuotaOwnerRef,
   SessionRuntimeIdentity,
 } from '@ptah-extension/shared';
-import { SessionId } from '@ptah-extension/shared';
+import { MESSAGE_TYPES, SessionId } from '@ptah-extension/shared';
 import {
   createMockLogger,
   type MockLogger,
 } from '@ptah-extension/shared/testing';
 
+import { PLAN_LIMITS_PUSH_BOUND_MS, PLAN_LIMITS_PUSH_DELAY_MS, PlanLimitsBroadcaster } from '../handlers/plan-limits-broadcaster';
 import { PlanLimitsSnapshotService, type PlanLimitsLedgerReader } from './plan-limits-snapshot.service';
 
 const CODEX: QuotaOwnerRef = {
@@ -216,9 +217,13 @@ describe('PlanLimitsSnapshotService', () => {
     const s = build();
     const incomplete = Object.assign([] as DiscoveredPlanOwner[], { discoveryIncomplete: true });
     await s.service.snapshot({});
-    s.discoverTargets.mockResolvedValueOnce(incomplete);
+    s.discoverTargets.mockResolvedValueOnce(incomplete).mockResolvedValueOnce([
+      { kind: 'known', origin: 'configured-provider', snapshot: available(OLLAMA) },
+    ]);
     await expect(s.service.snapshot({ refresh: true })).resolves.toMatchObject({ discoveryIncomplete: true });
-    await s.service.snapshot({});
+    await expect(s.service.snapshot({})).resolves.toMatchObject({
+      discoveryIncomplete: false, owners: [available(OLLAMA)],
+    });
     expect(s.discoverTargets).toHaveBeenCalledTimes(3);
   });
 
@@ -881,6 +886,42 @@ describe('PlanLimitsSnapshotService', () => {
         key: 'five_hour', kind: 'five_hour', label: 'Session', observedAt: 100,
         used: { kind: 'percent', percent },
       }],
+    });
+
+    it.each([false, true])('broadcasts stored Claude after slow discovery (hung: %s)', async hung => {
+      const s = build();
+      s.discoverTargets.mockImplementation(() => new Promise(resolve =>
+        setTimeout(() => resolve([stored]), 12_000),
+      ));
+      s.getOwnerSnapshot.mockImplementation(() => new Promise(resolve => {
+        if (!hung) setTimeout(() => resolve(reading(b, 42)), 11_999);
+      }));
+      const broadcastMessage = jest.fn(async () => undefined);
+      let emit!: () => void;
+      const broadcaster = new PlanLimitsBroadcaster(
+        s.logger as unknown as Logger,
+        {
+          onChange: listener => {
+            emit = () => listener({ kind: 'owner', ownerKey: b.key });
+            return () => undefined;
+          },
+        },
+        s.service,
+        { broadcastMessage },
+      );
+      try {
+        emit();
+        await jest.advanceTimersByTimeAsync(PLAN_LIMITS_PUSH_DELAY_MS + PLAN_LIMITS_PUSH_BOUND_MS);
+        expect(broadcastMessage).toHaveBeenCalledWith(
+          MESSAGE_TYPES.PLAN_LIMITS_CHANGED,
+          expect.objectContaining({ owners: [
+            hung ? expect.objectContaining({ owner: b, status: 'service-unavailable' }) : reading(b, 42),
+          ] }),
+        );
+        expect(jest.getTimerCount()).toBe(0);
+      } finally {
+        broadcaster.dispose();
+      }
     });
 
     it('keeps a four-second stored Claude reading on pull and push when only A refreshes', async () => {

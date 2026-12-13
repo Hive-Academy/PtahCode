@@ -193,6 +193,28 @@ describe('PlanLimitOwnerDiscoveryService', () => {
       },
     };
 
+    it('retries a timed-out cloud lookup on the next unforced discovery', async () => {
+      jest.useFakeTimers();
+      try {
+        const h = cloud(true);
+        h.owners.ownerForProviderKey.mockImplementationOnce(() => new Promise(() => undefined));
+        const pending = h.service.discoverTargets();
+        await jest.advanceTimersByTimeAsync(LIMIT_LOOKUP_DEADLINE_MS);
+        expect((await pending).discoveryIncomplete).toBe(true);
+        const recovered = await h.service.discoverTargets();
+        expect(recovered.discoveryIncomplete).toBe(false);
+        expect(recovered.filter(entry => providerOf(entry) === 'ollama-cloud')).toMatchObject([providerRead]);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('completes discovery without a configured cloud key', async () => {
+      const entries = await cloud(false).service.discoverTargets();
+      expect(entries.discoveryIncomplete).toBe(false);
+      expect(entries.map(providerOf)).not.toContain('ollama-cloud');
+    });
+
     it.each([undefined, 'ollama-cloud'])('reads one stored key with decision %s', async kind => {
       await expect(cloud(true, kind).entries()).resolves.toMatchObject([providerRead]);
     });
