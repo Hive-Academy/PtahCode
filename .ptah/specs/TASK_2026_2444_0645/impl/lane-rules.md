@@ -1,5 +1,5 @@
 # Lane rules (repeat of CLAUDE.md, mandatory)
-- Worktree: /home/abdo/projects/PtahCode/.claude-worktrees/feat-codex-multi-account-c8cc756369d8 (branch feat/codex-multi-account). Edit only there.
+- Worktree: /home/dev/projects/PtahCode/.claude-worktrees/feat-codex-multi-account-c8cc756369d8 (branch feat/codex-multi-account). Edit only there.
 - Read first: .ptah/specs/TASK_2026_2444_0645/implementation-plan.md (sections "R1-G", batch rows B11b/B11f/B11g/B11k), decisions.md (D-20, D-25, D-26, G-4), impl/B11d-report.md, impl/B11i-report.md, impl/B11j-report.md. Origin/main (incl. #1732) is already merged in.
 - Do NOT commit, push, run `npm run verify`, `nx`, build, serve or e2e. Run ONLY focused checks:
   `npx jest --config <project>/jest.config.ts --runInBand --coverage=false --runTestsByPath <specs>`,
