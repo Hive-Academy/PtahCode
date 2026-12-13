@@ -122,6 +122,16 @@ describe('ComposerAttachmentsService', () => {
     expect(service.files()).toHaveLength(0);
   });
 
+  it('shows the rejection message when the picker reports too many images', async () => {
+    call.mockResolvedValueOnce({
+      success: true,
+      data: { images: [], error: 'Too many images selected (12). Maximum is 10.' },
+    });
+    await service.pickImages();
+    expect(service.images()).toHaveLength(0);
+    expect(service.error()).toBe('Too many images selected (12). Maximum is 10.');
+  });
+
   describe('pending picks', () => {
     type Reply = { success: boolean; data?: { files: { path: string; size: number }[] } };
     const picked: Reply = { success: true, data: { files: [{ path: '/ws/late.md', size: 1 }] } };
