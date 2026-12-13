@@ -300,7 +300,7 @@ describe('ConnectionDetailDrawerComponent', () => {
     selectTab('Credentials');
     expect(byTestId('credentials-key-unreadable')?.textContent?.trim()).toBe('Could not read the stored key.');
     const all = root().textContent ?? '';
-    for (const wording of ['No key stored', 'Not set', 'Add API key', 'Add key']) expect(all).not.toContain(wording);
+    for (const wording of ['No key stored', 'No key saved', 'Not set', 'Add API key', 'Add key']) expect(all).not.toContain(wording);
     const retried = jest.fn();
     fixture.componentInstance.keyRetryRequested.subscribe(retried);
     byTestId('credentials-key-unreadable-retry')?.click();

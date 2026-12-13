@@ -39,7 +39,7 @@ function accountHome(home: string): string {
   }
 }
 
-type HomeAccount = 'chatgpt' | 'apiKey' | 'signedOut' | 'unknown';
+type HomeAccount = 'chatgpt' | 'apiKey' | 'signedOut' | 'unknown' | 'homeMissing';
 type Slot = 'saved' | 'missing' | 'unreadable';
 type Action = 'confirm' | 'stop' | 'activate' | 'logout' | 'chatgpt' | 'save' | 'delete';
 type Probe = Pick<CodexAccountProbe, 'probe' | 'clearCache' | 'watch'>;
@@ -51,14 +51,22 @@ export interface CodexHomeSnapshot {
   readonly activeAccountConfirmed: boolean;
   readonly revision: number;
   readonly busy: boolean;
-  readonly reason?: 'missing-executable' | 'unknown' | 'storage' | 'slot' | 'stale';
+  readonly reason?: 'missing-executable' | 'unknown' | 'home-missing' | 'storage' | 'slot' | 'stale';
 }
 
 function kind(result: CodexAccountProbeResult): HomeAccount {
   if (result.status === 'signed-out') return 'signedOut';
+  if (result.status === 'unavailable' && result.stage === 'home' && result.homeMissing)
+    return 'homeMissing';
   if (result.status !== 'signed-in') return 'unknown';
   const type = result.account?.type;
   return type === 'chatgpt' || type === 'apiKey' ? type : 'unknown';
+}
+
+/** Whether the account probe never confirmed a sign-in state for this home,
+ * for either reason: a real error, or the home not existing yet. */
+function isUnconfirmed(account: HomeAccount): boolean {
+  return account === 'unknown' || account === 'homeMissing';
 }
 
 class HostQueue {
@@ -158,7 +166,7 @@ export class CodexHomeAuthService implements CodexHomeAuthReader {
         if (action === 'save' || action === 'delete') {
           if (!await this.state.invalidateSlot()) return false;
         } else if (action === 'activate' || action === 'logout') {
-          if (action === 'activate' && (slot !== 'saved' || snapshot.homeAccount === 'unknown'))
+          if (action === 'activate' && (slot !== 'saved' || isUnconfirmed(snapshot.homeAccount)))
             return false;
           if (action === 'logout' && !snapshot.ptahActivated) return false;
           if (!await this.state.set(path, undefined, true)) return false;
@@ -184,7 +192,7 @@ export class CodexHomeAuthService implements CodexHomeAuthReader {
               captured.ptahActivated !== snapshot.ptahActivated ||
               captured.activeAccountConfirmed !== snapshot.activeAccountConfirmed ||
               (!saving && (!snapshot.ptahActivated || slot !== 'saved')) ||
-              snapshot.homeAccount === 'unknown' ||
+              isUnconfirmed(snapshot.homeAccount) ||
               after.snapshot.homeAccount !== snapshot.homeAccount ||
               after.slot !== (saving ? 'saved' : 'missing') ||
               nativeRevision === undefined || after.nativeRevision !== nativeRevision + 1)
@@ -260,8 +268,10 @@ export class CodexHomeAuthService implements CodexHomeAuthReader {
       this.queue.slotEvidence = slotEvidence;
       this.queue.revision++;
     }
-    const reason = !installed ? 'missing-executable' : homeAccount === 'unknown'
-      ? 'unknown' : !marker ? 'storage' : slot === 'unreadable' ? 'slot' : undefined;
+    const reason = !installed ? 'missing-executable'
+      : homeAccount === 'homeMissing' ? 'home-missing'
+      : homeAccount === 'unknown' ? 'unknown'
+      : !marker ? 'storage' : slot === 'unreadable' ? 'slot' : undefined;
     return { slot, nativeRevision, marker, snapshot: {
       homeAccount, installed, revision: this.queue.revision, busy: false,
       ptahActivated: homeAccount === 'apiKey' && slot === 'saved' && !!marker?.ptahActivated,
@@ -331,7 +341,14 @@ class HomeAuthState implements ICodexAuthService {
 
   async getTokenStatus() {
     const { homeAccount } = await this.fresh();
-    if (homeAccount === 'unknown')
+    if (homeAccount === 'homeMissing')
+      return {
+        authenticated: false,
+        stale: false,
+        unavailable: true as const,
+        homeMissing: true as const,
+      };
+    if (isUnconfirmed(homeAccount))
       return { authenticated: false, stale: false, unavailable: true as const };
     return { authenticated: homeAccount === 'chatgpt', stale: false };
   }
@@ -359,7 +376,7 @@ class HomeAuthState implements ICodexAuthService {
       }
     }
     const { homeAccount: account } = await this.fresh();
-    return account === 'unknown' ? 'unreadable' :
+    return isUnconfirmed(account) ? 'unreadable' :
       account === 'signedOut' ? 'signed-out' : 'signed-in';
   }
 

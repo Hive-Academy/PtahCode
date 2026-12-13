@@ -14,7 +14,13 @@
  * move to the previous/next enabled tab (wrapping), Home/End jump to the
  * first/last enabled tab. Selection follows focus. Disabled tabs are skipped.
  * Only the active tab is in the tab sequence (roving tabindex), so Tab moves
- * out of the strip into the panel rather than through every tab.
+ * out of the strip into the panel's own content next, per the APG "Tabs"
+ * pattern. The panel's own `tabindex` is computed at runtime: `-1` when its
+ * projected content has at least one focusable element (Tab lands on that
+ * element instead, which is the common case), `0` when it has none, so a
+ * purely static/read-only panel (e.g. a paragraph with no controls) is still
+ * reachable by Tab instead of being skipped entirely. Re-checked whenever the
+ * active tab changes.
  *
  * STATE. `activeId` is a `model()`, so it works both uncontrolled
  * (`<ptah-native-tab-group [tabs]="tabs" />` — first enabled tab wins) and
@@ -40,15 +46,22 @@ import {
   ChangeDetectionStrategy,
   Component,
   ElementRef,
+  afterRenderEffect,
   booleanAttribute,
   computed,
   input,
   linkedSignal,
   model,
   output,
+  signal,
+  viewChild,
   viewChildren,
 } from '@angular/core';
 import { MotionStageDirective } from '../../motion';
+
+/** Mirrors the APG "focusable" set used elsewhere in this component family. */
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /** One entry in a {@link NativeTabGroupComponent} strip. */
 export interface NativeTab {
@@ -117,13 +130,14 @@ let instanceCounter = 0;
     </div>
 
     <div
+      #tabPanel
       ptahMotionStage
       [motionIndex]="activeIndex() < 0 ? null : activeIndex()"
       role="tabpanel"
       class="outline-none"
       [id]="panelDomId()"
       [attr.aria-labelledby]="activeTabDomId()"
-      tabindex="0"
+      [attr.tabindex]="panelTabindex()"
       data-testid="native-tabpanel"
     >
       <ng-content />
@@ -164,6 +178,16 @@ export class NativeTabGroupComponent {
   private readonly tabButtons =
     viewChildren<ElementRef<HTMLButtonElement>>('tabButton');
 
+  private readonly tabPanel = viewChild<ElementRef<HTMLElement>>('tabPanel');
+
+  /** `true` once the active panel's projected content is confirmed to have no focusable element. */
+  private readonly panelHasNoFocusable = signal(false);
+
+  /** `0` only for a static panel with no focusable descendant; `-1` otherwise (the common case). */
+  protected readonly panelTabindex = computed(() =>
+    this.panelHasNoFocusable() ? 0 : -1,
+  );
+
   /**
    * The id that is actually rendered as selected. Falls back to the first
    * enabled tab so the strip is never left with nothing selected.
@@ -193,6 +217,18 @@ export class NativeTabGroupComponent {
   });
 
   readonly activeIndex = computed(() => this.motionPosition().index);
+
+  constructor() {
+    afterRenderEffect(() => {
+      // Re-run whenever the active tab changes; the consumer's projected
+      // content switches with it (typically via `@switch (activeId())`).
+      this.activeTabId();
+      const panel = this.tabPanel()?.nativeElement;
+      this.panelHasNoFocusable.set(
+        panel != null && panel.querySelector(FOCUSABLE_SELECTOR) === null,
+      );
+    });
+  }
 
   protected readonly activeTabDomId = computed(() => {
     const id = this.activeTabId();

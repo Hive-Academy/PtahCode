@@ -66,7 +66,7 @@ type KeyAction = Exclude<CodexConnectionAction, 'login'>;
           </div>
         } @else {
           @if (slot()?.status === 'unreadable' || home()?.homeAccount === 'unknown' || notice()?.ok === false) {
-            <button type="button" ptahButton [disabled]="busy()" (click)="check()" data-testid="codex-api-key-retry">{{ slot()?.status === 'unreadable' ? 'Retry' : 'Check again' }}</button>
+            <button type="button" ptahButton [busy]="busy()" (click)="check()" data-testid="codex-api-key-retry">{{ slot()?.status === 'unreadable' ? 'Retry' : 'Check again' }}</button>
           }
           @if (editing()) {
             <p class="text-xs" data-testid="codex-api-key-warning">
@@ -100,7 +100,9 @@ type KeyAction = Exclude<CodexConnectionAction, 'login'>;
                 <button type="button" ptahButton variant="ghost" [disabled]="busy() || !keyDraft().trim()"
                   (click)="select('save-only')">Save without activating</button>
               }
-              <button type="button" ptahButton variant="ghost" [disabled]="busy()" (click)="abandon()">Cancel</button>
+              @if (replacing()) {
+                <button type="button" ptahButton variant="ghost" [disabled]="busy()" (click)="abandon()">Cancel</button>
+              }
               @if (canConsent()) {
                 <button #consent type="button" ptahButton variant="ghost" [disabled]="busy()" (click)="select('consent')">Use active account</button>
               }
@@ -156,7 +158,7 @@ export class CodexApiKeyBlockComponent implements OnInit {
   protected readonly notice = signal<SettingsGenericWriteResult | null>(null);
   protected readonly keyDraft = signal('');
   protected readonly keyVisible = signal(false);
-  private readonly replacing = signal(false);
+  protected readonly replacing = signal(false);
   protected readonly editing = computed(() => this.replacing() ||
     (this.slot()?.status === 'missing' && !this.home()?.activeAccountConfirmed));
   protected readonly hint = computed(() => {

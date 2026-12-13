@@ -66,12 +66,12 @@ const DELETE_FAILED = 'Could not remove the Gemini API key.';
       @if (editing()) {
         <div class="relative">
           <ptah-field label="Gemini API key" hint="Stored encrypted on this device.">
-            <input #keyInput ptahInput [readOnly]="saving()" id="gemini-api-key-input" [type]="keyVisible() ? 'text' : 'password'" tone="mono" class="w-full pr-[calc(var(--ptah-control-h-xs)+var(--ptah-gap-heading))]"
+            <input #keyInput ptahInput [readOnly]="saving()" id="gemini-api-key-input" [type]="keyVisible() ? 'text' : 'password'" tone="mono" class="w-full pr-[calc(var(--ptah-control-h-sm)+var(--ptah-gap-heading))]"
               autocomplete="off" spellcheck="false" placeholder="Paste the API key" [value]="keyDraft()" (input)="onKeyInput($event)"
               (keydown.enter)="$event.preventDefault(); save()" data-testid="gemini-api-key-input" />
           </ptah-field>
           <span class="absolute right-1 top-1">
-            <button type="button" ptahIconButton size="xs" [label]="keyVisible() ? 'Hide API key' : 'Show API key'"
+            <button type="button" ptahIconButton size="sm" [label]="keyVisible() ? 'Hide API key' : 'Show API key'"
               [attr.aria-pressed]="keyVisible()" (click)="keyVisible.set(!keyVisible())" data-testid="gemini-api-key-visibility">
               <lucide-angular [img]="keyVisible() ? EyeOffIcon : EyeIcon" class="h-3.5 w-3.5" aria-hidden="true" />
             </button>

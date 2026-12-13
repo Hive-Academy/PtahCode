@@ -892,6 +892,51 @@ describe('resolveCodexApiCardState (§6.2)', () => {
         lastCheck: 'Home uses another API account',
       },
     ],
+    [
+      'S1 home-missing (no Codex home directory, fresh profile)',
+      {
+        codexHome: {
+          ...home,
+          homeAccount: 'homeMissing',
+        } as unknown as CodexApiCardInput['codexHome'],
+        keyStatus: 'missing',
+      },
+      add,
+    ],
+    [
+      'S1 home-missing via reason, ahead of the home-unknown branch',
+      {
+        codexHome: {
+          ...home,
+          homeAccount: 'unknown',
+          reason: 'home-missing',
+        } as unknown as CodexApiCardInput['codexHome'],
+        keyStatus: 'missing',
+      },
+      add,
+    ],
+    [
+      // Defect 4 fix: a key already saved in Ptah must never be shown next to "Needs API
+      // key"/"Add key" just because the Codex home directory happens to be missing.
+      'S1 home-missing with a key already saved: no needs-key/saved contradiction',
+      {
+        codexHome: {
+          ...home,
+          homeAccount: 'homeMissing',
+        } as unknown as CodexApiCardInput['codexHome'],
+      },
+      {
+        ...add,
+        state: 'not-checked',
+        statusText: 'Not checked',
+        tone: 'neutral',
+        dot: muted,
+        spine: false,
+        credential: key + ' · saved',
+        action: { id: 'check-connection', label: 'Check connection' },
+        picker: picker('Check connection'),
+      },
+    ],
   ];
   it.each(blocked)('%s and C13 preserve the repair and credential', (_id, over, expected) => {
     expect(resolve(over)).toEqual(expected);

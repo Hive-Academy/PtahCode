@@ -1,3 +1,14 @@
+// Module namespace properties are not configurable on every platform, so
+// jest.spyOn(fs, 'statSync') throws on Linux CI. Mock with a pass-through instead.
+jest.mock('node:fs', () => {
+  const actual = jest.requireActual<typeof import('node:fs')>('node:fs');
+  return {
+    ...actual,
+    statSync: jest.fn(actual.statSync),
+    lstatSync: jest.fn(actual.lstatSync),
+  };
+});
+import { lstatSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { CodexExecutableUnavailableError } from './select-codex-executable';
 import {
@@ -253,6 +264,48 @@ describe('CodexAccountProbe', () => {
       stage,
     });
     expect(h.created[0].close).toHaveBeenCalledTimes(1);
+  });
+
+  it('flags a home mismatch thrown by start() itself as homeMissing when the home genuinely does not exist', async () => {
+    const missingHome = resolve('never-configured-probe-home');
+    const h = harness({ startError: new CodexHomeMismatchError() });
+    await expect(h.probe.probe(missingHome)).resolves.toMatchObject({
+      status: 'unavailable',
+      stage: 'home',
+      homeMissing: true,
+    });
+  });
+
+  it('does not flag a home mismatch thrown by start() as homeMissing when the home exists but is corrupt', async () => {
+    const existingHome = resolve(__dirname);
+    const h = harness({ startError: new CodexHomeMismatchError() });
+    const result = await h.probe.probe(existingHome);
+    expect(result).toMatchObject({ status: 'unavailable', stage: 'home' });
+    expect(result).not.toHaveProperty('homeMissing');
+  });
+
+  it('does not flag a home as missing when its existence check fails for another reason', async () => {
+    const unknownHome = resolve('permission-denied-probe-home');
+    jest.mocked(lstatSync).mockImplementationOnce(() => {
+      const error = new Error('EACCES: permission denied') as NodeJS.ErrnoException;
+      error.code = 'EACCES';
+      throw error;
+    });
+    const h = harness({ startError: new CodexHomeMismatchError() });
+    const result = await h.probe.probe(unknownHome);
+    expect(result).toMatchObject({ status: 'unavailable', stage: 'home' });
+    expect(result).not.toHaveProperty('homeMissing');
+  });
+
+  it('does not flag a home as missing when it is a dangling symlink (something is present, even if its target is not)', async () => {
+    const danglingLinkHome = resolve('dangling-symlink-probe-home');
+    jest.mocked(lstatSync).mockImplementationOnce(
+      () => ({ isSymbolicLink: () => true }) as ReturnType<typeof lstatSync>,
+    );
+    const h = harness({ startError: new CodexHomeMismatchError() });
+    const result = await h.probe.probe(danglingLinkHome);
+    expect(result).toMatchObject({ status: 'unavailable', stage: 'home' });
+    expect(result).not.toHaveProperty('homeMissing');
   });
 
   it('refuses a child whose verified home differs', async () => {

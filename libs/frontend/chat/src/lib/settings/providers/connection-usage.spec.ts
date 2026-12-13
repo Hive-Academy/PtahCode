@@ -45,7 +45,8 @@ describe('connection usage', () => {
   });
 
   it.each([undefined, { homeAccount: 'unknown' }, { homeAccount: 'signedOut' },
-    { busy: true }, { reason: 'stale' }, { installed: false }] as const)(
+    { busy: true }, { reason: 'stale' }, { installed: false },
+    { homeAccount: 'homeMissing', reason: 'home-missing', busy: true }] as const)(
     'keeps attribution incomplete without a confirmed account (%j)', patch => {
       const result = connectionUsage({ ...loaded, codexHome: patch && { ...home, ...patch } });
       expect(result.complete).toBe(false);
@@ -53,6 +54,23 @@ describe('connection usage', () => {
       expect(result.byProvider['codex-api']).toBeUndefined();
     },
   );
+
+  it('is complete when the Codex home is confirmed missing (S1: a confirmed, not a pending, "no home" answer)', () => {
+    const result = connectionUsage({
+      ...loaded,
+      codexHome: { ...home, homeAccount: 'homeMissing', reason: 'home-missing' },
+    });
+    expect(result.complete).toBe(true);
+    expect(result.byProvider['openai-codex']).toBeUndefined();
+    expect(result.byProvider['codex-api']).toBeUndefined();
+  });
+
+  it('is complete when no connection has ever carried a Codex home (S2: a confirmed, not a pending, answer)', () => {
+    const result = connectionUsage({ ...loaded, codexHome: null });
+    expect(result.complete).toBe(true);
+    expect(result.byProvider['openai-codex']).toBeUndefined();
+    expect(result.byProvider['codex-api']).toBeUndefined();
+  });
 
   it('attributes an inherited enhancement assignment to the main provider', () => {
     const result = connectionUsage({ ...loaded, enhancementProvider: '' });

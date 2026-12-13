@@ -307,7 +307,7 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
                    not selectable and never offered to a copy action. -->
               <span class="min-w-0 flex-1 select-none rounded border border-base-300 bg-base-200 px-3 py-1.5 font-mono text-xs text-base-content"
                 aria-labelledby="credentials-key-label" data-testid="credentials-key-mask">
-                {{ connection().hasKey ? (connection().keyHint ?? '••••••••••••••••') : 'No key stored' }}
+                {{ connection().hasKey ? (connection().keyHint ?? '••••••••••••••••') : 'No key saved' }}
               </span>
             }
             @if (canReplace()) {
