@@ -63,25 +63,38 @@ const PRIMARY_STATE_RANK: Readonly<Partial<Record<LimitRowState, number>>> = {
  * "100%" beside "Near limit", with the 100% belonging to a pool the lane is
  * not using. The other pool keeps its own row and its own pool badge.
  *
- * A pool in use with nothing readable falls back to every pool, so the card
+ * A pool in use with nothing measured falls back to every pool, so the card
  * still states a figure it has. `limitsHeadline` returns no badge in that
  * case, so the fallback cannot bring the mismatch back; the caption names
  * the pool the figure comes from.
+ *
+ * The exhaustion fallback is the last resort of the whole card, never of one
+ * pool: an exhausted window of the pool in use must not hide a measured
+ * percentage that another pool reports.
  */
 export function pickPrimaryRow(pools: readonly LimitPoolVm[]): LimitRowVm | null {
   const active = pools.filter((pool) => pool.active);
-  if (active.length > 0 && active.length < pools.length) {
-    const inUse = pickFromPools(active);
-    if (inUse !== null) return inUse;
-  }
-  return pickFromPools(pools);
+  const inUse =
+    active.length > 0 && active.length < pools.length ? pickFromPools(active) : null;
+  if (inUse?.measured) return inUse.measured;
+  const everywhere = pickFromPools(pools);
+  return everywhere.measured ?? inUse?.exhausted ?? everywhere.exhausted;
 }
 
-function pickFromPools(pools: readonly LimitPoolVm[]): LimitRowVm | null {
+/**
+ * The two candidates a scope can offer: the worst measured row, and the
+ * exhausted row that stands in when nothing was measured.
+ */
+interface PrimaryCandidates {
+  readonly measured: LimitRowVm | null;
+  readonly exhausted: LimitRowVm | null;
+}
+
+function pickFromPools(pools: readonly LimitPoolVm[]): PrimaryCandidates {
   let best: LimitRowVm | null = null;
   let bestPercent = -1;
   let bestRank = -1;
-  let fallback: LimitRowVm | null = null;
+  let exhausted: LimitRowVm | null = null;
   for (const pool of pools) {
     for (const row of pool.rows) {
       const percent = row.percent;
@@ -92,7 +105,7 @@ function pickFromPools(pools: readonly LimitPoolVm[]): LimitRowVm | null {
       // into a dash, hiding a real measurement from another window. Keep it
       // only as the fallback for a card that has nothing measured at all.
       if (row.valueText === NO_READING_TEXT) {
-        fallback ??= row;
+        exhausted ??= row;
         continue;
       }
       const rank = PRIMARY_STATE_RANK[row.state] ?? 0;
@@ -103,7 +116,7 @@ function pickFromPools(pools: readonly LimitPoolVm[]): LimitRowVm | null {
       }
     }
   }
-  return best ?? fallback;
+  return { measured: best, exhausted };
 }
 
 /** The pool a row belongs to, or `null` when the row is not in these pools. */
@@ -150,18 +163,31 @@ export function buildLimitPrimary(
     return primaryOf(
       PRIMARY_NO_VALUE,
       row.state === 'limit-reached'
-        ? ['At limit', row.label]
+        ? withPoolName(pools, row, ['At limit', row.label])
         : [NO_READING_TEXT],
       true,
     );
   }
 
-  // The pool name disambiguates the row only when the card shows more pools.
-  const pool = pools.length > 1 ? poolOfRow(pools, row) : null;
-  const poolName = pool?.shortLabel ?? pool?.heading ?? null;
   return primaryOf(
     row.valueText,
-    poolName === null ? ['used', row.label] : ['used', row.label, poolName],
+    withPoolName(pools, row, ['used', row.label]),
     row.dimmed,
   );
+}
+
+/**
+ * The pool name disambiguates the row only when the card shows more pools.
+ * Two pools can both hold a "Weekly" window, so a caption without the pool
+ * name would not say which window the figure belongs to.
+ */
+function withPoolName(
+  pools: readonly LimitPoolVm[],
+  row: LimitRowVm,
+  parts: readonly string[],
+): readonly string[] {
+  if (pools.length <= 1) return parts;
+  const pool = poolOfRow(pools, row);
+  const poolName = pool?.shortLabel ?? pool?.heading ?? null;
+  return poolName === null ? parts : [...parts, poolName];
 }

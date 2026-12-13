@@ -549,6 +549,12 @@ describe('provider-limit-card.view-model', () => {
       expect(lower.primary?.value).toBe('$0.50');
       expect(lower.primary?.lowerBound).toBe(true);
       expect(lower.primary?.ariaText).toContain('at least $0.50');
+      // Review fix: the sentence that explains why the promoted figure is a
+      // lower bound moves to Details with it. The longer periods keep their
+      // own sentence in the title of their cost.
+      const note = lower.details.find((item) => item.key === 'today-cost');
+      expect(note?.term).toBe('Today spend');
+      expect(note?.value).toContain('had no known price');
       expect(card(apiKey(spend({ availability: 'unavailable' }))).vm.primary).toMatchObject({
         value: '—', caption: 'Cost unavailable', muted: true,
       });

@@ -706,6 +706,42 @@ describe('pickPrimaryRow / buildLimitPrimary', () => {
     expect(limitsHeadline(result)).toBeNull();
   });
 
+  // Review fix: an exhausted window carries a synthetic 100% fill and no
+  // reading. It stands in for the whole card, never for one pool, so it must
+  // not hide a measured percentage that another pool reports.
+  it('prefers a measured percent of another pool over an exhausted active window', () => {
+    const exhausted: PlanLimitWindow = {
+      ...agyPrimaryWindow('Claude and GPT models', 'weekly', 100),
+      used: undefined,
+      exhaustion: { observedAt: NOW - MIN, source: 'stream-event', resetsAt: NOW + HOUR },
+    };
+    const result = pools(
+      [exhausted, agyPrimaryWindow('Gemini Models', 'weekly', 36)],
+      { providerId: 'antigravity', activePoolKey: 'antigravity/claude-gpt' },
+    );
+    expect(result.find((pool) => pool.active)?.heading).toBe('Claude and GPT models');
+    expect(pickPrimaryRow(result)?.percent).toBe(36);
+    expect(buildLimitPrimary(result)?.value).toBe('36%');
+  });
+
+  it('names the pool of an exhausted window when nothing is measured', () => {
+    const exhaustedOnly = (group: string): PlanLimitWindow => ({
+      ...agyPrimaryWindow(group, 'weekly', 100),
+      used: undefined,
+      exhaustion: { observedAt: NOW - MIN, source: 'stream-event', resetsAt: NOW + HOUR },
+    });
+    const result = pools(
+      [exhaustedOnly('Claude and GPT models'), exhaustedOnly('Gemini Models')],
+      { providerId: 'antigravity', activePoolKey: 'antigravity/gemini' },
+    );
+    const primary = buildLimitPrimary(result);
+    expect(primary?.value).toBe('—');
+    // Both pools hold a Weekly window, so the caption has to say which one.
+    expect(primary?.caption).toContain('At limit');
+    expect(primary?.caption).toContain('Weekly');
+    expect(primary?.caption).toMatch(/Gemini/);
+  });
+
   it('returns null only when the card has no window row at all', () => {
     expect(pickPrimaryRow([])).toBeNull();
     expect(buildLimitPrimary([])).toBeNull();

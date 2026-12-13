@@ -477,10 +477,15 @@ function apiKeyUsageOnly(
       today.costMuted,
       today.lowerBound,
     ),
-    // Promoting today's cost must not drop today's token figures with it:
-    // the body renders those only for the rows it keeps, so they move to the
-    // Details popover rather than disappear.
+    // Promoting today's cost must not drop today's token figures or the
+    // sentence that explains its price with it: the body renders both only
+    // for the rows it keeps, so they move to the Details popover rather than
+    // disappear. The longer periods still carry their own explanation in the
+    // `title` of their cost.
     details: [
+      ...(today.costTitle === null
+        ? []
+        : [{ key: 'today-cost', term: `${today.label} spend`, value: today.costTitle }]),
       {
         key: 'today-tokens',
         term: `${today.label} tokens`,

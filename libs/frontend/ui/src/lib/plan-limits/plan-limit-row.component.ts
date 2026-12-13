@@ -247,10 +247,19 @@ export class PlanLimitRowComponent {
     return `${r.label} usage trend, latest ${latest === undefined ? 'unknown' : Math.round(latest)}%`;
   });
 
-  /** Accessible name of the disclosure control: the row label and its detail. */
+  /**
+   * Accessible name of the disclosure control: the figure it prints, then the
+   * window that figure belongs to. The printed text leads the name, so a
+   * voice-control user can name the control by what the row shows (SC 2.5.3)
+   * and a focused button announces its own value. The detail is not part of
+   * the name: `ptahTooltip` attaches it as the description of the control.
+   * A row with no percent prints a dash, which is not speech, so the name
+   * falls back to the row's own value text.
+   */
   protected readonly detailName = computed(() => {
     const r = this.row();
-    return `${r.label}: ${r.detail}`;
+    const spoken = r.percent === null ? r.valueText : this.columnValue();
+    return spoken === '' ? r.label : `${spoken}, ${r.label}`;
   });
 
   /**
