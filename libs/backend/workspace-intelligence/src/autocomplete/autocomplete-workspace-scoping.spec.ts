@@ -27,10 +27,20 @@
 
 import 'reflect-metadata';
 
-jest.mock('fs/promises', () => ({
-  readdir: jest.fn(),
-  readFile: jest.fn(),
-}));
+jest.mock('fs/promises', () => {
+  const state = { readdir: jest.fn(), readFile: jest.fn() };
+  return {
+    readdir: state.readdir,
+    readFile: state.readFile,
+    realpath: jest.fn(async (target: string) => target),
+    constants: { O_RDONLY: 0, O_NOFOLLOW: 0 },
+    open: jest.fn(async (filePath: string) => ({
+      stat: async () => ({ isFile: () => true }),
+      readFile: async () => state.readFile(filePath, 'utf-8'),
+      close: async () => undefined,
+    })),
+  };
+});
 
 import * as fsPromises from 'fs/promises';
 import * as os from 'os';
