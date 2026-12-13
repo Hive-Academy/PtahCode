@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2463_2138
-status: in_progress
+status: in_review
 type: BUGFIX
 title: Fix dark-theme alert contrast and Preview badge glyph
 depends_on: []
 created: '2026-12-13T15:38:02.801Z'
-updated: '2026-12-13T15:46:11.117Z'
+updated: '2026-12-13T15:51:52.043Z'
 description: >-
   Fix low color contrast of ptah-alert tones in the dark theme and the thin-bar
   rendering of the Preview badge glyph.

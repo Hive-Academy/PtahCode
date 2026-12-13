@@ -94,3 +94,30 @@ defect.
 Decision: cannot fix in this worktree. Reported to the parent as a blocker.
 Recommend either folding the `.ra-glyph` fix into PR #1792 before merge, or
 filing it as a follow-up once `feat/remote-browser-access` lands in `main`.
+
+## CI blocker on PR #1800 — unrelated to this task's change
+
+The `checks` job fails on every push: `node scripts/check-home-paths.mjs
+--all` reports 2 hits in
+`.claude/skills/typescript-advanced-types/references/details.md:54,96`.
+Both flagged lines are `"/users/:id"`, a REST route in example TypeScript
+code — not a real home path. Root cause: the macOS-path regex in
+`scripts/check-home-paths.mjs` (`(?:${START}|${START}/[A-Za-z])/Users/${SEGMENT}`)
+runs with the `gi` (case-insensitive) flag, so it matches lowercase
+`/users/...` the same as `/Users/<name>`. A false positive, not a leak.
+
+Not caused by this PR: that skill file was added by `27c5aafe47` ("chore:
+track synced skills in the repository"), already on `main` before this
+branch existed, and this worktree never touches it
+(`git diff main...HEAD -- .claude/skills/...` is empty). It was never
+caught before because `.github/workflows/ci.yml`'s `pull_request.paths-ignore`
+excludes `.claude/**`, so CI never ran against that commit directly; any
+PR that also touches a non-ignored path (as this one does) now inherits the
+failure from the repo-wide `--all` scan. Confirmed this is repo-wide, not
+specific to this branch: PR #1797 (`feat/plan-limits-visual-redesign`,
+unrelated) has the same `checks` job failing right now.
+
+Decision: not fixed here. `scripts/check-home-paths.mjs` is a shared
+privacy-guard script; changing its regex is a separate, security-adjacent
+fix outside a dark-theme CSS contrast task's scope and file ownership.
+Reported to the parent as a blocker the PR cannot clear on its own.
