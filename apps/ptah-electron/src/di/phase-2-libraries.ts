@@ -351,7 +351,7 @@ export function registerPhase2Libraries(
           logger.warn('[Usage import] Codex homes are unavailable; no Codex roots are listed', {
             error: error instanceof Error ? error.name : 'unknown',
           });
-          return [];
+          roots.length = 0;
         }
         return roots;
       },
