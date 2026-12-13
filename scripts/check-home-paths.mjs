@@ -8,8 +8,14 @@
 //
 // lint-staged runs the first form on staged files (.lintstagedrc.mjs).
 // Neutral segments (see ALLOWED_SEGMENTS) and placeholders (`%X%`, `$X`,
-// `{x}`, `<x>`, `:id`, `~`, wildcards, dot-folders) pass. Use `dev` or `<user>` in
+// `{x}`, `<x>`, `~`, wildcards, dot-folders) pass. Use `dev` or `<user>` in
 // new text.
+//
+// A REST route is not a home path only when its segment is a placeholder.
+// Write a route under `/users/` with a route parameter (`/users/:id`), never
+// with a concrete lowercase word or number (a fixed id): that reads as a
+// macOS or Git Bash profile folder. The `:id` exemption applies only to those
+// two `/Users` patterns, never to `/home` or a drive path.
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -28,13 +34,22 @@ const START = `(?:^|[${BS}s"'\`(=:,${BS}[{])`;
  * without case, so a lowercase spelling must not hide a real account name.
  * A lowercase REST route such as `/users/:id` passes because its segment is
  * a placeholder (see isPlaceholder), not because of the case. */
+/** Marks a pattern whose segment may be a `:param` route parameter. */
+const ROUTE_PARAMS = new WeakSet();
+function withRouteParams(pattern) {
+  ROUTE_PARAMS.add(pattern);
+  return pattern;
+}
+/** A complete route parameter token such as `:id` or `:user_id`. */
+const ROUTE_PARAM = /^:[A-Za-z_]\w*$/;
+
 const PATTERNS = [
   // Drive path: <drive>:\Users\name, <drive>:/Users/name, JSON-escaped forms
   new RegExp(`[A-Za-z]:${SEP}Users${SEP}${SEGMENT}`, 'gi'),
   // macOS /Users/name
-  new RegExp(`${START}/Users/${SEGMENT}`, 'gi'),
+  withRouteParams(new RegExp(`${START}/Users/${SEGMENT}`, 'gi')),
   // Git Bash mounted drive: /c/Users/name
-  new RegExp(`${START}/[A-Za-z]/Users/${SEGMENT}`, 'gi'),
+  withRouteParams(new RegExp(`${START}/[A-Za-z]/Users/${SEGMENT}`, 'gi')),
   // Linux /home/name
   new RegExp(`${START}/home/${SEGMENT}`, 'gi'),
   // Claude project folder names: <drive>--Users-name
@@ -117,7 +132,7 @@ function isPlaceholder(segment) {
   // Placeholders, wildcards and dot-folders (`/home/.ptah` has no user segment).
   // 8.3 short names (`NAME~1`) are abbreviations, not full names.
   return (
-    /^[%$<{:~*[.]/.test(segment) ||
+    /^[%$<{~*[.]/.test(segment) ||
     segment.includes('*') ||
     /~\d+$/.test(segment)
   );
@@ -137,6 +152,7 @@ export function findHomePathHits(text) {
       pattern.lastIndex = 0;
       for (const match of lines[i].matchAll(pattern)) {
         if (isAllowedSegment(match[1]) || seen.has(match[1])) continue;
+        if (ROUTE_PARAMS.has(pattern) && ROUTE_PARAM.test(match[1])) continue;
         seen.add(match[1]);
         hits.push({ line: i + 1, segment: match[1] });
       }

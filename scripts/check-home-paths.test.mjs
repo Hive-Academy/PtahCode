@@ -92,6 +92,26 @@ test('flags lowercase real-name paths on every platform style', () => {
   }
 });
 
+test('the colon route parameter exemption covers only the /Users patterns', () => {
+  assert.deepEqual(findHomePathHits('GET /users/:user_id'), []);
+  assert.deepEqual(findHomePathHits('GET /c/users/:id'), []);
+  for (const sample of [
+    `HOME=${LINUX}:data/x`,
+    `HOME=${LINUX}:id/x`,
+    `C:${BS}Users${BS}:id${BS}x`,
+    '/us' + 'ers/:',
+    '/us' + 'ers/:1a',
+  ]) {
+    assert.equal(findHomePathHits(sample).length, 1, sample);
+  }
+});
+
+test('a concrete lowercase /users route is flagged: write /users/:id', () => {
+  assert.equal(findHomePathHits('GET /us' + 'ers/123').length, 1);
+  assert.equal(findHomePathHits('GET /us' + 'ers/profile').length, 1);
+  assert.deepEqual(findHomePathHits('GET /users/:id'), []);
+});
+
 test('still flags a real home path next to a REST route', () => {
   assert.deepEqual(
     findHomePathHits(`cwd=${MAC}${NAME}/proj and "/users/:id"`),
