@@ -15,7 +15,8 @@
  *
  * Flow per theme and width: boot on the pop-out session path, which loads one
  * session through `session:load` + `chat:resume` (two restored lane runs);
- * push three live lane runs over `agent-monitor:*`; capture the inspector's
+ * push review and proxy runs, capture the restored account, then start docs
+ * on the session account and capture the inspector's
  * "Near" alert from the `provider:getPlanLimits` answer; push one
  * `planLimits:changed` (the session moves to Opus, whose weekly window is at
  * its limit) and capture the "At limit" alert; open one plan
@@ -34,6 +35,7 @@ import { installCspStub } from '../../csp-stub';
 import { installRpcAutoResponder } from '../marketplace/marketplace.fixtures';
 import {
   DASHBOARD_SNAPSHOT,
+  DOCS_LANE_MESSAGES,
   LIVE_LANE_MESSAGES,
   LOCALE,
   NOW,
@@ -148,13 +150,38 @@ test.describe('plan limits > session inspector', () => {
         const providerRows = limits.locator('ptah-provider-lane-limit-tile');
         const providerRow = (cli: string) =>
           providerRows.locator(`[data-provider-id="provider:${cli}"]`);
-        await expect(providerRows).toHaveCount(5);
+        await expect(providerRows).toHaveCount(7);
         await expect(providerRow('codex')).toContainText('38%');
         // No usage source: a usage-only card, never a plan meter.
         await expect(providerRow('opencode')).toContainText('Usage only');
         await expect(providerRow('opencode').locator('[data-testid="plan-limit-row"]')).toHaveCount(0);
         await expect(providerRow('copilot')).toContainText('Usage not tracked');
+        // Before the docs run joins Claude A to the same CLI, B has its own card.
+        const claudeB = providerRow('ptah-cli');
+        await expect(claudeB).toContainText('Usage read did not respond in time');
+        await expect(claudeB).toContainText('Previous reading 49m ago');
+        await expect(claudeB).toContainText('60%');
+        const cloud = providerRows.locator('[data-provider-id^="provider:owner:ollama-cloud#"]');
+        await expect(cloud).toContainText('40%');
+        const grok = providerRows.locator('[data-provider-id^="provider:owner:grok#"]');
+        const usage = grok.getByTestId('plan-limit-usage-only');
+        await expect(usage).toHaveText('Usage only · $0.42 · 720 tok');
+        await expect(usage).toHaveAttribute(
+          'title', 'Grok does not report plan limits. Showing usage from this machine.',
+        );
+        await expect(grok.getByTestId('plan-limit-row')).toHaveCount(0);
+        await fitViewportHeight(page, limits, width);
+        await capture(limits, shotPath('session-inspector', 'restored', theme, width));
+        await page.setViewportSize({ width, height: HEIGHT });
+
+        for (const message of DOCS_LANE_MESSAGES) {
+          await bridge.inject(message);
+        }
         await expect(providerRow('ptah-cli')).toContainText('Multiple accounts');
+        if (await agentPanel.locator('aside:not(.w-0)').isVisible()) {
+          await agentPanel.locator('button[aria-label="Close panel"]').click();
+        }
+        await expect(agentPanel.locator('aside')).toHaveClass(/\bw-0\b/);
         await capture(stats, shotPath('session-inspector', 'near', theme, width));
 
         // Push path: one planLimits:changed replaces the snapshot.
@@ -165,7 +192,7 @@ test.describe('plan limits > session inspector', () => {
 
         // (b) Session plan tiles and one limit row per CLI family.
         const planTiles = sessionCard.locator('[data-testid="plan-limit-row"]');
-        await expect(providerRows).toHaveCount(5);
+        await expect(providerRows).toHaveCount(7);
         await expect(planTiles.first()).toBeVisible();
         await expect(providerRow('ptah-cli')).toContainText('Multiple accounts');
         const agents = inspector.locator('ptah-inspector-agents-section');

@@ -247,15 +247,17 @@ function claudeA(windows: readonly PlanLimitWindow[]): PlanLimitOwnerSnapshot {
   };
 }
 
-/** Past owner known only from saved evidence (view-model spec :603-624). */
+/** A timed-out read leaves the previous account's weekly observation intact. */
 const CLAUDE_B_SNAPSHOT: PlanLimitOwnerSnapshot = {
   owner: CLAUDE_B,
   status: 'service-unavailable',
+  statusReason: 'cli-timeout',
   windowSetEstablished: false,
   windows: [
     {
       ...WEEKLY_OK,
       used: { kind: 'percent', percent: 60 },
+      observedAt: NOW - 49 * MIN,
     },
   ],
   ownerEvidence: [],
@@ -302,6 +304,36 @@ const CODEX_SNAPSHOT: PlanLimitOwnerSnapshot = {
   activity: { lifetimeTokens: '9007199254740993', dailyUsage: [] },
 };
 
+/** Configured Cloud credential, never used by the session or a lane. */
+const OLLAMA_SNAPSHOT: PlanLimitOwnerSnapshot = {
+  owner: ownerRef('ollama-cloud', 'credential', 'dddddddddddddddd', 'Ollama Cloud'),
+  status: 'available',
+  windowSetEstablished: true,
+  windows: [
+    { ...FIVE_HOUR_NEAR, used: { kind: 'percent', percent: 40 } },
+    WEEKLY_OK,
+  ],
+  ownerEvidence: [],
+};
+
+/** Grok CLI reports local usage without a plan window or a matching run. */
+const GROK_SNAPSHOT: PlanLimitOwnerSnapshot = {
+  owner: ownerRef('grok', 'cli-store', 'eeeeeeeeeeeeeeee', 'Grok'),
+  status: 'no-usage-source',
+  unavailableReason: 'no-open-session',
+  windowSetEstablished: false,
+  windows: [],
+  ownerEvidence: [],
+  localUsage: {
+    kind: 'local-usage',
+    source: 'local-cli',
+    label: 'Local',
+    observedAt: NOW,
+    tokens: 720,
+    estimatedCostUsd: 0.42,
+  },
+};
+
 /** Owner whose identity is unknown: no windows are ever borrowed for it. */
 const PROXY_SNAPSHOT: PlanLimitOwnerSnapshot = {
   owner: PROXY,
@@ -330,6 +362,8 @@ export const RPC_SNAPSHOT: PlanLimitsSnapshot = {
     CLAUDE_B_SNAPSHOT,
     CODEX_SNAPSHOT,
     PROXY_SNAPSHOT,
+    OLLAMA_SNAPSHOT,
+    GROK_SNAPSHOT,
   ],
   sessionOwners: {
     [SESSION_ID]: { ownerKey: CLAUDE_A.key, modelScope: 'sonnet' },
@@ -347,6 +381,8 @@ export const PUSHED_SNAPSHOT: PlanLimitsSnapshot = {
     CLAUDE_B_SNAPSHOT,
     CODEX_SNAPSHOT,
     PROXY_SNAPSHOT,
+    OLLAMA_SNAPSHOT,
+    GROK_SNAPSHOT,
   ],
   sessionOwners: {
     [SESSION_ID]: { ownerKey: CLAUDE_A.key, modelScope: 'opus' },
@@ -540,12 +576,8 @@ const PROXY_RUN = liveRun({
   quotaOwner: PROXY,
 });
 
-/**
- * Pushed after the session settles (`loadCliSessions` drops non-running cards
- * of a session it restores, so pushing earlier would lose the exited run).
- * Docs keeps running; review completes; the proxy run fails on quota.
- */
-export const LIVE_LANE_MESSAGES: readonly HostMessage[] = [
+/** Start docs after capturing Claude B alone. Both accounts then share a CLI row. */
+export const DOCS_LANE_MESSAGES: readonly HostMessage[] = [
   { type: 'agent-monitor:spawned', payload: DOCS_RUN },
   usageOutput(DOCS_RUN.agentId, {
     model: 'claude-sonnet-4-5',
@@ -554,6 +586,10 @@ export const LIVE_LANE_MESSAGES: readonly HostMessage[] = [
     totalTokens: 15_500,
     costUsd: 0.21,
   }),
+];
+
+/** Review completes and the proxy run fails on quota. */
+export const LIVE_LANE_MESSAGES: readonly HostMessage[] = [
   { type: 'agent-monitor:spawned', payload: REVIEW_RUN },
   usageOutput(REVIEW_RUN.agentId, {
     model: 'gpt-5.5-codex',
