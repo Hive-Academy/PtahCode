@@ -308,6 +308,24 @@ describe('CodexAccountProbe', () => {
     expect(result).not.toHaveProperty('homeMissing');
   });
 
+  // review follow-up: `lstat` only skips the final path component — a dangling
+  // symlink higher up the chain also makes the leaf unreachable (ENOENT), which
+  // would otherwise look identical to a genuinely missing leaf. The parent
+  // directory being unreachable too (second ENOENT) is what tells them apart.
+  it('does not flag a home as missing when an ancestor directory is a dangling symlink', async () => {
+    const brokenAncestorHome = resolve('broken-ancestor-probe-home/nested/.codex');
+    const enoent = () => {
+      const error = new Error('ENOENT: no such file or directory') as NodeJS.ErrnoException;
+      error.code = 'ENOENT';
+      throw error;
+    };
+    jest.mocked(lstatSync).mockImplementationOnce(enoent).mockImplementationOnce(enoent);
+    const h = harness({ startError: new CodexHomeMismatchError() });
+    const result = await h.probe.probe(brokenAncestorHome);
+    expect(result).toMatchObject({ status: 'unavailable', stage: 'home' });
+    expect(result).not.toHaveProperty('homeMissing');
+  });
+
   it('refuses a child whose verified home differs', async () => {
     const h = harness({ verifiedHome: resolve('other-home') });
     await expect(h.probe.probe(home)).resolves.toMatchObject({

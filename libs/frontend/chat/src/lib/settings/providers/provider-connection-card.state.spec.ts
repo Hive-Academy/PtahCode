@@ -893,6 +893,9 @@ describe('resolveCodexApiCardState (§6.2)', () => {
       },
     ],
     [
+      // review follow-up: a missing Codex home only leaves the system-CLI assignment
+      // unconfirmed; curator/enhancement-provider usage is unaffected and must still show
+      // its real, positive count instead of being zeroed out.
       'S1 home-missing (no Codex home directory, fresh profile)',
       {
         codexHome: {
@@ -901,10 +904,12 @@ describe('resolveCodexApiCardState (§6.2)', () => {
         } as unknown as CodexApiCardInput['codexHome'],
         keyStatus: 'missing',
       },
-      add,
+      { ...add, usedBy: { kind: 'count', count: 2 } },
     ],
     [
-      'S1 home-missing via reason, ahead of the home-unknown branch',
+      // review follow-up: a still-pending usage count (null) must keep showing "loading",
+      // not be forced to a definite 0, while the home is missing.
+      'S1 home-missing via reason, ahead of the home-unknown branch, usage still pending',
       {
         codexHome: {
           ...home,
@@ -912,8 +917,9 @@ describe('resolveCodexApiCardState (§6.2)', () => {
           reason: 'home-missing',
         } as unknown as CodexApiCardInput['codexHome'],
         keyStatus: 'missing',
+        usedByCount: null,
       },
-      add,
+      { ...add, usedBy: { kind: 'loading' } },
     ],
     [
       // Defect 4 fix: a key already saved in Ptah must never be shown next to "Needs API
@@ -935,6 +941,7 @@ describe('resolveCodexApiCardState (§6.2)', () => {
         credential: key + ' · saved',
         action: { id: 'check-connection', label: 'Check connection' },
         picker: picker('Check connection'),
+        usedBy: { kind: 'count', count: 2 },
       },
     ],
   ];

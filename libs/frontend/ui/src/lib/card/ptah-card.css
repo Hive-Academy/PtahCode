@@ -82,6 +82,13 @@
 
 /* Padding */
 .ptah-card[data-padding='none'] { --_pad: 0; }
+/* review follow-up: the spine draws inside the inline-start padding (see the
+   comment above `.ptah-card[data-spine]`); a zero-padding card has none to
+   draw inside, so reserve just the spine's own width there — the other three
+   sides stay at zero, and a padded card is unaffected. */
+.ptah-card[data-spine][data-padding='none'] {
+  padding-inline-start: var(--ptah-card-spine-width);
+}
 .ptah-card[data-padding='sm'] {
   --_pad: var(--ptah-card-padding-sm);
   --_gap: var(--ptah-card-gap-sm);

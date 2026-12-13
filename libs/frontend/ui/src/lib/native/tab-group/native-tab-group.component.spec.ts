@@ -416,4 +416,43 @@ describe('NativeTabGroupComponent: panel tabindex tracks focusable content (Defe
     fixture.detectChanges();
     expect(panel.getAttribute('tabindex')).toBe('0');
   });
+
+  // review follow-up: a focusable element that is actually hidden (e.g. a sibling
+  // section toggled off within the same tab) must not count as a Tab target.
+  it('stays a Tab stop (tabindex 0) when the only focusable descendant is hidden', async () => {
+    const panel = await render();
+    fixture.componentInstance.activeId.set('agent');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(panel.getAttribute('tabindex')).toBe('-1');
+    const focusable = panel.querySelector(
+      '[data-testid="focusable-content"]',
+    ) as HTMLElement & { checkVisibility?: () => boolean };
+    focusable.checkVisibility = () => false;
+    // Mutate one of the observed attributes to wake the MutationObserver-driven
+    // recompute without a tab switch, which would otherwise tear down and
+    // recreate this element and lose the stub.
+    focusable.classList.add('probed');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    fixture.detectChanges();
+    expect(panel.getAttribute('tabindex')).toBe('0');
+  });
+
+  // review follow-up: content that appears or changes within the SAME active tab
+  // (no tab switch, e.g. a deferred block resolving) must also be re-checked.
+  it('re-checks when content changes within the same active tab, without a tab switch', async () => {
+    const panel = await render();
+    expect(panel.getAttribute('tabindex')).toBe('0');
+    const button = document.createElement('button');
+    button.textContent = 'Appeared later';
+    panel.appendChild(button);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    fixture.detectChanges();
+    expect(panel.getAttribute('tabindex')).toBe('-1');
+    button.remove();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    fixture.detectChanges();
+    expect(panel.getAttribute('tabindex')).toBe('0');
+  });
 });

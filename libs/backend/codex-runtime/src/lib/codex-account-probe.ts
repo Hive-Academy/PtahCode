@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { dirname } from 'node:path';
 import { buildCodexExecutionProfile, type CodexExecutionProfileInput } from './codex-execution-profile';
 import type { CodexHomeAuthEvent } from './codex-home-auth-reader';
 import { usageResult } from './codex-account-usage-client';
@@ -435,9 +436,22 @@ export class CodexAccountProbe {
  * symlink — something IS present at `path`, it just points nowhere — is a
  * real, unresolved condition, not a confirmed "never configured" first run.
  * Any other outcome (the path exists, or a different error such as permission
- * denied or an inaccessible parent directory) also returns `false`.
+ * denied) also returns `false`.
+ *
+ * `lstat` only skips following the final path component; every ancestor
+ * component is still resolved by the OS. A dangling symlink higher up the
+ * chain also makes every descendant unreachable (`ENOENT`), which would
+ * otherwise look identical to a genuinely missing leaf. Re-checking the
+ * immediate parent tells the two apart: if the parent itself cannot be
+ * `lstat`-ed either, the problem is further up the chain, not a confirmed
+ * "never configured" leaf — any single broken ancestor makes the parent
+ * unreachable too, so this one extra check covers the whole chain.
  */
 function homeConfirmedMissing(path: string): boolean {
+  return isEnoent(path) && !isEnoent(dirname(path));
+}
+
+function isEnoent(path: string): boolean {
   try {
     lstatSync(path);
     return false;

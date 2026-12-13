@@ -119,6 +119,21 @@ describe('CodexApiKeyBlockComponent', () => {
     expect(field().value.trim()).toBe(sentinel);
   });
 
+  it('hides Cancel on a pristine first-time form, then shows it once a draft or reveal exists', async () => {
+    await render();
+    expect(button('Cancel')).toBeUndefined();
+    typeKey();
+    expect(button('Cancel')).toBeTruthy();
+    click('Cancel');
+    expect(call).not.toHaveBeenCalled();
+    expect(field().value).toBe('');
+    expect(field().type).toBe('password');
+    expect(button('Cancel')).toBeUndefined();
+    element.querySelector<HTMLButtonElement>('[data-testid=codex-api-key-visibility]')?.click();
+    fixture.detectChanges();
+    expect(button('Cancel')).toBeTruthy();
+  });
+
   it('shows a saved hint immediately and follows refreshed slot changes', async () => {
     codexKey.set(saved);
     refreshAuthStatus.mockReturnValueOnce(new Promise(() => undefined));

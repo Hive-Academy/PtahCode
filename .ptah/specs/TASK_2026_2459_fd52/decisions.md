@@ -100,3 +100,50 @@
    worktree's prior Electron dist build was stale (pre-dated the fix commit) and
    had to rebuild it under the verify lock before the fix was visible live; this
    was a build artifact issue in the review environment, not a code defect.
+
+10. **PR #1798 review response (PtahCode + CodeRabbit, head `57afa24`/`ee6e5d4c75`).**
+    PtahCode's review (6 verified Minor findings, 3 more held locally) and CodeRabbit's
+    review (7 findings, including 1 Major) both landed on the same commits. Verified each
+    against current code and fixed every one except the first:
+    - **Not fixed (known, accepted):** a failed Codex home read collapses to the same
+      `null` as a confirmed-empty read, so the "Used by" section can silently omit the
+      Codex CLI after a rejected snapshot. This is Decision 7c's residual limitation from
+      round 2 — unchanged, still accepted, replied on the thread without resolving it.
+    - **Fixed, Major (CodeRabbit):** `homeMissing` broke the key-save handshake entirely —
+      `codex-connection-confirmation.ts`'s `choose()` treated it like `signedOut` (sends
+      `store-and-activate` confirmation `H`), but `activation` stays `undefined` for
+      `homeMissing` in `api-key-methods.ts`, and the store-only path only allowed
+      `unknown`/`chatgpt`. Neither intent could succeed. Fixed both sides: `choose()` now
+      treats `homeMissing` like `unknown` (store-only, never activate); the backend's
+      store-only check now allows `homeMissing` too.
+    - **Fixed, Minor (CodeRabbit):** the shared `'missing'` `EffectiveRouteProvider` status
+      (used for both "Claude CLI not found" and, since Batch 5, "Codex home not set up")
+      produced the literal "Claude CLI is not installed or not on PATH" blocker message
+      even when the actual driver was the Codex subscription provider. Fixed
+      `effective-route.ts`'s blocker branch to be driver-`type`-aware; added the first test
+      coverage this branch has ever had, for both cases.
+    - **Fixed, Minor (PtahCode):** the S1 home-missing card branch forced
+      `usedByCount: 0`, hiding a real positive "Used by" count (or the pending/loading
+      state) for literal provider assignments unrelated to the Codex CLI. Now passes
+      `input` through unchanged.
+    - **Fixed, Minor (PtahCode + CodeRabbit, same root cause):** the m7 tab-focusability
+      fix's `querySelector` check ignored element visibility and only re-ran on a tab
+      switch. Added a `checkVisibility()` filter (falls back to "visible" where
+      unsupported, e.g. jsdom) and a `MutationObserver` on the shared panel element
+      (disconnected on destroy) so same-tab content/attribute changes are re-checked too.
+    - **Fixed, Minor (PtahCode, 2 threads):** the M5 Cancel fix was too narrow — it also
+      hid Cancel for an in-progress first-time (non-replacing) draft. `canCancel` now
+      covers replacement mode OR a first-time draft/reveal.
+    - **Fixed, Minor (PtahCode):** `homeConfirmedMissing`'s `lstat`-based existence check
+      (round-2's defect-2 fix) still misclassified a dangling *ancestor* symlink as a
+      confirmed-missing leaf, since `lstat` only skips the final path component. Added a
+      parent-directory re-check: the leaf is confirmed missing only if the parent is
+      itself reachable.
+    - **Fixed, Minor (CodeRabbit):** `.ptah-card[data-spine]` combined with
+      `data-padding="none"` would draw the spine with zero clearance. Not triggered by any
+      current usage (confirmed by search) but cheap to close: reserved the spine's own
+      width as inline-start padding for that specific combination only.
+    All 13 open review threads across both bots replied to; 12 resolved (the fixes above),
+    1 left open (the accepted Decision 7c limitation). Verified: scoped tsc, eslint and
+    jest all pass across every touched project (`chat`, `ui`, `codex-runtime`,
+    `rpc-handlers`, `auth-providers`).

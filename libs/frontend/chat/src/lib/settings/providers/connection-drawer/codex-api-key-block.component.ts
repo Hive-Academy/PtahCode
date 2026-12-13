@@ -100,7 +100,7 @@ type KeyAction = Exclude<CodexConnectionAction, 'login'>;
                 <button type="button" ptahButton variant="ghost" [disabled]="busy() || !keyDraft().trim()"
                   (click)="select('save-only')">Save without activating</button>
               }
-              @if (replacing()) {
+              @if (canCancel()) {
                 <button type="button" ptahButton variant="ghost" [disabled]="busy()" (click)="abandon()">Cancel</button>
               }
               @if (canConsent()) {
@@ -161,6 +161,10 @@ export class CodexApiKeyBlockComponent implements OnInit {
   protected readonly replacing = signal(false);
   protected readonly editing = computed(() => this.replacing() ||
     (this.slot()?.status === 'missing' && !this.home()?.activeAccountConfirmed));
+  // review follow-up: Cancel must also show for a first-time (non-replacing) draft that has
+  // something to discard — typed text or revealed visibility — not only during replacement.
+  protected readonly canCancel = computed(() => this.replacing() ||
+    !!this.keyDraft().trim() || this.keyVisible());
   protected readonly hint = computed(() => {
     const slot = this.slot();
     return slot?.status === 'saved' && slot.keyHint && /^•••• [\w-]{4}$/.test(slot.keyHint) ? slot.keyHint : null;

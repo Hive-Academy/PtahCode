@@ -846,9 +846,12 @@ export function resolveCodexApiCardState(input: CodexApiCardInput): NativeCardSt
   // key" + "Add key") directly contradicts `stored` ("API key · saved"). Reuse `not-checked`
   // instead — the same state the saved-and-activated-but-never-verified branch below uses —
   // because a missing home means Codex's activation cannot currently be verified either way.
+  // "Used by" (`usedByCount`) stays `input`'s own computed count: only the system-CLI
+  // assignment depends on `codexHome`, so curator/enhancement-provider usage is still real
+  // and must not be zeroed out just because the home is missing.
   if (home && isCodexHomeMissing(home))
     return nativeCard(
-      { ...input, usedByCount: 0 },
+      input,
       saved ? 'not-checked' : 'needs-key',
       saved
         ? { ...looks['not-checked'], pickerReason: 'Check connection' }

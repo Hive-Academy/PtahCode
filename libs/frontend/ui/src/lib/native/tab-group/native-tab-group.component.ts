@@ -45,10 +45,12 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  DestroyRef,
   ElementRef,
   afterRenderEffect,
   booleanAttribute,
   computed,
+  inject,
   input,
   linkedSignal,
   model,
@@ -218,16 +220,49 @@ export class NativeTabGroupComponent {
 
   readonly activeIndex = computed(() => this.motionPosition().index);
 
+  private panelObserver?: MutationObserver;
+
   constructor() {
+    const destroyRef = inject(DestroyRef);
+    destroyRef.onDestroy(() => this.panelObserver?.disconnect());
+
     afterRenderEffect(() => {
       // Re-run whenever the active tab changes; the consumer's projected
       // content switches with it (typically via `@switch (activeId())`).
       this.activeTabId();
       const panel = this.tabPanel()?.nativeElement;
-      this.panelHasNoFocusable.set(
-        panel != null && panel.querySelector(FOCUSABLE_SELECTOR) === null,
-      );
+      this.recomputePanelFocusable(panel);
+      // The panel element itself is stable for the component's lifetime (a
+      // single always-rendered wrapper), so the observer is created once and
+      // reused across tab switches; it catches same-tab content that appears,
+      // disappears or changes visibility after the initial render (e.g. a
+      // `@defer` block resolving, or a hidden sibling section toggling).
+      if (panel != null && !this.panelObserver) {
+        this.panelObserver = new MutationObserver(() => this.recomputePanelFocusable(panel));
+        this.panelObserver.observe(panel, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['disabled', 'hidden', 'class', 'style', 'tabindex'],
+        });
+      }
     });
+  }
+
+  /**
+   * A focusable descendant only counts when it is actually visible: `checkVisibility()`
+   * (unavailable under jsdom, where every element reports visible) excludes a hidden sibling
+   * section so Tab is not skipped when the active tab's visible content has no real target.
+   */
+  private recomputePanelFocusable(panel: HTMLElement | null | undefined): void {
+    const isVisible = (el: Element) =>
+      typeof (el as Partial<HTMLElement>).checkVisibility === 'function'
+        ? (el as HTMLElement).checkVisibility()
+        : true;
+    this.panelHasNoFocusable.set(
+      panel != null &&
+        !Array.from(panel.querySelectorAll(FOCUSABLE_SELECTOR)).some(isVisible),
+    );
   }
 
   protected readonly activeTabDomId = computed(() => {
