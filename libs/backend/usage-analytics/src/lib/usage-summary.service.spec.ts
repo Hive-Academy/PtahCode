@@ -1208,11 +1208,11 @@ describe('UsageAnalyticsService ledger valuation', () => {
     const timestamp = new Date(timestampMs).toISOString();
     const date = timestamp.slice(0, 10);
     const roots = [
-      { root: join(dir, 'owner'), accountRef: 'ambient', routeFingerprint: 'a1' },
-      { root: join(dir, 'second'), accountRef: 'ambient:b2', routeFingerprint: 'b2' },
+      { root: join(dir, 'owner', 'sessions'), accountRef: 'ambient', routeFingerprint: 'a1' },
+      { root: join(dir, 'second', 'sessions'), accountRef: 'ambient:b2', routeFingerprint: 'b2' },
     ];
     for (const { root, accountRef } of roots) {
-      const folder = join(root, 'sessions', ...date.split('-'));
+      const folder = join(root, ...date.split('-'));
       mkdirSync(folder, { recursive: true });
       const model = accountRef === 'ambient' ? 'gpt-5' : 'gpt-5.5';
       const records = [

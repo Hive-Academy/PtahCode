@@ -48,11 +48,12 @@ export class CodexSource implements UsageSource {
   ) {}
 
   private async roots(): Promise<CodexImportRoot[]> {
-    const entries = typeof this.homes === 'string' ? [this.homes] : await this.homes.listCodexRoots();
+    // Host roots are sessions directories; a string constructor argument is a Codex home.
+    const entries = typeof this.homes === 'string' ? [path.join(this.homes, 'sessions')] : await this.homes.listCodexRoots();
     const roots = new Map<string, CodexImportRoot>();
     for (const entry of entries) {
       const normalized = normalizeCodexImportRoot(entry);
-      if (normalized) roots.set(normalized.root, normalized);
+      if (normalized && !roots.has(normalized.root)) roots.set(normalized.root, normalized);
     }
     return [...roots.values()];
   }
@@ -86,7 +87,7 @@ export class CodexSource implements UsageSource {
     if (signal.aborted || !missing.size) return models;
 
     const unreadableIds = new Set<string>();
-    const root = path.join(resolved.root, 'sessions');
+    const root = resolved.root;
     for await (const folder of rolloutFolders(root, signal)) {
       const names = await readRolloutDirectory(folder);
       for (const name of names) {
@@ -124,8 +125,12 @@ export class CodexSource implements UsageSource {
     let available = false;
     for (const home of await this.roots()) {
       if (signal?.aborted || scannedFiles >= 10_000) { partial = true; break; }
-      const root = path.join(home.root, 'sessions');
-      try { await fs.access(root); } catch { partial = true; continue; }
+      const root = home.root;
+      try { await fs.access(root); } catch (error) {
+        // A named account without sessions yet is not a partial read.
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') partial = true;
+        continue;
+      }
       available = true;
       const result = await this.scan(root, home.accountRef, workspacePath, since, until, 10_000 - scannedFiles, signal);
       for (const fact of result.facts) facts.push(fact);

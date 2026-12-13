@@ -1286,3 +1286,5 @@ Batch order of the startable set after round 5: B1, B2, B3a, B3b, B4a, B11a, B11
 | Finding | Change |
 | --- | --- |
 | New Serious: B4c imports `CodexUsageScopeRepository`, which B4b (a successor) first exported | `persistence-sqlite/src/index.ts` and both export lines (`defaultBetterSqlite3Factory`, `CodexUsageScopeRepository`) moved from B4b to B11h, which runs before B4c and B4b. R1-A "Factory" text updated. B11h writes 5 files, B4b writes 4. Batch order unchanged. |
+
+> Note (2026-12-13): main took migration 0095 (`0095_session_organization_origin`) while this branch was open. The Codex account tables (B2 row, "Data and migration") shipped as `0096_provider_account_codex`.

@@ -326,22 +326,32 @@ export function registerPhase2Libraries(
     useFactory: (c) => ({
       listClaudeRoots: () => new ClaudeUsageSourceRegistry(c.resolve<ClaudeUsageProfileRoots>(AUTH_PROVIDERS_TOKENS.SDK_CLAUDE_USAGE_PROFILE_ROOTS)).listRoots(),
       listCodexRoots: async () => {
-        const registry = c.resolve<{
-          distinctRoots(): readonly {
-            canonicalPath: string;
-            routeFingerprint: string;
-            profileId: string | null;
-          }[];
-        }>(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_REGISTRY);
-        const resolver = c.resolve(CodexUsageRefResolver);
         const roots = [];
-        for (const { canonicalPath, routeFingerprint, profileId } of registry.distinctRoots()) {
-          try {
-            const accountRef = await resolver.resolve({ routeFingerprint, profileId });
-            roots.push({ root: path.join(canonicalPath, 'sessions'), routeFingerprint, accountRef });
-          } catch {
-            logger.warn('[Usage import] Skipping Codex home because its usage reference is unavailable');
+        try {
+          const registry = c.resolve<{
+            distinctRoots(): readonly {
+              canonicalPath: string;
+              routeFingerprint: string;
+              profileId: string | null;
+            }[];
+          }>(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_REGISTRY);
+          const resolver = c.resolve(CodexUsageRefResolver);
+          for (const { canonicalPath, routeFingerprint, profileId } of registry.distinctRoots()) {
+            try {
+              const accountRef = await resolver.resolve({ routeFingerprint, profileId });
+              roots.push({ root: path.join(canonicalPath, 'sessions'), routeFingerprint, accountRef });
+            } catch (error) {
+              logger.warn('[Usage import] Skipping Codex home because its usage reference is unavailable', {
+                error: error instanceof Error ? error.name : 'unknown',
+              });
+            }
           }
+        } catch (error) {
+          // Never fall back to a bare ambient root: that could pool two accounts.
+          logger.warn('[Usage import] Codex homes are unavailable; no Codex roots are listed', {
+            error: error instanceof Error ? error.name : 'unknown',
+          });
+          return [];
         }
         return roots;
       },

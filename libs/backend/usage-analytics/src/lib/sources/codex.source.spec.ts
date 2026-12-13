@@ -74,7 +74,7 @@ describe('CodexSource', () => {
     await fs.writeFile(path.join(folder, rolloutName('shared')), modelHead('shared') + JSON.stringify({
       timestamp, type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 5 } } },
     }));
-    const owner = { root: home, accountRef: 'ambient', routeFingerprint: 'ab' };
+    const owner = { root: path.join(home, 'sessions'), accountRef: 'ambient', routeFingerprint: 'ab' };
     const listCodexRoots = jest.fn().mockResolvedValueOnce([owner, owner])
       .mockResolvedValueOnce([{ ...owner, accountRef: 'ambient:ab' }]).mockResolvedValue([]);
     const source = new CodexSource({ listCodexRoots });
@@ -82,6 +82,22 @@ describe('CodexSource', () => {
     expect(await read()).toEqual([expect.objectContaining({ accountRef: 'ambient' })]);
     expect(await read()).toEqual([expect.objectContaining({ accountRef: 'ambient:ab' })]);
     expect(await read()).toEqual([]);
+  });
+
+  it('reads host roots as sessions directories and does not mark an account without sessions partial', async () => {
+    const folder = await rolloutFolder();
+    const timestamp = '2026-10-20T00:00:00Z';
+    await fs.writeFile(path.join(folder, rolloutName('hosted')), modelHead('hosted') + JSON.stringify({
+      timestamp, type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 5 } } },
+    }));
+    const fresh = path.join(home, 'fresh-account', 'sessions');
+    const listCodexRoots = async () => [
+      { root: path.join(home, 'sessions'), accountRef: 'ambient', routeFingerprint: 'ab' },
+      { root: fresh, accountRef: 'named-1', routeFingerprint: 'cd' },
+    ];
+    const result = await new CodexSource({ listCodexRoots }).read('', Date.parse(timestamp), Date.parse(timestamp) + 1);
+    expect(result.contributions).toEqual([expect.objectContaining({ accountRef: 'ambient' })]);
+    expect(result.status.status).toBe('complete');
   });
 
   it('reads only a matching rollout head on a cold lookup and caches the confirmed model', async () => {
