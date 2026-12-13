@@ -154,7 +154,10 @@ semibold = 2x, and the number is the only element above 14 px on the card.
 Worst row selection (`pickPrimaryRow`, pure, in `limits-view.ts`): over every pool, rows with `percent !== null`
 and `state` not in (`placeholder`, `disabled`, `usage-unknown`, `reset-usage-unknown`, `not-confirmed`); highest
 `percent`; tie: `limit-reached` before `near-limit` before the rest; remaining tie: first in pool order. The
-engine state, not a second threshold, decides ties.
+engine state, not a second threshold, decides ties. `percent` here is the bar fill, which a reached window
+carries in full whatever it measured, so a reached window heads the card ahead of every measured percentage.
+The reading itself stays in `measuredPercent`, and the case table below prints the state, not that reading,
+whenever the two disagree.
 
 Metric slot content by case (no data is invented):
 
@@ -164,6 +167,7 @@ Metric slot content by case (no data is invented):
 | Amount window (OpenCode Go `$12.40 / $50`) | percent derived as today (`amount/limit`) | `used . Monthly` | base-content |
 | All rows without percent (reset passed, usage unknown, missing pools) | `-` (en dash glyph U+2014) | `No reading` | muted |
 | Window `limit-reached` with `percent === null` | `-` | `At limit . {label}` | muted |
+| Window `limit-reached` whose own reading stops short of the limit (`measuredPercent < 100`) | `-` | `At limit . {label}` | muted |
 | Usage-only, cost known | cost cell `value` (`$0.0123`) | cell caption (`est. API rates`, `covered by subscription`) or `Cost` when none | base-content |
 | Usage-only, cost unavailable | `-` | `Cost unavailable` | muted |
 | Usage-only, Ollama requests | requests value (`1.2k`) | `Requests . {range}` | base-content |

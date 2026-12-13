@@ -237,3 +237,26 @@ also left out. Three tests in `limits-view.spec.ts` hold the three branches.
 The detail is tooltip and Details-line text, so no capture changes: every measured
 window of the harness fixtures sets `resetsAt`, and the one window without a reset
 instant also has no reading.
+
+### C11.15 — A reached window states its limit, never a lower reading
+
+The review round on `b8b3753301` raised a Major finding: the headline ranked the
+bar fill, which a reached window carries in full whatever it measured, so a
+window reported as exhausted at a measured 60% headed a card that also held a
+100% reading, and the card then printed "60% used".
+
+The ranking stays as C11.12 and the earlier dispute recorded it: a window the
+provider reports as exhausted is the worst state a card can report, so it heads
+the card ahead of every measured percentage. Ranking by the reading would let a
+96% window outrank a window already out of quota.
+
+What changes is the figure. `LimitRowVm.measuredPercent` now carries the reading
+apart from the bar fill, and `buildLimitPrimary` prints `—` with
+"At limit · {label}" when a reached row's own reading stops short of the limit.
+That is the answer the spec already gave a reached window with no reading at
+all, so the headline never states a percentage lower than the card's worst
+state. The row keeps its own percent in its value column, and a reached window
+that did read 100% still prints "100% used".
+
+No capture changes: the only limit-reached window of the harness fixtures
+measures 100%, so the metric text is identical in every scenario.
