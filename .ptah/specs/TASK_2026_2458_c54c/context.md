@@ -61,10 +61,17 @@ APPROVED (plan rev 4 with coordinator overrides R4-1..R4-4). See `decisions.md` 
 | W4 | B5 host transport | done | a98c53610c |
 | W5 | B6 service + index barrel (H-1) | done | 9117c6366b |
 | W6 | B7 Electron wiring (fixed D28 rpc-surface spec, cases 10-11 of R-P1-21) | done | 5b75523d9b |
-| W7 | B10 review (claude logic+security, codex UI) running; then push + PR; S0/E1 + exit checklist need the user on a Tailscale host | in_progress | - |
+| W7 | B10 reviews: UI fixes, logic/security rounds 1-4 (PASS) | done | ea09ea718a, 48fe213330, 343bdfbcb9, dbee55fd6b |
+| W8 | CI fixes on mirror PR #1793: home-path, di-lint, windowsHide, worker guide, degradation audit, ui-class raw spacing | done | 5b1d161986, 1d8d99df4c, a78c297c0b, 68e8e133d2 |
+| W9 | PtahCode review (critical MCP install, major file:read): fail-closed remote gate (D33), r5/r6 fixes (D34); codex re-review r7 PASS | done | 78fdd10cc6, b7a33273e0, 05f1040566 |
+| W10 | S0/E1 measurement + exit checklist E1-E12 + Electron visual review, then merge #1792 into `feat/remote-browser-access` | waiting for the user | - |
 
-Open items: D25 (S0/E1 needs the user on a Tailscale host before merge), D28 (interim
-rpc-surface failure), D24 (commit identity passed per command).
+CI at 05f1040566 (#1793): every job passes (one flaky canvas timeout re-run). The
+"PtahCode Review" commit status reads `error` ("findings are posted") although its summary for
+05f1040 reports no verified findings; its three earlier threads are answered and resolved.
+
+Open items: D25 (S0/E1 needs the user on a Tailscale host before merge), D34 M2 (agent
+discovery symlink containment, P2), D24 (commit identity passed per command).
 
 ## CLI Lanes
 
