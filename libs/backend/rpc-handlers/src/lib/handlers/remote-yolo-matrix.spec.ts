@@ -256,7 +256,7 @@ const selections: Selection[] = [
     { [defaults]: { codex: { network: 'deny' } } },
   ],
   [
-    '5 codex main chat from network allow to explicit yolo',
+    '5 codex row sandbox from network allow to explicit yolo',
     agent,
     { cliLaneDefaults: { codex: { permission: 'yolo' } } },
     { [defaults]: { codex: { network: 'allow' } } },
@@ -423,7 +423,33 @@ describe.each([desktop, remote])('$kind permission changes', (source) => {
     ).resolves.toMatchObject({ success: true });
     expect(h.data.get(legacy)).toBe(lower);
   });
-  it('7 leaves a saved Codex row in control of a legacy change', async () => {
+  it.each([setting, agent])(
+    '%s raises a lowered chat sandbox with a saved Codex row',
+    async (method) => {
+      const rows = { codex: { permission: 'auto-edit', network: 'allow' } };
+      const h = harness({ [defaults]: rows, [legacy]: lower });
+      const params =
+        method === setting
+          ? { key: legacy, value: danger }
+          : { cliLaneDefaults: { codex: { permission: 'yolo' } } };
+      const result = h.call(source, method, params);
+      if (source.kind === 'remote') {
+        await expect(result).rejects.toMatchObject({
+          errorCode: 'REMOTE_YOLO_FORBIDDEN',
+        });
+        h.unchanged();
+        return;
+      }
+      await expect(result).resolves.toMatchObject({ success: true });
+      expect(h.data.get(legacy)).toBe(danger);
+      expect(h.data.get(defaults)).toEqual(
+        method === setting
+          ? rows
+          : { codex: { permission: 'yolo', network: 'allow' } },
+      );
+    },
+  );
+  it('7 preserves the saved Codex row when chat already defaults to full access', async () => {
     const rows = { codex: { permission: 'ask' } };
     const h = harness({ [defaults]: rows });
     await expect(

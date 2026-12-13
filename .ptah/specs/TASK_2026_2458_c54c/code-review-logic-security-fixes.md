@@ -36,3 +36,14 @@ R2-1 supersedes the Round 1 assumption that every missing lane permission resolv
 | R2-1 · Both write paths and D8 parity | `RPC/handlers/agent-rpc.handlers.ts:870–881` passes the adapter lookup through preparation and comparison. `RPC/remote-access/permission-fields.ts:171–202` uses it for agent writes and the existing settings lookup for replacements. | `RPC/handlers/remote-yolo-matrix.spec.ts:241–251,345–409` retains the lowered and clearing cases and restores the empty Codex and Claude initial states. Both callers can explicitly save an already effective yolo permission. |
 
 Round 2 verification ran serially through `node scripts/verify.mjs --exec --task p1-r2fix-<check> --`. Jest passed 216 tests in 6 suites despite the Node config-loading warning. Electron and rpc-handlers both passed TypeScript with no emit. ESLint finished with zero errors and one existing `max-lines` warning in `agent-rpc.handlers.ts`.
+
+## Round 3
+
+R3-1 corrects the Round 2 assumption about main chat. The chat host reads the legacy sandbox setting directly even when a Codex row exists. All runtime readers remain unchanged.
+
+| Finding | Guard fix | Regression coverage |
+| --- | --- | --- |
+| R3-1 · Independent sandbox values | `RPC/remote-access/permission-fields.ts:128–165` validates the raw legacy value and uses it or the shared default for `codex:sandbox`. Only `danger-full-access` gives chat yolo. The guard separately tracks `codex:rowSandbox` and the manifest-resolved lane. | `RPC/remote-access/permission-fields.spec.ts:50–134` checks legacy fallback, row-only and chat-only escalation, both sandbox values changing together, and an invalid legacy value behind a saved row. |
+| R3-1 · Write paths | `RPC/remote-access/permission-fields.ts:190–220` uses the previous and next legacy values for agent writes. Settings writes use the parsed incoming sandbox mode for a legacy update and preserve the legacy value for a defaults replacement. | `RPC/handlers/remote-yolo-matrix.spec.ts:426–460` starts with auto-edit, network allow and workspace-write-network. Both direct legacy escalation and an agent yolo patch are refused remotely before writes and accepted on desktop. Existing full-access parity remains covered. |
+
+Round 3 checks ran serially through `node scripts/verify.mjs --exec --task p1-r3fix-<check> --`. All 224 tests passed across seven suites, including lock order. Jest emitted its Node config-loading warning. Electron and rpc-handlers passed TypeScript with no emit. ESLint passed on all three changed TypeScript files without warnings.

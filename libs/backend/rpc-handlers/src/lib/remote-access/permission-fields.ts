@@ -8,6 +8,7 @@ import {
   resolveCliLaneDefaultPair,
   type CliLaneDefaults,
   type CliType,
+  type CodexSandboxMode,
   type PermissionLevel,
 } from '@ptah-extension/shared';
 import { resolveSavedCodexPermissionLevel } from '../chat/codex-host/codex-saved-permission-level';
@@ -36,6 +37,7 @@ export type PermissionFieldKey =
   | 'autopilot.effectiveDefault'
   | 'live:sdkHandler'
   | 'codex:sandbox'
+  | 'codex:rowSandbox'
   | `session:${string}`
   | `lane:${CliType}`;
 export type PermissionFields = ReadonlyMap<
@@ -123,17 +125,26 @@ export function toggleTransition(
 type Capabilities = Parameters<typeof validateLaneCapabilities>[1];
 type LaneManifest = NonNullable<ReturnType<Capabilities>>;
 
-function laneRows(defaults: unknown, legacy: unknown): CliLaneDefaults {
+interface LaneState {
+  rows: CliLaneDefaults;
+  legacy: CodexSandboxMode | undefined;
+}
+
+function laneState(defaults: unknown, rawLegacy: unknown): LaneState {
   // Persisted null is invalid even though desktop reads tolerate it as absent.
   if (defaults === null) throw new Error('Invalid lane defaults');
-  return normalizeCliLaneDefaults(
-    defaults,
-    legacy ?? DEFAULT_CODEX_SANDBOX_MODE,
-  );
+  const legacy = codexSandboxModeSchema.optional().parse(rawLegacy);
+  return {
+    rows: normalizeCliLaneDefaults(
+      defaults,
+      legacy ?? DEFAULT_CODEX_SANDBOX_MODE,
+    ),
+    legacy,
+  };
 }
 
 function laneFields(
-  rows: CliLaneDefaults,
+  { rows, legacy }: LaneState,
   manifests: ReadonlyMap<CliType, LaneManifest>,
 ): PermissionFields {
   const fields = new Map<PermissionFieldKey, PermissionLevel>();
@@ -143,20 +154,28 @@ function laneFields(
       throw new UnsupportedCliLaneDefaultError(cli);
     fields.set(`lane:${cli}`, pair.permission);
   }
-  // Normalization projects the legacy/default sandbox into a Codex row.
-  // codexMode grants danger-full-access only for explicit yolo on that row.
-  fields.set('codex:sandbox', rows.codex?.permission ?? 'auto-edit');
+  // Main chat reads the legacy setting directly even when a Codex row exists.
+  fields.set(
+    'codex:sandbox',
+    (legacy ?? DEFAULT_CODEX_SANDBOX_MODE) === 'danger-full-access'
+      ? 'yolo'
+      : 'auto-edit',
+  );
+  fields.set('codex:rowSandbox', rows.codex?.permission ?? 'auto-edit');
   return fields;
 }
 
 function laneTransition(
-  previous: CliLaneDefaults,
-  next: CliLaneDefaults,
+  previous: LaneState,
+  next: LaneState,
   capabilities: Capabilities,
 ) {
   // Resolve added and removed rows on both sides with the same manifest.
   const manifests = new Map<CliType, LaneManifest>();
-  for (const cli of Object.keys({ ...previous, ...next }) as CliType[]) {
+  for (const cli of Object.keys({
+    ...previous.rows,
+    ...next.rows,
+  }) as CliType[]) {
     const manifest =
       cli === 'ptah-cli' ? PTAH_CLI_PERMISSION_CAPABILITIES : capabilities(cli);
     if (!manifest) throw new UnsupportedCliLaneDefaultError(cli);
@@ -173,8 +192,8 @@ export function laneWriteTransition(
   capabilities: Capabilities,
 ) {
   return laneTransition(
-    laneRows(write.previousDefaults, write.previousLegacy),
-    laneRows(write.merged, write.nextLegacy),
+    laneState(write.previousDefaults, write.previousLegacy),
+    laneState(write.merged, write.nextLegacy),
     capabilities,
   );
 }
@@ -189,14 +208,14 @@ export function settingTransition(
     return savedTransition(workspace, key, value);
   const defaults = readRawLaneSetting(workspace, defaultsKey);
   const legacy = readRawLaneSetting(workspace, legacyKey);
-  const before = laneRows(defaults, legacy);
+  const before = laneState(defaults, legacy);
   if (key === legacyKey)
     return laneTransition(
       before,
-      laneRows(defaults, codexSandboxModeSchema.parse(value)),
+      laneState(defaults, codexSandboxModeSchema.parse(value)),
       capabilities,
     );
   if (key !== defaultsKey) throw new Error('Unknown permission setting');
   const replacement = CLI_LANE_DEFAULTS_SCHEMA.parse(value);
-  return laneTransition(before, laneRows(replacement, legacy), capabilities);
+  return laneTransition(before, laneState(replacement, legacy), capabilities);
 }

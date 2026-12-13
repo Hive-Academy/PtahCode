@@ -1,11 +1,13 @@
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
 import { PTAH_CLI_PERMISSION_CAPABILITIES } from '@ptah-extension/shared';
 import {
+  nextCliLaneDefaultsWrite,
   readCliLaneDefaults,
   readRawLaneSetting,
 } from '../handlers/agent-config/cli-lane-defaults-config';
 import {
   introducesYolo,
+  laneWriteTransition,
   savedTransition,
   settingTransition,
   toggleTransition,
@@ -63,13 +65,15 @@ it('uses the same legacy fallback and row precedence as the handler', () => {
   expect(after.get('lane:codex')).toBe(
     readCliLaneDefaults(workspace(data)).codex?.permission,
   );
+  expect(before.get('codex:sandbox')).toBe('yolo');
+  expect(after.get('codex:sandbox')).toBe('yolo');
   expect(introducesYolo(before, after)).toEqual([
     'lane:codex',
-    'codex:sandbox',
+    'codex:rowSandbox',
   ]);
 });
 
-it('distinguishes a built-in yolo lane from a workspace-write chat sandbox', () => {
+it('distinguishes a built-in yolo lane from a workspace-write row sandbox', () => {
   const w = workspace({ [defaults]: { codex: { network: 'allow' } } });
   const { before, after } = settingTransition(
     w,
@@ -78,8 +82,55 @@ it('distinguishes a built-in yolo lane from a workspace-write chat sandbox', () 
     () => PTAH_CLI_PERMISSION_CAPABILITIES,
   );
   expect(before.get('lane:codex')).toBe('yolo');
+  expect(before.get('codex:sandbox')).toBe('yolo');
+  expect(before.get('codex:rowSandbox')).toBe('auto-edit');
+  expect(introducesYolo(before, after)).toEqual(['codex:rowSandbox']);
+});
+
+it('detects a chat-only escalation with an unchanged Codex row', () => {
+  const w = workspace({
+    [defaults]: { codex: { permission: 'auto-edit', network: 'allow' } },
+    [legacy]: 'workspace-write-network',
+  });
+  const { before, after } = settingTransition(
+    w,
+    legacy,
+    'danger-full-access',
+    () => PTAH_CLI_PERMISSION_CAPABILITIES,
+  );
   expect(before.get('codex:sandbox')).toBe('auto-edit');
+  expect(after.get('codex:sandbox')).toBe('yolo');
   expect(introducesYolo(before, after)).toEqual(['codex:sandbox']);
+});
+
+it('checks both sandbox values when an agent write updates the row and legacy key', () => {
+  const w = workspace({
+    [defaults]: { codex: { permission: 'auto-edit', network: 'allow' } },
+    [legacy]: 'workspace-write-network',
+  });
+  const capabilities = () => PTAH_CLI_PERMISSION_CAPABILITIES;
+  const write = nextCliLaneDefaultsWrite(
+    w,
+    { codex: { permission: 'yolo' } },
+    undefined,
+    capabilities,
+  );
+  const { before, after } = laneWriteTransition(write, capabilities);
+  expect(introducesYolo(before, after)).toEqual([
+    'lane:codex',
+    'codex:sandbox',
+    'codex:rowSandbox',
+  ]);
+});
+
+it('validates the saved chat sandbox even when a Codex row exists', () => {
+  const w = workspace({
+    [defaults]: { codex: { permission: 'auto-edit' } },
+    [legacy]: 'invalid',
+  });
+  expect(() =>
+    settingTransition(w, defaults, {}, () => PTAH_CLI_PERMISSION_CAPABILITIES),
+  ).toThrow();
 });
 
 it('uses built-in ptah-cli capabilities when a row is removed', () => {
