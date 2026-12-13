@@ -12,7 +12,7 @@ import {
   viewChild,
   ViewEncapsulation,
 } from '@angular/core';
-import { Activity, Keyboard, LucideAngularModule } from 'lucide-angular';
+import { Activity, Keyboard, LucideAngularModule, Paperclip } from 'lucide-angular';
 import {
   AttachmentTrayComponent,
   ComposerAttachMenuComponent,
@@ -146,10 +146,13 @@ export const commandDockStyles = `
           (click)="requestStatus.emit()">
           <lucide-angular [img]="Activity" class="h-4 w-4" aria-hidden="true" />
         </button>
-        <ptah-composer-attach-menu (pickFiles)="attachments.pickFiles()" (pickImages)="attachments.pickImages()" />
+        <ptah-composer-attach-menu [triggerIcon]="Paperclip" triggerLabel="Add attachments" triggerTitle="Add attachments"
+          (pickFiles)="attachments.pickFiles()" (pickImages)="attachments.pickImages()" />
         <span class="dock-divider" aria-hidden="true"></span>
         <ptah-command-mic-controls [mode]="micMode()" [state]="micState()" [hasDraft]="hasDraft()"
           (modeChange)="modeChange.emit($event)" />
+        <span class="dock-divider" aria-hidden="true"></span>
+        <ptah-command-close-session-control [turnAbortable]="turnAbortable()" (closeSession)="closeSession.emit()" />
       </div>
       <div class="dock-main">
         <div class="dock-caption"><ng-content select="[dockCaption]" /></div>
@@ -167,8 +170,6 @@ export const commandDockStyles = `
             (togglePause)="togglePause.emit()" (skip)="skip.emit()" (toggleMute)="toggleMute.emit()" />
           <ptah-command-session-controls [turnAbortable]="turnAbortable()" [runningAgents]="runningAgents()"
             [sessionKey]="sessionKey()" (stopWork)="stopWork.emit()" (stopped)="focusOrb()" />
-          <ptah-command-close-session-control [turnAbortable]="turnAbortable()"
-            (closeSession)="closeSession.emit()" />
         </div>
       </div>
       <ptah-attachment-tray [showPickButtons]="false" />
@@ -194,6 +195,7 @@ export class CommandDockComponent {
   protected readonly statusId = `command-dock-status-${++nextDockId}`;
   protected readonly Keyboard = Keyboard;
   protected readonly Activity = Activity;
+  protected readonly Paperclip = Paperclip;
   protected readonly attachments = inject(ComposerAttachmentsService);
   protected readonly typeShortcut = TYPE_SHORTCUT;
   protected readonly statusShortcut = STATUS_SHORTCUT;

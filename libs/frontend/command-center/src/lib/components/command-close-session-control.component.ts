@@ -1,17 +1,7 @@
-import {
-  ChangeDetectionStrategy,
-  Component,
-  ElementRef,
-  Injector,
-  afterNextRender,
-  inject,
-  input,
-  output,
-  signal,
-  viewChild,
-} from '@angular/core';
+import { ChangeDetectionStrategy, Component, input, output, signal } from '@angular/core';
 import { LogOut, LucideAngularModule } from 'lucide-angular';
 import {
+  NativePopoverComponent,
   PtahIconButtonDirective,
   PtahInlineConfirmComponent,
 } from '@ptah-extension/ui';
@@ -23,33 +13,38 @@ let nextCloseId = 0;
  * it as the current session and returns to the start page. History and
  * running children are untouched — the coordinator's own `openStart` already
  * does exactly that. Always visible (unlike Stop work); a turn running asks
- * for confirmation first, same inline-confirm pattern as Stop work.
+ * for confirmation first, in a popover anchored to this control so it never
+ * covers the orb or the composer. `NativePopoverComponent` already restores
+ * focus to this trigger once the popover closes, so no manual focus code is
+ * needed here.
  */
 @Component({
   selector: 'ptah-command-close-session-control',
   standalone: true,
-  imports: [LucideAngularModule, PtahIconButtonDirective, PtahInlineConfirmComponent],
+  imports: [LucideAngularModule, NativePopoverComponent, PtahIconButtonDirective, PtahInlineConfirmComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { class: 'contents' },
   styles: `
-    :host { display: block; min-width: 0; }
-    .close-confirm { border-radius: var(--glass-radius-inner, 0.875rem); }
+    .close-confirm { border-radius: var(--glass-radius-inner, 0.875rem); min-width: 260px; }
   `,
   template: `
-    @if (confirming()) {
-      <span class="sr-only" [id]="detailId">{{ detail }}</span>
-      <ptah-inline-confirm class="close-confirm max-w-full" tone="danger"
-        message="Close this Command Center session?" [detail]="detail"
-        confirmLabel="Close session" cancelLabel="Keep going" buttonSize="sm"
-        confirmTestId="close-session-confirm" cancelTestId="close-session-keep"
-        [attr.aria-describedby]="detailId"
-        (confirm)="onConfirm()" (cancelled)="onCancelled()" />
-    } @else {
-      <button #closeButton type="button" ptahIconButton variant="ghost" size="sm"
-        data-testid="dock-close-session" label="Close Command Center session"
+    <ptah-native-popover [isOpen]="confirming()" placement="bottom-end" [hasBackdrop]="true"
+      backdropClass="transparent" (closed)="onPopoverClosed()">
+      <button trigger type="button" ptahIconButton variant="ghost" size="sm"
+        data-testid="dock-close-session" label="Close session" title="Close session"
         (click)="onClick()">
         <lucide-angular [img]="LogOut" class="h-4 w-4" aria-hidden="true" />
       </button>
-    }
+      <div content data-glass-surface="overlay" data-composer-overlay class="close-confirm p-3">
+        <span class="sr-only" [id]="detailId">{{ detail }}</span>
+        <ptah-inline-confirm tone="danger"
+          message="Close this Command Center session?" [detail]="detail"
+          confirmLabel="Close session" cancelLabel="Keep going" buttonSize="sm"
+          confirmTestId="close-session-confirm" cancelTestId="close-session-keep"
+          [attr.aria-describedby]="detailId"
+          (confirm)="onConfirm()" (cancelled)="onPopoverClosed()" />
+      </div>
+    </ptah-native-popover>
   `,
 })
 export class CommandCloseSessionControlComponent {
@@ -66,9 +61,6 @@ export class CommandCloseSessionControlComponent {
 
   protected readonly confirming = signal(false);
 
-  private readonly injector = inject(Injector);
-  private readonly closeButton = viewChild<ElementRef<HTMLButtonElement>>('closeButton');
-
   protected onClick(): void {
     if (this.confirming()) return;
     if (this.turnAbortable()) {
@@ -84,12 +76,7 @@ export class CommandCloseSessionControlComponent {
     this.closeSession.emit();
   }
 
-  protected onCancelled(): void {
-    if (!this.confirming()) return;
+  protected onPopoverClosed(): void {
     this.confirming.set(false);
-    afterNextRender(
-      { write: () => this.closeButton()?.nativeElement.focus() },
-      { injector: this.injector },
-    );
   }
 }

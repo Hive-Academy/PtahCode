@@ -146,6 +146,16 @@ rather than describing this as a fix for an observed bug:
 | D6 | Item 3: add a "Close session" control near `CommandSessionControlsComponent`, same inline-confirm pattern as Stop work, calling `coordinator.openStart()` only when confirmed (or directly when idle) | `command-session-controls.component.ts` |
 | D7 | Item 2 verdict reached by reading and running the real tests (write-guard rejection, self-correction, read-filter, chip/canvas-rail guards, `attachSession`'s gating), per the user's correction, instead of a speculative fix | this file, investigation section |
 | D8 | Traced the rekey-race pairing mechanism to `tabId`-scoped lifecycle lookup and per-child fresh ids before calling it reachable or not; found no live path — reported as latent hardening, not a root cause, per the parent's explicit review | `sdk-agent-adapter.ts:2110-2123`, `session-spawner.service.ts:727` |
+| D9 | Visual review (parent) found two defects in the first screenshot pass: the attach-menu trigger read as "new session" (generic "+") and the close-session control floated unlabeled mid-dock. Fixed by adding optional `triggerIcon`/`triggerLabel`/`triggerTitle` inputs to `ComposerAttachMenuComponent` (default unchanged for the main chat composer) and overriding them in the Command Center dock only (`Paperclip`, "Add attachments"); moved the close-session control into `.dock-corner-end` as the last item after a divider, and rewrote it to anchor its confirmation in a `NativePopoverComponent` (`placement="bottom-end"`) instead of swapping in-flow, with its accessible name/tooltip changed to "Close session" | `composer-attach-menu.component.ts`, `command-dock.component.ts`, `command-close-session-control.component.ts` |
+
+## Visual-defect fix round (this round)
+
+Both defects fixed; all affected unit specs, scoped lint/typecheck for `command-center`/`chat`,
+and `typecheck-templates` for `ptah-extension-webview` pass. Screenshots are being re-captured
+(build + e2e harness, same 6 files in `.ptah/specs/TASK_2026_2461_5bca/screenshots/`, overwritten
+in place) via a background fork; not yet reviewed at the time of this note. Did not touch, and
+will not touch, the `Abdallah-khalil/pr-assets-pr1799-cc-visual` repository or the PR comment
+referencing it — left for the user/parent to resolve.
 
 ## Plan
 

@@ -109,15 +109,27 @@ describe('CommandDockComponent', () => {
     expect(events).toEqual(['requestStatus']);
   });
 
-  it('opens the attach menu from the corner, in place of a new-session button', () => {
+  it('opens the attach menu from the corner, in place of a new-session button, with a paperclip trigger', () => {
     render();
     expect(q('[data-testid="dock-new-session"]')).toBeNull();
     const attach = q<HTMLButtonElement>('[data-testid="chat-attach-btn"]') as HTMLButtonElement;
-    expect(attach.getAttribute('aria-label')).toBe('Attach files or add context');
+    expect(attach.getAttribute('aria-label')).toBe('Add attachments');
+    expect(attach.getAttribute('title')).toBe('Add attachments');
     attach.click();
     fixture.detectChanges();
     // The popover attaches its panel to the CDK overlay container, outside this fixture.
     expect(document.querySelector('[role="menu"]')).not.toBeNull();
+  });
+
+  it('Close session sits last in the corner toolbar, labelled "Close session"', () => {
+    render();
+    const corner = q('.dock-corner-end') as HTMLElement;
+    const order = [...corner.querySelectorAll('[data-testid="dock-status-request"], [data-testid="chat-attach-btn"], ptah-command-mic-controls, [data-testid="dock-close-session"]')]
+      .map((node) => node.getAttribute('data-testid') ?? node.tagName.toLowerCase());
+    expect(order).toEqual(['dock-status-request', 'chat-attach-btn', 'ptah-command-mic-controls', 'dock-close-session']);
+    const close = q<HTMLButtonElement>('[data-testid="dock-close-session"]') as HTMLButtonElement;
+    expect(close.getAttribute('aria-label')).toBe('Close session');
+    expect(close.getAttribute('title')).toBe('Close session');
   });
 
   it('Close session is always available and closes at once while idle', () => {

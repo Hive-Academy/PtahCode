@@ -8,6 +8,8 @@ describe('CommandCloseSessionControlComponent', () => {
   const el = (): HTMLElement => fixture.nativeElement as HTMLElement;
   const byTestId = (id: string): HTMLButtonElement | null =>
     el().querySelector(`[data-testid="${id}"]`);
+  // The confirmation panel is a CDK overlay, portaled outside this fixture's own DOM subtree.
+  const inOverlay = (selector: string): HTMLElement | null => document.querySelector(selector);
 
   async function render(turnAbortable = false): Promise<void> {
     fixture.componentRef.setInput('turnAbortable', turnAbortable);
@@ -28,9 +30,12 @@ describe('CommandCloseSessionControlComponent', () => {
     (fixture.nativeElement as HTMLElement).remove();
   });
 
-  it('is always visible, unlike Stop work', async () => {
+  it('is always visible, unlike Stop work, labelled "Close session"', async () => {
     await render(false);
-    expect(byTestId('dock-close-session')).not.toBeNull();
+    const button = byTestId('dock-close-session');
+    expect(button).not.toBeNull();
+    expect(button?.getAttribute('aria-label')).toBe('Close session');
+    expect(button?.getAttribute('title')).toBe('Close session');
     await render(true);
     expect(byTestId('dock-close-session')).not.toBeNull();
   });
@@ -40,7 +45,7 @@ describe('CommandCloseSessionControlComponent', () => {
     byTestId('dock-close-session')?.click();
     fixture.detectChanges();
     expect(closeSession).toHaveBeenCalledTimes(1);
-    expect(el().querySelector('ptah-inline-confirm')).toBeNull();
+    expect(inOverlay('ptah-inline-confirm')).toBeNull();
   });
 
   it('asks for confirmation while a turn is running, and only a confirmed click closes', async () => {
@@ -49,12 +54,12 @@ describe('CommandCloseSessionControlComponent', () => {
     fixture.detectChanges();
     await fixture.whenStable();
     expect(closeSession).not.toHaveBeenCalled();
-    const confirm = el().querySelector('ptah-inline-confirm') as HTMLElement;
+    const confirm = inOverlay('ptah-inline-confirm') as HTMLElement;
     expect(confirm.textContent).toContain('Close this Command Center session?');
-    byTestId('close-session-confirm')?.click();
+    (inOverlay('[data-testid="close-session-confirm"]') as HTMLButtonElement | null)?.click();
     fixture.detectChanges();
     expect(closeSession).toHaveBeenCalledTimes(1);
-    expect(el().querySelector('ptah-inline-confirm')).toBeNull();
+    expect(inOverlay('ptah-inline-confirm')).toBeNull();
   });
 
   it('Keep going emits nothing and returns focus to the close button', async () => {
@@ -62,7 +67,7 @@ describe('CommandCloseSessionControlComponent', () => {
     byTestId('dock-close-session')?.click();
     fixture.detectChanges();
     await fixture.whenStable();
-    byTestId('close-session-keep')?.click();
+    (inOverlay('[data-testid="close-session-keep"]') as HTMLButtonElement | null)?.click();
     fixture.detectChanges();
     await fixture.whenStable();
     expect(closeSession).not.toHaveBeenCalled();
