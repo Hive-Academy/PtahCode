@@ -8,7 +8,7 @@
 //
 // lint-staged runs the first form on staged files (.lintstagedrc.mjs).
 // Neutral segments (see ALLOWED_SEGMENTS) and placeholders (`%X%`, `$X`,
-// `{x}`, `<x>`, `~`, wildcards, dot-folders) pass. Use `dev` or `<user>` in
+// `{x}`, `<x>`, `:id`, `~`, wildcards, dot-folders) pass. Use `dev` or `<user>` in
 // new text.
 
 import { execFileSync } from 'node:child_process';
@@ -23,22 +23,20 @@ const SEGMENT = `([^${BS}${BS}/${BS}s"'\`,;|)${BS}]}]+)`;
 // What may precede a rooted path such as `/home/...`.
 const START = `(?:^|[${BS}s"'\`(=:,${BS}[{])`;
 
-/** Each pattern captures the user segment in group 1. A pattern for a path
- * that a Windows volume resolves without case (a drive path, or a Git Bash
- * mounted drive such as `/c/Users/name`) uses the `i` flag. The bare macOS
- * `/Users/<name>` path always capitalizes `Users`, and Linux `/home/<name>`
- * always lower-cases `home`, so those two patterns match the exact case
- * only. Otherwise lowercase text such as a `/users/:id` REST route would
- * read as a macOS home path. */
+/** Each pattern captures the user segment in group 1. Every pattern is
+ * case-insensitive: a Windows or macOS volume resolves the profile folder
+ * without case, so a lowercase spelling must not hide a real account name.
+ * A lowercase REST route such as `/users/:id` passes because its segment is
+ * a placeholder (see isPlaceholder), not because of the case. */
 const PATTERNS = [
   // Drive path: <drive>:\Users\name, <drive>:/Users/name, JSON-escaped forms
   new RegExp(`[A-Za-z]:${SEP}Users${SEP}${SEGMENT}`, 'gi'),
-  // macOS /Users/name (exact case: always `Users`)
-  new RegExp(`${START}/Users/${SEGMENT}`, 'g'),
-  // Git Bash mounted drive: /c/Users/name (a Windows path: case-insensitive)
+  // macOS /Users/name
+  new RegExp(`${START}/Users/${SEGMENT}`, 'gi'),
+  // Git Bash mounted drive: /c/Users/name
   new RegExp(`${START}/[A-Za-z]/Users/${SEGMENT}`, 'gi'),
-  // Linux /home/name (exact case: always `home`)
-  new RegExp(`${START}/home/${SEGMENT}`, 'g'),
+  // Linux /home/name
+  new RegExp(`${START}/home/${SEGMENT}`, 'gi'),
   // Claude project folder names: <drive>--Users-name
   new RegExp(`[A-Za-z]--Users-([^-${BS}s"'\`${BS}${BS}/]+)`, 'gi'),
 ];
@@ -54,11 +52,62 @@ export const ALLOWED_SEGMENTS = new Set([
   'example',
   'all users',
   // Fake names that tests and docs already use.
-  ...['me', 'u', 'x', 'a', 'b', 'ann', 'ada', 'bob', 'carol', 'charlie', 'dana', 'alice'],
-  ...['someone', 'testuser', 'test', 'fixture', 'other', 'secret', 'private', 'agent', 'acct'],
-  ...['account-a', 'codex', 'codex-a', 'codex-b', 'codex.toml', 'ptah', 'amun', 'amun-bound'],
-  ...['horus', 'zoë', 'acme', 'developer', 'documents', 'linuxbrew', 'unknown-profile', '...'],
-  ...['dave', 'person', 'renée', 'jane', 'jane[work', 'host', 'josé', 'project', 'ptah-e2e'],
+  ...[
+    'me',
+    'u',
+    'x',
+    'a',
+    'b',
+    'ann',
+    'ada',
+    'bob',
+    'carol',
+    'charlie',
+    'dana',
+    'alice',
+  ],
+  ...[
+    'someone',
+    'testuser',
+    'test',
+    'fixture',
+    'other',
+    'secret',
+    'private',
+    'agent',
+    'acct',
+  ],
+  ...[
+    'account-a',
+    'codex',
+    'codex-a',
+    'codex-b',
+    'codex.toml',
+    'ptah',
+    'amun',
+    'amun-bound',
+  ],
+  ...[
+    'horus',
+    'zoë',
+    'acme',
+    'developer',
+    'documents',
+    'linuxbrew',
+    'unknown-profile',
+    '...',
+  ],
+  ...[
+    'dave',
+    'person',
+    'renée',
+    'jane',
+    'jane[work',
+    'host',
+    'josé',
+    'project',
+    'ptah-e2e',
+  ],
   ...['bench', 'name', 'file.js', 'app.ts'],
 ]);
 
@@ -67,7 +116,11 @@ const MAX_BYTES = 4 * 1024 * 1024;
 function isPlaceholder(segment) {
   // Placeholders, wildcards and dot-folders (`/home/.ptah` has no user segment).
   // 8.3 short names (`NAME~1`) are abbreviations, not full names.
-  return /^[%$<{~*[.]/.test(segment) || segment.includes('*') || /~\d+$/.test(segment);
+  return (
+    /^[%$<{:~*[.]/.test(segment) ||
+    segment.includes('*') ||
+    /~\d+$/.test(segment)
+  );
 }
 
 export function isAllowedSegment(segment) {
@@ -105,7 +158,10 @@ function readTextFile(file) {
 }
 
 function trackedFiles() {
-  const out = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8', maxBuffer: 1 << 28 });
+  const out = execFileSync('git', ['ls-files', '-z'], {
+    encoding: 'utf8',
+    maxBuffer: 1 << 28,
+  });
   return out.split('\0').filter(Boolean);
 }
 
@@ -129,7 +185,9 @@ function main(argv) {
   const all = argv.includes('--all');
   const given = argv.filter((a) => a !== '--all');
   if (!all && given.length === 0) {
-    console.error('check-home-paths: no files given. usage: check-home-paths.mjs <file...> | --all');
+    console.error(
+      'check-home-paths: no files given. usage: check-home-paths.mjs <file...> | --all',
+    );
     return 2;
   }
   const files = all ? trackedFiles() : given;
