@@ -26,7 +26,7 @@ export const REMOTE_ACCESS_TOAST_MS = 5_000;
     >
       @if (store.toast(); as toast) {
         <div
-          class="relative flex items-center gap-3 rounded-lg border border-base-content/15 bg-base-300 px-4 py-2.5 text-sm text-base-content shadow-lg"
+          class="relative flex items-center gap-[var(--ptah-gap-heading)] rounded-lg border border-base-content/15 bg-base-300 px-[var(--ptah-space-4)] py-[calc(var(--ptah-space-2)+var(--ptah-space-1)*0.5)] text-sm text-base-content shadow-lg"
           data-glass-surface="overlay"
           data-testid="remote-access-toast"
         >

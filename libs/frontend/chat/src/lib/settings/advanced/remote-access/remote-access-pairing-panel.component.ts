@@ -129,7 +129,7 @@ const FOCUS: Readonly<Record<PairingPhase, FocusKey | null>> = {
 
       @switch (phase()) {
         @case ('making') {
-          <p role="status" class="flex items-center gap-2 text-base-content-muted" data-testid="remote-access-pair-making">
+          <p role="status" class="flex items-center gap-[var(--ptah-gap-controls)] text-base-content-muted" data-testid="remote-access-pair-making">
             <span class="loading loading-spinner loading-xs motion-reduce:hidden" aria-hidden="true"></span>
             Making a code...
           </p>
@@ -142,7 +142,7 @@ const FOCUS: Readonly<Record<PairingPhase, FocusKey | null>> = {
               <p>On the other device, open this address and enter the code.</p>
             }
             <div class="flex min-w-0 items-center gap-[var(--ptah-gap-controls)]">
-              <code class="ra-scroll min-w-0 flex-1 rounded-[var(--ptah-radius-control)] bg-base-100 px-2 py-1" data-testid="remote-access-pair-url">{{ code.url }}</code>
+              <code class="ra-scroll min-w-0 flex-1 rounded-[var(--ptah-radius-control)] bg-base-100 px-[var(--ptah-space-2)] py-[var(--ptah-space-1)]" data-testid="remote-access-pair-url">{{ code.url }}</code>
               <button
                 type="button"
                 ptahButton
@@ -169,8 +169,8 @@ const FOCUS: Readonly<Record<PairingPhase, FocusKey | null>> = {
                 <span class="ra-code text-base-content" aria-hidden="true" data-testid="remote-access-pairing-code">{{ value }}</span>
               </div>
             }
-            <div class="flex flex-col gap-1">
-              <div class="flex items-center gap-2">
+            <div class="flex flex-col gap-[var(--ptah-gap-label)]">
+              <div class="flex items-center gap-[var(--ptah-gap-controls)]">
                 <span class="text-base-content-muted">Time left</span>
                 <ptah-countdown [deadline]="code.expiresAt" label="Time left" (expired)="onExpired()" />
               </div>
@@ -190,7 +190,7 @@ const FOCUS: Readonly<Record<PairingPhase, FocusKey | null>> = {
             <p>Make a new code, or cancel this one.</p>
           </ptah-alert>
           @if (hostExpiresAt(); as deadline) {
-            <div class="flex items-center gap-2">
+            <div class="flex items-center gap-[var(--ptah-gap-controls)]">
               <span class="text-base-content-muted">Time left</span>
               <ptah-countdown [deadline]="deadline" label="Time left" (expired)="onExpired()" />
             </div>
