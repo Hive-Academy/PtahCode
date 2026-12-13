@@ -64,6 +64,25 @@ test('ignores paths that only contain the folder names as a part', () => {
   assert.deepEqual(findHomePathHits(`/app${LINUX}${NAME}/x`), []);
 });
 
+test('ignores a lowercase REST route that is not a macOS or Linux home path', () => {
+  assert.deepEqual(findHomePathHits('"/users/:id": { GET: {} }'), []);
+  assert.deepEqual(findHomePathHits('const r = await api.request("/users/:id", "GET");'), []);
+  assert.deepEqual(findHomePathHits('see /home_office/setup for details'), []);
+});
+
+test('still flags a real macOS or Linux home path with mismatched case nearby', () => {
+  assert.deepEqual(findHomePathHits(`cwd=${MAC}${NAME}/proj and "/users/:id"`), [
+    { line: 1, segment: NAME },
+  ]);
+});
+
+test('Windows drive paths stay case-insensitive', () => {
+  const lowerDrive = `c:${BS}users${BS}${NAME}${BS}proj`;
+  const hits = findHomePathHits(lowerDrive);
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].segment, NAME);
+});
+
 test('reports the line number', () => {
   const hits = findHomePathHits(`one\ntwo ${WIN}${NAME}${BS}x\nthree`);
   assert.deepEqual(hits, [{ line: 2, segment: NAME }]);
