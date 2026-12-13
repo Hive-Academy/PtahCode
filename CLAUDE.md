@@ -54,7 +54,7 @@ runs every suite, so do not run the full test target after each edit.
   for `lint`, `test`, `typecheck`, `build` and `validate-deps`. The renderer `build` compiles
   the Angular templates. Do not run a local full gate (`npm run verify -- -p A,B` or
   wider) before a push. Push, then read the PR checks with `gh pr checks <n>` and `gh run view
-  --log-failed`, and fix the failures that CI reports. Run a local full gate only when the
+--log-failed`, and fix the failures that CI reports. Run a local full gate only when the
   user asks for it or when CI cannot run.
 - Before a push, run only the inner loop above, or the focused checks below, for the files that
   changed.
@@ -91,6 +91,7 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
      `.claude-worktrees/` is git-ignored. Keep `<type>` to the commit type (`fix`, `feat`, ...).
 
      After creating a worktree, link its `node_modules` directory to the primary checkout's `node_modules`. Use a directory junction on Windows and a directory symlink on other platforms. Verify the target before using the worktree.
+
   3. Create the task folder inside that worktree: `ptah_task_create { worktreePath }`, or
      `.ptah/specs/<TASK_ID>/` under the worktree by hand.
 - Never create task files (`.ptah/specs/**`) or task changes in the main checkout.
@@ -196,9 +197,12 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
   requested. Never use positional `nx test A B` because those names become Jest path filters.
 
 <!-- ptah:analysis:begin -->
+
 Workspace analysis (read a file only when the task needs it):
-- `.ptah/analysis/ptah-extension/01-project-profile.md`
-- `.ptah/analysis/ptah-extension/02-architecture-assessment.md`
-- `.ptah/analysis/ptah-extension/03-quality-audit.md`
-- `.ptah/analysis/ptah-extension/04-elevation-plan.md`
+
+- `.ptah/analysis/ptahcode/01-project-profile.md`
+- `.ptah/analysis/ptahcode/02-architecture-assessment.md`
+- `.ptah/analysis/ptahcode/03-quality-audit.md`
+- `.ptah/analysis/ptahcode/04-elevation-plan.md`
+
 <!-- ptah:analysis:end -->
