@@ -868,15 +868,17 @@ export class AgentRpcHandlers {
         params?.codexSandboxMode !== undefined
       ) {
         this.permissionGuard.check(tx, () => {
+          const capabilities = (cli: CliType) =>
+            this.cliDetection.getAdapter(cli)?.capabilities();
           prepared = nextCliLaneDefaultsWrite(
             this.workspace,
             CLI_LANE_DEFAULTS_PATCH_SCHEMA.optional().parse(
               params.cliLaneDefaults,
             ),
             codexSandboxModeSchema.optional().parse(params.codexSandboxMode),
-            (cli) => this.cliDetection.getAdapter(cli)?.capabilities(),
+            capabilities,
           );
-          return laneWriteTransition(prepared);
+          return laneWriteTransition(prepared, capabilities);
         });
       }
       // Field names only: params can carry credentials such as cursorApiKey.

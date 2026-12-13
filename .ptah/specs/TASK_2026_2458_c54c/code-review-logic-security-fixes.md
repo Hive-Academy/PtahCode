@@ -24,3 +24,15 @@ Ran each command separately through `node scripts/verify.mjs --exec --task p1-lo
 - Jest emitted a Node module-loading warning for each TypeScript config. Both configs loaded and the suites completed.
 
 No app, frontend or shared types changed. No Git commands or workspace-wide checks were run.
+
+## Round 2
+
+R2-1 supersedes the Round 1 assumption that every missing lane permission resolves to yolo.
+
+| Finding | Fix | Regression coverage |
+| --- | --- | --- |
+| R2-1 · Lane permissions | `RPC/remote-access/permission-fields.ts:126–145,152–169` resolves the union of previous and next rows with the same manifest on both sides, including the built-in ptah-cli capabilities. Missing manifests and unsupported pairs fail closed. | `RPC/remote-access/permission-fields.spec.ts:85–103` checks ptah-cli, missing manifests and unsupported pairs. `RPC/handlers/remote-yolo-matrix.spec.ts:265,390,463` checks a network-only escalation, a safe permission clear and refusal before a write. |
+| R2-1 · Main Codex chat | `RPC/remote-access/permission-fields.ts:38,46–55,126–132,146–149` compares the sandbox separately from the lane. After legacy or default projection, only a yolo row grants full access to chat. A network-only row gives chat auto-edit. | `RPC/remote-access/permission-fields.spec.ts:48–84` checks row precedence and independent sandbox escalation. `RPC/handlers/remote-yolo-matrix.spec.ts:253–263,288–292` covers both network-only starting states and settings replacement for remote and desktop. |
+| R2-1 · Both write paths and D8 parity | `RPC/handlers/agent-rpc.handlers.ts:870–881` passes the adapter lookup through preparation and comparison. `RPC/remote-access/permission-fields.ts:171–202` uses it for agent writes and the existing settings lookup for replacements. | `RPC/handlers/remote-yolo-matrix.spec.ts:241–251,345–409` retains the lowered and clearing cases and restores the empty Codex and Claude initial states. Both callers can explicitly save an already effective yolo permission. |
+
+Round 2 verification ran serially through `node scripts/verify.mjs --exec --task p1-r2fix-<check> --`. Jest passed 216 tests in 6 suites despite the Node config-loading warning. Electron and rpc-handlers both passed TypeScript with no emit. ESLint finished with zero errors and one existing `max-lines` warning in `agent-rpc.handlers.ts`.

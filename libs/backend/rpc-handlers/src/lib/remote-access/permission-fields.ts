@@ -1,10 +1,12 @@
 import { z } from 'zod';
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
 import {
-  CLI_LANE_BUILT_IN_PERMISSION_ORDER,
   CLI_LANE_DEFAULTS_SCHEMA,
   DEFAULT_CODEX_SANDBOX_MODE,
+  PTAH_CLI_PERMISSION_CAPABILITIES,
   codexSandboxModeSchema,
+  resolveCliLaneDefaultPair,
+  type CliLaneDefaults,
   type CliType,
   type PermissionLevel,
 } from '@ptah-extension/shared';
@@ -13,7 +15,8 @@ import { PermissionLevelSchema } from '../handlers/config-rpc.schema';
 import {
   normalizeCliLaneDefaults,
   readRawLaneSetting,
-  validateLaneCapabilities,
+  UnsupportedCliLaneDefaultError,
+  type validateLaneCapabilities,
   type nextCliLaneDefaultsWrite,
 } from '../handlers/agent-config/cli-lane-defaults-config';
 
@@ -32,6 +35,7 @@ export type PermissionFieldKey =
   | typeof levelKey
   | 'autopilot.effectiveDefault'
   | 'live:sdkHandler'
+  | 'codex:sandbox'
   | `session:${string}`
   | `lane:${CliType}`;
 export type PermissionFields = ReadonlyMap<
@@ -39,26 +43,13 @@ export type PermissionFields = ReadonlyMap<
   PermissionLevel | undefined
 >;
 
-function effectiveLevel(fields: PermissionFields, key: PermissionFieldKey) {
-  // Removing a lane or just its permission restores the built-in choice.
-  return (
-    fields.get(key) ??
-    (key.startsWith('lane:')
-      ? CLI_LANE_BUILT_IN_PERMISSION_ORDER[0]
-      : undefined)
-  );
-}
-
 export function introducesYolo(
   before: PermissionFields,
   after: PermissionFields,
 ): PermissionFieldKey[] {
   const changes: PermissionFieldKey[] = [];
   for (const key of new Set([...before.keys(), ...after.keys()])) {
-    if (
-      effectiveLevel(after, key) === 'yolo' &&
-      effectiveLevel(before, key) !== 'yolo'
-    )
+    if (after.get(key) === 'yolo' && before.get(key) !== 'yolo')
       changes.push(key);
   }
   return changes;
@@ -129,46 +120,83 @@ export function toggleTransition(
   return { before, after };
 }
 
-function laneFields(defaults: unknown, legacy: unknown): PermissionFields {
+type Capabilities = Parameters<typeof validateLaneCapabilities>[1];
+type LaneManifest = NonNullable<ReturnType<Capabilities>>;
+
+function laneRows(defaults: unknown, legacy: unknown): CliLaneDefaults {
   // Persisted null is invalid even though desktop reads tolerate it as absent.
   if (defaults === null) throw new Error('Invalid lane defaults');
-  const rows = normalizeCliLaneDefaults(
+  return normalizeCliLaneDefaults(
     defaults,
     legacy ?? DEFAULT_CODEX_SANDBOX_MODE,
   );
-  const fields = new Map<PermissionFieldKey, PermissionLevel | undefined>();
-  for (const [cli, row] of Object.entries(rows))
-    fields.set(`lane:${cli as CliType}`, row.permission);
+}
+
+function laneFields(
+  rows: CliLaneDefaults,
+  manifests: ReadonlyMap<CliType, LaneManifest>,
+): PermissionFields {
+  const fields = new Map<PermissionFieldKey, PermissionLevel>();
+  for (const [cli, manifest] of manifests) {
+    const pair = resolveCliLaneDefaultPair(manifest, rows[cli] ?? {});
+    if ('unsupported' in pair || !pair.permission)
+      throw new UnsupportedCliLaneDefaultError(cli);
+    fields.set(`lane:${cli}`, pair.permission);
+  }
+  // Normalization projects the legacy/default sandbox into a Codex row.
+  // codexMode grants danger-full-access only for explicit yolo on that row.
+  fields.set('codex:sandbox', rows.codex?.permission ?? 'auto-edit');
   return fields;
+}
+
+function laneTransition(
+  previous: CliLaneDefaults,
+  next: CliLaneDefaults,
+  capabilities: Capabilities,
+) {
+  // Resolve added and removed rows on both sides with the same manifest.
+  const manifests = new Map<CliType, LaneManifest>();
+  for (const cli of Object.keys({ ...previous, ...next }) as CliType[]) {
+    const manifest =
+      cli === 'ptah-cli' ? PTAH_CLI_PERMISSION_CAPABILITIES : capabilities(cli);
+    if (!manifest) throw new UnsupportedCliLaneDefaultError(cli);
+    manifests.set(cli, manifest);
+  }
+  return {
+    before: laneFields(previous, manifests),
+    after: laneFields(next, manifests),
+  };
 }
 
 export function laneWriteTransition(
   write: ReturnType<typeof nextCliLaneDefaultsWrite>,
+  capabilities: Capabilities,
 ) {
-  return {
-    before: laneFields(write.previousDefaults, write.previousLegacy),
-    after: laneFields(write.merged, write.nextLegacy),
-  };
+  return laneTransition(
+    laneRows(write.previousDefaults, write.previousLegacy),
+    laneRows(write.merged, write.nextLegacy),
+    capabilities,
+  );
 }
 
 export function settingTransition(
   workspace: IWorkspaceProvider,
   key: string,
   value: unknown,
-  capabilities: Parameters<typeof validateLaneCapabilities>[1],
+  capabilities: Capabilities,
 ) {
   if (key === enabledKey || key === levelKey)
     return savedTransition(workspace, key, value);
   const defaults = readRawLaneSetting(workspace, defaultsKey);
   const legacy = readRawLaneSetting(workspace, legacyKey);
-  const before = laneFields(defaults, legacy);
+  const before = laneRows(defaults, legacy);
   if (key === legacyKey)
-    return {
+    return laneTransition(
       before,
-      after: laneFields(defaults, codexSandboxModeSchema.parse(value)),
-    };
+      laneRows(defaults, codexSandboxModeSchema.parse(value)),
+      capabilities,
+    );
   if (key !== defaultsKey) throw new Error('Unknown permission setting');
   const replacement = CLI_LANE_DEFAULTS_SCHEMA.parse(value);
-  validateLaneCapabilities(replacement, capabilities);
-  return { before, after: laneFields(replacement, legacy) };
+  return laneTransition(before, laneRows(replacement, legacy), capabilities);
 }

@@ -1,4 +1,5 @@
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
+import { PTAH_CLI_PERMISSION_CAPABILITIES } from '@ptah-extension/shared';
 import {
   readCliLaneDefaults,
   readRawLaneSetting,
@@ -50,14 +51,54 @@ it('uses the same legacy fallback and row precedence as the handler', () => {
     ...data,
     [defaults]: { codex: { permission: 'plan' } },
   });
-  const { before, after } = settingTransition(w, defaults, {}, () => undefined);
+  const { before, after } = settingTransition(
+    w,
+    defaults,
+    {},
+    () => PTAH_CLI_PERMISSION_CAPABILITIES,
+  );
   expect(before.get('lane:codex')).toBe(
     readCliLaneDefaults(w).codex?.permission,
   );
   expect(after.get('lane:codex')).toBe(
     readCliLaneDefaults(workspace(data)).codex?.permission,
   );
-  expect(introducesYolo(before, after)).toEqual(['lane:codex']);
+  expect(introducesYolo(before, after)).toEqual([
+    'lane:codex',
+    'codex:sandbox',
+  ]);
+});
+
+it('distinguishes a built-in yolo lane from a workspace-write chat sandbox', () => {
+  const w = workspace({ [defaults]: { codex: { network: 'allow' } } });
+  const { before, after } = settingTransition(
+    w,
+    defaults,
+    {},
+    () => PTAH_CLI_PERMISSION_CAPABILITIES,
+  );
+  expect(before.get('lane:codex')).toBe('yolo');
+  expect(before.get('codex:sandbox')).toBe('auto-edit');
+  expect(introducesYolo(before, after)).toEqual(['codex:sandbox']);
+});
+
+it('uses built-in ptah-cli capabilities when a row is removed', () => {
+  const w = workspace({ [defaults]: { 'ptah-cli': { permission: 'ask' } } });
+  const { before, after } = settingTransition(w, defaults, {}, (cli) =>
+    cli === 'codex' ? PTAH_CLI_PERMISSION_CAPABILITIES : undefined,
+  );
+  expect(introducesYolo(before, after)).toEqual(['lane:ptah-cli']);
+});
+
+it('fails closed on a missing manifest or unsupported pair in a deleted row', () => {
+  const w = workspace({ [defaults]: { claude: { network: 'deny' } } });
+  for (const manifest of [undefined, PTAH_CLI_PERMISSION_CAPABILITIES]) {
+    expect(() =>
+      settingTransition(w, defaults, {}, (cli) =>
+        cli === 'codex' ? PTAH_CLI_PERMISSION_CAPABILITIES : manifest,
+      ),
+    ).toThrow('Unsupported cliLaneDefaults choice for claude');
+  }
 });
 
 it('distinguishes stored, effective and live selections', () => {

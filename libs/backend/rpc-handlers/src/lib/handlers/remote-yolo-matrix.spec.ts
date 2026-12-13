@@ -36,7 +36,11 @@ const remote = {
   clientId: 'client',
 } as const;
 
-function harness(initial: Record<string, unknown> = {}, live = 'ask') {
+function harness(
+  initial: Record<string, unknown> = {},
+  live = 'ask',
+  codexYoloNetworks = ['allow'],
+) {
   const data = new Map(Object.entries(initial));
   const logger = createMockLogger();
   const methods = new Map<string, (params: unknown) => Promise<unknown>>();
@@ -65,12 +69,15 @@ function harness(initial: Record<string, unknown> = {}, live = 'ask') {
   };
   const support = { state: 'supported', networkModes: ['allow', 'deny'] };
   const detection = {
-    getAdapter: () => ({
+    getAdapter: (cli: string) => ({
       capabilities: () => ({
         permissionModes: {
           ask: support,
           plan: support,
-          yolo: support,
+          yolo:
+            cli === 'codex'
+              ? { ...support, networkModes: codexYoloNetworks }
+              : support,
           'auto-edit': support,
         },
         networkModes: { allow: support, deny: support },
@@ -231,16 +238,34 @@ const selections: Selection[] = [
   ],
   ['4 legacy', agent, { codexSandboxMode: danger }, { [legacy]: lower }],
   [
-    '5 codex',
+    '5 codex from auto-edit',
     agent,
     { cliLaneDefaults: { codex: { permission: 'yolo' } } },
     { [defaults]: { codex: { permission: 'auto-edit' } } },
   ],
   [
-    '5 other CLI',
+    '5 other CLI from ask',
     agent,
     { cliLaneDefaults: { claude: { permission: 'yolo' } } },
     { [defaults]: { claude: { permission: 'ask' } } },
+  ],
+  [
+    '5 codex from network deny to explicit yolo',
+    agent,
+    { cliLaneDefaults: { codex: { permission: 'yolo', network: 'allow' } } },
+    { [defaults]: { codex: { network: 'deny' } } },
+  ],
+  [
+    '5 codex main chat from network allow to explicit yolo',
+    agent,
+    { cliLaneDefaults: { codex: { permission: 'yolo' } } },
+    { [defaults]: { codex: { network: 'allow' } } },
+  ],
+  [
+    '5 codex lane escalation by network change alone',
+    agent,
+    { cliLaneDefaults: { codex: { network: 'allow' } } },
+    { [defaults]: { codex: { network: 'deny' } } },
   ],
   [
     '6 mixed',
@@ -258,6 +283,12 @@ const selections: Selection[] = [
     setting,
     { key: defaults, value: { codex: { permission: 'yolo' } } },
     { [legacy]: lower },
+  ],
+  [
+    '7 replacing a network-only Codex row with yolo',
+    setting,
+    { key: defaults, value: { codex: { permission: 'yolo' } } },
+    { [defaults]: { codex: { network: 'deny' } } },
   ],
   [
     '7 deletion reveals legacy',
@@ -296,12 +327,10 @@ describe.each([desktop, remote])('$kind permission changes', (source) => {
       if (params['codexSandboxMode'])
         expect(h.data.get(legacy)).toBe(params['codexSandboxMode']);
       if (method === agent)
-        expect(h.data.get(defaults)).toEqual(
-          expect.objectContaining(
-            params['cliLaneDefaults'] ?? {
-              codex: expect.objectContaining({ permission: 'yolo' }),
-            },
-          ),
+        expect(h.data.get(defaults)).toMatchObject(
+          params['cliLaneDefaults'] ?? {
+            codex: expect.objectContaining({ permission: 'yolo' }),
+          },
         );
       if (method === 'config:model-set') {
         expect(h.model).toHaveBeenCalled();
@@ -347,6 +376,29 @@ describe.each([desktop, remote])('$kind permission changes', (source) => {
       expect(h.data.get(legacy)).toBeUndefined();
     }
   });
+  it.each([
+    ['5 codex', 'codex'],
+    ['5 other CLI', 'claude'],
+  ])('%s accepts explicit yolo when already effective', async (_, cli) => {
+    const h = harness({});
+    const cliLaneDefaults = { [cli]: { permission: 'yolo' } };
+    await expect(
+      h.call(source, agent, { cliLaneDefaults }),
+    ).resolves.toMatchObject({ success: true });
+    expect(h.data.get(defaults)).toEqual(cliLaneDefaults);
+  });
+  it('allows clearing auto-edit when Codex network deny still resolves to auto-edit', async () => {
+    const h = harness({
+      [defaults]: { codex: { permission: 'auto-edit', network: 'deny' } },
+    });
+    await expect(
+      h.call(source, agent, {
+        cliLaneDefaults: { codex: { permission: null } },
+      }),
+    ).resolves.toMatchObject({ success: true });
+    expect(h.data.get(defaults)).toEqual({ codex: { network: 'deny' } });
+    expect(h.data.get(legacy)).toBe('workspace-write-no-network');
+  });
   it('allows clearing an already effective yolo selection', async () => {
     const h = harness({ [legacy]: danger });
     await expect(
@@ -381,7 +433,12 @@ describe.each([desktop, remote])('$kind permission changes', (source) => {
     expect(h.data.get(legacy)).toBe(danger);
   });
   it('8 preserves an existing yolo selection on a network patch', async () => {
-    const h = harness({ [defaults]: { codex: { permission: 'yolo' } } });
+    // This parity case uses an adapter that supports yolo with either network.
+    const h = harness(
+      { [defaults]: { codex: { permission: 'yolo' } } },
+      'ask',
+      ['allow', 'deny'],
+    );
     await expect(
       h.call(source, agent, {
         cliLaneDefaults: { codex: { network: 'deny' } },
@@ -401,6 +458,18 @@ describe.each([desktop, remote])('$kind permission changes', (source) => {
     });
     expect(h.continueSession).toHaveBeenCalledWith(params);
   });
+});
+
+it('refuses an unsupported saved pair before a remote replacement writes', async () => {
+  const h = harness({
+    [defaults]: { codex: { permission: 'yolo', network: 'deny' } },
+  });
+  await expect(
+    h.call(remote, setting, { key: defaults, value: {} }),
+  ).rejects.toMatchObject({
+    errorCode: 'REMOTE_FORBIDDEN',
+  });
+  h.unchanged();
 });
 
 it('checks the live SDK level independently', async () => {

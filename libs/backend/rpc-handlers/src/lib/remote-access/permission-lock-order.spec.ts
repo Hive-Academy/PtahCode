@@ -93,11 +93,27 @@ it('keeps setConfigQueue outside the guard and native apply and persistence insi
       workspace,
     ] as unknown as ConstructorParameters<typeof ConfigRpcHandlers>),
   ).register();
+  // The guard resolves lane defaults through each CLI manifest and fails closed
+  // without one, so the fixture provides a manifest where every mode is supported.
+  const support = { state: 'supported', networkModes: ['allow', 'deny'] };
+  const detection = {
+    getAdapter: () => ({
+      capabilities: () => ({
+        permissionModes: {
+          ask: support,
+          plan: support,
+          yolo: support,
+          'auto-edit': support,
+        },
+        networkModes: { allow: support, deny: support },
+      }),
+    }),
+  };
   new AgentRpcHandlers(
     ...([
       logger,
       rpc,
-      {},
+      detection,
       {},
       {},
       {},

@@ -32,6 +32,7 @@
 | D29 | `remote-access` was missing from the Nx `lint`/`test` plugin includes (`nx.json`); fixed in the B2 commit so CI runs them. Coordinator ran `nx reset` once, which cleared the shared Nx cache (no data loss, slower next runs) | `nx show project` before/after |
 | D30 | B10 reviews: UI review (codex) 12 findings, all fixed in ea09ea718a. Logic/security review (claude) 1 blocking (clearing a lane default resolves to yolo), 1 moderate, 5 minor: sent to a codex fix lane with the UI backend follow-up | `code-review-ui.md`, `code-review-logic-security.md` |
 | D31 | Remote `always_allow` answers keep desktop behavior in P1 (user decision "same as desktop"); P2 decides whether to map it to allow-once or add rule creation to the remote ceiling | logic review finding 7, R-P2-03 |
+| D32 | `ci.yml` runs only for PRs into `main` (no `workflow_dispatch`), so phase PRs into the integration branch get no CI. Without changing the shared workflow, the coordinator opened draft CI-mirror PR #1793 (same head, base `main`, "do not merge") as the CI gate for #1792; it closes after #1792 merges. Alternative for the user: add the integration branch to `ci.yml` | `.github/workflows/ci.yml:3-6` |
 | D10 | Stopped a resume lane that routed to sonnet/low and respawned it on opus: the plan route is opus/xhigh, and the revision is security-critical | Gate 0.1 routing table below |
 
 ## Gate 0.1 routing (routeId 00c45106-1252-4140-b1e6-133656de84c4)
