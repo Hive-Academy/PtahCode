@@ -160,7 +160,7 @@
             [checked]="claudeSource() === 'shared-connection'"
             [disabled]="!provider()?.hasKey"
             (change)="selectClaudeSource('shared-connection')"
-          />Use the saved Claude API connection key</label
+          />Use the saved {{ names.anthropic }} connection key</label
         >
         <label class="flex items-center gap-2"
           ><input
@@ -172,7 +172,7 @@
         >
         @if (!provider()?.hasKey) {
           <p class="text-xs text-base-content-muted">
-            Connect Claude API first to use its saved key, or enter a separate
+            Connect {{ names.anthropic }} first to use its saved key, or enter a separate
             key.
           </p>
         }

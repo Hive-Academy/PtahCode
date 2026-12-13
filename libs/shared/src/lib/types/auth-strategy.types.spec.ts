@@ -189,8 +189,9 @@ describe('resolveStrategy — live ANTHROPIC_PROVIDERS registry', () => {
     // the SDK one stable base URL across all three (TASK_2026_526).
     'opencode-zen': 'api-key',
     'opencode-go': 'api-key',
-    // OAuth + translation proxy — unchanged.
+    // The legacy strategy refuses SDK auth for both native connections.
     'openai-codex': 'oauth-proxy',
+    'codex-api': 'oauth-proxy',
     // Local providers — unchanged. These are the routes claude-cli must NOT share.
     ollama: 'local-native',
     'ollama-cloud': 'local-native',
@@ -214,7 +215,7 @@ describe('resolveStrategy — live ANTHROPIC_PROVIDERS registry', () => {
       REGISTRY.filter((p) => isProviderSessionProviderId(p.id)).map(
         (p) => p.id,
       ),
-    ).toEqual(['antigravity-cli', 'copilot-cli', 'kimi-cli']);
+    ).toEqual(['antigravity-cli', 'gemini-api', 'copilot-cli', 'kimi-cli']);
   });
 
   it('covers every Claude-SDK provider in the registry (no unrouted entries)', () => {

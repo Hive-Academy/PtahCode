@@ -380,11 +380,12 @@ export class ChatCarryOverService implements CarryOverResolutionTags {
         // A proxy-era Codex Claude session keeps its own refusal (E2).
         if (identity.providerId === 'openai-codex') return null;
         source = 'claude-jsonl';
-      } else {
-        // A native session is read through the bounded Codex tail, which
-        // only an `openai-codex` identity has (T2).
-        if (identity.providerId !== 'openai-codex') return null;
+      } else if (identity.runtime === 'codex-app-server' && identity.providerId === 'openai-codex') {
         source = 'codex-native';
+      } else {
+        // A projected provider session has no bounded Codex transcript.
+        // Refuse before probing another connection or starting a new chat.
+        return null;
       }
       storedProviderId = identity.providerId;
     } catch (error: unknown) {

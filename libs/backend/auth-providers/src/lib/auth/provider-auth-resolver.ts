@@ -15,6 +15,8 @@ import {
   OLLAMA_AUTH_TOKEN_PLACEHOLDER,
   getAnthropicProvider,
   getProviderAuthEnvVar,
+  isCodexConnectionId,
+  isNativeApiProviderId,
   isProviderSessionProviderId,
   resolveStrategy,
 } from '@ptah-extension/shared';
@@ -35,6 +37,17 @@ import { codexNativeRuntimeRequired } from './codex-native-runtime-refusal';
 import { providerSessionNativeRuntimeRequired } from './provider-session-runtime-refusal';
 import type { ProviderQuotaStore } from './provider-quota.store';
 import type { IOpenRouterAuthService } from '../providers/openrouter/openrouter-provider.types';
+
+/** Reject native connections before generic auth can read a key or start a proxy. */
+export function assertGenericAuthProvider(id: string): void {
+  const providerId = id.trim();
+  if (isCodexConnectionId(providerId)) {
+    throw codexNativeRuntimeRequired(undefined, providerId);
+  }
+  if (isNativeApiProviderId(providerId) || isProviderSessionProviderId(providerId)) {
+    throw providerSessionNativeRuntimeRequired(providerId);
+  }
+}
 
 /**
  * Ambient env a resolved provider must NOT inherit when it runs somewhere
@@ -154,12 +167,7 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
 
     this.assertNotCoolingDown(providerId);
 
-    if (providerId === 'openai-codex') {
-      throw codexNativeRuntimeRequired();
-    }
-    if (isProviderSessionProviderId(providerId)) {
-      throw providerSessionNativeRuntimeRequired(providerId);
-    }
+    assertGenericAuthProvider(providerId);
     this.assertKnownProvider(providerId);
 
     if (requested.length === 0) {
@@ -530,12 +538,7 @@ export class ProviderAuthResolver implements IProviderAuthResolver {
     draft: DraftConnectionInput,
   ): Promise<OneShotAuthOverride> {
     const providerId = draft.providerId.trim();
-    if (providerId === 'openai-codex') {
-      throw codexNativeRuntimeRequired();
-    }
-    if (isProviderSessionProviderId(providerId)) {
-      throw providerSessionNativeRuntimeRequired(providerId);
-    }
+    assertGenericAuthProvider(providerId);
     const provider = getAnthropicProvider(providerId);
 
     // Same gate as `resolve()`, keyed on the provider that would actually be

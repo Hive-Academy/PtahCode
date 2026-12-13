@@ -36,7 +36,7 @@ describe('ProviderAccountStore transactions', () => {
     first = new Database(join(root, 'isolated.sqlite'));
     first.pragma('journal_mode = WAL');
     first.exec(schema);
-    first.exec(migrationSql(95));
+    first.exec(migrationSql(96));
     second = new Database(join(root, 'isolated.sqlite'));
     for (const db of [first, second]) {
       db.pragma('foreign_keys = ON');
@@ -249,7 +249,7 @@ describe('ProviderAccountStore transactions', () => {
     refuses(() => a.setLastPick(root, 'openai-codex', 'main', codex.profile_id), 'missing-profile');
   });
 
-  it('preserves Claude reads and leaves a raw legacy codex profile untouched across migration 0095', () => {
+  it('preserves Claude reads and leaves a raw legacy codex profile untouched across migration 0096', () => {
     const existing = new Database(':memory:');
     try {
       existing.exec(schema);
@@ -266,7 +266,7 @@ describe('ProviderAccountStore transactions', () => {
       const claudeBefore = before.list();
       const selectionBefore = before.selection(root, 'main');
 
-      existing.exec(migrationSql(95));
+      existing.exec(migrationSql(96));
       const after = new ProviderAccountStore({ db: existing });
       expect(after.list('claude')).toEqual(claudeBefore);
       expect(after.selection(root, 'claude', 'main')).toEqual(selectionBefore);

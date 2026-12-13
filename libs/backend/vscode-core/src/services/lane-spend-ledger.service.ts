@@ -29,7 +29,7 @@ export class LaneSpendLedgerService implements LaneSpendReader, SessionUsageSink
       this.logger.warn('Lane spend storage unavailable', { kind: error instanceof Error ? error.name : 'unknown' });
     }
   }
-  private enqueue(change: (next: SpendLedger) => void, repair = false): Promise<void> {
+  private enqueue(change: (next: SpendLedger) => boolean, repair = false): Promise<void> {
     const write = this.pending.then(async () => {
       if (!this.available && !repair) throw new Error('Lane spend storage unavailable');
       const repairing = !this.available;
@@ -37,7 +37,7 @@ export class LaneSpendLedgerService implements LaneSpendReader, SessionUsageSink
       // other owners' data. Only a ledger that still fails validation is replaced;
       // its raw payload is backed up below before the repair write.
       const next = repairing ? this.readForRepair() : SpendLedgerSchema.parse(this.state);
-      change(next);
+      if (!change(next)) return;
       try {
         if (repairing) {
           // Preserve the raw payload before an explicit reset repairs storage.
@@ -64,6 +64,8 @@ export class LaneSpendLedgerService implements LaneSpendReader, SessionUsageSink
   }
   recordUsage(event: SessionUsageContribution): Promise<void> {
     if (event.billingMode !== 'api-key') return Promise.resolve();
+    // A contradictory billing flag cannot turn a sign-in route into paid usage.
+    if (event.providerId === 'antigravity-cli' || event.providerId === 'openai-codex') return Promise.resolve();
     if (!event.ownerKey) {
       // No payload/identity fields: producer metadata can contain sensitive data.
       this.logger.warn('Lane spend API-key event ignored: missing owner attribution');
@@ -73,24 +75,27 @@ export class LaneSpendLedgerService implements LaneSpendReader, SessionUsageSink
     let accepted: SpendLedger['events'][number];
     try {
       accepted = SpendEventSchema.parse(event);
-    } catch (error: unknown) {
-      return Promise.reject(error);
+    } catch {
+      // Schema errors can quote producer input.
+      return Promise.reject(new Error('Invalid lane spend event'));
     }
     return this.enqueue((next) => {
       const owner = next.owners.find((entry) => entry.ownerKey === accepted.ownerKey);
       if (owner && accepted.occurredAtMs <= owner.resetAtMs) {
-        if (!owner.resetRunIds.includes(accepted.runId)) owner.resetRunIds.push(accepted.runId);
-        return;
+        if (owner.resetRunIds.includes(accepted.runId)) return false;
+        owner.resetRunIds.push(accepted.runId);
+        return true;
       }
       const index = next.events.findIndex((old) => old.ownerKey === accepted.ownerKey && old.runId === accepted.runId && old.eventKey === accepted.eventKey);
-      if (index >= 0 && next.events[index].revision >= accepted.revision) return;
+      if (index >= 0 && next.events[index].revision >= accepted.revision) return false;
       if (index >= 0) next.events[index] = accepted;
       else next.events.push(accepted);
+      return true;
     });
   }
   async recordCreditEvidence(ownerKey: string, occurredAtMs: number, kind: 'credit-exhausted' | 'rate-limited'): Promise<void> {
     const evidence = SpendLedgerSchema.shape.credits.element.parse({ ownerKey, occurredAtMs, kind });
-    return this.enqueue((next) => { next.credits.push(evidence); });
+    return this.enqueue((next) => { next.credits.push(evidence); return true; });
   }
   async clear(ownerKey: string, nowMs = Date.now()): Promise<void> {
     const owner = SpendLedgerSchema.shape.owners.element.parse({ ownerKey, resetAtMs: nowMs, revision: 0, resetRunIds: [] });
@@ -102,6 +107,7 @@ export class LaneSpendLedgerService implements LaneSpendReader, SessionUsageSink
       owner.resetRunIds = [...new Set([...(old?.resetRunIds ?? []), ...next.events.filter((entry) => entry.ownerKey === ownerKey).map((entry) => entry.runId)])];
       next.events = next.events.filter((entry) => entry.ownerKey !== ownerKey);
       next.credits = next.credits.filter((entry) => entry.ownerKey !== ownerKey);
+      return true;
     }, true);
   }
   flush(): Promise<void> { return this.pending; }

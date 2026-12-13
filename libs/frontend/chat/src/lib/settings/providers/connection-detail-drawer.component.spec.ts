@@ -2,13 +2,14 @@ import { signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import {
-  AppStateManager, ClaudeAmbientStatusService, ProviderAccountsStateService, ProvidersSettingsStateService,
-  type ProvidersConnection,
+  AppStateManager, AuthStateService, ClaudeAmbientStatusService, ProviderAccountsStateService, ProvidersSettingsStateService,
+  credentialLabels, type ProvidersConnection,
 } from '@ptah-extension/core';
 import { NativeDrawerComponent, PROVIDER_MODELS_LOADER } from '@ptah-extension/ui';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
 import { ConnectionDetailDrawerComponent } from './connection-detail-drawer.component';
-import { connectionInitials } from './provider-connection-card.state';
+import { CredentialsTabComponent } from './connection-drawer/credentials-tab.component';
+import { connectionInitials, resolveGeminiApiCardState, siblingKeyHint, type CodexApiCardInput } from './provider-connection-card.state';
 
 const connection = (overrides: Partial<ProvidersConnection>): ProvidersConnection => ({
   id: 'z-ai', name: 'Z.AI', authMode: 'apiKey', hasKey: true, configured: true, custom: false,
@@ -16,21 +17,27 @@ const connection = (overrides: Partial<ProvidersConnection>): ProvidersConnectio
 });
 const Z_AI = connection({});
 const SOVEREIGNEG = connection({ id: 'sovereigneg', name: 'sovereigneg', custom: true });
-const CLAUDE_CLI = connection({ id: 'claude-cli', name: 'Claude (Subscription)', authMode: 'cli', hasKey: false });
+const CLAUDE_CLI = connection({ id: 'claude-cli', name: 'Claude (subscription)', authMode: 'cli', hasKey: false });
 
 const verify = jest.fn(async (params: { probeId: string }) => ({ probeId: params.probeId, outcome: 'verified' as const,
   reason: null, detail: null, latencyMs: 50, modelUsed: null, checkedAt: '2026-09-30T10:00:00Z' }));
 
 describe('ConnectionDetailDrawerComponent', () => {
   let fixture: ComponentFixture<ConnectionDetailDrawerComponent>;
+  const connections = signal({ status: 'ready' });
+  const outcome = signal<{ result: CodexApiCardInput['command'] } | null>(null);
 
   beforeEach(() => {
+    connections.set({ status: 'ready' });
+    outcome.set(null);
     TestBed.configureTestingModule({
       imports: [ConnectionDetailDrawerComponent],
       providers: [
         { provide: AppStateManager, useValue: { requestSettingsTab: jest.fn() } },
+        { provide: AuthStateService, useValue: { codexCommandOutcome: outcome } },
         // Read by the Models & Tiers and Advanced tabs.
         { provide: ProvidersSettingsStateService, useValue: {
+          connections,
           tiers: signal({ status: 'unloaded', data: null, error: null }),
           commit: signal({ status: 'idle', saved: [], unsaved: [], unconfirmed: [], refreshFailed: false, message: null }),
           reviewContext: () => ({ scopeKey: 'workspace', activePath: '/workspace' }),
@@ -78,6 +85,123 @@ describe('ConnectionDetailDrawerComponent', () => {
       .find((tab) => tab.textContent?.trim() === label)?.click();
     fixture.detectChanges();
   }
+
+  describe('Codex Overview', () => {
+    const codexHome = { homeAccount: 'apiKey', installed: true, revision: 3, busy: false,
+      ptahActivated: true, activeAccountConfirmed: false } as const;
+    const api = connection({ id: 'codex-api', codexHome, runtimeInstalled: true, keyHint: 'SENTINEL' });
+    const text = (id: string) => byTestId(id)?.textContent?.trim();
+
+    it('requires matching check evidence and reacts to the latest activation outcome', () => {
+      const lastCheck = { status: 'verified', reason: null, latencyMs: 20, checkedAt: new Date().toISOString(), codexHome };
+      const check = { revision: 3, checking: false, lastCheck };
+      render({ connection: api, lastCheck, codexCheck: { ...check, revision: 2 } });
+      expect(text('connection-status')).toBe('Not checked');
+      render({ codexCheck: check });
+      expect(text('connection-status')).toBe('Connected');
+      expect(text('connection-credential')).toBe('API key · pay-as-you-go');
+      expect(text('connection-native-last-check')).toContain('Checked');
+      expect(root().textContent).not.toContain('SENTINEL');
+      outcome.set({ result: { codexHome, activation: 'failed' } });
+      fixture.detectChanges();
+      expect(text('connection-status')).toBe('Activation failed');
+      render({ connection: { ...api, codexHome: { ...codexHome, busy: true } } });
+      expect(text('connection-status')).toBe('Switching home…');
+    });
+
+    it('shows O1 only as a link to the separate API connection', () => {
+      const home = { ...codexHome, homeAccount: 'chatgpt', ptahActivated: false } as const;
+      const chat = connection({ id: 'openai-codex', authMode: 'cli', hasKey: false, codexHome: home });
+      const hint = siblingKeyHint({ connectionId: chat.id, sibling: { ...api, codexHome: home },
+        usedBy: [{ kind: 'main-agent' }] });
+      const open = jest.fn();
+      fixture.componentInstance.openSiblingRequested.subscribe(open);
+      render({ connection: chat, siblingKeyHint: hint });
+      expect(text('sibling-hint-alert')).toContain('uses your ChatGPT sign-in and never bills the key');
+      expect(byTestId('connection-native-last-check')).toBeNull();
+      byTestId('sibling-hint-open')?.click();
+      expect(open).toHaveBeenCalledWith('codex-api');
+      render({ siblingKeyHint: null });
+      expect(byTestId('sibling-hint-alert')).toBeNull();
+    });
+  });
+
+  describe('Gemini API and Antigravity', () => {
+    const gemini = connection({ id: 'gemini-api', name: 'Antigravity (API)', runtimeInstalled: true, keyHint: 'sentinel-hint' });
+    const antigravity = connection({ id: 'antigravity-cli', name: 'Antigravity (subscription)', authMode: 'cli', hasKey: false });
+    const text = (id: string) => byTestId(id)?.textContent?.trim();
+
+    it('shows only API tabs, native check details, billing and a link to Antigravity', () => {
+      const open = jest.fn();
+      fixture.componentInstance.openSiblingRequested.subscribe(open);
+      const now = Date.now();
+      const lastCheck = {
+        status: 'failed', reason: 'credential-rejected', latencyMs: null, checkedAt: new Date(now).toISOString(),
+      } as const;
+      const native = resolveGeminiApiCardState({
+        hostSupported: true, runtimeInstalled: true, keyStatus: 'saved', keyHint: 'sentinel-hint',
+        lastCheck, checking: false, isDriver: false, usedByCount: null, now,
+      });
+      render({ connection: gemini, lastCheck });
+      expect(tabLabels()).toEqual(['Overview & Used By', 'Credentials', 'Models & Tiers']);
+      expect(text('connection-status')).toBe(native.statusText);
+      expect(text('connection-credential')).toBe(native.credential);
+      expect(text('connection-native-last-check')).toBe(native.lastCheck);
+      const labels = credentialLabels('gemini-api');
+      expect(text('connection-auth-mode')).toBe(labels?.authMode);
+      expect(text('connection-billing')).toBe(labels?.billing);
+      expect(text('connection-open-sibling')).toBe('Open Antigravity (subscription)');
+      byTestId('connection-open-sibling')?.click();
+      expect(open).toHaveBeenCalledWith('antigravity-cli');
+      selectTab('Models & Tiers');
+      expect(byTestId('models-shared-note')).not.toBeNull();
+      expect(byTestId('models-native-note')).toBeNull();
+    });
+
+    it.each(['unreadable', 'unavailable'])('retries the %s key read without probing Gemini', (state) => {
+      const retry = jest.fn();
+      const check = jest.fn();
+      fixture.componentInstance.keyRetryRequested.subscribe(retry);
+      fixture.componentInstance.checkConnectionRequested.subscribe(check);
+      if (state === 'unavailable') connections.set({ status: 'error' });
+      render({ connection: state === 'unreadable' ? { ...gemini, keyUnreadable: true } : gemini });
+      expect(text('connection-check')).toBe('Retry check');
+      byTestId('connection-check')?.click();
+      expect(retry).toHaveBeenCalledTimes(1);
+      expect(check).not.toHaveBeenCalled();
+    });
+
+    it.each(['Overview & Used By', 'Credentials'])('opens Antigravity (API) from one Antigravity alert on %s', (initial) => {
+      const open = jest.fn();
+      fixture.componentInstance.openSiblingRequested.subscribe(open);
+      render({
+        connection: antigravity, initialTab: initial === 'Credentials' ? 'credentials' : 'overview',
+        siblingKeyHint: { providerLabel: 'Antigravity (API)', targetId: 'gemini-api' },
+      });
+      expect(query('[role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe(initial);
+      expect(text('sibling-hint-alert')?.replace(/\s+/g, ' ')).toContain(
+        'Gemini API key saved. Antigravity (subscription) uses your CLI sign-in and never bills the key. ' +
+        'To bill the key, choose Antigravity (API) for the main agent or a role.',
+      );
+      if (initial === 'Credentials') {
+        const tab: CredentialsTabComponent = fixture.debugElement.query(By.directive(CredentialsTabComponent)).componentInstance;
+        expect(tab.showingSiblingHint()).toBe(true);
+        expect(byTestId('sibling-hint-pointer')).toBeNull();
+      }
+      expect(root().querySelectorAll('[data-testid="sibling-hint-open"]')).toHaveLength(1);
+      expect(text('sibling-hint-open')).toBe('Open Antigravity (API)');
+      byTestId('sibling-hint-open')?.click();
+      expect(open).toHaveBeenCalledWith('gemini-api');
+    });
+
+    it('keeps only the Credentials pointer when Antigravity has no sibling hint', () => {
+      render({ connection: antigravity });
+      expect(byTestId('sibling-hint-alert')).toBeNull();
+      selectTab('Credentials');
+      expect(byTestId('sibling-hint-alert')).toBeNull();
+      expect(byTestId('sibling-hint-pointer')).not.toBeNull();
+    });
+  });
 
   it('renders nothing without a connection', () => {
     render({ connection: null });
@@ -164,7 +288,7 @@ describe('ConnectionDetailDrawerComponent', () => {
   });
 
   it('an OAuth connection without a fallback key (Codex) shows no key hint on Overview', () => {
-    render({ connection: connection({ id: 'openai-codex', name: 'OpenAI Codex', authMode: 'oauth', keyHint: '•••• 8f21' }) });
+    render({ connection: connection({ id: 'openai-codex', name: 'Codex (subscription)', authMode: 'oauth', keyHint: '•••• 8f21' }) });
     expect(byTestId('connection-key-hint')).toBeNull();
   });
 
@@ -198,7 +322,7 @@ describe('ConnectionDetailDrawerComponent', () => {
   it.each([
     ['Z.AI', 'ZA'],
     ['sovereigneg', 'SO'],
-    ['OpenAI Codex', 'OC'],
+    ['Codex (subscription)', 'CS'],
     ['', '?'],
     ['\u{1D400}lpha Beta', '\u{1D400}B'],
     ['\u{1D400}\u{1D401}', '\u{1D400}\u{1D401}'],

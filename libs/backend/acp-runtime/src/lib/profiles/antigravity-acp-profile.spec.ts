@@ -5,6 +5,7 @@
  * `antigravity-p3-cancel-then-continue`) and the agy 1.5.26 cold-start
  * recording (`antigravity-p4-cold-start-auth`, issue #1726).
  */
+import type { IProcessSpawner } from '@ptah-extension/platform-core';
 import type { ProviderSessionEvent } from '@ptah-extension/provider-session-contracts';
 import { createMockLogger } from '@ptah-extension/shared/testing';
 import {
@@ -19,7 +20,9 @@ import {
   type FakeAcpTransport,
 } from '../__fixtures__/fake-acp-agent';
 import type { AcpSpawnOptions } from '../acp-process-transport';
+import { createAcpProviderSessionRuntime } from '../acp-provider-session-runtime';
 import { createAcpSession, type AcpSession } from '../acp-session-runtime';
+import { buildAcpSpawnEnv } from '../acp-spawn-env';
 import type { AcpRequestFailure, AcpSessionOptions } from '../acp-vendor-profile';
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk';
 import {
@@ -124,37 +127,107 @@ describe('antigravityAcpProfile — spawn', () => {
   it('gives the agent a console and NODE_PTY_USE_CONPTY=0 on Windows only', () => {
     expect(withPlatform('win32', () => antigravityAcpProfile.buildSpawn(base))).toEqual({
       args: ['acp', '--dangerously-skip-permissions', '--add-dir', '/w'],
-      env: { mode: 'merge', set: { NODE_PTY_USE_CONPTY: '0' } },
+      env: { mode: 'merge', set: { NODE_PTY_USE_CONPTY: '0' }, remove: ['GEMINI_API_KEY'] },
       needsConsole: true,
     });
     const posix = withPlatform('linux', () => antigravityAcpProfile.buildSpawn(base));
-    expect(posix.env).toBeUndefined();
+    expect(posix.env).toEqual({ mode: 'merge', set: {}, remove: ['GEMINI_API_KEY'] });
     expect(posix.needsConsole).toBeUndefined();
   });
 
-  it('merges a stored API key env into the spawn on every platform', () => {
-    const keyed = { ...base, apiKeyEnv: { GEMINI_API_KEY: 'AIza-test' } };
-    expect(withPlatform('linux', () => antigravityAcpProfile.buildSpawn(keyed).env)).toEqual({
-      mode: 'merge',
-      set: { GEMINI_API_KEY: 'AIza-test' },
+  const sentinel = 'stored-key-sentinel';
+  const apiKeyEnv = { GEMINI_API_KEY: `  ${sentinel}  `, UNRELATED: sentinel };
+
+  function authMethod(options: AcpSessionOptions): string | undefined {
+    const method = antigravityAcpProfile.authMethod;
+    if (typeof method !== 'function') throw new Error('Expected per-session auth');
+    return method(options);
+  }
+
+  describe.each(['linux', 'win32'] as const)('%s child environment', (platform) => {
+    const inherited = {
+      PATH: '/bin',
+      GEMINI_API_KEY: 'inherited-sentinel',
+      ...(platform === 'win32' ? { Gemini_Api_Key: 'mixed-case-sentinel' } : {}),
+    };
+    const clean = { PATH: '/bin', ...(platform === 'win32' ? { NODE_PTY_USE_CONPTY: '0' } : {}) };
+
+    function childEnv(options: AcpSessionOptions) {
+      return withPlatform(platform, () =>
+        buildAcpSpawnEnv(inherited, antigravityAcpProfile.buildSpawn(options).env),
+      );
+    }
+
+    it('keeps antigravity-cli on oauth-personal despite stored and inherited keys', () => {
+      for (const options of [
+        base,
+        { ...base, apiKeyEnv: {} },
+        { ...base, apiKeyEnv },
+        { ...base, credentialKind: 'cli-sign-in' as const, apiKeyEnv },
+      ]) {
+        expect(childEnv(options)).toEqual(clean);
+        expect(authMethod(options)).toBe('oauth-personal');
+      }
     });
-    expect(withPlatform('win32', () => antigravityAcpProfile.buildSpawn(keyed))).toMatchObject({
-      env: { mode: 'merge', set: { GEMINI_API_KEY: 'AIza-test', NODE_PTY_USE_CONPTY: '0' } },
-      needsConsole: true,
+
+    it('uses only the stored GEMINI_API_KEY and gemini-api-key for gemini-api', () => {
+      const options: AcpSessionOptions = { ...base, credentialKind: 'api-key', apiKeyEnv };
+      expect(childEnv(options)).toEqual({ ...clean, GEMINI_API_KEY: sentinel });
+      expect(authMethod(options)).toBe('gemini-api-key');
+    });
+
+    it('leaves gemini-api without a method or inherited key if the stored key is missing', () => {
+      const missing: AcpSessionOptions['apiKeyEnv'][] = [undefined, {}, { GEMINI_API_KEY: '   ' }];
+      for (const env of missing) {
+        const options: AcpSessionOptions = { ...base, credentialKind: 'api-key', apiKeyEnv: env };
+        expect(childEnv(options)).toEqual(clean);
+        expect(authMethod(options)).toBeUndefined();
+      }
     });
   });
 
-  it('asks for gemini-api-key auth with a key env, else falls back to oauth-personal', () => {
-    const method = antigravityAcpProfile.authMethod;
-    expect(typeof method).toBe('function');
-    if (typeof method !== 'function') return;
-    expect(method({ ...base, apiKeyEnv: { GEMINI_API_KEY: 'AIza-test' } })).toBe('gemini-api-key');
-    expect(method(base)).toBe('oauth-personal');
-    expect(method({ ...base, apiKeyEnv: {} })).toBe('oauth-personal');
-  });
+  it.each(['cli-sign-in', 'api-key'] as const)(
+    'keeps credentials out of %s open errors, logs, argv and ACP requests',
+    async (credentialKind) => {
+      const agent = createFakeAcpAgent();
+      agent.handle('initialize', () => ({ error: { code: -32603, message: 'Init failed' } }));
+      const logger = createMockLogger();
+      const transportFactory = jest.fn((_options: AcpSpawnOptions) => createFakeAcpTransport(agent));
+      const runtime = createAcpProviderSessionRuntime({
+        profiles: [antigravityAcpProfile],
+        spawner: {} as IProcessSpawner,
+        logger,
+        transportFactory,
+      });
+      try {
+        const credentials = { credentialKind, apiKeyEnv };
+        const opening = runtime.open({
+          profile: 'antigravity',
+          binaryPath: 'agy',
+          policy: { permission: 'ask', cwd: '/w' },
+          mcp: [],
+          approvals: { request: async () => 'decline' },
+          baseEnv: { GEMINI_API_KEY: 'inherited-sentinel' },
+          consumer: 'chat',
+          runId: 'test',
+          ...credentials,
+        });
+        await expect(opening).rejects.toThrow();
+        await expect(opening).rejects.not.toThrow(/sentinel/);
+        expect(agent.received.map((message) => message.method)).toContain('initialize');
+        const [spawn] = transportFactory.mock.calls[0];
+        expect(spawn.env['GEMINI_API_KEY']).toBe(credentialKind === 'api-key' ? sentinel : undefined);
+        expect(spawn.env).not.toHaveProperty('UNRELATED');
+        const logs = Object.values(logger).flatMap((level) => level.mock.calls);
+        expect(JSON.stringify([spawn.args, agent.received, logs])).not.toContain('sentinel');
+      } finally {
+        await agent.close();
+      }
+    },
+  );
 
   it('builds the key env from a stored key, trimmed, and none from a blank one', () => {
-    expect(antigravityApiKeyEnv(' AIza-test ')).toEqual({ GEMINI_API_KEY: 'AIza-test' });
+    expect(antigravityApiKeyEnv(` ${sentinel} `)).toEqual({ GEMINI_API_KEY: sentinel });
     expect(antigravityApiKeyEnv('   ')).toBeUndefined();
     expect(antigravityApiKeyEnv(null)).toBeUndefined();
     expect(antigravityApiKeyEnv(undefined)).toBeUndefined();

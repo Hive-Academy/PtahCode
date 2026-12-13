@@ -1,3 +1,4 @@
+import { stripSpokenBlock } from '@ptah-extension/shared';
 import type {
   ExecutionChatMessage,
   ExecutionNode,
@@ -11,10 +12,11 @@ import type {
  * other message yields its `rawContent`. Empty string when there is none.
  */
 export function extractMessageText(message: ExecutionChatMessage): string {
-  if (message.role === 'assistant' && message.streamingState) {
-    return extractTextFromNode(message.streamingState);
-  }
-  return message.rawContent || '';
+  const raw = message.rawContent ?? '';
+  if (message.role !== 'assistant') return raw;
+  return stripSpokenBlock(
+    message.streamingState ? extractTextFromNode(message.streamingState) : raw,
+  );
 }
 
 function extractTextFromNode(node: ExecutionNode): string {

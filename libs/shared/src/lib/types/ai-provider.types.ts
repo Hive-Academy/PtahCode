@@ -7,6 +7,14 @@ import { CLAUDE_CLI_PROVIDER_ID } from '../providers/claude-connection-ids';
 import { SessionId, CorrelationId } from './branded.types';
 import type { FlatStreamEventUnion } from './execution';
 
+/**
+ * Role of a chat session. `command-center` marks the orchestrator-only main
+ * agent of the Command Center: the backend denies engineering tools for it.
+ * Absent means an ordinary chat session (and a Command Center tab in
+ * "Hands-on" mode).
+ */
+export type ChatSessionRole = 'command-center';
+
 /** Causes passed through host-neutral adapter methods. */
 export type SessionEndCause =
   | 'user-stop'
@@ -38,7 +46,7 @@ export type SessionEndCause =
  * matches the `runtime` value of a native Codex execution profile.
  * `provider-session` labels the provider-session chat adapter (ACP agents such
  * as Antigravity) the same way; the session's own provider (for example
- * `antigravity-cli`) stays on its runtime identity and metadata.
+ * `antigravity-cli` or `gemini-api`) stays on its runtime identity and metadata.
  */
 export type ProviderId =
   | typeof CLAUDE_CLI_PROVIDER_ID
@@ -218,6 +226,11 @@ export interface AISessionConfig {
    * `apps`. Read by `SdkQueryOptionsBuilder.buildMcpServers`.
    */
   readonly mcpToolProfile?: McpToolProfile;
+  /**
+   * Session role. `command-center` makes `SdkQueryOptionsBuilder` deny the
+   * engineering tools; absent means an ordinary session.
+   */
+  readonly sessionRole?: ChatSessionRole;
   /** Whether the Electron chat client can render `ptah-ui` blocks. */
   readonly ptahUiFence?: boolean;
   readonly projectPath?: string;

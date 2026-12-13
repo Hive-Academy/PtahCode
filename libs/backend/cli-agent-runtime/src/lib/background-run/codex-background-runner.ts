@@ -21,6 +21,7 @@ import {
   type CodexSelection,
   type CodexTurnReceipt,
 } from '@ptah-extension/codex-runtime';
+import { isCodexConnectionId, type CodexConnectionId } from '@ptah-extension/shared';
 import { readCodexUserMcpServerNames } from '../cli-agents/cli-adapters/codex/codex-user-mcp-servers';
 import { runBackgroundOutputCorrection } from './background-json';
 import {
@@ -61,13 +62,13 @@ export interface CodexBackgroundRunnerPorts {
     readonly paths: CodexExecutionProfileInput['paths'];
   }>;
   readAccount(input: {
+    readonly providerId: CodexConnectionId;
     readonly codexHome: string;
     readonly selection: CodexSelection;
     readonly signal: AbortSignal;
   }): Promise<Pick<CodexAccountProbeResult, 'status'>>;
 }
 
-const PROVIDER_ID = 'openai-codex';
 // The consumers validate at most 1 MiB. Share this budget across corrective turns.
 export const MAX_BACKGROUND_OUTPUT_BYTES = 1024 * 1024;
 const UNTRUSTED_INPUT =
@@ -135,7 +136,7 @@ export class CodexBackgroundRunner implements IBackgroundNativeRunner {
   constructor(private readonly ports: CodexBackgroundRunnerPorts) {}
 
   availability(providerId: string): BackgroundNativeRunnerAvailability {
-    return providerId === PROVIDER_ID ? 'available' : 'not-admitted';
+    return isCodexConnectionId(providerId) ? 'available' : 'not-admitted';
   }
 
   async shutdown(_budgetMs: number): Promise<void> {
@@ -158,7 +159,9 @@ export class CodexBackgroundRunner implements IBackgroundNativeRunner {
   ): Promise<BackgroundRunResult> {
     owner.setStage('acquire');
     if (this.stopping) throw owner.classify({ cause: 'cancelled', code: 'host-shutting-down' });
-    if (target.runtime !== this.kind || this.availability(target.providerId) !== 'available') {
+    const { providerId } = target;
+    if (target.runtime !== this.kind || !isCodexConnectionId(providerId) ||
+        (request.providerId && request.providerId !== providerId)) {
       throw owner.classify({ cause: 'unsupported-on-host' });
     }
 
@@ -171,14 +174,16 @@ export class CodexBackgroundRunner implements IBackgroundNativeRunner {
       const { codexHome, paths } = await raceOwner(owner, () =>
         this.ports.capturePaths(request.cwd, owner.signal));
       const account = await raceOwner(owner, () => this.ports.readAccount({
-        codexHome, selection, signal: owner.signal,
+        codexHome, providerId, selection, signal: owner.signal,
       }));
       switch (account.status) {
+        case 'signed-in':
+          break;
         case 'signed-out':
           throw owner.classify({ cause: 'auth', code: 'signed-out' });
         case 'timeout':
           throw owner.classify({ cause: 'timeout' });
-        case 'unavailable':
+        default:
           throw owner.classify({ cause: 'unreachable' });
       }
 
@@ -200,7 +205,7 @@ export class CodexBackgroundRunner implements IBackgroundNativeRunner {
         session: {
           contextId: owner.jobId,
           consumer: 'background',
-          providerId: target.providerId,
+          providerId,
           workspaceId: request.workspaceRoot,
           cwd: request.cwd,
           normalizedHome: codexHome,
@@ -255,6 +260,16 @@ export class CodexBackgroundRunner implements IBackgroundNativeRunner {
         if (!(exited instanceof Promise)) throw owner.classify({ cause: 'unreachable' });
         return opened;
       }));
+      const { processGeneration } = context.identity;
+      const assertIdentity = () => {
+        if (context.identity.providerId !== providerId ||
+            context.identity.normalizedHome !== profile.normalizedHome ||
+            context.identity.processGeneration !== processGeneration) {
+          owner.recordTerminal({ cause: 'auth', code: 'signed-out' });
+          throw owner.classify();
+        }
+      };
+      assertIdentity();
       if (model) await this.checkCatalogue(context, model, owner);
       const reportedModel = context.reportedSettings?.().model;
       if (!reportedModel?.trim() || (model && reportedModel !== model) ||
@@ -279,9 +294,10 @@ export class CodexBackgroundRunner implements IBackgroundNativeRunner {
           maxCorrections: request.maxTurns === 1 ? 0 : request.maxCorrections,
         },
         owner,
-        (text) => {
+        async (text) => {
+          assertIdentity();
           if (!submitted) {
-            request.onProviderSubmit?.({ provider: target.providerId, model: reportedModel });
+            request.onProviderSubmit?.({ provider: providerId, model: reportedModel });
             submitted = true;
           }
           return this.runTurn(context, request, owner, text, toolCalls, onToolEvent, (bytes) => {
@@ -299,7 +315,7 @@ export class CodexBackgroundRunner implements IBackgroundNativeRunner {
         ...output,
         jobId: owner.jobId,
         target: toBackgroundRunResultTarget(target),
-        providerId: target.providerId,
+        providerId,
         model: reportedModel,
         modelConfirmation: model ? 'exact' : 'runtime-default',
         runtime: this.kind,

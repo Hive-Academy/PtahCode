@@ -30,6 +30,7 @@ import {
   type PtahCliConfig,
   type ProviderModelListSource,
   type SystemCliType,
+  isNativeApiProviderId,
 } from '@ptah-extension/shared';
 import { CliModelListService } from './cli-model-list.service';
 
@@ -209,7 +210,9 @@ export class LaneModelListingAdapter implements LaneModelListing {
     }
   }
 
-  private entriesFromConfig(config: PtahCliConfig | undefined): LaneModelEntry[] {
+  private entriesFromConfig(
+    config: PtahCliConfig | undefined,
+  ): LaneModelEntry[] {
     if (!config) return [];
     const entries: LaneModelEntry[] = [];
     const seen = new Set<string>();
@@ -257,12 +260,14 @@ export class LaneModelListingAdapter implements LaneModelListing {
    * The key this lane sends, resolved the way `ptahCli:listModels` resolves
    * it: the shared connection key for an `anthropic-api` instance set to use
    * it, else the instance's own `ptahCli.<id>` slot. A row without a saved
-   * config falls back to the provider's slot.
+   * config falls back to the provider's slot. A native connection has no
+   * generic slot, so its discovery reads no key.
    */
   private async laneKey(
     providerId: string,
     config: PtahCliConfig | undefined,
   ): Promise<string | null> {
+    if (isNativeApiProviderId(providerId)) return null;
     const key = !config
       ? await this.authSecrets.getProviderKey(providerId)
       : config.providerId === 'anthropic-api' &&

@@ -1,14 +1,13 @@
 /**
  * WorkspaceProviderProfileResolver — the provider-session runtime branch.
  *
- * No registry entry carries `providerSession` until an admitting phase adds
- * one, so the registry lookups are mocked to make `antigravity-cli` a
- * provider-session provider with the `antigravity` profile.
+ * Exercise two credential choices sharing the same Antigravity profile.
  */
 jest.mock('@ptah-extension/shared', () => {
   const actual = jest.requireActual('@ptah-extension/shared');
   const profiles: Record<string, string> = {
     'antigravity-cli': 'antigravity',
+    'gemini-api': 'antigravity',
     'grok-cli': 'grok',
   };
   return {
@@ -70,13 +69,14 @@ function harness(
     warn: jest.fn(),
     debug: jest.fn(),
     error: jest.fn(),
-  } as unknown as Logger;
+  };
+  const getProviderKey = jest.fn(async (id: string) => storedProviderKeys[id]);
   const resolver = new WorkspaceProviderProfileResolver(
-    logger,
+    logger as unknown as Logger,
     { get: jest.fn() } as unknown as ConfigManager,
     {
       getCredential: jest.fn(),
-      getProviderKey: jest.fn(async (id: string) => storedProviderKeys[id]),
+      getProviderKey,
     } as unknown as IAuthSecretsService,
     {
       getCachedModelIds: jest.fn(() => catalog),
@@ -88,7 +88,7 @@ function harness(
     { path: resolve('/codex-home') } as CodexHomeResolver,
     { read: jest.fn() },
   );
-  return { resolver, acquire };
+  return { resolver, acquire, getProviderKey, logger };
 }
 
 function storedIdentity(
@@ -125,40 +125,59 @@ describe('WorkspaceProviderProfileResolver provider-session branch', () => {
         workspacePath: WORKSPACE,
         workspaceId: key(WORKSPACE),
         model: 'gemini-3-pro',
+        credentialKind: 'cli-sign-in',
       },
     });
     expect(acquire).not.toHaveBeenCalled();
   });
 
-  it('marks an Antigravity seed api-key billed when a Gemini key is stored', async () => {
-    const { resolver } = harness('antigravity-cli', null, {
-      antigravity: '  AIza-test  ',
+  const sentinel = 'sentinel-gemini-secret';
+  const request = {
+    workspacePath: WORKSPACE,
+    requestedModel: 'default',
+    consumer: 'chat' as const,
+    hostCapabilities: ADMITTED,
+  };
+
+  it('bills Gemini API by key without exposing the credential', async () => {
+    const { resolver, getProviderKey, logger } = harness('gemini-api', null, {
+      antigravity: sentinel,
     });
-    const resolved = await resolver.resolveExecutionProfile({
-      workspacePath: WORKSPACE,
-      requestedModel: 'default',
-      consumer: 'chat',
-      hostCapabilities: ADMITTED,
-    });
+    const resolved = await resolver.resolveExecutionProfile(request);
+    expect(getProviderKey.mock.calls).toEqual([['antigravity']]);
     expect(resolved).toMatchObject({
       runtime: 'provider-session',
-      seed: { profile: 'antigravity', billingBasis: 'api-key' },
+      seed: { providerId: 'gemini-api', profile: 'antigravity', billingBasis: 'api-key' },
     });
-    // The seed carries the classification only, never the key.
-    expect(JSON.stringify(resolved)).not.toContain('AIza-test');
+    expect(JSON.stringify(resolved)).not.toContain(sentinel);
+    expect(JSON.stringify(Object.values(logger).map(fn => fn.mock.calls))).not.toContain(sentinel);
+  });
+
+  it.each(['missing', 'unreadable'])('refuses a %s Gemini key on resume', async state => {
+    const { resolver, getProviderKey, logger } = harness('antigravity-cli');
+    if (state === 'unreadable') getProviderKey.mockRejectedValueOnce(new Error(sentinel));
+    const attempt = resolver.resolveExecutionProfile({
+      ...request,
+      existingIdentity: storedIdentity({ providerId: 'gemini-api' }),
+    });
+    await expect(attempt).rejects.toMatchObject({
+      name: 'AuthRequiredError',
+      providerId: 'gemini-api',
+      message: 'Antigravity (API) requires a saved API key.',
+    });
+    expect(JSON.stringify(await attempt.catch(error => error))).not.toContain(sentinel);
+    expect(JSON.stringify(Object.values(logger).map(fn => fn.mock.calls))).not.toContain(sentinel);
   });
 
   it.each([
+    ['a saved Gemini key', 'antigravity-cli', { antigravity: sentinel }],
     ['a blank Antigravity key', 'antigravity-cli', { antigravity: '   ' }],
-    ['another profile with an antigravity key', 'grok-cli', { antigravity: 'AIza-test' }],
+    ['another profile with an antigravity key', 'grok-cli', { antigravity: sentinel }],
   ] as const)('leaves billingBasis unset for %s', async (_label, provider, keys) => {
-    const { resolver } = harness(provider, null, keys);
-    const resolved = await resolver.resolveExecutionProfile({
-      workspacePath: WORKSPACE,
-      requestedModel: 'default',
-      consumer: 'chat',
-      hostCapabilities: ADMITTED,
-    });
+    const { resolver, getProviderKey } = harness(provider, null, keys);
+    const resolved = await resolver.resolveExecutionProfile(request);
+    expect(getProviderKey).not.toHaveBeenCalled();
+    expect(JSON.stringify(resolved)).not.toContain(sentinel);
     expect(resolved.runtime).toBe('provider-session');
     if (resolved.runtime !== 'provider-session') return;
     expect(resolved.seed).not.toHaveProperty('billingBasis');
@@ -196,7 +215,7 @@ describe('WorkspaceProviderProfileResolver provider-session branch', () => {
       await expect(attempt).rejects.toBeInstanceOf(AuthRequiredError);
       await expect(attempt).rejects.toMatchObject({
         providerId: 'antigravity-cli',
-        message: 'This session requires a host with Antigravity support.',
+        message: 'This session requires a host with Antigravity (subscription) support.',
       });
     },
   );
@@ -256,7 +275,7 @@ describe('WorkspaceProviderProfileResolver provider-session branch', () => {
     });
     await expect(attempt).rejects.toThrow(
       new AuthRequiredError(
-        'Cannot resume Antigravity session: profile changed.',
+        'Cannot resume Antigravity (subscription) session: profile changed.',
       ),
     );
     // Not a sign-in problem: no providerId for the UI to route to a banner.
@@ -275,7 +294,7 @@ describe('WorkspaceProviderProfileResolver provider-session branch', () => {
       hostCapabilities: ADMITTED,
     });
     await expect(attempt).rejects.toThrow(
-      'Cannot resume Antigravity session: workspaceId changed.',
+      'Cannot resume Antigravity (subscription) session: workspaceId changed.',
     );
   });
 
@@ -307,7 +326,7 @@ describe('WorkspaceProviderProfileResolver provider-session branch', () => {
         hostCapabilities: ADMITTED,
       });
       await expect(attempt).rejects.toThrow(
-        'Cannot use Antigravity session: workspaceId is invalid.',
+        'Cannot use Antigravity (subscription) session: workspaceId is invalid.',
       );
       await expect(attempt).rejects.toMatchObject({
         name: 'AuthRequiredError',
@@ -409,7 +428,7 @@ describe('WorkspaceProviderProfileResolver provider-session branch', () => {
       name: 'AuthRequiredError',
       providerId: 'antigravity-cli',
       message:
-        "Antigravity runs only as a chat or agent runtime; it cannot serve Ptah's internal model calls.",
+        "Antigravity (subscription) runs only as a chat or agent runtime; it cannot serve Ptah's internal model calls.",
     });
     expect(acquire).not.toHaveBeenCalled();
   });

@@ -37,6 +37,7 @@ export const KNOWN_PROVIDER_AUTH_KEYS = [
   'thirdParty.lm-studio',
   'thirdParty.copilot-cli',
   'thirdParty.openai-codex',
+  'thirdParty.gemini-api',
 ] as const;
 
 export type KnownProviderAuthKey = (typeof KNOWN_PROVIDER_AUTH_KEYS)[number];

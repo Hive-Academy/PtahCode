@@ -52,6 +52,7 @@ export { WorkspaceProviderProfileResolver, resolveDirectApiKey } from './lib/aut
 export { CodexHomeAuthService } from './lib/providers/codex/codex-home-auth.service';
 export { CodexUsageRefResolver } from './lib/providers/codex/codex-usage-ref.resolver';
 export { WorkspaceLlmResolver } from './lib/auth/workspace-llm-resolver';
+export { NativeApiKeyAccess } from './lib/auth/native-api-key-access';
 export { BackgroundTargetResolver } from './lib/auth/background-target-resolver';
 export {
   ProviderProxyPool,

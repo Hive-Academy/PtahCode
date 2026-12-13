@@ -11,6 +11,7 @@ import {
   type CodexAppServerHandlers,
 } from './codex-app-server-process';
 import { normalizeCodexHomeKey } from './codex-home-path';
+import { CodexExecutableUnavailableError } from './select-codex-executable';
 import type { CodexRequestResult } from './codex-protocol-validator';
 import type {
   CodexExecutableSource,
@@ -38,6 +39,7 @@ type CodexAccountProbeBody =
   | {
       readonly status: 'unavailable';
       readonly stage: 'start' | 'home' | 'request';
+      readonly missingExecutable?: true;
     }
   | { readonly status: 'timeout' };
 
@@ -47,7 +49,7 @@ export type CodexAccountProbeResult = {
 } & CodexAccountProbeBody;
 
 export interface CodexAccountProbeOptions {
-  /** Also read `account/rateLimits/read` when the account is signed in. */
+  /** Also read `account/rateLimits/read` for a verified ChatGPT account. */
   readonly includeQuota?: boolean;
   /** Start a new App Server read even if a cached answer or flight exists. */
   readonly refresh?: boolean;
@@ -181,9 +183,9 @@ export class CodexAccountProbe {
           timer.unref?.();
         });
         executable = await Promise.race([this.selectExecutable(), timeout]);
-      } catch {
+      } catch (error) {
         // degradation-audit: reported - executable selection is part of startup.
-        return this.result({ status: 'unavailable', stage: 'start' });
+        return this.startFailure(error);
       } finally {
         if (timer !== undefined) clearTimeout(timer);
       }
@@ -206,7 +208,7 @@ export class CodexAccountProbe {
       this.now() - cached.checkedAt < CODEX_ACCOUNT_PROBE_CACHE_MS &&
       (!includeQuota ||
         cached.status === 'signed-out' ||
-        cached.account === undefined ||
+        cached.account?.type !== 'chatgpt' ||
         cached.quota !== undefined)
     )
       return cached;
@@ -330,6 +332,17 @@ export class CodexAccountProbe {
     }
   }
 
+  private startFailure(error: unknown): CodexAccountProbeResult {
+    return this.result({
+      status: 'unavailable',
+      stage: error instanceof CodexHomeMismatchError ? 'home' : 'start',
+      ...(error instanceof CodexExecutableUnavailableError ||
+      (error instanceof Error && 'code' in error && error.code === 'ENOENT')
+        ? { missingExecutable: true as const }
+        : {}),
+    });
+  }
+
   private async read(
     child: CodexAccountProbeProcess,
     key: string,
@@ -339,10 +352,7 @@ export class CodexAccountProbe {
       await child.start();
     } catch (error) {
       // degradation-audit: reported - start failures are the `start` or `home` stage of the result.
-      return this.result({
-        status: 'unavailable',
-        stage: error instanceof CodexHomeMismatchError ? 'home' : 'start',
-      });
+      return this.startFailure(error);
     }
     if (
       child.verifiedCodexHome === undefined ||
@@ -366,12 +376,14 @@ export class CodexAccountProbe {
         status: read.requiresOpenaiAuth === false ? 'signed-in' : 'signed-out',
       });
     }
+    if (read.account?.type !== 'chatgpt' && read.account?.type !== 'apiKey')
+      return this.result({ status: 'unavailable', stage: 'request' });
     const account = {
       type: read.account.type,
       ...(read.account.planType ? { planType: read.account.planType } : {}),
     };
     let quota: CodexAccountUsageResult | undefined;
-    if (includeQuota) {
+    if (includeQuota && account.type === 'chatgpt') {
       try {
         quota = usageResult(
           await child.request('account/rateLimits/read', {}, this.timeoutMs),

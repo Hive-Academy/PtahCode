@@ -52,11 +52,11 @@ describe('cliCapabilityView', () => {
   });
 
   it('labels known limit sources and preserves unknown ids', () => {
-    expect(limitSourceLabel('openai-codex')).toBe('OpenAI Codex');
-    expect(limitSourceLabel('anthropic')).toBe('Anthropic');
+    expect(limitSourceLabel('openai-codex')).toBe('Codex (subscription)');
+    expect(limitSourceLabel('anthropic')).toBe('Claude (subscription)');
     expect(limitSourceLabel('custom-reader')).toBe('custom-reader');
     const view = cliCapabilityView({ ...manifest, limitReader: { state: 'available', source: 'openai-codex' } });
-    expect(view.lines.find((line) => line.label === 'Limit reader')?.reason).toBe('Source: OpenAI Codex');
+    expect(view.lines.find((line) => line.label === 'Limit reader')?.reason).toBe('Source: Codex (subscription)');
   });
 
   it('labels preamble role delivery', () => {

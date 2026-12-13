@@ -1,3 +1,4 @@
+import { connectionDisplayName } from '@ptah-extension/shared';
 import { InjectionToken, computed, type Signal } from '@angular/core';
 import {
   CLI_SETUP_PROVIDER_IDS,
@@ -153,7 +154,7 @@ export function installCommandsFor(
       tab: 'sign-in',
       label: 'Run once in a terminal and follow the prompts',
       command: entry.startCommand,
-      copyLabel: `Copy ${entry.displayName} sign-in command`,
+      copyLabel: `Copy ${connectionDisplayName(id) ?? entry.displayName} sign-in command`,
     },
   ];
 }

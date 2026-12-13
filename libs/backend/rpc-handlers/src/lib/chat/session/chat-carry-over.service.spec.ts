@@ -341,6 +341,32 @@ describe('ChatCarryOverService', () => {
   });
 
   describe('check: not eligible', () => {
+    it.each([
+      ['antigravity-cli', 'gemini-api'],
+      ['gemini-api', 'antigravity-cli'],
+      ['openai-codex', 'anthropic'],
+    ])('never transfers a provider-session thread from %s to %s', async (providerId, active) => {
+      const h = makeHarness({
+        metadata: Object.freeze({
+          providerSessionExecution: {
+            version: 1, sessionId: SESSION_ID, workspaceId: FOLDER, providerId,
+            runtime: 'provider-session', providerSession: { profile: 'antigravity' },
+          },
+          providerSessionSeed: { providerId, profile: 'antigravity', billingBasis: 'api-key' },
+        }),
+        active,
+        execution: claudeExecution(active),
+      });
+      await expect(h.service.check(checkParams())).resolves.toEqual({ eligible: false });
+      await expect(h.service.carryOver(carryParams())).resolves.toMatchObject({
+        success: false, reason: 'NOT_ELIGIBLE',
+      });
+      expect(h.prepare).not.toHaveBeenCalled();
+      expect(h.startSession).not.toHaveBeenCalled();
+      expect(h.readCarryOverTranscript).not.toHaveBeenCalled();
+      expect(h.metadataWrites).toEqual([]);
+    });
+
     it('the same provider, with no readiness probe (AC 2.5, K22)', async () => {
       const h = makeHarness({ active: 'anthropic', execution: claudeExecution(undefined) });
 

@@ -382,6 +382,11 @@ import type {
   AuthGetAuthStatusParams,
   AuthGetAuthStatusResponse,
   AuthCodexLoginParams,
+  AuthActivateSavedCodexKeyParams,
+  AuthSetCodexActiveAccountConsentParams,
+  CodexCommandResult,
+  AuthSetApiKeyParams,
+  AuthSetApiKeyResult,
   AuthCodexLoginResponse,
   AuthCodexLoginCancelParams,
   AuthCodexLoginCancelResponse,
@@ -402,6 +407,7 @@ import type {
   AuthDeleteStoredKeyParams,
   AuthDeleteStoredKeyResult,
   AuthGetApiKeyStatusResult,
+  NativeApiKeyStatus,
   AuthCheckConnectionParams,
   AuthCheckConnectionResult,
 } from './rpc/rpc-auth.types';
@@ -1425,6 +1431,13 @@ export interface RpcMethodRegistry
     };
     result: { accepted: boolean };
   };
+  'session:childTabsCloseResult': {
+    params: {
+      requestId: string;
+      results: readonly import('./messages/agent-session').ChildTabCloseResult[];
+    };
+    result: { accepted: boolean };
+  };
   'session:linkTask': {
     params: SessionLinkTaskParams;
     result: SessionLinkTaskResult;
@@ -1551,6 +1564,14 @@ export interface RpcMethodRegistry
   'auth:getAuthStatus': {
     params: AuthGetAuthStatusParams;
     result: AuthGetAuthStatusResponse;
+  };
+  'auth:activateSavedCodexKey': {
+    params: AuthActivateSavedCodexKeyParams;
+    result: CodexCommandResult;
+  };
+  'auth:setCodexActiveAccountConsent': {
+    params: AuthSetCodexActiveAccountConsentParams;
+    result: CodexCommandResult;
   };
   'auth:codexLogin': {
     params: AuthCodexLoginParams;
@@ -2334,8 +2355,8 @@ export interface RpcMethodRegistry
     result: { success: boolean };
   };
   'auth:setApiKey': {
-    params: { provider: string; apiKey: string };
-    result: { success: boolean; error?: string };
+    params: AuthSetApiKeyParams;
+    result: AuthSetApiKeyResult;
   };
   'auth:setDirectAnthropicApiKey': {
     params: { apiKey: string | null };
@@ -2347,7 +2368,12 @@ export interface RpcMethodRegistry
   };
   'auth:getStatus': {
     params: Record<string, never>;
-    result: { isAuthenticated: boolean; provider: string; hasApiKey: boolean };
+    result: {
+      isAuthenticated: boolean;
+      provider: string;
+      hasApiKey: boolean;
+      nativeApiKeyStatus?: NativeApiKeyStatus;
+    };
   };
   'auth:getApiKeyStatus': {
     params: Record<string, never>;
@@ -3907,6 +3933,7 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'session:handoffStatus': true,
   'session:handoffWorkStatus': true,
   'session:handoffCloseResult': true,
+  'session:childTabsCloseResult': true,
   'session:linkTask': true,
   'session:unlinkTask': true,
   'session:addPrLink': true,
@@ -3939,6 +3966,8 @@ const RPC_METHOD_ENTRIES: Record<RpcMethodName, true> = {
   'auth:testConnection': true,
   'auth:getAuthStatus': true,
   'auth:codexLogin': true,
+  'auth:activateSavedCodexKey': true,
+  'auth:setCodexActiveAccountConsent': true,
   'auth:codexLoginCancel': true,
   'auth:getCodexReadiness': true,
   'auth:getEffectiveRoute': true,

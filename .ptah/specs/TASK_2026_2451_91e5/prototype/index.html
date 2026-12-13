@@ -1,0 +1,684 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>TASK_2026_2451_91e5 — Block-shadow cards in the session-inspector rail</title>
+<style>
+/* ============================================================================
+   TOKENS — approximations of the DaisyUI channels of `anubis` / `anubis-light`
+   (apps/ptah-extension-webview/tailwind.config.js:171-239 and :240-300), resolved
+   through the --surface-* / --elev-* recipes at styles.css:245-262.
+   The OKLCH channels are pre-resolved to hex here so the file needs no build.
+   ========================================================================== */
+.t {
+  --b1:#131317; --b2:#1a1a20; --b3:#242430; --bc:#e8e6e1; --bcm:#989291;
+  --surface-1:#19191f; --surface-2:#1a1a20; --surface-3:#21212c;
+  --surface-border:rgba(232,230,225,.14);
+  --surface-border-strong:rgba(232,230,225,.22);
+  --elev-shadow:0 1px 1px rgba(0,0,0,.28);
+  --elev-shadow-raised:0 12px 30px rgba(0,0,0,.42);
+  /* NEW */
+  --elev-block-ink:#837d7d;             /* bc 55% / b1 — 4.56:1 on the rail */
+  --elev-block-ink-strong:#a49e9c;      /* bc 70% / b1 — 7.03:1 on the rail */
+  --elev-block-shadow:4px 4px 0 0 var(--elev-block-ink);
+  --elev-block-shadow-sm:3px 3px 0 0 var(--elev-block-ink);
+  /* REVISION 2 — capped by the 11px status pills, which are bg-transparent and inherit this
+     fill. At 5%/8% the error ink #ef4444 measured 4.44:1 / 4.12:1, under the 4.5:1 text floor.
+     2% / 3.5% measures 4.74:1 / 4.59:1. See the legend. */
+  --surface-block-fill:rgba(232,230,225,.02);
+  --surface-block-fill-hover:rgba(232,230,225,.035);
+  /* state inks */
+  --run:#3b82f6; --need:#f97316; --err:#ef4444; --done:#16a34a; --idle:#9ca3af;
+  --gold:#d4af37; --info:#3b82f6; --focus:#2563eb;
+  --card-radius:.75rem; --card-radius-inset:.5rem; --space-2:.5rem;
+  --scene:radial-gradient(120% 80% at 70% 10%, #2b2440 0%, #16141f 42%, #0a0a10 100%);
+  --glass-scrim:rgba(19,19,23,.56);
+  color-scheme:dark;
+}
+.t[data-theme="light"] {
+  --b1:#faf7f5; --b2:#efeae6; --b3:#e7e2df; --bc:#291334; --bcm:#745665;
+  --surface-1:#f0ece8; --surface-2:#efeae6; --surface-3:#e8e3e0;
+  --surface-border:rgba(41,19,52,.14);
+  --surface-border-strong:rgba(41,19,52,.22);
+  --elev-shadow:0 1px 2px rgba(41,19,52,.10);
+  --elev-shadow-raised:0 8px 24px rgba(41,19,52,.18);
+  --elev-block-ink:#957a7f;             /* bc 50% / b1 — 3.67:1 on the rail */
+  --elev-block-ink-strong:#6b4d5e;      /* bc 70% / b1 — 6.91:1 on the rail */
+  --surface-block-fill:rgba(41,19,52,.035);
+  --surface-block-fill-hover:rgba(41,19,52,.07);
+  --run:#2a56c6; --need:#8f5200; --err:#b4232a; --done:#13713a; --idle:#6b6570;
+  --gold:#a97d22; --info:#2a7ab8; --focus:#3accb7;
+  /* `rounded-box` is per theme: 0.75rem on anubis (tailwind.config.js:230) but 1rem on
+     anubis-light (tailwind.config.js:304). The light card is meant to be rounder. */
+  --card-radius:1rem;
+  --scene:radial-gradient(120% 80% at 70% 10%, #e9dff3 0%, #f6efe9 45%, #fbf8f5 100%);
+  --glass-scrim:rgba(250,247,245,.56);
+  color-scheme:light;
+}
+
+/* ============================================================================
+   PAGE CHROME (not part of the product surface)
+   ========================================================================== */
+*{box-sizing:border-box}
+html,body{margin:0}
+body{
+  font:13px/1.45 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  background:#0d0d11;color:#d7d5d0;padding:20px 20px 72px;
+}
+h1{font-size:18px;margin:0 0 4px}
+h2{font-size:14px;margin:28px 0 2px;letter-spacing:.02em}
+h2::before{content:"";display:inline-block;width:6px;height:6px;background:#d4af37;border-radius:9999px;margin-right:8px;vertical-align:middle}
+p.lede{margin:0 0 6px;color:#9b9792;max-width:86ch}
+.bar{position:sticky;top:0;z-index:30;display:flex;flex-wrap:wrap;gap:8px;align-items:center;
+  background:#141419;border:1px solid #2a2a33;border-radius:10px;padding:8px 10px;margin:10px 0 4px}
+.bar button{font:inherit;cursor:pointer;background:#1d1d25;color:#d7d5d0;border:1px solid #33333f;
+  border-radius:7px;padding:4px 10px}
+.bar button[aria-pressed="true"]{background:#d4af37;color:#131317;border-color:#d4af37;font-weight:600}
+.bar .sp{flex:1}
+.bar .note{color:#8a8782;font-size:11.5px}
+.grid{display:flex;flex-wrap:wrap;gap:18px;align-items:flex-start;margin-top:10px}
+.cap{font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:#8a8782;margin:0 0 6px}
+.cap b{color:#d4af37;font-weight:600}
+.swatch{display:inline-block;width:11px;height:11px;border-radius:3px;vertical-align:-1px;margin-right:5px;border:1px solid rgba(255,255,255,.18)}
+table.legend{border-collapse:collapse;font-size:12px;margin-top:8px;width:100%;max-width:1100px}
+table.legend th,table.legend td{border:1px solid #2a2a33;padding:6px 8px;text-align:left;vertical-align:top}
+table.legend th{background:#17171d;color:#cfccc6;font-weight:600}
+table.legend code{font-size:11.5px;color:#e4c76a}
+.hide{display:none !important}
+
+/* ============================================================================
+   RAIL SHELL — the docked inspector (aside[data-inspector-dock], bg-base-100)
+   ========================================================================== */
+/* REVISION 2 (finding 3): the token class `.t` and `data-theme` now live on `.shell`, the shared
+   ancestor of BOTH `.scene` and `.rail`. Before, `--scene` was declared on `.rail` while `.scene`
+   was its sibling, so the backdrop's computed `background-image` was `none` and every glass panel
+   was silently empty. The shell's own fill is the theme's `--b1` for the same reason: a hard-coded
+   dark page colour showed through the light scrim in light mode. */
+.shell{position:relative;border-radius:10px;overflow:hidden;border:1px solid #2a2a33;background:var(--b1)}
+.shell .scene{display:none}
+body.glass .shell .scene{display:block;position:absolute;inset:0;background-image:var(--scene);background-size:cover}
+/* The glass pane is a simulation, not a port of the production recipe: one radial gradient stands
+   in for the scene image, and one flat scrim for `--glass-under` + `--glass-fill` + `--glass-tint`
+   + grain + lip (styles.css:2980-3036, 3764-3766). It shows that the ink slab and the edge survive
+   a non-flat backdrop. It does NOT measure glass contrast — see design-spec.md § Glass mode. */
+.rail{
+  position:relative;background:var(--b1);color:var(--bc);
+  border-left:1px solid var(--surface-border);
+  font-size:12px;min-height:40px;
+}
+body.glass .rail{background:var(--glass-scrim);backdrop-filter:blur(14px);border-left:0}
+body.glass .shell{outline:1px dashed rgba(212,175,55,.5);outline-offset:2px}
+.sec{border-top:1px solid var(--surface-border);padding:12px}      /* ILL:13 px-3 py-3 ; TSK section 0.75rem */
+.sec:first-child{border-top:0}
+.sec-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+.sec-head h3{margin:0;font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.03em;color:var(--bc)}
+.sec-task .sec-head{margin-bottom:8px}
+.sec-task .sec-head h3{color:var(--bcm);letter-spacing:.06em}
+.count{font-size:10.5px;color:var(--bcm)}
+.muted{color:var(--bcm)}
+.xs{font-size:11px}
+.plan-grid{display:grid;gap:8px}                                    /* ILL:21 grid gap-2 — UNCHANGED */
+
+/* ---------- plan-limit item: the container under test ---------- */
+.plan-item{display:grid;min-width:0;gap:4px}                        /* PLT:27 grid min-w-0 gap-1 */
+[data-variant="after"] .plan-item{
+  border-radius:var(--card-radius-inset);
+  padding:var(--space-2);
+  background:var(--surface-block-fill);
+  border:1px solid var(--elev-block-ink);
+  box-shadow:var(--elev-block-shadow-sm);
+  transition:background-color 120ms ease,border-color 120ms ease,box-shadow 120ms ease;
+}
+[data-variant="after"] .plan-item:hover,
+[data-variant="after"] .plan-item.force-hover{background:var(--surface-block-fill-hover)}
+[data-variant="after"] .plan-item:has(:focus-visible),
+[data-variant="after"] .plan-item.force-focus{
+  border-color:var(--elev-block-ink-strong);
+  box-shadow:3px 3px 0 0 var(--elev-block-ink-strong);
+}
+/* Fallback path (PLT:33 .provider-card). BEFORE: its own recipe, verbatim from PLT:129-134 —
+   0.6rem of horizontal padding per side (19.2px of chrome at 16px/rem) and an INSET ring, which
+   takes no layout space. AFTER: it shares the single `.plan-item` recipe above, so its horizontal
+   chrome becomes 2x8px padding + 2x1px border = 18px, a 1.2px decrease. Section 5 renders both. */
+[data-variant="before"] .plan-item.fallback{
+  border-radius:.5rem;padding:.45rem .6rem .5rem;
+  background:color-mix(in srgb,currentColor 3.5%,transparent);
+  box-shadow:0 1px 2px rgb(0 0 0 / .2), inset 0 0 0 1px color-mix(in srgb,currentColor 6%,transparent);
+}
+/* The real fallback row grid (PLT:143-145) and its gap-x-2 (PLT:77). */
+.pl-fallback-row{display:grid;grid-template-columns:3rem minmax(0,1fr) 3rem 4rem;gap:0 8px;
+  align-items:center;font-size:11px;line-height:18px;margin-top:5px}
+.pl-fallback-row.stacked{grid-template-columns:minmax(0,1fr) 3rem 4rem}
+.pl-fallback-row.stacked .f-lbl{grid-column:1 / -1;margin-bottom:2px}
+.f-lbl{color:var(--bcm);min-width:0;overflow-wrap:break-word}
+.f-val{text-align:right;font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}
+.f-reset{text-align:right;color:var(--bcm);font-variant-numeric:tabular-nums}
+.pill.idle{color:var(--bcm)}
+.well.ctx{padding:8px 10px}                                        /* TSK:570 px-2.5 py-2 */
+.well.detail{border-radius:6px;padding:4px 6px;font-size:11px}     /* TSK:1302,1324 px-1.5 py-1 */
+.well.strip-err{color:var(--err);display:flex;gap:4px;align-items:center}
+/* The Documents drawer (.task-panel, TSK:1756-1764) KEEPS --surface-3, so the document preview
+   inside it (TSK:1514) keeps --surface-1 in BOTH variants: clearing it would expose the drawer,
+   never the card wash. Specificity has to beat `[data-variant="after"] .well`. */
+.panel-drawer{border-radius:8px;background:var(--surface-3);box-shadow:var(--elev-shadow-raised);
+  padding:8px;display:grid;gap:6px}
+[data-variant="before"] .well.keeps-fill,
+[data-variant="after"] .well.keeps-fill{background:var(--surface-1)}
+.drawer-cap{margin:0;font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:var(--bcm)}
+
+.pl-head{display:flex;align-items:flex-start;gap:8px;min-width:0}
+.dot{width:6px;height:6px;border-radius:9999px;background:var(--surface-border-strong);margin-top:6px;flex:none}
+.mark{width:14px;height:14px;border-radius:4px;display:grid;place-items:center;flex:none;margin-top:1px;
+  font-size:9px;font-weight:700;background:var(--surface-border);color:var(--bc)}
+.pl-title{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.chip-acct{font:10px/16px ui-monospace,SFMono-Regular,Menlo,monospace;border-radius:9999px;padding:0 .3rem;
+  color:var(--bcm);background:color-mix(in srgb,currentColor 7%,transparent);flex:none}
+.pl-badges{margin-left:auto;display:flex;gap:4px;flex:none;flex-wrap:wrap;justify-content:flex-end}
+.badge{display:inline-flex;align-items:center;gap:3px;font-size:10px;line-height:15px;padding:0 5px;border-radius:4px;
+  border:1px solid var(--surface-border-strong);color:var(--bcm);white-space:nowrap}
+.badge.ok{color:var(--done);border-color:color-mix(in srgb,currentColor 50%,transparent)}
+.badge.warn{color:var(--need);border-color:color-mix(in srgb,currentColor 50%,transparent)}
+.badge.err{color:var(--err);border-color:color-mix(in srgb,currentColor 50%,transparent)}
+.badge.none{color:var(--bcm)}
+.pl-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;margin-top:5px}
+.pl-row .lbl{font-size:12px;color:var(--bc)}
+.pl-row .val{font-size:12px;font-weight:700;font-variant-numeric:tabular-nums}
+.meter{height:6px;border-radius:9999px;background:var(--surface-border-strong);overflow:hidden;min-width:24px}
+.meter i{display:block;height:100%;border-radius:9999px;background:var(--done)}
+.meter.warn i{background:var(--need)}
+.meter.empty{background:var(--surface-border)}
+.pl-sub{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:var(--bcm);
+  margin-top:3px;padding-left:0}
+.pl-upd{font-size:11px;color:var(--bcm);margin-top:5px;display:block}
+
+/* ---------- TASK card: the second container under test ---------- */
+.task-card{display:flex;flex-direction:column;gap:8px;border-radius:var(--card-radius);padding:10px;color:var(--bc)}
+[data-variant="before"] .task-card{
+  background:var(--surface-2);border:1px solid var(--surface-border);box-shadow:var(--elev-shadow);
+}
+[data-variant="after"] .task-card{
+  background:var(--surface-block-fill);
+  border:1px solid var(--elev-block-ink);
+  box-shadow:var(--elev-block-shadow);
+  transition:background-color 120ms ease,border-color 120ms ease,box-shadow 120ms ease;
+}
+/* @container (max-width:380px) on the TASK host → the small offset. 380px itself is a 3px host;
+   4px begins at 381px. Client widths here are 277 / 357 / 437 px, so 280 and 360 are the narrow
+   tier and 440 is the wide one. */
+[data-variant="after"][data-w="280"] .task-card,
+[data-variant="after"][data-w="360"] .task-card{box-shadow:var(--elev-block-shadow-sm)}
+[data-variant="after"] .task-card:hover,
+[data-variant="after"] .task-card.force-hover{background:var(--surface-block-fill-hover)}
+[data-variant="after"] .task-card:has(:focus-visible),
+[data-variant="after"] .task-card.force-focus{
+  border-color:var(--elev-block-ink-strong);box-shadow:4px 4px 0 0 var(--elev-block-ink-strong);
+}
+/* REVISION 2 (finding 5): the live focus rule above is more specific than the narrow resting rule,
+   so without these two the focused narrow card jumped back to 4px while its resting neighbour
+   showed 3px — and the forced-focus example disagreed with the live one. Both states now match. */
+[data-variant="after"][data-w="280"] .task-card:has(:focus-visible),
+[data-variant="after"][data-w="280"] .task-card.force-focus,
+[data-variant="after"][data-w="360"] .task-card:has(:focus-visible),
+[data-variant="after"][data-w="360"] .task-card.force-focus{box-shadow:3px 3px 0 0 var(--elev-block-ink-strong)}
+
+.row-between{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:nowrap}
+.pill{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 6px;border-radius:9999px;
+  border:1px solid color-mix(in srgb,currentColor 60%,transparent);background:transparent;
+  font-size:11px;font-weight:500;line-height:1}
+.pill.run{color:var(--run)}
+.task-title{margin:0;font-size:12.5px;font-weight:600;line-height:1.35}
+.task-id{margin:0;font:11px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--bcm)}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{display:inline-flex;align-items:center;gap:4px;height:18px;padding:0 6px;border-radius:4px;font-size:10.5px;
+  border:1px solid var(--surface-border-strong);color:var(--bcm)}
+.chip.feature{color:var(--gold);border-color:color-mix(in srgb,currentColor 55%,transparent);font-weight:600;letter-spacing:.04em}
+.chip.branch{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--run);
+  border-color:color-mix(in srgb,currentColor 45%,transparent)}
+.chip.branch b{font-weight:700}
+.relations{display:flex;gap:14px;font-size:11px;color:var(--bcm);align-items:center}
+.relations b{color:var(--bc)}
+.progress{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center}
+.progress .meter i{background:var(--idle)}
+.progress .txt{font-size:11px;color:var(--bcm);font-variant-numeric:tabular-nums}
+/* nested wells: fill drops in the "after" variant (design-spec § TASK card) */
+.well{border-radius:8px;border:1px solid var(--surface-border);padding:6px 8px}
+[data-variant="before"] .well{background:var(--surface-1)}
+[data-variant="after"] .well{background:transparent}
+.task-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+[data-w="280"] .task-stats,[data-w="360"] .task-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+.stat{padding:2px 4px 4px 8px;min-width:0}
+.stat + .stat{border-inline-start:1px solid var(--surface-border)}
+.stat:first-child{padding-inline-start:0}
+[data-w="280"] .stat:nth-child(n+3),[data-w="360"] .stat:nth-child(n+3){border-block-start:1px solid var(--surface-border)}
+[data-w="280"] .stat + .stat:nth-child(odd),[data-w="360"] .stat + .stat:nth-child(odd){border-inline-start:0;padding-inline-start:0}
+.stat .k{display:block;font-size:11px;color:var(--bcm);line-height:1.3}
+.stat .v{display:block;font-size:15px;font-weight:600;font-variant-numeric:tabular-nums}
+.stat.pend .k{color:var(--need)}
+.stat.pend .v{color:var(--need)}
+.disclosures{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border-top:1px solid var(--surface-border);padding-top:8px}
+.disc{min-height:52px;display:grid;align-content:start;gap:2px}
+.disc + .disc{border-inline-start:1px solid var(--surface-border);padding-inline-start:8px}
+.disc .k{display:flex;align-items:center;gap:4px;font-size:12px;color:var(--bcm)}
+.disc .v{font-size:16px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--bc)}
+.disc .s{font-size:11px;color:var(--bcm);font-variant-numeric:tabular-nums}
+.ghost-btn{display:inline-flex;align-items:center;gap:4px;font:inherit;font-size:11px;background:transparent;
+  border:0;border-radius:6px;color:var(--bc);padding:2px 6px;cursor:pointer}
+.ghost-btn:hover{background:color-mix(in srgb,currentColor 8%,transparent)}
+.ghost-btn:focus-visible,.focusable:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.focusable{border-radius:4px}
+.git-strip{display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--surface-border);
+  padding:10px 12px;font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--bcm)}
+.git-strip a{color:var(--gold);text-decoration:underline;font-size:11px;text-transform:none;letter-spacing:0}
+svg{flex:none}
+@media (prefers-reduced-motion: reduce){
+  [data-variant="after"] .plan-item,[data-variant="after"] .task-card{transition:none}
+}
+/* REVISION 2 (finding 6): the plain selectors here lost to the `:hover` / `.force-hover` rules
+   above, so hover handed the wash back to a user who asked for an opaque surface. Naming hover
+   (live and forced) at matching specificity, later in the sheet, keeps the plane. */
+@media (prefers-contrast: more){
+  [data-variant="after"] .plan-item,
+  [data-variant="after"] .plan-item:hover,
+  [data-variant="after"] .plan-item.force-hover,
+  [data-variant="after"] .task-card,
+  [data-variant="after"] .task-card:hover,
+  [data-variant="after"] .task-card.force-hover{background:var(--surface-2)}
+}
+</style>
+</head>
+<body>
+
+<h1>Block-shadow cards — session-inspector rail</h1>
+<p class="lede">TASK_2026_2451_91e5 · container-only restyle. Two containers change: every
+<b>plan-limit provider item</b> and the <b>TASK card</b>. Both become a transparent card (a 2–3.5% wash,
+never an opaque plane) with a 1px edge and a solid zero-blur offset shadow in one new ink. No DOM node,
+no <code>aria-*</code>, no text and no behaviour changes. Colours are approximations of the DaisyUI
+channels — see the legend at the end.</p>
+<p class="lede"><b>Revision 2.</b> The dark fills dropped from 5%/8% to <b>2%/3.5%</b> because the
+11px status pills inherit them and two state inks fell under 4.5:1; the light theme keeps its 1rem
+<code>rounded-box</code>; the narrow 3px offset now holds in the focused state too; the increased-contrast
+override now survives hover; and the <b>glass panels are a simulation</b> — real glass contrast is
+unverified and is measured in Electron, not here (<code>design-spec.md</code> § Glass mode).</p>
+
+<div class="bar">
+  <span class="note">Theme</span>
+  <button id="b-both" aria-pressed="true">Both</button>
+  <button id="b-dark" aria-pressed="false">Dark only</button>
+  <button id="b-light" aria-pressed="false">Light only</button>
+  <span class="note">· Glass layer <b style="color:#d4af37">(simulated)</b></span>
+  <button id="b-glass" aria-pressed="false">Off</button>
+  <span class="sp"></span>
+  <span class="note">Hover a card, or Tab into one, to see the live states. Nothing moves — reduced motion only removes the colour transition.</span>
+</div>
+
+<h2>1 · Before and after — plan-limit item (rail 360 px)</h2>
+<p class="lede">Before: the dense card has <em>no container at all</em> (<code>CARD:89-91</code> binds
+<code>surface-1</code>, radius and padding only when <code>!dense()</code>). After: the frame lands on the
+<code>PLT:27</code> wrapper <code>&lt;div&gt;</code> — no new node, so <code>ILL.spec:28/29</code> still hold.</p>
+<div class="grid" id="ab-plan"></div>
+
+<h2>2 · Before and after — TASK card (rail 360 px)</h2>
+<p class="lede">Before: <code>rounded-box border border-surface-border bg-surface-2 p-2.5
+shadow-[var(--elev-shadow)]</code>, with <code>bg-surface-1</code> wells inside. After: the same radius and
+padding, the block recipe on the card, and the four wells that sit directly on the card drop their fill so
+the card stays the only plane. The document preview keeps its fill — section 5 shows why.</p>
+<div class="grid" id="ab-task"></div>
+
+<h2>3 · Full rail at 280 / 360 / 440 px nominal — after</h2>
+<p class="lede">The docked inspector clamps to <b>300–560 px</b>
+(<code>inspector-dock-width.ts:7,9</code>) and defaults to <b>336 / 400 / 448 px</b> by available
+width (<code>:21-25, :57-65</code>), so 280 px is below the production floor and is shown as the
+stress case. The widths below are <b>nominal</b>: they size the bordered shell, so the rail's real
+client width is 3 px less — <b>277 / 357 / 437 px</b> in solid mode (2 px less in glass, where the
+rail's left border is dropped). At a host of <b>380 px or less</b> the stats go 2×2 (existing
+<code>@container (max-width: 380px)</code>, <code>TSK:1642</code>) and the TASK offset is 3 px;
+4 px begins at 381 px. The plan-limit offset stays 3 px at every width.</p>
+<div class="grid" id="rails"></div>
+
+<h2>4 · States — resting, hover, focus-visible</h2>
+<p class="lede">Hover changes the fill only: no lift, no cursor change, no shadow growth — the plan-limit item
+is not a button and must not advertise a click. Focus is never drawn on the card: the focusable children keep
+their own <code>focus-visible</code> outline, and the card answers with
+<code>--elev-block-ink-strong</code> on its edge and shadow, so there is no double ring. The real
+<code>:hover</code> / <code>:has(:focus-visible)</code> rules are live on every card above; the row below
+forces the same two states side by side.</p>
+<div class="grid" id="states"></div>
+
+<h2>5 · The fallback provider path, the absence card, and the interior panels</h2>
+<p class="lede">Three cases the earlier draft did not render. <b>Left pair:</b> the
+<code>.provider-card</code> fallback (<code>PLT:33</code>) with its real four-column row grid
+<code>3rem minmax(0,1fr) 3rem 4rem</code> (<code>PLT:143</code>) and one long label stacked by
+<code>stackWindowLabels()</code> (<code>PLT:174-176</code>) — before it carries its own 0.6rem
+padding and inset ring, after it shares the one block recipe. <b>Middle pair:</b> the absence card
+(<code>TSK:520</code>), whose context box (<code>TSK:570</code>) drops its fill. <b>Right pair:</b>
+the interior decision — the metrics well (<code>TSK:1027</code>), the digest error strip
+(<code>TSK:1089</code>) and the worktree detail line (<code>TSK:1302, 1324</code>) lose their fill,
+while the <b>document preview</b> (<code>TSK:1514</code>) keeps it, because it sits inside the
+Documents drawer (<code>.task-panel</code>, <code>TSK:1379</code>) which keeps
+<code>--surface-3</code>. Clearing it would expose the drawer, not the card wash.</p>
+<div class="grid" id="extras"></div>
+
+<h2>6 · Legend — the tokens this restyle introduces</h2>
+<p class="lede">All six go in <code>apps/ptah-extension-webview/src/styles.css</code>: the default values in
+the <code>:root, [data-theme]</code> block at <code>:245-256</code>, the dark values in the
+<code>[data-theme-mode='dark']</code> block at <code>:258-262</code>. Nothing is added to
+<code>ptah-tokens.css</code>, which has no dark/light split. The hex columns are the values these recipes
+resolve to on <code>anubis</code> / <code>anubis-light</code> — <b>approximations of the DaisyUI channels</b>
+(<code>--b1</code>, <code>--b2</code>, <code>--b3</code>, <code>--bc</code>), pre-resolved from OKLCH so this
+file needs no build step. Contrast figures are WCAG 2.x ratios computed from those channels.</p>
+<table class="legend">
+  <thead><tr><th>Token</th><th>Recipe</th><th>Dark (<code>anubis</code>)</th><th>Light (<code>anubis-light</code>)</th><th>Role and measured contrast</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><code>--elev-block-ink</code></td>
+      <td><code>color-mix(in oklch, oklch(var(--bc)) 55%/50%, oklch(var(--b1)))</code><br>opaque on purpose: survives the glass scene</td>
+      <td><span class="swatch" style="background:#837d7d"></span><code>#837d7d</code> (55%)</td>
+      <td><span class="swatch" style="background:#957a7f"></span><code>#957a7f</code> (50%)</td>
+      <td>Card edge <em>and</em> block shadow — one colour, one measurement.<br><b>4.56:1</b> dark / <b>3.67:1</b> light vs the rail; 4.26:1 / 3.27:1 vs <code>--surface-2</code>; <b>4.30:1 / 3.32:1</b> vs the resolved <code>--surface-1</code> (88% <code>b2</code>/<code>b1</code>); <b>3.84:1 / 3.07:1</b> vs the resolved <code>--surface-3</code> (86% <code>b3</code>/<code>b2</code>) — the earlier 3.77 / 3.04 pair measured raw <code>base-300</code>, not the mix. Floor 3:1 ✓</td>
+    </tr>
+    <tr>
+      <td><code>--elev-block-ink-strong</code></td>
+      <td><code>color-mix(in oklch, oklch(var(--bc)) 70%, oklch(var(--b1)))</code></td>
+      <td><span class="swatch" style="background:#a49e9c"></span><code>#a49e9c</code></td>
+      <td><span class="swatch" style="background:#6b4d5e"></span><code>#6b4d5e</code></td>
+      <td>Focus-within edge and shadow. <b>7.03:1</b> / <b>6.91:1</b> vs the rail ✓</td>
+    </tr>
+    <tr>
+      <td><code>--elev-block-shadow</code></td>
+      <td><code>4px 4px 0 0 var(--elev-block-ink)</code></td>
+      <td colspan="2" style="text-align:center"><code>4px 4px 0 0</code> — same both themes</td>
+      <td>TASK card at a host <b>above</b> 380 px (the container query is <code>max-width: 380px</code>,
+          so 380 px itself takes the 3 px offset). Zero blur, zero spread.</td>
+    </tr>
+    <tr>
+      <td><code>--elev-block-shadow-sm</code></td>
+      <td><code>3px 3px 0 0 var(--elev-block-ink)</code></td>
+      <td colspan="2" style="text-align:center"><code>3px 3px 0 0</code> — same both themes</td>
+      <td>Plan-limit item at every width; TASK card below 380 px. 3 px clears the existing 8 px
+          <code>grid gap-2</code> with 5 px to spare, so no spacing value changes.</td>
+    </tr>
+    <tr>
+      <td><code>--surface-block-fill</code></td>
+      <td><code>color-mix(in oklch, oklch(var(--bc)) 2%/3.5%, transparent)</code></td>
+      <td><span class="swatch" style="background:#17171b"></span>2% → <code>#17171b</code> over the rail</td>
+      <td><span class="swatch" style="background:#f3efee"></span>3.5% → <code>#f3efee</code> over the rail</td>
+      <td>The "transparent" fill: ≥96.5% of the rail tint and the glass scene read through, so the
+          step off the rail is only <b>1.04:1</b> dark / <b>1.07:1</b> light. Honest reading: in dark
+          mode that is a faint lift, not an interior — the 1px ink edge is what makes the card read
+          as a container.<br>
+          Text inside: <code>base-content</code> <b>14.30:1</b> / <b>14.86:1</b>, muted <code>--bcm</code>
+          <b>5.83:1</b> / <b>5.63:1</b>. Versus full transparency the base tier loses 0.56 / 1.05 and
+          the muted tier 0.23 / 0.40 — different rates, quoted separately. Versus today's
+          <code>bg-surface-2</code> (13.89 / 5.66 and 14.21 / 5.39) every tier gains. Floor 4.5:1 ✓</td>
+    </tr>
+    <tr>
+      <td><code>--surface-block-fill-hover</code></td>
+      <td><code>color-mix(in oklch, oklch(var(--bc)) 3.5%/7%, transparent)</code></td>
+      <td><span class="swatch" style="background:#1a1a1e"></span>3.5% → <code>#1a1a1e</code></td>
+      <td><span class="swatch" style="background:#ebe7e8"></span>7% → <code>#ebe7e8</code></td>
+      <td>Hover fill. The rest→hover step is <b>1.03:1</b> dark / <b>1.07:1</b> light — deliberately
+          shallow in dark, see the row below. Text 13.86:1 / 13.85:1, muted 5.65:1 / 5.25:1 ✓</td>
+    </tr>
+    <tr>
+      <td><b>The fill ceiling</b><br><code>--state-ink-*</code></td>
+      <td>inherited, not declared: the 11px status pill (<code>TSK:641-661</code>) and the re-check
+          error (<code>TSK:618</code>) are <code>bg-transparent</code>, so pill text sits on the card
+          fill</td>
+      <td colspan="2"><code>#ef4444</code> err, <code>#3b82f6</code> run (<code>tailwind.config.js:202-206</code>)
+          · light <code>#b4232a</code>, <code>#2a56c6</code>, <code>#6b6570</code> (<code>:280-284</code>)</td>
+      <td><b>This is what caps the dark fill at 2%.</b> Dark <code>#ef4444</code> measures 4.92:1 on
+          the bare rail, 4.60:1 on today's card, and crosses the 4.5:1 floor at about 4.4% alpha: at
+          5% / 8% it measured <b>4.44:1 / 4.12:1 — a fail</b>. At 2% / 3.5% it measures
+          <b>4.74:1 / 4.59:1</b>, and <code>#3b82f6</code> 4.85:1 / 4.70:1. Light inks are dark on a
+          light plane, so they gain as the fill deepens: the weakest, <code>#6b6570</code>, measures
+          <b>4.94:1 / 4.61:1</b> at 3.5% / 7%. Floor 4.5:1 ✓ in all four states</td>
+    </tr>
+    <tr>
+      <td colspan="5"><b>No new border token.</b> <code>--surface-border</code> measures only
+      <b>1.42:1</b> (dark) / <b>1.33:1</b> (light) against the rail, so it cannot carry a card boundary at
+      the 3:1 non-text floor. It stays in use for the separators <em>inside</em> the card
+      (<code>TSK:1630, 1657, 1679</code>), which are dividers, not containers.<br>
+      <b>Not reused:</b> <code>--elev-shadow</code> — the docked glass rail replaces it with
+      <code>--glass-elev-1</code> (<code>styles.css:3754</code>), which would erase the block shadow.
+      The new ink derives from <code>--bc</code>/<code>--b1</code> instead, so no glass override reaches it.<br>
+      <b>The <em>Glass layer</em> toggle is a SIMULATION.</b> It renders one radial gradient as the
+      scene and one flat 56% scrim as the pane. Production glass is a different stack —
+      <code>--glass-under</code> 18% <code>b1</code> under <code>--glass-fill</code> 6%
+      <code>bc</code> in dark mode (<code>styles.css:3027-3030</code>), 60% <code>b1</code> with zero
+      blur on <code>ptah-glass-light</code> (<code>:3189-3192</code>), a 0.5–0.7 scene tint
+      (<code>:2991, 3035</code>), a grain overlay (<code>:3021</code>) and a 1px lip
+      (<code>:3764-3766</code>) — and the glass themes carry their own channels, so the ink itself
+      resolves to a different colour there. <code>anubis</code> and <code>anubis-light</code> have no
+      glass flag at all (<code>theme.service.ts:110-111</code>), so <b>no ratio in this legend is a
+      glass ratio</b>. Use the toggle to confirm the slab and the edge survive a non-flat backdrop;
+      measure glass contrast in Electron per <code>design-spec.md</code> § Glass mode.</td>
+    </tr>
+  </tbody>
+</table>
+
+<script>
+/* ---------- tiny inline icon set (no network, no remote assets) ---------- */
+const I = {
+  check:'<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m8 12 3 3 5-6"/></svg>',
+  clock:'<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  alert:'<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16.5v.5"/></svg>',
+  run:'<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M10 8.5 16 12l-6 3.5z" fill="currentColor" stroke="none"/></svg>',
+  board:'<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>',
+  branch:'<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="8" r="2.5"/><path d="M6 8.5v7M8.5 7h4a3 3 0 0 1 3 3v.5"/></svg>',
+  dep:'<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M7 7 4 10a4 4 0 0 0 6 6l2-2M17 17l3-3a4 4 0 0 0-6-6l-2 2"/></svg>',
+  rel:'<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 12h6M12 5v14"/><circle cx="12" cy="12" r="9"/></svg>',
+  bars:'<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 19V11M12 19V5M19 19v-6"/></svg>',
+  chev:'<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>'
+};
+
+/* ---------- PLAN LIMITS content, from the reference screenshot ---------- */
+const PROVIDERS = [
+  { mark:'A', name:'Claude', acct:'#227d', badges:[['ok', I.check+' Official']],
+    window:'Weekly', pct:14, value:'14%', fill:14, tone:'ok',
+    sub:'86% left · resets in 6d 6h', subBadge:null, updated:'Updated 1m ago' },
+  { mark:'A', name:'Claude', acct:'#721c', badges:[],
+    window:'5 hours', pct:null, value:'No reading', fill:0, tone:'empty',
+    sub:'resets in 4h 37m', subBadge:['none', I.clock+' No reading'], updated:'Updated just now' },
+  { mark:'C', name:'Codex', acct:'#a5f4', badges:[['warn', I.alert+' Near limit'],['ok', I.check+' Official']],
+    window:'Weekly', pct:88, value:'88%', fill:88, tone:'warn',
+    sub:'12% left · resets in 6d 9h', subBadge:null, updated:'Updated just now' }
+];
+
+function planItem(p, extraClass){
+  const badges = p.badges.map(([k,t]) => '<span class="badge '+k+'">'+t+'</span>').join('');
+  const meter = p.tone === 'empty'
+    ? '<span class="meter empty" role="img" aria-label="'+p.name+' '+p.window+' usage not available"></span>'
+    : '<span class="meter'+(p.tone==='warn'?' warn':'')+'" role="meter" aria-valuenow="'+p.pct+'" aria-label="'+p.name+' '+p.window+' usage"><i style="width:'+p.fill+'%"></i></span>';
+  const subBadge = p.subBadge ? '<span class="badge '+p.subBadge[0]+'">'+p.subBadge[1]+'</span>' : '<span></span>';
+  return '<div class="plan-item '+(extraClass||'')+'">'
+    + '<article>'
+    +   '<div class="pl-head">'
+    +     '<span class="dot" aria-hidden="true"></span>'
+    +     '<span class="mark" aria-hidden="true">'+p.mark+'</span>'
+    +     '<span class="pl-title">'+p.name+'</span>'
+    +     '<span class="chip-acct">'+p.acct+'</span>'
+    +     '<span class="pl-badges"><span class="focusable" tabindex="0">'+badges+'</span></span>'
+    +   '</div>'
+    +   '<div class="pl-row"><span class="lbl">'+p.window+'</span>'+meter+'<span class="val'+(p.tone==='empty'?' muted':'')+'">'+p.value+'</span></div>'
+    +   '<div class="pl-sub"><span>'+p.sub+'</span>'+subBadge+'</div>'
+    +   '<span class="pl-upd">'+p.updated+'</span>'
+    + '</article></div>';
+}
+
+/* The .provider-card fallback path (PLT:33-126): no ptah-plan-limit-card, its own window rows. */
+function fallbackItem(){
+  return '<div class="plan-item fallback" role="group" aria-label="Gemini plan limits" data-provider-id="gemini">'
+    + '<div class="pl-head">'
+    +   '<span class="pl-title">Gemini</span>'
+    +   '<span class="chip-acct">#b4e1</span>'
+    +   '<span class="pl-badges"><span class="focusable" tabindex="0"><span class="badge warn">'+I.alert+' Near limit</span></span></span>'
+    + '</div>'
+    + '<div class="pl-fallback-row" role="group" tabindex="0" aria-label="Gemini daily usage 76 percent, resets in 6h 12m">'
+    +   '<span class="f-lbl">Daily</span>'
+    +   '<span class="meter warn" role="meter" aria-valuenow="76" aria-label="Gemini daily usage"><i style="width:76%"></i></span>'
+    +   '<span class="f-val">76%</span><span class="f-reset">6h 12m</span></div>'
+    + '<div class="pl-fallback-row stacked" role="group" tabindex="0" aria-label="Gemini requests per project per day, 31 percent">'
+    +   '<span class="f-lbl">Requests per project per day</span>'
+    +   '<span class="meter" role="meter" aria-valuenow="31" aria-label="Gemini project requests"><i style="width:31%"></i></span>'
+    +   '<span class="f-val">31%</span><span class="f-reset">22h</span></div>'
+    + '<span class="pl-upd">Updated 3m ago</span>'
+    + '</div>';
+}
+
+function fallbackSection(){
+  return '<section class="sec">'
+    + '<div class="sec-head"><h3>PLAN LIMITS</h3><span class="count">fallback path</span></div>'
+    + '<div class="plan-grid">' + fallbackItem() + '</div>'
+    + '</section>';
+}
+
+/* TSK:520 — the absence card. Its context box (TSK:570) is one of the four wells that lose fill. */
+function absenceSection(){
+  return '<section class="sec sec-task">'
+    + '<div class="sec-head"><h3>Task</h3></div>'
+    + '<article class="task-card" data-testid="task-card">'
+    +   '<div class="row-between"><span class="pill idle">'+I.alert+' No task folder</span>'
+    +     '<span class="muted xs">checked just now</span></div>'
+    +   '<p class="task-title">This session has no task folder yet</p>'
+    +   '<div class="well ctx"><p style="margin:0" class="muted">Looked for a folder matching this '
+    +     'session under <span style="font-family:ui-monospace">.ptah/specs/</span>. Re-check after '
+    +     'the folder is created.</p></div>'
+    +   '<div class="chips"><button type="button" class="ghost-btn focusable" '
+    +     'style="border:1px solid var(--surface-border-strong);padding:2px 8px">Re-check</button></div>'
+    + '</article></section>';
+}
+
+/* The interior decision: four panels flatten, the preview inside the drawer does not. */
+function interiorSection(){
+  return '<section class="sec sec-task">'
+    + '<div class="sec-head"><h3>Task</h3></div>'
+    + '<article class="task-card" data-testid="task-card">'
+    +   '<div class="row-between"><span class="pill run">'+I.run+' In Progress</span>'
+    +     '<span class="muted xs">just now</span></div>'
+    +   '<p class="task-title">Interior panels, with the Documents drawer open</p>'
+    +   '<div class="well task-stats" style="grid-template-columns:repeat(2,minmax(0,1fr))">'
+    +     '<div class="stat"><span class="k">Decisions</span><span class="v">60</span></div>'
+    +     '<div class="stat pend"><span class="k">'+I.alert+' Pending you</span><span class="v">1</span></div>'
+    +   '</div>'
+    +   '<div class="well strip-err">'+I.alert+'<span>Digest unreadable: unexpected token on line 4</span></div>'
+    +   '<div class="well detail">feat/plan-limits-task-cards · 3 commits ahead</div>'
+    +   '<div class="panel-drawer">'
+    +     '<p class="drawer-cap">Documents · drawer keeps --surface-3</p>'
+    +     '<div class="well keeps-fill">'
+    +       '<div style="display:flex;justify-content:space-between;gap:8px;font-size:11px">'
+    +         '<span style="font-family:ui-monospace">design-spec.md</span>'
+    +         '<span class="muted">2.1 KB</span></div>'
+    +       '<p style="margin:4px 0 0;font-size:11px" class="muted">Preview keeps --surface-1: its '
+    +         'backdrop is the drawer, not the card.</p>'
+    +     '</div>'
+    +   '</div>'
+    + '</article></section>';
+}
+
+function planSection(){
+  return '<section class="sec">'
+    + '<div class="sec-head"><h3>PLAN LIMITS</h3><span class="count">3 providers</span></div>'
+    + '<div class="plan-grid">' + PROVIDERS.map(p => planItem(p)).join('') + '</div>'
+    + '</section>';
+}
+
+function taskSection(){
+  return '<section class="sec sec-task">'
+  + '<div class="sec-head"><h3>Task</h3>'
+  +   '<button type="button" class="ghost-btn" aria-label="Open board — Tasks view">'+I.board+' Open board</button></div>'
+  + '<article class="task-card" data-testid="task-card">'
+  +   '<div class="row-between"><span class="pill run">'+I.run+' In Progress</span>'
+  +     '<span class="muted xs">just now · partial</span></div>'
+  +   '<p class="task-title">Separate Gemini API and Codex API connection cards</p>'
+  +   '<p class="task-id">TASK_2026_2443_4054/</p>'
+  +   '<div class="chips"><span class="chip feature">FEATURE</span><span class="chip">'+I.bars+' L</span></div>'
+  +   '<div class="chips"><button type="button" class="chip branch focusable">'+I.branch+' feat/<b>gemini-codex-api-cards</b></button></div>'
+  +   '<div class="relations"><span>'+I.dep+' <b>1</b> dep</span><span>'+I.rel+' <b>2</b> related</span></div>'
+  +   '<div class="progress"><span class="meter" role="progressbar" aria-valuenow="24" aria-label="Task progress"><i style="width:24%"></i></span>'
+  +     '<span class="txt">≥6/≥25 tasks</span></div>'
+  +   '<div class="well task-stats">'
+  +     '<div class="stat"><span class="k">Decisions</span><span class="v">60</span></div>'
+  +     '<div class="stat pend"><span class="k">'+I.alert+' Pending you</span><span class="v">1</span></div>'
+  +     '<div class="stat"><span class="k">Questions</span><span class="v">0</span></div>'
+  +     '<div class="stat"><span class="k">Entries</span><span class="v">125</span></div>'
+  +   '</div>'
+  +   '<div class="disclosures">'
+  +     '<div class="disc"><button type="button" class="ghost-btn" aria-expanded="false" style="padding:0"><span class="k">Documents '+I.chev+'</span></button>'
+  +       '<span class="v">124</span><span class="s">3 reviews</span></div>'
+  +     '<div class="disc"><button type="button" class="ghost-btn" aria-expanded="false" style="padding:0"><span class="k">Folders '+I.chev+'</span></button>'
+  +       '<span class="v">1</span><span class="s">13 files</span></div>'
+  +   '</div>'
+  + '</article></section>';
+}
+
+/* The themed ancestor is `.shell`, so `.scene` and `.rail` both inherit --scene and the channels.
+   `width` is the NOMINAL dock width. The shell's 1px border plus the rail's 1px left border make
+   the rail's client width `width - 3` in solid mode (`- 2` in glass, where the rail border is
+   dropped), so the caption states both. */
+function rail(theme, width, variant, body){
+  return '<div>'
+    + '<p class="cap"><b>'+(theme==='dark'?'anubis (dark)':'anubis-light')+'</b> · '+width+' px nominal'
+    +   ' <span style="color:#6f6c67">(client '+(width-3)+' px)</span> · '+variant+'</p>'
+    + '<div class="t shell" data-theme="'+theme+'" style="width:'+width+'px"><div class="scene"></div>'
+    +   '<div class="rail" data-variant="'+variant+'" data-w="'+width+'">'
+    +     body
+    +     '<div class="git-strip"><span>GIT</span><a href="#" onclick="return false">Review changes</a></div>'
+    +   '</div></div></div>';
+}
+
+/* ---------- compose the page ---------- */
+const themes = ['dark','light'];
+document.getElementById('ab-plan').innerHTML =
+  themes.flatMap(t => ['before','after'].map(v => rail(t, 360, v, planSection()))).join('');
+document.getElementById('ab-task').innerHTML =
+  themes.flatMap(t => ['before','after'].map(v => rail(t, 360, v, taskSection()))).join('');
+document.getElementById('rails').innerHTML =
+  themes.flatMap(t => [280,360,440].map(w => rail(t, w, 'after', planSection() + taskSection()))).join('');
+document.getElementById('extras').innerHTML =
+  themes.flatMap(t => [
+    ['before', fallbackSection()], ['after', fallbackSection()],
+    ['before', absenceSection()],  ['after', absenceSection()],
+    ['before', interiorSection()], ['after', interiorSection()],
+  ].map(([v, body]) => rail(t, 360, v, body))).join('');
+
+/* states gallery: resting / hover / focus, both card types, both themes */
+document.getElementById('states').innerHTML = themes.flatMap(t => [
+  ['resting',''], ['hover (fill only)','force-hover'], ['focus-visible inside','force-focus']
+].map(([label, cls]) =>
+  '<div><p class="cap"><b>'+(t==='dark'?'anubis':'anubis-light')+'</b> · '+label+'</p>'
+  + '<div class="t shell" data-theme="'+t+'" style="width:320px"><div class="scene"></div>'
+  +  '<div class="rail" data-variant="after" data-w="360">'
+  +   '<section class="sec"><div class="sec-head"><h3>PLAN LIMITS</h3><span class="count">1 provider</span></div>'
+  +   '<div class="plan-grid">' + planItem(PROVIDERS[2], cls) + '</div></section>'
+  +   '<section class="sec sec-task"><div class="sec-head"><h3>Task</h3></div>'
+  +   '<article class="task-card '+cls+'">'
+  +     '<div class="row-between"><span class="pill run">'+I.run+' In Progress</span><span class="muted xs">just now</span></div>'
+  +     '<p class="task-title">Separate Gemini API and Codex API connection cards</p>'
+  +     '<div class="well task-stats" style="grid-template-columns:repeat(2,minmax(0,1fr))">'
+  +       '<div class="stat"><span class="k">Decisions</span><span class="v">60</span></div>'
+  +       '<div class="stat pend"><span class="k">'+I.alert+' Pending you</span><span class="v">1</span></div>'
+  +     '</div>'
+  +   '</article></section>'
+  +  '</div></div></div>'
+)).join('');
+
+/* ---------- controls ---------- */
+const btns = { both:document.getElementById('b-both'), dark:document.getElementById('b-dark'), light:document.getElementById('b-light') };
+function setTheme(mode){
+  for (const k in btns) btns[k].setAttribute('aria-pressed', String(k === mode));
+  document.querySelectorAll('.grid > div').forEach(col => {
+    const t = col.querySelector('.shell')?.dataset.theme;
+    col.classList.toggle('hide', mode !== 'both' && t !== mode);
+  });
+}
+for (const k in btns) btns[k].addEventListener('click', () => setTheme(k));
+const g = document.getElementById('b-glass');
+g.addEventListener('click', () => {
+  const on = document.body.classList.toggle('glass');
+  g.setAttribute('aria-pressed', String(on));
+  g.textContent = on ? 'On' : 'Off';
+});
+</script>
+</body>
+</html>

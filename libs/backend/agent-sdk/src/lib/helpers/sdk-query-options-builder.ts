@@ -95,6 +95,7 @@ import {
   type ClaudeRunPolicyKey,
 } from './claude-certified-launch';
 import { SdkError, ModelNotAvailableError } from '../errors';
+import { assertSdkAuthProvider } from '../errors/auth-required.error';
 import { SdkPermissionHandler } from '../sdk-permission-handler';
 import { SubagentHookHandler } from './subagent-hook-handler';
 import { CompactionConfigProvider } from './compaction-config-provider';
@@ -109,6 +110,7 @@ import {
 } from './worktree-hook-handler';
 import { PostToolUseHookHandler } from './post-tool-use-hook-handler';
 import { SessionStartHookHandler } from './session-start-hook-handler';
+import { COMMAND_CENTER_DISALLOWED_TOOLS, createCommandCenterHooks } from './command-center-tools';
 import { UserPromptSubmitHookHandler } from './user-prompt-submit-hook-handler';
 import { UserPromptExpansionHookHandler } from './user-prompt-expansion-hook-handler';
 import { StopHookHandler } from './stop-hook-handler';
@@ -1487,7 +1489,9 @@ export class SdkQueryOptionsBuilder {
           ? this.authEnvProvider.resolveActiveAuthForPath(sessionConfig.projectPath).providerId
           : authEnvProviderId(authEnvOverride ?? {}),
       };
+      assertSdkAuthProvider(chatScope.providerId);
       resolvedProviderEnv = await this.providerEnvResolver.resolve(chatScope);
+      assertSdkAuthProvider(resolvedProviderEnv.providerId);
     }
     // Every launch decision (model, base-URL validation, settingSources,
     // betas, identity prompt) reads the session's OWN env: the certified
@@ -1769,7 +1773,17 @@ export class SdkQueryOptionsBuilder {
         return {};
       }
     };
+    const commandCenter = sessionConfig.sessionRole === 'command-center'
+      ? createCommandCenterHooks()
+      : undefined;
+    if (commandCenter) {
+      hooks.UserPromptSubmit = [
+        { hooks: [commandCenter.reset] },
+        ...(hooks.UserPromptSubmit ?? []),
+      ];
+    }
     hooks.PreToolUse = [
+      ...(commandCenter ? [{ hooks: [commandCenter.gate] }] : []),
       { matcher: 'SendMessage', hooks: [budgetMessageGate] },
       { hooks: [pausedToolGate] },
       ...(gatewayGate ? [gatewayGate.hookMatcher] : []),
@@ -1833,6 +1847,7 @@ export class SdkQueryOptionsBuilder {
     const disallowedTools = uniqueNames([
       ...builtinPolicy.disallowedTools,
       ...(phaseDisallowedTools ?? []),
+      ...(commandCenter ? COMMAND_CENTER_DISALLOWED_TOOLS : []),
     ]);
     // The host env var wins inside the SDK (it inherits `process.env` below);
     // `sdkValue` still follows the setting so clearing the env restores it.
@@ -2034,8 +2049,8 @@ export class SdkQueryOptionsBuilder {
         : userMessageStream,
       // Builder evidence: the phase denials were merged into this options set.
       // This does not certify a later caller's mutations to Options before query().
-      ...(phaseDisallowedTools?.length &&
-      phaseDisallowedTools.every((tool) => disallowedTools.includes(tool))
+      ...(commandCenter || (phaseDisallowedTools?.length &&
+      phaseDisallowedTools.every((tool) => disallowedTools.includes(tool)))
         ? { toolProfileApplied: true as const }
         : {}),
       options: {

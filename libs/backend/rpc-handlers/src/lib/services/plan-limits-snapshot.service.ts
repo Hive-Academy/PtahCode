@@ -92,7 +92,8 @@ interface NativeSessionMetadata {
     providerSessionExecution?: SessionRuntimeIdentity;
   } | null>;
 }
-type CodexHomeOwnerResolver = Pick<ProviderOwnerResolver, 'ownerForCodexHome'>;
+type CodexHomeOwnerResolver = Pick<ProviderOwnerResolver,
+  'ownerForCodexHome' | 'ownerForCodexApiHome' | 'codexApiSpendOwnerKey'>;
 /**
  * Leaves six seconds for RPC transport and rendering (30 second client
  * timeout). Not lowered further (TASK startup-rpc-timeouts): discovery gets
@@ -265,6 +266,7 @@ export class PlanLimitsSnapshotService {
       await this.discovery.discoverSelectedProvider(providerId);
     if (result.kind === 'unavailable') return result;
     if (!result.entry) return { kind: 'no-owner' };
+    if (!matchesConnection(providerId, result.entry)) return { kind: 'no-owner' };
     return {
       kind: 'snapshot',
       snapshot: await this.ownerSnapshot(result.entry, refresh, false),
@@ -283,8 +285,19 @@ export class PlanLimitsSnapshotService {
     const discoveryMs = this.now() - discoveryStarted;
     const readsStarted = this.now();
     let cacheable = entries.discoveryIncomplete !== true;
+    const known = this.ledger.sessionOwners();
+    const refreshKeys = new Set(scope.ownerKeys);
+    for (const id of scope.sessionIds ?? []) {
+      const key = known[id]?.ownerKey;
+      if (key) refreshKeys.add(key);
+    }
     const owners = await Promise.all(
-      entries.map((entry) => this.ownerSnapshot(entry, refresh, true, deadlineAt, () => { cacheable = false; })),
+      entries.map((entry) => this.ownerSnapshot(
+        entry,
+        refresh && matchesConnection(scope.selectedProviderId, entry) &&
+          matchesRefreshOwner(entry, refreshKeys),
+        true, deadlineAt, () => { cacheable = false; },
+      )),
     );
     const readsMs = this.now() - readsStarted;
     // Computed before the returned object is built: `cacheable` is read by
@@ -292,7 +305,9 @@ export class PlanLimitsSnapshotService {
     // must land before that property is evaluated, not inside it.
     const sessionOwners = await this.sessionOwners(
       scope.sessionIds ?? [],
+      known,
       owners,
+      entries,
       deadlineAt,
       () => { cacheable = false; },
     );
@@ -403,24 +418,29 @@ export class PlanLimitsSnapshotService {
    */
   private async sessionOwners(
     sessionIds: readonly string[],
+    known: Record<string, PlanLimitSessionOwner>,
     owners: readonly PlanLimitOwnerSnapshot[],
+    entries: readonly DiscoveredPlanOwner[],
     deadlineAt: number,
     onFallback?: () => void,
   ): Promise<Record<string, PlanLimitSessionOwner>> {
-    const known = this.ledger.sessionOwners();
     const result: Record<string, PlanLimitSessionOwner> = { ...known };
-    const codexOwners = new Set(owners.filter((entry) =>
-      entry.owner.providerId === 'openai-codex',
-    ).map((entry) => entry.owner.key));
     const remainingMs = deadlineAt - this.now();
     const metadata = this.metadata;
     const ownerResolver = this.ownerResolver;
     // Deduplicated: a repeated sessionId would otherwise launch a redundant
     // concurrent `metadata.get()` call per repeat.
     const pending = [...new Set(sessionIds)].filter(
-      (sessionId) => !result[sessionId]?.ownerKey,
+      (sessionId) => {
+        const key = known[sessionId]?.ownerKey;
+        // A native ledger link can outlive a change of connection or home.
+        return !key || /^(antigravity|gemini-api|openai-codex|codex-api)#/.test(key);
+      },
     );
-    if (metadata && ownerResolver && pending.length > 0) {
+    if (metadata && pending.length > 0) {
+      for (const id of pending) {
+        if (known[id]?.ownerKey) result[id] = { ownerKey: null, modelScope: null };
+      }
       if (remainingMs <= 0) {
         // The deadline is already behind us: every pending lookup falls back
         // to `ownerKey: null` below, so the snapshot built from it must not
@@ -452,19 +472,31 @@ export class PlanLimitsSnapshotService {
               ]);
               if (sessionMetadata === timedOut) return;
               const execution = sessionMetadata?.codexExecution;
-              if (execution?.runtime === 'codex-app-server') {
-                const owner = ownerResolver.ownerForCodexHome(execution.codex.normalizedHome);
-                if (codexOwners.has(owner.key)) {
-                  result[sessionId] = { ownerKey: owner.key, modelScope: null };
-                }
-              }
               const providerSession = sessionMetadata?.providerSessionExecution;
-              if (providerSession?.runtime === 'provider-session') {
-                const ownerKey = providerSessionOwnerKey(
-                  providerSession.providerSession.profile,
-                  owners,
-                );
-                if (ownerKey) result[sessionId] = { ownerKey, modelScope: null };
+              if (!execution && !providerSession) {
+                if (known[sessionId]) result[sessionId] = known[sessionId];
+                return;
+              }
+              const bound = known[sessionId]?.ownerKey;
+              result[sessionId] = { ownerKey: null, modelScope: null };
+              if (execution && providerSession) return;
+              if (execution?.runtime === 'codex-app-server' && execution.sessionId === sessionId) {
+                if (!ownerResolver) return;
+                const home = execution.codex.normalizedHome;
+                if (execution.providerId === 'codex-api') {
+                  const ownerKey = codexApiSessionOwnerKey(entries, ownerResolver, home, bound);
+                  if (ownerKey) result[sessionId] = { ownerKey, modelScope: null };
+                } else if (execution.providerId === 'openai-codex') {
+                  const { key } = ownerResolver.ownerForCodexHome(home);
+                  if (bound && bound !== key) return;
+                  if (owners.some(({ owner, apiKeyUsage }) =>
+                    owner.providerId === 'openai-codex' && !apiKeyUsage && owner.key === key,
+                  )) result[sessionId] = { ownerKey: key, modelScope: null };
+                }
+              } else if (providerSession?.runtime === 'provider-session' && providerSession.sessionId === sessionId) {
+                const { providerId, providerSession: { profile } } = providerSession;
+                const ownerKey = providerSessionOwnerKey(providerId, profile, owners, bound);
+                if (ownerKey) result[sessionId] = { ownerKey, modelScope: known[sessionId]?.modelScope ?? null };
               }
             } catch (error: unknown) {
               this.logger.warn('[PlanLimitsSnapshot] native session owner lookup failed', {
@@ -485,25 +517,78 @@ export class PlanLimitsSnapshotService {
   }
 }
 
-/**
- * The listed owner a provider-session session bills: its CLI's own signed-in
- * account, which discovery lists from the CLI store or the selected provider
- * (issue #1459). Absent when no owner of that provider is listed, so the view
- * never borrows another provider's account.
- */
+// A scope may include keys for other providers alongside the selected connection.
+function matchesRefreshOwner(entry: DiscoveredPlanOwner, keys: ReadonlySet<string>): boolean {
+  if (entry.kind === 'known') return false;
+  const owner = entry.target.ownerRef;
+  if (keys.has(owner.key)) return true;
+  for (const key of keys) {
+    if (key.startsWith(owner.providerId + '#')) return false;
+  }
+  return true;
+}
+
+function codexApiSessionOwnerKey(
+  entries: readonly DiscoveredPlanOwner[],
+  resolver: CodexHomeOwnerResolver,
+  home: string,
+  bound?: string | null,
+): string | undefined {
+  const { key } = resolver.ownerForCodexApiHome(home);
+  const spendKey = resolver.codexApiSpendOwnerKey(home);
+  if (bound && bound !== key && bound !== spendKey) return undefined;
+  // The legacy spend address can also identify an unknown ChatGPT home.
+  let spendMatch: string | undefined;
+  for (const entry of entries) {
+    if (entry.kind !== 'known' || entry.snapshot.owner.providerId !== 'codex-api') continue;
+    if (entry.snapshot.owner.key === key) return key;
+    if (entry.spendOwnerKey === spendKey) spendMatch = entry.snapshot.owner.key;
+  }
+  return spendMatch;
+}
+
+function matchesConnection(providerId: string | undefined, entry: DiscoveredPlanOwner): boolean {
+  const snapshot = entry.kind === 'known' ? entry.snapshot : undefined;
+  const owner = entry.kind === 'known' ? entry.snapshot.owner : entry.target.ownerRef;
+  switch (providerId) {
+    case 'gemini-api':
+      return !!snapshot && owner.providerId === providerId && owner.identityKind === 'credential';
+    case 'antigravity-cli':
+      return owner.providerId === 'antigravity' && owner.identityKind === 'cli-store';
+    case 'codex-api':
+      return !!snapshot && owner.providerId === providerId;
+    case 'openai-codex':
+      return owner.providerId === providerId && !snapshot?.apiKeyUsage;
+    default:
+      return true;
+  }
+}
+
+/** A shared profile identifies a runtime, never the credential used at launch. */
 function providerSessionOwnerKey(
+  connection: string,
   profile: ProviderSessionProfileId,
   owners: readonly PlanLimitOwnerSnapshot[],
+  bound?: string | null,
 ): string | undefined {
+  if (connection === 'gemini-api') {
+    if (profile !== 'antigravity' || !bound) return undefined;
+    return owners.find(({ owner }) =>
+      owner.key === bound && owner.providerId === connection && owner.identityKind === 'credential',
+    )?.owner.key;
+  }
+  if (profile === 'antigravity' && connection !== 'antigravity-cli') return undefined;
   const providerIds: readonly string[] =
     profile === 'opencode' ? ['opencode-go', 'opencode'] : [profile];
   for (const providerId of providerIds) {
-    const owner = owners.find(
+    const matches = owners.filter(
       (entry) =>
         entry.owner.providerId === providerId &&
+        (!bound || entry.owner.key === bound) &&
+        (profile !== 'antigravity' || entry.owner.identityKind === 'cli-store') &&
         entry.owner.identityKind !== 'unknown',
     );
-    if (owner) return owner.owner.key;
+    if (matches.length === 1) return matches[0].owner.key;
   }
   return undefined;
 }

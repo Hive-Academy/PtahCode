@@ -100,8 +100,8 @@ export function registerProviders(container: DependencyContainer): void {
     });
   }
   container.register(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_AUTH, {
-    useFactory: instanceCachingFactory(
-      (c) => new CodexHomeAuthService(() => c.resolve(CodexAccountProbe)),
+    useFactory: instanceCachingFactory((c) =>
+      CodexHomeAuthService.forHost(c),
     ),
   });
   if (

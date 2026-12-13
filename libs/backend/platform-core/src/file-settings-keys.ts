@@ -55,6 +55,7 @@ const KNOWN_AUTH_KEYS_FOR_FILE_ROUTING = [
   'thirdParty.lm-studio',
   'thirdParty.copilot-cli',
   'thirdParty.openai-codex',
+  'thirdParty.gemini-api',
 ] as const;
 
 /**

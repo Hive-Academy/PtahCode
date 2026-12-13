@@ -146,21 +146,23 @@ describe('usage-summary view model helpers', () => {
   });
 
   it('maps known provider ids and title-cases unknown ones', () => {
-    expect(providerDisplayName('anthropic')).toBe('Anthropic');
+    expect(providerDisplayName('anthropic')).toBe('Claude (API)');
     expect(providerDisplayName('z-ai')).toBe('Z.ai');
     expect(providerDisplayName('some-new-agent')).toBe('Some New Agent');
   });
 
   it('reads provider aliases as their canonical provider name', () => {
-    expect(providerDisplayName('claude-cli')).toBe('Anthropic');
+    expect(providerDisplayName('claude-cli')).toBe('Claude (subscription)');
     expect(providerDisplayName('claude-code')).toBe('Anthropic');
-    expect(providerDisplayName('openai-codex')).toBe('Codex');
-    expect(providerDisplayName('codex')).toBe('Codex');
-    expect(providerDisplayName('codex-cli')).toBe('Codex');
+    expect(providerDisplayName('openai-codex')).toBe('Codex (subscription)');
+    expect(providerDisplayName('codex')).toBe('Codex (subscription)');
+    expect(providerDisplayName('codex-cli')).toBe('Codex (subscription)');
     expect(providerDisplayName('kimi-cli')).toBe('Kimi');
     expect(providerDisplayName('kimi')).toBe('Kimi');
     expect(providerDisplayName('antigravity')).toBe('Antigravity');
-    expect(providerDisplayName('antigravity-cli')).toBe('Antigravity');
+    expect(providerDisplayName('antigravity-cli')).toBe('Antigravity (subscription)');
+    expect(providerDisplayName('gemini-api')).toBe('Antigravity (API)');
+    expect(providerDisplayName('codex-api')).toBe('Codex (API)');
     expect(providerDisplayName('unknown')).toBe('Unattributed');
   });
 
@@ -901,7 +903,7 @@ describe('buildUsageViewModel provider aliases', () => {
     )!;
 
     expect(vm.providers.map((p) => [p.providerId, p.displayName, p.costUsd])).toEqual([
-      ['openai-codex', 'Codex', 7],
+      ['openai-codex', 'Codex (subscription)', 7],
       ['anthropic', 'Anthropic', 3],
     ]);
     expect(vm.providerSeries.map((s) => s.providerId)).toEqual(['openai-codex', 'anthropic']);

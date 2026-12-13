@@ -1,5 +1,5 @@
 import { inject, injectable } from 'tsyringe';
-import { blankToUndefined } from '@ptah-extension/shared';
+import { blankToUndefined, stripSpokenBlock } from '@ptah-extension/shared';
 import { TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
 import type {
@@ -718,15 +718,19 @@ export class MemoryTriggerService {
     if (!this.readMemoryEnabled()) return;
     if (blankToUndefined(payload.sessionId) === undefined) return;
     if (this.rekeyHold.isHeld(payload.sessionId)) return;
+    const assistantMessage =
+      payload.lastAssistantMessage == null
+        ? null
+        : stripSpokenBlock(payload.lastAssistantMessage);
     this.enqueueObservation({
       sessionId: payload.sessionId,
       workspaceRoot: payload.workspaceRoot,
       kind: 'assistant-turn',
-      assistantMessage: payload.lastAssistantMessage ?? null,
+      assistantMessage,
     });
     const turnCount = this.episodes.recordTurn(
       payload.sessionId,
-      payload.lastAssistantMessage,
+      assistantMessage,
     );
     if (!this.readTurnCompleteEnabled()) return;
     if (payload.hasBackgroundWork) return;

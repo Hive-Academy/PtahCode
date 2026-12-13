@@ -324,7 +324,7 @@ CLI; use a child session when the work needs the full chat runtime, slash comman
 | `ptah_session_status({ sessionId?, includeFinished? })` | State of one or all of your children; without `sessionId`, lists live children in full and finished children as outcome counts + short lines (`includeFinished: true` for full records) |
 | `ptah_session_read({ sessionId, tailKiB? })`            | Tail of the child's transcript (default 32 KiB, max 256)                                                                                                                                |
 | `ptah_session_stop({ sessionId, followHandoff? })`      | Stop it (pass `followHandoff: true` to stop a handed-off child's successor); tab, transcript, worktree and branch remain                                                                |
-| `ptah_session_clear_finished({ sessionIds? })`          | Remove finished (terminal) child sessions from the session list; never removes live ones or deletes worktrees, branches, transcripts or tabs                                            |
+| `ptah_session_clear_finished({ sessionIds?, closeTabs? })` | Remove finished children from the list. `closeTabs: true` also closes their renderer tabs when safe and reports tabs kept open. Live children, worktrees, branches and transcripts remain. |
 
 A child can hand off to a successor in the same worktree and branch. The runtime setting is
 advisory: once per period the host reminds a working child to finish its current task or

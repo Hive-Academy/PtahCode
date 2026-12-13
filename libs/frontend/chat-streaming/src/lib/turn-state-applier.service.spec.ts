@@ -123,8 +123,7 @@ describe('TurnStateApplier', () => {
         allowTerminalHeal = true,
       ) => {
         const tab = findTabByIdAcrossWorkspaces(tabId)?.tab as
-          | TabState
-          | undefined;
+          TabState | undefined;
         if (!tab) return false;
         if (tab.claudeSessionId && tab.claudeSessionId !== sessionId) {
           return false;
@@ -201,25 +200,39 @@ describe('TurnStateApplier', () => {
 
   describe('terminal phases', () => {
     it('retires a displaced id without changing turn state, even if its late echo retires it again', () => {
-      const messages = [{ id: 'P', role: 'user' }, { id: 'Q', role: 'user' }] as TabState['messages'];
+      const messages = [
+        { id: 'P', role: 'user' },
+        { id: 'Q', role: 'user' },
+      ] as TabState['messages'];
       queuedPrompts.add('tab-1', 'P', messages);
       queuedPrompts.add('tab-1', 'Q', messages);
-      const event = turnState({ consumedClientMessageId: 'P', retirementOnly: true });
+      const event = turnState({
+        consumedClientMessageId: 'P',
+        retirementOnly: true,
+      });
       applier.apply(event, 'tab-1');
       queuedPrompts.remove('tab-1', 'P'); // The late echo still carries P's id.
-      expect(queuedPrompts.queuedAtTail('tab-1', messages)).toEqual(new Set(['Q']));
+      expect(queuedPrompts.queuedAtTail('tab-1', messages)).toEqual(
+        new Set(['Q']),
+      );
       expect(applyTurnState).not.toHaveBeenCalled();
       expect(finalizeCurrentMessage).not.toHaveBeenCalled();
     });
     it('clears only the ended session after a tab rebind', () => {
-      const messages = [{ id: 'P', role: 'user' }, { id: 'Q', role: 'user' }] as TabState['messages'];
+      const messages = [
+        { id: 'P', role: 'user' },
+        { id: 'Q', role: 'user' },
+      ] as TabState['messages'];
       queuedPrompts.add('tab-1', 'P', messages, 'old-session');
       queuedPrompts.add('tab-1', 'Q', messages, 'new-session');
       queuedPrompts.clearSession('tab-1', 'old-session');
-      expect(queuedPrompts.queuedAtTail('tab-1', messages)).toEqual(new Set(['Q']));
+      expect(queuedPrompts.queuedAtTail('tab-1', messages)).toEqual(
+        new Set(['Q']),
+      );
     });
     it.each(['confirmed session end', 'confirmed abort success'])(
-      'clears ownerless ids on %s while keeping a newer session id', () => {
+      'clears ownerless ids on %s while keeping a newer session id',
+      () => {
         const messages = [
           { id: 'P', role: 'user' },
           { id: 'Q', role: 'user' },
@@ -227,7 +240,9 @@ describe('TurnStateApplier', () => {
         queuedPrompts.add('tab-1', 'P', messages);
         queuedPrompts.add('tab-1', 'Q', messages, 'new-session');
         queuedPrompts.clearSession('tab-1', 'old-session');
-        expect(queuedPrompts.queuedAtTail('tab-1', messages)).toEqual(new Set(['Q']));
+        expect(queuedPrompts.queuedAtTail('tab-1', messages)).toEqual(
+          new Set(['Q']),
+        );
       },
     );
     it('two consecutive terminals retire only their own ids', () => {
@@ -258,39 +273,69 @@ describe('TurnStateApplier', () => {
       queuedPrompts.add('tab-1', 'P', messages);
       queuedPrompts.add('tab-1', 'Q', messages);
 
-      applier.apply(turnState({
-        terminalReason: 'aborted_streaming',
-        consumedClientMessageId: 'P',
-      }), 'tab-1');
+      applier.apply(
+        turnState({
+          terminalReason: 'aborted_streaming',
+          consumedClientMessageId: 'P',
+        }),
+        'tab-1',
+      );
 
-      expect(finalizeCurrentMessage).toHaveBeenCalledWith('tab-1', true, true, undefined);
-      expect(queuedPrompts.queuedAtTail('tab-1', messages)).toEqual(new Set(['Q']));
+      expect(finalizeCurrentMessage).toHaveBeenCalledWith(
+        'tab-1',
+        true,
+        true,
+        undefined,
+      );
+      expect(queuedPrompts.queuedAtTail('tab-1', messages)).toEqual(
+        new Set(['Q']),
+      );
     });
 
     it('passes the stop cause from the aborted event to finalization', () => {
-      applier.apply(turnState({ terminalReason: 'aborted_streaming', stopCause: 'parent-steer' }), 'tab-1');
-      expect(finalizeCurrentMessage).toHaveBeenCalledWith('tab-1', true, true, 'parent-steer');
+      applier.apply(
+        turnState({
+          terminalReason: 'aborted_streaming',
+          stopCause: 'parent-steer',
+        }),
+        'tab-1',
+      );
+      expect(finalizeCurrentMessage).toHaveBeenCalledWith(
+        'tab-1',
+        true,
+        true,
+        'parent-steer',
+      );
     });
 
     it('retires the named id even if the terminal revision is rejected', () => {
-      const messages = [{ id: 'pending', role: 'user' }] as TabState['messages'];
+      const messages = [
+        { id: 'pending', role: 'user' },
+      ] as TabState['messages'];
       queuedPrompts.add('tab-1', 'pending', messages);
       canApplyTurnState.mockReturnValue(false);
 
-      applier.apply(turnState({ consumedClientMessageId: 'pending' }), 'tab-1', {
-        ordered: false,
-      });
+      applier.apply(
+        turnState({ consumedClientMessageId: 'pending' }),
+        'tab-1',
+        {
+          ordered: false,
+        },
+      );
 
       expect(queuedPrompts.queuedAtTail('tab-1', messages)).toEqual(new Set());
       expect(finalizeCurrentMessage).not.toHaveBeenCalled();
     });
     it('finalizes BEFORE the status flip, then applies the state to the tab', () => {
+      finalizeCurrentMessage.mockReturnValue('reply');
       const event = turnState({ phase: 'idle' });
 
       applier.apply(event, 'tab-1');
 
       expect(finalizeCurrentMessage).toHaveBeenCalledWith('tab-1', false);
-      expect(applyTurnState).toHaveBeenCalledWith('tab-1', event, SESSION_ID);
+      expect(applyTurnState).toHaveBeenCalledWith('tab-1', event, SESSION_ID, {
+        finalAssistantMessageId: 'reply',
+      });
       expect(finalizeCurrentMessage.mock.invocationCallOrder[0]).toBeLessThan(
         applyTurnState.mock.invocationCallOrder[0],
       );
@@ -309,11 +354,42 @@ describe('TurnStateApplier', () => {
           turnState({ phase: 'awaiting-background', terminalReason }),
           'tab-1',
         );
-        if (terminalReason === 'aborted_streaming' || terminalReason === 'aborted_tools') {
-          expect(finalizeCurrentMessage).toHaveBeenCalledWith('tab-1', true, true, undefined);
+        if (
+          terminalReason === 'aborted_streaming' ||
+          terminalReason === 'aborted_tools'
+        ) {
+          expect(finalizeCurrentMessage).toHaveBeenCalledWith(
+            'tab-1',
+            true,
+            true,
+            undefined,
+          );
         } else {
-          expect(finalizeCurrentMessage).toHaveBeenCalledWith('tab-1', isAborted);
+          expect(finalizeCurrentMessage).toHaveBeenCalledWith(
+            'tab-1',
+            isAborted,
+          );
         }
+      },
+    );
+
+    it.each([
+      ['failed', 'api_error'],
+      ['idle', 'aborted_streaming'],
+      ['idle', 'aborted_tools'],
+      ['idle', 'blocking_limit'],
+    ] as const)(
+      'suppresses a returned id on %s / %s',
+      (phase, terminalReason) => {
+        finalizeCurrentMessage.mockReturnValue('partial');
+        const event = turnState({ phase, terminalReason });
+        applier.apply(event, 'tab-1');
+        expect(applyTurnState).toHaveBeenCalledWith(
+          'tab-1',
+          event,
+          SESSION_ID,
+          { finalAssistantMessageId: null },
+        );
       },
     );
 
@@ -474,7 +550,9 @@ describe('TurnStateApplier', () => {
       applier.apply(event, 'tab-1');
 
       expect(finalizeCurrentMessage).toHaveBeenCalledWith('tab-1', false);
-      expect(applyTurnState).toHaveBeenCalledWith('tab-1', event, SESSION_ID);
+      expect(applyTurnState).toHaveBeenCalledWith('tab-1', event, SESSION_ID, {
+        finalAssistantMessageId: null,
+      });
       expect(liveness.markIdle).toHaveBeenCalledWith(SESSION_ID, ACTIVE_WS);
     });
 
@@ -529,7 +607,9 @@ describe('TurnStateApplier', () => {
       applier.apply(event, 'tab-1');
 
       expect(finalizeCurrentMessage).toHaveBeenCalledWith('tab-1', false);
-      expect(applyTurnState).toHaveBeenCalledWith('tab-1', event, SESSION_ID);
+      expect(applyTurnState).toHaveBeenCalledWith('tab-1', event, SESSION_ID, {
+        finalAssistantMessageId: null,
+      });
       expect(liveness.markIdle).toHaveBeenCalledWith(SESSION_ID, ACTIVE_WS);
     });
 
@@ -578,14 +658,21 @@ describe('TurnStateApplier', () => {
           lastTurnStateSessionId: SESSION_ID,
         }),
       ];
+      finalizeCurrentMessage
+        .mockReturnValueOnce('reply-a')
+        .mockReturnValueOnce('reply-b');
       const event = turnState({ phase: 'idle', revision: 5 });
 
       applier.apply(event);
 
       expect(finalizeCurrentMessage).toHaveBeenCalledWith('tab-a', false);
       expect(finalizeCurrentMessage).toHaveBeenCalledWith('tab-b', false);
-      expect(applyTurnState).toHaveBeenCalledWith('tab-a', event, SESSION_ID);
-      expect(applyTurnState).toHaveBeenCalledWith('tab-b', event, SESSION_ID);
+      expect(applyTurnState).toHaveBeenCalledWith('tab-a', event, SESSION_ID, {
+        finalAssistantMessageId: 'reply-a',
+      });
+      expect(applyTurnState).toHaveBeenCalledWith('tab-b', event, SESSION_ID, {
+        finalAssistantMessageId: 'reply-b',
+      });
       expect(liveness.markIdle).toHaveBeenCalledWith(SESSION_ID, ACTIVE_WS);
     });
 
@@ -650,8 +737,12 @@ describe('TurnStateApplier', () => {
 
       expect(finalizeCurrentMessage).toHaveBeenCalledWith('tab-a', false);
       expect(finalizeCurrentMessage).toHaveBeenCalledWith('tab-b', false);
-      expect(applyTurnState).toHaveBeenCalledWith('tab-a', event, SESSION_ID);
-      expect(applyTurnState).toHaveBeenCalledWith('tab-b', event, SESSION_ID);
+      expect(applyTurnState).toHaveBeenCalledWith('tab-a', event, SESSION_ID, {
+        finalAssistantMessageId: null,
+      });
+      expect(applyTurnState).toHaveBeenCalledWith('tab-b', event, SESSION_ID, {
+        finalAssistantMessageId: null,
+      });
       expect(applyTurnState).not.toHaveBeenCalledWith(
         'tab-other',
         event,
@@ -667,7 +758,9 @@ describe('TurnStateApplier', () => {
       applier.apply(event);
 
       expect(finalizeCurrentMessage).toHaveBeenCalledWith('bg-tab', false);
-      expect(applyTurnState).toHaveBeenCalledWith('bg-tab', event, SESSION_ID);
+      expect(applyTurnState).toHaveBeenCalledWith('bg-tab', event, SESSION_ID, {
+        finalAssistantMessageId: null,
+      });
       expect(liveness.markAwaitingBackground).toHaveBeenCalledWith(
         SESSION_ID,
         BG_WS,
@@ -684,6 +777,7 @@ describe('TurnStateApplier', () => {
         'bg-tab',
         expect.anything(),
         SESSION_ID,
+        { finalAssistantMessageId: null },
       );
       expect(liveness.markIdle).toHaveBeenCalledWith(SESSION_ID, BG_WS);
     });
