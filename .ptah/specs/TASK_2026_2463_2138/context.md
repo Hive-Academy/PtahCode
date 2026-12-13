@@ -121,3 +121,12 @@ Decision: not fixed here. `scripts/check-home-paths.mjs` is a shared
 privacy-guard script; changing its regex is a separate, security-adjacent
 fix outside a dark-theme CSS contrast task's scope and file ownership.
 Reported to the parent as a blocker the PR cannot clear on its own.
+
+**Parent decision (received):** a separate child session fixes the
+home-path guard false positive on branch `fix/home-path-guard-case`. Do
+not touch `scripts/check-home-paths.mjs` here. The `checks` job on PR
+#1800 stays red until that other branch merges; every other job is this
+task's bar for "ready".
+
+**Parent decision (received):** Finding 2 (Preview badge glyph) moves to
+P2 of the remote access program. No further action on it in this task.
