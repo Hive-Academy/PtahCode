@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, input, signal } from '@angular/core';
 import type { LimitRowVm, LimitsDensity } from '@ptah-extension/shared';
 import { PtahTooltipDirective } from '../button/tooltip.directive';
@@ -35,6 +36,7 @@ function prefersReducedMotion(): boolean {
   selector: 'ptah-plan-limit-row',
   standalone: true,
   imports: [
+    NgTemplateOutlet,
     PlanLimitBadgeComponent,
     PtahMeterComponent,
     PtahSparklineComponent,
@@ -144,6 +146,18 @@ function prefersReducedMotion(): boolean {
         data-testid="plan-limit-row-value"
       >{{ columnValue() }}</span>
 
+      <!-- The status text, in one place for the control and the plain cell:
+           "resets in 3h" on a card, "3h" at the rail, and the detail glyph
+           for a row that has a detail but no reset instant. The compact
+           column set hides the word in CSS, so a narrow card reads "3h" too. -->
+      <ng-template #statusText>
+        @if (r.resetSpan) {
+          @if (!dense()) {<span class="plan-limit-reset-word">resets in </span>}{{ r.resetSpan }}
+        } @else if (r.detail) {
+          {{ detailGlyph }}
+        }
+      </ng-template>
+
       <span class="plan-limit-status">
         @if (r.badges.length > 0) {
           @for (badge of r.badges; track badge.id) {
@@ -159,13 +173,13 @@ function prefersReducedMotion(): boolean {
             [ptahTooltip]="r.detail"
             (click)="toggleDetails()"
             data-testid="plan-limit-reset"
-          >@if (r.resetSpan) {@if (!dense()) {<span class="plan-limit-reset-word">resets in </span>}{{ r.resetSpan }}} @else {{{ detailGlyph }}}</button>
+          ><ng-container [ngTemplateOutlet]="statusText" /></button>
         } @else {
           <span
             class="truncate text-right text-xs font-normal leading-4 text-base-content-muted tabular-nums"
             aria-hidden="true"
             data-testid="plan-limit-reset"
-          >@if (r.resetSpan) {@if (!dense()) {<span class="plan-limit-reset-word">resets in </span>}{{ r.resetSpan }}}</span>
+          ><ng-container [ngTemplateOutlet]="statusText" /></span>
         }
       </span>
 
