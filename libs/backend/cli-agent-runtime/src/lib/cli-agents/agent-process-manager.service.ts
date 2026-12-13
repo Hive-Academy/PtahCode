@@ -4876,10 +4876,11 @@ export class AgentProcessManager {
       // whose chat parent is gone still lands its usage. Keyed by the same
       // agent id and completion stamp the notifier's duplicate guard uses,
       // so a repeated terminal call converges to the same rows.
+      const usageRef = tracked.sdkHandle?.codexUsageRef;
       if (!tracked.provisionalCli) recordLaneUsageOutcome(
         this.usageSink,
         this.logger,
-        info,
+        usageRef === undefined ? info : { ...info, codexAccount: { route: { usageRef } } },
         info.completedAt ?? new Date().toISOString(),
         tracked.outcomeUsage,
         tracked.sdkHandle?.getObservedNativeThreadId?.() ?? null,

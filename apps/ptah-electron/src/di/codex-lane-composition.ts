@@ -44,7 +44,11 @@ import {
   electronCodexAccountHome,
   electronCodexAccountProbe,
 } from './codex-account-probe-composition';
-import { createElectronCodexHomeAuth, createElectronCodexScopeFactory } from './codex-runtime-composition';
+import {
+  createElectronCodexHomeAuth,
+  createElectronCodexScopeFactory,
+  resolveElectronCodexUsageRef,
+} from './codex-runtime-composition';
 
 export interface ElectronCodexLaneInput {
   readonly isPackaged: boolean;
@@ -164,6 +168,7 @@ export function registerElectronCodexLaneFactory(
     throw new Error('Codex lane account unavailable.');
   }
   const profiles: CodexLaneProfileResolver = {
+    usageRefForHome: (home) => resolveElectronCodexUsageRef(container, logger, home),
     resolve: async (options, variant) => {
       const selectedHome = await home();
       const cwd = canonical(options.workingDirectory);

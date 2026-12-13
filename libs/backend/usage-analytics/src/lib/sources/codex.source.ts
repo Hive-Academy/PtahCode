@@ -53,7 +53,9 @@ export class CodexSource implements UsageSource {
     const roots = new Map<string, CodexImportRoot>();
     for (const entry of entries) {
       const normalized = normalizeCodexImportRoot(entry);
-      if (normalized && !roots.has(normalized.root)) roots.set(normalized.root, normalized);
+      if (!normalized) continue;
+      const canonical = await fs.realpath(normalized.root).catch(() => path.normalize(normalized.root));
+      if (!roots.has(canonical)) roots.set(canonical, normalized);
     }
     return [...roots.values()];
   }

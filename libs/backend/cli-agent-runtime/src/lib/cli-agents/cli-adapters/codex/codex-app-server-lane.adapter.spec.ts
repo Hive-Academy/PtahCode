@@ -481,6 +481,30 @@ describe('CodexAppServerLaneAdapter', () => {
     handle.abort.abort();
   });
 
+  it('pins the selected home usage reference to the handle', async () => {
+    const h = harness();
+    h.profiles.usageRefForHome = jest.fn().mockResolvedValue('profile-1');
+    const handle = await h.adapter.runSdk(options());
+    expect(h.profiles.usageRefForHome).toHaveBeenCalledWith(lane().identity.normalizedHome);
+    expect(handle.codexUsageRef).toBe('profile-1');
+    await terminal(h.context);
+    await handle.done;
+    handle.abort.abort();
+  });
+
+  it('continues without a usage reference and logs no resolver details on failure', async () => {
+    const h = harness();
+    h.profiles.usageRefForHome = jest.fn().mockRejectedValue(new Error('PRIVATE_SENTINEL'));
+    const handle = await h.adapter.runSdk(options());
+    expect(handle.codexUsageRef).toBeUndefined();
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      '[CodexAppServerLaneAdapter] Could not resolve the lane usage reference.',
+    );
+    await terminal(h.context);
+    await handle.done;
+    handle.abort.abort();
+  });
+
   it('starts a plain first turn without a skill lookup', async () => {
     const h = harness();
     const handle = await h.adapter.runSdk(options({ task: 'summarize' }));

@@ -2,7 +2,7 @@ import 'reflect-metadata';
 import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { SDK_TOKENS } from '@ptah-extension/agent-sdk';
-import { AUTH_PROVIDERS_TOKENS } from '@ptah-extension/auth-providers';
+import { AUTH_PROVIDERS_TOKENS, CodexUsageRefResolver } from '@ptah-extension/auth-providers';
 import { SessionId } from '@ptah-extension/shared';
 import { createElectronCodexHistoryPort, createElectronCodexHomeAuth } from './codex-runtime-composition';
 import { container } from 'tsyringe';
@@ -154,7 +154,17 @@ describe('Electron Codex lanes', () => {
         runtime: CodexLaneRuntimeProvider;
       };
       const options = { workingDirectory: home, task: 'fixture' };
+      const routeFingerprint = 'b'.repeat(64);
+      const profileId = type === 'apiKey' ? 'profile-1' : null;
+      const usageRef = profileId ?? `ambient:${routeFingerprint}`;
+      const resolve = jest.fn().mockResolvedValue(usageRef);
+      scope.registerInstance(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_REGISTRY, {
+        distinctUsageRoots: () => [{ canonicalPath: home, routeFingerprint, profileId, registered: true }],
+      });
+      scope.registerInstance<Pick<CodexUsageRefResolver, 'resolve'>>(CodexUsageRefResolver, { resolve });
       const { lane } = await profiles.resolve(options, 'first-turn');
+      await expect(profiles.usageRefForHome?.(lane.identity.normalizedHome)).resolves.toBe(usageRef);
+      expect(resolve).toHaveBeenCalledWith({ routeFingerprint, profileId, legacyEligible: profileId === null });
       expect(lane.identity).toMatchObject({ normalizedHome: home, providerId });
       expect(probe).toHaveBeenCalledWith(home, expect.objectContaining({ refresh: true }));
 

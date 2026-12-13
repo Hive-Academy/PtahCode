@@ -68,14 +68,18 @@ describe('CodexSource', () => {
     ].join('\n');
   }
 
-  it('applies the current resolved account even to cached facts and respects an empty root list', async () => {
+  it('keeps the first account for aliased roots and refreshes ownership for cached facts', async () => {
     const folder = await rolloutFolder();
     const timestamp = '2026-10-20T00:00:00Z';
     await fs.writeFile(path.join(folder, rolloutName('shared')), modelHead('shared') + JSON.stringify({
       timestamp, type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 5 } } },
     }));
     const owner = { root: path.join(home, 'sessions'), accountRef: 'ambient', routeFingerprint: 'ab' };
-    const listCodexRoots = jest.fn().mockResolvedValueOnce([owner, owner])
+    const alias = path.join(home, 'alias');
+    await fs.symlink(owner.root, alias, 'junction');
+    const listCodexRoots = jest.fn().mockResolvedValueOnce([
+      owner, owner, { root: alias, accountRef: 'profile-2', routeFingerprint: 'cd' },
+    ])
       .mockResolvedValueOnce([{ ...owner, accountRef: 'ambient:ab' }]).mockResolvedValue([]);
     const source = new CodexSource({ listCodexRoots });
     const read = async () => (await source.read('', Date.parse(timestamp), Date.parse(timestamp) + 1)).contributions;
