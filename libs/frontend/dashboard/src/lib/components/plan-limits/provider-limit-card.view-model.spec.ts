@@ -536,6 +536,12 @@ describe('provider-limit-card.view-model', () => {
         value: '$1.23', caption: 'Today · API key spend', muted: false,
       });
       expect(today.usageOnly?.spendRows?.map((row) => row.key)).toEqual(['7d', '30d']);
+      // Review fix: the body prints token figures only for the rows it keeps,
+      // so the promoted period's figures move to the Details popover instead
+      // of leaving the card.
+      const tokens = today.details.find((item) => item.key === 'today-tokens');
+      expect(tokens?.term).toBe('Today tokens');
+      expect(tokens?.value).toBe('In 12K · Out 3.4K · Cache read 250K · Cache write 8.1K');
       const mixed = period({ pricedEvents: 2, unpricedEvents: 1, knownCostMicroUsd: 500_000 });
       const lower = card(apiKey(spend({ periods: { today: mixed, '7d': mixed, '30d': mixed } }))).vm;
       // The `≥` is a flag, never baked into the figure: the metric renders the

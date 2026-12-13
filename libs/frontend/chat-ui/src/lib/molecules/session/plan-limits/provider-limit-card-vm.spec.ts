@@ -54,14 +54,14 @@ describe('providerLimitCardVm (design-spec §5.5, test 26)', () => {
     expect(vm.accountChip).toBe('#c91f');
     expect(vm.updatedText).toBe('Updated 3m ago');
     expect(vm.usageOnly).toBeNull();
-    // §2.2: the metric repeats the worst readable row; dense leaves the pool
-    // name to the pool heading printed right below it.
+    // §2.2: the metric repeats the worst readable row. The pool in use has
+    // no confirmed reading here, so the figure falls back to the other pool
+    // and the caption names it: the card lists pools in configured order, so
+    // the heading under the metric is not always the metric's own pool.
     expect(vm.primary?.value).toBe('100%');
-    expect(vm.primary?.caption.startsWith('used · ')).toBe(true);
-    expect(vm.primary?.caption).not.toContain('Claude and GPT');
+    expect(vm.primary?.caption).toBe('used · Weekly · Claude and GPT');
     expect(vm.primary?.title).toBe(vm.primary?.caption);
-    expect(vm.primary?.ariaText).not.toContain('Claude and GPT');
-    expect(vm.primary?.ariaText.startsWith('100% used')).toBe(true);
+    expect(vm.primary?.ariaText).toBe('100% used, Weekly, Claude and GPT');
     expect(JSON.stringify(vm)).not.toContain('?');
   });
 

@@ -42,6 +42,10 @@ function render<T>(type: new (...args: never[]) => T, inputs: Record<string, unk
 
 const text = (el: Element | null | undefined) => el?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
 
+/** The row's disclosure control: the percent cell (design-spec §5.1). */
+const trigger = (el: HTMLElement) =>
+  el.querySelector<HTMLButtonElement>('button[data-testid="plan-limit-row-value"]');
+
 function cardVm(overrides: Partial<PlanLimitCardVm> = {}): PlanLimitCardVm {
   const cardPools = pools([win({ key: 'five_hour', kind: 'five_hour' }), win({ key: 'weekly', kind: 'weekly' })]);
   return {
@@ -96,8 +100,7 @@ describe('PlanLimitRowComponent', () => {
     // §6.2: column 3 is a fixed 3rem and shows only the glyph when there is
     // no percent; the word moves to the row detail and is not lost.
     expect(text(el.querySelector('[data-testid="plan-limit-row-value"]'))).toBe('—');
-    const status = el.querySelector('[data-testid="plan-limit-reset"]');
-    expect(status?.getAttribute('aria-label')).toContain('Not applied right now');
+    expect(trigger(el)?.getAttribute('aria-label')).toContain('Not applied right now');
   });
 
   // §6.2: a window with no reading still says so, in the row detail.
@@ -105,19 +108,16 @@ describe('PlanLimitRowComponent', () => {
     const unread = { ...win({ key: 'weekly', kind: 'weekly' }), used: undefined } as PlanLimitWindow;
     const el = render(PlanLimitRowComponent, { row: row([unread]) });
     expect(text(el.querySelector('[data-testid="plan-limit-row-value"]'))).toBe('—');
-    expect(el.querySelector('[data-testid="plan-limit-reset"]')?.getAttribute('aria-label')).toContain(
-      'No reading',
-    );
+    expect(trigger(el)?.getAttribute('aria-label')).toContain('No reading');
   });
 
   // Second pass: the row is ONE line. The status column carries a short
   // reset; the pace, the share left and the exact instant are in the detail.
   it('shows a short reset on one line and keeps the rest in the detail', () => {
     const el = render(PlanLimitRowComponent, { row: row([win({ key: 'five_hour', kind: 'five_hour' })]) });
-    const status = el.querySelector('[data-testid="plan-limit-reset"]');
-    expect(text(status)).toBe('resets in 3h');
+    expect(text(el.querySelector('[data-testid="plan-limit-reset"]'))).toBe('resets in 3h');
     expect(el.querySelector('[data-testid="plan-limit-pace"]')).toBeNull();
-    const detail = status?.getAttribute('aria-label') ?? '';
+    const detail = trigger(el)?.getAttribute('aria-label') ?? '';
     expect(detail).toContain('68% left');
     expect(detail).toContain('On pace');
     expect(detail).toContain('Resets in 3h 0m');
@@ -126,9 +126,8 @@ describe('PlanLimitRowComponent', () => {
   it('rounds the reset span down to one unit', () => {
     const w = win({ key: 'weekly', kind: 'weekly', used: { kind: 'percent', percent: 94 }, resetsAt: NOW + 4 * 24 * HOUR, lastResetAt: NOW - 2 * 24 * HOUR });
     const el = render(PlanLimitRowComponent, { row: row([w]) });
-    const status = el.querySelector('[data-testid="plan-limit-reset"]');
-    expect(text(status)).toBe('resets in 4d');
-    const detail = status?.getAttribute('aria-label') ?? '';
+    expect(text(el.querySelector('[data-testid="plan-limit-reset"]'))).toBe('resets in 4d');
+    const detail = trigger(el)?.getAttribute('aria-label') ?? '';
     expect(detail).toContain('6% left');
     expect(detail).toMatch(/limit in/);
   });
@@ -138,8 +137,7 @@ describe('PlanLimitRowComponent', () => {
     const el = render(PlanLimitRowComponent, { row: row([w], 'dense', new Map([['|five_hour', [1, 2, 3]]])), density: 'dense' });
     // §8: the rail runs the same rules, more compact. Its status column is
     // 3.25rem, so it prints "3h" where the card prints "resets in 3h".
-    const status = el.querySelector('[data-testid="plan-limit-reset"]');
-    expect(text(status)).toBe('3h');
+    expect(text(el.querySelector('[data-testid="plan-limit-reset"]'))).toBe('3h');
     // The remaining share is dropped from the LINE, never from the record: a
     // screen reader still hears it from the bar.
     expect(el.querySelector('[role="meter"]')?.getAttribute('aria-valuetext')).toContain('20% left');
@@ -148,15 +146,32 @@ describe('PlanLimitRowComponent', () => {
     expect(text(el.querySelector('[data-testid="plan-limit-row-value"]'))).toBe('80%');
   });
 
-  // Review fix: the focusable reset trigger is never aria-hidden and has a name.
-  it.each(['comfortable', 'dense'] as const)('exposes a named, unhidden reset trigger (%s)', (density) => {
+  // Review fix: the focusable disclosure trigger is never aria-hidden and has
+  // a name. It is the percent cell, so every row has one, badge or not.
+  it.each(['comfortable', 'dense'] as const)('exposes a named, unhidden detail trigger (%s)', (density) => {
     const w = win({ key: 'five_hour', kind: 'five_hour' });
     const el = render(PlanLimitRowComponent, { row: row([w], density), density });
-    const trigger = el.querySelector('[data-testid="plan-limit-reset"]');
-    expect(trigger?.tagName).toBe('BUTTON');
-    expect(trigger?.getAttribute('aria-hidden')).toBeNull();
-    expect(trigger?.getAttribute('aria-label')).toMatch(/^5 hours: .*resets? in 3h 0m/i);
+    expect(trigger(el)?.tagName).toBe('BUTTON');
+    expect(trigger(el)?.getAttribute('aria-hidden')).toBeNull();
+    expect(trigger(el)?.getAttribute('aria-label')).toMatch(/^5 hours: .*resets? in 3h 0m/i);
     expect(el.querySelectorAll('[aria-hidden="true"][tabindex], [aria-hidden="true"] button')).toHaveLength(0);
+  });
+
+  // Review fix: an at-limit row shows a badge where the reset text goes, and
+  // a badge cannot hold a control, so the row would have lost its only
+  // disclosure. The percent cell keeps it.
+  it('keeps the detail reachable on an at-limit row', () => {
+    const w = win({ key: 'weekly', kind: 'weekly', used: { kind: 'amount', amount: 50, limit: 50, unit: 'USD' } });
+    const fixture = TestBed.createComponent(PlanLimitRowComponent);
+    fixture.componentRef.setInput('row', row([w]));
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[data-badge="at-limit"]')).not.toBeNull();
+    const button = trigger(el);
+    expect(button?.tagName).toBe('BUTTON');
+    button?.click();
+    fixture.detectChanges();
+    expect(text(el.querySelector('[data-testid="plan-limit-reset-details"]'))).toContain('$50 / $50');
   });
 
   // Review fix: a tap (no hover, no focus-visible) reveals the reset details.
@@ -167,20 +182,20 @@ describe('PlanLimitRowComponent', () => {
     fixture.componentRef.setInput('density', density);
     fixture.detectChanges();
     const el = fixture.nativeElement as HTMLElement;
-    const trigger = el.querySelector<HTMLButtonElement>('[data-testid="plan-limit-reset"]');
-    expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+    const control = trigger(el);
+    expect(control?.getAttribute('aria-expanded')).toBe('false');
     expect(el.querySelector('[data-testid="plan-limit-reset-details"]')).toBeNull();
 
-    trigger?.click();
+    control?.click();
     fixture.detectChanges();
     const details = el.querySelector('[data-testid="plan-limit-reset-details"]');
-    expect(trigger?.getAttribute('aria-expanded')).toBe('true');
-    expect(details?.id).toBe(trigger?.getAttribute('aria-controls'));
+    expect(control?.getAttribute('aria-expanded')).toBe('true');
+    expect(details?.id).toBe(control?.getAttribute('aria-controls'));
     expect(text(details)).toContain('(2026-12-05T18:00:00Z)');
 
-    trigger?.click();
+    control?.click();
     fixture.detectChanges();
-    expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+    expect(control?.getAttribute('aria-expanded')).toBe('false');
     expect(el.querySelector('[data-testid="plan-limit-reset-details"]')).toBeNull();
   });
 
@@ -194,7 +209,7 @@ describe('PlanLimitRowComponent', () => {
       fixture.componentRef.setInput('row', row([w], 'comfortable', history));
       fixture.detectChanges();
       const el = fixture.nativeElement as HTMLElement;
-      el.querySelector<HTMLButtonElement>('[data-testid="plan-limit-reset"]')?.click();
+      trigger(el)?.click();
       fixture.detectChanges();
       return el;
     };
@@ -214,16 +229,26 @@ describe('PlanLimitPoolComponent', () => {
       density: 'comfortable',
       activePoolKey: 'antigravity/claude-gpt',
     });
-    const el = render(PlanLimitPoolComponent, { pool: claude });
+    const fixture = TestBed.createComponent(PlanLimitPoolComponent);
+    fixture.componentRef.setInput('pool', claude);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
     const heading = el.querySelector('[role="heading"]');
     expect(heading?.getAttribute('aria-level')).toBe('4');
     expect(text(heading)).toBe('Claude and GPT models');
     // Second pass: the two unread windows are one muted line, not two rows of
     // empty track, dash and sentence. The line names them for a reader.
     expect(el.querySelectorAll('[data-testid="plan-limit-empty-track"]')).toHaveLength(0);
-    const folded = el.querySelector('[data-testid="plan-limit-unreadable"]');
+    const folded = el.querySelector<HTMLButtonElement>('[data-testid="plan-limit-unreadable"]');
     expect(text(folded)).toBe('2 windows with no reading');
-    expect(folded?.getAttribute('aria-label')).toContain('5 hours: no reading · Weekly: no reading');
+    expect(folded?.getAttribute('aria-label')).toContain('5 hours: No reading | Weekly: No reading');
+    // Review fix: a tap, with no hover and no keyboard, reveals the names.
+    expect(el.querySelector('[data-testid="plan-limit-unreadable-names"]')).toBeNull();
+    folded?.click();
+    fixture.detectChanges();
+    const names = el.querySelector('[data-testid="plan-limit-unreadable-names"]');
+    expect(text(names)).toBe('5 hours: No reading | Weekly: No reading');
+    expect(names?.id).toBe(folded?.getAttribute('aria-controls'));
     expect(el.querySelector('[data-badge="in-use"]')).not.toBeNull();
     expect(el.querySelector('[data-badge="usage-unknown"]')).not.toBeNull();
   });

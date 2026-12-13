@@ -276,7 +276,7 @@ describe('Plan Limits provider states', () => {
       '1 window with no reading',
       '1 window with no reading',
     ]);
-    expect(folded[0].getAttribute('aria-label')).toContain('Weekly: no reading');
+    expect(folded[0].getAttribute('aria-label')).toContain('Weekly: No reading');
   });
 
   it('shows an unconfirmed reading plainly, without a "?" mark', () => {
@@ -318,7 +318,7 @@ describe('Plan Limits provider states', () => {
     expect(root.querySelector('[data-testid="plan-limit-row"]')).toBeNull();
     const folded = root.querySelector('[data-testid="plan-limit-unreadable"]');
     expect(folded?.textContent?.trim()).toBe('1 window with no reading');
-    expect(folded?.getAttribute('aria-label')).toMatch(/5 hours: no reading/);
+    expect(folded?.getAttribute('aria-label')).toMatch(/5 hours: No reading/);
     expect(root.textContent).not.toMatch(/0%/);
     expect(root.querySelector('ptah-meter')).toBeNull();
   });

@@ -25,7 +25,6 @@ import {
   modelPoolKeys,
   newestObservedAt,
   ownerLimitHitBadge,
-  pickPrimaryRow,
   planLimitReasonLabel,
   sourceBadge,
   type LimitPoolVm,
@@ -147,31 +146,14 @@ function primaryOf(
 }
 
 /**
- * The limit metric for the dense card: `buildLimitPrimary` names the pool in
- * its caption when the card shows more than one, and the dense card prints
- * the pool heading directly below the metric, so that one trailing segment is
- * dropped here (§2.2). The shared helper takes no density, and widening it
- * for one caller would push a layout decision into `scope:shared`.
+ * The limit metric for the dense card. `buildLimitPrimary` names the pool in
+ * its caption when the card shows more than one, and that name stays: the
+ * card lists pools in their configured order and never moves the pool in
+ * use, so the heading printed under the metric can belong to another pool.
+ * Dropping the name there put a percentage beside the wrong heading.
  */
 function densePrimary(pools: readonly LimitPoolVm[]): PlanLimitPrimaryVm | null {
-  const primary = buildLimitPrimary(pools);
-  if (primary === null || pools.length < 2) return primary;
-  const row = pickPrimaryRow(pools);
-  const pool = row === null ? undefined : pools.find(entry => entry.rows.includes(row));
-  const poolName = pool?.shortLabel ?? pool?.heading ?? null;
-  if (poolName === null) return primary;
-  const captionSuffix = ` · ${poolName}`;
-  if (!primary.caption.endsWith(captionSuffix)) return primary;
-  const caption = primary.caption.slice(0, -captionSuffix.length);
-  const spokenSuffix = `, ${poolName}`;
-  return {
-    ...primary,
-    caption,
-    title: caption,
-    ariaText: primary.ariaText.endsWith(spokenSuffix)
-      ? primary.ariaText.slice(0, -spokenSuffix.length)
-      : primary.ariaText,
-  };
+  return buildLimitPrimary(pools);
 }
 
 /**

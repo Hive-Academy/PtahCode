@@ -263,7 +263,14 @@ describe('buildLimitPools — one-line rows', () => {
     expect(pool.readableRows.map((row) => row.label)).toEqual(['5 hours']);
     expect(pool.unreadable?.count).toBe(2);
     expect(pool.unreadable?.text).toBe('2 windows with no reading');
-    expect(pool.unreadable?.title).toBe('Weekly: no reading · Monthly: no reading');
+    // The fold is the only place these windows are named, so each one keeps
+    // what it does know: the reason first, then its reset.
+    const title = pool.unreadable?.title ?? '';
+    const [weekly, monthly] = title.split(' | ');
+    expect(weekly).toBe(
+      'Weekly: No reading · Resets in 3h 0m · Sat, Dec 5, 2026, 18:00 UTC (2026-12-05T18:00:00Z)',
+    );
+    expect(monthly).toMatch(/^Monthly: No reading · Resets in 3h 0m/);
   });
 
   it('leaves a pool whose windows all read without a folded line', () => {
@@ -655,6 +662,48 @@ describe('pickPrimaryRow / buildLimitPrimary', () => {
       title: 'used · 5 hours',
       ariaText: '62% used, 5 hours',
     });
+  });
+
+  // Review fix: the badge beside the metric describes the pool in use, so
+  // the metric has to come from that pool too. A card could otherwise read
+  // "100%" beside a badge about a pool the lane is not using.
+  it('reads the pool in use, not the worst pool of the card', () => {
+    const result = pools(
+      [
+        agyPrimaryWindow('Claude and GPT models', 'weekly', 100),
+        agyPrimaryWindow('Gemini Models', 'weekly', 36),
+      ],
+      { providerId: 'antigravity', activePoolKey: 'antigravity/gemini' },
+    );
+    expect(result.find((pool) => pool.active)?.heading).toBe('Gemini Models');
+    expect(pickPrimaryRow(result)?.percent).toBe(36);
+    expect(buildLimitPrimary(result)?.value).toBe('36%');
+    // No pool in use: the worst pool of the card leads, and `limitsHeadline`
+    // names that pool in the badge.
+    const none = pools(
+      [
+        agyPrimaryWindow('Claude and GPT models', 'weekly', 100),
+        agyPrimaryWindow('Gemini Models', 'weekly', 36),
+      ],
+      { providerId: 'antigravity' },
+    );
+    expect(buildLimitPrimary(none)?.value).toBe('100%');
+  });
+
+  it('falls back to every pool when the pool in use reads nothing', () => {
+    const result = pools(
+      [
+        agyPrimaryWindow('Claude and GPT models', 'weekly', 100),
+        // No `lastResetAt`: an unofficial reading the engine cannot confirm,
+        // which the metric never repeats.
+        agyWindow('Gemini Models', 'weekly', 36),
+      ],
+      { providerId: 'antigravity', activePoolKey: 'antigravity/gemini' },
+    );
+    expect(buildLimitPrimary(result)?.value).toBe('100%');
+    // The pool in use states nothing, so the card shows no state badge and
+    // the figure cannot contradict one.
+    expect(limitsHeadline(result)).toBeNull();
   });
 
   it('returns null only when the card has no window row at all', () => {

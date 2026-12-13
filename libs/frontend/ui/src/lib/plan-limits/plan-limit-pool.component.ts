@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input, signal } from '@angular/core';
 import type { LimitPoolVm, LimitsDensity } from '@ptah-extension/shared';
 import { PtahTooltipDirective } from '../button/tooltip.directive';
 import { PlanLimitBadgeComponent } from './plan-limit-badge.component';
@@ -69,13 +69,26 @@ let nextPoolId = 0;
         <ptah-plan-limit-row [row]="row" [density]="density()" [emphasis]="p.active" />
       }
       @if (p.unreadable; as unread) {
-        <p
-          class="min-w-0 truncate text-xs font-normal text-base-content-muted focus-visible:outline focus-visible:outline-base-content"
-          tabindex="0"
+        <!-- A tap, with no hover and no keyboard, must still reach the names
+             of the folded windows, so the line is a control that reveals
+             them as text rather than a tooltip alone. -->
+        <button
+          type="button"
+          class="min-w-0 truncate text-left text-xs font-normal text-base-content-muted focus-visible:outline focus-visible:outline-base-content"
           [attr.aria-label]="unread.text + '. ' + unread.title"
+          [attr.aria-expanded]="namesOpen()"
+          [attr.aria-controls]="namesOpen() ? namesId : null"
           [ptahTooltip]="unread.title"
+          (click)="toggleNames()"
           data-testid="plan-limit-unreadable"
-        >{{ unread.text }}</p>
+        >{{ unread.text }}</button>
+        @if (namesOpen()) {
+          <p
+            [id]="namesId"
+            class="min-w-0 text-xs font-normal text-base-content-muted"
+            data-testid="plan-limit-unreadable-names"
+          >{{ unread.title }}</p>
+        }
       }
       @if (p.readableRows.length === 0 && !p.unreadable) {
         <p class="text-xs font-normal text-base-content-muted">No windows reported</p>
@@ -87,5 +100,12 @@ export class PlanLimitPoolComponent {
   readonly pool = input.required<LimitPoolVm>();
   readonly density = input<LimitsDensity>('comfortable');
   protected readonly headingId = `ptah-plan-limit-pool-${++nextPoolId}`;
+  protected readonly namesId = `ptah-plan-limit-unread-${nextPoolId}`;
   protected readonly dense = computed(() => this.density() === 'dense');
+  /** The names of the folded windows, revealed by the line itself. */
+  protected readonly namesOpen = signal(false);
+
+  protected toggleNames(): void {
+    this.namesOpen.update((open) => !open);
+  }
 }

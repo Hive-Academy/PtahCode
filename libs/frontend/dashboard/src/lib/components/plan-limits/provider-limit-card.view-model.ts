@@ -337,6 +337,8 @@ const COST_UNAVAILABLE_CAPTION = 'Cost unavailable';
 interface UsageOnlyBody {
   readonly usageOnly: PlanLimitUsageOnlyVm;
   readonly primary: PlanLimitPrimaryVm;
+  /** What the promoted row took out of the body, for the Details popover. */
+  readonly details?: readonly PtahDescriptionItem[];
 }
 
 /**
@@ -475,6 +477,16 @@ function apiKeyUsageOnly(
       today.costMuted,
       today.lowerBound,
     ),
+    // Promoting today's cost must not drop today's token figures with it:
+    // the body renders those only for the rows it keeps, so they move to the
+    // Details popover rather than disappear.
+    details: [
+      {
+        key: 'today-tokens',
+        term: `${today.label} tokens`,
+        value: `In ${today.inputTokens} · Out ${today.outputTokens} · Cache read ${today.cacheReadTokens} · Cache write ${today.cacheWriteTokens}`,
+      },
+    ],
   };
 }
 
@@ -589,6 +601,7 @@ function apiSpendCard(
       { key: 'source', term: 'Source', value: 'Recorded by Ptah' },
       // D-52: the ledger stores the cost at turn time, not the per-model rate.
       { key: 'rates', term: 'Pricing', value: 'USD, from model rates per million tokens when each turn completed.' },
+      ...(body.details ?? []),
     ],
     action: unavailable ? { kind: 'retry', label: 'Retry', providerId } : tile.action,
   };
@@ -693,7 +706,9 @@ export function buildProviderLimitCard(
       observedAt === null
         ? null
         : `${owner.source === undefined ? 'Source unknown' : USAGE_SOURCE_LABELS[owner.source]} · ${formatInstantTitle(observedAt, time) ?? ''}`,
-    details: detailItems(owner, tile, now, time),
+    // The promoted row's own figures ride along, so a body that gave up its
+    // first row still states what that row held.
+    details: [...detailItems(owner, tile, now, time), ...(body?.details ?? [])],
     action: tile.action,
   };
   return { vm, rank, label: tile.label };

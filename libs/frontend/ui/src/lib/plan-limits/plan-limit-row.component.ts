@@ -68,9 +68,13 @@ function prefersReducedMotion(): boolean {
        container, so the row takes the compact columns from the card's own
        content width (its padding is outside that measure), and the word
        "resets" drops with them; the span, the tooltip and the accessible
-       name all stay. */
+       name all stay.
+
+       The rail is narrower than this breakpoint, so the dense rule is
+       excluded by name: both selectors weigh the same, and this one comes
+       later, which would otherwise hand the rail the wider card columns. */
     @container (max-width: 20rem) {
-      .plan-limit-row {
+      .plan-limit-row:not(.plan-limit-row--dense) {
         grid-template-columns: 4.5rem minmax(0, 1fr) 2.75rem 4rem;
       }
       .plan-limit-reset-word {
@@ -139,22 +143,39 @@ function prefersReducedMotion(): boolean {
         ></div>
       }
 
-      <span
-        class="whitespace-nowrap text-right text-xs font-semibold tabular-nums"
-        [class.text-base-content-muted]="r.percent === null"
-        aria-hidden="true"
-        data-testid="plan-limit-row-value"
-      >{{ columnValue() }}</span>
+      <!-- The percent is also the row's one disclosure trigger, in the same
+           column for every row. The status column beside it holds a badge on
+           an at-limit row, and a badge is focusable, so it cannot carry the
+           control; putting the control here keeps the detail one tap away
+           whatever the row's state. -->
+      @if (r.detail) {
+        <button
+          type="button"
+          class="w-full whitespace-nowrap text-right text-xs font-semibold tabular-nums focus-visible:outline focus-visible:outline-base-content"
+          [class.text-base-content-muted]="r.percent === null"
+          [attr.aria-label]="detailName()"
+          [attr.aria-expanded]="detailsOpen()"
+          [attr.aria-controls]="detailsOpen() ? detailsId : null"
+          [ptahTooltip]="r.detail"
+          (click)="toggleDetails()"
+          data-testid="plan-limit-row-value"
+        >{{ columnValue() }}</button>
+      } @else {
+        <span
+          class="whitespace-nowrap text-right text-xs font-semibold tabular-nums"
+          [class.text-base-content-muted]="r.percent === null"
+          aria-hidden="true"
+          data-testid="plan-limit-row-value"
+        >{{ columnValue() }}</span>
+      }
 
-      <!-- The status text, in one place for the control and the plain cell:
-           "resets in 3h" on a card, "3h" at the rail, and the detail glyph
-           for a row that has a detail but no reset instant. The compact
-           column set hides the word in CSS, so a narrow card reads "3h" too. -->
+      <!-- The status text: "resets in 3h" on a card, "3h" at the rail. The
+           compact column set hides the word in CSS, so a narrow card reads
+           "3h" too. A row with no reset instant leaves the column empty and
+           states the reason in its detail. -->
       <ng-template #statusText>
         @if (r.resetSpan) {
           @if (!dense()) {<span class="plan-limit-reset-word">resets in </span>}{{ r.resetSpan }}
-        } @else if (r.detail) {
-          {{ detailGlyph }}
         }
       </ng-template>
 
@@ -163,17 +184,6 @@ function prefersReducedMotion(): boolean {
           @for (badge of r.badges; track badge.id) {
             <ptah-plan-limit-badge [badge]="badge" [compact]="dense()" />
           }
-        } @else if (r.detail) {
-          <button
-            type="button"
-            class="truncate text-right text-xs font-normal leading-4 text-base-content-muted tabular-nums focus-visible:outline focus-visible:outline-base-content"
-            [attr.aria-label]="statusName()"
-            [attr.aria-expanded]="detailsOpen()"
-            [attr.aria-controls]="detailsOpen() ? detailsId : null"
-            [ptahTooltip]="r.detail"
-            (click)="toggleDetails()"
-            data-testid="plan-limit-reset"
-          ><ng-container [ngTemplateOutlet]="statusText" /></button>
         } @else {
           <span
             class="truncate text-right text-xs font-normal leading-4 text-base-content-muted tabular-nums"
@@ -212,12 +222,6 @@ export class PlanLimitRowComponent {
   readonly emphasis = input(false);
 
   protected readonly animate = !prefersReducedMotion();
-  /**
-   * Visible text of the status control for a window with a detail but no
-   * reset instant: a control with no text is a trap for a pointer user, and
-   * a word there would compete with the number beside it. U+22EF.
-   */
-  protected readonly detailGlyph = '⋯';
   protected readonly detailsId = `ptah-plan-limit-reset-${++nextRowId}`;
   /**
    * The row's detail, revealed by the status control. The tooltip covers
@@ -243,8 +247,8 @@ export class PlanLimitRowComponent {
     return `${r.label} usage trend, latest ${latest === undefined ? 'unknown' : Math.round(latest)}%`;
   });
 
-  /** Accessible name of the status control: the row label and its detail. */
-  protected readonly statusName = computed(() => {
+  /** Accessible name of the disclosure control: the row label and its detail. */
+  protected readonly detailName = computed(() => {
     const r = this.row();
     return `${r.label}: ${r.detail}`;
   });

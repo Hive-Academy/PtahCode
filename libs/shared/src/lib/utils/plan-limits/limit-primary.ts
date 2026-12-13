@@ -56,8 +56,28 @@ const PRIMARY_STATE_RANK: Readonly<Partial<Record<LimitRowState, number>>> = {
  * The worst readable row of a card (§2.2): highest `percent`, ties broken by
  * state (`limit-reached`, then `near-limit`, then the rest) and then by pool
  * order and row order. `null` when no row carries a readable percent.
+ *
+ * With a pool in use the search covers that pool first, the same scope
+ * `limitsHeadline` uses. The badge beside the metric has to describe the
+ * number it stands next to; across every pool the card could otherwise read
+ * "100%" beside "Near limit", with the 100% belonging to a pool the lane is
+ * not using. The other pool keeps its own row and its own pool badge.
+ *
+ * A pool in use with nothing readable falls back to every pool, so the card
+ * still states a figure it has. `limitsHeadline` returns no badge in that
+ * case, so the fallback cannot bring the mismatch back; the caption names
+ * the pool the figure comes from.
  */
 export function pickPrimaryRow(pools: readonly LimitPoolVm[]): LimitRowVm | null {
+  const active = pools.filter((pool) => pool.active);
+  if (active.length > 0 && active.length < pools.length) {
+    const inUse = pickFromPools(active);
+    if (inUse !== null) return inUse;
+  }
+  return pickFromPools(pools);
+}
+
+function pickFromPools(pools: readonly LimitPoolVm[]): LimitRowVm | null {
   let best: LimitRowVm | null = null;
   let bestPercent = -1;
   let bestRank = -1;

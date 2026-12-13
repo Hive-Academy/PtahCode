@@ -496,6 +496,9 @@ function buildRow(
   // the bare amount is left out, because beside a live figure it reads as
   // this window's current usage.
   const detail = [
+    // The state word leads: the detail is also the only text a folded window
+    // gets, and there the reason has to come first.
+    ...notes,
     state === 'reset-usage-unknown' ? null : amountText,
     remainingText,
     pace?.text,
@@ -505,7 +508,6 @@ function buildRow(
     // the detail is where a reader goes for the precise date and time.
     resetTitle,
     updatedText,
-    ...notes,
   ]
     .filter((part): part is string => !!part)
     .join(' · ');
@@ -640,12 +642,14 @@ function poolRows(
     .map((entry) => entry.row);
 }
 
-/** The reason a row has no bar, for the folded line's tooltip. */
+/**
+ * The reason a row has no bar, for the folded line. The row's detail comes
+ * with it: a window can have no reading and still know its next reset, and
+ * the folded line is the only place that window is named.
+ */
 function unreadableReason(row: LimitRowVm): string {
-  if (row.state === 'disabled') return DISABLED_DETAIL.toLowerCase();
-  if (row.state === 'reset-usage-unknown')
-    return row.detail === '' ? 'reset passed' : `reset passed, ${row.detail}`;
-  return 'no reading';
+  if (row.detail !== '') return row.detail;
+  return row.state === 'reset-usage-unknown' ? RESET_PASSED_BADGE.text : NO_READING_BADGE.text;
 }
 
 /**
@@ -674,7 +678,9 @@ function foldUnreadable(rows: readonly LimitRowVm[]): {
     unreadable: {
       count: unread.length,
       text: clauses.join(' · '),
-      title: unread.map((row) => `${row.label}: ${unreadableReason(row)}`).join(' · '),
+      // " | " between windows, because each window's own text already uses
+      // " · " between its parts.
+      title: unread.map((row) => `${row.label}: ${unreadableReason(row)}`).join(' | '),
     },
   };
 }
