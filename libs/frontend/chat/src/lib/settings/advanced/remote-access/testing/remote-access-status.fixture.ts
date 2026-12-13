@@ -37,6 +37,18 @@ export function makeStatus(overrides: Partial<RemoteAccessStatusView> = {}): Rem
   };
 }
 
+/** S10 as the host emits it: managed, local-only, paused, no tailnet URL (`statusView`). */
+export function suspendedStatus(
+  overrides: Partial<RemoteAccessStatusView> = {},
+): RemoteAccessStatusView {
+  return makeStatus({
+    state: 'local-only',
+    newConnectionsPaused: true,
+    urls: { tailnet: null, loopback: 'http://127.0.0.1:51901' },
+    ...overrides,
+  });
+}
+
 /** The S0 (off) status. */
 export function offStatus(overrides: Partial<RemoteAccessStatusView> = {}): RemoteAccessStatusView {
   return makeStatus({

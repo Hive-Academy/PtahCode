@@ -9,7 +9,13 @@ import { resolve } from 'node:path';
 import { SettingsSaveFeedbackService } from '../../feedback/settings-save-feedback.service';
 import { RemoteAccessSectionComponent } from './remote-access-section.component';
 import { RemoteAccessStore, type PairingCodeEnded, type RemoteAccessLoad } from './remote-access.store';
-import { fakeClock, makeStatus, offStatus } from './testing/remote-access-status.fixture';
+import {
+  DUMMY_CODE,
+  fakeClock,
+  makeStatus,
+  offStatus,
+  suspendedStatus,
+} from './testing/remote-access-status.fixture';
 
 describe('RemoteAccessSectionComponent (U1)', () => {
   let fixture: ComponentFixture<RemoteAccessSectionComponent>;
@@ -172,11 +178,60 @@ describe('RemoteAccessSectionComponent (U1)', () => {
     expect(mock('resumePairing')).toHaveBeenCalledTimes(1);
   });
 
-  it('shows "Suspended" only with newConnectionsPaused (S10)', async () => {
-    await mount(makeStatus({ newConnectionsPaused: true }));
+  it('shows "Suspended" for the host S10 shape: local-only, paused, no tailnet URL (S10)', async () => {
+    await mount(suspendedStatus());
     expect(q('remote-access-status-badge')?.textContent).toContain('Suspended');
-    expect(text()).toContain('New connections are paused.');
+    expect(statusLine()).toBe('New connections are paused. Existing connections stay open.');
+    expect(q('remote-access-s10')).not.toBeNull();
+    expect(q('remote-access-tailnet-block')).toBeNull();
+    expect(q('remote-access-manual-steps')).toBeNull();
     expect(q('remote-access-devices')).not.toBeNull();
+  });
+
+  describe('S13 with an open pairing panel (R-P1-02)', () => {
+    const okCode = {
+      ok: true as const,
+      code: DUMMY_CODE,
+      expiresAt: Date.now() + 300_000,
+      kind: 'tailnet' as const,
+      url: 'https://my-laptop.tail1234.ts.net:8443/pair',
+    };
+
+    it.each(['cancel', 'escape'])('keeps the code and makes no RPC when the user leaves S13 with %s', async (how) => {
+      await mount(makeStatus());
+      mock('createPairingCode').mockResolvedValue(okCode);
+      await clickTestId('remote-access-pair-device');
+      await settle();
+      expect(q('remote-access-pairing-code')?.textContent).toBe(DUMMY_CODE);
+      await toggle(false);
+      expect(q('remote-access-pairing-panel')).not.toBeNull();
+      expect(mock('cancelPairingCode')).not.toHaveBeenCalled();
+      if (how === 'cancel') {
+        await clickTestId('remote-access-off-cancel-button');
+      } else {
+        q('remote-access-off-confirm')
+          ?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        await settle();
+      }
+      expect(q('remote-access-off-confirm')).toBeNull();
+      expect(q('remote-access-pairing-code')?.textContent).toBe(DUMMY_CODE);
+      expect(mock('createPairingCode')).toHaveBeenCalledTimes(1);
+      expect(mock('cancelPairingCode')).not.toHaveBeenCalled();
+    });
+  });
+
+  it('offers one Resume action while the panel shows P6 and closes P6 when the pause ends', async () => {
+    await mount(makeStatus({ pause: { resumesAt: Date.now() + 600_000 } }));
+    mock('createPairingCode').mockResolvedValue({ ok: false, reason: 'paused' });
+    await clickTestId('remote-access-pair-device');
+    await settle();
+    expect(q('remote-access-pairing-panel')?.getAttribute('data-phase')).toBe('paused');
+    expect(q('remote-access-pair-resume')).not.toBeNull();
+    expect(q('remote-access-resume-pairing')).toBeNull();
+    await push(makeStatus({ pause: null }));
+    await settle();
+    expect(q('remote-access-pairing-panel')).toBeNull();
+    expect(q('remote-access-pair-device')).not.toBeNull();
   });
 
   it('signs out all devices only after the confirm, with success after the save (S14)', async () => {
@@ -355,6 +410,79 @@ describe('RemoteAccessSectionComponent (U1)', () => {
       expect(q('remote-access-command-off')).toBeNull();
     });
 
+    it('ignores a recheck reply that arrives after a newer status (plan 4.9.4)', async () => {
+      await mount(manual());
+      let reply: (value: unknown) => void = () => undefined;
+      mock('recheckManualMapping').mockImplementation(() => new Promise((resolve) => (reply = resolve)));
+      await clickTestId('remote-access-recheck');
+      await push(manual());
+      reply({
+        result: 'match',
+        port: 8443,
+        target: 'http://127.0.0.1:51901',
+        revision: 1,
+        offCommand: 'tailscale serve --bg --https=8443 http://127.0.0.1:51901 off',
+      });
+      await settle();
+      expect(q('remote-access-recheck-match')).toBeNull();
+      expect(q('remote-access-command-off')).toBeNull();
+    });
+
+    it('shows no removal command when a conflict push arrives during the recheck', async () => {
+      await mount(manual());
+      let reply: (value: unknown) => void = () => undefined;
+      mock('recheckManualMapping').mockImplementation(() => new Promise((resolve) => (reply = resolve)));
+      await clickTestId('remote-access-recheck');
+      await push(
+        makeStatus({
+          state: 'local-only',
+          mode: 'manual',
+          conflict: { port: 8443 },
+          urls: { tailnet: null, loopback: 'http://127.0.0.1:51901' },
+          manual: manual().manual,
+        }),
+      );
+      reply({
+        result: 'match',
+        port: 8443,
+        target: 'http://127.0.0.1:51901',
+        revision: 1,
+        offCommand: 'tailscale serve --bg --https=8443 http://127.0.0.1:51901 off',
+      });
+      await settle();
+      expect(q('remote-access-s10c')).not.toBeNull();
+      expect(q('remote-access-command-off')).toBeNull();
+    });
+
+    it.each([
+      ['change', 'remote-access-change-address', 'change-address'],
+      ['withdraw', 'remote-access-withdraw', 'withdraw'],
+      ['clear', 'remote-access-clear-address', 'clear-address'],
+    ])('returns focus to the %s opener on Cancel and on Escape (design 3.7)', async (_kind, opener, key) => {
+      await mount(manual());
+      for (const how of ['cancel', 'escape']) {
+        q<HTMLButtonElement>(opener)?.focus();
+        await clickTestId(opener);
+        const group = element.querySelector('[data-testid="remote-access-address-actions"] ptah-inline-confirm');
+        expect(group).not.toBeNull();
+        if (how === 'cancel') {
+          (group?.querySelectorAll('button')[1] as HTMLButtonElement).click();
+        } else {
+          group?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        }
+        await settle();
+        expect(document.activeElement?.getAttribute('data-focus-key')).toBe(key);
+      }
+    });
+
+    it('focuses the address field after "Change and sign out"', async () => {
+      await mount(manual());
+      await clickTestId('remote-access-change-address');
+      await clickTestId('remote-access-change-confirm-button');
+      await settle();
+      expect(document.activeElement?.getAttribute('data-testid')).toBe('remote-access-address-input');
+    });
+
     it('withdraws the confirmation only after the sign-out warning (S5C)', async () => {
       await mount(manual());
       await clickTestId('remote-access-withdraw');
@@ -365,6 +493,77 @@ describe('RemoteAccessSectionComponent (U1)', () => {
       await clickTestId('remote-access-withdraw-confirm-button');
       expect(mock('setManualOrigin')).toHaveBeenCalledWith('https://my-laptop.tail1234.ts.net:8443', false);
     });
+  });
+
+  it.each(['cancel', 'escape'])('returns focus to "Sign out all devices" on %s and after the sign-out (design 3.7)', async (how) => {
+    await mount(makeStatus());
+    q<HTMLButtonElement>('remote-access-sign-out')?.focus();
+    await clickTestId('remote-access-sign-out');
+    const group = q('remote-access-sign-out-confirm');
+    if (how === 'cancel') {
+      (group?.querySelectorAll('button')[1] as HTMLButtonElement).click();
+    } else {
+      group?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    }
+    await settle();
+    expect(document.activeElement?.getAttribute('data-focus-key')).toBe('sign-out');
+
+    await clickTestId('remote-access-sign-out');
+    await clickTestId('remote-access-sign-out-confirm-button');
+    await settle();
+    expect(document.activeElement?.getAttribute('data-focus-key')).toBe('sign-out');
+  });
+
+  it('drops the exclusive-use check after a save, a withdrawal and a clear (R-P1-29, S4 → S5 → S5C)', async () => {
+    const origin = 'https://my-laptop.tail1234.ts.net:8443';
+    const unconfirmed = (manualOrigin: string | null) =>
+      makeStatus({
+        state: 'local-only',
+        mode: null,
+        urls: { tailnet: null, loopback: 'http://127.0.0.1:51901' },
+        tailscale: { state: 'not-running', version: null, consentUrl: null },
+        manual: { origin: manualOrigin, exclusiveConfirmed: false, discovered: null, serveCommand: null },
+      });
+    const confirmed = () =>
+      makeStatus({
+        mode: 'manual',
+        manual: { origin, exclusiveConfirmed: true, discovered: null, serveCommand: null },
+      });
+    const input = () => q<HTMLInputElement>('remote-access-address-input') as HTMLInputElement;
+    const exclusive = () => q<HTMLInputElement>('remote-access-exclusive') as HTMLInputElement;
+    const confirmButton = () => q<HTMLButtonElement>('remote-access-confirm-address') as HTMLButtonElement;
+    async function confirmAddress(): Promise<void> {
+      input().value = origin;
+      input().dispatchEvent(new Event('input'));
+      await settle();
+      exclusive().checked = true;
+      exclusive().dispatchEvent(new Event('change'));
+      await settle();
+      await clickTestId('remote-access-confirm-address');
+      await push(confirmed());
+    }
+
+    await mount(unconfirmed(null));
+    await confirmAddress();
+    expect(statusLine()).toBe('Using the address you confirmed.');
+
+    // Withdraw: the address comes back from the host, the check does not.
+    await clickTestId('remote-access-withdraw');
+    await clickTestId('remote-access-withdraw-confirm-button');
+    await push(unconfirmed(origin));
+    expect(input().value).toBe(origin);
+    expect(exclusive().checked).toBe(false);
+    expect(confirmButton().disabled).toBe(true);
+
+    // Clear: no draft and no check survive.
+    await confirmAddress();
+    await clickTestId('remote-access-clear-address');
+    await clickTestId('remote-access-clear-confirm-button');
+    await push(unconfirmed(null));
+    expect(input().value).toBe('');
+    expect(exclusive().checked).toBe(false);
+    expect(confirmButton().disabled).toBe(true);
+    expect(mock('setManualOrigin')).toHaveBeenCalledTimes(4);
   });
 
   it('shows S9C without steps and with the switch off', async () => {

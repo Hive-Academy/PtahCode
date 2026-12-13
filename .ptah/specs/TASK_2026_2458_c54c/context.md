@@ -58,10 +58,10 @@ APPROVED (plan rev 4 with coordinator overrides R4-1..R4-4). See `decisions.md` 
 | W1 | B1 contracts + scaffold | done | 5d285210f2 |
 | W2 | B2 host core, B4 permission seam, B9 renderer UI | done | 9a8f7bcfa1, 095b41e4cd, cbc60a8c2a |
 | W3 | B3 Tailscale client, B8 browser assets | done | 343756edb4, 637b31abac |
-| W4 | B5 host transport | running (codex) | - |
-| W5 | B6 service + index barrel (H-1) | backlog | - |
-| W6 | B7 Electron wiring (also fixes D28 rpc-surface spec, cases 10-11 of R-P1-21) | backlog | - |
-| W7 | B10 review, security review, S0/E1 + exit checklist (user, Tailscale host), PR | backlog | - |
+| W4 | B5 host transport | done | a98c53610c |
+| W5 | B6 service + index barrel (H-1) | done | 9117c6366b |
+| W6 | B7 Electron wiring (fixed D28 rpc-surface spec, cases 10-11 of R-P1-21) | done | 5b75523d9b |
+| W7 | B10 review (claude logic+security, codex UI) running; then push + PR; S0/E1 + exit checklist need the user on a Tailscale host | in_progress | - |
 
 Open items: D25 (S0/E1 needs the user on a Tailscale host before merge), D28 (interim
 rpc-surface failure), D24 (commit identity passed per command).

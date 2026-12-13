@@ -83,6 +83,15 @@ interface RecheckOffer {
 }
 
 const COPIED_MS = 2_000;
+/** The opener that gets focus back when a confirmation closes (design 3.7). */
+const CONFIRM_OPENER: Readonly<Record<ConfirmKind, string>> = {
+  off: 'switch',
+  'sign-out': 'sign-out',
+  'replace-store': 'replace-store',
+  change: 'change-address',
+  withdraw: 'withdraw',
+  clear: 'clear-address',
+};
 const OFF_STATES: ReadonlySet<RemoteAccessDisplayState> = new Set<RemoteAccessDisplayState>([
   'L0',
   'L1',
@@ -166,11 +175,23 @@ export class RemoteAccessSectionComponent implements OnInit {
   protected readonly editingAddress = signal(false);
   protected readonly addressValue = signal('');
   private addressEdited = false;
+  /** The host trust of the last status (`origin|exclusiveConfirmed`); a change resets the draft. */
+  private manualTrustKey: string | null = null;
   protected readonly addressError = signal<string | null>(null);
   protected readonly exclusiveChecked = signal(false);
   protected readonly manualError = signal<string | null>(null);
 
   protected readonly offer = signal<RecheckOffer | null>(null);
+  /** The offer, only while it is current: S5 and no newer status (design 3.5, plan 4.9.4). */
+  protected readonly shownOffer = computed(() => {
+    const offer = this.offer();
+    const status = this.status();
+    if (offer === null || status === null) return null;
+    if (this.state() !== 'S5' || this.editingAddress() || offer.revision < status.revision) {
+      return null;
+    }
+    return offer;
+  });
   protected readonly r2Checked = signal(false);
   protected readonly copiedKey = signal<string | null>(null);
   private copiedTimer: ReturnType<typeof setTimeout> | null = null;
@@ -205,8 +226,9 @@ export class RemoteAccessSectionComponent implements OnInit {
       ? 'remote-access-status remote-access-off-confirm'
       : 'remote-access-status',
   );
+  /** Stays during S13, so an open U2 panel keeps its code until the user confirms (R-P1-02). */
   protected readonly showDevices = computed(
-    () => this.switchOn() && this.confirm() !== 'off' && showsDevicesRow(this.state()),
+    () => this.switchOn() && showsDevicesRow(this.state()),
   );
   protected readonly showManualSteps = computed(
     () => showsManualSteps(this.state()) || (this.state() === 'S5' && this.editingAddress()),
@@ -364,8 +386,11 @@ export class RemoteAccessSectionComponent implements OnInit {
 
   protected cancelConfirm(): void {
     if (this.busy() !== null) return;
+    const kind = this.confirm();
     this.confirm.set(null);
     this.syncSwitchLater();
+    // The opener was replaced while the confirm showed: focus its new instance (design 3.7).
+    if (kind !== null) this.focusIfLost([CONFIRM_OPENER[kind]]);
   }
 
   protected async confirmSignOut(resetUnreadableStore: boolean): Promise<void> {
@@ -376,6 +401,7 @@ export class RemoteAccessSectionComponent implements OnInit {
     this.confirm.set(null);
     // Success shows only after the host reports the save (R-P1-19).
     this.signOutDone.set(result?.ok === true && !resetUnreadableStore);
+    this.focusIfLost([resetUnreadableStore ? 'replace-store' : 'sign-out', 'switch']);
   }
 
   protected confirmChange(): void {
@@ -383,6 +409,7 @@ export class RemoteAccessSectionComponent implements OnInit {
     this.editingAddress.set(true);
     this.setAddress(this.confirmedOrigin() ?? '');
     this.addressEdited = true;
+    this.focusLater('address-input');
   }
 
   protected cancelEditAddress(): void {
@@ -394,9 +421,12 @@ export class RemoteAccessSectionComponent implements OnInit {
   protected async confirmWithdraw(clear: boolean): Promise<void> {
     if (this.busy() !== null) return;
     this.busy.set(clear ? 'clear' : 'withdraw');
+    // Never reuse an earlier exclusive-use assertion after this (R-P1-29).
+    this.exclusiveChecked.set(false);
     await this.store.setManualOrigin(clear ? null : this.confirmedOrigin(), false);
     this.busy.set(null);
     this.confirm.set(null);
+    this.focusIfLost(['address-input', clear ? 'clear-address' : 'withdraw', 'switch']);
   }
 
   // ── Devices and pairing (U2) ──────────────────────────────────────────────
@@ -474,6 +504,9 @@ export class RemoteAccessSectionComponent implements OnInit {
       this.exclusiveChecked.set(false);
       return;
     }
+    // The assertion was used once; a later confirmation needs a fresh check (R-P1-29).
+    this.exclusiveChecked.set(false);
+    this.addressEdited = false;
     this.editingAddress.set(false);
   }
 
@@ -484,13 +517,16 @@ export class RemoteAccessSectionComponent implements OnInit {
     this.offer.set(null);
     this.r2Checked.set(false);
     this.busy.set('recheck');
+    const revisionAtStart = this.status()?.revision ?? null;
     const result = await this.store.recheckManualMapping();
     this.busy.set(null);
+    // A newer status during the check makes the reply out of date (design 3.5).
+    if ((this.status()?.revision ?? null) !== revisionAtStart || this.state() !== 'S5') return;
     this.offer.set(this.toOffer(result));
   }
 
   protected async onR2Change(event: Event): Promise<void> {
-    const offer = this.offer();
+    const offer = this.shownOffer();
     if (!offer || offer.result !== 'unreadable' || offer.target === null) return;
     const checked = (event.target as HTMLInputElement).checked;
     this.r2Checked.set(checked);
@@ -557,6 +593,14 @@ export class RemoteAccessSectionComponent implements OnInit {
       this.r2Checked.set(false);
     }
 
+    // A change of host trust (save, withdrawal, clear, trust loss) drops the draft and the
+    // exclusive-use check; only the current host value comes back (R-P1-29, revision 4).
+    const trustKey = `${status.manual.origin ?? ''}|${status.manual.exclusiveConfirmed}`;
+    if (this.manualTrustKey !== null && trustKey !== this.manualTrustKey) {
+      this.resetAddressDraft(status.manual.origin);
+    }
+    this.manualTrustKey = trustKey;
+
     // Prefill the address once from the confirmed origin, never over the user's edit.
     if (!this.addressEdited && status.manual.origin !== null && this.addressValue() === '') {
       this.addressValue.set(status.manual.origin);
@@ -581,6 +625,7 @@ export class RemoteAccessSectionComponent implements OnInit {
     const revision = this.status()?.revision ?? 0;
     switch (result.result) {
       case 'match':
+        if (result.revision < revision) return null;
         return {
           result: 'match',
           port: result.port,
@@ -590,6 +635,7 @@ export class RemoteAccessSectionComponent implements OnInit {
           offCommand: result.offCommand,
         };
       case 'unreadable':
+        if (result.revision < revision) return null;
         return {
           result: 'unreadable',
           port: result.port,
@@ -620,6 +666,12 @@ export class RemoteAccessSectionComponent implements OnInit {
     this.manualError.set(null);
   }
 
+  private resetAddressDraft(origin: string | null): void {
+    this.addressEdited = false;
+    this.editingAddress.set(false);
+    this.setAddress(origin ?? '');
+  }
+
   private clearTransientNotices(): void {
     this.signOutDone.set(false);
     this.panelCanceled.set(false);
@@ -631,6 +683,27 @@ export class RemoteAccessSectionComponent implements OnInit {
       () => {
         const element = this.switchInput()?.nativeElement;
         if (element) element.checked = this.switchOn();
+      },
+      { injector: this.injector },
+    );
+  }
+
+  /** After the next render, focuses the first present key, only if focus fell to the body. */
+  private focusIfLost(keys: readonly string[]): void {
+    afterNextRender(
+      () => {
+        const doc = this.host.nativeElement.ownerDocument;
+        const active = doc.activeElement;
+        if (active !== null && active !== doc.body) return;
+        for (const key of keys) {
+          const target = this.host.nativeElement.querySelector<HTMLElement>(
+            `[data-focus-key="${key}"]`,
+          );
+          if (target) {
+            target.focus();
+            return;
+          }
+        }
       },
       { injector: this.injector },
     );

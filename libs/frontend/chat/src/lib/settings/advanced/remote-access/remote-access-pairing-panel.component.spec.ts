@@ -25,6 +25,7 @@ describe('RemoteAccessPairingPanelComponent (U2)', () => {
   let createPairingCode: jest.Mock<Promise<RemoteAccessCreatePairingCodeResult | null>, []>;
   let cancelPairingCode: jest.Mock<Promise<boolean>, []>;
   let resumePairing: jest.Mock<Promise<boolean>, []>;
+  let refresh: jest.Mock<Promise<void>, []>;
   let copy: jest.Mock<boolean, [string]>;
   let announce: jest.Mock;
   let closed: jest.Mock;
@@ -48,6 +49,7 @@ describe('RemoteAccessPairingPanelComponent (U2)', () => {
     createPairingCode = jest.fn(async () => reply);
     cancelPairingCode = jest.fn(async () => true);
     resumePairing = jest.fn(async () => true);
+    refresh = jest.fn(async () => undefined);
     copy = jest.fn((_text: string) => true);
     announce = jest.fn();
     TestBed.configureTestingModule({
@@ -62,6 +64,7 @@ describe('RemoteAccessPairingPanelComponent (U2)', () => {
             createPairingCode,
             cancelPairingCode,
             resumePairing,
+            refresh,
           },
         },
         { provide: PTAH_CLOCK, useValue: fakeClock(NOW) },
@@ -78,6 +81,8 @@ describe('RemoteAccessPairingPanelComponent (U2)', () => {
     element = fixture.nativeElement as HTMLElement;
     document.body.appendChild(element);
     fixture.detectChanges();
+    await settle();
+    // A failed reply reads the host state once more before it settles.
     await settle();
   }
 
@@ -111,7 +116,9 @@ describe('RemoteAccessPairingPanelComponent (U2)', () => {
     expect(phase()).toBe('active');
     expect(codeText()).toBe(DUMMY_CODE);
     expect(element.textContent).toContain('On the other device, open this address and enter the code.');
-    expect(element.textContent).toContain('Pairing code 7 K 3 M dash Q 9 X D');
+    expect(
+      element.querySelector('[data-testid="remote-access-pairing-code-row"]')?.getAttribute('aria-label'),
+    ).toBe('Pairing code 7 K 3 M dash Q 9 X D');
     expect(element.textContent).toContain('Pairing code ready. It expires in 5 minutes.');
     const buttons = Array.from(element.querySelectorAll('button')).map((b) => b.textContent?.trim());
     expect(buttons).not.toContain('Copy code');
@@ -128,6 +135,88 @@ describe('RemoteAccessPairingPanelComponent (U2)', () => {
   it('marks the code as not selectable (design 4.1)', () => {
     const source = readFileSync(resolve(__dirname, 'remote-access-pairing-panel.component.ts'), 'utf8');
     expect(source).toMatch(/\.ra-code \{[^}]*user-select: none;/);
+    expect(source).toMatch(/\.ra-code-row \{[^}]*user-select: none;/);
+  });
+
+  it('keeps the spelled code out of the selectable text: the row has only an accessible name (design 4.1)', async () => {
+    await mount();
+    const row = element.querySelector('[data-testid="remote-access-pairing-code-row"]') as HTMLElement;
+    expect(row.classList).toContain('ra-code-row');
+    expect(row.getAttribute('role')).toBe('img');
+    expect(row.getAttribute('aria-label')).toBe('Pairing code 7 K 3 M dash Q 9 X D');
+    // No sr-only text: the only text in the row is the hidden visual code.
+    expect(row.textContent?.trim()).toBe(DUMMY_CODE);
+    expect(element.textContent).not.toContain('Pairing code 7 K 3 M');
+  });
+
+  const activePairing = (expiresAt = EXPIRES) => ({
+    pairing: { state: 'active' as const, kind: 'tailnet' as const, expiresAt, canceledBy: null, storePath: null },
+  });
+
+  it.each([
+    ['check-unknown', { ok: false as const, reason: 'check-unknown' as const }],
+    ['no reply', null],
+  ])('shows P1H with Cancel code when a replacement fails (%s) and the old code stays active (R-P1-15)', async (_name, failure) => {
+    await mount();
+    await push(activePairing());
+    createPairingCode.mockResolvedValueOnce(failure);
+    click('remote-access-pair-new-code');
+    await settle();
+    await settle();
+    if (failure === null) expect(refresh).toHaveBeenCalledTimes(1);
+    expect(phase()).toBe('hidden');
+    expect(element.textContent).not.toContain(DUMMY_CODE);
+    expect(element.querySelector('[data-testid="remote-access-pair-close"]')).toBeNull();
+    click('remote-access-pair-cancel-code');
+    await settle();
+    expect(cancelPairingCode).toHaveBeenCalledTimes(1);
+  });
+
+  it('never shows a code that ended while the create request was in flight (design 4.1)', async () => {
+    let resolveCreate: (value: RemoteAccessCreatePairingCodeResult | null) => void = () => undefined;
+    await mount(null);
+    createPairingCode.mockImplementationOnce(
+      () => new Promise((resolve) => (resolveCreate = resolve)),
+    );
+    click('remote-access-pair-try-again');
+    await settle();
+    expect(phase()).toBe('making');
+    ended.set({ seq: 1, reason: 'consumed' });
+    await push({
+      pairing: { state: 'consumed', kind: 'tailnet', expiresAt: EXPIRES, canceledBy: null, storePath: null },
+    });
+    resolveCreate(okReply());
+    await settle();
+    await settle();
+    expect(phase()).toBe('paired');
+    expect(codeText()).toBeUndefined();
+    expect(element.textContent).not.toContain(DUMMY_CODE);
+  });
+
+  it('keeps the new code when the late pushes of the replaced code arrive after the reply', async () => {
+    await mount();
+    await push(activePairing());
+    createPairingCode.mockResolvedValueOnce(okReply({ expiresAt: EXPIRES + 60_000 }));
+    click('remote-access-pair-new-code');
+    await settle();
+    await settle();
+    expect(codeText()).toBe(DUMMY_CODE);
+    ended.set({ seq: 1, reason: 'cancelled' });
+    await push({
+      pairing: { state: 'canceled', kind: 'tailnet', expiresAt: EXPIRES, canceledBy: 'replaced', storePath: null },
+    });
+    expect(phase()).toBe('active');
+    expect(codeText()).toBe(DUMMY_CODE);
+    await push(activePairing(EXPIRES + 60_000));
+    expect(codeText()).toBe(DUMMY_CODE);
+  });
+
+  it('closes P6 when the host clears the pause elsewhere or it expires', async () => {
+    await mount();
+    await push({ pause: { resumesAt: NOW + 600_000 } });
+    expect(phase()).toBe('paused');
+    await push({ pause: null });
+    expect(closed).toHaveBeenCalledTimes(1);
   });
 
   it('shows the loopback variant with the local-only notes (P1L)', async () => {

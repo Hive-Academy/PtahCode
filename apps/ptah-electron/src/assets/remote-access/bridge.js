@@ -266,6 +266,10 @@
   let outageStartedAt = null;
   let retryTimer = null;
   let countdownTimer = null;
+  /** The ten-minute outage deadline across attempts (design 6.2, O4). */
+  let outageTimer = null;
+  /** The abort controller of the session check in flight, if any. */
+  let sessionController = null;
   const pendingCalls = new Set();
   const pushQueue = [];
 
@@ -288,6 +292,7 @@
   function goToPair(reason) {
     stopped = true;
     clearTimers();
+    clearOutageTimer();
     const target = reason
       ? '/pair?reason=' + encodeURIComponent(reason)
       : '/pair';
@@ -297,6 +302,7 @@
   function reloadPage() {
     stopped = true;
     clearTimers();
+    clearOutageTimer();
     window.location.reload();
   }
 
@@ -502,7 +508,7 @@
     try {
       ws = new WebSocket(scheme + window.location.host + '/ws');
     } catch {
-      onClose(1006, '');
+      onClose(1006, '', token, false);
       return;
     }
     socket = ws;
@@ -523,11 +529,27 @@
     ws.addEventListener('close', function (event) {
       if (socket !== ws) return;
       socket = null;
-      onClose(event.code, typeof event.reason === 'string' ? event.reason : '');
+      // Capture the phase before onClose clears it: a working connection is no failed upgrade.
+      const wasAuthed = authed;
+      onClose(
+        event.code,
+        typeof event.reason === 'string' ? event.reason : '',
+        token,
+        wasAuthed,
+      );
     });
   }
 
-  function onUnauthorized(reason) {
+  /**
+   * A 4401 close or a session 401 for `attemptedToken`. When another tab paired in the
+   * meantime, the stored token differs: keep it and connect again with it (SEC-08).
+   */
+  function onUnauthorized(reason, attemptedToken) {
+    const current = readToken();
+    if (current && current !== attemptedToken) {
+      retryNow();
+      return;
+    }
     const known = UNAUTHORIZED_REASONS.indexOf(reason) !== -1;
     const exact = known ? reason : 'invalid';
     if (exact === 'auth-timeout') {
@@ -535,7 +557,7 @@
       goToPair(exact);
       return;
     }
-    deleteToken();
+    if (current === attemptedToken) deleteToken();
     showOverlay(
       exact === 'revoked'
         ? 'revoked'
@@ -547,13 +569,15 @@
     goToPair(exact);
   }
 
-  function onClose(code, reason) {
+  function onClose(code, reason, token, wasAuthed) {
     authed = false;
     failPendingCalls();
     if (stopped) return;
+    // An intervening successful upgrade ends a run of failed upgrades.
+    if (wasAuthed) failedUpgradesWithSession = 0;
     switch (code) {
       case REMOTE_CLOSE.UNAUTHORIZED:
-        onUnauthorized(reason);
+        onUnauthorized(reason, token);
         return;
       case REMOTE_CLOSE.PROTOCOL:
         if (!readTabFlag(RELOAD_FLAGS.protocol) && setTabFlag(RELOAD_FLAGS.protocol)) {
@@ -581,30 +605,75 @@
         stop('too-many-tabs');
         return;
       default:
-        // Ambiguous: 1001, 1005, 1006, an upgrade failure without a code, or
-        // any other close without a table code (also before auth:ok).
-        checkSession();
+        if (isAmbiguous(code, wasAuthed)) {
+          checkSession(wasAuthed);
+        } else {
+          // An authenticated close with another code (for example 1000): reconnect
+          // with backoff, no session check (R-P1-24).
+          scheduleReconnect();
+        }
     }
+  }
+
+  /**
+   * R-P1-24: 1001, 1005, 1006, an upgrade that fails with no code, or a close before
+   * auth:ok without a table code.
+   */
+  function isAmbiguous(code, wasAuthed) {
+    return code === 1001 || code === 1005 || code === 1006 || !wasAuthed;
   }
 
   function stop(stateId) {
     stopped = true;
     clearTimers();
+    clearOutageTimer();
     showOverlay(stateId);
   }
 
   function noteOutage() {
-    if (outageStartedAt === null) outageStartedAt = Date.now();
+    if (outageStartedAt === null) {
+      outageStartedAt = Date.now();
+      // A separate deadline: a silent socket or a stalled reply fires no other event.
+      outageTimer = setTimeout(onOutageExpired, OUTAGE_LIMIT_MS);
+    }
     return Date.now() - outageStartedAt >= OUTAGE_LIMIT_MS;
+  }
+
+  function clearOutageTimer() {
+    if (outageTimer !== null) {
+      clearTimeout(outageTimer);
+      outageTimer = null;
+    }
+  }
+
+  /** Ten minutes without a reconnect: abandon the attempt in flight and show O4. */
+  function onOutageExpired() {
+    outageTimer = null;
+    if (stopped) return;
+    if (sessionController) sessionController.abort();
+    sessionController = null;
+    const ws = socket;
+    socket = null;
+    authed = false;
+    if (ws) {
+      try {
+        ws.close();
+      } catch {
+        // Already closed.
+      }
+    }
+    failPendingCalls();
+    stop('cannot-reach');
   }
 
   function resetRetryState() {
     attempt = 0;
     failedUpgradesWithSession = 0;
     outageStartedAt = null;
+    clearOutageTimer();
   }
 
-  function checkSession() {
+  function checkSession(wasAuthed) {
     if (noteOutage()) {
       stop('cannot-reach');
       return;
@@ -617,8 +686,20 @@
     showOverlay('reconnecting');
     const controller =
       typeof AbortController === 'function' ? new AbortController() : null;
+    sessionController = controller;
+    let settled = false;
+    // True once per check: the first of reply, failure or timeout wins.
+    const settle = function () {
+      if (settled || stopped) return false;
+      settled = true;
+      clearTimeout(timer);
+      if (sessionController === controller) sessionController = null;
+      return true;
+    };
     const timer = setTimeout(function () {
+      if (!settle()) return;
       if (controller) controller.abort();
+      onSessionUnreachable();
     }, SESSION_TIMEOUT_MS);
     const request = {
       method: 'GET',
@@ -631,16 +712,14 @@
       .fetch('/api/session', request)
       .then(
         function (response) {
-          clearTimeout(timer);
-          return onSessionReply(response);
+          return onSessionReply(response, token, wasAuthed, settle);
         },
         function () {
-          clearTimeout(timer);
-          onSessionUnreachable();
+          if (settle()) onSessionUnreachable();
         },
       )
       .catch(function () {
-        onSessionUnreachable();
+        if (settle()) onSessionUnreachable();
       });
   }
 
@@ -650,27 +729,34 @@
     scheduleReconnect();
   }
 
-  function onSessionReply(response) {
+  function onSessionReply(response, token, wasAuthed, settle) {
     if (stopped) return undefined;
     const status = response.status;
+    if (status === 401) {
+      // The timeout stays armed while the body is read.
+      return response.json().then(
+        function (body) {
+          if (!settle()) return;
+          onUnauthorized(
+            body && typeof body.reason === 'string' ? body.reason : '',
+            token,
+          );
+        },
+        function () {
+          if (settle()) onUnauthorized('', token);
+        },
+      );
+    }
+    if (!settle()) return undefined;
     if (status === 200) {
-      failedUpgradesWithSession += 1;
+      // Only consecutive failed upgrades count; a dropped working connection does not.
+      if (!wasAuthed) failedUpgradesWithSession += 1;
       if (failedUpgradesWithSession >= MAX_FAILED_UPGRADES_WITH_SESSION) {
         stop('cannot-open-live');
         return undefined;
       }
       scheduleReconnect();
       return undefined;
-    }
-    if (status === 401) {
-      return response.json().then(
-        function (body) {
-          onUnauthorized(body && typeof body.reason === 'string' ? body.reason : '');
-        },
-        function () {
-          onUnauthorized('');
-        },
-      );
     }
     if (status === 403) {
       stop('address-not-allowed');

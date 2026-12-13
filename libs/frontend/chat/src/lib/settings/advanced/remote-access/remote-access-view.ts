@@ -130,6 +130,9 @@ export function deriveDisplayState(
       return 'S8';
     case 'local-only':
       if (status.conflict !== null) return 'S10C';
+      // The host reports a stale managed check as local-only with the flag and no tailnet
+      // URL (`statusView`). It is S10, not a setup in progress (plan 4.12, design 3.3).
+      if (status.newConnectionsPaused) return 'S10';
       if (
         status.manual.discovered !== null &&
         !(status.manual.origin !== null && status.manual.exclusiveConfirmed)

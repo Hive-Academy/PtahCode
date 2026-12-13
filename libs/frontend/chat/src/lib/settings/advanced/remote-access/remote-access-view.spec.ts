@@ -9,7 +9,7 @@ import {
   spellPairingCode,
   validateTailnetOrigin,
 } from './remote-access-view';
-import { makeStatus, offStatus } from './testing/remote-access-status.fixture';
+import { makeStatus, offStatus, suspendedStatus } from './testing/remote-access-status.fixture';
 
 describe('remote-access-view', () => {
   describe('deriveDisplayState (design 3.2, 3.3, 7.1)', () => {
@@ -18,6 +18,12 @@ describe('remote-access-view', () => {
       ['S1 checking', makeStatus({ state: 'checking' }), 'S1'],
       ['S3 managed tailnet', makeStatus(), 'S3'],
       ['S10 only with newConnectionsPaused', makeStatus({ newConnectionsPaused: true }), 'S10'],
+      ['S10 in the host shape (local-only, no tailnet URL)', suspendedStatus(), 'S10'],
+      [
+        'S10C wins over a pause',
+        suspendedStatus({ conflict: { port: 8443 } }),
+        'S10C',
+      ],
       ['S5 manual tailnet', makeStatus({ mode: 'manual' }), 'S5'],
       ['S2 managed setup pending', makeStatus({ state: 'local-only', mode: 'managed' }), 'S2'],
       ['S2F setup ended without authority', makeStatus({ state: 'local-only', mode: null }), 'S2F'],

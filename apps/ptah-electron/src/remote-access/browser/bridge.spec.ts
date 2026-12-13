@@ -489,6 +489,68 @@ describe('ambiguous failures and the session check', () => {
     expect(FakeSocket.instances).toHaveLength(5);
   });
 
+  it('a dropped working connection does not count as a failed upgrade', async () => {
+    const env = load();
+    authOk();
+    env.fetch.mockImplementation(() => sessionReply(200, { status: 'valid' }));
+    for (let i = 0; i < 10; i += 1) {
+      const socket = lastSocket();
+      socket.serverClose(1006);
+      await flush();
+      jest.advanceTimersByTime(31_000);
+      if (lastSocket() === socket) break;
+    }
+    // The working socket plus 5 failed upgrades.
+    expect(FakeSocket.instances).toHaveLength(6);
+    expect(overlayTitle()).toBe('Cannot open the live connection to Ptah');
+  });
+
+  it('an authenticated 1000 close reconnects without a session check', () => {
+    const env = load();
+    authOk();
+    lastSocket().serverClose(1000);
+    expect(env.fetch).not.toHaveBeenCalled();
+    expect(overlayTitle()).toBe('Reconnecting');
+    jest.advanceTimersByTime(1000);
+    expect(FakeSocket.instances).toHaveLength(2);
+  });
+
+  it('a silent socket after a retry shows O4 at minute ten and ignores late events', async () => {
+    const env = load();
+    authOk();
+    env.fetch.mockImplementation(() => sessionReply(200, { status: 'valid' }));
+    lastSocket().serverClose(1006);
+    await flush();
+    jest.advanceTimersByTime(1000);
+    expect(FakeSocket.instances).toHaveLength(2);
+    const silent = lastSocket();
+    silent.open();
+    jest.advanceTimersByTime(10 * 60_000);
+    expect(overlayTitle()).toBe('Cannot reach Ptah on the desktop');
+    expect(visibleAction()?.textContent).toBe('Retry');
+    silent.serverClose(1006);
+    await flush();
+    expect(overlayTitle()).toBe('Cannot reach Ptah on the desktop');
+    expect(env.fetch).toHaveBeenCalledTimes(1);
+    expect(FakeSocket.instances).toHaveLength(2);
+  });
+
+  it('a stalled session check ends at minute ten with O4', async () => {
+    const env = load();
+    authOk();
+    env.fetch.mockImplementation(() =>
+      Promise.resolve({
+        status: 401,
+        json: () => new Promise(() => undefined),
+      } as unknown as Response),
+    );
+    lastSocket().serverClose(1006);
+    await flush();
+    jest.advanceTimersByTime(10 * 60_000);
+    expect(overlayTitle()).toBe('Cannot reach Ptah on the desktop');
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
+  });
+
   it('session 403 shows O7 and stops', async () => {
     const env = load();
     env.fetch.mockImplementation(() => sessionReply(403));
@@ -552,6 +614,35 @@ describe('ambiguous failures and the session check', () => {
     authOk();
     expect(overlayTitle()).toBe('Connected');
     expect(env.location.reload).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('token ownership across tabs (SEC-08, R-P1-24)', () => {
+  const NEW_TOKEN = 'ptr1.ZYXWVUTSRQPN.dummy-token-from-another-tab-for-tests-0000000';
+
+  it('a late 4401 for the old token keeps the token another tab stored and reconnects with it', () => {
+    const env = load();
+    authOk();
+    window.localStorage.setItem(TOKEN_KEY, NEW_TOKEN);
+    lastSocket().serverClose(4401, 'revoked');
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBe(NEW_TOKEN);
+    expect(env.location.replace).not.toHaveBeenCalled();
+    expect(FakeSocket.instances).toHaveLength(2);
+    lastSocket().open();
+    expect(JSON.parse(lastSocket().sent[0])).toEqual({ type: 'auth', v: 1, token: NEW_TOKEN });
+  });
+
+  it('a late session 401 for the old token keeps the new token and reconnects', async () => {
+    const env = load();
+    let reply: (value: Response) => void = () => undefined;
+    env.fetch.mockReturnValue(new Promise<Response>((resolve) => (reply = resolve)));
+    lastSocket().serverClose(1006);
+    window.localStorage.setItem(TOKEN_KEY, NEW_TOKEN);
+    reply({ status: 401, json: () => Promise.resolve({ reason: 'revoked' }) } as unknown as Response);
+    await flush();
+    expect(window.localStorage.getItem(TOKEN_KEY)).toBe(NEW_TOKEN);
+    expect(env.location.replace).not.toHaveBeenCalled();
+    expect(FakeSocket.instances).toHaveLength(2);
   });
 });
 

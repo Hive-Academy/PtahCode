@@ -88,6 +88,11 @@ const FOCUS: Readonly<Record<PairingPhase, FocusKey | null>> = {
   changeDetection: ChangeDetectionStrategy.OnPush,
   styles: `
     :host { display: block; }
+    /* The whole row, so a broad selection takes neither the code nor its spoken name. */
+    .ra-code-row {
+      user-select: none;
+      -webkit-user-select: none;
+    }
     .ra-code {
       font-family: var(--ptah-font-mono);
       font-size: 1.75rem;
@@ -159,10 +164,10 @@ const FOCUS: Readonly<Record<PairingPhase, FocusKey | null>> = {
               </p>
             }
             @if (shownCode(); as value) {
-              <p data-testid="remote-access-pairing-code-row">
-                <span class="sr-only">{{ spelled() }}</span>
+              <!-- The spoken name is an attribute, not text: nothing selectable spells the code (design 4.1). -->
+              <div class="ra-code-row" role="img" [attr.aria-label]="spelled()" data-testid="remote-access-pairing-code-row">
                 <span class="ra-code text-base-content" aria-hidden="true" data-testid="remote-access-pairing-code">{{ value }}</span>
-              </p>
+              </div>
             }
             <div class="flex flex-col gap-1">
               <div class="flex items-center gap-2">
@@ -285,6 +290,10 @@ export class RemoteAccessPairingPanelComponent implements OnInit {
 
   private seenRevision: number | null;
   private seenEndSeq: number;
+  /** End reasons pushed while a create request was in flight (P0). */
+  private endedWhileMaking: PairingCodeEndReason[] = [];
+  /** The `cancelled` push of the replaced code may still arrive after the create reply. */
+  private pendingReplacedEnd = false;
   private destroyed = false;
   private requestSeq = 0;
   private copiedTimer: ReturnType<typeof setTimeout> | null = null;
@@ -425,14 +434,20 @@ export class RemoteAccessPairingPanelComponent implements OnInit {
   /** P0: one create request. "New code" replaces the old code on the host. */
   private async make(): Promise<void> {
     const seq = ++this.requestSeq;
+    const replacing =
+      this.phase() === 'active' ||
+      this.phase() === 'hidden' ||
+      this.store.status()?.pairing.state === 'active';
+    this.endedWhileMaking = [];
+    this.pendingReplacedEnd = false;
     this.code.set(null);
     this.active.set(null);
     this.busy.set(true);
     this.setPhase('making');
     const reply = await this.store.createPairingCode();
     if (seq !== this.requestSeq) return;
-    this.busy.set(false);
     if (this.destroyed) {
+      this.busy.set(false);
       // The panel closed while the code was made: nobody can see it, so cancel it.
       if (reply?.ok) void this.store.cancelPairingCode();
       return;
@@ -440,38 +455,80 @@ export class RemoteAccessPairingPanelComponent implements OnInit {
     // Pushes up to the reply describe the old code; only later pushes classify this one.
     this.seenRevision = this.store.status()?.revision ?? null;
     this.seenEndSeq = this.store.pairingEnded()?.seq ?? 0;
-    if (reply === null) {
-      this.noCodeReason.set('generic');
-      this.setPhase('no-code');
-      return;
-    }
-    if (!reply.ok) {
-      if (reply.reason === 'paused') {
+    const endedWhileMaking = this.endedWhileMaking;
+    this.endedWhileMaking = [];
+    if (reply === null || !reply.ok) {
+      if (reply !== null && reply.reason === 'paused') {
+        this.busy.set(false);
         this.setPhase('paused');
         return;
       }
-      this.noCodeReason.set(
-        reply.reason === 'not-running' || reply.reason === 'revocation-pending'
+      const reason: NoCodeReason =
+        reply === null ||
+        reply.reason === 'paused' ||
+        reply.reason === 'not-running' ||
+        reply.reason === 'revocation-pending'
           ? 'generic'
-          : reply.reason,
-      );
+          : reply.reason;
+      // A failed or unknown reply can leave the previous code active on the host: read the
+      // host state, and offer "Cancel code" (P1H) while a code remains (design 4.1, 4.2).
+      if (reply === null) await this.store.refresh();
+      if (seq !== this.requestSeq || this.destroyed) return;
+      this.busy.set(false);
+      const current = this.store.status();
+      this.seenRevision = current?.revision ?? this.seenRevision;
+      if (current?.pairing.state === 'active' && !isStopped(current)) {
+        this.setPhase('hidden');
+        return;
+      }
+      this.noCodeReason.set(reason);
       this.setPhase('no-code');
       return;
     }
-    this.code.set(reply.code);
-    this.active.set({
+    this.busy.set(false);
+    const shown: ActiveCode = {
       expiresAt: reply.expiresAt,
       kind: reply.kind,
       url: reply.url,
       totalMs: Math.max(0, reply.expiresAt - Date.now()),
-    });
+    };
+    // A host-wide end during the request also ended this code.
+    if (endedWhileMaking.includes('disabled') || endedWhileMaking.includes('trust-lost')) {
+      return this.endByPtah();
+    }
+    // A push during the request already ended this issuance (the same `expiresAt`):
+    // classify it without ever showing the plaintext.
+    const status = this.store.status();
+    if (
+      status !== null &&
+      (isStopped(status) ||
+        (status.pairing.expiresAt === reply.expiresAt && status.pairing.state !== 'active'))
+    ) {
+      this.active.set(shown);
+      this.phase.set('active');
+      this.onStatus(status);
+      return;
+    }
+    this.pendingReplacedEnd = replacing && !endedWhileMaking.includes('cancelled');
+    this.code.set(reply.code);
+    this.active.set(shown);
     this.setPhase('active');
   }
 
   /** A `remoteAccess:pairingCodeEnded` push: the code is cleared at once (design 4.1). */
   private onCodeEnded(reason: PairingCodeEndReason): void {
     const phase = this.phase();
+    if (phase === 'making') {
+      // The reply decides: an end now may belong to the replaced code (design 4.1).
+      this.endedWhileMaking.push(reason);
+      return;
+    }
     if (phase !== 'active' && phase !== 'hidden' && phase !== 'settling') return;
+    if (reason === 'cancelled' && phase === 'active' && this.pendingReplacedEnd) {
+      // The late `cancelled` push of the code that "New code" replaced.
+      this.pendingReplacedEnd = false;
+      return;
+    }
     switch (reason) {
       case 'expired':
         return this.end('expired');
@@ -494,27 +551,38 @@ export class RemoteAccessPairingPanelComponent implements OnInit {
   /** A status push while a code is active, hidden or settling (design 4.1, 4.2). */
   private onStatus(status: RemoteAccessStatusView): void {
     const phase = this.phase();
+    if (phase === 'paused') {
+      // Resumed elsewhere (the Devices row) or the pause expired: P6 ends (design 4.2).
+      if (status.pause === null) this.closed.emit();
+      return;
+    }
     const watching = phase === 'active' || phase === 'hidden' || phase === 'settling';
     if (!watching && phase !== 'locked') return;
-    const stopped =
-      !status.enabled ||
-      status.state === 'stopped' ||
-      status.state === 'blocked' ||
-      status.state === 'checking' ||
-      status.conflict !== null;
-    if (stopped) return this.endByPtah();
+    if (isStopped(status)) return this.endByPtah();
     if (status.pause !== null) return this.end('paused');
     if (!watching) return;
     const pairing = status.pairing;
+    const shown = this.active();
+    if (
+      phase === 'active' &&
+      shown !== null &&
+      pairing.state !== 'active' &&
+      pairing.expiresAt !== null &&
+      pairing.expiresAt !== shown.expiresAt
+    ) {
+      // A late push about the code that "New code" replaced, not about the shown one.
+      return;
+    }
     switch (pairing.state) {
       case 'active': {
-        const shown = this.active();
         if (phase === 'hidden') return;
         if (
           phase === 'active' &&
           shown !== null &&
           (pairing.expiresAt === null || pairing.expiresAt === shown.expiresAt)
         ) {
+          // The host reports the shown code: any replacement push came before this one.
+          this.pendingReplacedEnd = false;
           return;
         }
         // Another code replaced the shown one: its plaintext is not here.
@@ -543,6 +611,7 @@ export class RemoteAccessPairingPanelComponent implements OnInit {
   }
 
   private end(phase: PairingPhase): void {
+    this.pendingReplacedEnd = false;
     this.code.set(null);
     this.active.set(null);
     this.setPhase(phase);
@@ -569,4 +638,15 @@ export class RemoteAccessPairingPanelComponent implements OnInit {
       { injector: this.injector },
     );
   }
+}
+
+/** Remote access or its tailnet path stopped: no code can stay usable (design 4.2, P10). */
+function isStopped(status: RemoteAccessStatusView): boolean {
+  return (
+    !status.enabled ||
+    status.state === 'stopped' ||
+    status.state === 'blocked' ||
+    status.state === 'checking' ||
+    status.conflict !== null
+  );
 }

@@ -262,8 +262,19 @@
 
     const controller =
       typeof AbortController === 'function' ? new AbortController() : null;
+    let settled = false;
+    // The first of reply, failure or timeout wins. The timeout stays armed while the
+    // 200 body is read, so a stalled body releases the form into F10.
+    const done = function (status, json) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      onReply(status, json);
+    };
     const timer = setTimeout(function () {
+      if (settled) return;
       if (controller) controller.abort();
+      done(0, null);
     }, REQUEST_TIMEOUT_MS);
     const request = {
       method: 'POST',
@@ -278,20 +289,19 @@
     window
       .fetch('/api/pair', request)
       .then(function (response) {
-        clearTimeout(timer);
-        if (response.status !== 200) return onReply(response.status, null);
+        if (settled) return undefined;
+        if (response.status !== 200) return done(response.status, null);
         return response.json().then(
           function (json) {
-            onReply(200, json);
+            done(200, json);
           },
           function () {
-            onReply(200, null);
+            done(200, null);
           },
         );
       })
       .catch(function () {
-        clearTimeout(timer);
-        onReply(0, null);
+        done(0, null);
       });
   }
 

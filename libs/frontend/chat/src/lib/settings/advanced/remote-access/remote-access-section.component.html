@@ -70,6 +70,7 @@
           [disabled]="switchDisabled()"
           [attr.aria-describedby]="switchDescribedBy()"
           (change)="onSwitchChange($event)"
+          data-focus-key="switch"
           data-testid="remote-access-switch"
         />
       </ptah-setting-row>
@@ -171,7 +172,7 @@
           />
         } @else {
           <div>
-            <button type="button" ptahButton variant="secondary" (click)="openConfirm('replace-store')" data-testid="remote-access-replace-store">Sign out all devices</button>
+            <button type="button" ptahButton variant="secondary" (click)="openConfirm('replace-store')" data-focus-key="replace-store" data-testid="remote-access-replace-store">Sign out all devices</button>
           </div>
         }
       }
@@ -300,7 +301,7 @@
       </ptah-alert>
     }
 
-    @if (offer(); as current) {
+    @if (shownOffer(); as current) {
       @switch (current.result) {
         @case ('match') {
           <ptah-alert tone="info" live="polite" title="Check before removing" data-testid="remote-access-recheck-match">
@@ -409,6 +410,7 @@
                   [value]="addressValue()"
                   (input)="onAddressInput($event)"
                   (blur)="onAddressBlur()"
+                  data-focus-key="address-input"
                   data-testid="remote-access-address-input"
                 />
               </ptah-field>
@@ -493,9 +495,9 @@
           }
           @default {
             <div class="flex flex-wrap gap-[var(--ptah-gap-controls)]">
-              <button type="button" ptahButton variant="ghost" (click)="openConfirm('change')" data-testid="remote-access-change-address">Change address</button>
-              <button type="button" ptahButton variant="ghost" (click)="openConfirm('withdraw')" data-testid="remote-access-withdraw">Withdraw confirmation</button>
-              <button type="button" ptahButton variant="ghost" (click)="openConfirm('clear')" data-testid="remote-access-clear-address">Clear address</button>
+              <button type="button" ptahButton variant="ghost" (click)="openConfirm('change')" data-focus-key="change-address" data-testid="remote-access-change-address">Change address</button>
+              <button type="button" ptahButton variant="ghost" (click)="openConfirm('withdraw')" data-focus-key="withdraw" data-testid="remote-access-withdraw">Withdraw confirmation</button>
+              <button type="button" ptahButton variant="ghost" (click)="openConfirm('clear')" data-focus-key="clear-address" data-testid="remote-access-clear-address">Clear address</button>
             </div>
           }
         }
@@ -526,7 +528,8 @@
                 Pair a device
               </button>
             }
-            @if (pauseText()) {
+            <!-- One Resume action: while U2 is open, the panel owns it (P6). -->
+            @if (pauseText() && panel() === null) {
               <button type="button" ptahButton variant="secondary" [busy]="busy() === 'resume'" (click)="resumePairing()" data-testid="remote-access-resume-pairing">Resume pairing</button>
             }
             @if (confirm() === 'sign-out') {
@@ -543,7 +546,7 @@
                 data-testid="remote-access-sign-out-confirm"
               />
             } @else {
-              <button type="button" ptahButton variant="secondary" (click)="openConfirm('sign-out')" data-testid="remote-access-sign-out">Sign out all devices</button>
+              <button type="button" ptahButton variant="secondary" (click)="openConfirm('sign-out')" data-focus-key="sign-out" data-testid="remote-access-sign-out">Sign out all devices</button>
             }
           </div>
         </ptah-setting-row>

@@ -324,6 +324,28 @@ describe('response map', () => {
     );
   });
 
+  it('a stalled 200 body times out into F10 and releases the form', async () => {
+    jest.useFakeTimers();
+    try {
+      const env = load();
+      env.fetch.mockResolvedValue({
+        status: 200,
+        json: () => new Promise(() => undefined),
+      } as unknown as Response);
+      submit();
+      await flush();
+      expect(codeInput().disabled).toBe(true);
+      jest.advanceTimersByTime(15_000);
+      await flush();
+      expect(banner()?.textContent).toContain('Cannot reach Ptah on the desktop.');
+      expect(codeInput().disabled).toBe(false);
+      expect(window.localStorage.getItem(TOKEN_KEY)).toBeNull();
+      expect(env.location.replace).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('re-enables the form after a failure and keeps the label', async () => {
     const env = load();
     env.fetch.mockResolvedValue(makeResponse(400));
