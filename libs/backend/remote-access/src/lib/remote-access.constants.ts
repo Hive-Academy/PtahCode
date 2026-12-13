@@ -22,9 +22,13 @@ export const STATUS_PUSH = { maxWaitMs: 250 } as const;
 /** Structural validation only. Log client IDs through a host-generated reference. */
 export const SAFE_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 
-/** Set from the release Host header measurement. Unmeasured permits dev only. */
+/**
+ * Set from the release Host header measurement. Unmeasured permits dev only.
+ * Measured 2026-12-13 (S0/E1/E2, tailscale 1.106.5): `tailscale serve` keeps
+ * the client Host header on HTTP and on the WebSocket upgrade.
+ */
 export const SERVE_HOST_HEADER: 'preserved' | 'rewritten' | 'unmeasured' =
-  'unmeasured';
+  'preserved';
 
 export const TOKENS = {
   prefix: 'ptr1',
