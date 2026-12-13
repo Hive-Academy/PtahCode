@@ -24,7 +24,11 @@ import type {
   ProviderUsage,
 } from '@ptah-extension/provider-session-contracts';
 import type { AcpSpawnEnv } from './acp-spawn-env';
-import type { CliType, LanePermissionMode } from '@ptah-extension/shared';
+import type {
+  CliType,
+  LanePermissionMode,
+  SessionCredentialKind,
+} from '@ptah-extension/shared';
 
 /**
  * Where a lane's model came from, so a rejected model names the setting to
@@ -88,11 +92,11 @@ export interface AcpSessionOptions {
    * restored one only per {@link AcpVendorProfile.instructionsOnRestore}.
    */
   readonly instructions?: string;
+  /** Derived from the selected provider id. Omission means CLI sign-in. */
+  readonly credentialKind?: SessionCredentialKind;
   /**
-   * Provider API-key environment variables the caller resolved from its own
-   * secret store (e.g. `GEMINI_API_KEY`). A profile merges them into the
-   * spawned agent's environment only; they never reach `process.env` and are
-   * never logged. Absent: the agent uses its own sign-in.
+   * Ephemeral values from Ptah's secret store. Only an API-key session may
+   * pass an allowed variable to the child. Never log or set on process.env.
    */
   readonly apiKeyEnv?: Readonly<Record<string, string>>;
 }
@@ -229,7 +233,7 @@ export interface AcpVendorProfile {
   /**
    * The `authenticate` method id to try once when `session/new` answers the
    * ACP auth-required error and the agent advertised that method. A function
-   * picks it per session (e.g. only when the caller supplied an API key);
+   * picks it per session according to the selected credential kind;
    * `undefined` means no `authenticate` attempt.
    */
   readonly authMethod?:

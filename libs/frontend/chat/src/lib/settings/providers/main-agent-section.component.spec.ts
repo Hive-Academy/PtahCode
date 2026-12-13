@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 import { Component, signal } from '@angular/core';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import {
@@ -8,16 +9,15 @@ import { mainAgentProviderOptions } from './main-agent-options';
 
 describe('mainAgentProviderOptions', () => {
   it.each([
-    ['openai-codex', 'api-key', 'API key'],
-    ['openai-codex', 'chatgpt', 'ChatGPT sign-in'],
-    ['openai-codex', undefined, 'OAuth'],
-    ['other', 'api-key', 'OAuth'],
-  ] as const)('labels %s with mode %s', (id, signInMode, label) => {
+    ['openai-codex', CONNECTION_DISPLAY_NAMES['openai-codex']],
+    ['codex-api', CONNECTION_DISPLAY_NAMES['codex-api']],
+    ['other', 'Provider · OAuth'],
+  ] as const)('labels %s by provider id', (id, label) => {
     const [option] = mainAgentProviderOptions([{
-      id, name: 'Provider', authMode: 'oauth', signInMode, hasKey: false,
+      id, name: 'Provider', authMode: 'oauth', hasKey: false,
       configured: true, custom: false, defaultsResolvable: false, accountLabel: null, tokenStale: false,
-    }], [], id);
-    expect(option.label).toBe(`Provider · ${label}`);
+    }], [{ id, status: 'connected' }], id);
+    expect(option.label).toBe(label);
   });
 });
 
@@ -36,7 +36,7 @@ const ROUTE: ProvidersEffectiveRoute = {
 class StateStub {
   readonly route = signal<ProvidersSettingsSection<ProvidersEffectiveRoute>>(ready(ROUTE));
   readonly effort = signal<ProvidersSettingsSection<{ effort?: string }>>(ready({ effort: 'medium' }));
-  readonly connections = signal(ready([{ id: 'claude-cli', name: 'Claude (Subscription)' }]));
+  readonly connections = signal(ready([{ id: 'claude-cli', name: 'Claude (subscription)' }]));
   readonly refreshRoute = jest.fn(async () => undefined);
 }
 
@@ -94,7 +94,7 @@ describe('MainAgentSectionComponent', () => {
   });
 
   it('shows the next request\'s provider, model and effort, and the projected D16 badges in its header', () => {
-    expect(query('routing-main-provider')?.textContent?.trim()).toBe('Claude (Subscription)');
+    expect(query('routing-main-provider')?.textContent?.trim()).toBe('Claude (subscription)');
     expect(query('routing-main-model')?.textContent?.trim()).toBe('Default (chosen by Claude)');
     expect(query('routing-main-model')?.classList.contains('font-mono')).toBe(false);
     expect(query('routing-node-footer')?.textContent?.trim()).toBe('medium');
@@ -136,13 +136,27 @@ describe('MainAgentSectionComponent', () => {
 
   it('names the provider, not Claude, as the default-model chooser of a provider-session main agent', () => {
     // Live test: Antigravity's Model row read "Default (chosen by Claude)".
-    state.connections.set(ready([{ id: 'antigravity-cli', name: 'Antigravity' }]));
+    state.connections.set(ready([{ id: 'antigravity-cli', name: 'Antigravity (subscription)' }]));
     state.route.set(ready({
       ...ROUTE, driverProviderId: 'antigravity-cli',
       providers: [{ id: 'antigravity-cli', type: 'cli', status: 'connected' }],
     }));
     fixture.detectChanges();
-    expect(query('routing-main-model')?.textContent?.trim()).toBe('Default (chosen by Antigravity)');
+    expect(query('routing-main-model')?.textContent?.trim()).toBe('Default (chosen by Antigravity (subscription))');
+  });
+
+  it.each([
+    ['antigravity-cli', 'Antigravity (subscription)', 'Antigravity (subscription)'],
+    ['gemini-api', 'Antigravity (API)', 'Antigravity (API)'],
+    ['openai-codex', 'Codex (subscription)', 'Codex (subscription)'],
+    ['codex-api', 'Codex (API)', 'Codex (API)'],
+  ])('keeps the restored %s route visible for recovery without a connection row', (id, label, name) => {
+    state.route.set(ready({ ...ROUTE, route: 'unresolved', ready: false, driverProviderId: id }));
+    fixture.detectChanges();
+    expect(query('routing-main-provider')?.textContent?.trim()).toBe(label);
+    expect(query('routing-main-model')?.textContent?.trim()).toBe(`Default (chosen by ${name})`);
+    expect(query('routing-node-status')?.textContent?.trim()).toBe('Needs attention');
+    expect(query('routing-node-action')?.textContent?.trim()).toBe('Change');
   });
 
   it('a driver that is not ready "Needs attention"; no driver says to choose one', () => {

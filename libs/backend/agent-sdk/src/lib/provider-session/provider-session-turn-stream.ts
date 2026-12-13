@@ -258,6 +258,7 @@ export async function* streamProviderSessionTurn(
           sessionId: session.id,
           nativeThreadId: session.nativeSessionId,
           providerId: session.prepared.seed.providerId,
+          ownerKey: live.ownerKey,
           workspacePath: session.prepared.seed.workspacePath,
           turnId,
           model: turn.model,
@@ -426,7 +427,7 @@ export function createProviderSessionUsageLedger(
   const { profile, billingBasis } = session.prepared.seed;
   return new ProviderSessionUsageLedger(
     session.id,
-    providerSessionBillingMode(profile, billingBasis),
+    providerSessionBillingMode(profile, billingBasis, session.prepared.seed.providerId),
     session.prepared.resume !== undefined,
     { profile, seed },
   );

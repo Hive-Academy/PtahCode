@@ -9,6 +9,7 @@
  * provider-session ports without the core. A failure here is logged by the
  * caller and leaves `providerSessions: []`; Claude and Codex are unaffected.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { accessSync, constants } from 'node:fs';
 import { homedir } from 'node:os';
@@ -17,7 +18,6 @@ import which from 'which';
 import type { DependencyContainer } from 'tsyringe';
 import {
   TOKENS,
-  type IAuthSecretsService,
   type Logger,
 } from '@ptah-extension/vscode-core';
 import {
@@ -33,6 +33,11 @@ import {
 } from '@ptah-extension/settings-core';
 import {
   SDK_TOKENS,
+  isBackgroundRunError,
+  createProviderSessionUsagePersistence,
+  ProviderSessionUsageLedger,
+  type SessionUsageSink,
+  type IBackgroundNativeRunner,
   type IBackgroundNativeRunnerRegistry,
   ProviderSessionChatAdapterError,
   type ProviderSessionChatAdapter,
@@ -43,6 +48,8 @@ import {
 } from '@ptah-extension/agent-sdk';
 import {
   AUTH_PROVIDERS_TOKENS,
+  NativeApiKeyAccess,
+  type ProviderOwnerResolver,
   quotaOwnerRefFromKey,
   unknownOwnerKey,
   type PlanLimitLedgerService,
@@ -60,7 +67,6 @@ import {
   ANTIGRAVITY_ACP_PTAH_MCP_NAME,
   ANTIGRAVITY_ACP_PTAH_MCP_TOOL_PREFIX,
   antigravityAcpProfile,
-  antigravityApiKeyEnv,
   copilotAcpProfile,
   AcpProviderSessionError,
   copilotPromptLimit,
@@ -71,6 +77,7 @@ import {
 } from '@ptah-extension/acp-runtime';
 import {
   CHAT_TOKENS,
+  ConnectionCheckRecorder,
   ProviderSessionPool,
   createProviderSessionAuthStatusProbe,
   createProviderSessionChatHostPorts,
@@ -90,12 +97,13 @@ import {
   type ProviderSessionPoolRuntime,
   type SessionControlSettings,
 } from '@ptah-extension/rpc-handlers';
-import type {
-  EffortLevel,
-  ProviderInfo,
-  ProviderSessionProfileId,
-  RuntimeHostCapabilities,
-  SessionId,
+import {
+  nativeApiKeySlotFor,
+  type EffortLevel,
+  type ProviderInfo,
+  type ProviderSessionProfileId,
+  type RuntimeHostCapabilities,
+  type SessionId,
 } from '@ptah-extension/shared';
 import type { ElectronCodexIdentityLookup } from './codex-binding.types';
 import type { ElectronNativeChatCore } from './native-chat-core-composition';
@@ -376,6 +384,175 @@ function authLane(
   };
 }
 
+type SessionRuntime = ProviderSessionPoolRuntime['runtime'];
+type LiveSession = Awaited<ReturnType<SessionRuntime['open']>>;
+
+/** The recorder is registered later in bootstrap. Resolve it only on a current rejection. */
+function geminiCredentials(container: DependencyContainer) {
+  const keys = container.isRegistered(NativeApiKeyAccess, true)
+    ? container.resolve(NativeApiKeyAccess)
+    : undefined;
+  const revision = () => keys?.revision('gemini-api');
+  const ownerKey = (key: string) => {
+    const owner = container.resolve<ProviderOwnerResolver>(AUTH_PROVIDERS_TOKENS.PROVIDER_OWNER_RESOLVER)
+      .ownerForCredential('gemini-api', key);
+    return owner.identityKind === 'credential' ? owner.key : undefined;
+  };
+  const failed = (
+    expected: number,
+    reason: 'credential-rejected' | 'method-unsupported' | 'timeout',
+  ) => {
+    if (revision() !== expected) return;
+    const checks = container.resolve(ConnectionCheckRecorder);
+    // Sequence at failure so an in-flight probe cannot erase this evidence.
+    checks.complete(checks.begin('gemini-api'), {
+      status: 'failed', reason, latencyMs: null,
+      checkedAt: new Date().toISOString(),
+    });
+  };
+  const rejected = (expected: number) => failed(expected, 'credential-rejected');
+  const registerSession = (sessionId: string, key: string | undefined, model?: string) => {
+    if (!container.isRegistered(AUTH_PROVIDERS_TOKENS.PLAN_LIMIT_LEDGER, true)) return;
+    const owner = key ? quotaOwnerRefFromKey(key) : null;
+    container.resolve<PlanLimitLedgerService>(AUTH_PROVIDERS_TOKENS.PLAN_LIMIT_LEDGER)
+      .setSessionOwner(sessionId, owner?.providerId === 'gemini-api' && owner.identityKind === 'credential'
+        ? owner : null, model ?? null);
+  };
+  return { keys, revision, ownerKey, failed, rejected, registerSession };
+}
+
+type GeminiCredentials = ReturnType<typeof geminiCredentials>;
+
+function geminiRuntime(
+  runtime: SessionRuntime,
+  credentials: GeminiCredentials,
+  revision: number,
+  logger: Logger,
+): SessionRuntime {
+  // ACP fans out events to every subscriber and ends subscriptions on close.
+  async function observe(session: LiveSession): Promise<void> {
+    for await (const event of session.events(new AbortController().signal)) {
+      if (event.type === 'error' && event.error.code === 'auth-required') {
+        credentials.rejected(revision);
+        return;
+      }
+    }
+  }
+  return {
+    async open(request, signal) {
+      const key = request.apiKeyEnv?.['GEMINI_API_KEY'];
+      if (request.credentialKind !== 'api-key' || !key)
+        throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
+      const ownerKey = credentials.ownerKey(key);
+      try {
+        const session = await runtime.open(request, signal);
+        credentials.registerSession(request.runId, ownerKey, request.model);
+        void observe(session).catch(() => {
+          logger.warn('Failed to observe Gemini API session authentication.');
+        });
+        // Keep ACP's live getters intact and bind spend to this process only.
+        return Object.assign(session, { ownerKey });
+      } catch (error) {
+        // D-31/D-45: only auth-required rejects the key; the other two are check failures.
+        if (error instanceof AcpProviderSessionError) {
+          if (error.code === 'auth-required') credentials.rejected(revision);
+          else if (error.code === 'protocol-unsupported') credentials.failed(revision, 'method-unsupported');
+          else if (error.code === 'handshake-timeout') credentials.failed(revision, 'timeout');
+        }
+        throw error;
+      }
+    },
+  };
+}
+
+type RoleUsage = Parameters<NonNullable<ProviderSessionBackgroundRunnerOptions['onTurnUsage']>>[0];
+interface RoleLaunch {
+  revision?: number;
+  ownerKey?: string;
+  turns: Array<{ usage: RoleUsage; endedAtMs: number }>;
+}
+
+function backgroundRunner(
+  options: ProviderSessionBackgroundRunnerOptions,
+  credentials: GeminiCredentials,
+  container: DependencyContainer,
+  logger: Logger,
+): IBackgroundNativeRunner {
+  const agy = options.providers['antigravity-cli'];
+  if (!agy) return createProviderSessionBackgroundRunner(options);
+  // The runner creates its own signal. Keep only non-secret metadata per async run.
+  const launches = new AsyncLocalStorage<RoleLaunch>();
+  const runner = createProviderSessionBackgroundRunner({
+    ...options,
+    onTurnUsage(usage) {
+      launches.getStore()?.turns.push({ usage, endedAtMs: Date.now() });
+    },
+    providers: {
+      ...options.providers,
+      'gemini-api': {
+        ...agy,
+        async apiKeyEnv(signal) {
+          const launch = launches.getStore();
+          if (!launch || signal.aborted) return undefined;
+          const revision = credentials.revision();
+          if (revision === undefined) return undefined;
+          const credential = await credentials.keys?.forLaunch('gemini-api', revision);
+          if (!credential || signal.aborted || credentials.revision() !== revision) return undefined;
+          launch.ownerKey = credentials.ownerKey(credential.apiKey);
+          launch.revision = revision;
+          return credential.env;
+        },
+      },
+    },
+  });
+  return {
+    kind: runner.kind,
+    availability: id => runner.availability(id),
+    shutdown: budget => runner.shutdown(budget),
+    forceKill: () => runner.forceKill(),
+    async run(request, target, owner) {
+      const { providerId } = target;
+      const api = providerId === 'gemini-api';
+      if (!api && providerId !== 'antigravity-cli') return runner.run(request, target, owner);
+      const launch: RoleLaunch = { turns: [] };
+      let startedAtMs = Date.now();
+      let result: Awaited<ReturnType<typeof runner.run>> | undefined;
+      try {
+        const completed = await launches.run(launch, () => runner.run(request, target, owner));
+        result = api ? { ...completed, ownerKey: launch.ownerKey } : completed;
+        return result;
+      } catch (error) {
+        if (launch.revision !== undefined && isBackgroundRunError(error) &&
+            error.cause === 'auth' && error.code === 'signed-out')
+          credentials.rejected(launch.revision);
+        throw error;
+      } finally {
+        // Validation can fail after billable prompts, leaving no final result.
+        try {
+          if (launch.turns.length && container.isRegistered(PLATFORM_TOKENS.SESSION_USAGE_SINK, true)) {
+            const sink = container.resolve<SessionUsageSink | null>(PLATFORM_TOKENS.SESSION_USAGE_SINK);
+            const capture = createProviderSessionUsagePersistence(sink, logger);
+            const ledger = new ProviderSessionUsageLedger(owner.jobId, api ? 'api-key' : 'subscription',
+              false, { profile: 'antigravity' });
+            for (const { usage, endedAtMs } of launch.turns) {
+              const model = usage.model || result?.model || target.model;
+              const recorded = ledger.record(model, usage, endedAtMs - startedAtMs, undefined);
+              capture.record({
+                sessionId: owner.jobId, providerId, ownerKey: result?.ownerKey ?? launch.ownerKey,
+                workspacePath: request.workspaceRoot, model, usage, startedAtMs, endedAtMs,
+                recorded: { ...recorded, runId: owner.jobId },
+              });
+              startedAtMs = endedAtMs;
+            }
+          }
+        } catch {
+          logger.warn('Failed to persist background provider usage.');
+        }
+      }
+    },
+  };
+}
+
 /**
  * Starts the Antigravity usage prewarm with each open. The pool aborts the
  * per-open signal only for its caller or its dispose, never after a
@@ -388,7 +565,8 @@ export function withAntigravityUsagePrewarm(
 ): ProviderSessionPoolRuntime['runtime'] {
   return {
     open: (request, signal) => {
-      if (!signal?.aborted) prewarmAntigravityCliUsage(logger, signal);
+      if (!signal?.aborted && request.credentialKind !== 'api-key')
+        prewarmAntigravityCliUsage(logger, signal);
       return runtime.open(request, signal);
     },
   };
@@ -487,11 +665,21 @@ export function bindElectronProviderSessionChat(
         PLATFORM_TOKENS.MCP_CALLER_CREDENTIALS,
       )
     : undefined;
+  const gemini = geminiCredentials(container);
   const pool = new ProviderSessionPool({
-    runtimeFor: (profile) => runtimes.get(profile),
+    runtimeFor: (profile, keyRevision) =>
+      profile === 'antigravity' && keyRevision !== undefined
+      ? { runtime: geminiRuntime(acpRuntime, gemini, keyRevision, logger), load: PROFILE_TABLE.antigravity.load }
+        : runtimes.get(profile),
     ...(credentials ? { credentials } : {}),
     pidLedger: input.pidLedger,
     logger,
+  });
+  const unsubscribeKeys = gemini.keys?.onRevisionChange(slot => {
+    if (slot !== nativeApiKeySlotFor('gemini-api')) return;
+    void pool.retireStaleKeys('gemini-api', gemini.revision()).catch(() => {
+      logger.warn('Failed to retire stale Gemini API sessions.');
+    });
   });
   const readSavedPermissionLevel = (workspacePath: string) =>
     resolveSavedCodexPermissionLevel(
@@ -519,16 +707,8 @@ export function bindElectronProviderSessionChat(
       isAdmittedProfile(profile)
         ? PROFILE_TABLE[profile].ptahMcpServerName
         : undefined,
-    // The Gemini key `auth:setApiKey` stored for `antigravity`; the seed's
-    // `billingBasis` (WorkspaceProviderProfileResolver) reads the same slot.
-    apiKeyEnv: async (profile) =>
-      profile === 'antigravity'
-        ? antigravityApiKeyEnv(
-            await container
-              .resolve<IAuthSecretsService>(TOKENS.AUTH_SECRETS_SERVICE)
-              .getProviderKey('antigravity'),
-          )
-        : undefined,
+    keyRevision: gemini.revision,
+    apiKeyEnv: async (id, revision) => (await gemini.keys?.forLaunch(id, revision))?.env,
     logger,
   });
   // The resolver admits a provider session only on a host that lists its
@@ -746,6 +926,7 @@ export function bindElectronProviderSessionChat(
   let unregisterBackground: (() => void) | undefined;
   const dispose = (): Promise<void> => {
     if (!disposed) {
+      unsubscribeKeys?.();
       unregisterBackground?.();
       unregisterBackground = undefined;
       const refresh = copilotRefresh;
@@ -779,12 +960,12 @@ export function bindElectronProviderSessionChat(
           },
         ]),
       );
-      const runner = createProviderSessionBackgroundRunner({
+      const runner = backgroundRunner({
         providers,
         mcpFactory: createElectronBackgroundMcpAttachmentFactory(container),
         logger,
         spawner,
-      });
+      }, gemini, container, logger);
       container.register(SDK_TOKENS.PROVIDER_SESSION_CHAT_PORTS, {
         useValue: ports,
       });

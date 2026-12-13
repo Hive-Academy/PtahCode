@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES, connectionDisplayName } from '@ptah-extension/shared';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -49,6 +50,7 @@ export interface CliInstanceEditTarget {
  */
 const EXCLUDED_PROVIDERS: ReadonlySet<string> = new Set([
   'openai-codex',
+  'codex-api',
   ...PROVIDER_SESSION_PROVIDER_IDS,
 ]);
 const MODALITY: Readonly<Record<string, string>> = {
@@ -106,6 +108,7 @@ type KeyMode = 'required' | 'optional' | 'none';
   templateUrl: './add-cli-instance-modal.component.html',
 })
 export class AddCliInstanceModalComponent {
+  protected readonly names = CONNECTION_DISPLAY_NAMES;
   protected readonly TitleIcon = Boxes;
   protected readonly CloseIcon = X;
   protected readonly EyeIcon = Eye;
@@ -147,14 +150,16 @@ export class AddCliInstanceModalComponent {
       .filter((connection) => !EXCLUDED_PROVIDERS.has(connection.id))
       .map((connection) => ({
         id: connection.id,
-        label:
-          connection.id === 'anthropic'
-            ? 'Claude API · API key'
-            : `${connection.name} · ${MODALITY[connection.authMode] ?? connection.authMode}`,
+        label: connectionDisplayName(connection.id) ??
+          `${connection.name} · ${MODALITY[connection.authMode] ?? connection.authMode}`,
       })),
+  );
+  private readonly unsupportedProvider = computed(() =>
+    EXCLUDED_PROVIDERS.has(this.editing()?.providerId ?? this.providerId()),
   );
   protected readonly editingProviderUnavailable = computed(() => {
     const target = this.editing();
+    if (target && this.unsupportedProvider()) return true;
     if (!target || this.state.connections().status !== 'ready') return false;
     const id = target.providerId === ANTHROPIC_API_LANE_ENTRY.id ? 'anthropic' : target.providerId;
     return !this.providerOptions().some((option) => option.id === id);
@@ -168,6 +173,7 @@ export class AddCliInstanceModalComponent {
     );
   });
   protected readonly keyMode = computed<KeyMode | null>(() => {
+    if (this.unsupportedProvider()) return null;
     const provider = this.provider();
     if (!provider) return this.editing() ? 'optional' : null;
     if (
@@ -203,6 +209,8 @@ export class AddCliInstanceModalComponent {
   );
   /** #48 hints (the old wording of the pre-#581 instance manager at `7ecdefa45^1`, where it existed). */
   protected readonly keyHint = computed(() => {
+    if (this.unsupportedProvider())
+      return 'This connection requires its native runtime. Choose a supported connection for a new Ptah CLI instance.';
     const provider = this.provider();
     if (provider?.id === 'anthropic' && !this.editing())
       return this.claudeSource() === 'shared-connection'
@@ -252,6 +260,7 @@ export class AddCliInstanceModalComponent {
   protected readonly canSubmit = computed(() => {
     if (
       this.busy() ||
+      this.unsupportedProvider() ||
       !this.name().trim() ||
       this.duplicateName() ||
       !this.state.reviewContext()

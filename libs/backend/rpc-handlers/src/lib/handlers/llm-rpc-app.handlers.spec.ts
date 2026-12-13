@@ -51,7 +51,11 @@
 import 'reflect-metadata';
 
 import type { DependencyContainer } from 'tsyringe';
-import type { Logger, SentryService } from '@ptah-extension/vscode-core';
+import type {
+  IAuthSecretsService,
+  Logger,
+  SentryService,
+} from '@ptah-extension/vscode-core';
 import { TOKENS } from '@ptah-extension/vscode-core';
 import {
   createMockConfigManager,
@@ -76,6 +80,7 @@ import {
   type MockLogger,
 } from '@ptah-extension/shared/testing';
 
+import { NativeApiKeyAccess } from '@ptah-extension/auth-providers';
 import { LlmRpcHandlers } from './llm-rpc-app.handlers';
 import { ConnectionCheckRecorder } from '../utils/connection-check-recorder';
 
@@ -137,6 +142,10 @@ function makeHarness(
     authProviderKeys?: Record<string, string>;
     /** Leave the optional invalidator port unbound, as a host may (#1715). */
     withoutAmbientCredentials?: boolean;
+    /** Bind the native key access and the provider-session probe. */
+    nativeHost?: boolean;
+    nativeCodex?: boolean;
+    withoutKeyAccess?: boolean;
   } = {},
 ): Harness {
   const logger = createMockLogger();
@@ -170,6 +179,11 @@ function makeHarness(
     authSecrets as unknown as ConstructorParameters<typeof LlmRpcHandlers>[6],
     new ConnectionCheckRecorder(),
     opts.withoutAmbientCredentials ? undefined : ambientCredentials,
+    (opts.nativeHost || opts.nativeCodex) && !opts.withoutKeyAccess
+      ? new NativeApiKeyAccess(authSecrets as unknown as IAuthSecretsService)
+      : undefined,
+    opts.nativeHost ? { probe: jest.fn() } : undefined,
+    opts.nativeCodex === undefined ? undefined : { nativeCodex: opts.nativeCodex },
   );
 
   return {
@@ -639,11 +653,28 @@ describe('LlmRpcHandlers', () => {
       h.handlers.register();
 
       const result = await call<{ success: boolean }>(h, 'llm:removeApiKey', {
-        provider: 'codex',
+        provider: 'not-a-registered-provider',
       });
 
       expect(result.success).toBe(true);
-      expect(h.authSecrets.deleteProviderKey).toHaveBeenCalledWith('codex');
+      expect(h.authSecrets.deleteProviderKey).toHaveBeenCalledWith(
+        'not-a-registered-provider',
+      );
+      expect(
+        h.ambientCredentials.forgetAmbientCredential,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('refuses the generic removal of the codex slot that codex-api owns (D-12)', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+
+      const result = await call<{ success: boolean }>(h, 'llm:removeApiKey', {
+        provider: 'codex',
+      });
+
+      expect(result.success).toBe(false);
+      expect(h.authSecrets.deleteProviderKey).not.toHaveBeenCalled();
       expect(
         h.ambientCredentials.forgetAmbientCredential,
       ).not.toHaveBeenCalled();
@@ -780,6 +811,142 @@ describe('LlmRpcHandlers', () => {
         }),
       ).resolves.toEqual(refused);
       expect(h.configManager.set).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('native API connections', () => {
+    const SENTINEL = 'SENTINEL-native-key-not-real';
+
+    it.each(['gemini-api', 'antigravity', 'codex-api', 'codex'])(
+      'llm:setApiKey refuses "%s" and writes nothing',
+      async (provider) => {
+        const h = makeHarness();
+        h.handlers.register();
+
+        const result = await call<{ success: boolean; error?: string }>(
+          h,
+          'llm:setApiKey',
+          { provider, apiKey: SENTINEL },
+        );
+
+        expect(result).toEqual({
+          success: false,
+          error:
+            'This API key cannot be set here. Save it from the provider settings.',
+        });
+        expect(h.secretStorage.store).not.toHaveBeenCalled();
+        expect(h.authSecrets.setProviderKey).not.toHaveBeenCalled();
+        expect(h.configManager.set).not.toHaveBeenCalled();
+        const logged = [h.logger.debug, h.logger.warn, h.logger.error].map(
+          (fn) => (fn as jest.Mock).mock.calls,
+        );
+        expect(JSON.stringify(logged)).not.toContain(SENTINEL);
+      },
+    );
+
+    it('llm:removeApiKey does not delete the slot without the key access', async () => {
+      const h = makeHarness({ authProviderKeys: { antigravity: SENTINEL } });
+      h.handlers.register();
+
+      const result = await call<{ success: boolean; error?: string }>(
+        h,
+        'llm:removeApiKey',
+        { provider: 'gemini-api' },
+      );
+
+      expect(result).toEqual({
+        success: false,
+        error: 'The API key could not be removed.',
+      });
+      expect(h.authSecrets.deleteProviderKey).not.toHaveBeenCalled();
+    });
+
+    it('lists Codex API on an App Server host without provider sessions', async () => {
+      const h = makeHarness({
+        nativeCodex: true,
+        authProviderKeys: { codex: SENTINEL },
+      });
+      h.handlers.register();
+
+      const result = await call<{
+        providers: Array<{ name: string; hasApiKey: boolean }>;
+      }>(h, 'llm:getProviderStatus');
+
+      expect(result.providers).toContainEqual(
+        expect.objectContaining({ name: 'codex-api', hasApiKey: true }),
+      );
+      expect(result.providers.map((p) => p.name)).not.toContain('gemini-api');
+      expect(h.authSecrets.getProviderKey.mock.calls).toEqual([['codex']]);
+      for (const id of ['codex-api', 'openai-codex']) {
+        expect(h.authSecrets.hasProviderKey).not.toHaveBeenCalledWith(id);
+        expect(h.secretStorage.get).not.toHaveBeenCalledWith(`ptah.apiKey.${id}`);
+      }
+      expect(JSON.stringify(result)).not.toContain(SENTINEL);
+    });
+
+    it.each([
+      { nativeHost: true },
+      { nativeHost: true, nativeCodex: false },
+      { nativeCodex: true, withoutKeyAccess: true },
+    ])('omits Codex API without both runtime and key access (%j)', async (opts) => {
+      const h = makeHarness({ ...opts, authProviderKeys: { codex: SENTINEL } });
+      h.handlers.register();
+
+      const result = await call<{ providers: Array<{ name: string }> }>(
+        h,
+        'llm:getProviderStatus',
+      );
+
+      expect(result.providers.map((p) => p.name)).not.toContain('codex-api');
+      expect(h.authSecrets.getProviderKey).not.toHaveBeenCalledWith('codex');
+      expect(JSON.stringify(result)).not.toContain(SENTINEL);
+    });
+
+    it('is listed with its saved-key state on a native host', async () => {
+      const h = makeHarness({
+        nativeHost: true,
+        authProviderKeys: { antigravity: SENTINEL },
+      });
+      h.handlers.register();
+
+      const result = await call<{
+        providers: Array<{ name: string; hasApiKey: boolean }>;
+      }>(h, 'llm:getProviderStatus');
+
+      expect(
+        result.providers.find((p) => p.name === 'gemini-api')?.hasApiKey,
+      ).toBe(true);
+      expect(result.providers.map((p) => p.name)).not.toContain(
+        'antigravity-cli',
+      );
+      expect(JSON.stringify(result)).not.toContain(SENTINEL);
+    });
+
+    it('llm:removeApiKey deletes the slot through the key access', async () => {
+      const h = makeHarness({
+        nativeHost: true,
+        authProviderKeys: { antigravity: SENTINEL },
+      });
+      h.handlers.register();
+
+      await expect(
+        call(h, 'llm:removeApiKey', { provider: 'gemini-api' }),
+      ).resolves.toEqual({ success: true });
+      expect(h.authSecrets.deleteProviderKey.mock.calls[0]).toEqual([
+        'antigravity',
+      ]);
+    });
+
+    it('is not listed on a host without the native capability', async () => {
+      const h = makeHarness();
+      h.handlers.register();
+
+      const result = await call<{ providers: Array<{ name: string }> }>(
+        h,
+        'llm:getProviderStatus',
+      );
+
+      expect(result.providers.map((p) => p.name)).not.toContain('gemini-api');
     });
   });
 

@@ -7,6 +7,8 @@ import {
   FRESHNESS_MS,
   NEAR_LIMIT_PERCENT,
   ownerDisplayLabel,
+  ownerKeySuffix,
+  planConnectionDisplayName,
   LocalTimeOptions,
   PlanLimitOwnerSnapshot,
   PlanLimitWindow,
@@ -55,8 +57,12 @@ export function buildPlanTile(
     owner.ownerEvidence.length > 0 ||
     owner.localUsage !== undefined;
   const notice = statusNoticeText(owner, hasData, now, time);
-  const label = ownerDisplayLabel(owner.owner);
-  const title = tileTitleLines(label);
+  const connection = planConnectionDisplayName(owner.owner);
+  const title = tileTitleLines(owner.owner.label);
+  // Parse owner qualifiers before adding the connection name. Its parentheses are part of the name.
+  const label = ownerDisplayLabel(connection
+    ? { ...owner.owner, label: [connection, title.qualifier].filter(Boolean).join(' ') }
+    : owner.owner);
   const subtitle = subtitleFor(owner);
   const badge = owner.account?.planType ?? null;
 
@@ -97,7 +103,7 @@ export function buildPlanTile(
     key: owner.owner.key,
     providerId: owner.owner.providerId,
     label,
-    titleName: title.name,
+    titleName: [connection ?? title.name, ownerKeySuffix(owner.owner.key)].filter(Boolean).join(' · '),
     titleQualifier: title.qualifier,
     planBadge: badge,
     statusPill: pill,

@@ -24,22 +24,22 @@ describe('ConnectionReadinessBannerComponent', () => {
 
   it.each<[ProviderReadinessState, string, string]>([
     ['missing', 'Claude Code is not installed.', 'Install Claude Code'],
-    ['signed-out', 'Claude Code is not signed in.', 'Sign in'],
-    ['error', 'Ptah could not check Claude Code.', 'Check again'],
+    ['signed-out', 'Claude (subscription) is not signed in.', 'Sign in'],
+    ['error', 'Ptah could not check Claude (subscription).', 'Check again'],
   ])('preserves Claude %s lead and action', (state, lead, action) => {
     const banner = render({ kind: 'claude-cli' }, state, 'ready');
     expect(banner?.getAttribute('role')).toBe('status');
     expect(banner?.textContent).toContain(lead);
-    expect(banner?.textContent).toContain('Claude Code is your main connection. You can still pick a path.');
+    expect(banner?.textContent).toContain('Claude (subscription) is your main connection. You can still pick a path.');
     expect(banner?.textContent).not.toContain('may fail');
     expect(banner?.querySelector('a')?.textContent?.trim()).toBe(action);
     expect(banner?.querySelector('a')?.getAttribute('href')).toBe('/onboarding/ready');
   });
   it.each<[ProviderReadinessState, string, string]>([
     ['missing', 'Codex is not installed.', 'Install Codex'],
-    ['signed-out', 'Codex is not signed in.', 'Sign in'],
-    ['stale', 'Codex needs you to sign in again.', 'Sign in'],
-    ['error', 'Ptah could not check Codex.', 'Check again'],
+    ['signed-out', 'Codex (subscription) is not signed in.', 'Sign in'],
+    ['stale', 'Codex (subscription) needs you to sign in again.', 'Sign in'],
+    ['error', 'Ptah could not check Codex (subscription).', 'Check again'],
   ])('renders chosen Codex %s', (state, lead, action) => {
     const banner = render({ kind: 'openai-codex' }, 'ready', state);
     expect(banner?.textContent).toContain(lead);
@@ -48,8 +48,8 @@ describe('ConnectionReadinessBannerComponent', () => {
   it.each<ProviderReadinessState>(['missing', 'signed-out', 'stale', 'error'])(
     'uses the settings action for %s', (state) => {
       const banner = render({ kind: 'openai-codex' }, 'ready', state, 'settings');
-      expect(banner?.textContent).toContain('Codex is your main connection. You can keep going.');
-      expect(banner?.querySelector('a')?.textContent?.trim()).toBe('Fix Codex');
+      expect(banner?.textContent).toContain('Codex (subscription) is your main connection. You can keep going.');
+      expect(banner?.querySelector('a')?.textContent?.trim()).toBe('Fix Codex (subscription)');
     });
   it.each<ProviderReadinessState>(['checking', 'slow', 'ready'])(
     'hides the banner while chosen Codex is %s', (state) => {

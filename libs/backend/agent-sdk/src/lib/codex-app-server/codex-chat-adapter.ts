@@ -24,6 +24,7 @@ import {
 } from '@ptah-extension/codex-runtime';
 import {
   isChatBuiltinCommand,
+  isCodexConnectionId,
   SessionId,
   type IAgentAdapter,
   type AgentModelInfo,
@@ -108,7 +109,7 @@ export interface CodexChatAdapterPorts {
   /** Injectable filesystem lookup for approval containment. Defaults to node realpath. */
   readonly resolveApprovalPath?: (value: string) => Promise<string>;
   readonly info: ProviderInfo;
-  /** Resolve attribution from the App Server that owns the opened thread.
+  /** Check the live App Server payer and current home admission at open and dispatch.
    * `signal` aborts when the open is cancelled; a read that fails after it
    * aborted is shutdown fallout, not an account-status failure. */
   resolveBilling?(
@@ -211,6 +212,7 @@ export interface CodexChatDriverGate {
 /** Thin native consumer. No SDK, proxy, transcript storage, or protocol parsing. */
 export class CodexChatAdapter implements NativeChatAdapter {
   private readonly sessions = new Map<SessionId, TrackedSession>();
+  private readonly runtimeContexts = new WeakMap<CodexContext, CodexContext>();
   private readonly opening = new Map<string, { cancelled: boolean; abortController: AbortController }>();
   private disposed = false;
   private generation = 0;
@@ -472,7 +474,12 @@ export class CodexChatAdapter implements NativeChatAdapter {
         preserveTurnSettings,
       );
       const id = SessionId.from(context.identity.threadId);
-      if (resumeId && id !== resumeId)
+      const identity = { ...context.identity };
+      if (
+        (resumeId && id !== resumeId) ||
+        identity.providerId !== prepared.profile.providerId ||
+        identity.normalizedHome !== prepared.profile.normalizedHome
+      )
         throw new CodexChatAdapterError('identity-mismatch', 'identity');
       this.checkOpening(opening, generation);
       if (prepared.awaitPtahCatalog) {
@@ -481,9 +488,9 @@ export class CodexChatAdapter implements NativeChatAdapter {
         if (!catalogReady)
           throw new CodexChatAdapterError('ptah-mcp-unavailable', 'open');
       }
-      const billing = (await this.resolveOpeningBilling(
-        context, prepared.profile.normalizedHome, opening.abortController.signal,
-      )) ?? prepared;
+      const billing = await this.requirePayer(
+        context, identity, opening.abortController.signal,
+      );
       this.checkOpening(opening, generation);
       const text = config.prompt ?? '';
       const command = !resumeId && consumer === 'chat'
@@ -570,12 +577,12 @@ export class CodexChatAdapter implements NativeChatAdapter {
       if (!lease) throw new CodexChatAdapterError('unavailable', 'open');
       const published = this.publishSession(
         id,
-        context,
+        this.guardDispatch(context, identity, prepared.profile),
         sink,
         scope,
         prepared.profile,
         usageOwner,
-        billing.billingMode ?? 'unknown',
+        billing.billingMode,
         billing.ownerKey,
         savedUsage?.messageCount ?? 0,
         lease,
@@ -635,6 +642,11 @@ export class CodexChatAdapter implements NativeChatAdapter {
   ): ReturnType<CodexChatAdapterPorts['profile']> {
     const prepared = await this.ports.profile(config, resumeId);
     if (
+      !isCodexConnectionId(prepared.profile.providerId) ||
+      (prepared.resume && (
+        prepared.resume.providerId !== prepared.profile.providerId ||
+        prepared.resume.normalizedHome !== prepared.profile.normalizedHome
+      )) ||
       prepared.profile.consumer !== (config.consumer ?? 'chat') ||
       !!resumeId !== !!prepared.resume ||
       (resumeId && prepared.resume?.threadId !== resumeId)
@@ -649,7 +661,32 @@ export class CodexChatAdapter implements NativeChatAdapter {
     return prepared;
   }
 
-  private async resolveOpeningBilling(
+  private async requirePayer(
+    context: CodexContext,
+    expected: CodexThreadIdentity,
+    signal: AbortSignal,
+  ) {
+    const matches = () => {
+      const live = context.identity;
+      return live.providerId === expected.providerId &&
+        live.normalizedHome === expected.normalizedHome &&
+        live.processGeneration === expected.processGeneration &&
+        live.contextId === expected.contextId &&
+        live.threadId === expected.threadId;
+    };
+    const mode = expected.providerId === 'codex-api' ? 'api-key' : 'subscription';
+    if (matches()) {
+      try {
+        const billing = await this.resolveBilling(context, expected.normalizedHome, signal);
+        if (!signal.aborted && matches() && billing?.billingMode === mode) return billing;
+      } catch {
+        // Never forward credential-service errors to the stream or logger.
+      }
+    }
+    throw new CodexChatAdapterError(signal.aborted ? 'cancelled' : 'unavailable', 'billing');
+  }
+
+  private async resolveBilling(
     context: CodexContext,
     home: string,
     signal: AbortSignal,
@@ -772,6 +809,55 @@ export class CodexChatAdapter implements NativeChatAdapter {
     };
     this.sessions.set(id, session);
     return session;
+  }
+
+  private guardDispatch(
+    context: CodexContext,
+    identity: CodexThreadIdentity,
+    profile: CodexExecutionProfile,
+  ): CodexContext {
+    // The native host binds its check directly inside CodexContext, immediately
+    // before the RPC. Other hosts must revalidate through the live billing port.
+    if ('admitChatDispatch' in profile && typeof profile.admitChatDispatch === 'function')
+      return context;
+    const lifetime = new AbortController();
+    const check = async (signal = lifetime.signal) => {
+      await this.requirePayer(context, identity, signal);
+      if (lifetime.signal.aborted) throw new CodexChatAdapterError('cancelled', 'turn');
+    };
+    const guarded: CodexContext = {
+      identity,
+      get turnPermissionLevel() { return context.turnPermissionLevel; },
+      startTurn: async (input) => {
+        await check(input.signal);
+        return context.startTurn(input);
+      },
+      steer: async (input, turnId) => {
+        await check(input.signal);
+        return context.steer(input, turnId);
+      },
+      compact: async () => {
+        await check();
+        return context.compact();
+      },
+      close: () => {
+        lifetime.abort();
+        return context.close();
+      },
+      events: context.events.bind(context),
+      interrupt: context.interrupt.bind(context),
+      updateNextTurn: context.updateNextTurn.bind(context),
+      listModels: context.listModels.bind(context),
+      reportedSettings: context.reportedSettings?.bind(context),
+      readBillingMode: context.readBillingMode?.bind(context),
+      seedSubagentActivity: context.seedSubagentActivity?.bind(context),
+      resolveSkillCommand: context.resolveSkillCommand?.bind(context),
+      listSkillCommands: context.listSkillCommands?.bind(context),
+      setUserInputAnswerHandler: context.setUserInputAnswerHandler?.bind(context),
+      cancelPendingUserInput: context.cancelPendingUserInput?.bind(context),
+    };
+    this.runtimeContexts.set(guarded, context);
+    return guarded;
   }
 
   private async cleanupOpen(
@@ -1079,7 +1165,7 @@ export class CodexChatAdapter implements NativeChatAdapter {
           this.runtimeForScope(
             session.scope,
             session.consumer === 'gateway' ? 'gateway' : 'chat',
-          ).markUnsupported(context, method),
+          ).markUnsupported(this.runtimeContexts.get(context) ?? context, method),
         completedTurn: (id) =>
           this.ports.metadata.completedTurn?.(id) ?? Promise.resolve(),
         callbacks: (id, turn) => this.ports.callbacks(id, turn),

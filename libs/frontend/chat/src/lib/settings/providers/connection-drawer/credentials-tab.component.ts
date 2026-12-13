@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 import {
   ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, output, signal, untracked,
 } from '@angular/core';
@@ -20,9 +21,10 @@ import {
 } from '@ptah-extension/shared';
 import { CodexSignInBlockComponent } from './codex-sign-in-block.component';
 import { CodexApiKeyBlockComponent } from './codex-api-key-block.component';
-import { AntigravityApiKeyBlockComponent } from './antigravity-api-key-block.component';
+import { SiblingKeyHintComponent } from '../sibling-key-hint.component';
+import { GeminiApiKeyBlockComponent } from './gemini-api-key-block.component';
 import { CodexAgentBehaviorComponent } from './codex-agent-behavior.component';
-import type { ConnectionKind } from './connection-kind';
+import { cliLoginName, type ConnectionKind } from './connection-kind';
 import type { DrawerWriteOutcome } from './drawer-write';
 import { KEY_UNREADABLE_TEXT } from '../provider-connection-card.state';
 import { SettingsBusyDisabledDirective } from '../../feedback/busy-disabled.directive';
@@ -119,16 +121,35 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
  * - OpenAI Codex: login state and Open login;
  * - claude-cli: the sign-in (`claude`) and npm install commands with Copy, both from the core constants;
  * - local: "no key needed".
- * Every write asks for an inline confirm or a passing check first; this component never writes itself.
+ * - gemini-api and codex-api: each native key editor owns its writes independently of generic provider setup.
  */
 @Component({
   selector: 'ptah-connection-credentials-tab',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [SettingsBusyDisabledDirective, LucideAngularModule, NgTemplateOutlet, CodexSignInBlockComponent, CodexApiKeyBlockComponent, AntigravityApiKeyBlockComponent, CodexAgentBehaviorComponent, PtahButtonDirective, PtahIconButtonDirective, PtahFieldComponent, PtahInputDirective],
+  imports: [SettingsBusyDisabledDirective, LucideAngularModule, NgTemplateOutlet, CodexSignInBlockComponent, CodexApiKeyBlockComponent, GeminiApiKeyBlockComponent, SiblingKeyHintComponent, CodexAgentBehaviorComponent, PtahButtonDirective, PtahIconButtonDirective, PtahFieldComponent, PtahInputDirective],
   template: `
     <div class="space-y-4 text-sm" data-testid="connection-credentials">
       @switch (view()) {
+        @case ('codex-api') {
+          <ptah-codex-api-key-block />
+          <p class="text-xs text-base-content-muted">
+            Agent behavior and sandbox: edited on {{ names['openai-codex'] }}.&ngsp;
+            <button type="button" ptahButton variant="link" size="xs" noPadding (click)="openSiblingRequested.emit('openai-codex')"
+              data-testid="credentials-open-subscription">Open {{ names['openai-codex'] }}</button>
+          </p>
+        }
+        @case ('gemini-api') {
+          <ptah-gemini-api-key-block />
+          <div class="flex flex-wrap items-center gap-[var(--ptah-gap-controls)]">
+            @if (helpUrl(); as url) {
+              <a class="link text-xs text-info" [href]="url" target="_blank" rel="noopener noreferrer"
+                data-testid="credentials-get-key">Get a Gemini API key</a>
+            }
+            <button type="button" ptahButton variant="link" size="xs" noPadding (click)="openSiblingRequested.emit('antigravity-cli')"
+              aria-label="Open {{ names['antigravity-cli'] }} connection">Open {{ names['antigravity-cli'] }}</button>
+          </div>
+        }
         @case ('provider-session') {
           <!-- A provider session signs in through its own CLI; Ptah stores no credential. -->
           <div class="space-y-[var(--ptah-gap-controls)] rounded border border-base-300 bg-base-200 p-[var(--ptah-space-3)]" data-testid="credentials-provider-session">
@@ -138,15 +159,17 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
                 [class.bg-warning]="!connection().configured" aria-hidden="true"></span>
               {{ connection().configured ? connection().name + ' is signed in on this machine.' : connection().name + ' is not ready. Install it or sign in, then choose Check again.' }}
             </p>
-            <p class="text-xs text-base-content-muted">Sign-in is managed by the {{ connection().name }} CLI.{{ connection().id === 'antigravity-cli' ? '' : ' No API key is stored on this machine.' }} It runs as a chat and agent runtime only.</p>
+            <p class="text-xs text-base-content-muted">Sign-in is managed by the {{ loginName() }}.{{ connection().id === 'antigravity-cli' ? '' : ' No API key is stored on this machine.' }} It runs as a chat and agent runtime only.</p>
             @if (!connection().configured && connection().id === 'copilot-cli') {
               <p class="text-xs text-base-content-muted">Install the Copilot CLI, launch <code>copilot</code> in a terminal, and run <code>/login</code>.</p>
             }
             <button type="button" ptahButton [busy]="busy() || externalBusy()" (click)="externalActionRequested.emit('cli-check')"
               data-testid="credentials-provider-session-check">{{ externalBusy() ? 'Checking…' : 'Check again' }}</button>
           </div>
-          @if (connection().id === 'antigravity-cli') {
-            <ptah-antigravity-api-key-block />
+          @if (connection().id === 'antigravity-cli' && !showingSiblingHint()) {
+            <ptah-sibling-key-hint variant="pointer" [providerLabel]="names['gemini-api']" targetId="gemini-api"
+              class="rounded border border-base-300 bg-base-200 p-[var(--ptah-card-padding-sm)]"
+              (openRequested)="openSiblingRequested.emit('gemini-api')" />
           }
         }
         @case ('cli') {
@@ -173,25 +196,40 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
         }
         @case ('codex') {
           <div class="space-y-2 rounded border border-base-300 bg-base-200 p-3" data-testid="credentials-codex">
-            <p class="flex items-center gap-1.5 font-semibold text-base-content">
-              <span [class]="connection().tokenStale ? 'h-2 w-2 rounded-full bg-warning' : 'h-2 w-2 rounded-full bg-success'" aria-hidden="true"></span>
-              {{ connection().tokenStale ? 'Codex login expired' : 'Signed in with the Codex CLI' }}
-            </p>
-            <p class="text-xs text-base-content-muted" data-testid="credentials-codex-copy">
-              {{ connection().tokenStale
-                ? 'The Codex CLI sign-in has expired. Open login to sign in again.'
-                : 'Ptah reads the Codex CLI sign-in through the Codex App Server. Open login to switch or refresh the account.' }}
-            </p>
-            <ptah-codex-sign-in-block layout="compact" connectionRole="chosen" />
+            @let account = connection().codexHome?.homeAccount;
+            @if (account === 'apiKey') {
+              <p role="alert">This Codex home uses an API key. Sign in with ChatGPT to use your plan.</p>
+            } @else if (account === 'signedOut') {
+              <p class="font-semibold">Signed out. Sign-in required.</p>
+              <p role="alert">This Codex home is signed out. Sign in with ChatGPT to use your plan.</p>
+            } @else if (account === 'unknown' || (!account && !connection().configured && !connection().tokenStale)) {
+              <p role="alert">Ptah could not read which account this Codex home uses. Retry before you sign in.</p>
+              <button type="button" ptahButton (click)="keyRetryRequested.emit()">Retry</button>
+            } @else {
+              <p class="flex items-center gap-1.5 font-semibold text-base-content">
+                <span [class]="connection().tokenStale ? 'h-2 w-2 rounded-full bg-warning' : 'h-2 w-2 rounded-full bg-success'" aria-hidden="true"></span>
+                {{ connection().tokenStale ? 'Codex login expired' : 'Signed in with ChatGPT' }}
+              </p>
+              <p class="text-xs text-base-content-muted" data-testid="credentials-codex-copy">
+                {{ connection().tokenStale
+                  ? 'The Codex CLI sign-in has expired. Sign in with ChatGPT again.'
+                  : 'Ptah reads the Codex CLI sign-in through the Codex App Server. Sign in with ChatGPT to switch or refresh the account.' }}
+              </p>
+            }
+            <ptah-codex-sign-in-block #signInBlock layout="compact" connectionRole="chosen" />
             @if (codexRunning()) {
               <button type="button" ptahButton (click)="externalActionRequested.emit('sign-in-cancel')"
                 data-testid="credentials-codex-cancel">Cancel sign-in</button>
-            } @else {
+            } @else if (!signInBlock.selection()) {
               <button type="button" ptahButton [busy]="busy() || externalBusy()" (click)="externalActionRequested.emit('sign-in')"
-                data-testid="credentials-open-login">Sign in with Codex</button>
+                data-testid="credentials-open-login">Sign in with ChatGPT</button>
             }
           </div>
-          <ptah-codex-api-key-block />
+          @if (!showingSiblingHint()) {
+            <ptah-sibling-key-hint variant="pointer" [providerLabel]="names['codex-api']" targetId="codex-api"
+              class="rounded border border-base-300 bg-base-200 p-[var(--ptah-card-padding-sm)]"
+              (openRequested)="openSiblingRequested.emit('codex-api')" />
+          }
           @defer (on viewport) {
             <ptah-codex-agent-behavior />
           } @placeholder {
@@ -282,7 +320,7 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
               <button type="button" class="btn btn-outline btn-sm border-error text-base-content" [disabled]="busy() || (connection().id === 'anthropic' && isActiveDriver())"
                 (click)="confirming.set('delete')" data-testid="credentials-delete">Delete key</button>
               @if (connection().id === 'anthropic' && isActiveDriver()) {
-                <p class="text-xs text-base-content-muted" data-testid="credentials-delete-blocked">Claude API is the main-agent route. Select another main-agent route before you delete this key.</p>
+                <p class="text-xs text-base-content-muted" data-testid="credentials-delete-blocked">{{ names.anthropic }} is the main-agent route. Select another main-agent route before you delete this key.</p>
               }
             }
           </div>
@@ -311,7 +349,7 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
               </button></span>
             </div>
             @if (connection().id === 'anthropic') {
-              <p class="text-xs text-base-content-muted">{{ isActiveDriver() ? "Saving updates the main agent's Claude API key and restarts running chat sessions." : 'Saving updates the Claude API connection key. The main-agent route stays the same.' }}</p>
+              <p class="text-xs text-base-content-muted">{{ isActiveDriver() ? "Saving updates the main agent's Claude API key and restarts running chat sessions." : 'Saving updates the ' + names.anthropic + ' connection key. The main-agent route stays the same.' }}</p>
             }
             @if (setupMissing(); as missing) {
               <p class="text-xs text-base-content-muted" data-testid="credentials-setup-missing">{{ missing }}</p>
@@ -357,6 +395,8 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
   `,
 })
 export class CredentialsTabComponent {
+  protected readonly loginName = computed(() => cliLoginName(this.connection()));
+  protected readonly names = CONNECTION_DISPLAY_NAMES;
   readonly connection = input.required<ProvidersConnection>();
   readonly kind = input.required<ConnectionKind>();
   /** This connection drives the main agent now. */
@@ -372,6 +412,9 @@ export class CredentialsTabComponent {
   readonly externalAuth = input<CredentialsExternalAuth>({ status: 'idle', message: null });
   readonly verifyDraftConnection = input.required<VerifyDraftFn>();
   readonly cancelDraftVerification = input.required<CancelDraftFn>();
+  /** The drawer renders the saved-key alert in place of the migration pointer. */
+  readonly showingSiblingHint = input(false);
+  readonly openSiblingRequested = output<'gemini-api' | 'antigravity-cli' | 'codex-api' | 'openai-codex'>();
   readonly replaceKeyRequested = output<ReplaceKeyRequest>();
   readonly deleteKeyRequested = output<void>();
   readonly externalActionRequested = output<CredentialsExternalAction>();
@@ -412,6 +455,7 @@ export class CredentialsTabComponent {
 
   protected readonly view = computed(() => {
     const connection = this.connection();
+    if (connection.id === 'gemini-api' || connection.id === 'codex-api') return connection.id;
     if (connection.id === 'openai-codex') return 'codex';
     if (isProviderSessionProviderId(connection.id)) return 'provider-session';
     switch (this.kind()) {

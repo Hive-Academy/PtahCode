@@ -145,7 +145,7 @@ const GLOBAL = {
 };
 
 describe('WorkspaceLlmResolver background snapshot', () => {
-  it.each(['openai-codex', 'kimi-cli'])('reads the %s pair for the requested root without building an SDK profile', async (providerId) => {
+  it.each(['openai-codex', 'codex-api', 'kimi-cli', 'gemini-api', 'antigravity-cli'])('reads the %s pair for the requested root without building an SDK profile', async (providerId) => {
     const { resolver, buildProfileForPath, buildProfileForProvider } = await harness({
       global: GLOBAL,
       activePath: WS_B,
@@ -159,6 +159,21 @@ describe('WorkspaceLlmResolver background snapshot', () => {
       .resolves.toEqual({ kind: 'native', providerId, model: 'workspace-model', modelSource: 'workspace' });
     expect(buildProfileForPath).not.toHaveBeenCalled();
     expect(buildProfileForProvider).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['codex-api', 'openai-codex'],
+    ['openai-codex', 'codex-api'],
+    ['gemini-api', 'antigravity-cli'],
+    ['antigravity-cli', 'gemini-api'],
+  ])('only blocks %s on its own retry-after', async (providerId, otherId) => {
+    const { resolver } = await harness({
+      global: { ...GLOBAL, anthropicProviderId: providerId },
+      cooldowns: { [providerId]: 30_000 },
+    });
+    expect(() => resolver.assertBackgroundQuota(otherId)).not.toThrow();
+    await expect(resolver.resolveBackgroundForPath('enhancement', WS_A, 'mainAgent', ''))
+      .rejects.toMatchObject({ providerId, retryAfterMs: 30_000 });
   });
 
   it('builds a single isolated SDK snapshot for the provider and pin it selected', async () => {
@@ -329,19 +344,22 @@ describe('WorkspaceLlmResolver', () => {
     expect(snapshot.auth).toBeUndefined();
   });
 
-  it('fails explicitly for a Codex workspace instead of riding the process-wide auth', async () => {
+  it.each(['openai-codex', 'codex-api'])('fails explicitly for a %s workspace instead of riding the process-wide auth', async (providerId) => {
     const codexError = new AuthRequiredError(
       'Codex chat requires a host with the native Codex runtime.',
-      { providerId: 'openai-codex' },
+      { providerId },
     );
+    const refuse = () => {
+      throw codexError;
+    };
     const { resolver } = await harness({
-      global: GLOBAL,
-      profile: () => {
-        throw codexError;
-      },
+      global: { ...GLOBAL, anthropicProviderId: providerId },
+      profile: refuse,
+      profileForProvider: refuse,
     });
 
     await expect(resolver.resolveForPath(WS_B)).rejects.toBe(codexError);
+    await expect(resolver.resolveForProvider(providerId, WS_B)).rejects.toBe(codexError);
   });
 
   it('still degrades to the process-wide auth when a non-Codex snapshot build throws', async () => {
@@ -891,7 +909,7 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
     });
 
     it('returns invalid/provider-unsupported with source="workspace" for Codex and provider sessions', async () => {
-      for (const unsupported of ['openai-codex', 'antigravity-cli']) {
+      for (const unsupported of ['openai-codex', 'codex-api', 'antigravity-cli', 'gemini-api']) {
         const h = await setupHarness({
           workspaceA: {
             authMethod: 'thirdParty',
@@ -1080,19 +1098,19 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
       });
     });
 
-    it('refuses to inherit or pin an unsupported active provider even with a stored model preference', async () => {
+    it.each(['openai-codex', 'codex-api'])('refuses to inherit or pin %s even with a stored model preference', async (provider) => {
       const h = await setupHarness({
         global: { 'setup.model': 'sonnet' },
         workspaceA: {
           authMethod: 'thirdParty',
-          anthropicProviderId: 'openai-codex',
+          anthropicProviderId: provider,
         },
       });
 
       await expect(h.resolver.resolveSetup(WS_A)).resolves.toEqual({
         kind: 'invalid',
         source: 'workspace',
-        provider: 'openai-codex',
+        provider,
         model: 'sonnet',
         cause: 'provider-unsupported',
         storedPair: { provider: '', model: 'sonnet' },
@@ -1229,7 +1247,7 @@ describe('WorkspaceLlmResolver.resolveSetup', () => {
         cause: 'provider-unknown',
       });
 
-      for (const unsupported of ['openai-codex', 'antigravity-cli']) {
+      for (const unsupported of ['openai-codex', 'codex-api', 'antigravity-cli', 'gemini-api']) {
         const h = await setupHarness({
           global: {
             'setup.provider': unsupported,

@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 import {
   LANE_PERMISSION_LABELS,
   LANE_NETWORK_LABELS,
@@ -34,6 +35,7 @@ import {
   resolveCliLaneDefaultPair,
 } from '@ptah-extension/shared';
 import { NgTemplateOutlet } from '@angular/common';
+import { AGY_SPAWN_CHOICES } from './cli-matrix-rows';
 import { Ellipsis, LucideAngularModule, RotateCcw } from 'lucide-angular';
 
 type Choice = NonNullable<CliLaneDefaults[CliType]>;
@@ -365,7 +367,7 @@ let nextTitleId = 0;
         }
         @if (showCaption() && cli() === 'codex') {
           <span
-            >Same setting as Codex sandbox in Providers › OpenAI Codex ›
+            >Same setting as Codex sandbox in Providers › {{ names['openai-codex'] }} ›
             Credentials.</span
           >
         }
@@ -537,6 +539,37 @@ let nextTitleId = 0;
         </div>
       </div>
     }
+    @if (cli() === 'antigravity' && field() === 'permission' && layout() === 'compact') {
+      <ptah-native-popover
+        [isOpen]="payerOpen()"
+        placement="bottom-end"
+        [keepInViewport]="true"
+        [hasBackdrop]="true"
+        backdropClass="transparent"
+        (closed)="payerOpen.set(false)"
+      >
+        <button
+          trigger type="button" ptahButton variant="outline" size="xs"
+          [disabled]="disabled()"
+          [attr.aria-expanded]="payerOpen()"
+          aria-label="Run payer for {{ names['antigravity-cli'] }} or {{ names['gemini-api'] }}"
+          (click)="copyStatus.set(''); payerOpen.set(!payerOpen())"
+        >Run payer</button>
+        @if (payerOpen()) {
+          <div content class="defaults-menu text-xs whitespace-normal">
+            <p>Copy the payer arguments for one run. {{ names['antigravity-cli'] }} is the default.</p>
+            @for (choice of payerChoices; track choice.args.nativeConnectionId) {
+              <button
+                type="button" ptahButton variant="outline" size="xs"
+                [attr.aria-label]="'Copy spawn arguments for ' + choice.label"
+                (click)="copyPayer(choice)"
+              >{{ choice.label }}</button>
+            }
+            <span role="status" class="select-text [overflow-wrap:anywhere]">{{ copyStatus() }}</span>
+          </div>
+        }
+      </ptah-native-popover>
+    }
     @if (pending() !== null) {
       <ptah-native-modal
         size="sm"
@@ -582,6 +615,7 @@ let nextTitleId = 0;
   `,
 })
 export class CliLaneDefaultCellComponent {
+  protected readonly names = CONNECTION_DISPLAY_NAMES;
   protected readonly EllipsisIcon = Ellipsis;
   protected readonly ResetIcon = RotateCcw;
   readonly cli = input.required<CliType>();
@@ -615,6 +649,19 @@ export class CliLaneDefaultCellComponent {
   >(null);
   protected readonly resetOpen = signal(false);
   protected readonly defaultsOpen = signal(false);
+  protected readonly payerChoices = AGY_SPAWN_CHOICES;
+  protected readonly payerOpen = signal(false);
+  protected readonly copyStatus = signal('');
+
+  protected async copyPayer(choice: (typeof AGY_SPAWN_CHOICES)[number]): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(choice.args));
+      this.copyStatus.set(`Copied ${choice.label} spawn arguments.`);
+    } catch {
+      this.copyStatus.set(`Clipboard unavailable. Copy manually: ${JSON.stringify(choice.args)}`);
+    }
+  }
+
   private readonly defaultsButton =
     viewChild<ElementRef<HTMLButtonElement>>('defaultsButton');
   private returnFocus: HTMLElement | null = null;

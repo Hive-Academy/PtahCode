@@ -19,6 +19,39 @@ function setup(initial?: unknown) {
   return { storage, logger, ledger: new LaneSpendLedgerService(storage, logger) };
 }
 describe('durable owned spend', () => {
+  it.each(['gemini-api', 'codex-api'])('upserts %s by launch owner, run and event across replay', async (providerId) => {
+    const { ledger, storage, logger } = setup();
+    const original = event({ providerId, ownerKey: 'launch-owner', revision: 1 });
+    await Promise.all([
+      ledger.recordUsage(original),
+      ledger.recordUsage({ ...original, revision: 2, totalCostMicroUsd: 250 }),
+      ledger.recordUsage({ ...original, runId: 'other-run' }),
+      ledger.recordUsage({ ...original, eventKey: 'other-turn' }),
+      ledger.recordUsage({ ...original, ownerKey: 'replacement-owner' }),
+    ]);
+    const restored = new LaneSpendLedgerService(storage, logger);
+    for (const revision of [1, 2]) {
+      await restored.recordUsage({ ...original, source: 'replay', revision, totalCostMicroUsd: 999 });
+    }
+    expect(storage.update).toHaveBeenCalledTimes(5);
+    expect((await restored.readSpend('launch-owner', NOW)).cumulative)
+      .toMatchObject({ knownCostMicroUsd: 450, pricedEvents: 3 });
+    expect((await restored.readSpend('replacement-owner', NOW)).cumulative)
+      .toMatchObject({ knownCostMicroUsd: 100, pricedEvents: 1 });
+  });
+  it.each(['antigravity-cli', 'openai-codex'])('never bills %s even with conflicting API metadata', async (providerId) => {
+    const { ledger, storage, logger } = setup();
+    await ledger.recordUsage(event({ providerId, ownerKey: 'SENTINEL' }));
+    expect(storage.update).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+  it('keeps malformed producer input out of errors, logs and persistence', async () => {
+    const { ledger, storage, logger } = setup();
+    const invalid = event({ providerId: 'gemini-api', totalCostAuthority: 'SENTINEL' as never });
+    await expect(ledger.recordUsage(invalid)).rejects.toEqual(new Error('Invalid lane spend event'));
+    expect(storage.update).not.toHaveBeenCalled();
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
   it('preserves spend and boundary coverage across many runs with many snapshots', async () => {
     const events: SessionUsageContribution[] = [];
     const resetRunIds: string[] = [];

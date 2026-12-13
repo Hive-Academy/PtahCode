@@ -105,6 +105,7 @@ export * from './lib/types/rpc/rpc-curator-diagnostics.types';
 export * from './lib/types/rpc/rpc-workspace.types';
 export * from './lib/types/rpc/rpc-background-roles.types';
 export * from './lib/providers';
+export * from './lib/providers/connection-display-names';
 export * from './lib/providers/background-role-matrix';
 export * from './lib/providers/background-admission';
 export * from './lib/constants/environment.constants';

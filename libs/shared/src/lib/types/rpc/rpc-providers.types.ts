@@ -379,6 +379,8 @@ export type LlmProviderName =
   | 'openrouter'
   | 'z-ai'
   | 'copilot-cli'
+  | 'antigravity-cli'
+  | 'gemini-api'
   | 'openai-codex'
   | string; // Allow future providers without type updates
 

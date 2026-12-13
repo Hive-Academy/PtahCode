@@ -8,6 +8,7 @@ import type { IHarnessSourceResolver } from '@ptah-extension/harness-sync';
 import { CLAUDE_BUILTIN_TOOL_IDS } from '@ptah-extension/agent-sdk';
 import {
   getAllAnthropicProviders,
+  isNativeApiProviderId,
   SYSTEM_CLI_TYPES,
   type BotScope,
   type BotEditable,
@@ -100,9 +101,11 @@ export class BotCatalogAdapter implements BotCatalogPort {
               capabilities: {},
             };
             try {
-              const key = await bounded(() =>
-                this.deps.secrets.getProviderKey(provider.id),
-              );
+              const key = isNativeApiProviderId(provider.id)
+                ? null
+                : await bounded(() =>
+                    this.deps.secrets.getProviderKey(provider.id),
+                  );
               const result = await bounded(() =>
                 this.deps.models.fetchModels(provider.id, key ?? null, false),
               );

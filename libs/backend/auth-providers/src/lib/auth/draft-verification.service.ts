@@ -58,6 +58,7 @@ import {
   ANTHROPIC_DIRECT_PROVIDER_ID,
   CLAUDE_CLI_PROVIDER_ID,
   getAnthropicProvider,
+  isCodexConnectionId,
   isProviderSessionProviderId,
   providerSessionNativeRuntimeRequiredMessage,
 } from '@ptah-extension/shared';
@@ -69,6 +70,7 @@ import type {
 import { AUTH_PROVIDERS_TOKENS } from '../di/tokens';
 import type { ProviderModelsService } from '../provider-models.service';
 import {
+  assertGenericAuthProvider,
   ProviderAuthResolver,
   type DraftConnectionInput,
 } from './provider-auth-resolver';
@@ -310,6 +312,8 @@ export class DraftVerificationService {
       let override: OneShotAuthOverride;
       let model: string | null = null;
       try {
+        // Refuse before binding a stored credential, even for a saved endpoint.
+        assertGenericAuthProvider(draft.providerId);
         if (useStoredCredential) {
           // A stored key may only travel to the destination it was saved for.
           // Bind mode and endpoint to host-side config BEFORE the key is read;
@@ -774,7 +778,7 @@ function isCodexRuntimeRefusal(error: unknown): boolean {
     typeof error === 'object' &&
     error !== null &&
     'providerId' in error &&
-    error['providerId'] === 'openai-codex'
+    isCodexConnectionId(error['providerId'])
   );
 }
 

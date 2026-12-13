@@ -168,6 +168,7 @@ function setup(
         functionCalling: true,
       },
     },
+    resolveBilling: jest.fn(async () => ({ billingMode: 'subscription' as const })),
     profile: jest.fn(async (_config, resumeId) => ({
       profile,
       ...(resumeId ? { resume: identity } : {}),
@@ -593,7 +594,7 @@ describe('CodexChatAdapter', () => {
     expect(h.dispose).toHaveBeenCalledTimes(1);
     expect(h.context.startTurn).not.toHaveBeenCalled();
 
-    h.ports.resolveBilling = undefined;
+    h.ports.resolveBilling = setup().ports.resolveBilling;
     // The test scope was disposed on cancellation. Give the retry a fresh scope.
     h.ports.createScope = setup().ports.createScope;
     await h.adapter.resumeSession(id, { tabId });
@@ -666,19 +667,72 @@ describe('CodexChatAdapter', () => {
       id,
       expect.objectContaining({ sessionId: id }),
       expect.objectContaining({ completedMs: expect.any(Number) }),
-      // No resolved billing: unattributed, so the spend ledger ignores it.
-      { billingMode: 'unknown' },
+      { billingMode: 'subscription' },
     );
     h.adapter.dispose();
+  });
+
+  it.each(['api-key', 'unknown'] as const)('refuses static %s billing without live admission', async (billingMode) => {
+    const h = setup();
+    h.ports.profile = jest.fn(async () => ({ profile, billingMode }));
+    h.ports.resolveBilling = undefined;
+    await expect(h.adapter.startChatSession({ tabId })).rejects.toMatchObject({ code: 'unavailable' });
+    expect(h.ports.metadata.save).not.toHaveBeenCalled();
+    expect(h.context.startTurn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['openai-codex', 'api-key'],
+    ['codex-api', 'subscription'],
+    ['codex-api', 'unknown'],
+  ] as const)('refuses %s on live %s before publishing', async (providerId, billingMode) => {
+    const h = setup();
+    Object.assign(h.context, { identity: { ...identity, providerId } });
+    h.ports.profile = jest.fn(async () => ({ profile: { ...profile, providerId } }));
+    h.ports.resolveBilling = jest.fn(async () => ({ billingMode }));
+    await expect(h.adapter.startChatSession({ tabId })).rejects.toMatchObject({ code: 'unavailable' });
+    expect(h.context.close).toHaveBeenCalled();
+    expect(h.ports.metadata.save).not.toHaveBeenCalled();
+    expect(h.context.startTurn).not.toHaveBeenCalled();
+  });
+
+  it('rejects a displaced resume before opening a context', async () => {
+    const h = setup();
+    h.ports.profile = jest.fn(async () => ({
+      profile, resume: { ...identity, providerId: 'codex-api' },
+    }));
+    await expect(h.adapter.resumeSession(id, { tabId })).rejects.toMatchObject({ code: 'identity-mismatch' });
+    expect(h.open).not.toHaveBeenCalled();
+  });
+
+  it.each(['payer', 'home', 'generation', 'refusal'])('blocks a changed %s at lazy submission', async (change) => {
+    const h = setup();
+    const stream = await h.adapter.startChatSession({ tabId });
+    const sentinel = 'sentinel-admission-error';
+    if (change === 'refusal') h.ports.resolveBilling = jest.fn().mockRejectedValue(new Error(sentinel));
+    if (change === 'payer') h.ports.resolveBilling = jest.fn().mockResolvedValue({ billingMode: 'api-key' });
+    if (change === 'home') Object.assign(h.context, { identity: { ...identity, normalizedHome: '/other' } });
+    if (change === 'generation') Object.assign(h.context, { identity: { ...identity, processGeneration: 2 } });
+    const consume = async () => {
+      for await (const event of stream) expect(JSON.stringify(event)).not.toContain(sentinel);
+    };
+    await expect(consume()).rejects.toMatchObject({ code: 'unavailable' });
+    expect(h.context.startTurn).not.toHaveBeenCalled();
+    expect(h.context.close).toHaveBeenCalled();
+    expect(jest.mocked(h.ports.logger.error).mock.calls.flat().map(String).join()).not.toContain(sentinel);
   });
 
   it('persists usage with the API-key owner resolved at open (issue #1583)', async () => {
     const h = setup();
     const persistUsage = jest.fn(async () => undefined);
     const ownerKey = 'openai-codex#unknown:0123456789abcdef';
+    const apiIdentity = { ...identity, providerId: 'codex-api' };
+    Object.assign(h.context, { identity: apiIdentity });
     h.ports.profile = jest.fn(async () => ({
-      profile,
-      resume: identity,
+      profile: { ...profile, providerId: 'codex-api' },
+      resume: apiIdentity,
+    }));
+    h.ports.resolveBilling = jest.fn(async () => ({
       billingMode: 'api-key' as const,
       ownerKey,
     }));

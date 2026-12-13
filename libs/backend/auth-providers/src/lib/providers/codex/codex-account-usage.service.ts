@@ -4,7 +4,7 @@ import type {
   IProcessSpawner,
   SpawnedProcessHandle,
 } from '@ptah-extension/platform-core';
-import type { PlanLimitWindow, QuotaOwnerRef } from '@ptah-extension/shared';
+import { isCodexConnectionId, type PlanLimitWindow, type QuotaOwnerRef } from '@ptah-extension/shared';
 import { Logger, TOKENS } from '@ptah-extension/vscode-core';
 import {
   CODEX_INITIALIZE_TIMEOUT_MS,
@@ -264,7 +264,7 @@ export class CodexAccountUsageService implements ICodexAccountUsageService {
     private coreClient: CodexAccountUsageClient | null = null,
   ) {
     events.onAuthFileChanged((event) => {
-      if (event.providerId === 'openai-codex') this.clearCache();
+      if (isCodexConnectionId(event.providerId)) this.clearCache();
     });
   }
 
@@ -317,15 +317,20 @@ export class CodexAccountUsageService implements ICodexAccountUsageService {
     if (kind === 'invalid') return;
     if (this.coreClient) this.coreClient.clearCache(home ?? this.codexHome.path);
     if (kind === 'explicit') return;
-    this.cached = null;
-    this.ownerKey = null;
-    this.ownerFromAccountId = false;
-    this.ownerUnconfirmed = false;
+    this.resetAccount();
     this.defaultReader = null;
     this.generation += 1;
     // Later callers start a fresh read instead of joining one begun before the change.
     this.readInFlight = null;
     this.lastMiss = null;
+  }
+
+  private resetAccount(): void {
+    this.signedInKey = null;
+    this.cached = null;
+    this.ownerKey = null;
+    this.ownerFromAccountId = false;
+    this.ownerUnconfirmed = false;
   }
 
   currentOwnerKey(home?: string): string | null {
@@ -363,6 +368,7 @@ export class CodexAccountUsageService implements ICodexAccountUsageService {
     this.defaultReader = 'legacy'; // The legacy reader answers the default home.
     const eligibility = await this.auth.getAccountUsageEligibility();
     if (eligibility !== 'supported') {
+      if (eligibility === 'unsupported-auth') this.clearCache();
       return { status: eligibility, providerId: 'openai-codex' };
     }
     if (
@@ -606,18 +612,15 @@ export class CodexAccountUsageService implements ICodexAccountUsageService {
       const account = codexAccountResponseSchema.parse(
         await rpc.request(2, 'account/read', { refreshToken: false }),
       );
-      if (
-        account.account?.type === 'apiKey' ||
-        account.account?.type === 'amazonBedrock'
-      ) {
-        return {
-          result: { status: 'unsupported-auth', providerId: 'openai-codex' },
-          ownerKey: null,
-        };
-      }
       if (account.account?.type !== 'chatgpt') {
+        if (generation === this.generation) this.resetAccount();
+        const unsupported = account.account?.type === 'apiKey' ||
+          account.account?.type === 'amazonBedrock';
         return {
-          result: { status: 'service-unavailable', providerId: 'openai-codex' },
+          result: {
+            status: unsupported ? 'unsupported-auth' : 'service-unavailable',
+            providerId: 'openai-codex',
+          },
           ownerKey: null,
         };
       }
@@ -625,10 +628,7 @@ export class CodexAccountUsageService implements ICodexAccountUsageService {
       // owner first, so a failed quota read cannot serve its data as this one.
       const signedInKey = codexSignedInDigest(account.account);
       if (generation === this.generation && this.signedInKey !== signedInKey) {
-        this.cached = null;
-        this.ownerKey = null;
-        this.ownerFromAccountId = false;
-        this.ownerUnconfirmed = false;
+        this.resetAccount();
         this.signedInKey = signedInKey;
       }
       stage = 'rate-limits';

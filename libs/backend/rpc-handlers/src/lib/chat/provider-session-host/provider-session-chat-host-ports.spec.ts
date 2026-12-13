@@ -315,6 +315,7 @@ describe('provider-session chat host ports', () => {
     ).resolves.toBe(h.live);
     expect(h.openRequests.request).toHaveBeenCalledWith({
       sessionId: id,
+      providerId: 'grok-cli',
       profile: 'grok',
       workspacePath: workspace,
       nativeSessionId: 'native-1',

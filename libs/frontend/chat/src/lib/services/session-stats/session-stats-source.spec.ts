@@ -248,7 +248,7 @@ describe('injectSessionStatsSource plan limits across a session switch', () => {
     sessionId.set('s2');
     owners.set({ s1: 'a', s2: null });
     expect(planTileIds(stats)).toEqual(['plan:c:weekly']);
-    expect(stats.inputs()?.limits?.sessionProviderLabel).toBe('Codex');
+    expect(stats.inputs()?.limits?.sessionProviderLabel).toBe('Codex (subscription)');
   });
 
   it('shows no account for an unresolved session when the main provider has no listed owner', () => {

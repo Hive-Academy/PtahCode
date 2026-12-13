@@ -1044,6 +1044,7 @@ describe('ProviderRpcHandlers', () => {
         (c) => c[0],
       );
       expect(ids).toContain('antigravity-cli');
+      expect(ids).not.toContain('gemini-api');
       // Grok and OpenCode have no registry entry or admission yet.
       expect(ids).not.toContain('grok-cli');
       expect(ids).not.toContain('opencode-cli');
@@ -1078,9 +1079,10 @@ describe('ProviderRpcHandlers', () => {
 
       // A failed probe is a classified failure, never an empty list.
       listModels.mockRejectedValueOnce(
-        Object.assign(new Error('agy models timed out'), { code: 'ETIMEDOUT' }),
+        Object.assign(new Error('SENTINEL_AGY_ERROR'), { code: 'ETIMEDOUT' }),
       );
       await expect(entry[1]()).rejects.toEqual(new ModelListError('timeout'));
+      expect(JSON.stringify(h.logger.debug.mock.calls)).not.toContain('SENTINEL_AGY_ERROR');
       // A clean empty answer from a CLI with no sign-in check stays [].
       listModels.mockResolvedValueOnce([]);
       expect(await entry[1]()).toEqual([]);
@@ -1624,6 +1626,24 @@ describe('ProviderRpcHandlers', () => {
       contextLength: 200000,
       supportsToolUse: true,
     };
+
+    it('passes through saved Gemini models without reading a generic API key', async () => {
+      const h = makeHarness();
+      const saved = {
+        models: [liveRow],
+        totalCount: 1,
+        source: 'persisted' as const,
+        failureReason: 'no-live-source' as const,
+        savedAt: Date.now(),
+      };
+      h.providerModels.fetchModels.mockResolvedValue(saved);
+      h.handlers.register();
+      const result = await call(h, 'provider:listModels', { providerId: 'gemini-api' });
+      expect(h.authSecrets.getProviderKey).not.toHaveBeenCalled();
+      expect(h.providerModels.fetchModels).toHaveBeenCalledWith('gemini-api', null, false);
+      expect(result).toMatchObject(saved);
+      expect(JSON.stringify(result)).not.toMatch(/sign in|not-signed-in/i);
+    });
 
     it('maps a live list to { models, totalCount, source }', async () => {
       const h = makeHarness();

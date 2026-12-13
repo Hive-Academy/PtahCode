@@ -85,7 +85,7 @@ describe('resolveEffectiveAuthRoute — claude-cli (nativeAuth)', () => {
   });
 });
 
-describe('resolveEffectiveAuthRoute — non-native providers are unchanged', () => {
+describe('resolveEffectiveAuthRoute — provider strategies', () => {
   const cases: Array<{
     id: string;
     type: EffectiveRouteProvider['type'];
@@ -95,6 +95,7 @@ describe('resolveEffectiveAuthRoute — non-native providers are unchanged', () 
     { id: 'z-ai', type: 'apiKey', expected: 'api-key' },
     { id: 'sakana', type: 'apiKey', expected: 'api-key' },
     { id: 'openai-codex', type: 'oauth', expected: 'oauth-proxy' },
+    { id: 'codex-api', type: 'apiKey', expected: 'oauth-proxy' },
     { id: 'ollama', type: 'local-native', expected: 'local-native' },
     { id: 'ollama-cloud', type: 'local-native', expected: 'local-native' },
     { id: 'lm-studio', type: 'local-proxy', expected: 'local-proxy' },

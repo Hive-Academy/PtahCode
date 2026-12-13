@@ -239,6 +239,8 @@ describe('Canvas rail Clear finished', () => {
     };
   };
 
+  // The first test of this file also pays the one-time TestBed compile of the
+  // rail and its imports, which exceeds Jest's 5 s default on CI runners.
   it('uses the opening title and count for copy and freezes the replacement child at confirm', async () => {
     const mounted = mount([tab('P', undefined, { title: 'Parent title' }), tab('A', 'P'), tab('B', 'P'), tab('C', 'P')]);
     const { board, confirmation, closeIfSafe, setStates, settle, row } = mounted;
@@ -266,7 +268,7 @@ describe('Canvas rail Clear finished', () => {
     expect(closeIfSafe).toHaveBeenCalledWith('C', 'sdk-C', { extraBlocker: expect.any(Function) });
     expect(announce.mock.calls).toEqual([['Closed 1 finished session']]);
     expect(document.activeElement).toBe(row('P'));
-  });
+  }, 20_000);
 
   it.each(['Cancel', 'Escape'])('%s restores the originating kebab without closing or announcing', async action => {
     const mounted = mount([tab('P'), tab('A', 'P')]);

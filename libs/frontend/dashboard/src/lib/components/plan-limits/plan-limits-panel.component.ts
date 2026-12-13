@@ -308,7 +308,9 @@ export class PlanLimitsPanelComponent {
   }
 
   protected runAction(action: PlanLimitCardAction): void {
-    if (action.kind === 'open-session') this.openChat();
+    // Reload discovery without changing the selected chat connection.
+    if (action.kind === 'retry') this.retry();
+    else if (action.kind === 'open-session') this.openChat();
     else this.openSettings(action.providerId);
   }
 

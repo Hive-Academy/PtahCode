@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 /**
  * ProviderSetupWizardComponent — TASK_2026_523_c3df, group D1 (the wizard).
  *
@@ -1275,7 +1276,7 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
               @if (!tiersApply()) {
                 <p class="mt-3 text-xs text-base-content-muted" data-testid="wizard-models-native">
                   @if (selectedEntry()?.providerSession) {
-                    {{ selectedEntry()?.name }} uses the model selected in the {{ selectedEntry()?.name }} CLI.
+                    {{ selectedEntry()?.name }} uses the model selected in the CLI.
                     Ptah cannot map model tiers for this connection yet.
                   } @else {
                     Claude chooses its own default models for this connection. No model mapping is needed.
@@ -1439,7 +1440,7 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                   {{ savedCopy() }}
                 </p>
               }
-              @if (selectionId() === 'anthropic') { <p>Claude API can be saved as a connection. Using it for the main agent switches main-agent requests to API billing.</p> }
+              @if (selectionId() === 'anthropic') { <p>{{ names.anthropic }} can be saved as a connection. Using it for the main agent switches main-agent requests to API billing.</p> }
               @if (contextChanged()) { <p role="alert">The workspace changed. Review the destination before saving.</p><button type="button" ptahButton size="md" (click)="reviewContextRequested.emit()">Review current workspace</button> }
               @if (commitDetail()) { <p role="status" class="break-words">{{ commitDetail() }}</p> }
               @if (commitState() === 'failed') {
@@ -1521,6 +1522,7 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
   `,
 })
 export class ProviderSetupWizardComponent implements OnDestroy {
+  protected readonly names = CONNECTION_DISPLAY_NAMES;
   protected readonly CheckIcon: LucideIconData = Check;
   protected readonly EyeIcon: LucideIconData = Eye;
   protected readonly EyeOffIcon: LucideIconData = EyeOff;
@@ -1737,7 +1739,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     if (selection?.kind === 'custom') {
       return this._customName().trim() || 'Custom endpoint';
     }
-    return this.selectionId() === 'anthropic' ? 'Claude API' : this.selectedEntry()?.name ?? 'Connect provider';
+    return this.selectionId() === 'anthropic' ? CONNECTION_DISPLAY_NAMES.anthropic : this.selectedEntry()?.name ?? 'Connect provider';
   });
 
   protected readonly wizardTitle = computed<string>(() => 'Connect provider');
@@ -1774,7 +1776,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     }));
     options.unshift({
       id: 'anthropic',
-      name: 'Claude API',
+      name: CONNECTION_DISPLAY_NAMES.anthropic,
       summary: 'Connect an API key; optionally use it for the main agent',
       connected: connectedIds.has('anthropic'),
       signIn: false,

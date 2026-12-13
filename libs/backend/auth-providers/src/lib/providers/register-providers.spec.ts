@@ -1,4 +1,8 @@
 import 'reflect-metadata';
+import { resolve } from 'node:path';
+import { CodexAccountProbe } from '@ptah-extension/codex-runtime';
+import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
+import { NativeApiKeyAccess } from '../auth/native-api-key-access';
 import { container } from 'tsyringe';
 import { TOKENS } from '@ptah-extension/vscode-core';
 import { createMockLogger } from '@ptah-extension/shared/testing';
@@ -10,6 +14,32 @@ import { OpenCodeAuthService, OpenCodeTranslationProxy } from './opencode';
 import { registerProviders } from './register-providers';
 
 describe('registerProviders OpenCode bindings', () => {
+  it('binds the registered Codex owner to global consent and native slot status', async () => {
+    const c = container.createChildContainer();
+    const home = resolve('registered-home');
+    const probe = new CodexAccountProbe(jest.fn());
+    jest.spyOn(probe, 'probe').mockResolvedValue({
+      status: 'signed-in', account: { type: 'apiKey' }, source: 'provider-cli', checkedAt: 1,
+    });
+    c.registerInstance(CodexAccountProbe, probe);
+    const keys = new NativeApiKeyAccess(createMockAuthSecretsService());
+    const status = jest.spyOn(keys, 'status').mockResolvedValue({ status: 'missing' });
+    c.registerInstance(NativeApiKeyAccess, keys);
+    const data = new Map<string, unknown>();
+    c.registerInstance(PLATFORM_TOKENS.STATE_STORAGE, {
+      get: (key: string) => data.get(key),
+      update: async (key: string, value: unknown) => { data.set(key, value); },
+      keys: () => [...data.keys()],
+    });
+    registerProviders(c);
+    const owner = c.resolve<CodexHomeAuthService>(T.SDK_CODEX_HOME_AUTH);
+    const snapshot = await owner.snapshot(home);
+    expect(await owner.transition(home, snapshot.revision, 'confirm')).toBe(true);
+    expect(data.has('codex.connectionActivation.v1')).toBe(true);
+    expect(await owner.admit(home, 'codex-api')).toBe(true);
+    expect(status).toHaveBeenCalledWith('codex-api');
+  });
+
   it('registers the same per-container Codex auth owner and a nullable usage client', () => {
     const c = container.createChildContainer();
     registerProviders(c);
