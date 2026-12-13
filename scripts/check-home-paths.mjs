@@ -15,7 +15,9 @@
 // Write a route under `/users/` with a route parameter (`/users/:id`), never
 // with a concrete lowercase word or number (a fixed id): that reads as a
 // macOS or Git Bash profile folder. The `:id` exemption applies only to those
-// two `/Users` patterns, never to `/home` or a drive path.
+// two `/Users` patterns, never to `/home` or a drive path. Route examples
+// with a query string or fragment must be written without them
+// (for example `/users/:id`).
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -152,11 +154,7 @@ export function findHomePathHits(text) {
       pattern.lastIndex = 0;
       for (const match of lines[i].matchAll(pattern)) {
         if (isAllowedSegment(match[1]) || seen.has(match[1])) continue;
-        if (
-          ROUTE_PARAMS.has(pattern) &&
-          ROUTE_PARAM.test(match[1].replace(/[?#].*$/, ''))
-        )
-          continue;
+        if (ROUTE_PARAMS.has(pattern) && ROUTE_PARAM.test(match[1])) continue;
         seen.add(match[1]);
         hits.push({ line: i + 1, segment: match[1] });
       }

@@ -106,13 +106,6 @@ test('the colon route parameter exemption covers only the /Users patterns', () =
   }
 });
 
-test('a route parameter may carry a query string or fragment', () => {
-  assert.deepEqual(findHomePathHits('GET /users/:id?x=1'), []);
-  assert.deepEqual(findHomePathHits('GET /users/:id#a'), []);
-  assert.equal(findHomePathHits('GET /us' + 'ers/' + NAME + '?x=1').length, 1);
-  assert.equal(findHomePathHits('HOME=' + LINUX + ':x').length, 1);
-});
-
 test('a concrete lowercase /users route is flagged: write /users/:id', () => {
   assert.equal(findHomePathHits('GET /us' + 'ers/123').length, 1);
   assert.equal(findHomePathHits('GET /us' + 'ers/profile').length, 1);
