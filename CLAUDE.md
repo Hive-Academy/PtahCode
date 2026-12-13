@@ -79,10 +79,12 @@ main agent, every subagent and every CLI lane. Repeat them in any task prompt yo
 - Run visual reviews and screenshots in Electron only.
 - Mandatory visual checks for UI changes: for every task that changes renderer templates, styles,
   or components that render, run a visual check before you report the PR as ready. Do it without
-  asking the user. Build and run only the scenarios for the changed surface under the verify lock:
+  asking the user. The coordinator or a visual-review subagent runs the check; CLI lanes do not
+  build. Build and run only the scenarios for the changed surface under the verify lock:
   `node scripts/verify.mjs --exec --task <name> -- <command>`. Never run the full e2e suite.
   Capture both themes. Put curated before-and-after images in a PR comment. PNGs under
-  `.ptah/specs/**` stay git-ignored; do not force-add them.
+  `.ptah/specs/**` stay git-ignored; do not force-add them. `serve`, `dev`, `package` and the
+  full e2e suite still need the user's request.
 - When a change touches a shared lib, run scoped checks for the affected Electron and renderer projects.
 - Keep provider CLI lanes and the benchmark's `platform-cli` and `cli-engine` libraries working.
 
