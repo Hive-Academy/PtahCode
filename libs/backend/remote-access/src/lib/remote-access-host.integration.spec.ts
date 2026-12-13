@@ -270,7 +270,7 @@ it('H1, H10, H11 binds IPv4 promptly and serves the browser through its first RP
   socket.send(
     JSON.stringify({
       type: 'rpc:call',
-      payload: { method: 'settings:get', params: {}, correlationId },
+      payload: { method: 'session:list', params: {}, correlationId },
     }),
   );
   expect(await message(socket)).toMatchObject({

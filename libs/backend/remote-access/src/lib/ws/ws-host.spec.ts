@@ -15,7 +15,7 @@ const clock = {
 const auth = JSON.stringify({ type: 'auth', token: 'secret' });
 const call = JSON.stringify({
   type: 'rpc:call',
-  payload: { method: 'settings:set', correlationId: 'c' },
+  payload: { method: 'session:rename', correlationId: 'c' },
 });
 const config = {
   workspaceRoot: '/root',
@@ -225,7 +225,7 @@ it('accepts 32 MiB and several attachments below the boundary', async () => {
     JSON.stringify({
       type: 'rpc:call',
       payload: {
-        method: 'settings:set',
+        method: 'session:rename',
         correlationId: 'c',
         params: { images },
       },

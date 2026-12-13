@@ -23,7 +23,7 @@ function socket() {
   };
 }
 const id = 'abcdefab-1234-4567-8abc-abcdefabcdef';
-const call = (method = 'settings:set', correlationId = id) => ({
+const call = (method = 'session:rename', correlationId = id) => ({
   type: 'rpc:call',
   payload: { method, correlationId, params: {} },
 });
@@ -68,7 +68,7 @@ it('uses host ids and restores the client id only on the reply', async () => {
   const { ws, gateway, run } = setup();
   await run(call());
   expect(gateway.dispatchRpc).toHaveBeenCalledWith(
-    { method: 'settings:set', correlationId: 'r-1', params: {} },
+    { method: 'session:rename', correlationId: 'r-1', params: {} },
     expect.objectContaining({ kind: 'remote', deviceId: 'dev' }),
   );
   expect(JSON.parse(ws.send.mock.calls[0][0]).correlationId).toBe(id);
@@ -88,7 +88,7 @@ it('refuses unknown, admin, host-only and structurally unsafe calls before the g
     'REMOTE_FORBIDDEN',
   );
   expect(JSON.parse(ws.send.mock.calls[2][0]).errorCode).toBe('HOST_ONLY');
-  await run(call('settings:set', 'bad id'));
+  await run(call('session:rename', 'bad id'));
   expect(ws.close).toHaveBeenCalledWith(4400, 'protocol');
   expect(gateway.dispatchRpc).not.toHaveBeenCalled();
 });

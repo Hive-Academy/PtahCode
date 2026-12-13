@@ -86,7 +86,7 @@ it('keeps pairing failures, malformed frames, prompt ids and handler errors out 
     ] as unknown as ConstructorParameters<typeof AgentRpcHandlers>),
   );
   agent.register();
-  rpc.registerMethod('settings:get', async () => {
+  rpc.registerMethod('session:list', async () => {
     throw Error(code + dummy);
   });
   let replay = '';
@@ -201,7 +201,7 @@ it('keeps pairing failures, malformed frames, prompt ids and handler errors out 
       expect(await next()).toMatchObject({ correlationId: id, success: true });
       send({
         type: 'rpc:call',
-        payload: { method: 'settings:get', params: {}, correlationId: id },
+        payload: { method: 'session:list', params: {}, correlationId: id },
       });
       const reply = await next();
       expect(reply).toMatchObject({ correlationId: id, success: false });

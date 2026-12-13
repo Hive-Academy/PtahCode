@@ -124,6 +124,7 @@ function setup() {
     rpc,
     sender,
     gateway,
+    scope,
     desktop: (frame: unknown) =>
       listeners.get('rpc')?.({ sender, senderFrame: sender.mainFrame }, frame),
     dispose: () => {
@@ -143,12 +144,12 @@ describe('Electron remote dispatch', () => {
   afterEach(() => h.dispose());
 
   it('keeps three interleaved sources through callbacks and replies only to the caller', async () => {
-    h.rpc.registerMethod('settings:get', async () => {
+    h.rpc.registerMethod('session:list', async () => {
       const before = currentRpcSource();
       await new Promise<void>((done) => setImmediate(done));
       return [before, currentRpcSource()];
     });
-    const frame = call('settings:get');
+    const frame = call('session:list');
     await Promise.all([h.one.run(frame), h.desktop(frame), h.two.run(frame)]);
     for (const peer of [h.one, h.two]) {
       expect(peer.messages).toEqual([
@@ -174,14 +175,14 @@ describe('Electron remote dispatch', () => {
       type: M.BATCH,
       payload: { events: [admin, { type: 'public' }] },
     };
-    h.rpc.registerMethod('settings:get', async () => {
+    h.rpc.registerMethod('session:list', async () => {
       h.bridge.sendToRenderer(admin);
       h.bridge.sendToRenderer(mixed);
       for (let i = 0; i < 130; i++)
         h.bridge.sendToRenderer({ type: M.CHAT_CHUNK, payload: i });
       return true;
     });
-    await h.one.run(call('settings:get'));
+    await h.one.run(call('session:list'));
     expect(h.one.messages.slice(0, -1)).toEqual(h.two.messages);
     expect(h.two.messages).toHaveLength(4);
     expect(h.one.messages.at(-1)).toMatchObject({
@@ -239,7 +240,10 @@ describe('Electron remote dispatch', () => {
     for (const frame of frames) {
       await h.one.run(frame);
       expect(h.one.messages.at(-1)).toMatchObject({
-        errorCode: 'REMOTE_FORBIDDEN',
+        errorCode:
+          frame.payload.method === 'settings:set'
+            ? 'HOST_ONLY'
+            : 'REMOTE_FORBIDDEN',
       });
     }
     expect(write).not.toHaveBeenCalled();
@@ -247,6 +251,33 @@ describe('Electron remote dispatch', () => {
     expect(write.mock.calls.map(([params]) => params)).toEqual(
       frames.map((f) => f.payload.params),
     );
+  });
+
+  it('refuses a remote workspace parameter outside the registered folders before the handler runs', async () => {
+    h.scope.registerInstance(PLATFORM_TOKENS.WORKSPACE_PROVIDER, {
+      getWorkspaceFolders: () => [__dirname],
+    });
+    const handler = jest.fn(async () => true);
+    h.rpc.registerMethod('workspace:switch', handler);
+    h.rpc.registerMethod('chat:start', handler);
+    for (const frame of [
+      call('workspace:switch', { path: resolve(__dirname, '..') }),
+      call('chat:start', { workspacePath: resolve(__dirname, '../..') }),
+    ]) {
+      await h.one.run(frame);
+      expect(h.one.messages.at(-1)).toEqual({
+        type: 'rpc:response',
+        success: false,
+        correlationId,
+        error: 'This workspace is unavailable remotely.',
+        errorCode: 'REMOTE_FORBIDDEN',
+      });
+    }
+    expect(handler).not.toHaveBeenCalled();
+    await h.one.run(call('workspace:switch', { path: __dirname }));
+    expect(h.one.messages.at(-1)).toMatchObject({ success: true });
+    await h.desktop(call('chat:start', { workspacePath: '/' }));
+    expect(handler).toHaveBeenCalledTimes(2);
   });
 
   it('serves admin methods only on desktop and drops wizard messages before the gateway', async () => {

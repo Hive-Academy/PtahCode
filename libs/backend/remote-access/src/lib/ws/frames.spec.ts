@@ -21,7 +21,7 @@ it('accepts only strict auth envelopes for v1', () => {
 });
 it('strips extra envelope fields', () => {
   const payload = {
-    method: 'settings:set',
+    method: 'session:rename',
     params: { key: 'test' },
     correlationId: '1',
   };

@@ -1,4 +1,8 @@
 import type { DependencyContainer } from 'tsyringe';
+import {
+  PLATFORM_TOKENS,
+  type IWorkspaceProvider,
+} from '@ptah-extension/platform-core';
 import { runWithRpcSource } from '@ptah-extension/rpc-handlers';
 import type {
   RemoteRendererGateway,
@@ -10,6 +14,7 @@ import type {
 } from '@ptah-extension/remote-access';
 import { readStartupConfig } from '../activation/startup-config-ipc';
 import type { IpcBridge } from '../ipc/ipc-bridge';
+import { admitRemoteWorkspaceParams } from './remote-workspace-admission';
 
 export class ElectronRemoteGateway implements RemoteRendererGateway {
   constructor(
@@ -20,10 +25,24 @@ export class ElectronRemoteGateway implements RemoteRendererGateway {
     >,
   ) {}
 
-  dispatchRpc(
+  async dispatchRpc(
     call: RpcCall,
     source: RemoteMessageSource,
   ): Promise<RpcResponseEnvelope> {
+    const admission = await admitRemoteWorkspaceParams({
+      method: call.method,
+      params: call.params,
+      source,
+      registeredRoots: () => this.registeredWorkspaceFolders(),
+    });
+    if (!admission.allow)
+      return {
+        type: 'rpc:response',
+        success: false,
+        correlationId: call.correlationId,
+        error: 'This workspace is unavailable remotely.',
+        errorCode: 'REMOTE_FORBIDDEN',
+      };
     return runWithRpcSource(source, async () => {
       const result = await this.bridge.dispatcher.dispatchRpc(call, {
         source,
@@ -36,6 +55,13 @@ export class ElectronRemoteGateway implements RemoteRendererGateway {
         correlationId: call.correlationId,
       };
     });
+  }
+
+  /** The folders the desktop user opened; the only roots a remote caller may name. */
+  private registeredWorkspaceFolders(): readonly string[] {
+    return this.container
+      .resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
+      .getWorkspaceFolders();
   }
 
   dispatchFireAndForget(
