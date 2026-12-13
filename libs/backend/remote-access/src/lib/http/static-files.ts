@@ -75,6 +75,7 @@ export function createStaticResolver(
           cache,
         };
       } catch {
+        // degradation-audit: reported - an unresolvable asset is null and the host answers HTTP 404.
         return null;
       }
     },

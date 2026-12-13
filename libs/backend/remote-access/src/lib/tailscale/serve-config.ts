@@ -344,6 +344,7 @@ function matches(
       target.host === parseTarget(record.target)?.host
     );
   } catch {
+    // degradation-audit: reported - an unparseable target is not proven owned, and the verdict says so.
     return false;
   }
 }

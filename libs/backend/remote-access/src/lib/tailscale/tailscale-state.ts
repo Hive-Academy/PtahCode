@@ -41,6 +41,7 @@ function json(text: string): unknown {
   try {
     return JSON.parse(text);
   } catch {
+    // degradation-audit: reported - invalid JSON is undefined, and the state is reported as unknown.
     return undefined;
   }
 }

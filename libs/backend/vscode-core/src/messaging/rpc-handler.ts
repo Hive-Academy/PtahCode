@@ -380,16 +380,12 @@ export class RpcHandler {
         correlationId,
       });
     } catch (error: unknown) {
-      if (redacted) {
-        this.logger.debug('[RPC] slow-handler breadcrumb failed', {
-          method,
-          correlationId,
-        });
-        return;
-      }
-      this.logger.debug('[RPC] slow-handler breadcrumb failed', {
-        reason: error instanceof Error ? error.message : String(error),
-      });
+      this.logger.debug(
+        '[RPC] slow-handler breadcrumb failed',
+        redacted
+          ? { method, correlationId }
+          : { reason: error instanceof Error ? error.message : String(error) },
+      );
     }
   }
 

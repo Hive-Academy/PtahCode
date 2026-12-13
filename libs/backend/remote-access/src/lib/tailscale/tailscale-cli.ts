@@ -157,6 +157,7 @@ export async function findTailscale({
   isFile?: (path: string) => Promise<boolean>;
   runFile?: Execute;
 } = {}): Promise<TailscaleCli | null> {
+  // degradation-audit: optional-capability - a failed PATH lookup falls back to the fixed install paths.
   const onPath = await lookup().catch(() => null);
   const paths = platform === 'win32' ? win32 : posix;
   const minimal: NodeJS.ProcessEnv = {};
@@ -175,6 +176,7 @@ export async function findTailscale({
     if (
       !path ||
       !paths.isAbsolute(path) ||
+      // degradation-audit: optional-capability - an unreadable candidate is skipped; no CLI shows the manual command.
       !(await isFile(path).catch(() => false))
     )
       continue;

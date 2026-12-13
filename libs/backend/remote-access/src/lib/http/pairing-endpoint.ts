@@ -52,6 +52,7 @@ async function readBody(req: IncomingMessage) {
     );
     return schema.safeParse(JSON.parse(raw)).data;
   } catch {
+    // degradation-audit: reported - an undecodable body is undefined, so the empty code fails the attempt.
     return undefined;
   }
 }
@@ -120,6 +121,7 @@ export async function pairingEndpoint(
       epochAtCompare,
     });
   } catch (error) {
+    // degradation-audit: reported - the exchange gets HTTP 503 and onSaveFailed reports the store path.
     if (error instanceof AdmissionClosedError) return rejectExchange();
     reply(503, 'store-failed');
     deps.onSaveFailed(store.path);

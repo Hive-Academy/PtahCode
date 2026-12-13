@@ -46,6 +46,7 @@ function decode(data: RawData): unknown {
       ).toString('utf8'),
     );
   } catch {
+    // degradation-audit: reported - an undecodable frame is null and fails auth or RPC validation.
     return null;
   }
 }

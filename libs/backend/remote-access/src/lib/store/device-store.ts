@@ -162,6 +162,7 @@ export class DeviceStore {
       return revoked;
     if (record.expiredAt !== null || deadline(record) <= this.clock.now()) {
       if (record.expiredAt === null && ctx.markExpired !== false)
+        // degradation-audit: optional-capability - the expiry stamp is best effort; the token is rejected as expired anyway.
         void this.markExpired(record.deviceId).catch(() => undefined);
       return { ok: false, reason: 'expired' };
     }
@@ -184,6 +185,7 @@ export class DeviceStore {
         this.state = next;
         if (created) {
           created.revokedAt = this.clock.now();
+          // degradation-audit: reported - the save failure is thrown below; this revocation retry is best effort.
           void this.revokeDevice(created.deviceId).catch(() => undefined);
         }
       }
@@ -272,6 +274,7 @@ export class DeviceStore {
     this.savedSeen.set(id, saved);
     current.lastSeenAt = now;
     // Reapply over any snapshot already being flushed, in mutation order.
+    // degradation-audit: optional-capability - last-seen is advisory; a later use saves it again.
     void this.queue
       .run(async () => {
         const r = this.state.devices.find((d) => d.deviceId === id);

@@ -95,6 +95,7 @@ export class RemoteClient {
     try {
       return this.sendText(serializeFrame(frame, frame.type, this.log));
     } catch {
+      // degradation-audit: reported - a failed send closes the client and returns false.
       this.terminate();
       return false;
     }
@@ -111,6 +112,7 @@ export class RemoteClient {
       });
       return true;
     } catch {
+      // degradation-audit: reported - a failed send closes the client and returns false.
       this.terminate();
       return false;
     }

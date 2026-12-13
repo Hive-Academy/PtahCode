@@ -29,6 +29,7 @@ export function parseRequestTarget(rawUrl: string): RequestTarget | null {
       ? null
       : { rawPath, segments };
   } catch {
+    // degradation-audit: reported - a malformed percent-encoding is a null target and gets an HTTP error.
     return null;
   }
 }

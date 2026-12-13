@@ -190,6 +190,7 @@ export class HttpHost {
     if (target.kind === 'renderer-html') {
       const root = await realpath(options.rendererDir);
       const path = join(root, 'index.html');
+      // degradation-audit: reported - a missing or moved index.html is answered with HTTP 404.
       if ((await realpath(path).catch(() => null)) !== path)
         return errorResponse(res, 404);
       const file = await open(path, 'r');
@@ -209,6 +210,7 @@ export class HttpHost {
       return;
     }
     const { path, cache, mime } = target.file;
+    // degradation-audit: reported - a missing static file is answered with HTTP 404.
     const file = await open(path, 'r').catch(() => null);
     if (!file) return errorResponse(res, 404);
     const pairPage =

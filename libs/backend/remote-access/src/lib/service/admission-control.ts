@@ -47,8 +47,10 @@ export class AdmissionControl {
       await this.deps.bumpEpoch(reason);
       return 'saved';
     } catch {
+      // degradation-audit: reported - the revocation returns failed and admission stays denied.
       this.denied = true;
       // The service reports failure of the separate settings fallback.
+      // degradation-audit: reported - the service reports a failed settings fallback; this path returns failed.
       await this.deps.fallback(reason).catch(() => undefined);
       return 'failed';
     } finally {

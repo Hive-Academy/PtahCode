@@ -46,6 +46,7 @@ export async function atomicWrite(
     }
     return { ok: true };
   } catch {
+    // degradation-audit: reported - temp cleanup is best effort; the caller gets ok:false and the stage.
     if (created && !renamed) await io.unlink(tmp).catch(() => undefined);
     return { ok: false, stage: renamed ? 'after-rename' : 'before-rename' };
   }
