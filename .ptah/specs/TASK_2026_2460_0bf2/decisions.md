@@ -260,3 +260,23 @@ that did read 100% still prints "100% used".
 
 No capture changes: the only limit-reached window of the harness fixtures
 measures 100%, so the metric text is identical in every scenario.
+
+### C11.16 — The headline badge names the pool it reports
+
+The review round on `1286a869f9` raised a Major finding: with a pool in use, the
+headline badge reports that pool alone, while the metric beside it can come from
+another pool. An Antigravity card could read "36% used · Weekly · Gemini" beside a
+bare "At limit" that belongs to the Claude and GPT pool, and nothing in the
+headline said which pool was out of quota.
+
+`limitsHeadline` now gives the badge the name of the pool in use whenever the card
+shows another headed pool: "Claude and GPT at limit", with the title "The Claude
+and GPT pool reached its limit; other pools are still available." (or "other pools
+have no reading"). The name is dropped when every other pool holds the same state,
+because the provider as a whole is in it then, and when more than one pool is
+active, because one name would not describe both. That is the rule the pooled
+branch without an active pool already followed, so both branches now read alike.
+
+No capture changes: `MODEL_POOLS` holds pools for Antigravity only, and no harness
+fixture renders an Antigravity card, so every scenario keeps the unnamed badge of
+a single-pool provider.
