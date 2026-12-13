@@ -36,6 +36,17 @@ const ICONS: Readonly<Record<Exclude<LimitBadgeIcon, null>, LucideIconData>> = {
   imports: [LucideAngularModule, PtahBadgeDirective, PtahTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'inline-flex shrink-0' },
+  styles: `
+    /* The badge joins the family type scale (design-spec §4, D4/C3): 12 px at
+       weight 600, the same as every other strong label on a card. Re-pointing
+       the two caption custom properties on this host reaches
+       \`ptah-badge.css\`, which reads them, and changes nothing outside this
+       component: no new token, no global edit. */
+    :host {
+      --ptah-text-caption-size: 0.75rem;
+      --ptah-text-caption-weight: 600;
+    }
+  `,
   template: `
     <span
       ptahBadge

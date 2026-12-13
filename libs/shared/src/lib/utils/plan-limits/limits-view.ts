@@ -84,7 +84,14 @@ export interface LimitRowVm {
   readonly state: LimitRowState;
   /** Clamped 0..100 for the bar; `null` draws no fill. */
   readonly percent: number | null;
+  /** Percent text ("62%", "<1%") or "No reading"/"Disabled" (§6.2). */
   readonly valueText: string;
+  /**
+   * Amount window only: "$12.40 / $50", "1,200 / 5,000 req". The percent is
+   * in `valueText`, so the amount opens line 3 of the row (§6.2). `null` for
+   * a percent window and for a window with no amount.
+   */
+  readonly amountText: string | null;
   readonly remainingText: string | null;
   readonly tone: LimitTone;
   readonly stripes: boolean;
@@ -344,7 +351,11 @@ function buildRow(
     amountText = currency
       ? `${money(used.amount)} / ${money(used.limit)}`
       : `${NUMBER.format(used.amount)} / ${NUMBER.format(used.limit)}${amountUnit ? ` ${amountUnit}` : ''}`;
-    valueText = amountText;
+    // §6.2: the value column shows the percent; the amount moves to line 3.
+    valueText =
+      percent === undefined || state === 'reset-usage-unknown'
+        ? 'No reading'
+        : percentText(percent);
     if (used.limit > 0) {
       const left = Math.max(0, used.limit - used.amount);
       remainingText = currency
@@ -367,6 +378,9 @@ function buildRow(
     valueText = 'No reading';
     remainingText = previousText;
   }
+  // The spoken value keeps naming the amount of an amount window even though
+  // the value column now shows its percent (§6.3: the sentences are unchanged).
+  const spokenValue = amountText ?? valueText;
 
   const limitReached = state === 'limit-reached';
   const barPercent = unknownUsage
@@ -433,12 +447,12 @@ function buildRow(
     ? previousText === null
       ? 'no reading'
       : `no reading; previous reading ${amountText}`
-    : `${valueText} used${remainingText ? `, ${remainingText}` : ''}`;
+    : `${spokenValue} used${remainingText ? `, ${remainingText}` : ''}`;
   const ariaValueText = unknownUsage
     ? limitReached
       ? 'At limit'
       : 'No reading'
-    : `${valueText} used${remainingText ? `, ${remainingText}` : ''}`;
+    : `${spokenValue} used${remainingText ? `, ${remainingText}` : ''}`;
   const resetSentence =
     resetRelative === null
       ? resetPassed
@@ -463,6 +477,7 @@ function buildRow(
     state,
     percent: barPercent,
     valueText,
+    amountText,
     remainingText,
     tone,
     stripes,
@@ -492,6 +507,7 @@ function emptyRow(
     state,
     percent: null,
     valueText,
+    amountText: null,
     remainingText: null,
     tone: 'neutral',
     stripes: false,
@@ -735,3 +751,10 @@ export function limitsHeadline(pools: readonly LimitPoolVm[]): LimitBadgeVm | nu
   }
   return stateBadge(poolWorst(pools.flatMap((pool) => pool.rows)));
 }
+
+// The primary metric lives in its own module; re-exported so consumers keep one path.
+export {
+  buildLimitPrimary,
+  pickPrimaryRow,
+  type PlanLimitPrimaryVm,
+} from './limit-primary';

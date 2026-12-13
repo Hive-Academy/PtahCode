@@ -21,13 +21,20 @@ let nextPoolId = 0;
       border-left: 2px solid var(--plan-limit-accent, var(--ptah-gold));
       padding-left: 0.5rem;
     }
+    /* One gap token for heading-to-row and row-to-row, so every row of every
+       pool sits on the same pitch (design-spec §5.1). */
+    .plan-limit-pool {
+      gap: var(--ptah-space-3, 0.75rem);
+    }
+    .plan-limit-pool--dense {
+      gap: var(--ptah-space-2, 0.5rem);
+    }
   `,
   template: `
     @let p = pool();
     <section
-      class="flex min-w-0 flex-col"
-      [class.gap-3]="!dense()"
-      [class.gap-2]="dense()"
+      class="plan-limit-pool flex min-w-0 flex-col"
+      [class.plan-limit-pool--dense]="dense()"
       [class.plan-limit-pool--active]="p.active"
       [attr.role]="p.heading ? 'group' : null"
       [attr.aria-labelledby]="p.heading ? headingId : null"
@@ -42,7 +49,7 @@ let nextPoolId = 0;
             [id]="headingId"
             role="heading"
             aria-level="4"
-            class="min-w-0 truncate text-[11px] font-medium uppercase tracking-wide"
+            class="min-w-0 truncate text-xs font-semibold"
             [class.text-base-content]="p.active"
             [class.text-base-content-muted]="!p.active"
             data-testid="plan-limit-pool-heading"
@@ -59,7 +66,7 @@ let nextPoolId = 0;
       @for (row of p.rows; track row.id) {
         <ptah-plan-limit-row [row]="row" [density]="density()" [emphasis]="p.active" />
       } @empty {
-        <p class="text-[11px] text-base-content-muted">No windows reported</p>
+        <p class="text-xs font-normal text-base-content-muted">No windows reported</p>
       }
     </section>
   `,

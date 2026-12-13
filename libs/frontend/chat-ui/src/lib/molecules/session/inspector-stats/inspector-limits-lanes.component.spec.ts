@@ -3,6 +3,16 @@ import { TestBed } from '@angular/core/testing';
 import { InspectorLimitsLanesComponent } from './inspector-limits-lanes.component';
 import { buildStatsLimitViewModel } from '../plan-limits/stats-limit-view-model';
 import type { PlanLimitTileModel, StatsLimitLaneRun } from '../plan-limits/stats-limit-view-model.types';
+import type { PlanLimitCardVm } from '@ptah-extension/ui';
+
+/** A dense card view model that carries only an official source badge. */
+const cardVm = (title: string): PlanLimitCardVm => ({
+  id: title, providerId: 'codex', title, accountLine: null, accountChip: null,
+  selected: false, status: null, primary: null,
+  sourceBadge: { id: 'official', text: 'Provider API', tone: 'neutral', icon: 'shield-check', title: 'Provider API' },
+  pools: [], usageOnly: null, notice: null, updatedText: null, updatedTitle: null,
+  details: [], action: null,
+});
 
 const now = Date.UTC(2026, 9, 26, 23, 30);
 const run = (runId: string, role: string): StatsLimitLaneRun => ({
@@ -46,11 +56,15 @@ describe('InspectorLimitsLanesComponent', () => {
     });
     TestBed.configureTestingModule({ imports: [InspectorLimitsLanesComponent] });
     const fixture = TestBed.createComponent(InspectorLimitsLanesComponent);
+    // TASK_2026_2460 C2: every provider row renders the shared card, so the
+    // source badge each row shows is the card's, not a hand-written chip.
     fixture.componentRef.setInput('limits', { ...base,
       sessionProviderLabel: 'Claude',
+      sessionProviderCard: cardVm('Claude'),
       planTiles: [tile('claude', 'Claude account · 227d')],
       providerLimits: [{ id: 'provider:codex', label: 'Codex CLI', ownerState: 'single',
-        windows: [tile('codex', 'Codex account · 58b5')], message: '', ownerDetails: [] }],
+        windows: [tile('codex', 'Codex account · 58b5')], message: '', ownerDetails: [],
+        card: cardVm('Codex CLI') }],
     });
     fixture.detectChanges();
     const root = fixture.nativeElement as HTMLElement;
@@ -189,7 +203,11 @@ describe('Plan Limits provider states', () => {
     const session = root.querySelector('ptah-provider-lane-limit-tile');
     expect(session?.querySelector('[data-testid="plan-limit-notice"]')?.textContent?.trim())
       .toBe('Sign in to the Grok CLI (run grok login)');
-    expect(session?.querySelector('[data-testid="plan-limit-usage-only"]')?.textContent).toContain('Usage only');
+    // Design-spec §1.1: "Usage only" is the Zone 2 state label now, in the
+    // same slot where a limit card shows "Near limit"; the body below it
+    // carries the reason instead of a one-line digest (§1.2).
+    expect(session?.querySelector('[data-testid="plan-limit-status"]')?.textContent).toContain('Usage only');
+    expect(session?.querySelector('[data-testid="plan-limit-usage-only"]')).not.toBeNull();
     expect(session?.textContent).not.toMatch(/No usage source|[0-9]+%/i);
     expect(root.querySelector('ptah-meter')).toBeNull();
   });
@@ -286,7 +304,11 @@ describe('Plan Limits provider states', () => {
       windows: [{ ...hourly, used: undefined }],
     });
     const row = root.querySelector('[data-testid="plan-limit-row"]');
-    expect(row?.querySelector('[data-testid="plan-limit-row-value"]')?.textContent?.trim()).toBe('No reading');
+    // §6.2: the fixed 3rem percent column holds only the glyph, so the words
+    // move to the meta line. Both must be present, and never a "0%".
+    expect(row?.querySelector('[data-testid="plan-limit-row-value"]')?.textContent?.trim()).toBe('—');
+    expect(row?.textContent).toContain('No reading');
+    expect(row?.textContent).not.toMatch(/0%/);
     expect(row?.querySelector('[data-testid="plan-limit-empty-track"]')?.getAttribute('aria-label')).toMatch(/5 hours: no reading/);
     expect(row?.querySelector('ptah-meter')).toBeNull();
   });

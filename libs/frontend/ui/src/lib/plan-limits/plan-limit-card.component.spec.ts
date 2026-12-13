@@ -1,6 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import {
   buildLimitPools,
+  buildLimitPrimary,
   type LimitPoolVm,
   type LimitRowVm,
   type PlanLimitWindow,
@@ -42,6 +43,7 @@ function render<T>(type: new (...args: never[]) => T, inputs: Record<string, unk
 const text = (el: Element | null | undefined) => el?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
 
 function cardVm(overrides: Partial<PlanLimitCardVm> = {}): PlanLimitCardVm {
+  const cardPools = pools([win({ key: 'five_hour', kind: 'five_hour' }), win({ key: 'weekly', kind: 'weekly' })]);
   return {
     id: 'card',
     providerId: 'claude',
@@ -49,16 +51,16 @@ function cardVm(overrides: Partial<PlanLimitCardVm> = {}): PlanLimitCardVm {
     accountLine: 'Max 20x · a6b0',
     accountChip: '#a6b0',
     selected: true,
+    primary: buildLimitPrimary(cardPools),
     status: { id: 'near-limit', text: 'Near limit', tone: 'warn', icon: 'triangle-alert', title: '95% used.' },
     sourceBadge: { id: 'official', text: 'Official', tone: 'ok', icon: 'shield-check', title: 'Documented API.' },
-    pools: pools([win({ key: 'five_hour', kind: 'five_hour' }), win({ key: 'weekly', kind: 'weekly' })]),
+    pools: cardPools,
     usageOnly: null,
     notice: null,
     updatedText: 'Updated 3m ago',
     updatedTitle: 'Provider API',
     details: [{ key: 'reset', term: 'Resets', value: 'Sat, Dec 5, 2026, 18:00 UTC (2026-12-05T18:00:00Z)' }],
     action: null,
-    wide: false,
     ...overrides,
   };
 }
@@ -91,7 +93,18 @@ describe('PlanLimitRowComponent', () => {
     const el = render(PlanLimitRowComponent, { row: row([disabled]) });
     expect(el.querySelector('[role="meter"]')).toBeNull();
     expect(el.querySelector('[data-testid="plan-limit-empty-track"]')).not.toBeNull();
-    expect(text(el.querySelector('[data-testid="plan-limit-row-value"]'))).toBe('Disabled');
+    // §6.2: column 3 is a fixed 3rem and shows only the glyph when there is
+    // no percent; the word moves to the meta line and is not lost.
+    expect(text(el.querySelector('[data-testid="plan-limit-row-value"]'))).toBe('—');
+    expect(text(el)).toContain('Not applied right now');
+  });
+
+  // §6.2: a window with no reading still says so, in the meta line.
+  it('keeps "No reading" visible when the percent column has only a glyph', () => {
+    const unread = { ...win({ key: 'weekly', kind: 'weekly' }), used: undefined } as PlanLimitWindow;
+    const el = render(PlanLimitRowComponent, { row: row([unread]) });
+    expect(text(el.querySelector('[data-testid="plan-limit-row-value"]'))).toBe('—');
+    expect(text(el)).toContain('No reading');
   });
 
   it('shows relative and absolute reset in comfortable density', () => {
@@ -122,7 +135,14 @@ describe('PlanLimitRowComponent', () => {
   it('dense: relative only, no pace line, no sparkline, absolute in the tooltip text', () => {
     const w = win({ key: 'five_hour', kind: 'five_hour', used: { kind: 'percent', percent: 80 } });
     const el = render(PlanLimitRowComponent, { row: row([w], 'dense', new Map([['|five_hour', [1, 2, 3]]])), density: 'dense' });
-    expect(text(el.querySelector('[data-testid="plan-limit-reset"]'))).toBe('20% left · resets in 3h 0m');
+    // D12: at the 280 px rail the dense line carries the reset only; the
+    // remaining share and the pace stay in the tooltip, so row heights do not
+    // vary with how much text a window happens to have.
+    const reset = el.querySelector('[data-testid="plan-limit-reset"]');
+    expect(text(reset)).toBe('resets in 3h 0m');
+    // The remaining share is dropped from the dense LINE, never from the
+    // record: a screen reader still hears it from the bar.
+    expect(el.querySelector('[role="meter"]')?.getAttribute('aria-valuetext')).toContain('20% left');
     expect(el.querySelector('[data-testid="plan-limit-pace"]')).toBeNull();
     expect(el.querySelector('ptah-sparkline')).toBeNull();
     expect(text(el.querySelector('[data-testid="plan-limit-row-value"]'))).toBe('80%▲');
@@ -194,10 +214,14 @@ describe('PlanLimitPoolComponent', () => {
 });
 
 describe('PlanLimitCardComponent', () => {
-  it('shows Selected and worst-state badges, footer source, updated text and Details', () => {
+  // §1.1: the header keeps `Selected`; the worst-state badge sits in Zone 2
+  // beside the number it describes, in every density.
+  it('shows Selected in the header, worst-state beside the metric, footer source, updated text and Details', () => {
     const el = render(PlanLimitCardComponent, { vm: cardVm() });
     const badges = Array.from(el.querySelectorAll('[data-testid="plan-limit-header-badges"] [data-badge]')).map((b) => b.getAttribute('data-badge'));
-    expect(badges).toEqual(['selected', 'near-limit']);
+    expect(badges).toEqual(['selected']);
+    const metric = el.querySelector('[data-testid="plan-limit-primary"]');
+    expect(metric?.querySelector('[data-testid="plan-limit-status"] [data-badge]')?.getAttribute('data-badge')).toBe('near-limit');
     expect(text(el.querySelector('[data-testid="plan-limit-source"]'))).toBe('Official');
     expect(text(el.querySelector('[data-testid="plan-limit-updated"]'))).toBe('Updated 3m ago');
     const details = el.querySelector<HTMLButtonElement>('[data-testid="plan-limit-details"]');
@@ -263,10 +287,20 @@ describe('PlanLimitCardComponent', () => {
           spendNote: null,
         }),
       });
-      const table = el.querySelector('[data-testid="plan-limit-spend"]');
-      expect(Array.from(table?.querySelectorAll('tbody th[scope="row"]') ?? []).map(text)).toEqual(['Today', '7 days', '30 days']);
-      expect(Array.from(table?.querySelectorAll('thead th') ?? []).map(text)).toEqual(['Period', 'Cost', 'Input', 'Output', 'Cache read', 'Cache write']);
-      expect(Array.from(table?.querySelector('[data-period="today"]')?.children ?? []).map(text)).toEqual(['Today', '$1.23', '12K', '3.4K', '250K', '8.1K']);
+      // §1.3: the 6-column table is one row per period now. Same figures,
+      // each spelled with its word instead of a column header.
+      const spend = el.querySelector('[data-testid="plan-limit-spend"]');
+      expect(spend?.querySelector('table')).toBeNull();
+      expect(spend?.getAttribute('aria-label')).toContain('API-key spend by period');
+      expect(Array.from(spend?.querySelectorAll('dt') ?? []).map(text)).toEqual(['Today', '7 days', '30 days']);
+      const today = spend?.querySelector('[data-period="today"]');
+      expect(text(today)).toContain('$1.23');
+      for (const figure of ['12K', '3.4K', '250K', '8.1K']) {
+        expect(text(today)).toContain(figure);
+      }
+      for (const word of ['In', 'Out', 'Cache read', 'Cache write']) {
+        expect(text(today)).toContain(word);
+      }
       expect(text(el.querySelector('[data-testid="plan-limit-usage-only"]'))).toContain('API key · pay-as-you-go');
       expect(el.querySelector('[data-testid="plan-limit-spend-note"]')).toBeNull();
       expect(el.querySelector('[role="meter"]')).toBeNull();
@@ -308,13 +342,23 @@ describe('PlanLimitCardComponent', () => {
     });
   });
 
-  it('dense: no footer, no Details button, info tooltip trigger and account chip', () => {
+  // §8, D13: dense has the same four zones. Its footer carries the source and
+  // the observation age; the Details popover is replaced by an info tooltip.
+  it('dense: a real footer with source and age, info tooltip instead of Details, account chip', () => {
     const el = render(PlanLimitCardComponent, { vm: cardVm(), density: 'dense' });
-    expect(el.querySelector('footer')).toBeNull();
+    const footer = el.querySelector('footer');
+    expect(footer).not.toBeNull();
+    expect(text(footer?.querySelector('[data-testid="plan-limit-source"]'))).toBe('Official');
+    expect(text(footer?.querySelector('[data-testid="plan-limit-updated"]'))).toBe('Updated 3m ago');
     expect(el.querySelector('[data-testid="plan-limit-details"]')).toBeNull();
-    expect(el.querySelector('[data-testid="plan-limit-info"]')?.getAttribute('tabindex')).toBe('0');
+    const info = footer?.querySelector('[data-testid="plan-limit-info"]');
+    expect(info?.getAttribute('tabindex')).toBe('0');
+    // The tooltip leads with the headline reading, which dense has no room to repeat.
+    expect(info?.getAttribute('aria-label')).toContain('used');
     expect(text(el)).toContain('#a6b0');
     expect(el.querySelector('[data-badge="selected"]')).toBeNull();
+    // The worst-state badge is in Zone 2 in dense too, not the header.
+    expect(el.querySelector('[data-testid="plan-limit-primary"] [data-testid="plan-limit-status"]')).not.toBeNull();
   });
 
   it('emits the action', () => {

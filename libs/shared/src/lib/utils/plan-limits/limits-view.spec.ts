@@ -9,9 +9,11 @@ import {
 } from './limits-format';
 import {
   buildLimitPools,
+  buildLimitPrimary,
   limitRowId,
   limitsHeadline,
   newestObservedAt,
+  pickPrimaryRow,
   scopedLimitRowId,
   type BuildLimitPoolsInput,
 } from './limits-view';
@@ -205,25 +207,46 @@ describe('buildLimitPools — amounts', () => {
   const amountRow = (amount: number, limit: number, unit: string) =>
     pools([win({ key: 'monthly', kind: 'monthly', label: 'Monthly', used: { kind: 'amount', amount, limit, unit } })])[0].rows[0];
 
+  // §6.2: the value column shows the percent so it can stay a fixed 3rem;
+  // the amount moves to `amountText` and opens line 3 of the row.
   it('formats counts with separators', () => {
     const row = amountRow(1200, 5000, 'req');
-    expect(row.valueText).toBe('1,200 / 5,000 req');
+    expect(row.valueText).toBe('24%');
+    expect(row.amountText).toBe('1,200 / 5,000 req');
     expect(row.remainingText).toBe('3,800 req left');
     expect(row.percent).toBe(24);
   });
 
   it('formats currency', () => {
-    expect(amountRow(12.4, 50, 'USD').valueText).toBe('$12.40 / $50');
+    const row = amountRow(12.4, 50, 'USD');
+    expect(row.valueText).toBe('25%');
+    expect(row.amountText).toBe('$12.40 / $50');
+  });
+
+  it('keeps naming the amount in the spoken sentences', () => {
+    const row = amountRow(12.4, 50, 'USD');
+    expect(row.ariaValueText).toBe('$12.40 / $50 used, $37.60 left');
+    expect(row.ariaLabel).toContain('Monthly: $12.40 / $50 used, $37.60 left');
   });
 
   it('guards a non-positive limit', () => {
     const row = amountRow(5, 0, 'req');
     expect(row.percent).toBeNull();
-    expect(row.valueText).toBe('5 / 0 req');
+    expect(row.valueText).toBe('No reading');
+    expect(row.amountText).toBe('5 / 0 req');
+    expect(row.ariaValueText).toBe('No reading');
   });
 
   it('clamps over 100', () => {
     expect(amountRow(600, 500, 'req').percent).toBe(100);
+  });
+
+  it('leaves amountText null for a percent window and an empty row', () => {
+    const percentRow = pools([win({ key: 'five_hour', kind: 'five_hour' })])[0].rows[0];
+    expect(percentRow.amountText).toBeNull();
+    const missing = pools([], { providerId: 'antigravity' })[0].rows[0];
+    expect(missing.state).toBe('placeholder');
+    expect(missing.amountText).toBeNull();
   });
 });
 
@@ -501,5 +524,211 @@ describe('review fixes — rows', () => {
     expect(newestObservedAt([win({ key: 'weekly', kind: 'weekly', observedAt: 0 })])).toBeNull();
     expect(formatResetRelative(NOW + HOUR, Number.NaN)).toBeNull();
     expect(computePace({ usedPercent: 10, now: Number.POSITIVE_INFINITY, resetsAt: NOW + HOUR, durationMins: 300 })).toBeNull();
+  });
+});
+
+// design-spec §2.2: Zone 2 repeats the worst readable row, it never sums,
+// averages or invents a figure.
+describe('pickPrimaryRow / buildLimitPrimary', () => {
+  const pct = (
+    kind: 'five_hour' | 'weekly',
+    percent: number,
+    extra: Partial<PlanLimitWindow> = {},
+  ): PlanLimitWindow =>
+    win({ key: kind, kind, used: { kind: 'percent', percent }, ...extra });
+
+  // An Antigravity pool window the engine can confirm: without `lastResetAt`
+  // an unofficial reading classifies as `not-confirmed` and is never picked.
+  const agyPrimaryWindow = (
+    group: string,
+    kind: 'five_hour' | 'weekly',
+    percent: number,
+  ): PlanLimitWindow => ({
+    ...agyWindow(group, kind, percent),
+    lastResetAt: NOW - HOUR,
+  });
+
+  const NO_READING = {
+    value: '—',
+    caption: 'No reading',
+    muted: true,
+    title: 'No reading',
+    ariaText: 'No reading',
+  };
+
+  it('repeats the highest readable percent and names its row', () => {
+    const result = pools([pct('five_hour', 62), pct('weekly', 41)]);
+    expect(pickPrimaryRow(result)?.label).toBe('5 hours');
+    expect(buildLimitPrimary(result)).toEqual({
+      value: '62%',
+      caption: 'used · 5 hours',
+      muted: false,
+      title: 'used · 5 hours',
+      ariaText: '62% used, 5 hours',
+    });
+  });
+
+  it('returns null only when the card has no window row at all', () => {
+    expect(pickPrimaryRow([])).toBeNull();
+    expect(buildLimitPrimary([])).toBeNull();
+    const empty = pools([]);
+    expect(empty.flatMap((pool) => pool.rows)).toEqual([]);
+    expect(buildLimitPrimary(empty)).toBeNull();
+  });
+
+  describe('excluded states', () => {
+    const cases: readonly (readonly [string, Partial<PlanLimitWindow>])[] = [
+      ['disabled', { disabled: true }],
+      ['usage-unknown', { used: undefined }],
+      ['reset-usage-unknown', { resetsAt: NOW - MIN, observedAt: NOW - 5 * MIN }],
+      [
+        'not-confirmed',
+        { usedSource: 'provider-unofficial', resetSource: 'provider-unofficial' },
+      ],
+    ];
+
+    it.each(cases)('never picks a %s row', (state, overrides) => {
+      const result = pools([pct('five_hour', 95, overrides)]);
+      expect(result[0].rows[0].state).toBe(state);
+      expect(pickPrimaryRow(result)).toBeNull();
+      expect(buildLimitPrimary(result)).toEqual(NO_READING);
+    });
+
+    it.each(cases)('prefers a readable row over a %s one', (state, overrides) => {
+      const result = pools([pct('five_hour', 95, overrides), pct('weekly', 12)]);
+      expect(result[0].rows[0].state).toBe(state);
+      expect(pickPrimaryRow(result)?.label).toBe('Weekly');
+      expect(buildLimitPrimary(result)?.value).toBe('12%');
+    });
+
+    it('never picks a placeholder row of a missing pool', () => {
+      const result = pools([], { providerId: 'antigravity' });
+      expect(result.flatMap((pool) => pool.rows.map((row) => row.state))).toEqual([
+        'placeholder',
+        'placeholder',
+        'placeholder',
+        'placeholder',
+      ]);
+      expect(pickPrimaryRow(result)).toBeNull();
+      // The zone stays, with the state instead of a figure.
+      expect(buildLimitPrimary(result)).toEqual(NO_READING);
+    });
+  });
+
+  // An estimated reading is the only state the engine leaves at 100% without
+  // calling it a reached limit, so it is what an equal-percent tie needs.
+  it('breaks an equal percent by state: at limit first', () => {
+    const tied = pools([
+      pct('five_hour', 100, { usedSource: 'estimated' }),
+      pct('weekly', 60, {
+        exhaustion: { observedAt: NOW - MIN, source: 'stream-event', resetsAt: NOW + HOUR },
+      }),
+    ]);
+    expect(tied[0].rows.map((row) => [row.state, row.percent])).toEqual([
+      ['estimate-only', 100],
+      ['limit-reached', 100],
+    ]);
+    const picked = pickPrimaryRow(tied);
+    expect(picked?.label).toBe('Weekly');
+    expect(picked?.state).toBe('limit-reached');
+    // The number repeats that row's own value column, it is not recomputed.
+    expect(buildLimitPrimary(tied)?.value).toBe('60%');
+  });
+
+  it('breaks an equal percent by state: near limit before the rest', () => {
+    const tied = pools([
+      pct('five_hour', 95, { usedSource: 'estimated' }),
+      pct('weekly', 95),
+    ]);
+    expect(tied[0].rows.map((row) => row.state)).toEqual([
+      'estimate-only',
+      'near-limit',
+    ]);
+    expect(pickPrimaryRow(tied)?.label).toBe('Weekly');
+  });
+
+  it('breaks a remaining tie by pool order, then row order', () => {
+    const sameRow = pools([pct('five_hour', 70), pct('weekly', 70)]);
+    expect(pickPrimaryRow(sameRow)?.label).toBe('5 hours');
+
+    const twoPools = pools(
+      [
+        agyPrimaryWindow('Gemini Models', 'weekly', 70),
+        agyPrimaryWindow('Claude and GPT models', 'weekly', 70),
+      ],
+      { providerId: 'antigravity' },
+    );
+    expect(twoPools.map((pool) => pool.heading)).toEqual([
+      'Gemini Models',
+      'Claude and GPT models',
+    ]);
+    expect(buildLimitPrimary(twoPools)?.caption).toBe('used · Weekly · Gemini');
+  });
+
+  it('adds the pool name only when the card shows more than one pool', () => {
+    const single = pools([pct('five_hour', 62)]);
+    expect(buildLimitPrimary(single)?.caption).toBe('used · 5 hours');
+
+    const twoPools = pools(
+      [
+        agyPrimaryWindow('Gemini Models', 'five_hour', 32),
+        agyPrimaryWindow('Claude and GPT models', 'five_hour', 88),
+      ],
+      { providerId: 'antigravity' },
+    );
+    expect(buildLimitPrimary(twoPools)).toEqual({
+      value: '88%',
+      caption: 'used · 5 hours · Claude and GPT',
+      muted: false,
+      title: 'used · 5 hours · Claude and GPT',
+      ariaText: '88% used, 5 hours, Claude and GPT',
+    });
+  });
+
+  it('shows the derived percent of an amount window, not its amount', () => {
+    const result = pools([
+      win({
+        key: 'monthly',
+        kind: 'monthly',
+        label: 'Monthly',
+        used: { kind: 'amount', amount: 12.4, limit: 50, unit: 'USD' },
+      }),
+    ]);
+    expect(result[0].rows[0].amountText).toBe('$12.40 / $50');
+    expect(buildLimitPrimary(result)).toEqual({
+      value: '25%',
+      caption: 'used · Monthly',
+      muted: false,
+      title: 'used · Monthly',
+      ariaText: '25% used, Monthly',
+    });
+  });
+
+  it('mutes an aged reading without changing its figure', () => {
+    const result = pools([pct('five_hour', 40, { observedAt: NOW - 20 * MIN })]);
+    expect(result[0].rows[0].state).toBe('aged');
+    const primary = buildLimitPrimary(result);
+    expect(primary?.value).toBe('40%');
+    expect(primary?.muted).toBe(true);
+  });
+
+  it('names the state when a reached limit has no reading', () => {
+    const result = pools([
+      pct('five_hour', 0, {
+        used: undefined,
+        exhaustion: { observedAt: NOW - MIN, source: 'stream-event', resetsAt: NOW + HOUR },
+      }),
+    ]);
+    const row = result[0].rows[0];
+    expect(row.state).toBe('limit-reached');
+    expect(row.percent).toBe(100);
+    expect(row.valueText).toBe('No reading');
+    expect(buildLimitPrimary(result)).toEqual({
+      value: '—',
+      caption: 'At limit · 5 hours',
+      muted: true,
+      title: 'At limit · 5 hours',
+      ariaText: 'At limit, 5 hours',
+    });
   });
 });

@@ -1,0 +1,129 @@
+/**
+ * Zone 2 of a plan-limit card: the primary metric (design-spec
+ * TASK_2026_2460_0bf2 §2.2). Pure, no clock read and no Angular, like its
+ * sibling modules; it is re-exported through `limits-view.ts`, so every
+ * consumer keeps one import path.
+ */
+import type { LimitPoolVm, LimitRowVm, LimitRowState } from './limits-view';
+
+/**
+ * Zone 2 of a plan-limit card (§2.2): one large number, the caption naming
+ * the row it repeats, and the sentence a screen reader hears for the pair.
+ * Limit cards build it with `buildLimitPrimary`; a usage-only card's host
+ * adapter builds it from the cost or request figure it already computed.
+ */
+export interface PlanLimitPrimaryVm {
+  /** "62%", "$0.0123", or `—` when there is no reading. */
+  readonly value: string;
+  /** "used · 5 hours · Claude and GPT"; truncates, `title` holds it in full. */
+  readonly caption: string;
+  /** Aged or absent reading: the number is `text-base-content-muted`. */
+  readonly muted: boolean;
+  /** Tooltip of the caption: the same text, untruncated. */
+  readonly title: string;
+  /** "62% used, 5 hours" — the caption's separators spoken as pauses. */
+  readonly ariaText: string;
+}
+
+/** No reading to show (§2.2 case table); U+2014. */
+const PRIMARY_NO_VALUE = '—';
+const NO_READING_TEXT = 'No reading';
+
+/** A row in one of these states has nothing a percent can be read from (§2.2). */
+const PRIMARY_EXCLUDED_STATES: ReadonlySet<LimitRowState> = new Set<LimitRowState>([
+  'placeholder',
+  'disabled',
+  'usage-unknown',
+  'reset-usage-unknown',
+  'not-confirmed',
+]);
+
+/** Tie-break among equal percents: the engine state, not a second threshold. */
+const PRIMARY_STATE_RANK: Readonly<Partial<Record<LimitRowState, number>>> = {
+  'limit-reached': 2,
+  'near-limit': 1,
+};
+
+/**
+ * The worst readable row of a card (§2.2): highest `percent`, ties broken by
+ * state (`limit-reached`, then `near-limit`, then the rest) and then by pool
+ * order and row order. `null` when no row carries a readable percent.
+ */
+export function pickPrimaryRow(pools: readonly LimitPoolVm[]): LimitRowVm | null {
+  let best: LimitRowVm | null = null;
+  let bestPercent = -1;
+  let bestRank = -1;
+  for (const pool of pools) {
+    for (const row of pool.rows) {
+      const percent = row.percent;
+      if (percent === null || PRIMARY_EXCLUDED_STATES.has(row.state)) continue;
+      const rank = PRIMARY_STATE_RANK[row.state] ?? 0;
+      if (percent > bestPercent || (percent === bestPercent && rank > bestRank)) {
+        best = row;
+        bestPercent = percent;
+        bestRank = rank;
+      }
+    }
+  }
+  return best;
+}
+
+/** The pool a row belongs to, or `null` when the row is not in these pools. */
+function poolOfRow(
+  pools: readonly LimitPoolVm[],
+  row: LimitRowVm,
+): LimitPoolVm | null {
+  return pools.find((pool) => pool.rows.includes(row)) ?? null;
+}
+
+function primaryOf(
+  value: string,
+  parts: readonly string[],
+  muted: boolean,
+): PlanLimitPrimaryVm {
+  const caption = parts.join(' · ');
+  const spoken = parts.join(', ');
+  return {
+    value,
+    caption,
+    muted,
+    title: caption,
+    // The placeholder glyph is a visual stand-in; it is not spoken.
+    ariaText: value === PRIMARY_NO_VALUE ? spoken : `${value} ${spoken}`,
+  };
+}
+
+/**
+ * The primary metric of a limit card (§2.2), pure and clock-free. `null` when
+ * the card has no window row at all: that is a usage-only card, whose host
+ * adapter supplies the metric. A card whose rows exist but carry no readable
+ * percent keeps the zone with `—` / "No reading".
+ */
+export function buildLimitPrimary(
+  pools: readonly LimitPoolVm[],
+): PlanLimitPrimaryVm | null {
+  if (!pools.some((pool) => pool.rows.length > 0)) return null;
+
+  const row = pickPrimaryRow(pools);
+  if (row === null) return primaryOf(PRIMARY_NO_VALUE, [NO_READING_TEXT], true);
+
+  // A reached limit whose usage cannot be read: the state is the only figure.
+  if (row.valueText === NO_READING_TEXT) {
+    return primaryOf(
+      PRIMARY_NO_VALUE,
+      row.state === 'limit-reached'
+        ? ['At limit', row.label]
+        : [NO_READING_TEXT],
+      true,
+    );
+  }
+
+  // The pool name disambiguates the row only when the card shows more pools.
+  const pool = pools.length > 1 ? poolOfRow(pools, row) : null;
+  const poolName = pool?.shortLabel ?? pool?.heading ?? null;
+  return primaryOf(
+    row.valueText,
+    poolName === null ? ['used', row.label] : ['used', row.label, poolName],
+    row.dimmed,
+  );
+}

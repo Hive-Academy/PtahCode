@@ -583,11 +583,11 @@ describe('LaneUsageTileComponent', () => {
       const row = by(root, 'lane-row-grid');
 
       expect(visible(by(root, 'lane-name'))).toBe('Claude');
-      expect(by(root, 'lane-name')?.className).toContain('text-[11.5px]');
+      expect(by(root, 'lane-name')?.className).toContain('text-xs');
       expect(visible(by(root, 'lane-tokens'))).toBe('≥2.6k');
       expect(visible(by(root, 'lane-cost'))).toBe('≥$0.02');
       expect(visible(by(root, 'lane-run-chip'))).toBe('Completed');
-      expect(by(root, 'lane-tokens')?.className).toContain('text-[10.5px]');
+      expect(by(root, 'lane-tokens')?.className).toContain('text-xs');
       expect(row?.querySelectorAll('lucide-angular[aria-hidden="true"]')).toHaveLength(2);
       // The chevron keeps its own right slot; the status word truncates before it.
       expect(face(root).className).toContain('!pr-8');
@@ -671,9 +671,9 @@ describe('LaneUsageTileComponent', () => {
       const table = by(root, 'lane-run-table');
       const note = by(root, 'lane-footnote');
 
-      expect(panel?.className).toContain('text-[10.5px]');
+      expect(panel?.className).toContain('text-xs');
       expect(by(root, 'lane-summary')).toBeNull();
-      expect(table?.className).toContain('text-[10.5px]');
+      expect(table?.className).toContain('text-xs');
       // Sized to its content, so the status and Started columns sit together.
       expect(table?.className).toContain('!w-auto');
       expect(Array.from(table?.querySelectorAll('th') ?? []).map((th) => srOnly(th) || visible(th))).toEqual([
@@ -714,7 +714,7 @@ describe('LaneUsageTileComponent', () => {
       expect(toggle.getAttribute('aria-expanded')).toBe('true');
       expect(toggle.getAttribute('aria-controls')).toBe(detail?.id);
       expect(visible(detail)).toBe(footnote);
-      expect(detail?.className).toContain('text-[10.5px]');
+      expect(detail?.className).toContain('text-xs');
       expect(detail?.className).toContain('text-base-content-muted');
 
       toggle.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
