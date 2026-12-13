@@ -38,6 +38,19 @@ beforeEach(async () => {
 afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
+it('refuses expired sessions read-only and records expiry on default WS verification', async () => {
+  const { token, record } = await store.createDevice(input);
+  now += TOKENS.idleLifetimeMs;
+  const mark = jest.spyOn(store, 'markExpired');
+  expect(store.verify(token, { ...ctx, markExpired: false })).toEqual({
+    ok: false,
+    reason: 'expired',
+  });
+  expect(mark).not.toHaveBeenCalled();
+  expect(store.verify(token, ctx)).toEqual({ ok: false, reason: 'expired' });
+  expect(mark).toHaveBeenCalledWith(record.deviceId);
+  await mark.mock.results[0].value;
+});
 it('saves only metadata in owner-only storage, in queue order', async () => {
   const creation = store.createDevice(input);
   const bump = store.bumpEpoch('origin-changed');

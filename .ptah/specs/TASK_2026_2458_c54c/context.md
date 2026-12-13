@@ -47,6 +47,25 @@ completion.
 | P3 multi-client fan-out + resync | - | - | backlog |
 | P4 settings page + docs | - | - | backlog |
 
+### P1 progress (coordinator log)
+
+Gates: Gate 1 APPROVED (requirements rev 3), Gate 1.7 APPROVED (design rev 3), Gate 2
+APPROVED (plan rev 4 with coordinator overrides R4-1..R4-4). See `decisions.md` D14-D23.
+
+| Wave | Batches | State | Commits |
+| --- | --- | --- | --- |
+| docs | planning set | done | 0bb1302738 |
+| W1 | B1 contracts + scaffold | done | 5d285210f2 |
+| W2 | B2 host core, B4 permission seam, B9 renderer UI | done | 9a8f7bcfa1, 095b41e4cd, cbc60a8c2a |
+| W3 | B3 Tailscale client, B8 browser assets | done | 343756edb4, 637b31abac |
+| W4 | B5 host transport | running (codex) | - |
+| W5 | B6 service + index barrel (H-1) | backlog | - |
+| W6 | B7 Electron wiring (also fixes D28 rpc-surface spec, cases 10-11 of R-P1-21) | backlog | - |
+| W7 | B10 review, security review, S0/E1 + exit checklist (user, Tailscale host), PR | backlog | - |
+
+Open items: D25 (S0/E1 needs the user on a Tailscale host before merge), D28 (interim
+rpc-surface failure), D24 (commit identity passed per command).
+
 ## CLI Lanes
 
 Gate 0.1: no stored preference found (`ptah_memory_search`, 2026-12-12). Default `enabled`.

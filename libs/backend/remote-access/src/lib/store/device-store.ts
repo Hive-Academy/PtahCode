@@ -123,7 +123,11 @@ export class DeviceStore {
   }
   verify(
     token: string,
-    ctx: { authorityClass: OriginKind; listenerInstanceId: string },
+    ctx: {
+      authorityClass: OriginKind;
+      listenerInstanceId: string;
+      markExpired?: boolean;
+    },
   ): TokenVerdict {
     const parsed = parseDeviceToken(token);
     const invalid = { ok: false, reason: 'invalid' } as const;
@@ -151,7 +155,7 @@ export class DeviceStore {
     )
       return revoked;
     if (record.expiredAt !== null || deadline(record) <= this.clock.now()) {
-      if (record.expiredAt === null)
+      if (record.expiredAt === null && ctx.markExpired !== false)
         void this.markExpired(record.deviceId).catch(() => undefined);
       return { ok: false, reason: 'expired' };
     }
