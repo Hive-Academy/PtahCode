@@ -253,6 +253,32 @@ describe('buildLimitPools — one-line rows', () => {
     expect(row.detail).not.toMatch(/(^|· )\$12\.40 \/ \$50/);
   });
 
+  // A measured window can report utilization and no reset instant at all.
+  // The status column stays empty there, so the reason has to reach the
+  // detail, as the row line stated it before the window moved onto one line.
+  it('names an unknown reset in the detail of a measured row', () => {
+    const row = pools([win({ key: 'weekly', kind: 'weekly', resetsAt: undefined })])[0].rows[0];
+    expect(row.resetSpan).toBeNull();
+    expect(row.resetRelative).toBeNull();
+    expect(row.detail).toContain('Reset time unknown');
+  });
+
+  it('leaves the unknown reset out of a row with no reading', () => {
+    const row = pools([
+      win({ key: 'weekly', kind: 'weekly', resetsAt: undefined, used: undefined }),
+    ])[0].rows[0];
+    expect(row.detail).toContain('No reading');
+    expect(row.detail).not.toContain('Reset time unknown');
+  });
+
+  it('leaves the unknown reset out of a row whose reset passed', () => {
+    const row = pools([
+      win({ key: 'weekly', kind: 'weekly', resetsAt: NOW - MIN, observedAt: NOW - 5 * MIN }),
+    ])[0].rows[0];
+    expect(row.detail).toContain('Reset passed');
+    expect(row.detail).not.toContain('Reset time unknown');
+  });
+
   it('folds the windows with no bar into one line and names them', () => {
     const pool = pools([
       win({ key: 'five_hour', kind: 'five_hour', used: { kind: 'percent', percent: 62 } }),

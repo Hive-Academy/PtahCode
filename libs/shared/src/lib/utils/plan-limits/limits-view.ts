@@ -504,6 +504,11 @@ function buildRow(
     pace?.text,
     pace?.projectedLimitText,
     resetRelative,
+    // A measured window can report utilization and no reset instant at all;
+    // Claude sends `resets_at: null` after an idle spell. The status column
+    // stays empty by design, so the detail names the reason, as the row line
+    // did before the window moved onto one line.
+    resetRelative === null && !resetPassed && !unknownUsage ? 'Reset time unknown' : null,
     // The exact instant, not the short "Today 18:00" the row used to print:
     // the detail is where a reader goes for the precise date and time.
     resetTitle,
