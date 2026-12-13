@@ -22,12 +22,17 @@ this task builds on.
    reusing the chat attachment pipeline. Chips, removable, sent with the next turn. "New session"
    stays on the start page.
 
-## Investigation (item 2) — corrected
+## Investigation (item 2) — corrected twice, parent-reviewed
 
 The user's confirmed screenshot came from an older running build, about 130 commits behind
-`origin/main`, which did not yet include PR #1780. On this branch (current `main`, with #1780
-merged), the bug does not reproduce. Verified by reading and testing the real code paths, not by
-hypothesis:
+`origin/main`, which did not yet include PR #1780. That build listed every session with no
+origin filter at all, so the screenshot (5 non-Command-Center sessions, some of them normal chat
+sessions) is **not evidence of any rekey race** — a rekey of one root row cannot produce several
+unrelated chat sessions in the list. The parent's review flagged this exact overreach in my first
+corrected report; the claim below is the exact one, not the first draft.
+
+On this branch (current `main`, with #1780 merged), the bug does not reproduce. Verified by
+reading and testing the real code paths, not by hypothesis:
 
 - Write guard: `SessionOrganizationStore.upsertOrganization`/`applyPatch` throws
   `SessionOriginRequiresRootError` and writes nothing when a `command-center` stamp targets a row
@@ -70,26 +75,77 @@ hypothesis:
   (`session-coordinator.ts` `openStart`, `current = markedTabs.find(...)`). A `ptah_session_start`
   child tab is never marked, so it correctly produces no match.
 
-**Conclusion: item 2 is already fixed by #1780 on `main`.** No code change needed. No new
-regression test added either: every scenario the user's example named (a `ptah_session_start`
-child session with `parentSessionId` or `startedBy: 'agent'`, stamping, and list visibility) is
-already covered by the existing tests cited above, at both the write and the read side and in
-every display consumer. Reverted the speculative frontend guard (`isSafeToStamp` in
-`CommandCenterSessionCoordinator.backfill`) and the backend migration
-(`0096_command_center_origin_repair`) written during the first investigation pass, since neither
-fixes a real defect.
+**Conclusion: item 2 is already fixed by #1780 on `main`.** No code change needed to fix a real
+defect; every scenario the user's example named (a `ptah_session_start` child session with
+`parentSessionId` or `startedBy: 'agent'`, stamping, and list visibility) is already covered by
+the existing tests cited above, at both the write and the read side and in every display
+consumer. Reverted the speculative frontend guard (`isSafeToStamp` in
+`CommandCenterSessionCoordinator.backfill`) written during the first investigation pass, since it
+targets an attack surface that cannot be reached.
+
+### Rekey-race reachability — checked, not assumed
+
+The parent asked for proof the race is reachable before calling it a root cause: find a real
+emitter that pairs a Command Center root's old id with a CHILD session's id through
+`SessionIdResolvedCallbackRegistry`/`rekeySession`, including whether a child start can reuse the
+parent's provisional id. Traced end to end:
+
+- `SessionOrganizationCaptureService.onSessionIdResolved` (the only production caller of
+  `SessionOrganizationStore`'s `rekeySession`) calls
+  `this.service.rekeySession(payload.previousSessionId, payload.realSessionId)`.
+- `payload.previousSessionId` comes from `SdkAgentAdapter.readReboundSource(tabId, realSessionId)`
+  (`sdk-agent-adapter.ts:2110-2123`), which reads `this.sessionLifecycle.find(tabId)?.realSessionId`
+  — strictly the **same `tabId`'s own prior** bound session id. `previousSessionId` and
+  `realSessionId` can only ever be two ids in the history of one logical tab; the pairing
+  mechanism has no path to cross two different tabs.
+- A `ptah_session_start` child always gets its own `tabId`:
+  `SessionSpawnerService.provisionAndStart`
+  (`session-spawner.service.ts:727`): `childTabId = reuse?.childSessionId ?? SessionId.create()`.
+  `reuse` only recovers the SAME child reconnecting after a disconnect; it is never the parent
+  Command Center session's id. A fresh `SessionId.create()` cannot collide with an existing tab's
+  id in practice.
+- Conclusion: **no live production path pairs a Command Center root's id with an unrelated
+  child's id.** The rekey race is not a reachable bug on this branch.
+- Separately checked whether `rekeySession`'s raw SQL (`moveOrganization`, `rewriteParent`,
+  `rewriteForkOf`) could itself manufacture the invariant violation even without a cross-tab
+  pairing: it cannot today (the no-conflict move carries a row's own lineage fields unchanged;
+  the conflict merge's `preserveCommandCenterOrigin` already re-checks the destination's lineage
+  before touching origin; `rewriteParent`/`rewriteForkOf` only rewrite *other* rows' parent/fork
+  pointers, not the moved row's own origin).
+
+### Hardening added (latent defensive, not a bug fix)
+
+Per the parent's guidance, since no reachable path was found, added a small, explicit backstop
+rather than describing this as a fix for an observed bug:
+
+- `SessionOrganizationStore`: a new `enforceOriginInvariant` SQL statement runs at the end of
+  `rekeyInWorkspace` (both the conflict and no-conflict branches) and clears `origin` back to
+  `'chat'` on the destination row if it ever ends up `'command-center'` while it has a parent or
+  `startedBy: 'agent'` — independent of whatever future change might touch the SQL above it.
+  `applyPatch`'s own write guard was re-checked for the same gap (a single patch that sets
+  `origin` and `parentSessionId`/`startedBy` together) and found already correct: it resolves the
+  *effective* lineage (patch value, falling back to the existing row) before deciding whether to
+  reject the write, so a simultaneous patch is already rejected today. No change was needed there.
+- Regression test: `session-organization.store.spec.ts`'s `'clears a command-center origin a
+  rekey would otherwise leave on an ineligible row'` seeds the impossible combination directly
+  (bypassing `upsertOrganization`'s guard, since the guard never produces it) to prove the
+  backstop actually fires.
+- Migration `0096_command_center_origin_repair`: a one-time data repair restored for any row a
+  prior build (or a future bug) left with a stale `command-center` origin and a parent or
+  `startedBy: 'agent'`.
 
 ## Decisions
 
 | # | Decision | Evidence |
 |---|---|---|
 | D1 | Type FEATURE, depth Partial (known requirements, crosses backend+frontend, one cross-side review before implementation) | orchestration depth table |
-| D2 (superseded) | ~~Item 2 fix is defense-in-depth: frontend stamp guard + backend repair migration~~ — reverted; no fix needed, see corrected investigation | corrected investigation above |
+| D2 (superseded twice) | ~~Item 2 fix is defense-in-depth: frontend stamp guard + backend repair migration~~ — then ~~no fix at all~~ (the parent flagged this as overreach too: still needed to prove reachability, not just cite existing filters) — final: no reachable rekey-race path found; kept a small backend hardening (store invariant + repair migration) described as latent defensive, not a bug fix; reverted only the frontend stamp guard | corrected investigation + reachability trace above |
 | D3 | Do not touch `rekeySession`'s no-conflict preserve-across-resume behavior — it is intentional and tested | `session-organization.store.spec.ts:301-307` |
 | D4 | Item 4: reuse `ComposerAttachMenuComponent` (+ `AttachmentTrayComponent` chips-only, `ComposerAttachmentsService`) verbatim from `libs/frontend/chat`, already built for exactly this "lift into another composer" case | `composer-attach-menu.component.ts` docstring |
 | D5 | Thread attachments into `CommandCenterSessionCoordinator.send()` via a provider callback, mirroring the existing `statusContextProvider` pattern (`session-coordinator.ts:64-74`), since `ComposerAttachmentsService` is component-scoped but `send()` lives on a root singleton reached by both the typed and voice paths | `session-coordinator.ts` `setStatusContextProvider` |
 | D6 | Item 3: add a "Close session" control near `CommandSessionControlsComponent`, same inline-confirm pattern as Stop work, calling `coordinator.openStart()` only when confirmed (or directly when idle) | `command-session-controls.component.ts` |
 | D7 | Item 2 verdict reached by reading and running the real tests (write-guard rejection, self-correction, read-filter, chip/canvas-rail guards, `attachSession`'s gating), per the user's correction, instead of a speculative fix | this file, investigation section |
+| D8 | Traced the rekey-race pairing mechanism to `tabId`-scoped lifecycle lookup and per-child fresh ids before calling it reachable or not; found no live path — reported as latent hardening, not a root cause, per the parent's explicit review | `sdk-agent-adapter.ts:2110-2123`, `session-spawner.service.ts:727` |
 
 ## Plan
 
