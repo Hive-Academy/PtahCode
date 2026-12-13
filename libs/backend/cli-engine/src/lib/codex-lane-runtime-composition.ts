@@ -1,5 +1,11 @@
-import { AUTH_PROVIDERS_TOKENS, type CodexHomeAuthService } from '@ptah-extension/auth-providers';
-import { isCodexConnectionId, type CodexConnectionId } from '@ptah-extension/shared';
+import {
+  AUTH_PROVIDERS_TOKENS,
+  type CodexHomeAuthService,
+} from '@ptah-extension/auth-providers';
+import {
+  isCodexConnectionId,
+  type CodexConnectionId,
+} from '@ptah-extension/shared';
 import { randomUUID } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -155,9 +161,11 @@ export function registerCliCodexLaneFactory(
   };
   const billingAuth = {
     admit: (accountHome: string, providerId: CodexConnectionId) =>
-      container.resolve<CodexHomeAuthService>(
-        AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_AUTH,
-      ).admit(accountHome, providerId),
+      container
+        .resolve<CodexHomeAuthService>(
+          AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_AUTH,
+        )
+        .admit(accountHome, providerId),
   };
   async function confirmedConnection(
     accountHome: string,
@@ -165,9 +173,11 @@ export function registerCliCodexLaneFactory(
     selection?: CodexSelection,
   ): Promise<CodexConnectionId> {
     try {
-      const current = selection ?? await selectionSnapshot().selectForOpen();
+      const current = selection ?? (await selectionSnapshot().selectForOpen());
       const result = await runtime.probeAccount?.(
-        binaryPath ?? current.selected.path, accountHome, current,
+        binaryPath ?? current.selected.path,
+        accountHome,
+        current,
       );
       if (result?.status === 'signed-in') {
         if (result.account?.type === 'chatgpt') return 'openai-codex';
@@ -197,7 +207,9 @@ export function registerCliCodexLaneFactory(
       return {
         lane: {
           codexSandboxMode: codexLaneSandboxMode(
-            container.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER),
+            container.resolve<IWorkspaceProvider>(
+              PLATFORM_TOKENS.WORKSPACE_PROVIDER,
+            ),
           ),
           permissionLevel: 'ask',
           identity: {
@@ -234,17 +246,28 @@ export function registerCliCodexLaneFactory(
   let accountProbe: CodexAccountProbe | undefined;
   const runtime: CodexLaneRuntimeProvider = {
     probeAccount: async (binaryPath, accountHome, selection) => {
-      const executable = selection?.selected ?? (await selectionSnapshot().selectForOpen()).selected;
+      const executable =
+        selection?.selected ??
+        (await selectionSnapshot().selectForOpen()).selected;
       if (executable.path !== binaryPath)
-        throw new Error('Codex executable does not match the selected executable');
+        throw new Error(
+          'Codex executable does not match the selected executable',
+        );
       accountProbe ??= CodexAccountProbe.forHost({
         spawner: container.resolve<CodexRuntimeRegistrationPorts['spawner']>(
           SDK_TOKENS.SDK_PROCESS_SPAWNER,
         ),
-        executable: async () => (await selectionSnapshot().selectForOpen()).selected,
+        executable: async () =>
+          (await selectionSnapshot().selectForOpen()).selected,
         profileForHome: buildCodexAccountProbeProfile,
       });
-      return accountProbe.probe(canonical(accountHome), { executable, refresh: true });
+      // Same preflight as Electron: the lane adapter refuses an exhausted
+      // ChatGPT plan from the quota this probe reads.
+      return accountProbe.probe(canonical(accountHome), {
+        executable,
+        refresh: true,
+        includeQuota: true,
+      });
     },
     open: async (
       profile,
@@ -264,12 +287,18 @@ export function registerCliCodexLaneFactory(
       const profile = buildCodexExecutionProfile({
         session: {
           codexSandboxMode: codexLaneSandboxMode(
-            container.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER),
+            container.resolve<IWorkspaceProvider>(
+              PLATFORM_TOKENS.WORKSPACE_PROVIDER,
+            ),
           ),
           contextId: randomUUID(),
           consumer: 'lane',
           normalizedHome: accountHome,
-          providerId: await confirmedConnection(accountHome, binaryPath, selection),
+          providerId: await confirmedConnection(
+            accountHome,
+            binaryPath,
+            selection,
+          ),
           workspaceId: cwd,
           cwd,
           model: undefined,
@@ -337,10 +366,14 @@ export function registerCliCodexLaneFactory(
     // RuntimeContext reads the live child's account before calling this hook
     // for thread open, turns, steering and compaction. admit re-probes the home.
     const admitChatDispatch = async (accountHome: string, connection: string) =>
-      accountHome === normalizedHome && connection === providerId &&
-      isCodexConnectionId(connection) && billingAuth.admit(accountHome, connection);
+      accountHome === normalizedHome &&
+      connection === providerId &&
+      isCodexConnectionId(connection) &&
+      billingAuth.admit(accountHome, connection);
     // degradation-audit: reported - Lane admission rejects with a fixed account error to keep home paths private.
-    if (!await admitChatDispatch(normalizedHome, providerId).catch(() => false))
+    if (
+      !(await admitChatDispatch(normalizedHome, providerId).catch(() => false))
+    )
       throw new Error('Codex lane account unavailable.');
     const guardedProfile = Object.freeze({ ...profile, admitChatDispatch });
     const boundSnapshot: CodexSelectionSnapshotPort = {
@@ -377,7 +410,9 @@ export function registerCliCodexLaneFactory(
         }
       })());
     try {
-      const workspace = container.resolve<IWorkspaceProvider>(PLATFORM_TOKENS.WORKSPACE_PROVIDER);
+      const workspace = container.resolve<IWorkspaceProvider>(
+        PLATFORM_TOKENS.WORKSPACE_PROVIDER,
+      );
       const ports: CodexRuntimeRegistrationPorts = {
         selectionSnapshot: boundSnapshot,
         store: getStore(),
@@ -404,7 +439,8 @@ export function registerCliCodexLaneFactory(
         },
         usage: null,
         childBudget: {
-          readSetting: (key, fallback) => workspace.getConfiguration('ptah', key, fallback),
+          readSetting: (key, fallback) =>
+            workspace.getConfiguration('ptah', key, fallback),
         },
       };
       registerCodexRuntime(scope, ports);
