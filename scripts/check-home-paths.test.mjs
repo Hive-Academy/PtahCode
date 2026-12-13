@@ -83,6 +83,13 @@ test('Windows drive paths stay case-insensitive', () => {
   assert.equal(hits[0].segment, NAME);
 });
 
+test('a Git Bash mounted drive path stays case-insensitive', () => {
+  const lowerMount = `/c/users/${NAME}/proj`;
+  const hits = findHomePathHits(lowerMount);
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].segment, NAME);
+});
+
 test('reports the line number', () => {
   const hits = findHomePathHits(`one\ntwo ${WIN}${NAME}${BS}x\nthree`);
   assert.deepEqual(hits, [{ line: 2, segment: NAME }]);

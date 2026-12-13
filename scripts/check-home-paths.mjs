@@ -23,16 +23,20 @@ const SEGMENT = `([^${BS}${BS}/${BS}s"'\`,;|)${BS}]}]+)`;
 // What may precede a rooted path such as `/home/...`.
 const START = `(?:^|[${BS}s"'\`(=:,${BS}[{])`;
 
-/** Each pattern captures the user segment in group 1. Windows treats a path
- * without case, so its patterns use the `i` flag. macOS always capitalizes
- * `Users` and Linux always lower-cases `home`, so those two patterns match
- * the exact case only. Otherwise lowercase text such as a `/users/:id` REST
- * route would read as a macOS home path. */
+/** Each pattern captures the user segment in group 1. A pattern for a path
+ * that a Windows volume resolves without case (a drive path, or a Git Bash
+ * mounted drive such as `/c/Users/name`) uses the `i` flag. The bare macOS
+ * `/Users/<name>` path always capitalizes `Users`, and Linux `/home/<name>`
+ * always lower-cases `home`, so those two patterns match the exact case
+ * only. Otherwise lowercase text such as a `/users/:id` REST route would
+ * read as a macOS home path. */
 const PATTERNS = [
   // Drive path: <drive>:\Users\name, <drive>:/Users/name, JSON-escaped forms
   new RegExp(`[A-Za-z]:${SEP}Users${SEP}${SEGMENT}`, 'gi'),
-  // macOS /Users/name and Git Bash /c/Users/name (exact case: always `Users`)
-  new RegExp(`(?:${START}|${START}/[A-Za-z])/Users/${SEGMENT}`, 'g'),
+  // macOS /Users/name (exact case: always `Users`)
+  new RegExp(`${START}/Users/${SEGMENT}`, 'g'),
+  // Git Bash mounted drive: /c/Users/name (a Windows path: case-insensitive)
+  new RegExp(`${START}/[A-Za-z]/Users/${SEGMENT}`, 'gi'),
   // Linux /home/name (exact case: always `home`)
   new RegExp(`${START}/home/${SEGMENT}`, 'g'),
   // Claude project folder names: <drive>--Users-name
