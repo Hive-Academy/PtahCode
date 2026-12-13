@@ -133,12 +133,14 @@ for (const theme of THEMES) {
     await dock.locator('[data-testid="draft-composer"] textarea').fill('Ship the release notes');
     await dock.getByTestId('draft-send').click();
     await dock.getByTestId('dock-close-session').click();
-    await expect(dock.getByText('Close this Command Center session?')).toBeVisible();
-    await capture(dock, shotPath('close-confirm', theme));
+    // The confirmation panel is a CDK overlay, portaled outside the dock's own DOM subtree, so
+    // this capture is the whole page: an element-scoped shot of `dock` would crop the panel out.
+    await expect(page.getByText('Close this Command Center session?')).toBeVisible();
+    await page.screenshot({ path: shotPath('close-confirm', theme), animations: 'disabled' });
 
     // (c) confirm the close: the voice loop stops, the session detaches,
     // and the start page shows again with the recorded recent session.
-    await dock.getByTestId('close-session-confirm').click();
+    await page.getByTestId('close-session-confirm').click();
     const start = page.locator('ptah-command-center-start');
     await expect(start).toBeVisible();
     await expect(start).toContainText('Plan the release');

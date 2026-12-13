@@ -25,7 +25,7 @@ let nextCloseId = 0;
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'contents' },
   styles: `
-    .close-confirm { border-radius: var(--glass-radius-inner, 0.875rem); min-width: 260px; }
+    .close-confirm { border-radius: var(--glass-radius-inner, 0.875rem); }
   `,
   template: `
     <ptah-native-popover [isOpen]="confirming()" placement="bottom-end" [hasBackdrop]="true"
@@ -35,7 +35,7 @@ let nextCloseId = 0;
         (click)="onClick()">
         <lucide-angular [img]="LogOut" class="h-4 w-4" aria-hidden="true" />
       </button>
-      <div content data-glass-surface="overlay" data-composer-overlay class="close-confirm p-3">
+      <div content data-glass-surface="overlay" data-composer-overlay class="close-confirm w-72 p-3">
         <span class="sr-only" [id]="detailId">{{ detail }}</span>
         <ptah-inline-confirm tone="danger"
           message="Close this Command Center session?" [detail]="detail"
