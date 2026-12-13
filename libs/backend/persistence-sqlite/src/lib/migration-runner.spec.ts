@@ -91,6 +91,25 @@ describe('SqliteMigrationRunner', () => {
     }
   });
 
+  it('does not require the skill-pipeline archive when 57 is already applied and only a later migration is pending', async () => {
+    const archive = jest.spyOn(skillPipelineArchive, 'archiveSkillPipeline')
+      .mockImplementation(() => { throw new Error('archive root unwritable'); });
+    try {
+      const db = new FakeSqliteDatabase();
+      db.insertMigrationRow(57, 0);
+      const runner = new SqliteMigrationRunner(db, createMockLogger());
+      const result = await runner.applyAll([
+        { version: 57, name: '0057', sql: 'CREATE TABLE t57 (id INTEGER);' },
+        { version: 96, name: '0096', sql: 'CREATE TABLE t96 (id INTEGER);' },
+      ]);
+      expect(archive).not.toHaveBeenCalled();
+      expect(result.appliedVersions).toEqual([96]);
+      expect(db.tables.has('t96')).toBe(true);
+    } finally {
+      archive.mockRestore();
+    }
+  });
+
   it('applies all migrations on a fresh DB', async () => {
     const db = new FakeSqliteDatabase();
     const runner = new SqliteMigrationRunner(db, createMockLogger());
