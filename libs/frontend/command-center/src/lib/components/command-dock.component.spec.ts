@@ -39,7 +39,7 @@ describe('CommandDockComponent', () => {
     const events: string[] = [];
     const dock = fixture.componentInstance;
     for (const name of ['start', 'finish', 'pauseListening', 'openVoiceSettings', 'goToRequest', 'retrySend',
-      'requestStatus', 'newSession', 'cancelDraft', 'submitDraft', 'stopWork', 'pttStart', 'pttEnd'] as const)
+      'requestStatus', 'closeSession', 'cancelDraft', 'submitDraft', 'stopWork', 'pttStart', 'pttEnd'] as const)
       dock[name].subscribe(() => events.push(name));
     dock.modeChange.subscribe((mode) => events.push(`mode:${mode}`));
     fixture.detectChanges();
@@ -100,14 +100,30 @@ describe('CommandDockComponent', () => {
     expect(events).toEqual(['start']);
   });
 
-  it('corner buttons ask for status and start a new session, with shortcuts in the tooltip', () => {
+  it('the status corner button asks for status, with its shortcut in the tooltip', () => {
     const events = render();
     const status = q<HTMLButtonElement>('[data-testid="dock-status-request"]') as HTMLButtonElement;
     expect(status.getAttribute('aria-keyshortcuts')).toBe(STATUS_SHORTCUT.aria);
     expect(status.getAttribute('aria-label')).toContain(STATUS_SHORTCUT.label);
     status.click();
-    q<HTMLButtonElement>('[data-testid="dock-new-session"]')?.click();
-    expect(events).toEqual(['requestStatus', 'newSession']);
+    expect(events).toEqual(['requestStatus']);
+  });
+
+  it('opens the attach menu from the corner, in place of a new-session button', () => {
+    render();
+    expect(q('[data-testid="dock-new-session"]')).toBeNull();
+    const attach = q<HTMLButtonElement>('[data-testid="chat-attach-btn"]') as HTMLButtonElement;
+    expect(attach.getAttribute('aria-label')).toBe('Attach files or add context');
+    attach.click();
+    fixture.detectChanges();
+    // The popover attaches its panel to the CDK overlay container, outside this fixture.
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+  });
+
+  it('Close session is always available and closes at once while idle', () => {
+    const events = render();
+    q<HTMLButtonElement>('[data-testid="dock-close-session"]')?.click();
+    expect(events).toEqual(['closeSession']);
   });
 
   it('shows the mic mode as a pressed toggle group and reports a change', () => {

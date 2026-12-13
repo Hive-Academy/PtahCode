@@ -12,12 +12,19 @@ import {
   commandCenterPersonaFor,
 } from '@ptah-extension/chat-state';
 import { AppStateManager, ClaudeRpcService } from '@ptah-extension/core';
+import type { SendMessageOptions } from '@ptah-extension/chat-types';
 import { SessionId, type ChatSessionSummary } from '@ptah-extension/shared';
 import { CommandCenterStore } from './command-center.store';
 import { buildStatusContext } from './status-context';
 
 const BACKFILL_CONCURRENCY = 4;
 const BACKFILL_WAIT_MS = 5_000;
+
+/** What the page's attachment tray hands the coordinator for one send. */
+export interface CommandCenterAttachmentsSnapshot {
+  readonly options: Pick<SendMessageOptions, 'files' | 'images'>;
+  readonly removeSent: () => void;
+}
 
 // The canvas owns live tile state. Keep its successful adoption replies
 // across page instances so returning to Command Center does not requeue them.
@@ -63,6 +70,9 @@ export class CommandCenterSessionCoordinator {
   public readonly recordedSessionId = signal<string | null>(null);
   private statusContextProvider: (() => string | null) | null = () =>
     buildStatusContext(this.store.nodes());
+  /** Set by the page from its own attachment tray; read once per send. */
+  private attachmentsProvider: (() => CommandCenterAttachmentsSnapshot) | null =
+    null;
 
   public constructor() {
     this.destroyRef.onDestroy(() => this.releaseVoice());
@@ -72,6 +82,13 @@ export class CommandCenterSessionCoordinator {
     provider: (() => string | null) | null,
   ): void {
     this.statusContextProvider = provider;
+  }
+
+  /** The page's attachment tray, consulted by `send` on every real turn. */
+  public setAttachmentsProvider(
+    provider: (() => CommandCenterAttachmentsSnapshot) | null,
+  ): void {
+    this.attachmentsProvider = provider;
   }
 
   /** Enter the page without selecting a session. */
@@ -189,9 +206,25 @@ export class CommandCenterSessionCoordinator {
       await Promise.allSettled(
         roots
           .slice(i, i + BACKFILL_CONCURRENCY)
+          .filter((id) => this.isSafeToStamp(id, workspace))
           .map(async (id) => this.originStamp.stampAndWait(workspace, id)),
       );
     }
+  }
+
+  /**
+   * An id already open in a tab this page does not own as a Command Center
+   * tab belongs to someone else's conversation (a child session, or a plain
+   * chat tab that merely reused a stale recorded or manifest id). Stamping
+   * it would mark that session as a Command Center root.
+   */
+  private isSafeToStamp(id: string, workspace: string): boolean {
+    const owner = this.tabs.findTabBySessionId(id);
+    return (
+      !owner ||
+      (owner.commandCenterOrigin?.workspaceId === workspace &&
+        commandCenterPersonaFor(owner) !== undefined)
+    );
   }
 
   private isListRequestCurrent(request: number, workspace: string): boolean {
@@ -459,9 +492,14 @@ export class CommandCenterSessionCoordinator {
 
   /**
    * Send the human-readable request. A status context travels privately on
-   * this send's system prompt, never in the message text.
+   * this send's system prompt, never in the message text. The page's pending
+   * attachments ride along unless `attach` is false (the silent status ping).
    */
-  public async send(content: string, statusContext?: string): Promise<boolean> {
+  public async send(
+    content: string,
+    statusContext?: string,
+    options?: { readonly attach?: boolean },
+  ): Promise<boolean> {
     if (
       this.store.markedTabId() &&
       this.store.workspace() !== this.tabs.activeWorkspacePath
@@ -489,17 +527,21 @@ export class CommandCenterSessionCoordinator {
     const bindingIsCurrent = () =>
       this.store.markedTabId() === tabId &&
       this.store.workspace() === workspace;
+    const attachments =
+      options?.attach !== false ? this.attachmentsProvider?.() : undefined;
     try {
       const result = await this.sender.send(content, {
         tabId,
         ownerToken: this.ownerToken,
         ...(statusContext ? { commandCenterStatusContext: statusContext } : {}),
+        ...attachments?.options,
       });
       if (!result.success) {
         if (bindingIsCurrent())
           this.fail('Could not send the Command Center message.');
         return false;
       }
+      attachments?.removeSent();
       if (!bindingIsCurrent()) return true;
       const sessionId =
         this.tabs.findTabByIdAcrossWorkspaces(tabId)?.tab.claudeSessionId ??
@@ -516,7 +558,9 @@ export class CommandCenterSessionCoordinator {
   }
 
   public sendStatusTurn(content: string): Promise<boolean> {
-    return this.send(content, this.statusContextProvider?.() ?? undefined);
+    return this.send(content, this.statusContextProvider?.() ?? undefined, {
+      attach: false,
+    });
   }
 
   public sendLaunchTurn(content: string): Promise<boolean> {

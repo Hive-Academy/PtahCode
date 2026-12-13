@@ -159,6 +159,19 @@ describe('CommandCenterSessionCoordinator', () => {
     );
   });
 
+  it('never stamps a recorded or manifest id that is open in a tab this page does not own as a Command Center tab', async () => {
+    records.readLastSession.mockReturnValue({ sdkSessionId: 'child-session' });
+    records.readRunManifestRootIds.mockReturnValue(['manifest-only']);
+    tabs.findTabBySessionId.mockImplementation((id: string) =>
+      id === 'child-session' ? other : null,
+    );
+    await coordinator.openStart();
+    const stamped = stampAndWait.mock.calls.map(([, id]) => id);
+    expect(stamped).not.toContain('child-session');
+    expect(stamped).toContain(sdkId);
+    expect(stamped).toContain('manifest-only');
+  });
+
   it('waits five seconds total, finishes later batches after a late rejection and re-reads the list', async () => {
     jest.useFakeTimers();
     try {
