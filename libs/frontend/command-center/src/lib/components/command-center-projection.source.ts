@@ -54,8 +54,7 @@ function tabProvider(tab: TabState | undefined): string | undefined {
   );
 }
 
-// eslint-disable-next-line @angular-eslint/use-injectable-provided-in -- page-scoped provider
-@Injectable()
+@Injectable({ providedIn: 'root' })
 export class CommandCenterProjectionSource {
   private readonly tabs = inject(TabManagerService);
   private readonly chat = inject(ChatStore);

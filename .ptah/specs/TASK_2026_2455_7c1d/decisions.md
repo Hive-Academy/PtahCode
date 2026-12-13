@@ -1,0 +1,12 @@
+# Decisions (coordinator)
+
+| # | Decision | Evidence | Reversible |
+| --- | --- | --- | --- |
+| C1 | Plan D1-D8 stand as written. Line references checked against this worktree: same base cbebb27f31, no drift. | git log, spot-check of controller/page/loop lines | yes |
+| C2 | Q1 option (a): indicator Mute = existing output mute. Stop = the single end-voice and release-mic action. | user product decision in the task brief | yes (handler in registerControls) |
+| C3 | SUPERSEDED by C7. (Was: Q2 option (a), narration page-only.) | plan default | yes |
+| C4 | A1 confirmed: exit() -> releaseDevice() -> coordinator.stopVoiceLocally() (command-voice-loop.ts:571, when a capture exists). A2 to be confirmed by lane 1. | code read | yes |
+| C5 | Lanes: implementation = codex (family codex, weekly 21%). kimi AT LIMIT (monthly), antigravity Claude/GPT AT LIMIT, grok excluded by the user. Reviewer = claude family (differs from codex). | ptah_agent_list | yes |
+| C6 | Lane 2 starts after lane 1 finishes Batch A (marker file batch-a.done). | plan lane split | yes |
+| C7 | CHANGES C3, plan Q2 and D7. Status narration of delegated work CONTINUES off the Command Center page (user decision: voice works on every view; narration is part of voice). The projection owner moves to the root service: `projection` computed, `store.setProjection` + `voice.onProjection(rootId)` effect, `CommandCenterProjectionSource` (becomes providedIn root), the coarse wall clock, and the status-context provider. The projection computes only while `pageOpen() \|\| active()` (otherwise it returns the empty projection and the effect skips), so there is no extra wall-clock work when voice is off and the page is closed, and no double compute on the page (controller delegates to `service.projection`). Added file: `CC/components/command-center-projection.source.ts` (+ spec if it exists), owned by Lane 1 (no overlap with Lane 2). | user instruction in the session; plan D1 cost note (projection ticks on the wall clock) mitigated by the gate | yes |
+| C8 | File-conflict rule from the parent: `command-center-projection.source.ts` is also in the write set of sibling task cc-canvas (root node updatedAt, model/work-*.ts status mapping). Edit it minimally (providedIn root + the move only), no reformat/rename/reorder, no edits to model/work-*.ts. Before the PR: `git fetch origin`, rebase on origin/main, keep both changes on conflict, rerun the related command-center tests. If the cc-canvas PR is still open when ours is ready, tell the parent. | parent instruction | yes |

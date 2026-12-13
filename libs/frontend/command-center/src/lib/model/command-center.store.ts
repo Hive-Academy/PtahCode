@@ -131,9 +131,8 @@ export interface CommandCaption {
 /** How the caption leaves: `fade` after a linger, `cut` on barge-in or stop. */
 export type CommandCaptionExit = 'fade' | 'cut';
 
-/** Page-scoped store provided by CommandCenterPageComponent; the scene renderer owns mutable frame state. */
-// eslint-disable-next-line @angular-eslint/use-injectable-provided-in -- page-scoped, provided by the Command Center page component; see the class note.
-@Injectable()
+/** Session and voice state shared across Command Center visits. */
+@Injectable({ providedIn: 'root' })
 export class CommandCenterStore {
   private readonly _markedTabId = signal<string | null>(null);
   public readonly markedTabId = this._markedTabId.asReadonly();
@@ -163,6 +162,13 @@ export class CommandCenterStore {
 
   private readonly _sendError = signal<DraftSendError>(null);
   public readonly sendError = this._sendError.asReadonly();
+
+  /** The device can remain open while a draft waits for transcription. */
+  private readonly _captureOpen = signal(false);
+  public readonly captureOpen = this._captureOpen.asReadonly();
+
+  private readonly _voiceActive = signal(false);
+  public readonly voiceActive = this._voiceActive.asReadonly();
 
   /** Ptah's voice is muted. The mic is released through the mic state, not here. */
   public readonly muted = computed(() => this._voiceOutputState() === 'muted');
@@ -260,6 +266,14 @@ export class CommandCenterStore {
       state === 'hands-free-listening'
     )
       this._voiceError.set(null);
+  }
+
+  public setCaptureOpen(open: boolean): void {
+    this._captureOpen.set(open);
+  }
+
+  public setVoiceActive(active: boolean): void {
+    this._voiceActive.set(active);
   }
 
   public setVoiceOutputState(state: CommandVoiceOutputState): void {
