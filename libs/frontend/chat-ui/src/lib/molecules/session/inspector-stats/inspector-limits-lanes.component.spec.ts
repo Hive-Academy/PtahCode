@@ -194,11 +194,14 @@ describe('Plan Limits provider states', () => {
     expect(root.querySelector('ptah-meter')).toBeNull();
   });
 
-  it('keeps the generic no-source wording for an owned Grok without a reason and untracked for an unowned lane', () => {
-    const root = render({ owner: grok, status: 'no-usage-source',
+  it('keeps the generic no-source wording for a Grok CLI store without an open session and untracked for an unowned lane', () => {
+    const root = render({
+      owner: { providerId: 'grok', key: 'grok#cli-store:eeeeeeeeeeeeeeee', identityKind: 'cli-store', label: 'Grok' },
+      status: 'no-usage-source', unavailableReason: 'no-open-session',
       windowSetEstablished: false, ownerEvidence: [], windows: [] }, null);
     const [session, lane] = root.querySelectorAll('ptah-provider-lane-limit-tile');
     expect(session.textContent).toContain('No usage source');
+    expect(session.textContent).not.toMatch(/No open session|[0-9]+%/i);
     expect(lane.textContent).toContain('Usage not tracked');
     expect(lane.textContent).not.toContain('No usage source');
     expect(root.querySelector('ptah-meter')).toBeNull();

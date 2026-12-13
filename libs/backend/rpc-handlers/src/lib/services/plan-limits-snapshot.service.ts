@@ -9,7 +9,8 @@
  * entry is either:
  * - `read` — read through `PlanUsageService.getOwnerSnapshot(target)`, every
  *   owner in parallel, each under its provider's `limitLookupDeadlineMs`
- *   (3 s, or 12 s for Codex and Antigravity cold starts). A read that misses
+ *   (3 s, or 12 s for stored Claude accounts and Codex and Antigravity cold
+ *   starts). A read that misses
  *   it is cancelled and the owner is still
  *   listed, as `service-unavailable` with the ledger's evidence;
  * - `known` — the snapshot is already complete and is passed through
@@ -347,8 +348,12 @@ export class PlanLimitsSnapshotService {
     onFallback?: () => void,
   ): Promise<PlanLimitOwnerSnapshot> {
     const controller = withDeadline ? new AbortController() : undefined;
+    // A stored Claude account can start a nine-second idle usage probe.
+    const allowanceMs = target.providerId === 'anthropic' && target.claudeUsageDir
+      ? SLOW_LIMIT_LOOKUP_DEADLINE_MS
+      : limitLookupDeadlineMs(target.providerId);
     const remainingMs = controller
-      ? Math.min(limitLookupDeadlineMs(target.providerId), (deadlineAt ?? this.now()) - this.now())
+      ? Math.min(allowanceMs, (deadlineAt ?? this.now()) - this.now())
       : 0;
     if (controller && remainingMs <= 0) {
       this.logger.debug('[PlanLimitsSnapshot] owner read ended without a snapshot', {
@@ -356,7 +361,7 @@ export class PlanLimitsSnapshotService {
         reason: 'timeout',
       });
       onFallback?.();
-      return this.unreadSnapshot(target.ownerRef);
+      return this.unreadSnapshot(target.ownerRef, 'usage-budget-exhausted');
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -367,8 +372,8 @@ export class PlanLimitsSnapshotService {
       if (!controller) return await read;
       const timeout = new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => {
-          controller.abort();
           reject(new Error('Plan limit owner read deadline'));
+          controller.abort();
         }, remainingMs);
         timer.unref?.();
       });
@@ -386,18 +391,22 @@ export class PlanLimitsSnapshotService {
         },
       );
       onFallback?.();
-      return this.unreadSnapshot(target.ownerRef);
+      return this.unreadSnapshot(target.ownerRef, controller?.signal.aborted ? 'cli-timeout' : undefined);
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
   }
 
   /** The owner as `service-unavailable`, with whatever the ledger holds. */
-  private unreadSnapshot(owner: QuotaOwnerRef): PlanLimitOwnerSnapshot {
+  private unreadSnapshot(
+    owner: QuotaOwnerRef,
+    statusReason?: 'cli-timeout' | 'usage-budget-exhausted',
+  ): PlanLimitOwnerSnapshot {
     const evidence = this.ledger.snapshotFor(owner.key);
     return {
       owner,
       status: 'service-unavailable',
+      ...(statusReason && { statusReason }),
       windowSetEstablished: false,
       windows: evidence?.windows ?? [],
       ownerEvidence: evidence?.ownerEvidence ?? [],

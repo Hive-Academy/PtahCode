@@ -839,6 +839,7 @@ describe('ProviderRpcHandlers', () => {
         {
           owner: CODEX_OWNER,
           status: 'service-unavailable',
+          statusReason: 'cli-timeout',
           windowSetEstablished: false,
           windows: [FIVE_HOUR_WINDOW],
           ownerEvidence: [],
@@ -846,6 +847,7 @@ describe('ProviderRpcHandlers', () => {
         {
           owner: OLLAMA_OWNER,
           status: 'service-unavailable',
+          statusReason: 'cli-timeout',
           windowSetEstablished: false,
           windows: [],
           ownerEvidence: [],

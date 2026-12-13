@@ -1276,7 +1276,8 @@ describe('inspector provider states', () => {
     const lane = run({ quotaOwner: grok, cli: 'grok', cliLabel: 'Grok' });
     const session = buildStatsLimitViewModel(input({ sessionOwnerKey: grok.key, owners: [signedOut], laneRuns: [lane] }));
     expect(session.planTiles[0].value).toBe(reason);
-    expect(session.providerLimits[0]).toMatchObject({ message: reason, windows: [] });
+    expect(session.providerLimits[0].message).toBe(reason);
+    expect(session.providerLimits[0].windows).toEqual([]);
     const other = buildStatsLimitViewModel(input({ owners: [snapshot(CLAUDE_A), signedOut], laneRuns: [lane] }));
     expect(other.inspectorRuns[0].notes).toContain(reason);
   });
@@ -1295,5 +1296,110 @@ describe('inspector provider states', () => {
     expect(vm.planTiles.find(tile => tile.kind === 'window')).toMatchObject({
       tone: 'neutral', window: { state: state === 'stale' ? 'aged' : 'reset-usage-unknown' },
     });
+  });
+});
+
+describe('inspector owner supplement', () => {
+  const cloud = owner('ollama-cloud', 'credential', 'dddddddddddddddd', 'Ollama Cloud');
+  const grok = owner('grok', 'cli-store', 'eeeeeeeeeeeeeeee', 'Grok');
+  const noSource = snapshot(grok, {
+    status: 'no-usage-source', unavailableReason: 'no-open-session', windows: [], windowSetEstablished: false,
+  });
+
+  function model(extra: PlanLimitOwnerSnapshot, laneRuns: StatsLimitLaneRun[] = []) {
+    return buildStatsLimitViewModel(input({ owners: [snapshot(CLAUDE_A), extra], laneRuns }));
+  }
+
+  it('shows Ollama Cloud without a lane', () => {
+    const vm = model(snapshot(cloud));
+    expect(vm.providerLimits).toHaveLength(1);
+    expect(vm.providerLimits[0].card?.providerId).toBe('ollama-cloud');
+    expect(vm.providerLimits[0].windows).toHaveLength(2);
+    expect(vm.lanesCount).toBe(0);
+    expect(vm.subtotal).toBeUndefined();
+  });
+
+  it('explains a missing Ollama Cloud API key', () => {
+    const vm = model(snapshot(cloud, {
+      status: 'unsupported-config', unknownReason: 'missing-api-key', windows: [],
+    }));
+    expect(vm.providerLimits[0]?.card?.notice).toMatch(/missing API key/i);
+  });
+
+  it('skips owners represented by runs or the session', () => {
+    const entry = snapshot(cloud);
+    expect(model(entry, [run({ quotaOwner: cloud })]).providerLimits).toHaveLength(1);
+    for (const current of [entry, noSource]) {
+      const vm = buildStatsLimitViewModel(input({ owners: [current], sessionOwnerKey: current.owner.key }));
+      expect(vm.providerLimits).toEqual([]);
+    }
+  });
+
+  it('explains Grok without quota or invented usage', () => {
+    const rows = model(noSource).providerLimits;
+    expect(rows).toHaveLength(1);
+    expect(rows[0].windows).toEqual([]);
+    expect(rows[0].card?.pools).toEqual([]);
+    expect(rows[0].card?.usageOnly?.reason).toContain('does not report plan limits');
+    expect(rows[0].card?.usageOnly?.summary).toBe('Usage only');
+    expect(JSON.stringify(rows)).not.toContain('%');
+  });
+
+  it('shows the Grok API-key reason on the card, provider row and session tile', () => {
+    const credential = owner('grok', 'credential', 'aaaaaaaaaaaaaaaa', 'Grok');
+    const entry = snapshot(credential, {
+      status: 'no-usage-source', statusReason: 'api-key-no-subscription-quota',
+      unavailableReason: 'no-open-session', windows: [], windowSetEstablished: false,
+    });
+    const reason = 'No subscription quota for API-key login; local usage only';
+    const row = model(entry).providerLimits[0];
+    expect(row.message).toBe(reason);
+    expect(row.card?.notice).toBe(reason);
+    const session = buildStatsLimitViewModel(input({ sessionOwnerKey: credential.key, owners: [entry] }));
+    expect(session.planTiles[0]).toMatchObject({ value: reason, unavailableReason: reason });
+    expect(session.sessionProviderCard?.notice).toBe(reason);
+  });
+
+  it('explains a Grok CLI store with or without a matching lane and never shows a percentage', () => {
+    const lane = run({ quotaOwner: grok, cli: 'grok', cliLabel: 'Grok' });
+    for (const runs of [[], [lane]]) {
+      const rows = model(noSource, runs).providerLimits;
+      expect(rows).toHaveLength(1);
+      expect(rows[0].message).toContain('Grok does not report plan limits');
+      expect(rows[0].card?.usageOnly?.reason).toBe(rows[0].message);
+      expect(JSON.stringify(rows)).not.toMatch(/No open session|%/i);
+    }
+    const session = buildStatsLimitViewModel(input({ sessionOwnerKey: grok.key, owners: [noSource] }));
+    expect(session.planTiles[0].value).toBe('No usage source');
+    expect(session.planTiles[0].detailLines[0]).toContain('does not report plan usage');
+  });
+
+  it('uses Grok local totals once with or without a matching run', () => {
+    const entry = snapshot(grok, {
+      ...noSource,
+      localUsage: {
+        kind: 'local-usage', source: 'local-cli', label: 'Local', observedAt: NOW,
+        tokens: 720, estimatedCostUsd: 0.42,
+      },
+    });
+    for (const runs of [[], [run({ quotaOwner: grok, cliLabel: 'Grok' })]]) {
+      const rows = model(entry, runs).providerLimits;
+      expect(rows).toHaveLength(1);
+      expect(rows[0].card?.usageOnly?.summary).toBe('Usage only · $0.42 · 720 tok');
+    }
+  });
+
+  it('deduplicates repeated keys while keeping distinct Cloud credentials', () => {
+    const second = owner('ollama-cloud', 'credential', '123456789abcdddd', 'Ollama Cloud');
+    const vm = buildStatsLimitViewModel(input({
+      owners: [snapshot(CLAUDE_A), snapshot(cloud), snapshot(cloud), snapshot(second)],
+    }));
+    expect(vm.providerLimits.map(row => row.id)).toEqual([
+      `provider:owner:${cloud.key}`, `provider:owner:${second.key}`,
+    ]);
+  });
+
+  it('excludes unrelated ledger owners', () => {
+    expect(model(snapshot(CODEX)).providerLimits).toEqual([]);
   });
 });

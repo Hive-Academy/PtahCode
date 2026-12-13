@@ -1,3 +1,4 @@
+import { NO_OPEN_SESSION_LABEL, PLAN_LIMIT_REASON_LABELS } from '@ptah-extension/shared';
 import type { PlanLimitOwnerSnapshot, PlanLimitWindow } from '@ptah-extension/shared';
 import { providerLimitCardVm, sharedActivePoolKey } from './provider-limit-card-vm';
 
@@ -128,5 +129,38 @@ describe('providerLimitCardVm (design-spec §5.5, test 26)', () => {
     expect(sharedActivePoolKey('antigravity', [
       { modelScope: 'antigravity/gemini' }, { modelScope: 'antigravity/claude-gpt' },
     ])).toBeNull();
+  });
+});
+
+describe('usage-only reason priority', () => {
+  const grok = {
+    ...snapshot('grok', [], 'no-usage-source'),
+    unavailableReason: 'no-open-session' as const,
+  };
+
+  it('keeps the Grok no-source explanation beside a live hit', () => {
+    const vm = card(null, grok, {
+      title: 'Grok',
+      evidence: [{ source: 'stream-event', observedAt: NOW - MIN, resetsAt: NOW + MIN }],
+    });
+    expect(vm.notice).toContain('Limit hit');
+    expect(vm.notice).not.toContain(NO_OPEN_SESSION_LABEL);
+    expect(vm.usageOnly?.reason).toBe('Grok does not report plan limits. Showing usage from this machine.');
+  });
+
+  it('explains an unavailable account even without local usage', () => {
+    const vm = card(null, { ...grok, status: 'service-unavailable' });
+    expect(vm.notice).toBe(NO_OPEN_SESSION_LABEL);
+  });
+
+  it('prefers the credential reason over no session', () => {
+    const vm = card(null, {
+      ...grok,
+      owner: { ...grok.owner, identityKind: 'credential', key: 'grok#credential:aaaaaaaaaaaaaaaa' },
+      statusReason: 'api-key-no-subscription-quota',
+    }, { title: 'Grok' });
+    const reason = PLAN_LIMIT_REASON_LABELS['api-key-no-subscription-quota'];
+    expect(vm.notice).toBe(reason);
+    expect(vm.usageOnly?.reason).toBe(reason);
   });
 });

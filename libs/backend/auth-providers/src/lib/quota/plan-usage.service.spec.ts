@@ -253,6 +253,76 @@ describe('PlanUsageService', () => {
     }));
     expect(storedSnapshot.windows[0]?.used).toEqual({ kind: 'percent', percent: 17 });
   });
+  const storedB: PlanOwnerTarget = {
+    providerId: 'anthropic',
+    ownerRef: quotaOwnerRefFromKey(accountOwnerKey('anthropic', 'b@x\0')),
+    claudeUsageDir: { kind: 'stored-profile-usage', profileId: 'fixture', canonicalConfigDir: '/fixture/stored' },
+  };
+
+  it('keeps no-open-session and exposes a retryable idle probe cooldown', async () => {
+    const h = harness();
+    h.readPlanUsage.mockResolvedValue(null);
+    h.cliReader.mockRejectedValueOnce(new Error('offline'));
+    for (const refresh of [false, true]) {
+      await expect(h.service.getOwnerSnapshot(claudeTarget(), { refresh })).resolves.toMatchObject({
+        unavailableReason: 'no-open-session', retryAfter: T0 + 30_000,
+      });
+    }
+    expect(h.cliReader).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports each stored probe retry instant and honors it even on refresh', async () => {
+    const h = harness();
+    h.cliReader.mockResolvedValue({
+      status: 'service-unavailable', statusReason: 'cli-timeout', windowSetEstablished: false, windows: [],
+    });
+    let until = T0;
+    let attempts = 0;
+    for (const delay of [30_000, 60_000, 120_000, 240_000, 300_000, 300_000]) {
+      until += delay;
+      const failed = await h.service.getOwnerSnapshot(storedB);
+      expect(failed).toMatchObject({ statusReason: 'cli-timeout', retryAfter: until });
+      h.advance(delay - 1);
+      const memo = await h.service.getOwnerSnapshot(storedB, { refresh: true });
+      expect(memo).toMatchObject({ statusReason: 'cli-timeout', retryAfter: until });
+      expect(h.cliReader).toHaveBeenCalledTimes(++attempts);
+      h.advance(1);
+    }
+  });
+
+  it('never schedules an unverified stored account or substitutes session A', async () => {
+    const h = harness();
+    await h.service.getOwnerSnapshot(claudeTarget());
+    h.cliReader.mockResolvedValue({
+      status: 'service-unavailable', statusReason: 'account-unverified',
+      sourceInvalid: true, windowSetEstablished: false, windows: [],
+    });
+    for (const refresh of [false, true]) {
+      const result = await h.service.getOwnerSnapshot(storedB, { refresh });
+      expect(result).toMatchObject({ owner: storedB.ownerRef, statusReason: 'account-unverified', windows: [] });
+      expect(result.retryAfter).toBeUndefined();
+    }
+    expect(h.cliReader).toHaveBeenCalledTimes(1);
+  });
+
+  it('recovers stored B independently of session A after a thrown probe failure', async () => {
+    const h = harness();
+    const a = await h.service.getOwnerSnapshot(claudeTarget());
+    h.cliReader.mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce({
+      ...mapClaudePlanUsage(claudeUsage(17), T0 + 30_000, h.logger as unknown as Logger),
+      source: 'provider-cli',
+    });
+    await expect(h.service.getOwnerSnapshot(storedB)).resolves.toMatchObject({
+      owner: storedB.ownerRef, windows: [], retryAfter: T0 + 30_000,
+    });
+    h.advance(30_000);
+    const recovered = await h.service.getOwnerSnapshot(storedB);
+    expect(recovered.owner).toEqual(storedB.ownerRef);
+    expect(recovered.windows[0]?.used).toEqual({ kind: 'percent', percent: 17 });
+    expect(recovered.retryAfter).toBeUndefined();
+    expect((await h.service.getOwnerSnapshot(claudeTarget())).windows[0]?.used).toEqual(a.windows[0]?.used);
+  });
+
   it('keeps the CLI probe failure of a stored-directory target, also during the cooldown', async () => {
     const h = harness();
     const target: PlanOwnerTarget = {

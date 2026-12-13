@@ -185,18 +185,24 @@ export class PlanUsageService {
     reading: PlanUsageReading,
     consecutiveFailures: number,
     seq: number,
-  ): void {
+  ): PlanUsageReading {
     const current = this.claudeProbeCache.get(key);
-    if (current && current.seq > seq) return;
+    if (current && current.seq > seq) return reading;
     const ttl = consecutiveFailures === 0
       ? PLAN_USAGE_CACHE_TTL_MS
       : Math.min(300_000, PLAN_USAGE_CACHE_TTL_MS * 2 ** (consecutiveFailures - 1));
+    const until = this.now() + ttl;
+    const result = consecutiveFailures > 0 && isTransientFailure(reading) &&
+      reading.statusReason !== 'account-unverified' && !reading.sourceInvalid
+      ? { ...reading, retryAfter: until }
+      : reading;
     this.claudeProbeCache.delete(key);
-    this.claudeProbeCache.set(key, { reading, until: this.now() + ttl, consecutiveFailures, seq });
+    this.claudeProbeCache.set(key, { reading: result, until, consecutiveFailures, seq });
     if (this.claudeProbeCache.size > PLAN_USAGE_MAX_OWNERS) {
       const oldest = this.claudeProbeCache.keys().next().value;
       if (oldest !== undefined) this.claudeProbeCache.delete(oldest);
     }
+    return result;
   }
 
   constructor(
@@ -226,7 +232,9 @@ export class PlanUsageService {
         const key = claudeProbeSourceKey(target);
         const memo = this.claudeProbeCache.get(key);
         if (memo && this.now() < memo.until) {
-          if (memo.consecutiveFailures > 0) return target.claudeUsageDir ? memo.reading : live;
+          if (memo.consecutiveFailures > 0) {
+            return target.claudeUsageDir ? memo.reading : withProbeRetry(live, memo.reading);
+          }
           if (!request.refresh) return memo.reading;
         }
 
@@ -241,19 +249,18 @@ export class PlanUsageService {
         }
         if (request.signal?.aborted) return live;
         if (reading.status === 'available' && reading.windows.length > 0) {
-          this.rememberClaudeProbe(key, reading, 0, probeSeq);
-          return reading;
+          return this.rememberClaudeProbe(key, reading, 0, probeSeq);
         }
 
         // Re-read the current entry: a concurrent, newer probe may have written
         // since `memo` was captured, and its failure count is the right baseline.
         const latest = this.claudeProbeCache.get(key);
-        this.rememberClaudeProbe(key, reading, (latest?.consecutiveFailures ?? 0) + 1, probeSeq);
+        reading = this.rememberClaudeProbe(key, reading, (latest?.consecutiveFailures ?? 0) + 1, probeSeq);
         if (reading.sourceInvalid && this.cache.get(target.ownerRef.key)?.reading.source === 'provider-cli') {
           this.cache.delete(target.ownerRef.key);
           this.failingSince.delete(target.ownerRef.key);
         }
-        return reading.sourceInvalid || target.claudeUsageDir ? reading : live;
+        return reading.sourceInvalid || target.claudeUsageDir ? reading : withProbeRetry(live, reading);
       },
       'openai-codex': createCodexPlanUsageReader(codexUsage, now, undefined, logger),
       'ollama-cloud': createOllamaCloudPlanUsageReader(logger, now),
@@ -703,6 +710,11 @@ export class PlanUsageService {
       ...(reading.retryAfter !== undefined && { retryAfter: reading.retryAfter }),
     };
   }
+}
+
+/** Keep the live no-session result while exposing the idle probe's cooldown. */
+function withProbeRetry(live: PlanUsageReading, probe: PlanUsageReading): PlanUsageReading {
+  return probe.retryAfter === undefined ? live : { ...live, retryAfter: probe.retryAfter };
 }
 
 /**

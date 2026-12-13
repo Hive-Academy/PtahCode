@@ -92,12 +92,13 @@ function createHarness(
   apiKey: {
     laneSpend?: Pick<LaneSpendReader, 'readSpend'>;
     codexAuth?: { getBillingMode: jest.Mock };
+    decision?: { getSelection(): { kind: string } };
   } = {},
 ): Harness {
   const logger = createMockLogger();
   const owners = {
     ownerForProviderKey: jest.fn(async (id: string) =>
-      id === 'anthropic' ? CLAUDE_KEY : OLLAMA_KEY,
+      id === 'anthropic' ? CLAUDE_KEY : GLM_NO_KEY,
     ),
     ownerForPtahCli: jest.fn(async () => GLM_LANE),
     ownerForClaudeAccount: jest.fn(() => CLAUDE_UNKNOWN),
@@ -137,6 +138,7 @@ function createHarness(
     usageProfiles,
     apiKey.laneSpend as LaneSpendReader | undefined,
     apiKey.codexAuth ?? { getBillingMode: jest.fn(async () => 'subscription' as const) },
+    apiKey.decision,
   );
   return {
     service,
@@ -167,6 +169,84 @@ const THIRD_PARTY = (providerId: string): ActiveAuth => ({
 });
 
 describe('PlanLimitOwnerDiscoveryService', () => {
+  describe('configured Ollama Cloud without CLI detection', () => {
+    function cloud(key: boolean, kind?: string) {
+      const h = createHarness(CLAUDE_CLI, undefined, undefined, {
+        decision: kind ? { getSelection: () => ({ kind }) } : undefined,
+      });
+      if (key) h.owners.ownerForProviderKey.mockResolvedValue(OLLAMA_KEY);
+      h.owners.detailsFor.mockImplementation(owner =>
+        owner === GLM_NO_KEY ? { unknownReason: 'missing-api-key' } : {},
+      );
+      return {
+        ...h,
+        entries: async () => (await h.service.discoverTargets())
+          .filter(entry => providerOf(entry) === 'ollama-cloud'),
+      };
+    }
+
+    const providerRead = {
+      kind: 'read',
+      target: {
+        ownerRef: OLLAMA_KEY,
+        credentialRef: { kind: 'provider-key', providerId: 'ollama-cloud' },
+      },
+    };
+
+    it.each([undefined, 'ollama-cloud'])('reads one stored key with decision %s', async kind => {
+      await expect(cloud(true, kind).entries()).resolves.toMatchObject([providerRead]);
+    });
+
+    it('lists a keyless cloud decision without a read', async () => {
+      await expect(cloud(false, 'ollama-cloud').entries()).resolves.toMatchObject([{
+        kind: 'known',
+        snapshot: { owner: GLM_NO_KEY, status: 'unsupported-config', unknownReason: 'missing-api-key' },
+      }]);
+    });
+
+    it('returns a known keyless cloud decision from discoverSelectedProvider', async () => {
+      const h = cloud(false, 'ollama-cloud');
+      await expect(h.service.discoverSelectedProvider('ollama-cloud')).resolves.toMatchObject({
+        kind: 'owner',
+        entry: {
+          origin: 'selected-provider', kind: 'known',
+          snapshot: { owner: GLM_NO_KEY, status: 'unsupported-config', unknownReason: 'missing-api-key' },
+        },
+      });
+      expect(h.owners.ownerForProviderKey.mock.calls).toEqual([['ollama-cloud']]);
+    });
+
+    it('keeps a selected keyless cloud decision known with one owner lookup', async () => {
+      const h = cloud(false, 'ollama-cloud');
+      const entries = await h.service.discoverTargets({ selectedProviderId: 'ollama-cloud' });
+      expect(entries).toHaveLength(1);
+      expect(entries[0]).toMatchObject({
+        origin: 'selected-provider', kind: 'known',
+        snapshot: { owner: GLM_NO_KEY, status: 'unsupported-config', unknownReason: 'missing-api-key' },
+      });
+      expect(h.owners.ownerForProviderKey.mock.calls).toEqual([['ollama-cloud']]);
+    });
+
+    it.each([undefined, 'ollama'])('omits unconfigured cloud with decision %s', async kind => {
+      await expect(cloud(false, kind).entries()).resolves.toEqual([]);
+    });
+
+    it('deduplicates a shared agent key and keeps a distinct agent key', async () => {
+      const h = cloud(true);
+      h.agents.listAgents.mockResolvedValue([glmAgent('shared')]);
+      h.owners.ownerForPtahCli.mockResolvedValue(OLLAMA_KEY);
+      await expect(h.entries()).resolves.toMatchObject([providerRead]);
+      h.owners.ownerForPtahCli.mockResolvedValue(GLM_LANE);
+      await expect(h.entries()).resolves.toMatchObject([providerRead, {
+        kind: 'read',
+        target: {
+          ownerRef: GLM_LANE,
+          credentialRef: { kind: 'ollama-cloud-agent-key', ptahCliId: 'shared' },
+        },
+      }]);
+    });
+  });
+
   const storedAccount = {
     profileId: 'profile-fixture',
     canonicalConfigDir: '/fixture/usage',
@@ -718,6 +798,7 @@ describe('PlanLimitOwnerDiscoveryService', () => {
 
   it('F70: changing the selected provider changes the first owner', async () => {
     const h = createHarness(CLAUDE_CLI);
+    h.owners.ownerForProviderKey.mockResolvedValue(OLLAMA_KEY);
     h.detection.detectAll.mockResolvedValue(detected('codex', 'opencode'));
 
     const codexFirst = await h.service.discoverTargets({
@@ -769,7 +850,7 @@ describe('PlanLimitOwnerDiscoveryService', () => {
     );
     expect(ownerKeyOf(first)).toBe(ANTIGRAVITY.key);
     expect(providerOf(first)).toBe('antigravity');
-    expect(h.owners.ownerForProviderKey).not.toHaveBeenCalled();
+    expect(h.owners.ownerForProviderKey.mock.calls).toEqual([['ollama-cloud']]);
   });
 
   it('resolves Gemini lanes from the launch credential alone', async () => {
@@ -1250,7 +1331,9 @@ describe('PlanLimitOwnerDiscoveryService API-key spend (issue #1583)', () => {
     const h = createHarness(THIRD_PARTY('gemini-api'), undefined, undefined, { laneSpend });
     const launch = ref('gemini-api', 'credential', 'ab');
     const current = ref('gemini-api', 'credential', 'cd');
-    h.owners.ownerForProviderKey.mockResolvedValue(current);
+    h.owners.ownerForProviderKey.mockImplementation(async id =>
+      id === 'gemini-api' ? current : GLM_NO_KEY,
+    );
     h.detection.detectAll.mockResolvedValue(detected('antigravity'));
     h.ledger.sessionOwners.mockReturnValue({ chat: { ownerKey: launch.key, modelScope: null } });
     h.ledger.knownOwners.mockReturnValue([launch]);
@@ -1269,8 +1352,9 @@ describe('PlanLimitOwnerDiscoveryService API-key spend (issue #1583)', () => {
       expect(laneSpend.readSpend).toHaveBeenCalledWith(owner.key);
     }
     expect(h.owners.ownerForSession).not.toHaveBeenCalled();
-    expect(h.owners.ownerForProviderKey).toHaveBeenCalledTimes(1);
+    expect(h.owners.ownerForProviderKey).toHaveBeenCalledTimes(2);
     expect(h.owners.ownerForProviderKey).toHaveBeenCalledWith('gemini-api');
+    expect(h.owners.ownerForProviderKey).toHaveBeenCalledWith('ollama-cloud');
   });
 
   it('keeps a Gemini run key spend-only on read failure without consulting the current slot', async () => {
@@ -1282,7 +1366,7 @@ describe('PlanLimitOwnerDiscoveryService API-key spend (issue #1583)', () => {
     expect(entries[1]).toMatchObject({
       kind: 'known', snapshot: { owner: { key: launch.key }, status: 'unsupported-auth', windows: [] },
     });
-    expect(h.owners.ownerForProviderKey).not.toHaveBeenCalled();
+    expect(h.owners.ownerForProviderKey.mock.calls).toEqual([['ollama-cloud']]);
     expect(JSON.stringify([entries, h.logger.debug.mock.calls])).not.toContain(sentinel);
   });
 

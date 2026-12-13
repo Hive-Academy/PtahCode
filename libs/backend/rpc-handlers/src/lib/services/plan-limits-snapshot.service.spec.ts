@@ -34,7 +34,7 @@ import {
   type MockLogger,
 } from '@ptah-extension/shared/testing';
 
-import { PlanLimitsSnapshotService } from './plan-limits-snapshot.service';
+import { PlanLimitsSnapshotService, type PlanLimitsLedgerReader } from './plan-limits-snapshot.service';
 
 const CODEX: QuotaOwnerRef = {
   key: 'openai-codex#cli-store:a1',
@@ -102,12 +102,13 @@ function build(
     Promise<PlanLimitOwnerSnapshot>,
     [PlanOwnerTarget, unknown]
   >(async (target) => available(target.ownerRef));
+  const snapshotFor = jest.fn<ReturnType<PlanLimitsLedgerReader['snapshotFor']>, [string]>();
   const service = new PlanLimitsSnapshotService(
     logger as unknown as Logger,
     { discoverTargets, discoverSelectedProvider },
     { getOwnerSnapshot },
     {
-      snapshotFor: jest.fn(() => undefined),
+      snapshotFor,
       sessionOwners: jest.fn(() => sessionOwners),
     },
     metadata,
@@ -119,6 +120,7 @@ function build(
   );
   return {
     service,
+    snapshotFor,
     discoverTargets,
     discoverSelectedProvider,
     getOwnerSnapshot,
@@ -856,6 +858,77 @@ describe('PlanLimitsSnapshotService', () => {
         { providerId: 'openai-codex', ownerRef: CODEX },
         { refresh: true },
       );
+    });
+
+    const a: QuotaOwnerRef = {
+      key: 'anthropic#account:aa', identityKind: 'account', providerId: 'anthropic', label: 'Session',
+    };
+    const b: QuotaOwnerRef = { ...a, key: 'anthropic#account:bb', label: 'Stored' };
+    const session: DiscoveredPlanOwner = {
+      kind: 'read', origin: 'session',
+      target: { providerId: 'anthropic', ownerRef: a, sessionHandle: { kind: 'session', sessionId: 'a' } },
+    };
+    const stored: DiscoveredPlanOwner = {
+      kind: 'read', origin: 'named-account',
+      target: {
+        providerId: 'anthropic', ownerRef: b,
+        claudeUsageDir: { kind: 'stored-profile-usage', profileId: 'fixture', canonicalConfigDir: '/fixture/stored' },
+      },
+    };
+    const reading = (owner: QuotaOwnerRef, percent: number): PlanLimitOwnerSnapshot => ({
+      ...available(owner),
+      windows: [{
+        key: 'five_hour', kind: 'five_hour', label: 'Session', observedAt: 100,
+        used: { kind: 'percent', percent },
+      }],
+    });
+
+    it('keeps a four-second stored Claude reading on pull and push when only A refreshes', async () => {
+      const s = build();
+      s.discoverTargets.mockResolvedValue([session, stored]);
+      s.getOwnerSnapshot.mockImplementation(async target => {
+        if (target.sessionHandle) return reading(a, 11);
+        await new Promise(resolve => setTimeout(resolve, 4_000));
+        return reading(b, 72);
+      });
+      const pull = s.service.snapshot({ ownerKeys: [a.key], refresh: true });
+      await jest.advanceTimersByTimeAsync(4_000);
+      expect((await pull).owners).toEqual([reading(a, 11), reading(b, 72)]);
+      const push = s.service.currentSnapshot();
+      await jest.advanceTimersByTimeAsync(4_000);
+      expect((await push).owners).toEqual([reading(a, 11), reading(b, 72)]);
+      expect(s.getOwnerSnapshot.mock.calls.map(([, options]) => options)).toMatchObject([
+        { refresh: true }, { refresh: false }, { refresh: false }, { refresh: false },
+      ]);
+    });
+
+    it('times out stored Claude with its own evidence and retries the next pull', async () => {
+      const s = build();
+      s.discoverTargets.mockResolvedValue([session, stored]);
+      s.snapshotFor.mockImplementation(key => key === b.key ? reading(b, 52) : undefined);
+      s.getOwnerSnapshot.mockResolvedValueOnce(reading(a, 11))
+        .mockImplementationOnce(() => new Promise(() => undefined));
+      const pending = s.service.snapshot({});
+      await jest.advanceTimersByTimeAsync(12_000);
+      await expect(pending).resolves.toMatchObject({ owners: [
+        reading(a, 11),
+        { owner: b, status: 'service-unavailable', statusReason: 'cli-timeout', windows: reading(b, 52).windows },
+      ] });
+      expect((await s.service.snapshot({})).owners[1]).toEqual(available(b));
+    });
+
+    it('reports exhausted budget without starting a read and retries the next pull', async () => {
+      const s = build();
+      s.discoverTargets.mockResolvedValue([stored]).mockImplementationOnce(
+        () => new Promise(resolve => setTimeout(() => resolve([stored]), 24_000)),
+      );
+      const pending = s.service.snapshot({});
+      await jest.advanceTimersByTimeAsync(24_000);
+      await expect(pending).resolves.toMatchObject({ owners: [
+        { owner: b, status: 'service-unavailable', statusReason: 'usage-budget-exhausted' },
+      ] });
+      expect(s.getOwnerSnapshot).not.toHaveBeenCalled();
+      expect((await s.service.snapshot({})).owners).toEqual([available(b)]);
     });
 
     it('a plan-limits snapshot gives Codex a 12-second deadline', async () => {
