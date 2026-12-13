@@ -64,6 +64,7 @@ import {
   resolveCodexBillingOwner,
   resolveBillingMode,
   type CodexChatHostPorts,
+  type CodexChatHostPortsDeps,
 } from './codex-chat-host-ports';
 
 import { ChatStreamBroadcaster } from '../streaming/chat-stream-broadcaster.service';
@@ -476,7 +477,12 @@ function broadcasterFor(
   return { broadcaster, logger, sentry };
 }
 
-function codexHarness(providerId: 'openai-codex' | 'codex-api' = 'openai-codex') {
+function codexHarness(
+  providerId: 'openai-codex' | 'codex-api' = 'openai-codex',
+  admission: Partial<Pick<CodexChatHostPortsDeps,
+    'resolver' | 'workspaceProvider' | 'readResumeIdentity' | 'usageRefFor'
+  >> = {},
+) {
   const liveIdentity = { ...identity, providerId };
   const server = new ScriptedAppServer();
   server.readBillingMode = jest.fn().mockResolvedValue(
@@ -534,6 +540,7 @@ function codexHarness(providerId: 'openai-codex' | 'codex-api' = 'openai-codex')
     readSavedPermissionLevel: () => 'ask',
     broadcaster: { streamEventsToWebview: (...args) => broadcast(...args) },
     tabId: () => TAB,
+    ...admission,
   });
   // As the Electron composition does: the profile comes from the host session.
   const ports: CodexChatHostPorts = {
@@ -646,6 +653,58 @@ function codexHarness(providerId: 'openai-codex' | 'codex-api' = 'openai-codex')
     },
   };
 }
+
+describe('Codex host profile usage attribution', () => {
+  const workspace = process.cwd();
+  const input = { tabId: TAB, projectPath: workspace, workspaceId: workspace, model: 'gpt-5' };
+  const execution = {
+    runtime: 'codex-app-server',
+    seed: {
+      providerId: 'openai-codex',
+      consumer: 'chat',
+      workspacePath: workspace,
+      home: workspace,
+      normalizedHome: workspace,
+      model: input.model,
+    },
+  };
+  const admission = {
+    workspaceProvider: createMockWorkspaceProvider({ folders: [workspace] }),
+    readResumeIdentity: async () => ({ ...identity, workspaceId: workspace, normalizedHome: workspace }),
+  };
+
+  it('returns the named execution reference and the resumed ambient admission separately', async () => {
+    const ambient = 'ambient:0123456789abcdef';
+    const usageRefFor = jest.fn(() => ambient);
+    const resolveExecutionProfile = jest.fn()
+      .mockResolvedValueOnce({ ...execution, usageRef: 'profile-a' })
+      .mockResolvedValueOnce(execution);
+    const h = codexHarness('openai-codex', { ...admission, resolver: { resolveExecutionProfile }, usageRefFor });
+    try {
+      const start = await h.ports.profile(input);
+      expect(start.usageRef).toBe('profile-a');
+      expect(start.profile).not.toHaveProperty('usageRef');
+      const resume = await h.ports.profile(input, THREAD);
+      expect(resume.usageRef).toBe(ambient);
+      expect(usageRefFor).toHaveBeenCalledTimes(1);
+      expect(usageRefFor).toHaveBeenCalledWith(input, THREAD);
+    } finally {
+      h.dispose();
+    }
+  });
+
+  it('omits the reference for hosts without admission data', async () => {
+    const h = codexHarness('openai-codex', {
+      ...admission,
+      resolver: { resolveExecutionProfile: jest.fn().mockResolvedValue(execution) },
+    });
+    try {
+      expect(await h.ports.profile(input)).not.toHaveProperty('usageRef');
+    } finally {
+      h.dispose();
+    }
+  });
+});
 
 it.each(['missing', 'api-key', 'unknown'])('refuses ChatGPT with %s App Server billing', async (mode) => {
   const h = codexHarness();
