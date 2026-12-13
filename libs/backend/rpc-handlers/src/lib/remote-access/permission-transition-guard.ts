@@ -79,7 +79,7 @@ export class PermissionTransitionGuard {
     this.check(tx, () => PERMISSION_EVALUATORS[method](input()));
   }
 
-  check(
+  private check(
     tx: GuardTransaction,
     compute: () => { before: PermissionFields; after: PermissionFields },
   ): void {

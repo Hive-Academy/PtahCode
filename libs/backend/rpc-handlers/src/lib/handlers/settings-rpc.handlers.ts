@@ -30,10 +30,7 @@ import {
   RemotePermissionRefusal,
 } from '../remote-access';
 import type { CliDetectionService } from '@ptah-extension/cli-agent-runtime';
-import {
-  permissionSettings,
-  settingTransition,
-} from '../remote-access/permission-fields';
+import { permissionSettings } from '../remote-access/permission-fields';
 import { injectable, inject } from 'tsyringe';
 import {
   Logger,
@@ -306,14 +303,13 @@ export class SettingsRpcHandlers {
         source,
         'settings:set',
         async (tx) => {
-          this.permissionGuard.check(tx, () =>
-            settingTransition(
-              this.workspaceProvider,
-              params.key,
-              value,
-              (cli) => this.cliDetection?.getAdapter(cli)?.capabilities(),
-            ),
-          );
+          this.permissionGuard.evaluate(tx, 'settings:set', () => ({
+            workspace: this.workspaceProvider,
+            key: params.key,
+            value,
+            capabilities: (cli) =>
+              this.cliDetection?.getAdapter(cli)?.capabilities(),
+          }));
           return apply();
         },
       );
@@ -496,7 +492,8 @@ export class SettingsRpcHandlers {
         return await this.permissionGuard.serialize(
           source,
           'settings:import',
-          async () => {
+          async (tx) => {
+            this.permissionGuard.evaluate(tx, 'settings:import', () => ({}));
             const importResult =
               await this.settingsImportService.importSettings(exportData);
             if (

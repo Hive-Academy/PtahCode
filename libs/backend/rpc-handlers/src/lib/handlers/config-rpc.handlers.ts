@@ -11,10 +11,6 @@ import {
   PermissionTransitionGuard,
   RemotePermissionRefusal,
 } from '../remote-access';
-import {
-  savedTransition,
-  toggleTransition,
-} from '../remote-access/permission-fields';
 import { injectable, inject } from 'tsyringe';
 import {
   Logger,
@@ -344,13 +340,10 @@ export class ConfigRpcHandlers {
           source,
           'config:model-set',
           async (tx) => {
-            this.permissionGuard.check(tx, () =>
-              savedTransition(
-                this.requireWorkspace(),
-                'autopilot.enabled',
-                params.autopilot,
-              ),
-            );
+            this.permissionGuard.evaluate(tx, 'config:model-set', () => ({
+              workspace: this.requireWorkspace(),
+              autopilot: params.autopilot,
+            }));
             return apply();
           },
         );
@@ -421,17 +414,17 @@ export class ConfigRpcHandlers {
   ): Promise<ConfigAutopilotToggleResult> {
     try {
       let checkedTarget: SessionId | undefined;
-      this.permissionGuard.check(tx, () => {
+      this.permissionGuard.evaluate(tx, 'config:autopilot-toggle', () => {
         checkedTarget = this.autopilotTargetSession(params?.sessionId);
-        return toggleTransition(
-          this.requireWorkspace(),
+        return {
+          workspace: this.requireWorkspace(),
           params,
-          this.permissionHandler.getPermissionLevel(),
-          checkedTarget,
-          checkedTarget
+          sdkLevel: this.permissionHandler.getPermissionLevel(),
+          target: checkedTarget,
+          sessionLevel: checkedTarget
             ? this.lifecycle?.find(checkedTarget)?.permissionLevel
             : undefined,
-        );
+        };
       });
       const { enabled, permissionLevel } = params;
       const validLevels = ['ask', 'auto-edit', 'yolo', 'plan'] as const;
