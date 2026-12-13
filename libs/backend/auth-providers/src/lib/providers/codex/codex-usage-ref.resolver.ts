@@ -18,9 +18,11 @@ export class CodexUsageRefResolver {
   async resolve({
     routeFingerprint,
     profileId,
+    legacyEligible = false,
   }: {
     readonly routeFingerprint: string;
     readonly profileId: string | null;
+    readonly legacyEligible?: boolean;
   }): Promise<string> {
     if (profileId !== null) {
       if (
@@ -38,15 +40,15 @@ export class CodexUsageRefResolver {
     const cached = this.ambientRefs.get(routeFingerprint);
     if (cached !== undefined) return cached;
 
-    const { legacyOwner } = await this.usageScopes
-      .claimLegacyScope(routeFingerprint)
+    const { legacyOwner, ownerExists } = await this.usageScopes
+      .claimLegacyScope(routeFingerprint, { eligible: legacyEligible })
       .catch(() => {
         throw new ProviderAccountStoreError('unavailable-storage');
       });
     const usageRef = legacyOwner
       ? AMBIENT_USAGE_REF
       : `${AMBIENT_USAGE_REF_PREFIX}${routeFingerprint}`;
-    this.ambientRefs.set(routeFingerprint, usageRef);
+    if (legacyOwner || ownerExists) this.ambientRefs.set(routeFingerprint, usageRef);
     return usageRef;
   }
 }

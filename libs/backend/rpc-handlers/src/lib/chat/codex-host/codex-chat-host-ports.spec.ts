@@ -219,6 +219,24 @@ describe('Codex chat host ports', () => {
     workspaceId: workspace,
     model: 'sonnet',
   });
+  it('returns the usage reference for the normalized home', async () => {
+    const h = harness();
+    const usageRefForHome = jest.fn().mockResolvedValue('ambient:test');
+    h.deps.usageRefForHome = usageRefForHome;
+    expect(await h.ports.profile(config())).toMatchObject({ usageRef: 'ambient:test' });
+    expect(usageRefForHome).toHaveBeenCalledWith(workspace);
+    h.deps.usageRefFor = () => 'admitted';
+    expect(await h.ports.profile(config())).toMatchObject({ usageRef: 'admitted' });
+    expect(usageRefForHome).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the open usable and redacts home lookup failures', async () => {
+    const h = harness();
+    h.deps.usageRefForHome = async () => { throw new Error(workspace); };
+    expect(await h.ports.profile(config())).not.toHaveProperty('usageRef');
+    expect(h.logger.warn).toHaveBeenCalledWith('[CodexChatHostPorts] Codex usage reference unavailable.');
+  });
+
   const noTab = () => ({
     projectPath: workspace,
     workspaceId: workspace,

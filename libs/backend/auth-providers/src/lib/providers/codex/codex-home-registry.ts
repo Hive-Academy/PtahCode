@@ -40,6 +40,8 @@ const SELECTED_ACCOUNT_LABEL = 'Selected Codex account';
 
 /** Pickers show entries with a non-null aliasOf as duplicates. Named resolution refuses those aliases. */
 export class CodexHomeRegistry {
+  private warnedUsageDegradation = false;
+
   constructor(
     private readonly ambientResolver: CodexHomeResolver,
     private readonly store?: Pick<ProviderAccountStore, 'find' | 'list' | 'getAmbientRoute'>,
@@ -77,14 +79,8 @@ export class CodexHomeRegistry {
     const profiles = this.registeredNamedProfiles(SELECTED_ACCOUNT_LABEL);
     for (const profile of profiles) {
       if (profile.provider === 'claude' || (provider && profile.provider !== provider)) continue;
-      let route: CanonicalProviderAccountRoute;
-      try {
-        route = this.namedRoute(profile);
-      } catch (error: unknown) {
-        // degradation-audit: optional-capability — an invalid named directory is omitted from discovery and direct resolution refuses it
-        if (error instanceof ProviderAccountStoreError && error.code === 'route-changed') continue;
-        throw error;
-      }
+      const route = this.readableNamedRoute(profile);
+      if (!route) continue;
       const aliasOf = this.namedAlias(profile, route, ambient, profiles);
       homes.push({ ...this.bindNamed(route, profile.provider, profile), aliasOf });
     }
@@ -97,6 +93,59 @@ export class CodexHomeRegistry {
       if (!roots.has(home.routeFingerprint)) roots.set(home.routeFingerprint, home);
     }
     return [...roots.values()];
+  }
+
+  /** Usage discovery needs route identity only, even when credential coordination is offline. */
+  distinctUsageRoots(onDegraded?: () => void): readonly Pick<
+    CodexBoundHome, 'canonicalPath' | 'routeFingerprint' | 'profileId' | 'registered'
+  >[] {
+    const roots = [];
+    const seen = new Set<string>();
+    const warnOnce = () => {
+      if (!onDegraded || this.warnedUsageDegradation) return;
+      this.warnedUsageDegradation = true;
+      onDegraded();
+    };
+    const ambient = this.ambientRoute();
+    if (ambient) {
+      // An unreadable registration is not "unregistered": guessing would flip the usage
+      // reference once the store recovers, so the ambient root is left out until it is known.
+      try {
+        const { registered } = this.ambientMetadata(ambient.fingerprint);
+        seen.add(ambient.fingerprint);
+        roots.push({ canonicalPath: ambient.canonicalPath, routeFingerprint: ambient.fingerprint, profileId: null, registered });
+      } catch {
+        warnOnce();
+      }
+    }
+
+    let profiles: readonly StoredProviderAccount[];
+    try {
+      profiles = this.registeredNamedProfiles(SELECTED_ACCOUNT_LABEL);
+    } catch {
+      warnOnce();
+      return roots;
+    }
+    for (const profile of profiles) {
+      if (profile.provider === 'claude') continue;
+      const route = this.readableNamedRoute(profile);
+      if (!route || seen.has(route.fingerprint)) continue;
+      seen.add(route.fingerprint);
+      roots.push({
+        canonicalPath: route.canonicalPath, routeFingerprint: route.fingerprint, profileId: profile.profile_id, registered: true,
+      });
+    }
+    return roots;
+  }
+
+  private readableNamedRoute(profile: StoredProviderAccount): CanonicalProviderAccountRoute | undefined {
+    try {
+      return this.namedRoute(profile);
+    } catch (error: unknown) {
+      // degradation-audit: optional-capability — discovery omits changed directories. Direct resolution refuses them.
+      if (error instanceof ProviderAccountStoreError && error.code === 'route-changed') return undefined;
+      throw error;
+    }
   }
 
   currentEpoch(routeFingerprint: string): number {

@@ -71,6 +71,31 @@ describe('CodexHomeRegistry', () => {
     rmSync(root, { recursive: true, force: true });
   });
 
+  it('lists usage roots without opening the credential revision store', () => {
+    revisionReader.currentEpoch.mockImplementation(() => { throw new Error('offline'); });
+    const homes = registry();
+    expect(homes.distinctUsageRoots()).toEqual([
+      { canonicalPath: ambientPath, routeFingerprint: resolveProviderAccountRoute(ambientPath).fingerprint, profileId: null, registered: false },
+      { canonicalPath: namedPath, routeFingerprint: profile.route_fingerprint, profileId: profile.profile_id, registered: true },
+    ]);
+    expect(revisionReader.currentEpoch).not.toHaveBeenCalled();
+    expect(() => homes.distinctRoots()).toThrow();
+    expect(registry(namedPath).distinctUsageRoots()).toMatchObject([{ profileId: null }]);
+  });
+
+  it('warns once and leaves out the ambient root when its registration cannot be read', () => {
+    const warn = jest.fn();
+    const homes = new CodexHomeRegistry(new CodexHomeResolver(ambientPath), {
+      ...store, getAmbientRoute: () => { throw new Error('offline'); },
+    }, revisionReader);
+    for (let i = 0; i < 2; i++) {
+      expect(homes.distinctUsageRoots(warn)).toMatchObject([
+        { profileId: profile.profile_id, registered: true },
+      ]);
+    }
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
   it('binds a live named profile and reads the current revision by physical fingerprint', () => {
     const homes = registry();
     expect(homes.resolve(named)).toEqual({

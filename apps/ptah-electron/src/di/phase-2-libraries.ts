@@ -13,6 +13,7 @@
 import { instanceCachingFactory, type DependencyContainer } from 'tsyringe';
 import { resolve, join } from 'node:path';
 import { resolveReviewRootsForPath } from '../services/review/resolve-review-roots-for-path';
+import { codexUsageRoots } from './codex-usage-roots';
 import { registerElectronCodexAccountProbe } from './codex-account-probe-composition';
 import { registerElectronCodexReadinessAndLogin } from './codex-login-composition';
 import { registerElectronCliSetup } from './cli-setup-composition';
@@ -86,7 +87,6 @@ import {
   type HarnessPluginConfigReader,
 } from '@ptah-extension/harness-sync';
 import {
-  CodexUsageRefResolver,
   registerAuthProvidersServices,
   registerCuratorAuthServices,
 } from '@ptah-extension/auth-providers';
@@ -328,17 +328,9 @@ export function registerPhase2Libraries(
       listCodexRoots: async () => {
         const roots = [];
         try {
-          const registry = c.resolve<{
-            distinctRoots(): readonly {
-              canonicalPath: string;
-              routeFingerprint: string;
-              profileId: string | null;
-            }[];
-          }>(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_REGISTRY);
-          const resolver = c.resolve(CodexUsageRefResolver);
-          for (const { canonicalPath, routeFingerprint, profileId } of registry.distinctRoots()) {
+          for (const { canonicalPath, routeFingerprint, resolveRef } of codexUsageRoots(c, logger)) {
             try {
-              const accountRef = await resolver.resolve({ routeFingerprint, profileId });
+              const accountRef = await resolveRef();
               roots.push({ root: path.join(canonicalPath, 'sessions'), routeFingerprint, accountRef });
             } catch (error) {
               logger.warn('[Usage import] Skipping Codex home because its usage reference is unavailable', {

@@ -1,11 +1,11 @@
 import 'reflect-metadata';
 import { container } from 'tsyringe';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BackgroundRunOwner, type BackgroundRunRequest, type BackgroundRunTarget } from '@ptah-extension/agent-sdk';
 import { CodexBackgroundRunner } from '@ptah-extension/cli-agent-runtime';
-import { AUTH_PROVIDERS_TOKENS, CodexHomeAuthService } from '@ptah-extension/auth-providers';
+import { AUTH_PROVIDERS_TOKENS, CodexHomeAuthService, CodexUsageRefResolver } from '@ptah-extension/auth-providers';
 import {
   CODEX_RUNTIME_TOKENS,
   CodexActiveSkillCatalog,
@@ -22,6 +22,7 @@ import {
   createElectronCodexHomeAuth,
   createElectronCodexRouting,
   createElectronCodexScopeFactory,
+  resolveElectronCodexUsageRef,
 } from './codex-runtime-composition';
 
 const platforms = ['linux', 'darwin', 'win32'] as const;
@@ -43,6 +44,33 @@ function snapshot(installedVersion: string) {
         : 'codex-cli 0.165.0',
   });
 }
+
+describe('Electron Codex usage references', () => {
+  it.each([
+    [null, false, false],
+    [null, true, true],
+    ['profile-id', true, false],
+  ] as const)('maps the canonical home for profile %s with registration %s', async (profileId, registered, legacyEligible) => {
+    const home = await mkdtemp(join(tmpdir(), 'codex-usage-'));
+    try {
+      const child = container.createChildContainer();
+      const canonicalPath = await realpath(home);
+      const routeFingerprint = 'a'.repeat(64);
+      const resolve = jest.fn().mockResolvedValue('resolved-ref');
+      child.registerInstance(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_REGISTRY, {
+        distinctUsageRoots: () => [
+          { canonicalPath: join(canonicalPath, 'other'), routeFingerprint: 'b'.repeat(64), profileId: null, registered: true },
+          { canonicalPath, routeFingerprint, profileId, registered },
+        ],
+      });
+      child.registerInstance<Pick<CodexUsageRefResolver, 'resolve'>>(CodexUsageRefResolver, { resolve });
+      await expect(resolveElectronCodexUsageRef(child, { warn: jest.fn() }, home)).resolves.toBe('resolved-ref');
+      expect(resolve).toHaveBeenCalledWith({ routeFingerprint, profileId, legacyEligible });
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('Electron Codex background admission', () => {
   const selection = {

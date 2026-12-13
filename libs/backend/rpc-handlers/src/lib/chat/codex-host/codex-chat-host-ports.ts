@@ -72,6 +72,7 @@ export interface CodexChatHostPortsDeps
     input: Parameters<CodexChatAdapterPorts['profile']>[0],
     sessionId?: SessionId,
   ): string | undefined;
+  usageRefForHome?(home: string): Promise<string | undefined>;
   /** A billing read alone cannot authorize a native dispatch. */
   readonly billingAuth?: Pick<CodexHomeAuthService, 'forHome' | 'admit'>;
   /**
@@ -652,10 +653,17 @@ export function createCodexChatHostPorts(
                   evidence?.catalogRequestedAt !== undefined;
               }
             : undefined;
-        const usageRef =
+        let usageRef =
           'usageRef' in execution && typeof execution.usageRef === 'string'
             ? execution.usageRef
             : deps.usageRefFor?.(input, sessionId);
+        if (usageRef === undefined && deps.usageRefForHome) {
+          try {
+            usageRef = await deps.usageRefForHome(seed.home);
+          } catch {
+            deps.logger.warn('[CodexChatHostPorts] Codex usage reference unavailable.');
+          }
+        }
         return {
           profile,
           resume,

@@ -12,7 +12,7 @@ import {
 import { container } from 'tsyringe';
 import { CodexUsageRefResolver } from './codex-usage-ref.resolver';
 
-const firstRoute = { routeFingerprint: 'a'.repeat(64), profileId: null };
+const firstRoute = { routeFingerprint: 'a'.repeat(64), profileId: null, legacyEligible: true };
 const secondRoute = { routeFingerprint: 'b'.repeat(64), profileId: null };
 const secondRef = `ambient:${secondRoute.routeFingerprint}`;
 const logger = {
@@ -168,8 +168,8 @@ describe('CodexUsageRefResolver', () => {
       unavailableStorageError,
     );
     expect(claim.mock.calls).toEqual([
-      [route.routeFingerprint],
-      [route.routeFingerprint],
+      [route.routeFingerprint, { eligible: true }],
+      [route.routeFingerprint, { eligible: true }],
     ]);
   });
 
@@ -193,6 +193,18 @@ describe('CodexUsageRefResolver', () => {
     ).resolves.toEqual(['ambient', secondRef]);
   });
 
+  it('rechecks an unowned scope when the same home becomes registered', async () => {
+    const claim = jest.spyOn(repository, 'claimLegacyScope');
+    const resolver = new CodexUsageRefResolver(repository);
+    await expect(resolver.resolve(secondRoute)).resolves.toBe(secondRef);
+    await expect(resolver.resolve({ ...secondRoute, legacyEligible: true })).resolves.toBe('ambient');
+    await expect(resolver.resolve(secondRoute)).resolves.toBe('ambient');
+    expect(claim.mock.calls).toEqual([
+      [secondRoute.routeFingerprint, { eligible: false }],
+      [secondRoute.routeFingerprint, { eligible: true }],
+    ]);
+  });
+
   it('memoizes a successful ambient claim by fingerprint', async () => {
     const claim = jest.spyOn(repository, 'claimLegacyScope');
     const resolver = new CodexUsageRefResolver(repository);
@@ -202,8 +214,8 @@ describe('CodexUsageRefResolver', () => {
     await expect(resolver.resolve(firstRoute)).resolves.toBe('ambient');
     await expect(resolver.resolve(secondRoute)).resolves.toBe(secondRef);
     expect(claim.mock.calls).toEqual([
-      [firstRoute.routeFingerprint],
-      [secondRoute.routeFingerprint],
+      [firstRoute.routeFingerprint, { eligible: true }],
+      [secondRoute.routeFingerprint, { eligible: false }],
     ]);
   });
 });

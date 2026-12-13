@@ -32,13 +32,31 @@ function scopeRows(raw: DatabaseSync) {
 }
 
 describe('CodexUsageScopeRepository', () => {
+  it('leaves ownership open when an unregistered home asks first', async () => {
+    const raw = new DatabaseSync(':memory:');
+    try {
+      await migrate(raw);
+      const repository = repositoryFor(raw);
+      expect(await repository.claimLegacyScope(secondFingerprint)).toEqual({ ownerExists: false, legacyOwner: false });
+      expect(scopeRows(raw)).toEqual([
+        { route_fingerprint: secondFingerprint, legacy_keys: 0, claimed_at: expect.any(Number) },
+      ]);
+      expect(await repository.claimLegacyScope(firstFingerprint, { eligible: true })).toEqual({
+        ownerExists: true, legacyOwner: true,
+      });
+      expect(await repository.claimLegacyScope(secondFingerprint)).toEqual({ ownerExists: true, legacyOwner: false });
+    } finally {
+      raw.close();
+    }
+  });
+
   it('keeps the first owner and records subsequent fingerprints without changing either row on repeat claims', async () => {
     const raw = new DatabaseSync(':memory:');
     try {
       await migrate(raw);
       const repository = repositoryFor(raw);
-      expect(await repository.claimLegacyScope(firstFingerprint)).toEqual({ legacyOwner: true });
-      expect(await repository.claimLegacyScope(secondFingerprint)).toEqual({ legacyOwner: false });
+      expect(await repository.claimLegacyScope(firstFingerprint, { eligible: true })).toEqual({ ownerExists: true, legacyOwner: true });
+      expect(await repository.claimLegacyScope(secondFingerprint)).toEqual({ ownerExists: true, legacyOwner: false });
       const rows = scopeRows(raw);
       expect(rows).toEqual([
         { route_fingerprint: firstFingerprint, legacy_keys: 1, claimed_at: expect.any(Number) },
@@ -47,8 +65,8 @@ describe('CodexUsageScopeRepository', () => {
 
       const now = jest.spyOn(Date, 'now').mockReturnValue(1);
       try {
-        expect(await repository.claimLegacyScope(secondFingerprint)).toEqual({ legacyOwner: false });
-        expect(await repository.claimLegacyScope(firstFingerprint)).toEqual({ legacyOwner: true });
+        expect(await repository.claimLegacyScope(secondFingerprint)).toEqual({ ownerExists: true, legacyOwner: false });
+        expect(await repository.claimLegacyScope(firstFingerprint)).toEqual({ ownerExists: true, legacyOwner: true });
         expect(scopeRows(raw)).toEqual(rows);
       } finally {
         now.mockRestore();
@@ -71,10 +89,10 @@ describe('CodexUsageScopeRepository', () => {
         const secondDb = new DatabaseSync(file);
         try {
           const results = await Promise.all([
-            repositoryFor(firstDb).claimLegacyScope(first),
-            repositoryFor(secondDb).claimLegacyScope(second),
+            repositoryFor(firstDb).claimLegacyScope(first, { eligible: true }),
+            repositoryFor(secondDb).claimLegacyScope(second, { eligible: true }),
           ]);
-          expect(results).toEqual([{ legacyOwner: true }, { legacyOwner: false }]);
+          expect(results).toEqual([{ ownerExists: true, legacyOwner: true }, { ownerExists: true, legacyOwner: false }]);
           expect(scopeRows(secondDb).map(({ route_fingerprint, legacy_keys }) => ({ route_fingerprint, legacy_keys })))
             .toEqual([
               { route_fingerprint: first, legacy_keys: 1 },
@@ -90,8 +108,8 @@ describe('CodexUsageScopeRepository', () => {
       const reopenedDb = new DatabaseSync(file);
       try {
         const reopened = repositoryFor(reopenedDb);
-        expect(await reopened.claimLegacyScope(second)).toEqual({ legacyOwner: false });
-        expect(await reopened.claimLegacyScope(first)).toEqual({ legacyOwner: true });
+        expect(await reopened.claimLegacyScope(second)).toEqual({ ownerExists: true, legacyOwner: false });
+        expect(await reopened.claimLegacyScope(first)).toEqual({ ownerExists: true, legacyOwner: true });
       } finally {
         reopenedDb.close();
       }
@@ -120,7 +138,7 @@ describe('CodexUsageScopeRepository', () => {
             firstDb.exec('ROLLBACK');
           }
 
-          expect(await repository.claimLegacyScope(secondFingerprint)).toEqual({ legacyOwner: true });
+          expect(await repository.claimLegacyScope(secondFingerprint, { eligible: true })).toEqual({ ownerExists: true, legacyOwner: true });
           expect(scopeRows(firstDb)).toEqual([
             { route_fingerprint: secondFingerprint, legacy_keys: 1, claimed_at: expect.any(Number) },
           ]);
@@ -158,11 +176,11 @@ describe('CodexUsageScopeRepository', () => {
         WHEN NEW.legacy_keys = 0 BEGIN
           SELECT RAISE(ABORT, 'scope insert failed');
         END`);
-      await expect(repository.claimLegacyScope(firstFingerprint)).rejects.toThrow('scope insert failed');
+      await expect(repository.claimLegacyScope(firstFingerprint, { eligible: true })).rejects.toThrow('scope insert failed');
       expect(scopeRows(raw)).toEqual([]);
 
       raw.exec('DROP TRIGGER reject_scoped_insert');
-      expect(await repository.claimLegacyScope(secondFingerprint)).toEqual({ legacyOwner: true });
+      expect(await repository.claimLegacyScope(secondFingerprint, { eligible: true })).toEqual({ ownerExists: true, legacyOwner: true });
     } finally {
       raw.close();
     }
