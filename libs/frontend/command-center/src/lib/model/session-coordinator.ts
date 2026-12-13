@@ -206,25 +206,9 @@ export class CommandCenterSessionCoordinator {
       await Promise.allSettled(
         roots
           .slice(i, i + BACKFILL_CONCURRENCY)
-          .filter((id) => this.isSafeToStamp(id, workspace))
           .map(async (id) => this.originStamp.stampAndWait(workspace, id)),
       );
     }
-  }
-
-  /**
-   * An id already open in a tab this page does not own as a Command Center
-   * tab belongs to someone else's conversation (a child session, or a plain
-   * chat tab that merely reused a stale recorded or manifest id). Stamping
-   * it would mark that session as a Command Center root.
-   */
-  private isSafeToStamp(id: string, workspace: string): boolean {
-    const owner = this.tabs.findTabBySessionId(id);
-    return (
-      !owner ||
-      (owner.commandCenterOrigin?.workspaceId === workspace &&
-        commandCenterPersonaFor(owner) !== undefined)
-    );
   }
 
   private isListRequestCurrent(request: number, workspace: string): boolean {

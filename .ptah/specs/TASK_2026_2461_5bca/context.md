@@ -22,62 +22,78 @@ this task builds on.
    reusing the chat attachment pipeline. Chips, removable, sent with the next turn. "New session"
    stays on the start page.
 
-## Investigation (item 2)
+## Investigation (item 2) — corrected
 
-Reported to parent already (see its `ptah_agent_report` message). Summary:
+The user's confirmed screenshot came from an older running build, about 130 commits behind
+`origin/main`, which did not yet include PR #1780. On this branch (current `main`, with #1780
+merged), the bug does not reproduce. Verified by reading and testing the real code paths, not by
+hypothesis:
 
-- Both the origin-write guard (`SessionOrganizationStore.applyPatch`,
-  `libs/backend/session-organization/src/lib/session-organization.store.ts:1133-1146`) and the
-  read-time filter (`isRoot()`,
-  `libs/backend/rpc-handlers/src/lib/handlers/session-list-query.ts:206-208`) decide "is this a
-  root" from `parentSessionId`/`startedBy` alone. Both are correct once
-  `SessionSpawnerService.recordOrganization` (`session-spawner.service.ts:2333-2374`, fired from
-  its own `onSessionIdResolved` handler) has written `startedBy: 'agent'` for a
-  `ptah_session_start` child. The self-correction that resets `origin` back to `'chat'`
-  (`applyPatch` lines 1144-1146) fires only on a LATER write of `parentSessionId`/`startedBy` for
-  that same session id.
-- Ruled out: the CC backfill's own candidate set (marked tabs, last-session record, run-manifest
-  root ids, `session-coordinator.ts:96-121`) cannot reach a child id under the current frontend
-  code — `writeRunManifest` (`command-center-records.ts:143`) has zero production callers
-  (unwired scaffolding for a future Tribunal-in-CC feature), and `buildAgentSessionTab`
-  (`tab-manager.service.ts:1396-1435`) deliberately never copies `commandCenterOrigin` onto an
-  adopted child's own tab. "Current session empty" is a separate, expected symptom (no open tab
-  matches the recorded active-tab id), not evidence the unfiltered-list fallback fired.
-- `SessionOrganizationStore.rekeySession`'s no-conflict path (`moveOrganization`,
-  `session-organization.store.ts:396-398`) moves a row (including `origin`) onto a new session id
-  with no re-validation — but this is INTENTIONAL, documented, and tested
-  (`session-organization.store.spec.ts:301-307`, "preserves origin during a rekey without a
-  conflict"): it is what lets a Command Center root keep its flag across a normal resume that
-  reassigns its SDK session id. Deliberately NOT changing this — it would break an approved
-  contract. The conflict branch (`preserveCommandCenterOrigin`) already re-validates root
-  eligibility on the destination row before copying origin across, and is already tested for the
-  child-destination case (store.spec.ts lines 309-320).
-- Could not get a 100%-certain live repro of which exact event pairs a stray id into a stamp
-  call — that would need the live SDK session-id-resolution event stream, out of static-analysis
-  reach. Proceeding with a defense-in-depth fix rather than block on it (see Decisions).
+- Write guard: `SessionOrganizationStore.upsertOrganization`/`applyPatch` throws
+  `SessionOriginRequiresRootError` and writes nothing when a `command-center` stamp targets a row
+  that already has `parentSessionId` or `startedBy: 'agent'` — already covered by
+  `session-organization.store.spec.ts`'s `'rejects a stamp on an ineligible row (%o) without
+  writing'` (parametrized over both lineage shapes) and the end-to-end
+  `'handles stamp then CLI recordLineage and returns the cleared summary'` test, which stamps a
+  session, then calls the real `recordLineage` path `ptah_session_start` children use, then
+  asserts a further stamp attempt `rejects.toThrow(SessionOrganizationInputError)`.
+- Self-correction: `'keeps a stamp on a fork and clears it on agent-only capture'` and `'clears a
+  stamp when a patch records only a parent'` already cover a stamp being cleared back to `'chat'`
+  the moment lineage (parent or agent-started) is recorded for that id.
+- Read-time filter: `isRoot()` (`session-list-query.ts:206-208`) excludes a row from the
+  `command-center`-filtered `session:list` result whenever it has a parent or `startedBy: 'agent'`
+  — **regardless of its stored `origin`**. `session-rpc.handlers.spec.ts`'s `'filters Command
+  Center roots before paging and isolates concurrent unfiltered lists'` test proves this directly:
+  a row seeded as `{ origin: 'command-center', startedBy: 'agent' }` and another seeded as
+  `{ origin: 'command-center', parentSessionId: PINNED }` are both excluded from the filtered
+  list; only the true root (`pinned: true`, no lineage) comes back. So even stale `origin` data
+  can never leak into the list.
+- Every other consumer of the raw `origin` field applies the same parent/agent-started guard
+  before trusting it: the chat "Command Center" chip
+  (`session-organization-chips.component.ts:116`) and the canvas rail card's CC badge
+  (`canvas-rail-card.component.ts:653`) both check `parentSessionId`/`startedBy` first and return
+  early; neither has a path that shows a child row.
+- Ruled out (unchanged from the first pass): the CC backfill's candidate set (marked tabs,
+  last-session record, run-manifest root ids) cannot reach a child id under the current frontend
+  code — `writeRunManifest` has zero production callers, `buildAgentSessionTab` never copies
+  `commandCenterOrigin` onto an adopted child's own tab, and the one live site that calls
+  `stamp`/`writeLastSession` (`TabManagerService.attachSession`,
+  `tab-manager.service.ts:2304-2324`) only fires when
+  `validCommandCenterOrigin(tab.commandCenterOrigin)` is already true for that tab — never true
+  for a `ptah_session_start` child tab.
+- `SessionOrganizationStore.rekeySession`'s no-conflict path (`moveOrganization`) moving `origin`
+  onto a new session id with no re-validation remains intentional, documented, and tested
+  (`'preserves origin during a rekey without a conflict'`); the conflict branch already
+  re-validates root eligibility and is tested too. Not touched.
+- "Current session" empty is expected, not a bug: it is set only when the recorded active-tab id
+  matches one of this page's own Command-Center-marked tabs
+  (`session-coordinator.ts` `openStart`, `current = markedTabs.find(...)`). A `ptah_session_start`
+  child tab is never marked, so it correctly produces no match.
+
+**Conclusion: item 2 is already fixed by #1780 on `main`.** No code change needed. No new
+regression test added either: every scenario the user's example named (a `ptah_session_start`
+child session with `parentSessionId` or `startedBy: 'agent'`, stamping, and list visibility) is
+already covered by the existing tests cited above, at both the write and the read side and in
+every display consumer. Reverted the speculative frontend guard (`isSafeToStamp` in
+`CommandCenterSessionCoordinator.backfill`) and the backend migration
+(`0096_command_center_origin_repair`) written during the first investigation pass, since neither
+fixes a real defect.
 
 ## Decisions
 
 | # | Decision | Evidence |
 |---|---|---|
 | D1 | Type FEATURE, depth Partial (known requirements, crosses backend+frontend, one cross-side review before implementation) | orchestration depth table |
-| D2 | Item 2 fix is defense-in-depth, not a single-line patch: (a) the CC coordinator never stamps an id that is bound, in this renderer, to a tab it does not itself own as a Command Center tab; (b) a migration clears `origin='command-center'` from any row that already shows a parent or `startedBy='agent'`, for existing bad data where that signal survived | investigation above; user's own candidate 4 |
+| D2 (superseded) | ~~Item 2 fix is defense-in-depth: frontend stamp guard + backend repair migration~~ — reverted; no fix needed, see corrected investigation | corrected investigation above |
 | D3 | Do not touch `rekeySession`'s no-conflict preserve-across-resume behavior — it is intentional and tested | `session-organization.store.spec.ts:301-307` |
 | D4 | Item 4: reuse `ComposerAttachMenuComponent` (+ `AttachmentTrayComponent` chips-only, `ComposerAttachmentsService`) verbatim from `libs/frontend/chat`, already built for exactly this "lift into another composer" case | `composer-attach-menu.component.ts` docstring |
 | D5 | Thread attachments into `CommandCenterSessionCoordinator.send()` via a provider callback, mirroring the existing `statusContextProvider` pattern (`session-coordinator.ts:64-74`), since `ComposerAttachmentsService` is component-scoped but `send()` lives on a root singleton reached by both the typed and voice paths | `session-coordinator.ts` `setStatusContextProvider` |
 | D6 | Item 3: add a "Close session" control near `CommandSessionControlsComponent`, same inline-confirm pattern as Stop work, calling `coordinator.openStart()` only when confirmed (or directly when idle) | `command-session-controls.component.ts` |
+| D7 | Item 2 verdict reached by reading and running the real tests (write-guard rejection, self-correction, read-filter, chip/canvas-rail guards, `attachSession`'s gating), per the user's correction, instead of a speculative fix | this file, investigation section |
 
 ## Plan
 
-Backend (`libs/backend/session-organization`, `libs/backend/rpc-handlers`):
-- Migration `0096_...`: `UPDATE session_organization SET origin='chat' WHERE origin='command-center' AND (parent_session_id IS NOT NULL OR started_by='agent')`.
-- Test for the migration.
-
-Frontend item 2 defense-in-depth (`command-center` lib):
-- In `CommandCenterSessionCoordinator.backfill`/`openStart`, before stamping an id, skip it unless
-  it is the CC tab's own session (no other open tab in any workspace already claims that session id
-  under a different, non-CC tab).
-- Regression test.
+Item 2: no implementation. Verified already fixed by #1780 (see corrected investigation above).
 
 Frontend item 1 (verify):
 - Confirm the main sidebar's `session:list` call carries no `origin` filter and the "Command
