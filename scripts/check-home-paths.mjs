@@ -59,7 +59,7 @@ const MAX_BYTES = 4 * 1024 * 1024;
 function isPlaceholder(segment) {
   // Placeholders, wildcards and dot-folders (`/home/.ptah` has no user segment).
   // 8.3 short names (`NAME~1`) are abbreviations, not full names.
-  return /^[%$<{~*[.]/.test(segment) || segment.includes('*') || /~\d+$/.test(segment);
+  return /^[:%$<{~*[.]/.test(segment) || segment.includes('*') || /~\d+$/.test(segment);
 }
 
 export function isAllowedSegment(segment) {

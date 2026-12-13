@@ -22,6 +22,11 @@ const MAC = '/Us' + 'ers/';
 const LINUX = '/ho' + 'me/';
 const NAME = 'jane' + 'doe';
 
+test('allows a route parameter while still flagging a real user segment', () => {
+  assert.deepEqual(findHomePathHits('"/users/:id"'), []);
+  assert.deepEqual(findHomePathHits(`/users/${NAME}`).map(hit => hit.segment), [NAME]);
+});
+
 test('flags a real user segment in every path style', () => {
   const samples = [
     `${WIN}${NAME}${BS}proj`,
