@@ -63,12 +63,19 @@ const ICONS: Readonly<Record<Exclude<LimitBadgeIcon, null>, LucideIconData>> = {
       @if (icon(); as img) {
         <lucide-angular [img]="img" class="size-2.5" aria-hidden="true" />
       }
-      {{ badge().text }}
+      <span [class.sr-only]="compact() && icon() !== null">{{ badge().text }}</span>
     </span>
   `,
 })
 export class PlanLimitBadgeComponent {
   readonly badge = input.required<LimitBadgeVm>();
+  /**
+   * Icon only, with the word kept for a screen reader. For the rail's row
+   * status column, which is 2.75rem wide: the word would take the width the
+   * bar needs, and the card's metric zone states it in full anyway. A badge
+   * with no icon keeps its word, because an empty mark says nothing.
+   */
+  readonly compact = input(false);
   protected readonly icon = computed(() => {
     const icon = this.badge().icon;
     return icon === null ? null : ICONS[icon];

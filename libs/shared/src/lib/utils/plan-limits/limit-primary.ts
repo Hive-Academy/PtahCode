@@ -23,6 +23,14 @@ export interface PlanLimitPrimaryVm {
   readonly title: string;
   /** "62% used, 5 hours" — the caption's separators spoken as pauses. */
   readonly ariaText: string;
+  /**
+   * The figure is a lower bound: some usage in the period could not be
+   * priced. Set this instead of writing "≥ " into {@link value}. The metric
+   * renders the glyph `aria-hidden` beside an `sr-only` "at least", the same
+   * treatment the spend rows use, so a screen reader that drops the symbol
+   * still hears the qualifier.
+   */
+  readonly lowerBound?: boolean;
 }
 
 /** No reading to show (§2.2 case table); U+2014. */
@@ -53,10 +61,20 @@ export function pickPrimaryRow(pools: readonly LimitPoolVm[]): LimitRowVm | null
   let best: LimitRowVm | null = null;
   let bestPercent = -1;
   let bestRank = -1;
+  let fallback: LimitRowVm | null = null;
   for (const pool of pools) {
     for (const row of pool.rows) {
       const percent = row.percent;
       if (percent === null || PRIMARY_EXCLUDED_STATES.has(row.state)) continue;
+      // An exhausted window with no usage reading carries a synthetic 100%
+      // fill, only so the bar can show exhaustion. Ranking it beside measured
+      // percentages would win every time and then turn the card's headline
+      // into a dash, hiding a real measurement from another window. Keep it
+      // only as the fallback for a card that has nothing measured at all.
+      if (row.valueText === NO_READING_TEXT) {
+        fallback ??= row;
+        continue;
+      }
       const rank = PRIMARY_STATE_RANK[row.state] ?? 0;
       if (percent > bestPercent || (percent === bestPercent && rank > bestRank)) {
         best = row;
@@ -65,7 +83,7 @@ export function pickPrimaryRow(pools: readonly LimitPoolVm[]): LimitRowVm | null
       }
     }
   }
-  return best;
+  return best ?? fallback;
 }
 
 /** The pool a row belongs to, or `null` when the row is not in these pools. */

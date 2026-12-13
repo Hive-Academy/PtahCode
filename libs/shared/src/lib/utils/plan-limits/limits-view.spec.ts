@@ -179,10 +179,13 @@ describe('buildLimitPools — tone and state', () => {
     expect(row.badges[0].id).toBe('at-limit');
   });
 
+  // The row carries one badge at most ("At limit"); every other state keeps
+  // its word in `detail`, which the row shows as a tooltip and in Details.
   it('marks an aged reading stale and dimmed', () => {
     const row = rowAt(40, { observedAt: NOW - 20 * MIN });
     expect(row.dimmed).toBe(true);
-    expect(row.badges.map((badge) => badge.id)).toContain('stale');
+    expect(row.badges).toEqual([]);
+    expect(row.detail).toContain('Stale');
   });
 
   it('stripes an estimated value', () => {
@@ -193,13 +196,83 @@ describe('buildLimitPools — tone and state', () => {
     const row = rowAt(0, { used: undefined });
     expect(row.valueText).toBe('No reading');
     expect(row.percent).toBeNull();
-    expect(row.badges[0].id).toBe('usage-unknown');
+    expect(row.badges).toEqual([]);
+    expect(row.detail).toContain('No reading');
   });
 
   it('shows Reset passed after the reset', () => {
     const row = rowAt(40, { resetsAt: NOW - MIN, observedAt: NOW - 5 * MIN });
     expect(row.resetRelative).toBe('Reset passed');
-    expect(row.badges[0].id).toBe('reset-passed');
+    expect(row.resetSpan).toBeNull();
+    expect(row.badges).toEqual([]);
+    expect(row.detail).toContain('Reset passed');
+  });
+});
+
+describe('buildLimitPools — one-line rows', () => {
+  it('writes a compact reset span for the row status column', () => {
+    const span = (resetsAt: number) =>
+      pools([win({ key: 'weekly', kind: 'weekly', resetsAt })])[0].rows[0].resetSpan;
+    expect(span(NOW + 3 * HOUR + 14 * MIN)).toBe('3h');
+    expect(span(NOW + 2 * DAY)).toBe('2d');
+    expect(span(NOW + 14 * MIN)).toBe('14m');
+    expect(span(NOW + 20_000)).toBe('<1m');
+  });
+
+  it('keeps the amount, the share left and the pace in the detail', () => {
+    const row = pools([
+      win({
+        key: 'monthly',
+        kind: 'monthly',
+        label: 'Monthly',
+        used: { kind: 'amount', amount: 12.4, limit: 50, unit: 'USD' },
+        lastResetAt: NOW - 2 * HOUR,
+      }),
+    ])[0].rows[0];
+    expect(row.valueText).toBe('25%');
+    expect(row.detail).toContain('$12.40 / $50');
+    expect(row.detail).toContain('$37.60 left');
+    expect(row.detail).toContain('Resets in 3h 0m');
+  });
+
+  // The amount a passed reset left behind is not this window's usage. The
+  // detail names it once, as "Previous reading", and never bare.
+  it('never prints a stale amount bare after a passed reset', () => {
+    const row = pools([
+      win({
+        key: 'monthly',
+        kind: 'monthly',
+        label: 'Monthly',
+        used: { kind: 'amount', amount: 12.4, limit: 50, unit: 'USD' },
+        resetsAt: NOW - MIN,
+        observedAt: NOW - 5 * MIN,
+      }),
+    ])[0].rows[0];
+    expect(row.state).toBe('reset-usage-unknown');
+    expect(row.detail).toContain('Previous reading $12.40 / $50');
+    expect(row.detail).not.toMatch(/(^|· )\$12\.40 \/ \$50/);
+  });
+
+  it('folds the windows with no bar into one line and names them', () => {
+    const pool = pools([
+      win({ key: 'five_hour', kind: 'five_hour', used: { kind: 'percent', percent: 62 } }),
+      win({ key: 'weekly', kind: 'weekly', used: undefined }),
+      win({ key: 'monthly', kind: 'monthly', label: 'Monthly', used: undefined }),
+    ])[0];
+    expect(pool.rows).toHaveLength(3);
+    expect(pool.readableRows.map((row) => row.label)).toEqual(['5 hours']);
+    expect(pool.unreadable?.count).toBe(2);
+    expect(pool.unreadable?.text).toBe('2 windows with no reading');
+    expect(pool.unreadable?.title).toBe('Weekly: no reading · Monthly: no reading');
+  });
+
+  it('leaves a pool whose windows all read without a folded line', () => {
+    const pool = pools([
+      win({ key: 'five_hour', kind: 'five_hour' }),
+      win({ key: 'weekly', kind: 'weekly' }),
+    ])[0];
+    expect(pool.unreadable).toBeNull();
+    expect(pool.readableRows).toHaveLength(2);
   });
 });
 
@@ -351,29 +424,45 @@ describe('row deviation, badges and accessible text', () => {
   });
 
   it.each([
-    ['provider-api', 'official'],
-    ['provider-unofficial', 'unofficial'],
-    ['estimated', 'estimated'],
-    ['stream-event', 'live'],
-    ['error-derived', 'from-error'],
-  ] as const)('maps a deviating %s source to %s', (source, id) => {
+    ['provider-api', 'Official'],
+    ['provider-unofficial', 'Unofficial'],
+    ['estimated', 'Estimated'],
+    ['stream-event', 'Live'],
+    ['error-derived', 'From error'],
+  ] as const)('names a deviating %s source in the detail as %s', (source, text) => {
     const row = pools([win({ key: 'weekly', kind: 'weekly', usedSource: source })], {
       cardSource: source === 'provider-api' ? 'estimated' : 'provider-api',
     })[0].rows[0];
-    expect(row.badges.map((badge) => badge.id)).toContain(id);
+    expect(row.badges).toEqual([]);
+    expect(row.detail).toContain(text);
   });
 
-  it('shows no source badge when the row matches the card', () => {
+  it('names no source in the detail when the row matches the card', () => {
     const row = pools([win({ key: 'weekly', kind: 'weekly' })])[0].rows[0];
     expect(row.badges).toEqual([]);
+    expect(row.detail).not.toMatch(/Official|Estimated|Live|Unofficial|From error/);
   });
 
-  it('caps a row at two badges, state first', () => {
+  // The row prints one badge at most. A stale window with a deviating source
+  // used to carry two; its words are in the detail now, so the number beside
+  // them stays the loudest thing in the row.
+  it('keeps a stale, deviating row badgeless and detailed', () => {
     const row = pools(
       [win({ key: 'weekly', kind: 'weekly', used: { kind: 'percent', percent: 95 }, observedAt: NOW - 20 * MIN, usedSource: 'stream-event' })],
       { cardSource: 'provider-api' },
     )[0].rows[0];
-    expect(row.badges).toHaveLength(2);
+    expect(row.badges).toEqual([]);
+    expect(row.detail).toContain('Stale');
+    expect(row.detail).toContain('Live');
+  });
+
+  it('names a near limit in the detail and leaves the row badgeless', () => {
+    const row = pools([
+      win({ key: 'weekly', kind: 'weekly', used: { kind: 'percent', percent: 95 } }),
+    ])[0].rows[0];
+    expect(row.state).toBe('near-limit');
+    expect(row.badges).toEqual([]);
+    expect(row.detail).toContain('Near limit');
   });
 
   it('writes the row sentence', () => {

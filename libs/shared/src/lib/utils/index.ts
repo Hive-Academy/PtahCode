@@ -245,6 +245,7 @@ export {
   type LimitRowVm,
   type LimitsDensity,
   type LimitTone,
+  type LimitUnreadableVm,
   type PaceInput,
   type PaceVm,
   type PlanLimitPrimaryVm,

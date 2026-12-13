@@ -262,11 +262,21 @@ describe('Plan Limits provider states', () => {
     const headings = [...session?.querySelectorAll('[data-testid="plan-limit-pool-heading"]') ?? []];
     const rows = [...session?.querySelectorAll('[data-testid="plan-limit-row"]') ?? []];
     expect(headings.map(node => node.textContent?.trim())).toEqual(['Gemini Models', 'Claude and GPT models']);
-    // Review fix: each pool keeps its weekly row as a placeholder when only
-    // the five-hour window was read.
-    expect(rows.map(row => row.querySelector('[data-testid="plan-limit-row-label"]')?.textContent)).toEqual(['Gemini 5h', 'Weekly', 'Claude and GPT 5h', 'Weekly']);
-    expect(rows.map(row => row.getAttribute('data-state'))).toEqual([expect.not.stringMatching('placeholder'), 'placeholder', expect.not.stringMatching('placeholder'), 'placeholder']);
-    expect(new Set(rows.map(row => row.getAttribute('data-row-id'))).size).toBe(4);
+    // Each pool still accounts for the weekly window it did not report; the
+    // second pass folds that unread window into one muted line per pool
+    // instead of a row of empty track and dash.
+    expect(rows.map(row => row.querySelector('[data-testid="plan-limit-row-label"]')?.textContent)).toEqual(['Gemini 5h', 'Claude and GPT 5h']);
+    expect(rows.map(row => row.getAttribute('data-state'))).toEqual([
+      expect.not.stringMatching('placeholder'),
+      expect.not.stringMatching('placeholder'),
+    ]);
+    expect(new Set(rows.map(row => row.getAttribute('data-row-id'))).size).toBe(2);
+    const folded = [...session?.querySelectorAll('[data-testid="plan-limit-unreadable"]') ?? []];
+    expect(folded.map(node => node.textContent?.trim())).toEqual([
+      '1 window with no reading',
+      '1 window with no reading',
+    ]);
+    expect(folded[0].getAttribute('aria-label')).toContain('Weekly: no reading');
   });
 
   it('shows an unconfirmed reading plainly, without a "?" mark', () => {
@@ -299,17 +309,17 @@ describe('Plan Limits provider states', () => {
     expect(meter?.getAttribute('aria-valuetext')).toBe('12 / 40 requests used, 28 requests left');
   });
 
-  it('shows No reading on an empty track for unknown usage, never 0%', () => {
+  it('folds a window with unknown usage into one line, never 0%', () => {
     const root = render({ owner: ollama, status: 'available', windowSetEstablished: true, ownerEvidence: [],
       windows: [{ ...hourly, used: undefined }],
     });
-    const row = root.querySelector('[data-testid="plan-limit-row"]');
-    // §6.2: the fixed 3rem percent column holds only the glyph, so the words
-    // move to the meta line. Both must be present, and never a "0%".
-    expect(row?.querySelector('[data-testid="plan-limit-row-value"]')?.textContent?.trim()).toBe('—');
-    expect(row?.textContent).toContain('No reading');
-    expect(row?.textContent).not.toMatch(/0%/);
-    expect(row?.querySelector('[data-testid="plan-limit-empty-track"]')?.getAttribute('aria-label')).toMatch(/5 hours: no reading/);
-    expect(row?.querySelector('ptah-meter')).toBeNull();
+    // Second pass: an unread window draws no bar, no dash and no row of its
+    // own. The pool states the count and names the window for a reader.
+    expect(root.querySelector('[data-testid="plan-limit-row"]')).toBeNull();
+    const folded = root.querySelector('[data-testid="plan-limit-unreadable"]');
+    expect(folded?.textContent?.trim()).toBe('1 window with no reading');
+    expect(folded?.getAttribute('aria-label')).toMatch(/5 hours: no reading/);
+    expect(root.textContent).not.toMatch(/0%/);
+    expect(root.querySelector('ptah-meter')).toBeNull();
   });
 });

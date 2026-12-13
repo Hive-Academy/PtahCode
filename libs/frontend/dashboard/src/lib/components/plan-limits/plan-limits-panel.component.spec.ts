@@ -346,10 +346,11 @@ describe('PlanLimitsPanelComponent', () => {
     const loading = el.querySelector('[data-testid="plan-limits-loading"]');
     expect(loading).not.toBeNull();
     // §1: the skeleton promises the zones the real card has — header lines,
-    // the 2rem metric block, body lines — and nothing it no longer has.
+    // the metric, body rows — and nothing it no longer has. Every block is a
+    // ptah-skeleton; the ui-class-audit blocks a raw DaisyUI class here.
     const slot = loading?.firstElementChild;
-    expect(slot?.querySelectorAll('ptah-skeleton')).toHaveLength(2);
-    expect(slot?.querySelector('.skeleton.h-8')).not.toBeNull();
+    expect(slot?.querySelectorAll('ptah-skeleton')).toHaveLength(3);
+    expect(slot?.querySelector('.w-24 .skeleton.h-4')).not.toBeNull();
     store.loading.set(false);
     store.loadError.set(true);
     fixture.detectChanges();

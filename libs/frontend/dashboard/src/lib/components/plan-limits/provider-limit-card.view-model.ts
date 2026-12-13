@@ -348,16 +348,22 @@ function primaryOf(
   value: string,
   parts: readonly string[],
   muted: boolean,
+  lowerBound = false,
 ): PlanLimitPrimaryVm {
   const present = parts.filter((part) => part !== '');
   const caption = present.join(' · ');
   const spoken = present.join(', ');
+  // The `≥` marker stays out of `value`: the metric renders the glyph
+  // `aria-hidden` next to an `sr-only` "at least", so a reader that drops
+  // the symbol still hears the qualifier. The spoken text says the words.
+  const figure = lowerBound ? `at least ${value}` : value;
   return {
     value,
     caption,
     muted,
     title: caption,
-    ariaText: value === PRIMARY_NO_VALUE ? spoken : `${value} ${spoken}`,
+    ariaText: value === PRIMARY_NO_VALUE ? spoken : `${figure} ${spoken}`,
+    ...(lowerBound ? { lowerBound: true } : {}),
   };
 }
 
@@ -444,7 +450,7 @@ function apiKeyUsageOnly(
   }
   const rows = usage.rows.map(spendRow);
   const costText = (row: PlanLimitSpendRow) => `${row.lowerBound ? '≥ ' : ''}${row.cost}`;
-  const today = rows[0];
+  const [today, ...longerPeriods] = rows;
   return {
     usageOnly: {
       reason: connection ? title : `${title} Spend Ptah recorded for this key, not your provider balance.`,
@@ -452,15 +458,22 @@ function apiKeyUsageOnly(
         key, label, value: requests, caption: null, muted: false,
       })) : [],
       summary: `API key · Today ${costText(today)} · 30 days ${costText(rows[2])}`,
-      spendRows: rows,
+      // Today's spend is the card's primary metric (§2.2), so the body lists
+      // only the longer periods. Without this the card states the same figure
+      // twice, once as the headline and once as its first row.
+      spendRows: longerPeriods,
+      // Today counts here even though its row moved to the metric: the metric
+      // shows the same `≥` marker, so the sentence that explains it belongs
+      // on the card whenever any period carries one.
       spendNote: rows.some((row) => row.lowerBound)
         ? '≥ marks a lower bound: some usage in that period could not be priced.'
         : null,
     },
     primary: primaryOf(
-      costText(today),
+      today.cost,
       [today.label, 'API key spend'],
       today.costMuted,
+      today.lowerBound,
     ),
   };
 }

@@ -42,7 +42,7 @@ import { PlanLimitBadgeComponent } from './plan-limit-badge.component';
           [class.text-base-content]="!p.muted"
           [class.text-base-content-muted]="p.muted"
           data-testid="plan-limit-primary-value"
-          >{{ p.value }}</span
+          >@if (p.lowerBound) {<span aria-hidden="true">≥ </span><span class="sr-only">at least </span>}{{ p.value }}</span
         >
         <span
           class="min-w-0 flex-1 truncate text-xs font-normal tabular-nums text-base-content-muted"

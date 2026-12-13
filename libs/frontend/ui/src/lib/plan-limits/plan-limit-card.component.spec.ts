@@ -94,58 +94,58 @@ describe('PlanLimitRowComponent', () => {
     expect(el.querySelector('[role="meter"]')).toBeNull();
     expect(el.querySelector('[data-testid="plan-limit-empty-track"]')).not.toBeNull();
     // §6.2: column 3 is a fixed 3rem and shows only the glyph when there is
-    // no percent; the word moves to the meta line and is not lost.
+    // no percent; the word moves to the row detail and is not lost.
     expect(text(el.querySelector('[data-testid="plan-limit-row-value"]'))).toBe('—');
-    expect(text(el)).toContain('Not applied right now');
+    const status = el.querySelector('[data-testid="plan-limit-reset"]');
+    expect(status?.getAttribute('aria-label')).toContain('Not applied right now');
   });
 
-  // §6.2: a window with no reading still says so, in the meta line.
-  it('keeps "No reading" visible when the percent column has only a glyph', () => {
+  // §6.2: a window with no reading still says so, in the row detail.
+  it('keeps "No reading" in the detail when the percent column has only a glyph', () => {
     const unread = { ...win({ key: 'weekly', kind: 'weekly' }), used: undefined } as PlanLimitWindow;
     const el = render(PlanLimitRowComponent, { row: row([unread]) });
     expect(text(el.querySelector('[data-testid="plan-limit-row-value"]'))).toBe('—');
-    expect(text(el)).toContain('No reading');
+    expect(el.querySelector('[data-testid="plan-limit-reset"]')?.getAttribute('aria-label')).toContain(
+      'No reading',
+    );
   });
 
-  it('shows relative and absolute reset in comfortable density', () => {
+  // Second pass: the row is ONE line. The status column carries a short
+  // reset; the pace, the share left and the exact instant are in the detail.
+  it('shows a short reset on one line and keeps the rest in the detail', () => {
     const el = render(PlanLimitRowComponent, { row: row([win({ key: 'five_hour', kind: 'five_hour' })]) });
-    expect(text(el.querySelector('[data-testid="plan-limit-reset"]'))).toBe('Resets in 3h 0m · Today 18:00');
-    expect(text(el.querySelector('[data-testid="plan-limit-pace"]'))).toContain('68% left · On pace');
+    const status = el.querySelector('[data-testid="plan-limit-reset"]');
+    expect(text(status)).toBe('resets in 3h');
+    expect(el.querySelector('[data-testid="plan-limit-pace"]')).toBeNull();
+    const detail = status?.getAttribute('aria-label') ?? '';
+    expect(detail).toContain('68% left');
+    expect(detail).toContain('On pace');
+    expect(detail).toContain('Resets in 3h 0m');
   });
 
-  // Live fix V2: at a narrow card width the absolute reset and the pace text
-  // were cut ("limit in ~3h …"). The lines now wrap between whole parts.
-  it('keeps every reset and pace part, each unbroken, with no truncation', () => {
+  it('rounds the reset span down to one unit', () => {
     const w = win({ key: 'weekly', kind: 'weekly', used: { kind: 'percent', percent: 94 }, resetsAt: NOW + 4 * 24 * HOUR, lastResetAt: NOW - 2 * 24 * HOUR });
     const el = render(PlanLimitRowComponent, { row: row([w]) });
-    const reset = el.querySelector('[data-testid="plan-limit-reset"]');
-    const pace = el.querySelector('[data-testid="plan-limit-pace"]');
-    expect(text(reset)).toBe('Resets in 4d 0h · Wed 15:00');
-    expect([...(reset?.querySelectorAll('.plan-limit-part') ?? [])].map(text)).toEqual(['Resets in 4d 0h', 'Wed 15:00']);
-    const paceParts = [...(pace?.querySelectorAll('.plan-limit-part') ?? [])].map(text);
-    expect(paceParts[0]).toBe('6% left');
-    expect(paceParts.some((part) => part.startsWith('limit in'))).toBe(true);
-    for (const el2 of [reset, pace]) {
-      expect(el2?.classList).not.toContain('truncate');
-      expect(el2?.classList).toContain('plan-limit-text');
-    }
-    expect(el.querySelector('.plan-limit-abs')).toBeNull();
+    const status = el.querySelector('[data-testid="plan-limit-reset"]');
+    expect(text(status)).toBe('resets in 4d');
+    const detail = status?.getAttribute('aria-label') ?? '';
+    expect(detail).toContain('6% left');
+    expect(detail).toMatch(/limit in/);
   });
 
-  it('dense: relative only, no pace line, no sparkline, absolute in the tooltip text', () => {
+  it('dense: the span alone, no pace glyph, the sparkline only in the detail', () => {
     const w = win({ key: 'five_hour', kind: 'five_hour', used: { kind: 'percent', percent: 80 } });
     const el = render(PlanLimitRowComponent, { row: row([w], 'dense', new Map([['|five_hour', [1, 2, 3]]])), density: 'dense' });
-    // D12: at the 280 px rail the dense line carries the reset only; the
-    // remaining share and the pace stay in the tooltip, so row heights do not
-    // vary with how much text a window happens to have.
-    const reset = el.querySelector('[data-testid="plan-limit-reset"]');
-    expect(text(reset)).toBe('resets in 3h 0m');
-    // The remaining share is dropped from the dense LINE, never from the
-    // record: a screen reader still hears it from the bar.
+    // §8: the rail runs the same rules, more compact. Its status column is
+    // 3.25rem, so it prints "3h" where the card prints "resets in 3h".
+    const status = el.querySelector('[data-testid="plan-limit-reset"]');
+    expect(text(status)).toBe('3h');
+    // The remaining share is dropped from the LINE, never from the record: a
+    // screen reader still hears it from the bar.
     expect(el.querySelector('[role="meter"]')?.getAttribute('aria-valuetext')).toContain('20% left');
     expect(el.querySelector('[data-testid="plan-limit-pace"]')).toBeNull();
     expect(el.querySelector('ptah-sparkline')).toBeNull();
-    expect(text(el.querySelector('[data-testid="plan-limit-row-value"]'))).toBe('80%▲');
+    expect(text(el.querySelector('[data-testid="plan-limit-row-value"]'))).toBe('80%');
   });
 
   // Review fix: the focusable reset trigger is never aria-hidden and has a name.
@@ -184,11 +184,22 @@ describe('PlanLimitRowComponent', () => {
     expect(el.querySelector('[data-testid="plan-limit-reset-details"]')).toBeNull();
   });
 
-  it('renders a sparkline only with three or more history points', () => {
+  // A one-line row has no slot for a chart, so the history shows in the
+  // Details disclosure, where it has room. It is still only drawn with three
+  // or more points.
+  it('renders a sparkline in the details only with three or more history points', () => {
     const w = win({ key: 'weekly', kind: 'weekly' });
-    const two = render(PlanLimitRowComponent, { row: row([w], 'comfortable', new Map([['|weekly', [1, 2]]])) });
-    expect(two.querySelector('ptah-sparkline')).toBeNull();
-    const three = render(PlanLimitRowComponent, { row: row([w], 'comfortable', new Map([['|weekly', [1, 2, 3]]])) });
+    const open = (history: Map<string, number[]>): HTMLElement => {
+      const fixture = TestBed.createComponent(PlanLimitRowComponent);
+      fixture.componentRef.setInput('row', row([w], 'comfortable', history));
+      fixture.detectChanges();
+      const el = fixture.nativeElement as HTMLElement;
+      el.querySelector<HTMLButtonElement>('[data-testid="plan-limit-reset"]')?.click();
+      fixture.detectChanges();
+      return el;
+    };
+    expect(open(new Map([['|weekly', [1, 2]]])).querySelector('ptah-sparkline')).toBeNull();
+    const three = open(new Map([['|weekly', [1, 2, 3]]]));
     expect(three.querySelector('ptah-sparkline svg')?.getAttribute('aria-label')).toContain('Weekly usage trend, latest 3%');
   });
 });
@@ -207,7 +218,12 @@ describe('PlanLimitPoolComponent', () => {
     const heading = el.querySelector('[role="heading"]');
     expect(heading?.getAttribute('aria-level')).toBe('4');
     expect(text(heading)).toBe('Claude and GPT models');
-    expect(el.querySelectorAll('[data-testid="plan-limit-empty-track"]')).toHaveLength(2);
+    // Second pass: the two unread windows are one muted line, not two rows of
+    // empty track, dash and sentence. The line names them for a reader.
+    expect(el.querySelectorAll('[data-testid="plan-limit-empty-track"]')).toHaveLength(0);
+    const folded = el.querySelector('[data-testid="plan-limit-unreadable"]');
+    expect(text(folded)).toBe('2 windows with no reading');
+    expect(folded?.getAttribute('aria-label')).toContain('5 hours: no reading · Weekly: no reading');
     expect(el.querySelector('[data-badge="in-use"]')).not.toBeNull();
     expect(el.querySelector('[data-badge="usage-unknown"]')).not.toBeNull();
   });

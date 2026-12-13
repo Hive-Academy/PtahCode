@@ -106,11 +106,13 @@ function byRank(a: ProviderLimitCard, b: ProviderLimitCard): number {
           <p class="sr-only" role="status">Loading plan limits</p>
           <div class="plan-limit-card-grid" data-testid="plan-limits-loading">
             @for (slot of skeletonSlots; track slot) {
-              <!-- The four zones of the real card (§1): header, the 2rem
-                   metric, body rows. The footer is a rule, not a block. -->
+              <!-- The four zones of the real card (§1): header, the metric,
+                   body rows. The footer is a rule, not a block. Every block
+                   is a ptah-skeleton component, never a raw DaisyUI class,
+                   which the ui-class-audit blocks outside the ui lib. -->
               <div class="surface-1 rounded-ptah-surface p-ptah-surface flex flex-col gap-3" aria-hidden="true">
                 <ptah-skeleton shape="lines" size="lg" [lines]="2" />
-                <div class="skeleton h-8 w-24"></div>
+                <div class="w-24"><ptah-skeleton shape="lines" size="lg" [lines]="1" /></div>
                 <ptah-skeleton shape="lines" size="sm" [lines]="3" />
               </div>
             }

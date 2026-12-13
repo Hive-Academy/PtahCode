@@ -117,6 +117,7 @@ export {
   type LimitRowVm,
   type LimitsDensity,
   type LimitTone,
+  type LimitUnreadableVm,
   type PlanLimitPrimaryVm,
 } from './limits-view';
 export { ownerLimitHitBadge, type OwnerLimitHitInput } from './owner-limit-hit';

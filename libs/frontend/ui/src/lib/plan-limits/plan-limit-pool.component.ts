@@ -1,19 +1,21 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 import type { LimitPoolVm, LimitsDensity } from '@ptah-extension/shared';
+import { PtahTooltipDirective } from '../button/tooltip.directive';
 import { PlanLimitBadgeComponent } from './plan-limit-badge.component';
 import { PlanLimitRowComponent } from './plan-limit-row.component';
 
 let nextPoolId = 0;
 
 /**
- * One model pool (design-spec §5.3): heading with its badges, then every
- * row. A pool without readings shows placeholder rows on an empty track.
- * The pool in use is highlighted, never moved.
+ * One model pool (design-spec §5.3): heading with its badges, then the rows
+ * that have a reading. The windows with no reading, a passed reset or no
+ * application right now are folded into one muted line at the end, which
+ * names them in its tooltip. The pool in use is highlighted, never moved.
  */
 @Component({
   selector: 'ptah-plan-limit-pool',
   standalone: true,
-  imports: [PlanLimitBadgeComponent, PlanLimitRowComponent],
+  imports: [PlanLimitBadgeComponent, PlanLimitRowComponent, PtahTooltipDirective],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block min-w-0' },
   styles: `
@@ -63,9 +65,19 @@ let nextPoolId = 0;
           }
         </div>
       }
-      @for (row of p.rows; track row.id) {
+      @for (row of p.readableRows; track row.id) {
         <ptah-plan-limit-row [row]="row" [density]="density()" [emphasis]="p.active" />
-      } @empty {
+      }
+      @if (p.unreadable; as unread) {
+        <p
+          class="min-w-0 truncate text-xs font-normal text-base-content-muted focus-visible:outline focus-visible:outline-base-content"
+          tabindex="0"
+          [attr.aria-label]="unread.text + '. ' + unread.title"
+          [ptahTooltip]="unread.title"
+          data-testid="plan-limit-unreadable"
+        >{{ unread.text }}</p>
+      }
+      @if (p.readableRows.length === 0 && !p.unreadable) {
         <p class="text-xs font-normal text-base-content-muted">No windows reported</p>
       }
     </section>

@@ -514,8 +514,9 @@ describe('provider-limit-card.view-model', () => {
         coverage: 'partial', cumulative: mixed,
         periods: { today: empty, '7d': unknown, '30d': mixed },
       })).usageOnly;
+      // Today is the card's metric, so the body lists the longer periods only.
       expect(usage?.spendRows?.map(row => [row.label, row.cost, row.lowerBound])).toEqual([
-        ['Today', '—', false], ['7 days', 'Not priced', false], ['30 days', '$0.50', true],
+        ['7 days', 'Not priced', false], ['30 days', '$0.50', true],
       ]);
       expect(gemini(spend({
         cumulative: empty, periods: { today: empty, '7d': empty, '30d': empty },
@@ -528,14 +529,20 @@ describe('provider-limit-card.view-model', () => {
     });
 
     it('makes the first spend period the metric, with its lower-bound mark and the no-data captions', () => {
-      // §2.2: an API-key card's metric is today's spend. Its body keeps every
-      // period row (§1.3), so the request cells are not promoted away.
-      expect(card(apiKey(spend())).vm.primary).toMatchObject({
+      // §2.2: an API-key card's metric is today's spend, and the body lists
+      // the longer periods, so no card states the same figure twice.
+      const today = card(apiKey(spend())).vm;
+      expect(today.primary).toMatchObject({
         value: '$1.23', caption: 'Today · API key spend', muted: false,
       });
+      expect(today.usageOnly?.spendRows?.map((row) => row.key)).toEqual(['7d', '30d']);
       const mixed = period({ pricedEvents: 2, unpricedEvents: 1, knownCostMicroUsd: 500_000 });
       const lower = card(apiKey(spend({ periods: { today: mixed, '7d': mixed, '30d': mixed } }))).vm;
-      expect(lower.primary?.value).toBe('≥ $0.50');
+      // The `≥` is a flag, never baked into the figure: the metric renders the
+      // glyph aria-hidden beside an sr-only "at least".
+      expect(lower.primary?.value).toBe('$0.50');
+      expect(lower.primary?.lowerBound).toBe(true);
+      expect(lower.primary?.ariaText).toContain('at least $0.50');
       expect(card(apiKey(spend({ availability: 'unavailable' }))).vm.primary).toMatchObject({
         value: '—', caption: 'Cost unavailable', muted: true,
       });
@@ -562,9 +569,9 @@ describe('provider-limit-card.view-model', () => {
 
     it('maps each period to exact cost and token figures', () => {
       const usage = card(apiKey(spend())).vm.usageOnly;
-      expect(usage?.spendRows?.map((row) => row.label)).toEqual(['Today', '7 days', '30 days']);
+      expect(usage?.spendRows?.map((row) => row.label)).toEqual(['7 days', '30 days']);
       expect(usage?.spendRows?.[0]).toMatchObject({
-        key: 'today',
+        key: '7d',
         cost: '$1.23',
         lowerBound: false,
         costMuted: false,
@@ -579,18 +586,20 @@ describe('provider-limit-card.view-model', () => {
 
     it('labels a period with unpriced requests as a lower bound', () => {
       const partialPeriod = period({ knownCostMicroUsd: 2_000_000, pricedEvents: 3, unpricedEvents: 2 });
-      const usage = card(apiKey(spend({
+      const vm = card(apiKey(spend({
         coverage: 'partial',
         periods: { today: period(), '7d': period({ knownCostMicroUsd: 500_000, pricedEvents: 1 }), '30d': partialPeriod },
         cumulative: partialPeriod,
-      }))).vm.usageOnly;
-      const [today, week, month] = usage?.spendRows ?? [];
+      }))).vm;
+      const usage = vm.usageOnly;
+      const [week, month] = usage?.spendRows ?? [];
       expect(month).toMatchObject({ cost: '$2.00', lowerBound: true });
       expect(month.costTitle).toContain('2 requests of 5 had no known price');
       // No unpriced requests and no cache writes: exact even under partial coverage.
       expect(week).toMatchObject({ cost: '$0.50', lowerBound: false });
-      // No activity at all: no cost, distinct from unpriced activity.
-      expect(today).toMatchObject({ cost: '—', lowerBound: false, costMuted: true });
+      // No activity at all: no cost, distinct from unpriced activity. Today is
+      // the metric now, so that figure is asserted there.
+      expect(vm.primary).toMatchObject({ value: '—', muted: true });
       expect(usage?.spendNote).toContain('lower bound');
       expect(usage?.summary).toBe('API key · Today — · 30 days ≥ $2.00');
     });
