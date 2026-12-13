@@ -59,3 +59,13 @@ one Critical (the Codex key slot was missing from auth:getAuthStatus) and one Mo
 audit TOTAL 0; check-home-paths exit 0. Merged origin/main cleanly (7d3d6175df); typecheck 11
 projects and typecheck-templates exit 0. Pushed; PR https://github.com/Hive-Academy/PtahCode/pull/1791
 opened; task.md in_review. Next: CI watch and the Electron visual review.
+
+## 2026-12-13 PR #1791 green (parent report path refuses this session: unattributed-caller)
+
+#1732 PR https://github.com/Hive-Academy/PtahCode/pull/1791. Electron visual review approved (Codex
+(API) card shown at startup with its saved-key status); Moderate UI findings fixed (C9e). CI fixes:
+settings saves no longer await the plan-limits read (real regression found by webview-e2e),
+onboarding e2e names, e2e harness value import, home paths in task notes, ui-class spacing ratchet,
+canvas first-test timeout. Review bot finding (CLI lane quota preflight) fixed and resolved. CI on
+0b9a6efaf9: all jobs pass; the PtahCode Review status reads "error · Review partial" although its
+summary reports no verified findings. Not merged; worktree and branch kept.
