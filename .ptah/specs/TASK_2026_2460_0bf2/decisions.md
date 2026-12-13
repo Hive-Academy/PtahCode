@@ -220,3 +220,20 @@ known price, or that cache writes are not priced. The body renders it in the
 `title` of each spend row it keeps, so promoting Today into the metric dropped
 Today's sentence. It is now a `today-cost` entry of the card details, beside the
 `today-tokens` entry.
+
+### C11.14 — An unknown reset keeps its reason in the detail
+
+A measured window can report utilization and no reset instant at all; Claude sends
+`resets_at: null` after an idle spell. The one-line row leaves the status column
+empty there by design, and the detail named no reason, so the state read as a
+missing value. Before the window moved onto one line, the row printed the
+fallback "Reset time unknown" on its reset line.
+
+`buildRow` now adds that sentence to `detail` when the row is measured, its reset
+has not passed, and no instant is known. A row with no reading keeps "No reading"
+alone, and a passed reset keeps "Reset passed", the two states the old fallback
+also left out. Three tests in `limits-view.spec.ts` hold the three branches.
+
+The detail is tooltip and Details-line text, so no capture changes: every measured
+window of the harness fixtures sets `resetsAt`, and the one window without a reset
+instant also has no reading.
