@@ -35,9 +35,8 @@ describe('remote access contracts', () => {
       expect(port).toBeGreaterThanOrEqual(1024);
       expect(port).toBeLessThanOrEqual(65535);
     }
-    expect(['preserved', 'rewritten', 'unmeasured']).toContain(
-      SERVE_HOST_HEADER,
-    );
+    // S0/E1/E2 measured on 2026-12-13: tailscale serve keeps the Host header.
+    expect(SERVE_HOST_HEADER).toBe('preserved');
   });
 
   it('bounds pairing, global failures and credential lifetime', () => {

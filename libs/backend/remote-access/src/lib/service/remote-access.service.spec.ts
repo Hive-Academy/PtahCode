@@ -444,6 +444,21 @@ it('suppresses rewritten Host without applying a mapping', async () => {
   expect(calls).not.toContain('serve-add');
   expect(await service.createPairingCode()).toMatchObject({ kind: 'loopback' });
 });
+it('offers the managed tailnet path on a release instance with the measured Host header', async () => {
+  cli = { path: '/fake', run };
+  options = {
+    ...options,
+    platform: { ...options.platform, isDevInstance: false },
+  };
+  setup();
+  await service.enable();
+  expect(service.getStatus()).toMatchObject({
+    hostRewritten: false,
+    // A release instance serves on the packaged tailnet port.
+    urls: { tailnet: 'https://node.ts.net:47812' },
+  });
+  expect(calls).toContain('serve-add');
+});
 it.each(['managed', 'manual'])(
   'refreshes %s trust without rewriting unchanged settings',
   async (mode) => {
