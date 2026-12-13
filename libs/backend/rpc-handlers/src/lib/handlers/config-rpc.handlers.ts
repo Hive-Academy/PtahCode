@@ -5,6 +5,16 @@
  * Manages model selection and autopilot configuration persistence.
  */
 
+import {
+  currentRpcSource,
+  type GuardTransaction,
+  PermissionTransitionGuard,
+  RemotePermissionRefusal,
+} from '../remote-access';
+import {
+  savedTransition,
+  toggleTransition,
+} from '../remote-access/permission-fields';
 import { injectable, inject } from 'tsyringe';
 import {
   Logger,
@@ -13,7 +23,11 @@ import {
   ConfigManager,
 } from '@ptah-extension/vscode-core';
 import type { SentryService } from '@ptah-extension/vscode-core';
-import { resolveAuthProviderKey } from '@ptah-extension/platform-core';
+import {
+  resolveAuthProviderKey,
+  PLATFORM_TOKENS,
+  type IWorkspaceProvider,
+} from '@ptah-extension/platform-core';
 import {
   AUTH_METHOD_DEF,
   ANTHROPIC_PROVIDER_ID_DEF,
@@ -128,6 +142,12 @@ export class ConfigRpcHandlers {
     private readonly nativePermissions: {
       getPermissionLevel(id: string): PermissionLevel | undefined;
     } | null = null,
+    @inject(PermissionTransitionGuard)
+    private readonly permissionGuard: PermissionTransitionGuard = new PermissionTransitionGuard(
+      logger,
+    ),
+    @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
+    private readonly workspace?: IWorkspaceProvider,
   ) {}
 
   /**
@@ -291,28 +311,49 @@ export class ConfigRpcHandlers {
             }
           | undefined,
       ) => {
-        try {
-          if (params?.model !== undefined) {
-            await this.modelSettings.selectedModel.set(
-              params.model,
-              parseApplyTo(params.applyTo, 'app'),
+        const source = currentRpcSource();
+        const apply = async () => {
+          try {
+            if (params?.model !== undefined) {
+              await this.modelSettings.selectedModel.set(
+                params.model,
+                parseApplyTo(params.applyTo, 'app'),
+              );
+            }
+            if (params?.autopilot !== undefined) {
+              await this.configManager.set(
+                'autopilot.enabled',
+                params.autopilot,
+              );
+            }
+            return { success: true };
+          } catch (error) {
+            this.logger.error(
+              'RPC: config:model-set failed',
+              error instanceof Error ? error : new Error(String(error)),
             );
+            this.sentryService.captureException(
+              error instanceof Error ? error : new Error(String(error)),
+              { errorSource: 'ConfigRpcHandlers.registerModelSet' },
+            );
+            throw error;
           }
-          if (params?.autopilot !== undefined) {
-            await this.configManager.set('autopilot.enabled', params.autopilot);
-          }
-          return { success: true };
-        } catch (error) {
-          this.logger.error(
-            'RPC: config:model-set failed',
-            error instanceof Error ? error : new Error(String(error)),
-          );
-          this.sentryService.captureException(
-            error instanceof Error ? error : new Error(String(error)),
-            { errorSource: 'ConfigRpcHandlers.registerModelSet' },
-          );
-          throw error;
-        }
+        };
+        if (params?.autopilot === undefined) return apply();
+        return this.permissionGuard.serialize(
+          source,
+          'config:model-set',
+          async (tx) => {
+            this.permissionGuard.check(tx, () =>
+              savedTransition(
+                this.requireWorkspace(),
+                'autopilot.enabled',
+                params.autopilot,
+              ),
+            );
+            return apply();
+          },
+        );
       },
     );
   }
@@ -351,6 +392,12 @@ export class ConfigRpcHandlers {
     );
   }
 
+  private requireWorkspace(): IWorkspaceProvider {
+    if (!this.workspace)
+      throw new Error('Missing permission settings provider');
+    return this.workspace;
+  }
+
   /**
    * config:autopilot-toggle - Toggle autopilot and set permission level
    */
@@ -359,118 +406,146 @@ export class ConfigRpcHandlers {
       ConfigAutopilotToggleParams,
       ConfigAutopilotToggleResult
     >('config:autopilot-toggle', async (params) => {
-      try {
-        const { enabled, permissionLevel, sessionId } = params;
-        const validLevels = ['ask', 'auto-edit', 'yolo', 'plan'] as const;
-        if (
-          !validLevels.includes(permissionLevel as (typeof validLevels)[number])
-        ) {
-          throw new Error(
-            `Invalid permission level: ${permissionLevel}. Must be one of: ${validLevels.join(
-              ', ',
-            )}`,
-          );
-        }
-
-        this.logger.debug('RPC: config:autopilot-toggle called', {
-          enabled,
-          permissionLevel,
-          sessionId,
-        });
-        if (enabled && permissionLevel === 'yolo') {
-          this.logger.warn(
-            'YOLO mode enabled - DANGEROUS: All permission prompts will be skipped',
-            { enabled, permissionLevel },
-          );
-        }
-
-        const effectiveLevel = enabled ? permissionLevel : 'ask';
-        const targetSessionId = this.autopilotTargetSession(sessionId);
-        if (targetSessionId && this.runtimeControls) {
-          await this.runtimeControls.setPermission(
-            targetSessionId,
-            effectiveLevel,
-            {
-              applyTo: 'global',
-              autopilot: { enabled, permissionLevel },
-            },
-          );
-        } else {
-          const previousLive = targetSessionId
-            ? this.lifecycle?.find(targetSessionId)?.permissionLevel
-            : undefined;
-          const previousEnabled = this.configManager.getWithDefault<boolean>(
-            'autopilot.enabled',
-            false,
-          );
-          const previousLevel = this.configManager.getWithDefault<string>(
-            'autopilot.permissionLevel',
-            'ask',
-          );
-          await this.saveFallback(
-            () =>
-              targetSessionId
-                ? configRuntimeControls(null, this.sdkAdapter).setPermission(
-                    targetSessionId,
-                    effectiveLevel,
-                  )
-                : Promise.resolve(false),
-            async () => {
-              try {
-                await this.configManager.set('autopilot.enabled', enabled);
-                await this.configManager.set(
-                  'autopilot.permissionLevel',
-                  permissionLevel,
-                );
-              } catch (error) {
-                const restores = await Promise.allSettled([
-                  this.configManager.set('autopilot.enabled', previousEnabled),
-                  this.configManager.set(
-                    'autopilot.permissionLevel',
-                    previousLevel,
-                  ),
-                ]);
-                for (const restore of restores) {
-                  if (restore.status === 'rejected')
-                    this.logger.error(
-                      'Permission settings restore failed',
-                      restore.reason instanceof Error
-                        ? restore.reason
-                        : new Error(String(restore.reason)),
-                    );
-                }
-                throw error;
-              }
-            },
-            targetSessionId && previousLive !== undefined
-              ? () =>
-                  this.sdkAdapter.setSessionPermissionLevel(
-                    targetSessionId,
-                    previousLive,
-                  )
-              : undefined,
-          );
-        }
-        this.permissionHandler.setPermissionLevel(effectiveLevel);
-
-        this.logger.info('Autopilot state updated', {
-          enabled,
-          permissionLevel,
-        });
-
-        return { enabled, permissionLevel };
-      } catch (error) {
-        this.logger.error(
-          'RPC: config:autopilot-toggle failed',
-          error instanceof Error ? error : new Error(String(error)),
-        );
-        this.sentryService.captureException(
-          error instanceof Error ? error : new Error(String(error)),
-          { errorSource: 'ConfigRpcHandlers.registerAutopilotToggle' },
-        );
-        throw error;
-      }
+      const source = currentRpcSource();
+      return this.permissionGuard.serialize(
+        source,
+        'config:autopilot-toggle',
+        (tx) => this.applyAutopilotToggle(params, tx),
+      );
     });
+  }
+
+  private async applyAutopilotToggle(
+    params: ConfigAutopilotToggleParams,
+    tx: GuardTransaction,
+  ): Promise<ConfigAutopilotToggleResult> {
+    try {
+      let checkedTarget: SessionId | undefined;
+      this.permissionGuard.check(tx, () => {
+        checkedTarget = this.autopilotTargetSession(params?.sessionId);
+        return toggleTransition(
+          this.requireWorkspace(),
+          params,
+          this.permissionHandler.getPermissionLevel(),
+          checkedTarget,
+          checkedTarget
+            ? this.lifecycle?.find(checkedTarget)?.permissionLevel
+            : undefined,
+        );
+      });
+      const { enabled, permissionLevel } = params;
+      const validLevels = ['ask', 'auto-edit', 'yolo', 'plan'] as const;
+      if (
+        !validLevels.includes(permissionLevel as (typeof validLevels)[number])
+      ) {
+        throw new Error(
+          `Invalid permission level: ${permissionLevel}. Must be one of: ${validLevels.join(
+            ', ',
+          )}`,
+        );
+      }
+
+      this.logger.debug('RPC: config:autopilot-toggle called', {
+        enabled,
+        permissionLevel,
+      });
+      if (enabled && permissionLevel === 'yolo') {
+        this.logger.warn(
+          'YOLO mode enabled - DANGEROUS: All permission prompts will be skipped',
+          { enabled, permissionLevel },
+        );
+      }
+
+      const effectiveLevel = enabled ? permissionLevel : 'ask';
+      const targetSessionId =
+        tx.source.kind === 'remote'
+          ? checkedTarget
+          : this.autopilotTargetSession(params.sessionId);
+      if (targetSessionId && this.runtimeControls) {
+        await this.runtimeControls.setPermission(
+          targetSessionId,
+          effectiveLevel,
+          {
+            applyTo: 'global',
+            autopilot: { enabled, permissionLevel },
+          },
+        );
+      } else {
+        const previousLive = targetSessionId
+          ? this.lifecycle?.find(targetSessionId)?.permissionLevel
+          : undefined;
+        const previousEnabled = this.configManager.getWithDefault<boolean>(
+          'autopilot.enabled',
+          false,
+        );
+        const previousLevel = this.configManager.getWithDefault<string>(
+          'autopilot.permissionLevel',
+          'ask',
+        );
+        await this.saveFallback(
+          () =>
+            targetSessionId
+              ? configRuntimeControls(null, this.sdkAdapter).setPermission(
+                  targetSessionId,
+                  effectiveLevel,
+                )
+              : Promise.resolve(false),
+          async () => {
+            try {
+              await this.configManager.set('autopilot.enabled', enabled);
+              await this.configManager.set(
+                'autopilot.permissionLevel',
+                permissionLevel,
+              );
+            } catch (error) {
+              const restores = await Promise.allSettled([
+                this.configManager.set('autopilot.enabled', previousEnabled),
+                this.configManager.set(
+                  'autopilot.permissionLevel',
+                  previousLevel,
+                ),
+              ]);
+              for (const restore of restores) {
+                if (restore.status === 'rejected')
+                  this.logger.error(
+                    'Permission settings restore failed',
+                    restore.reason instanceof Error
+                      ? restore.reason
+                      : new Error(String(restore.reason)),
+                  );
+              }
+              throw error;
+            }
+          },
+          targetSessionId && previousLive !== undefined
+            ? () =>
+                this.sdkAdapter.setSessionPermissionLevel(
+                  targetSessionId,
+                  previousLive,
+                )
+            : undefined,
+        );
+      }
+      this.permissionHandler.setPermissionLevel(effectiveLevel);
+
+      this.logger.info('Autopilot state updated', {
+        enabled,
+        permissionLevel,
+      });
+
+      return { enabled, permissionLevel };
+    } catch (error) {
+      if (error instanceof RemotePermissionRefusal) throw error;
+      this.logger.error(
+        'RPC: config:autopilot-toggle failed',
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      this.sentryService.captureException(
+        error instanceof Error ? error : new Error(String(error)),
+        { errorSource: 'ConfigRpcHandlers.registerAutopilotToggle' },
+      );
+      throw error;
+    }
   }
 
   /**
