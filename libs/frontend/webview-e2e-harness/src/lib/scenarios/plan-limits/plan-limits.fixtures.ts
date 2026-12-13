@@ -576,8 +576,12 @@ const PROXY_RUN = liveRun({
   quotaOwner: PROXY,
 });
 
-/** Start docs after capturing Claude B alone. Both accounts then share a CLI row. */
-export const DOCS_LANE_MESSAGES: readonly HostMessage[] = [
+/**
+ * Pushed after the session settles (`loadCliSessions` drops non-running cards
+ * of a session it restores, so pushing earlier would lose the exited run).
+ * Docs keeps running; review completes; the proxy run fails on quota.
+ */
+export const LIVE_LANE_MESSAGES: readonly HostMessage[] = [
   { type: 'agent-monitor:spawned', payload: DOCS_RUN },
   usageOutput(DOCS_RUN.agentId, {
     model: 'claude-sonnet-4-5',
@@ -586,10 +590,6 @@ export const DOCS_LANE_MESSAGES: readonly HostMessage[] = [
     totalTokens: 15_500,
     costUsd: 0.21,
   }),
-];
-
-/** Review completes and the proxy run fails on quota. */
-export const LIVE_LANE_MESSAGES: readonly HostMessage[] = [
   { type: 'agent-monitor:spawned', payload: REVIEW_RUN },
   usageOutput(REVIEW_RUN.agentId, {
     model: 'gpt-5.5-codex',
