@@ -230,11 +230,10 @@ describe('Codex chat host ports', () => {
     expect(usageRefForHome).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps the open usable and redacts home lookup failures', async () => {
+  it('fails the open when the home usage reference cannot be resolved', async () => {
     const h = harness();
-    h.deps.usageRefForHome = async () => { throw new Error(workspace); };
-    expect(await h.ports.profile(config())).not.toHaveProperty('usageRef');
-    expect(h.logger.warn).toHaveBeenCalledWith('[CodexChatHostPorts] Codex usage reference unavailable.');
+    h.deps.usageRefForHome = async () => { throw new Error('usage-ref-unavailable'); };
+    await expect(h.ports.profile(config())).rejects.toThrow('usage-ref-unavailable');
   });
 
   const noTab = () => ({

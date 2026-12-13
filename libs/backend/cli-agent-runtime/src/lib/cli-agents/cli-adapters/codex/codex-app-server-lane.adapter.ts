@@ -481,12 +481,8 @@ export class CodexAppServerLaneAdapter implements CliAdapter {
       binary.selection,
       providerId,
     );
-    let codexUsageRef: string | undefined;
-    try {
-      codexUsageRef = await this.profiles.usageRefForHome?.(normalizedHome);
-    } catch {
-      this.logger.warn('[CodexAppServerLaneAdapter] Could not resolve the lane usage reference.');
-    }
+    // A lookup failure fails the launch: a row written without its account stays in the legacy scope.
+    const codexUsageRef = await this.profiles.usageRefForHome?.(normalizedHome);
     const userServers = await readCodexUserMcpServerNames(
       resolved.lane.config.workingDirectory,
       {

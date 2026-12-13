@@ -47,7 +47,7 @@ function snapshot(installedVersion: string) {
 
 describe('Electron Codex usage references', () => {
   it.each([
-    [null, false, false],
+    [null, false, true],
     [null, true, true],
     ['profile-id', true, false],
   ] as const)('maps the canonical home for profile %s with registration %s', async (profileId, registered, legacyEligible) => {

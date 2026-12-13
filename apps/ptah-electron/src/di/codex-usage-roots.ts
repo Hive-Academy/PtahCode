@@ -18,9 +18,9 @@ export function codexUsageRoots(container: DependencyContainer, logger: Pick<Log
   const roots = registry.distinctUsageRoots(() =>
     logger.warn('[Codex usage] Some home registration metadata is unavailable.'),
   );
-  return roots.map(({ canonicalPath, routeFingerprint, profileId, registered }) => ({
+  return roots.map(({ canonicalPath, routeFingerprint, profileId }) => ({
     canonicalPath,
     routeFingerprint,
-    resolveRef: () => resolver.resolve({ routeFingerprint, profileId, legacyEligible: profileId === null && registered }),
+    resolveRef: () => resolver.resolve({ routeFingerprint, profileId, legacyEligible: profileId === null }),
   }));
 }

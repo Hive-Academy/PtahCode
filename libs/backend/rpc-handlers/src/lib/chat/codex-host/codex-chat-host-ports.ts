@@ -658,11 +658,8 @@ export function createCodexChatHostPorts(
             ? execution.usageRef
             : deps.usageRefFor?.(input, sessionId);
         if (usageRef === undefined && deps.usageRefForHome) {
-          try {
-            usageRef = await deps.usageRefForHome(seed.home);
-          } catch {
-            deps.logger.warn('[CodexChatHostPorts] Codex usage reference unavailable.');
-          }
+          // Fail the open: a turn written without its account would stay in the legacy scope.
+          usageRef = await deps.usageRefForHome(seed.home);
         }
         return {
           profile,
