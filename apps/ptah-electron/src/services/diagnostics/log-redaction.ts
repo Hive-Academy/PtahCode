@@ -18,6 +18,8 @@ export const REDACTED = '[REDACTED]';
  * credential fields, and `sk-`-style API keys.
  */
 const SECRET_TEXT_PATTERNS: ReadonlyArray<[RegExp, string]> = [
+  [/ptr1\.[0-9A-HJKMNP-TV-Z]{12}\.[A-Za-z0-9_-]{43}/g, REDACTED],
+  [/ptr1\.[A-Za-z0-9_.-]*/g, REDACTED],
   [
     /([?&#](?:code|state|key|[a-z_]*token|[a-z_]*secret|password|passwd|api_?key)=)[^&#\s"'<>]+/gi,
     `$1${REDACTED}`,

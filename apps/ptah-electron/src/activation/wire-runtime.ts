@@ -45,6 +45,10 @@ import {
 } from '@ptah-extension/cli-agent-runtime';
 
 import type { BootCoordinator, BootRefs } from './boot-coordinator';
+import {
+  REMOTE_ACCESS_SERVICE,
+  type RemoteAccessService,
+} from '@ptah-extension/remote-access';
 import { MachinesService } from '@ptah-extension/remote-machines';
 import { createHeavyServicesBooter } from './boot-heavy-services';
 import { bootStep } from './boot-trace';
@@ -394,6 +398,10 @@ export async function wireRuntimePreWindow(
     container,
     createElectronRpcHostProfile(container, rpcLogger),
   );
+  const remoteAccess = container.resolve<RemoteAccessService>(
+    REMOTE_ACCESS_SERVICE,
+  );
+  refs.remoteAccess = remoteAccess;
   void reconnectRemoteMachines(container, coordinator, rpcLogger);
   bootStep('RPC surface registered');
 
@@ -578,6 +586,11 @@ export async function wireRuntimePreWindow(
   });
 
   const postWindow = async (): Promise<void> => {
+    if (!coordinator.abortSignal.aborted) {
+      void remoteAccess
+        .start()
+        .catch(() => rpcLogger.warn('[remote-access] startup failed'));
+    }
     // Started, NOT awaited, and beside the heavy boot rather than ahead of it.
     // It waits on `CliDetectionService`, which probes every installed CLI in
     // turn — 13 s measured on Windows `.CMD` shims — and awaiting it held the

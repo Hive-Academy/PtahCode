@@ -114,7 +114,7 @@ export class HttpHost {
     const headers = req.headersDistinct;
     // Node silently truncates headers at maxHeadersCount. Fail closed if Origin could be hidden.
     const host =
-      headers.host?.length === 1 &&
+      headers['host']?.length === 1 &&
       req.rawHeaders.length < 2 * HTTP_LIMITS.maxHeadersCount
         ? req.headers.host
         : undefined;

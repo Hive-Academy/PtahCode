@@ -16,6 +16,7 @@ import {
   type HostProfile,
 } from '@ptah-extension/rpc-handlers';
 import { MachinesRpcHandlers } from '@ptah-extension/remote-machines';
+import { RemoteAccessRpcHandlers } from '@ptah-extension/remote-access';
 
 export function createElectronRpcHostProfile(
   container: DependencyContainer,
@@ -55,6 +56,7 @@ export function createElectronRpcHostProfile(
       // in `phase-4-handlers.ts` and attached by the heavy boot.
       gitRootWatch: true,
       remoteMachines: true,
+      remoteAccess: true,
       // Serves `agent:installCli` / `agent:openCliSignIn` (TASK_2026_2421);
       // the runner and launcher are bound in `cli-setup-composition.ts`.
       cliSetup: true,
@@ -62,6 +64,7 @@ export function createElectronRpcHostProfile(
     hostHandlers: {
       'host.fileOpen': ElectronFileOpenRpcHandlers,
       'host.remoteMachines': MachinesRpcHandlers,
+      'host.remoteAccess': RemoteAccessRpcHandlers,
     },
     wiring: {
       worktree: true,

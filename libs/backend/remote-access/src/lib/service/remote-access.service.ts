@@ -105,7 +105,7 @@ export class RemoteAccessService implements RemoteAccessShutdown {
   }
   constructor(private readonly options: RemoteAccessOptions) {
     const { platform } = options;
-    if (options.testPort !== undefined && process.env.NODE_ENV !== 'test')
+    if (options.testPort !== undefined && process.env['NODE_ENV'] !== 'test')
       throw Error('Fixed port required');
     this.configured =
       REMOTE_ACCESS_PORTS[platform.isDevInstance ? 'dev' : 'packaged'];

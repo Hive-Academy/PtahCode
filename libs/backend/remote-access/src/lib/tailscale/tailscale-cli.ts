@@ -160,7 +160,7 @@ export async function findTailscale({
     if (env[key]) minimal[key] = env[key];
   for (const path of [
     onPath,
-    ...locations(platform, env.ProgramFiles ?? 'C:\\Program Files'),
+    ...locations(platform, env['ProgramFiles'] ?? 'C:\\Program Files'),
   ]) {
     if (
       !path ||
