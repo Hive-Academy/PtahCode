@@ -4,6 +4,10 @@ on:
   pull_request:
     branches:
       - main
+      # Integration branch of the phased remote browser access work
+      # (TASK_2026_2458_c54c). Phase PRs target it and need the full gate.
+      # Remove this entry when the integration branch merges into main.
+      - feat/remote-browser-access
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
