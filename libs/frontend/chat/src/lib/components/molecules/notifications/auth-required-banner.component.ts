@@ -7,7 +7,11 @@ import {
 } from '@angular/core';
 import { LucideAngularModule, KeyRound, X } from 'lucide-angular';
 
-import { isProviderSessionProviderId } from '@ptah-extension/shared';
+import {
+  connectionDisplayName,
+  isNativeApiProviderId,
+  isProviderSessionProviderId,
+} from '@ptah-extension/shared';
 import { PtahButtonDirective, PtahIconButtonDirective } from '@ptah-extension/ui';
 let nextId = 0;
 
@@ -46,7 +50,7 @@ let nextId = 0;
             aria-hidden="true"
           />
           <span class="font-semibold text-base-content-muted">
-            Authentication required
+            Authentication required @if (connectionName(); as name) { for {{ name }} }
           </span>
           <span class="flex-1"></span>
           @if (carryOverProvider(); as provider) {
@@ -97,6 +101,8 @@ let nextId = 0;
   `,
 })
 export class AuthRequiredBannerComponent {
+  protected readonly connectionName = computed(() => connectionDisplayName(this.providerId() ?? ''));
+
   /** Recovery message to display (empty/undefined hides the banner). */
   readonly message = input<string | undefined>(undefined);
   /** Provider id, used to tailor the action label. */
@@ -127,7 +133,10 @@ export class AuthRequiredBannerComponent {
   protected readonly reauthLabel = computed(() => {
     const providerId = this.providerId();
     if (providerId === 'openai-codex') return 'Re-authenticate in terminal';
-    return providerId && isProviderSessionProviderId(providerId)
+    // A native API-key id opens Settings for its key; it never re-reads the CLI sign-in (D-12).
+    return providerId &&
+      isProviderSessionProviderId(providerId) &&
+      !isNativeApiProviderId(providerId)
       ? 'Check again'
       : 'Open Settings';
   });

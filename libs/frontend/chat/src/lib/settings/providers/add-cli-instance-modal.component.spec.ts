@@ -50,14 +50,14 @@ const connection = (
   tokenStale: false,
 });
 const CONNECTIONS: ProvidersConnection[] = [
-  connection('anthropic', 'Claude API', 'apiKey'),
-  connection('claude-cli', 'Claude (Subscription)', 'cli'),
+  connection('anthropic', 'Claude (API)', 'apiKey'),
+  connection('claude-cli', 'Claude (subscription)', 'cli'),
   connection('z-ai', 'Kimi Code', 'oauth'),
   connection('requesty', 'Requesty', 'apiKey'),
   connection('ollama-cloud', 'Ollama Cloud', 'local-native'),
   connection('ollama', 'Ollama', 'local-native'),
   connection('copilot-cli', 'GitHub Copilot', 'cli'),
-  connection('openai-codex', 'OpenAI Codex', 'oauth'),
+  connection('openai-codex', 'Codex (subscription)', 'oauth'),
   { ...connection('openrouter', 'OpenRouter', 'apiKey'), hasKey: false, configured: false },
 ];
 
@@ -228,8 +228,8 @@ describe('AddCliInstanceModalComponent', () => {
       ).map((option) => option.label);
       expect(options).toEqual([
         'Choose a provider connection…',
-        'Claude API · API key',
-        'Claude (Subscription) · CLI login',
+        'Claude (API)',
+        'Claude (subscription)',
         'Kimi Code · OAuth',
         'Requesty · API key',
         'Ollama Cloud · Local server',
@@ -589,7 +589,7 @@ describe('AddCliInstanceModalComponent', () => {
         id: 'ca-1',
         name: 'Claude',
         providerId: 'anthropic-api',
-        providerName: 'Claude API',
+        providerName: 'Claude (API)',
       });
       expect(q('add-cli-instance-key-help')?.textContent).toContain(
         'separate key for this instance',

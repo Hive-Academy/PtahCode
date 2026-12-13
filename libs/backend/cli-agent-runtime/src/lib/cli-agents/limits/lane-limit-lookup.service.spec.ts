@@ -100,6 +100,49 @@ function createHarness(
 }
 
 describe('list-only CLI fallback and no-source CLIs', () => {
+  it('keeps a recorded API home isolated when the connection is absent or conflicts', async () => {
+    const h = createHarness(async (target) => snapshot(target.ownerRef));
+    const api = owner('codex-api', 'unknown', 'abcd');
+    const [recorded, conflict] = await h.service.lookup([
+      { cli: 'codex', quotaOwner: api },
+      { cli: 'codex', providerId: 'openai-codex', quotaOwner: api },
+    ]);
+    expect(recorded.owner).toEqual(api);
+    expect(conflict.lookup).toBe('no-owner');
+    expect(h.rules.resolveOwnerForLane).not.toHaveBeenCalled();
+    expect(h.snapshots.getOwnerSnapshot).not.toHaveBeenCalled();
+  });
+
+  it('projects Codex API without reading a cached ChatGPT plan and preserves sign-in lookup', async () => {
+    const h = createHarness(async (target) => snapshot(target.ownerRef));
+    const api = owner('codex-api', 'unknown', 'abcd');
+    h.rules.resolveOwnerForLane.mockResolvedValueOnce(api);
+    const [apiRow, planRow] = await h.service.lookup([
+      { cli: 'codex', providerId: 'codex-api', quotaOwner: CODEX },
+      { cli: 'codex', providerId: 'openai-codex' },
+    ]);
+    expect(h.rules.resolveOwnerForLane).toHaveBeenCalledWith('codex', undefined, 'codex-api');
+    expect(apiRow.owner).toEqual(api);
+    expect(apiRow.snapshot).toBeUndefined();
+    expect(planRow.snapshot?.owner).toEqual(CODEX);
+    expect(h.snapshots.getOwnerSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses only the launch credential for Gemini API and never reads CLI limits', async () => {
+    const h = createHarness(async (target) => snapshot(target.ownerRef));
+    const credential = owner('gemini-api', 'credential', 'abcd');
+    h.rules.resolveOwnerForLane.mockResolvedValueOnce(undefined).mockResolvedValueOnce(credential);
+    const row = { cli: 'antigravity', nativeConnectionId: 'gemini-api' } as const;
+    const [missing, launched] = await h.service.lookup([row, { ...row, quotaOwner: credential }]);
+    expect(h.rules.resolveOwnerForLane).toHaveBeenCalledWith('antigravity', undefined, 'gemini-api', undefined);
+    expect(h.rules.resolveOwnerForLane).toHaveBeenCalledWith('antigravity', undefined, 'gemini-api', credential);
+    expect(missing.lookup).toBe('no-owner');
+    expect(launched.owner).toEqual(credential);
+    expect(launched.snapshot).toBeUndefined();
+    expect(h.rules.lastLaneOwner).not.toHaveBeenCalled();
+    expect(h.snapshots.getOwnerSnapshot).not.toHaveBeenCalled();
+  });
+
   it('forwards the flag only on explicit lookup opt-in', async () => {
     const h = createHarness(async (target) => snapshot(target.ownerRef));
     await h.service.lookup([{ cli: 'antigravity' }]);

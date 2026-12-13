@@ -1,5 +1,6 @@
 import {
   CLAUDE_CLI_PROVIDER_ID,
+  isCodexConnectionId,
   reconcileStoredProviderId,
   sessionRuntimeIdentityMismatch,
   type SessionId,
@@ -55,6 +56,10 @@ export function resolveSessionRuntimeIdentity(
   if (!identity)
     throw new SessionRuntimeRoutingError('missing-identity', sessionId);
   for (const candidate of [binding.live, binding.persisted]) {
+    // The metadata cache projects Codex with the session's own evidence.
+    // Never resolve a family-only label from the other side of the lookup.
+    if (candidate?.runtime === 'codex-app-server' && !isCodexConnectionId(candidate.providerId))
+      throw new SessionRuntimeRoutingError('identity-mismatch', sessionId, 'providerId');
     if (candidate && candidate.sessionId !== sessionId)
       throw new SessionRuntimeRoutingError(
         'identity-mismatch',

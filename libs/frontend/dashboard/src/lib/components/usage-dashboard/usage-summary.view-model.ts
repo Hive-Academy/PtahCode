@@ -6,7 +6,7 @@ import type {
 import { canonicalUsageProviderId } from '@ptah-extension/shared';
 import { providerAccent } from '../provider-account-card/provider-accent';
 import {
-  daySpanLabel, enumerateDays, formatCount, formatDayShort, formatTableUsd, providerDisplayName,
+  daySpanLabel, enumerateDays, formatCount, formatDayShort, formatTableUsd, providerDisplayName, usageFamilyDisplayName,
   nameDisambiguators, pathSegments, repositoryDisplayName, usageModelDisplayName, worktreeLabel,
   worktreePathKey,
 } from './usage-formatting';
@@ -252,7 +252,7 @@ export function buildUsageViewModel(
     providers.entries(),
   ).map(([providerId, acc]) => ({
     providerId,
-    displayName: providerDisplayName(providerId),
+    displayName: usageFamilyDisplayName(providerId),
     costUsd: finalizeCost(acc),
     shareOfCost: shareOf(finalizeCost(acc), totalCostUsd),
     tokens: acc.tokens,

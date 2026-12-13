@@ -280,7 +280,6 @@ describe('Command Center delegation and status integration', () => {
     expect(
       page.projection().nodes.some((node) => node.id === 'cli:foreign-lane'),
     ).toBe(false);
-    await page.exit();
     fixture.destroy();
   });
 

@@ -517,7 +517,7 @@ let nextTaskSectionId = 0;
 
         @if (state.status === 'unknown' && absence(); as gap) {
           <article
-            class="flex min-w-0 flex-col gap-2 rounded-box border border-surface-border bg-surface-2 p-2.5 text-base-content shadow-[var(--elev-shadow)]"
+            class="task-block-card flex min-w-0 flex-col gap-2 rounded-box p-2.5 text-base-content"
             [attr.data-testid]="
               gap.kind === 'carrier-missing'
                 ? 'task-carrier-missing'
@@ -567,7 +567,7 @@ let nextTaskSectionId = 0;
 
             @if (gap.contextTitle) {
               <div
-                class="flex flex-col gap-1 rounded-lg border border-surface-border bg-surface-1 px-2.5 py-2 text-[11px] text-base-content-muted"
+                class="flex flex-col gap-1 rounded-lg border border-surface-border px-2.5 py-2 text-[11px] text-base-content-muted"
                 data-testid="task-absence-context"
               >
                 <span
@@ -629,7 +629,7 @@ let nextTaskSectionId = 0;
           </article>
         } @else {
           <article
-            class="flex min-w-0 flex-col gap-2 rounded-box border border-surface-border bg-surface-2 p-2.5 text-base-content shadow-[var(--elev-shadow)]"
+            class="task-block-card flex min-w-0 flex-col gap-2 rounded-box p-2.5 text-base-content"
             data-testid="task-card"
           >
             <!-- Slot 1: Card Header Row (Untinted outline status pill + age / partial / validation) -->
@@ -1024,7 +1024,7 @@ let nextTaskSectionId = 0;
 
             <!-- Slot 8: Digest Metrics Well -->
             <div
-              class="rounded-lg border border-surface-border bg-surface-1 px-2 py-1.5"
+              class="rounded-lg border border-surface-border px-2 py-1.5"
             >
               <div
                 class="task-stats"
@@ -1086,7 +1086,7 @@ let nextTaskSectionId = 0;
             @if (failed) {
               <div
                 role="status"
-                class="flex items-center gap-2 rounded-lg border border-surface-border bg-surface-1 px-2 py-1.5 text-xs text-base-content-muted"
+                class="flex items-center gap-2 rounded-lg border border-surface-border px-2 py-1.5 text-xs text-base-content-muted"
               >
                 <lucide-angular
                   [img]="alertIcon"
@@ -1299,7 +1299,7 @@ let nextTaskSectionId = 0;
                 <p
                   data-testid="task-source-detail"
                   [id]="sourceDetailId"
-                  class="task-source-detail order-last m-0 basis-full rounded-md border border-surface-border bg-surface-1 px-1.5 py-1 font-mono text-[11px] leading-[1.35] text-base-content-muted whitespace-normal break-all peer-focus-visible:not-sr-only peer-focus-visible:block"
+                  class="task-source-detail order-last m-0 basis-full rounded-md border border-surface-border px-1.5 py-1 font-mono text-[11px] leading-[1.35] text-base-content-muted whitespace-normal break-all peer-focus-visible:not-sr-only peer-focus-visible:block"
                   [class.sr-only]="!sourceDetailOpen()"
                   [title]="source.title"
                 >
@@ -1321,7 +1321,7 @@ let nextTaskSectionId = 0;
               <p
                 data-testid="task-other-worktrees-detail"
                 [id]="otherWorktreesDetailId"
-                class="task-other-worktrees-detail order-last m-0 basis-full rounded-md border border-surface-border bg-surface-1 px-1.5 py-1 font-mono text-[11px] leading-[1.35] text-base-content-muted whitespace-normal break-words peer-focus-visible/other:not-sr-only peer-focus-visible/other:block"
+                class="task-other-worktrees-detail order-last m-0 basis-full rounded-md border border-surface-border px-1.5 py-1 font-mono text-[11px] leading-[1.35] text-base-content-muted whitespace-normal break-words peer-focus-visible/other:not-sr-only peer-focus-visible/other:block"
                 [class.sr-only]="!otherWorktreesOpen()"
               >
                 {{ other.detail }}
@@ -1614,6 +1614,27 @@ let nextTaskSectionId = 0;
       padding: 0.75rem;
       gap: 0.5rem;
     }
+    .task-block-card {
+      background: var(--surface-block-fill);
+      border: var(--ptah-border-width) solid var(--elev-block-ink);
+      box-shadow: var(--elev-block-shadow);
+      transition: background-color var(--ptah-duration-fast) var(--ptah-ease-standard),
+                  border-color var(--ptah-duration-fast) var(--ptah-ease-standard),
+                  box-shadow var(--ptah-duration-fast) var(--ptah-ease-standard);
+    }
+    .task-block-card:hover { background: var(--surface-block-fill-hover); }
+    .task-block-card:has(:focus-visible) {
+      border-color: var(--elev-block-ink-strong);
+      box-shadow: var(--elev-block-shadow-strong);
+    }
+    @media (prefers-reduced-motion: reduce) { .task-block-card { transition: none; } }
+    /* :hover is named here for the same reason as on the plan-limit block: \`.task-block-card\`
+       alone loses to \`.task-block-card:hover\`, so hover would hand the wash back to a user who
+       asked for an opaque surface. */
+    @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+      .task-block-card,
+      .task-block-card:hover { background: var(--surface-2); }
+    }
     .task-stats,
     .task-disclosures {
       display: grid;
@@ -1640,6 +1661,12 @@ let nextTaskSectionId = 0;
       padding-inline: 0.875rem 0;
     }
     @container (max-width: 380px) {
+      .task-block-card { box-shadow: var(--elev-block-shadow-sm); }
+      /* The focus rule must be repeated here. Outside the query,
+         \`.task-block-card:has(:focus-visible)\` is (0,2,0) and outranks the (0,1,0) resting rule
+         above, so a focused narrow card would keep the 4px offset while its resting neighbour
+         shows 3px. This selector matches that specificity and comes later, so it wins. */
+      .task-block-card:has(:focus-visible) { box-shadow: var(--elev-block-shadow-strong-sm); }
       .task-stats {
         grid-template-columns: repeat(2, minmax(0, 1fr));
       }

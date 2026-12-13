@@ -24,7 +24,7 @@ const system = (
     version: '1.2.3',
     versionLabel: 'v1.2.3',
     codexStatusLine: null,
-    provider: 'OpenAI Codex',
+    provider: 'Codex (subscription)',
     model: { key: 'codexModel', value: '' },
     effort: null,
     credentialAction: false,

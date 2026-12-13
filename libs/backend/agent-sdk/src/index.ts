@@ -268,7 +268,8 @@ export {
   ProviderSessionChatAdapter,
   type ProviderSessionChatAdapterDependencies,
 } from './lib/provider-session/provider-session-chat-adapter';
-export { providerSessionUsageContribution } from './lib/provider-session/provider-session-usage-capture';
+export { createProviderSessionUsagePersistence, providerSessionUsageContribution } from './lib/provider-session/provider-session-usage-capture';
+export { ProviderSessionUsageLedger } from './lib/provider-session/provider-session-usage-ledger';
 export type {
   ProviderSessionAcquireRequest,
   ProviderSessionApprovalPrompt,

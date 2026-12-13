@@ -212,7 +212,7 @@ function params(prompt: string): ChatContinueParams {
 }
 
 describe('chat:continue Codex resume delivers the follow-up once', () => {
-  async function liveAdapterHarness() {
+  async function liveAdapterHarness(withBilling = true) {
     const h = harness('codex-app-server', true, false);
     const publishedEvents: FlatStreamEventUnion[] = [];
     const chatErrors: Error[] = [];
@@ -318,6 +318,9 @@ describe('chat:continue Codex resume delivers the follow-up once', () => {
         },
       },
       checkOptions: jest.fn(),
+      resolveBilling: withBilling
+        ? async () => ({ billingMode: 'subscription' })
+        : undefined,
       profile: async () => ({ profile }),
       createScope: () => ({
         container: scope,
@@ -394,6 +397,10 @@ describe('chat:continue Codex resume delivers the follow-up once', () => {
       chatErrors,
     };
   }
+
+  it('refuses to create a live session without billing evidence', async () => {
+    await expect(liveAdapterHarness(false)).rejects.toMatchObject({ code: 'unavailable' });
+  });
 
   it('returns enqueued while a real Codex adapter is still publishing the follow-up', async () => {
     const { h, adapter, releaseTurn, published } = await liveAdapterHarness();

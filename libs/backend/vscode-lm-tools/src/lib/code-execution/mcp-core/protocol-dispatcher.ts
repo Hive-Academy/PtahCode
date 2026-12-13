@@ -1485,6 +1485,7 @@ async function handleIndividualTool(
                   task,
                   cli: spawnArgs.cli,
                   ptahCliId: spawnArgs.ptahCliId,
+                  nativeConnectionId: spawnArgs.nativeConnectionId,
                   workingDirectory: spawnArgs.workingDirectory,
                   timeout: spawnArgs.timeout,
                   files: spawnArgs.files,

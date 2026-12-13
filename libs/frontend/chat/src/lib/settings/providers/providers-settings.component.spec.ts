@@ -12,6 +12,7 @@ import {
 } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import {
+  AuthStateService,
   ClaudeRpcService,
   RpcResult,
   ProvidersSettingsStateService,
@@ -26,8 +27,11 @@ import {
   type ClaudeAmbientStatusView,
   type ProviderAccountsView,
 } from '@ptah-extension/core';
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 import type {
   AuthVerifyDraftConnectionResult,
+  CodexHomeSnapshot,
+  CodexCommandResult,
   ConfigGetScopesResult,
   SettingScope,
   ProviderAccountState,
@@ -182,6 +186,10 @@ const draft: ProviderWizardCommit = {
 };
 
 class StateStub {
+  readonly planAccountsStatus = signal<'loading' | 'error' | 'ready'>('ready');
+  readonly planAccounts = signal<
+    ReturnType<ProvidersSettingsStateService['planAccounts']>
+  >([]);
   readonly connectionSetup = signal<
     ProvidersSettingsSection<{
       providerId: string;
@@ -194,6 +202,12 @@ class StateStub {
     }>
   >(unloaded());
   readonly cliTest = signal(unloaded());
+  /** The stored Setup pin, read by the D-14 hint. */
+  readonly setupModel = signal<
+    ProvidersSettingsSection<{
+      committed: { provider: string; model: string } | null;
+    }>
+  >(ready({ committed: null }));
   readonly refreshConnectionSetup = jest.fn(async () => undefined);
   readonly testCliConnection = jest.fn(async () => undefined);
   readonly saveCursorCredential = jest.fn(async () => undefined);
@@ -285,8 +299,15 @@ describe('ProvidersSettingsComponent', () => {
   let fixture: ComponentFixture<ProvidersSettingsComponent>;
   let state: StateStub;
   let element: HTMLElement;
+  const chatHome: CodexHomeSnapshot = {
+    homeAccount: 'chatgpt', installed: true, revision: 4, busy: false,
+    ptahActivated: false, activeAccountConfirmed: false,
+  };
+  const authHome = signal<CodexHomeSnapshot | undefined>(undefined);
+  const outcome = signal<{ result: CodexCommandResult } | null>(null);
+  const checkRpc = jest.fn();
   const listModels = jest.fn(
-    async () =>
+    async (..._args: unknown[]) =>
       new RpcResult(true, {
         models: [{ id: 'catalog-model', name: 'Catalogue model' }],
       }),
@@ -300,11 +321,21 @@ describe('ProvidersSettingsComponent', () => {
     });
     state = new StateStub();
     listModels.mockClear();
+    authHome.set(undefined);
+    outcome.set(null);
+    checkRpc.mockReset();
     await TestBed.configureTestingModule({
       imports: [ProvidersSettingsComponent],
       providers: [
         { provide: ProvidersSettingsStateService, useValue: state },
-        { provide: ClaudeRpcService, useValue: { call: listModels } },
+        { provide: AuthStateService, useValue: {
+          codexHome: authHome, codexCommandOutcome: outcome,
+          codexKey: signal(undefined), refreshAuthStatus: async () => true,
+        } },
+        { provide: ClaudeRpcService, useValue: {
+          call: (method: string, ...args: unknown[]) =>
+            (method === 'auth:checkConnection' ? checkRpc : listModels)(method, ...args),
+        } },
         SHELL_LOADER,
         SettingsSaveFeedbackService,
       ],
@@ -605,17 +636,17 @@ describe('ProvidersSettingsComponent', () => {
       });
 
       it.each([
-        ['openai-codex', 'api-key', 'API key', 'API key'],
-        ['openai-codex', 'chatgpt', 'ChatGPT', 'ChatGPT sign-in'],
-        ['openai-codex', undefined, 'OAuth', 'OAuth'],
-        ['other', 'api-key', 'OAuth', 'OAuth'],
-      ] as const)('labels the %s card with mode %s', async (id, signInMode, badge, subtitle) => {
+        ['openai-codex', 'ChatGPT', 'ChatGPT sign-in · plan'],
+        ['codex-api', 'API key', 'API key · No key saved'],
+        ['other', 'OAuth', 'OAuth'],
+      ] as const)('labels the %s card by id even with the same OAuth metadata', async (id, badge, subtitle) => {
         const provider: ProvidersConnection = {
-          ...connection(id), authMode: 'oauth', hasKey: false, signInMode,
+          ...connection(id), authMode: 'oauth', hasKey: false,
         };
         state.connections.set(ready([connection('first'), connection('second'), provider]));
         await render();
         const card = element.querySelector(`[data-connection-id="${id}"]`);
+        if (id !== 'other') expect(card?.textContent).toContain(CONNECTION_DISPLAY_NAMES[id]);
         expect(card?.querySelector('[data-testid="auth-modality"]')?.textContent?.trim()).toBe(badge);
         expect(card?.querySelector('[data-testid="card-subtitle"]')?.textContent?.trim()).toBe(subtitle);
       });
@@ -625,7 +656,7 @@ describe('ProvidersSettingsComponent', () => {
           ready([
             connection('first'),
             connection('second'),
-            connection('openai-codex'),
+            { ...connection('openai-codex'), codexHome: chatHome },
           ]),
         );
         state.memory.set(ready({ curatorProvider: 'openai-codex' }));
@@ -633,13 +664,7 @@ describe('ProvidersSettingsComponent', () => {
         state.route.set(ready(route));
         await render();
         const codexCount = () =>
-          Array.from(
-            document.querySelectorAll(
-              '[data-testid="provider-connection-card"]',
-            ),
-          )
-            .find((card) => card.textContent?.includes('openai-codex'))
-            ?.querySelector('[data-testid="used-by-count"]')
+          element.querySelector('[data-connection-id="openai-codex"] [data-testid="used-by-count"]')
             ?.textContent?.trim();
         expect(codexCount()).toBeUndefined();
         state.orchestration.set(
@@ -654,6 +679,13 @@ describe('ProvidersSettingsComponent', () => {
         expect(
           document.querySelector('[data-used-by="codex-cli"]')?.textContent,
         ).toContain('Codex CLI');
+        state.connections.set(ready([
+          connection('first'), connection('second'),
+          { ...connection('openai-codex'), codexHome: { ...chatHome, homeAccount: 'unknown' as const } },
+        ]));
+        await render();
+        expect(codexCount()).toBeUndefined();
+        expect(document.querySelector('[data-testid="connection-used-by-error"] button')).toBeTruthy();
         state.orchestration.set(
           ready({
             detectedClis: [{ cli: 'codex', installed: true }],
@@ -914,7 +946,7 @@ describe('ProvidersSettingsComponent', () => {
       it('a sign-in the drawer started shows its progress and failure in the drawer', async () => {
         const codex: ProvidersConnection = {
           ...connection('openai-codex'),
-          name: 'OpenAI Codex',
+          name: 'Codex (subscription)',
           authMode: 'oauth',
           hasKey: false,
         };
@@ -1300,7 +1332,7 @@ describe('ProvidersSettingsComponent', () => {
         connection('first'),
         {
           ...connection('openai-codex'),
-          name: 'OpenAI Codex',
+          name: 'Codex (subscription)',
           authMode: 'oauth',
           hasKey: false,
         },
@@ -1310,8 +1342,8 @@ describe('ProvidersSettingsComponent', () => {
     const labels = Array.from(document.querySelectorAll('button')).map((node) =>
       node.textContent?.trim(),
     );
-    expect(labels).not.toContain('Sign in to OpenAI Codex');
-    expect(labels).not.toContain('Check OpenAI Codex sign-in');
+    expect(labels).not.toContain('Sign in to Codex (subscription)');
+    expect(labels).not.toContain('Check Codex (subscription) sign-in');
     // The card's own action remains.
     expect(
       document.querySelectorAll('[data-testid="btn-sign-in"]'),
@@ -1645,6 +1677,644 @@ describe('ProvidersSettingsComponent', () => {
     await render();
     expect(wizard().deepLinkProviderId()).toBe('');
     expect(consumed).toHaveBeenCalledTimes(2);
+  });
+
+  describe('API key usage rows (G9d)', () => {
+    type Row = ReturnType<
+      ProvidersSettingsStateService['planAccounts']
+    >[number];
+    const period = (
+      patch: Partial<Record<string, number>> = {},
+    ): Record<string, number> => ({
+      startAt: 0,
+      endAt: 1,
+      knownCostMicroUsd: 1_500_000,
+      inputTokens: 1000,
+      outputTokens: 200,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      pricedEvents: 2,
+      unpricedEvents: 0,
+      ...patch,
+    });
+    const row = (
+      providerId: string,
+      key: string,
+      selected: boolean,
+      spend: unknown,
+      patch: Record<string, unknown> = {},
+    ) =>
+      ({
+        providerId,
+        selected,
+        owner: {
+          owner: { providerId, key },
+          status: 'available',
+          windows: [],
+          apiKeyUsage: spend,
+          ...patch,
+        },
+      }) as unknown as Row;
+    const spend = (patch: Record<string, unknown> = {}) => ({
+      kind: 'api-spend',
+      availability: 'available',
+      coverage: 'complete',
+      periods: {
+        today: period({ unpricedEvents: 1 }),
+        '7d': period(),
+        '30d': period(),
+      },
+      ...patch,
+    });
+    const rows = () =>
+      Array.from(
+        document.querySelectorAll<HTMLElement>('[data-testid="api-usage-row"]'),
+      );
+
+    it('shows no section without an API-key account', async () => {
+      state.planAccounts.set([row('anthropic', 'SENTINEL-a', true, spend())]);
+      await render();
+      expect(
+        document.querySelector('[data-testid="providers-api-usage"]'),
+      ).toBeNull();
+    });
+
+    it('lists one row per account, keeps the stale sibling, and never shows an owner key', async () => {
+      state.connections.set(
+        ready([{ ...connection('gemini-api'), name: 'Antigravity (API)' }]),
+      );
+      state.planAccounts.set([
+        row('gemini-api', 'SENTINEL-key-one', true, spend()),
+        row('gemini-api', 'SENTINEL-key-two', false, spend(), {
+          status: 'stale',
+        }),
+        row('codex-api', 'SENTINEL-key-three', false, undefined),
+      ]);
+      await render();
+      expect(rows().map((node) => node.dataset['providerId'])).toEqual([
+        'gemini-api',
+        'gemini-api',
+        'codex-api',
+      ]);
+      expect(rows()[0].textContent).toContain('Antigravity (API) · 1 of 2');
+      expect(rows()[0].textContent).toContain('In use');
+      expect(rows()[0].textContent).toContain('≥ $1.50');
+      expect(rows()[0].textContent).toContain('1,200 tokens');
+      expect(rows()[1].textContent).toContain('Not active');
+      expect(rows()[2].textContent).toContain('Usage data unavailable');
+      expect(rows()[2].textContent).toContain('Codex home total, all keys');
+      // No Codex API connection is listed, so its row offers no link.
+      expect(rows()[2].querySelector('[data-testid="api-usage-open"]')).toBeNull();
+      expect(document.body.innerHTML).not.toContain('SENTINEL-key');
+      rows()[2]
+        .querySelector<HTMLButtonElement>('[data-testid="api-usage-retry"]')
+        ?.click();
+      expect(state.refresh).toHaveBeenCalled();
+      rows()[1]
+        .querySelector<HTMLButtonElement>('[data-testid="api-usage-open"]')
+        ?.click();
+      await render();
+      expect(
+        (
+          fixture.componentInstance as unknown as {
+            drawerConnection(): ProvidersConnection | null;
+          }
+        ).drawerConnection()?.id,
+      ).toBe('gemini-api');
+    });
+
+    it('says that nothing is recorded instead of a zero cost', async () => {
+      const none = period({ pricedEvents: 0, knownCostMicroUsd: 0 });
+      state.planAccounts.set([
+        row(
+          'gemini-api',
+          'SENTINEL-key-one',
+          true,
+          spend({ periods: { today: none, '7d': none, '30d': none } }),
+        ),
+      ]);
+      await render();
+      expect(rows()[0].textContent).toContain('No spend recorded yet.');
+      expect(rows()[0].textContent).not.toContain('$');
+    });
+
+    it('shows period rows for cumulative events with empty periods', async () => {
+      const none = period({ pricedEvents: 0, knownCostMicroUsd: 0 });
+      state.planAccounts.set([
+        row(
+          'gemini-api',
+          'SENTINEL-key-one',
+          true,
+          spend({
+            periods: { today: none, '7d': none, '30d': none },
+            cumulative: period(),
+          }),
+        ),
+      ]);
+      await render();
+      expect(rows()[0].textContent).toContain('0 requests');
+      expect(rows()[0].textContent).not.toContain('No spend recorded');
+    });
+
+    const section = () =>
+      document.querySelector<HTMLElement>(
+        '[data-testid="providers-api-usage"]',
+      );
+    const geminiConnected = () =>
+      state.connections.set(
+        ready([{ ...connection('gemini-api'), name: 'Antigravity (API)' }]),
+      );
+
+    it('shows a failed first read with a retry, not a missing section', async () => {
+      geminiConnected();
+      state.planAccountsStatus.set('error');
+      await render();
+      expect(section()?.textContent).toContain('Usage data unavailable');
+      expect(section()?.textContent).not.toContain('Showing the last reading');
+      expect(section()?.textContent).not.toContain('No spend recorded');
+      section()
+        ?.querySelector<HTMLButtonElement>('[data-testid="api-usage-retry"]')
+        ?.click();
+      expect(state.refresh).toHaveBeenCalled();
+    });
+
+    it('keeps the old rows and reports a later failed read once', async () => {
+      geminiConnected();
+      state.planAccounts.set([
+        row('gemini-api', 'SENTINEL-key-one', true, spend()),
+        row('gemini-api', 'SENTINEL-key-two', false, undefined),
+      ]);
+      state.planAccountsStatus.set('ready');
+      await render();
+      const before = rows()[0].textContent;
+      expect(before).toContain('$1.50');
+      expect(section()?.textContent).not.toContain('Showing the last reading');
+
+      state.planAccountsStatus.set('error');
+      await render();
+      expect(rows()).toHaveLength(2);
+      expect(rows()[0].textContent).toBe(before);
+      expect(section()?.textContent).toContain('Showing the last reading');
+      expect(
+        section()?.querySelectorAll('[data-testid="api-usage-retry"]'),
+      ).toHaveLength(1);
+
+      state.planAccounts.set([
+        row('gemini-api', 'SENTINEL-key-one', true, spend({
+          periods: { today: period({ knownCostMicroUsd: 2_500_000 }), '7d': period(), '30d': period() },
+        })),
+      ]);
+      state.planAccountsStatus.set('ready');
+      await render();
+      expect(rows()[0].textContent).toContain('$2.50');
+      expect(section()?.textContent).not.toContain('Showing the last reading');
+    });
+
+    it('shows no pending or failed read for a setup-only API entry', async () => {
+      state.connections.set(
+        ready([{ ...connection('gemini-api'), name: 'Antigravity (API)', configured: false, hasKey: false }]),
+      );
+      for (const status of ['error', 'loading'] as const) {
+        state.planAccountsStatus.set(status);
+        await render();
+        expect(section()).toBeNull();
+      }
+    });
+
+    it('says that the first read is pending', async () => {
+      geminiConnected();
+      state.planAccountsStatus.set('loading');
+      await render();
+      expect(section()?.textContent).toContain('Loading usage');
+      expect(section()?.textContent).not.toContain('unavailable');
+    });
+
+    it('shows no failed read without an API connection', async () => {
+      state.planAccountsStatus.set('error');
+      await render();
+      expect(section()).toBeNull();
+    });
+  });
+
+  describe('connection pairs and the saved-key hint (G8f)', () => {
+    const KEY_HINT = 'SENTINEL-hint';
+    const geminiApi = (
+      patch: Partial<ProvidersConnection> = {},
+    ): ProvidersConnection => ({
+      ...connection('gemini-api'),
+      name: 'Antigravity (API)',
+      runtimeInstalled: true,
+      keyHint: KEY_HINT,
+      ...patch,
+    });
+    const antigravity = (
+      patch: Partial<ProvidersConnection> = {},
+    ): ProvidersConnection => ({
+      ...connection('antigravity-cli'),
+      name: 'Antigravity (subscription)',
+      authMode: 'cli',
+      hasKey: false,
+      ...patch,
+    });
+    const pair = (
+      apiPatch: Partial<ProvidersConnection> = {},
+    ): ProvidersConnection[] => [
+      connection('first'),
+      antigravity(),
+      geminiApi(apiPatch),
+    ];
+    const setupOnly = { configured: false, hasKey: false };
+    const claude = (id: string, patch: Partial<ProvidersConnection> = {}) => ({
+      ...connection(id),
+      ...patch,
+    });
+    const card = (id: string) =>
+      document.querySelector<HTMLElement>(
+        `ptah-provider-connection-card[data-connection-id="${id}"]`,
+      );
+    const cardIds = () =>
+      Array.from(
+        document.querySelectorAll('ptah-provider-connection-card'),
+      ).map((node) => node.getAttribute('data-connection-id'));
+    const count = () =>
+      element
+        .querySelector('[data-testid="connections-count"]')
+        ?.textContent?.trim();
+    const apiHome = { ...chatHome, homeAccount: 'apiKey', ptahActivated: true } as const;
+    function codexPair(codexHome: CodexHomeSnapshot, hasKey = true) {
+      state.connections.set(ready([
+        connection('first'),
+        { ...connection('openai-codex'), hasKey: false, codexHome },
+        { ...connection('codex-api'), hasKey, codexHome, keyHint: 'SENTINEL' },
+      ]));
+    }
+    const apiButton = (id: string) =>
+      card('codex-api')?.querySelector<HTMLButtonElement>(`[data-testid="btn-${id}"]`);
+    const apiState = () => card('codex-api')?.querySelector('[data-state]')?.getAttribute('data-state');
+    const pageState = () => fixture.componentInstance as unknown as {
+      drawerConnection(): ProvidersConnection | null;
+      drawerTab(): string;
+    };
+
+    it('excludes system-only use from O1 and opens Credentials without activating', async () => {
+      state.route.set(ready(route));
+      state.orchestration.set(ready({ detectedClis: [{ cli: 'codex', installed: true }], disabledClis: [] }));
+      codexPair(chatHome);
+      const hint = () => card('openai-codex')?.querySelector<HTMLButtonElement>('ptah-sibling-key-hint button');
+      await render();
+      expect(hint()).toBeNull();
+      state.memory.set(ready({ curatorProvider: 'openai-codex' }));
+      await render();
+      expect(hint()?.textContent).toContain(CONNECTION_DISPLAY_NAMES['codex-api']);
+      hint()?.click();
+      await render();
+      expect(pageState().drawerConnection()?.id).toBe('codex-api');
+      expect(pageState().drawerTab()).toBe('credentials');
+      expect(state.activateConnection).not.toHaveBeenCalled();
+      expect(state.connectProvider).not.toHaveBeenCalled();
+      expect(element.textContent).not.toContain('SENTINEL');
+      codexPair(apiHome);
+      await render();
+      expect(hint()).toBeNull();
+    });
+
+    it.each(['activate-key', 'save-key'] as const)('routes %s to Credentials only', async intent => {
+      state.route.set(ready(route));
+      const activate = intent === 'activate-key';
+      codexPair(activate ? chatHome : { ...apiHome, ptahActivated: false }, activate);
+      await render();
+      apiButton(intent)?.click();
+      await render();
+      if (activate) expect(state.refreshConnections).toHaveBeenCalled();
+      expect(pageState().drawerConnection()?.id).toBe('codex-api');
+      expect(pageState().drawerTab()).toBe('credentials');
+      expect(state.activateConnection).not.toHaveBeenCalled();
+      expect(checkRpc).not.toHaveBeenCalled();
+    });
+
+    it('uses only matching host reply evidence and reconciles after a home switch', async () => {
+      const lastCheck = { status: 'verified', reason: null, latencyMs: 1, checkedAt: route.probedAt } as const;
+      state.route.set(ready({ ...route, providers: [
+        { id: 'codex-api', type: 'apiKey', status: 'connected', lastCheck },
+      ] }));
+      codexPair(apiHome);
+      await render();
+      expect(apiState()).toBe('not-checked');
+      checkRpc.mockResolvedValueOnce(new RpcResult(true, { ...lastCheck, codexHome: apiHome }));
+      apiButton('check-connection')?.click();
+      await render();
+      expect(checkRpc).toHaveBeenCalledWith('auth:checkConnection', { providerId: 'codex-api' }, expect.anything());
+      expect(apiState()).toBe('connected');
+      expect(card('codex-api')?.textContent).toContain('API key · pay-as-you-go');
+      state.refresh.mockClear();
+      const next = { ...apiHome, revision: 5 };
+      authHome.set(next);
+      codexPair(next);
+      await render();
+      expect(state.refresh).toHaveBeenCalledTimes(1);
+      expect(apiState()).toBe('not-checked');
+      checkRpc.mockResolvedValueOnce(new RpcResult(true, { ...lastCheck, codexHome: apiHome }));
+      apiButton('check-connection')?.click();
+      await render();
+      expect(apiState()).toBe('not-checked');
+      expect(element.textContent).not.toContain('SENTINEL');
+    });
+
+    it('drops missing proof and never exposes check errors or unmasked hints', async () => {
+      state.route.set(ready(route));
+      codexPair(apiHome);
+      await render();
+      const error = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        checkRpc.mockResolvedValueOnce(new RpcResult(true, { status: 'verified' }))
+          .mockRejectedValueOnce(new Error('SENTINEL'));
+        for (let attempt = 0; attempt < 2; attempt++) {
+          apiButton('check-connection')?.click();
+          await render();
+          expect(apiState()).toBe('not-checked');
+        }
+        expect(checkRpc).toHaveBeenCalledTimes(2);
+        expect(element.textContent).not.toContain('SENTINEL');
+        expect(error).not.toHaveBeenCalled();
+        expect(warn).not.toHaveBeenCalled();
+      } finally {
+        error.mockRestore();
+        warn.mockRestore();
+      }
+    });
+
+    it('shows only the latest matching command and never infers consent time', async () => {
+      state.route.set(ready(route));
+      codexPair(chatHome);
+      const result: CodexCommandResult = {
+        codexHome: chatHome, activation: 'failed', storage: 'saved', logout: 'unchanged', success: true,
+      };
+      outcome.set({ result });
+      await render();
+      expect(apiState()).toBe('activation-failed');
+      outcome.set({ result: { ...result, activation: 'activated', codexHome: apiHome } });
+      codexPair(apiHome);
+      await render();
+      expect(apiState()).toBe('not-checked');
+      codexPair({ ...apiHome, revision: 6, ptahActivated: false, activeAccountConfirmed: true }, false);
+      await render();
+      expect(apiState()).toBe('api-active-confirmed');
+      expect(card('codex-api')?.textContent).not.toContain('SENTINEL');
+    });
+
+    it('re-reads the home on activation failure and unknown status without logging in', async () => {
+      state.route.set(ready(route));
+      codexPair(chatHome);
+      outcome.set({ result: {
+        codexHome: chatHome, activation: 'failed', storage: 'saved', logout: 'unchanged', success: true,
+      } });
+      await render();
+      expect(apiState()).toBe('activation-failed');
+      state.refreshConnections.mockImplementationOnce(async () => {
+        codexPair({ ...chatHome, revision: 5, homeAccount: 'unknown' });
+      });
+      apiButton('retry')?.click();
+      await render();
+      expect(apiState()).toBe('home-unknown');
+      expect(pageState().drawerConnection()).toBeNull();
+      apiButton('retry')?.click();
+      await render();
+      expect(state.refresh).toHaveBeenCalled();
+      expect(checkRpc).not.toHaveBeenCalled();
+      expect(state.performExternalAuth).not.toHaveBeenCalled();
+    });
+
+    const hintLink = () =>
+      card('antigravity-cli')?.querySelector<HTMLButtonElement>(
+        'ptah-sibling-key-hint button',
+      ) ?? null;
+    const useAntigravity = () => {
+      state.activeProviderId.set('antigravity-cli');
+      state.route.set(
+        ready({
+          ...route,
+          driverProviderId: 'antigravity-cli',
+          providers: [
+            { id: 'antigravity-cli', type: 'cli', status: 'connected' },
+          ],
+        }),
+      );
+    };
+
+    it.each<
+      [string, Partial<ProvidersConnection>, Partial<ProvidersConnection>, string]
+    >([
+      ['no key', setupOnly, setupOnly, '1 configured'],
+      ['one key', {}, setupOnly, '2 configured'],
+      ['both keys', {}, {}, '3 configured'],
+      [
+        'an unreadable key',
+        { hasKey: false, keyUnreadable: true },
+        setupOnly,
+        '2 configured',
+      ],
+    ])(
+      'renders four unique pair cards with %s and counts no setup-only card',
+      async (
+        _label,
+        geminiPatch: Partial<ProvidersConnection>,
+        anthropicPatch: Partial<ProvidersConnection>,
+        expected,
+      ) => {
+        state.connections.set(
+          ready([
+            antigravity(),
+            claude('claude-cli', setupOnly),
+            claude('anthropic', anthropicPatch),
+            geminiApi(geminiPatch),
+            claude('anthropic', anthropicPatch),
+          ]),
+        );
+        state.activeProviderId.set(null);
+        await render();
+        expect(cardIds()).toEqual([
+          'anthropic',
+          'claude-cli',
+          'gemini-api',
+          'antigravity-cli',
+        ]);
+        expect(count()).toBe(expected);
+      },
+    );
+
+    it('the active card leads its pair to the top', async () => {
+      useAntigravity();
+      state.connections.set(ready(pair()));
+      await render();
+      expect(cardIds()).toEqual(['antigravity-cli', 'gemini-api', 'first']);
+    });
+
+    it('the filter shows one card of a pair without a ghost partner', async () => {
+      state.connections.set(ready(pair()));
+      await render();
+      const input = document.querySelector<HTMLInputElement>(
+        '[data-testid="connections-filter"]',
+      ) as HTMLInputElement;
+      input.value = 'antigravity (subscription)';
+      input.dispatchEvent(new Event('input'));
+      await render();
+      expect(cardIds()).toEqual(['antigravity-cli']);
+    });
+
+    it('words both Gemini cards from the connection id, with the masked key hint on the API card only', async () => {
+      state.connections.set(ready(pair()));
+      await render();
+      expect(card('gemini-api')?.textContent).toContain(
+        `API key ${KEY_HINT}`,
+      );
+      expect(card('gemini-api')?.textContent).toContain('API key');
+      expect(card('antigravity-cli')?.textContent).toContain(
+        'CLI sign-in · Antigravity CLI',
+      );
+      expect(card('antigravity-cli')?.textContent).not.toContain(KEY_HINT);
+    });
+
+    it('"Check again" on the Gemini API card re-reads the connections and starts no external sign-in', async () => {
+      state.connections.set(ready(pair({ runtimeInstalled: false })));
+      await render();
+      card('gemini-api')
+        ?.querySelector<HTMLButtonElement>('[data-testid="btn-check-again"]')
+        ?.click();
+      expect(state.refreshConnections).toHaveBeenCalledTimes(1);
+      expect(state.performExternalAuth).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['the main agent', () => useAntigravity()],
+      [
+        'the Setup pin',
+        () =>
+          state.setupModel.set(
+            ready({
+              committed: { provider: 'antigravity-cli', model: 'm' },
+            }),
+          ),
+      ],
+      [
+        'a memory curator pin',
+        () =>
+          state.memory.set(ready({ curatorProvider: 'antigravity-cli' })),
+      ],
+    ])('shows the saved-key hint when %s uses Antigravity (subscription)', async (_l, use) => {
+      state.route.set(ready(route));
+      use();
+      state.connections.set(ready(pair()));
+      await render();
+      expect(hintLink()?.textContent).toContain('Open Antigravity (API)');
+    });
+
+    it.each<[string, () => void, Partial<ProvidersConnection>]>([
+      ['nothing uses Antigravity (subscription)', () => undefined, {}],
+      ['no key is saved', () => useAntigravity(), setupOnly],
+      [
+        'the key is unreadable',
+        () => useAntigravity(),
+        { keyUnreadable: true },
+      ],
+      [
+        'Used By is loading',
+        () => {
+          useAntigravity();
+          state.memory.set(unloaded());
+        },
+        {},
+      ],
+      [
+        'the Setup pin is loading',
+        () => {
+          useAntigravity();
+          state.setupModel.set(unloaded());
+        },
+        {},
+      ],
+    ])('shows no hint when %s', async (_label, use, apiPatch: Partial<ProvidersConnection>) => {
+      state.route.set(ready(route));
+      use();
+      state.connections.set(ready(pair(apiPatch)));
+      await render();
+      expect(card('antigravity-cli')).not.toBeNull();
+      expect(hintLink()).toBeNull();
+    });
+
+    it('moves only the main agent and its followers when the main agent switches, and keeps the pinned curator', async () => {
+      const users = () => {
+        const byProvider = (
+          fixture.componentInstance as unknown as {
+            usage(): { byProvider: Record<string, { id: string }[]> };
+          }
+        ).usage().byProvider;
+        return Object.fromEntries(
+          Object.entries(byProvider).map(([id, list]) => [
+            id,
+            list.map((entry) => entry.id),
+          ]),
+        );
+      };
+      state.memory.set(ready({ curatorProvider: 'gemini-api' }));
+      state.route.set(ready({ ...route, driverProviderId: 'first' }));
+      state.connections.set(ready(pair()));
+      await render();
+      expect(users()).toEqual({
+        first: ['main-agent', 'enhancement'],
+        'gemini-api': ['memory-curator'],
+      });
+      useAntigravity();
+      await render();
+      expect(users()).toEqual({
+        'antigravity-cli': ['main-agent', 'enhancement'],
+        'gemini-api': ['memory-curator'],
+      });
+    });
+
+    it('the hint opens the Gemini API drawer on Credentials without any write', async () => {
+      useAntigravity();
+      state.connections.set(ready(pair()));
+      await render();
+      hintLink()?.click();
+      await render();
+      const page = fixture.componentInstance as unknown as {
+        drawerConnection(): ProvidersConnection | null;
+        drawerTab(): string;
+      };
+      expect(page.drawerConnection()?.id).toBe('gemini-api');
+      expect(page.drawerTab()).toBe('credentials');
+      expect(state.connectProvider).not.toHaveBeenCalled();
+      expect(state.activateConnection).not.toHaveBeenCalled();
+    });
+
+    it("binds the hint to the drawer, and its link switches connection but keeps the opener's focus target", async () => {
+      useAntigravity();
+      state.connections.set(ready(pair()));
+      await render();
+      const opener = card('antigravity-cli')?.querySelector<HTMLButtonElement>(
+        '[data-testid="provider-card-details-trigger"]',
+      ) as HTMLButtonElement;
+      opener.focus();
+      opener.click();
+      await render();
+      const open = () =>
+        fixture.debugElement.query(
+          By.directive(ConnectionDetailDrawerComponent),
+        ).componentInstance as ConnectionDetailDrawerComponent;
+      expect(open().siblingKeyHint()).toEqual({
+        providerLabel: 'Antigravity (API)',
+        targetId: 'gemini-api',
+      });
+      open().openSiblingRequested.emit('gemini-api');
+      await render();
+      expect(open().connection()?.id).toBe('gemini-api');
+      expect(open().siblingKeyHint()).toBeNull();
+      // The Gemini API connection is removed: focus returns to the card that opened the drawer.
+      state.connections.set(ready([connection('first'), antigravity()]));
+      await render();
+      expect(document.activeElement).toBe(opener);
+    });
   });
 
   it('keeps only configured, usable connections in the Settings list', () => {
@@ -2289,7 +2959,7 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
 
   const claudeCli: ProvidersConnection = {
     id: 'claude-cli',
-    name: 'Claude (Subscription)',
+    name: 'Claude (subscription)',
     authMode: 'cli',
     configured: true,
     hasKey: false,
@@ -2414,7 +3084,7 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
       await setup(true);
       const codex: ProvidersConnection = {
         ...connection('openai-codex'),
-        name: 'OpenAI Codex',
+        name: 'Codex (subscription)',
         authMode: 'oauth',
         hasKey: false,
       };
@@ -2685,10 +3355,10 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
       expect(drawerAccountsAvailable()).toBe(true);
     });
 
-    it('leaves the Claude card off the page when accounts are unavailable', async () => {
+    it('keeps the Claude card on the page when accounts are unavailable, as the pair partner (design §4.1)', async () => {
       await setup(false, claudeMissing);
       expect(card('first')).not.toBeNull();
-      expect(card('claude-cli')).toBeNull();
+      expect(card('claude-cli')).not.toBeNull();
     });
   });
 });

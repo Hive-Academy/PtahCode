@@ -143,6 +143,87 @@ afterEach(() => {
 });
 
 describe('ProviderSessionPool acquire', () => {
+  it('retires stale keys, revokes their credentials and resumes the same native session', async () => {
+    const h = harness();
+    const api = { ...h.request(), providerId: 'gemini-api', keyRevision: 0 };
+    const old = await h.pool.acquire('old', api);
+    const current = await h.pool.acquire('current', { ...api, keyRevision: 1 });
+    await h.pool.retireStaleKeys('gemini-api', 1);
+    expect(old.close).toHaveBeenCalledTimes(1);
+    expect(h.credentials.revokeSubject).toHaveBeenCalledWith(subjectOf('old'));
+    expect(h.logger.debug).toHaveBeenCalledWith('Closing provider session.', {
+      profile: PROFILE, reason: 'key-changed',
+    });
+    expect(current.close).not.toHaveBeenCalled();
+    await h.pool.acquire('old', {
+      ...h.request(old.nativeSessionId), providerId: 'gemini-api', keyRevision: 1,
+    });
+    expect(h.contexts[2].attach).toMatchObject({
+      method: 'resume', nativeSessionId: old.nativeSessionId,
+    });
+    await h.pool.dispose();
+    await h.pool.retireStaleKeys('gemini-api', undefined);
+    expect(h.credentials.revokeSubject).toHaveBeenCalledTimes(3);
+  });
+
+  it('leaves other providers and unversioned entries alone', async () => {
+    const h = harness();
+    const api = { ...h.request(), providerId: 'gemini-api' };
+    const cli = await h.pool.acquire('cli', { ...api, providerId: 'antigravity-cli' });
+    const other = await h.pool.acquire('other', { ...api, providerId: 'other', keyRevision: 0 });
+    const unversioned = await h.pool.acquire('legacy', api);
+    await h.pool.retireStaleKeys('gemini-api', 1);
+    for (const session of [cli, other, unversioned]) expect(session.close).not.toHaveBeenCalled();
+    await h.pool.dispose();
+  });
+
+  it('waits for a running turn and retires it on the first free sweep', async () => {
+    const h = harness();
+    await h.pool.acquire('busy', { ...h.request(), providerId: 'gemini-api', keyRevision: 0 });
+    const session = h.sessions[0];
+    session.running = true;
+    await h.pool.retireStaleKeys('gemini-api', undefined);
+    await jest.advanceTimersByTimeAsync(PROVIDER_SESSION_SWEEP_INTERVAL_MS);
+    expect(session.close).not.toHaveBeenCalled();
+    session.running = false;
+    await jest.advanceTimersByTimeAsync(PROVIDER_SESSION_SWEEP_INTERVAL_MS);
+    expect(session.close).toHaveBeenCalledTimes(1);
+    expect(h.logger.debug).toHaveBeenCalledWith('Closing provider session.', {
+      profile: PROFILE, reason: 'key-changed',
+    });
+    await h.pool.dispose();
+  });
+
+  it('isolates warm opens by connection and launch revision without a native id', async () => {
+    const h = harness();
+    const cli = { ...h.request(), providerId: 'antigravity-cli' };
+    const api = { ...cli, providerId: 'gemini-api', keyRevision: 0 };
+    const first = await h.pool.acquire('s1', cli);
+    const second = await h.pool.acquire('s1', api);
+    expect(first.close).toHaveBeenCalled();
+    expect(await h.pool.acquire('s1', api)).toBe(second);
+    h.sessions[1].running = true;
+    await expect(h.pool.acquire('s1', cli)).rejects.toMatchObject({ code: 'unavailable' });
+    h.sessions[1].running = false;
+    expect(await h.pool.acquire('s1', { ...api, keyRevision: 1 })).not.toBe(second);
+    expect(second.close).toHaveBeenCalled();
+    await h.pool.dispose();
+  });
+
+  it('invalidates loaded history and resumed sessions after a revision change', async () => {
+    const h = harness();
+    const api = { ...h.request('native-old'), providerId: 'gemini-api', keyRevision: 0 };
+    await h.pool.acquireForHistory('s1', api);
+    const replaced = { ...api, keyRevision: 1 };
+    await h.pool.acquireForHistory('s1', replaced);
+    expect(h.sessions[0].close).toHaveBeenCalled();
+    expect(await h.pool.acquire('s1', replaced)).toBe(h.sessions[1]);
+    await h.pool.acquire('s1', { ...api, keyRevision: 2 });
+    expect(h.sessions[1].close).toHaveBeenCalled();
+    expect(h.contexts.map(c => c.attach?.method)).toEqual(['load', 'load', 'resume']);
+    await h.pool.dispose();
+  });
+
   it('opens once, reuses the live entry, mints the Codex-shaped credential and records the pid', async () => {
     const h = harness();
     const first = await h.pool.acquire('s1', h.request());

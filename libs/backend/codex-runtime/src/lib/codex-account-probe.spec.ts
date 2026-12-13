@@ -1,4 +1,5 @@
 import { resolve } from 'node:path';
+import { CodexExecutableUnavailableError } from './select-codex-executable';
 import {
   CodexAccountProbe,
   codexQuotaExhausted,
@@ -97,6 +98,27 @@ function harness(
 }
 
 describe('CodexAccountProbe', () => {
+  it.each(['apiKey', 'unrecognized'])('never requests quota for %s', async (type) => {
+    const h = harness({ account: { account: { type } } });
+    const result = await h.probe.probe(home, { refresh: true, includeQuota: true });
+    expect(result).toMatchObject(type === 'apiKey'
+      ? { status: 'signed-in', account: { type } }
+      : { status: 'unavailable', stage: 'request' });
+    expect(h.created[0].requests).toEqual(['account/read']);
+    expect(h.created[0].process.request).toHaveBeenCalledWith(
+      'account/read', { refreshToken: false }, 1000,
+    );
+  });
+
+  it('distinguishes a missing executable without returning selection errors', async () => {
+    const probe = new CodexAccountProbe(jest.fn(), Date.now, 1000, async () => {
+      throw new CodexExecutableUnavailableError('SENTINEL');
+    });
+    const result = await probe.probe(home);
+    expect(result).toMatchObject({ status: 'unavailable', stage: 'start', missingExecutable: true });
+    expect(JSON.stringify(result)).not.toContain('SENTINEL');
+  });
+
   it('reports a signed-in account without its email and skips quota by default', async () => {
     const h = harness();
     const result = await h.probe.probe(home);

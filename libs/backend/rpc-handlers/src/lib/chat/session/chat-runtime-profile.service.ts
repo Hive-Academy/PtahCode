@@ -18,6 +18,8 @@ import {
 } from '@ptah-extension/platform-core';
 import {
   MESSAGE_TYPES,
+  resolveNativeSessionProvider,
+  type NativeSessionRestoreInput,
   type AgentSessionStartConfig,
   type AgentSessionResumeConfig,
   type FlatStreamEventUnion,
@@ -83,20 +85,32 @@ export function storedChatRuntimeIdentity(
   metadata: {
     codexExecution?: SessionRuntimeIdentity;
     providerSessionExecution?: SessionRuntimeIdentity;
+    credentialKind?: NativeSessionRestoreInput['credentialKind'];
+    providerSessionSeed?: NativeSessionRestoreInput['originalSeed'];
+    recordedBillingModes?: NativeSessionRestoreInput['recordedBillingModes'];
     providerId?: string;
     workspaceId?: string;
   } | null | undefined,
   workspaceId: string,
 ): SessionRuntimeIdentity {
-  return (
-    metadata?.codexExecution ??
-    metadata?.providerSessionExecution ??
-    legacyClaudeSessionRuntimeIdentity({
+  const identity = metadata?.codexExecution ?? metadata?.providerSessionExecution;
+  if (!identity) {
+    return legacyClaudeSessionRuntimeIdentity({
       sessionId,
       providerId: metadata?.providerId,
       workspaceId: metadata?.workspaceId ?? workspaceId,
-    })
-  );
+    });
+  }
+  const restored = resolveNativeSessionProvider({
+    identity,
+    credentialKind: metadata?.credentialKind,
+    originalSeed: metadata?.providerSessionSeed,
+    recordedBillingModes: metadata?.recordedBillingModes,
+  });
+  if (!restored.ok) {
+    throw new Error('Cannot resume this session. Repair its provider binding or start a new session.');
+  }
+  return restored.identity.providerId === identity.providerId ? identity : restored.identity;
 }
 
 @injectable()

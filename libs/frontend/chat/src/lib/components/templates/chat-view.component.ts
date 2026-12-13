@@ -115,6 +115,7 @@ import {
 import {
   SessionId,
   isLiveAgentStatus,
+  isNativeApiProviderId,
   isProviderSessionProviderId,
 } from '@ptah-extension/shared';
 import type {
@@ -356,10 +357,11 @@ export class ChatViewComponent implements OnDestroy {
   protected readonly authBannerMessage = computed(() => {
     const banner = this.authRequiredBanner();
     if (!banner) return undefined;
-    return (
-      this._authState.providerSessionRow(banner.providerId)?.signInHint ||
-      banner.message
-    );
+    // A native API-key id shares its CLI's profile, never its sign-in (D-12).
+    const row = isNativeApiProviderId(banner.providerId)
+      ? null
+      : this._authState.providerSessionRow(banner.providerId);
+    return row?.signInHint || banner.message;
   });
 
   /** "Check again" of a provider-session banner, bound to the banner it ran for. */
@@ -477,7 +479,11 @@ export class ChatViewComponent implements OnDestroy {
    */
   protected async onAuthReauth(): Promise<void> {
     const banner = this.authRequiredBanner();
-    if (banner?.providerId && isProviderSessionProviderId(banner.providerId)) {
+    if (
+      banner?.providerId &&
+      isProviderSessionProviderId(banner.providerId) &&
+      !isNativeApiProviderId(banner.providerId)
+    ) {
       await this.checkProviderSessionSignIn(banner);
       return;
     }

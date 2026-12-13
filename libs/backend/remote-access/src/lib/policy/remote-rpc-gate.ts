@@ -68,6 +68,8 @@ const CREDENTIAL_ACCOUNT_METHODS = [
   'auth:deleteStoredKey',
   'auth:clearWorkspaceOverride',
   'auth:codexLoginCancel',
+  'auth:activateSavedCodexKey',
+  'auth:setCodexActiveAccountConsent',
   'config:clearScopeOverride',
   'llm:setApiKey',
   'llm:removeApiKey',

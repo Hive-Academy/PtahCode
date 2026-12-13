@@ -63,12 +63,10 @@ import {
   type IAuthSecretsService,
 } from '@ptah-extension/vscode-core';
 import type { AnthropicProvider } from '@ptah-extension/shared';
-import { codexNativeRuntimeRequired } from './codex-native-runtime-refusal';
-import { providerSessionNativeRuntimeRequired } from './provider-session-runtime-refusal';
+import { assertGenericAuthProvider } from './provider-auth-resolver';
 import {
   isCustomProviderId,
   isOpenCodeProviderId,
-  isProviderSessionProviderId,
 } from '@ptah-extension/shared';
 import {
   createOpenCodeProxyForKey,
@@ -213,12 +211,7 @@ export class ProviderProxyPool {
     providerId: string,
     provider: AnthropicProvider,
   ): Promise<AcquiredProxy | undefined> {
-    if (providerId === 'openai-codex') {
-      throw codexNativeRuntimeRequired();
-    }
-    if (isProviderSessionProviderId(providerId)) {
-      throw providerSessionNativeRuntimeRequired(providerId);
-    }
+    assertGenericAuthProvider(providerId);
     if (provider.requiresProxy !== true) {
       // Not an error and not "unsupported": this provider speaks the Anthropic
       // protocol directly (built-in passthroughs AND custom `lane: 'anthropic'`

@@ -1,4 +1,7 @@
 import 'reflect-metadata';
+import { createMockStateStorage } from '@ptah-extension/platform-core/testing';
+import { createMockLogger } from '@ptah-extension/shared/testing';
+import { SessionMetadataStore } from '../session-metadata-store';
 import type { CodexUsageCounters, CodexUsageEvidence } from '@ptah-extension/codex-runtime';
 import { calculateExactMessageCost, SessionId } from '@ptah-extension/shared';
 import { CodexSessionUsageOwner, MAX_USAGE_THREADS, codexUsageCheckpointSchema } from './codex-session-usage-owner';
@@ -22,6 +25,70 @@ function evidence(threadId: string, turnId: string, total: CodexUsageCounters,
 }
 
 describe('CodexSessionUsageOwner', () => {
+  it('attributes one delta and one correction to a projected legacy API session', async () => {
+    const storage = createMockStateStorage();
+    const workspaceId = process.platform === 'win32' ? 'c:/project' : '/project';
+    await storage.update('ptah.sessionMetadata', [{
+      sessionId: SESSION, workspaceId, name: 'legacy', createdAt: 1, lastActiveAt: 2,
+      totalCost: null, totalTokens: { input: 0, output: 0 }, providerId: 'openai-codex',
+      providerSessionSeed: { providerId: 'openai-codex', billingMode: 'api-key' },
+      codexExecution: { version: 1, sessionId: SESSION, runtime: 'codex-app-server',
+        providerId: 'openai-codex', workspaceId, codex: { normalizedHome: '/home/codex' } },
+    }]);
+    const recordUsage = jest.fn();
+    const store = new SessionMetadataStore(
+      storage, createMockLogger() as unknown as ConstructorParameters<typeof SessionMetadataStore>[1],
+      undefined, undefined, undefined, { recordUsage },
+    );
+    const owner = new CodexSessionUsageOwner(SESSION, ROOT);
+    owner.accept(evidence(ROOT, 'turn', totals(5, 2, 3)));
+    const attribution = { billingMode: 'api-key' as const, ownerKey: 'openai-codex#unknown:0123456789abcdef' };
+    const persist = () => store.updateCodexUsageCheckpoint(SESSION, owner.serialize(), undefined, attribution);
+    await persist();
+    expect((await store.get(SESSION))?.codexUsageCheckpoint).toMatchObject({ billingMode: 'api-key' });
+    owner.recordDispatchBillingMode('api-key');
+    await persist();
+    owner.recordTurnPrice({ totalCost: 0.0001, costBasis: 'estimated' });
+    await persist();
+    await persist();
+    await expect(store.updateCodexUsageCheckpoint(SESSION, owner.serialize(), undefined,
+      { billingMode: 'subscription' })).rejects.toMatchObject({ code: 'invalid-identity' });
+    expect(recordUsage.mock.calls.map(([row]) => row)).toMatchObject([
+      { ...attribution, providerId: 'codex-api', eventKey: '1', totalCostMicroUsd: null },
+      { ...attribution, providerId: 'codex-api', eventKey: '1#price#100', totalCostMicroUsd: 100 },
+    ]);
+  });
+
+  it.each(['api-key', 'subscription', 'unknown'] as const)(
+    'round-trips %s independently of prices and counter revisions', (mode) => {
+      const owner = new CodexSessionUsageOwner(SESSION, ROOT);
+      owner.recordDispatchBillingMode(mode);
+      expect(owner.serialize()).toMatchObject({ billingMode: mode, revision: 0 });
+      const turn = evidence(ROOT, 'turn-1', totals(5, 2, 3));
+      owner.accept(turn);
+      const saved = owner.serialize();
+      const restored = CodexSessionUsageOwner.restore(SESSION, ROOT, saved);
+      restored.accept(turn);
+      expect(restored.serialize()).toEqual(saved);
+      expect(saved).toMatchObject({ billingMode: mode, revision: 1 });
+    },
+  );
+
+  it('preserves the known lower bound when the next model has no rate', () => {
+    const owner = new CodexSessionUsageOwner(SESSION, ROOT);
+    owner.recordDispatchBillingMode('api-key');
+    owner.accept(evidence(ROOT, 'turn-1', totals(5)));
+    owner.recordTurnPrice({ totalCost: 0.25, costBasis: 'estimated' });
+    owner.accept(evidence(ROOT, 'turn-2', totals(9), { timestamp: 2 }));
+    owner.recordTurnPrice({ totalCost: null, costBasis: 'unknown' });
+    const restored = CodexSessionUsageOwner.restore(SESSION, ROOT, owner.serialize());
+    expect(restored.serialize()).toMatchObject({
+      billingMode: 'api-key', revision: 2, total: { totalTokens: 9 },
+      pricing: { knownCost: 0.25, complete: false, throughRevision: 2 },
+    });
+    expect(restored.snapshot().totalCost).toBeNull();
+  });
+
   it('restores native model, context and subscription price from the checkpoint', () => {
     const owner = new CodexSessionUsageOwner(SESSION, ROOT);
     owner.accept(evidence(ROOT, 'turn-1', totals(7_435, 7, 12_672), {
@@ -34,6 +101,7 @@ describe('CodexSessionUsageOwner', () => {
     if (price.totalCost === null) throw new Error('Expected native model price');
     owner.recordTurnPrice(price);
     const restored = CodexSessionUsageOwner.restore(SESSION, ROOT, owner.serialize());
+    expect(restored.serialize()).not.toHaveProperty('billingMode');
     expect(restored.snapshot()).toMatchObject({
       model: 'gpt-6-luna', totalCost: price.totalCost,
       costBasis: 'covered-by-subscription',

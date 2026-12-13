@@ -40,6 +40,7 @@ import {
 } from '@ptah-extension/platform-core';
 import {
   SESSION_ORGANIZATION_DEFAULTS,
+  SESSION_ORIGINS,
   SESSION_PRIORITIES,
   SESSION_PR_LINK_SOURCES,
   SESSION_PR_STATES,
@@ -49,6 +50,7 @@ import {
   SESSION_WORKFLOW_STATUSES,
 } from '@ptah-extension/shared';
 import type {
+  SessionOrigin,
   SessionPrLinkSource,
   SessionPrState,
   SessionPriority,
@@ -116,6 +118,7 @@ export interface StoredOrganization {
   parentSessionId: string | null;
   forkOfSessionId: string | null;
   startedBy: SessionStartedBy;
+  origin: SessionOrigin;
   /** Epoch ms of the last write; null when only link rows exist. */
   updatedAt: number | null;
   tasks: StoredTaskLink[];
@@ -137,6 +140,14 @@ export interface SessionOrganizationPatch {
   parentSessionId?: string | null;
   forkOfSessionId?: string | null;
   startedBy?: SessionStartedBy;
+  origin?: SessionOrigin;
+}
+
+export class SessionOriginRequiresRootError extends Error {
+  constructor() {
+    super('command-center origin requires a root session');
+    this.name = 'SessionOriginRequiresRootError';
+  }
 }
 
 /** Input of `linkTask`. */
@@ -204,6 +215,7 @@ interface RawOrganizationRow {
   parent_session_id: string | null;
   fork_of_session_id: string | null;
   started_by: string;
+  origin: string;
   updated_at: number | bigint;
 }
 
@@ -245,7 +257,7 @@ interface RawSessionIdRow {
 const SQL = {
   selectOrganizations: `
     SELECT session_id, priority, status, pinned, worktree_path, branch,
-           parent_session_id, fork_of_session_id, started_by, updated_at
+           parent_session_id, fork_of_session_id, started_by, origin, updated_at
       FROM session_organization
      WHERE workspace_root = ?
      ORDER BY session_id`,
@@ -262,7 +274,7 @@ const SQL = {
      ORDER BY task_id, created_at, session_id`,
   selectOrganization: `
     SELECT session_id, priority, status, pinned, worktree_path, branch,
-           parent_session_id, fork_of_session_id, started_by, updated_at
+           parent_session_id, fork_of_session_id, started_by, origin, updated_at
       FROM session_organization
      WHERE workspace_root = ? AND session_id = ?`,
   selectSessionTaskLinks: `
@@ -315,6 +327,8 @@ const SQL = {
   setForkOfSessionId: `UPDATE session_organization SET fork_of_session_id = ?
      WHERE workspace_root = ? AND session_id = ?`,
   setStartedBy: `UPDATE session_organization SET started_by = ?
+     WHERE workspace_root = ? AND session_id = ?`,
+  setOrigin: `UPDATE session_organization SET origin = ?
      WHERE workspace_root = ? AND session_id = ?`,
   demoteOtherPrimary: `
     UPDATE session_task_links SET role = 'related'
@@ -371,6 +385,14 @@ const SQL = {
   hasOrganization: `
     SELECT 1 AS present FROM session_organization
      WHERE workspace_root = ? AND session_id = ?`,
+  preserveCommandCenterOrigin: `
+    UPDATE session_organization SET origin = 'command-center'
+     WHERE workspace_root = ? AND session_id = ?
+       AND parent_session_id IS NULL AND started_by <> 'agent'
+       AND EXISTS (
+         SELECT 1 FROM session_organization AS source
+          WHERE source.workspace_root = ? AND source.session_id = ?
+            AND source.origin = 'command-center')`,
   moveOrganization: `
     UPDATE session_organization SET session_id = ?
      WHERE workspace_root = ? AND session_id = ?`,
@@ -447,6 +469,7 @@ const PATCH_COLUMNS: ReadonlyArray<{
     bind: (p) => p.forkOfSessionId ?? null,
   },
   { key: 'startedBy', sql: SQL.setStartedBy, bind: (p) => p.startedBy ?? null },
+  { key: 'origin', sql: SQL.setOrigin, bind: (p) => p.origin ?? null },
 ];
 
 // ── Tolerant read helpers ────────────────────────────────────────────────────
@@ -494,6 +517,7 @@ function emptyOrganization(sessionId: string): StoredOrganization {
     parentSessionId: null,
     forkOfSessionId: null,
     startedBy: SESSION_ORGANIZATION_DEFAULTS.startedBy,
+    origin: SESSION_ORGANIZATION_DEFAULTS.origin,
     updatedAt: null,
     tasks: [],
     prLinks: [],
@@ -835,17 +859,18 @@ export class SessionOrganizationStore {
 
   /**
    * Change only the patched columns. The row is created with the column
-   * defaults on the first write (L12); `updated_at` is set to `now` either way.
+   * defaults on the first write (L12). Returns false for an unchanged
+   * origin-only patch, which leaves the row and its timestamp untouched.
    */
   upsertOrganization(
     workspaceRoot: string,
     sessionId: string,
     patch: SessionOrganizationPatch,
     now: number,
-  ): void {
-    this.db.transaction(() => {
-      this.applyPatch(workspaceRoot, sessionId, patch, now);
-    })();
+  ): boolean {
+    return this.db.transaction(() =>
+      this.applyPatch(workspaceRoot, sessionId, patch, now),
+    )();
   }
 
   /**
@@ -1066,6 +1091,7 @@ export class SessionOrganizationStore {
     const conflict =
       this.db.prepare(SQL.hasOrganization).get(root, newId) !== undefined;
     if (conflict) {
+      this.db.prepare(SQL.preserveCommandCenterOrigin).run(root, newId, root, oldId);
       this.db.prepare(SQL.deleteOrganization).run(root, oldId);
     } else {
       this.db.prepare(SQL.moveOrganization).run(newId, root, oldId);
@@ -1094,7 +1120,30 @@ export class SessionOrganizationStore {
     sessionId: string,
     patch: SessionOrganizationPatch,
     now: number,
-  ): void {
+  ): boolean {
+    if (patch.origin !== undefined) {
+      const row = this.db.prepare(SQL.selectOrganization).get(
+        workspaceRoot,
+        sessionId,
+      ) as RawOrganizationRow | undefined;
+      const parentSessionId = patch.parentSessionId === undefined
+        ? (row?.parent_session_id ?? null)
+        : patch.parentSessionId;
+      const startedBy = patch.startedBy ?? row?.started_by;
+      if (patch.origin === 'command-center' &&
+          (parentSessionId !== null || startedBy === 'agent')) {
+        throw new SessionOriginRequiresRootError();
+      }
+      if (
+        patch.origin === (row?.origin ?? SESSION_ORGANIZATION_DEFAULTS.origin) &&
+        PATCH_COLUMNS.every(({ key }) => key === 'origin' || patch[key] === undefined)
+      ) {
+        return false;
+      }
+    }
+    if (patch.parentSessionId != null || patch.startedBy === 'agent') {
+      patch = { ...patch, origin: SESSION_ORGANIZATION_DEFAULTS.origin };
+    }
     this.db.prepare(SQL.ensureOrganization).run(workspaceRoot, sessionId, now);
     for (const column of PATCH_COLUMNS) {
       if (patch[column.key] === undefined) continue;
@@ -1102,6 +1151,7 @@ export class SessionOrganizationStore {
         .prepare(column.sql)
         .run(column.bind(patch), workspaceRoot, sessionId);
     }
+    return true;
   }
 
   /** One session's task links in creation order. */
@@ -1179,6 +1229,11 @@ export class SessionOrganizationStore {
         SESSION_STARTED_BY,
         row.started_by,
         SESSION_ORGANIZATION_DEFAULTS.startedBy,
+      ),
+      origin: tally.pick(
+        SESSION_ORIGINS,
+        row.origin,
+        SESSION_ORGANIZATION_DEFAULTS.origin,
       ),
       updatedAt: toNumber(row.updated_at),
       tasks: [],

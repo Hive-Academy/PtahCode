@@ -5,7 +5,12 @@ import type {
 } from '@ptah-extension/vscode-core';
 import type {
   ICodexAuthService,
+  NativeApiKeyAccess,
 } from '@ptah-extension/auth-providers';
+import {
+  isProviderSessionProviderId,
+  type AuthGetAuthStatusResponse,
+} from '@ptah-extension/shared';
 import type {
   ProviderSessionAuthStatusProbe,
   ProviderSessionAuthStatusRows,
@@ -39,6 +44,8 @@ export interface AuthStatusProbesDeps {
   readonly codexAuth: ICodexAuthService;
   /** Absent on a host that admits no provider-session profile. */
   readonly providerSessions?: ProviderSessionAuthStatusProbe;
+  /** Host-only key store of the native API connections; status reads only. */
+  readonly nativeApiKeys?: Pick<NativeApiKeyAccess, 'status'>;
 }
 
 /**
@@ -76,7 +83,11 @@ export class AuthStatusProbes {
       // value never leaves this scope.
       const [apiKey, hasOpenRouterKey] = await Promise.all([
         authSecretsService.getCredential('apiKey'),
-        authSecretsService.hasProviderKey(checkProviderId),
+        // A provider session owns no generic slot. A native API connection is
+        // answered by `probeNativeApiKeys`.
+        isProviderSessionProviderId(checkProviderId)
+          ? false
+          : authSecretsService.hasProviderKey(checkProviderId),
       ]);
 
       let hasAnyProviderKey = hasOpenRouterKey;
@@ -103,6 +114,30 @@ export class AuthStatusProbes {
         error,
       );
     }
+  }
+
+  /**
+   * Saved-key state of each native API connection. `disabled` when the host
+   * has no key access. Gemini (API) is also `disabled` without a
+   * provider-session probe or without an `antigravity` row; rows that are
+   * still unknown do not disable it. Codex (API) does not depend on those
+   * rows: its card is shown only when the host runs native Codex.
+   */
+  async probeNativeApiKeys(
+    rows: ProviderSessionAuthStatusRows | undefined,
+  ): Promise<NonNullable<AuthGetAuthStatusResponse['nativeApiKeyStatus']>> {
+    const { nativeApiKeys, providerSessions } = this.deps;
+    const disabled = { status: 'disabled' } as const;
+    if (!nativeApiKeys) {
+      return { 'gemini-api': disabled, 'codex-api': disabled };
+    }
+    const [gemini, codex] = await Promise.all([
+      !providerSessions || (rows && !rows.antigravity)
+        ? disabled
+        : nativeApiKeys.status('gemini-api'),
+      nativeApiKeys.status('codex-api'),
+    ]);
+    return { 'gemini-api': gemini, 'codex-api': codex };
   }
 
   /** Codex probe. Failed reads leave sign-in status unknown. */
@@ -181,7 +216,8 @@ export class AuthStatusProbes {
         const first = {
           startedAt: Date.now(),
           rows: rows.finally(() => {
-            if (this.firstProviderSessions === first) this.firstProviderSessions = null;
+            if (this.firstProviderSessions === first)
+              this.firstProviderSessions = null;
           }),
         };
         this.firstProviderSessions = first;

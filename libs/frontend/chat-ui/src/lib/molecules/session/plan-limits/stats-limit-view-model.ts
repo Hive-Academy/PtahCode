@@ -1,3 +1,4 @@
+import { planConnectionDisplayName } from '@ptah-extension/shared';
 /**
  * Stats-grid limit view model (TASK_2026_596, Component 15; design §3 with
  * the Gate 1.7 amendments A1-A3).
@@ -111,8 +112,8 @@ export function buildStatsLimitViewModel(
       const plan = sessionPlan({ ...input, sessionOwnerKey: key, sessionModelScope: null }, ctx);
       const windows = plan.tiles.filter(tile => tile.kind === 'window');
       return windows.length
-        ? windows.map(tile => `${owner.owner.label} · ${tile.label}: ${tile.value} · ${tile.resetLine} · ${tile.sourceChips.join(', ')}`)
-        : [`${owner.owner.label} · Limits not tracked`];
+        ? windows.map(tile => `${planConnectionDisplayName(owner.owner) ?? owner.owner.label} · ${tile.label}: ${tile.value} · ${tile.resetLine} · ${tile.sourceChips.join(', ')}`)
+        : [`${planConnectionDisplayName(owner.owner) ?? owner.owner.label} · Limits not tracked`];
     });
     const hasUnownedRun = runs.some(run => !run.quotaOwner);
     if (ownerKeys.length !== 1 || hasUnownedRun) return {
@@ -301,12 +302,10 @@ function ownerAccountId(owner: QuotaOwnerRef | undefined): string | null {
 /** Provider names of plan-limit owners, as the host labels them. */
 const OWNER_PROVIDER_NAMES: Readonly<Record<string, string>> = {
   anthropic: 'Claude',
-  'openai-codex': 'Codex',
   'ollama-cloud': 'Ollama Cloud',
   opencode: 'OpenCode',
   'opencode-go': 'OpenCode',
   'opencode-zen': 'OpenCode',
-  antigravity: 'Antigravity',
   grok: 'Grok',
 };
 
@@ -315,6 +314,8 @@ const OWNER_PROVIDER_NAMES: Readonly<Record<string, string>> = {
  * owner's own label: the name is never assumed to be Claude.
  */
 function sessionProviderLabel(owner: QuotaOwnerRef): string {
+  const connection = planConnectionDisplayName(owner);
+  if (connection) return connection;
   return Object.hasOwn(OWNER_PROVIDER_NAMES, owner.providerId)
     ? OWNER_PROVIDER_NAMES[owner.providerId]
     : owner.label;

@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES } from '../connection-display-names';
 /**
  * Native Claude provider entry — uses the host's local CLI login / subscription.
  *
@@ -25,7 +26,7 @@ import type { AnthropicProvider } from '../provider-registry';
 
 export const CLAUDE_CLI_PROVIDER_ENTRY: AnthropicProvider = {
   id: CLAUDE_CLI_PROVIDER_ID,
-  name: 'Claude (Subscription)',
+  name: CONNECTION_DISPLAY_NAMES['claude-cli'],
   baseUrl: '',
   authEnvVar: 'ANTHROPIC_API_KEY',
   authType: 'none',

@@ -1,3 +1,4 @@
+import { CONNECTION_DISPLAY_NAMES } from '@ptah-extension/shared';
 /**
  * MCP Tool Description Builder
  *
@@ -832,6 +833,11 @@ export function buildAgentSpawnTool({
         ptahCliId: {
           type: 'string',
           description: 'Listed Ptah CLI agent ID; takes precedence over cli.',
+        },
+        // No enum: it would push the Antigravity declaration over its byte budget; the host schema validates.
+        nativeConnectionId: {
+          type: 'string',
+          description: `cli antigravity only: antigravity-cli (default, ${CONNECTION_DISPLAY_NAMES['antigravity-cli']}) or gemini-api (${CONNECTION_DISPLAY_NAMES['gemini-api']} key).`,
         },
         workingDirectory: {
           type: 'string',

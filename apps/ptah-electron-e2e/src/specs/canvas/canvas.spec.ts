@@ -287,8 +287,11 @@ test.describe('Canvas Rail split focus and reorder', () => {
     await cardAction(page, second, 'Close session');
     await expect(railCards(page)).toHaveCount(1);
     await expect(railBoard(page).locator(`[data-rail-card][data-tab-id="${secondId}"]`)).toHaveCount(0);
-    // Focus moves to the neighbouring card, never to body.
-    await expect(railCards(page).first().locator(':focus')).toHaveCount(1);
+    // Focus moves to the neighbouring session's tree row, never to body.
+    const neighbourId = await railCards(page).first().getAttribute('data-tab-id');
+    await expect(
+      railBoard(page).locator(`ptah-canvas-rail [role="treeitem"][data-rail-row-id="${neighbourId}"]`),
+    ).toBeFocused();
   });
 
   test('Move down reorders the Rail cards and announces the new position', async ({ ui }) => {

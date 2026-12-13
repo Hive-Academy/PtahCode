@@ -8,6 +8,7 @@ import { normalizeCodexWorkspaceKey } from '@ptah-extension/codex-runtime';
 import {
   getAnthropicProvider,
   getProviderSessionProfile,
+  nativeSessionCredentialKind,
   sessionRuntimeIdentityMismatch,
   type ProviderSessionProfileId,
 } from '@ptah-extension/shared';
@@ -28,7 +29,9 @@ export interface ProviderSessionTarget {
 }
 
 /**
- * A stored provider-session binding, or a new session whose workspace's
+ * The caller projects the stored binding with its original evidence before
+ * target selection. Never reconstruct that evidence from current settings.
+ * Use the projected binding, or a new session whose workspace's
  * active provider is a provider-session entry. Any other stored identity
  * keeps its own runtime. `activeProviderId` is read only for a new session.
  */
@@ -59,12 +62,16 @@ export function resolveProviderSessionExecution(
   target: ProviderSessionTarget,
   cachedModelIds: CachedModelIdsReader,
   activeProviderId: () => string,
-  /** `api-key`: the session runs on a Ptah-stored provider API key. */
-  billingBasis?: 'api-key',
 ): Extract<ResolvedExecutionProfile, { runtime: 'provider-session' }> {
   const { workspacePath, requestedModel, existingIdentity } = input;
   const { providerId, profile } = target;
   const name = getAnthropicProvider(providerId)?.name ?? providerId;
+  if (getProviderSessionProfile(providerId) !== profile) {
+    const action = existingIdentity ? 'resume' : 'start';
+    throw new AuthRequiredError(
+      `Cannot ${action} ${name} session: profile changed.`,
+    );
+  }
   if (input.consumer !== 'chat') {
     const recoveryHint =
       'Choose another provider for this workspace in Settings and retry.';
@@ -82,10 +89,12 @@ export function resolveProviderSessionExecution(
       },
     );
   }
-  const resume =
-    existingIdentity?.runtime === 'provider-session'
-      ? existingIdentity
-      : undefined;
+  if (existingIdentity && existingIdentity.runtime !== 'provider-session') {
+    throw new AuthRequiredError(
+      `Cannot resume ${name} session: runtime changed.`,
+    );
+  }
+  const resume = existingIdentity;
   let workspaceId: string;
   let storedWorkspaceId: string | undefined;
   try {
@@ -106,24 +115,17 @@ export function resolveProviderSessionExecution(
     );
   }
   if (resume) {
-    // The stored provider must still name the same profile on this build.
-    const currentProfile = getProviderSessionProfile(resume.providerId);
-    const mismatch = currentProfile
-      ? sessionRuntimeIdentityMismatch(
-          { ...resume, workspaceId: storedWorkspaceId ?? workspaceId },
-          {
-            ...resume,
-            workspaceId,
-            providerSession: { profile: currentProfile },
-          },
-        )
-      : 'profile';
+    const mismatch = sessionRuntimeIdentityMismatch(
+      { ...resume, workspaceId: storedWorkspaceId ?? workspaceId },
+      { ...resume, providerId, workspaceId, providerSession: { profile } },
+    );
     if (mismatch) {
       throw new AuthRequiredError(
         `Cannot resume ${name} session: ${mismatch} changed.`,
       );
     }
   }
+  const credentialKind = nativeSessionCredentialKind(providerId);
   const model = providerSessionModel(
     providerId,
     cachedModelIds,
@@ -140,8 +142,9 @@ export function resolveProviderSessionExecution(
       workspacePath,
       workspaceId,
       ...(model !== undefined ? { model } : {}),
-      ...(existingIdentity ? { existingIdentity } : {}),
-      ...(billingBasis ? { billingBasis } : {}),
+      ...(resume ? { existingIdentity: resume } : {}),
+      ...(!resume && credentialKind ? { credentialKind } : {}),
+      ...(credentialKind === 'api-key' ? { billingBasis: 'api-key' } : {}),
     },
   };
 }

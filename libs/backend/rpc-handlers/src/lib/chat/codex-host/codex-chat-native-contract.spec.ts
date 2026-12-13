@@ -61,7 +61,7 @@ import { createCodexChatUserQuestions } from './codex-chat-user-questions';
 import { createCodexChatEventCallbacks } from './codex-chat-event-callbacks';
 import {
   createCodexChatHostPorts,
-  resolveApiKeyOwnerKey,
+  resolveCodexBillingOwner,
   resolveBillingMode,
   type CodexChatHostPorts,
 } from './codex-chat-host-ports';
@@ -119,26 +119,38 @@ it('resolves billing mode from the App Server account for the requested home', a
   expect(accountProbe.probe).toHaveBeenCalledTimes(accounts.size);
 });
 
-it('names the spend owner only for an API-key home and never fails the open (issue #1583)', () => {
-  const ownerForCodexHome = jest.fn((home: string) => ({
-    providerId: 'openai-codex',
-    identityKind: 'unknown' as const,
-    key: `openai-codex#unknown:${home.length.toString(16).padStart(16, '0')}`,
-    label: 'Codex identity unavailable',
-  }));
+it('separates the API home spend address from API and cached ChatGPT owners (#1583)', () => {
+  const home = '/codex';
+  const chat = { providerId: 'openai-codex', identityKind: 'unknown' as const,
+    key: 'cached-chatgpt', label: 'ChatGPT' };
+  const api = { ...chat, providerId: 'codex-api', key: 'api-display', label: 'Codex API' };
+  const spend = 'openai-codex#unknown:0000000000000006';
+  const owners = {
+    ownerForCodexHome: jest.fn(() => chat),
+    ownerForCodexApiHome: jest.fn(() => api),
+    codexApiSpendOwnerKey: jest.fn(() => spend),
+  };
   const logger = createMockLogger();
-
-  expect(resolveApiKeyOwnerKey('/codex', 'api-key', { ownerForCodexHome }, logger)).toBe(
-    'openai-codex#unknown:0000000000000006',
-  );
-  expect(ownerForCodexHome).toHaveBeenCalledWith('/codex');
-  expect(resolveApiKeyOwnerKey('/codex', 'subscription', { ownerForCodexHome }, logger)).toBeUndefined();
-  expect(resolveApiKeyOwnerKey('/codex', 'unknown', { ownerForCodexHome }, logger)).toBeUndefined();
-  expect(resolveApiKeyOwnerKey('/codex', 'api-key', undefined, logger)).toBeUndefined();
-  expect(ownerForCodexHome).toHaveBeenCalledTimes(1);
-  const failing = { ownerForCodexHome: jest.fn(() => { throw new Error('resolver'); }) };
-  expect(resolveApiKeyOwnerKey('/codex', 'api-key', failing, logger)).toBeUndefined();
+  expect(resolveCodexBillingOwner(home, 'codex-api', 'api-key', owners, logger))
+    .toEqual({ owner: api, ownerKey: spend });
+  expect(owners.ownerForCodexApiHome).toHaveBeenCalledWith(home);
+  expect(owners.codexApiSpendOwnerKey).toHaveBeenCalledWith(home);
+  for (const incomplete of [undefined, { ownerForCodexHome: owners.ownerForCodexHome }]) {
+    expect(resolveCodexBillingOwner(home, 'codex-api', 'api-key', incomplete, logger)).toEqual({});
+  }
+  expect(resolveCodexBillingOwner(home, 'openai-codex', 'api-key', owners, logger)).toEqual({});
+  expect(resolveCodexBillingOwner(home, 'codex-api', 'subscription', owners, logger)).toEqual({});
+  expect(resolveCodexBillingOwner(home, 'codex-api', 'unknown', owners, logger)).toEqual({});
+  expect(owners.ownerForCodexHome).not.toHaveBeenCalled();
+  expect(resolveCodexBillingOwner(home, 'openai-codex', 'subscription', owners, logger))
+    .toEqual({ owner: chat });
+  expect(owners.ownerForCodexHome).toHaveBeenCalledWith(home);
+  expect(owners.codexApiSpendOwnerKey).toHaveBeenCalledTimes(1);
+  owners.codexApiSpendOwnerKey.mockImplementation(() => { throw new Error('SENTINEL_ONLY'); });
+  expect(resolveCodexBillingOwner(home, 'codex-api', 'api-key', owners, logger)).toEqual({});
+  expect(owners.ownerForCodexHome).toHaveBeenCalledTimes(1);
   expect(logger.warn).toHaveBeenCalled();
+  expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('SENTINEL_ONLY');
 });
 
 it('keeps billing unknown when the account reader rejects', async () => {
@@ -352,12 +364,12 @@ class ScriptedAppServer {
     wake?.();
   }
 
-  context(): CodexContext {
+  context(liveIdentity = identity): CodexContext {
     const events = this.events.bind(this);
     // Idle threads report the stored next-turn level. A running turn is not modeled here.
     let turnPermissionLevel = profile.permissionLevel;
     return {
-      identity,
+      identity: liveIdentity,
       get turnPermissionLevel() {
         return turnPermissionLevel;
       },
@@ -464,8 +476,12 @@ function broadcasterFor(
   return { broadcaster, logger, sentry };
 }
 
-function codexHarness() {
+function codexHarness(providerId: 'openai-codex' | 'codex-api' = 'openai-codex') {
+  const liveIdentity = { ...identity, providerId };
   const server = new ScriptedAppServer();
+  server.readBillingMode = jest.fn().mockResolvedValue(
+    providerId === 'codex-api' ? 'api-key' : 'subscription',
+  );
   const turnState = new SessionTurnStateRegistry();
   const view = webview();
   const logger = mockLogger();
@@ -479,7 +495,7 @@ function codexHarness() {
   };
   const scope = container.createChildContainer();
   // Every runtime open (fresh or resumed) is one App Server context.
-  const open = jest.fn(async () => server.context());
+  const open = jest.fn(async () => server.context(liveIdentity));
   scope.register(CODEX_RUNTIME_TOKENS.Logger, {
     useValue: { warn: jest.fn() },
   });
@@ -523,9 +539,9 @@ function codexHarness() {
   const ports: CodexChatHostPorts = {
     ...host,
     profile: async (_config, sessionId) => ({
-      profile,
+      profile: { ...profile, providerId },
       // A resume carries the stored native identity of the thread it reopens.
-      ...(sessionId ? { resume: identity } : {}),
+      ...(sessionId ? { resume: liveIdentity } : {}),
     }),
   };
   const adapter = new CodexChatAdapter(
@@ -568,7 +584,7 @@ function codexHarness() {
     bridge() {
       if (!sink) throw new Error('Expected an approval sink after opening');
       bridge ??= new CodexApprovalBridge({
-        identity,
+        identity: liveIdentity,
         sink,
         rules: new CodexPermissionRuleStore(),
         clock,
@@ -631,16 +647,28 @@ function codexHarness() {
   };
 }
 
-it('prices Luna tokens in main chat using the billing mode from its App Server', async () => {
+it.each(['missing', 'api-key', 'unknown'])('refuses ChatGPT with %s App Server billing', async (mode) => {
   const h = codexHarness();
+  h.server.readBillingMode = mode === 'missing' ? undefined : jest.fn().mockResolvedValue(mode);
+  h.server.onTurnStart = jest.fn();
+  try {
+    await expect(h.start()).rejects.toMatchObject({ code: 'unavailable' });
+    expect(h.server.onTurnStart).not.toHaveBeenCalled();
+    expect(h.server.close).toHaveBeenCalled();
+  } finally {
+    h.dispose();
+  }
+});
+
+it('prices Luna tokens in main chat using the billing mode from its App Server', async () => {
+  const h = codexHarness('codex-api');
   const stats = jest.fn();
   h.adapter.setResultStatsCallback(stats);
-  h.server.readBillingMode = jest.fn().mockResolvedValue('api-key');
   h.server.setModel('gpt-6-luna');
   h.scriptTurn(TURN, 'hello');
   try {
     await h.start();
-    expect(h.server.readBillingMode).toHaveBeenCalledTimes(1);
+    expect(h.server.readBillingMode).toHaveBeenCalledTimes(2);
     // 12 input tokens and 3 output tokens at Luna's rates, rounded to microdollars.
     const expected = 0.000003;
     expect(stats).toHaveBeenCalledWith(expect.objectContaining({

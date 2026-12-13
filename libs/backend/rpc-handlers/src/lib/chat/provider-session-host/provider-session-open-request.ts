@@ -60,13 +60,11 @@ export interface ProviderSessionOpenRequestDeps {
    * A user server is never given it, and the hint names the server by it.
    */
   ptahMcpServerName?(profile: ProviderSessionProfileId): string | undefined;
-  /**
-   * The profile's API-key variables from Ptah's secret store (Electron: agy's
-   * `GEMINI_API_KEY` when the user stored one), read at each process open.
-   * Absent, or `undefined` for a profile: the agent uses its own sign-in.
-   */
+  /** Non-secret revision for reuse. Only a new Gemini API process reads the key. */
+  keyRevision?(providerId: 'gemini-api'): number | undefined;
   apiKeyEnv?(
-    profile: ProviderSessionProfileId,
+    providerId: 'gemini-api',
+    expectedRevision: number,
   ): Promise<Readonly<Record<string, string>> | undefined>;
   readonly logger: Pick<Logger, 'debug' | 'info'>;
 }
@@ -96,6 +94,7 @@ export function providerSessionPtahMcpHint(
 
 export interface ProviderSessionOpenInput {
   readonly sessionId: SessionId;
+  readonly providerId: string;
   readonly profile: ProviderSessionProfileId;
   /** Workspace of the session: the credential binding and the process cwd. */
   readonly workspacePath: string;
@@ -217,10 +216,12 @@ export function createProviderSessionOpenRequests(
    * not kept as text. A history read keys with the owning chat's options,
    * or as Ptah MCP only when no chat owns the session.
    */
-  const openOptionsKey = (input: ProviderSessionOpenInput): string =>
+  const openOptionsKey = (input: ProviderSessionOpenInput, keyRevision?: number): string =>
     createHash('sha256')
       .update(
         JSON.stringify({
+          providerId: input.providerId,
+          keyRevision,
           ptahMcp: input.open?.ptahMcp !== false,
           toolProfile: input.open?.mcpToolProfile === 'apps' ? 'apps' : null,
           userMcp: userMcp(input),
@@ -268,6 +269,15 @@ export function createProviderSessionOpenRequests(
     request(requested) {
       const input = withChatOpen(requested);
       const approvals = relay(input.sessionId);
+      const api = input.providerId === 'gemini-api';
+      const agy = input.profile === 'antigravity';
+      if (agy !== (api || input.providerId === 'antigravity-cli'))
+        throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
+      const keyRevision = api ? deps.keyRevision?.('gemini-api') : undefined;
+      const assertCurrent = (): void => {
+        if (api && (keyRevision === undefined || deps.keyRevision?.('gemini-api') !== keyRevision))
+          throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
+      };
       return {
         profile: input.profile,
         workspaceRoot: input.workspacePath,
@@ -279,14 +289,33 @@ export function createProviderSessionOpenRequests(
         ...(input.open?.mcpToolProfile === 'apps'
           ? { toolProfile: 'apps' as const }
           : {}),
-        openOptionsKey: openOptionsKey(input),
+        providerId: input.providerId,
+        ...(api ? { keyRevision, assertCurrent } : {}),
+        openOptionsKey: openOptionsKey(input, keyRevision),
         build: async (context) => {
           const detection = await deps.cliDetection.getDetection(input.profile);
           if (!detection?.installed || !detection.path)
             throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
           const attachments = mcp(input, context);
           const instructions = instructionsOf(input, attachments);
-          const apiKeyEnv = await deps.apiKeyEnv?.(input.profile);
+          const baseEnv = { ...deps.baseEnv() };
+          for (const name of Object.keys(baseEnv)) {
+            if (name.toUpperCase() === 'GEMINI_API_KEY') delete baseEnv[name];
+          }
+          let apiKeyEnv: { GEMINI_API_KEY: string } | undefined;
+          if (api) {
+            assertCurrent();
+            try {
+              const env = keyRevision === undefined ? undefined :
+                await deps.apiKeyEnv?.('gemini-api', keyRevision);
+              const key = env?.['GEMINI_API_KEY']?.trim();
+              if (key) apiKeyEnv = { GEMINI_API_KEY: key };
+            } catch {
+              // Store exceptions may contain the credential. Fail closed below.
+            }
+            if (!apiKeyEnv) throw new ProviderSessionChatAdapterError('unavailable', 'acquire');
+            assertCurrent();
+          }
           return {
             profile: input.profile,
             binaryPath: detection.path,
@@ -303,7 +332,8 @@ export function createProviderSessionOpenRequests(
             ...(instructions ? { instructions } : {}),
             ...(context.attach ? { attach: context.attach } : {}),
             approvals,
-            baseEnv: deps.baseEnv(),
+            baseEnv,
+            ...(agy ? { credentialKind: api ? 'api-key' as const : 'cli-sign-in' as const } : {}),
             ...(apiKeyEnv ? { apiKeyEnv } : {}),
             consumer: 'chat',
             runId: input.sessionId,

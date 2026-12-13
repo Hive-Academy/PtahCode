@@ -254,6 +254,34 @@ describe('curator native background routing', () => {
     expect(h.workspace.updateConfiguration).not.toHaveBeenCalled();
   });
 
+  // D-12: a native connection has one credential; a failed pin never bills its sibling.
+  it.each([
+    ['antigravity-cli', 'gemini-api'],
+    ['gemini-api', 'antigravity-cli'],
+    ['openai-codex', 'codex-api'],
+    ['codex-api', 'openai-codex'],
+  ])('never falls back from pinned %s to its sibling %s', async (pin, sibling) => {
+    const h = harness({ pin });
+    h.resolver.resolveTarget.mockRejectedValueOnce(new BackgroundRunError('auth', { providerId: pin }));
+    h.resolver.resolveFallbackTarget.mockResolvedValueOnce(nativeTarget(sibling, 'fallback-active'));
+    await expect(h.adapter.extract(TRANSCRIPT, undefined, { workspaceRoot: ROOT })).resolves.toMatchObject({
+      status: 'stalled', reasonKey: 'auth', providerId: pin,
+    });
+    expect(h.resolver.resolveFallbackTarget).toHaveBeenCalledTimes(1);
+    expect(h.readProviderFacts).not.toHaveBeenCalledWith([sibling], expect.anything(), expect.anything());
+    expect(h.nativeRun).not.toHaveBeenCalled();
+    expect(h.workspace.updateConfiguration).not.toHaveBeenCalled();
+  });
+
+  it('still falls back from a native pin to an unrelated active provider', async () => {
+    const h = harness({ pin: 'gemini-api' });
+    h.resolver.resolveTarget.mockRejectedValueOnce(new BackgroundRunError('auth', { providerId: 'gemini-api' }));
+    await expect(h.adapter.extract(TRANSCRIPT, undefined, { workspaceRoot: ROOT })).resolves.toMatchObject({
+      status: 'extracted', drafts: [DRAFT],
+    });
+    expect(h.nativeRun.mock.calls[0][1]).toBe(h.fallback);
+  });
+
   it('preserves the original auth stall if the admitted fallback fails', async () => {
     const h = harness();
     h.resolver.resolveTarget.mockRejectedValueOnce(new BackgroundRunError('auth', { providerId: PIN }));

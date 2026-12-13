@@ -26,7 +26,7 @@ import { antigravityAcpProfile } from './profiles/antigravity-acp-profile';
 import { grokAcpProfile } from './profiles/grok-acp-profile';
 import type { AcpSpawnOptions } from './acp-process-transport';
 import * as loader from './acp-sdk-loader';
-import { createAcpSession, readAvailableCommands, type AcpPromptErrorObserver, type AcpSession, type AcpSessionConfig } from './acp-session-runtime';
+import { ACP_HANDSHAKE_TIMEOUTS_MS, createAcpSession, readAvailableCommands, type AcpPromptErrorObserver, type AcpSession, type AcpSessionConfig } from './acp-session-runtime';
 import type { AcpSessionOptions, AcpVendorProfile } from './acp-vendor-profile';
 
 const SESSION_ID = 'sess-1';
@@ -105,6 +105,181 @@ function start(
 afterEach(async () => {
   jest.restoreAllMocks();
   await Promise.all(live.splice(0).map((agent) => agent.close()));
+});
+
+describe('Antigravity ACP credentials', () => {
+  const sentinel = 'SENTINEL_GEMINI_TEST_ONLY';
+  const api = { credentialKind: 'api-key', apiKeyEnv: { GEMINI_API_KEY: sentinel } } as const;
+  const rejection = { error: { code: -32000, message: sentinel, data: { detail: sentinel } } };
+
+  function advertise(agent: FakeAcpAgent, ids = ['oauth-personal', 'gemini-api-key']): void {
+    agent.handle('initialize', () => ({
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
+        authMethods: ids.map((id) => ({ id, name: id })),
+      },
+    }));
+    agent.handle('authenticate', () => ({ result: {} }));
+  }
+
+  function expectSanitized(h: Harness): void {
+    const logs = Object.values(h.logger).filter(jest.isMockFunction).map((fn) => fn.mock.calls);
+    expect(JSON.stringify([h.events, h.agent.received, h.resolved, logs])).not.toContain(sentinel);
+  }
+
+  it.each(['new', 'resume', 'load'] as const)(
+    'authenticates the API connection before session/%s even without a challenge',
+    async (method) => {
+      const h = start({}, advertise, antigravityAcpProfile, {
+        ...api,
+        ...(method === 'new' ? {} : { resumeSessionId: SESSION_ID, attachMethod: method }),
+      });
+      await expect(h.session.start()).resolves.toMatchObject({ ok: true });
+      expect(h.agent.received.map((m) => m.method)).toEqual([
+        'initialize', 'authenticate', `session/${method}`,
+      ]);
+      expect(h.agent.received[1]?.params).toEqual({ methodId: 'gemini-api-key' });
+      expectSanitized(h);
+      h.abort.abort();
+    },
+  );
+
+  it('uses only advertised OAuth on a CLI challenge despite a stray API environment', async () => {
+    let cold = true;
+    const h = start({}, (agent) => {
+      advertise(agent);
+      agent.handle('session/new', () => {
+        if (!cold) return { result: { sessionId: SESSION_ID } };
+        cold = false;
+        return { error: { code: -32000, message: 'sign in' } };
+      });
+    }, antigravityAcpProfile, { ...api, credentialKind: 'cli-sign-in' });
+    await expect(h.session.start()).resolves.toMatchObject({ ok: true });
+    expect(h.agent.received.map((m) => m.method)).toEqual([
+      'initialize', 'session/new', 'authenticate', 'session/new',
+    ]);
+    expect(h.agent.received[2]?.params).toEqual({ methodId: 'oauth-personal' });
+    expect(h.spawn()?.env).not.toHaveProperty('GEMINI_API_KEY');
+    expectSanitized(h);
+    h.abort.abort();
+  });
+
+  it.each([
+    { key: sentinel, methods: ['oauth-personal'], code: 'protocol-unsupported' },
+    { key: '   ', methods: ['gemini-api-key', 'oauth-personal'], code: 'request-failed' },
+  ])('fails closed without an eligible key method ($code)', async ({ key, methods, code }) => {
+    const h = start({}, (agent) => advertise(agent, methods), antigravityAcpProfile, {
+      ...api, apiKeyEnv: { GEMINI_API_KEY: key },
+    });
+    await expect(h.session.start()).resolves.toEqual({ ok: false });
+    expect(h.events).toContainEqual(expect.objectContaining({ error: expect.objectContaining({ code }) }));
+    expect(h.agent.received.map((m) => m.method)).toEqual(['initialize']);
+    expect(h.transport.killCount).toBe(1);
+    expectSanitized(h);
+  });
+
+  it('never substitutes a key when the CLI challenge has no advertised OAuth method', async () => {
+    const h = start({}, (agent) => {
+      advertise(agent, ['gemini-api-key']);
+      agent.handle('session/new', () => ({ error: { code: -32000, message: 'sign in' } }));
+    }, antigravityAcpProfile);
+    await expect(h.session.start()).resolves.toEqual({ ok: false });
+    expect(h.agent.received.map((m) => m.method)).toEqual(['initialize', 'session/new']);
+  });
+
+  it('does not mark a service failure as a rejected credential', async () => {
+    const h = start({}, (agent) => {
+      advertise(agent);
+      agent.handle('authenticate', () => ({ error: { code: -32603, message: sentinel } }));
+    }, antigravityAcpProfile, api);
+    await expect(h.session.start()).resolves.toEqual({ ok: false });
+    expect(h.events.filter((e) => e.type === 'error')).toEqual([
+      expect.objectContaining({ error: expect.objectContaining({ code: 'request-failed' }) }),
+    ]);
+    expect(h.agent.received.map((m) => m.method)).toEqual(['initialize', 'authenticate']);
+    expectSanitized(h);
+  });
+
+  it.each(['authenticate', 'session/new', 'session/resume', 'session/load', 'session/prompt'])(
+    'retires the key on %s rejection without retry, fallback or disclosure',
+    async (method) => {
+      const observer = jest.fn();
+      const h = start({}, (agent) => {
+        advertise(agent);
+        agent.handle(method, () => rejection);
+      }, antigravityAcpProfile, {
+        ...api,
+        ...(method === 'session/resume' || method === 'session/load'
+          ? { resumeSessionId: SESSION_ID, attachMethod: method === 'session/load' ? 'load' : 'resume' }
+          : {}),
+      }, observer, { respawnOnPrompt: true });
+      const later = method === 'session/prompt';
+      await expect(h.session.start()).resolves.toMatchObject({ ok: later });
+      if (later) await expect(h.session.prompt('first')).resolves.toBe(1);
+      h.spawn()?.onStderrLine?.(sentinel);
+      await expect(h.session.prompt('blocked')).resolves.toBe(1);
+      expect(h.events.filter((e) => e.type === 'error')).toEqual([
+        expect.objectContaining({ error: expect.objectContaining({ code: 'auth-required' }) }),
+      ]);
+      expect(h.agent.received.map((m) => m.method)).toEqual([
+        'initialize', 'authenticate', ...(later ? ['session/new'] : []),
+        ...(method === 'authenticate' ? [] : [method]),
+      ]);
+      expect(h.transport.killCount).toBe(1);
+      expect(h.session.isClosed()).toBe(true);
+      expect(observer).toHaveBeenCalledTimes(later ? 1 : 0);
+      expect(JSON.stringify(observer.mock.calls)).not.toContain(sentinel);
+      expectSanitized(h);
+    },
+  );
+
+  it('keeps rate-limit data for the observer with the key removed', async () => {
+    const observer = jest.fn();
+    const resetsAt = Date.now() + 60_000;
+    const h = start({}, (agent) => {
+      advertise(agent);
+      agent.handle('session/prompt', () => ({
+        error: {
+          code: -32603,
+          message: `quota ${sentinel}`,
+          data: { status: 429, resetsAt, message: `RESOURCE_EXHAUSTED ${sentinel}` },
+        },
+      }));
+    }, antigravityAcpProfile, api, observer);
+    await expect(h.session.start()).resolves.toMatchObject({ ok: true });
+    await h.session.prompt('first');
+    expect(observer).toHaveBeenCalledWith(expect.objectContaining({
+      code: -32603,
+      data: { status: 429, resetsAt, message: 'RESOURCE_EXHAUSTED [redacted]' },
+    }));
+    expect(JSON.stringify(observer.mock.calls)).not.toContain(sentinel);
+    expect(h.session.isClosed()).toBe(false);
+    expectSanitized(h);
+    h.abort.abort();
+  });
+
+  it('classifies a held authenticate as a handshake timeout without rejecting the key', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] });
+    try {
+      const h = start({}, (agent) => {
+        advertise(agent);
+        agent.handle('authenticate', () => ({ hold: true }));
+      }, antigravityAcpProfile, api);
+      const opening = h.session.start();
+      await h.agent.next((m) => m.method === 'authenticate');
+      await jest.advanceTimersByTimeAsync(ACP_HANDSHAKE_TIMEOUTS_MS.session);
+      await expect(opening).resolves.toEqual({ ok: false });
+      expect(h.events.filter((e) => e.type === 'error')).toEqual([
+        expect.objectContaining({ error: expect.objectContaining({ code: 'handshake-timeout' }) }),
+      ]);
+      expect(h.agent.received.map((m) => m.method)).toEqual(['initialize', 'authenticate']);
+      expect(h.transport.killCount).toBe(1);
+      expectSanitized(h);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
 
 describe('createAcpSession', () => {

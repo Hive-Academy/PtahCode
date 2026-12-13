@@ -1,12 +1,14 @@
 import {
   BACKGROUND_ROLE_CELLS,
   BACKGROUND_ROLE_MATRIX,
+  CONNECTION_DISPLAY_NAMES,
   TEST_BACKGROUND_ADMISSION_AGREEMENT,
   type BackgroundEligibilityResult,
   type BackgroundRoleMatrix,
   type NormalizedProviderFacts,
 } from '@ptah-extension/shared';
 import type { ProvidersBackgroundEligibilitySection, ProvidersSettingsSection } from '@ptah-extension/core';
+import { connectionUsage, siblingHintConsumers } from './connection-usage';
 import {
   BACKGROUND_ROLE_IDS,
   ENHANCEMENT_HELPER_COPY,
@@ -70,16 +72,61 @@ const available: ProvidersBackgroundEligibilitySection = {
 
 describe('provider consumer rows', () => {
   it.each([
-    ['openai-codex', 'api-key', 'API key'],
-    ['openai-codex', 'chatgpt', 'ChatGPT sign-in'],
-    ['openai-codex', undefined, 'OAuth'],
-    ['other', 'api-key', 'OAuth'],
-  ] as const)('labels inherited %s with mode %s', (id, signInMode, label) => {
+    ['openai-codex', CONNECTION_DISPLAY_NAMES['openai-codex']],
+    ['codex-api', CONNECTION_DISPLAY_NAMES['codex-api']],
+    ['gemini-api', CONNECTION_DISPLAY_NAMES['gemini-api']],
+    ['antigravity-cli', CONNECTION_DISPLAY_NAMES['antigravity-cli']],
+    ['other', ' · OAuth'],
+  ] as const)('labels inherited %s by provider id', (id, label) => {
     const driver = { driverProviderId: id, resolvedAuthModality: 'oauth' };
-    const connections = [{ id, signInMode }];
+    const connections = [{ id }];
     const [, memory] = buildConsumerRows(sources(), driver, () => null, available, undefined, connections);
-    expect(memory.resolvedSummary).toContain(` · ${label} →`);
+    expect(memory.resolvedSummary).toContain(`${label} →`);
     expect(formatResolvedSummary(driver, '', '', 'haiku', connections)).toBe(memory.resolvedSummary);
+  });
+
+  it('moves only main and its follower while the curator, Setup and named agent stay pinned', () => {
+    const pin = 'gemini-api';
+    const pair = { provider: pin, model: 'gemini-test' };
+    const snapshot = (driverProviderId: string) => {
+      const [setup, curator, enhancement] = buildConsumerRows({
+        setup: ready({ state: { kind: 'set', pair }, committed: pair, commitSeq: 1 }),
+        memory: ready({ curatorProvider: pin, curatorModel: pair.model }),
+        enhancement: ready({ provider: '', model: 'inherit', timeoutMs: 120000 }),
+      }, { driverProviderId }, () => null, available);
+      const usage = connectionUsage({
+        mainProviderId: driverProviderId,
+        curatorProvider: curator.provider,
+        enhancementProvider: enhancement.provider,
+        cliAgents: [{ id: 'review', name: 'Review', providerId: pin }],
+        systemClis: { detectedClis: [], disabledClis: [] },
+      });
+      expect(setup.cellLabel).toBe('Antigravity (API) / gemini-test');
+      expect(curator.cellLabel).toBe('Antigravity (API) · gemini-test');
+      expect(enhancement.followsMain).toBe(true);
+      return { usage, enhancement, hints: siblingHintConsumers(usage, pin, setup.provider) };
+    };
+    const before = snapshot(pin);
+    expect(before.hints).toHaveLength(5);
+    expect(before.enhancement.cellLabel).toContain('Antigravity (API)');
+    const after = snapshot('antigravity-cli');
+    expect(after.hints).toHaveLength(3);
+    expect(after.enhancement.cellLabel).toContain('Antigravity (subscription)');
+    expect(after.usage.byProvider[pin].map(({ id }) => id)).toEqual(['memory-curator', 'ptah-cli:review']);
+    expect(after.usage.byProvider['antigravity-cli'].map(({ id }) => id)).toEqual(['main-agent', 'enhancement']);
+  });
+
+  it.each([
+    ['gemini-api', 'antigravity-cli'],
+    ['antigravity-cli', 'gemini-api'],
+  ])('keeps a blocked %s pin separate from a ready %s main', (pin, driverProviderId) => {
+    const data = eligibility(BACKGROUND_ROLE_MATRIX, { [pin]: { auth: 'signed-out' } });
+    const [, curator] = buildConsumerRows({
+      ...sources(), memory: ready({ curatorProvider: pin, curatorModel: 'saved' }),
+    }, { driverProviderId }, () => null, { ...available, data });
+    expect(curator.fallbackProvider).toBeNull();
+    expect(curator.readiness?.setupProviderId).toBe(pin);
+    expect(curator.cellLabel).not.toContain('Follows main');
   });
 
   it('shows Setup first, followed by Memory curator, Enhancement and the separate Decision model', () => {
@@ -154,7 +201,7 @@ describe('provider consumer rows', () => {
 
   it('shows the tier alias for a provider whose runtime can customize the tier', () => {
     expect(formatResolvedSummary(null, 'claude-cli', '', 'haiku')).toBe(
-      'Claude (Subscription) · Default (haiku tier)',
+      'Claude (subscription) · Default (haiku tier)',
     );
   });
 
@@ -173,7 +220,7 @@ describe('provider consumer rows', () => {
       available,
     );
     expect(curator.provider).toBe('');
-    expect(curator.cellLabel).toBe('Follows main agent → Claude (Subscription) → claude-opus-4-6');
+    expect(curator.cellLabel).toBe('Follows main agent → Claude (subscription) → claude-opus-4-6');
   });
 
   it('derives role-specific disabled reasons and disclosures from the RPC cells', () => {
@@ -204,7 +251,7 @@ describe('provider consumer rows', () => {
   it('shows the tools-off disclosure for native ACP Enhancement', () => {
     const data = eligibility(BACKGROUND_ROLE_MATRIX);
     const [, , enhancement] = buildConsumerRows(sources(), route, () => null, { ...available, data });
-    for (const provider of ['kimi-cli', 'antigravity-cli']) {
+    for (const provider of ['kimi-cli', 'antigravity-cli', 'gemini-api']) {
       expect(enhancement.providerNotices[provider]).toEqual([
         expect.stringContaining('keeps its own local history'),
         expect.stringContaining('Ptah refuses every edit, command and mode change it asks for'),
@@ -268,7 +315,7 @@ describe('provider consumer rows', () => {
     const [, curator] = buildConsumerRows(sources(), route, () => null, {
       ...available, data: { ...data, inherited: { ...data.inherited, 'memory-curator': inherited } },
     });
-    expect(curator.resolvedSummary).toContain('OpenAI Codex');
+    expect(curator.resolvedSummary).toContain('Codex (subscription)');
     expect(curator.resolvedSummary).toContain('codex-model');
     expect(curator.inheritedProvider).toBeNull();
     expect(curator.readiness?.cause).toBe('signed-out');
@@ -289,7 +336,7 @@ describe('provider consumer rows', () => {
     }
     expect(curator).toMatchObject({ provider: 'anthropic', model: 'saved', readiness: null });
     expect(enhancement).toMatchObject({ inheritedProvider: { id: 'anthropic' }, readiness: null });
-    expect(enhancement.resolvedSummary).toContain('anthropic');
+    expect(enhancement.resolvedSummary).toContain('Claude (API)');
     expect(enhancement.resolvedSummary).toContain('claude-sonnet');
   });
 

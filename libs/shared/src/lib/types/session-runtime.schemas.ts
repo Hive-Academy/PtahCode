@@ -2,7 +2,10 @@ import { z } from 'zod';
 
 import { SessionId } from './branded.types';
 import { PROVIDER_SESSION_PROFILE_IDS } from './provider-session-profile.types';
-import type { SessionRuntimeIdentity } from './session-runtime.types';
+import type {
+  SessionCredentialKind,
+  SessionRuntimeIdentity,
+} from './session-runtime.types';
 
 /** Lexical fixed point of normalizeCodexHomeKey, without a Node dependency. */
 function isNormalizedHomeKey(home: string): boolean {
@@ -67,6 +70,9 @@ export const SessionRuntimeIdentitySchema: z.ZodType<SessionRuntimeIdentity> =
       })
       .strict(),
   ]);
+
+export const SessionCredentialKindSchema: z.ZodType<SessionCredentialKind> =
+  z.enum(['cli-sign-in', 'api-key']);
 
 export type SessionRuntimeIdentityParseOutcome =
   | { readonly ok: true; readonly value: SessionRuntimeIdentity }

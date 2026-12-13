@@ -47,7 +47,7 @@ import {
   type AuthEnv,
   type QuotaOwnerRef,
   ANTHROPIC_DIRECT_PROVIDER_ID,
-  toCatalogueProviderId,
+  isClaudeConnectionProviderId,
   blankToUndefined,
   isDirectAnthropic,
   isSubscriptionCoveredProvider,
@@ -63,6 +63,7 @@ import {
   type ActiveAuthEnvView,
 } from '@ptah-extension/auth-providers-tokens';
 import { AuthRequiredError, SdkError } from './errors';
+import { assertNotProviderSession } from './errors/auth-required.error';
 import { getActiveProviderId } from './helpers';
 import type { SessionEndCause } from './helpers/session-end-callback-registry';
 import { isRootBusy, whenRootQuiet } from './helpers/session-lifecycle/root-quiet';
@@ -165,14 +166,15 @@ const SDK_PROVIDER_INFO: ProviderInfo = {
 const RUN_OWNER_RESOLVE_TIMEOUT_MS = 2_000;
 
 /**
- * A key saved for provider `changed` concerns the connection `active` when
- * both resolve to the same catalogue. The API key of the direct Anthropic
- * connection can flip an unconfigured default between the Claude CLI login and
- * the key, so it counts for both direct Claude ids (as it did when they shared
- * one id).
+ * Only direct Claude connections share invalidation: saving the Anthropic key
+ * can flip an unconfigured default between the CLI login and the key.
+ * Native connections share model catalogues but have separate credentials.
  */
 function keyOwnerMatches(changed: string, active: string): boolean {
-  return toCatalogueProviderId(changed) === toCatalogueProviderId(active);
+  return (
+    changed === active ||
+    (isClaudeConnectionProviderId(changed) && isClaudeConnectionProviderId(active))
+  );
 }
 
 @injectable()
@@ -1097,6 +1099,7 @@ export class SdkAgentAdapter implements IAgentAdapter {
   }
 
   private assertSharedAuthReady(profile?: ProviderProfile, selection?: ProviderAccountSelection): void {
+    if (profile?.providerId) assertNotProviderSession(profile.providerId);
     if (this.sharedProxyRefresh && !profile && selection?.kind !== 'named') {
       throw new SdkError('Shared authentication is refreshing. Retry after sessions using the previous connection finish.');
     }

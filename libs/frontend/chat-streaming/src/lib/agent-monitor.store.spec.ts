@@ -2686,6 +2686,44 @@ describe('AgentMonitorStore', () => {
       return store.agents().find((a) => a.agentId === LANE_ID);
     }
 
+    it.each(['antigravity-cli', 'gemini-api'] as const)(
+      'keeps the reported %s binding through a sparse exit',
+      nativeConnectionId => {
+        store.onAgentSpawned(info({ cli: 'antigravity', nativeConnectionId }));
+        expect(card()?.nativeConnectionId).toBe(nativeConnectionId);
+        store.onAgentExited(info({ cli: 'antigravity', status: 'completed' }));
+        expect(card()?.nativeConnectionId).toBe(nativeConnectionId);
+        expect(accountsFake.open).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['antigravity-cli', 'gemini-api', undefined] as const)(
+      'restores only the recorded agy binding (%s)',
+      nativeConnectionId => {
+        store.loadCliSessions([{
+          cliSessionId: 'cli-agy',
+          cli: 'antigravity',
+          agentId: LANE_ID,
+          task: 'History',
+          startedAt: new Date().toISOString(),
+          status: 'completed',
+          nativeConnectionId,
+        } as CliSessionReference], 'session-1');
+        expect(card()?.restored).toBe(true);
+        expect(card()?.nativeConnectionId).toBe(nativeConnectionId);
+      },
+    );
+
+    it.each([undefined, 'sentinel-invalid-key', 'codex-api'])(
+      'does not infer a payer or retain untrusted agy binding data (case %#)',
+      nativeConnectionId => {
+        store.onAgentSpawned(info({ cli: 'antigravity', nativeConnectionId }));
+        expect(card()).toBeDefined();
+        expect(card()?.nativeConnectionId).toBeUndefined();
+        expect(JSON.stringify(card())).not.toContain('sentinel-invalid-key');
+      },
+    );
+
     it('keeps a named binding profile ID on the running and finished card', () => {
       store.onAgentSpawned(
         info({ accountBinding: binding, accountBindingId: 'run_0001' }),

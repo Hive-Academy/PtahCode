@@ -1484,6 +1484,7 @@ describe('SessionRpcHandlers', () => {
           parentSessionId: null,
           forkOfSessionId: null,
           startedBy: 'user',
+          origin: 'chat',
           updatedAt: 1,
           tasks: [],
           prLinks: [],
@@ -1587,6 +1588,48 @@ describe('SessionRpcHandlers', () => {
         expect(result.sessions.every((s) => s.organization === undefined)).toBe(
           true,
         );
+      });
+
+      it('filters Command Center roots before paging and isolates concurrent unfiltered lists', async () => {
+        const { organization } = fakeOrganization();
+        const h = makeHarness({ organization });
+        const agentOnly = uuidForRow(103);
+        const noOrg = uuidForRow(104);
+        h.metadataStore.getForWorkspace.mockResolvedValue([
+          makeMetadata({ sessionId: agentOnly, lastActiveAt: 500 }),
+          makeMetadata({ sessionId: ARCHIVED, lastActiveAt: 400 }),
+          makeMetadata({ sessionId: noOrg, lastActiveAt: 300 }),
+          makeMetadata({ sessionId: LINKED, lastActiveAt: 200 }),
+          makeMetadata({ sessionId: PINNED, lastActiveAt: 100 }),
+        ]);
+        organization.queryWorkspace.mockReturnValue(new Map([
+          [agentOnly, storedOrg(agentOnly, { origin: 'command-center', startedBy: 'agent' })],
+          [ARCHIVED, storedOrg(ARCHIVED, { origin: 'command-center', parentSessionId: PINNED })],
+          [LINKED, storedOrg(LINKED, { origin: 'command-center' })],
+          [PINNED, storedOrg(PINNED, { origin: 'command-center', pinned: true })],
+        ]));
+        h.handlers.register();
+
+        const params = { workspacePath: WORKSPACE, limit: 1 };
+        const origin = ['command-center'];
+        const [filtered, unfiltered] = await Promise.all([
+          call<ListResult>(h, 'session:list', { ...params, origin }),
+          call<ListResult>(h, 'session:list', params),
+        ]);
+        expect(filtered).toMatchObject({ organizationAvailable: true, total: 2, hasMore: true });
+        expect(filtered.sessions).toMatchObject([
+          { id: PINNED, organization: { origin: 'command-center' } },
+        ]);
+        expect(unfiltered).toMatchObject({ total: 5, hasMore: true });
+        expect(unfiltered.sessions.map((session) => session.id)).toEqual([agentOnly]);
+
+        const secondPage = await call<ListResult>(h, 'session:list', { ...params, origin, offset: 1 });
+        expect(secondPage).toMatchObject({ total: 2, hasMore: false });
+        expect(secondPage.sessions.map((session) => session.id)).toEqual([LINKED]);
+
+        const chat = await call<ListResult>(h, 'session:list', { ...params, origin: ['chat'] });
+        expect(chat).toMatchObject({ total: 1, hasMore: false });
+        expect(chat.sessions).toMatchObject([{ id: noOrg, organization: { origin: 'chat' } }]);
       });
 
       it('service present but store not open: flag false and no organization read', async () => {

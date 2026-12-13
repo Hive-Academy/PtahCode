@@ -126,6 +126,55 @@ describe('AuthStateService', () => {
   });
 
   describe('loadAuthStatus()', () => {
+    it.each(['busy', 'stale'] as const)('keeps display evidence for a %s home until the next status', async reason => {
+      const service = createService();
+      const home = { homeAccount: 'chatgpt', installed: true, revision: 3, busy: false,
+        ptahActivated: false, activeAccountConfirmed: false } as const;
+      const saved = { status: 'saved' } as const;
+      const refresh = async (status: Partial<AuthGetAuthStatusResponse>) => {
+        rpc.call.mockResolvedValueOnce(rpcSuccess(makeAuthStatusResponse(status)));
+        await service.refreshAuthStatus();
+      };
+      const signedIn = { codexHome: home, codexAuthenticated: true, codexTokenStale: true,
+        nativeApiKeyStatus: { 'codex-api': saved } };
+      await refresh(signedIn);
+      const blocked = reason === 'busy' ? { ...home, busy: true } : { ...home, reason };
+      await refresh({ codexHome: blocked, codexAuthenticated: false, codexTokenStale: false });
+      expect(service.codexHome()).toEqual(blocked);
+      expect(service.codexAuthenticated()).toBe(true);
+      expect(service.codexTokenStale()).toBe(true);
+      expect(service.codexKey()).toEqual(saved);
+
+      await refresh({ codexHome: { ...home, homeAccount: 'signedOut', revision: 4 }, codexAuthenticated: false });
+      expect(service.codexAuthenticated()).toBe(false);
+      expect(service.codexTokenStale()).toBe(false);
+      expect(service.codexKey()).toBeUndefined();
+
+      await refresh(signedIn);
+      await refresh({});
+      expect(service.codexHome()).toBeUndefined();
+      expect(service.codexAuthenticated()).toBe(false);
+      expect(service.codexTokenStale()).toBe(false);
+      expect(service.codexKey()).toBeUndefined();
+    });
+
+    it.each([true, false])('retains only safe command fields and expires newer-revision successes (success=%s)', async success => {
+      const service = createService();
+      const home = { homeAccount: 'chatgpt', installed: true, revision: 3, busy: false,
+        ptahActivated: false, activeAccountConfirmed: false } as const;
+      const reply = { success, codexHome: { ...home, extra: 'SENTINEL' }, error: 'SENTINEL',
+        storage: 'unchanged', activation: 'unchanged', logout: 'unchanged' } as const;
+      service.recordCodexCommandOutcome(reply);
+      const outcome = service.codexCommandOutcome();
+      expect(JSON.stringify(outcome)).not.toContain('SENTINEL');
+      expect(outcome?.at).toEqual(new Date(outcome?.at ?? '').toISOString());
+      for (const revision of [3, 4]) {
+        rpc.call.mockResolvedValueOnce(rpcSuccess(makeAuthStatusResponse({ codexHome: { ...home, revision } })));
+        await service.refreshAuthStatus();
+        expect(service.codexCommandOutcome()).toEqual(success && revision > 3 ? null : outcome);
+      }
+    });
+
     it('populates all signals from the backend response', async () => {
       rpc.call.mockResolvedValueOnce(
         rpcSuccess(

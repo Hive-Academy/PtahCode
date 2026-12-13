@@ -521,11 +521,11 @@ describe('plan-tile details', () => {
         NOW,
         TIME,
       );
-      expect(view.titleName).toBe('Claude · cdef');
+      expect(view.titleName).toBe('Claude (subscription) · cdef');
       expect(view.titleQualifier).toBe('(owner unknown) (key unavailable)');
       // The full label stays for aria-labels and the header tooltip.
       expect(view.label).toBe(
-        'Claude (owner unknown) (key unavailable) · cdef',
+        'Claude (subscription) (owner unknown) (key unavailable) · cdef',
       );
     });
   });

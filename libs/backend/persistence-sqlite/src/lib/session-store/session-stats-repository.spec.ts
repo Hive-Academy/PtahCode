@@ -1276,6 +1276,28 @@ describe('provider-session usage', () => {
     }
   });
 
+  it('preserves estimated Gemini API spend when the sink stores the Antigravity family', async () => {
+    const store = openTestStore();
+    try {
+      const repository = new SessionStatsRepository(store);
+      const error = jest.fn();
+      const sink = new SqliteSessionUsageSink(repository, { error });
+      const live = turn(1);
+      const api = turn(1, {
+        providerId: 'gemini-api', billingMode: 'api-key', totalCostBasis: 'estimated',
+        models: live.models.map((model) => ({ ...model, costBasis: 'estimated' })),
+      });
+      await sink.recordUsage(api);
+      await sink.recordUsage(api);
+      expect(error).not.toHaveBeenCalled();
+      expect(store.raw.prepare('SELECT provider_id, cost_basis FROM session_usage_turns').all())
+        .toEqual([{ provider_id: 'antigravity', cost_basis: 'estimated' }]);
+      expect(await sink.readSessionUsage(api.sessionId, api.producer)).toMatchObject({
+        events: 1, models: [{ knownCostMicroUsd: 300, cacheReadTokens: 50, costBases: ['estimated'] }],
+      });
+    } finally { store.close(); }
+  });
+
   it('persists provider-session turns and reads their totals back', async () => {
     const store = openTestStore();
     try {
@@ -1342,6 +1364,7 @@ describe('native-id replay dedupe', () => {
     ['kimi', 'kimi-cli', 'kimi-k2'],
     ['opencode', 'opencode', 'opencode-model'],
     ['antigravity-cli', 'antigravity', 'gemini-4'],
+    ['gemini-api', 'antigravity', 'gemini-4'],
   ];
 
   const replayRow = (providerId: string, modelId: string, overrides: Partial<SessionUsageContribution> = {}): SessionUsageContribution => ({
@@ -1383,7 +1406,7 @@ describe('native-id replay dedupe', () => {
         try {
           const repository = new SessionStatsRepository(store);
           const live = liveRow(identity, providerId, modelId);
-          await write(repository, order, replayRow(providerId, modelId), live);
+          await write(repository, order, replayRow(canonical, modelId), live);
 
           expect(store.raw.prepare('SELECT source, billable FROM session_usage_turns ORDER BY source').all())
             .toEqual([{ source: 'live', billable: 1 }, { source: 'replay', billable: 0 }]);
@@ -1419,6 +1442,28 @@ describe('native-id replay dedupe', () => {
           WHERE source = 'replay' ORDER BY event_key`).all())
           .toEqual([{ event_key: 'late', billable: 1 }, { event_key: 'replay', billable: 1 }]);
         expect(await repository.getWorkspaceMessageCount('/work/a', 0, WINDOW)).toBe(3);
+      } finally { store.close(); }
+    });
+  });
+
+  describe.each(orders)('Codex family replay (%s)', (order) => {
+    it.each(['estimated', 'covered-by-subscription'] as const)('keeps only the %s checkpoint by run id', async (costBasis) => {
+      const store = openTestStore();
+      try {
+        const repository = new SessionStatsRepository(store);
+        const live: SessionUsageContribution = {
+          ...liveRow('provider-session', 'openai-codex', 'gpt-5'),
+          producer: 'codex-checkpoint', runId: NATIVE_ID, nativeThreadId: null,
+          costAuthority: 'model-priced', costBasis,
+        };
+        const replay = replayRow('codex', 'gpt-5');
+        await write(repository, order, replay, live);
+        await repository.recordUsage({ ...replay, revision: 2 });
+        expect(store.raw.prepare('SELECT source, cost_basis FROM session_usage_turns WHERE billable = 1').all())
+          .toEqual([{ source: 'live', cost_basis: costBasis }]);
+        expect(await repository.getWorkspaceUsageGroups('/work/a', 0, WINDOW)).toMatchObject([
+          { provider_id: 'openai-codex', source: 'live', known_cost_micro_usd: 150, input_tokens: 20 },
+        ]);
       } finally { store.close(); }
     });
   });

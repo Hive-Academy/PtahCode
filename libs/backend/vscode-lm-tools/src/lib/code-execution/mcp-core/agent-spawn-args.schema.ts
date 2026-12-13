@@ -2,7 +2,9 @@ import { z } from 'zod';
 import {
   OUTCOME_TASK_KINDS,
   SYSTEM_CLI_TYPES,
+  isGeminiConnectionId,
   laneDeliverablesPlanRefusal,
+  type GeminiConnectionId,
   type ProviderAccountSelection,
   type SystemCliType,
 } from '@ptah-extension/shared';
@@ -59,6 +61,41 @@ export function agentSpawnAccountRefusal(
   return undefined;
 }
 
+/** The one system lane whose spawn takes a native Gemini connection. */
+export const AGENT_SPAWN_NATIVE_CONNECTION_CLI =
+  'antigravity' as const satisfies SystemCliType;
+
+/** The connections a spawn may name; the shared `GeminiConnectionId` set. */
+export const AGENT_SPAWN_NATIVE_CONNECTION_IDS = [
+  'antigravity-cli',
+  'gemini-api',
+] as const satisfies readonly GeminiConnectionId[];
+
+/**
+ * Refuse a `nativeConnectionId` the spawn cannot honour (D-12: one credential
+ * per provider, no fallback). Returns the reason, or `undefined` when the
+ * spawn may proceed.
+ *
+ * The connection applies to an explicit `cli: 'antigravity'` lane only. A Ptah
+ * CLI, auto-detected or other-CLI lane would drop it and run on a different
+ * credential, so it is refused instead. The value is never echoed: an untyped
+ * caller may have put a secret in it.
+ */
+export function agentSpawnConnectionRefusal(input: {
+  readonly cli?: string;
+  readonly ptahCliId?: string;
+  readonly nativeConnectionId?: unknown;
+}): string | undefined {
+  if (input.nativeConnectionId === undefined) return undefined;
+  if (!isGeminiConnectionId(input.nativeConnectionId)) {
+    return `nativeConnectionId must be one of ${AGENT_SPAWN_NATIVE_CONNECTION_IDS.join(', ')}.`;
+  }
+  if (input.ptahCliId || input.cli !== AGENT_SPAWN_NATIVE_CONNECTION_CLI) {
+    return `nativeConnectionId applies only to cli "${AGENT_SPAWN_NATIVE_CONNECTION_CLI}" lanes, not to Ptah CLI agents, auto-detected lanes or other CLIs.`;
+  }
+  return undefined;
+}
+
 /**
  * Deliverable paths one spawn may declare (TASK_2026_515).
  *
@@ -89,6 +126,8 @@ export const AgentSpawnArgsSchema = z
     task: z.string().min(1).max(MAX_TASK_LENGTH),
     cli: z.enum(SYSTEM_CLI_TYPES).optional(),
     ptahCliId: z.string().min(1).optional(),
+    // Provider id only, never a key or env: `.strict()` rejects those.
+    nativeConnectionId: z.enum(AGENT_SPAWN_NATIVE_CONNECTION_IDS).optional(),
     workingDirectory: z.string().optional(),
     timeout: z.number().int().nonnegative().optional(),
     files: z.array(z.string()).optional(),
@@ -148,6 +187,14 @@ export const AgentSpawnArgsSchema = z
         code: 'custom',
         path: ['accountSelection'],
         message: refusal,
+      });
+    }
+    const connectionRefusal = agentSpawnConnectionRefusal(args);
+    if (connectionRefusal !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['nativeConnectionId'],
+        message: connectionRefusal,
       });
     }
     const planDeliverablesRefusal = laneDeliverablesPlanRefusal({
