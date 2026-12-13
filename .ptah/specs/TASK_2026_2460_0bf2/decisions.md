@@ -32,11 +32,31 @@ on its own `:host`. The badge has no descendant that reads those tokens for anot
 the blast radius is the badge itself. This is the intended use of a scoped custom property, and
 it adds no token and no global change.
 
-## C4 — Q4, bar fill against the dark track: measure first
+## C4 — Q4, bar fill against the dark track: MEASURED, see `contrast-measurements.md`
 
-Extend the contrast spec with the fill-versus-track pairs for both themes before any token value
-changes. Raise the dark `--ptah-meter-track` alpha only if an `err` fill below 100 percent can
-occur and the measured pair is under 3:1. Record the measured numbers in the batch report.
+Resolved. The measurement was taken from the rendered bundle, not from the token sources,
+because the track is a `color-mix` whose real color depends on its surface.
+
+The hand-calculated `error` concern was wrong: a reached limit fills the bar completely, so that
+fill never meets a track. It measures 4.65:1 in dark and 5.56:1 in light.
+
+The real sub-3:1 pair is `success` against the dark track at 2.85:1. It is pre-existing: the same
+two colors measure 2.85:1 in the baseline capture taken before any change in this task.
+
+No token is changed here. `--ptah-meter-track` is global and `ptah-meter` is used product-wide,
+so a change affects surfaces this task has not measured. The candidate fix named earlier, raising
+the dark track alpha, would move the track toward the green fill and make this pair worse. A
+follow-up task should measure the track against every tone and surface and choose one value.
+
+## C10 — The rail section headings stay as they are
+
+Batch 2B flagged `text-[10.5px] font-semibold uppercase` on the "PLAN LIMITS" heading of
+`inspector-limits-lanes.component.ts`. Five rail section headings share that exact class string.
+
+Leave all five. They are a rail-wide section-label system one level above card content, and an
+uppercase micro-label over a group is a consistent, legitimate pattern. Changing only the
+plan-limits one would make the rail less consistent, which is the opposite of this task's goal,
+and changing all five would reach sections this task does not own.
 
 ## C5 — Q2, glass contrast: out of scope
 
