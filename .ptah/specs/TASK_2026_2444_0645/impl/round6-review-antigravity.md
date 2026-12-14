@@ -1,6 +1,6 @@
 # Independent Review — PR #1769 Round 6 Uncommitted Change Set
 
-Reviewed workspace: `/home/abdo/projects/PtahCode/.claude-worktrees/feat-codex-multi-account-finish-0cf95c51c654` (branch `feat/codex-multi-account-finish`, uncommitted diff of 21 modified files plus untracked `libs/backend/cli-engine/src/lib/cli-account-database.ts`).
+Reviewed workspace: `.claude-worktrees/feat-codex-multi-account-finish-0cf95c51c654` (branch `feat/codex-multi-account-finish`, uncommitted diff of 21 modified files plus untracked `libs/backend/cli-engine/src/lib/cli-account-database.ts`).
 
 ---
 
