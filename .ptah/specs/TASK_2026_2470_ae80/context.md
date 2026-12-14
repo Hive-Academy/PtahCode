@@ -55,6 +55,28 @@ findings stay open in `follow-ups.md`.
 | review | antigravity (Gemini) | independent review of the whole change | REQUEST CHANGES, report in `review-independent.md`. Two Major findings, both addressed. |
 | review | codex | second independent review of the whole change | REQUEST CHANGES, report in `review-codex.md`. Started because the first lane had produced no output for 14 minutes; it then delivered as well. Its Critical and one Major are addressed; the rest are recorded in `follow-ups.md`. |
 
+## Round 2: the CI review
+
+`PtahCode Review` on head `ddf33bbbf24d` reported one Major: the role snapshot still runs after an
+asynchronous host boundary. `ChildChatSessionHostAdapter.startHandoffSession` awaits the renderer
+announcement before it calls the service, and a tab close in that window clears both role maps,
+so the successor could still start unrestricted.
+
+`carriedRole` now ends with the launch config of the query record
+(`SessionRecord.config.sessionRole`). The config is immutable since `register()` and lives as long
+as the query, so it answers after both maps are cleared. The alternative that two reviews asked
+for — capture the role at admission in `session-handoff.service.ts` and thread it through the
+host port — is a cross-library contract change for the same guarantee, and it is recorded as a
+follow-up instead.
+
+Two tests that earlier attempts could not land are now in place. The cause of those failures was
+not the resume-state stubs: `captureLineage` throws `RpcUserError`, which the handoff reports as
+`the session launch failed (unknown)`, when the source has no metadata and no pending lineage, or
+when the source root does not match the launch root. Seeding `{ workspaceId: ROOT,
+workingDirectory: ROOT }` satisfies both conditions. The suite now covers the recovery-record
+fallback and the launch-config fallback, each isolated so that only its own source of the role can
+answer.
+
 ## Review outcome
 
 Both reviewers asked for changes, and both named the same root cause from different sides: the
