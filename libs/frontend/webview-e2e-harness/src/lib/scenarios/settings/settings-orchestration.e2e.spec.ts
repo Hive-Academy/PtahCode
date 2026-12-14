@@ -550,7 +550,7 @@ for (const host of HOSTS) {
       ).toBeVisible();
       await expect(
         page.locator('[data-testid="cli-provider-card-cursor"]'),
-      ).toContainText('Needs API key');
+      ).toContainText('Needs key');
       await expect(
         page.locator('[data-testid="cli-provider-card-cursor"]'),
       ).toHaveAttribute('data-state', 'muted');

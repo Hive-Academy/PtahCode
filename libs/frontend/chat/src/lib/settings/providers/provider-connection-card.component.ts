@@ -396,16 +396,18 @@ function nativeStateCopy(native: NativeCardState, provider: string): string {
               <!-- The native status text already carries the "Main agent" prefix. -->
               <span data-testid="status-copy">{{ shownStatusText() }}</span>
             } @else {
-              <span data-testid="blocked-main-badge"
-                >Main agent · Needs attention ·</span
-              >
-              @if (unreadable()) {
-                <span data-testid="card-key-unreadable">{{
-                  keyUnreadableText
-                }}</span>
-              } @else {
-                <span data-testid="status-copy">{{ shownStatusText() }}</span>
-              }
+              <span class="min-w-0 flex-1">
+                <span data-testid="blocked-main-badge"
+                  >Main agent · Needs attention</span
+                >&ngsp;<span aria-hidden="true">·</span>&ngsp;
+                @if (unreadable()) {
+                  <span data-testid="card-key-unreadable">{{
+                    keyUnreadableText
+                  }}</span>
+                } @else {
+                  <span data-testid="status-copy">{{ shownStatusText() }}</span>
+                }
+              </span>
             }
           </p>
         }
@@ -536,7 +538,7 @@ export class ProviderConnectionCardComponent {
    */
   readonly connectedAccounts = input<number | null>(null);
   /**
-   * The host could not read this connection's stored key (M-6): the card shows "Could not read the stored key."
+   * The host could not read this connection's saved key (M-6): the card shows "Could not read the saved key."
    * with Retry (`keyRetryRequested`) instead of its state label and action, so it never asks to add a key.
    */
   readonly keyUnreadable = input<boolean>(false);
@@ -627,8 +629,12 @@ export class ProviderConnectionCardComponent {
   });
   protected readonly cardTitle = computed(() => {
     const native = this.nativeState();
-    if (native)
-      return nativeStateCopy(native, this.displayName()) || native.statusText;
+    if (native) {
+      const name = this.displayName();
+      if (native.statusStatesKeyAbsence)
+        return connectionStateCopy('needs-key', name, name);
+      return nativeStateCopy(native, name) || native.statusText;
+    }
     return this.keyUnreadable() ? this.keyUnreadableText : this.statusCopy();
   });
 

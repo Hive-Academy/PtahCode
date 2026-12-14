@@ -113,8 +113,31 @@ export async function setupThroughDrawer(page: Page, providerName: string): Prom
 
 /** Opens a connection's drawer by clicking the card's details trigger. */
 export async function openCardDrawer(page: Page, providerName: string): Promise<void> {
-  const trigger = card(page, providerName).locator('[data-testid="provider-card-details-trigger"]');
+  const providerCard = card(page, providerName);
+  const trigger = providerCard.getByTestId('provider-card-details-trigger');
   await expect(trigger).toBeVisible();
+
+  const name = providerCard.getByTestId('provider-name');
+  await name.scrollIntoViewIfNeeded();
+  const box = await name.boundingBox();
+  if (!box) {
+    throw new Error(`Cannot hit-test the "${providerName}" card face without a visible provider name`);
+  }
+
+  const triggerElement = await trigger.elementHandle();
+  try {
+    const hitsTrigger = await page.evaluate(
+      ({ x, y, expectedTrigger }) => expectedTrigger.contains(document.elementFromPoint(x, y)),
+      { x: box.x + box.width / 2, y: box.y + box.height / 2, expectedTrigger: triggerElement },
+    );
+    expect(
+      hitsTrigger,
+      `The centre of the "${providerName}" provider name must hit its own details trigger through the card face`,
+    ).toBe(true);
+  } finally {
+    await triggerElement.dispose();
+  }
+
   await openCardDetails(trigger);
   await expect(page.locator('[data-testid="connection-detail-drawer"]')).toBeVisible();
 }

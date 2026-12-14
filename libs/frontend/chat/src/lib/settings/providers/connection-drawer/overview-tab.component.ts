@@ -47,7 +47,7 @@ export function overviewStatus(
     case 'reachable':
       return positiveProbeEvidence === true ? { label: 'Connected', tone: 'success' } : { label: 'Not checked', tone: 'neutral' };
     case 'authentication-deferred': return { label: 'Sign-in checked on open', tone: 'neutral' };
-    case 'needs-key': return { label: 'Needs API key', tone: 'warning' };
+    case 'needs-key': return { label: 'Needs key', tone: 'warning' };
     case 'unreachable': return { label: 'Unreachable', tone: 'warning' };
     case 'unauthenticated':
       return { label: kind === 'api-key' || kind === 'custom' ? 'Credential rejected' : 'Sign-in required', tone: 'error' };
@@ -355,7 +355,7 @@ export class OverviewTabComponent {
     if (this.checking()) return 'Checking…';
     const action = this.nativeState()?.action?.id;
     if (action === 'check-again') return 'Check again';
-    return action === 'retry' || this.status() === 'check-failed' ? 'Retry check' : 'Check connection';
+    return action === 'retry' || this.status() === 'check-failed' ? 'Retry' : 'Check connection';
   });
   /** Under the status: a failed check's fixed reason, then when the check ran. A native state has its own row. */
   protected readonly checkDetail = computed(() => {

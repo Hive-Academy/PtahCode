@@ -22,7 +22,7 @@ import { AdvancedTabComponent } from './connection-drawer/advanced-tab.component
 import { AccountsTabComponent } from './accounts/accounts-tab.component';
 // Share brand mark resolution and the initials fallback with the connection card.
 import {
-  connectionAvatarTone, connectionInitials, connectionMarkProviderId, KEY_UNREADABLE_TEXT, nativeDrawerSubtitle, resolveGeminiApiCardState,
+  connectionAvatarTone, connectionInitials, connectionMarkProviderId, nativeDrawerSubtitle, resolveGeminiApiCardState,
   resolveCodexApiCardState, type CodexApiCardInput, type NativeCardState, type SiblingKeyHint,
 } from './provider-connection-card.state';
 import { SiblingKeyHintComponent } from './sibling-key-hint.component';
@@ -111,9 +111,9 @@ const CREDENTIALS_COMPLETE: ReadonlySet<ConnectionKind> = new Set(['api-key', 'o
                     [targetId]="hint.targetId" (openRequested)="openSiblingRequested.emit($event)" />
                 }
                 <ptah-connection-overview-tab [nativeState]="nativeState()" [billingLine]="billingLine()"
-                  [siblingLink]="siblingLink()" (openSiblingRequested)="openSiblingRequested.emit($event)" [status]="status()" [positiveProbeEvidence]="positiveProbeEvidence()"
+                   [siblingLink]="siblingLink()" (openSiblingRequested)="openSiblingRequested.emit($event)" [status]="overviewStatus()" [positiveProbeEvidence]="positiveProbeEvidence()"
                   [isActive]="isActive()" [kind]="kind()" [authModeLabel]="authModeRowLabel()" [credentialLabel]="credentialLabel()"
-                  [keyHint]="overviewKeyHint()" [keyAbsent]="keyAbsent()" [lastCheck]="lastCheck()"
+                   [keyHint]="overviewKeyHint()" [keyAbsent]="keyAbsent()" [lastCheck]="overviewLastCheck()"
                   [loading]="loading()" [checking]="checking()" [saving]="saving()" [usedBy]="usedBy()" [usageComplete]="usageComplete()"
                   [usageError]="usageError()" (checkConnectionRequested)="checkFromOverview()"
                   (retryUsageRequested)="retryUsageRequested.emit()" (roleLinkOpened)="closed.emit()" />
@@ -126,6 +126,7 @@ const CREDENTIALS_COMPLETE: ReadonlySet<ConnectionKind> = new Set(['api-key', 'o
                     [targetId]="hint.targetId" (openRequested)="openSiblingRequested.emit($event)" />
                 }
                 <ptah-connection-credentials-tab [connection]="current" [kind]="kind()" [isActiveDriver]="isDriver()"
+                   [keyUnreadableInSubtitle]="keyUnreadableInSubtitle()"
                   [showingSiblingHint]="siblingKeyHint() !== null" (openSiblingRequested)="openSiblingRequested.emit($event)"
                   [saving]="saving()" [setup]="credentialsSetup()" [setupError]="credentialsSetupError()" [commit]="credentialsCommit()"
                   [externalAuth]="externalAuth()" [verifyDraftConnection]="verifyDraftConnection()"
@@ -301,25 +302,40 @@ export class ConnectionDetailDrawerComponent {
   protected readonly initials = computed(() => connectionInitials(this.heading()));
   protected readonly avatarClass = computed(() =>
     `flex h-8 w-8 shrink-0 items-center justify-center rounded border text-xs font-bold text-base-content ${connectionAvatarTone(this.connection()?.id ?? '')}`);
+  private readonly genericKeyUnreadable = computed(() => {
+    const current = this.connection();
+    return !!current?.keyUnreadable && !isNativeApiProviderId(current.id);
+  });
+  protected readonly keyUnreadableInSubtitle = computed(() => {
+    const kind = this.kind();
+    return this.genericKeyUnreadable() && (kind === 'api-key' || kind === 'custom' || kind === 'local');
+  });
+  // The route or a previous probe may report an absent key while the credential read failed.
+  protected readonly overviewStatus = computed(() =>
+    this.genericKeyUnreadable() && this.status() === 'needs-key' ? 'not-checked' : this.status());
+  protected readonly overviewLastCheck = computed(() => {
+    const check = this.lastCheck();
+    return this.genericKeyUnreadable() && check?.reason === 'no-stored-credential' ? null : check;
+  });
   protected readonly subtitle = computed<string | null>(() => {
     const native = this.nativeState();
     if (native) return nativeDrawerSubtitle(native, this.activeTabId());
     const labels = this.labels();
     if (labels) return labels.drawerSubtitle;
     const current = this.connection();
+    const unreadable = this.keyUnreadableInSubtitle() ? 'Saved key unreadable' : null;
     switch (this.kind()) {
       case 'custom': {
         const protocol = this.customProtocol();
         // Host data is not trusted to stay inside the type: an unknown protocol is left out.
         const label = protocol && Object.hasOwn(PROTOCOL_LABELS, protocol) ? PROTOCOL_LABELS[protocol] : null;
-        return label ? `Custom gateway · ${label}` : 'Custom gateway';
+        return ['Custom gateway', label, unreadable].filter(Boolean).join(' · ');
       }
-      case 'api-key': return current?.hasKey ? 'Key saved on this machine'
-        : current?.keyUnreadable ? 'Saved key unreadable' : null;
+      case 'api-key': return unreadable ?? (current?.hasKey ? 'Key saved on this machine' : null);
       case 'oauth':
         return current?.accountLabel ? `OAuth · ${current.accountLabel}` : 'OAuth';
-      case 'local': return current?.hasKey ? 'Local server · Optional key saved on this machine'
-        : current?.keyUnreadable ? 'Local server · Saved key unreadable' : 'Local server';
+      case 'local': return unreadable ? `Local server · ${unreadable}`
+        : current?.hasKey ? 'Local server · Optional key saved on this machine' : 'Local server';
       default: return current ? cliLoginName(current) : 'Claude CLI';
     }
   });
@@ -338,7 +354,7 @@ export class ConnectionDetailDrawerComponent {
       case 'oauth':
         return current?.accountLabel ? `Signed in as ${current.accountLabel}` : 'OAuth session';
       case 'local': return current?.keyUnreadable ? null : 'No key needed';
-      case 'custom': return current?.hasKey ? 'Stored on this machine' : current?.keyUnreadable ? KEY_UNREADABLE_TEXT : null;
+      case 'custom':
       case 'api-key': return null;
     }
   });

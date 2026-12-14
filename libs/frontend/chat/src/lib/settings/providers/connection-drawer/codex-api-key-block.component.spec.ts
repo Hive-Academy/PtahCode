@@ -102,6 +102,48 @@ describe('CodexApiKeyBlockComponent', () => {
     fixture.detectChanges();
   }
 
+  it('offers the active-home choices without a current-account billing claim before consent', async () => {
+    codexHome.set({ ...home, homeAccount: 'apiKey' });
+    await render();
+    const status = element.querySelector('[data-testid="codex-api-key-status"]');
+    expect(status?.textContent).toContain('An API key is active in this Codex home and is not saved in Ptah. Ptah has no copy of that key and cannot see which key it is.');
+    expect(status?.textContent).not.toMatch(/No key saved|uses the API account already active|OpenAI bills .* runs to that account/);
+    expect(status?.querySelector('[data-testid="codex-api-key-billing"]')).toBeNull();
+    expect(element.querySelector('[data-testid="codex-api-key-warning"]')?.textContent).toContain("OpenAI bills every request to the new key's API account.");
+    expect(field()).not.toBeNull();
+    expect(button('Use active account')).toBeDefined();
+    expect(button('Cancel')).toBeUndefined();
+
+    const stops = () => Array.from(element.querySelectorAll('input:not([disabled]), button:not([disabled])'))
+      .map(control => control.getAttribute('aria-label') || control.textContent?.trim() || control.id);
+    expect(button('Save key')?.disabled).toBe(true);
+    expect(stops()).toEqual(['codex-api-key-input', 'Show API key', 'Use active account']);
+    typeKey();
+    expect(button('Save key')?.disabled).toBe(false);
+    expect(stops()).toEqual(['codex-api-key-input', 'Show API key', 'Save key', 'Cancel', 'Use active account']);
+  });
+
+  it('states current-account billing after the active account is confirmed', async () => {
+    codexHome.set({ ...home, homeAccount: 'apiKey', activeAccountConfirmed: true });
+    await render();
+    const status = element.querySelector('[data-testid="codex-api-key-status"]');
+    expect(status?.textContent).toContain('uses the API account already active in Codex');
+    expect(status?.textContent).toMatch(/OpenAI bills .* runs to that account/);
+    expect(button('Save a key in Ptah')).toBeDefined();
+    expect(button('Stop using the active account')).toBeDefined();
+    expect(button('Use active account')).toBeUndefined();
+  });
+
+  it('shows a read failure instead of active-home copy before consent', async () => {
+    codexHome.set({ ...home, homeAccount: 'apiKey' });
+    refreshAuthStatus.mockResolvedValue(false);
+    await render();
+    expect(element.textContent).toContain('Could not read the saved OpenAI API key.');
+    expect(element.textContent).not.toMatch(/is active in this Codex home|No key saved|Add key/);
+    expect(button('Retry')).toBeDefined();
+    expect(button('Use active account')).toBeUndefined();
+  });
+
   it('renders the known slot while refreshing and keeps the editor mounted', async () => {
     let finish!: (ok: boolean) => void;
     refreshAuthStatus.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = resolve; }));
@@ -192,6 +234,7 @@ describe('CodexApiKeyBlockComponent', () => {
     expect(button('Retry')).toBeTruthy();
     expect(button('Replace key')).toBeTruthy();
     expect(button('Activate key')).toBeUndefined();
+    expect(element.textContent).not.toMatch(/No key (saved|stored)|Not set|Add (API )?key/);
     click('Remove key');
     click('Cancel');
     expect(document.activeElement).toBe(button('Remove key'));
@@ -221,6 +264,59 @@ describe('CodexApiKeyBlockComponent', () => {
     click('Replace key');
     expect(field().value).toBe('');
     expect(call).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { action: 'Activate key', savedKey: true, homeAccount: 'chatgpt' },
+    { action: 'Use active account', savedKey: false, homeAccount: 'apiKey' },
+  ] satisfies Array<{ action: string; savedKey: boolean; homeAccount: CodexHomeSnapshot['homeAccount'] }>)(
+    'moves focus into $action confirmation and back to its trigger on Cancel',
+    async ({ action, savedKey, homeAccount }) => {
+      codexHome.set({ ...home, homeAccount });
+      if (savedKey) codexKey.set(saved);
+      await render();
+      click(action);
+      expect(document.activeElement).toBe(element.querySelector('[role="group"]'));
+      click('Cancel');
+      expect(document.activeElement).toBe(button(action));
+      expect(call).not.toHaveBeenCalled();
+    },
+  );
+
+  it('guards blank Enter and duplicate confirmation while announcing progress and success', async () => {
+    const enter = () => field().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    await render();
+    field().value = '   ';
+    field().dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    enter();
+    expect(button('Save key')?.disabled).toBe(true);
+    expect(element.querySelector('[role="group"]')).toBeNull();
+    expect(call).not.toHaveBeenCalled();
+    typeKey();
+    enter();
+    enter();
+    fixture.detectChanges();
+    expect(call).not.toHaveBeenCalled();
+    let finishWrite: (result: RpcResult<CodexCommandResult>) => void = () => undefined;
+    call.mockImplementationOnce(() => new Promise<RpcResult<CodexCommandResult>>(resolve => { finishWrite = resolve; }));
+    click('Activate key');
+    expect(element.querySelector('[role="status"][aria-live="polite"]')?.textContent).toContain('Switching this Codex home to the API key');
+    click('Activate key');
+    expect(call).toHaveBeenCalledTimes(1);
+    const activatedHome: CodexHomeSnapshot = { ...home, homeAccount: 'apiKey', ptahActivated: true };
+    refreshAuthStatus.mockImplementationOnce(async () => {
+      codexHome.set(activatedHome);
+      codexKey.set(saved);
+      return true;
+    });
+    finishWrite(new RpcResult(true, {
+      success: true, storage: 'saved', activation: 'activated', logout: 'unchanged', codexHome: activatedHome,
+    }));
+    await settle();
+    expect(element.querySelector('[role="status"]')?.textContent).toContain('Codex now uses the API key.');
+    expect(element.querySelector('[role="alert"]')).toBeNull();
+    expect(field()).toBeNull();
   });
 
   it.each(['chatgpt', 'unknown', 'homeMissing'] as const)('stores only on %s without dispatching activation', async homeAccount => {

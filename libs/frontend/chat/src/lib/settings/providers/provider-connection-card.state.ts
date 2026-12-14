@@ -46,10 +46,10 @@ export type ResolvedConnectionState =
 export type ConnectionCardTone = 'neutral' | 'primary' | 'warning' | 'error';
 
 /**
- * Fixed copy for a connection whose stored key the host could not read (`ProvidersConnection.keyUnreadable`, M-6).
+ * Fixed copy for a connection whose saved key the host could not read (`ProvidersConnection.keyUnreadable`, M-6).
  * The card and the drawer show it with a Retry, never "no key" wording: the key's state is unknown.
  */
-export const KEY_UNREADABLE_TEXT = 'Could not read the stored key.';
+export const KEY_UNREADABLE_TEXT = 'Could not read the saved key.';
 
 /**
  * Only explicit positive probe evidence justifies Connected or Active. `unknown` → Not checked,
@@ -91,7 +91,7 @@ const CHECK_FAILED_OVERRIDES: ReadonlySet<ResolvedConnectionState> = new Set([
 /**
  * Batch 53.1 (B38-1): the connection's last recorded check (`route.providers[].lastCheck`) on the card, as the drawer
  * shows it. A failed record that is not older than the route's own probe wins over Active, Connected, Not checked and
- * Check unavailable: "Check failed" (D15: never verified after a failure). A more specific state (Needs API key,
+ * Check unavailable: "Check failed" (D15: never verified after a failure). A more specific state (Needs key,
  * Unreachable, Not installed, …) or a running check is kept. A later verified record replaces the failed one, so it
  * clears. An unreadable time on either side counts as "not older" for the check: a failure is never hidden.
  */
@@ -124,7 +124,7 @@ export function connectionStateLabel(
     case 'connected':
       return 'Connected';
     case 'needs-key':
-      return 'Needs API key';
+      return 'Needs key';
     case 'unauthenticated':
       return credentialRejected ? 'Credential rejected' : 'Sign-in required';
     case 'unreachable':
@@ -158,7 +158,7 @@ export function connectionStateCopy(
     case 'connected':
       return 'Connected and available to use.';
     case 'needs-key':
-      return `Add an API key to connect ${provider}.`;
+      return `Add a key to connect ${provider}.`;
     case 'unauthenticated':
       return 'Your credential is missing or expired; authenticate again.';
     case 'unreachable':
@@ -256,7 +256,7 @@ export type ConnectionCardAction =
  * - Active, Checking and Connected keep none: the whole card opens the drawer, and the main agent is changed in the
  *   Main Agent popover (its provider select offers only connections that can be used, parity #3);
  * - a checkable Not checked connection is checked first (RUX-7); a not-checkable one has nothing to repair;
- * - otherwise: Add API key, Replace key / Sign in, Retry, Check again, Set up.
+ * - otherwise: Add key, Replace key / Sign in, Retry, Check again, Set up.
  */
 export function primaryConnectionAction(
   state: ResolvedConnectionState,
@@ -330,7 +330,7 @@ export function authModalityLabel(modality: string | null): string | null {
     case 'local':
     case 'local-native':
     case 'local-proxy':
-      return 'Local endpoint';
+      return 'Local server';
     default:
       return modality;
   }
@@ -571,7 +571,7 @@ const NATIVE_STATE_LOOKS: Readonly<
     dot: 'bg-warning',
     spine: true,
     action: 'add-key',
-    pickerReason: 'Needs an API key',
+    pickerReason: 'Needs key',
   },
   'not-checked': {
     statusText: 'Not checked',
@@ -1016,7 +1016,7 @@ export function resolveCodexApiCardState(input: CodexApiCardInput): NativeCardSt
       'api-active-unsaved',
       {
         ...looks['needs-key'],
-        statusText: 'API key active, not saved in Ptah',
+        statusText: 'Key active, not saved in Ptah',
         statesKeyAbsence: false,
         action: 'save-key',
         pickerReason: 'Save a key or confirm the active account',

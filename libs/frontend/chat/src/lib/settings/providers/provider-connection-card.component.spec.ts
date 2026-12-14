@@ -272,6 +272,7 @@ describe('ProviderConnectionCardComponent', () => {
 
     it.each([
       ['sakana', 'Sakana AI', false, 'SA'],
+      ['requesty', 'Requesty', false, 'RE'],
       ['custom-gateway', 'Custom Gateway', true, 'CG'],
       ['openai', 'Custom OpenAI', true, 'CO'],
     ])(
@@ -299,6 +300,16 @@ describe('ProviderConnectionCardComponent', () => {
       expect(mark.providerId()).toBe('kimi-cli');
       expect(query(fixture, 'auth-modality')?.textContent?.trim()).toBe('CLI');
     });
+
+    it.each(['copilot-cli', 'openrouter', 'z-ai', 'ollama', 'lm-studio'])(
+      'renders the registry mark for the eligible single connection %s',
+      providerId => {
+        const fixture = createComponent({ providerId });
+        const mark = fixture.debugElement.query(By.directive(ProviderMarkComponent)).injector.get(ProviderMarkComponent);
+        expect(mark.providerId()).toBe(providerId);
+        expect(query(fixture, 'card-avatar')).toBeNull();
+      },
+    );
 
     it.each([
       ['api-key', null, null],
@@ -736,7 +747,7 @@ describe('ProviderConnectionCardComponent', () => {
         status: 'unreachable',
         isActive: true,
       });
-      expect(query(fixture, 'blocked-main-badge')?.textContent).toContain(
+      expect(query(fixture, 'blocked-main-badge')?.textContent?.trim()).toBe(
         'Main agent · Needs attention',
       );
       expect(query(fixture, 'status-copy')?.textContent?.trim()).toBe(
@@ -772,8 +783,14 @@ describe('ProviderConnectionCardComponent', () => {
       });
       const status = query(fixture, 'status-copy') as HTMLElement;
       const line = status.closest('.connection-blocked') as HTMLElement;
-      expect(line.textContent).toContain('Main agent · Needs attention ·');
+      const separator = status.previousElementSibling;
+      expect(separator?.textContent).toBe('·');
+      expect(separator?.getAttribute('aria-hidden')).toBe('true');
+      expect(status.parentElement?.parentElement).toBe(line);
       expect(status.textContent?.trim()).toBe('Unreachable');
+      expect(status.parentElement?.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+        'Main agent · Needs attention · Unreachable',
+      );
       expect(status.closest('.connection-cluster')).toBeNull();
       expect(
         fixture.nativeElement.querySelectorAll('[data-testid="status-badge"]'),
@@ -786,9 +803,11 @@ describe('ProviderConnectionCardComponent', () => {
         isActive: true,
         keyUnreadable: true,
       });
-      expect(
-        query(fixture, 'card-key-unreadable')?.closest('.connection-blocked'),
-      ).not.toBeNull();
+      const status = query(fixture, 'card-key-unreadable');
+      expect(status?.closest('.connection-blocked')).not.toBeNull();
+      expect(status?.textContent?.trim()).toBe('Could not read the saved key.');
+      expect(status?.previousElementSibling?.textContent).toBe('·');
+      expect(status?.previousElementSibling?.getAttribute('aria-hidden')).toBe('true');
       expect(query(fixture, 'card-key-unreadable-retry')).not.toBeNull();
     });
 
@@ -840,14 +859,14 @@ describe('ProviderConnectionCardComponent', () => {
   });
 
   describe('unreadable stored key (final review M-6)', () => {
-    it('shows "Could not read the stored key." with Retry, even when the route says needs-key', () => {
+    it('shows "Could not read the saved key." with Retry, even when the route says needs-key', () => {
       const fixture = createComponent({
         ...Z_AI,
         status: 'needs-key',
         keyUnreadable: true,
       });
       const text = query(fixture, 'card-key-unreadable');
-      expect(text?.textContent?.trim()).toBe('Could not read the stored key.');
+      expect(text?.textContent?.trim()).toBe('Could not read the saved key.');
       expect(text?.className ?? '').not.toMatch(
         /text-(warning|error|success|info)/,
       );
@@ -866,9 +885,9 @@ describe('ProviderConnectionCardComponent', () => {
       const all = (fixture.nativeElement as HTMLElement).textContent ?? '';
       expect(all).not.toContain('Not set');
       expect(all).not.toMatch(/Add (?:API )?key/);
-      expect(all).not.toContain('Needs API key');
+      expect(all).not.toContain('Needs key');
       expect(surface(fixture).getAttribute('aria-label')).toContain(
-        'Could not read the stored key.',
+        'Could not read the saved key.',
       );
       expect(surface(fixture).getAttribute('aria-label')).not.toMatch(
         /Add (?:an API |a )?key/,
@@ -903,6 +922,7 @@ describe('ProviderConnectionCardComponent', () => {
       const fixture = createComponent({ ...Z_AI, status: 'needs-key' });
       expect(query(fixture, 'card-key-unreadable')).toBeNull();
       expect(query(fixture, 'btn-add-key')).not.toBeNull();
+      expect(surface(fixture).title).toBe('Add a key to connect Z.AI.');
     });
   });
 
@@ -1009,7 +1029,7 @@ describe('ProviderConnectionCardComponent', () => {
         'Could not read the Codex home',
       ],
       [
-        'API key active, not saved in Ptah',
+        'Key active, not saved in Ptah',
         { keyStatus: 'missing', codexHome: api },
         '',
       ],
@@ -1128,6 +1148,12 @@ describe('ProviderConnectionCardComponent', () => {
         /pay-as-you-go/i,
       );
       expect(surface(fixture).title).not.toMatch(/pay-as-you-go/i);
+      const title = `Add a key to connect ${GEMINI.providerName}.`;
+      expect(surface(fixture).title).toBe(title);
+      expect(query(fixture, 'provider-connection-card')?.title).toBe(title);
+      expect(surface(fixture).getAttribute('aria-label')).toBe(
+        `${GEMINI.providerName}: Needs key. Open connection details.`,
+      );
       const addKey = query(fixture, 'btn-add-key');
       expect(addKey?.textContent?.trim()).toBe('Add key');
       expect(addKey?.getAttribute('aria-label')).toBe(
@@ -1170,7 +1196,7 @@ describe('ProviderConnectionCardComponent', () => {
       ).click();
       expect(retry).toHaveBeenCalledTimes(1);
       expect(surface(fixture).getAttribute('aria-label')).toBe(
-        `${CONNECTION_DISPLAY_NAMES['gemini-api']}: Could not read the stored key. Open connection details.`,
+        `${CONNECTION_DISPLAY_NAMES['gemini-api']}: Could not read the saved key. Open connection details.`,
       );
     });
 
@@ -1228,6 +1254,17 @@ describe('ProviderConnectionCardComponent', () => {
         ]) {
           expect(query(fixture, id)).toBeNull();
         }
+        const countedText = [
+          'provider-name', 'status-copy', 'card-subtitle', 'card-sign-in-method',
+          'auth-modality', 'connected-accounts-badge',
+        ].map(id => query(fixture, id)?.textContent?.trim());
+        const actions = Array.from(surface(fixture).querySelectorAll<HTMLButtonElement>(
+          'button[data-testid^="btn-"], button[data-testid="card-key-unreadable-retry"]',
+        ));
+        countedText.push(...actions.map(action => action.textContent?.trim()));
+        const face = countedText.filter(Boolean).join(' ');
+        expect(face.match(/\bAPI key\b/gi)?.length ?? 0).toBeLessThanOrEqual(1);
+        expect(face.match(new RegExp(`\\b${subCardLabel}\\b`, 'gi'))).toHaveLength(1);
         if (subCardLabel === 'API') {
           expect(query(fixture, 'card-sign-in-method')).toBeNull();
         }

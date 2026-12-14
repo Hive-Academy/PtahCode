@@ -235,7 +235,7 @@ describe('overviewStatus', () => {
     ['deferred sign-in', 'authentication-deferred', null, false, 'Sign-in checked on open', 'neutral'],
     ['skipped', 'skipped', null, false, 'Check unavailable', 'neutral'],
     ['unreachable', 'unreachable', null, false, 'Unreachable', 'warning'],
-    ['needs key', 'needs-key', null, false, 'Needs API key', 'warning'],
+    ['needs key', 'needs-key', null, false, 'Needs key', 'warning'],
     ['a check in flight', 'checking', false, false, 'Checking…', 'neutral'],
     [
       'a failed check (route read error)',
@@ -373,7 +373,7 @@ describe('OverviewTabComponent', () => {
     );
     const check = query('connection-check') as HTMLButtonElement;
     expect(isDisabledControl(check)).toBe(false);
-    expect(check.textContent?.trim()).toBe('Retry check');
+    expect(check.textContent?.trim()).toBe('Retry');
     check.click();
     expect(requested).toHaveBeenCalledTimes(1);
   });
@@ -549,7 +549,7 @@ describe('OverviewTabComponent', () => {
   describe('missing key with an effective status', () => {
     it('omits the storage row when the status already says the key is needed', () => {
       render({ status: 'needs-key', keyAbsent: true, credentialLabel: null });
-      expect(query('connection-status')?.textContent?.trim()).toBe('Needs API key');
+      expect(query('connection-status')?.textContent?.trim()).toBe('Needs key');
       expect(query('connection-credential-storage')).toBeNull();
     });
 
@@ -786,11 +786,11 @@ describe('native API connection on Overview (design §6, §7, §10.1)', () => {
     expect(element.innerHTML).not.toContain(SENTINEL);
   });
 
-  it('an unreadable key shows the warning icon and offers Retry check', () => {
+  it('an unreadable key shows the warning icon and offers Retry', () => {
     render({ nativeState: native({ keyUnreadable: true as const }) });
-    expect(text('connection-status')).toBe('Could not read the stored key.');
+    expect(text('connection-status')).toBe('Could not read the saved key.');
     expect(query('connection-status')?.querySelector('lucide-angular')).not.toBeNull();
-    expect(text('connection-check')).toBe('Retry check');
+    expect(text('connection-check')).toBe('Retry');
     expect(query('connection-credential')).toBeNull();
   });
 
@@ -833,7 +833,7 @@ describe('native API connection on Overview (design §6, §7, §10.1)', () => {
   it('a failed check request still reads "Check failed"', () => {
     render({ nativeState: native(), status: 'check-failed' });
     expect(text('connection-status')).toBe('Check failed');
-    expect(text('connection-check')).toBe('Retry check');
+    expect(text('connection-check')).toBe('Retry');
   });
 
   it('a host without native support disables the check', () => {

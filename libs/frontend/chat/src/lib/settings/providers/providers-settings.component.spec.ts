@@ -541,7 +541,7 @@ describe('ProvidersSettingsComponent', () => {
           document.querySelector('[data-testid="connection-overview"]')
             ?.textContent,
         ).not.toContain('verified');
-        expect(checkButton()?.textContent?.trim()).toBe('Retry check');
+        expect(checkButton()?.textContent?.trim()).toBe('Retry');
         // Another connection's failed check does not touch this one.
         state.connectionCheck.set({ providerId: 'first', status: 'failed' });
         await render();
@@ -953,7 +953,7 @@ describe('ProvidersSettingsComponent', () => {
         });
         await verifiedReplace('sk-second');
         expect(byId('credentials-setup-missing')?.textContent).toContain(
-          'Could not read the stored models',
+          'Could not read the saved models',
         );
         expect(
           isDisabledControl(byId('credentials-save') as HTMLButtonElement),
@@ -1962,12 +1962,15 @@ describe('ProvidersSettingsComponent', () => {
       Array.from(
         document.querySelectorAll('ptah-provider-connection-card'),
       ).map((node) => node.getAttribute('data-connection-id'));
+    const cardComponent = (id: string) => fixture.debugElement
+      .query(By.css(`ptah-provider-connection-card[data-connection-id="${id}"]`))
+      .injector.get(ProviderConnectionCardComponent);
     const count = () =>
       element
         .querySelector('[data-testid="connections-count"]')
         ?.textContent?.trim();
     const apiHome = { ...chatHome, homeAccount: 'apiKey', ptahActivated: true } as const;
-    function codexPair(codexHome: CodexHomeSnapshot, hasKey = true) {
+    function codexPair(codexHome: CodexHomeSnapshot | undefined, hasKey = true) {
       state.connections.set(ready([
         connection('first'),
         { ...connection('openai-codex'), hasKey: false, codexHome },
@@ -2116,6 +2119,7 @@ describe('ProvidersSettingsComponent', () => {
         element.querySelector('[data-testid="connections-filter-empty"]')
           ?.textContent,
       ).toContain('No connections match');
+      expect(connectionsStops()).toEqual(['catalog-hint', 'connections-filter', 'connect-provider', 'Clear filter']);
       button('Clear filter').click();
       await render();
       expect(grid().children).toHaveLength(5);
@@ -2167,6 +2171,39 @@ describe('ProvidersSettingsComponent', () => {
         expect(document.activeElement).toBe(opener);
       },
     );
+
+    function connectionsStops(): string[] {
+      const section = requiredElement('[data-testid="providers-connections-card"]');
+      return Array.from(section.querySelectorAll<HTMLElement>('button, input, a[href], [tabindex]'))
+        .filter(node => node.tabIndex >= 0 && !node.matches(':disabled'))
+        .map(node => node.dataset.testid ?? node.textContent?.trim() ?? '');
+    }
+
+    it('returns to a focused Save key action after closing Credentials', async () => {
+      state.route.set(ready(route));
+      codexPair({ ...apiHome, ptahActivated: false }, false);
+      await render();
+      const opener = requiredElement<HTMLButtonElement>('[data-testid="btn-save-key"]', card('codex-api'));
+      opener.focus();
+      opener.click();
+      await render();
+      expect(pageState().drawerTab()).toBe('credentials');
+      requiredElement<HTMLButtonElement>('[data-testid="connection-drawer-close"]').click();
+      await render();
+      expect(document.activeElement).toBe(opener);
+    });
+
+    it('places Connect Codex before the grouped cards and Retry providers after the header controls', async () => {
+      state.connections.set(ready(pair()));
+      fixture.componentRef.setInput('requestedDrawer', { providerId: 'openai-codex', tab: 'credentials' });
+      await render();
+      expect(connectionsStops().slice(0, 5)).toEqual([
+        'catalog-hint', 'connections-filter', 'connect-provider', 'connect-codex', 'provider-card-details-trigger',
+      ]);
+      state.connections.set({ status: 'error', data: null, error: 'Could not load providers.' });
+      await render();
+      expect(connectionsStops()).toEqual(['connections-filter', 'connect-provider', 'Retry providers']);
+    });
 
     it('focuses the grouped details trigger when a card check starts', async () => {
       state.connections.set(ready([claude('anthropic'), claude('claude-cli')]));
@@ -2324,6 +2361,40 @@ describe('ProvidersSettingsComponent', () => {
       expect(hint()).toBeNull();
     });
 
+    const unsupportedHintHomes: [string, CodexHomeSnapshot | undefined][] = [
+      ['absent', undefined],
+      ['not installed', { ...chatHome, installed: false }],
+      ['busy', { ...chatHome, busy: true }],
+      ['using an API account', apiHome],
+    ];
+    it.each(unsupportedHintHomes)('suppresses the Codex sibling hint when the home is %s', async (_label, home) => {
+      state.route.set(ready(route));
+      state.memory.set(ready({ curatorProvider: 'openai-codex' }));
+      codexPair(chatHome);
+      await render();
+      const hint = () => card('openai-codex')?.querySelector('[data-testid="sibling-hint-open"]');
+      expect(hint()).not.toBeNull();
+      codexPair(home);
+      await render();
+      expect(hint()).toBeNull();
+    });
+
+    it('does not let activation polling replace a drawer opened during the read', async () => {
+      state.route.set(ready(route));
+      codexPair(chatHome);
+      await render();
+      let finishRead: () => void = () => undefined;
+      state.refreshConnections.mockImplementationOnce(() => new Promise<void>(resolve => { finishRead = resolve; }));
+      requiredElement<HTMLButtonElement>('[data-testid="btn-activate-key"]', card('codex-api')).click();
+      trigger('first')?.click();
+      await render();
+      expect(pageState().drawerConnection()?.id).toBe('first');
+      finishRead();
+      await render();
+      expect(pageState().drawerConnection()?.id).toBe('first');
+      expect(pageState().drawerTab()).toBe('overview');
+    });
+
     it.each(['activate-key', 'save-key'] as const)('routes %s to Credentials only', async intent => {
       state.route.set(ready(route));
       const activate = intent === 'activate-key';
@@ -2336,6 +2407,53 @@ describe('ProvidersSettingsComponent', () => {
       expect(pageState().drawerTab()).toBe('credentials');
       expect(state.activateConnection).not.toHaveBeenCalled();
       expect(checkRpc).not.toHaveBeenCalled();
+    });
+
+    it('uses a 35-second Codex check timeout and drops the result when the review scope changes', async () => {
+      state.route.set(ready(route));
+      codexPair(apiHome);
+      await render();
+      let complete: (reply: RpcResult<unknown>) => void = () => undefined;
+      checkRpc.mockImplementationOnce(() => new Promise<RpcResult<unknown>>(resolve => { complete = resolve; }));
+      requiredElement<HTMLButtonElement>('[data-testid="btn-check-connection"]', card('codex-api')).click();
+      await render();
+      expect(checkRpc).toHaveBeenCalledWith('auth:checkConnection', { providerId: 'codex-api' }, { timeout: 35000 });
+      expect(apiState()).toBe('checking');
+      state.reviewContext.mockReturnValue({ scopeKey: 'other-workspace', activePath: '/other-workspace' });
+      complete(new RpcResult(true, { status: 'verified', reason: null, latencyMs: 1, checkedAt: route.probedAt, codexHome: apiHome }));
+      await render();
+      expect(state.refresh).toHaveBeenCalledTimes(1);
+      expect(apiState()).toBe('not-checked');
+    });
+
+    it('recovers after a timed-out Codex check without inventing a verdict', async () => {
+      state.route.set(ready(route));
+      codexPair(apiHome);
+      await render();
+      checkRpc.mockRejectedValueOnce(new Error('RPC timed out'));
+      requiredElement<HTMLButtonElement>('[data-testid="btn-check-connection"]', card('codex-api')).click();
+      await render();
+      expect(state.refresh).toHaveBeenCalledTimes(1);
+      expect(apiState()).toBe('not-checked');
+      expect(apiButton('check-connection')).toBeDefined();
+    });
+
+    it('opens Codex Credentials from activation-failed Retry without starting a probe', async () => {
+      state.route.set(ready(route));
+      codexPair(chatHome);
+      outcome.set({ result: {
+        codexHome: chatHome, activation: 'failed', storage: 'saved', logout: 'unchanged', success: true,
+      } });
+      await render();
+      expect(apiState()).toBe('activation-failed');
+      const focus = jest.spyOn(trigger('codex-api'), 'focus');
+      requiredElement<HTMLButtonElement>('[data-testid="btn-retry"]', card('codex-api')).click();
+      await render();
+      expect(state.refreshConnections).toHaveBeenCalledTimes(1);
+      expect(pageState().drawerConnection()?.id).toBe('codex-api');
+      expect(pageState().drawerTab()).toBe('credentials');
+      expect(checkRpc).not.toHaveBeenCalled();
+      expect(focus).toHaveBeenCalled();
     });
 
     it('uses only matching host reply evidence and reconciles after a home switch', async () => {
@@ -2365,6 +2483,41 @@ describe('ProvidersSettingsComponent', () => {
       await render();
       expect(apiState()).toBe('not-checked');
       expect(element.textContent).not.toContain('SENTINEL');
+    });
+
+    it.each(['saving', 'checking', 'key retry', 'Check again'])(
+      'keeps existing focus for the %s path which bypasses scheduled card focus',
+      async reason => {
+        state.route.set(ready(route));
+        codexPair(chatHome);
+        if (reason === 'saving') state.commit.set({ ...idle, status: 'saving' });
+        if (reason === 'checking') state.connectionCheck.set({ providerId: 'first', status: 'checking' });
+        await render();
+        const filter = requiredElement<HTMLInputElement>('[data-testid="connections-filter"]');
+        filter.focus();
+        const card = cardComponent('codex-api');
+        if (reason === 'key retry') card.keyRetryRequested.emit();
+        else if (reason === 'Check again') card.checkAgainRequested.emit();
+        else card.checkConnectionRequested.emit();
+        await render();
+        expect(document.activeElement).toBe(filter);
+        expect(checkRpc).not.toHaveBeenCalled();
+        expect(state.refreshConnections).toHaveBeenCalledTimes(reason === 'key retry' ? 1 : 0);
+        expect(state.refresh).toHaveBeenCalledTimes(reason === 'Check again' ? 1 : 0);
+      },
+    );
+
+    it.each(['busy home', 'inactive home'])('schedules Codex card focus without a probe for an inner %s branch', async branch => {
+      state.route.set(ready(route));
+      codexPair({ ...chatHome, busy: branch === 'busy home' });
+      await render();
+      const filter = requiredElement<HTMLInputElement>('[data-testid="connections-filter"]');
+      filter.focus();
+      cardComponent('codex-api').checkConnectionRequested.emit();
+      await render();
+      expect(document.activeElement).toBe(trigger('codex-api'));
+      expect(checkRpc).not.toHaveBeenCalled();
+      expect(state.refresh).toHaveBeenCalledTimes(branch === 'inactive home' ? 1 : 0);
     });
 
     it('drops missing proof and never exposes check errors or unmasked hints', async () => {
@@ -2534,6 +2687,71 @@ describe('ProvidersSettingsComponent', () => {
       card('gemini-api')
         ?.querySelector<HTMLButtonElement>('[data-testid="btn-check-again"]')
         ?.click();
+      expect(state.refreshConnections).toHaveBeenCalledTimes(1);
+      expect(state.performExternalAuth).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { id: 'codex-api', fullRead: true, cli: false },
+      { id: 'antigravity-cli', fullRead: false, cli: true },
+    ])('routes Check again from $id to its own read path', async ({ id, fullRead, cli }) => {
+      if (fullRead) codexPair(undefined);
+      else state.connections.set(ready(pair()));
+      await render();
+      cardComponent(id).checkAgainRequested.emit();
+      expect(state.refresh).toHaveBeenCalledTimes(fullRead ? 1 : 0);
+      expect(state.refreshConnections).not.toHaveBeenCalled();
+      expect(state.performExternalAuth).toHaveBeenCalledTimes(cli ? 1 : 0);
+      if (cli) expect(state.performExternalAuth).toHaveBeenCalledWith(id, 'cli-check');
+    });
+
+    it.each([
+      { id: 'codex-api', intent: 'addKeyRequested' },
+      { id: 'codex-api', intent: 'replaceKeyRequested' },
+      { id: 'first', intent: 'addKeyRequested' },
+      { id: 'first', intent: 'replaceKeyRequested' },
+    ] satisfies ReadonlyArray<{ id: string; intent: 'addKeyRequested' | 'replaceKeyRequested' }>)(
+      'routes $intent from $id to the right credential editor',
+      async ({ id, intent }) => {
+        state.route.set(ready(route));
+        codexPair(chatHome, intent === 'replaceKeyRequested');
+        await render();
+        cardComponent(id)[intent].emit();
+        await render();
+        if (id === 'codex-api') {
+          const drawer = fixture.debugElement.query(By.directive(ConnectionDetailDrawerComponent))
+            .injector.get(ConnectionDetailDrawerComponent);
+          expect(drawer.connection()?.id).toBe(id);
+          expect(drawer.initialTab()).toBe('credentials');
+        } else {
+          expect(wizard().deepLinkProviderId()).toBe(id);
+        }
+      },
+    );
+
+    it('derives the Codex API wizard badge from picker eligibility without route probe evidence', async () => {
+      state.route.set(ready(route));
+      codexPair(chatHome, true);
+      await render();
+      await openWizard();
+      expect([...wizard().connectedProviderIds()]).toEqual(['first']);
+      codexPair({ ...apiHome, ptahActivated: false, activeAccountConfirmed: true }, false);
+      await render();
+      expect([...wizard().connectedProviderIds()]).toEqual(['first', 'codex-api']);
+    });
+
+    it('rereads connections from the unknown-account Credentials Retry without starting sign-in', async () => {
+      const home: CodexHomeSnapshot = { ...chatHome, homeAccount: 'unknown' };
+      codexPair(home);
+      await render();
+      trigger('openai-codex').click();
+      await render();
+      const credentials = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+        .find(tab => tab.textContent?.trim() === 'Credentials');
+      expect(credentials).toBeDefined();
+      credentials?.click();
+      await render();
+      requiredElement<HTMLButtonElement>('[data-testid="credentials-codex"] button', document).click();
       expect(state.refreshConnections).toHaveBeenCalledTimes(1);
       expect(state.performExternalAuth).not.toHaveBeenCalled();
     });
@@ -3044,11 +3262,16 @@ describe('ProvidersSettingsComponent', () => {
         error: 'Could not load this section. Retry.',
       });
       await render();
+      const filter = element.querySelector<HTMLInputElement>('[data-testid="connections-filter"]');
+      expect(filter).not.toBeNull();
+      filter?.focus();
       card('second')
         ?.querySelector<HTMLButtonElement>('[data-testid="btn-retry"]')
         ?.click();
       expect(state.checkConnection).toHaveBeenCalled();
       expect(state.checkProviderConnection).not.toHaveBeenCalled();
+      await render();
+      expect(document.activeElement).toBe(filter);
     });
   });
 
@@ -3567,9 +3790,16 @@ describe('ProvidersSettingsComponent named Claude accounts (P5 F5, D41)', () => 
       expect(drawer().connection()?.id).toBe('claude-cli');
       expect(drawer().initialTab()).toBe('accounts');
       await closeDrawerFromFooter();
+      expect(document.activeElement).toBe(reassign);
+      const cardTrigger = card('claude-cli')?.querySelector<HTMLButtonElement>(
+        '[data-testid="provider-card-details-trigger"]',
+      );
+      cardTrigger?.focus();
       await openClaudeDrawer();
       expect(drawer().connection()?.id).toBe('claude-cli');
       expect(drawer().initialTab()).toBe('overview');
+      await closeDrawerFromFooter();
+      expect(document.activeElement).toBe(cardTrigger);
     });
 
     it('no longer mounts the old Accounts section on the page', () => {

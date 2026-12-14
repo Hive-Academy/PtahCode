@@ -79,7 +79,7 @@ type KeyAction = Exclude<CodexConnectionAction, 'login'>;
               @if (home()?.homeAccount !== 'unknown' && home()?.homeAccount !== 'homeMissing') { You confirm before anything changes. }
             </p>
             <div class="relative">
-              <ptah-field label="Key" hint="Saved encrypted on this device.">
+              <ptah-field label="Key" hint="Saved encrypted on this machine.">
                 <input #field ptahInput id="codex-api-key-input" [type]="keyVisible() ? 'text' : 'password'" tone="mono"
                   class="w-full pr-[calc(var(--ptah-control-h-xs)+var(--ptah-gap-heading))]" autocomplete="off" spellcheck="false"
                   placeholder="sk-..." [value]="keyDraft()" [readOnly]="saving()" (input)="keyDraft.set(field.value)"

@@ -238,9 +238,9 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
         }
         @case ('oauth') {
           <div class="space-y-2 rounded border border-base-300 bg-base-200 p-3" data-testid="credentials-oauth">
-            <p class="text-xs text-base-content">Signed in with your provider account. Open login to switch or refresh it.</p>
+            <p class="text-xs text-base-content">Signed in with your provider account. Sign in again to switch or refresh it.</p>
             <button type="button" ptahButton [busy]="busy() || externalBusy()" (click)="externalActionRequested.emit('sign-in')"
-              data-testid="credentials-open-login">{{ externalBusy() ? 'Waiting for sign-in…' : 'Open login' }}</button>
+              data-testid="credentials-open-login">{{ externalBusy() ? 'Waiting for sign-in…' : 'Sign in' }}</button>
           </div>
         }
         @case ('local') {
@@ -250,13 +250,13 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
           @if (connection().keyUnreadable) {
             <!-- M-6: an optional key may be stored but could not be read; never imply that no key is involved. -->
             <div class="flex flex-wrap items-center gap-2" data-testid="credentials-local-key-unreadable">
-              <span class="flex min-w-0 flex-1 items-center gap-1.5 rounded border border-base-300 bg-base-200 px-3 py-1.5 text-xs text-base-content">
+              <span [class]="unreadableMessageClass()">
                 <lucide-angular [img]="AlertTriangleIcon" class="h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
-                {{ keyUnreadableText }}
+                @if (!keyUnreadableInSubtitle()) { {{ keyUnreadableText }} }
               </span>
               <button type="button"
                 ptahButton variant="link" noPadding size="xs"
-                aria-label="Retry reading the stored key" (click)="keyRetryRequested.emit()" data-testid="credentials-local-key-unreadable-retry">Retry</button>
+                aria-label="Retry reading the saved key" (click)="keyRetryRequested.emit()" data-testid="credentials-local-key-unreadable-retry">Retry</button>
             </div>
           }
         }
@@ -285,7 +285,7 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
            sign-in connection that also takes one (apiKeyFallback). -->
       <ng-template #keyBlock>
         <div class="space-y-2" data-testid="credentials-key">
-          <span class="block font-semibold text-base-content" id="credentials-key-label">{{ keyFallback() ? 'Optional API key' : 'Stored API key' }}</span>
+          <span class="block font-semibold text-base-content" id="credentials-key-label">{{ keyFallback() ? 'Optional API key' : 'API key' }}</span>
           @if (keyFallback()) {
             <p class="text-xs text-base-content-muted" data-testid="credentials-fallback-key-copy">
               Used only when the {{ connection().name }} CLI is not signed in.
@@ -294,14 +294,14 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
           <div class="flex flex-wrap items-center gap-2">
             @if (connection().keyUnreadable) {
               <!-- M-6: the host could not read the key, so whether one is stored is unknown: never "No key saved". -->
-              <span class="flex min-w-0 flex-1 items-center gap-1.5 rounded border border-base-300 bg-base-200 px-3 py-1.5 text-xs text-base-content"
+              <span [class]="unreadableMessageClass()"
                 aria-labelledby="credentials-key-label" data-testid="credentials-key-unreadable">
                 <lucide-angular [img]="AlertTriangleIcon" class="h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
-                {{ keyUnreadableText }}
+                @if (!keyUnreadableInSubtitle()) { {{ keyUnreadableText }} }
               </span>
               <button type="button"
                 ptahButton variant="link" noPadding size="xs"
-                aria-label="Retry reading the stored key" (click)="keyRetryRequested.emit()" data-testid="credentials-key-unreadable-retry">Retry</button>
+                aria-label="Retry reading the saved key" (click)="keyRetryRequested.emit()" data-testid="credentials-key-unreadable-retry">Retry</button>
             } @else {
               <!-- The host's masked hint (bullets + last 4) when it sent one, else a fixed mask. Display only:
                    not selectable and never offered to a copy action. -->
@@ -313,7 +313,7 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
             @if (canReplace()) {
               <!-- An unreadable key can still be overwritten, so it reads Replace, not Add key. -->
               <button type="button" ptahButton [disabled]="busy() || replacing()"
-                (click)="startReplace()" data-testid="credentials-replace">{{ connection().hasKey || connection().keyUnreadable ? 'Replace' : 'Add key' }}</button>
+                (click)="startReplace()" data-testid="credentials-replace">{{ connection().hasKey || connection().keyUnreadable ? 'Replace key' : 'Add key' }}</button>
             }
             @if (connection().hasKey || connection().keyUnreadable) {
               <!-- An unreadable key can be deleted too: the delete does not need to read it. -->
@@ -338,7 +338,7 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
         @if (replacing()) {
           <div class="space-y-2 rounded border border-base-300 p-3" data-testid="credentials-replace-form">
             <div class="relative">
-              <ptah-field label="New API key">
+              <ptah-field label="New key">
                 <input ptahInput id="credentials-new-key" [type]="keyVisible() ? 'text' : 'password'" autocomplete="off" spellcheck="false"
                   class="w-full pr-9 font-mono text-xs" tone="mono" [value]="keyDraft()" (input)="onKeyInput($event)"
                   [attr.placeholder]="keyPlaceholder()" data-testid="credentials-new-key" />
@@ -414,6 +414,8 @@ export class CredentialsTabComponent {
   readonly cancelDraftVerification = input.required<CancelDraftFn>();
   /** The drawer renders the saved-key alert in place of the migration pointer. */
   readonly showingSiblingHint = input(false);
+  /** The drawer header already states the generic key read failure. */
+  readonly keyUnreadableInSubtitle = input(false);
   readonly openSiblingRequested = output<'gemini-api' | 'antigravity-cli' | 'codex-api' | 'openai-codex'>();
   readonly replaceKeyRequested = output<ReplaceKeyRequest>();
   readonly deleteKeyRequested = output<void>();
@@ -423,6 +425,9 @@ export class CredentialsTabComponent {
 
   protected readonly AlertTriangleIcon = AlertTriangle;
   protected readonly keyUnreadableText = KEY_UNREADABLE_TEXT;
+  protected readonly unreadableMessageClass = computed(() => this.keyUnreadableInSubtitle()
+    ? 'flex items-center'
+    : 'flex min-w-0 flex-1 items-center gap-1.5 rounded border border-base-300 bg-base-200 px-3 py-1.5 text-xs text-base-content');
   protected readonly CopyIcon = Copy;
   protected readonly EyeIcon = Eye;
   protected readonly EyeOffIcon = EyeOff;
@@ -489,8 +494,8 @@ export class CredentialsTabComponent {
   protected readonly setupMissing = computed(() => {
     if (this.connection().id === 'anthropic' || this.setup()) return null;
     return this.setupError()
-      ? 'Could not read the stored models for this connection, so the key cannot be saved yet. Close and reopen this panel to retry.'
-      : 'Loading the stored models for this connection…';
+      ? 'Could not read the saved models for this connection, so the key cannot be saved yet. Close and reopen this panel to retry.'
+      : 'Loading the saved models for this connection…';
   });
   protected readonly canSave = computed(() => this.probeState() === 'verified' && !!this.keyDraft().trim() && !this.busy()
     && this.probeResult()?.probeId === this.probeId && this.setupMissing() === null);

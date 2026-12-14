@@ -2,7 +2,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { test, expect } from '../support/real-rpc-fixtures';
 
 const ROOT = resolve(__dirname, '../../../..');
@@ -77,6 +77,42 @@ async function settle(page: Page): Promise<void> {
       requestAnimationFrame(() => requestAnimationFrame(() => done())),
     );
   });
+}
+
+async function expectCardFaceHit(
+  page: Page,
+  card: Locator,
+  providerId: string,
+): Promise<void> {
+  const name = card.getByTestId('provider-name');
+  await name.scrollIntoViewIfNeeded();
+  const box = await name.boundingBox();
+  if (!box) {
+    throw new Error(
+      `Cannot hit-test the "${providerId}" card face without a visible provider name`,
+    );
+  }
+
+  const triggerElement = await card
+    .getByTestId('provider-card-details-trigger')
+    .elementHandle();
+  try {
+    const hitsTrigger = await page.evaluate(
+      ({ x, y, expectedTrigger }) =>
+        expectedTrigger.contains(document.elementFromPoint(x, y)),
+      {
+        x: box.x + box.width / 2,
+        y: box.y + box.height / 2,
+        expectedTrigger: triggerElement,
+      },
+    );
+    expect(
+      hitsTrigger,
+      `The centre of the "${providerId}" provider name must hit its own details trigger through the card face`,
+    ).toBe(true);
+  } finally {
+    await triggerElement.dispose();
+  }
 }
 
 test('capture Settings provider connection cards and details', async ({
@@ -163,14 +199,22 @@ test('capture Settings provider connection cards and details', async ({
             }),
           );
 
-        const index = Math.max(
-          0,
-          entries.findIndex((entry) => entry.id === 'anthropic'),
+        const singleId = 'copilot-cli';
+        const drawerId = 'anthropic';
+        const pairedCard = section
+          .getByTestId('provider-vendor-group')
+          .locator(`[data-connection-id="${drawerId}"]`);
+        await expectCardFaceHit(
+          page,
+          section.locator(`[data-connection-id="${singleId}"]`),
+          singleId,
         );
+        await expectCardFaceHit(page, pairedCard, drawerId);
+        await section.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+
         // Mirrors openCardDetails in the harness. The harness barrel pulls in
         // import.meta, which this CommonJS Playwright config cannot load.
-        await cards
-          .nth(index)
+        await pairedCard
           .getByTestId('provider-card-details-trigger')
           .click({ position: { x: 8, y: 8 } });
         await page.getByTestId('connection-detail-drawer').waitFor();
@@ -188,7 +232,7 @@ test('capture Settings provider connection cards and details', async ({
           width,
           cards: entries,
           groupHeaders,
-          drawerId: entries[index]?.id,
+          drawerId,
           tab: await tabs.getByRole('tab', { selected: true }).allInnerTexts(),
         });
         await page.getByTestId('connection-drawer-close').click();

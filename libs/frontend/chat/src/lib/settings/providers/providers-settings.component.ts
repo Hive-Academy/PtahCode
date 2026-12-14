@@ -1806,9 +1806,12 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
     if (node) this.drawerOpener = node;
   }
   protected closeDrawer(): void {
+    const opener = this.drawerOpener;
+    this.drawerOpener = null;
     this.drawerId.set(null);
     if (this.requestedDrawer()) this.requestedDrawerConsumed.emit();
     this.resetDrawerSession();
+    if (opener?.isConnected) opener.focus();
     // D41: the badge re-reads after the drawer (where accounts change) closes; pushes cover the rest.
     void this.accounts?.refresh('claude');
     void this.ambient?.read(false);
@@ -1855,7 +1858,6 @@ export class ProvidersSettingsComponent implements OnInit, OnDestroy {
    */
   protected setupFromDrawer(providerId: string): void {
     this.closeDrawer();
-    if (this.drawerOpener?.isConnected) this.drawerOpener.focus();
     this.openWizard(providerId);
   }
   protected openWizard(providerId: string): boolean {

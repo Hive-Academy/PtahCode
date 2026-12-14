@@ -67,7 +67,7 @@ const DELETE_FAILED = 'Could not remove the Gemini API key.';
       }
       @if (editing()) {
         <div class="relative">
-          <ptah-field label="Gemini API key" hint="Saved encrypted on this device.">
+          <ptah-field label="Gemini API key" hint="Saved encrypted on this machine.">
             <input #keyInput ptahInput [readOnly]="saving()" id="gemini-api-key-input" [type]="keyVisible() ? 'text' : 'password'" tone="mono" class="w-full pr-[calc(var(--ptah-control-h-sm)+var(--ptah-gap-heading))]"
               autocomplete="off" spellcheck="false" placeholder="Paste the API key" [value]="keyDraft()" (input)="onKeyInput($event)"
               (keydown.enter)="$event.preventDefault(); save()" data-testid="gemini-api-key-input" />

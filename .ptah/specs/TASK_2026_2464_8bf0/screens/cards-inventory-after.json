@@ -8,14 +8,14 @@
         "title": "API",
         "avatar": null,
         "hasSvg": false,
-        "status": "Needs API key"
+        "status": "Needs key"
       },
       {
         "id": "claude-cli",
         "title": "Subscription",
         "avatar": null,
         "hasSvg": false,
-        "status": "Main agent · Needs attention ·\nSign-in required"
+        "status": "Main agent · Needs attention · Sign-in required"
       },
       {
         "id": "gemini-api",
@@ -88,14 +88,14 @@
         "title": "API",
         "avatar": null,
         "hasSvg": false,
-        "status": "Needs API key"
+        "status": "Needs key"
       },
       {
         "id": "claude-cli",
         "title": "Subscription",
         "avatar": null,
         "hasSvg": false,
-        "status": "Main agent · Needs attention ·\nSign-in required"
+        "status": "Main agent · Needs attention · Sign-in required"
       },
       {
         "id": "gemini-api",
@@ -168,14 +168,14 @@
         "title": "API",
         "avatar": null,
         "hasSvg": false,
-        "status": "Needs API key"
+        "status": "Needs key"
       },
       {
         "id": "claude-cli",
         "title": "Subscription",
         "avatar": null,
         "hasSvg": false,
-        "status": "Main agent · Needs attention ·\nSign-in required"
+        "status": "Main agent · Needs attention · Sign-in required"
       },
       {
         "id": "gemini-api",
@@ -248,14 +248,14 @@
         "title": "API",
         "avatar": null,
         "hasSvg": false,
-        "status": "Needs API key"
+        "status": "Needs key"
       },
       {
         "id": "claude-cli",
         "title": "Subscription",
         "avatar": null,
         "hasSvg": false,
-        "status": "Main agent · Needs attention ·\nSign-in required"
+        "status": "Main agent · Needs attention · Sign-in required"
       },
       {
         "id": "gemini-api",
@@ -328,14 +328,14 @@
         "title": "API",
         "avatar": null,
         "hasSvg": false,
-        "status": "Needs API key"
+        "status": "Needs key"
       },
       {
         "id": "claude-cli",
         "title": "Subscription",
         "avatar": null,
         "hasSvg": false,
-        "status": "Main agent · Needs attention ·\nSign-in required"
+        "status": "Main agent · Needs attention · Sign-in required"
       },
       {
         "id": "gemini-api",
@@ -408,14 +408,14 @@
         "title": "API",
         "avatar": null,
         "hasSvg": false,
-        "status": "Needs API key"
+        "status": "Needs key"
       },
       {
         "id": "claude-cli",
         "title": "Subscription",
         "avatar": null,
         "hasSvg": false,
-        "status": "Main agent · Needs attention ·\nSign-in required"
+        "status": "Main agent · Needs attention · Sign-in required"
       },
       {
         "id": "gemini-api",
