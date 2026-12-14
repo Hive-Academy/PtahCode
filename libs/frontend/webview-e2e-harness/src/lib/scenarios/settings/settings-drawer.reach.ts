@@ -80,9 +80,14 @@ export async function agentsRoutingTab(page: Page): Promise<void> {
 export const contextManagementTab = (page: Page) => gotoSettingsTab(page, 'Context Management');
 export const advancedTab = (page: Page) => gotoSettingsTab(page, 'Advanced');
 
-/** A connection card by its visible provider name (today's flat card list). */
-export const card = (page: Page, name: string): Locator =>
-  page.locator('[data-testid="provider-connection-card"]').filter({ hasText: name });
+/** A connection card by the full provider name in its details trigger's accessible label. */
+export function card(page: Page, name: string): Locator {
+  const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const trigger = page.getByTestId('provider-card-details-trigger').and(
+    page.getByRole('button', { name: new RegExp('^' + escapedName + ': ') }),
+  );
+  return page.getByTestId('provider-connection-card').filter({ has: trigger });
+}
 
 export async function visibleEnabled(locator: Locator): Promise<void> {
   await expect(locator.first()).toBeVisible();

@@ -222,7 +222,7 @@ describe('Codex shared home', () => {
       'Check again',
     );
     expect(select('delete', context('apiKey'))?.prompt?.body).toContain(
-      'keeps the API account',
+      'Ptah removes the key from Ptah only and does not sign the home out. The home keeps the API account',
     );
     expect(select('delete', context('signedOut'))?.prompt?.body).toContain(
       'stays signed out',
@@ -273,7 +273,7 @@ describe('Codex shared home', () => {
     } as const;
     expect(
       codexCommandMessage(remove, { ...deleted, logout: 'failed' }),
-    ).toContain('may still be signed in');
+    ).toContain('The key was removed from Ptah, but Codex may still be signed in with it.');
     expect(
       codexCommandMessage(remove, { ...deleted, logout: 'skipped' }),
     ).toContain('was not signed out');

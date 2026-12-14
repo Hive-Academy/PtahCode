@@ -5,7 +5,7 @@ import {
   AppStateManager, AuthStateService, ClaudeAmbientStatusService, ProviderAccountsStateService, ProvidersSettingsStateService,
   credentialLabels, type ProvidersConnection,
 } from '@ptah-extension/core';
-import { NativeDrawerComponent, PROVIDER_MODELS_LOADER } from '@ptah-extension/ui';
+import { NativeDrawerComponent, PROVIDER_MODELS_LOADER, ProviderMarkComponent } from '@ptah-extension/ui';
 import { SettingsSaveFeedbackService } from '../feedback/settings-save-feedback.service';
 import { ConnectionDetailDrawerComponent } from './connection-detail-drawer.component';
 import { CredentialsTabComponent } from './connection-drawer/credentials-tab.component';
@@ -74,6 +74,10 @@ describe('ConnectionDetailDrawerComponent', () => {
     root().querySelector<HTMLElement>(selector) ??
     document.querySelector<HTMLElement>(selector);
   const byTestId = (id: string) => query(`[data-testid="${id}"]`);
+  const markProviderId = () => {
+    const mark = fixture.debugElement.query(By.directive(ProviderMarkComponent));
+    return (mark?.componentInstance as ProviderMarkComponent | undefined)?.providerId();
+  };
   const tabLabels = () => Array.from(root().querySelectorAll('[role="tab"]'))
     .map((tab) => tab.textContent?.trim());
   function render(inputs: Record<string, unknown>) {
@@ -99,7 +103,7 @@ describe('ConnectionDetailDrawerComponent', () => {
       expect(text('connection-status')).toBe('Not checked');
       render({ codexCheck: check });
       expect(text('connection-status')).toBe('Connected');
-      expect(text('connection-credential')).toBe('API key · pay-as-you-go');
+      expect(byTestId('connection-credential')).toBeNull();
       expect(text('connection-native-last-check')).toContain('Checked');
       expect(root().textContent).not.toContain('SENTINEL');
       outcome.set({ result: { codexHome, activation: 'failed' } });
@@ -107,6 +111,18 @@ describe('ConnectionDetailDrawerComponent', () => {
       expect(text('connection-status')).toBe('Activation failed');
       render({ connection: { ...api, codexHome: { ...codexHome, busy: true } } });
       expect(text('connection-status')).toBe('Switching home…');
+    });
+
+    it.each<[NonNullable<ProvidersConnection['codexHome']>['homeAccount'], string]>([
+      ['signedOut', 'Codex home is signed out'],
+      ['apiKey', 'Home uses another API account'],
+      ['chatgpt', 'Home signed in with ChatGPT'],
+    ])('omits the subtitle when the saved Codex key is inactive under %s', (homeAccount, lastCheck) => {
+      render({ connection: { ...api, codexHome: { ...codexHome, homeAccount, ptahActivated: false } } });
+      expect(text('connection-native-last-check')).toBe(lastCheck);
+      expect(byTestId('connection-drawer-subtitle')).toBeNull();
+      selectTab('Models & Tiers');
+      expect(byTestId('connection-drawer-subtitle')).toBeNull();
     });
 
     it('shows O1 only as a link to the separate API connection', () => {
@@ -145,7 +161,8 @@ describe('ConnectionDetailDrawerComponent', () => {
       render({ connection: gemini, lastCheck });
       expect(tabLabels()).toEqual(['Overview & Used By', 'Credentials', 'Models & Tiers']);
       expect(text('connection-status')).toBe(native.statusText);
-      expect(text('connection-credential')).toBe(native.credential);
+      expect(text('connection-credential')).toBe('sentinel-hint');
+      expect(text('connection-drawer-subtitle')).toBe('Key saved on this machine');
       expect(text('connection-native-last-check')).toBe(native.lastCheck);
       const labels = credentialLabels('gemini-api');
       expect(text('connection-auth-mode')).toBe(labels?.authMode);
@@ -156,6 +173,12 @@ describe('ConnectionDetailDrawerComponent', () => {
       selectTab('Models & Tiers');
       expect(byTestId('models-shared-note')).not.toBeNull();
       expect(byTestId('models-native-note')).toBeNull();
+    });
+
+    it('omits the card action from the Gemini drawer when the key is missing', () => {
+      render({ connection: { ...gemini, hasKey: false, keyHint: undefined } });
+      expect(byTestId('connection-drawer-subtitle')).toBeNull();
+      expect(root().textContent).not.toContain('Add key');
     });
 
     it.each(['unreadable', 'unavailable'])('retries the %s key read without probing Gemini', (state) => {
@@ -221,12 +244,45 @@ describe('ConnectionDetailDrawerComponent', () => {
     render({ connection: Z_AI, canEdit: true });
     expect(query('[role="dialog"]')?.getAttribute('aria-label')).toBe('Z.AI connection details');
     expect(byTestId('connection-drawer-title')?.textContent?.trim()).toBe('Z.AI');
-    expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe('API key · Stored locally');
-    expect(byTestId('connection-drawer-avatar')?.textContent?.trim()).toBe('ZA');
-    expect(byTestId('connection-drawer-avatar')?.className).toContain('text-base-content');
+    expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe('Key saved on this machine');
+    expect(byTestId('connection-drawer-mark')).not.toBeNull();
+    expect(markProviderId()).toBe('z-ai');
     expect(query('[role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe('Overview & Used By');
     expect(byTestId('connection-overview')).not.toBeNull();
     expect(byTestId('connection-overview')?.closest('.ptah-motion-panel')).not.toBeNull();
+  });
+
+  it.each([
+    { current: { ...CLAUDE_CLI, name: 'Claude' }, title: 'Claude (subscription)' },
+    { current: connection({ id: 'anthropic', name: 'Claude' }), title: 'Claude (API)' },
+  ])('shows the Anthropic mark and full standalone title for $title', ({ current, title }) => {
+    render({ connection: current });
+    expect(byTestId('connection-drawer-mark')).not.toBeNull();
+    expect(markProviderId()).toBe('anthropic');
+    expect(byTestId('connection-drawer-avatar')).toBeNull();
+    expect(byTestId('connection-drawer-title')?.textContent?.trim()).toBe(title);
+    expect(query('[role="dialog"]')?.getAttribute('aria-label')).toBe(`${title} connection details`);
+  });
+
+  it.each([
+    ['codex-api', 'openai-codex'],
+    ['gemini-api', 'antigravity-cli'],
+  ])('shows the paired mark for %s', (id, markId) => {
+    render({ connection: connection({ id }) });
+    expect(byTestId('connection-drawer-mark')).not.toBeNull();
+    expect(markProviderId()).toBe(markId);
+    expect(byTestId('connection-drawer-avatar')).toBeNull();
+  });
+
+  it.each([
+    { current: SOVEREIGNEG, initials: 'SO' },
+    { current: connection({ id: 'sakana', name: 'Sakana' }), initials: 'SA' },
+    { current: connection({ id: 'openai', name: 'OpenAI gateway', custom: true }), initials: 'OG' },
+  ])('shows the initials fallback for $current.id', ({ current, initials }) => {
+    render({ connection: current });
+    expect(byTestId('connection-drawer-mark')).toBeNull();
+    expect(byTestId('connection-drawer-avatar')?.textContent?.trim()).toBe(initials);
+    expect(byTestId('connection-drawer-avatar')?.className).toContain('text-base-content');
   });
 
   it('keeps tab bodies inside the stage with direction from tab order', () => {
@@ -274,12 +330,12 @@ describe('ConnectionDetailDrawerComponent', () => {
 
   it('is per connection: mode and credential copy follow the connection, not Claude', () => {
     render({ connection: CLAUDE_CLI });
-    expect(byTestId('connection-auth-mode')?.textContent?.trim()).toBe('CLI subscription');
-    expect(byTestId('connection-credential-storage')?.textContent?.trim()).toBe('Claude CLI login session');
-    expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe('CLI subscription · Claude CLI login');
+    expect(byTestId('connection-auth-mode')?.textContent?.trim()).toBe('CLI sign-in');
+    expect(byTestId('connection-credential-storage')?.textContent?.trim()).toBe('Managed by the Claude CLI');
+    expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe('Claude CLI');
     render({ connection: connection({ id: 'kimi-cli', name: 'Kimi Code', authMode: 'cli', hasKey: false }) });
-    expect(byTestId('connection-credential-storage')?.textContent?.trim()).toBe('Kimi Code CLI login session');
-    expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe('CLI subscription · Kimi Code CLI login');
+    expect(byTestId('connection-credential-storage')?.textContent?.trim()).toBe('Managed by the Kimi Code CLI');
+    expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe('Kimi Code CLI');
     render({ connection: SOVEREIGNEG });
     expect(byTestId('connection-auth-mode')?.textContent?.trim()).toBe('API key (custom endpoint)');
     expect(byTestId('connection-credential-storage')?.textContent?.trim()).toBe('Stored on this machine');
@@ -290,13 +346,28 @@ describe('ConnectionDetailDrawerComponent', () => {
   it('an OAuth connection without a fallback key (Codex) shows no key hint on Overview', () => {
     render({ connection: connection({ id: 'openai-codex', name: 'Codex (subscription)', authMode: 'oauth', keyHint: '•••• 8f21' }) });
     expect(byTestId('connection-key-hint')).toBeNull();
+    expect(byTestId('connection-drawer-subtitle')).toBeNull();
+    expect(byTestId('connection-credential-storage')).toBeNull();
+  });
+
+  it('shows missing generic API key copy only in the slot whose status needs it', () => {
+    render({ connection: connection({ hasKey: false }), status: 'needs-key' });
+    expect(byTestId('connection-status')?.textContent?.trim()).toBe('Needs API key');
+    expect(byTestId('connection-drawer-subtitle')).toBeNull();
+    expect(byTestId('connection-credential-storage')).toBeNull();
+
+    render({ status: 'check-failed' });
+    expect(byTestId('connection-drawer-subtitle')).toBeNull();
+    expect(byTestId('connection-credential-storage')?.textContent?.trim()).toBe('No key saved');
+    expect(root().textContent?.match(/No key saved/g)).toHaveLength(1);
   });
 
   it('an unreadable stored key (final review M-6) reads as unknown on Overview and Credentials, never "No key stored", and Retry re-reads', () => {
     const unreadable = connection({ hasKey: false, keyUnreadable: true });
     render({ connection: unreadable });
-    expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe('API key · Stored key unreadable');
-    expect(byTestId('connection-credential-storage')?.textContent?.trim()).toBe('Could not read the stored key.');
+    expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe('Saved key unreadable');
+    expect(byTestId('connection-credential-storage')).toBeNull();
+    expect(root().textContent?.match(/Saved key unreadable/g)).toHaveLength(1);
     selectTab('Credentials');
     expect(byTestId('credentials-key-unreadable')?.textContent?.trim()).toBe('Could not read the stored key.');
     const all = root().textContent ?? '';

@@ -259,9 +259,9 @@ const PROBE_FAILURE_COPY: Readonly<
   unclassified: () =>
     'The connection check failed. Retry or review the connection details.',
   'no-stored-credential': () =>
-    'No key is stored for this provider. Use Replace key to enter one.',
+    'No key saved. Use Replace key to enter one.',
   'stored-credential-mismatch': () =>
-    'The endpoint changed, so the stored key cannot be used. Use Replace key to enter one.',
+    'The endpoint changed, so the saved key cannot be used. Use Replace key to enter one.',
 };
 
 /**
@@ -696,13 +696,13 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
               @switch (authMode()) {
                 @case ('apiKey') {
                    <div class="ptah-motion-panel" [animate.enter]="credentialModeEnterClass()" animate.leave="ptah-motion-leave">
-                  <p class="text-xs">A stored key is verified on this machine without re-entering it. Nothing is saved until you confirm.</p>
+                  <p class="text-xs">A saved key is verified on this machine without re-entering it. Nothing is saved until you confirm.</p>
                   @if (existingCredentialPresent() && !replacingKey()) {
                     <p
                       class="mt-3 text-sm text-base-content"
                       data-testid="wizard-key-stored"
                     >
-                      Key stored
+                      Key saved
                     </p>
                     <button
                       type="button"
@@ -710,7 +710,7 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                       (click)="verifyStoredKey()"
                       data-testid="wizard-verify-stored-key"
                     >
-                      Verify stored key
+                      Verify saved key
                     </button>
                     <button
                       type="button"
@@ -721,7 +721,7 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                       Replace key
                     </button>
                     <p class="mt-1 text-xs text-base-content-muted">
-                      The stored key stays in use until you replace it.
+                      The saved key stays in use until you replace it.
                     </p>
                   } @else {
                     <div class="mt-3 flex flex-col gap-1">
@@ -989,7 +989,7 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                     </div>
                     @if (usesStoredKey()) {
                       <p class="text-xs text-base-content-muted" data-testid="wizard-local-stored-key">
-                        Key stored. Leave the key empty to verify the stored key.
+                        Key saved. Leave the key empty to verify the saved key.
                       </p>
                     }
                   }
@@ -1051,7 +1051,7 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                     </div>
                     @if (usesStoredKey()) {
                       <p class="text-xs text-base-content-muted" data-testid="wizard-local-stored-key">
-                        Key stored. Leave the key empty to verify the stored key.
+                        Key saved. Leave the key empty to verify the saved key.
                       </p>
                     }
                   }
@@ -1112,7 +1112,7 @@ function hostnameOf(baseUrl: string | null, fallback: string): string {
                   </div>
                   @if (usesStoredKey()) {
                     <p class="text-xs text-base-content-muted" data-testid="wizard-custom-stored-key">
-                      Key stored. Leave the key empty to verify the stored key.
+                      Key saved. Leave the key empty to verify the saved key.
                     </p>
                   }
                   <p class="text-xs text-base-content-muted" data-testid="wizard-custom-protocol-note">
@@ -2063,7 +2063,7 @@ export class ProviderSetupWizardComponent implements OnDestroy {
     switch (this.authMode()) {
       case 'apiKey':
         if (this._apiKeyDraft().trim().length > 0) return 'Key entered for this setup';
-        return this.usesStoredKey() ? 'Stored key (unchanged)' : 'No key entered';
+        return this.usesStoredKey() ? 'Saved key (unchanged)' : 'No key entered';
       case 'oauth':
       case 'cli':
         return this.signInState() === 'signed-in'
@@ -2076,13 +2076,13 @@ export class ProviderSetupWizardComponent implements OnDestroy {
         return this._apiKeyDraft().trim().length > 0
           ? 'Key entered (optional)'
           : this.usesStoredKey()
-            ? 'Stored key (unchanged)'
+            ? 'Saved key (unchanged)'
             : 'No API key required';
       case 'custom':
         return this._apiKeyDraft().trim().length > 0
           ? 'Key entered'
           : this.usesStoredKey()
-            ? 'Stored key (unchanged)'
+            ? 'Saved key (unchanged)'
             : 'No key entered';
     }
   });

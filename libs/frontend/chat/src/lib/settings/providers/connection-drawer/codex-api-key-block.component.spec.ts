@@ -107,8 +107,8 @@ describe('CodexApiKeyBlockComponent', () => {
     refreshAuthStatus.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = resolve; }));
     await render();
     expect(refreshAuthStatus).toHaveBeenCalledTimes(1);
-    expect(element.textContent).toContain('No API key saved. Codex (API) needs a key to run.');
-    expect(element.textContent).not.toContain('Checking for a stored key');
+    expect(element.textContent).toContain('No key saved. Codex (API) needs a key to run.');
+    expect(element.textContent).not.toContain('Checking for a saved key');
     const input = field();
     typeKey();
     click('Save key');
@@ -141,14 +141,14 @@ describe('CodexApiKeyBlockComponent', () => {
     expect(element.textContent).toContain(saved.keyHint);
     codexKey.set({ status: 'missing' });
     fixture.detectChanges();
-    expect(element.textContent).toContain('No API key saved');
+    expect(element.textContent).toContain('No key saved');
   });
 
   it('keeps the editor closed during an initial check without a slot', async () => {
     codexKey.set(undefined);
     refreshAuthStatus.mockReturnValueOnce(new Promise(() => undefined));
     await render();
-    expect(element.textContent).toContain('Checking for a stored key');
+    expect(element.textContent).toContain('Checking for a saved key');
     expect(field()).toBeNull();
     expect(button('Save key')).toBeUndefined();
   });
@@ -188,7 +188,7 @@ describe('CodexApiKeyBlockComponent', () => {
     codexKey.set({ status: 'unreadable' });
     await render();
     expect(element.querySelector('[role=alert]')?.textContent).toContain('Could not read');
-    expect(element.textContent).not.toContain('API key saved');
+    expect(element.textContent).not.toContain(saved.keyHint);
     expect(button('Retry')).toBeTruthy();
     expect(button('Replace key')).toBeTruthy();
     expect(button('Activate key')).toBeUndefined();
@@ -223,17 +223,23 @@ describe('CodexApiKeyBlockComponent', () => {
     expect(call).not.toHaveBeenCalled();
   });
 
-  it.each(['chatgpt', 'unknown'] as const)('stores only on %s without dispatching activation', async homeAccount => {
+  it.each(['chatgpt', 'unknown', 'homeMissing'] as const)('stores only on %s without dispatching activation', async homeAccount => {
     codexHome.set({ ...home, homeAccount });
     await render();
     reply({ storage: 'saved', codexHome: { ...home, homeAccount } });
     typeKey();
     if (homeAccount === 'unknown') expect(button('Save without activating')).toBeUndefined();
-    click(homeAccount === 'unknown' ? 'Save key' : 'Save without activating');
+    if (homeAccount === 'homeMissing') {
+      expect(element.textContent).not.toContain('You confirm before anything changes.');
+      expect(button('Activate key')).toBeUndefined();
+      expect(button('Use active account')).toBeUndefined();
+    }
+    click(homeAccount === 'chatgpt' ? 'Save without activating' : 'Save key');
+    if (homeAccount === 'homeMissing') expect(button('Activate key')).toBeUndefined();
     await settle();
     expect(call.mock.calls).toEqual([['auth:setApiKey', { provider: 'codex', apiKey: sentinel, intent: 'store-only', expectedRevision: 7 }]]);
     expect(element.textContent).toContain('Not active');
-    expect(element.textContent).toContain('pay-as-you-go');
+    expect(element.textContent).toContain("OpenAI bills this key's usage.");
     expect(recordCodexCommandOutcome.mock.invocationCallOrder[0]).toBeLessThan(refreshAuthStatus.mock.invocationCallOrder[1]);
     expect(refreshConnections).toHaveBeenCalledTimes(1);
   });
@@ -265,7 +271,7 @@ describe('CodexApiKeyBlockComponent', () => {
     click('Save key');
     click('Activate key');
     await settle();
-    expect(element.querySelector('[role=alert]')?.textContent).toContain('Nothing was stored');
+    expect(element.querySelector('[role=alert]')?.textContent).toContain('Nothing was saved');
     expect(field().value.trim()).toBe(sentinel);
     expect(document.activeElement).toBe(field());
     expect(recordCodexCommandOutcome).toHaveBeenCalledTimes(mode === 'refused' ? 1 : 0);
@@ -301,13 +307,16 @@ describe('CodexApiKeyBlockComponent', () => {
     const external = { ...home, homeAccount: 'apiKey' } as const;
     codexHome.set(external);
     await render();
+    const status = element.querySelector('[data-testid=codex-api-key-status]');
+    expect(status?.textContent).toContain('An API key is active in this Codex home and is not saved in Ptah. Ptah has no copy of that key and cannot see which key it is.');
+    expect(status?.textContent).not.toMatch(/No key saved|needs a key|uses the API account|OpenAI bills/);
     click('Use active account');
     expect(call).not.toHaveBeenCalled();
     reply({ codexHome: { ...external, activeAccountConfirmed: true, revision: 8 } });
     click('Use active account');
     await settle();
-    expect(element.textContent).toContain('Active in Codex, not saved in Ptah');
-    expect(element.textContent).not.toContain('API key saved');
+    expect(status?.textContent).toContain('Codex (API) uses the API account already active in Codex. Ptah has no copy of that key and cannot see which key it is. OpenAI bills Codex (API) runs to that account.');
+    expect(element.textContent).not.toContain(saved.keyHint);
     expect(field()).toBeNull();
     expect(button('Save a key in Ptah')).toBeTruthy();
     reply({ codexHome: external });

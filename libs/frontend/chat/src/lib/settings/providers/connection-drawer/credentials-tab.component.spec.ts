@@ -145,7 +145,7 @@ describe('CredentialsTabComponent', () => {
   describe('unreadable stored key (final review M-6)', () => {
     const unreadable = () => connection({ hasKey: false, keyUnreadable: true });
 
-    it('shows "Could not read the stored key." with Retry and Replace, never "No key stored", "Not set" or "Add key"', () => {
+    it('shows "Could not read the stored key." with Retry and Replace, never "No key saved", "Not set" or "Add key"', () => {
       render({ connection: unreadable() });
       const text = query('credentials-key-unreadable');
       expect(text?.textContent?.trim()).toBe('Could not read the stored key.');
@@ -171,7 +171,7 @@ describe('CredentialsTabComponent', () => {
       expect(retried).toHaveBeenCalledTimes(1);
     });
 
-    it('an unreadable key can be deleted: Delete key shows and opens the confirm (re-check N-4)', () => {
+    it('an unreadable key can be removed: Remove key shows and opens the confirm (re-check N-4)', () => {
       render({ connection: unreadable() });
       query<HTMLButtonElement>('credentials-delete')?.click(); fixture.detectChanges();
       expect(query('credentials-delete-confirm')).not.toBeNull();
@@ -231,8 +231,8 @@ describe('CredentialsTabComponent', () => {
       expect(isDisabledControl(query<HTMLButtonElement>('credentials-save'))).toBe(true);
       probe.settle(); await flush();
       // The result is the page toast and stays inline too: it is what enables Save.
-      expect(announced()).toEqual(['status: Key verified (92ms). Save it to replace the stored key.']);
-      expect(query('credentials-probe')?.textContent?.trim()).toBe('Key verified (92ms). Save it to replace the stored key.');
+      expect(announced()).toEqual(['status: Key verified (92ms). Save it to replace the saved key.']);
+      expect(query('credentials-probe')?.textContent?.trim()).toBe('Key verified (92ms). Save it to replace the saved key.');
       query('credentials-save')?.click();
       expect(replace).toHaveBeenCalledWith({ key: 'sk-new', probeId: probe.calls[0].probeId, activeMainAgent: false });
     });
@@ -354,7 +354,7 @@ describe('CredentialsTabComponent', () => {
       fixture.componentInstance.deleteKeyRequested.subscribe(deleted);
       render({ connection: claude, isActiveDriver: true });
       expect(isDisabledControl(query<HTMLButtonElement>('credentials-delete'))).toBe(true);
-      expect(query('credentials-delete-blocked')?.textContent).toContain('Select another main-agent route before you delete this key.');
+      expect(query('credentials-delete-blocked')?.textContent).toContain('Select another main-agent route before you remove this key.');
       query('credentials-delete')?.click(); fixture.detectChanges();
       expect(deleted).not.toHaveBeenCalled();
       render({ isActiveDriver: false });
@@ -365,7 +365,7 @@ describe('CredentialsTabComponent', () => {
     });
   });
 
-  describe('Delete key (#7/#8)', () => {
+  describe('Remove key (#7/#8)', () => {
     it('asks inline before deleting, and warns when this connection drives the main agent', () => {
       const deleted = jest.fn();
       fixture.componentInstance.deleteKeyRequested.subscribe(deleted);
@@ -377,7 +377,7 @@ describe('CredentialsTabComponent', () => {
       expect(deleted).toHaveBeenCalledTimes(1);
       expect(query('credentials-delete-confirm')).toBeNull();
       render({ commit: { status: 'saved', message: null } });
-      expect(announced()).toEqual(['status: Stored key deleted.']);
+      expect(announced()).toEqual(['status: Key removed.']);
     });
 
     it('no active-driver warning for an inactive connection; Cancel deletes nothing', () => {
@@ -412,7 +412,8 @@ describe('CredentialsTabComponent', () => {
     const action = jest.fn();
     fixture.componentInstance.externalActionRequested.subscribe(action);
     render({ connection: connection({ id: 'openai-codex', name: 'Codex (subscription)', authMode: 'oauth', hasKey: false, tokenStale: true }), kind: 'oauth' });
-    expect(query('credentials-codex-copy')?.textContent).toContain('Codex CLI sign-in has expired');
+    expect(element.textContent).toContain('Codex sign-in expired');
+    expect(query('credentials-codex-copy')?.textContent).toContain('Sign in with ChatGPT again.');
     // The block is mounted; in its idle compact state it renders no bordered body.
     expect(element.querySelector('ptah-codex-sign-in-block')).not.toBeNull();
     expect(query('codex-api-key-stub')).toBeNull();
@@ -514,7 +515,7 @@ describe('CredentialsTabComponent', () => {
     const block = query('credentials-provider-session');
     expect(block?.textContent).toContain('Antigravity (subscription) is not ready');
     expect(block?.textContent).not.toContain('Claude');
-    expect(block?.textContent).not.toContain('No API key is stored');
+    expect(block?.textContent).not.toContain('No key saved');
     expect(query('gemini-api-key-stub')).toBeNull();
     const open = jest.fn();
     fixture.componentInstance.openSiblingRequested.subscribe(open);
