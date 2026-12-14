@@ -71,3 +71,18 @@ export interface FollowUpQueueOperations {
     clientMessageId: string,
   ): Promise<SteerQueuedFollowUpResult>;
 }
+
+/**
+ * Optional liveness probe on `IAgentAdapter`, beside the follow-up queue
+ * operations. It covers every queued user turn, not only follow-ups, so it is
+ * a separate capability. An adapter without it gives no answer; callers treat
+ * that as unknown, never as "not live".
+ */
+export interface ClientMessageLivenessProbe {
+  /**
+   * True while a live session still holds `clientMessageId` where a turn can
+   * consume or retire it: queued, in flight, awaiting its echo or awaiting
+   * retirement. False once no live record holds it, or the session is gone.
+   */
+  hasLiveClientMessage?(sessionId: SessionId, clientMessageId: string): boolean;
+}

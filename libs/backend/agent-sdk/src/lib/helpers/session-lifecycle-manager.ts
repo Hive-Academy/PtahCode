@@ -213,6 +213,8 @@ export interface ExecuteQueryConfig {
     content: string;
     files?: string[];
     images?: InlineImageAttachment[];
+    /** Reported as `consumedClientMessageId` when its turn ends. */
+    clientMessageId?: string;
   };
   /**
    * Callback for compaction start events.
@@ -591,6 +593,24 @@ export class SessionLifecycleManager {
     const id = rec.currentTurnClientMessageId;
     rec.currentTurnClientMessageId = null;
     return id;
+  }
+
+  /**
+   * True while the live record still holds `clientMessageId` anywhere a turn
+   * can consume or retire it. `currentTurnUserMessageUuid` holds the SDK
+   * message uuid, not a client id: the same turn's client id is read from
+   * `currentTurnClientMessageId` and `awaitingEcho`.
+   */
+  hasLiveClientMessage(sessionId: SessionId, clientMessageId: string): boolean {
+    const rec = this._registry.find(sessionId as string);
+    if (!rec) return false;
+    return (
+      rec.currentTurnClientMessageId === clientMessageId ||
+      rec.awaitingEcho?.clientMessageId === clientMessageId ||
+      rec.interruptRetirement === clientMessageId ||
+      rec.displacedRetirements?.includes(clientMessageId) === true ||
+      rec.messageQueue.some((turn) => turn.clientMessageId === clientMessageId)
+    );
   }
 
   wasLastResultInterruptedLate(sessionId: SessionId): boolean {

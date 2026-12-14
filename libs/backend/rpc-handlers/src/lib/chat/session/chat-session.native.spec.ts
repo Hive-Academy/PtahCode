@@ -626,6 +626,58 @@ describe('chat native session preparation', () => {
     expect(h.publishRuntimeNotices).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['carries', 'a1b2c3d4-0000-4000-8000-000000000001'],
+    ['omits', undefined],
+  ] as const)(
+    '%s the start clientMessageId on the native start config',
+    async (_label, clientMessageId) => {
+      const h = harness();
+      await h.service['launchSdkSession']({
+        logLabel: 'chat:start',
+        tabId: 'tab',
+        workspaceId: originalWorkspace,
+        projectPath: originalWorkspace,
+        prompt: 'hello',
+        ...(clientMessageId ? { clientMessageId } : {}),
+        mcpServerRunning: false,
+        mcpServersOverride: undefined,
+        surfaceMode: undefined,
+        options: { model: 'default' },
+      });
+      const started = h.startChatSession.mock
+        .calls[0][0] as AgentSessionStartConfig;
+      expect(started.runtime).toBe('codex-app-server');
+      if (clientMessageId) expect(started.clientMessageId).toBe(clientMessageId);
+      else expect(started).not.toHaveProperty('clientMessageId');
+      // The runtime profile never sees it: only the adapter consumes it.
+      expect(h.prepare.mock.calls[0][0]).not.toHaveProperty('clientMessageId');
+    },
+  );
+
+  it.each(['clear', 'unknown-native'])(
+    'settles a chat:start whose native command /%s starts no turn',
+    async (commandName) => {
+      const h = harness();
+      Object.assign(h.service, {
+        slashCommandInterceptor: {
+          intercept: () => ({ action: 'native', commandName }),
+        },
+        webviewManager: {
+          broadcastMessage: jest.fn().mockResolvedValue(undefined),
+        },
+      });
+      await expect(
+        h.service.startSession({
+          prompt: `/${commandName}`,
+          tabId: 'tab',
+          clientMessageId: 'a1b2c3d4-0000-4000-8000-000000000002',
+        }),
+      ).resolves.toEqual({ success: true, settled: true });
+      expect(h.startChatSession).not.toHaveBeenCalled();
+    },
+  );
+
   it('passes child policy roots to the native metadata write without changing Codex options', async () => {
     const h = harness();
     const child = mkdtempSync(join(originalWorkspace, 'child-'));

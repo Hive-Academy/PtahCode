@@ -257,6 +257,8 @@ interface SdkSessionLaunch {
   readonly projectPath: string;
   readonly pluginConfigAncestorRoots?: readonly string[];
   readonly prompt?: string;
+  /** Id of `prompt`, reported back on the terminal of the turn consuming it. */
+  readonly clientMessageId?: ChatStartParams['clientMessageId'];
   readonly name?: string;
   readonly options?: NonNullable<ChatStartParams['options']>;
   readonly mcpServerRunning: boolean;
@@ -1352,12 +1354,13 @@ export class ChatSessionService {
               message: 'Starting fresh conversation.',
             },
           );
-          return { success: true };
+          // No turn was started, so no terminal will ever name this request.
+          return { success: true, settled: true };
         }
         this.logger.warn('[RPC] chat:start - unrecognized native command', {
           command: interceptResult.commandName,
         });
-        return { success: true };
+        return { success: true, settled: true };
       }
       const accountSelection = await timing.measure('accountGate', () => this.gateAccount({
         workspacePath,
@@ -1395,6 +1398,9 @@ export class ChatSessionService {
         workspaceId: workspacePath,
         projectPath: workspacePath,
         prompt,
+        ...(params.clientMessageId
+          ? { clientMessageId: params.clientMessageId }
+          : {}),
         name,
         options,
         mcpServerRunning,
@@ -2023,6 +2029,9 @@ export class ChatSessionService {
       const startConfig: AgentSessionStartConfig = {
         ...config,
         ...(input.phase ? { phase: input.phase } : {}),
+        ...(input.clientMessageId
+          ? { clientMessageId: input.clientMessageId }
+          : {}),
         ...(input.phase && execution.runtime !== 'claude-sdk'
           ? { prompt: [config.prompt, input.phase.text,
               ...(input.phase.skills ?? []).map(skill => skill.text
@@ -2166,11 +2175,13 @@ export class ChatSessionService {
           params.clientMessageId,
           params.prompt,
         );
+        // A deduplicated retry dispatches nothing of its own.
         if (previous)
           return {
             success: true,
             sessionId: params.sessionId,
             queueState: previous,
+            deduplicated: true,
           };
         this.followUpQueue?.beginAdmission(
           params.sessionId,

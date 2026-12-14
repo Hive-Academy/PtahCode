@@ -280,7 +280,7 @@ describe('ChatSessionService — backend-owned follow-up queue', () => {
       value: async () => ({ justResumed: true, promptDelivered: true }),
     });
     await h.service.continueSession(queued('next'));
-    await expect(h.service.continueSession(queued('next'))).resolves.toMatchObject({ success: true, queueState: 'admitted' });
+    await expect(h.service.continueSession(queued('next'))).resolves.toMatchObject({ success: true, queueState: 'admitted', deduplicated: true });
     expect(h.sendMessageToSession).not.toHaveBeenCalled();
     await expect(h.service.continueSession(queued('changed'))).resolves.toMatchObject({ success: false, errorCode: 'FOLLOW_UP_ID_CONFLICT' });
   });
