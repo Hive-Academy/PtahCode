@@ -178,10 +178,6 @@ const LITERAL_ALLOWLIST: ReadonlyArray<{ file: string; why: string }> = [
     file: 'libs/backend/vscode-lm-tools/src/lib/code-execution/namespace-builders/orchestration-namespace.builder.ts',
     why: 'Maps orchestration stages to required artifacts, including the permanent batches.md/tasks.md pair.',
   },
-  {
-    file: 'apps/ptah-electron/src/remote-access/remote-response-secrets.fixtures.ts',
-    why: 'Test-only fixture data (imported solely by remote-response-secrets.spec.ts) driving tasks:getArtifact, which validates its file parameter against a real DOC_FILES name; a non-test-file suffix keeps it outside the existing *.spec.ts/*.test.ts exemption.',
-  },
 ];
 
 const ALLOWLISTED_FILES = new Set(LITERAL_ALLOWLIST.map((e) => e.file));

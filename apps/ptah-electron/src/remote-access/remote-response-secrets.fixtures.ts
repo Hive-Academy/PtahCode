@@ -10,6 +10,7 @@ import {
   type RpcResponseEnvelope,
 } from '@ptah-extension/remote-access';
 import * as handlers from '@ptah-extension/rpc-handlers';
+import { IMPLEMENTATION_PLAN_FILE } from '@ptah-extension/shared';
 import { RpcHandler, TOKENS, type Logger } from '@ptah-extension/vscode-core';
 
 type Method = RemoteReachableMethod;
@@ -573,7 +574,7 @@ const task = { id: taskId, folderName: taskId, title: 'Review', status: 'in_prog
 const taskResult = { ...success, task };
 const batch = { batchId: '20261010-100000' };
 const bulk = { results: [{ taskId, ok: true }] };
-const file = { ...taskRef, file: 'implementation-plan.md' };
+const file = { ...taskRef, file: IMPLEMENTATION_PLAN_FILE };
 function tasks(h: SweepHarness) {
   const write = respond(taskResult);
   const index = {
