@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import {
   BROWSER_STORAGE_KEYS,
   PAIRING,
+  PAIR_WRONG_ADDRESS_REASON,
   REMOTE_CLOSE,
   REMOTE_PANEL_ID,
   WS_LIMITS,
@@ -103,6 +104,13 @@ describe('remote access browser asset parity', () => {
       expect(readLiteral(pairJs, 'UNAUTHORIZED_REASONS')).toEqual(
         unauthorizedReasonsFromSource(),
       );
+    });
+
+    it('repeats the wrong-address refusal reason', () => {
+      // The page branches on this exact body reason to tell the user the code is
+      // right but the address is wrong. A silent drift would send it back to the
+      // misleading "code not accepted" message this fix removed.
+      expect(pairJs).toContain(`'${PAIR_WRONG_ADDRESS_REASON}'`);
     });
 
     it('caps the device name at or below PAIRING.labelMaxChars', () => {

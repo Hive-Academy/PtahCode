@@ -42,6 +42,14 @@ function makeResponse(status: number, body?: unknown): Response {
   } as unknown as Response;
 }
 
+/** A reply whose body is present but unparsable, as `fetch` reports it. */
+function notJson(status: number): Response {
+  return {
+    status,
+    json: () => Promise.reject(new SyntaxError('Unexpected end of JSON input')),
+  } as unknown as Response;
+}
+
 function load(options: LoadOptions = {}): Env {
   // Test fixture only: the page itself never writes HTML strings.
   document.documentElement.innerHTML = pairHtml.replace(/^<!doctype html>/i, '');
@@ -280,6 +288,61 @@ describe('response map', () => {
     expect(document.activeElement).toBe(codeInput());
     expect(codeInput().value).toBe('');
     expect(env.location.replace).not.toHaveBeenCalled();
+  });
+
+  // A correct code presented at the wrong address: the host answers 400 with
+  // `{"reason":"wrong-address"}` and the page must not call the code wrong.
+  it('400 wrong-address says the code is correct and the address is not', async () => {
+    const env = await respond(makeResponse(400, { reason: 'wrong-address' }));
+    expect(banner()?.textContent).toBe(
+      'This code is correct. It is for a different address.' +
+        'Open the address that Ptah shows with the code. Then enter the code again.',
+    );
+    expect(banner()?.getAttribute('role')).toBe('alert');
+    expect(document.activeElement).toBe(banner());
+    expect(codeError()).toBe('');
+    expect(codeInput().getAttribute('aria-invalid')).toBeNull();
+    expect(env.text()).not.toContain(
+      'Code not accepted. Ask for a new code on the desktop.',
+    );
+    expect(codeInput().disabled).toBe(false);
+    expect(codeInput().value).toBe('');
+    expect(env.location.replace).not.toHaveBeenCalled();
+  });
+
+  it('the wrong-address copy names no address and no scope', async () => {
+    const env = await respond(makeResponse(400, { reason: 'wrong-address' }));
+    const text = banner()?.textContent ?? '';
+    expect(text).not.toMatch(
+      /https?:|:\d{2,5}\b|localhost|127\.0\.0\.1|loopback|tailnet|tailscale|\blan\b|\bwi-?fi\b/i,
+    );
+    expect(text).not.toContain('wrong-address');
+    expect(env.text()).not.toContain(DUMMY_CODE);
+  });
+
+  it('400 rejected keeps the uniform field error and raises no banner', async () => {
+    await respond(makeResponse(400, { reason: 'rejected' }));
+    expect(codeError()).toBe(
+      'Code not accepted. Ask for a new code on the desktop.',
+    );
+    expect(banner()).toBeNull();
+  });
+
+  it.each([
+    ['no body at all', makeResponse(400)],
+    ['a body that is not JSON', notJson(400)],
+    ['a null body', makeResponse(400, null)],
+    ['a bare string body', makeResponse(400, 'wrong-address')],
+    ['an unknown reason', makeResponse(400, { reason: 'something-else' })],
+    ['a non-string reason', makeResponse(400, { reason: 42 })],
+  ])('400 with %s falls back to the uniform F6 error', async (_name, reply) => {
+    await respond(reply);
+    expect(codeError()).toBe(
+      'Code not accepted. Ask for a new code on the desktop.',
+    );
+    expect(banner()).toBeNull();
+    expect(document.activeElement).toBe(codeInput());
+    expect(codeInput().disabled).toBe(false);
   });
 
   it('429 shows the paused banner, focused, without a field error', async () => {
