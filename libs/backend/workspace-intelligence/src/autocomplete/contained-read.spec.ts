@@ -1,18 +1,26 @@
 import {
   constants,
   mkdtempSync,
+  renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  type ContainedFile,
   type ContainmentDeps,
+  containedFile,
   readContainedText,
   realpathWithin,
   resolveProjectRoot,
 } from './contained-read';
+
+const neverStat: ContainmentDeps['stat'] = async () => {
+  throw new Error('stat should not be called by realpathWithin');
+};
 
 describe('canonical project paths', () => {
   it('preserves case-sensitive win32 names and requires a separator boundary', async () => {
@@ -29,6 +37,7 @@ describe('canonical project paths', () => {
         if (!target) throw new Error('Missing path');
         return target;
       },
+      stat: neverStat,
     };
     const root = await resolveProjectRoot('C:\\Work\\ws', win);
     if (!root) throw new Error('Expected a resolved root');
@@ -48,6 +57,7 @@ describe('canonical project paths', () => {
     const deps: ContainmentDeps = {
       platform: 'linux',
       realpath: async (candidate) => candidate,
+      stat: neverStat,
     };
     const root = await resolveProjectRoot('/', deps);
     if (!root) throw new Error('Expected a resolved root');
@@ -64,6 +74,7 @@ describe('canonical project paths', () => {
           if (candidate === '/ws') return candidate;
           throw Object.assign(new Error(code), { code });
         },
+        stat: neverStat,
       };
       await expect(resolveProjectRoot('/other', deps)).resolves.toBeNull();
       const root = await resolveProjectRoot('/ws', deps);
@@ -84,11 +95,18 @@ describe('readContainedText', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  function fileOf(path: string): ContainedFile {
+    const stat = statSync(path);
+    return { realPath: path, dev: stat.dev, ino: stat.ino };
+  }
+
   it('reads UTF-8 regular files and rejects directories', async () => {
     const file = join(dir, 'agent.md');
     writeFileSync(file, 'café');
-    await expect(readContainedText(file)).resolves.toBe('café');
-    await expect(readContainedText(dir)).rejects.toThrow();
+    const root = await resolveProjectRoot(dir);
+    if (!root) throw new Error('Expected a resolved root');
+    await expect(readContainedText(fileOf(file), root)).resolves.toBe('café');
+    await expect(readContainedText(fileOf(dir), root)).rejects.toThrow();
   });
 
   it('refuses a final symlink at open when O_NOFOLLOW is supported', async () => {
@@ -110,6 +128,74 @@ describe('readContainedText', () => {
       );
       return;
     }
-    await expect(readContainedText(link)).rejects.toThrow();
+    // The link itself was never realpath-validated: stat it directly so the
+    // ContainedFile carries real values, exercising the open-time O_NOFOLLOW
+    // refusal rather than the dev/ino mismatch check below it.
+    const linkStat = statSync(link);
+    const root = await resolveProjectRoot(dir);
+    if (!root) throw new Error('Expected a resolved root');
+    await expect(
+      readContainedText(
+        { realPath: link, dev: linkStat.dev, ino: linkStat.ino },
+        root,
+      ),
+    ).rejects.toThrow();
+  });
+
+  it('refuses a read when the validated file was replaced before open', async () => {
+    // containedFile validates `agent.md`, capturing its dev/ino. Before the
+    // read happens, the file at that same path is swapped for a different
+    // one (simulating a parent-directory replacement an O_NOFOLLOW-only
+    // check cannot see, since it only guards the final path component).
+    const file = join(dir, 'agent.md');
+    writeFileSync(file, 'original');
+    const root = await resolveProjectRoot(dir);
+    if (!root) throw new Error('Expected a resolved root');
+    const validated = await containedFile(file, root);
+    if (!validated) throw new Error('Expected validation to accept the file');
+
+    const swapped = join(dir, 'swapped.md');
+    writeFileSync(swapped, 'must not be read');
+    rmSync(file);
+    renameSync(swapped, file);
+
+    await expect(readContainedText(validated, root)).rejects.toThrow(
+      /changed after validation/,
+    );
+  });
+
+  it('accepts a read when the file is unchanged since validation', async () => {
+    const file = join(dir, 'agent.md');
+    writeFileSync(file, 'café');
+    const root = await resolveProjectRoot(dir);
+    if (!root) throw new Error('Expected a resolved root');
+    const validated = await containedFile(file, root);
+    if (!validated) throw new Error('Expected validation to accept the file');
+    await expect(readContainedText(validated, root)).resolves.toBe('café');
+  });
+
+  it('refuses a read when the recheck sees the path leave the root', async () => {
+    // containedFile's own realpath+isInside check and readContainedText's
+    // open happen as two separate syscalls. If a parent directory is
+    // swapped between an earlier validation and the read, the recheck
+    // immediately before the open must see the escape and refuse, rather
+    // than relying solely on the dev/ino comparison that follows it.
+    const file = join(dir, 'agent.md');
+    writeFileSync(file, 'café');
+    const stat = statSync(file);
+    const root = await resolveProjectRoot(dir);
+    if (!root) throw new Error('Expected a resolved root');
+    const deps: ContainmentDeps = {
+      platform: process.platform,
+      realpath: async () => join(tmpdir(), 'outside.md'),
+      stat: async () => ({ dev: stat.dev, ino: stat.ino }),
+    };
+    await expect(
+      readContainedText(
+        { realPath: file, dev: stat.dev, ino: stat.ino },
+        root,
+        deps,
+      ),
+    ).rejects.toThrow(/left the workspace root/);
   });
 });

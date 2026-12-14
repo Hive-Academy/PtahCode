@@ -29,13 +29,18 @@ import 'reflect-metadata';
 
 jest.mock('fs/promises', () => {
   const state = { readdir: jest.fn(), readFile: jest.fn() };
+  // A fixed, shared dev/ino so containedFile's pre-open stat always matches
+  // the fd-level stat readContainedText takes after open, in this fake FS
+  // with no real race to detect.
+  const identity = { dev: 1, ino: 1 };
   return {
     readdir: state.readdir,
     readFile: state.readFile,
     realpath: jest.fn(async (target: string) => target),
+    stat: jest.fn(async () => ({ ...identity })),
     constants: { O_RDONLY: 0, O_NOFOLLOW: 0 },
     open: jest.fn(async (filePath: string) => ({
-      stat: async () => ({ isFile: () => true }),
+      stat: async () => ({ ...identity, isFile: () => true }),
       readFile: async () => state.readFile(filePath, 'utf-8'),
       close: async () => undefined,
     })),

@@ -15,7 +15,9 @@ import type {
 import { TOKENS } from '@ptah-extension/vscode-core';
 import type { Logger, SentryService } from '@ptah-extension/vscode-core';
 import {
+  type ContainedFile,
   type ContainedRoot,
+  containedFile,
   readContainedText,
   realpathWithin,
   resolveProjectRoot,
@@ -503,7 +505,7 @@ export class CommandDiscoveryService {
           entry.name.endsWith('.md') &&
           (entry.isFile() || entry.isSymbolicLink())
         ) {
-          const real = await realpathWithin(
+          const real = await containedFile(
             path.join(realDir, entry.name),
             root,
           );
@@ -514,7 +516,7 @@ export class CommandDiscoveryService {
             );
             continue;
           }
-          const command = await this.parseCommandFile(filePath, real);
+          const command = await this.parseCommandFile(filePath, real, root);
           if (command) commands.push(command);
         }
       }
@@ -583,13 +585,14 @@ export class CommandDiscoveryService {
    */
   private async parseCommandFile(
     filePath: string,
-    realPath?: string,
+    realFile?: ContainedFile,
+    root?: ContainedRoot,
   ): Promise<CommandInfo | null> {
     try {
       const content =
-        realPath === undefined
+        realFile === undefined || root === undefined
           ? await fs.readFile(filePath, 'utf-8')
-          : await readContainedText(realPath);
+          : await readContainedText(realFile, root);
       this.reportedScanFailures.delete(filePath);
       const { data: frontmatter, content: template } = parseFrontmatterLenient(
         content,
@@ -617,7 +620,7 @@ export class CommandDiscoveryService {
         model: frontmatter['model'],
       };
     } catch (error) {
-      if (realPath !== undefined) {
+      if (realFile !== undefined) {
         this.reportScanFailure(filePath, error);
         return null;
       }
@@ -682,7 +685,7 @@ export class CommandDiscoveryService {
         if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
 
         const skillMdPath = path.join(skillsDir, entry.name, 'SKILL.md');
-        const real = await realpathWithin(
+        const real = await containedFile(
           path.join(realDir, entry.name, 'SKILL.md'),
           root,
         );
@@ -694,7 +697,7 @@ export class CommandDiscoveryService {
           continue;
         }
         try {
-          const content = await readContainedText(real);
+          const content = await readContainedText(real, root);
           this.reportedScanFailures.delete(skillMdPath);
           // Tolerant parse: an unquoted colon in `description:` is legal for
           // Claude Code's reader but a hard js-yaml error, and it used to drop

@@ -15,7 +15,9 @@ import type {
 import { TOKENS } from '@ptah-extension/vscode-core';
 import type { Logger } from '@ptah-extension/vscode-core';
 import {
+  type ContainedFile,
   type ContainedRoot,
+  containedFile,
   readContainedText,
   realpathWithin,
   resolveProjectRoot,
@@ -389,7 +391,7 @@ export class AgentDiscoveryService {
       const agents = await Promise.all(
         agentFiles.map(async (file) => {
           const filePath = path.join(dir, file);
-          const real = await realpathWithin(path.join(realDir, file), root);
+          const real = await containedFile(path.join(realDir, file), root);
           if (real === null) {
             this.reportScanFailure(
               filePath,
@@ -397,7 +399,7 @@ export class AgentDiscoveryService {
             );
             return null;
           }
-          return this.parseAgentFile(filePath, real);
+          return this.parseAgentFile(filePath, real, root);
         }),
       );
       return agents.filter((agent): agent is AgentInfo => agent !== null);
@@ -465,13 +467,14 @@ export class AgentDiscoveryService {
    */
   private async parseAgentFile(
     filePath: string,
-    realPath?: string,
+    realFile?: ContainedFile,
+    root?: ContainedRoot,
   ): Promise<AgentInfo | null> {
     try {
       const content =
-        realPath === undefined
+        realFile === undefined || root === undefined
           ? await fs.readFile(filePath, 'utf-8')
-          : await readContainedText(realPath);
+          : await readContainedText(realFile, root);
       this.reportedScanFailures.delete(filePath);
       const { data: frontmatter, content: prompt } = matter(content);
       if (!frontmatter['name'] || !frontmatter['description']) {
@@ -498,7 +501,7 @@ export class AgentDiscoveryService {
         prompt: prompt.trim(),
       };
     } catch (error) {
-      if (realPath !== undefined) {
+      if (realFile !== undefined) {
         this.reportScanFailure(filePath, error);
         return null;
       }
