@@ -274,6 +274,52 @@ describe('task close-out namespace', () => {
     expect(start).not.toHaveBeenCalled();
   });
 
+  it('returns a retryable failure without trying the caller branch when the live lookup fails', async () => {
+    const getPrStatus = jest.fn()
+      .mockResolvedValueOnce({ kind: 'unknown', lookupFailed: true })
+      .mockResolvedValueOnce({ kind: 'merged', number: 9, url: 'https://example.org/9' });
+    const { namespace, start } = setup('in_review', { getPrStatus });
+    start.mockReturnValue({ kind: 'run', record: run });
+
+    await expect(namespace.closeOut({ ...input, branch: 'evidence-branch' })).resolves.toEqual({
+      status: 'retryable-failure',
+      reason: 'Task close-out is temporarily unavailable.',
+    });
+    expect(start).not.toHaveBeenCalled();
+    expect(getPrStatus.mock.calls).toEqual([[input.workspaceRoot, 'task-branch']]);
+  });
+
+  it('returns a retryable failure when the caller lookup fails after an open live PR', async () => {
+    const getPrStatus = jest.fn()
+      .mockResolvedValueOnce({ kind: 'open' })
+      .mockResolvedValueOnce({ kind: 'unknown', lookupFailed: true });
+    const { namespace, start } = setup('in_review', { getPrStatus });
+
+    await expect(namespace.closeOut({ ...input, branch: 'evidence-branch' })).resolves.toEqual({
+      status: 'retryable-failure',
+      reason: 'Task close-out is temporarily unavailable.',
+    });
+    expect(start).not.toHaveBeenCalled();
+    expect(getPrStatus.mock.calls).toEqual([
+      [input.workspaceRoot, 'task-branch'],
+      [input.workspaceRoot, 'evidence-branch'],
+    ]);
+  });
+
+  it('checks both branches and refuses when both lookups return plain unknown', async () => {
+    const getPrStatus = jest.fn().mockResolvedValue({ kind: 'unknown' });
+    const { namespace, start } = setup('in_review', { getPrStatus });
+
+    await expect(namespace.closeOut({ ...input, branch: 'evidence-branch' })).resolves.toEqual({
+      status: 'refused', reason: 'A merged PR could not be confirmed.',
+    });
+    expect(start).not.toHaveBeenCalled();
+    expect(getPrStatus.mock.calls).toEqual([
+      [input.workspaceRoot, 'task-branch'],
+      [input.workspaceRoot, 'evidence-branch'],
+    ]);
+  });
+
   it('checks the live branch only once when both branches match after trimming', async () => {
     const getPrStatus = jest.fn().mockResolvedValue({ kind: 'open' });
     const { namespace } = setup('done', {

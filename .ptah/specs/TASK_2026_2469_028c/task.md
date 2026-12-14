@@ -1,11 +1,11 @@
 ---
 id: TASK_2026_2469_028c
-status: in_progress
+status: in_review
 type: BUGFIX
 title: Close out a merged task from caller PR evidence
 depends_on: []
 created: '2026-12-14T11:43:00.630Z'
-updated: '2026-12-14T11:44:22.885Z'
+updated: '2026-12-14T12:10:52.638Z'
 description: >-
   ptah_task_close_out refuses merged tasks; accept caller branch and prNumber
   evidence when the recorded session link cannot prove the merged PR.

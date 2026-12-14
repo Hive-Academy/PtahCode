@@ -65,7 +65,7 @@ export interface TaskCloseOutDeps {
   getPrStatus?: (
     root: string,
     branch: string,
-  ) => Promise<{ kind: string; number?: number; url?: string }>;
+  ) => Promise<{ kind: string; number?: number; url?: string; readonly lookupFailed?: boolean }>;
   allowRemoval?: () => boolean;
   logger?: { error(message: string, error: Error): void };
 }
@@ -184,6 +184,8 @@ export function buildTaskCloseOutNamespace(
         let confirmedPr: { branch: string; number: number; url: string } | undefined;
         for (const branch of branches) {
           const pr = await deps.getPrStatus?.(workspaceRoot, branch);
+          // Honor lookupFailed to match the automatic scan in task-pr-reconcile-scan.ts.
+          if (pr?.kind === 'unknown' && pr.lookupFailed === true) return failed;
           if (pr?.kind === 'merged' && pr.number && pr.url) {
             confirmedPr = { branch, number: pr.number, url: pr.url };
             break;
