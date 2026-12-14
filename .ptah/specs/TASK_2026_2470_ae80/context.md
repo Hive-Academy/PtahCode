@@ -66,8 +66,8 @@ so the successor could still start unrestricted.
 (`SessionRecord.config.sessionRole`). The config is immutable since `register()` and lives as long
 as the query, so it answers after both maps are cleared. The alternative that two reviews asked
 for — capture the role at admission in `session-handoff.service.ts` and thread it through the
-host port — is a cross-library contract change for the same guarantee, and it is recorded as a
-follow-up instead.
+host port — was deferred at this point as a cross-library contract change. Round 3 below
+implements it, after the CI review raised it again as a verified Major.
 
 Two tests that earlier attempts could not land are now in place. The cause of those failures was
 not the resume-state stubs: `captureLineage` throws `RpcUserError`, which the handoff reports as
@@ -76,6 +76,23 @@ when the source root does not match the launch root. Seeding `{ workspaceId: ROO
 workingDirectory: ROOT }` satisfies both conditions. The suite now covers the recovery-record
 fallback and the launch-config fallback, each isolated so that only its own source of the role can
 answer.
+
+## Round 3: the admission snapshot
+
+`PtahCode Review` on head `cf53492d15` reported the same point again as two verified Majors: the
+final admission check validates the predecessor query token, but passes no role to the host, and
+the host reads the role only after awaiting the renderer announcement. Query teardown removes the
+launch config that round 2 relies on, so the config fallback alone does not close the window.
+
+The snapshot now travels with the launch request:
+
+- `SessionHandoffService.admittedRole` reads `SessionRecord.config.sessionRole` directly after the
+  final `admissionWork` check, while the token it validated is still the registry token. An
+  unreadable registry yields no snapshot and leaves the host its own lookup.
+- `HandoffChatSessionStartInput.sessionRole` carries it across the host port, and
+  `ChildChatSessionHostAdapter` forwards it to the service.
+- `HandoffSessionStartParams.sessionRole` wins over `carriedRole`, which stays as the fallback for
+  callers that pass nothing, such as a handoff started outside the runtime.
 
 ## Review outcome
 

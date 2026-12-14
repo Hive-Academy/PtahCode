@@ -14,12 +14,12 @@ S-3 and S-8, plus the image-picker log leak. The findings below stay open on pur
 ## From the two independent reviews of this change
 
 Fixed in this task: the successor tab lost its Command Center origin (Major), the
-`carriedRole` identity race across the tab-to-session migration (Critical and Major), the stale
+`carriedRole` identity race across the tab-to-session migration (Critical and Major), the role
+snapshot at final admission threaded through the host port (Major, round 3), the stale
 recovery role on tab reuse (Minor), and three weak or vacuous spec assertions (Minor).
 
 | Severity | Where | Issue | Why it stays open |
 |---|---|---|---|
-| Major | `chat-session.service.ts`, handoff admission | Capture the role at final admission in `session-handoff.service.ts` and thread it through `IChildChatSessionHost.startHandoffSession`, instead of reading it in the service. Three reviews asked for this. The launch config of the query record now gives the same guarantee from inside the service, because it is immutable and outlives both role maps. | The port version is a cross-library contract change (port type, adapter, params, tests) for a guarantee the config read already provides. It belongs with S-7, which persists the role on the backend and removes the guessing entirely. |
 | Major | `chat-session.service.ts`, the handoff `logger.info` line | The pre-existing log fields `workspaceRoot` and `cwd` are absolute paths, which can carry an account name. | Pre-existing behavior that this task did not introduce, and the workspace root is in many other log lines. Removing it needs a decision about log usefulness across the service. |
 | Minor | `chat-session.service.ts`, attachment handling | Debug logging of a sent message still writes absolute attachment paths. | The same privacy class as the picker logs, outside the picker scope of this task. Keep the count and drop the path fields. |
 | Minor | `file-rpc.handlers.ts` | A basename can itself hold personal details, and `new Error(...)` gives the logger a fresh stack with local installation paths. | A product decision about what a bug-report log may contain. The alternative is to log a size and an extension only. |
