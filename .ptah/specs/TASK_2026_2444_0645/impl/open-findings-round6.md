@@ -239,3 +239,95 @@ Verification of round 7:
 - `npm run verify -- -t lint,typecheck -p cli-engine,usage-analytics`: 4 tasks, 4 succeeded.
   `npm run verify -- --related -p cli-engine,usage-analytics`: 2 tasks, 2 succeeded.
 - Gates: `check-home-paths --all`, `degradation-audit:lint` and `di-lint:lint` all exit 0.
+
+## Round 8 on head `b1824936d4`: three Major findings, all real, all fixed
+
+`PtahCode Review` posted three Major findings, all against
+`libs/backend/usage-analytics/src/lib/import-worker/usage-import-worker-client.ts`, all against the
+round-7 fix of the import worker. Two of them (`4910890742` and `4910890767`) describe the same
+defect from two sides. Each was verified by reading the code, and the worker protocol was read
+rather than assumed, before any edit.
+
+1. **A removal during startup left the starting worker with the roots of the previous owner**
+   (comments `4910890742` and `4910890767`). The round-7 guard in `spawn` covers only a change that
+   is already known when the init payload is built. A removal that arrives after `spawn` posted
+   `init` reached `invalidateRoots` and returned at `if (this.health !== 'running' || !child)`,
+   because the worker was still `starting`. The worker had already received the old Codex roots and
+   starts its own first pass before it reports `ready`, so that pass could commit rows and advance a
+   cursor under the removed profile. The `ready` handler then only started a lookup; it did not
+   revoke first, so the stale roots stayed installed for the whole lookup as well.
+   `usage-import-worker-runtime.ts` settles whether the revoke can be delivered that early: `handle`
+   dispatches `roots` to `setRoots` with no state gate, `init` applies its own roots synchronously
+   before it awaits `compose`, and the composition reads the roots through a holder callback. A
+   `roots` message that arrives while the worker composes is therefore applied, and the first pass
+   reads the revoked set. The fix revokes for any live child and keeps only the lookup of the
+   replacement on the `ready` handler, so one lookup still runs per change.
+
+2. **A respawn dropped the queued restoration of the Codex roots** (comment `4910890754`). In
+   `checkRoots`, `this.rootsOwnerChanged = false` ran before `sendRoots`, and `sendRoots` discards a
+   message whose child is no longer `this.process`. A lookup that belonged to a worker that had
+   exited therefore cleared the ownership flag without delivering anything, and the `finally` block
+   compared against that same exited child, so it dropped the queued re-check as well. The
+   replacement worker, started with no Codex root because the change was still unconfirmed, kept the
+   empty set until the next ten-minute check. The fix clears the flag only while the child is still
+   the live worker, requeues the check when it is not, hands a queued check to the live worker, and
+   lets the `ready` handler of the next worker consume a check that is still queued when no worker
+   is live.
+
+Two CodeRabbit Minor comments on the round-7 commits were judged after them. Both are real and both
+are fixed at the cause:
+
+3. **The roots epoch did not cover a legacy descriptor** (comment `4910425943`,
+   `usage-reconciliation.service.ts`). `validateRoot` returned true for a descriptor without a
+   `homePath` before it read the epoch. A legacy wire root is a plain string, normalized to the
+   ambient reference with no home, so a chunk collected under an obsolete snapshot committed. The
+   epoch needs no home to compare against, so it now runs first and the `homePath` exemption stays
+   only on the filesystem identity check. A Claude scan root and a descriptor without a
+   `canonicalRoot` still return early, unchanged.
+
+4. **A reopened account database outlived a run whose Thoth open failed** (comment `4910425921`,
+   `with-engine.ts`). `activateThoth` catches a failed `openAndMigrate`, sets
+   `refs.sqliteConnection = null` and still returns a truthy refs object, so `disposeThoth` closed
+   nothing. A Codex lane then opens the same container connection by itself, and the teardown ran
+   `closeAccountDatabase` only in the branch where no Thoth tier ran at all. The call now runs after
+   either branch; its `isOpen` guard makes a close after a successful Thoth close a no-op.
+
+Verification of round 8:
+
+- `usage-import-worker-client.spec.ts` gained two cases: a starting worker revoked at once, and a
+  queued check handed to the worker that replaced an exited one. Each fails against the code without
+  its own change, proven by patching the change out, running the spec and patching it back.
+- `usage-reconciliation.spec.ts` gained a legacy-root epoch case and `with-engine.spec.ts` a
+  reopened-connection case. Each fails against its unfixed code, proven the same way.
+- `npm run verify -- --related -p usage-analytics,cli-engine`: 2 tasks, 2 succeeded.
+
+### Cross-family review of the round-8 diff
+
+Codex and Claude both wrote code in this diff, Kimi and the Antigravity Claude and GPT pool are at
+their limit, and Grok is rate limited, so Antigravity `gemini-4-neon` reviewed it. Its verdict is
+`ship`: all four fixes close their window at the cause. It reported two Minor items inside the diff
+and two pre-existing ones outside it. The report is
+`impl/round8-review-antigravity.md`. Two were acted on:
+
+- **A real gap in the test of the respawn fix.** The first test emits `ready` on the replacement
+  before it releases the lookup of the exited worker, so the `ready` handler queues the check
+  through the in-flight path and the `finally` hands it to the live worker. Both guards of the fix
+  can be reverted and that test still passes. A companion case now settles the lookup of the exited
+  worker **before** the replacement reports `ready`. With the handoff to the live worker kept and
+  both guards reverted, only the companion case fails, which is the proof that it covers what the
+  first case cannot.
+- **The same defect class on one more teardown path.** The `SdkInitFailedError` path returns before
+  the `try/finally` of `withEngine` and disposes the adapter, the host runtime and the container,
+  but it did not close the account database. Resolving the provider tree can reach the Codex lane
+  factory, which opens it, so that path now closes it as well.
+
+One Minor item was judged and not changed: `rootsOwnerChanged` is cleared before `sendRoots`
+confirms that `post` succeeded. A failed post leaves the worker holding the **revoked** Codex roots,
+because `invalidateRoots` revoked before the lookup ran, so the worst case is an empty Codex set,
+which imports nothing under a removed owner. `sendRoots` also leaves `sentRootsKey` unchanged after
+a failed post, and the next check or the `ready` handler of the replacement restores the confirmed
+set. Safety holds; only liveness degrades, and it is bounded.
+
+The two pre-existing items outside the diff were not changed. The in-memory `discoveryKey` that
+`stop()` does not restore cannot affect the forked import worker, which exits after `stop()`, and
+nothing in this task restarts a reconciliation service in process.
