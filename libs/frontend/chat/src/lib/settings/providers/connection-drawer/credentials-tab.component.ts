@@ -250,7 +250,10 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
           @if (connection().keyUnreadable) {
             <!-- M-6: an optional key may be stored but could not be read; never imply that no key is involved. -->
             <div class="flex flex-wrap items-center gap-2" data-testid="credentials-local-key-unreadable">
-              <span [class]="unreadableMessageClass()">
+              <!-- Literal arms, not a computed: the ui-class-audit proves a ternary of
+                   string literals and counts any call as one dynamic use. -->
+              <span [class]="keyUnreadableInSubtitle() ? 'flex items-center'
+                : 'flex min-w-0 flex-1 items-center gap-1.5 rounded border border-base-300 bg-base-200 px-3 py-1.5 text-xs text-base-content'">
                 <lucide-angular [img]="AlertTriangleIcon" class="h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
                 @if (!keyUnreadableInSubtitle()) { {{ keyUnreadableText }} }
               </span>
@@ -294,7 +297,8 @@ function probeResultText(result: AuthVerifyDraftConnectionResult): string {
           <div class="flex flex-wrap items-center gap-2">
             @if (connection().keyUnreadable) {
               <!-- M-6: the host could not read the key, so whether one is stored is unknown: never "No key saved". -->
-              <span [class]="unreadableMessageClass()"
+              <span [class]="keyUnreadableInSubtitle() ? 'flex items-center'
+                  : 'flex min-w-0 flex-1 items-center gap-1.5 rounded border border-base-300 bg-base-200 px-3 py-1.5 text-xs text-base-content'"
                 aria-labelledby="credentials-key-label" data-testid="credentials-key-unreadable">
                 <lucide-angular [img]="AlertTriangleIcon" class="h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
                 @if (!keyUnreadableInSubtitle()) { {{ keyUnreadableText }} }
@@ -425,9 +429,6 @@ export class CredentialsTabComponent {
 
   protected readonly AlertTriangleIcon = AlertTriangle;
   protected readonly keyUnreadableText = KEY_UNREADABLE_TEXT;
-  protected readonly unreadableMessageClass = computed(() => this.keyUnreadableInSubtitle()
-    ? 'flex items-center'
-    : 'flex min-w-0 flex-1 items-center gap-1.5 rounded border border-base-300 bg-base-200 px-3 py-1.5 text-xs text-base-content');
   protected readonly CopyIcon = Copy;
   protected readonly EyeIcon = Eye;
   protected readonly EyeOffIcon = EyeOff;

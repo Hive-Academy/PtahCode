@@ -354,7 +354,12 @@ export class ConnectionDetailDrawerComponent {
       case 'oauth':
         return current?.accountLabel ? `Signed in as ${current.accountLabel}` : 'OAuth session';
       case 'local': return current?.keyUnreadable ? null : 'No key needed';
+      // A custom connection states a saved key here. Unlike `api-key`, its subtitle
+      // carries the gateway and the protocol, never the key, so without this row a
+      // short key (no masked hint, `maskKeyHint`) would go unstated. The hint still
+      // wins when the host reports one, and D1 states an unreadable key.
       case 'custom':
+        return current?.hasKey && !current.keyUnreadable ? 'Key saved on this machine' : null;
       case 'api-key': return null;
     }
   });

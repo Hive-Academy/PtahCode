@@ -612,13 +612,19 @@ describe('ConnectionDetailDrawerComponent', () => {
     expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe('Kimi Code CLI');
     render({ connection: SOVEREIGNEG });
     expect(byTestId('connection-auth-mode')?.textContent?.trim()).toBe('API key (custom endpoint)');
-    expect(byTestId('connection-credential-storage')).toBeNull();
+    // The custom subtitle carries the gateway, never the key, so this row states the
+    // saved key when the host reports no masked hint.
+    expect(byTestId('connection-credential-storage')?.textContent?.trim()).toBe('Key saved on this machine');
     expect(byTestId('connection-key-hint')).toBeNull();
     render({ connection: { ...SOVEREIGNEG, keyHint: maskedKey } });
     expect(byTestId('connection-key-hint')?.textContent?.trim()).toBe(maskedKey);
     expect(byTestId('connection-credential-storage')?.textContent?.trim()).toBe(maskedKey);
     render({ connection: connection({ id: 'keyless', name: 'keyless', custom: true, hasKey: false }) });
     expect(byTestId('connection-auth-mode')?.textContent?.trim()).toBe('Custom endpoint');
+    // An unreadable key belongs to the subtitle (D1), so this row stays silent.
+    render({ connection: { ...SOVEREIGNEG, keyUnreadable: true } });
+    expect(byTestId('connection-drawer-subtitle')?.textContent?.trim()).toBe('Custom gateway · Saved key unreadable');
+    expect(byTestId('connection-credential-storage')).toBeNull();
   });
 
   it('an OAuth connection without a fallback key (Codex) shows no key hint on Overview', () => {
