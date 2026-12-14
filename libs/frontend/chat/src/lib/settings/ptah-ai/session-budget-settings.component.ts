@@ -143,7 +143,7 @@ const BOOLEAN_LABELS: Readonly<Record<BooleanKey, string>> = {
 const BOOLEAN_HELP: Readonly<Record<BooleanKey, string>> = {
   enabled: 'Enable this limit for the current chat.',
   autoHandoffAtLimit:
-    'Requests a handoff once per session at the Handoff stage. It is sent at the next turn boundary, also while lanes and subagents run.',
+    'Requests one handoff per session at the Handoff stage. It arrives at the next turn, even while lanes run.',
 };
 
 const LABELS: Readonly<Record<BudgetKey, string>> = {

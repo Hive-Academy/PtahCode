@@ -59,7 +59,10 @@ describe('SessionBudgetActionsService', () => {
     const compacting = signal(false);
     // Default: the workspace has no `session-handoff` skill.
     const rpcCallMock = jest.fn().mockResolvedValue(commandsResult());
-    const withdrawMock = jest.fn().mockReturnValue(true);
+  const withdrawMock = jest.fn().mockImplementation((_queued, onWithdrawn: () => void) => {
+    onWithdrawn();
+    return true;
+  });
 
     TestBed.configureTestingModule({
       providers: [
@@ -194,7 +197,7 @@ describe('SessionBudgetActionsService', () => {
       expect(service.autoHandoffQueued()).toBe(true);
       await service.cancelAutoHandoff();
 
-      expect(withdrawMock).toHaveBeenCalledWith(queued);
+      expect(withdrawMock).toHaveBeenCalledWith(queued, expect.any(Function));
       expect(autoHandoff.entry(SESSION)?.state).toBe('cancelled');
       expect(service.wrapUpSent()).toBe(false);
     });
@@ -211,18 +214,22 @@ describe('SessionBudgetActionsService', () => {
       expect(autoHandoff.entry(SESSION)?.state).toBe('cancelled');
     });
 
-    it('reverts cancellation when a turn already claimed the follow-up', async () => {
+    it('preserves delivery when a turn claims the follow-up during Cancel', async () => {
       const { service, followUpStore, autoHandoff, withdrawMock } = setup();
       const queued = { clientMessageId: 'handoff-2', tabId: 'tab-abc', sessionId: SESSION };
       followUpStore.add({ ...queued, content: '/session-handoff', isCommand: true, phase: 'queued' });
       autoHandoff.claim(SESSION);
       autoHandoff.recordQueued(SESSION, queued);
-      withdrawMock.mockReturnValueOnce(false);
+      withdrawMock.mockImplementationOnce(() => {
+        autoHandoff.transition(SESSION, 'delivered');
+        return false;
+      });
 
       await service.cancelAutoHandoff();
 
-      expect(autoHandoff.entry(SESSION)?.state).toBe('pending');
-      expect(service.autoHandoffQueued()).toBe(true);
+      expect(autoHandoff.entry(SESSION)?.state).toBe('delivered');
+      expect(service.autoHandoffQueued()).toBe(false);
+      expect(service.wrapUpSent()).toBe(true);
     });
   });
 

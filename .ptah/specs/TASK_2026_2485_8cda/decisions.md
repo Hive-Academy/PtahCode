@@ -85,3 +85,38 @@ The user approved two new program phases: A2 (in-turn budget accounting and in-t
 notice, backend) and D (coordinator/child-session delegation and per-turn call ceilings).
 Research D5 ("in-turn notice out of scope") now moves to A2. Phase A scope is unchanged, so its
 PR stays small. Evidence and scope: program TASK_2026_2484_b68b/context.md "Added scope".
+
+## D8 — Visual check (visual-reviewer subagent, Electron, dark + light)
+
+PASS at 1200x738: before (9d7898d424) and after (3f13d3b049), both themes, with info tooltips.
+Screenshots under `visual/` (PNGs git-ignored; the JSON and scenario files there are not staged).
+Minor: the autoHandoffAtLimit help wraps to 3 lines with an orphan "run." -> shorten the string in
+the review fix round. The existing `settings-field-info.shot` fails at both commits (stale assertion
+and popover selector); not caused by this task, recorded for a follow-up. Base worktree
+`.claude-worktrees/visual-base-2485` kept until the user approves removal.
+
+## D9 — Code-logic review triage (Antigravity, REVISE)
+
+Checked against the code at 3f13d3b049:
+- F1 Serious, accepted: automatic delivery paths (follow-up-queue.service.ts:422, :467, :604,
+  :661) only settle; no user bubble or prompt boundary, because `submitQueuedFollowUp` writes
+  nothing to the tab (message-sender.service.ts:952-959).
+- F2 Serious, accepted: `restoreAfterStop` (:832) settles 'withdrawn'; the coordinator releases
+  the claim (coordinator :370) and can start a new turn on a session the user stopped. Fix: a
+  'stopped' outcome that cancels the automatic handoff for that session.
+- F3 Serious, accepted: `withdrawQueuedBudgetAdvisory` (:261-280) settles in `finally` when
+  `withdrawnDuringRequest` is set but resolves false, so Cancel does not record the cancel.
+- F4 Moderate, accepted (local fix): Cancel during phase 'sending' returns false (:253) and is lost.
+- F6 Minor, accepted (local): cancel state set before the claim release.
+- F5 Moderate (tab close/rebind/adoption) and F7 Minor (reload leaks the advisory into the
+  composer on Stop): recorded as named follow-ups; no lane-config or data loss.
+
+## D10 — Fix rounds closed; final review scope
+
+Revise round 1 (Codex) fixed F1, F3, F4, F6 and the help copy; the re-review found two Stop
+paths still re-firing (held advisory on Stop; late `cancelled` reply after `endStop`). Revise
+round 2 (Codex) fixed both with regression tests; the final scoped re-review (Antigravity,
+gemini-4-neon-high) is APPROVED (`code-logic-rereview-2.md`). The phase review covered the whole
+task diff and each fix round was re-reviewed by the same different-family reviewer, so no extra
+whole-diff lane was spawned (token economy, user-reported weekly usage pressure). F5 and F7 stay
+named follow-ups. Visual recheck after the copy change: PASS in dark and light (2-line hint).

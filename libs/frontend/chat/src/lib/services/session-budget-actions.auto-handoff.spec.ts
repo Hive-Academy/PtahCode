@@ -44,8 +44,12 @@ describe('SessionBudgetActionsService automatic hand-off', () => {
   };
 
   beforeEach(() => {
-    withdraw = jest.fn().mockImplementation((queued) =>
-      store.settle(queued.clientMessageId, 'withdrawn') !== null);
+    withdraw = jest.fn().mockImplementation((queued, onWithdrawn: () => void) => {
+      if (!store.get(queued.clientMessageId)) return false;
+      onWithdrawn();
+      store.settle(queued.clientMessageId, 'withdrawn');
+      return true;
+    });
     enqueue = jest.fn().mockReturnValue(ref);
     TestBed.configureTestingModule({ providers: [
       SessionBudgetActionsService, SessionAutoHandoffService, QueuedFollowUpStore,
@@ -106,8 +110,14 @@ describe('SessionBudgetActionsService automatic hand-off', () => {
   it('Cancel withdraws only the automatic item without restoring it', async () => {
     seed();
     const user = queue('user-1', COMMAND);
+    const onSettled = jest.fn(() => {
+      autoHandoff.release(SESSION);
+      expect(autoHandoff.claim(SESSION)).toBe(false);
+    });
+    store.onSettled(ref.clientMessageId, onSettled);
     await service.cancelAutoHandoff();
-    expect(withdraw).toHaveBeenCalledWith(ref);
+    expect(withdraw).toHaveBeenCalledWith(ref, expect.any(Function));
+    expect(onSettled).toHaveBeenCalledWith('withdrawn');
     expect(store.get(ref.clientMessageId)).toBeNull();
     expect(store.get(user.clientMessageId)?.content).toBe(COMMAND);
     expect(service.autoHandoffQueued()).toBe(false);
@@ -136,7 +146,14 @@ describe('SessionBudgetActionsService automatic hand-off', () => {
   it('keeps Cancel visible until the backend confirms the queued withdrawal', async () => {
     seed();
     let confirm!: (withdrawn: boolean) => void;
-    withdraw.mockReturnValueOnce(new Promise<boolean>((resolve) => { confirm = resolve; }));
+    withdraw.mockImplementationOnce((_queued, onWithdrawn: () => void) =>
+      new Promise<boolean>((resolve) => {
+        confirm = (withdrawn) => {
+          if (withdrawn) onWithdrawn();
+          resolve(withdrawn);
+        };
+      }),
+    );
 
     const cancellation = service.cancelAutoHandoff();
     expect(service.autoHandoffQueued()).toBe(true);

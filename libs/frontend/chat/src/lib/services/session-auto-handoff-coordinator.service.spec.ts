@@ -550,6 +550,20 @@ describe('SessionAutoHandoffCoordinatorService', () => {
     expect(send).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the session cancelled after Stop withdraws its advisory', async () => {
+    startAfterTurn([makeTab(TAB, { status: 'streaming' })]);
+    await run();
+    expect(handoff.entry(SESSION)?.state).toBe('pending');
+
+    send.mock.calls[0][0].onSettled('stopped');
+    expect(handoff.entry(SESSION)?.state).toBe('cancelled');
+    patch(TAB, { status: 'idle', sessionBudget: { ...BUDGET, revision: 13 } });
+    await run();
+
+    expect(handoff.entry(SESSION)?.state).toBe('cancelled');
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it('does not queue a hand-off based only on a live estimate', async () => {
     startAfterTurn([makeTab(TAB, {
       status: 'streaming',

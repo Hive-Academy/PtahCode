@@ -200,8 +200,40 @@ describe('FollowUpQueueService', () => {
       expect(settled).not.toHaveBeenCalled();
 
       service.handleStateEvent({ ...ref, state: 'delivered' });
+      service.handleStateEvent({ ...ref, state: 'delivered' });
       expect(settled.mock.calls).toEqual([['delivered']]);
+      expect(tab().messages).toEqual([expect.objectContaining({
+        id: ref.clientMessageId, role: 'user', rawContent: content,
+      })]);
+      expect(recordBoundary).toHaveBeenCalledTimes(1);
+      expect(recordBoundary).toHaveBeenCalledWith('tab-1', tab().messages[0]);
       expect(service.withdrawBudgetAdvisory(ref)).toBe(false);
+    });
+
+    it('uses the consumed prompt timestamp without recording its boundary twice', async () => {
+      const settled = jest.fn();
+      const ref = enqueueAutomatic(settled);
+      await jest.advanceTimersByTimeAsync(0);
+
+      service.handleConsumedPrompt(S1, ref.clientMessageId, 'delivered', 500);
+      service.handleStateEvent({ ...ref, state: 'delivered' });
+
+      expect(tab().messages).toEqual([expect.objectContaining({ id: ref.clientMessageId, timestamp: 500 })]);
+      expect(recordBoundary).not.toHaveBeenCalled();
+      expect(settled.mock.calls).toEqual([['delivered']]);
+    });
+
+    it('settles delivery without appending to a tab that switched sessions', async () => {
+      const settled = jest.fn();
+      const ref = enqueueAutomatic(settled);
+      await jest.advanceTimersByTimeAsync(0);
+      patchTab('tab-1', { claudeSessionId: S2 as TabState['claudeSessionId'] });
+
+      service.handleStateEvent({ ...ref, state: 'delivered' });
+
+      expect(settled.mock.calls).toEqual([['delivered']]);
+      expect(tab().messages).toEqual([]);
+      expect(recordBoundary).not.toHaveBeenCalled();
     });
 
     it('withdraws a queued automatic advisory without restoring it', async () => {
@@ -233,6 +265,103 @@ describe('FollowUpQueueService', () => {
       expect(settled.mock.calls).toEqual([['delivered']]);
     });
 
+    it.each(['refused', 'failed', 'rejected'])('confirms withdrawal from a push when the RPC is %s', async (result) => {
+      const settled = jest.fn();
+      const ref = enqueueAutomatic(settled);
+      await jest.advanceTimersByTimeAsync(0);
+      if (result === 'rejected') rpcCall.mockRejectedValueOnce(new Error('RPC failed'));
+      else rpcCall.mockResolvedValueOnce({ success: result === 'refused', data: { withdrawn: false } });
+      const onWithdrawn = jest.fn(() => expect(settled).not.toHaveBeenCalled());
+      const withdrawal = service.withdrawBudgetAdvisory(ref, onWithdrawn);
+      service.handleStateEvent({ ...ref, state: 'withdrawn' });
+
+      expect(await withdrawal).toBe(true);
+      expect(onWithdrawn).toHaveBeenCalledTimes(1);
+      expect(settled.mock.calls).toEqual([['withdrawn']]);
+    });
+
+    it.each([true, false])('waits for submission and returns the queued withdrawal result (%s)', async (withdrawn) => {
+      const reply = deferred<typeof queuedReply>();
+      submit.mockReturnValueOnce(reply.promise);
+      const settled = jest.fn();
+      const ref = enqueueAutomatic(settled);
+      await jest.advanceTimersByTimeAsync(0);
+
+      const withdrawal = service.withdrawBudgetAdvisory(ref);
+      expect(service.withdrawBudgetAdvisory(ref)).toBe(withdrawal);
+      expect(rpcCall).not.toHaveBeenCalled();
+      rpcCall.mockResolvedValueOnce({ success: true, data: { withdrawn } });
+      reply.resolve(queuedReply);
+
+      expect(await withdrawal).toBe(withdrawn);
+      expect(rpcCall).toHaveBeenCalledTimes(1);
+      expect(rpcCall).toHaveBeenCalledWith('chat:queued-withdraw', ref);
+      expect(settled.mock.calls).toEqual(withdrawn ? [['withdrawn']] : []);
+    });
+
+    it.each([
+      ['delivered', { success: true, data: { queueState: 'admitted' } }, false],
+      ['failed', { success: false, errorCode: 'AUTH_REQUIRED' }, true],
+    ] as const)('resolves a Cancel during submission when the advisory is %s', async (outcome, result, expected) => {
+      const reply = deferred<typeof result>();
+      submit.mockReturnValueOnce(reply.promise);
+      const settled = jest.fn();
+      const ref = enqueueAutomatic(settled);
+      await jest.advanceTimersByTimeAsync(0);
+      const onWithdrawn = jest.fn(() => expect(settled).not.toHaveBeenCalled());
+      const withdrawal = service.withdrawBudgetAdvisory(ref, onWithdrawn);
+      reply.resolve(result);
+
+      expect(await withdrawal).toBe(expected);
+      expect(rpcCall).not.toHaveBeenCalled();
+      expect(settled.mock.calls).toEqual([[outcome]]);
+      expect(onWithdrawn).toHaveBeenCalledTimes(expected ? 1 : 0);
+      if (outcome === 'delivered') {
+        expect(tab().messages[0]?.id).toBe(ref.clientMessageId);
+        expect(recordBoundary).toHaveBeenCalledTimes(1);
+      }
+    });
+
+    it('settles a held automatic advisory as stopped before its first timer tick', async () => {
+      const settled = jest.fn();
+      enqueueAutomatic(settled);
+
+      service.beginStop(S1);
+      expect(settled.mock.calls).toEqual([['stopped']]);
+      service.endStop(S1);
+      patchTab('tab-1', { status: 'idle' });
+      await jest.advanceTimersByTimeAsync(2_000);
+
+      expect(submit).not.toHaveBeenCalled();
+      expect(restore.pendingFor('tab-1')).toBeFalsy();
+    });
+
+    it('settles a late cancelled reply as stopped after Stop finishes', async () => {
+      const result = { success: true, data: { success: false, cancelled: true } };
+      const reply = deferred<typeof result>();
+      submit.mockReturnValueOnce(reply.promise);
+      const settled = jest.fn();
+      const ref = enqueueAutomatic(settled);
+      await jest.advanceTimersByTimeAsync(0);
+      const onWithdrawn = jest.fn(() => expect(settled).not.toHaveBeenCalled());
+      const withdrawal = service.withdrawBudgetAdvisory(ref, onWithdrawn);
+
+      service.beginStop(S1);
+      const withdrawn = service.endStop(S1);
+      service.restoreAfterStop('tab-1', withdrawn, []);
+      jest.runAllTicks();
+      patchTab('tab-1', { status: 'idle' });
+      reply.resolve(result);
+
+      expect(await withdrawal).toBe(true);
+      expect(onWithdrawn).toHaveBeenCalledTimes(1);
+      expect(settled.mock.calls).toEqual([['stopped']]);
+      await jest.advanceTimersByTimeAsync(2_000);
+      expect(submit).toHaveBeenCalledTimes(1);
+      expect(rpcCall).not.toHaveBeenCalled();
+      expect(restore.pendingFor('tab-1')).toBeFalsy();
+    });
+
     it.each([true, false])('discards an automatic advisory withdrawn by Stop (push: %s)', async (push) => {
       const settled = jest.fn();
       const ref = enqueueAutomatic(settled);
@@ -241,10 +370,13 @@ describe('FollowUpQueueService', () => {
       if (!user) throw new Error('Expected a queued composer message');
       await flush();
       service.beginStop(S1);
-      if (push) service.handleStateEvent({ ...ref, state: 'withdrawn' });
+      if (push) {
+        service.handleStateEvent({ ...ref, state: 'withdrawn' });
+        expect(settled.mock.calls).toEqual([['stopped']]);
+      }
       expect(service.endStop(S1)).toEqual([]);
       service.restoreAfterStop('tab-1', [{ ...ref, content }, { ...user, content: 'recover me' }], []);
-      expect(settled.mock.calls).toEqual([['withdrawn']]);
+      expect(settled.mock.calls).toEqual([['stopped']]);
       expect(restore.pendingFor('tab-1')).toBe('recover me');
     });
 
@@ -256,6 +388,8 @@ describe('FollowUpQueueService', () => {
       await jest.advanceTimersByTimeAsync(2_000);
       expect(rpcCall).toHaveBeenCalledWith('chat:queued-list', ref);
       expect(settled.mock.calls).toEqual([['delivered']]);
+      expect(tab().messages[0]?.id).toBe(ref.clientMessageId);
+      expect(recordBoundary).toHaveBeenCalledTimes(1);
     });
 
     it('settles a refused automatic advisory as failed without retrying the submission', async () => {

@@ -367,6 +367,8 @@ export class SessionAutoHandoffCoordinatorService {
             // A failed RPC can arrive after the query accepted the prompt.
             // Keep the explicit Retry action available without a second auto-send.
             this.autoHandoff.transition(sessionId, 'failed');
+          } else if (outcome === 'stopped') {
+            this.autoHandoff.cancel(sessionId);
           } else {
             this.autoHandoff.release(sessionId);
           }

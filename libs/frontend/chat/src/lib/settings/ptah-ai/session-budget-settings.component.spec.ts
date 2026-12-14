@@ -741,7 +741,7 @@ describe('SessionBudgetSettingsComponent', () => {
       expect(
         byTestId('settings-section-session-budget')?.textContent,
       ).toContain(
-        'Requests a handoff once per session at the Handoff stage. It is sent at the next turn boundary, also while lanes and subagents run.',
+      'Requests one handoff per session at the Handoff stage. It arrives at the next turn, even while lanes run.',
       );
       box.checked = false;
       box.dispatchEvent(new Event('change'));

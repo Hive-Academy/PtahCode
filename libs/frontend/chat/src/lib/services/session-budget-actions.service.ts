@@ -246,9 +246,10 @@ export class SessionBudgetActionsService {
     if (!sessionId || !this.autoHandoffQueued()) return;
     const queued = this.autoHandoff.entry(sessionId)?.queued;
     if (!queued) return;
-    const withdrawal = this.followUps.withdrawBudgetAdvisory(queued);
+    // Record confirmed cancellation before settlement can release the claim.
+    // If admission wins, keep the original claim for delivery and reconciliation.
+    const withdrawal = this.followUps.withdrawBudgetAdvisory(queued, () => this.autoHandoff.cancel(sessionId));
     if (!(typeof withdrawal === 'boolean' ? withdrawal : await withdrawal)) return;
-    this.autoHandoff.cancel(sessionId);
     this.setWrapUpSent(sessionId, false);
   }
 
