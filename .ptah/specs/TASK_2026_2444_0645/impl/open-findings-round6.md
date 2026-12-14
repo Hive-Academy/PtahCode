@@ -198,3 +198,44 @@ home, and the Codex home resolver, which points at the fixture home.
 - `npx jest --config libs/backend/cli-engine/jest.config.cjs --runInBand --coverage=false
   --runTestsByPath <both Codex lane specs>`: 15 passed.
 - `npm run verify -- -t lint,typecheck -p cli-engine`: 2 tasks, 2 succeeded.
+
+## Round 7 on head `124ad7f232`: two Major findings, both real, both fixed
+
+`PtahCode Review` ran four lenses on the round-6 fixes and reported two Major findings against those
+fixes. Both were verified by reading the code before any edit.
+
+1. **The lazy opener honored a state the connection publishes too early** (comment `4910495369`).
+   `SqliteConnectionService.openAndMigrate` assigns `this.database = db` before it awaits
+   `applyAll`, and `isOpen` reads only that handle, so the state turns true while the schema is
+   still incomplete. The opener checked `isOpen` before it awaited the open in flight, and the lane
+   factory and the reconciliation sources each held their own attempt, so a second caller could
+   query a half-migrated database and refuse a valid lane or report partial coverage. The attempt
+   is now shared per connection in a `WeakMap` of `cli-account-database.ts`, awaited before the
+   open state is honored, and forgotten once it settles, so a failed open is still retried. An open
+   connection with no attempt of this process still counts as ready: the host awaited its
+   migrations before it ran a command.
+
+2. **`invalidateRoots` left the old roots in place while it resolved their replacement** (comment
+   `4910495378`). The call only started a lookup. Until the new roots message arrived, the worker
+   kept the previous snapshot and epoch, so a pass could commit rows and advance a cursor under the
+   removed profile. The worker also starts its first pass before it reports `ready`, so an init
+   payload read before the removal was scanned as well. Three changes close it: `invalidateRoots`
+   revokes the Codex roots first with a forced send, which raises the worker's epoch at once;
+   `spawn` withholds the Codex roots while an ownership change is unconfirmed, so Codex discovery
+   stays paused from startup; and a `rootsGeneration` counter discards the result of a check the
+   removal superseded, because that lookup read the account store before the change committed.
+
+Verification of round 7:
+
+- `cli-account-database.spec.ts` gained two cases (wait for the migrations of an open in flight;
+  one open shared by the lane opener and the reconciliation opener). Both fail against the previous
+  order of the checks.
+- `usage-import-worker-client.spec.ts` gained three cases (revoke before the replacement lookup; a
+  superseded check discarded; a worker started without Codex roots) and one case was extended.
+  Each of the four fails against the code without the matching change.
+- Focused Jest: cli-engine Codex lane and account database specs 20 passed; usage-analytics worker
+  client, worker runtime and reconciliation 117 passed; Electron usage-import start and worker
+  composition 24 passed.
+- `npm run verify -- -t lint,typecheck -p cli-engine,usage-analytics`: 4 tasks, 4 succeeded.
+  `npm run verify -- --related -p cli-engine,usage-analytics`: 2 tasks, 2 succeeded.
+- Gates: `check-home-paths --all`, `degradation-audit:lint` and `di-lint:lint` all exit 0.
