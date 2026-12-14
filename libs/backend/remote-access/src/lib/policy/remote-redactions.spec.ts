@@ -52,6 +52,30 @@ describe('auth:getAuthStatus', () => {
     expect(redactAuthStatus(status)).toStrictEqual(status);
   });
 
+  const provider = {
+    id: 'anthropic', name: 'Anthropic', description: '', helpUrl: '', keyPrefix: '',
+    keyPlaceholder: '', maskedKeyDisplay: '••••••••••••',
+  };
+
+  it('A3-1: forwards an already-masked provider display hint unchanged', () => {
+    const input = { ...status, availableProviders: [provider] } satisfies AuthGetAuthStatusResponse;
+    expect(redactAuthStatus(input)).toStrictEqual(input);
+  });
+
+  it.each(['sk-ant-' + 'a1B2'.repeat(10), 'ptr1.device-token', 'https://user:pass@host/x'])(
+    'A3-1: replaces a provider display hint that is not actually masked (%s)',
+    (maskedKeyDisplay) => {
+      const input = {
+        ...status,
+        availableProviders: [{ ...provider, maskedKeyDisplay }],
+      } satisfies AuthGetAuthStatusResponse;
+      expect(redactAuthStatus(input)).toStrictEqual({
+        ...status,
+        availableProviders: [{ ...provider, maskedKeyDisplay: '(hidden)' }],
+      });
+    },
+  );
+
   it.each([
     null, {}, { ...status, hasApiKey: 1 }, { ...status, nativeApiKeyStatus: [] },
     { ...status, nativeApiKeyStatus: { 'codex-api': { status: 'other' } } },

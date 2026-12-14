@@ -19,6 +19,20 @@ function project<T>(schema: z.ZodType<T>, data: unknown): T {
   return result.data;
 }
 
+const hidden = '(hidden)';
+
+// A3-1: maskedKeyDisplay is meant to show an already-masked hint (bullets, a
+// fixed "(connected)" label, ...), never the key itself. Every current
+// producer is a static per-provider string, but nothing enforces that, so
+// scrub it the same way redactUrl double-checks a classified value: a
+// MASKED_HINT_PATTERN finding is the expected shape and stays; any other
+// secret-shaped finding (an unmasked key, a device token, URL userinfo)
+// replaces the value instead of forwarding it.
+function redactMaskedKeyDisplay(value: string): string {
+  const risky = findSecretShapes(value).some((finding) => finding.rule !== 'MASKED_HINT_PATTERN');
+  return risky ? hidden : value;
+}
+
 const nativeStatus = plain.pipe(z.object({
   status: z.enum(['saved', 'missing', 'unreadable', 'disabled']),
   keyHint: z.string().optional(),
@@ -38,7 +52,7 @@ const authStatus = plain.pipe(z.object({
     helpUrl: z.string(),
     keyPrefix: z.string(),
     keyPlaceholder: z.string(),
-    maskedKeyDisplay: z.string(),
+    maskedKeyDisplay: z.string().transform(redactMaskedKeyDisplay),
     hasDynamicModels: z.boolean().optional(),
     authType: z.enum(['apiKey', 'oauth', 'none']).optional(),
     isLocal: z.boolean().optional(),
@@ -93,7 +107,6 @@ export function redactApiKeyStatus(data: unknown): unknown {
   return result satisfies AuthGetApiKeyStatusResult;
 }
 
-const hidden = '(hidden)';
 const protocols = new Set(['http:', 'https:', 'ssh:', 'git:', 'file:']);
 export const SCP_REMOTE_PATTERN =
   /^(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9.-]+:(?!:|\/\/)[^\s?#]*$/;
