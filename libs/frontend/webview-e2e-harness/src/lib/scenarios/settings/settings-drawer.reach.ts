@@ -9,6 +9,7 @@ import {
 } from './settings.fixtures';
 import { installPostMessageBridge } from '../../postmessage-bridge';
 import { installCspStub } from '../../csp-stub';
+import { openCardDetails } from '../../open-card-details';
 
 /**
  * Some capabilities are gated behind data this suite's SHARED session
@@ -110,15 +111,11 @@ export async function setupThroughDrawer(page: Page, providerName: string): Prom
   await expect(page.locator('[data-testid="connection-detail-drawer"]')).toHaveCount(0);
 }
 
-/**
- * Opens a connection's drawer the way a user does since Batch 24: a click on the card itself. The
- * card face is a full-surface details trigger; the click lands at its top-left corner, clear of the
- * card's inline action and scope control.
- */
+/** Opens a connection's drawer by clicking the card's details trigger. */
 export async function openCardDrawer(page: Page, providerName: string): Promise<void> {
   const trigger = card(page, providerName).locator('[data-testid="provider-card-details-trigger"]');
   await expect(trigger).toBeVisible();
-  await trigger.click({ position: { x: 12, y: 12 } });
+  await openCardDetails(trigger);
   await expect(page.locator('[data-testid="connection-detail-drawer"]')).toBeVisible();
 }
 

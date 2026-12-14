@@ -15,6 +15,7 @@ import type { Page } from '@playwright/test';
 import { expandMatrixDetail } from './settings-matrix-detail';
 
 import { test, expect } from '../../test-fixtures';
+import { openCardDetails } from '../../open-card-details';
 import {
   bootSettings,
   gotoSettingsTab,
@@ -1202,10 +1203,11 @@ for (const host of ['vscode', 'electron'] as const) {
       await openSettingsAt(page, fixtureServer.url, host, theme, 'Providers');
       const drawer = page.locator('[data-testid="connection-detail-drawer"]');
       for (const entry of DRAWERS.slice(0, 4)) {
-        // Batch 24: the card itself opens the drawer (a click on its details trigger, clear of the inline action).
-        await card(page, entry.card)
-          .locator('[data-testid="provider-card-details-trigger"]')
-          .click({ position: { x: 12, y: 12 } });
+      await openCardDetails(
+        card(page, entry.card).locator(
+          '[data-testid="provider-card-details-trigger"]',
+        ),
+      );
         await expect(drawer).toBeVisible();
         if (entry.tab)
           await page.getByRole('tab', { name: entry.tab, exact: true }).click();
@@ -1231,10 +1233,11 @@ for (const host of ['vscode', 'electron'] as const) {
         .focus();
       const drawer = page.locator('[data-testid="connection-detail-drawer"]');
       for (const entry of DRAWERS.slice(4)) {
-        // Batch 24: the card itself opens the drawer (a click on its details trigger, clear of the inline action).
-        await card(page, entry.card)
-          .locator('[data-testid="provider-card-details-trigger"]')
-          .click({ position: { x: 12, y: 12 } });
+      await openCardDetails(
+        card(page, entry.card).locator(
+          '[data-testid="provider-card-details-trigger"]',
+        ),
+      );
         await expect(drawer).toBeVisible();
         if (entry.tab)
           await page.getByRole('tab', { name: entry.tab, exact: true }).click();

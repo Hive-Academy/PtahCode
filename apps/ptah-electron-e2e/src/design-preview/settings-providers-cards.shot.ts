@@ -167,10 +167,12 @@ test('capture Settings provider connection cards and details', async ({
           0,
           entries.findIndex((entry) => entry.id === 'anthropic'),
         );
+        // Mirrors openCardDetails in the harness. The harness barrel pulls in
+        // import.meta, which this CommonJS Playwright config cannot load.
         await cards
           .nth(index)
           .getByTestId('provider-card-details-trigger')
-          .click();
+          .click({ position: { x: 8, y: 8 } });
         await page.getByTestId('connection-detail-drawer').waitFor();
         const tabs = page.getByTestId('connection-drawer-tabs');
         const credentials = tabs.getByRole('tab', { name: 'Credentials' });
