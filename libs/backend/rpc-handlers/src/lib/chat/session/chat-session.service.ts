@@ -1937,10 +1937,12 @@ export class ChatSessionService {
         });
 
         if (files.length > 0) {
+          // No `files` payload here: a remote turn's entries are the host's
+          // absolute upload paths, salted device directory included
+          // (`rewriteRemoteAttachments`), which must not land in a log file.
           this.logger.debug(`RPC: ${logLabel} received files`, {
             tabId,
             fileCount: files.length,
-            files,
           });
         }
         const mcpServersOverride = await this.buildMcpServersOverride(
@@ -2417,11 +2419,13 @@ export class ChatSessionService {
 
       const files = params.files ?? [];
       if (files.length > 0) {
+        // No `files` payload here: a remote turn's entries are the host's
+        // absolute upload paths, salted device directory included
+        // (`rewriteRemoteAttachments`), which must not land in a log file.
         this.logger.debug('RPC: chat:continue received files', {
           sessionId,
           tabId,
           fileCount: files.length,
-          files,
         });
       }
       const handoffBlocker = readHandoffBlocker?.();
