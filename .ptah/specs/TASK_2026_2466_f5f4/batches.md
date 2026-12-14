@@ -1,6 +1,6 @@
 # Batches - TASK_2026_2466_f5f4
 
-Total tasks: 51 (plus conditional Batch 25) | Batches: 25 (Batch 25 conditional) | Complete: 11/25
+Total tasks: 51 (plus conditional Batch 25) | Batches: 25 (Batch 25 conditional) | Complete: 16/25
 
 `W` = `/home/dev/projects/PtahCode/.claude-worktrees/feat-remote-access-p2-capabilities-939c5ef6d097`.
 Every path below is `W/...`; the orchestrator expands `W` to the absolute path in each prompt.
@@ -610,8 +610,21 @@ item (credential-bearing custom-provider `baseUrl` exposed unredacted) was found
 reading while fixing the Major finding and fixed alongside it (P2-D48). The parent coordinator
 also reviewed the same CI failures directly and rejected the task-specs fix's allowlist
 approach, requiring the fixture to reference the real doc-file constant instead (P2-D46
-revised). Cherry-picked onto `feat/remote-access-p2-phase-a`; re-pushing and re-watching CI.
-## Batch 12: Capability snapshot on `auth:ok` (component 9, backend) — PENDING
+revised). Cherry-picked onto `feat/remote-access-p2-phase-a`; re-pushed.
+
+**Second CI push**: the `checks` job's `degradation-audit` ratchet step ran for the first time
+(blocked on the first push by the then-failing home-paths check in the same job) and found 5
+pre-existing false positives; fixed and independently verified (`decisions.md` P2-D52). All
+jobs green, including `checks` and the downstream `main` gate.
+
+**PR A merged** into `feat/remote-browser-access` at `d192eacbae`. A late `PtahCode Review` run
+posted 6 more comments after the push; triaged and confirmed stale reposts of already-fixed
+content, no new defect, no follow-up needed (`decisions.md` P2-D53).
+
+**Phase B branch** `feat/remote-access-p2-phase-b` created from the updated
+`feat/remote-browser-access`; Batch 4's commit (already complete, held back from PR A)
+cherry-picked onto it and re-verified (`decisions.md` P2-D54). Continuing with Batches 12-16.
+## Batch 12: Capability snapshot on `auth:ok` (component 9, backend) — COMPLETE
 
 - Shape: contract | Projects: `@ptah-extension/shared`, `@ptah-extension/remote-access`
 - Write set: MODIFY `W/libs/shared/src/lib/types/rpc/rpc-remote-access.types.ts`; CREATE
@@ -626,10 +639,23 @@ revised). Cherry-picked onto `feat/remote-access-p2-phase-a`; re-pushing and re-
 - Acceptance: each non-reachable method appears once with the right reason. The snapshot is
   frozen and built once per process. `auth:ok` carries `capabilities`, and frame `v` stays 1.
 
-### Task 12.1: Add the shared type and the snapshot builder with its spec — PENDING
-### Task 12.2: Add the frame field and the ws-host change with its spec — PENDING
+### Task 12.1: Add the shared type and the snapshot builder with its spec — IMPLEMENTED
+### Task 12.2: Add the frame field and the ws-host change with its spec — IMPLEMENTED
 
-## Batch 13: Bridge snapshot validation — PENDING
+Implemented on a codex lane (agent `2a8d0bb0`), commit `3d76fb4621` on
+`feat/remote-access-p2-phase-b`. `remote-capability-snapshot.ts` builds the frozen snapshot
+once at module load from `REMOTE_METHOD_POLICIES`, reusing `REMOTE_PERMISSION_CEILING` rather
+than a duplicated literal; `host-only`/`desktop-admin` map to their own reason, `remote-fallback`
+with `via: 'browser'` maps to `browser-fallback` + `fallback`, `shared` and `via: 'redacted'` are
+excluded. `AuthOkFrame.capabilities` carries it; `ws-host.ts` sets it in the `auth:ok` object
+without touching the frame's own `v: 1`. Independently re-verified by this session (not just the
+lane's self-report): read the full diff and both new files, confirmed against all 6 acceptance
+criteria, then re-ran `npx jest --runTestsByPath remote-capability-snapshot.spec.ts
+ws-host.spec.ts` (17/17 passing) and `npm run verify -- --related -p
+@ptah-extension/shared,@ptah-extension/remote-access` then `-t lint,typecheck` on the same
+projects — both exit 0.
+
+## Batch 13: Bridge snapshot validation — COMPLETE
 
 - Shape: logic | Projects: `ptah-electron`
 - Write set: MODIFY `W/apps/ptah-electron/src/assets/remote-access/bridge.js`, `W/apps/ptah-electron/src/remote-access/browser/bridge.spec.ts`
@@ -642,9 +668,21 @@ revised). Cherry-picked onto `feat/remote-access-p2-phase-a`; re-pushing and re-
 - Acceptance: a valid snapshot is copied to `window.ptahConfig.remoteCapabilities`. A missing or
   invalid snapshot produces `{ incomplete: true, permissionCeiling: 'auto-edit', alwaysAllow: false }`.
 
-### Task 13.1: Add bridge validation and spec cases (valid, invalid, missing) — PENDING
+### Task 13.1: Add bridge validation and spec cases (valid, invalid, missing) — IMPLEMENTED
 
-## Batch 14: Renderer capability service and folder fallback — PENDING
+Implemented on a codex lane, commit `b42917c381` on `feat/remote-access-p2-phase-b`.
+`validateCapabilities()` in `bridge.js` checks object shape, `v===1`, `permissionCeiling`,
+`alwaysAllow===false`, and that every `unavailable` entry has a string `method`; any failure
+(including a missing field) falls back to `{ incomplete: true, permissionCeiling: 'auto-edit',
+alwaysAllow: false }`, never an empty `unavailable` list. `buildConfig` gained a second
+`capabilities` parameter; `onAuthOk` passes `frame.capabilities` through. Independently
+re-verified: read the full diff (both files), confirmed all 5 acceptance criteria against 14 new
+test cases (1 valid round-trip, 1 minimal-shape-only-needs-`method`, 12 fallback cases covering
+every rejection reason), then re-ran `npx jest --runTestsByPath bridge.spec.ts` (56/56) and
+`npm run verify -- --related -p ptah-electron` then `-t lint,typecheck -p ptah-electron` — both
+exit 0.
+
+## Batch 14: Renderer capability service and folder fallback — COMPLETE
 
 - Shape: contract | Projects: `@ptah-extension/core`
 - Write set: MODIFY `W/libs/frontend/core/src/lib/services/vscode.service.ts` (+ spec),
@@ -659,10 +697,25 @@ revised). Cherry-picked onto `feat/remote-access-p2-phase-a`; re-pushing and re-
 - Acceptance: on desktop, `isAvailableRemotely` is always true. On remote, the add-folder path
   uses `workspace:listRecent` and `workspace:switch` and never calls `workspace:addFolder`.
 
-### Task 14.1: `remoteCapabilities` and `isAvailableRemotely` with spec — PENDING
-### Task 14.2: Known-workspaces fallback in electron-layout with spec — PENDING
+### Task 14.1: `remoteCapabilities` and `isAvailableRemotely` with spec — IMPLEMENTED
+### Task 14.2: Known-workspaces fallback in electron-layout with spec — IMPLEMENTED
 
-## Batch 15: chat-ui consumers (yolo row, Always allow) — PENDING
+Implemented on a codex lane, commit `b0c182cb11` on `feat/remote-access-p2-phase-b`, per a
+design this session decided (not left to the lane): `isAvailableRemotely(method)` is always
+`true` on desktop; on remote with a valid snapshot, `false` iff `method` is in `unavailable`
+(any reason); on remote with a missing/`incomplete` snapshot, `false` only for the 5 literal
+browser-fallback method names (`file:save-dialog`, `workspace:addFolder`, `file:pick`,
+`file:pick-images`, `artifacts:openLink`). `addFolder()` checks this before ever calling
+`workspace:addFolder`; when unavailable, `addFolderFromRecent()` calls `workspace:listRecent`,
+picks the first recent entry not already open, pushes it and calls the existing
+`switchWorkspace(index)` (which already triggers `workspace:switch` internally) — desktop
+behavior is untouched. Independently re-verified: read the full diff (both service files),
+confirmed against all 6 acceptance criteria, then re-ran `npx jest --runTestsByPath
+vscode.service.spec.ts electron-layout.service.spec.ts` (182/182) and `npm run verify --
+--related -p @ptah-extension/core` then `-t lint,typecheck -p @ptah-extension/core` — both
+exit 0.
+
+## Batch 15: chat-ui consumers (yolo row, Always allow) — COMPLETE
 
 - Shape: logic | Projects: `@ptah-extension/chat-ui`
 - Write set: MODIFY `W/libs/frontend/chat-ui/src/lib/molecules/chat-input/autopilot-popover.component.ts`,
@@ -678,10 +731,23 @@ revised). Cherry-picked onto `feat/remote-access-p2-phase-a`; re-pushing and re-
 - Acceptance: on remote, the yolo row is disabled with "Not available from a remote browser" and
   "Always allow" is hidden. Desktop behavior is unchanged (spec cases cover both).
 
-### Task 15.1: Popover — PENDING
-### Task 15.2: Permission card and compact callout — PENDING
+### Task 15.1: Popover — IMPLEMENTED
+### Task 15.2: Permission card and compact callout — IMPLEMENTED
 
-## Batch 16: chat and command-center consumers — PENDING
+Implemented on a codex lane, commit `20db84397d` on `feat/remote-access-p2-phase-b`, per a
+design this session decided: `autopilot-popover.component.ts` disables the `yolo` row with
+`[disabled]="level.id === 'yolo' && isRemoteClient()"` and renders "Not available from a remote
+browser" right after the level list (unconditional on `selectedLevel`, since the row is always
+disabled when remote). `permission-request-card.component.ts` gates the Always-allow button on a
+new `alwaysAllowAvailable` computed (`!vscode.isRemoteClient`); `compact-session-callout.component.ts`
+adds the same condition directly to its `actions` array builder. Independently re-verified: read
+the full diff (all 3 components), confirmed against all 3 acceptance criteria, then re-ran `npx
+jest --runTestsByPath` on all 3 specs (24/24) and `npm run verify -- --related -p
+@ptah-extension/chat-ui` then `-t lint,typecheck -p @ptah-extension/chat-ui` — both exit 0.
+`typecheck-templates -p ptah-extension-webview` and the Electron visual check of the popover
+(both themes) are coordinator steps, run once after Batch 16 also lands (same renderer surface).
+
+## Batch 16: chat and command-center consumers — COMPLETE
 
 - Shape: logic | Projects: `@ptah-extension/chat`, `@ptah-extension/command-center`
 - Write set: MODIFY `W/libs/frontend/chat/src/lib/services/chat-attention-source.service.ts`,
@@ -696,8 +762,92 @@ revised). Cherry-picked onto `feat/remote-access-p2-phase-a`; re-pushing and re-
 - Acceptance: "Always allow" is omitted for remote. Remote links open with
   `window.open(url,'_blank','noopener,noreferrer')`. The report lists the A7 and A8 results.
 
-### Task 16.1: Assumptions A7 (`file:save-dialog` callers) and A8 (voice recorder). Report the results only — PENDING
-### Task 16.2: Attention source, display window, command rail, with specs — PENDING
+### Task 16.1: Assumptions A7 (`file:save-dialog` callers) and A8 (voice recorder). Report the results only — DONE
+
+- **A7**: no `file:save-dialog` caller exists in `libs/frontend` yet (`grep -rn "'file:save-dialog'"
+  libs/frontend` finds only the `BROWSER_FALLBACK_METHODS` literal in `vscode.service.ts` and its
+  own spec, neither a real caller) — the browser-download save/export fallback has no current
+  call site to change; nothing to do in this batch.
+- **A8**: voice recording already uses the browser's own `getUserMedia` directly in the renderer
+  (`command-voice-loop.ts`, `pcm-capture.ts`, `voice-input.service.ts`, plus their specs), not a
+  host capture RPC — no change needed for remote voice capture.
+
+### Task 16.2: Attention source, display window, command rail, with specs — IMPLEMENTED
+
+Implemented on a codex lane, commit `bb0aa122e3` on `feat/remote-access-p2-phase-b`.
+`chat-attention-source.service.ts` adds `&& !this.vscode.isRemoteClient` to the existing
+always-allow condition (reusing its already-injected `VSCodeService`). `display-window.component.ts`
+and `command-rail-display.component.ts`'s `openExternal` each call `window.open(url, '_blank',
+'noopener,noreferrer')` instead of the `artifacts:openLink` RPC when
+`isRemoteClient && !isAvailableRemotely('artifacts:openLink')`, otherwise unchanged; the command
+rail reused its existing `VSCodeService` injection rather than adding a second one. Independently
+re-verified: read the full diff (all 3 files), confirmed against both acceptance criteria, then
+re-ran `npx jest --runTestsByPath` across all 3 specs (70/70: 51 in `@ptah-extension/chat`, 19 in
+`@ptah-extension/command-center`) and `npm run verify -- --related -p
+@ptah-extension/chat,@ptah-extension/command-center` then `-t lint,typecheck` on the same
+projects — both exit 0.
+
+## Phase B review round (visual, code-logic, code-style) — COMPLETE
+
+Phase B (Batch 4 + Batches 12-16) is now fully implemented on this branch. Three independent
+reviews ran against the combined diff before PR B assembly:
+
+- **Visual check** (Electron, desktop): APPROVED, 9/10, 0 defects. Screenshotted the Batch 4
+  badge glyph and the Batch 15/16 autopilot popover in both themes; explicitly could not
+  simulate a remote client (no e2e flag exists to fake `isRemoteClient`), so the 3 new
+  remote-only branches (disabled yolo, hidden Always allow, `window.open` fallback) are verified
+  by their existing rendered-DOM component tests instead of a screenshot — disclosed, not
+  skipped. Full report: `phase-b-visual-review.md`.
+- **Code-logic review**: REVISE (2 serious, 1 moderate, 3 failure modes) — `phase-b-code-logic-review.md`.
+- **Code-style review**: REVISE (3 serious, 2 minor) — `phase-b-code-style-review.md`.
+
+Both REVISE reviews converged on the same root defect from different angles: the 5-method
+browser-fallback list (`file:save-dialog`, `workspace:addFolder`, `file:pick`,
+`file:pick-images`, `artifacts:openLink`) was hand-duplicated across the backend registry, the
+frontend fallback set, and 2 test files, with nothing to catch drift — the style review called
+this a maintainability smell, the logic review called it a fail-open risk if a 6th method is
+added without updating every copy. Fixed in one round (see `decisions.md` P2-D55 through D58,
+no new `codex` lane spawned — done directly, since every defect already had exact file/line
+evidence from the reviews):
+
+- **P2-D55**: `BROWSER_FALLBACK_METHOD_NAMES` now lives once in `@ptah-extension/shared`
+  (`rpc-remote-access.types.ts`); `vscode.service.ts` and its spec import it instead of
+  re-listing it, and `remote-capability-registry.spec.ts`'s existing test now also asserts the
+  registry's actual `browser()` entries equal the shared constant. Did NOT narrow
+  `isAvailableRemotely`'s parameter type (the logic review's other suggested fix): its own
+  valid-snapshot tests legitimately call it with host-only/desktop-admin method names, so that
+  would have broken real behavior.
+- **P2-D56**: added `VSCodeService.openExternalLinkFallback(url)` (checks availability, applies
+  an `http(s)` allowlist as a local backstop, performs the `window.open` call, returns whether it
+  handled the open); `display-window.component.ts` and `command-rail-display.component.ts` both
+  call it instead of repeating the guard-and-fallback block.
+- **P2-D57**: `compact-session-callout.component.ts` and `chat-attention-source.service.ts` now
+  expose a named `alwaysAllowAvailable` computed/getter instead of an inline
+  `!this.vscode.isRemoteClient`, matching `permission-request-card.component.ts`'s existing
+  pattern. `autopilot-popover.component.ts`'s `isRemoteClient` computed was left as-is: it gates a
+  different rule (disabling the "yolo" level), not "Always allow" visibility.
+- **P2-D58**: `bridge.js`'s `validateCapabilities` now deep-freezes the `unavailable` array and
+  its entries (and the returned object), matching the backend's own deep-frozen snapshot, closing
+  the "a later in-page script could mutate `unavailable` to unblock a method" gap.
+
+Re-verified after all four fixes: `npm run verify -- --related -p
+@ptah-extension/shared,@ptah-extension/remote-access,@ptah-extension/core,@ptah-extension/chat,@ptah-extension/command-center,@ptah-extension/chat-ui,ptah-electron`
+(18 tasks succeeded), `-t lint,typecheck` on the same 7 projects (14 tasks succeeded),
+`degradation-audit` (0 unsuppressed sites), `check-home-paths.mjs --all` (0 hits).
+
+**Parent-directed strengthening** (see `decisions.md` P2-D59 through P2-D62): the parent
+reviewed P2-D55/D57 and asked for 2 of the 4 fixes to go further. `REMOTE_METHOD_POLICIES`'s
+browser-fallback rows are now compiler-derived from a `Record<BrowserFallbackMethodName,
+RemoteMethodPolicy>` keyed by the shared type (P2-D59), `isAvailableRemotely` fails closed for
+every method (not just the curated five) when the snapshot is degraded (P2-D60), the http(s)
+URL check is a named, reused `isSafeExternalUrl` helper in `@ptah-extension/shared` that the
+host's own `ArtifactOpenLinkMessageSchema` now also uses (P2-D61), and `VSCodeService.alwaysAllowAvailable`
+is the single definition of the "Always allow" rule, consumed by all 3 of its call sites
+(P2-D62). Fixing P2-D60 surfaced 2 frontend spec mocks missing the new getter; both updated.
+Re-verified again: `--related` on the same 7 projects (18 tasks succeeded), `-t lint,typecheck`
+on the same 7 (14 tasks succeeded), `degradation-audit` (0 unsuppressed sites, after adding one
+`optional-capability` suppression comment to the new helper's fail-closed catch),
+`check-home-paths.mjs --all` (0 hits).
 
 ## Batch 17: Upload store, quota, claim and retention state machine (component 11) — PENDING
 

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { MESSAGE_TYPES } from '../messages/message-constants';
+import type { RpcMethodName } from '../rpc.types';
 
 export const REMOTE_ACCESS_RPC_PREFIX = 'remoteAccess:';
 export const REMOTE_ACCESS_RPC_METHOD_NAMES = [
@@ -16,6 +17,34 @@ export const REMOTE_ACCESS_RPC_METHOD_NAMES = [
 ] as const;
 export type RemoteAccessRpcMethodName =
   (typeof REMOTE_ACCESS_RPC_METHOD_NAMES)[number];
+
+export interface RemoteCapabilitySnapshot {
+  readonly v: 1;
+  readonly unavailable: readonly {
+    method: RpcMethodName;
+    reason: 'host-only' | 'desktop-admin' | 'browser-fallback';
+    fallback?: 'upload' | 'download' | 'new-tab' | 'known-workspaces';
+  }[];
+  readonly permissionCeiling: 'auto-edit';
+  readonly alwaysAllow: false;
+}
+
+/**
+ * Single source of truth for the RPC methods with a browser-side fallback
+ * (`remote-fallback` + `via: 'browser'` in the backend's remote capability
+ * registry). The backend registry test and the frontend's degraded-snapshot
+ * fallback both import this instead of re-listing the method names, so the
+ * two cannot silently drift apart.
+ */
+export const BROWSER_FALLBACK_METHOD_NAMES = [
+  'file:save-dialog',
+  'workspace:addFolder',
+  'file:pick',
+  'file:pick-images',
+  'artifacts:openLink',
+] as const satisfies readonly RpcMethodName[];
+export type BrowserFallbackMethodName =
+  (typeof BROWSER_FALLBACK_METHOD_NAMES)[number];
 
 export type RemoteAccessState =
   | 'stopped'

@@ -9,7 +9,7 @@ import {
   ChangeDetectionStrategy,
 } from '@angular/core';
 import { LucideAngularModule, Shield, Zap, ZapOff } from 'lucide-angular';
-import { AutopilotStateService } from '@ptah-extension/core';
+import { AutopilotStateService, VSCodeService } from '@ptah-extension/core';
 import { type PermissionLevel, type SessionId } from '@ptah-extension/shared';
 import { NativeDropdownComponent, PtahBadgeDirective } from '@ptah-extension/ui';
 
@@ -92,6 +92,7 @@ let nextApprovalPopoverId = 0;
                         : 'bg-primary/10 border border-primary/40'
                       : 'bg-base-300/50 border border-transparent hover:bg-base-300')
                   "
+                  [disabled]="level.id === 'yolo' && isRemoteClient()"
                   (click)="selectLevel(level.id)"
                   type="button"
                 >
@@ -118,6 +119,11 @@ let nextApprovalPopoverId = 0;
               }
             </div>
 
+            @if (isRemoteClient()) {
+              <p class="text-[11px] text-base-content-muted mb-2 px-1">
+                Not available from a remote browser
+              </p>
+            }
             @if (selectedLevel() === 'yolo') {
               <p class="autopilot-warning text-[11px] text-warning mb-2 px-1">
                 Skips all permission prompts — best for trusted tasks.
@@ -199,6 +205,8 @@ let nextApprovalPopoverId = 0;
 export class AutopilotPopoverComponent {
   protected readonly popoverId = `ptah-approval-popover-${++nextApprovalPopoverId}`;
   readonly autopilotState = inject(AutopilotStateService);
+  readonly vscode = inject(VSCodeService);
+  protected readonly isRemoteClient = computed(() => this.vscode.isRemoteClient);
 
   /**
    * SDK session id of the tab this composer belongs to, or null while the tab

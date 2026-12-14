@@ -14,7 +14,7 @@ import {
   DisplayPanelComponent,
   type DisplayPanelViewStateChange,
 } from '@ptah-extension/chat-ui/display-panel';
-import { ClaudeRpcService } from '@ptah-extension/core';
+import { ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
 import {
   actionToWire,
   type DisplayWindowParsedAction,
@@ -141,6 +141,7 @@ const LINK_ERROR_MS = 5000;
 })
 export class DisplayWindowComponent {
   private readonly rpc = inject(ClaudeRpcService);
+  private readonly vscode = inject(VSCodeService);
   private readonly state = inject(DisplayWindowStateHandler);
   private readonly document = inject(DOCUMENT);
 
@@ -210,8 +211,9 @@ export class DisplayWindowComponent {
       );
   }
 
-  /** A validated `open-link` from the artifact viewer: the host allowlist decides. */
+  /** Open locally when the remote host cannot handle the link. */
   protected openExternal(url: string): void {
+    if (this.vscode.openExternalLinkFallback(url)) return;
     void this.rpc.call('artifacts:openLink', { url }).then(
       (result) => {
         if (!(result.success && result.data?.opened === true))

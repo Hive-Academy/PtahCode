@@ -1,6 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
-import { AutopilotStateService, ClaudeRpcService } from '@ptah-extension/core';
+import { AutopilotStateService, ClaudeRpcService, VSCodeService } from '@ptah-extension/core';
 import {
   PERMISSION_LEVEL_NAMES,
   SessionId,
@@ -50,11 +50,15 @@ describe('AutopilotPopoverComponent', () => {
   async function create(
     enabled: boolean,
     sessionId?: SessionId | null,
+    isRemoteClient = false,
   ): Promise<AutopilotPopoverComponent> {
     state = makeAutopilotState(enabled);
     await TestBed.configureTestingModule({
       imports: [AutopilotPopoverComponent],
-      providers: [{ provide: AutopilotStateService, useValue: state }],
+      providers: [
+        { provide: AutopilotStateService, useValue: state },
+        { provide: VSCodeService, useValue: { isRemoteClient } },
+      ],
     }).compileComponents();
     fixture = TestBed.createComponent(AutopilotPopoverComponent);
     if (sessionId !== undefined) {
@@ -63,6 +67,23 @@ describe('AutopilotPopoverComponent', () => {
     fixture.detectChanges();
     return fixture.componentInstance;
   }
+
+  it.each([true, false])('restricts only Full Auto when isRemoteClient is %s', async (isRemoteClient) => {
+    const popover = await create(false, TAB_SESSION, isRemoteClient);
+    popover.toggleDropdown();
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    const buttons = Array.from(root.querySelectorAll('button'));
+    const levelButton = (name: string) => buttons.find(button => button.textContent?.includes(name));
+    expect(levelButton('Full Auto')?.disabled).toBe(isRemoteClient);
+    expect(levelButton('Auto-edit')?.disabled).toBe(false);
+    expect(levelButton('Plan Mode')?.disabled).toBe(false);
+    const reason = 'Not available from a remote browser';
+    expect(root.textContent?.includes(reason)).toBe(isRemoteClient);
+    popover.selectLevel('plan');
+    fixture.detectChanges();
+    expect(root.textContent?.includes(reason)).toBe(isRemoteClient);
+  });
 
   it("enables autopilot on the composer tab's session, not the backend's most recent one", async () => {
     const popover = await create(false, TAB_SESSION);

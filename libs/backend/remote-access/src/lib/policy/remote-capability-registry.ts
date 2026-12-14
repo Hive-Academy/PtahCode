@@ -1,4 +1,8 @@
-import type { PermissionLevel, RpcMethodName } from '@ptah-extension/shared';
+import type {
+  BrowserFallbackMethodName,
+  PermissionLevel,
+  RpcMethodName,
+} from '@ptah-extension/shared';
 import {
   agentSetConfigRule,
   permissionResponseRule,
@@ -47,17 +51,30 @@ function redacted(redact: RemoteRedaction) {
   return Object.freeze({ policy: 'remote-fallback', via: 'redacted', redact } as const);
 }
 
+/**
+ * Keyed by `BrowserFallbackMethodName` (from `@ptah-extension/shared`), so
+ * adding or removing a name there forces a matching change here at compile
+ * time — the registry's browser-fallback rows are derived from that single
+ * typed source, not a second hand-kept list.
+ */
+const BROWSER_FALLBACK_POLICY_ROWS: Record<
+  BrowserFallbackMethodName,
+  RemoteMethodPolicy
+> = {
+  'file:save-dialog': browser('download'),
+  'workspace:addFolder': browser('known-workspaces'),
+  'file:pick': browser('upload'),
+  'file:pick-images': browser('upload'),
+  'artifacts:openLink': browser('new-tab'),
+};
+
 export const REMOTE_METHOD_POLICIES = Object.freeze({
   /** Methods that drive desktop-only UI: native dialogs, windows, sign-in pages, the host editor. */
   'settings:export': HOST_ONLY,
   'settings:import': HOST_ONLY,
   'quality:export': HOST_ONLY,
   'enhancedPrompts:download': HOST_ONLY,
-  'file:save-dialog': browser('download'),
-  'workspace:addFolder': browser('known-workspaces'),
-  'file:pick': browser('upload'),
-  'file:pick-images': browser('upload'),
-  'artifacts:openLink': browser('new-tab'),
+  ...BROWSER_FALLBACK_POLICY_ROWS,
   'db:openBindingFolder': HOST_ONLY,
   'mcpDirectory:connectOAuth': HOST_ONLY,
   'auth:codexLogin': HOST_ONLY,

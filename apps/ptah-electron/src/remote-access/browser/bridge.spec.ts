@@ -128,7 +128,7 @@ const lastSocket = (): FakeSocket => {
   return socket;
 };
 
-function authOk(socket = lastSocket()): void {
+function authOk(socket = lastSocket(), capabilities?: unknown): void {
   socket.open();
   socket.receive({
     type: 'auth:ok',
@@ -136,6 +136,7 @@ function authOk(socket = lastSocket()): void {
     deviceId: 'd1',
     expiresAt: Date.now() + 1000,
     config: CONFIG,
+    capabilities,
   });
 }
 
@@ -233,6 +234,73 @@ describe('globals (R-P1-10, R-P1-13)', () => {
       isDevInstance: true,
     });
     expect(JSON.stringify(config)).not.toContain(TOKEN);
+  });
+});
+
+describe('remote capabilities from auth:ok', () => {
+  const snapshot = {
+    v: 1,
+    unavailable: [
+      { method: 'openFile', reason: 'browser-fallback', fallback: 'upload' },
+      { method: 'restart', reason: 'host-only' },
+    ],
+    permissionCeiling: 'auto-edit',
+    alwaysAllow: false,
+  };
+
+  function remoteCapabilities(): unknown {
+    return (window as unknown as { ptahConfig: { remoteCapabilities: unknown } })
+      .ptahConfig.remoteCapabilities;
+  }
+
+  it('preserves the complete snapshot', () => {
+    load();
+    authOk(lastSocket(), snapshot);
+    expect(remoteCapabilities()).toStrictEqual(snapshot);
+  });
+
+  it('only requires method names in unavailable entries', () => {
+    load();
+    const capabilities = { ...snapshot, unavailable: [{ method: 'restart' }] };
+    authOk(lastSocket(), capabilities);
+    expect(remoteCapabilities()).toStrictEqual(capabilities);
+  });
+
+  it('deep-freezes the validated snapshot so a later script cannot unblock a method', () => {
+    load();
+    authOk(lastSocket(), snapshot);
+    const capabilities = remoteCapabilities() as {
+      unavailable: readonly unknown[];
+    };
+    expect(Object.isFrozen(capabilities)).toBe(true);
+    expect(Object.isFrozen(capabilities.unavailable)).toBe(true);
+    expect(capabilities.unavailable.every((entry) => Object.isFrozen(entry))).toBe(
+      true,
+    );
+  });
+
+  it.each<[string, unknown]>([
+    ['missing', undefined],
+    ['null', null],
+    ['wrong type', 'invalid'],
+    ['array', []],
+    ['wrong version', { ...snapshot, v: 2 }],
+    ['non-array unavailable', { ...snapshot, unavailable: {} }],
+    ['null entry', { ...snapshot, unavailable: [null] }],
+    ['missing method', { ...snapshot, unavailable: [...snapshot.unavailable, {}] }],
+    ['non-string method', { ...snapshot, unavailable: [{ method: 1 }] }],
+    ['wrong ceiling', { ...snapshot, permissionCeiling: 'full' }],
+    ['alwaysAllow true', { ...snapshot, alwaysAllow: true }],
+    ['alwaysAllow zero', { ...snapshot, alwaysAllow: 0 }],
+  ])('uses the exact incomplete fallback for %s', (_, capabilities) => {
+    load();
+    authOk(lastSocket(), capabilities);
+    expect(remoteCapabilities()).toStrictEqual({
+      incomplete: true,
+      permissionCeiling: 'auto-edit',
+      alwaysAllow: false,
+    });
+    expect(Object.isFrozen(remoteCapabilities())).toBe(true);
   });
 });
 

@@ -6,6 +6,7 @@ import type { RemoteRendererGateway } from '../ports';
 import type { DeviceStore } from '../store/device-store';
 import { originKind, type AllowedAuthority } from '../http/origin-policy';
 import { securityHeaders } from '../http/security-headers';
+import { buildRemoteCapabilitySnapshot } from '../policy/remote-capability-snapshot';
 import { REMOTE_CLOSE, WS_LIMITS } from '../remote-access.constants';
 import { AuthFrameSchema, type AuthOkFrame } from './frames';
 import { PreAuthGate } from './pre-auth-gate';
@@ -133,6 +134,7 @@ export class WsHost {
           v: 1,
           deviceId: record.deviceId,
           expiresAt: record.absoluteExpiresAt,
+          capabilities: buildRemoteCapabilitySnapshot(),
           config: {
             workspaceRoot,
             workspaceName,

@@ -43,7 +43,10 @@ completion.
 | Phase | Task ID | Pull request | State |
 | --- | --- | --- | --- |
 | P1 transport + WS host + pairing | TASK_2026_2458_c54c | #1792 | merged |
-| P2 capability registry + fallbacks | TASK_2026_2466_f5f4 | - | in_progress |
+| P2 capability registry + fallbacks (ships as 3 PRs; see `TASK_2026_2466_f5f4/batches.md`) | TASK_2026_2466_f5f4 | - | in_progress |
+| &nbsp;&nbsp;PR A (Phase A, Batches 1-11) | | #1810 | merged |
+| &nbsp;&nbsp;PR B (Phase B, Batch 4 + Batches 12-16) | | - | in_progress |
+| &nbsp;&nbsp;PR C (Phase C, Batches 17-24, conditional 25) | | - | backlog |
 | P3 multi-client fan-out + resync | - | - | backlog |
 | P4 settings page + docs | - | - | backlog |
 

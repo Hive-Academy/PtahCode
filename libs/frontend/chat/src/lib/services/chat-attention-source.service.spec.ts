@@ -24,6 +24,11 @@ describe('ChatAttentionSourceService', () => {
   const setSnackbarSuppressed = jest.fn();
   const dismissPresentation = jest.fn();
   const voice = jest.fn<boolean, [string]>(() => false);
+  const vscode = {
+    config: () => ({ workspaceRoot: configuredWorkspaceRoot() }),
+    isRemoteClient: false,
+    alwaysAllowAvailable: true,
+  };
 
   beforeEach(() => {
     tabs.set([{ id: 'tab-1', claudeSessionId: 'session-1', title: 'Fix notifications',
@@ -58,7 +63,7 @@ describe('ChatAttentionSourceService', () => {
       } },
       { provide: CommandCenterVoiceSessionService, useValue: { isActive: voice } },
       { provide: NotificationService, useValue: { upsert, resolve, setSnackbarSuppressed, dismissPresentation } },
-      { provide: VSCodeService, useValue: { config: () => ({ workspaceRoot: configuredWorkspaceRoot() }) } },
+      { provide: VSCodeService, useValue: vscode },
       { provide: SURFACE_FOCUS_ROUTER, useValue: {
         kind: 'mcp-apps', canFocus: (id: string) => id === 'apps-session',
         focus: jest.fn(),
@@ -101,6 +106,22 @@ describe('ChatAttentionSourceService', () => {
     permissions.set([]); TestBed.tick();
     permissions.set([request]); TestBed.tick();
     expect(upsert.mock.lastCall?.[0].generation).toBeGreaterThan(first.generation);
+  });
+
+  it('omits always allow for a remote client even when the session permits it', () => {
+    TestBed.overrideProvider(VSCodeService, {
+      useValue: { ...vscode, isRemoteClient: true, alwaysAllowAvailable: false },
+    });
+    TestBed.inject(ChatAttentionSourceService);
+    permissions.set([{
+      id: 'remote', toolName: 'Write', toolInput: {}, timestamp: 1,
+      timeoutAt: 0, description: '', tabId: 'tab-1', sessionId: 'session-1',
+      canAlwaysAllow: true,
+    }]);
+    TestBed.tick();
+    const actions = upsert.mock.lastCall?.[0].actions.map(action => action.id);
+    expect(actions).toContain('allow');
+    expect(actions).not.toContain('always_allow');
   });
 
   it('offers always allow only when the permission has a session and permits it', () => {
