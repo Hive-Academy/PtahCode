@@ -590,3 +590,47 @@ those files by path) and 2 Minors (failed lane attachments bypass the per-device
 file-count quota; upload-cleanup failures are reported as "unreadable settings"). Replied on the
 two duplicate threads noting the fix; the other 3 are reported to the parent for a scoping
 decision and not attempted this round.
+
+## 13. Round 8 (PR #1818 review, fifth pass, on top of `74b07d80d9`)
+
+The parent assigned the 3 findings left open at the end of round 7.
+
+- **FIXED, startup wipe vs. the restored lane journal:** `RemoteUploadStore.start()` and
+  `AgentMessageEnvelopeStore`'s constructor-run `restore()` are two independently bootstrapped
+  singletons with no ordering link between `@ptah-extension/remote-access` and
+  `@ptah-extension/cli-agent-runtime`; neither library depends on the other today. The preferred
+  fix (collect the journal's referenced paths before the wipe, or defer the wipe until the
+  journal restore finishes) would add that coupling at the app composition root, plus
+  containment-checked selective deletion, with real risk of under-scoping it safely in one
+  round. Took the parent's own fallback instead: a cold resume now checks every `files` path
+  with `existsSync` before any spawn and refuses with a new `LaneResumeError` code
+  `attachment-unavailable` when one is gone, the same way `lostImages` already holds a queued
+  send rather than drop its images. The check lives in `AgentLaneResumeService.resume()`, the
+  single entry point both the Ptah CLI and system resumers funnel through, and reuses the
+  existing `classifyAttemptFailure`/`turn-input-unsupported` plumbing so the composer sees the
+  same clear message. `resumeRequest()` (explicit user-initiated resumes, not the cold-resume
+  retry path) is untouched. Fixed in `f3834513c2`, with new specs in
+  `agent-lane-resume.service.spec.ts` for a single missing file and for several at once. The
+  127.0.0.1-only bind and the fail-closed startup wipe are both unchanged.
+- **FIXED, retained-pool file-count bypass:** `RemoteUploadStore`'s `retain()` (L2 eviction)
+  only summed bytes against `UPLOAD_LIMITS.retainedBytes`, so a run of small or empty failed-lane
+  uploads could sit in the retained pool past the active quota's 10-file intent for the full
+  7-day retention window. `retain()` now also sums file count across the device's retained pool
+  and evicts oldest-first once it exceeds `UPLOAD_LIMITS.deviceFiles` too, reusing the active
+  quota's own limit rather than adding a new one; a reopened claim is still never evicted by
+  either cap. Fixed in `ad964820a1`, with a new regression spec in `remote-upload-store.spec.ts`
+  that retains `deviceFiles + 1` single-file claims and checks only the oldest is removed.
+- **FIXED, upload-cleanup cause misreported as settings:** `RemoteAccessService.startUploads()`'s
+  catch tagged a failed startup wipe of the uploads root as `{kind: 'settings-unreadable'}`, so
+  the UI told the user to "fix the file or its permissions" for `this.uploads.root`, a directory,
+  not a settings file. Added a distinct `StartupCause`/`storeError` kind `'uploads-unreadable'`
+  (parallel to the existing `store-unreadable` split between devices and settings paths), a new
+  UI state `S15U` with copy for a folder, and routed `startUploads()`'s catch to it.
+  `storePathOf()` needed no change: it is already generic over any `path`-bearing cause or
+  store error. Fixed in `2da2d74dde`.
+
+All three fixes were pushed together as commits `f3834513c2`, `ad964820a1` and `2da2d74dde`, on
+top of this round's and round 7's docs commits. Scoped verify (`--related` and `lint,typecheck`
+for `@ptah-extension/cli-agent-runtime`, `@ptah-extension/remote-access`,
+`@ptah-extension/chat`, `@ptah-extension/shared`) passed, the Angular template typecheck for
+`ptah-extension-webview` passed, and `node scripts/check-home-paths.mjs --all` found 0 hits.
