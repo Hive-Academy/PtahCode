@@ -186,3 +186,28 @@
   span at that blockquote's own boundary rather than only at a real closer or end of text — a
   change to the state `fenceSpans` carries while scanning, in the same family as F3 and F4's
   deferred container-tracking work. Recorded rather than risked here.
+
+## F8: End voice keeps the hands-free microphone capturing while it waits for a pending send to settle (PtahCode review, Major x2, deferred)
+- Problem: `CommandCenterPageController.endVoice()` now awaits `voice.sendSettled()` before
+  calling `service.endVoice()`, so that it can read the draft's real post-send state (PR #1826).
+  Previously, `service.endVoice()` ran immediately and `CommandVoiceLoop.exit()` released the
+  capture device unconditionally, regardless of mic mode or any pending send. Delaying that call
+  until the send settles means hands-free capture — which already keeps listening while a send is
+  in flight, parking clips for the next draft — now also keeps listening for that entire wait
+  after the user clicks "End voice", instead of stopping immediately.
+- Verified: traced `exit()` (`command-voice-loop.ts:1041-1062`) — `releaseDevice()` (line 1059)
+  only runs once `exit()` itself runs, and `endVoice()` (`command-center-page.controller.ts:172`)
+  now holds off calling `service.endVoice()` (and therefore `exit()`) until
+  `submitWindow.settled()` resolves. In `tap`/PTT modes the device is already released by
+  `runFinish` itself before the send starts (`releaseDevice()` at `command-voice-loop.ts:872`
+  runs for `mode !== 'hands-free'`), so this only affects hands-free sessions.
+- Impact: moderate but narrow — needs a hands-free session with a slow or stalled send in flight
+  at the moment "End voice" is clicked; the practical effect is a few extra seconds (at most
+  one backend round trip) of ambient audio capture that the user believed had already stopped,
+  not an unbounded or permanent leak.
+- Not fixed here: per this PR's rule (only a new verified Critical, or a Major where a typed
+  draft is lost or text is sent twice, is fixed; anything else is deferred), this is neither — no
+  draft is lost and nothing is sent twice. A correct fix needs device release to happen
+  immediately in `endVoice()`, independent of and before waiting on `sendSettled()`, which the
+  reviewers' own suggested design already sketches (stop capture first, decide draft
+  restore-vs-clear from the settled outcome after). Recorded rather than risked in this round.
