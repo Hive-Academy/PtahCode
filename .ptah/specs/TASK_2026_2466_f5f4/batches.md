@@ -1,6 +1,6 @@
 # Batches - TASK_2026_2466_f5f4
 
-Total tasks: 51 (plus conditional Batch 25) | Batches: 25 (Batch 25 conditional) | Complete: 11/25
+Total tasks: 51 (plus conditional Batch 25) | Batches: 25 (Batch 25 conditional) | Complete: 12/25
 
 `W` = `/home/dev/projects/PtahCode/.claude-worktrees/feat-remote-access-p2-capabilities-939c5ef6d097`.
 Every path below is `W/...`; the orchestrator expands `W` to the absolute path in each prompt.
@@ -624,7 +624,7 @@ content, no new defect, no follow-up needed (`decisions.md` P2-D53).
 **Phase B branch** `feat/remote-access-p2-phase-b` created from the updated
 `feat/remote-browser-access`; Batch 4's commit (already complete, held back from PR A)
 cherry-picked onto it and re-verified (`decisions.md` P2-D54). Continuing with Batches 12-16.
-## Batch 12: Capability snapshot on `auth:ok` (component 9, backend) — PENDING
+## Batch 12: Capability snapshot on `auth:ok` (component 9, backend) — COMPLETE
 
 - Shape: contract | Projects: `@ptah-extension/shared`, `@ptah-extension/remote-access`
 - Write set: MODIFY `W/libs/shared/src/lib/types/rpc/rpc-remote-access.types.ts`; CREATE
@@ -639,8 +639,21 @@ cherry-picked onto it and re-verified (`decisions.md` P2-D54). Continuing with B
 - Acceptance: each non-reachable method appears once with the right reason. The snapshot is
   frozen and built once per process. `auth:ok` carries `capabilities`, and frame `v` stays 1.
 
-### Task 12.1: Add the shared type and the snapshot builder with its spec — PENDING
-### Task 12.2: Add the frame field and the ws-host change with its spec — PENDING
+### Task 12.1: Add the shared type and the snapshot builder with its spec — IMPLEMENTED
+### Task 12.2: Add the frame field and the ws-host change with its spec — IMPLEMENTED
+
+Implemented on a codex lane (agent `2a8d0bb0`), commit `3d76fb4621` on
+`feat/remote-access-p2-phase-b`. `remote-capability-snapshot.ts` builds the frozen snapshot
+once at module load from `REMOTE_METHOD_POLICIES`, reusing `REMOTE_PERMISSION_CEILING` rather
+than a duplicated literal; `host-only`/`desktop-admin` map to their own reason, `remote-fallback`
+with `via: 'browser'` maps to `browser-fallback` + `fallback`, `shared` and `via: 'redacted'` are
+excluded. `AuthOkFrame.capabilities` carries it; `ws-host.ts` sets it in the `auth:ok` object
+without touching the frame's own `v: 1`. Independently re-verified by this session (not just the
+lane's self-report): read the full diff and both new files, confirmed against all 6 acceptance
+criteria, then re-ran `npx jest --runTestsByPath remote-capability-snapshot.spec.ts
+ws-host.spec.ts` (17/17 passing) and `npm run verify -- --related -p
+@ptah-extension/shared,@ptah-extension/remote-access` then `-t lint,typecheck` on the same
+projects — both exit 0.
 
 ## Batch 13: Bridge snapshot validation — PENDING
 
