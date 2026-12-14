@@ -29,7 +29,7 @@ import type { AllowedAuthority } from './origin-policy';
 
 export interface HttpHostOptions extends Omit<
   PairingDeps,
-  'listenerInstanceId' | 'isAccepting' | 'store'
+  'listenerInstanceId' | 'isAccepting' | 'store' | 'log'
 > {
   host?: string;
   rendererDir: string;

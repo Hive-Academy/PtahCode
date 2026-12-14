@@ -1,0 +1,25 @@
+# Decisions — TASK_2026_2468_8d81
+
+| # | Decision | Evidence | Step |
+| - | -------- | -------- | ---- |
+| 1 | Type BUGFIX, depth Partial. The root cause is unknown, so the flow starts with a research phase (static trace) and a diagnostic phase before any fix. | The request names one endpoint and five re-checks. Earlier rounds already produced a 200 for a direct loopback pairing, so the happy path is intact. | 1 Evidence |
+| 2 | CLI lanes `enabled`, approval mode `lane-review`. | `ptah_memory_search` for an execution preference returned no hits, so the no-preference default applies. `ptah_agent_list` shows codex with confirmed room, so a capable cross-family lane is spawnable. | 1 Evidence |
+| 3 | The static trace runs on the codex lane, not a Claude subagent. | codex is the only cross-family lane with confirmed room. kimi and antigravity Claude/GPT are at their limit. An independent non-Claude reading is the purpose of the phase. | 1 Evidence |
+| 4 | Batch 1 adds a host-side diagnostic BEFORE any fix attempt. | Seven paths answer the identical 400 and none records which fired (`pairing-endpoint.ts:105-141`). The independent codex trace reached the same conclusion: "No log event distinguishes A from B-G." Several earlier rounds failed to pin the cause for this reason. | 1 Evidence + 2 Peer |
+| 5 | The diagnostic changes no HTTP status and no response body. The stage goes only to the host log. | An unauthenticated client must learn nothing about host admission state. The existing `host-observation` event is the precedent for a host-only diagnostic. | 1 Evidence |
+| 6 | The log field is `reason`, not `stage`. | `createRemoteLog()` silently drops any key outside its allowlist (`log.ts:4-25`). `reason` is allowlisted; `stage` is not. | 1 Evidence |
+| 7 | Fix the misleading "paired" display for a rejected exchange, as its own batch. | `pairing-endpoint.ts:112` calls `onExchangeRejected` for a rejected exchange, `remote-access-status.ts:181` maps it to `end('consumed')`, and the panel maps `consumed` to `end('paired')` (`remote-access-pairing-panel.component.ts:577,637`). The host therefore shows "paired" while the browser received 400. The independent codex trace found the same defect and proposed the same remedy. This is what makes the user believe the code matched, so it belongs to the reported bug. | 1 Evidence + 2 Peer |
+| 8 | Real-run observation uses a dev Electron instance (ports 47821/47822), never the user's app (packaged ports 47811/47812). | `remote-access.constants.ts:1-4` separates the dev and packaged port pairs, so a dev instance cannot take the running app's port. The instruction forbids touching the running app. | 1 Evidence |
+
+## Correction accepted from the independent trace
+
+C short-circuits F, so `admission-generation` and `epoch` cannot both be reported; the first true
+condition wins. An earlier note in `context.md` that a manual sign-out makes "C and F fire together"
+is wrong and the codex trace corrected it (`root-cause-trace-codex.md`, answer 4).
+
+## Open runtime questions the diagnostic must answer
+
+1. Did a desktop sign-out overlap the exchange? A `signed-out` event with reason `manual` would show it.
+2. Was there exactly one completed pairing request, and did a device-paired notification accompany
+   the panel transition?
+3. Did the selected code scope and the browser's actual authority class agree?

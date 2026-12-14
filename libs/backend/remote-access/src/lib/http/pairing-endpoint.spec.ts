@@ -49,6 +49,7 @@ function setup() {
     admission,
     manager,
     store,
+    log: { event: jest.fn() },
     listenerInstanceId: 'one',
     isAccepting: jest.fn(() => true),
     onPaired: jest.fn(),
@@ -63,7 +64,7 @@ function setup() {
         ...headers,
       },
     });
-    const res = { writeHead: jest.fn(), end: jest.fn() };
+    const res = { writeHead: jest.fn(), end: jest.fn(), destroyed: false };
     const matched = allowed.matchHost(input.headers.host);
     if (!matched) throw Error();
     const done = pairingEndpoint(
@@ -83,21 +84,30 @@ function setup() {
   };
 }
 it('rejects bad media types and content lengths without attempting a code', async () => {
-  const { request, attempt } = setup();
+  const { request, attempt, log } = setup();
   const media = request({ 'content-type': 'text/plain' }),
     large = request({ 'content-length': '4097' });
   await Promise.all([media.done, large.done]);
   expect(media.status()).toBe(415);
   expect(large.status()).toBe(413);
+  expect(log.event).toHaveBeenNthCalledWith(1, 'pair-refused', {
+    reason: 'unsupported-media-type',
+  });
+  expect(log.event).toHaveBeenNthCalledWith(2, 'pair-refused', {
+    reason: 'too-large',
+  });
   const streamed = request();
   streamed.input.write(Buffer.alloc(4096));
   streamed.input.write('x');
   await streamed.done;
   expect(streamed.status()).toBe(413);
+  expect(log.event).toHaveBeenNthCalledWith(3, 'pair-refused', {
+    reason: 'too-large',
+  });
   expect(attempt).not.toHaveBeenCalled();
 });
 it('counts malformed bodies and wrong codes uniformly and pauses', async () => {
-  const { request, attempt } = setup();
+  const { request, attempt, log } = setup();
   for (let i = 0; i < 11; i++) {
     const req = request();
     req.input.end(i % 2 ? '{"code":"wrong"}' : '{');
@@ -106,6 +116,9 @@ it('counts malformed bodies and wrong codes uniformly and pauses', async () => {
     expect(req.res.end).toHaveBeenCalledWith(
       JSON.stringify({ reason: i >= 9 ? 'paused' : 'rejected' }),
     );
+    expect(log.event).toHaveBeenNthCalledWith(i + 1, 'pair-refused', {
+      reason: i >= 9 ? 'paused' : 'code',
+    });
   }
   expect(attempt).toHaveBeenCalledTimes(10);
 });
@@ -126,6 +139,9 @@ it('rejects a sign-out after compare without reporting a save failure', async ()
   expect(deps.onExchangeRejected).toHaveBeenCalledTimes(1);
   expect(deps.onSaveFailed).not.toHaveBeenCalled();
   expect(deps.onPaired).not.toHaveBeenCalled();
+  expect(deps.log.event).toHaveBeenCalledWith('pair-refused', {
+    reason: 'admission-closed',
+  });
 });
 it('reports a failed save without returning a token or reviving the code', async () => {
   const deps = setup();
@@ -137,31 +153,81 @@ it('reports a failed save without returning a token or reviving the code', async
   expect(deps.manager.active).toBeNull();
   expect(deps.onSaveFailed).toHaveBeenCalledWith('device-file');
   expect(deps.onPaired).not.toHaveBeenCalled();
+  expect(deps.log.event).toHaveBeenCalledWith('pair-refused', {
+    reason: 'store-failed',
+  });
 });
-it.each(['generation', 'closing', 'replacement'])(
-  'revokes a save superseded by %s',
-  async (change) => {
-    const deps = setup();
-    const started = deferred(),
-      saved = deferred();
-    deps.store.createDevice.mockImplementation(async () => {
-      started.resolve();
-      await saved.promise;
-      return { token: 'secret', record: { deviceId: 'device' } };
-    });
-    const req = deps.request();
-    req.input.end(deps.body);
-    await started.promise;
-    if (change === 'generation') await deps.admission.revoke('manual');
-    if (change === 'closing') deps.isAccepting.mockReturnValue(false);
-    if (change === 'replacement') deps.manager.cancel('user');
-    saved.resolve();
-    await req.done;
-    expect(req.status()).toBe(400);
-    expect(deps.store.revokeDevice).toHaveBeenCalledWith('device');
-    expect(deps.onPaired).not.toHaveBeenCalled();
-  },
-);
+it.each([
+  ['generation', 'admission-generation'],
+  ['closing', 'unavailable'],
+  ['replacement', 'code-generation'],
+  ['epoch', 'epoch'],
+  ['a destroyed response', 'response-destroyed'],
+])('revokes a save superseded by %s', async (change, stage) => {
+  const deps = setup();
+  const started = deferred(),
+    saved = deferred();
+  deps.store.createDevice.mockImplementation(async () => {
+    started.resolve();
+    await saved.promise;
+    return { token: 'secret', record: { deviceId: 'device' } };
+  });
+  const req = deps.request();
+  req.input.end(deps.body);
+  await started.promise;
+  if (change === 'generation') await deps.admission.revoke('manual');
+  if (change === 'closing') deps.isAccepting.mockReturnValue(false);
+  if (change === 'replacement') deps.manager.cancel('user');
+  if (change === 'epoch') deps.store.epoch++;
+  if (change === 'a destroyed response') req.res.destroyed = true;
+  saved.resolve();
+  await req.done;
+  expect(req.status()).toBe(400);
+  expect(deps.store.revokeDevice).toHaveBeenCalledWith('device');
+  expect(deps.onPaired).not.toHaveBeenCalled();
+  expect(deps.log.event).toHaveBeenCalledWith('pair-refused', {
+    reason: stage,
+  });
+  expect(deps.log.event).toHaveBeenCalledTimes(1);
+});
+it('names the first matching stage when several re-checks would refuse', async () => {
+  const deps = setup();
+  const started = deferred(),
+    saved = deferred();
+  deps.store.createDevice.mockImplementation(async () => {
+    started.resolve();
+    await saved.promise;
+    return { token: 'secret', record: { deviceId: 'device' } };
+  });
+  const req = deps.request();
+  req.input.end(deps.body);
+  await started.promise;
+  // A manual sign-out moves the admission generation and bumps the store epoch,
+  // so both re-checks match and only the earlier one may be reported.
+  await deps.admission.revoke('manual');
+  expect(deps.store.epoch).toBe(1);
+  saved.resolve();
+  await req.done;
+  expect(req.status()).toBe(400);
+  expect(deps.log.event).toHaveBeenCalledTimes(1);
+  expect(deps.log.event).toHaveBeenCalledWith('pair-refused', {
+    reason: 'admission-generation',
+  });
+});
+it('never carries the stage in the response body', async () => {
+  const deps = setup();
+  const req = deps.request();
+  req.input.end('{"code":"wrong"}');
+  await req.done;
+  expect(req.status()).toBe(400);
+  expect(req.res.end).toHaveBeenCalledTimes(1);
+  expect(req.res.end).toHaveBeenCalledWith(
+    JSON.stringify({ reason: 'rejected' }),
+  );
+  expect(deps.log.event).toHaveBeenCalledWith('pair-refused', {
+    reason: 'code',
+  });
+});
 it.each([true, false])(
   'waits for overlapping sign-outs during body read, last save = %s',
   async (success) => {
