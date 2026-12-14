@@ -339,8 +339,9 @@ CI found a privacy-check hit and one flaky test; the PtahCode review found four 
 fixed on top of round 3 without reopening its design:
 
 - **CI, home-path check:** `remote-redactions.spec.ts`'s `agent:getQueuedMessageBody` fixture used
-  `/home/host-user/...`, a real-looking Linux username the repo's privacy guard
-  (`scripts/check-home-paths.mjs`) correctly refuses in a public repository. Replaced with `dev`.
+  a Linux home path with a real-looking username segment, which the repo's privacy guard
+  (`scripts/check-home-paths.mjs`) correctly refuses in a public repository. Replaced the user
+  segment with `dev`.
 - **CI, flaky test:** `upload-endpoint.spec.ts`'s `until()` helper polled a fixed 200
   `setImmediate` turns before failing. Under CI load with coverage instrumentation, two tests
   waiting on a stream chunk reaching `RemoteUploadStore.extend()` occasionally exhausted the budget
