@@ -259,6 +259,77 @@ describe('VSCodeService', () => {
     });
   });
 
+  describe('isAvailableRemotely()', () => {
+    const snapshot = {
+      v: 1,
+      permissionCeiling: 'auto-edit',
+      alwaysAllow: false,
+      unavailable: [
+        { method: 'workspace:registerFolder', reason: 'host-only' },
+        { method: 'remoteAccess:enable', reason: 'desktop-admin' },
+        { method: 'file:pick', reason: 'browser-fallback', fallback: 'upload' },
+      ],
+    } as const;
+
+    function setup(
+      isRemoteClient: boolean,
+      remoteCapabilities: WebviewConfig['remoteCapabilities'],
+    ) {
+      installVsCodeApi({ isElectron: true, isRemoteClient, remoteCapabilities });
+      TestBed.configureTestingModule({ providers: [VSCodeService] });
+      service = TestBed.inject(VSCodeService);
+      expect(service.remoteCapabilities).toEqual(remoteCapabilities);
+    }
+
+    it('ignores all restrictions on desktop', () => {
+      setup(false, snapshot);
+      for (const { method } of snapshot.unavailable) {
+        expect(service.isAvailableRemotely(method)).toBe(true);
+      }
+      expect(service.isAvailableRemotely('workspace:addFolder')).toBe(true);
+    });
+
+    it('blocks only listed methods for every snapshot reason', () => {
+      setup(true, snapshot);
+      for (const { method } of snapshot.unavailable) {
+        expect(service.isAvailableRemotely(method)).toBe(false);
+      }
+      expect(service.isAvailableRemotely('workspace:addFolder')).toBe(true);
+      expect(service.isAvailableRemotely('workspace:listRecent')).toBe(true);
+    });
+
+    it.each([
+      { state: 'missing', capabilities: undefined },
+      {
+        state: 'incomplete',
+        capabilities: {
+          incomplete: true,
+          permissionCeiling: 'auto-edit',
+          alwaysAllow: false,
+        } as const,
+      },
+    ])('blocks only browser fallbacks with $state capabilities', ({ capabilities }) => {
+      setup(true, capabilities);
+      for (const method of [
+        'file:save-dialog',
+        'workspace:addFolder',
+        'file:pick',
+        'file:pick-images',
+        'artifacts:openLink',
+      ]) {
+        expect(service.isAvailableRemotely(method)).toBe(false);
+      }
+      for (const method of [
+        'workspace:registerFolder',
+        'remoteAccess:enable',
+        'workspace:listRecent',
+        'file:pick-other',
+      ]) {
+        expect(service.isAvailableRemotely(method)).toBe(true);
+      }
+    });
+  });
+
   // ── getPtahIconUri / getPtahUserIconUri ───────────────────────────────────
 
   describe('getPtahIconUri()', () => {

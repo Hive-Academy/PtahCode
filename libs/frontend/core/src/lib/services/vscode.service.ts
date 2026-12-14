@@ -1,7 +1,15 @@
 import { Injectable, inject, signal } from '@angular/core';
-import { MESSAGE_TYPES } from '@ptah-extension/shared';
+import { MESSAGE_TYPES, type RemoteCapabilitySnapshot } from '@ptah-extension/shared';
 import { LoggingService } from './logging.service';
 import type { MessageHandler } from './message-router.types';
+
+const BROWSER_FALLBACK_METHODS: ReadonlySet<string> = new Set([
+  'file:save-dialog',
+  'workspace:addFolder',
+  'file:pick',
+  'file:pick-images',
+  'artifacts:openLink',
+]);
 
 /**
  * Webview Configuration
@@ -35,6 +43,9 @@ export interface WebviewConfig {
    * also reports `isElectron: true`, so desktop-only admin surfaces must check this flag first.
    */
   isRemoteClient?: boolean;
+  remoteCapabilities?:
+    | RemoteCapabilitySnapshot
+    | { incomplete: true; permissionCeiling: 'auto-edit'; alwaysAllow: false };
 }
 
 /**
@@ -198,6 +209,20 @@ export class VSCodeService implements MessageHandler {
    */
   get isRemoteClient(): boolean {
     return this._config().isRemoteClient === true;
+  }
+
+  get remoteCapabilities(): WebviewConfig['remoteCapabilities'] {
+    return this._config().remoteCapabilities;
+  }
+
+  isAvailableRemotely(method: string): boolean {
+    if (!this.isRemoteClient) return true;
+
+    const capabilities = this.remoteCapabilities;
+    if (!capabilities || 'incomplete' in capabilities) {
+      return !BROWSER_FALLBACK_METHODS.has(method);
+    }
+    return !capabilities.unavailable.some((entry) => entry.method === method);
   }
 
   /**
