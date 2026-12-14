@@ -535,19 +535,22 @@ describe('claimMessage (P2-D23)', () => {
     expectAllPending({ files: [], images: [u3.id] });
   });
 
-  it('releases image files once read and keeps the file refs with the message', () => {
+  it('deletes inlined image files at once and keeps the file refs with the message', () => {
     const file = upload('file', 300);
     const image = upload('image', 200);
     const claimId = claim([file.id], [image.id]);
     store.releaseImages(claimId);
-    expect(removals(image.path)).toBe(0);
+    // No 24h hold for an inlined image: the frame already carries its bytes.
+    expect(removals(image.path)).toBe(1);
     expect(removals(file.path)).toBe(0);
     expect(store.usage(device)).toEqual({ files: 1, bytes: 300 });
     expect(store.claimSnapshot(claimId)?.uploadIds).toEqual([file.id]);
-    const imagesOnly = claim([], [upload('image').id]);
+    const onlyImage = upload('image');
+    const imagesOnly = claim([], [onlyImage.id]);
     store.releaseImages(imagesOnly);
     expect(store.claimSnapshot(imagesOnly)).toBeUndefined();
-    expectDeletedAfterGrace(image.path);
+    expect(removals(onlyImage.path)).toBe(1);
+    expect(removals(file.path)).toBe(0);
   });
 
   it('a read failure releases the whole claim once', () => {
@@ -989,6 +992,59 @@ describe('D6: one live claim per (sessionId, clientMessageId)', () => {
     expect(store.claimSnapshot(r.claimId)).toBeDefined();
     observe(turn('idle', { consumedClientMessageId: 'msg-B' }));
     expect(store.claimSnapshot(r.claimId)).toBeUndefined();
+  });
+
+  /** First queued follow-up holds msg-B unconfirmed; a second shares the id. */
+  const unconfirmedFirstAndSecond = () => {
+    const first = admittedB({ ...continueB, queueIntent: true });
+    const second = claim([upload('file', 500).id]);
+    expect(store.admit(second, { ...continueB, queueIntent: true })).toBe(true);
+    expect(store.claimSnapshot(second)).toBeDefined();
+    return { first, second };
+  };
+
+  it('A: a delayed first rewrite, the second turn completes first, and the second claim is released', () => {
+    const { first, second } = unconfirmedFirstAndSecond();
+    // The first is still at the gateway (image I/O): no dispatch observed.
+    store.observeDispatch(second, {
+      kind: 'replied',
+      sessionId: S,
+      queueState: 'queued',
+    });
+    observe(turn('idle', { consumedClientMessageId: 'msg-B' }));
+    expect(store.claimSnapshot(second)).toBeUndefined();
+    expect(store.claimSnapshot(first.claimId)).toBeDefined();
+  });
+
+  it('A: a terminal before any confirmation is reconciled by the next confirming reply', () => {
+    const { first, second } = unconfirmedFirstAndSecond();
+    observe(turn('idle', { consumedClientMessageId: 'msg-B' }));
+    // No confirmed sharer: the store does not guess.
+    expect(store.claimSnapshot(first.claimId)).toBeDefined();
+    expect(store.claimSnapshot(second)).toBeDefined();
+    store.observeDispatch(second, {
+      kind: 'replied',
+      sessionId: S,
+      queueState: 'queued',
+    });
+    expect(store.claimSnapshot(second)).toBeUndefined();
+    expect(store.claimSnapshot(first.claimId)).toBeDefined();
+  });
+
+  it('A: a pending terminal dies with the last claim of its id', () => {
+    const { first, second } = unconfirmedFirstAndSecond();
+    observe(turn('idle', { consumedClientMessageId: 'msg-B' }));
+    store.observeDispatch(first.claimId, { kind: 'failed' });
+    store.observeDispatch(second, { kind: 'cancelled' });
+    // A later message reusing the id must not inherit the stale terminal.
+    const again = claim([upload('file', 10).id]);
+    expect(store.admit(again, continueB)).toBe(true);
+    store.observeDispatch(again, {
+      kind: 'replied',
+      sessionId: S,
+      queueState: 'admitted',
+    });
+    expect(store.claimSnapshot(again)?.phase).toBe('running');
   });
 
   it('admits the id again once the first claim is released, and other ids at once', () => {

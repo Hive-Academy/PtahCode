@@ -277,3 +277,52 @@ This round's implementation batches, in the store's current terms (`ClaimRecord`
   an uncorrelated send as unknown rather than ask an adapter that was never told the id (C); before a retry
   dispatch of a reopened remote lane envelope, confirm its remote files still exist and fail as
   `attachments-unavailable` if they do not (E).
+
+## 8. Round 3 (parent decision, after the FINAL codex recheck of `4cab3adc71..6694e6dd9d`): image deletion and two recorded gaps
+
+The FINAL recheck (`.ptah/tmp/phase-c-recheck-3.md`) found defects 1 (cap eviction), G (writer
+cleanup) and C (Ptah CLI probe/dispatch mismatch) FIXED, with two residual findings and one open
+decision:
+
+- **A (Moderate, this round's fix):** admission order can differ from dispatch order. A terminal
+  must release the holder whose own reply confirmed it as the one actually dispatched, not merely
+  the earliest-admitted sharer of a reused id. `ClaimBinding` gains a `confirmed` flag, set only by
+  `observeDispatch`'s own non-deduplicated reply; `observeTurnState`'s T3 release now requires
+  `confirmed === true` to be a candidate, keeping the earliest-admitted tie-break only among
+  already-confirmed sharers (a genuine D6 dedup repeat). A terminal that names an id with no
+  confirmed holder yet is held in a small pending map and applied the moment a reply confirms one.
+- **E (Moderate, this round's fix):** the retention module's own symlink check only covered the
+  lexical path and the leaf; it reused the store's pinned-parent/ancestor-component check
+  (`remote-upload-store.ts` `UploadRootGuard.resolve`, ~95-124, exposed as
+  `resolveUploadPath` and used from `remote-upload-store.ts:416-419`) before the leaf `lstat`, so
+  a device directory swapped for a symlink now fails closed instead of passing a replaced file
+  through. **A preflight check cannot stop a later replacement**: the ancestor is validated at
+  check time, not at the moment the dispatcher actually opens the file afterward (Node has no
+  `openat`), so a swap between the check and the read remains possible in principle, same
+  residual as F below.
+- **Image policy (decided this round, resolves the open question raised after round 2):** a
+  successfully-inlined image upload is now deleted at `releaseImages()` time, immediately, instead
+  of being held for the 24h sweep grace like a file-backed release. This is scoped to images only,
+  only after `remote-attachment-refs.ts` has already read their bytes into the turn (a failed
+  inline instead releases the whole claim via the existing catch, never reaching
+  `releaseImages()`); a mixed claim's file-backed uploads keep their existing ownership and the
+  24h hold. A removal failure is logged (`upload-remove-failed`) without throwing or retrying,
+  same as every other delete path in the store. `releasedFiles`/`releasedBytes` are unchanged: a
+  device still releasing more than 100 files or 500 MiB of path-backed uploads within 24h is
+  refused new uploads until enough age out, by design (P2-D63/round-2), and images no longer
+  contribute to that pool at all once inlined.
+- **Two recorded gaps, not fixed (docs only, this round):**
+  1. The three-exception retention guarantee from section 7 ("the sweep never evicts a claim that
+     is live, reopened, or held by a non-terminal lane envelope... [only] device revoke, remote
+     access disabled, and an aborted or never-finished upload... delete at once") does **not**
+     survive a host restart. `RemoteAccessService`'s own startup preflight
+     (`remote-access.service.ts:351-353`) wipes the entire uploads root unconditionally before the
+     store's own `start()`/sweep ever runs, regardless of any release's age. A released file held
+     for its 24h grace is gone immediately on restart, not just eventually by the sweep. This
+     predates every round of this redesign; it is a lifecycle-boundary property of the service,
+     not a defect in the store's own retention logic.
+  2. An `rm` failure inside the store's `remove()` (used by every delete path, including this
+     round's immediate image deletion) is logged (`upload-remove-failed`) and never retried. A
+     persistently-failing removal (e.g. a permission error) leaves an orphaned file on disk until
+     the next full root wipe (a restart, or `revokeDevice`/`revokeAll`). This is the same
+     fire-and-forget behavior the store has always had; it is recorded here, not changed.

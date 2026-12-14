@@ -372,6 +372,12 @@ interface ClaimBinding {
    * binds it: those name the holder's message, not this request.
    */
   provisional?: boolean;
+  /**
+   * Set only by this binding's own non-deduplicated dispatch reply
+   * (`observeDispatch`): it is the request the handler actually took as live,
+   * never implied by admission order alone (A).
+   */
+  confirmed?: boolean;
   /** Admission order; among claims sharing one message key, a terminal releases the earliest. */
   readonly admittedOrder: number;
   /**
@@ -405,6 +411,8 @@ export class RemoteUploadStore {
   private retainedOrder = 0;
   private releasedOrder = 0;
   private admissionOrder = 0;
+  /** A terminal naming an id with no confirmed holder yet; applied once one confirms (A). */
+  private pendingTerminals = new Map<string, TurnStateObservation>();
   private timer?: NodeJS.Timeout;
 
   constructor(
@@ -605,18 +613,24 @@ export class RemoteUploadStore {
     };
   }
 
-  /** Images are released once their bytes are read; the frame carries the bytes. */
+  /**
+   * Images are released once their bytes are read; the frame carries the
+   * bytes. Unlike a file-backed release, an image's file is deleted at once,
+   * not held for the 24h sweep.
+   */
   releaseImages(claimId: string): void {
     const claim = this.claims.get(claimId);
     if (!claim) return;
-    const mark = this.releaseMark();
     for (const id of [...claim.uploadIds]) {
       const upload = this.uploads.get(id);
       if (upload?.kind !== 'image') continue;
       claim.uploadIds.delete(id);
-      this.releaseUpload(upload, mark);
+      this.deleteUpload(upload);
     }
-    if (claim.uploadIds.size === 0) this.claims.delete(claimId);
+    if (claim.uploadIds.size === 0) {
+      this.claims.delete(claimId);
+      this.dropStalePendingTerminal(claim.binding?.clientMessageId);
+    }
   }
 
   /**
@@ -627,12 +641,28 @@ export class RemoteUploadStore {
     const claim = this.claims.get(claimId);
     if (!claim) return;
     this.claims.delete(claimId);
+    this.dropStalePendingTerminal(claim.binding?.clientMessageId);
     const mark = this.releaseMark();
     for (const id of claim.uploadIds) {
       const upload = this.uploads.get(id);
       if (upload) this.releaseUpload(upload, mark);
     }
     claim.uploadIds.clear();
+  }
+
+  /**
+   * A pending terminal outlives no claim of its id: once the last holder is
+   * gone, a later message that reuses the id must not inherit it (A).
+   */
+  private dropStalePendingTerminal(clientMessageId: string | undefined): void {
+    if (
+      clientMessageId === undefined ||
+      !this.pendingTerminals.has(clientMessageId)
+    )
+      return;
+    for (const claim of this.claims.values())
+      if (claim.binding?.clientMessageId === clientMessageId) return;
+    this.pendingTerminals.delete(clientMessageId);
   }
 
   /**
@@ -744,8 +774,22 @@ export class RemoteUploadStore {
     // The handler took this request as its own message: a dedup repeat is
     // confirmed fresh and binds to its own events from now on.
     binding.provisional = undefined;
+    binding.confirmed = true;
     if (binding.sessionId === undefined && outcome.sessionId !== undefined)
       binding.sessionId = outcome.sessionId;
+    const pendingKey = binding.clientMessageId;
+    const pending =
+      pendingKey !== undefined
+        ? this.pendingTerminals.get(pendingKey)
+        : undefined;
+    if (pendingKey !== undefined && pending) {
+      const pendingSessionId = pending.sessionId ?? pending.event.sessionId;
+      if (owns(binding, pendingSessionId, pending.tabId)) {
+        this.pendingTerminals.delete(pendingKey);
+        this.releaseClaim(claimId);
+        return;
+      }
+    }
     if (outcome.queueState === 'queued') {
       if (binding.phase === 'admitted') binding.phase = 'queued';
     } else if (outcome.queueState !== 'admitted' && outcome.enqueued === true) {
@@ -758,7 +802,11 @@ export class RemoteUploadStore {
    * releases it. A continue matches by session, a start by tab (or by the
    * session its reply named); the id itself is per message. A steered
    * continue, whose consuming turn names another id, asks the liveness probe
-   * at that session's next terminal.
+   * at that session's next terminal. When several claims share the id (A),
+   * only a confirmed binding (its own non-deduplicated reply arrived) is
+   * released; a terminal whose id has no confirmed holder yet is remembered
+   * and reconciled on the next confirming reply for that id. A sole
+   * non-provisional holder is released by its terminal even before its reply.
    */
   observeTurnState(observation: TurnStateObservation): void {
     const { event, tabId } = observation;
@@ -767,7 +815,7 @@ export class RemoteUploadStore {
     const retirement = event.retirementOnly === true;
     if (!terminal && !retirement) return;
     const consumed = event.consumedClientMessageId;
-    let consumer: ClaimRecord | undefined;
+    const matches: ClaimRecord[] = [];
     for (const claim of [...this.claims.values()]) {
       const binding = claim.binding;
       if (!binding || binding.method === 'agent:sendMessage') continue;
@@ -776,15 +824,7 @@ export class RemoteUploadStore {
         binding.clientMessageId === consumed &&
         owns(binding, sessionId, tabId)
       ) {
-        // Shared only by a dedup repeat (D6): the terminal is the earliest
-        // admission's; a provisional repeat waits for its own reply.
-        if (
-          !binding.provisional &&
-          (consumer === undefined ||
-            binding.admittedOrder <
-              (consumer.binding?.admittedOrder ?? Infinity))
-        )
-          consumer = claim;
+        matches.push(claim);
       } else if (
         binding.steered === true &&
         terminal &&
@@ -795,7 +835,40 @@ export class RemoteUploadStore {
       )
         this.releaseClaim(claim.claimId);
     }
-    if (consumer) this.releaseClaim(consumer.claimId);
+    const consumer = this.terminalConsumer(matches);
+    if (consumer) {
+      this.releaseClaim(consumer.claimId);
+      if (consumed !== undefined) this.pendingTerminals.delete(consumed);
+    } else if (consumed !== undefined && matches.length > 0) {
+      // No holder has confirmed yet (A): remember this terminal so the next
+      // confirmation for the id releases at once instead of waiting for the
+      // claim backstop.
+      this.pendingTerminals.set(consumed, observation);
+    }
+  }
+
+  /**
+   * The claim a terminal for a shared id releases (A). A sole holder that is
+   * not a provisional repeat is the turn's own request. Among sharers only a
+   * confirmed binding (its own reply arrived) actually dispatched; an
+   * admitted-but-unconfirmed sharer is never the target, whatever its
+   * admission order. Among confirmed sharers (a genuine D6 dedup repeat), the
+   * earliest admission releases first.
+   */
+  private terminalConsumer(matches: ClaimRecord[]): ClaimRecord | undefined {
+    if (matches.length === 1 && matches[0].binding?.provisional !== true)
+      return matches[0];
+    let consumer: ClaimRecord | undefined;
+    for (const claim of matches) {
+      const order = claim.binding?.admittedOrder ?? Infinity;
+      if (
+        claim.binding?.confirmed === true &&
+        (consumer === undefined ||
+          order < (consumer.binding?.admittedOrder ?? Infinity))
+      )
+        consumer = claim;
+    }
+    return consumer;
   }
 
   /** T4 and queue bookkeeping for `(sessionId, clientMessageId)`. */
