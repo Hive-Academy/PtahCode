@@ -1,9 +1,94 @@
 import { classifyToolCall } from './tool-call-classify';
 
 describe('classifyToolCall', () => {
+  const toolInput = {
+    Arguments: { pattern: 'CLAUDE.md' },
+    ServerName: 'ptah_lane',
+    ToolName: 'ptah_search_files',
+  };
+  const title = 'MCP Tool ptah_search_files';
+  const schema = '.gemini/antigravity-cli/mcp/ptah_lane/ptah_search_files.json';
+
+  it.each([
+    { name: title, input: toolInput },
+    // defensive shape; not observed live
+    { name: title },
+    { name: 'mcp tool search_files', input: { serverName: 'ptah_lane' } },
+    {
+      name: 'call_mcp_tool',
+      input: {
+        ServerName: '"ptah_lane"',
+        ToolName: '"ptah_search_files"',
+        Arguments: '{"pattern":"CLAUDE.md"}',
+      },
+    },
+    { name: 'call_mcp_tool', input: JSON.stringify(toolInput) },
+  ])('recognizes Antigravity $name', (call) => {
+    expect(classifyToolCall(call)).toEqual({ server: 'ptah', operation: 'ptah', nativeClass: null });
+  });
+
+  // defensive shape; not observed live
+  it.each([
+    { name: 'MCP Tool search_files' },
+    { name: 'call_mcp_tool', input: { ToolName: 'read_file' } },
+  ])('keeps serverless $name out of native counts', (call) => {
+    expect(classifyToolCall(call)).toEqual({
+      server: 'mcp:unknown',
+      operation: 'native-other',
+      nativeClass: null,
+    });
+  });
+
+  // defensive shape; not observed live
+  it.each([title, 'call_mcp_tool', 'MCP Tool list_tools'])('respects another server on %s', (name) => {
+    const input = { ...toolInput, ServerName: 'github' };
+    expect(classifyToolCall({ name, input })).toEqual({
+      server: 'mcp:github',
+      operation: 'native-other',
+      nativeClass: null,
+    });
+  });
+
+  it.each([
+    { name: `File ../../${schema}`, input: { Path: `/home/user/${schema}` } },
+    // Captured live: agy reads the server's instructions file before calling its tools.
+    {
+      name: 'File ../../../../.gemini/antigravity-cli/mcp/ptah_lane/instructions.md',
+      input: { Path: '/home/user/.gemini/antigravity-cli/mcp/ptah_lane/instructions.md' },
+    },
+    // defensive shape; not observed live
+    { name: `File ../../${schema}` },
+    { name: 'read_file', input: { Path: `/home/user/${schema}` } },
+    { name: 'tool_call', input: { ToolName: 'read_file', Arguments: JSON.stringify({ Path: schema }) } },
+  ])('counts schema read $name as discovery', (call) => {
+    expect(classifyToolCall(call)).toEqual({
+      server: 'native',
+      operation: 'discovery',
+      nativeClass: null,
+    });
+  });
+
+  // defensive shape; not observed live
+  it.each([
+    '~/.gemini/tmp/mcp/a/b.json',
+    '.gemini/mcp/github/search.json',
+    '.gemini/cli/mcp/github/search.json',
+    '.gemini/antigravity-cli/mcp/github/search.txt',
+    '.gemini/antigravity-cli/mcp/github/notes.md',
+  ])('keeps %s outside schema discovery', (path) => {
+    expect(classifyToolCall({ name: 'read_file', input: { path } }).nativeClass).toBe('file-read');
+  });
+
+  it.each(['File src/x.ts', 'File src/mcp/github/search.json'])('keeps %s a file read', (name) => {
+    expect(classifyToolCall({ name }).nativeClass).toBe('file-read');
+  });
+
   it.each([
     ['ptah_grep', undefined, 'ptah'],
     ['mcp__ptah__ptah_grep', undefined, 'ptah'],
+    // defensive shape; not observed live
+    ['mcp__ptah__ptah_grep', 'codex', 'ptah'],
+    ['mcp_ptah_lane_execute_code', undefined, 'ptah'],
     ['ptah__ptah_grep', undefined, 'ptah'],
     ['ptah__x', undefined, 'ptah'],
     ['ptah_x', undefined, 'ptah'],

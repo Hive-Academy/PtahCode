@@ -1,4 +1,9 @@
-import { classifyToolCall, type CallServer, type NativeClass } from './tool-call-classify';
+import {
+  classifyToolCall,
+  resolveMcpToolName,
+  type CallServer,
+  type NativeClass,
+} from './tool-call-classify';
 import type { ToolCallSummary } from '../types/agent-process.types';
 
 /** Maximum distinct tool-name keys kept in `ToolCallSummary.byTool`. */
@@ -88,15 +93,24 @@ function fixedBucketForServer(server: CallServer): string {
 export function normalizeToolSummaryKey(
   rawName: string | undefined,
   server: CallServer,
+  input?: unknown,
 ): string {
-  const trimmed = typeof rawName === 'string' ? rawName.trim() : '';
-  if (
-    SAFE_TOOL_NAME_RE.test(trimmed) &&
-    !FORBIDDEN_TOOL_KEYS.has(trimmed)
-  ) {
-    return trimmed;
-  }
-  return fixedBucketForServer(server);
+  const trimmed = resolveMcpToolName(typeof rawName === 'string' ? rawName.trim() : '', input);
+  if (!trimmed || FORBIDDEN_TOOL_KEYS.has(trimmed)) return fixedBucketForServer(server);
+  return SAFE_TOOL_NAME_RE.test(trimmed) ? trimmed : fixedBucketForServer(server);
+}
+
+/**
+ * The `byTool` key of one recorded call. A tool of another MCP server is
+ * namespaced as `mcp__<server>__<tool>` so it never merges with a Ptah or
+ * native key of the same bare name. Kept out of {@link normalizeToolSummaryKey},
+ * whose callers also pass bare server names.
+ */
+function toolSummaryKeyForCall(rawName: string, server: CallServer, input: unknown): string {
+  const key = normalizeToolSummaryKey(rawName, server, input);
+  if (!server.startsWith('mcp:') || key === 'mcp:other' || /^mcp__.+?__/i.test(key)) return key;
+  const composed = `mcp__${server.slice(4)}__${key}`;
+  return SAFE_TOOL_NAME_RE.test(composed) ? composed : fixedBucketForServer(server);
 }
 
 function normalizedCallId(rawId: string | undefined): string | undefined {
@@ -184,11 +198,12 @@ export function recordToolCall(
   }
 
   const rawName = typeof segment.toolName === 'string' ? segment.toolName.trim() : '';
+  const input = segment.toolInput !== undefined ? segment.toolInput : segment.toolArgs;
   const classification = classifyToolCall({
     name: rawName.length > 0 ? rawName : 'unknown',
-    input: segment.toolInput !== undefined ? segment.toolInput : segment.toolArgs,
+    input,
   });
-  const toolName = normalizeToolSummaryKey(rawName, classification.server);
+  const toolName = toolSummaryKeyForCall(rawName, classification.server, input);
 
   const ordinal = summary.totalCalls;
   summary.totalCalls++;

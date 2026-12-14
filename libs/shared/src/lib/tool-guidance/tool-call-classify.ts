@@ -360,33 +360,90 @@ function nativeClass(call: ToolCallInput): NativeClass | null {
   return primary.category;
 }
 
+function decodeInput(value: unknown): unknown {
+  if (typeof value !== 'string' || !/^[{"]/.test(value.trimStart())) return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+
+function stringField(input: unknown, ...keys: string[]): string | undefined {
+  if (typeof input !== 'object' || input === null) return undefined;
+  for (const key of keys) {
+    const value = decodeInput((input as Record<string, unknown>)[key]);
+    if (typeof value === 'string') return value;
+  }
+  return undefined;
+}
+
+const MCP_WRAPPER = /^(use_tool|tool_call|call_mcp_tool)$/i;
+const MCP_TITLE = /^MCP Tool (\S+)$/i;
+
+/**
+ * An MCP Tool title takes precedence over the input's ToolName.
+ * Wrappers use only tool-specific fields. Summary keys still require validation.
+ */
+export function resolveMcpToolName(name: string, input?: unknown): string {
+  if (MCP_WRAPPER.test(name)) {
+    return stringField(decodeInput(input), 'ToolName', 'toolName', 'tool') ?? name;
+  }
+  return MCP_TITLE.exec(name)?.[1] ?? name;
+}
+
+function isSchemaRead(name: string, input: unknown): boolean {
+  const titlePath = /^file\s+(.+)$/i.exec(name)?.[1];
+  const inputPath = stringField(input, 'Path', 'path', 'file_path');
+  return [titlePath, inputPath].some((path) => {
+    if (!path) return false;
+    const normalized = path.replace(/\\/g, '/');
+    // agy keeps one `<tool>.json` schema and an optional `instructions.md` per server.
+    return /(?:^|\/)\.gemini\/antigravity-cli\/mcp\/[^/]+\/(?:[^/]+\.json|instructions\.md)$/i.test(normalized);
+  });
+}
+
+/** A qualified mcp__server__tool name takes precedence over an explicit server. */
+function resolveServer(name: string, server?: string): CallServer {
+  const mcp = parseMcpServer(name) || server?.toLowerCase();
+  if (mcp) return /^(ptah|ptah_lane)$/i.test(mcp) ? 'ptah' : `mcp:${mcp}`;
+  return /^(ptah_|mcp_ptah_lane_)/i.test(name) ? 'ptah' : 'native';
+}
+
 /**
  * Classify a tool call into its server (`ptah`, `mcp:<server>`, `native`),
  * operation class, and substitutable native category without retaining any
  * arguments, paths, or command text.
  */
 export function classifyToolCall(call: ToolCallInput): ToolCallClassification {
-  let name = call.name;
-  let serverInput = call.server;
-  let input = call.input;
-  if (/^(use_tool|tool_call)$/i.test(name) && input !== null && typeof input === 'object') {
-    const envelope = input as Record<string, unknown>;
-    name = typeof envelope['toolName'] === 'string' ? envelope['toolName'] : typeof envelope['name'] === 'string' ? envelope['name'] : typeof envelope['tool'] === 'string' ? envelope['tool'] : name;
-    serverInput = typeof envelope['server'] === 'string' ? envelope['server'] : typeof envelope['serverName'] === 'string' ? envelope['serverName'] : serverInput;
-    input = envelope['arguments'] ?? envelope['input'] ?? input;
-  }
-  if (/^file\s+/i.test(name)) return { server: 'native', operation: 'native-substitutable', nativeClass: 'file-read' };
-  if (/^run\s+/i.test(name)) name = name.replace(/^run\s+/i, '');
-  const lowerName = name.toLowerCase();
-  const normalizedServer = serverInput?.toLowerCase();
-  const explicitPtah = lowerName.startsWith('ptah_') || lowerName.startsWith('mcp__ptah__') || lowerName.startsWith('ptah__') || lowerName.startsWith('mcp_ptah_lane_ptah_') || normalizedServer === 'ptah';
-  const mcp = parseMcpServer(name) ?? normalizedServer;
-  const server: CallServer = explicitPtah ? 'ptah' : mcp ? `mcp:${mcp}` : 'native';
+  const wrapped = MCP_WRAPPER.test(call.name);
+  const antigravityMcp = /^call_mcp_tool$/i.test(call.name) || MCP_TITLE.test(call.name);
+  const isMcp = wrapped || antigravityMcp;
+  const envelope = isMcp ? decodeInput(call.input) : call.input;
+  const name = resolveMcpToolName(call.name, envelope).replace(/^run\s+/i, '');
+  const serverName = isMcp ? stringField(envelope, 'ServerName', 'serverName', 'server') : undefined;
+  const server = resolveServer(name, serverName ?? call.server);
   if (server === 'ptah') return { server, operation: 'ptah', nativeClass: null };
-  if (/tool.?search|search_tool|toolsearch|list_tools|tool.?discovery/i.test(name)) {
+  if (antigravityMcp) {
+    return {
+      server: server === 'native' ? 'mcp:unknown' : server,
+      operation: 'native-other',
+      nativeClass: null,
+    };
+  }
+  const fileTitle = /^file\s+/i.test(name);
+  if (!fileTitle && /tool.?search|search_tool|toolsearch|list_tools|tool.?discovery/i.test(name)) {
     return { server, operation: 'discovery', nativeClass: null };
   }
   if (server !== 'native') return { server, operation: 'native-other', nativeClass: null };
-  const category = nativeClass({ name, input, server: serverInput });
+  let input = envelope;
+  if (wrapped && envelope !== null && typeof envelope === 'object') {
+    const fields = envelope as Record<string, unknown>;
+    input = decodeInput(fields['Arguments'] ?? fields['arguments'] ?? fields['input'] ?? envelope);
+  }
+  const category = fileTitle ? 'file-read' : nativeClass({ name, input });
+  if (category === 'file-read' && isSchemaRead(name, input)) {
+    return { server, operation: 'discovery', nativeClass: null };
+  }
   return { server, operation: category ? 'native-substitutable' : 'native-other', nativeClass: category };
 }

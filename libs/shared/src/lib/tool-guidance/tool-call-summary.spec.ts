@@ -13,6 +13,98 @@ import {
 } from './tool-call-summary';
 
 describe('tool-call-summary (shared core)', () => {
+  it('pairs Antigravity command results and counts the schema read as native discovery', () => {
+    const summary = createToolCallSummary();
+    const schema = '.gemini/antigravity-cli/mcp/ptah_lane/ptah_search_files.json';
+    recordToolCall(summary, {
+      type: 'tool-call',
+      toolCallId: 'schema',
+      toolName: `File ../../${schema}`,
+      toolInput: { Path: `/home/user/${schema}` },
+    });
+    recordToolSegment(summary, { type: 'command', toolCallId: 'schema' });
+    const toolCallId = 'call_2797044200624278596';
+    const toolName = 'MCP Tool ptah_search_files';
+    const toolInput = {
+      Arguments: { pattern: 'CLAUDE.md' },
+      ServerName: 'ptah_lane',
+      ToolName: 'ptah_search_files',
+    };
+    recordToolCall(summary, {
+      type: 'tool-call',
+      toolCallId,
+      toolName,
+      toolArgs: JSON.stringify(toolInput),
+      toolInput,
+    });
+    recordToolSegment(summary, { type: 'command', toolCallId, toolName, content: '...' });
+    expect(summary).toMatchObject({
+      totalCalls: 2,
+      ptahCalls: 1,
+      discoveryCalls: 1,
+      nativeCalls: 1,
+      unknownOutcomes: 0,
+      substitutableNative: { fileRead: 0 },
+      byTool: { ptah_search_files: { calls: 1, errors: 0 } },
+    });
+    expect(JSON.stringify(summary)).not.toContain('CLAUDE.md');
+    expect(normalizeToolSummaryKey(toolName, 'ptah')).toBe('ptah_search_files');
+  });
+
+  // defensive shape; not observed live
+  it('separates github tools from same-named Ptah and native calls', () => {
+    const summary = createToolCallSummary();
+    for (const toolName of ['ptah_search_files', 'read_file']) {
+      recordToolCall(summary, { type: 'tool-call', toolName });
+      recordToolCall(summary, {
+        type: 'tool-call',
+        toolName: `MCP Tool ${toolName}`,
+        toolInput: { ServerName: 'github' },
+      });
+    }
+    expect(summary.byTool).toEqual({
+      ptah_search_files: { calls: 1, errors: 0 },
+      read_file: { calls: 1, errors: 0 },
+      mcp__github__ptah_search_files: { calls: 1, errors: 0 },
+      mcp__github__read_file: { calls: 1, errors: 0 },
+    });
+  });
+
+  // defensive shape; not observed live
+  it('validates the full MCP key and ignores generic wrapper names', () => {
+    const summary = createToolCallSummary();
+    recordToolCall(summary, {
+      type: 'tool-call',
+      toolName: 'call_mcp_tool',
+      toolInput: { ServerName: 'github', ToolName: 'x'.repeat(80) },
+    });
+    expect(Object.keys(summary.byTool)).toEqual(['mcp:other']);
+    expect(normalizeToolSummaryKey('tool_call', 'native', { name: 'secret.env' })).toBe('tool_call');
+  });
+
+  it('keeps bare server names unprefixed for callers that validate a server', () => {
+    // scripts/agent-usage/tool-call-share.ts validates MCP server names with this helper.
+    expect(normalizeToolSummaryKey('docs', 'mcp:docs')).toBe('docs');
+    expect(normalizeToolSummaryKey('my_server', 'mcp:my_server')).toBe('my_server');
+  });
+
+  // defensive shape; not observed live
+  it('groups quoted MCP envelopes with direct calls and rejects argument-bearing keys', () => {
+    const summary = createToolCallSummary();
+    recordToolCall(summary, { type: 'tool-call', toolName: 'ptah_search_files' });
+    recordToolCall(summary, {
+      type: 'tool-call',
+      toolName: 'call_mcp_tool',
+      toolInput: {
+        ServerName: '"ptah_lane"',
+        ToolName: '"ptah_search_files"',
+        Arguments: '{"pattern":"CLAUDE.md"}',
+      },
+    });
+    expect(summary.byTool).toEqual({ ptah_search_files: { calls: 2, errors: 0 } });
+    expect(normalizeToolSummaryKey('MCP Tool ptah_x secret', 'ptah')).toBe('ptah:other');
+  });
+
   it('normalizes sensitive or malformed vendor tool names into fixed per-server buckets without truncation', () => {
     const summary = createToolCallSummary();
     const longName = `ptah_${'x'.repeat(495)}`;
