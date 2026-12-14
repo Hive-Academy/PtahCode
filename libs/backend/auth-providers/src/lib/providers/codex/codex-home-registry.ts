@@ -111,7 +111,11 @@ export class CodexHomeRegistry {
   identifyHome(canonicalHome: string): CodexHomeIdentity {
     try {
       const { canonicalPath, fingerprint: routeFingerprint } = resolveProviderAccountRoute(canonicalHome);
-      const matches = this.usageProfiles().filter(profile => matchesHome(profile, canonicalPath, routeFingerprint));
+      // Match the supplied path as well. A registered home that became a link to an unclaimed
+      // directory resolves elsewhere, and its profile must still reach `namedRoute`, which fails it
+      // closed. Without this, such a home falls through to ambient and takes a second reference.
+      const matches = this.usageProfiles().filter(profile =>
+        matchesHome(profile, canonicalPath, routeFingerprint) || profile.canonical_route === canonicalHome);
       if (matches.length > 1) return { kind: 'degraded' };
       const profile = matches[0];
       if (profile) {

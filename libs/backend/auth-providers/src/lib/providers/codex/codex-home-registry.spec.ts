@@ -141,6 +141,15 @@ describe('CodexHomeRegistry', () => {
     });
   });
 
+  posixIt('refuses a registered home that became a link to an unclaimed directory', () => {
+    const unclaimed = join(root, 'unclaimed');
+    mkdirSync(unclaimed);
+    renameSync(namedPath, join(root, 'previous'));
+    symlinkSync(unclaimed, namedPath, 'junction');
+    // The profile registered at this path still owns it, so the verdict must fail closed.
+    expect(registry().identifyHome(namedPath)).toEqual({ kind: 'degraded' });
+  });
+
   it('reports a candidate that does not exist as missing, not as degraded', () => {
     // A caller that remembered the home can drop it; only a degraded read may recover.
     expect(registry().identifyHome(join(root, 'missing'))).toEqual({ kind: 'missing' });
