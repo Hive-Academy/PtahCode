@@ -1,0 +1,90 @@
+---
+title: Remote Browser Access
+description: Use the PtahCode desktop app from a phone or another browser on your Tailscale network.
+---
+
+# Remote Browser Access
+
+Remote access lets you use the PtahCode desktop app from a browser on another device. The connection goes through your Tailscale network (tailnet).
+
+## Requirements
+
+- Install Tailscale on the computer that runs PtahCode. Sign in to Tailscale.
+- Install Tailscale on the phone or other browser device. Sign in to the same tailnet.
+- Turn on MagicDNS for your tailnet.
+- PtahCode needs an HTTPS certificate for the loopback address or for the tailnet address.
+
+## Enable remote access
+
+1. On the computer, open **Settings > Advanced**.
+2. Go to the **Remote access** section.
+3. Turn on **Allow remote access**.
+
+The section shows the tailnet address for this computer.
+
+## Pair a device
+
+1. In the **Remote access** section, click **Pair a device**.
+2. PtahCode shows a pairing code and an address.
+3. On the phone, open that address in the browser.
+4. Enter the pairing code. You can also enter a device name.
+5. Select **Pair this device**.
+
+The desktop app shows that the device is paired.
+
+## Use PtahCode from a phone
+
+1. On the phone, make sure that Tailscale is connected.
+2. Open the same tailnet address in the browser.
+
+The browser opens PtahCode. The work runs on the computer, not on the phone.
+
+## Sign out and disable
+
+- To sign out the paired device, click **Sign out all devices** in the **Remote access** section.
+- To stop all remote use, turn off **Allow remote access**. This also signs out all paired devices.
+
+## One device at a time
+
+- You can pair only one device.
+- Only one browser tab or connection can be live at a time.
+- When you open a second tab or device, it takes over the connection.
+- The older tab shows a message and a **Retry** button. Select **Retry** to take the connection back.
+- To pair a different device, sign out all devices first.
+- There is no list of paired devices. You cannot remove a single device. **Sign out all devices** removes every paired device.
+
+## Security model
+
+- The host listens only on `127.0.0.1` (loopback) and on the Tailscale network.
+- PtahCode never uses Tailscale Funnel. Remote access is not open to the public internet.
+- A remote device can never select **Full Auto** (`yolo`) for an agent. Only the desktop app can select it.
+- A pairing code is a password. Do not share it.
+- A device token is a password. Do not share it.
+
+### Residual risk
+
+- The device token is a bearer credential. The browser keeps it in the storage for the PtahCode web address (origin).
+- A person who can run code in that browser origin can use the token until you revoke it.
+- A person who has a copy of that browser storage can also use the token until you revoke it.
+- While devices are paired, keep the tailnet port for PtahCode only. The program that the port serves controls that origin.
+- When you turn off remote access, PtahCode signs out every paired device.
+- When PtahCode finds another program on that port, it signs out every paired device.
+
+## Limits
+
+A remote browser can use only the features that are safe for the host:
+
+- No **Full Auto** (`yolo`) approval. See [Autopilot](/chat/autopilot/) for the approval modes.
+- No feature that the current release keeps on the desktop only.
+
+## Troubleshooting
+
+- **The address does not open.** Make sure that Tailscale is connected on both devices. Make sure that MagicDNS is on.
+- **The pairing code is refused.** The code expired or was used. Make a new code on the desktop.
+- **The tab shows "Opened on another tab or device".** Another tab or device took over the connection. Select **Retry** to use PtahCode in this tab again.
+- **The browser shows a certificate warning.** PtahCode needs an HTTPS certificate for the address that you open. Use the tailnet address that the desktop app shows.
+
+## Related
+
+- [Remote machines](/workspace/remote-machines/)
+- [Autopilot](/chat/autopilot/)
