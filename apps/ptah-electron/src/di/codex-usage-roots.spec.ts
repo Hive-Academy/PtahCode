@@ -29,6 +29,7 @@ interface Fixture {
     distinctUsageRoots: jest.Mock<{ roots: readonly CodexUsageRoot[]; coverage: 'complete' | 'partial' }, []>;
   };
   named: Map<string, string>;
+  routes: Map<string, string>;
 }
 
 describe('Electron Codex usage roots', () => {
@@ -48,13 +49,16 @@ describe('Electron Codex usage roots', () => {
   function fixture(listed: CodexUsageRoot[] = [], coverage: 'complete' | 'partial' = 'complete'): Fixture {
     const scope = rootContainer.createChildContainer();
     const named = new Map<string, string>();
+    // The real fingerprint comes from the directory itself, so a replacement at the same path has
+    // its own. The stand-in hashes the path, and this map gives one path another route identity.
+    const routes = new Map<string, string>();
     // Mirrors the registry verdict: a home that is gone is missing, a home that cannot be read is
     // degraded, and neither is ever ambient.
     const identifyHome = jest.fn((candidate: string): CodexHomeIdentity => {
       try {
         const canonicalPath = realpathSync.native(candidate);
         if (!statSync(canonicalPath).isDirectory()) return { kind: 'degraded' };
-        const routeFingerprint = fingerprint(canonicalPath);
+        const routeFingerprint = routes.get(canonicalPath) ?? fingerprint(canonicalPath);
         const profileId = named.get(canonicalPath);
         return profileId
           ? { kind: 'named', profileId, canonicalPath, routeFingerprint }
@@ -74,7 +78,7 @@ describe('Electron Codex usage roots', () => {
     scope.registerInstance(AUTH_PROVIDERS_TOKENS.SDK_CODEX_HOME_REGISTRY, registry);
     scope.registerInstance<Pick<CodexUsageRefResolver, 'resolve'>>(CodexUsageRefResolver, { resolve });
     registerElectronCodexLaunchedHomes(scope);
-    return { scope, resolve, registry, named };
+    return { scope, resolve, registry, named, routes };
   }
 
   const logger = { warn: jest.fn() };
@@ -206,6 +210,37 @@ describe('Electron Codex usage roots', () => {
     // The stale entry is evicted, so the second cycle no longer identifies the home at all.
     expect(registry.identifyHome).toHaveBeenCalledTimes(1);
     expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it('drops an unclaimed launched home that another directory replaced, with complete coverage', async () => {
+    const selected = home('codex-home-a');
+    const { scope, registry, resolve, routes } = fixture([]);
+    await expect(electronCodexUsageRef(scope, logger, selected)).resolves.toBe(`ambient:${fingerprint(selected)}`);
+    // Another directory now holds the path. Both are unclaimed, so they share a null profile ID,
+    // and only the route fingerprint of the launch tells the replacement from the home that ran.
+    routes.set(selected, fingerprint('replacement'));
+    registry.identifyHome.mockClear();
+    resolve.mockClear();
+    for (let call = 0; call < 2; call++) {
+      await expect(electronCodexUsageRoots(scope)).resolves.toEqual({ roots: [], coverage: 'complete' });
+    }
+    // No launch selected the replacement, so the entry is evicted and nothing resolves a reference.
+    expect(registry.identifyHome).toHaveBeenCalledTimes(1);
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it('does not list an unclaimed launched home that is replaced during the listing', async () => {
+    const selected = home('codex-home-a');
+    const { scope, registry, resolve, routes } = fixture([]);
+    await electronCodexUsageRef(scope, logger, selected);
+    resolve.mockClear();
+    // The identity holds at the check and the directory is replaced before the reference resolves.
+    registry.identifyHome.mockImplementationOnce((candidate: string) => {
+      routes.set(candidate, fingerprint('replacement'));
+      return { kind: 'ambient', canonicalPath: candidate, routeFingerprint: fingerprint(candidate) };
+    });
+    await expect(electronCodexUsageRoots(scope)).resolves.toEqual({ roots: [], coverage: 'complete' });
+    expect(resolve).toHaveBeenCalledTimes(1);
   });
 
   it('lists a retained folder again only after a new launch claims it as the default home', async () => {
