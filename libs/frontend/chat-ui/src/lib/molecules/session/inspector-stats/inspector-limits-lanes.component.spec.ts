@@ -546,11 +546,11 @@ describe('Plan Limits provider states', () => {
         'Claude and GPT models',
       ]);
       const real = [
-        ...(session?.querySelectorAll(
-          '.plan-limit-pools [data-testid="plan-limit-row"]',
-        ) ?? []),
+        ...(session?.querySelectorAll('[data-testid="plan-limit-row"]') ?? []),
       ].filter((row) => row.getAttribute('data-state') !== 'placeholder');
-      expect(real).toHaveLength(windows.length);
+      // The worst window shows twice: the pinned headline and the hidden "All
+      // windows" list, which stays in the DOM.
+      expect(real).toHaveLength(windows.length + 1);
       TestBed.resetTestingModule();
     }
   });
@@ -578,9 +578,7 @@ describe('Plan Limits provider states', () => {
       ) ?? []),
     ];
     const rows = [
-      ...(session?.querySelectorAll(
-        '.plan-limit-pools [data-testid="plan-limit-row"]',
-      ) ?? []),
+      ...(session?.querySelectorAll('[data-testid="plan-limit-row"]') ?? []),
     ];
     expect(headings.map((node) => node.textContent?.trim())).toEqual([
       'Gemini Models',
@@ -589,14 +587,17 @@ describe('Plan Limits provider states', () => {
     // Each pool still accounts for the weekly window it did not report; the
     // second pass folds that unread window into one muted line per pool
     // instead of a row of empty track and dash.
+    // The worst window shows twice: the pinned headline and the hidden "All
+    // windows" list, which stays in the DOM.
     expect(
       rows.map(
         (row) =>
           row.querySelector('[data-testid="plan-limit-row-label"]')
             ?.textContent,
       ),
-    ).toEqual(['Gemini 5h', 'Claude and GPT 5h']);
+    ).toEqual(['Gemini 5h · Gemini', 'Gemini 5h', 'Claude and GPT 5h']);
     expect(rows.map((row) => row.getAttribute('data-state'))).toEqual([
+      expect.not.stringMatching('placeholder'),
       expect.not.stringMatching('placeholder'),
       expect.not.stringMatching('placeholder'),
     ]);
