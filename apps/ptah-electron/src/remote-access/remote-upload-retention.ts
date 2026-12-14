@@ -1,18 +1,23 @@
 /**
- * Feeds the remote upload store the turn, queue and failure signals that
- * retire message claims (R7, T3-T5), and installs the follow-up receipt
- * lookup its backstop reads. Each forward is a single store call with the
- * source's payload unchanged; only the turn-failed event is narrowed to the
- * two fields the store reads.
+ * Feeds the remote upload store the turn, queue, failure and lane-envelope
+ * signals that retire message claims (R7, retention addendum T3, T4, T6 and
+ * L1 to L3), and installs the liveness probe that T6 and the backstop ask.
+ * Each forward is a single store call; the turn-failed event and an envelope
+ * are narrowed to the fields the store reads.
  */
 
 import type { SdkAdapterEvents } from '@ptah-extension/agent-sdk';
+import type { AgentMessageEnvelopeStore } from '@ptah-extension/cli-agent-runtime';
 import type {
   RemoteUploadClaims,
   TurnStateObservation,
-  UploadReceiptLookup,
+  UploadLivenessProbe,
 } from '@ptah-extension/remote-access';
-import type { FollowUpQueueOperations } from '@ptah-extension/shared';
+import {
+  SessionId,
+  type ClientMessageLivenessProbe,
+  type FollowUpQueueOperations,
+} from '@ptah-extension/shared';
 
 /** The store's retention inputs; the claim side belongs to the gateway. */
 export type RetentionClaims = Pick<
@@ -20,7 +25,9 @@ export type RetentionClaims = Pick<
   | 'observeTurnState'
   | 'observeQueueState'
   | 'observeTurnFailed'
-  | 'useReceiptLookup'
+  | 'observeEnvelopeTerminal'
+  | 'observeEnvelopeReopened'
+  | 'useLivenessProbe'
 >;
 
 export interface RetentionSources {
@@ -28,18 +35,32 @@ export interface RetentionSources {
   broadcaster: {
     onTurnState(listener: (observation: TurnStateObservation) => void): () => void;
   };
-  /** `TOKENS.AGENT_ADAPTER`; the queue subscription is optional on adapters. */
-  adapter: Pick<FollowUpQueueOperations, 'onQueuedFollowUpState'>;
+  /** `TOKENS.AGENT_ADAPTER`; the queue subscription and the probe are optional on adapters. */
+  adapter: Pick<FollowUpQueueOperations, 'onQueuedFollowUpState'> &
+    Pick<ClientMessageLivenessProbe, 'hasLiveClientMessage'>;
   sdkAdapterEvents: Pick<SdkAdapterEvents, 'onTurnFailed'>;
-  /** `ChatFollowUpQueueService`, the singleton the chat pipeline writes. */
-  followUpQueue: { receipt: UploadReceiptLookup };
+  /** `CLI_AGENT_RUNTIME_TOKENS.AGENT_MESSAGE_ENVELOPE_STORE`: lane envelope terminal and reopen events. */
+  envelopes: Pick<AgentMessageEnvelopeStore, 'subscribe'>;
+}
+
+/**
+ * `undefined` (no answer) when the adapter has no probe or the id is not a
+ * session id; the store treats that as live, so only its ceiling collects.
+ */
+function livenessProbe(
+  adapter: RetentionSources['adapter'],
+): UploadLivenessProbe {
+  return (sessionId, clientMessageId) =>
+    SessionId.validate(sessionId)
+      ? adapter.hasLiveClientMessage?.(sessionId, clientMessageId)
+      : undefined;
 }
 
 export class RemoteUploadRetention {
   private readonly subscriptions: Array<() => void> = [];
 
   constructor(sources: RetentionSources, claims: RetentionClaims) {
-    const { broadcaster, adapter, sdkAdapterEvents, followUpQueue } = sources;
+    const { broadcaster, adapter, sdkAdapterEvents, envelopes } = sources;
     this.subscriptions.push(
       broadcaster.onTurnState((observation) =>
         claims.observeTurnState(observation),
@@ -60,13 +81,26 @@ export class RemoteUploadRetention {
       ),
     );
     this.subscriptions.push(
-      claims.useReceiptLookup((sessionId, tabId, clientMessageId) =>
-        followUpQueue.receipt(sessionId, tabId, clientMessageId),
-      ),
+      envelopes.subscribe({
+        terminal: (envelope) =>
+          claims.observeEnvelopeTerminal({
+            id: envelope.id,
+            state: envelope.state,
+          }),
+        // The reopen result (charged, kept retained, or gone) changes nothing
+        // here: the store already applied it to the claim.
+        reopened: (envelope) => {
+          claims.observeEnvelopeReopened({
+            id: envelope.id,
+            state: envelope.state,
+          });
+        },
+      }),
     );
+    this.subscriptions.push(claims.useLivenessProbe(livenessProbe(adapter)));
   }
 
-  /** Detach every subscription and the receipt lookup. Idempotent. */
+  /** Detach every subscription and the liveness probe. Idempotent. */
   dispose(): void {
     while (this.subscriptions.length > 0) {
       const off = this.subscriptions.pop();

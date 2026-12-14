@@ -45,6 +45,7 @@ import type { DependencyGraphService } from '@ptah-extension/workspace-intellige
 import type { IWorkspaceProvider } from '@ptah-extension/platform-core';
 import {
   CLI_AGENT_RUNTIME_TOKENS,
+  type AgentMessageEnvelopeStore,
   type ISessionSpawner,
 } from '@ptah-extension/cli-agent-runtime';
 
@@ -423,8 +424,8 @@ export async function wireRuntimePreWindow(
     sdkAdapterEvents: container.resolve<SdkAdapterEvents>(
       SDK_TOKENS.SDK_ADAPTER_EVENTS,
     ),
-    followUpQueue: container.resolve<RetentionSources['followUpQueue']>(
-      CHAT_TOKENS.FOLLOW_UP_QUEUE,
+    envelopes: container.resolve<AgentMessageEnvelopeStore>(
+      CLI_AGENT_RUNTIME_TOKENS.AGENT_MESSAGE_ENVELOPE_STORE,
     ),
   };
   refs.remoteUploadRetention = new RemoteUploadRetention(

@@ -1,5 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import type { InlineImageAttachment } from '@ptah-extension/shared';
+import {
+  UUID_REGEX,
+  type InlineImageAttachment,
+} from '@ptah-extension/shared';
 import type {
   ClaimAdmission,
   ClaimedUpload,
@@ -99,19 +103,38 @@ function nonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
 }
 
-/** The owning message recorded at admission (P2-D28). */
+/**
+ * The owning message recorded at admission (P2-D28, retention addendum D1,
+ * D6). A start keeps the caller's id when it is a UUID and otherwise gets a
+ * host-minted one; the caller writes it into the dispatched params so the
+ * start's own terminal reports it.
+ */
 function admissionOf(method: RefMethod, params: Plain): ClaimAdmission | undefined {
-  const { tabId, sessionId, clientMessageId } = params;
+  const { tabId, sessionId, clientMessageId, queueIntent } = params;
   switch (method) {
     case 'chat:start':
-      return nonEmptyString(tabId) ? { method, tabId } : undefined;
+      if (!nonEmptyString(tabId)) return undefined;
+      return {
+        method,
+        tabId,
+        clientMessageId:
+          typeof clientMessageId === 'string' &&
+          UUID_REGEX.test(clientMessageId)
+            ? clientMessageId
+            : randomUUID(),
+      };
     case 'chat:continue': {
       // A remote continue that carries refs needs its exact message key.
-      return nonEmptyString(tabId) &&
-        nonEmptyString(sessionId) &&
-        nonEmptyString(clientMessageId)
-        ? { method, tabId, sessionId, clientMessageId }
-        : undefined;
+      if (
+        !nonEmptyString(tabId) ||
+        !nonEmptyString(sessionId) ||
+        !nonEmptyString(clientMessageId)
+      )
+        return undefined;
+      // A `queueIntent` repeat may share its id with a live claim (D6).
+      return queueIntent === 'next-turn'
+        ? { method, tabId, sessionId, clientMessageId, queueIntent: true }
+        : { method, tabId, sessionId, clientMessageId };
     }
     case 'agent:sendMessage':
       return { method };
@@ -201,10 +224,10 @@ export async function rewriteRemoteAttachments(
   const rewritten: Plain = { ...holder };
   if (holder['files'] !== undefined) rewritten['files'] = paths;
   if (holder['images'] !== undefined) rewritten['images'] = inline;
-  return {
-    ok: true,
-    claimId,
-    params:
-      holderKey === undefined ? rewritten : { ...params, [holderKey]: rewritten },
-  };
+  if (holderKey === undefined) return { ok: true, claimId, params: rewritten };
+  const outer: Plain = { ...params, [holderKey]: rewritten };
+  // The start's consumer terminal reports this id (`ChatStartParams.clientMessageId`).
+  if (admission.method === 'chat:start')
+    outer['clientMessageId'] = admission.clientMessageId;
+  return { ok: true, claimId, params: outer };
 }

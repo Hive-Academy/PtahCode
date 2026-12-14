@@ -1,7 +1,8 @@
 import type { SdkAdapterTurnFailedEvent } from '@ptah-extension/agent-sdk';
+import type { AgentMessageEnvelope } from '@ptah-extension/cli-agent-runtime';
 import type {
   TurnStateObservation,
-  UploadReceiptLookup,
+  UploadLivenessProbe,
 } from '@ptah-extension/remote-access';
 import {
   SessionId,
@@ -26,46 +27,66 @@ class FakeBus<T> {
   }
 }
 
-function harness(options: { queueStates?: boolean } = {}) {
+type EnvelopeListener = Parameters<RetentionSources['envelopes']['subscribe']>[0];
+
+function harness(options: { queueStates?: boolean; probe?: boolean } = {}) {
   const turnStates = new FakeBus<TurnStateObservation>();
   const queueStates = new FakeBus<QueuedFollowUpStateChange>();
   const turnFailures = new FakeBus<SdkAdapterTurnFailedEvent>();
-  const receipt = jest.fn<ReturnType<UploadReceiptLookup>, Parameters<UploadReceiptLookup>>(
-    () => 'queued',
-  );
-  let lookup: UploadReceiptLookup | undefined;
+  const envelopeListeners = new Set<EnvelopeListener>();
+  const hasLiveClientMessage = jest.fn(() => false);
+  let probe: UploadLivenessProbe | undefined;
   const claims = {
     observeTurnState: jest.fn(),
     observeQueueState: jest.fn(),
     observeTurnFailed: jest.fn(),
-    useReceiptLookup: jest.fn((next: UploadReceiptLookup) => {
-      lookup = next;
+    observeEnvelopeTerminal: jest.fn(),
+    observeEnvelopeReopened: jest.fn(() => ({ ok: true as const, charged: true })),
+    useLivenessProbe: jest.fn((next: UploadLivenessProbe) => {
+      probe = next;
       return () => {
-        if (lookup === next) lookup = undefined;
+        if (probe === next) probe = undefined;
       };
     }),
   } satisfies RetentionClaims;
-  const adapter: RetentionSources['adapter'] =
-    options.queueStates === false
+  const adapter: RetentionSources['adapter'] = {
+    ...(options.queueStates === false
       ? {}
-      : { onQueuedFollowUpState: (listener) => queueStates.subscribe(listener) };
+      : {
+          onQueuedFollowUpState: (listener) => queueStates.subscribe(listener),
+        }),
+    ...(options.probe === false ? {} : { hasLiveClientMessage }),
+  };
   const sources: RetentionSources = {
     broadcaster: { onTurnState: (listener) => turnStates.subscribe(listener) },
     adapter,
     sdkAdapterEvents: {
       onTurnFailed: (listener) => turnFailures.subscribe(listener),
     },
-    followUpQueue: { receipt },
+    envelopes: {
+      subscribe: (listener) => {
+        envelopeListeners.add(listener);
+        return () => envelopeListeners.delete(listener);
+      },
+    },
   };
   return {
     turnStates,
     queueStates,
     turnFailures,
-    receipt,
+    envelopeListeners,
+    hasLiveClientMessage,
     claims,
     sources,
-    lookup: () => lookup,
+    probe: () => probe,
   };
+}
+
+const SESSION = '3f2b8c1e-5a4d-4e6f-9b7a-1c2d3e4f5a6b';
+
+function envelope(state: AgentMessageEnvelope['state']): AgentMessageEnvelope {
+  // Only `id` and `state` are read; the rest of the record is irrelevant here.
+  return { id: 'env-1', state } as AgentMessageEnvelope;
 }
 
 const turnEvent: TurnStateEvent = {
@@ -138,17 +159,47 @@ describe('RemoteUploadRetention', () => {
     });
   });
 
-  it('answers the store backstop from the follow-up queue receipts', () => {
+  it('forwards lane envelope terminal and reopen events as id and state', () => {
+    const h = harness();
+    new RemoteUploadRetention(h.sources, h.claims);
+    expect(h.envelopeListeners.size).toBe(1);
+    const [listener] = [...h.envelopeListeners];
+
+    listener.terminal?.(envelope('settled'));
+    listener.reopened?.(envelope('not-started'));
+
+    expect(h.claims.observeEnvelopeTerminal).toHaveBeenCalledWith({
+      id: 'env-1',
+      state: 'settled',
+    });
+    expect(h.claims.observeEnvelopeReopened).toHaveBeenCalledWith({
+      id: 'env-1',
+      state: 'not-started',
+    });
+  });
+
+  it('answers the liveness probe from the agent adapter', () => {
     const h = harness();
     new RemoteUploadRetention(h.sources, h.claims);
 
-    const lookup = h.lookup();
-    expect(lookup).toBeDefined();
-    expect(lookup?.('session-1', 'tab-1', 'cm-1')).toBe('queued');
-    expect(h.receipt).toHaveBeenCalledWith('session-1', 'tab-1', 'cm-1');
+    const probe = h.probe();
+    expect(probe).toBeDefined();
+    expect(probe?.(SESSION, 'cm-1')).toBe(false);
+    expect(h.hasLiveClientMessage).toHaveBeenCalledWith(SESSION, 'cm-1');
   });
 
-  it('detaches every subscription and the receipt lookup on dispose', () => {
+  it('gives no liveness answer without a probe or for a non-session id', () => {
+    const h = harness({ probe: false });
+    new RemoteUploadRetention(h.sources, h.claims);
+    expect(h.probe()?.(SESSION, 'cm-1')).toBeUndefined();
+
+    const withProbe = harness();
+    new RemoteUploadRetention(withProbe.sources, withProbe.claims);
+    expect(withProbe.probe()?.('tab-1', 'cm-1')).toBeUndefined();
+    expect(withProbe.hasLiveClientMessage).not.toHaveBeenCalled();
+  });
+
+  it('detaches every subscription and the liveness probe on dispose', () => {
     const h = harness();
     const retention = new RemoteUploadRetention(h.sources, h.claims);
     expect(h.turnStates.listeners.size).toBe(1);
@@ -160,7 +211,8 @@ describe('RemoteUploadRetention', () => {
     expect(h.turnStates.listeners.size).toBe(0);
     expect(h.queueStates.listeners.size).toBe(0);
     expect(h.turnFailures.listeners.size).toBe(0);
-    expect(h.lookup()).toBeUndefined();
+    expect(h.envelopeListeners.size).toBe(0);
+    expect(h.probe()).toBeUndefined();
     h.turnStates.emit({ tabId: 'tab-1', sessionId: 'session-1', event: turnEvent });
     h.turnFailures.emit(failedEvent);
     expect(h.claims.observeTurnState).not.toHaveBeenCalled();
@@ -186,11 +238,11 @@ describe('RemoteUploadRetention', () => {
     }).not.toThrow();
     expect(h.turnStates.listeners.size).toBe(1);
     expect(h.turnFailures.listeners.size).toBe(1);
-    expect(h.lookup()).toBeDefined();
+    expect(h.probe()).toBeDefined();
 
     expect(() => retention?.dispose()).not.toThrow();
     expect(h.turnStates.listeners.size).toBe(0);
     expect(h.turnFailures.listeners.size).toBe(0);
-    expect(h.lookup()).toBeUndefined();
+    expect(h.probe()).toBeUndefined();
   });
 });

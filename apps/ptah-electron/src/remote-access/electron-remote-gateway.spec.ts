@@ -196,15 +196,23 @@ describe('ElectronRemoteGateway attachment refs', () => {
         },
       }),
     );
+    // D1: the host mints the start's client message id and dispatches it.
+    const startId = (handler.mock.calls[0][0] as { clientMessageId?: string })
+      .clientMessageId;
+    expect(startId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
     expect(handler).toHaveBeenCalledWith({
       tabId: TAB,
       prompt: 'look',
       options: { files: [join(h.dir, FILE)], images: [inlinePng] },
+      clientMessageId: startId,
     });
     expect(h.claims.deviceRef).toHaveBeenCalledWith('phone');
     expect(h.claims.admit).toHaveBeenCalledWith('claim-1', {
       method: 'chat:start',
       tabId: TAB,
+      clientMessageId: startId,
     });
     expect(h.claims.releaseImages).toHaveBeenCalledWith('claim-1');
     expect(h.claims.observeDispatch).toHaveBeenCalledWith('claim-1', {
@@ -250,10 +258,80 @@ describe('ElectronRemoteGateway attachment refs', () => {
     });
   });
 
-  it('rewrites an agent:sendMessage turn and passes a queued reply state on', async () => {
+  it('passes a held or deduplicated chat:continue reply on', async () => {
+    h.rpc.registerMethod('chat:continue', async () => ({
+      success: true,
+      sessionId: SESSION,
+      enqueued: true,
+      deduplicated: true,
+    }));
+    await h.run(
+      call('chat:continue', {
+        tabId: TAB,
+        sessionId: SESSION,
+        clientMessageId: 'msg-1',
+        prompt: 'more',
+        files: [`ptah-upload:${FILE}`],
+      }),
+    );
+    expect(h.claims.observeDispatch).toHaveBeenCalledWith('claim-1', {
+      kind: 'replied',
+      sessionId: SESSION,
+      enqueued: true,
+      deduplicated: true,
+    });
+  });
+
+  it.each([
+    [
+      'binds the stored envelope and its receipt state',
+      {
+        mode: 'queue-next-turn',
+        messageId: 'env-1',
+        receipt: { id: 'env-1', state: 'accepted' },
+      },
+      { kind: 'lane', envelopeId: 'env-1', state: 'not-started' },
+    ],
+    [
+      'maps an interrupted-undelivered receipt to a failed envelope',
+      {
+        mode: 'queue-next-turn',
+        messageId: 'env-1',
+        receipt: { id: 'env-1', state: 'interrupted-undelivered' },
+      },
+      { kind: 'lane', envelopeId: 'env-1', state: 'failed' },
+    ],
+    [
+      'reports a deduplicated reply and ignores a receipt of another envelope',
+      {
+        mode: 'queue-next-turn',
+        messageId: 'env-1',
+        deduplicated: true,
+        receipt: { id: 'env-2', state: 'settled' },
+      },
+      { kind: 'lane', envelopeId: 'env-1', deduplicated: true },
+    ],
+    [
+      'reports a reply that stored nothing without an envelope',
+      { mode: 'unsupported', reasonCode: 'no-session' },
+      { kind: 'lane' },
+    ],
+  ])('agent:sendMessage %s', async (_name, reply, outcome) => {
+    h.rpc.registerMethod('agent:sendMessage', async () => reply);
+    await h.run(
+      call('agent:sendMessage', {
+        agentId: 'agent-1',
+        message: '',
+        turn: { images: [{ uploadId: IMAGE }] },
+      }),
+    );
+    expect(h.claims.observeDispatch).toHaveBeenCalledWith('claim-1', outcome);
+  });
+
+  it('rewrites an agent:sendMessage turn and binds the reply envelope', async () => {
     const handler = jest.fn(async (_params: unknown) => ({
       mode: 'queue-next-turn',
-      queueState: 'queued',
+      messageId: 'env-1',
     }));
     h.rpc.registerMethod('agent:sendMessage', handler);
     await h.run(
@@ -272,8 +350,8 @@ describe('ElectronRemoteGateway attachment refs', () => {
       method: 'agent:sendMessage',
     });
     expect(h.claims.observeDispatch).toHaveBeenCalledWith('claim-1', {
-      kind: 'replied',
-      queueState: 'queued',
+      kind: 'lane',
+      envelopeId: 'env-1',
     });
   });
 

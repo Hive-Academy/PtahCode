@@ -21,6 +21,8 @@ export type {
   DispatchOutcome,
   TurnStateObservation,
   TurnFailedObservation,
-  UploadReceiptLookup,
+  UploadLivenessProbe,
+  EnvelopeTransition,
+  EnvelopeReopenResult,
   UploadClaimSnapshot,
 } from './lib/store/remote-upload-store';

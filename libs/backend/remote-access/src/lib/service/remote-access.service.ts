@@ -79,7 +79,9 @@ export type RemoteUploadClaims = Pick<
   | 'observeTurnState'
   | 'observeQueueState'
   | 'observeTurnFailed'
-  | 'useReceiptLookup'
+  | 'observeEnvelopeTerminal'
+  | 'observeEnvelopeReopened'
+  | 'useLivenessProbe'
 >;
 export function createRemoteAccessService(options: RemoteAccessOptions) {
   return new RemoteAccessService(options);

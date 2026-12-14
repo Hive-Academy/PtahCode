@@ -165,6 +165,15 @@ const inline = (bytes: Buffer, mediaType: string) => ({
   mediaType,
 });
 
+const UUID_V4 =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+/** The client message id of the first recorded `chat:start` admission. */
+function mintedId(admissions: ReadonlyArray<readonly [string, ClaimAdmission]>) {
+  const admission = admissions[0]?.[1];
+  return admission?.method === 'chat:start' ? admission.clientMessageId : undefined;
+}
+
 describe('rewriteRemoteAttachments: accepted refs', () => {
   it('chat:start claims options refs, admits by tab and rewrites them in order', async () => {
     const params = {
@@ -177,6 +186,10 @@ describe('rewriteRemoteAttachments: accepted refs', () => {
       },
     };
     const result = await rewrite('chat:start', params);
+    // D1: a start without its own id gets a host-minted UUID in the
+    // dispatched params and in the admission alike.
+    const minted = mintedId(claims.admissions);
+    expect(minted).toMatch(UUID_V4);
     expect(result).toEqual({
       ok: true,
       claimId: 'claim-1',
@@ -188,6 +201,7 @@ describe('rewriteRemoteAttachments: accepted refs', () => {
           files: [path(FILE_B), path(FILE_A)],
           images: [inline(JPEG, 'image/jpeg'), inline(PNG, 'image/png')],
         },
+        clientMessageId: minted,
       },
     });
     expect(claims.claimMessage).toHaveBeenCalledWith(`ref-${DEVICE}`, {
@@ -195,7 +209,7 @@ describe('rewriteRemoteAttachments: accepted refs', () => {
       images: [IMAGE_B, IMAGE_A],
     });
     expect(claims.admissions).toEqual([
-      ['claim-1', { method: 'chat:start', tabId: TAB }],
+      ['claim-1', { method: 'chat:start', tabId: TAB, clientMessageId: minted }],
     ]);
     expect(claims.releasedImages).toEqual(['claim-1']);
     expect(claims.releasedClaims).toEqual([]);
@@ -207,6 +221,58 @@ describe('rewriteRemoteAttachments: accepted refs', () => {
     });
     // The caller's frame is never mutated.
     expect(params.options.files).toEqual([ref(FILE_B), ref(FILE_A)]);
+  });
+
+  it('chat:start keeps a caller UUID and replaces a malformed id', async () => {
+    const own = '44444444-4444-4444-8444-444444444444';
+    const kept = await rewrite('chat:start', {
+      tabId: TAB,
+      clientMessageId: own,
+      options: { files: [ref(FILE_A)] },
+    });
+    expect(kept).toEqual({
+      ok: true,
+      claimId: 'claim-1',
+      params: {
+        tabId: TAB,
+        clientMessageId: own,
+        options: { files: [path(FILE_A)] },
+      },
+    });
+    const replaced = await rewrite('chat:start', {
+      tabId: TAB,
+      clientMessageId: 'not-a-uuid',
+      options: { files: [ref(FILE_B)] },
+    });
+    const minted = mintedId(claims.admissions.slice(1));
+    expect(minted).toMatch(UUID_V4);
+    expect(replaced).toMatchObject({ ok: true, params: { clientMessageId: minted } });
+    expect(claims.admissions).toEqual([
+      ['claim-1', { method: 'chat:start', tabId: TAB, clientMessageId: own }],
+      ['claim-2', { method: 'chat:start', tabId: TAB, clientMessageId: minted }],
+    ]);
+  });
+
+  it('chat:continue passes a next-turn queueIntent to admission (D6)', async () => {
+    await rewrite('chat:continue', {
+      tabId: TAB,
+      sessionId: SESSION,
+      clientMessageId: 'msg-1',
+      queueIntent: 'next-turn',
+      files: [ref(FILE_A)],
+    });
+    expect(claims.admissions).toEqual([
+      [
+        'claim-1',
+        {
+          method: 'chat:continue',
+          tabId: TAB,
+          sessionId: SESSION,
+          clientMessageId: 'msg-1',
+          queueIntent: true,
+        },
+      ],
+    ]);
   });
 
   it('chat:continue claims top-level refs and admits by its exact message key', async () => {
@@ -275,7 +341,11 @@ describe('rewriteRemoteAttachments: accepted refs', () => {
     expect(result).toEqual({
       ok: true,
       claimId: 'claim-1',
-      params: { tabId: TAB, options: { files: [path(FILE_A)] } },
+      params: {
+        tabId: TAB,
+        options: { files: [path(FILE_A)] },
+        clientMessageId: expect.stringMatching(UUID_V4),
+      },
     });
     expect(claims.releasedImages).toEqual(['claim-1']);
   });

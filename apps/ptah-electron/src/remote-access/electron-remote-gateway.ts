@@ -5,6 +5,10 @@ import {
 } from '@ptah-extension/platform-core';
 import { runWithRpcSource } from '@ptah-extension/rpc-handlers';
 import type {
+  AgentDeliveryReceiptState,
+  AgentMessageEnvelopeState,
+} from '@ptah-extension/shared';
+import type {
   DispatchOutcome,
   RemoteRendererGateway,
   RemoteMessageSource,
@@ -40,17 +44,72 @@ function isPlain(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-/** T1/T2 input from a reply: chat results carry `cancelled`, `success`, `sessionId`, `settled`, `queueState`. */
-function dispatchOutcome(result: {
-  success: boolean;
-  data?: unknown;
-}): DispatchOutcome {
+/**
+ * The envelope state behind each receipt state: the inverse of
+ * `projectAgentMessageEnvelope` (`not-started` is shown as `accepted`, a
+ * `failed` envelope with reason `interrupted-undelivered` under that name).
+ */
+const ENVELOPE_STATE_OF_RECEIPT: Readonly<
+  Record<AgentDeliveryReceiptState, AgentMessageEnvelopeState>
+> = {
+  accepted: 'not-started',
+  dispatching: 'dispatching',
+  started: 'started',
+  settled: 'settled',
+  failed: 'failed',
+  expired: 'expired',
+  'interrupted-undelivered': 'failed',
+  'blocked-retryable': 'blocked-retryable',
+  'outcome-unknown': 'outcome-unknown',
+  cancelled: 'cancelled',
+};
+
+function isReceiptState(value: unknown): value is AgentDeliveryReceiptState {
+  return (
+    typeof value === 'string' && Object.hasOwn(ENVELOPE_STATE_OF_RECEIPT, value)
+  );
+}
+
+/**
+ * An `agent:sendMessage` reply (`AgentMessageOutcome`): the envelope it
+ * stored (`messageId`), whether it named an earlier one, and that envelope's
+ * state when the receipt describes the same envelope.
+ */
+function laneOutcome(data: Record<string, unknown>): DispatchOutcome {
+  const { messageId, deduplicated, receipt } = data;
+  if (typeof messageId !== 'string' || messageId.length === 0)
+    return { kind: 'lane' };
+  const receiptState =
+    isPlain(receipt) &&
+    receipt['id'] === messageId &&
+    isReceiptState(receipt['state'])
+      ? ENVELOPE_STATE_OF_RECEIPT[receipt['state']]
+      : undefined;
+  return {
+    kind: 'lane',
+    envelopeId: messageId,
+    ...(deduplicated === true ? { deduplicated } : {}),
+    ...(receiptState !== undefined ? { state: receiptState } : {}),
+  };
+}
+
+/**
+ * T1/T2, C2/C3 and binding input from a reply. Chat results carry
+ * `cancelled`, `success`, `sessionId`, `settled`, `queueState`, `enqueued`
+ * and `deduplicated`; a lane reply is read by `laneOutcome`.
+ */
+function dispatchOutcome(
+  method: string,
+  result: { success: boolean; data?: unknown },
+): DispatchOutcome {
   if (!result.success) return { kind: 'failed' };
   const data = result.data;
+  if (method === 'agent:sendMessage')
+    return isPlain(data) ? laneOutcome(data) : { kind: 'lane' };
   if (!isPlain(data)) return { kind: 'replied' };
   if (data['cancelled'] === true) return { kind: 'cancelled' };
   if (data['success'] === false) return { kind: 'failed' };
-  const { sessionId, settled, queueState } = data;
+  const { sessionId, settled, queueState, enqueued, deduplicated } = data;
   return {
     kind: 'replied',
     ...(typeof sessionId === 'string' ? { sessionId } : {}),
@@ -58,6 +117,8 @@ function dispatchOutcome(result: {
     ...(queueState === 'queued' || queueState === 'admitted'
       ? { queueState }
       : {}),
+    ...(enqueued === true ? { enqueued } : {}),
+    ...(deduplicated === true ? { deduplicated } : {}),
   };
 }
 
@@ -128,7 +189,10 @@ export class ElectronRemoteGateway implements RemoteRendererGateway {
         throw error;
       }
       if (claimId !== undefined)
-        claims?.observeDispatch(claimId, dispatchOutcome(result));
+        claims?.observeDispatch(
+          claimId,
+          dispatchOutcome(dispatched.method, result),
+        );
       this.bridge.flushPendingPushes();
       return {
         ...result,
