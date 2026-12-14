@@ -83,6 +83,7 @@ export type RemoteUploadClaims = Pick<
   | 'observeEnvelopeTerminal'
   | 'observeEnvelopeReopened'
   | 'useLivenessProbe'
+  | 'resolveUploadPath'
 >;
 export function createRemoteAccessService(options: RemoteAccessOptions) {
   return new RemoteAccessService(options);

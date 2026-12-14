@@ -440,6 +440,18 @@ export class RemoteUploadStore {
     return join(this.root, deviceRef);
   }
 
+  /**
+   * The symlink-free real path of `path`, refusing it (`UploadPathRefused`)
+   * when any ancestor under the root, or the leaf itself, is a symlink. Used
+   * by the retention check before forwarding a held path on Retry (E): a
+   * preflight check here cannot stop a later replacement of the same
+   * component — Node has no `openat` — it only closes every substitution
+   * already made before this call returns.
+   */
+  resolveUploadPath(path: string): Promise<string> {
+    return this.guard.resolve(path);
+  }
+
   /** Files and bytes the device holds against its quota; retained and released files are not charged. */
   usage(deviceRef: string): { files: number; bytes: number } {
     let files = 0;

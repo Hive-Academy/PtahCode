@@ -3,6 +3,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  realpath,
   rename,
   rm,
   stat,
@@ -1822,6 +1823,26 @@ describe('upload root confinement (symlinks)', () => {
     await real.revokeDevice(ref);
     expect(await exists(file)).toBe(false);
     expect(log.event).not.toHaveBeenCalled();
+  });
+
+  it('refuses resolveUploadPath through a symlinked device directory holding a same-named file', async () => {
+    await real.start();
+    const twin = await keep(join(outside, 'u-1'), 'report.pdf');
+    await mkdir(real.root, { recursive: true });
+    await symlink(outside, real.deviceDir(ref), 'dir');
+    const held = join(real.deviceDir(ref), 'u-1', 'report.pdf');
+    expect(await exists(twin)).toBe(true);
+    await expect(real.resolveUploadPath(held)).rejects.toBeInstanceOf(
+      UploadPathRefused,
+    );
+  });
+
+  it('resolves a held upload under a real device directory to its real path', async () => {
+    await real.start();
+    const file = await keep(join(real.deviceDir(ref), 'u-1'), 'report.pdf');
+    await expect(real.resolveUploadPath(file)).resolves.toBe(
+      join(await realpath(dirname(real.root)), basename(real.root), ref, 'u-1', 'report.pdf'),
+    );
   });
 
   it('refuses to resolve, write through or recurse-delete a symlinked device directory', async () => {

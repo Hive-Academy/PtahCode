@@ -35,6 +35,7 @@ export type RetentionClaims = Pick<
   | 'observeEnvelopeTerminal'
   | 'observeEnvelopeReopened'
   | 'useLivenessProbe'
+  | 'resolveUploadPath'
 >;
 
 export interface RetentionSources {
@@ -93,14 +94,19 @@ function namesRemoteUpload(envelope: AgentMessageEnvelope, root: string): boolea
 /** Every upload the turn names is still a regular file; other paths are not ours. */
 async function remoteUploadsPresent(
   files: readonly string[],
-  root: string,
+  claims: Pick<RetentionClaims, 'root' | 'resolveUploadPath'>,
 ): Promise<boolean> {
   for (const file of files) {
-    if (!underRoot(file, root)) continue;
+    if (!underRoot(file, claims.root)) continue;
     try {
-      if (!(await lstat(resolve(file))).isFile()) return false;
+      // The ancestor/leaf symlink check closes a device directory swapped
+      // for a symlink to a same-named file elsewhere (E); a swap after this
+      // call still reaches the later lstat, same as any other TOCTOU window
+      // in this design (Node has no openat).
+      const real = await claims.resolveUploadPath(file);
+      if (!(await lstat(real)).isFile()) return false;
     } catch {
-      // degradation-audit: reported - ENOENT after a restart wipe or sweep, or unreadable: the Retry fails attachments-unavailable with its text kept.
+      // degradation-audit: reported - ENOENT after a restart wipe or sweep, a refused ancestor symlink, or unreadable: the Retry fails attachments-unavailable with its text kept.
       return false;
     }
   }
@@ -160,7 +166,7 @@ export class RemoteUploadRetention {
     // check above; the files themselves can still be gone after a restart
     // wipe or a sweep (recheck E).
     this.subscriptions.push(
-      lanes.useHeldFilesCheck((files) => remoteUploadsPresent(files, claims.root)),
+      lanes.useHeldFilesCheck((files) => remoteUploadsPresent(files, claims)),
     );
   }
 

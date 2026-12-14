@@ -1,6 +1,14 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { join, relative } from 'path';
 import type { SdkAdapterTurnFailedEvent } from '@ptah-extension/agent-sdk';
 import type { AgentMessageEnvelope } from '@ptah-extension/cli-agent-runtime';
 import type {
@@ -36,7 +44,12 @@ type EnvelopeListener = Parameters<RetentionSources['envelopes']['subscribe']>[0
 const ROOT = '/data/remote-access/uploads';
 
 function harness(
-  options: { queueStates?: boolean; probe?: boolean; root?: string } = {},
+  options: {
+    queueStates?: boolean;
+    probe?: boolean;
+    root?: string;
+    resolveUploadPath?: (path: string) => Promise<string>;
+  } = {},
 ) {
   const turnStates = new FakeBus<TurnStateObservation>();
   const queueStates = new FakeBus<QueuedFollowUpStateChange>();
@@ -67,6 +80,9 @@ function harness(
         if (probe === next) probe = undefined;
       };
     }),
+    resolveUploadPath: jest.fn(
+      options.resolveUploadPath ?? ((path: string) => Promise.resolve(path)),
+    ),
   } satisfies RetentionClaims;
   const adapter: RetentionSources['adapter'] = {
     ...(options.queueStates === false
@@ -298,17 +314,32 @@ describe('RemoteUploadRetention', () => {
 
   describe('real file check for every Retry (E)', () => {
     let root: string;
+    let outside: string;
 
     beforeEach(() => {
       root = mkdtempSync(join(tmpdir(), 'ptah-uploads-'));
+      outside = mkdtempSync(join(tmpdir(), 'ptah-uploads-outside-'));
     });
 
     afterEach(() => {
       rmSync(root, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
     });
 
+    /**
+     * Stand-in for the store's guard (covered in remote-upload-store.spec.ts):
+     * refuses a path whose real path leaves its lexical place under the root,
+     * which any symlinked component causes; a missing path rejects ENOENT.
+     */
+    async function resolveUploadPath(path: string): Promise<string> {
+      const real = realpathSync(path);
+      if (real !== join(realpathSync(root), relative(root, path)))
+        throw new Error('refused');
+      return real;
+    }
+
     function installedCheck(): (files: readonly string[]) => Promise<boolean> {
-      const h = harness({ root });
+      const h = harness({ root, resolveUploadPath });
       new RemoteUploadRetention(h.sources, h.claims);
       const check = h.heldFilesCheck();
       if (!check) throw new Error('held-file check was not installed');
@@ -354,6 +385,16 @@ describe('RemoteUploadRetention', () => {
       await expect(
         installedCheck()([file, join(root, 'dev-1', 'u-2', 'gone.txt')]),
       ).resolves.toBe(false);
+    });
+
+    it('fails an upload whose device directory was swapped for a symlink to a same-named file', async () => {
+      mkdirSync(join(outside, 'u-1'), { recursive: true });
+      writeFileSync(join(outside, 'u-1', 'report.pdf'), 'replacement');
+      symlinkSync(outside, join(root, 'dev-1'), 'dir');
+      const file = join(root, 'dev-1', 'u-1', 'report.pdf');
+      // A leaf-only lstat follows the swapped ancestor and sees a regular file.
+      expect(lstatSync(file).isFile()).toBe(true);
+      await expect(installedCheck()([file])).resolves.toBe(false);
     });
   });
 
