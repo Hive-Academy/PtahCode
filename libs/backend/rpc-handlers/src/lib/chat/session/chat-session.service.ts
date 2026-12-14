@@ -235,6 +235,13 @@ export interface HandoffSessionStartParams extends MainSessionAccountSelection {
   readonly expectedRuntime?: AgentSessionStartConfig['runtime'];
   /** The handing-off session's level; absent → the global default. */
   readonly permissionLevel?: PermissionLevel;
+  /**
+   * Role the caller already read from the live source query, at the moment it
+   * admitted the handoff (TASK_2026_2470 S-1). It wins over the lookup this
+   * service does, because query teardown and tab cleanup can both remove the
+   * role before the renderer announcement resolves.
+   */
+  readonly sessionRole?: ChatSessionRole;
 }
 
 /** How an agent-started session names itself in the path-refusal texts. */
@@ -1840,7 +1847,10 @@ export class ChatSessionService {
       //
       // Read before the first await: the source session may resolve its SDK id
       // during the preflight below, which moves the role to the new key.
-      const sessionRole = this.carriedRole(params.sourceSessionId);
+      // A caller that captured the role at admission time passes it in; that
+      // snapshot wins, because it was taken while the source query was alive.
+      const sessionRole =
+        params.sessionRole ?? this.carriedRole(params.sourceSessionId);
       const refused = this.authorizeAgentSessionPaths(
         tabId,
         workspaceRoot,

@@ -1195,6 +1195,20 @@ describe('ChatSessionService — SDK launch identity (TASK_2026_584)', () => {
         );
         expect(startConfig(h)).not.toHaveProperty('sessionRole');
       });
+      it('uses the role the caller captured at admission, with every map empty', async () => {
+        // The runtime reads the role while the source query token is still the
+        // admitted one. Here query teardown and tab cleanup already removed
+        // every other source of it, so only the caller's snapshot answers.
+        const h = makeHarness({ metadata: SOURCE_METADATA });
+        const result = await h.service.startHandoffSession(
+          handoffParams({
+            sourceSessionId: SOURCE_TAB as never,
+            sessionRole: 'command-center',
+          }),
+        );
+        expect(result).toEqual({ success: true });
+        expect(startConfig(h)['sessionRole']).toBe('command-center');
+      });
       it('starts the successor without a role when the handoff names no source', async () => {
         const h = makeHarness();
         await h.service.startHandoffSession(

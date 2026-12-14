@@ -15,6 +15,7 @@
 import type {
   AgentSessionOpenedPayload,
   AgentSessionStartConfig,
+  ChatSessionRole,
   EffortLevel,
   PhaseDispatchV1,
   PermissionLevel,
@@ -58,6 +59,15 @@ export interface HandoffChatSessionStartInput {
   readonly expectedRuntime?: AgentSessionStartConfig['runtime'];
   /** The handing-off session's permission level. */
   readonly permissionLevel?: PermissionLevel;
+  /**
+   * The role of the predecessor query, snapshotted at final admission while
+   * its token was still the admitted one (TASK_2026_2470). The successor
+   * continues the predecessor's work, so it must continue under its role. The
+   * host cannot read this for itself at launch time: it awaits the renderer
+   * announcement first, and by then query teardown and a tab close can have
+   * removed every trace of the role. Absent leaves the host its own lookup.
+   */
+  readonly sessionRole?: ChatSessionRole;
 }
 
 export type ChildChatSessionStartOutcome =
