@@ -468,6 +468,117 @@ describe('revoke directory delete retry', () => {
   });
 });
 
+describe('individual file delete retry', () => {
+  async function flush() {
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+  }
+  /** Publishes one file, lets it age past `unusedMs` and sweeps it with a failing unlink. */
+  async function failedDelete(size = 1000) {
+    const file = upload('file', size);
+    files.removeFile.mockRejectedValueOnce(new Error('EBUSY'));
+    jest.setSystemTime(Date.now() + UPLOAD_LIMITS.unusedMs);
+    store.sweep();
+    await flush();
+    expect(removals(file.path)).toBe(1);
+    expect(log.event).toHaveBeenCalledWith('upload-remove-failed', {
+      kind: 'file',
+    });
+    return file;
+  }
+
+  it('retries a failed file unlink from the sweep until it succeeds', async () => {
+    const file = await failedDelete();
+    files.removeFile.mockRejectedValueOnce(new Error('EBUSY'));
+    store.sweep();
+    await flush();
+    expect(removals(file.path)).toBe(2);
+    store.sweep();
+    await flush();
+    expect(removals(file.path)).toBe(3);
+    expect(store.usage(device)).toEqual({ files: 0, bytes: 0 });
+    // The retry succeeded: later sweeps leave the path alone.
+    store.sweep();
+    await flush();
+    expect(removals(file.path)).toBe(3);
+  });
+
+  it('keeps a file whose unlink failed charged to the quota until the retry removes it', async () => {
+    store = open({ deviceBytes: 2000 });
+    device = store.deviceRef('device-a');
+    await failedDelete(1500);
+    expect(store.usage(device)).toEqual({ files: 1, bytes: 1500 });
+    expect(
+      store.reserve(device, { kind: 'file', contentLength: 1000 }),
+    ).toEqual({ ok: false, reason: 'quota' });
+    store.sweep();
+    await flush();
+    expect(store.usage(device)).toEqual({ files: 0, bytes: 0 });
+    expect(
+      store.reserve(device, { kind: 'file', contentLength: 1000 }).ok,
+    ).toBe(true);
+  });
+
+  it('retries a failed unlink of an aborted write the writer created', async () => {
+    const reserved = store.reserve(device, {
+      kind: 'file',
+      contentLength: 700,
+      ext: 'txt',
+    });
+    if (!reserved.ok) throw Error('reserve refused');
+    files.removeFile.mockRejectedValueOnce(new Error('EBUSY'));
+    store.abort(reserved.uploadId, { fileCreated: true });
+    await flush();
+    expect(store.usage(device)).toEqual({ files: 1, bytes: 700 });
+    store.sweep();
+    await flush();
+    expect(removals(reserved.path)).toBe(2);
+    expect(store.usage(device)).toEqual({ files: 0, bytes: 0 });
+  });
+
+  it('never retries while a new upload owns the same path', async () => {
+    const file = await failedDelete();
+    const crypto =
+      jest.requireActual<typeof import('node:crypto')>('node:crypto');
+    const reuse = jest
+      .spyOn(crypto, 'randomUUID')
+      .mockReturnValueOnce(
+        basename(file.path, '.txt') as ReturnType<typeof randomUUID>,
+      );
+    const again = upload('file');
+    reuse.mockRestore();
+    expect(again.path).toBe(file.path);
+    store.sweep();
+    await flush();
+    expect(removals(file.path)).toBe(1);
+  });
+
+  it('drops the file retry once a revoke hands it to the directory delete', async () => {
+    await failedDelete();
+    await store.revokeDevice(device);
+    expect(store.usage(device)).toEqual({ files: 0, bytes: 0 });
+    store.sweep();
+    await flush();
+    expect(files.removeFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not track a failed unlink that a revoke overtook', async () => {
+    const file = upload('file');
+    let fail!: (error: Error) => void;
+    files.removeFile.mockImplementationOnce(
+      () => new Promise<void>((_, reject) => (fail = reject)),
+    );
+    jest.setSystemTime(Date.now() + UPLOAD_LIMITS.unusedMs);
+    store.sweep();
+    await store.revokeDevice(device);
+    fail(new Error('EBUSY'));
+    await flush();
+    expect(store.usage(device)).toEqual({ files: 0, bytes: 0 });
+    store.sweep();
+    await flush();
+    expect(removals(file.path)).toBe(1);
+  });
+});
+
 describe('claimMessage (P2-D23)', () => {
   function expectAllPending(ids: { files: string[]; images: string[] }) {
     const result = store.claimMessage(device, ids);
@@ -781,12 +892,30 @@ describe('message-bound retention (P2-D28)', () => {
     },
   );
 
-  it('(10b) agent:sendMessage refs are released by a failed dispatch', () => {
+  it('(10b) a pre-admission failure on an agent:sendMessage claim returns the file to pending', () => {
     const b = admittedB(laneB);
     observe(turn('idle'));
     expectKept(b);
+    // A handler throw (invalid params, a limit-gate error) never stores an
+    // envelope: unlike a post-admission failure, this does not release.
     store.observeDispatch(b.claimId, { kind: 'failed' });
-    expectReleasedOnce(b);
+    expect(store.claimSnapshot(b.claimId)).toBeUndefined();
+    expect(store.usage(device)).toEqual({ files: 1, bytes: 1000 });
+    expect(removals(b.path)).toBe(0);
+  });
+
+  it('(10b) a pre-admission failure returns the inlined image to pending too, and the same draft resends', () => {
+    const file = upload('file', 1000);
+    const image = upload('image', 200);
+    const claimId = claim([file.id], [image.id]);
+    expect(store.admit(claimId, laneB)).toBe(true);
+    store.observeDispatch(claimId, { kind: 'failed' });
+    expect(removals(image.path)).toBe(0);
+    expect(store.claimSnapshot(claimId)).toBeUndefined();
+    expect(store.usage(device)).toEqual({ files: 2, bytes: 1200 });
+    expect(
+      store.claimMessage(device, { files: [file.id], images: [image.id] }).ok,
+    ).toBe(true);
   });
 
   it('(10c) a lane reply that stored nothing returns the files to pending', () => {

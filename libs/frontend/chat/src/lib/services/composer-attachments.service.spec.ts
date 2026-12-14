@@ -233,7 +233,7 @@ describe('ComposerAttachmentsService on a remote client (RT-06)', () => {
     choose(inputs[0], [notes]);
     expect(service.pendingReads()).toBe(1);
     await flush();
-    expect(upload).toHaveBeenCalledWith(notes, 'file');
+    expect(upload).toHaveBeenCalledWith(notes, 'file', expect.any(AbortSignal));
     expect(service.pendingReads()).toBe(0);
     expect(service.files()).toEqual([expect.objectContaining({
       name: 'notes.md', size: 8, type: 'text', uploadId: FILE_ID, path: `ptah-upload:${FILE_ID}`,
@@ -270,7 +270,7 @@ describe('ComposerAttachmentsService on a remote client (RT-06)', () => {
     service.onDrop({ dataTransfer: { files: [photo, pdf] }, preventDefault, stopPropagation: jest.fn() } as unknown as DragEvent);
     await flush();
     expect(preventDefault).toHaveBeenCalled();
-    expect(upload.mock.calls).toEqual([[photo, 'image'], [pdf, 'file']]);
+    expect(upload.mock.calls).toEqual([[photo, 'image', expect.any(AbortSignal)], [pdf, 'file', expect.any(AbortSignal)]]);
     expect(readAsDataURL).not.toHaveBeenCalled();
     expect(service.error()).toBeNull();
     expect(service.toSendOptions()).toEqual({ files: [`ptah-upload:${FILE_ID}`], images: [{ uploadId: IMAGE_ID }] });
@@ -310,5 +310,68 @@ describe('ComposerAttachmentsService on a remote client (RT-06)', () => {
     await flush();
     expect(service.files()).toEqual([]);
     expect(service.pendingReads()).toBe(0);
+  });
+
+  describe('a draft change during an upload', () => {
+    /** An upload that settles only when its signal aborts, as `fetch` does. */
+    function hangUntilAborted(): void {
+      upload.mockImplementationOnce((_file: File, _kind: string, signal: AbortSignal) => new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')));
+      }));
+    }
+    const drop = (file: File) => service.onDrop({ dataTransfer: { files: [file] }, preventDefault: jest.fn(), stopPropagation: jest.fn() } as unknown as DragEvent);
+
+    it('aborts the in-flight bridge upload and frees Send at once', () => {
+      hangUntilAborted();
+      drop(remoteFile('old.pdf', 'application/pdf'));
+      const signal = upload.mock.calls[0][2] as AbortSignal;
+      expect(signal).toBeInstanceOf(AbortSignal);
+      expect(signal.aborted).toBe(false);
+      expect(service.pendingReads()).toBe(1);
+      service.restore([], []);
+      expect(signal.aborted).toBe(true);
+      expect(service.pendingReads()).toBe(0);
+    });
+
+    it('adds nothing and shows no error for the aborted upload, and counts it only once', async () => {
+      hangUntilAborted();
+      drop(remoteFile('old.png', 'image/png'));
+      hangUntilAborted();
+      drop(remoteFile('old.pdf', 'application/pdf'));
+      expect(service.pendingReads()).toBe(2);
+      service.restore([], []);
+      await flush();
+      expect(service.pendingReads()).toBe(0);
+      expect(service.files()).toEqual([]);
+      expect(service.images()).toEqual([]);
+      expect(service.error()).toBeNull();
+    });
+
+    it('keeps counting and completes an upload of the new draft', async () => {
+      hangUntilAborted();
+      drop(remoteFile('old.pdf', 'application/pdf'));
+      service.restore([], []);
+      const fresh = remoteFile('new.pdf', 'application/pdf');
+      drop(fresh);
+      expect(service.pendingReads()).toBe(1);
+      await flush();
+      const signal = upload.mock.calls[1][2] as AbortSignal;
+      expect(signal.aborted).toBe(false);
+      expect(service.pendingReads()).toBe(0);
+      expect(service.files()).toEqual([expect.objectContaining({ name: 'new.pdf', uploadId: FILE_ID })]);
+      expect(service.error()).toBeNull();
+    });
+  });
+
+  it('completes an upload that no draft change supersedes, passing an unaborted signal', async () => {
+    const photo = remoteFile('photo.png', 'image/png');
+    service.onDrop({ dataTransfer: { files: [photo] }, preventDefault: jest.fn(), stopPropagation: jest.fn() } as unknown as DragEvent);
+    expect(service.pendingReads()).toBe(1);
+    await flush();
+    expect(upload).toHaveBeenCalledWith(photo, 'image', expect.any(AbortSignal));
+    expect((upload.mock.calls[0][2] as AbortSignal).aborted).toBe(false);
+    expect(service.pendingReads()).toBe(0);
+    expect(service.images()).toEqual([expect.objectContaining({ name: 'photo.png', uploadId: IMAGE_ID })]);
+    expect(service.error()).toBeNull();
   });
 });

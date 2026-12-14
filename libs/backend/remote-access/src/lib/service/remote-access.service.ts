@@ -191,13 +191,13 @@ export class RemoteAccessService implements RemoteAccessShutdown {
         // generations synchronously, before the trust write starts, so no
         // in-flight upload publishes for a signed-out device. A store this
         // process never started knows no upload of an earlier process, so the
-        // sign-out starts it now: start() wipes the whole uploads root.
+        // sign-out starts it now: start() wipes the whole uploads root. When
+        // another caller already started that wipe, startUploads() returns the
+        // same in-flight promise, and the sign-out waits for it too.
         // degradation-audit: reported - start() logs upload-remove-failed and
         // startUploads() forgets the failure, so the next preflight retries the
         // wipe and refuses to bind; the sign-out itself must not fail on it.
-        const wipe = this.uploadsStarted
-          ? undefined
-          : this.startUploads().catch(() => undefined);
+        const wipe = this.startUploads().catch(() => undefined);
         await Promise.all([
           wipe,
           this.uploads.revokeAll(),

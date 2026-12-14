@@ -766,13 +766,14 @@ describe('overlay accessibility (design 6.1)', () => {
 
 describe('upload helper (RT-06, PLAN 11)', () => {
   interface UploadApi {
-    upload(file: unknown, kind: unknown): Promise<unknown>;
+    upload(file: unknown, kind: unknown, signal?: AbortSignal): Promise<unknown>;
   }
   interface SentRequest {
     method: string;
     headers: Record<string, string>;
     body: unknown;
     credentials: string;
+    signal?: AbortSignal;
   }
   const RESULT = { uploadId: 'u-1', kind: 'image', size: 4, mediaType: 'image/png' };
 
@@ -870,6 +871,30 @@ describe('upload helper (RT-06, PLAN 11)', () => {
       expect(env.fetch).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('passes the abort signal to the fetch and rejects once it aborts', async () => {
+    const env = load();
+    env.fetch.mockImplementation(
+      (_url: string, init: { signal?: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () =>
+            reject(new DOMException('The operation was aborted.', 'AbortError')),
+          );
+        }),
+    );
+    const controller = new AbortController();
+    const pending = api().upload(pngFile(), 'image', controller.signal);
+    expect(sent(env)[1].signal).toBe(controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toThrow(/^Upload failed: network error$/);
+  });
+
+  it('sends no signal when none is given', async () => {
+    const env = load();
+    env.fetch.mockReturnValue(reply(200, RESULT));
+    await api().upload(pngFile(), 'image');
+    expect(sent(env)[1].signal).toBeUndefined();
+  });
 
   it('rejects on a network failure with a fixed message', async () => {
     const env = load();

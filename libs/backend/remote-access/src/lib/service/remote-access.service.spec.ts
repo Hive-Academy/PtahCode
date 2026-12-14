@@ -773,6 +773,44 @@ describe('TASK_2026_2466_f5f4 upload store lifecycle', () => {
     },
   );
 
+  it('keeps a sign-out pending while another caller initial uploads wipe is paused', async () => {
+    const uploads = service['uploads'];
+    const realStart = uploads.start.bind(uploads);
+    const entered = deferred(),
+      wipe = deferred(),
+      trusted = deferred();
+    const start = jest
+      .spyOn(uploads, 'start')
+      .mockImplementationOnce(async () => {
+        entered.release();
+        await wipe.ready;
+        return realStart();
+      });
+    const realBump = DeviceStore.prototype.bumpEpoch;
+    jest
+      .spyOn(DeviceStore.prototype, 'bumpEpoch')
+      .mockImplementationOnce(async function (this: DeviceStore, ...args) {
+        const result = await realBump.apply(this, args);
+        trusted.release();
+        return result;
+      });
+    const enabled = service.enable();
+    await entered.ready;
+    let settled = false;
+    const signout = service.signOutAllDevices().then((result) => {
+      settled = true;
+      return result;
+    });
+    await trusted.ready;
+    for (let i = 0; i < 10; i++)
+      await new Promise<void>((done) => setImmediate(done));
+    expect(settled).toBe(false);
+    wipe.release();
+    expect(await signout).toEqual({ ok: true });
+    await enabled;
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps a sign-out whose uploads wipe fails, and retries the wipe on enable', async () => {
     const start = jest
       .spyOn(service['uploads'], 'start')

@@ -26,7 +26,7 @@ type UploadKind = 'image' | 'file';
 
 /** `window.ptahUpload`: the remote bridge's RT-06 helper. The device token stays inside it. */
 interface RemoteUploadBridge {
-  upload(file: File, kind: UploadKind): Promise<unknown>;
+  upload(file: File, kind: UploadKind, signal?: AbortSignal): Promise<unknown>;
 }
 
 /** The validated part of an RT-06 reply that the composer keeps. */
@@ -90,6 +90,8 @@ export class ComposerAttachmentsService implements OnDestroy {
   private readonly fileInputs = new Map<PickKind, HTMLInputElement>();
   /** Bumped when the draft changes owner; an upload that finishes after it is not added. */
   private uploadGeneration = 0;
+  /** In-flight uploads of the current draft; each one counts once in `pendingReads`. */
+  private readonly pendingUploads = new Set<AbortController>();
 
   ngOnDestroy(): void {
     if (this.errorTimeout) clearTimeout(this.errorTimeout);
@@ -116,11 +118,19 @@ export class ComposerAttachmentsService implements OnDestroy {
     }
   }
 
-  /** Drops every pending pick, so a late reply cannot write to another draft. */
+  /**
+   * Drops every pending pick and upload, so a late reply cannot write to another
+   * draft and an abandoned upload no longer holds back Send.
+   */
   private abortPendingPicks(): void {
     for (const pending of this.pendingPicks.values()) pending.controller.abort();
     this.pendingPicks.clear();
     this.uploadGeneration++;
+    if (this.pendingUploads.size === 0) return;
+    const aborted = this.pendingUploads.size;
+    for (const controller of this.pendingUploads) controller.abort();
+    this.pendingUploads.clear();
+    this.pendingReads.update((count) => count - aborted);
   }
 
   showError(message: string): void {
@@ -196,15 +206,17 @@ export class ComposerAttachmentsService implements OnDestroy {
       return;
     }
     const generation = this.uploadGeneration;
+    const controller = new AbortController();
+    this.pendingUploads.add(controller);
     this.pendingReads.update((count) => count + 1);
     let sent: Promise<unknown>;
     try {
-      sent = bridge.upload(file, kind);
+      sent = bridge.upload(file, kind, controller.signal);
     } catch (cause: unknown) {
       sent = Promise.reject(cause);
     }
-    void sent.then(
-      (reply) => {
+    void sent
+      .then((reply) => {
         if (generation !== this.uploadGeneration) return;
         const ref = uploadedRef(reply, kind);
         if (!ref) {
@@ -213,15 +225,19 @@ export class ComposerAttachmentsService implements OnDestroy {
         }
         if (kind === 'image') this.addUploadedImage(file, ref);
         else this.addUploadedFile(file, ref);
-      },
-      (cause: unknown) => {
+      })
+      .catch((cause: unknown) => {
+        // A draft change aborted this upload or left it behind: nothing failed for the current draft.
+        if (generation !== this.uploadGeneration) return;
         // degradation-audit: reported — the bridge's fixed message (at most an HTTP status) is shown beside the composer.
         console.warn('[ComposerAttachments] Upload failed', cause instanceof Error ? cause.message : typeof cause);
-        if (generation !== this.uploadGeneration) return;
         const reason = cause instanceof Error && cause.message ? ` ${cause.message}.` : '';
         this.showError(`Could not upload ${file.name}.${reason}`);
-      },
-    ).finally(() => this.pendingReads.update((count) => count - 1));
+      })
+      .finally(() => {
+        // An upload aborted by a draft change was already uncounted there.
+        if (this.pendingUploads.delete(controller)) this.pendingReads.update((count) => count - 1);
+      });
   }
 
   private addUploadedImage(file: File, ref: UploadedRef): void {

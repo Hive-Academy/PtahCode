@@ -8,8 +8,8 @@
  *
  * It gives the renderer the preload API shape over one WebSocket:
  * - `window.vscode.postMessage/getState/setState`, `window.ptahClipboard` and
- *   `window.ptahUpload.upload(file, kind)` (RT-06 `POST /api/upload`), defined
- *   synchronously, before any other script.
+ *   `window.ptahUpload.upload(file, kind, signal?)` (RT-06 `POST /api/upload`),
+ *   defined synchronously, before any other script.
  * - `{ type: 'auth', v: 1, token }` as the first frame. `auth:ok` carries the
  *   startup config, which becomes `window.ptahConfig` before Angular loads.
  * - Host pushes become `message` events with an empty origin, like
@@ -269,9 +269,10 @@
    * Resolves `{ uploadId, kind, size, mediaType? }`. Every failure rejects with
    * a fixed message that carries at most the HTTP status, never the reply body.
    * No timeout: a 25 MiB body over a slow phone link has no safe upper bound,
-   * and a dropped connection rejects the fetch.
+   * and a dropped connection rejects the fetch. An optional `signal` (an
+   * AbortSignal) is passed to the fetch, so aborting it rejects the upload.
    */
-  function upload(file, kind) {
+  function upload(file, kind, signal) {
     if (UPLOAD_KINDS.indexOf(kind) === -1) {
       return Promise.reject(new Error('Upload kind must be image or file'));
     }
@@ -296,6 +297,7 @@
         body: file,
         credentials: 'omit',
         cache: 'no-store',
+        signal: signal,
       });
     } catch {
       return Promise.reject(new Error('Upload failed: network error'));

@@ -17,7 +17,9 @@ import { STORAGE_FILES } from '../remote-access.constants';
  * Remote uploads: quota reservation, publish, atomic per-message claim and
  * message-bound retention (P2-D23, P2-D28). Every decision is synchronous, so
  * a single-threaded caller gets atomicity without a lock. File removal is the
- * only asynchronous effect and never feeds back into state.
+ * only asynchronous effect; its only feedback is a failed unlink, which keeps
+ * the file charged to its device until a sweep retry or a directory wipe
+ * removes it.
  *
  * Release and deletion are two decisions (P2-D63). A release frees the quota
  * at once and keeps the file in the device's released pool; only the sweep
@@ -338,6 +340,22 @@ interface ReleaseMark {
  */
 interface AbandonedWrite {
   readonly path: string;
+  readonly deviceRef: string;
+  readonly generation: number;
+  /** The reservation at the sweep: an upper bound of what the writer wrote. */
+  readonly bytes: number;
+}
+/**
+ * The owner of a file this store asked to unlink. When the unlink fails, the
+ * file stays charged to the device (one file, `bytes`) until a sweep retry
+ * removes it or a revoke of the device supersedes it with a directory delete.
+ * `generation` is the device's generation when the file was written: a revoke
+ * in between hands the file to the directory delete instead.
+ */
+interface FileDelete {
+  readonly deviceRef: string;
+  readonly generation: number;
+  readonly bytes: number;
 }
 interface UploadRecord {
   readonly uploadId: string;
@@ -409,6 +427,8 @@ export class RemoteUploadStore {
   private readonly abandonedWrites = new Map<string, AbandonedWrite>();
   /** Revoked device directories whose delete failed; the sweep retries them. */
   private readonly pendingDirDeletes = new Set<string>();
+  /** Individual files whose unlink failed, by path; charged to their device until the sweep's retry succeeds. */
+  private readonly pendingFileDeletes = new Map<string, FileDelete>();
   private liveness?: UploadLivenessProbe;
   private retainedOrder = 0;
   private releasedOrder = 0;
@@ -454,7 +474,11 @@ export class RemoteUploadStore {
     return this.guard.resolve(path);
   }
 
-  /** Files and bytes the device holds against its quota; retained and released files are not charged. */
+  /**
+   * Files and bytes the device holds against its quota; retained and released
+   * files are not charged. A file whose unlink failed is charged until the
+   * sweep's retry removes it: it still occupies the disk.
+   */
   usage(deviceRef: string): { files: number; bytes: number } {
     let files = 0;
     let bytes = 0;
@@ -467,6 +491,11 @@ export class RemoteUploadStore {
       ) {
         files++;
         bytes += record.bytes;
+      }
+    for (const pending of this.pendingFileDeletes.values())
+      if (pending.deviceRef === deviceRef) {
+        files++;
+        bytes += pending.bytes;
       }
     return { files, bytes };
   }
@@ -566,14 +595,16 @@ export class RemoteUploadStore {
     const abandoned = this.abandonedWrites.get(uploadId);
     if (abandoned) {
       this.abandonedWrites.delete(uploadId);
-      if (options.fileCreated) void this.remove(abandoned.path, false);
+      if (options.fileCreated)
+        void this.remove(abandoned.path, false, undefined, abandoned);
       return;
     }
     const upload = this.uploads.get(uploadId);
     if (!upload || (upload.state !== 'writing' && upload.state !== 'revoked'))
       return;
     this.uploads.delete(uploadId);
-    if (options.fileCreated) void this.remove(upload.path, false);
+    if (options.fileCreated)
+      void this.remove(upload.path, false, undefined, upload);
   }
 
   /** Validates and claims the whole ref set of one message, or changes nothing. */
@@ -770,6 +801,16 @@ export class RemoteUploadStore {
   observeDispatch(claimId: string, outcome: DispatchOutcome): void {
     const claim = this.claims.get(claimId);
     if (!claim) return;
+    const binding = claim.binding;
+    // `agent:sendMessage` never reaches its envelope store before a handler
+    // throws (invalid params, a limit-gate error) — every such throw surfaces
+    // here as `failed` with nothing stored, so the files and images go back
+    // to pending, not into the 24h hold `releaseClaim` uses for a consumed
+    // claim.
+    if (binding?.method === 'agent:sendMessage' && outcome.kind === 'failed') {
+      this.unclaimPending(claimId);
+      return;
+    }
     if (
       outcome.kind === 'failed' ||
       outcome.kind === 'cancelled' ||
@@ -780,7 +821,6 @@ export class RemoteUploadStore {
       this.releaseClaim(claimId);
       return;
     }
-    const binding = claim.binding;
     if (!binding) return;
     if (binding.method === 'agent:sendMessage') {
       // A reply without an envelope id stored nothing, so nothing was consumed.
@@ -1040,7 +1080,12 @@ export class RemoteUploadStore {
           ageMs: now - upload.createdAt,
         });
         this.uploads.delete(upload.uploadId);
-        this.abandonedWrites.set(upload.uploadId, { path: upload.path });
+        this.abandonedWrites.set(upload.uploadId, {
+          path: upload.path,
+          deviceRef: upload.deviceRef,
+          generation: upload.generation,
+          bytes: upload.bytes,
+        });
       } else if (
         upload.state === 'released' &&
         upload.released !== undefined &&
@@ -1087,6 +1132,15 @@ export class RemoteUploadStore {
         [...this.abandonedWrites.values()].some((w) => dirname(w.path) === dir);
       if (stillUsed) continue;
       void this.remove(dir, true, ref);
+    }
+    // A failed file unlink is retried only while no record owns the path: an
+    // exclusive create by a new reservation or a late writer may hold it.
+    for (const [path, pending] of [...this.pendingFileDeletes]) {
+      const owned =
+        [...this.uploads.values()].some((u) => u.path === path) ||
+        [...this.abandonedWrites.values()].some((w) => w.path === path);
+      if (owned) continue;
+      void this.remove(path, false, undefined, pending);
     }
   }
 
@@ -1208,7 +1262,7 @@ export class RemoteUploadStore {
   private deleteUpload(upload: UploadRecord): void {
     if (this.uploads.get(upload.uploadId) !== upload) return;
     this.uploads.delete(upload.uploadId);
-    void this.remove(upload.path, false);
+    void this.remove(upload.path, false, undefined, upload);
   }
 
   /**
@@ -1377,6 +1431,10 @@ export class RemoteUploadStore {
 
   private revokeState(deviceRef: string): void {
     this.generations.set(deviceRef, this.generationOf(deviceRef) + 1);
+    // The directory delete that follows every revoke (or its retry, or the
+    // startup wipe) supersedes the device's failed file unlinks.
+    for (const [path, pending] of [...this.pendingFileDeletes])
+      if (pending.deviceRef === deviceRef) this.pendingFileDeletes.delete(path);
     for (const claim of [...this.claims.values()])
       if (claim.deviceRef === deviceRef) this.claims.delete(claim.claimId);
     for (const upload of [...this.uploads.values()]) {
@@ -1395,20 +1453,36 @@ export class RemoteUploadStore {
     this.claims.clear();
   }
 
-  /** `retryDeviceRef`: a revoked device's directory, retried by the sweep until it goes. */
+  /**
+   * `retryDeviceRef`: a revoked device's directory, retried by the sweep until it goes.
+   * `retryFile`: the owner of a single file, kept charged and retried by the
+   * sweep until the unlink succeeds, unless a revoke since then hands the file
+   * to the device's directory delete.
+   */
   private async remove(
     path: string,
     tree: boolean,
     retryDeviceRef?: string,
+    retryFile?: FileDelete,
   ): Promise<void> {
     try {
       await (tree ? this.files.removeTree(path) : this.files.removeFile(path));
       if (retryDeviceRef !== undefined)
         this.pendingDirDeletes.delete(retryDeviceRef);
+      if (retryFile !== undefined) this.pendingFileDeletes.delete(path);
     } catch {
-      // degradation-audit: reported - a revoked device directory is retried by the sweep, any other removal by the startup wipe; the failure is logged without the path.
+      // degradation-audit: reported - a revoked device directory and a file of a live device generation are retried by the sweep, any other removal by the startup wipe; the failure is logged without the path.
       if (retryDeviceRef !== undefined)
         this.pendingDirDeletes.add(retryDeviceRef);
+      if (
+        retryFile !== undefined &&
+        retryFile.generation === this.generationOf(retryFile.deviceRef)
+      )
+        this.pendingFileDeletes.set(path, {
+          deviceRef: retryFile.deviceRef,
+          generation: retryFile.generation,
+          bytes: retryFile.bytes,
+        });
       this.log.event('upload-remove-failed', {
         kind: tree ? 'directory' : 'file',
       });
