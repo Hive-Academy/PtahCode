@@ -154,7 +154,7 @@
       @case ('S15A') {
         <ptah-alert tone="error" live="assertive" title="Paired device data cannot be read" data-testid="remote-access-s15a">
           @if (storePath(); as path) {
-            <p class="ra-scroll my-[var(--ptah-space-1)]" data-testid="remote-access-store-path">{{ path }}</p>
+            <p class="ra-path my-[var(--ptah-space-1)]" data-testid="remote-access-store-path">{{ path }}</p>
           }
           <p>Remote access is blocked, and every device is refused. The file stays unchanged until you replace it.</p>
         </ptah-alert>
@@ -184,8 +184,8 @@
       @case ('S15C') {
         <ptah-alert tone="error" live="assertive" title="Sign-out and settings could not be saved" data-testid="remote-access-s15c">
           @if (bothSavesFailed(); as error) {
-            <p class="ra-scroll my-[var(--ptah-space-1)]">{{ error.devicesPath }}</p>
-            <p class="ra-scroll my-[var(--ptah-space-1)]">{{ error.settingsPath }}</p>
+            <p class="ra-path my-[var(--ptah-space-1)]">{{ error.devicesPath }}</p>
+            <p class="ra-path my-[var(--ptah-space-1)]">{{ error.settingsPath }}</p>
           }
           <p>All devices are refused until Ptah quits. After a restart, devices can work again, because Ptah could not save the sign-out. Fix the permissions of the file above before you restart Ptah.</p>
         </ptah-alert>
@@ -193,7 +193,7 @@
       @case ('S15S') {
         <ptah-alert tone="error" live="assertive" title="Remote access settings cannot be read" data-testid="remote-access-s15s">
           @if (storePath(); as path) {
-            <p class="ra-scroll my-[var(--ptah-space-1)]">{{ path }}</p>
+            <p class="ra-path my-[var(--ptah-space-1)]">{{ path }}</p>
           }
           <p>Remote access stays off. Fix the file or its permissions, then turn remote access on again.</p>
         </ptah-alert>
@@ -201,7 +201,7 @@
       @case ('S15U') {
         <ptah-alert tone="error" live="assertive" title="Remote access uploads could not be cleared" data-testid="remote-access-s15u">
           @if (storePath(); as path) {
-            <p class="ra-scroll my-[var(--ptah-space-1)]">{{ path }}</p>
+            <p class="ra-path my-[var(--ptah-space-1)]">{{ path }}</p>
           }
           <p>Remote access stays off. Clean the folder above or fix its permissions, then turn remote access on again.</p>
         </ptah-alert>

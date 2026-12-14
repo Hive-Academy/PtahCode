@@ -92,6 +92,36 @@ ptah-remote-access-setting .ra-scroll {
   line-height: 1.25rem;
 }
 
+/*
+ * The standalone store/uploads path (`<p>` in S15A/S15C/S15S/S15U, not a
+ * `.ra-copy-row` flex item) sits in `ptah-alert`'s CSS Grid content column.
+ * `.ra-scroll`'s own `min-width:0` has no effect there: an `auto`-sized grid
+ * track's growth limit still comes from the item's max-content width, and a
+ * `white-space:nowrap` path has no soft-wrap points to shrink it, so the
+ * track (and the alert) grows to the full path width instead of the path
+ * scrolling inside its own box (round 8 follow-up, R-P2-S15). Wrapping
+ * instead of scrolling sidesteps the grid sizing issue entirely: a
+ * breakable string's max-content width is one character, so the track never
+ * has to grow past the alert. Unlike `.ra-scroll`'s copy-row use (a command
+ * or URL, where mid-word breaks would hurt copy/paste), there is no copy
+ * affordance here, so breaking a path at any character is an acceptable
+ * trade for staying inside the alert.
+ */
+ptah-remote-access-setting .ra-path {
+  display: block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  white-space: normal;
+  border-radius: var(--ptah-radius-control);
+  border: 1px solid var(--surface-border);
+  background: var(--surface-2);
+  padding: 0.25rem 0.5rem;
+  font-family: var(--ptah-font-mono);
+  font-size: 0.75rem;
+  line-height: 1.25rem;
+}
+
 ptah-remote-access-setting .ra-steps:focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 2px;
