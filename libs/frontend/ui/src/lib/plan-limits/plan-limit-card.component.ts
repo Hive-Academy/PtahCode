@@ -203,7 +203,7 @@ const DENSE_DETAIL_ITEMS = 8;
                   <span class="font-semibold">{{ c.primary?.value ?? '—' }}</span>
                   <span>{{ c.primary?.caption ?? 'No reading' }}</span>
                   @if (c.status; as badge) {
-                    <ptah-plan-limit-badge [badge]="badge" />
+                    <ptah-plan-limit-badge [badge]="badge" data-testid="plan-limit-status" />
                   }
                 </div>
               }
