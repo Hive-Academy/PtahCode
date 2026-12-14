@@ -136,6 +136,17 @@ it('accepts fragmented auth and closes malformed post-auth messages with 4400', 
   ws.send('{');
   expect(await closed(ws)).toEqual([4400, 'protocol']);
 });
+it('keeps the existing connection alive when a replacement handshake fails', async () => {
+  const a = await signedIn();
+  gateway.readStartupConfig.mockImplementationOnce(() => {
+    throw Error('boom');
+  });
+  const b = await open();
+  b.send(auth);
+  await closed(b);
+  expect(a.readyState).toBe(WebSocket.OPEN);
+  expect(hub.count).toBe(1);
+});
 
 // RFC 6455 client frame with a zero mask, to put exact wire bytes in the upgrade head.
 function masked(text: string) {

@@ -12,7 +12,8 @@ Remote access lets you use the PtahCode desktop app from a browser on another de
 - Install Tailscale on the computer that runs PtahCode. Sign in to Tailscale.
 - Install Tailscale on the phone or other browser device. Sign in to the same tailnet.
 - Turn on MagicDNS for your tailnet.
-- PtahCode needs an HTTPS certificate for the loopback address or for the tailnet address.
+- PtahCode listens on plain HTTP at the loopback address. It needs no certificate there.
+- For the tailnet address, Tailscale Serve manages the HTTPS certificate for you.
 
 ## Enable remote access
 

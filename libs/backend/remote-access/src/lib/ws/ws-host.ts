@@ -119,7 +119,11 @@ export class WsHost {
       if (!verdict.ok)
         return client.close(REMOTE_CLOSE.UNAUTHORIZED, verdict.reason);
       const { record } = verdict;
-      if (!hub.authenticate(client, record)) return;
+      // Read the startup config before `hub.authenticate`: that call evicts
+      // any existing same-device peer (takeover), so a failure here must not
+      // run it - otherwise a broken handshake would drop the old, working
+      // connection along with this one instead of leaving it live.
+      let ok: AuthOkFrame;
       try {
         const {
           workspaceRoot,
@@ -129,7 +133,7 @@ export class WsHost {
           zoneChangeDetectionFallback,
           isDevInstance,
         } = gateway.readStartupConfig();
-        const ok: AuthOkFrame = {
+        ok = {
           type: 'auth:ok',
           v: 1,
           deviceId: record.deviceId,
@@ -144,10 +148,12 @@ export class WsHost {
             isDevInstance,
           },
         };
-        if (client.send(ok)) gate.unlimited();
       } catch {
         client.terminate();
+        return;
       }
+      if (!hub.authenticate(client, record)) return;
+      if (client.send(ok)) gate.unlimited();
     });
   }
 }
