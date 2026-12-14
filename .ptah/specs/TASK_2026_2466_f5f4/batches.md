@@ -1,6 +1,6 @@
 # Batches - TASK_2026_2466_f5f4
 
-Total tasks: 51 (plus conditional Batch 25) | Batches: 25 (Batch 25 conditional) | Complete: 12/25
+Total tasks: 51 (plus conditional Batch 25) | Batches: 25 (Batch 25 conditional) | Complete: 13/25
 
 `W` = `/home/dev/projects/PtahCode/.claude-worktrees/feat-remote-access-p2-capabilities-939c5ef6d097`.
 Every path below is `W/...`; the orchestrator expands `W` to the absolute path in each prompt.
@@ -655,7 +655,7 @@ ws-host.spec.ts` (17/17 passing) and `npm run verify -- --related -p
 @ptah-extension/shared,@ptah-extension/remote-access` then `-t lint,typecheck` on the same
 projects — both exit 0.
 
-## Batch 13: Bridge snapshot validation — PENDING
+## Batch 13: Bridge snapshot validation — COMPLETE
 
 - Shape: logic | Projects: `ptah-electron`
 - Write set: MODIFY `W/apps/ptah-electron/src/assets/remote-access/bridge.js`, `W/apps/ptah-electron/src/remote-access/browser/bridge.spec.ts`
@@ -668,7 +668,19 @@ projects — both exit 0.
 - Acceptance: a valid snapshot is copied to `window.ptahConfig.remoteCapabilities`. A missing or
   invalid snapshot produces `{ incomplete: true, permissionCeiling: 'auto-edit', alwaysAllow: false }`.
 
-### Task 13.1: Add bridge validation and spec cases (valid, invalid, missing) — PENDING
+### Task 13.1: Add bridge validation and spec cases (valid, invalid, missing) — IMPLEMENTED
+
+Implemented on a codex lane, commit `b42917c381` on `feat/remote-access-p2-phase-b`.
+`validateCapabilities()` in `bridge.js` checks object shape, `v===1`, `permissionCeiling`,
+`alwaysAllow===false`, and that every `unavailable` entry has a string `method`; any failure
+(including a missing field) falls back to `{ incomplete: true, permissionCeiling: 'auto-edit',
+alwaysAllow: false }`, never an empty `unavailable` list. `buildConfig` gained a second
+`capabilities` parameter; `onAuthOk` passes `frame.capabilities` through. Independently
+re-verified: read the full diff (both files), confirmed all 5 acceptance criteria against 14 new
+test cases (1 valid round-trip, 1 minimal-shape-only-needs-`method`, 12 fallback cases covering
+every rejection reason), then re-ran `npx jest --runTestsByPath bridge.spec.ts` (56/56) and
+`npm run verify -- --related -p ptah-electron` then `-t lint,typecheck -p ptah-electron` — both
+exit 0.
 
 ## Batch 14: Renderer capability service and folder fallback — PENDING
 
