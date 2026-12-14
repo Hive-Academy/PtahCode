@@ -18,15 +18,19 @@ export function registerRemoteAccess(container: DependencyContainer): void {
     useFactory: instanceCachingFactory((provider) => {
       const bridge = provider.resolve<IpcBridge>(REMOTE_BRIDGE);
       const logger = provider.resolve<Logger>(TOKENS.LOGGER);
-      return createRemoteAccessService({
+      const gateway = new ElectronRemoteGateway(provider, bridge);
+      const service = createRemoteAccessService({
         platform: electronRemotePlatform(),
         appVersion: app.getVersion(),
         writeLog: (line) => logger.info(line),
-        gateway: new ElectronRemoteGateway(provider, bridge),
+        gateway,
         notifier: {
           notify: (type, payload) => bridge.sendToRenderer({ type, payload }),
         },
       });
+      // The store lives in the service, which needs the gateway first.
+      gateway.setUploadClaims(service.uploadClaims);
+      return service;
     }),
   });
   container.registerSingleton(RemoteAccessRpcHandlers);

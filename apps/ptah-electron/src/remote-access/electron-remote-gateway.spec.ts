@@ -1,0 +1,443 @@
+import 'reflect-metadata';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { container } from 'tsyringe';
+import { PLATFORM_TOKENS } from '@ptah-extension/platform-core';
+import { RpcHandler, TOKENS, type Logger } from '@ptah-extension/vscode-core';
+import {
+  REMOTE_ACCESS_SERVICE,
+  dispatchRemoteRpc,
+  type ClaimResult,
+  type MessageRefs,
+  type RemoteAccessService,
+} from '@ptah-extension/remote-access';
+import { IpcBridge } from '../ipc/ipc-bridge';
+import {
+  ElectronRemoteGateway,
+  type GatewayUploadClaims,
+} from './electron-remote-gateway';
+import {
+  registerRemoteAccess,
+  wireRemoteAccess,
+} from './register-remote-access';
+import { rewriteRemoteAttachments } from './remote-attachment-refs';
+
+jest.mock('./remote-attachment-refs', () => {
+  const actual = jest.requireActual<typeof import('./remote-attachment-refs')>(
+    './remote-attachment-refs',
+  );
+  return {
+    ...actual,
+    rewriteRemoteAttachments: jest.fn(actual.rewriteRemoteAttachments),
+  };
+});
+
+const listeners = new Map<string, (...args: unknown[]) => unknown>();
+jest.mock('electron', () => ({
+  app: { getVersion: () => 'test', getPath: () => __dirname },
+  ipcMain: {
+    on: (channel: string, listener: (...args: unknown[]) => unknown) =>
+      listeners.set(channel, listener),
+    handle: jest.fn(),
+    removeHandler: jest.fn(),
+    removeAllListeners: jest.fn(),
+  },
+}));
+
+const correlationId = 'abcdefab-1234-4567-8abc-abcdefabcdef';
+const TAB = '11111111-1111-4111-8111-111111111111';
+const SESSION = '22222222-2222-4222-8222-222222222222';
+const FILE = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const IMAGE = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const call = (method: string, params: unknown = {}) => ({
+  type: 'rpc:call',
+  payload: { method, params, correlationId },
+});
+const forbidden = {
+  type: 'rpc:response',
+  success: false,
+  correlationId,
+  error: 'Invalid request.',
+  errorCode: 'REMOTE_FORBIDDEN',
+};
+
+function fakeClaims(dir: string) {
+  return {
+    deviceRef: jest.fn((deviceId: string) => `ref-${deviceId}`),
+    claimMessage: jest.fn<ClaimResult, [string, MessageRefs]>(
+      (_deviceRef, refs) => ({
+        ok: true,
+        claimId: 'claim-1',
+        files: refs.files.map((uploadId) => ({
+          uploadId,
+          path: join(dir, uploadId),
+          size: 5,
+        })),
+        images: refs.images.map((uploadId) => ({
+          uploadId,
+          path: join(dir, uploadId),
+          size: PNG.length,
+          mediaType: 'image/png',
+        })),
+      }),
+    ),
+    admit: jest.fn(() => true),
+    releaseClaim: jest.fn(),
+    releaseImages: jest.fn(),
+    observeDispatch: jest.fn(),
+  } satisfies GatewayUploadClaims;
+}
+
+async function setup() {
+  const dir = await mkdtemp(join(tmpdir(), 'ptah-gateway-refs-'));
+  await writeFile(join(dir, FILE), 'alpha');
+  await writeFile(join(dir, IMAGE), PNG);
+  const setUploadClaims = jest.spyOn(
+    ElectronRemoteGateway.prototype,
+    'setUploadClaims',
+  );
+  const scope = container.createChildContainer();
+  const logger = {
+    debug: jest.fn(),
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+  };
+  const rpc = new RpcHandler(logger as unknown as Logger, undefined, undefined);
+  scope.registerInstance(TOKENS.RPC_HANDLER, rpc);
+  scope.registerInstance(TOKENS.LOGGER, logger);
+  scope.registerInstance(PLATFORM_TOKENS.WORKSPACE_STATE_STORAGE, {});
+  registerRemoteAccess(scope);
+  const path = resolve(__dirname, '../renderer/index.html');
+  const sender = {
+    id: 1,
+    mainFrame: { url: pathToFileURL(path).href },
+    isDestroyed: () => false,
+    send: jest.fn(),
+  };
+  const bridge = new IpcBridge(scope, () => ({ webContents: sender }), [path]);
+  bridge.initialize();
+  wireRemoteAccess(scope, bridge);
+  const service = scope.resolve<RemoteAccessService>(REMOTE_ACCESS_SERVICE);
+  const claims = fakeClaims(dir);
+  const gateway = new ElectronRemoteGateway(scope, bridge);
+  gateway.setUploadClaims(claims);
+  const unwired = new ElectronRemoteGateway(scope, bridge);
+  const messages: unknown[] = [];
+  const client = service.hub.open({
+    readyState: 1,
+    bufferedAmount: 0,
+    ping: jest.fn(),
+    terminate: jest.fn(),
+    close: jest.fn(),
+    send: jest.fn().mockImplementation((raw: string) => {
+      messages.push(JSON.parse(raw));
+    }),
+  });
+  service.hub.authenticate(client, {
+    deviceId: 'phone',
+    lastSeenAt: Date.now(),
+    absoluteExpiresAt: Date.now() + 60000,
+  });
+  return {
+    dir,
+    rpc,
+    bridge,
+    sender,
+    service,
+    claims,
+    setUploadClaims,
+    messages,
+    run: (frame: unknown, via = gateway) =>
+      dispatchRemoteRpc(frame, client, service.hub, via),
+    unwired,
+    desktop: (frame: unknown) =>
+      listeners.get('rpc')?.({ sender, senderFrame: sender.mainFrame }, frame),
+    dispose: async () => {
+      setUploadClaims.mockRestore();
+      client.dispose();
+      service.closeNow();
+      bridge.dispose();
+      await rm(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+describe('ElectronRemoteGateway attachment refs', () => {
+  let h: Awaited<ReturnType<typeof setup>>;
+  beforeEach(async () => {
+    jest.mocked(rewriteRemoteAttachments).mockClear();
+    h = await setup();
+  });
+  afterEach(() => h.dispose());
+
+  const inlinePng = { data: PNG.toString('base64'), mediaType: 'image/png' };
+
+  it('wires the service upload claims into the gateway it builds', () => {
+    expect(h.setUploadClaims).toHaveBeenCalledWith(h.service.uploadClaims);
+  });
+
+  it('rewrites a chat:start frame and binds the reply session to the claim', async () => {
+    const handler = jest.fn(async (_params: unknown) => ({
+      success: true,
+      sessionId: SESSION,
+    }));
+    h.rpc.registerMethod('chat:start', handler);
+    await h.run(
+      call('chat:start', {
+        tabId: TAB,
+        prompt: 'look',
+        options: {
+          files: [`ptah-upload:${FILE}`],
+          images: [{ uploadId: IMAGE }],
+        },
+      }),
+    );
+    expect(handler).toHaveBeenCalledWith({
+      tabId: TAB,
+      prompt: 'look',
+      options: { files: [join(h.dir, FILE)], images: [inlinePng] },
+    });
+    expect(h.claims.deviceRef).toHaveBeenCalledWith('phone');
+    expect(h.claims.admit).toHaveBeenCalledWith('claim-1', {
+      method: 'chat:start',
+      tabId: TAB,
+    });
+    expect(h.claims.releaseImages).toHaveBeenCalledWith('claim-1');
+    expect(h.claims.observeDispatch).toHaveBeenCalledWith('claim-1', {
+      kind: 'replied',
+      sessionId: SESSION,
+    });
+    expect(h.messages.at(-1)).toMatchObject({ success: true, correlationId });
+  });
+
+  it('rewrites a chat:continue frame and reports an already settled reply', async () => {
+    const handler = jest.fn(async (_params: unknown) => ({
+      success: true,
+      sessionId: SESSION,
+      settled: true,
+    }));
+    h.rpc.registerMethod('chat:continue', handler);
+    await h.run(
+      call('chat:continue', {
+        tabId: TAB,
+        sessionId: SESSION,
+        clientMessageId: 'msg-1',
+        prompt: 'more',
+        files: [`ptah-upload:${FILE}`],
+      }),
+    );
+    expect(handler).toHaveBeenCalledWith({
+      tabId: TAB,
+      sessionId: SESSION,
+      clientMessageId: 'msg-1',
+      prompt: 'more',
+      files: [join(h.dir, FILE)],
+    });
+    expect(h.claims.admit).toHaveBeenCalledWith('claim-1', {
+      method: 'chat:continue',
+      tabId: TAB,
+      sessionId: SESSION,
+      clientMessageId: 'msg-1',
+    });
+    expect(h.claims.observeDispatch).toHaveBeenCalledWith('claim-1', {
+      kind: 'replied',
+      sessionId: SESSION,
+      settled: true,
+    });
+  });
+
+  it('rewrites an agent:sendMessage turn and passes a queued reply state on', async () => {
+    const handler = jest.fn(async (_params: unknown) => ({
+      mode: 'queue-next-turn',
+      queueState: 'queued',
+    }));
+    h.rpc.registerMethod('agent:sendMessage', handler);
+    await h.run(
+      call('agent:sendMessage', {
+        agentId: 'agent-1',
+        message: '',
+        turn: { images: [{ uploadId: IMAGE }] },
+      }),
+    );
+    expect(handler).toHaveBeenCalledWith({
+      agentId: 'agent-1',
+      message: '',
+      turn: { images: [inlinePng] },
+    });
+    expect(h.claims.admit).toHaveBeenCalledWith('claim-1', {
+      method: 'agent:sendMessage',
+    });
+    expect(h.claims.observeDispatch).toHaveBeenCalledWith('claim-1', {
+      kind: 'replied',
+      queueState: 'queued',
+    });
+  });
+
+  it.each([
+    ['a failed reply', { success: false, error: 'no' }, { kind: 'failed' }],
+    [
+      'a cancelled reply',
+      { success: false, cancelled: true },
+      { kind: 'cancelled' },
+    ],
+  ])('reports %s as T1', async (_name, reply, outcome) => {
+    h.rpc.registerMethod('chat:start', async () => reply);
+    await h.run(
+      call('chat:start', {
+        tabId: TAB,
+        options: { files: [`ptah-upload:${FILE}`] },
+      }),
+    );
+    expect(h.claims.observeDispatch).toHaveBeenCalledWith('claim-1', outcome);
+  });
+
+  it('reports a handler error as a failed dispatch', async () => {
+    h.rpc.registerMethod('chat:start', async () => {
+      throw new Error('boom');
+    });
+    await h.run(
+      call('chat:start', {
+        tabId: TAB,
+        options: { files: [`ptah-upload:${FILE}`] },
+      }),
+    );
+    expect(h.claims.observeDispatch).toHaveBeenCalledWith('claim-1', {
+      kind: 'failed',
+    });
+    expect(h.messages.at(-1)).toMatchObject({ success: false });
+  });
+
+  it('reports a throwing dispatcher as failed and still answers the caller', async () => {
+    jest
+      .spyOn(h.bridge.dispatcher, 'dispatchRpc')
+      .mockRejectedValueOnce(new Error('boom'));
+    await h.run(
+      call('chat:start', {
+        tabId: TAB,
+        options: { images: [{ uploadId: IMAGE }] },
+      }),
+    );
+    expect(h.claims.observeDispatch).toHaveBeenCalledWith('claim-1', {
+      kind: 'failed',
+    });
+    expect(h.messages.at(-1)).toMatchObject({
+      success: false,
+      error: 'Request failed',
+    });
+  });
+
+  it.each([
+    [
+      'a ref at the wrong location',
+      call('chat:start', { tabId: TAB, files: [`ptah-upload:${FILE}`] }),
+    ],
+    [
+      'a raw path',
+      call('chat:continue', {
+        tabId: TAB,
+        sessionId: SESSION,
+        clientMessageId: 'm',
+        files: ['/etc/passwd'],
+      }),
+    ],
+    [
+      'inline image data',
+      call('agent:sendMessage', {
+        agentId: 'a',
+        message: '',
+        turn: { images: [{ uploadId: IMAGE, data: 'AAAA' }] },
+      }),
+    ],
+    [
+      'a duplicate id',
+      call('chat:start', {
+        tabId: TAB,
+        options: { images: [{ uploadId: IMAGE }, { uploadId: IMAGE }] },
+      }),
+    ],
+    [
+      'chat:continue refs without a clientMessageId',
+      call('chat:continue', {
+        tabId: TAB,
+        sessionId: SESSION,
+        images: [{ uploadId: IMAGE }],
+      }),
+    ],
+  ])('refuses %s before dispatch with nothing claimed', async (_name, frame) => {
+    const handler = jest.fn(async () => ({ success: true }));
+    h.rpc.registerMethod(frame.payload.method, handler);
+    await h.run(frame);
+    expect(h.messages.at(-1)).toEqual(forbidden);
+    expect(handler).not.toHaveBeenCalled();
+    expect(h.claims.claimMessage).not.toHaveBeenCalled();
+    expect(h.claims.observeDispatch).not.toHaveBeenCalled();
+  });
+
+  it('refuses a wrong-kind ref the store rejects, with the same response', async () => {
+    h.claims.claimMessage.mockReturnValueOnce({
+      ok: false,
+      reason: 'wrong-kind',
+    });
+    const handler = jest.fn(async () => ({ success: true }));
+    h.rpc.registerMethod('chat:start', handler);
+    await h.run(
+      call('chat:start', { tabId: TAB, options: { images: [{ uploadId: FILE }] } }),
+    );
+    expect(h.messages.at(-1)).toEqual(forbidden);
+    expect(h.claims.claimMessage).toHaveBeenCalledWith('ref-phone', {
+      files: [],
+      images: [FILE],
+    });
+    expect(handler).not.toHaveBeenCalled();
+    expect(h.claims.admit).not.toHaveBeenCalled();
+    expect(h.claims.observeDispatch).not.toHaveBeenCalled();
+  });
+
+  it('refuses refs on a gateway whose upload claims were never set', async () => {
+    const handler = jest.fn(async () => ({ success: true }));
+    h.rpc.registerMethod('chat:start', handler);
+    await h.run(
+      call('chat:start', {
+        tabId: TAB,
+        options: { files: [`ptah-upload:${FILE}`] },
+      }),
+      h.unwired,
+    );
+    expect(h.messages.at(-1)).toEqual(forbidden);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('dispatches a call without refs unchanged and never reports an outcome', async () => {
+    const handler = jest.fn(async (_params: unknown) => ({ success: true }));
+    h.rpc.registerMethod('chat:start', handler);
+    const params = { tabId: TAB, prompt: 'hi', options: { model: 'm' } };
+    await h.run(call('chat:start', params));
+    expect(handler).toHaveBeenCalledWith(params);
+    expect(h.claims.claimMessage).not.toHaveBeenCalled();
+    expect(h.claims.observeDispatch).not.toHaveBeenCalled();
+  });
+
+  it('leaves desktop frames untouched: raw paths and inline images reach the handler', async () => {
+    const handler = jest.fn(async (_params: unknown) => ({ success: true }));
+    h.rpc.registerMethod('chat:start', handler);
+    const params = {
+      tabId: TAB,
+      options: {
+        files: ['/home/user/notes.md'],
+        images: [{ data: 'AAAA', mediaType: 'image/png' }],
+      },
+    };
+    await h.desktop(call('chat:start', params));
+    expect(handler).toHaveBeenCalledWith(params);
+    expect(rewriteRemoteAttachments).not.toHaveBeenCalled();
+    expect(h.claims.claimMessage).not.toHaveBeenCalled();
+    await h.run(call('chat:start', params));
+    expect(rewriteRemoteAttachments).toHaveBeenCalledTimes(1);
+    expect(h.messages.at(-1)).toEqual(forbidden);
+    expect(handler).toHaveBeenCalledTimes(1);
+  });
+});
