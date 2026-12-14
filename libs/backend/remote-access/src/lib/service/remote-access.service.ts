@@ -363,13 +363,14 @@ export class RemoteAccessService implements RemoteAccessShutdown {
     if (!current()) return failed();
     // Service start wipes the uploads root once, before the first listener.
     // A later rebind keeps the uploads that running turns still reference.
-    // The settings cause carries the uploads root: S15S asks the user to fix
-    // the permissions of the shown path and turn remote access on again.
+    // `uploads-unreadable` carries the uploads root, a directory, not a
+    // settings file: S15U asks the user to clean or fix its permissions and
+    // turn remote access on again, instead of S15S's "fix this file" text.
     try {
       await this.startUploads();
     } catch {
       return this.fail({
-        kind: 'settings-unreadable',
+        kind: 'uploads-unreadable',
         path: this.uploads.root,
       });
     }

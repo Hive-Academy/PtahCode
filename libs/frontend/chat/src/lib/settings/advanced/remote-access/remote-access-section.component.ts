@@ -106,6 +106,7 @@ const OFF_STATES: ReadonlySet<RemoteAccessDisplayState> = new Set<RemoteAccessDi
   'S15B',
   'S15C',
   'S15S',
+  'S15U',
 ]);
 
 /**

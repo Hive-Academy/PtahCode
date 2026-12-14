@@ -198,6 +198,14 @@
           <p>Remote access stays off. Fix the file or its permissions, then turn remote access on again.</p>
         </ptah-alert>
       }
+      @case ('S15U') {
+        <ptah-alert tone="error" live="assertive" title="Remote access uploads could not be cleared" data-testid="remote-access-s15u">
+          @if (storePath(); as path) {
+            <p class="ra-scroll my-[var(--ptah-space-1)]">{{ path }}</p>
+          }
+          <p>Remote access stays off. Clean the folder above or fix its permissions, then turn remote access on again.</p>
+        </ptah-alert>
+      }
       @case ('S9A') {
         <ptah-alert tone="error" live="assertive" [title]="'Tailscale Funnel is on for port ' + tailnetPort()" data-testid="remote-access-s9a">
           <p>Funnel makes this port reachable from the public internet. Ptah does not run while Funnel is on.</p>

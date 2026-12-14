@@ -827,7 +827,7 @@ describe('TASK_2026_2466_f5f4 upload store lifecycle', () => {
     const listen = jest.spyOn(HttpHost.prototype, 'listen');
     expect(await service.enable()).toEqual({
       ok: false,
-      cause: { kind: 'settings-unreadable', path: uploadsRoot() },
+      cause: { kind: 'uploads-unreadable', path: uploadsRoot() },
     });
     expect(listen).not.toHaveBeenCalled();
     expect(service.getStatus().enabled).toBe(false);
