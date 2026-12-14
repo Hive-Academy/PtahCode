@@ -224,7 +224,7 @@ describe('AgentSpawnEnvironment — agentOrchestration settings routing (D8)', (
     });
     expect(environment.resolveReasoningEffort('pi').effort).toBeUndefined();
     expect(environment.resolveLaneBudgets()).toEqual({
-      autoCompactTokens: 510000,
+      autoCompactTokens: 127500,
       toolOutputTokenLimit: 2500,
       webSearch: true,
     });

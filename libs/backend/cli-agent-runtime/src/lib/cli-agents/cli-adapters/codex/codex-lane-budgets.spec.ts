@@ -4,7 +4,7 @@ import { CODEX_DEFAULT_LANE_BUDGETS, resolveCodexLaneBudgets } from './codex-lan
 describe('resolveCodexLaneBudgets', () => {
   it('maps registered global defaults', () => {
     expect(CODEX_DEFAULT_LANE_BUDGETS).toEqual({
-      autoCompactTokens: 510000,
+      autoCompactTokens: 127500,
       toolOutputTokenLimit: FILE_BASED_SETTINGS_DEFAULTS['compaction.toolOutputBudgetTokens'],
       webSearch: FILE_BASED_SETTINGS_DEFAULTS['agentOrchestration.codexWebSearch'],
     });
@@ -23,10 +23,16 @@ describe('resolveCodexLaneBudgets', () => {
     });
   });
 
+  it('clamps the auto-compact budget at the safe ceiling when a larger handoff context would exceed it', () => {
+    const result = resolveCodexLaneBudgets({ warnRatio: 0.85, handoffContextTokens: 600000 });
+    expect(result.budgets.autoCompactTokens).toBe(127500);
+    expect(result.warnings).toEqual([]);
+  });
+
   it.each([0, -1, 1, Number.NaN, Number.POSITIVE_INFINITY, '0.8'])(
     'falls back for invalid ratio %p', (warnRatio) => {
       const result = resolveCodexLaneBudgets({ warnRatio, handoffContextTokens: 100000 });
-      expect(result.budgets.autoCompactTokens).toBe(510000);
+      expect(result.budgets.autoCompactTokens).toBe(127500);
       expect(result.warnings).toHaveLength(1);
     },
   );
@@ -34,7 +40,7 @@ describe('resolveCodexLaneBudgets', () => {
   it.each([0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, null])(
     'falls back for invalid context %p', (handoffContextTokens) => {
       const result = resolveCodexLaneBudgets({ warnRatio: 0.5, handoffContextTokens });
-      expect(result.budgets.autoCompactTokens).toBe(510000);
+      expect(result.budgets.autoCompactTokens).toBe(127500);
       expect(result.warnings).toHaveLength(1);
     },
   );
