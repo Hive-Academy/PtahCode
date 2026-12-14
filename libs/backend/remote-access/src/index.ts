@@ -11,3 +11,16 @@ export {
   type RemoteReachableMethod,
   remotePolicyOf,
 } from './lib/policy/remote-capability-registry';
+export type {
+  RemoteUploadStore,
+  MessageRefs,
+  ClaimResult,
+  ClaimedUpload,
+  ClaimAdmission,
+  ClaimPhase,
+  DispatchOutcome,
+  TurnStateObservation,
+  TurnFailedObservation,
+  UploadReceiptLookup,
+  UploadClaimSnapshot,
+} from './lib/store/remote-upload-store';

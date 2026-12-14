@@ -28,6 +28,7 @@ import {
 } from '../remote-access.constants';
 import { DeviceStore } from '../store/device-store';
 import { RemoteAccessSettingsStore } from '../store/remote-access-settings-store';
+import { RemoteUploadStore } from '../store/remote-upload-store';
 import type { ExposureReport } from '../tailscale/serve-config';
 import { findTailscale, type TailscaleCli } from '../tailscale/tailscale-cli';
 import { RemoteClientHub } from '../ws/remote-client-hub';
@@ -62,6 +63,24 @@ export interface RemoteAccessOptions {
   serveHostHeader?: typeof SERVE_HOST_HEADER;
   testPort?: 0;
 }
+/**
+ * The message-bound part of the upload store that the renderer gateway drives
+ * (R7). Reservation, publish, abort and the lifecycle stay with the service
+ * and the RT-06 endpoint.
+ */
+export type RemoteUploadClaims = Pick<
+  RemoteUploadStore,
+  | 'deviceRef'
+  | 'claimMessage'
+  | 'releaseImages'
+  | 'releaseClaim'
+  | 'admit'
+  | 'observeDispatch'
+  | 'observeTurnState'
+  | 'observeQueueState'
+  | 'observeTurnFailed'
+  | 'useReceiptLookup'
+>;
 export function createRemoteAccessService(options: RemoteAccessOptions) {
   return new RemoteAccessService(options);
 }
@@ -70,6 +89,7 @@ export class RemoteAccessService implements RemoteAccessShutdown {
   readonly hub: RemoteClientHub;
   private readonly settings: RemoteAccessSettingsStore;
   private readonly devices: DeviceStore;
+  private readonly uploads: RemoteUploadStore;
   private readonly admission: AdmissionControl;
   private readonly manager: PairingCodeManager;
   private readonly exposure: ExposureController;
@@ -90,6 +110,7 @@ export class RemoteAccessService implements RemoteAccessShutdown {
   private quitting = false;
   private lifecycle = 0;
   private loaded?: Promise<void>;
+  private uploadsStarted?: Promise<void>;
   private get clock() {
     return this.options.platform.clock;
   }
@@ -102,6 +123,9 @@ export class RemoteAccessService implements RemoteAccessShutdown {
       tailnetPort: this.view.ports.tailnet,
       listenerInstanceId: this.host?.listenerInstanceId ?? null,
     };
+  }
+  get uploadClaims(): RemoteUploadClaims {
+    return this.uploads;
   }
   constructor(private readonly options: RemoteAccessOptions) {
     const { platform } = options;
@@ -126,6 +150,11 @@ export class RemoteAccessService implements RemoteAccessShutdown {
     this.settings = new RemoteAccessSettingsStore(platform.userDataDir);
     this.devices = new DeviceStore(platform.userDataDir, this.clock, () =>
       this.admission.canAdmit(),
+    );
+    this.uploads = new RemoteUploadStore(
+      platform.userDataDir,
+      this.clock,
+      this.log,
     );
     this.manager = new PairingCodeManager(this.clock);
     this.pairing = new PairingStatus(
@@ -154,10 +183,10 @@ export class RemoteAccessService implements RemoteAccessShutdown {
       },
       stopAccepting: () => this.stop(),
       bumpEpoch: async (reason) => {
-        if (reason === 'store-reset') await this.devices.resetUnreadable();
-        else if (reason === 'manual-origin-changed')
-          await this.exposure.withdrawManual();
-        else await this.devices.bumpEpoch(reason);
+        // Every reason signs out every device. revokeAll() bumps the upload
+        // generations synchronously, before the trust write starts, so no
+        // in-flight upload publishes for a signed-out device.
+        await Promise.all([this.uploads.revokeAll(), this.revokeTrust(reason)]);
         this.view.notice = {
           kind: 'devices-signed-out',
           reason,
@@ -316,6 +345,10 @@ export class RemoteAccessService implements RemoteAccessShutdown {
       );
     }
     if (!current()) return failed();
+    // Service start wipes the uploads root once, before the first listener.
+    // A later rebind keeps the uploads that running turns still reference.
+    await (this.uploadsStarted ??= this.uploads.start());
+    if (!current()) return failed();
     this.allowed = new AllowedAuthorities(this.configured.local, this.clock);
     const hostOptions = this.hostOptions();
     const host = (this.host = new HttpHost(hostOptions));
@@ -428,6 +461,12 @@ export class RemoteAccessService implements RemoteAccessShutdown {
         .catch(() => this.settingsError());
     this.changed();
     return { ok: false, cause };
+  }
+  private revokeTrust(reason: SignOutReason): Promise<void> {
+    if (reason === 'store-reset') return this.devices.resetUnreadable();
+    if (reason === 'manual-origin-changed')
+      return this.exposure.withdrawManual();
+    return this.devices.bumpEpoch(reason);
   }
   private settingsError() {
     this.view.storeError = {
@@ -591,6 +630,7 @@ export class RemoteAccessService implements RemoteAccessShutdown {
     this.publisher.dispose();
     this.hub.closeAll(REMOTE_CLOSE.DISABLED, 'quit');
     this.stop();
+    this.uploads.stop();
     this.pairing.cancel('restart');
   }
   async shutdown({ budgetMs }: { budgetMs: number }) {
@@ -710,6 +750,7 @@ export class RemoteAccessService implements RemoteAccessShutdown {
       hub: this.hub,
       manager: this.manager,
       store: this.devices,
+      uploads: this.uploads,
       ...this.pairing.callbacks(),
     };
   }
