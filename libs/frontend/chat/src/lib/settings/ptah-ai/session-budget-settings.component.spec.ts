@@ -315,7 +315,7 @@ describe('SessionBudgetSettingsComponent', () => {
       {
         key: 'tightenWindowTokens',
         label: 'Compact window (tokens)',
-        help: 'Advisory only until set; then lowers the compact window.',
+        help: 'Defaults to 200,000 tokens at the Tighten stage. Clear the field to keep Tighten advisory only.',
       },
     ] as const;
     for (const setting of fields) {
@@ -376,7 +376,7 @@ describe('SessionBudgetSettingsComponent', () => {
       expect(host().textContent).toContain('Range: 1,000,000 to 2,000,000,000');
       expect(field('tightenPercent').value).toBe('50');
       expect(field('handoffPercent').value).toBe('80');
-      expect(field('tightenWindowTokens').value).toBe('');
+      expect(field('tightenWindowTokens').value).toBe('200000');
       expect(rich('unit').value()).toBe(
         'tokens',
       );
@@ -606,9 +606,9 @@ describe('SessionBudgetSettingsComponent', () => {
   });
 
   describe('tightenWindowTokens', () => {
-    it('explains the unset advisory state, and an empty field writes null', async () => {
-      stored['sessionBudget.tightenWindowTokens'] = 400_000;
+    it('displays the 200,000 token default and writes null when the field is cleared', async () => {
       await create();
+      expect(field('tightenWindowTokens').value).toBe('200000');
       expect(
         host().querySelector(
           '#' +
@@ -617,11 +617,12 @@ describe('SessionBudgetSettingsComponent', () => {
               ?.split(' ')
               .find((id) => id.startsWith('ptah-field-info-')),
         )?.textContent,
-      ).toBe('Advisory only until set; then lowers the compact window.');
+      ).toBe('Defaults to 200,000 tokens at the Tighten stage. Clear the field to keep Tighten advisory only.');
       await enter('tightenWindowTokens', '');
       expect(writes()).toEqual([
         { key: 'sessionBudget.tightenWindowTokens', value: null },
       ]);
+      expect(field('tightenWindowTokens').value).toBe('');
     });
   });
 
@@ -728,7 +729,7 @@ describe('SessionBudgetSettingsComponent', () => {
       expect(box.checked).toBe(true);
     });
 
-    it('writes "Request a handoff at 100%" (on by default) and keeps the banners', async () => {
+    it('writes "Request a handoff automatically" (on by default) and keeps the banners', async () => {
       await create();
       const box = field('autoHandoffAtLimit');
       expect(box.checked).toBe(true);
@@ -736,10 +737,12 @@ describe('SessionBudgetSettingsComponent', () => {
         host()
           .querySelector('label[for="session-budget-autoHandoffAtLimit"]')
           ?.textContent?.trim(),
-      ).toBe('Request a handoff at 100%');
+      ).toBe('Request a handoff automatically');
       expect(
         byTestId('settings-section-session-budget')?.textContent,
-      ).toContain('once per session');
+      ).toContain(
+        'Requests a handoff once per session at the Handoff stage. It is sent at the next turn boundary, also while lanes and subagents run.',
+      );
       box.checked = false;
       box.dispatchEvent(new Event('change'));
       await settle();

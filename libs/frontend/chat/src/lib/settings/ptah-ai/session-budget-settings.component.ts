@@ -122,7 +122,7 @@ const NUMBER_FIELDS: readonly NumberField[] = [
   {
     key: 'tightenWindowTokens',
     label: 'Compact window (tokens)',
-    help: 'Advisory only until set; then lowers the compact window.',
+    help: 'Defaults to 200,000 tokens at the Tighten stage. Clear the field to keep Tighten advisory only.',
     info: true,
     wide: true,
   },
@@ -137,13 +137,13 @@ const NUMBER_FIELDS: readonly NumberField[] = [
 
 const BOOLEAN_LABELS: Readonly<Record<BooleanKey, string>> = {
   enabled: 'Track a budget for each chat session',
-  autoHandoffAtLimit: 'Request a handoff at 100%',
+  autoHandoffAtLimit: 'Request a handoff automatically',
 };
 
 const BOOLEAN_HELP: Readonly<Record<BooleanKey, string>> = {
   enabled: 'Enable this limit for the current chat.',
   autoHandoffAtLimit:
-    'Requests a handoff once per session when the turn and its background work have settled.',
+    'Requests a handoff once per session at the Handoff stage. It is sent at the next turn boundary, also while lanes and subagents run.',
 };
 
 const LABELS: Readonly<Record<BudgetKey, string>> = {

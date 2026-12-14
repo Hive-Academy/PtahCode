@@ -1,5 +1,6 @@
-import type { SessionBudgetState } from '@ptah-extension/shared';
+import type { SessionBudgetStage, SessionBudgetState } from '@ptah-extension/shared';
 import {
+  formatPercent,
   formatTokens,
   formatUsd,
   isCostMeasure,
@@ -25,16 +26,25 @@ export function buildWrapUpPrompt(budget: SessionBudgetState | null): string {
  */
 export const SESSION_HANDOFF_COMMAND = '/session-handoff';
 
+export function reachesAutoHandoffStage(stage: SessionBudgetStage): boolean {
+  return stage === 'handoff' || stage === 'limit';
+}
+
 export function buildHandoffAdvisory(budget: SessionBudgetState | null): string {
-  return `Ptah budget monitor requested a handoff because this session used ${usedFigure(budget)} tokens.
+  return `Ptah budget monitor requested a handoff ${handoffTiming(budget)}.
 
 The session budget is advisory. Finish your current task or milestone and save its results before handing off. Let foreground and background subagents and shell tasks finish and collect their results before opening or closing a session. Record any scheduled wakeup that needs to be recreated. Record running CLI lanes and child sessions with their IDs and how to read their results. Then run the session-handoff skill in this session. Leave this session open if the transfer of running work cannot be verified.`;
 }
 
+function handoffTiming(budget: SessionBudgetState | null): string {
+  if (!budget || typeof budget.used !== 'number') return 'based on this session’s budget';
 
-/** `41.2M`, or `$8.96 worth of` for a cost budget, so "… {used} tokens" reads. */
-function usedFigure(budget: SessionBudgetState | null): string {
-  if (!budget || budget.used === null) return 'a large number of';
-  if (isCostMeasure(budget)) return `${formatUsd(budget.used)} worth of`;
-  return formatTokens(budget.used);
+  const cost = isCostMeasure(budget);
+  const used = cost ? formatUsd(budget.used) : `${formatTokens(budget.used)} tokens`;
+  const amount = budget.lowerBound ? `at least ${used}` : used;
+  const reached = `when this session reached ${amount}`;
+  if (typeof budget.percent !== 'number' || !Number.isFinite(budget.limit)) return reached;
+
+  const limit = cost ? formatUsd(budget.limit) : `${formatTokens(budget.limit)}-token`;
+  return `${reached} (${formatPercent(budget.percent)} of its ${limit} budget)`;
 }

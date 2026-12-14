@@ -254,8 +254,8 @@ describe('SessionBudgetActionsService', () => {
 
     it('fills in the formatted usage figure', () => {
       const prompt = buildWrapUpPrompt(BUDGET);
-      expect(prompt.startsWith('Ptah budget monitor requested a handoff because this session used 41.2M tokens.')).toBe(
-        true,
+      expect(prompt.split('\n')[0]).toBe(
+        'Ptah budget monitor requested a handoff when this session reached 41.2M tokens (82.4% of its 50.0M-token budget).',
       );
       expect(prompt).toContain('`HANDOFF.md`');
       expect(prompt).not.toContain('{used}');
@@ -276,10 +276,11 @@ describe('SessionBudgetActionsService', () => {
         measure: 'cost',
         used: 8.96,
         limit: 10,
+        percent: 89.6,
       });
-      expect(
-        prompt.startsWith('Ptah budget monitor requested a handoff because this session used $8.96 worth of tokens.'),
-      ).toBe(true);
+      expect(prompt.split('\n')[0]).toBe(
+        'Ptah budget monitor requested a handoff when this session reached $8.96 (89.6% of its $10 budget).',
+      );
     });
 
     it('re-enables the button when the send is not accepted', async () => {
@@ -317,7 +318,9 @@ describe('SessionBudgetActionsService', () => {
   describe('sendWrapUp with the session-handoff skill (TASK_2026_655)', () => {
     it('builds an ordinary advisory with the usage figure', () => {
       expect(SESSION_HANDOFF_COMMAND).toBe('/session-handoff');
-      expect(buildHandoffAdvisory(BUDGET)).toMatch(/^Ptah budget monitor requested a handoff because this session used 41.2M tokens\./);
+      expect(buildHandoffAdvisory(BUDGET).split('\n')[0]).toBe(
+        'Ptah budget monitor requested a handoff when this session reached 41.2M tokens (82.4% of its 50.0M-token budget).',
+      );
     });
 
     it('probes the workspace commands and queues the advisory once when the skill exists', async () => {

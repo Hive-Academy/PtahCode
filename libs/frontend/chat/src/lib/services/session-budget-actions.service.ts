@@ -241,12 +241,13 @@ export class SessionBudgetActionsService {
    * the session. The button becomes available again. Nothing changes when a
    * turn already took it.
    */
-  cancelAutoHandoff(): void {
+  async cancelAutoHandoff(): Promise<void> {
     const sessionId = this.budget()?.sessionId;
     if (!sessionId || !this.autoHandoffQueued()) return;
     const queued = this.autoHandoff.entry(sessionId)?.queued;
     if (!queued) return;
-    if (!this.followUps.withdrawBudgetAdvisory(queued)) return;
+    const withdrawal = this.followUps.withdrawBudgetAdvisory(queued);
+    if (!(typeof withdrawal === 'boolean' ? withdrawal : await withdrawal)) return;
     this.autoHandoff.cancel(sessionId);
     this.setWrapUpSent(sessionId, false);
   }

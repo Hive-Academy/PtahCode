@@ -12,7 +12,8 @@ import { SessionHandoffSkillService } from './session-handoff-skill.service';
 
 const TAB = 'tab-1';
 const SESSION = '11111111-1111-4111-8111-111111111111';
-const COMMAND = '/session-handoff Ptah budget monitor requested a handoff because this session used 50.0M tokens.';
+const COMMAND =
+  '/session-handoff Ptah budget monitor requested a handoff when this session reached 50.0M tokens (100% of its 50.0M-token budget).';
 const BUDGET: SessionBudgetState = {
   sessionId: SESSION, stage: 'limit', unit: 'tokens', measure: 'tokens',
   used: 50_000_000, limit: 50_000_000, percent: 100, lowerBound: false,
@@ -130,6 +131,19 @@ describe('SessionBudgetActionsService automatic hand-off', () => {
     expect(autoHandoff.entry(SESSION)?.state).toBe('pending');
     expect(service.autoHandoffQueued()).toBe(true);
     expect(service.wrapUpSent()).toBe(true);
+  });
+
+  it('keeps Cancel visible until the backend confirms the queued withdrawal', async () => {
+    seed();
+    let confirm!: (withdrawn: boolean) => void;
+    withdraw.mockReturnValueOnce(new Promise<boolean>((resolve) => { confirm = resolve; }));
+
+    const cancellation = service.cancelAutoHandoff();
+    expect(service.autoHandoffQueued()).toBe(true);
+    confirm(true);
+    await cancellation;
+    expect(autoHandoff.entry(SESSION)?.state).toBe('cancelled');
+    expect(service.autoHandoffQueued()).toBe(false);
   });
 
   // The callers (coordinator, source closer) gate the automatic trigger on

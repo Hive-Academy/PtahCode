@@ -852,7 +852,7 @@ describe('isFileBasedSettingKey', () => {
       'sessionBudget.tightenPercent': 50,
       'sessionBudget.handoffPercent': 80,
       'sessionBudget.handoffAfterCompactions': 3,
-      'sessionBudget.tightenWindowTokens': null,
+      'sessionBudget.tightenWindowTokens': 200_000,
     };
 
     it.each(Object.entries(budgetDefaults))(
@@ -882,14 +882,14 @@ describe('isFileBasedSettingKey', () => {
       ).toEqual(Object.keys(budgetDefaults).sort());
     });
 
-    it('serves the null tightenWindowTokens default as null through the file store', () => {
+    it('serves the tightenWindowTokens default through the file store', () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptah-budget-keys-'));
       try {
         const store = new PtahFileSettingsManager(
           FILE_BASED_SETTINGS_DEFAULTS,
           dir,
         );
-        expect(store.get('sessionBudget.tightenWindowTokens')).toBeNull();
+        expect(store.get('sessionBudget.tightenWindowTokens')).toBe(200_000);
         expect(store.get('sessionBudget.tokens')).toBe(50_000_000);
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });

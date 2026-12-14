@@ -21,15 +21,15 @@ import { MessageDispatchService } from './chat-store/message-dispatch.service';
 import { ChatStore } from './chat.store';
 import { SessionAutoHandoffService } from './session-auto-handoff.service';
 import { SessionHandoffSkillService } from './session-handoff-skill.service';
-import { buildHandoffAdvisory } from './session-handoff-prompts';
+import { buildHandoffAdvisory, reachesAutoHandoffStage } from './session-handoff-prompts';
 
-/** One session that reached its limit with the setting on, and the tab to send to. */
+/** One session that reached the handoff stage with the setting on, and the tab to send to. */
 interface HandoffCandidate {
   readonly tabId: string;
   readonly sessionId: string;
 }
 
-/** A queued hand-off whose session is no longer at its limit. */
+/** A queued hand-off whose session dropped below the handoff stage. */
 interface StaleHandoff {
   readonly sessionId: string;
   readonly queued: QueuedFollowUpRef | null;
@@ -48,15 +48,15 @@ const LOG_CONTEXT = '[SessionAutoHandoff]';
 
 /**
  * SessionAutoHandoffCoordinatorService - the ROOT trigger of "hand off
- * automatically at 100%" (`sessionBudget.autoHandoffAtLimit`, TASK_2026_863).
+ * automatically at the handoff stage" (`sessionBudget.autoHandoffAtLimit`, TASK_2026_863).
  *
  * The old trigger lived in the per-view `SessionBudgetActionsService` and read
  * only the SHOWN tab and its visible banner, so a background tab â€” or a
- * background workspace partition â€” that reached its limit never fired. This
+ * background workspace partition â€” that reached the handoff stage never fired. This
  * coordinator watches the budget state of EVERY mounted tab, in the active
  * workspace and every background partition. Only sessions with renderer or backend-confirmed turn activity in
- * this page lifetime qualify, even if their budget reaches the limit after the
- * turn ends: a reopened idle session at its limit does not fire.
+ * this page lifetime qualify, even if their budget reaches the handoff stage after the
+ * turn ends: a reopened idle session at the handoff stage does not fire.
  *
  * - The effect depends on the active tab-set signal and the background
  *   revision, so any tab update in any partition re-evaluates every candidate.
@@ -64,7 +64,8 @@ const LOG_CONTEXT = '[SessionAutoHandoff]';
  *   that must wait for a prompt fires once the prompt is answered.
  * - A candidate is claimed atomically in {@link SessionAutoHandoffService}
  *   before the send: once per session, app-wide.
- * - The advisory waits in FollowUpQueueService for an idle session with no live work.
+ * - FollowUpQueueService submits the advisory for the next turn boundary while
+ *   lanes and subagents can keep running.
  * - A confirmed skill absence (`missing`) marks the session once. A transient
  *   probe or send failure does not: the claim is released and the next budget
  *   update retries, rate-limited by {@link RETRY_DELAYS_MS} and capped at
@@ -104,7 +105,7 @@ export class SessionAutoHandoffCoordinatorService {
   /** Sessions that exhausted {@link MAX_FAILED_ATTEMPTS}; left alone for this page's lifetime. */
   private readonly givenUp = new Set<string>();
   private readonly loggedSkips = new Set<string>();
-  /** Sessions whose queued hand-off is being withdrawn because the confirmed stage is below `limit`. */
+  /** Sessions whose queued hand-off is being withdrawn because the confirmed stage is below `handoff`. */
   private readonly withdrawing = new Set<string>();
 
   constructor() {
@@ -139,7 +140,7 @@ export class SessionAutoHandoffCoordinatorService {
       this.clearObsoleteTimers();
       if (candidates.length === 0 && stale.length === 0) return;
       untracked(() => {
-        for (const item of stale) this.withdrawStale(item);
+        for (const item of stale) void this.withdrawStale(item);
         for (const candidate of candidates) void this.fire(candidate);
       });
     });
@@ -147,7 +148,7 @@ export class SessionAutoHandoffCoordinatorService {
 
   /**
    * Sessions with turn activity this page that must fire now, one tab each: at the
-   * limit with the setting on, not yet claimed, cancelled, wrapped up by hand, marked without
+   * handoff stage with the setting on, not yet claimed, cancelled, wrapped up by hand, marked without
    * the skill, in flight, rate-gated or given up â€” and with no pending
    * permission prompt on its tab. Called inside the effect: every read here
    * that can change (tab state in both partitions, the permission prompts)
@@ -160,7 +161,7 @@ export class SessionAutoHandoffCoordinatorService {
     for (const tab of this.budgetTabs()) {
       const sessionId = tab.claudeSessionId;
       const budget = tab.sessionBudget;
-      if (!budget || budget.stage !== 'limit') continue;
+      if (!budget || !reachesAutoHandoffStage(budget.stage)) continue;
       if (typeof sessionId !== 'string') continue;
       if (budget.sessionId !== sessionId) {
         this.logSkip(sessionId, 'session id mismatch', tab.id);
@@ -236,14 +237,14 @@ export class SessionAutoHandoffCoordinatorService {
   }
 
   /**
-   * Withdraw automatic advisories when the confirmed stage drops below the limit.
+   * Withdraw automatic advisories when the confirmed stage drops below the handoff stage.
    */
   private staleQueued(): readonly StaleHandoff[] {
     const found: StaleHandoff[] = [];
     for (const tab of this.budgetTabs()) {
       const sessionId = tab.claudeSessionId;
       if (typeof sessionId !== 'string' || tab.sessionBudget?.sessionId !== sessionId) continue;
-      if (tab.sessionBudget.stage === 'limit') continue;
+      if (reachesAutoHandoffStage(tab.sessionBudget.stage)) continue;
       const entry = this.autoHandoff.entry(sessionId);
       if (entry?.state !== 'pending' || this.withdrawing.has(sessionId)) continue;
       if (entry.queued && (entry.queued.tabId !== tab.id)) continue;
@@ -252,19 +253,19 @@ export class SessionAutoHandoffCoordinatorService {
     return found;
   }
 
-  /** Withdraw one stale queued hand-off; a later confirmed `limit` fires a new one. */
-  private withdrawStale({ sessionId, queued }: StaleHandoff): void {
+  /** Withdraw one stale queued hand-off; a later return to the handoff stage fires a new one. */
+  private async withdrawStale({ sessionId, queued }: StaleHandoff): Promise<void> {
     this.withdrawing.add(sessionId);
     try {
       if (!queued) {
         this.autoHandoff.release(sessionId);
         return;
       }
-      const withdrawn = this.injector.get(FollowUpQueueService).withdrawBudgetAdvisory(queued);
+      const withdrawn = await this.injector.get(FollowUpQueueService).withdrawBudgetAdvisory(queued);
       this.logger.info(
         LOG_CONTEXT,
         withdrawn
-          ? 'queued automatic hand-off withdrawn: the confirmed stage is below the limit'
+          ? 'queued automatic hand-off withdrawn: the confirmed stage is below handoff'
           : 'queued automatic hand-off not withdrawn: a turn already took it',
         { sessionId, tabId: queued.tabId },
       );
@@ -388,7 +389,7 @@ export class SessionAutoHandoffCoordinatorService {
 
   /**
    * After the probe: the tab still exists, still holds the session, and the
-   * session still reached its limit with the setting on.
+   * session is still at or above the handoff stage with the setting on.
    */
   private stillQualifies(
     tabId: string,
@@ -402,7 +403,7 @@ export class SessionAutoHandoffCoordinatorService {
     if (budget.autoHandoff !== true) return null;
     if (!this.turnActivity.hasTurnActivity(sessionId)) return null;
     if (tab.status === 'resuming') return null;
-    return budget.stage === 'limit' ? { budget } : null;
+    return reachesAutoHandoffStage(budget.stage) ? { budget } : null;
   }
 
   private compacting(tabId: string): boolean {

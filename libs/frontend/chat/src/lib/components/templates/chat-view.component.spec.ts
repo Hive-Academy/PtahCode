@@ -3975,7 +3975,9 @@ describe('ChatViewComponent — session budget banner wiring', () => {
     await view.onBudgetWrapUp();
 
     expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({
-      content: expect.stringContaining('Ptah budget monitor requested a handoff because this session used 41.2M tokens.'),
+      content: expect.stringContaining(
+        'Ptah budget monitor requested a handoff when this session reached 41.2M tokens (82.4% of its 50.0M-token budget).',
+      ),
       tabId: 'tab-abc', sessionId: SESSION, automatic: false,
     }));
     expect(h.sendOrQueueMessageMock).not.toHaveBeenCalled();
