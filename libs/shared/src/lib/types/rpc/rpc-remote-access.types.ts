@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { MESSAGE_TYPES } from '../messages/message-constants';
+import type { RpcMethodName } from '../rpc.types';
 
 export const REMOTE_ACCESS_RPC_PREFIX = 'remoteAccess:';
 export const REMOTE_ACCESS_RPC_METHOD_NAMES = [
@@ -16,6 +17,17 @@ export const REMOTE_ACCESS_RPC_METHOD_NAMES = [
 ] as const;
 export type RemoteAccessRpcMethodName =
   (typeof REMOTE_ACCESS_RPC_METHOD_NAMES)[number];
+
+export interface RemoteCapabilitySnapshot {
+  readonly v: 1;
+  readonly unavailable: readonly {
+    method: RpcMethodName;
+    reason: 'host-only' | 'desktop-admin' | 'browser-fallback';
+    fallback?: 'upload' | 'download' | 'new-tab' | 'known-workspaces';
+  }[];
+  readonly permissionCeiling: 'auto-edit';
+  readonly alwaysAllow: false;
+}
 
 export type RemoteAccessState =
   | 'stopped'

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { RemoteCapabilitySnapshot } from '@ptah-extension/shared';
 import {
   REMOTE_FIRE_AND_FORGET_TYPES,
   type RemoteStartupConfig,
@@ -32,4 +33,5 @@ export interface AuthOkFrame {
   deviceId: string;
   expiresAt: number;
   config: RemoteStartupConfig;
+  capabilities: RemoteCapabilitySnapshot;
 }

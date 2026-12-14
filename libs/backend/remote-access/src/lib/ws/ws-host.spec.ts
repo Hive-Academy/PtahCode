@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import WebSocket from 'ws';
 import { WsHost } from './ws-host';
 import { RemoteClientHub } from './remote-client-hub';
+import { buildRemoteCapabilitySnapshot } from '../policy/remote-capability-snapshot';
 import { WS_LIMITS } from '../remote-access.constants';
 const clock = {
   now: () => Date.now(),
@@ -87,10 +88,13 @@ async function signedIn() {
   const reply = once(ws, 'message');
   ws.send(auth);
   const [data] = await reply;
-  expect(JSON.parse(data.toString())).toMatchObject({
+  const frame = JSON.parse(data.toString()) as { capabilities: unknown };
+  expect(frame).toMatchObject({
     type: 'auth:ok',
+    v: 1,
     config,
   });
+  expect(frame.capabilities).toStrictEqual(buildRemoteCapabilitySnapshot());
   expect(data.toString()).not.toContain('never');
   expect(ws.extensions).toBe('');
   return ws;
