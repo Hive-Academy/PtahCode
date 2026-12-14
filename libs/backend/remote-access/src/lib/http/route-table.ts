@@ -105,6 +105,26 @@ function lookup(
     }
   }
 }
+const PROXY_HEADER_NAMES = [
+  'x-forwarded-for',
+  'x-forwarded-host',
+  'x-forwarded-proto',
+  'forwarded',
+];
+/**
+ * True if any header marks the request as proxied or tailnet-identified (Tailscale
+ * Serve). Used only to REFUSE the loopback authority class (P2-Q1, user decision
+ * 2026-12-14); it never grants or selects an authority.
+ */
+function isProxied(headers: Record<string, unknown> | undefined): boolean {
+  if (!headers) return false;
+  return Object.keys(headers).some((name) => {
+    const lower = name.toLowerCase();
+    return (
+      PROXY_HEADER_NAMES.includes(lower) || lower.startsWith('tailscale-user-')
+    );
+  });
+}
 export function classifyRequest(
   input: {
     method: string;
@@ -112,12 +132,15 @@ export function classifyRequest(
     host: string | undefined;
     origin: string | undefined;
     isUpgrade: boolean;
+    headers?: Record<string, unknown>;
   },
   allowed: AllowedAuthorities,
   files: StaticResolver,
 ): Classification {
   const authority = allowed.matchHost(input.host);
   if (!authority) return { outcome: 'refuse', status: 403, rule: 'host' };
+  if (authority.class === 'loopback' && isProxied(input.headers))
+    return { outcome: 'refuse', status: 403, rule: 'host' };
   const parsed = parseRequestTarget(input.rawUrl);
   const route = parsed && lookup(parsed, files);
   if (!route) return { outcome: 'refuse', status: 404, rule: 'path' };

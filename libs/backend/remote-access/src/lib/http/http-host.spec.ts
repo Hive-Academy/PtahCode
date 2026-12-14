@@ -165,7 +165,7 @@ it('serves the browser variant, assets and headers and refuses cross-origin pair
   expect((await send('/missing', 'OPTIONS')).status).toBe(404);
   expect((await send('/api/session', 'OPTIONS')).status).toBe(405);
 });
-it('keeps observation diagnostic for GET and HEAD without cancelling a tailnet code', async () => {
+it('blocks a loopback Host carrying forwarded headers (P2-Q1), without cancelling a tailnet code', async () => {
   const authority = { host: 'ptah.example', port: 443 };
   options.allowed.setManual(authority, true);
   options.manager.create(60, { kind: 'tailnet', authority });
@@ -175,7 +175,7 @@ it('keeps observation diagnostic for GET and HEAD without cancelling a tailnet c
       'x-forwarded-host': 'ptah.example',
       'x-forwarded-proto': 'https',
     });
-    expect(result.status).toBe(200);
+    expect(result.status).toBe(403);
     expect(options.manager.active).toEqual(active);
     expect(options.allowed.matchHost('ptah.example')?.class).toBe(
       'tailnet-manual',

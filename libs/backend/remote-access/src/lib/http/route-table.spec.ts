@@ -78,7 +78,66 @@ it.each([
     });
   }
 });
-it('ignores forwarded and identity headers without changing authority or pairing state', () => {
+const PROXY_HEADER_SAMPLES: Record<string, string> = {
+  'X-Forwarded-For': '100.64.0.1',
+  'X-Forwarded-Host': 'node.ts.net',
+  'X-Forwarded-Proto': 'https',
+  Forwarded: 'for=100.64.0.1',
+  'Tailscale-User-Login': 'owner',
+};
+const LOOPBACK_ROUTES = [
+  ['/', 'GET', false],
+  ['/api/pair', 'POST', false],
+  ['/ws', 'GET', true],
+] as const;
+it.each(Object.entries(PROXY_HEADER_SAMPLES))(
+  'blocks a loopback Host carrying %s, on every route (P2-Q1)',
+  (name, value) => {
+    const a = new AllowedAuthorities(47811, Date);
+    const headers = { [name]: value };
+    for (const [rawUrl, method, isUpgrade] of LOOPBACK_ROUTES)
+      expect(
+        classifyRequest(
+          { host, origin, method, isUpgrade, rawUrl, headers },
+          a,
+          files,
+        ),
+      ).toMatchObject({ status: 403, rule: 'host' });
+  },
+);
+it('still routes a plain loopback request carrying no forwarded or identity header', () => {
+  const a = new AllowedAuthorities(47811, Date);
+  for (const [rawUrl, method, isUpgrade] of LOOPBACK_ROUTES)
+    expect(
+      classifyRequest({ host, origin, method, isUpgrade, rawUrl }, a, files),
+    ).toMatchObject({ outcome: 'route', authority: { class: 'loopback' } });
+});
+it('still routes a tailnet Host carrying the headers Serve always adds', () => {
+  const a = new AllowedAuthorities(47811, Date);
+  a.setManual({ host: 'node.ts.net', port: 443 }, true);
+  const tailnetHost = 'node.ts.net';
+  const tailnetOrigin = 'https://node.ts.net';
+  const headers = {
+    'X-Forwarded-For': '100.64.0.1',
+    'Tailscale-User-Login': 'owner',
+  };
+  for (const [rawUrl, method, isUpgrade] of LOOPBACK_ROUTES)
+    expect(
+      classifyRequest(
+        {
+          host: tailnetHost,
+          origin: tailnetOrigin,
+          method,
+          isUpgrade,
+          rawUrl,
+          headers,
+        },
+        a,
+        files,
+      ),
+    ).toMatchObject({ outcome: 'route', authority: { class: 'tailnet-manual' } });
+});
+it('denies only the request that forges a header, without changing authority or pairing state', () => {
   const a = new AllowedAuthorities(47811, Date);
   a.setManual({ host: 'node.ts.net', port: 443 }, true);
   const manager = new PairingCodeManager(Date);
@@ -101,7 +160,8 @@ it('ignores forwarded and identity headers without changing authority or pairing
       headers,
     };
     expect(classifyRequest(input, a, files)).toMatchObject({
-      authority: { class: 'loopback' },
+      status: 403,
+      rule: 'host',
     });
     expect(a.matchHost('node.ts.net')).toEqual(before);
     expect(manager.active).toEqual(code);
@@ -116,6 +176,9 @@ it('ignores forwarded and identity headers without changing authority or pairing
       rawUrl: isUpgrade ? '/ws' : '/api/pair',
       headers,
     };
-    expect(classifyRequest(input, a, files)).toMatchObject({ rule: 'origin' });
+    expect(classifyRequest(input, a, files)).toMatchObject({
+      status: 403,
+      rule: 'host',
+    });
   }
 });

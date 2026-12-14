@@ -1,8 +1,8 @@
 # Decisions - TASK_2026_2466_f5f4 (program TASK_2026_2458_c54c, phase P2)
 
-Architecture-phase decisions. Each row is an engineering call made from repository evidence. None is
-user-reserved except P2-Q1, which is escalated and not designed (see `implementation-plan.md`,
-"Clarifications Needed").
+Architecture-phase decisions. Each row is an engineering call made from repository evidence. One row,
+P2-Q1, was user-reserved and escalated (see `implementation-plan.md`, "Clarifications Needed"); the
+user decided it on 2026-12-14 (see "Decided (user), 2026-12-14" below).
 
 ## Delivery: three stacked PRs, not one (user instruction, 2026-12-13)
 
@@ -242,8 +242,12 @@ projects (18 tasks succeeded, including the 2 specs above), `-t lint,typecheck` 
 tasks succeeded), `degradation-audit` (0 unsuppressed sites — the new `isSafeExternalUrl` catch
 needed an `optional-capability` suppression comment, added), `check-home-paths.mjs --all` (0 hits).
 
+## Decided (user), 2026-12-14
+
+| ID | Decision | Options considered | Evidence | Reversible |
+| --- | --- | --- | --- | --- |
+| P2-Q1 | User decision 2026-12-14: "Block proxied loopback." A request whose `Host` resolves to the loopback authority class is refused (403, rule `host`) when it also carries `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `Forwarded`, or any `Tailscale-User-*` header. The header is read only to refuse; it never grants or selects an authority. Amends SEC-02 / D-44 (same date, `task-description.md`). Applied to every HTTP route and the WS upgrade through the shared `classifyRequest`/`HttpHost.classify()` entry point, in PR #1814 | (a) keep SEC-02/D-44 unchanged and close the item, (b) a refusal-only forwarded-header rule on a loopback Host (chosen), (c) defer to P4 | Measured fact: Tailscale Serve preserves `Host` with its port, so real Serve traffic already arrives tailnet-classed and is unaffected by (b); (b) adds defense in depth against a proxy or misconfiguration that still presents a loopback `Host` alongside forwarding or identity headers | Yes |
+
 ## Open, escalated
 
-| ID | Question | Status |
-| --- | --- | --- |
-| P2-Q1 | Refuse the loopback authority class when Tailscale Serve forwarding headers are present (context item 7) | User decision. Conflicts with SEC-02 / D-44. Not designed. See plan "Clarifications Needed" |
+None. P2-Q1 was the only escalated question; it is decided above.

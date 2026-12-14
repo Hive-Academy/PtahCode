@@ -125,6 +125,7 @@ export class HttpHost {
         host,
         origin: req.headers.origin,
         isUpgrade,
+        headers: req.headers,
       },
       this.options.allowed,
       this.files,

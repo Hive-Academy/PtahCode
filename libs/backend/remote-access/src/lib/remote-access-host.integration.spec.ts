@@ -327,11 +327,15 @@ it('H2 sweeps routes, credentials, methods and raw upgrade refusal order', async
       ).toBe(403);
     }
   }
-  for (const extra of [
-    { Cookie: 'token=' + token },
-    { 'Tailscale-User-Login': 'user' },
-  ] as Record<string, string>[])
-    expect((await send('/api/session', 'GET', extra)).status).toBe(401);
+  expect(
+    (await send('/api/session', 'GET', { Cookie: 'token=' + token })).status,
+  ).toBe(401);
+  // P2-Q1: an identity header on a loopback Host is refused at the routing layer
+  // (403, rule 'host'), before the session endpoint's own auth check runs.
+  expect(
+    (await send('/api/session', 'GET', { 'Tailscale-User-Login': 'user' }))
+      .status,
+  ).toBe(403);
   expect((await send('/api/session?token=' + token)).status).not.toBe(200);
 });
 it('H3 filters admin pushes alone and inside batches on both sockets', async () => {

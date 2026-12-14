@@ -1170,7 +1170,8 @@ after a template change also `npm run verify -- -t typecheck-templates -p ptah-e
 ## Clarifications Needed
 
 1. **Refuse the loopback authority class when Tailscale Serve forwarding headers are present
-   (context item 7, P2-Q1).** Not designed; user decision required. The proposal would reject a
+   (context item 7, P2-Q1). Decided by the user on 2026-12-14: option (b) below, "Block proxied
+   loopback." See `decisions.md`, "Decided (user), 2026-12-14".** The proposal rejects a
    request whose `Host` is the loopback authority (`127.0.0.1:<port>`) whenever it carries
    Tailscale Serve forwarding headers (`X-Forwarded-For`, `X-Forwarded-Host`,
    `X-Forwarded-Proto`, or `Tailscale-*`), on the theory that a forwarded request should never
