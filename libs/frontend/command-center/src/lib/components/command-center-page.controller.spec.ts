@@ -27,6 +27,8 @@ import {
 import { CommandCenterProjectionSource } from './command-center-projection.source';
 import { CommandOverlayComponent } from './command-overlay.component';
 
+const flushMicrotasks = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
 describe('CommandCenterPageController', () => {
   const clockNow = signal(1_000);
   const releaseClock = jest.fn();
@@ -791,13 +793,44 @@ describe('CommandCenterPageController', () => {
     expect(page.store.draft().text).toBe('typed while mic settles');
   });
 
-  it('never restores a draft whose send is already in flight, even though the mic state alone cannot tell (PtahCode review: End voice restores a draft whose send is accepted)', async () => {
+  it('never restores a draft whose send is already in flight and later succeeds, even though the mic state alone cannot tell (PtahCode review: End voice restores a draft whose send is accepted)', async () => {
     page.voice.editDraft('being sent');
-    page.store.setMicState('sending');
-    page.voice['submitWindow'].open();
-    const editDraft = jest.spyOn(page.voice, 'editDraft');
-    await page.endVoice();
-    expect(editDraft).not.toHaveBeenCalled();
+    let resolveSubmit!: (result: 'sent') => void;
+    jest
+      .spyOn(service, 'submitDraft')
+      .mockReturnValue(
+        new Promise((resolve) => {
+          resolveSubmit = resolve;
+        }),
+      );
+    const finishing = page.voice.finishDraft();
+    await flushMicrotasks();
+    expect(page.store.micState()).toBe('sending');
+    const ending = page.endVoice();
+    resolveSubmit('sent');
+    expect(await finishing).toBe('sent');
+    await ending;
+    expect(page.store.draft().text).toBe('');
+  });
+
+  it('restores a typed draft after ending voice when the pending send ends up failing (PtahCode review: ending voice drops the draft if the pending send fails)', async () => {
+    page.voice.editDraft('typed while send is in flight');
+    let resolveSubmit!: (result: 'failed') => void;
+    jest
+      .spyOn(service, 'submitDraft')
+      .mockReturnValue(
+        new Promise((resolve) => {
+          resolveSubmit = resolve;
+        }),
+      );
+    const finishing = page.voice.finishDraft();
+    await flushMicrotasks();
+    expect(page.store.micState()).toBe('sending');
+    const ending = page.endVoice();
+    resolveSubmit('failed');
+    expect(await finishing).toBe('failed');
+    await ending;
+    expect(page.store.draft().text).toBe('typed while send is in flight');
   });
 
   it('never overwrites text typed while voice is tearing down (PtahCode review: End voice overwrites edits made during microphone shutdown)', async () => {

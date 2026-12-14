@@ -312,13 +312,15 @@ export class CommandVoiceLoop {
   }
 
   /**
-   * True from the moment a finish actually calls `submitDraft` until that call
-   * settles. Unlike `micState() === 'sending'`, which a finish sets well before
-   * it reaches `submitDraft`, this is false while a finish is still waiting on a
-   * trailing clip or transcription and may yet abort without ever submitting.
+   * Resolves once a finish that is currently calling `submitDraft` knows its
+   * outcome — the draft is already cleared on a send, or kept with
+   * `sendError` set on a failure — and resolves immediately when no send is
+   * in flight. Unlike `micState() === 'sending'`, which a finish sets well
+   * before it reaches `submitDraft`, awaiting this tells a caller the real
+   * outcome of `submitDraft` instead of guessing it from mic state.
    */
-  public get sendInFlight(): boolean {
-    return this.submitWindow.isOpen;
+  public sendSettled(): Promise<void> {
+    return this.submitWindow.settled();
   }
 
   /**
