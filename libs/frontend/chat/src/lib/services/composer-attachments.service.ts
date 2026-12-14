@@ -227,9 +227,9 @@ export class ComposerAttachmentsService implements OnDestroy {
         else this.addUploadedFile(file, ref);
       })
       .catch((cause: unknown) => {
+        // degradation-audit: reported — the bridge's fixed message (at most an HTTP status) is shown beside the composer.
         // A draft change aborted this upload or left it behind: nothing failed for the current draft.
         if (generation !== this.uploadGeneration) return;
-        // degradation-audit: reported — the bridge's fixed message (at most an HTTP status) is shown beside the composer.
         console.warn('[ComposerAttachments] Upload failed', cause instanceof Error ? cause.message : typeof cause);
         const reason = cause instanceof Error && cause.message ? ` ${cause.message}.` : '';
         this.showError(`Could not upload ${file.name}.${reason}`);
