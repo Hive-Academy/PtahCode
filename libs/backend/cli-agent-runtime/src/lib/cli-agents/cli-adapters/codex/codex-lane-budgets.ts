@@ -15,9 +15,30 @@
 
 import type { CliLaneBudgets } from '../cli-adapter.interface';
 
-/** Derived from registered global defaults (pinned by the spec). */
+/**
+ * Ceiling for the Codex-internal auto-compact threshold, independent of
+ * `agentBudget.handoffContextTokens`. This repository has no static
+ * per-model context-window table for Codex (windows are only discovered
+ * dynamically at runtime), so this value cannot be safely scaled with the
+ * advisory handoff default: a larger auto-compact budget could exceed a
+ * real Codex model's context window before Codex compacts on its own.
+ * Pinned at the value that `floor(0.85 * 150000)` produced before the
+ * advisory default rose to 600000, so the common path (an unset or
+ * registered-default handoff context) stays byte-identical; an explicit
+ * override large enough to exceed this ceiling is now clamped too, closing
+ * a pre-existing gap where a large override went out uncapped. Raise it
+ * only after wiring a discovered model context window into
+ * `autoCompactBudget` below (see `SubagentContextLimits` in
+ * `@ptah-extension/agent-sdk` for the equivalent model-relative clamp
+ * already used for Ptah's own advisory budget).
+ */
+const CODEX_AUTO_COMPACT_SAFE_CEILING = 127500;
+
+/** `toolOutputTokenLimit`/`webSearch` are derived from registered global
+ * defaults (pinned by the spec); `autoCompactTokens` is the fixed safe
+ * ceiling above. */
 export const CODEX_DEFAULT_LANE_BUDGETS: CliLaneBudgets = {
-  autoCompactTokens: 127500,
+  autoCompactTokens: CODEX_AUTO_COMPACT_SAFE_CEILING,
   toolOutputTokenLimit: 2500,
   webSearch: true,
 };
@@ -71,7 +92,12 @@ function autoCompactBudget(raw: RawCodexLaneBudgets | undefined, warnings: strin
   const effectiveContext = typeof context === 'number' ? context : 150000;
   // The epsilon keeps float error (0.29 * 100 = 28.999...) from flooring one token low;
   // the floor of 1 keeps a tiny product from becoming 0, which Codex treats as "unset".
-  return Math.max(1, Math.floor(effectiveRatio * effectiveContext + 1e-9));
+  // The ceiling keeps a larger agentBudget.handoffContextTokens from raising Codex's own
+  // auto-compact threshold past CODEX_AUTO_COMPACT_SAFE_CEILING (see its doc comment).
+  return Math.min(
+    CODEX_AUTO_COMPACT_SAFE_CEILING,
+    Math.max(1, Math.floor(effectiveRatio * effectiveContext + 1e-9)),
+  );
 }
 
 function tokenBudget(

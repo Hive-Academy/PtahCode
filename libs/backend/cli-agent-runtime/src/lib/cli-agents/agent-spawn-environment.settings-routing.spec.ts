@@ -230,6 +230,18 @@ describe('AgentSpawnEnvironment — agentOrchestration settings routing (D8)', (
     });
   });
 
+  it('scales the Codex auto-compact budget from a ratio-only override, not the larger advisory default', () => {
+    const { environment } = makeRoutingEnvironment({
+      fileStore: { 'agentBudget.warnRatio': 0.5 },
+    });
+
+    expect(environment.resolveLaneBudgets()).toEqual({
+      autoCompactTokens: 75000,
+      toolOutputTokenLimit: 2500,
+      webSearch: true,
+    });
+  });
+
   it('does not read the host configuration for these file-routed keys', () => {
     // A hand-edited host value under the legacy section form was the ONLY way
     // the pre-fix reader could see these keys. They are not contributed in
@@ -269,7 +281,7 @@ describe('agent budget settings routing', () => {
     });
     expect(environment.resolveAgentBudgetSettings()).toEqual({
       warnRatio: 0.85, stopWeightedTokens: 3_000_000,
-      handoffContextTokens: 150_000, maxDurationMin: 90,
+      handoffContextTokens: 600_000, maxDurationMin: 90,
     });
   });
 });

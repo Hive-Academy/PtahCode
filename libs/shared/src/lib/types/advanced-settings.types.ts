@@ -180,7 +180,7 @@ export const ADVANCED_SETTINGS: readonly AdvancedSetting[] = [
     label: 'Agent handoff context',
     help: 'Ptah advises the agent to hand off at its next milestone when one request reaches this context size times the warning ratio, even when compaction is off. Ptah never pauses or stops the agent.',
     unit: 'tokens', min: 1_000, max: 2_000_000, integer: true,
-    default: 150_000, apply: 'live',
+    default: 600_000, apply: 'live',
   },
   {
     key: 'agentBudget.maxDurationMin', group: 'context-budgets', kind: 'number',

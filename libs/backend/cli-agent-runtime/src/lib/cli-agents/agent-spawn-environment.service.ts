@@ -268,10 +268,14 @@ export class AgentSpawnEnvironment {
         'agentBudget.warnRatio',
         DEFAULT_AGENT_BUDGET_SETTINGS.warnRatio,
       ),
-      handoffContextTokens: this.workspace.getConfiguration(
+      // No fallback: an unset value must reach resolveCodexLaneBudgets as
+      // undefined, not as the live agentBudget.handoffContextTokens default,
+      // so a ratio-only override still scales from Codex's own historical
+      // baseline (see CODEX_AUTO_COMPACT_SAFE_CEILING in codex-lane-budgets.ts)
+      // instead of the larger advisory default.
+      handoffContextTokens: this.workspace.getConfiguration<number>(
         'ptah',
         'agentBudget.handoffContextTokens',
-        DEFAULT_AGENT_BUDGET_SETTINGS.handoffContextTokens,
       ),
       toolOutputTokenLimit: this.workspace.getConfiguration(
         'ptah',
