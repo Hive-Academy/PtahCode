@@ -753,6 +753,52 @@ describe('TASK_2026_2466_f5f4 upload store lifecycle', () => {
     expect(await present(stale)).toBe(true);
   });
 
+  it.each([false, true])(
+    'wipes an earlier process uploads root on a sign-out before the first start, reset=%s',
+    async (reset) => {
+      const start = jest.spyOn(service['uploads'], 'start');
+      const stale = join(uploadsRoot(), 'stale-device');
+      await mkdir(stale, { recursive: true });
+      await writeFile(join(stale, 'left.bin'), 'x');
+      if (reset)
+        await writeFile(join(dir, 'remote-access', 'devices.json'), '{');
+      expect(
+        await service.signOutAllDevices({ resetUnreadableStore: reset }),
+      ).toEqual({ ok: true });
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(await present(uploadsRoot())).toBe(false);
+      // The sign-out started the store: the first enable does not wipe again.
+      expect(await service.enable()).toEqual({ ok: true });
+      expect(start).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('keeps a sign-out whose uploads wipe fails, and retries the wipe on enable', async () => {
+    const start = jest
+      .spyOn(service['uploads'], 'start')
+      .mockRejectedValueOnce(Error('EACCES'));
+    expect(await service.signOutAllDevices()).toEqual({ ok: true });
+    expect(await service.enable()).toEqual({ ok: true });
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses to bind when the uploads root wipe fails, and retries it on the next enable', async () => {
+    const start = jest
+      .spyOn(service['uploads'], 'start')
+      .mockRejectedValueOnce(Error('EACCES'));
+    const listen = jest.spyOn(HttpHost.prototype, 'listen');
+    expect(await service.enable()).toEqual({
+      ok: false,
+      cause: { kind: 'settings-unreadable', path: uploadsRoot() },
+    });
+    expect(listen).not.toHaveBeenCalled();
+    expect(service.getStatus().enabled).toBe(false);
+    expect(service.getStatus().urls.loopback).toBeNull();
+    expect(await service.enable()).toEqual({ ok: true });
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(listen).toHaveBeenCalledTimes(1);
+  });
+
   it('stops the upload sweep when the service shuts down', async () => {
     await service.enable();
     const stop = jest.spyOn(RemoteUploadStore.prototype, 'stop');

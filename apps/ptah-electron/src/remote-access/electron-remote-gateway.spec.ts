@@ -86,7 +86,6 @@ function fakeClaims(dir: string) {
     ),
     admit: jest.fn(() => true),
     releaseClaim: jest.fn(),
-    releaseImages: jest.fn(),
     resolveUploadPath: jest.fn(async (path: string) => path),
     observeDispatch: jest.fn(),
   } satisfies GatewayUploadClaims;
@@ -215,7 +214,6 @@ describe('ElectronRemoteGateway attachment refs', () => {
       tabId: TAB,
       clientMessageId: startId,
     });
-    expect(h.claims.releaseImages).toHaveBeenCalledWith('claim-1');
     expect(h.claims.observeDispatch).toHaveBeenCalledWith('claim-1', {
       kind: 'replied',
       sessionId: SESSION,

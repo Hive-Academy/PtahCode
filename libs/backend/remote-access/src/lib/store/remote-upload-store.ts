@@ -628,9 +628,9 @@ export class RemoteUploadStore {
   }
 
   /**
-   * Images are released once their bytes are read; the frame carries the
-   * bytes. Unlike a file-backed release, an image's file is deleted at once,
-   * not held for the 24h sweep.
+   * Images are released once the dispatch outcome shows the request was
+   * admitted; the frame already carried the bytes. Unlike a file-backed
+   * release, an image's file is deleted at once, not held for the 24h sweep.
    */
   releaseImages(claimId: string): void {
     const claim = this.claims.get(claimId);
@@ -667,9 +667,9 @@ export class RemoteUploadStore {
   /**
    * A pre-admission refusal (no envelope stored) never consumed the claim's
    * uploads: every upload still in the claim returns to `pending`, so the same
-   * draft can resend the same `ptah-upload:<id>` references. An image upload is
-   * already gone by now (inlined and deleted before dispatch); only a file
-   * upload can still be here.
+   * draft can resend the same `ptah-upload:<id>` references. Images return
+   * too: they are inlined before dispatch but deleted only once the request
+   * is admitted.
    */
   private unclaimPending(claimId: string): void {
     const claim = this.claims.get(claimId);
@@ -775,6 +775,8 @@ export class RemoteUploadStore {
       outcome.kind === 'cancelled' ||
       (outcome.kind === 'replied' && outcome.settled === true)
     ) {
+      // The request reached a handler: images are consumed, not held.
+      this.releaseImages(claimId);
       this.releaseClaim(claimId);
       return;
     }
@@ -788,9 +790,14 @@ export class RemoteUploadStore {
       }
       // A deduplicated reply names an earlier envelope that holds its own claim (C3).
       if (outcome.kind !== 'lane' || outcome.deduplicated === true) {
+        this.releaseImages(claimId);
         this.releaseClaim(claimId);
         return;
       }
+      // The envelope is stored: images are consumed, not held.
+      this.releaseImages(claimId);
+      // An images-only claim ends here; nothing is left to bind.
+      if (!this.claims.has(claimId)) return;
       binding.envelopeId = outcome.envelopeId;
       binding.phase = 'running';
       if (outcome.state !== undefined)
@@ -801,11 +808,15 @@ export class RemoteUploadStore {
     if (outcome.kind !== 'replied') return;
     if (outcome.deduplicated === true) {
       // C2: only this call's claim; the original stays bound to its own consumer.
+      this.releaseImages(claimId);
       this.releaseClaim(claimId);
       return;
     }
     // The handler took this request as its own message: a dedup repeat is
-    // confirmed fresh and binds to its own events from now on.
+    // confirmed fresh and binds to its own events from now on. Its images
+    // are consumed now; an images-only claim ends here.
+    this.releaseImages(claimId);
+    if (!this.claims.has(claimId)) return;
     binding.provisional = undefined;
     binding.confirmed = true;
     if (binding.sessionId === undefined && outcome.sessionId !== undefined)
@@ -1079,8 +1090,12 @@ export class RemoteUploadStore {
     }
   }
 
-  /** Service start: forgets every upload, wipes the uploads root and starts the sweep. */
-  start(): Promise<void> {
+  /**
+   * Service start: forgets every upload, wipes the uploads root and starts the sweep.
+   * Rejects, with the sweep stopped again, when the root cannot be wiped: uploads of an
+   * earlier process would otherwise stay on disk while remote access reports enabled.
+   */
+  async start(): Promise<void> {
     this.stop();
     this.forgetAll();
     const timer = this.clock.setInterval(
@@ -1089,7 +1104,13 @@ export class RemoteUploadStore {
     );
     timer.unref();
     this.timer = timer;
-    return this.remove(this.root, true);
+    try {
+      await this.files.removeTree(this.root);
+    } catch (error) {
+      if (this.timer === timer) this.stop();
+      this.log.event('upload-remove-failed', { kind: 'directory' });
+      throw error;
+    }
   }
 
   stop(): void {

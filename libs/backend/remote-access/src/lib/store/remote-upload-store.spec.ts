@@ -803,21 +803,63 @@ describe('message-bound retention (P2-D28)', () => {
     ).toBe(true);
   });
 
-  it('(10c) a stored-nothing refusal after the images were inlined keeps the file claimable', () => {
+  it('(10c) a stored-nothing refusal returns the inlined images to pending with the files', () => {
     const file = upload('file', 1000);
     const image = upload('image', 200);
     const claimId = claim([file.id], [image.id]);
     expect(store.admit(claimId, laneB)).toBe(true);
-    store.releaseImages(claimId);
-    expect(removals(image.path)).toBe(1);
-    expect(() =>
-      store.observeDispatch(claimId, { kind: 'lane' }),
-    ).not.toThrow();
+    store.observeDispatch(claimId, { kind: 'lane' });
+    // Pre-admission refusal: the image was inlined but never consumed.
+    expect(removals(image.path)).toBe(0);
     expect(store.claimSnapshot(claimId)).toBeUndefined();
-    expect(store.usage(device)).toEqual({ files: 1, bytes: 1000 });
+    expect(store.usage(device)).toEqual({ files: 2, bytes: 1200 });
+    // The same draft resends the same file and image refs, and succeeds.
     expect(
-      store.claimMessage(device, { files: [file.id], images: [] }).ok,
+      store.claimMessage(device, { files: [file.id], images: [image.id] }).ok,
     ).toBe(true);
+  });
+
+  it('(10c) a stored envelope deletes the images at once and keeps the file claimed', () => {
+    const file = upload('file', 1000);
+    const image = upload('image', 200);
+    const claimId = claim([file.id], [image.id]);
+    expect(store.admit(claimId, laneB)).toBe(true);
+    store.observeDispatch(claimId, { kind: 'lane', envelopeId: ENVELOPE });
+    expect(removals(image.path)).toBe(1);
+    expect(removals(file.path)).toBe(0);
+    expect(store.usage(device)).toEqual({ files: 1, bytes: 1000 });
+    expect(store.claimSnapshot(claimId)?.uploadIds).toEqual([file.id]);
+  });
+
+  it('a confirmed chat reply deletes the images at once', () => {
+    const file = upload('file', 1000);
+    const image = upload('image', 200);
+    const claimId = claim([file.id], [image.id]);
+    expect(store.admit(claimId, startB)).toBe(true);
+    store.observeDispatch(claimId, { kind: 'replied' });
+    expect(removals(image.path)).toBe(1);
+    expect(removals(file.path)).toBe(0);
+    expect(store.claimSnapshot(claimId)?.uploadIds).toEqual([file.id]);
+  });
+
+  it('a deduplicated chat reply still deletes the images at once', () => {
+    const file = upload('file', 1000);
+    const image = upload('image', 200);
+    const claimId = claim([file.id], [image.id]);
+    expect(store.admit(claimId, continueB)).toBe(true);
+    store.observeDispatch(claimId, { kind: 'replied', deduplicated: true });
+    expect(removals(image.path)).toBe(1);
+    expect(store.claimSnapshot(claimId)).toBeUndefined();
+  });
+
+  it('an images-only claim ends once its images are consumed', () => {
+    const image = upload('image', 200);
+    const claimId = claim([], [image.id]);
+    expect(store.admit(claimId, laneB)).toBe(true);
+    store.observeDispatch(claimId, { kind: 'lane', envelopeId: ENVELOPE });
+    expect(removals(image.path)).toBe(1);
+    expect(store.claimSnapshot(claimId)).toBeUndefined();
+    expect(store.usage(device)).toEqual({ files: 0, bytes: 0 });
   });
 
   it('(10c) a non-lane reply to an agent:sendMessage claim still releases', () => {
@@ -1396,6 +1438,21 @@ describe('backstop sweep and lifecycle (11)', () => {
     expect(jest.getTimerCount()).toBe(1);
   });
 
+  it('rejects start when the root wipe fails, logs it without the path and stops the sweep', async () => {
+    const fresh = open();
+    const failure = Error('EACCES /data/secret');
+    files.removeTree.mockRejectedValueOnce(failure);
+    await expect(fresh.start()).rejects.toBe(failure);
+    expect(files.removeTree).toHaveBeenCalledWith(ROOT);
+    expect(log.event).toHaveBeenCalledWith('upload-remove-failed', {
+      kind: 'directory',
+    });
+    expect(jest.getTimerCount()).toBe(1);
+    await expect(fresh.start()).resolves.toBeUndefined();
+    expect(jest.getTimerCount()).toBe(2);
+    fresh.stop();
+  });
+
   it('start forgets every earlier upload and blocks in-flight publishes', async () => {
     const pending = upload('file');
     const writing = store.reserve(device, { kind: 'file', contentLength: 1 });
@@ -1968,7 +2025,7 @@ describe('upload root confinement (symlinks)', () => {
       real.guard.resolve(real.deviceDir(ref)),
     ).rejects.toBeInstanceOf(UploadPathRefused);
     await real.revokeDevice(ref);
-    await real.start();
+    await expect(real.start()).rejects.toBeInstanceOf(UploadPathRefused);
 
     expect(await readFile(kept, 'utf8')).toBe('outside');
     expect(log.event).toHaveBeenCalledWith('upload-remove-failed', {
@@ -1980,7 +2037,7 @@ describe('upload root confinement (symlinks)', () => {
     const kept = await keep(outside);
     await mkdir(dirname(real.root), { recursive: true });
     await symlink(outside, real.root, 'dir');
-    await real.start();
+    await expect(real.start()).rejects.toBeInstanceOf(UploadPathRefused);
     expect(await readFile(kept, 'utf8')).toBe('outside');
     expect(log.event).toHaveBeenCalledWith('upload-remove-failed', {
       kind: 'directory',

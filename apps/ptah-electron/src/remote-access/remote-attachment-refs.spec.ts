@@ -35,7 +35,6 @@ class FakeClaims implements AttachmentClaims {
   readonly claims = new Map<string, string[]>();
   readonly admissions: Array<[string, ClaimAdmission]> = [];
   readonly releasedClaims: string[] = [];
-  readonly releasedImages: string[] = [];
   admitResult = true;
   private next = 0;
 
@@ -113,12 +112,6 @@ class FakeClaims implements AttachmentClaims {
     }
     return path;
   });
-
-  releaseImages(claimId: string): void {
-    this.releasedImages.push(claimId);
-    for (const id of this.claims.get(claimId) ?? [])
-      if (this.get(id).kind === 'image') this.get(id).state = 'released';
-  }
 
   states(): Record<string, FakeUpload['state']> {
     return Object.fromEntries(
@@ -232,13 +225,14 @@ describe('rewriteRemoteAttachments: accepted refs', () => {
     expect(claims.admissions).toEqual([
       ['claim-1', { method: 'chat:start', tabId: TAB, clientMessageId: minted }],
     ]);
-    expect(claims.releasedImages).toEqual(['claim-1']);
+    // Images stay claimed: the store deletes them once the dispatch outcome
+    // shows the request was admitted, not here.
     expect(claims.releasedClaims).toEqual([]);
     expect(claims.states()).toEqual({
       [FILE_A]: 'claimed',
       [FILE_B]: 'claimed',
-      [IMAGE_A]: 'released',
-      [IMAGE_B]: 'released',
+      [IMAGE_A]: 'claimed',
+      [IMAGE_B]: 'claimed',
     });
     // The caller's frame is never mutated.
     expect(params.options.files).toEqual([ref(FILE_B), ref(FILE_A)]);
@@ -368,7 +362,7 @@ describe('rewriteRemoteAttachments: accepted refs', () => {
         clientMessageId: expect.stringMatching(UUID_V4),
       },
     });
-    expect(claims.releasedImages).toEqual(['claim-1']);
+    expect(claims.releasedClaims).toEqual([]);
   });
 
   it('passes a call without refs, or another method, through untouched and claims nothing', async () => {
@@ -614,7 +608,6 @@ describe('rewriteRemoteAttachments: store refusals and failures', () => {
     });
     expect(result).toEqual({ ok: false });
     expect(claims.releasedClaims).toEqual(['claim-1']);
-    expect(claims.releasedImages).toEqual([]);
     expect(claims.states()[FILE_A]).toBe('released');
   });
 
@@ -642,7 +635,6 @@ describe('rewriteRemoteAttachments: store refusals and failures', () => {
     });
     expect(result).toEqual({ ok: false });
     expect(claims.releasedClaims).toEqual(['claim-1']);
-    expect(claims.releasedImages).toEqual([]);
   });
 });
 
@@ -683,7 +675,6 @@ describe('rewriteRemoteAttachments: upload root confinement before dispatch', ()
       join(dir, 'dev', `${SWAPPED}.bin`),
     );
     expect(claims.releasedClaims).toEqual(['claim-1']);
-    expect(claims.releasedImages).toEqual([]);
     expect(claims.states()[SWAPPED]).toBe('released');
     expect(claims.states()[FILE_A]).toBe('released');
   });
@@ -700,7 +691,6 @@ describe('rewriteRemoteAttachments: upload root confinement before dispatch', ()
       join(dir, 'dev', `${SWAPPED}.bin`),
     );
     expect(claims.releasedClaims).toEqual(['claim-1']);
-    expect(claims.releasedImages).toEqual([]);
     expect(claims.states()[SWAPPED]).toBe('released');
   });
 
@@ -725,6 +715,6 @@ describe('rewriteRemoteAttachments: upload root confinement before dispatch', ()
       [path(FILE_A), path(IMAGE_A)].sort(),
     );
     expect(claims.releasedClaims).toEqual([]);
-    expect(claims.releasedImages).toEqual(['claim-1']);
+    expect(claims.states()[IMAGE_A]).toBe('claimed');
   });
 });

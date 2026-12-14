@@ -17,7 +17,6 @@ export type AttachmentClaims = Pick<
   | 'claimMessage'
   | 'admit'
   | 'releaseClaim'
-  | 'releaseImages'
   | 'resolveUploadPath'
 >;
 
@@ -172,10 +171,12 @@ async function inlineImage(
  * refuses the whole call before the store is touched. A valid ref set is then
  * claimed in one synchronous step (no `await` precedes it, so a concurrent
  * dispatch with an overlapping ref finds it already claimed), admitted, and
- * rewritten: images become inline bytes and are released, files become host
- * paths that stay claimed until the message's release trigger. Every claimed
- * path first passes the upload-root symlink guard; a refusal or a read
- * failure releases the whole claim. Every other method passes through unchanged.
+ * rewritten: images become inline bytes but stay claimed until the dispatch
+ * outcome is known (the store deletes them once the request is admitted),
+ * files become host paths that stay claimed until the message's release
+ * trigger. Every claimed path first passes the upload-root symlink guard; a
+ * refusal or a read failure releases the whole claim. Every other method
+ * passes through unchanged.
  */
 export async function rewriteRemoteAttachments(
   method: string,
@@ -235,7 +236,6 @@ export async function rewriteRemoteAttachments(
     claims.releaseClaim(claimId);
     return REFUSED;
   }
-  claims.releaseImages(claimId);
 
   const rewritten: Plain = { ...holder };
   if (holder['files'] !== undefined) rewritten['files'] = paths;

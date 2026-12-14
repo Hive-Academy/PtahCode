@@ -396,3 +396,43 @@ fixed on top of round 3 without reopening its design:
   skipping a device whose directory is back in use (a fresh reservation, or a late writer's own
   abandoned write, already recreated or still owns a path inside it) so the retry is never
   destructive.
+
+## 10. Round 5 (PR #1818 CI + review, second pass, on top of `e2d2c25284`)
+
+- **CI, home-path check (self-inflicted):** round 4's own writeup in this file quoted the literal
+  fixture path its own fix had just removed from `remote-redactions.spec.ts`, tripping the same
+  privacy guard a second time, on the doc instead of the source. Described it instead of quoting
+  it.
+- **MAJOR, round-4's image fix was incomplete:** `remote-attachment-refs.ts`'s
+  `rewriteRemoteAttachments` was still calling `claims.releaseImages(claimId)` unconditionally,
+  right after inlining an image's bytes, before any dispatch outcome was known. So a pre-admission
+  refusal (round 4's `unclaimPending`) correctly returned a claim's *files* to `pending`, but an
+  image's upload was already deleted by then — the draft's image reference stayed dead. Fixed by
+  moving the deletion entirely into `observeDispatch`: `releaseImages(claimId)` now runs only on
+  the branches where a request genuinely reached a handler (a real failure/cancel, a dedup, a
+  stored lane envelope, or a confirmed chat reply) — never on the one branch that reverts
+  everything to `pending`. An images-only claim can now be fully consumed by `releaseImages` alone;
+  the two branches that go on to mutate `binding` afterward guard against that
+  (`if (!this.claims.has(claimId)) return;`).
+- **MINOR, an earlier process's uploads survived a sign-out:** `revokeAll()` only acts on upload
+  records the *current* process's in-memory store knows about; a process that signs out before
+  remote access was ever turned on in it never ran `RemoteUploadStore.start()`, so an earlier
+  process's uploads-root directory was invisible to it and never wiped. The sign-out now also
+  starts the upload store (sweep timer included — already a normal state while nothing is
+  listening, see `disable()`) through the same `startUploads()` helper `preflight()` uses, so the
+  wipe runs exactly once and a concurrent `enable()` waits on the same promise instead of racing a
+  second delete of the root.
+- **MINOR, a failed startup wipe was cached as success:** `RemoteUploadStore.start()` routed its
+  root wipe through the store's shared `remove()` helper, which every other caller deliberately
+  relies on to swallow a failure — so a failed wipe silently resolved, and `preflight()`'s
+  `this.uploadsStarted ??= this.uploads.start()` cached that resolved promise, reporting Remote
+  Access enabled over a broken uploads root (confirmed by two existing symlinked-root tests, which
+  used to assert `start()` resolved after a refused wipe — they now assert it rejects). Fixed:
+  `start()` now wipes the root directly, outside `remove()`, and rethrows on failure;
+  `startUploads()` (new, shared by sign-out and preflight) clears the cached promise on rejection so
+  the next attempt retries instead of replaying a stale failure forever; `preflight()` returns a
+  clear failure (reusing the existing `settings-unreadable` `StartupCause`, since its own
+  no-action, "fix the file or its permissions" wording and screen already fit this case without
+  touching the shared `StartupCause` type or any frontend view — the only real cost is the screen's
+  title literally says "settings" rather than "uploads"; a precise new `StartupCause` member is a
+  reasonable follow-up, not done here) instead of proceeding to bind.

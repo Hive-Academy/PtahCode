@@ -189,8 +189,20 @@ export class RemoteAccessService implements RemoteAccessShutdown {
       bumpEpoch: async (reason) => {
         // Every reason signs out every device. revokeAll() bumps the upload
         // generations synchronously, before the trust write starts, so no
-        // in-flight upload publishes for a signed-out device.
-        await Promise.all([this.uploads.revokeAll(), this.revokeTrust(reason)]);
+        // in-flight upload publishes for a signed-out device. A store this
+        // process never started knows no upload of an earlier process, so the
+        // sign-out starts it now: start() wipes the whole uploads root.
+        // degradation-audit: reported - start() logs upload-remove-failed and
+        // startUploads() forgets the failure, so the next preflight retries the
+        // wipe and refuses to bind; the sign-out itself must not fail on it.
+        const wipe = this.uploadsStarted
+          ? undefined
+          : this.startUploads().catch(() => undefined);
+        await Promise.all([
+          wipe,
+          this.uploads.revokeAll(),
+          this.revokeTrust(reason),
+        ]);
         this.view.notice = {
           kind: 'devices-signed-out',
           reason,
@@ -351,7 +363,16 @@ export class RemoteAccessService implements RemoteAccessShutdown {
     if (!current()) return failed();
     // Service start wipes the uploads root once, before the first listener.
     // A later rebind keeps the uploads that running turns still reference.
-    await (this.uploadsStarted ??= this.uploads.start());
+    // The settings cause carries the uploads root: S15S asks the user to fix
+    // the permissions of the shown path and turn remote access on again.
+    try {
+      await this.startUploads();
+    } catch {
+      return this.fail({
+        kind: 'settings-unreadable',
+        path: this.uploads.root,
+      });
+    }
     if (!current()) return failed();
     this.allowed = new AllowedAuthorities(this.configured.local, this.clock);
     const hostOptions = this.hostOptions();
@@ -465,6 +486,16 @@ export class RemoteAccessService implements RemoteAccessShutdown {
         .catch(() => this.settingsError());
     this.changed();
     return { ok: false, cause };
+  }
+  /**
+   * Starts the upload store once per process. A failed root wipe is not cached:
+   * the next caller starts the store again instead of replaying the rejection.
+   */
+  private startUploads(): Promise<void> {
+    return (this.uploadsStarted ??= this.uploads.start().catch((error) => {
+      this.uploadsStarted = undefined;
+      throw error;
+    }));
   }
   private revokeTrust(reason: SignOutReason): Promise<void> {
     if (reason === 'store-reset') return this.devices.resetUnreadable();
