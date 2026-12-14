@@ -206,8 +206,11 @@ it('detects the saved Gemini hint only at the leak step before 4287b84e28', asyn
 });
 
 it('rejects an unseeded provider status dependency', async () => {
+  // M2: the generic "driven call did not succeed" prefix alone would also
+  // match an unrelated failure. Pin the actual reason the missing provider
+  // status dependency produces, so this stays a test of that dependency.
   await expect(sweep(new SweepHarness('auth:getEffectiveRoute', internal, 'missing-provider')))
-    .rejects.toThrow(/^driven call did not succeed/);
+    .rejects.toThrow(/^driven call did not succeed: Unable to read authentication status$/);
 });
 
 it('keeps the storage exception out of the error envelope', async () => {
