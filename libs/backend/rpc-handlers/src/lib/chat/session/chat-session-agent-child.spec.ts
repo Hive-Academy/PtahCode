@@ -135,6 +135,12 @@ function makeHarness(
     /** What `config:autopilot-toggle` saved; absent → autopilot off. */
     autopilot?: { enabled: boolean; permissionLevel: string };
     metadata?: Record<string, unknown> | null;
+    /**
+     * Injects the SDK lifecycle manager, which is absent by default. Only the
+     * tests that need a live query record for a session pass it, so every
+     * other test keeps the behavior it had without the manager.
+     */
+    lifecycleFind?: (id: string) => unknown;
   } = {},
 ): Harness {
   const autopilotConfig: Record<string, unknown> = opts.autopilot
@@ -248,6 +254,8 @@ function makeHarness(
     undefined,
     undefined,
     modelCatalog as never,
+    undefined,
+    opts.lifecycleFind ? ({ find: opts.lifecycleFind } as never) : undefined,
   );
   return {
     service,
@@ -1120,6 +1128,19 @@ describe('ChatSessionService — SDK launch identity (TASK_2026_584)', () => {
         );
         expect(handoffConfig(h)).not.toHaveProperty('sessionRole');
       });
+      it('carries the role after the source stream already exited', async () => {
+        // The end leaves a recovery record only, which is the state a
+        // session-budget handoff finds after a stream exit.
+        const h = makeHarness({ metadata: SOURCE_METADATA });
+        await startSource(h, 'command-center');
+        endSource(h);
+        const result = await h.service.startHandoffSession(
+          handoffParams({ sourceSessionId: SOURCE_TAB as never }),
+        );
+        expect(result).toEqual({ success: true });
+        expect(h.startChatSession).toHaveBeenCalledTimes(2);
+        expect(handoffConfig(h)['sessionRole']).toBe('command-center');
+      });
       it('drops a stale recovery role when the tab starts an ordinary session', async () => {
         const h = makeHarness();
         await startSource(h, 'command-center');
@@ -1133,6 +1154,46 @@ describe('ChatSessionService — SDK launch identity (TASK_2026_584)', () => {
         expect(result).toEqual({ success: true });
         expect(h.startChatSession).toHaveBeenCalledTimes(3);
         expect(handoffConfig(h)).not.toHaveProperty('sessionRole');
+      });
+      /**
+       * The source session as the handoff finds it when its tab already
+       * closed: metadata on disk, no live start of its own in this harness.
+       * The roots match the launch root, so `captureLineage` admits it.
+       */
+      const SOURCE_METADATA = { workspaceId: ROOT, workingDirectory: ROOT };
+      it('carries the role from the live query config when both role maps are empty', async () => {
+        // A tab close between the handoff announcement and this launch clears
+        // both maps. The launch config of the query record is immutable since
+        // `register()`, so it still answers.
+        const h = makeHarness({
+          metadata: SOURCE_METADATA,
+          lifecycleFind: (id) =>
+            id === SOURCE_TAB
+              ? {
+                  tabId: SOURCE_TAB,
+                  realSessionId: null,
+                  config: { sessionRole: 'command-center' },
+                }
+              : undefined,
+        });
+        const result = await h.service.startHandoffSession(
+          handoffParams({ sourceSessionId: SOURCE_TAB as never }),
+        );
+        expect(result).toEqual({ success: true });
+        expect(startConfig(h)['sessionRole']).toBe('command-center');
+      });
+      it('starts the successor without a role when the live query had none', async () => {
+        const h = makeHarness({
+          metadata: SOURCE_METADATA,
+          lifecycleFind: (id) =>
+            id === SOURCE_TAB
+              ? { tabId: SOURCE_TAB, realSessionId: null, config: {} }
+              : undefined,
+        });
+        await h.service.startHandoffSession(
+          handoffParams({ sourceSessionId: SOURCE_TAB as never }),
+        );
+        expect(startConfig(h)).not.toHaveProperty('sessionRole');
       });
       it('starts the successor without a role when the handoff names no source', async () => {
         const h = makeHarness();

@@ -513,9 +513,14 @@ export class ChatSessionService {
    * the session id after that. A caller can hold either id, and the migration
    * can happen between the two, so every id the lifecycle record knows is
    * tried. `appliedRoles` then loses the entry when the stream exits, so the
-   * recovery record is the last fallback, as the watchdog path does. An
-   * `unsupported` record means the runtime never enforced the role, so there
-   * is nothing to carry.
+   * recovery record answers next, as the watchdog path does. Both are cleared
+   * when the source tab closes, which can happen while the renderer
+   * announcement of the handoff is still in flight, so the launch config of
+   * the query record is the last answer: it is immutable since `register()`
+   * and lives as long as the query itself (TASK_2026_2470, review round 2).
+   *
+   * An `unsupported` record means the runtime never enforced the role, so
+   * there is nothing to carry.
    */
   private carriedRole(sessionId: string | undefined): ChatSessionRole | undefined {
     if (!sessionId) return undefined;
@@ -525,8 +530,10 @@ export class ChatSessionService {
     );
     const applied = ids.map((id) => this.appliedRoles.get(id)).find(Boolean);
     if (applied === 'unsupported') return undefined;
+    if (applied) return applied;
     return (
-      applied ?? ids.map((id) => this.recoveryRoles?.get(id)?.role).find(Boolean)
+      ids.map((id) => this.recoveryRoles?.get(id)?.role).find(Boolean) ??
+      record?.config?.sessionRole
     );
   }
 
