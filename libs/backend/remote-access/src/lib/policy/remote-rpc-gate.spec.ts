@@ -1,26 +1,53 @@
 import {
   REMOTE_ACCESS_RPC_METHOD_NAMES,
-  REMOTE_ACCESS_RPC_PREFIX,
   RPC_METHOD_NAMES,
+  type RpcMethodName,
 } from '@ptah-extension/shared';
+import * as registry from './remote-capability-registry';
 import {
-  checkRemoteRpc,
-  classifyRemoteRpc,
-  isSafeRemoteId,
-  REMOTE_ALLOWED_METHODS,
-  REMOTE_HOST_ONLY_METHODS,
-} from './remote-rpc-gate';
-it('rejects unknown names before admin prefix checking without echo', () =>
-  expect(checkRemoteRpc('remoteAccess:unknown', {})).toEqual({
-    allow: false,
-    reason: 'unknown-method',
-  }));
-it.each(REMOTE_ACCESS_RPC_METHOD_NAMES)('blocks %s', (method) =>
-  expect(checkRemoteRpc(method, {})).toMatchObject({
-    allow: false,
-    errorCode: 'REMOTE_FORBIDDEN',
-  }),
+  redactApiKeyStatus,
+  redactAuthStatus,
+  redactGitRemotes,
+  redactQueuedList,
+} from './remote-redactions';
+import { checkRemoteRpc, isSafeRemoteId } from './remote-rpc-gate';
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+it.each(['remoteAccess:unknown', 'missing:method', 'constructor', '__proto__'])(
+  'rejects unregistered %s before policy lookup without echoing the name',
+  (method) => {
+    expect(Object.hasOwn(registry.REMOTE_METHOD_POLICIES, method)).toBe(false);
+    const lookup = jest.spyOn(registry, 'remotePolicyOf');
+    expect(checkRemoteRpc(method, {})).toEqual({
+      allow: false,
+      reason: 'unknown-method',
+    });
+    expect(lookup).not.toHaveBeenCalled();
+  },
 );
+
+it.each(REMOTE_ACCESS_RPC_METHOD_NAMES)('blocks desktop admin %s', (method) => {
+  expect(checkRemoteRpc(method, {})).toEqual({
+    allow: false,
+    method,
+    errorCode: 'REMOTE_FORBIDDEN',
+    error: 'This action is unavailable remotely.',
+  });
+});
+
+function hostOnly(method: string) {
+  return {
+    allow: false,
+    method,
+    errorCode: 'HOST_ONLY',
+    error: 'This action works only on the desktop.',
+  };
+}
+
+// Pin the P1 and D33 refusals independently of the registry under test.
 it.each([
   'settings:export',
   'settings:import',
@@ -100,23 +127,11 @@ it.each([
   'machines:tunnel.install',
   'machines:tunnel.cleanup',
   'machines:profile.apply',
-])('keeps %s on desktop', (method) => {
-  expect(REMOTE_HOST_ONLY_METHODS.size).toBe(157);
-  expect(checkRemoteRpc(method, {})).toEqual({
-    allow: false,
-    errorCode: 'HOST_ONLY',
-    method,
-    error: 'This action works only on the desktop.',
-  });
-});
-it.each([
   'agent:setClaudeBuiltin',
   'auth:activateSavedCodexKey',
   'auth:clearWorkspaceOverride',
   'auth:codexLoginCancel',
   'auth:deleteStoredKey',
-  'auth:getApiKeyStatus',
-  'auth:getAuthStatus',
   'auth:saveSettings',
   'auth:setApiKey',
   'auth:setCodexActiveAccountConsent',
@@ -189,53 +204,86 @@ it.each([
   'voice:setTtsConfig',
   'webSearch:deleteApiKey',
   'webSearch:setApiKey',
-])('keeps %s on desktop (D33 audit additions)', (method) =>
-  expect(checkRemoteRpc(method, {})).toEqual({
-    allow: false,
-    errorCode: 'HOST_ONLY',
-    method,
-    error: 'This action works only on the desktop.',
-  }),
-);
-it('classifies every RPC method exactly once: allowed, host-only or admin', () => {
-  const unclassified: string[] = [];
-  const doubled: string[] = [];
-  for (const method of RPC_METHOD_NAMES) {
-    const hits = [
-      REMOTE_ALLOWED_METHODS.has(method),
-      REMOTE_HOST_ONLY_METHODS.has(method),
-      method.startsWith(REMOTE_ACCESS_RPC_PREFIX),
-    ].filter(Boolean).length;
-    if (hits === 0) unclassified.push(method);
-    if (hits > 1) doubled.push(method);
-  }
-  expect(unclassified).toEqual([]);
-  expect(doubled).toEqual([]);
-  expect(REMOTE_ALLOWED_METHODS.size).toBe(379);
-  expect(
-    REMOTE_ALLOWED_METHODS.size +
-      REMOTE_HOST_ONLY_METHODS.size +
-      REMOTE_ACCESS_RPC_METHOD_NAMES.length,
-  ).toBe(RPC_METHOD_NAMES.length);
+])('keeps %s on desktop', (method) => {
+  expect(checkRemoteRpc(method, {})).toEqual(hostOnly(method));
 });
-it('fails closed: a known method missing from the allowlist is host-only', () =>
-  expect(classifyRemoteRpc('session:list', {}, new Set())).toEqual({
-    allow: false,
-    errorCode: 'HOST_ONLY',
+
+it('classifies every catalog method once and preserves the expected totals', () => {
+  const counts = { allowed: 0, HOST_ONLY: 0, REMOTE_FORBIDDEN: 0 };
+  for (const method of RPC_METHOD_NAMES) {
+    const params = method === 'agent:permissionResponse' ? { requestId: 'a' } : {};
+    const verdict = checkRemoteRpc(method, params);
+    if ('reason' in verdict) throw new Error(`Unclassified method ${method}`);
+    expect(verdict.method).toBe(method);
+    counts[verdict.allow ? 'allowed' : verdict.errorCode]++;
+  }
+  expect(counts).toEqual({
+    allowed: 381,
+    HOST_ONLY: 155,
+    REMOTE_FORBIDDEN: REMOTE_ACCESS_RPC_METHOD_NAMES.length,
+  });
+});
+
+it('keeps a known method with a missing registry entry on the host', () => {
+  const fallback = registry.remotePolicyOf('missing:method' as RpcMethodName);
+  jest.spyOn(registry, 'remotePolicyOf').mockReturnValueOnce(fallback);
+  expect(checkRemoteRpc('session:list', {})).toEqual(hostOnly('session:list'));
+});
+
+it('refuses a browser fallback even when the desktop supports the RPC', () => {
+  expect(registry.remotePolicyOf('file:pick')).toMatchObject({
+    policy: 'remote-fallback',
+    via: 'browser',
+  });
+  expect(checkRemoteRpc('file:pick', {})).toEqual(hostOnly('file:pick'));
+});
+
+it('returns normalized params and the declared redaction together', () => {
+  jest.spyOn(registry, 'remotePolicyOf').mockReturnValueOnce({
+    policy: 'remote-fallback',
+    via: 'redacted',
+    params: () => ({ allow: true, params: { checked: true } }),
+    redact: (data) => Array.isArray(data) ? data.length : 0,
+  });
+  const verdict = checkRemoteRpc('session:list', {});
+  expect(verdict).toEqual({
+    allow: true,
     method: 'session:list',
-    error: 'This action works only on the desktop.',
-  }));
+    params: { checked: true },
+    redact: expect.any(Function),
+  });
+  if (verdict.allow) expect(verdict.redact?.(['secret'])).toBe(1);
+});
+
+it('fails closed without exposing a throwing parameter rule', () => {
+  jest.spyOn(registry, 'remotePolicyOf').mockReturnValueOnce({
+    policy: 'shared',
+    params: () => {
+      throw new Error('private details');
+    },
+  });
+  expect(checkRemoteRpc('session:list', {})).toEqual({
+    allow: false,
+    method: 'session:list',
+    errorCode: 'REMOTE_FORBIDDEN',
+    error: 'This action is unavailable remotely.',
+  });
+});
+
 it.each(['config:model-set', 'config:autopilot-toggle', 'session:rename'])(
   'keeps %s remote-callable',
   (method) => expect(checkRemoteRpc(method, {})).toMatchObject({ allow: true }),
 );
-it('regression: auth status reads carry key hints and are host-only', () => {
-  for (const method of ['auth:getAuthStatus', 'auth:getApiKeyStatus'])
-    expect(checkRemoteRpc(method, {})).toMatchObject({
-      allow: false,
-      errorCode: 'HOST_ONLY',
-    });
+
+it.each([
+  ['auth:getAuthStatus', {}, redactAuthStatus],
+  ['auth:getApiKeyStatus', {}, redactApiKeyStatus],
+  ['chat:queued-list', { sessionId: 'session-1', tabId: 'tab-1' }, redactQueuedList],
+  ['git:remotes', { workspaceRoot: '/workspace' }, redactGitRemotes],
+] as const)('returns the registered redaction for %s', (method, params, redact) => {
+  expect(checkRemoteRpc(method, params)).toEqual({ allow: true, method, params, redact });
 });
+
 it('refuses settings:set for any key, including the auto-approval key', () => {
   for (const params of [
     { key: 'agentOrchestration.codexAutoApprove', value: false },
@@ -248,7 +296,12 @@ it('refuses settings:set for any key, including the auto-approval key', () => {
     });
 });
 describe('remote agent:setConfig field allowlist', () => {
-  const refused = { allow: false, errorCode: 'REMOTE_FORBIDDEN' } as const;
+  const refused = {
+    allow: false,
+    method: 'agent:setConfig',
+    errorCode: 'REMOTE_FORBIDDEN',
+    error: 'This action is unavailable remotely.',
+  } as const;
   it.each([
     ['codexAutoApprove', false],
     ['mcpExternalCallerAccess', 'read-only'],
@@ -281,9 +334,9 @@ describe('remote agent:setConfig field allowlist', () => {
         cursorApiKey: 'cur-dummy-key',
       }),
     ).toMatchObject(refused));
-  it.each([null, undefined, 'x', ['codexModel']])(
+  it.each([null, undefined, 'x', ['codexModel']].map((params) => ({ params })))(
     'refuses non-object params %j',
-    (params) =>
+    ({ params }) =>
       expect(checkRemoteRpc('agent:setConfig', params)).toMatchObject(refused),
   );
   it.each([
@@ -298,6 +351,7 @@ describe('remote agent:setConfig field allowlist', () => {
     expect(checkRemoteRpc('agent:setConfig', params)).toEqual({
       allow: true,
       method: 'agent:setConfig',
+      params,
     }),
   );
   it.each([
@@ -346,6 +400,26 @@ it.each([
     ),
   ).toMatchObject({ allow: true }),
 );
+
+it('downgrades agent standing approval once on a shallow copy', () => {
+  const params = Object.freeze({
+    requestId: 'abcd-1234',
+    decision: 'always_allow',
+    details: { reason: 'approved' },
+  });
+  const verdict = checkRemoteRpc('agent:permissionResponse', params);
+  expect(verdict).toEqual({
+    allow: true,
+    method: 'agent:permissionResponse',
+    params: { ...params, decision: 'allow' },
+  });
+  if (verdict.allow) {
+    expect(verdict.params).not.toBe(params);
+    expect((verdict.params as typeof params).details).toBe(params.details);
+  }
+  expect(params.decision).toBe('always_allow');
+});
+
 it.each([
   'abcdefab-1234-4567-8abc-abcdefabcdef',
   '12345678-abcd-4abc-8abc-abcdefabcdef',
@@ -363,6 +437,11 @@ it.each([undefined, '', 1, 'bad id', 'x'.repeat(129)])(
     expect(isSafeRemoteId(requestId)).toBe(false);
     expect(
       checkRemoteRpc('agent:permissionResponse', { requestId }),
-    ).toMatchObject({ error: 'Invalid request.' });
+    ).toEqual({
+      allow: false,
+      method: 'agent:permissionResponse',
+      errorCode: 'REMOTE_FORBIDDEN',
+      error: 'Invalid request.',
+    });
   },
 );

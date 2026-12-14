@@ -11,10 +11,6 @@ import {
   PermissionTransitionGuard,
   RemotePermissionRefusal,
 } from '../remote-access';
-import {
-  savedTransition,
-  toggleTransition,
-} from '../remote-access/permission-fields';
 import { injectable, inject } from 'tsyringe';
 import {
   Logger,
@@ -344,13 +340,10 @@ export class ConfigRpcHandlers {
           source,
           'config:model-set',
           async (tx) => {
-            this.permissionGuard.check(tx, () =>
-              savedTransition(
-                this.requireWorkspace(),
-                'autopilot.enabled',
-                params.autopilot,
-              ),
-            );
+            this.permissionGuard.evaluate(tx, 'config:model-set', () => ({
+              workspace: this.requireWorkspace(),
+              autopilot: params.autopilot,
+            }));
             return apply();
           },
         );
@@ -421,17 +414,17 @@ export class ConfigRpcHandlers {
   ): Promise<ConfigAutopilotToggleResult> {
     try {
       let checkedTarget: SessionId | undefined;
-      this.permissionGuard.check(tx, () => {
+      this.permissionGuard.evaluate(tx, 'config:autopilot-toggle', () => {
         checkedTarget = this.autopilotTargetSession(params?.sessionId);
-        return toggleTransition(
-          this.requireWorkspace(),
+        return {
+          workspace: this.requireWorkspace(),
           params,
-          this.permissionHandler.getPermissionLevel(),
-          checkedTarget,
-          checkedTarget
+          sdkLevel: this.permissionHandler.getPermissionLevel(),
+          target: checkedTarget,
+          sessionLevel: checkedTarget
             ? this.lifecycle?.find(checkedTarget)?.permissionLevel
             : undefined,
-        );
+        };
       });
       const { enabled, permissionLevel } = params;
       const validLevels = ['ask', 'auto-edit', 'yolo', 'plan'] as const;
@@ -491,28 +484,60 @@ export class ConfigRpcHandlers {
                 )
               : Promise.resolve(false),
           async () => {
+            // A reader must never observe `enabled: true` paired with a stale
+            // permissionLevel (e.g. a dormant 'yolo' left from before autopilot
+            // was last disabled). Writing the level first on enable, and the
+            // flag first on disable, keeps `enabled: true` always paired with
+            // the already-written target level, and `enabled: false` makes the
+            // level irrelevant the instant it lands.
             try {
-              await this.configManager.set('autopilot.enabled', enabled);
-              await this.configManager.set(
-                'autopilot.permissionLevel',
-                permissionLevel,
-              );
-            } catch (error) {
-              const restores = await Promise.allSettled([
-                this.configManager.set('autopilot.enabled', previousEnabled),
-                this.configManager.set(
+              if (enabled) {
+                await this.configManager.set(
                   'autopilot.permissionLevel',
-                  previousLevel,
-                ),
-              ]);
-              for (const restore of restores) {
-                if (restore.status === 'rejected')
-                  this.logger.error(
-                    'Permission settings restore failed',
-                    restore.reason instanceof Error
-                      ? restore.reason
-                      : new Error(String(restore.reason)),
+                  permissionLevel,
+                );
+                await this.configManager.set('autopilot.enabled', enabled);
+              } else {
+                await this.configManager.set('autopilot.enabled', enabled);
+                await this.configManager.set(
+                  'autopilot.permissionLevel',
+                  permissionLevel,
+                );
+              }
+            } catch (error) {
+              // The restore must obey the same ordering invariant as the
+              // forward write, keyed off the state being restored TO
+              // (previousEnabled), not the direction that just failed.
+              // Sequential, and stop at the first restore failure: a
+              // concurrent or wrong-order restore could itself expose
+              // `enabled: true` paired with a level that has not landed yet.
+              try {
+                if (previousEnabled) {
+                  await this.configManager.set(
+                    'autopilot.permissionLevel',
+                    previousLevel,
                   );
+                  await this.configManager.set(
+                    'autopilot.enabled',
+                    previousEnabled,
+                  );
+                } else {
+                  await this.configManager.set(
+                    'autopilot.enabled',
+                    previousEnabled,
+                  );
+                  await this.configManager.set(
+                    'autopilot.permissionLevel',
+                    previousLevel,
+                  );
+                }
+              } catch (restoreError) {
+                this.logger.error(
+                  'Permission settings restore failed',
+                  restoreError instanceof Error
+                    ? restoreError
+                    : new Error(String(restoreError)),
+                );
               }
               throw error;
             }

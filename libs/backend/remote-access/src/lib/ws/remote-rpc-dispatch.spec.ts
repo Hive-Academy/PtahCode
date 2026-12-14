@@ -5,6 +5,7 @@ import {
 import { dispatchRemoteRpc } from './remote-rpc-dispatch';
 import { RemoteClientHub } from './remote-client-hub';
 import { createRemoteLog } from '../log';
+import * as registry from '../policy/remote-capability-registry';
 const clock = {
   now: () => Date.now(),
   setInterval: (fn: () => void, ms: number) => setInterval(fn, ms),
@@ -23,9 +24,9 @@ function socket() {
   };
 }
 const id = 'abcdefab-1234-4567-8abc-abcdefabcdef';
-const call = (method = 'session:rename', correlationId = id) => ({
+const call = (method = 'session:rename', correlationId = id, params = {}) => ({
   type: 'rpc:call',
-  payload: { method, correlationId, params: {} },
+  payload: { method, correlationId, params },
 });
 function setup() {
   const ws = socket();
@@ -62,8 +63,100 @@ beforeEach(() => {
   jest.useFakeTimers({ now: 0 });
 });
 afterEach(() => {
+  jest.restoreAllMocks();
   jest.useRealTimers();
 });
+
+it('dispatches only the gate-normalized agent decision', async () => {
+  const { gateway, run, client } = setup();
+  const params = Object.freeze({ requestId: id, decision: 'always_allow' });
+  await run(call('agent:permissionResponse', id, params));
+  expect(gateway.dispatchRpc).toHaveBeenCalledWith(
+    {
+      method: 'agent:permissionResponse',
+      correlationId: 'r-1',
+      params: { requestId: id, decision: 'allow' },
+    },
+    client.source,
+  );
+  expect(params.decision).toBe('always_allow');
+});
+
+function withRedaction(redact: registry.RemoteRedaction) {
+  jest.spyOn(registry, 'remotePolicyOf').mockReturnValue({
+    policy: 'remote-fallback',
+    via: 'redacted',
+    redact,
+  });
+  return setup();
+}
+
+it('redacts successful data and drops data from failed replies', async () => {
+  const redact = jest.fn(() => ({ visible: true }));
+  const { gateway, run, ws } = withRedaction(redact);
+  const data = { secret: 'private' };
+  const envelope = { type: 'rpc:response', data };
+  gateway.dispatchRpc
+    .mockResolvedValueOnce(Object.freeze({ ...envelope, success: true }))
+    .mockResolvedValueOnce({ ...envelope, success: false, error: 'Unavailable' });
+  await run(call());
+  await run(call());
+  expect(redact).toHaveBeenCalledTimes(1);
+  expect(redact).toHaveBeenCalledWith(data);
+  expect(ws.send.mock.calls.map(([line]) => JSON.parse(line))).toEqual([
+    { type: 'rpc:response', correlationId: id, success: true, data: { visible: true } },
+    { type: 'rpc:response', correlationId: id, success: false, error: 'Unavailable' },
+  ]);
+});
+
+it('returns only a generic failure and logs only the method if redaction throws', async () => {
+  const { gateway, run, ws, lines, client } = withRedaction(() => {
+    throw new Error('sensitive exception');
+  });
+  const event = jest.spyOn(client.log, 'event');
+  gateway.dispatchRpc.mockResolvedValue({
+    type: 'rpc:response',
+    success: true,
+    data: 'sensitive result',
+  });
+  await run(call());
+  expect(ws.send).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(ws.send.mock.calls[0][0])).toEqual({
+    type: 'rpc:response',
+    correlationId: id,
+    success: false,
+    error: 'Request failed',
+  });
+  expect(event).toHaveBeenCalledWith('rpc-redaction-failed', {
+    method: 'session:rename',
+  });
+  expect(lines.join('')).not.toContain('sensitive');
+});
+
+it.each(['response', 'payload'])(
+  'downgrades a chat approval in %s without mutating the frame',
+  async (field) => {
+    const { gateway, run, lines, client } = setup();
+    const type = M.SDK_PERMISSION_RESPONSE;
+    const answer = Object.freeze({ id, decision: 'always_allow', reason: 'private' });
+    const frame = Object.freeze({ type, [field]: answer });
+    await run(frame);
+    expect(gateway.dispatchFireAndForget).toHaveBeenCalledTimes(1);
+    expect(gateway.dispatchFireAndForget).toHaveBeenCalledWith(
+      type,
+      { type, [field]: { ...answer, decision: 'allow' } },
+      client.source,
+    );
+    expect(frame[field]).toBe(answer);
+    expect(answer.decision).toBe('always_allow');
+    expect(lines.filter((line) => line.includes('prompt-answer-downgraded'))).toEqual([
+      `[remote-access] prompt-answer-downgraded type=${type} promptId=cid#abcdefab`,
+    ]);
+    expect(lines.join('')).not.toContain('private');
+    expect(lines.join('')).not.toContain(id);
+  },
+);
+
 it('uses host ids and restores the client id only on the reply', async () => {
   const { ws, gateway, run } = setup();
   await run(call());
@@ -126,4 +219,5 @@ it.each([
   expect(store.touch).toHaveBeenCalledTimes(1);
   expect(lines.join('')).toContain('cid#');
   expect(lines.join('')).not.toContain('1234-4567');
+  expect(lines.join('')).not.toContain('prompt-answer-downgraded');
 });

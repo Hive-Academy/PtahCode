@@ -22,7 +22,6 @@ import {
   PermissionTransitionGuard,
   RemotePermissionRefusal,
 } from '../remote-access';
-import { laneWriteTransition } from '../remote-access/permission-fields';
 import { injectable, inject, type DependencyContainer } from 'tsyringe';
 import { TOKENS, RpcUserError } from '@ptah-extension/vscode-core';
 import type {
@@ -863,13 +862,13 @@ export class AgentRpcHandlers {
   }> {
     try {
       let prepared: ReturnType<typeof nextCliLaneDefaultsWrite> | undefined;
-      if (
-        params?.cliLaneDefaults !== undefined ||
-        params?.codexSandboxMode !== undefined
-      ) {
-        this.permissionGuard.check(tx, () => {
-          const capabilities = (cli: CliType) =>
-            this.cliDetection.getAdapter(cli)?.capabilities();
+      this.permissionGuard.evaluate(tx, 'agent:setConfig', () => {
+        const capabilities = (cli: CliType) =>
+          this.cliDetection.getAdapter(cli)?.capabilities();
+        if (
+          params?.cliLaneDefaults !== undefined ||
+          params?.codexSandboxMode !== undefined
+        ) {
           prepared = nextCliLaneDefaultsWrite(
             this.workspace,
             CLI_LANE_DEFAULTS_PATCH_SCHEMA.optional().parse(
@@ -878,9 +877,9 @@ export class AgentRpcHandlers {
             codexSandboxModeSchema.optional().parse(params.codexSandboxMode),
             capabilities,
           );
-          return laneWriteTransition(prepared, capabilities);
-        });
-      }
+        }
+        return { params, prepared, capabilities };
+      });
       // Field names only: params can carry credentials such as cursorApiKey.
       this.logger.debug('RPC: agent:setConfig called', {
         fields: Object.keys(params ?? {}),

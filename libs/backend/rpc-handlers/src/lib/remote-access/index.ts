@@ -5,3 +5,7 @@ export {
   type PermissionFields,
   type PermissionFieldKey,
 } from './permission-fields';
+export {
+  PERMISSION_BEARING_METHODS,
+  type PermissionBearingMethod,
+} from './permission-evaluators';

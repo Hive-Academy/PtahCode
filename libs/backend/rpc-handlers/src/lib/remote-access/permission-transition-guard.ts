@@ -2,6 +2,11 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { inject, injectable } from 'tsyringe';
 import { RpcUserError, TOKENS, type Logger } from '@ptah-extension/vscode-core';
 import { introducesYolo, type PermissionFields } from './permission-fields';
+import {
+  PERMISSION_EVALUATORS,
+  type EvaluatorInput,
+  type PermissionBearingMethod,
+} from './permission-evaluators';
 import type { GuardSource } from './rpc-caller-context';
 
 export class RemotePermissionRefusal extends RpcUserError {
@@ -55,13 +60,30 @@ export class PermissionTransitionGuard {
     return run;
   }
 
-  check(
+  /**
+   * Runs the declared evaluator of `method` for the open transaction. The
+   * method must be the one the transaction was opened with: a mismatch is
+   * refused for a remote source and is a programming error for any other.
+   */
+  evaluate<M extends PermissionBearingMethod>(
+    tx: GuardTransaction,
+    method: M,
+    input: () => EvaluatorInput[M],
+  ): void {
+    const current = this.activeTransaction(tx);
+    if (current.method !== method) {
+      if (tx.source.kind === 'remote')
+        this.refuse(current, tx.source.deviceId, 'REMOTE_FORBIDDEN');
+      throw new Error('Permission transaction method mismatch');
+    }
+    this.check(tx, () => PERMISSION_EVALUATORS[method](input()));
+  }
+
+  private check(
     tx: GuardTransaction,
     compute: () => { before: PermissionFields; after: PermissionFields },
   ): void {
-    const current = this.current.getStore();
-    if (!current?.active || current !== tx)
-      throw new Error('Inactive permission transaction');
+    const current = this.activeTransaction(tx);
     if (tx.source.kind !== 'remote') return;
     let code: 'REMOTE_YOLO_FORBIDDEN' | 'REMOTE_FORBIDDEN';
     try {
@@ -71,9 +93,26 @@ export class PermissionTransitionGuard {
     } catch {
       code = 'REMOTE_FORBIDDEN';
     }
+    this.refuse(current, tx.source.deviceId, code);
+  }
+
+  private activeTransaction(
+    tx: GuardTransaction,
+  ): GuardTransaction & { method: string } {
+    const current = this.current.getStore();
+    if (!current?.active || current !== tx)
+      throw new Error('Inactive permission transaction');
+    return current;
+  }
+
+  private refuse(
+    current: GuardTransaction & { method: string },
+    deviceId: string,
+    code: 'REMOTE_YOLO_FORBIDDEN' | 'REMOTE_FORBIDDEN',
+  ): never {
     this.logger.warn('Remote permission change refused', {
       method: current.method,
-      deviceId: tx.source.deviceId,
+      deviceId,
     });
     throw new RemotePermissionRefusal(code);
   }

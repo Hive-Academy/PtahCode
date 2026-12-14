@@ -14,6 +14,14 @@ import type {
 } from '@ptah-extension/platform-core';
 import { TOKENS } from '@ptah-extension/vscode-core';
 import type { Logger } from '@ptah-extension/vscode-core';
+import {
+  type ContainedFile,
+  type ContainedRoot,
+  containedFile,
+  readContainedText,
+  realpathWithin,
+  resolveProjectRoot,
+} from './contained-read';
 import { watchWorkspaceFolders } from './workspace-folder-watchers';
 
 /**
@@ -116,9 +124,9 @@ export class AgentDiscoveryService {
   private folderWatchers: IDisposable | undefined;
 
   /**
-   * `${dir}::${errno}` for every scan failure already reported this process.
+   * Errors already reported per path, including rejected project entries.
    *
-   * `scanAgentDirectory` runs on EVERY `autocomplete:agents` call, over both the
+   * Discovery runs on EVERY `autocomplete:agents` call, over both the
    * project and the user agent directory, and a user with no `~/.claude/agents`
    * fails the user half every single time. Reporting that repeatedly says
    * nothing a reader did not learn the first time (TASK_2026_315 C5).
@@ -129,7 +137,7 @@ export class AgentDiscoveryService {
    * earlier entry. Cleared for a directory the moment it reads successfully, so
    * a later regression is a fresh report rather than a permanent silence.
    */
-  private readonly reportedScanFailures = new Set<string>();
+  private readonly reportedScanFailures = new Map<string, Set<string>>();
 
   constructor(
     @inject(PLATFORM_TOKENS.WORKSPACE_PROVIDER)
@@ -209,10 +217,21 @@ export class AgentDiscoveryService {
       if (!workspaceRoot) {
         return { success: true, agents: builtinAgents };
       }
-      const projectAgents = await this.scanAgentDirectory(
-        path.join(workspaceRoot, '.claude/agents'),
-      );
-      const userAgents = await this.scanAgentDirectory(
+      const root = await resolveProjectRoot(workspaceRoot);
+      let projectAgents: AgentInfo[] = [];
+      if (root === null) {
+        this.reportScanFailure(
+          workspaceRoot,
+          new Error('Cannot resolve workspace root'),
+        );
+      } else {
+        this.reportedScanFailures.delete(workspaceRoot);
+        projectAgents = await this.scanProjectAgentDirectory(
+          path.join(workspaceRoot, '.claude/agents'),
+          root,
+        );
+      }
+      const userAgents = await this.scanUserAgentDirectory(
         path.join(os.homedir(), '.claude/agents'),
       );
 
@@ -352,21 +371,79 @@ export class AgentDiscoveryService {
     );
   }
 
-  /**
-   * Scan agent directory for .md files
-   */
-  private async scanAgentDirectory(dir: string): Promise<AgentInfo[]> {
+  private async scanProjectAgentDirectory(
+    dir: string,
+    root: ContainedRoot,
+  ): Promise<AgentInfo[]> {
+    const realDir = await realpathWithin(dir, root);
+    if (realDir === null) {
+      // Distinguish an absent optional directory from a rejected link for
+      // logging, the same way command-discovery's resolveScanDirectory does.
+      // Never list the unresolved path.
+      try {
+        await fs.lstat(dir);
+        this.reportScanFailure(
+          dir,
+          new Error('Cannot resolve agent directory within workspace'),
+        );
+      } catch (error) {
+        this.reportScanFailure(dir, error);
+      }
+      return [];
+    }
+
+    try {
+      const files = await fs.readdir(realDir);
+      const agentFiles = files.filter((file) => file.endsWith('.md'));
+      this.reportedScanFailures.delete(dir);
+      const agents = await Promise.all(
+        agentFiles.map(async (file) => {
+          const filePath = path.join(dir, file);
+          const real = await containedFile(path.join(realDir, file), root);
+          if (real === null) {
+            this.reportScanFailure(
+              filePath,
+              new Error('Cannot resolve agent file within workspace'),
+            );
+            return null;
+          }
+          return this.parseAgentFile(filePath, real, root);
+        }),
+      );
+      return agents.filter((agent): agent is AgentInfo => agent !== null);
+    } catch (error) {
+      // degradation-audit: optional-capability - project agent directory
+      // scan for the @ picker is best-effort; reportScanFailure already logs
+      // real (non-ENOENT) failures at warn, and an empty result here just
+      // means no project agents to list.
+      this.reportScanFailure(dir, error);
+      return [];
+    }
+  }
+
+  // User-managed dotfiles may intentionally link outside the home directory.
+  private async scanUserAgentDirectory(dir: string): Promise<AgentInfo[]> {
     try {
       const files = await fs.readdir(dir);
-      const agentFiles = files.filter((f) => f.endsWith('.md'));
+      const candidates = files.filter((f) => f.endsWith('.md'));
+
+      const agentFiles: string[] = [];
+      for (const file of candidates) {
+        const fullPath = path.join(dir, file);
+        // `stat` follows a symlink without blocking on a FIFO the way the
+        // later read would, so reject a non-regular target before reading it.
+        try {
+          if ((await fs.stat(fullPath)).isFile()) agentFiles.push(fullPath);
+        } catch {
+          // Dangling or unreadable entry; not an agent file to parse.
+        }
+      }
 
       const agents = await Promise.all(
-        agentFiles.map((file) => this.parseAgentFile(path.join(dir, file))),
+        agentFiles.map((filePath) => this.parseAgentFile(filePath)),
       );
 
-      for (const key of [...this.reportedScanFailures]) {
-        if (key.startsWith(`${dir}::`)) this.reportedScanFailures.delete(key);
-      }
+      this.reportedScanFailures.delete(dir);
 
       return agents.filter(Boolean) as AgentInfo[];
     } catch (error: unknown) {
@@ -380,7 +457,7 @@ export class AgentDiscoveryService {
   }
 
   /**
-   * Report a directory scan that failed, at most once per directory per errno.
+   * Report scan failures at most once per path per errno.
    *
    * The two failures are not the same event and must not read the same. An
    * ABSENT directory is the expected shape of a machine where the user never
@@ -391,9 +468,10 @@ export class AgentDiscoveryService {
    */
   private reportScanFailure(dir: string, error: unknown): void {
     const errno = errnoOf(error);
-    const key = `${dir}::${errno}`;
-    if (this.reportedScanFailures.has(key)) return;
-    this.reportedScanFailures.add(key);
+    const reported = this.reportedScanFailures.get(dir) ?? new Set<string>();
+    if (reported.has(errno)) return;
+    reported.add(errno);
+    this.reportedScanFailures.set(dir, reported);
 
     const detail = {
       dir,
@@ -405,15 +483,23 @@ export class AgentDiscoveryService {
       this.logger.debug('[AgentDiscovery] No agent directory here', detail);
       return;
     }
-    this.logger.warn('[AgentDiscovery] Agent directory unreadable', detail);
+    this.logger.warn('[AgentDiscovery] Agent scan failed for path', detail);
   }
 
   /**
    * Parse agent .md file with YAML frontmatter
    */
-  private async parseAgentFile(filePath: string): Promise<AgentInfo | null> {
+  private async parseAgentFile(
+    filePath: string,
+    realFile?: ContainedFile,
+    root?: ContainedRoot,
+  ): Promise<AgentInfo | null> {
     try {
-      const content = await fs.readFile(filePath, 'utf-8');
+      const content =
+        realFile === undefined || root === undefined
+          ? await fs.readFile(filePath, 'utf-8')
+          : await readContainedText(realFile, root);
+      this.reportedScanFailures.delete(filePath);
       const { data: frontmatter, content: prompt } = matter(content);
       if (!frontmatter['name'] || !frontmatter['description']) {
         console.warn(
@@ -439,6 +525,10 @@ export class AgentDiscoveryService {
         prompt: prompt.trim(),
       };
     } catch (error) {
+      if (realFile !== undefined) {
+        this.reportScanFailure(filePath, error);
+        return null;
+      }
       const errorMessage =
         error instanceof Error ? error.message : String(error);
       console.error(
